@@ -7,6 +7,7 @@ package ownership
 import (
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/typecheck"
+	"cmd/compile/internal/types"
 )
 
 // Count proofs attach to uses of the original header. A comparison
@@ -57,9 +58,10 @@ type countSites struct {
 }
 
 type countUse struct {
-	site  ir.Node
-	buf   *ir.Name
-	proof *valueProof
+	site    ir.Node
+	buf     *ir.Name
+	proof   *valueProof
+	reverse *valueProof
 }
 
 func (c countProofs) recordUses(funcs []*ir.Func) {
@@ -72,6 +74,9 @@ func (c countProofs) recordUses(funcs []*ir.Func) {
 					return buf != nil || lengthTuple(fn, as.Rhs) != nil
 				}
 			case *ir.AssignStmt:
+				if as.Y != nil && as.Y.Op() == ir.OLEN {
+					return true
+				}
 				if call, ok := as.Y.(*ir.CallExpr); ok {
 					buf, _ := lengthArgument(call, typecheck.Target, 0)
 					return buf != nil
@@ -116,6 +121,10 @@ func countOperand(n ir.Node) (x *ir.Name, goal valueGoal) {
 		if goal.header == nil || !(goal.header.Type().IsSlice() || goal.header.Type().IsString()) {
 			return
 		}
+		if cursor := beforeCursor(v.Index); cursor != nil {
+			goal.positive = true
+			return cursor, goal
+		}
 		x, _ = v.Index.(*ir.Name)
 		goal.nonnegative, goal.strict = true, true
 	case *ir.SliceExpr:
@@ -130,8 +139,8 @@ func countOperand(n ir.Node) (x *ir.Name, goal valueGoal) {
 		if end == nil {
 			end = v.Low
 		} else if v.Low != nil && !integerLiteral(v.Low, 0) {
-			goal.floor, _ = v.Low.(*ir.Name)
-			if goal.floor == nil || goal.floor.Class != ir.PAUTO || !goal.floor.Type().IsInteger() {
+			goal.endpoint, _ = v.Low.(*ir.Name)
+			if goal.endpoint == nil || goal.endpoint.Class != ir.PAUTO || !goal.endpoint.Type().IsInteger() {
 				return
 			}
 		}
@@ -171,11 +180,18 @@ func (sites *countSites) resolve(r *reachingValues) {
 			continue
 		}
 		goal.header = buf
-		sites.uses = append(sites.uses, countUse{site, buf, r.require(r.need(p, x, goal))})
+		use := countUse{site: site, buf: buf, proof: r.require(r.need(p, x, goal))}
+		// For a[lo:hi], either hi advanced from lo or lo retreated
+		// from hi. Each proof must establish both endpoints by itself.
+		if goal.endpoint != nil && !goal.strict && x.Type() == types.Types[types.TINT] && goal.endpoint.Type() == x.Type() {
+			reverse := valueGoal{header: buf, endpoint: x, descending: true, nonnegative: true}
+			use.reverse = r.require(r.need(p, goal.endpoint, reverse))
+		}
+		sites.uses = append(sites.uses, use)
 	}
 	r.solve()
 	for _, use := range sites.uses {
-		if use.proof.failed {
+		if use.proof.failed && (use.reverse == nil || use.reverse.failed) {
 			continue
 		}
 		switch s := use.site.(type) {
@@ -212,12 +228,49 @@ func cursorStep(stmt ir.Node, x *ir.Name) *ir.Name {
 	return width
 }
 
+// A reverse scan uses cursor-1 both as an index and as the next
+// endpoint. Only an int subtraction of one has this transfer rule.
+func beforeCursor(v ir.Node) *ir.Name {
+	sub, ok := v.(*ir.BinaryExpr)
+	if !ok || sub.Op() != ir.OSUB || sub.Type() != types.Types[types.TINT] || len(sub.Init()) != 0 || !integerLiteral(sub.Y, 1) {
+		return nil
+	}
+	x, _ := sub.X.(*ir.Name)
+	return x
+}
+
 func (g *valueGoal) countSource(n ir.Node, x *ir.Name) (*ir.Name, bool) {
+	if g.positive {
+		// The guard must apply to the value before this subtraction.
+		// A previous iteration cannot establish it for a new value.
+		y := copiedName(n, x)
+		return y, y != nil
+	}
+	v := assignmentValue(n, x)
+	if (g.endpoint == nil || g.descending) && g.offset == nil && !g.progress {
+		from := beforeCursor(v)
+		if as, ok := n.(*ir.AssignOpStmt); ok && as.AsOp == ir.OSUB && as.X == x && x.Type() == types.Types[types.TINT] && integerLiteral(as.Y, 1) {
+			from = x
+		}
+		if from != nil {
+			// 0 < from <= len(header) implies both that subtraction
+			// cannot wrap and that from-1 is a valid index.
+			g.strict, g.nonnegative, g.positive = false, false, true
+			return from, true
+		}
+		if g.descending {
+			y := copiedName(n, x)
+			return y, y != nil
+		}
+		if currentLength(v, g.header) {
+			return nil, !g.strict
+		}
+	}
 	// Recognize a call tuple before considering the temporary holding
 	// its second or subsequent result as a local copy.
 	input, fact := assignedCount(n, x)
 	if input == nil {
-		if g.floor == nil {
+		if g.endpoint == nil {
 			if v := assignmentValue(n, x); v != nil && integerLiteral(v, 0) {
 				return nil, !g.strict && !g.progress
 			}
@@ -226,7 +279,7 @@ func (g *valueGoal) countSource(n ir.Node, x *ir.Name) (*ir.Name, bool) {
 		return name, name != nil
 	}
 	// Only copies and monotone advances preserve a lower endpoint.
-	if g.floor != nil || !g.satisfiedBy(fact) {
+	if g.endpoint != nil || !g.satisfiedBy(fact) {
 		return nil, false
 	}
 	if g.offset == nil {

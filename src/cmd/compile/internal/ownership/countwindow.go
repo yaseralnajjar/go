@@ -235,21 +235,28 @@ func (b countBinding) nonnegative(test *ir.BinaryExpr, yes bool) bool {
 // A branch can discharge the lower bound independently on each path.
 // The upper bound must still reach the same input header. A comparison
 // on a source before a copy can also constrain the copied value.
-func (f *forwardFlow) nonnegativeEdge(from, to *flowPoint, x *ir.Name) bool {
+func (f *forwardFlow) countEdge(from, to *flowPoint, x *ir.Name, positive bool) bool {
 	test, ok := f.predicate[from].(*ir.BinaryExpr)
 	next := f.next[from]
-	return ok && len(next) == 2 && next[0] != next[1] && nonnegativeCount(test, next[0] == to, x)
+	return ok && len(next) == 2 && next[0] != next[1] && countLowerBound(test, next[0] == to, x, positive)
 }
 
 func nonnegativeCount(test *ir.BinaryExpr, yes bool, n *ir.Name) bool {
+	return countLowerBound(test, yes, n, false)
+}
+
+// A strict comparison against zero proves positivity as well as
+// nonnegativity. A closed bound needs a positive constant to do both.
+func countLowerBound(test *ir.BinaryExpr, yes bool, n *ir.Name, positive bool) bool {
 	x, op, k := limitOperands(test)
 	if x != n || k < 0 {
 		return false
 	}
+	closed := !positive || k > 0
 	if yes {
-		return op == ir.OGE || op == ir.OGT || op == ir.OEQ
+		return op == ir.OGT || closed && (op == ir.OGE || op == ir.OEQ)
 	}
-	return op == ir.OLT || op == ir.OLE || op == ir.ONE
+	return op == ir.OLE || closed && (op == ir.OLT || op == ir.ONE)
 }
 
 // Prefixes and suffixes require the same proof. Reconstruct it from

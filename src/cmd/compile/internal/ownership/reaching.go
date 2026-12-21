@@ -198,8 +198,10 @@ type valueGoal struct {
 	length      int64
 	literal     *ir.BasicLit
 	header      *ir.Name
-	floor       *ir.Name // the value must be at least this lower endpoint
+	endpoint    *ir.Name // other endpoint of an ordered window
 	offset      *ir.Name // count measured on header[offset:]
+	descending  bool     // the cursor must not exceed endpoint
+	positive    bool     // a decrement needs a strictly positive operand
 	nonnegative bool
 	strict      bool
 	progress    bool
@@ -232,17 +234,15 @@ type reachingValues struct {
 // A straight-line block can skip the intervening statements. The
 // index must include writes to the backing header as well as x.
 func (r *reachingValues) need(p *flowPoint, x *ir.Name, goal valueGoal) valueNeed {
-	// Reaching the lower endpoint proves ordering. It still needs its
-	// own proof of membership in [0, len(header)].
-	if goal.floor != nil && x == goal.floor {
-		goal.floor = nil
-		goal.nonnegative = true
+	// Reaching the other endpoint proves equality at this point.
+	if x != nil && x == goal.endpoint {
+		goal.joinEndpoints()
 	}
 	if p != r.entry && len(p.pred) == 1 && !writesIndex(r.flow.stmt[p.pred[0]], x, goal.header) && !goal.invalidated(r.flow.stmt[p.pred[0]]) {
 		if r.positions == nil {
 			r.positions = r.flow.indexPositions(r.entry)
 		}
-		p = r.positions.before(p, x, goal.header, goal.floor, goal.offset)
+		p = r.positions.before(p, x, goal.header, goal.endpoint, goal.offset)
 	}
 	return valueNeed{p, x, goal}
 }
@@ -258,7 +258,15 @@ func (r *reachingValues) require(q valueNeed) *valueProof {
 }
 
 func (g valueGoal) invalidated(n ir.Node) bool {
-	return (g.floor != nil || g.offset != nil) && writesIndex(n, g.floor, g.offset)
+	return (g.endpoint != nil || g.offset != nil) && writesIndex(n, g.endpoint, g.offset)
+}
+
+// Equality discharges the ordering requirement. The common value
+// still needs its own proof of membership in [0, len(header)].
+func (g *valueGoal) joinEndpoints() {
+	g.endpoint = nil
+	g.descending = false
+	g.nonnegative = true
 }
 
 func (r *reachingValues) depend(proof *valueProof, at *flowPoint, x *ir.Name, goal valueGoal) bool {
@@ -294,15 +302,24 @@ func (r *reachingValues) solve() {
 		}
 		for _, prev := range p.pred {
 			goal := q.goal
-			if goal.nonnegative && !goal.progress && r.flow.nonnegativeEdge(prev, p, x) {
-				goal.nonnegative = false
+			if (goal.nonnegative || goal.positive) && !goal.progress && r.flow.countEdge(prev, p, x, goal.positive) {
+				goal.nonnegative, goal.positive = false, false
 			}
 			stmt := r.flow.stmt[prev]
+			// A scan may save the other endpoint before moving x.
+			// Both copies must describe the same generation. A tuple
+			// store might change x at the same time.
+			if other := goal.endpoint; other != nil {
+				if as, ok := stmt.(*ir.AssignStmt); ok && as.X == other && as.Y == x &&
+					other.Curfn == r.fn && !r.blocked[other] && !other.Addrtaken() && !other.IsClosureVar() {
+					goal.joinEndpoints()
+				}
+			}
 			if goal.invalidated(stmt) {
 				fail(proof)
 				break
 			}
-			if goal.header != nil && goal.offset == nil && !goal.strict {
+			if goal.header != nil && goal.offset == nil && !goal.descending && !goal.strict && !goal.positive {
 				if width := cursorStep(stmt, x); width != nil {
 					// Before committing the addition, prove both operands against
 					// the same header and the same generation of the cursor.
