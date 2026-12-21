@@ -58,14 +58,20 @@ func (c *checker) sendSlice(n *ir.SendStmt, direct bool) ir.Node {
 	if _, _, ok := c.move(n, p); !ok {
 		return n
 	}
+	pos := n.Pos()
+	call := c.sliceSendCall(n, p, "ownershipSendSlice")
+	recordSliceStorage(call, c.growing[p])
+	drops := append(c.cleanup(pos, frameExit(nil)), ir.NewReturnStmt(pos, nil))
+	return typecheck.Stmt(ir.NewIfStmt(pos, call, drops, nil))
+}
+
+func (c *checker) sliceSendCall(n *ir.SendStmt, p *ir.Name, name string) *ir.CallExpr {
 	elem := p.Type().Elem()
 	storage := c.growing[p]
 	pos := n.Pos()
 	channel := typecheck.ConvNop(n.Chan, types.Types[types.TUNSAFEPTR])
-	fn := typecheck.LookupRuntime("ownershipSendSlice", elem, storage.Type())
-	call := typecheck.Call(pos, fn, ir.Nodes{channel, p, typecheck.NodAddr(storage), ir.NewUintptr(pos, elem.Size())}, false)
-	drops := append(c.cleanup(pos, frameExit(nil)), ir.NewReturnStmt(pos, nil))
-	return typecheck.Stmt(ir.NewIfStmt(pos, call, drops, nil))
+	fn := typecheck.LookupRuntime(name, elem, storage.Type())
+	return typecheck.Call(pos, fn, ir.Nodes{channel, p, typecheck.NodAddr(storage), ir.NewUintptr(pos, elem.Size())}, false).(*ir.CallExpr)
 }
 
 // Install the record and the cancellation result in the same operation.
@@ -80,9 +86,6 @@ func (c *checker) receiveSlice(n ir.Node, recv *ir.UnaryExpr, direct bool) ir.No
 	if !ok || ir.IsBlank(p) || p.Defn != as || p.Addrtaken() || p.IsClosureVar() || c.live[p] != 0 || c.frame[p] != as || !types.Identical(p.Type(), recv.Type()) {
 		reject(n, "slice receive requires a fresh local owner")
 		return n
-	}
-	if c.growing == nil {
-		c.growing = make(map[*ir.Name]*ir.Name)
 	}
 	pos := n.Pos()
 	elem := p.Type().Elem()
@@ -130,8 +133,11 @@ func receiveFlag(arg ir.Node) *ir.Name {
 // supply the base. Track the exact statement that consumes the owner.
 // verifyViews checks all paths from it, including loop backedges.
 func (a *fixedAudit) sliceMessage(call *ir.CallExpr, parent ir.Node, send bool) bool {
+	offer := borrowRuntimeCall(call) == "ownershipOfferSlice"
 	name, nargs := "ownershipReceiveSlice", 5
-	if send {
+	if offer {
+		name, nargs = "ownershipOfferSlice", 4
+	} else if send {
 		name, nargs = "ownershipSendSlice", 4
 	}
 	if !frameScheduler(a.viewCaller) || !plainRuntimeCall(call, name, nargs) {
@@ -144,7 +150,15 @@ func (a *fixedAudit) sliceMessage(call *ir.CallExpr, parent ir.Node, send bool) 
 	t := ch.Type().Elem()
 	var p *ir.Name
 	addr, width := call.Args[1], call.Args[2]
-	if send {
+	if offer {
+		reg, ok := parent.(*ir.CallExpr)
+		p, _ = call.Args[1].(*ir.Name)
+		if !ok || !plainRuntimeCall(reg, "ownershipRegister", 5) || reg.Args[4] != call ||
+			!selectAddress(reg.Args[0], ch) || !ch.Type().ChanDir().CanSend() || !a.defined[p] || a.owners[p].def == nil {
+			return false
+		}
+		addr, width = call.Args[2], call.Args[3]
+	} else if send {
 		guard, ok := parent.(*ir.IfStmt)
 		p, _ = call.Args[1].(*ir.Name)
 		if !ok || guard.Cond != call || !frameShutdown(guard) || !ch.Type().ChanDir().CanSend() ||

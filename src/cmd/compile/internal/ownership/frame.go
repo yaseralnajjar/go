@@ -162,7 +162,9 @@ func frameCall(pkg *ir.Package, p *ir.Name, call *ir.CallExpr) ir.OwnershipFrame
 	}
 }
 
-func recordFrameCall(fn *ir.Func, p *ir.Name, call *ir.CallExpr, guard *ir.IfStmt) {
+// An initially nil slice can become an owner by appending to it.
+// Such a frame needs the complete audit even without an allocating call.
+func recordFrame(fn *ir.Func) map[*ir.CallExpr]ir.OwnershipFrameCall {
 	pkg := typecheck.Target
 	if pkg.OwnershipFrameCalls == nil {
 		pkg.OwnershipFrameCalls = make(map[*ir.Func]map[*ir.CallExpr]ir.OwnershipFrameCall)
@@ -172,7 +174,12 @@ func recordFrameCall(fn *ir.Func, p *ir.Name, call *ir.CallExpr, guard *ir.IfStm
 		calls = make(map[*ir.CallExpr]ir.OwnershipFrameCall)
 		pkg.OwnershipFrameCalls[fn] = calls
 	}
-	fact := frameCall(pkg, p, call)
+	return calls
+}
+
+func recordFrameCall(fn *ir.Func, p *ir.Name, call *ir.CallExpr, guard *ir.IfStmt) {
+	calls := recordFrame(fn)
+	fact := frameCall(typecheck.Target, p, call)
 	fact.SizeGuard = guard
 	calls[call] = fact
 	call.NoInline = true

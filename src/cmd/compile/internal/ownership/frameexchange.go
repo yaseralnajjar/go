@@ -65,7 +65,12 @@ func frameChannel(fn *ir.Func, handle ir.Node) *ir.Name {
 
 func frameDirection(fn *ir.Func, handle, sending ir.Node) bool {
 	ch := frameChannel(fn, handle)
-	if ch == nil || !wordValue(ch.Type().Elem()) || !ir.IsConst(sending, constant.Bool) {
+	return ch != nil && wordValue(ch.Type().Elem()) && frameSelectDirection(fn, handle, sending)
+}
+
+func frameSelectDirection(fn *ir.Func, handle, sending ir.Node) bool {
+	ch := frameChannel(fn, handle)
+	if ch == nil || !ir.IsConst(sending, constant.Bool) {
 		return false
 	}
 	dir := ch.Type().ChanDir()
@@ -177,9 +182,9 @@ func (a *fixedAudit) frameWordCall(call *ir.CallExpr, name string, parent ir.Nod
 		a.exchange = nil
 		return true
 	case "ownershipRegister":
-		// children checks the whole registration list before the
-		// first call. Registration inside an operand cannot qualify.
-		return a.statements[call] == parent && parent != nil
+		// Only the contiguous list checked with its dispatch can
+		// register. The await consumes this permission.
+		return a.exchange != nil && parent != nil && a.statements[a.exchange] == parent && a.statements[call] == parent
 	case "ownershipChanReady", "ownershipChanInfo", "ownershipClose", "ownershipChoose":
 		return frameProbe(a.viewCaller, call, name, parent)
 	}

@@ -14,7 +14,7 @@ import (
 )
 
 // A blocked select parks once for the whole list. Every registration
-// must be contiguous, refer to a word channel and carry a nil pointer.
+// must be contiguous. Only a slice send can publish a descriptor.
 // The await is the only suspension point before the selected exchange.
 func frameWait(fn *ir.Func, parent ir.Node, list ir.Nodes) *ir.AssignListStmt {
 	branch, ok := parent.(*ir.IfStmt)
@@ -29,9 +29,17 @@ func frameWait(fn *ir.Func, parent ir.Node, list ir.Nodes) *ir.AssignListStmt {
 		}
 		call := n.(*ir.CallExpr)
 		args := call.Args
-		if !frameOperation(call) || len(args) != 5 || !frameDirection(fn, args[0], args[2]) || bound(args[1], -1) != int64(i) ||
+		if !frameOperation(call) || len(args) != 5 || !frameSelectDirection(fn, args[0], args[2]) || bound(args[1], -1) != int64(i) ||
 			args[3].Type() != types.Types[types.TUINT64] || !ir.BoolVal(args[2]) && !integerLiteral(args[3], 0) ||
-			!ir.IsNil(args[4]) || args[4].Type() != types.Types[types.TUNSAFEPTR] {
+			args[4].Type() != types.Types[types.TUNSAFEPTR] {
+			return nil
+		}
+		ch := frameChannel(fn, args[0])
+		if fixedSlice(ch.Type().Elem()) && ir.BoolVal(args[2]) {
+			if borrowRuntimeCall(args[4]) != "ownershipOfferSlice" || !integerLiteral(args[3], 0) {
+				return nil
+			}
+		} else if !ir.IsNil(args[4]) {
 			return nil
 		}
 	}
@@ -78,8 +86,70 @@ func frameProbe(fn *ir.Func, call *ir.CallExpr, name string, parent ir.Node) boo
 		return false
 	}
 	if name == "ownershipChanReady" {
-		return frameDirection(fn, args[0], args[1])
+		return frameSelectDirection(fn, args[0], args[1])
 	}
 	ch := frameChannel(fn, args[0])
 	return ch != nil && (name == "ownershipChanInfo" || name == "ownershipClose" && ir.BoolVal(args[1]) == fixedSlice(ch.Type().Elem()) && ch.Type().ChanDir().CanSend())
+}
+
+// The winner can have transferred storage while this frame was parked.
+// Verify the first operation, channel and offered owner of each arm
+// before permitting any user code or cleanup on the resumed path.
+func (a *fixedAudit) frameSelection(registrations ir.Nodes, tag ir.Node, rest ir.Nodes) bool {
+	if len(rest) == 0 {
+		return false
+	}
+	sw, ok := rest[0].(*ir.SwitchStmt)
+	if !ok || sw.Tag != tag || len(sw.Init()) != 0 || len(sw.Compiled) != 0 || len(sw.Cases) != len(registrations) {
+		return false
+	}
+	for i, op := range registrations {
+		// Check even word cases. An earlier duplicate label could
+		// otherwise bypass a selected transfer.
+		arm := sw.Cases[i]
+		last := i == len(registrations)-1
+		if arm.Var != nil || len(arm.Init()) != 0 || len(arm.RTypes) != 0 || last && len(arm.List) != 0 ||
+			!last && (len(arm.List) != 1 || !integerLiteral(arm.List[0], int64(i))) {
+			return false
+		}
+		reg := op.(*ir.CallExpr)
+		ch := frameChannel(a.viewCaller, reg.Args[0])
+		if !fixedSlice(ch.Type().Elem()) {
+			continue
+		}
+		if len(arm.Body) == 0 {
+			return false
+		}
+		if ir.BoolVal(reg.Args[2]) {
+			guard, ok := arm.Body[0].(*ir.IfStmt)
+			if !ok || len(guard.Init()) != 0 || borrowRuntimeCall(guard.Cond) != "ownershipSendSlice" {
+				return false
+			}
+			send := guard.Cond.(*ir.CallExpr)
+			offer := reg.Args[4].(*ir.CallExpr)
+			if len(send.Args) != 4 || len(offer.Args) != 4 || send.Args[1] != offer.Args[1] || !selectAddress(send.Args[0], ch) {
+				return false
+			}
+		} else {
+			as, ok := arm.Body[0].(*ir.AssignStmt)
+			if !ok || borrowRuntimeCall(as.Y) != "ownershipReceiveSlice" {
+				return false
+			}
+			dst, ok := as.X.(*ir.Name)
+			// The declaration and the verified storage reset are
+			// the only operations allowed before a matched receive.
+			if !ok || len(as.Init()) != 2 || as.Init()[1] != a.records[a.storage[dst]] {
+				return false
+			}
+			decl, ok := as.Init()[0].(*ir.Decl)
+			if !ok || decl.X != dst || len(decl.Init()) != 0 {
+				return false
+			}
+			recv := as.Y.(*ir.CallExpr)
+			if len(recv.Args) != 5 || !selectAddress(recv.Args[0], ch) {
+				return false
+			}
+		}
+	}
+	return true
 }

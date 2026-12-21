@@ -69,7 +69,7 @@ func checkFixedConsumers(pkg *ir.Package, optimize bool, report func(ir.Node, st
 				report(fn, "list audit: "+reason)
 				continue
 			}
-			if len(pkg.OwnershipFrameCalls[fn]) == 0 {
+			if pkg.OwnershipFrameCalls[fn] == nil {
 				delete(pkg.OwnershipEarlyDrops, fn)
 			}
 		}
@@ -93,7 +93,7 @@ func checkFixedConsumers(pkg *ir.Package, optimize bool, report func(ir.Node, st
 			report(fn, "frame audit: invalid fresh slice signature")
 			continue
 		}
-		if len(calls) == 0 && !returnsOwnedSlice(fn) && !ir.Any(fn, func(n ir.Node) bool { return borrowRuntimeCall(n) == "ownershipSendSlice" }) {
+		if calls == nil && !returnsOwnedSlice(fn) {
 			for v, b := range pkg.OwnershipLocalBorrows[fn] {
 				if v.Type().IsSlice() && b.View == nil {
 					report(v, "frame audit: missing consumer for local slice view")
@@ -416,19 +416,18 @@ func (a *fixedAudit) children(n ir.Node, lists ...ir.Nodes) bool {
 		return false
 	}
 	for _, list := range lists {
-		var wait *ir.AssignListStmt
+		// A verified adoption consumes the statement after its binding.
 		for i := 0; i < len(list); i++ {
 			stmt := list[i]
-			if borrowRuntimeCall(stmt) == "ownershipRegister" && wait == nil {
-				if i == 0 {
-					wait = frameWait(a.viewCaller, n, list)
-				}
-				if wait == nil {
-					a.fail(stmt, "invalid select registration in allocation frame")
+			if branch, ok := stmt.(*ir.IfStmt); ok && len(branch.Body) != 0 && borrowRuntimeCall(branch.Body[0]) == "ownershipRegister" {
+				wait := frameWait(a.viewCaller, branch, branch.Body)
+				if wait == nil || !a.frameSelection(branch.Body[:len(branch.Body)-2], wait.Lhs[0], list[i+1:]) {
+					a.fail(stmt, "invalid select registration or dispatch in allocation frame")
 					return false
 				}
+				a.exchange = wait
 			}
-			if as, ok := stmt.(*ir.AssignListStmt); ok && (as == wait || i+1 < len(list) && frameExchange(a.viewCaller, as, list[i+1])) {
+			if as, ok := stmt.(*ir.AssignListStmt); ok && i+1 < len(list) && frameExchange(a.viewCaller, as, list[i+1]) {
 				a.exchange = as
 			}
 			if !a.uses(stmt, n) {
@@ -507,14 +506,15 @@ func (a *fixedAudit) uses(n, parent ir.Node) bool {
 		}
 		return true
 	}
-	if name := borrowRuntimeCall(n); len(a.owners) != 0 && name != "" && name != "ownershipFree" && name != "ownershipMakeSlice" {
-		if name == "ownershipSendSlice" || name == "ownershipReceiveSlice" {
-			if !a.sliceMessage(n.(*ir.CallExpr), parent, name == "ownershipSendSlice") {
-				a.fail(n, "invalid channel transfer of slice storage")
-				return false
-			}
-			return true
+	name := borrowRuntimeCall(n)
+	if name == "ownershipSendSlice" || name == "ownershipReceiveSlice" || name == "ownershipOfferSlice" {
+		if len(a.owners) == 0 || !a.sliceMessage(n.(*ir.CallExpr), parent, name == "ownershipSendSlice") {
+			a.fail(n, "invalid channel transfer of slice storage")
+			return false
 		}
+		return true
+	}
+	if len(a.owners) != 0 && name != "" && name != "ownershipFree" && name != "ownershipMakeSlice" {
 		if name == "ownershipAlloc" {
 			// Only the recorded initializer may create storage.
 			// Matching the allocator and byte count alone would

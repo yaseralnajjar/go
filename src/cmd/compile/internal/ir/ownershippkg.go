@@ -93,7 +93,9 @@ type PackageOwnership struct {
 	// for the post-escape audit of mixed allocation frames.
 	OwnershipEarlyDrops map[*Func]map[Node]*Name
 
-	// OwnershipFrameCalls identifies source acquisitions to recheck after escape analysis.
+	// OwnershipFrameCalls identifies frames and their source acquisitions
+	// to recheck after escape analysis. An empty map marks a frame with
+	// owners acquired solely through zero declarations and growth.
 	OwnershipFrameCalls map[*Func]map[*CallExpr]OwnershipFrameCall
 
 	// OwnershipViews freezes checked caller-side slice projections until

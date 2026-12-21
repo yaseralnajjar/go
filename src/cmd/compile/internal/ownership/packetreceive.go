@@ -96,8 +96,15 @@ func (in *packetInput) defines(x *ir.Name) bool {
 	if in.def.Op() != ir.OSELRECV2 {
 		return x.Defn == in.def
 	}
+	return selectDefinition(x, in.def, in.recv) != nil
+}
+
+func selectDefinition(x *ir.Name, comm ir.Node, recv *ir.UnaryExpr) *ir.AssignStmt {
 	as, ok := x.Defn.(*ir.AssignStmt)
-	return ok && as.Def && as.X == x && as.Y == in.recv && recordDecl(as, x) && len(in.def.Init()) == 1 && as.Init()[0] == in.def.Init()[0]
+	if ok && as.Def && as.X == x && as.Y == recv && recordDecl(as, x) && len(comm.Init()) == 1 && as.Init()[0] == comm.Init()[0] {
+		return as
+	}
+	return nil
 }
 
 func (p *packetPlan) receive(fn *ir.Func, ch *ir.Name, def ir.Node, fresh bool, dst ir.Node, in *packetInput) {

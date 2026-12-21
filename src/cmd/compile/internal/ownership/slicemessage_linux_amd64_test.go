@@ -163,7 +163,12 @@ func TestSliceMessageReject(t *testing.T) {
 		{"backedge", "for range n{c<-b}"},
 		{"continue edge", "for i:=range n{if i==0{c<-b;continue};println(len(b))}"},
 		{"break edge", "for {if n>0{c<-b};break};println(len(b))"},
-		{"select arm", "select{case c<-b: default:}"},
+		{"select join", "select{case c<-b: default:};println(len(b))"},
+		{"select winner", "select{case c<-b:println(len(b));case c<-b:}"},
+		{"select alias", "v:=b[:];select{case c<-b:case c<-b:};println(len(v))"},
+		{"select repeat", "select{case c<-b:c<-b;case c<-b:}"},
+		{"select backedge", "for range n{select{case c<-b:case c<-b:}}"},
+		{"spare capacity", "b=b[:2];select{case c<-b:case c<-b:}"},
 		{"reslice", "b=b[1:];c<-b"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

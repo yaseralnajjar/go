@@ -458,6 +458,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 			}
 		}
 		if c.frame != nil {
+			recordFrame(fn)
 			// Complete the frame's set of owners before inferring loans.
 			checkFrameUses(fn, c.frame, c.buffers.inputs)
 		}
@@ -658,7 +659,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 					reject(fn, "string lifetime verification failed: "+problem)
 				}
 			}
-			if len(c.earlyDrops) != 0 && (len(pkg.OwnershipFrameCalls[fn]) != 0 || len(c.listStorage) != 0) && base.Errors() == 0 {
+			if len(c.earlyDrops) != 0 && (pkg.OwnershipFrameCalls[fn] != nil || len(c.listStorage) != 0) && base.Errors() == 0 {
 				if pkg.OwnershipEarlyDrops == nil {
 					pkg.OwnershipEarlyDrops = make(map[*ir.Func]map[ir.Node]*ir.Name)
 				}

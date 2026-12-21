@@ -24,6 +24,9 @@ func (c *checker) auditSelect(sel *ir.SelectStmt, register ir.Nodes, sw *ir.Swit
 		var owner, status *ir.Name
 		var target *ir.IndexExpr
 		send, sending := cc.Comm.(*ir.SendStmt)
+		if _, slice := cc.Comm.(*ir.AssignStmt); slice {
+			continue // frame audit pairs the registration with its lowered receive
+		}
 		if sending {
 			channel = send.Chan
 			owner, _ = send.Value.(*ir.Name)

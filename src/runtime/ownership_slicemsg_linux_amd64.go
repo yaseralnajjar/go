@@ -42,14 +42,13 @@ func ownershipOpenMessage(payload *notInHeap, storage *ownershipSliceStorage) sl
 	return s
 }
 
-// Transfer to the exchange before parking. On an unmatched cancellation
-// the mailbox returns the descriptor. After a match the receiver may
-// already have released it, so the sender never reads the old pointer.
+// A pending offer borrows the backing array. The descriptor itself
+// belongs to the selection until a match moves it to the receiver.
 //
 //go:nosplit
 //go:noinline
 //go:nowritebarrierrec
-func ownershipSendSlice(channel unsafe.Pointer, s slice, storage *ownershipSliceStorage, width uintptr) bool {
+func ownershipOfferSlice(channel unsafe.Pointer, s slice, storage *ownershipSliceStorage, width uintptr) *notInHeap {
 	ownershipCheckSliceChannel(channel, width)
 	if uint(s.len) > uint(s.cap) {
 		ownershipFatal()
@@ -63,15 +62,33 @@ func ownershipSendSlice(channel unsafe.Pointer, s slice, storage *ownershipSlice
 	}
 	msg := (*ownershipSliceMessage)(ownershipAlloc(unsafe.Sizeof(ownershipSliceMessage{})))
 	*msg = ownershipSliceMessage{(*notInHeap)(s.array), s.len, s.cap, storage.bytes}
-	*storage = ownershipSliceStorage{}
-	payload := (*notInHeap)(unsafe.Pointer(msg))
-	var rest *notInHeap
-	var cancelled bool
-	if getg() == &ownershipMainG {
-		rest, cancelled = ownershipExchangePointer(channel, payload, true)
-	} else {
-		rest, cancelled = ownershipWorkerExchangePointer(channel, payload, true)
+	return (*notInHeap)(unsafe.Pointer(msg))
+}
+
+// Transfer to the exchange before parking. On an unmatched cancellation
+// the mailbox returns the descriptor. After a match the receiver may
+// already have released it, so the sender never reads the old pointer.
+//
+//go:nosplit
+//go:noinline
+//go:nowritebarrierrec
+func ownershipSendSlice(channel unsafe.Pointer, s slice, storage *ownershipSliceStorage, width uintptr) bool {
+	var payload *notInHeap
+	if ownershipBatchActive && getg() != &ownershipMainG {
+		payload = ownershipOfferSlice(channel, s, storage, width)
+		if _, _, ok := ownershipTryBuffer(channel, 0, payload, true, true); ok {
+			*storage = ownershipSliceStorage{}
+			return false
+		}
 	}
+	own := ownershipCaller(channel, true)
+	// A registered send already passed its descriptor to the peer.
+	// It may have freed the array before this goroutine resumed.
+	if own.state != ownershipSelectedSend && payload == nil {
+		payload = ownershipOfferSlice(channel, s, storage, width)
+	}
+	*storage = ownershipSliceStorage{}
+	rest, cancelled := ownershipExchangePointerCore(own, payload, true, false)
 	if rest != nil {
 		if !cancelled {
 			ownershipFatal()

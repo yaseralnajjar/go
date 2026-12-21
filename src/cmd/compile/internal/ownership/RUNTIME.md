@@ -893,7 +893,15 @@ can read, grow or forward the slice. A direct receive, comma-ok declaration or
 channel range acquires a fresh owner. [Receive lowering](slicereceive.go)
 makes each iteration a separate scope. Breaking or continuing releases
 the current message. A discarded message is released at the receive.
-Registering a dynamic slice in a select remains unsupported.
+
+A [select](sliceselect_linux_amd64_test.go) can send a named owner or
+receive into a new local, with an optional status. The same owner may
+appear in several cases. Only the winning send consumes it. A default
+case never parks. If a blocking select must wait, each slice send
+borrows its array through a separate 32-byte descriptor. A match moves
+the winning descriptor to the receiver. On resumption or cancellation
+the scheduler frees the losing descriptors. The sender retains their
+arrays unless another case transferred the same owner.
 
 The [runtime](../../../../runtime/ownership_slicemsg_linux_amd64.go) moves
 the array without copying its elements. Each send allocates a 32-byte
@@ -988,9 +996,9 @@ The [histogram worker](testdata/bench/framehist/main.go) acquires a fresh slice 
 
 The [exchange audit](frameexchange.go) distinguishes a closed receive from cancellation. A closed receive continues with the zero value and false status. Cancellation releases the live owners and returns before writing either destination. When both results name one variable, an ordinary receive still commits both stores in order.
 
-The [select audit](framewait.go) checks the contiguous registration list, directions, indices and absence of pointer payloads. Only an empty readiness mask permits a wait. Both paths must deliver the case number to the same temporary. The [frame audit](fixedaudit.go) independently follows the cancellation edge to check each release. [Native traces](worker_slice_linux_amd64_test.go) cover cancellation while waiting and after matching but before resumption. A [hash worker](testdata/compat/selecthash.go) retains its buffers across both receive and send selection.
+The [select audit](framewait.go) checks the contiguous registration list, directions, indices and payloads. A slice offer must name the same channel, owner and storage as its winning send. The audit checks every label and the first transfer in each slice arm before allowing user code to run. Only an empty readiness mask permits a wait. Both paths must deliver the case number to the same temporary. The [frame audit](fixedaudit.go) independently follows the cancellation edge to check each release. [Native traces](worker_slice_linux_amd64_test.go) cover cancellation while waiting and after matching but before resumption. A [hash worker](testdata/compat/selecthash.go) retains its buffers across both receive and send selection.
 
-These checks cover a worker whose channel parameters all carry words. Sending an owned slice has a separate transfer protocol.
+A single selection can combine word channels and [owned slices](#sending-variable-length-slices). The compiler rejects a read through any alias after a possible transfer.
 
 ### Growing a slice in a worker
 

@@ -88,7 +88,10 @@ func (c *checker) selectStmt(sel *ir.SelectStmt) ir.Node {
 				// its sending frame. A losing arm never moves it.
 				var payload ir.Node = ir.NewNilExpr(cc.Pos(), types.Types[types.TUNSAFEPTR])
 				word := value
-				if value != nil && value.Type().IsPtr() {
+				if value != nil && fixedSlice(value.Type()) {
+					payload = c.sliceSendCall(cc.Comm.(*ir.SendStmt), value.(*ir.Name), "ownershipOfferSlice")
+					word = nil
+				} else if value != nil && value.Type().IsPtr() {
 					payload = typecheck.ConvNop(value, types.Types[types.TUNSAFEPTR])
 					word = nil
 				}
@@ -146,8 +149,12 @@ func (c *checker) selectCase(active *ir.CommClause, body *ir.Nodes) (ir.Node, ir
 			return nil, nil, nil
 		}
 		if fixedSlice(channel.Type().Elem()) {
-			reject(comm, "slice send cannot be registered in select")
-			return nil, nil, nil
+			p, ok := comm.Value.(*ir.Name)
+			if !ok || c.frame[p] == nil || c.growing[p] == nil || c.live[p] <= 0 || !types.Identical(channel.Type().Elem(), p.Type()) {
+				reject(comm, "select send requires a live slice owner")
+				return nil, nil, nil
+			}
+			return comm, channel, p
 		}
 		if channel.Type().Elem().IsPtr() {
 			// The slot is stable throughout evaluation. The normal send
@@ -166,6 +173,14 @@ func (c *checker) selectCase(active *ir.CommClause, body *ir.Nodes) (ir.Node, ir
 		comm.Value = saved
 		value = saved
 		transfer = comm
+	case *ir.AssignStmt:
+		recv, ok := comm.Y.(*ir.UnaryExpr)
+		if !ok || recv.Op() != ir.ORECV || !c.shared[recv.X] || !fixedSlice(recv.Type()) {
+			reject(comm, "select requires a shared slice channel")
+			return nil, nil, nil
+		}
+		active.Comm = ir.Copy(comm)
+		return comm, recv.X, nil
 	case *ir.AssignListStmt:
 		if comm.Op() != ir.OSELRECV2 || len(comm.Lhs) != 2 || len(comm.Rhs) != 1 {
 			reject(comm, "select requires a channel receive")

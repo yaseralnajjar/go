@@ -159,7 +159,7 @@ func verifySliceSaves(pkg *ir.Package, fn *ir.Func) bool {
 		case *ir.SelectorExpr:
 			// Frame adoption initializes the two fields separately.
 			// The frame audit checks both stores and their position.
-			if r, ok := x.X.(*ir.Name); ok && owners[r] != nil && len(pkg.OwnershipFrameCalls[fn]) != 0 {
+			if r, ok := x.X.(*ir.Name); ok && owners[r] != nil && pkg.OwnershipFrameCalls[fn] != nil {
 				return false
 			}
 		case *ir.AssignStmt:
@@ -227,7 +227,7 @@ func validSliceSave(pkg *ir.Package, f *forwardFlow, entry *flowPoint, b *sliceS
 		live  bool // the current allocation record has been initialized
 	}
 	def, _ := b.Owner.Defn.(*ir.AssignStmt)
-	frame := len(pkg.OwnershipFrameCalls[b.Owner.Curfn]) != 0
+	frame := pkg.OwnershipFrameCalls[b.Owner.Curfn] != nil
 	seen := make(map[state]bool)
 	work := []state{{at: entry}}
 	for len(work) > 0 {

@@ -27,12 +27,14 @@ func SourcePragmas(fn *ir.Func) ir.PragmaFlag {
 // This proof concerns observable capacity, independently of which loans
 // the lifetime analysis can establish.
 type capacityFlow struct {
-	private []*ir.Name
-	results map[*ir.CallExpr][]*ir.Name
-	calls   []capacityCall
-	sources map[*ir.Name][]*ir.Name
-	uses    map[*ir.Name]capacityUse
-	work    []*ir.Name
+	prefixes []*ir.SliceExpr
+	lengths  lengthWindows
+	private  []*ir.Name
+	results  map[*ir.CallExpr][]*ir.Name
+	calls    []capacityCall
+	sources  map[*ir.Name][]*ir.Name
+	uses     map[*ir.Name]capacityUse
+	work     []*ir.Name
 }
 
 // Record the original operands before lowering replaces declarations
@@ -46,6 +48,11 @@ type capacityCall struct {
 }
 
 func (f *capacityFlow) resolve() {
+	for _, v := range f.prefixes {
+		if !f.lengths.withinLength(v) {
+			f.mark(capacitySource(v.X), capacityUse{observed: true})
+		}
+	}
 	for _, edge := range f.calls {
 		fact := typecheck.Target.OwnershipSummaries[edge.target]
 		dst := f.results[edge.call]
@@ -198,9 +205,17 @@ func (lengths lengthWindows) checkAppendCapacity(fn *ir.Func, privateCap map[*ir
 				if saved == nil && privateCap != nil && savedLength(fn, x) != nil {
 					saved = savedPrefixes(fn)
 				}
-				if v.Op() == ir.OSLICE && (v.Bounded() || resetBase(v) == p || saved[x]) {
+				if v.Op() == ir.OSLICE && (lengths.withinLength(v) || resetBase(v) == p || saved[x]) {
 					prefix[v] = true
 					shortens[p] = true
+				} else if privateCap[p] && selfPrefix(x, p) {
+					// Local extent proofs become available during statement
+					// checking. Require a length proof, not just a capacity
+					// bounds check, before accepting the shortened header.
+					prefix[v] = true
+					shortens[p] = true
+					flow.prefixes = append(flow.prefixes, v)
+					flow.lengths = lengths
 				}
 			}
 		case *ir.ClosureExpr:
@@ -270,14 +285,14 @@ func (lengths lengthWindows) checkAppendCapacity(fn *ir.Func, privateCap map[*ir
 	})
 	flow.checkWindows(fn, windows)
 	// Keep the original declarations even if lowering will remove
-	// them from fn.Dcl. Delay only checks that need a view summary.
+	// them from fn.Dcl. Delay checks that need a view summary or local length proof.
 	if privateCap != nil {
 		for _, p := range fn.Dcl {
 			if privateCap[p] {
 				flow.private = append(flow.private, p)
 			}
 		}
-		if len(flow.calls) != 0 {
+		if len(flow.calls) != 0 || len(flow.prefixes) != 0 {
 			return &flow
 		}
 	}

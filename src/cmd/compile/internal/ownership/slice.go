@@ -109,7 +109,11 @@ func (c *checker) sliceAssign(n *ir.AssignStmt, allowOwner bool) ir.Node {
 		// A guarded endpoint can shorten a live owner. It must fit the
 		// current length even when the backing array has spare capacity.
 		low, high := c.integerBounds(v.High)
-		if c.savedLengths[n] || v.Bounded() && (c.lengthWindows[v] == p || c.frame == nil && c.handlesFault()) || low >= 0 && low <= high && high <= e.length || fromEnd(v.High, p, e.length) {
+		within := low >= 0 && low <= high && high <= e.length || fromEnd(v.High, p, e.length)
+		if within && c.lengthWindows != nil {
+			c.lengthWindows[v] = p
+		}
+		if within || c.savedLengths[n] || v.Bounded() && (c.lengthWindows[v] == p || c.frame == nil && c.handlesFault()) {
 			// The guard checks a dynamic upper bound before updating the
 			// header. The resulting length need not be known statically.
 			c.value(v.High)
@@ -243,7 +247,7 @@ func (c *checker) sliceAssign(n *ir.AssignStmt, allowOwner bool) ir.Node {
 		return n
 	}
 	c.declare(p)
-	if _, grows := c.growing[p]; !grows {
+	if _, grows := c.growing[p]; !grows && c.frame[p] != n {
 		return n
 	}
 
@@ -271,6 +275,9 @@ func recordSliceStorage(call *ir.CallExpr, record *ir.Name) {
 // Layout shared with runtime.ownershipSliceStorage. A nil base means
 // that the compiler supplied the initial backing array, if any.
 func (c *checker) sliceRecord(p *ir.Name) *ir.Name {
+	if c.growing == nil {
+		c.growing = make(map[*ir.Name]*ir.Name)
+	}
 	pos := p.Pos()
 	t := types.NewStruct([]*types.Field{
 		types.NewField(pos, typecheck.Lookup(".base"), types.NewPtr(types.Types[types.TUINT8])),

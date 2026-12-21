@@ -182,12 +182,15 @@ func ownershipAwait() (int, bool) {
 	ownershipSelectPut(id, s)
 	own.state = ownershipSelecting
 	ownershipPark(_Grunnable)
+	if own.state == ownershipCancelled && s.queued {
+		ownershipUnselect(id, s)
+		s.clearOffers()
+		return 0, true
+	}
+	// The peer has removed the winner from the offer list. Retire
+	// the losing descriptors here on the resumed goroutine's stack.
+	s.clearOffers()
 	if own.state == ownershipCancelled {
-		if s.queued {
-			ownershipUnselect(id, s)
-			s.clearOffers()
-			return 0, true
-		}
 		if ownershipChannelAt(own.channel).state.elemBytes == 0 {
 			return 0, true
 		}
@@ -211,6 +214,10 @@ func ownershipAwait() (int, bool) {
 func (s *ownershipSelection) clearOffers() {
 	for s.offered != 0 {
 		i := uint(sys.TrailingZeros64(s.offered)) & ownershipCaseMask
+		if ownershipChannelAt(s.channels[i]).state.elemBytes >= ownershipabi.SliceMessage {
+			// A losing offer never owned the array.
+			ownershipFree(unsafe.Pointer(s.offers[i]), unsafe.Sizeof(ownershipSliceMessage{}))
+		}
 		s.offers[i] = nil
 		s.offered &= s.offered - 1
 	}
@@ -265,6 +272,8 @@ func ownershipSelectPeer(channel uint32, sending, claim bool) (*ownershipMailbox
 				winner := s.winner & ownershipCaseMask
 				if ownershipChannelAt(channel).state.elemBytes != 0 {
 					peer.payload = s.offers[winner]
+					s.offers[winner] = nil
+					s.offered &^= 1 << winner
 					if peer.payload == nil {
 						ownershipFatal()
 					}
@@ -272,7 +281,6 @@ func ownershipSelectPeer(channel uint32, sending, claim bool) (*ownershipMailbox
 					peer.word = s.values[winner]
 				}
 			}
-			s.clearOffers()
 		}
 		return peer, waiter
 	}

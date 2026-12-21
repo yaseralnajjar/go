@@ -20,6 +20,10 @@ type sliceReceives map[*ir.UnaryExpr]*ir.Name
 func (r sliceReceives) statement(fn *ir.Func, stmt ir.Node) ir.Nodes {
 	pos := stmt.Pos()
 	switch n := stmt.(type) {
+	case *ir.SelectStmt:
+		for _, cc := range n.Cases {
+			r.selectReceive(fn, cc)
+		}
 	case *ir.SendStmt:
 		// For a direct channel and a consumed local owner the updated
 		// header is unobservable after the send. Expose it to the same
@@ -106,22 +110,60 @@ func (r sliceReceives) pair(fn *ir.Func, stmt ir.Node) ir.Nodes {
 	if !receiveBindings(as, recv, false) {
 		return nil
 	}
-	dst := as.Lhs[0].(*ir.Name)
-	bind := sliceBinding(fn, recv, dst)
-	if ir.IsBlank(dst) {
+	bindings := r.bindPair(fn, as, recv)
+	if ir.IsBlank(as.Lhs[0]) {
 		// End the temporary lifetime before publishing the status.
-		bind = typecheck.Stmt(ir.NewBlockStmt(stmt.Pos(), ir.Nodes{bind}))
+		bindings[0] = typecheck.Stmt(ir.NewBlockStmt(stmt.Pos(), ir.Nodes{bindings[0]}))
 	}
+	return bindings
+}
+
+func (r sliceReceives) bindPair(fn *ir.Func, as *ir.AssignListStmt, recv *ir.UnaryExpr) ir.Nodes {
+	bind := sliceBinding(fn, recv, as.Lhs[0].(*ir.Name))
 	status := as.Lhs[1].(*ir.Name)
 	if ir.IsBlank(status) {
 		return ir.Nodes{bind}
 	}
-	ready := typecheck.TempAt(stmt.Pos(), fn, types.Types[types.TBOOL])
+	ready := typecheck.TempAt(as.Pos(), fn, types.Types[types.TBOOL])
 	r[recv] = ready
-	set := ir.NewAssignStmt(stmt.Pos(), status, ready)
+	set := ir.NewAssignStmt(as.Pos(), status, ready)
 	if as.Def {
 		set.Def, status.Defn = true, set
-		set.PtrInit().Append(ir.NewDecl(stmt.Pos(), ir.ODCL, status))
+		set.PtrInit().Append(ir.NewDecl(as.Pos(), ir.ODCL, status))
 	}
 	return ir.Nodes{bind, typecheck.Stmt(set)}
+}
+
+// Restore the declaration on the communication itself. The select
+// lowering will move it to the start of the winning switch arm, after
+// readiness is known. No losing arm acquires an allocation.
+func (r sliceReceives) selectReceive(fn *ir.Func, cc *ir.CommClause) {
+	as, ok := cc.Comm.(*ir.AssignListStmt)
+	if !ok || as.Op() != ir.OSELRECV2 || len(as.Lhs) != 2 || len(as.Rhs) != 1 || len(cc.Init()) != 0 {
+		return
+	}
+	recv, ok := as.Rhs[0].(*ir.UnaryExpr)
+	if !ok || recv.Op() != ir.ORECV || recv.X.Op() != ir.ONAME || !fixedSlice(recv.X.Type().Elem()) || len(recv.Init()) != 0 {
+		return
+	}
+	if len(cc.Body) != 0 && typedReceivePair(cc.Body[0], as) == recv {
+		bindings := r.bindPair(fn, cc.Body[0].(*ir.AssignListStmt), recv)
+		cc.Comm = bindings[0]
+		cc.Body = append(bindings[1:], cc.Body[1:]...)
+		return
+	}
+	dst, ok := as.Lhs[0].(*ir.Name)
+	if !ok || !ir.IsBlank(as.Lhs[1]) {
+		return
+	}
+	if ir.IsBlank(dst) {
+		if as.Def || len(as.Init()) != 0 {
+			return
+		}
+		cc.Comm = sliceBinding(fn, recv, nil)
+	} else if as.Def && types.Identical(dst.Type(), recv.X.Type().Elem()) {
+		if decl := selectDefinition(dst, as, recv); decl != nil {
+			cc.Comm = decl
+		}
+	}
 }

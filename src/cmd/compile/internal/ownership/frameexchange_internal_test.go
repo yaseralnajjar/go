@@ -346,3 +346,87 @@ func TestSliceReceiveFlags(t *testing.T) {
 		})
 	}
 }
+
+// A successful wait can have moved the array before the sender wakes.
+// A word case must not intercept that outcome, even in a mixed select.
+func TestFrameSliceSelection(t *testing.T) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	pkg := types.NewPkg("audit.dispatch", "dispatch")
+	word := types.Types[types.TUINT64]
+	elem := types.NewSlice(types.Types[types.TUINT8])
+	ptr := types.Types[types.TUNSAFEPTR]
+	var fields []*types.Field
+	channel := func(name string, elem *types.Type) *ir.Name {
+		ch := ir.NewNameAt(pos, pkg.Lookup(name), types.NewChan(elem, types.Cboth))
+		f := types.NewField(pos, ch.Sym(), ch.Type())
+		f.Nname = ch
+		fields = append(fields, f)
+		return ch
+	}
+	w, a, b := channel("w", word), channel("a", elem), channel("b", elem)
+	fn := ir.NewFunc(pos, pos, pkg.Lookup("worker"), types.NewSignature(nil, fields, nil))
+	for _, ch := range []*ir.Name{w, a, b} {
+		ch.Class, ch.Curfn = ir.PPARAM, fn
+	}
+	handle := func(ch *ir.Name) ir.Node { return ir.NewConvExpr(pos, ir.OCONVNOP, ptr, ch) }
+	call := func(name string, args ...ir.Node) *ir.CallExpr {
+		target := ir.NewFunc(pos, pos, ir.Pkgs.Runtime.Lookup(name), types.NewSignature(nil, nil, nil))
+		return ir.NewCallExpr(pos, ir.OCALLFUNC, target.Nname, args)
+	}
+	tag := ir.NewNameAt(pos, pkg.Lookup("tag"), types.Types[types.TINT])
+	x := ir.NewNameAt(pos, pkg.Lookup("x"), elem)
+	y := ir.NewNameAt(pos, pkg.Lookup("y"), elem)
+	zero := ir.NewZero(pos, word)
+	nilptr := ir.NewNilExpr(pos, ptr)
+	reg := func(ch *ir.Name, i int64, payload ir.Node) ir.Node {
+		return call("ownershipRegister", handle(ch), ir.NewInt(pos, i), ir.NewBool(pos, payload != nilptr), zero, payload)
+	}
+	offer := call("ownershipOfferSlice", handle(a), x, nilptr, zero)
+	regs := ir.Nodes{reg(w, 0, nilptr), reg(a, 1, offer), reg(b, 2, nilptr)}
+	for _, mutation := range []string{"valid", "wrong tag", "shadow", "missing default", "other owner", "other sender", "other receiver", "hidden send", "hidden receive", "before transfer", "missing arm", "compiled"} {
+		t.Run(mutation, func(t *testing.T) {
+			send := call("ownershipSendSlice", handle(a), x, nilptr, zero)
+			recv := call("ownershipReceiveSlice", handle(b), nilptr, zero, nilptr, nilptr)
+			ret := ir.NewReturnStmt(pos, nil)
+			guard := ir.NewIfStmt(pos, send, ir.Nodes{ret}, nil)
+			bind := ir.NewAssignStmt(pos, y, recv)
+			record := ir.NewNameAt(pos, pkg.Lookup("record"), types.NewStruct(nil))
+			reset := ir.NewAssignStmt(pos, record, nil)
+			bind.SetInit(ir.Nodes{ir.NewDecl(pos, ir.ODCL, y), reset})
+			audit := fixedAudit{viewCaller: fn, storage: map[*ir.Name]*ir.Name{y: record}, records: map[*ir.Name]*ir.AssignStmt{record: reset}}
+			sw := ir.NewSwitchStmt(pos, tag, []*ir.CaseClause{
+				ir.NewCaseStmt(pos, ir.Nodes{ir.NewInt(pos, 0)}, ir.Nodes{ret}),
+				ir.NewCaseStmt(pos, ir.Nodes{ir.NewInt(pos, 1)}, ir.Nodes{guard}),
+				ir.NewCaseStmt(pos, nil, ir.Nodes{bind}),
+			})
+			switch mutation {
+			case "wrong tag":
+				sw.Tag = zero
+			case "shadow":
+				sw.Cases[0].List[0] = ir.NewInt(pos, 1)
+			case "missing default":
+				sw.Cases[2].List = ir.Nodes{ir.NewInt(pos, 2)}
+			case "other owner":
+				send.Args[1] = y
+			case "other sender":
+				send.Args[0] = handle(b)
+			case "other receiver":
+				recv.Args[0] = handle(a)
+			case "hidden send":
+				guard.SetInit(ir.Nodes{ret})
+			case "hidden receive":
+				bind.SetInit(ir.Nodes{ret})
+			case "before transfer":
+				sw.Cases[1].Body = ir.Nodes{ret, guard}
+			case "missing arm":
+				sw.Cases = sw.Cases[:2]
+			case "compiled":
+				sw.Compiled = ir.Nodes{ret}
+			}
+			if got := audit.frameSelection(regs, tag, ir.Nodes{sw}); got != (mutation == "valid") {
+				t.Fatalf("frameSelection = %v", got)
+			}
+		})
+	}
+}
