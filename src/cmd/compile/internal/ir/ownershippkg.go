@@ -242,6 +242,7 @@ type OwnershipSummary struct {
 	FrozenRow                     bool   // private lookup returning a row or nil
 	Unwinds                       bool   // propagates failure, via nil for a fresh pointer
 	ElementsOnly                  bool   // slice inputs expose only elements and length
+	ReceiverElementsOnly          bool   // the buffer in the receiver does not expose spare capacity
 	AppendWriter                  bool   // writes the suffix into caller scratch and returns its length
 	Schedules                     bool   // every normal return passes through the scheduler in a worker executable
 	ErrorResult                   bool   // static error text and identity tag

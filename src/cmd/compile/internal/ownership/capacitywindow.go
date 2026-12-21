@@ -99,6 +99,10 @@ func (w *capacityWindows) borrow(checked capacityProofs, p *ir.Name, v *ir.Slice
 		if !checked.forwards(use, v) {
 			return false
 		}
+	case *ir.BinaryExpr:
+		if use.Op() != ir.OCOPY || use.X != v && use.Y != v {
+			return false
+		}
 	case *ir.UnaryExpr:
 		if use.Op() != ir.OLEN && use.Op() != ir.OCLEAR || use.X != v {
 			return false

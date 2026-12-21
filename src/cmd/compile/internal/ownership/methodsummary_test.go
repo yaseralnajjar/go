@@ -531,3 +531,46 @@ func TestMarkerDirectory(t *testing.T) {
 		t.Fatal("marker summary bound to wrong declaration")
 	}
 }
+
+// A checked receiver can have a buffer as well as an explicit slice
+// argument. Their capacity effects travel independently in the archive.
+func TestBufferMethodDirectory(t *testing.T) {
+	initReleaseTestTypes()
+	prev := typecheck.Target
+	defer func() { typecheck.Target = prev }()
+	pos := src.NoXPos
+	p := types.NewPkg("buffer.test", "buffer")
+	buf := types.NewSlice(types.Types[types.TUINT8])
+	typ := types.NewNamed(ir.NewDeclNameAt(pos, ir.OTYPE, p.Lookup("Reader")))
+	typ.SetUnderlying(types.NewStruct([]*types.Field{types.NewField(pos, p.Lookup("src"), buf)}))
+	recv := types.NewField(pos, p.Lookup("r"), types.NewPtr(typ))
+	arg := types.NewField(pos, p.Lookup("dst"), buf)
+	sig := types.NewSignature(recv, []*types.Field{arg}, []*types.Field{types.NewField(pos, nil, types.Types[types.TINT]), types.NewField(pos, nil, types.ErrorType)})
+	fn := ir.NewFunc(pos, pos, p.Lookup("Reader.Read"), sig)
+	m := types.NewField(pos, p.Lookup("Read"), sig)
+	m.Nname = fn.Nname
+	methods := []*types.Field{m}
+	for _, receiver := range []bool{false, true} {
+		for _, argument := range []bool{false, true} {
+			typecheck.Target = ir.NewPackage(true)
+			saveSummary(typecheck.Target, fn, ir.OwnershipSummary{ErrorResult: true, ReceiverElementsOnly: receiver, ElementsOnly: argument, ReadOnly: []byte{0}, ReceiverFields: []byte{1}})
+			var out bytes.Buffer
+			WriteMethodSummaries(&out, methods)
+			typecheck.Target = ir.NewPackage(true)
+			if err := ReadMethodSummaries(strings.NewReader(out.String()), methods); err != nil {
+				t.Fatal(err)
+			}
+			got := typecheck.Target.OwnershipSummaries[fn]
+			if got.ElementsOnly != argument || got.ReceiverElementsOnly != receiver {
+				t.Fatalf("receiver %t, argument %t: %+v", receiver, argument, got)
+			}
+			// The two bitmaps follow the receiver capacity byte.
+			data := out.Bytes()
+			data[len(data)-3] = 2
+			typecheck.Target = ir.NewPackage(true)
+			if err := ReadMethodSummaries(strings.NewReader(string(data)), methods); err == nil || len(typecheck.Target.OwnershipSummaries) != 0 {
+				t.Fatalf("accepted corrupt buffer flag in %x", data)
+			}
+		}
+	}
+}

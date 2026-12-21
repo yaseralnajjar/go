@@ -186,6 +186,9 @@ func (lengths lengthWindows) checkAppendCapacity(fn *ir.Func, privateCap map[*ir
 			}
 		case *ir.AssignStmt:
 			flow.assign(x.X, x.Y)
+			if record, _, src := bufferBinding(x); src != nil {
+				flow.link(record, src)
+			}
 			// A proved self-truncation observes length alone. It may
 			// leave even a previously nonempty slice empty on reentry.
 			if p := prefixTarget(x); p != nil && !x.Def {
@@ -241,6 +244,9 @@ func (lengths lengthWindows) checkAppendCapacity(fn *ir.Func, privateCap map[*ir
 				projects := !clone && !ownedSliceCall(x) && target != nil && (viewOutput(target) != nil || errorViewType(target.Type(), false) != nil)
 				for i, arg := range x.Args {
 					if !arg.Type().IsSlice() {
+						if p, ok := arg.(*ir.Name); ok && bufferRecord(p.Type()) {
+							flow.mark(p, capacityUse{observed: !checked.elementsOnly(target, i), borrower: call})
+						}
 						continue
 					}
 					src := capacitySource(arg)
@@ -419,16 +425,32 @@ func (checked capacityProofs) elementsOnly(fn *ir.Func, i int) bool {
 		return true
 	}
 	if len(fn.Body) == 0 || descriptorOperation(fn) {
-		return typecheck.Target.OwnershipSummaries[fn].ElementsOnly && fn.Type().RecvParams()[i].Type.IsSlice()
+		fact := typecheck.Target.OwnershipSummaries[fn]
+		if i == 0 && fn.Type().Recv() != nil && bufferRecord(fn.Type().Recv().Type) {
+			return fact.ReceiverElementsOnly
+		}
+		return fact.ElementsOnly && fn.Type().RecvParams()[i].Type.IsSlice()
 	}
 	p, ok := fn.Type().RecvParams()[i].Nname.(*ir.Name)
-	if !ok || p == nil || p.Curfn != fn || p.Addrtaken() || !view(p.Type()) && !stringList(p.Type()) {
+	if !ok || p == nil || p.Curfn != fn || p.Addrtaken() || !view(p.Type()) && !stringList(p.Type()) && !bufferRecord(p.Type()) {
 		return false
 	}
 	if yes, seen := checked.memo[p]; seen {
 		return yes
 	}
 	checked.memo[p] = false // cycles cannot prove their own preconditions
+	if bufferRecord(p.Type()) {
+		checked.memo[p] = checked.bufferElements(fn, p)
+	} else {
+		checked.memo[p] = checked.sliceElements(fn, p, nil)
+	}
+	return checked.memo[p]
+}
+
+// The header is either a parameter or the unique projection of a
+// borrowed record. Check this header in isolation so an unrelated
+// argument can still observe its own capacity.
+func (checked capacityProofs) sliceElements(fn *ir.Func, p *ir.Name, projection *ir.AssignStmt) bool {
 	var windows capacityWindows
 	var observes func(ir.Node, ir.Node) bool
 	observes = func(n, parent ir.Node) bool {
@@ -440,7 +462,12 @@ func (checked capacityProofs) elementsOnly(fn *ir.Func, i int) bool {
 				return observes(child, n)
 			}
 			switch n := n.(type) {
+			case *ir.Decl:
+				return projection == nil || n.X != p
 			case *ir.AssignStmt:
+				if n == projection {
+					return false
+				}
 				return n.X != p || advanceStep(n, p) == 0 && !clampCapacity(n, p)
 			case *ir.SliceExpr:
 				return n.X != p || !windows.borrow(checked, p, n, parent)
@@ -470,10 +497,38 @@ func (checked capacityProofs) elementsOnly(fn *ir.Func, i int) bool {
 			// A projection may carry spare capacity back into this body.
 			// When no header can leave in a result, checking every slice
 			// use, including uses of those projections, also suffices.
-			checked.memo[p] = scalarResults(fn.Type()) && checked.lengths.visibleOnly(fn, checked, typecheck.Target)
-			return checked.memo[p]
+			return scalarResults(fn.Type()) && checked.lengths.visibleOnly(fn, checked, typecheck.Target)
 		}
 	}
-	checked.memo[p] = windows.valid(fn, p)
-	return checked.memo[p]
+	return windows.valid(fn, p)
+}
+
+// The receiver and an explicit slice argument are separate loans.
+// Follow forwarding calls until a method projects the buffer. At
+// that point its local copies must only access visible elements and
+// no slice header may leave the method.
+func (checked capacityProofs) bufferElements(fn *ir.Func, p *ir.Name) bool {
+	var w nodeWalk
+	w.visit = func(n ir.Node) bool {
+		if n != p {
+			return n.Op() == ir.OCLOSURE || w.children(n)
+		}
+		switch parent := w.parent.(type) {
+		case *ir.SelectorExpr:
+			if bufferProjection(parent) != p {
+				return parent.Op() != ir.ODOTPTR || !scalar(parent.Type())
+			}
+			as, ok := w.grand.(*ir.AssignStmt)
+			if !ok || !as.Def || as.Y != parent {
+				return true
+			}
+			x, ok := as.X.(*ir.Name)
+			return !ok || x.Defn != as || x.Class != ir.PAUTO || x.Curfn != fn || x.Addrtaken() ||
+				x.IsClosureVar() || ir.Reassigned(x) || !checked.sliceElements(fn, x, as)
+		case *ir.CallExpr:
+			return !checked.forwards(parent, p)
+		}
+		return true
+	}
+	return !w.visit(fn)
 }

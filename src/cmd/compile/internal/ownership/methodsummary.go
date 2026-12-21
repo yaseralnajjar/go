@@ -61,6 +61,7 @@ func WriteMethodSummaries(w *bytes.Buffer, methods []*types.Field) {
 		} else if !ok || fact.ErrorResult != errorSignature(m.Type) || (fact.FiniteRead || fact.ProgressRead) && !fact.BoundedRead || fact.BoundedRead && !readCountSignature(m.Type) ||
 			fact.CountAllLengths && (!countSignature(m.Type) || !fact.BoundedRead && !m.Type.Param(0).Type.IsString()) ||
 			fact.ElementsOnly && !sliceReceiverOnly(fn) && !(fact.ErrorResult && errorBufferMethod(m.Type)) ||
+			fact.ReceiverElementsOnly && !bufferRecord(fn.Type().Recv().Type) ||
 			fact.Unwinds || fact.Result != 0 || fact.MinLength != 0 && !validPrefix(fn, fact) || len(fact.ReadOnly) != (count+7)/8 ||
 			len(fact.ReceiverFields) != (receiverFieldCount(fn)+7)/8 {
 			base.ErrorfAt(fn.Pos(), 0, "ownership: missing checked method body for %v", fn)
@@ -104,6 +105,13 @@ func WriteMethodSummaries(w *bytes.Buffer, methods []*types.Field) {
 		}
 		if count != 0 && sliceReceiverOnly(fn) {
 			if fact.ElementsOnly {
+				w.WriteByte(1)
+			} else {
+				w.WriteByte(0)
+			}
+		}
+		if count != 0 && bufferRecord(fn.Type().Recv().Type) {
+			if fact.ReceiverElementsOnly {
 				w.WriteByte(1)
 			} else {
 				w.WriteByte(0)
@@ -192,6 +200,13 @@ func ReadMethodSummaries(r *strings.Reader, methods []*types.Field) error {
 				return errors.New("invalid slice receiver capacity flag")
 			}
 			fact.ElementsOnly = b == 1
+		}
+		if bufferRecord(fn.Type().Recv().Type) {
+			b, err := r.ReadByte()
+			if err != nil || b > 1 {
+				return errors.New("invalid receiver buffer capacity flag")
+			}
+			fact.ReceiverElementsOnly = b == 1
 		}
 		bits, err := readBitmap(r, len(params))
 		if err != nil {

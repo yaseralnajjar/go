@@ -184,6 +184,9 @@ func recordSummaries(pkg *ir.Package, checked []*ir.Func, writes map[*ir.Name]bo
 		if fact.ErrorResult && concreteBody(fn) {
 			fact.Schedules = progress.schedules(fn)
 		}
+		if recv := sig.Recv(); recv != nil && bufferRecord(recv.Type) {
+			fact.ReceiverElementsOnly = capacities.elementsOnly(fn, 0)
+		}
 		if sliceReceiverOnly(fn) {
 			fact.ElementsOnly = capacities.elementsOnly(fn, 0)
 		} else if fact.ErrorResult && errorBufferMethod(fn.Type()) {

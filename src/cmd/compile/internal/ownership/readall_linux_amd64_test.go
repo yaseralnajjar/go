@@ -131,3 +131,87 @@ func TestReplaceCommand(t *testing.T) {
 		}
 	}
 }
+
+// The result changes hands twice. Each reader keeps its own input
+// live until the last call through that reader, including across Reset.
+func TestReturnedBufferReaders(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/input.go", `package leaf
+import "io"
+func Generate(n int)[]byte{
+ var b []byte
+ for i:=range n{b=append(b,byte(i))}
+ return b
+}
+func Collect(r io.Reader)([]byte,error){return io.ReadAll(r)}
+`)
+	write(t, dir, "main.go", `package main
+import ("bytes";"example.org/check/leaf")
+func test(n int)bool{
+ a:=leaf.Generate(n)
+ r:=bytes.NewReader(a)
+ b,e:=leaf.Collect(r)
+ if e!=nil||len(b)!=n||r.Len()!=0{return false}
+ clear(a)
+ r.Reset(b)
+ if r.Size()!=int64(n){return false}
+ c,f:=leaf.Collect(r)
+ clear(b)
+ if f!=nil||len(c)!=n||c==nil{return false}
+ for i,v:=range c{if v!=byte(i){return false}}
+ return true
+}
+func main(){
+ for range 3{
+   if !test(0)||!test(1)||!test(8193)||!test(131073){return}
+ }
+ println("pass")
+}`)
+	checkLedgerProfiles(t, dir, func(input io.Reader) error {
+		stats, err := readLedger(input, "pass\n", func(generation, uint64) {})
+		if err == nil && (stats.acquired == 0 || stats.acquired != stats.released || stats.peakObjects > 7) {
+			t.Errorf("reader lifetimes: %+v", stats)
+		}
+		return err
+	})
+}
+
+func TestReceiverCapacity(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/reader.go", `package leaf
+import "io"
+type Reader struct { src []byte }
+func New(p []byte)*Reader{return &Reader{src:p}}
+func(r *Reader) Capacity()int{b:=r.src;return cap(b)}
+func(r *Reader) SizeWith(p []byte)(int,error){b:=r.src;return len(b)+cap(p),io.EOF}
+func(r *Reader) Read(p []byte)(int,error){
+ b:=r.src
+ if cap(b)>len(b){return 0,io.ErrClosedPipe}
+ return 0,io.EOF
+}
+func Produce(n int)[]byte{
+ var b []byte
+ for range n {b=append(b,1)}
+ return b
+}
+`)
+	const prefix = `package main
+import ("io";"example.org/check/leaf")
+func main(){
+ a:=leaf.Produce(5)
+ b:=make([]byte,2,10)
+ s:=leaf.New(b)
+ `
+	write(t, dir, "main.go", prefix+`r:=leaf.New(a);dst:=make([]byte,1,10);n,e:=r.SizeWith(dst);println(n,e==io.EOF,s.Capacity())}`)
+	checkProfiles(t, dir, "15 true 10\n")
+	for _, tc := range []struct{ name, body string }{
+		{"receiver", `r:=leaf.New(a);println(r.Capacity(),s.Capacity(),io.EOF!=nil)`},
+		{"explicit argument", `n,e:=s.SizeWith(a);println(n,e==io.EOF)`},
+		{"forwarded receiver", `r:=leaf.New(a);v,e:=io.ReadAll(r);println(len(v),e==nil,s.Capacity())`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			write(t, dir, "main.go", prefix+tc.body+"}")
+			rejectProfilesWith(t, dir, "cannot observe a capacity")
+		})
+	}
+}

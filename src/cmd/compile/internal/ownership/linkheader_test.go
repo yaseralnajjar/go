@@ -82,7 +82,9 @@ func TestOwnershipLinkHeader(t *testing.T) {
 	oldSlices := []byte(strings.TrimSuffix(objabi.HeaderString(), "\n") + " ownership-v159\n")
 	// Version 160 cannot convey a fresh leading result beside an error.
 	oldTuples := []byte(strings.TrimSuffix(objabi.HeaderString(), "\n") + " ownership-v160\n")
-	for _, stale := range [][]byte{oldTuples, oldSlices, oldGlobals, oldMapEffects, oldHeader, singleChannel, fixedStack, staticStrings, oldSpawn, staticStack, oldStrings, borrowedKeys, singleProbe, priorToolchain} {
+	// Version 161 cannot distinguish receiver and argument capacities.
+	oldReceivers := []byte(strings.TrimSuffix(objabi.HeaderString(), "\n") + " ownership-v161\n")
+	for _, stale := range [][]byte{oldReceivers, oldTuples, oldSlices, oldGlobals, oldMapEffects, oldHeader, singleChannel, fixedStack, staticStrings, oldSpawn, staticStack, oldStrings, borrowedKeys, singleProbe, priorToolchain} {
 		write(t, dir, "stale.a", string(bytes.Replace(machine, header, stale, 1)))
 		for _, flags := range [][]string{nil, {"-f"}} {
 			args := append([]string{"tool", "link", "-importcfg", "cfg", "-o", "stale"}, flags...)

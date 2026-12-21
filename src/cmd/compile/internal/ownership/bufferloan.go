@@ -47,28 +47,16 @@ func nilBuffer(n ir.Node) bool {
 	return n.Op() == ir.ONIL && len(n.Init()) == 0 && view(n.Type())
 }
 
-// A call borrows the original header. Parameters and stack arrays stay
-// live for the duration of the borrow. For an owned allocation the frame
-// verifier must also find the binding and its exact release.
+// Expand constructors before the calling convention is known. The
+// input must be a stable local name. bind checks its storage class
+// once the frame has been built, including imported tuple results.
 func bufferSource(fn *ir.Func, n ir.Node) *ir.Name {
 	x, ok := n.(*ir.Name)
 	if !ok || x.Curfn != fn || x.AutoTemp() || !view(x.Type()) || !scalar(x.Type().Elem()) ||
-		!borrowedSliceParam(x) && stackSliceDef(x) == nil && !ownedBufferSource(x) {
+		x.Class != ir.PAUTO && x.Class != ir.PPARAM || x.Addrtaken() || x.IsClosureVar() || ir.Reassigned(x) {
 		return nil
 	}
 	return x
-}
-
-func ownedBufferSource(x *ir.Name) bool {
-	if x.Class != ir.PAUTO || x.Addrtaken() || x.IsClosureVar() || ir.Reassigned(x) {
-		return false
-	}
-	as, ok := x.Defn.(*ir.AssignStmt)
-	if !ok || !as.Def || as.X != x {
-		return false
-	}
-	m, ok := as.Y.(*ir.MakeExpr)
-	return ok && m.Op() == ir.OMAKESLICE && ownedMake(m)
 }
 
 // Match the exact source slot again after the allocator has been
@@ -105,6 +93,9 @@ func (b *bufferLoans) bind(x *ir.Name, frame frameDefs) bool {
 	}
 	v, k, src := bufferBinding(as)
 	if v != x || bufferSource(x.Curfn, src) == nil || ir.Reassigned(x) {
+		return false
+	}
+	if frame[src] == nil && !borrowedSliceParam(src) && stackSliceDef(src) == nil {
 		return false
 	}
 	if b.plans == nil {
@@ -168,19 +159,19 @@ func (b *bufferLoans) sourceUses(fn *ir.Func, lowered bool) bool {
 				return p.X != x
 			case *ir.AssignStmt:
 				return p != x.Defn || p.X != x
+			case *ir.AssignListStmt:
+				return p != x.Defn || b.owned[x] != x || ownedSliceTuple(p) == nil || p.Lhs[0] != x
 			case *ir.StructKeyExpr:
 				return b.inputs[p] != x
 			case *ir.UnaryExpr:
 				if lowered && p.Op() == ir.OSPTR {
-					// A sized allocation records its base for cleanup. The
+					// An acquired array records its base for cleanup. The
 					// frame audit checks the complete store, including its
 					// destination, capacity guard and element width.
-					as, ok := x.Defn.(*ir.AssignStmt)
-					if !ok || as.X != x || p.X != x || len(p.Init()) != 0 {
-						return true
-					}
-					call, ok := as.Y.(*ir.CallExpr)
-					return !ok || typecheck.Target.OwnershipSliceMakes[call] == nil || typecheck.Target.OwnershipAppends[call] == nil
+					dst, rhs := frameBinding(x.Defn)
+					call, ok := rhs.(*ir.CallExpr)
+					return !ok || dst != x || b.owned[x] != x || p.X != x || len(p.Init()) != 0 ||
+						typecheck.Target.OwnershipAppends[call] == nil
 				}
 				return p.Op() != ir.OLEN && p.Op() != ir.OCAP && p.Op() != ir.OCLEAR
 			case *ir.RangeStmt:
