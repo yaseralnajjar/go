@@ -99,7 +99,7 @@ func methodTemplateSignature(fn *ir.Func) bool {
 // StandaloneMethodTemplate reports whether a caller can validate a
 // method body without information from the final executable.
 func StandaloneMethodTemplate(fn *ir.Func) bool {
-	return fn != nil && (builderMethod(fn) || scalarStringMethod(fn) || resetMethod(fn))
+	return fn != nil && (builderMethod(fn) || scalarStringMethod(fn) || resetMethod(fn) || recordAccessMethod(fn))
 }
 
 // MethodTemplateBody identifies local methods whose calls need a
@@ -107,6 +107,9 @@ func StandaloneMethodTemplate(fn *ir.Func) bool {
 func MethodTemplateBody(fn *ir.Func) bool {
 	if builderMethod(fn) {
 		return builderOperation(fn) != ir.OXXX
+	}
+	if recordAccessMethod(fn) && recordAccessBody(fn) {
+		return true
 	}
 	if resetMethod(fn) {
 		return resetBody(fn) != nil

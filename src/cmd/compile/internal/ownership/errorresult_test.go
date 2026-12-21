@@ -43,7 +43,9 @@ func main(){
  }
  _,bad:=read(-1)
  if bad==nil{return}
- if bad.Error()=="negative"&&calls==14{println("ok")}
+ saved:=bad
+ bad=nil
+ if saved!=nil&&saved.Error()=="negative"&&calls==14{println("ok")}
 }`)
 	checkProfiles(t, dir, "ok\n")
 }
@@ -67,13 +69,13 @@ func TestPrivateErrorReject(t *testing.T) {
 		{"wrong error", "func main(){_,e:=read(-1);_,f:=read(1);if e!=nil{println(f.Error())}}"},
 		{"reassigned", "func main(){_,e:=read(1);if e!=nil{e=nil;println(e.Error())}}"},
 		{"escape", "func main(){_,e:=read(1);p:=&e;_=p}"},
-		{"copy", "func main(){_,e:=read(1);f:=e;_=f}"},
+		{"unguarded copy", "func main(){_,e:=read(1);f:=e;println(f.Error())}"},
 		{"defer", "func main(){_,e:=read(-1);if e!=nil{defer e.Error()}}"},
 		{"capture", "func main(){_,e:=read(1);f:=func()bool{return e!=nil};_=f()}"},
 		{"indirect", "func main(){f:=read;_,e:=f(1);_=e}"},
 		{"exported generic", "func Escape[T any](x T)error{return validate(3)};func main(){}"},
 		{"discard through variable", "func main(){f:=read;fp:=&f;(*fp)(1)}"},
-		{"forward alias", "func wrap()(int,error){n,e:=read(1);f:=e;return n,f};func main(){_,e:=wrap();_=e}"},
+		{"forward stale guard", "func wrap()(int,error){n,e:=read(1);f:=e;return n,f};func main(){_,e:=wrap();if e!=nil{e=nil;println(e.Error())}}"},
 		{"dynamic", "func wrap(s string)error{return errors.New(s)};func main(){e:=wrap(\"test\");_=e}"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -135,7 +137,9 @@ func main(){
 	id,err:=leaf.Parse("abcdefghijklmnop")
 	if err!=nil || id[0]!='a' || id[15]!='p'{return}
 	bad,e:=leaf.Parse("short")
-	if e==nil || e.Error()!="length" || bad!=(leaf.ID{}){return}
+	saved:=e
+ e=nil
+ if saved==nil || saved.Error()!="length" || bad!=(leaf.ID{}){return}
 	if v:=leaf.Validate(-1);v==nil || v.Error()!=""{return}
 	if ok:=leaf.Validate(0);ok!=nil{return}
 	a,b:=2,-1
@@ -157,6 +161,6 @@ func TestRejectImportedErrorResult(t *testing.T) {
 		{"indirect", "f:=leaf.Validate;fp:=&f;e:=(*fp)(0);if e!=nil{return}"},
 		{"defer", "defer leaf.Validate(-1)"},
 		{"overlap", "a:=1;_,e:=leaf.Change(&a,&a);if e!=nil{return}"},
-		{"copy", "id,e:=leaf.Parse(\"\");_=id;f:=e;_=f"},
+		{"copied address", "id,e:=leaf.Parse(\"\");_=id;f:=e;_=&f"},
 	})
 }

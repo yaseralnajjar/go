@@ -35,6 +35,10 @@ const (
 	methodAllLengths   = 1
 )
 
+// A zero-argument method already has arity one including its receiver.
+// Reserve a distinct marker for a body that must be checked at each use.
+const recordAccessTemplate = ^uint64(0)
+
 // WriteMethodSummaries binds every supported method to the checked
 // body. A zero arity is reserved for an omitted declaration. Every
 // callable method has at least one argument, the receiver. For a
@@ -46,7 +50,7 @@ func WriteMethodSummaries(w *bytes.Buffer, methods []*types.Field) {
 	var tmp [binary.MaxVarintLen64]byte
 	for _, m := range methods {
 		fn := m.Nname.(*ir.Name).Func
-		template := methodTemplateSignature(fn) || typecheck.Target.OwnershipTemplates[fn] && resetMethod(fn)
+		template := methodTemplateSignature(fn) || typecheck.Target.OwnershipTemplates[fn] && (resetMethod(fn) || recordAccessMethod(fn))
 		if !template && !supportedMethod(fn) {
 			continue
 		}
@@ -75,7 +79,11 @@ func WriteMethodSummaries(w *bytes.Buffer, methods []*types.Field) {
 		}
 		w.Write(binary.AppendUvarint(tmp[:0], uint64(len(m.Sym.Name))))
 		w.WriteString(m.Sym.Name)
-		w.Write(binary.AppendUvarint(tmp[:0], uint64(count)))
+		code := uint64(count)
+		if template && count != 0 && recordAccessMethod(fn) {
+			code = recordAccessTemplate
+		}
+		w.Write(binary.AppendUvarint(tmp[:0], code))
 		if template {
 			continue
 		}
@@ -153,6 +161,10 @@ func ReadMethodSummaries(r *strings.Reader, methods []*types.Field) error {
 		count, ok := summaryUint(r)
 		seen = true
 		if ok && count == 0 {
+			continue
+		}
+		if ok && count == recordAccessTemplate && recordAccessMethod(fn) {
+			templates = append(templates, fn)
 			continue
 		}
 		if methodTemplateSignature(fn) || count == 1 && resetMethod(fn) {

@@ -2283,6 +2283,32 @@ For a declaration such as `var ErrDone = errors.New("done")`, the [compiler](sen
 
 A checked local can start with `var err error`, an explicit nil, a package error or a checked call. In `if err == io.EOF`, the true arm proves that `err.Error()` has a receiver. The false arm can still include nil. The same proof applies to [verified comparisons](errorcompare.go) such as `errors.Is(err, io.EOF)`. Comparable, unwrapped messages qualify. The compiler also checks the Linux matches of syscall.Errno against supported package errors. For example, errors.Is(syscall.ENOENT, fs.ErrNotExist) succeeds. Reversing the arguments or using == gives false. User-defined matching and traversal methods remain unsupported.
 
+A [local copy](errorflow.go) such as `saved := err` takes a snapshot of
+the message and identity tag. Clearing `err` leaves the snapshot intact.
+A nil test applies only to the binding it checks. In a [comparison](erroroperand.go)
+such as `done || next() == io.EOF`, the result is bound on the edge
+that evaluates the call.
+
+A private record can use [methods](recordaccess.go) to copy, clear and
+return its error fields. For example, a reader can return its pending
+error and clear the slot in the same method.
+
+```go
+func (r *Reader) takeError() error {
+	err := r.err
+	r.err = nil
+	return err
+}
+```
+
+This applies to direct calls on a local value or a fresh local pointer.
+The method takes no arguments and consists of field assignments,
+snapshots and an optional return. Imported bodies are checked again
+before the caller's record is split into local fields. A method value,
+deferred invocation or retained receiver address cannot use this proof.
+See the [cross-package tests](recordaccess_test.go). Rebuild checked
+archives made before v168.
+
 The [checked io declarations](../../../../io/ownership.go) include the package errors and interface definitions. Each interface use must pass the receiver, argument and result checks. The [method tests](errormethod_test.go) exercise calls like these with a local or imported concrete reader.
 
 ```go

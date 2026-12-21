@@ -204,11 +204,13 @@ func lowerErrorBindings(fn *ir.Func, changed map[*ir.Func]bool, output *ir.Name,
 		n := sig.NumResults()
 		locals[output] = errorBinding{sig.Result(n - 2).Nname.(*ir.Name), sig.Result(n - 1).Nname.(*ir.Name)}
 	}
+	var origins errorOrigins
 	for i, x := range fn.Dcl {
-		call := errorDefinition(x)
+		root := origins.source(x)
+		call := errorDefinition(root)
 		if directErrorCall(call) && changed[errorTarget(call)] {
 			calls[call] = true
-		} else if !staticErrorLocal(x) {
+		} else if !staticErrorLocal(root) {
 			continue
 		}
 		text := fn.NewLocal(x.Pos(), typecheck.LookupNum(".errText", i), types.Types[types.TSTRING])

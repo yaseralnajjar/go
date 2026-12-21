@@ -28,6 +28,7 @@ func errorFunctions(pkg *ir.Package) map[*ir.Func]bool {
 			continue
 		}
 		out := errorOutput(fn)
+		var origins errorOrigins
 		if out != nil && out.Addrtaken() {
 			continue
 		}
@@ -37,7 +38,7 @@ func errorFunctions(pkg *ir.Package) map[*ir.Func]bool {
 			// Every subsequent write to a binding must have a
 			// proven source, including calls on loop backedges.
 			dst, values := errorWrite(v)
-			if dst != nil && dst != out && errorDefinition(dst) == nil && !staticErrorLocal(dst) {
+			if root := origins.source(dst); root != nil && root != out && errorDefinition(root) == nil && !staticErrorLocal(root) {
 				return false
 			}
 			if ret, ok := v.(*ir.ReturnStmt); ok {
@@ -58,10 +59,14 @@ func errorFunctions(pkg *ir.Package) map[*ir.Func]bool {
 			}
 			last := values[len(values)-1]
 			x, _ := last.(*ir.Name)
+			x = origins.source(x)
 			if last == out || staticMessage(last) || staticErrorLocal(x) {
 				return false
 			}
-			call := errorSource(values)
+			call := forwardedCall(values)
+			if call == nil {
+				call = errorDefinition(x)
+			}
 			if !directErrorCall(call) {
 				return true
 			}
@@ -138,17 +143,38 @@ func forwardedCall(values ir.Nodes) *ir.CallExpr {
 	return trailingErrorCall(values)
 }
 
-// For inference alone, follow a local binding back to its definition.
-// The function scan checks later writes separately.
-func errorSource(values ir.Nodes) *ir.CallExpr {
-	if call := forwardedCall(values); call != nil {
-		return call
+// A declaration copies the current error value, including its identity.
+// Follow definitions only to decide whether both slots can use the
+// checked representation. Each subsequent write is checked independently.
+// Never redirect a use to the source, which may have been overwritten.
+type errorOrigins map[*ir.Name]*ir.Name
+
+func (m *errorOrigins) source(x *ir.Name) *ir.Name {
+	var path []*ir.Name
+	for errorLocal(x) {
+		if root, ok := (*m)[x]; ok {
+			x = root
+			break
+		}
+		as, ok := x.Defn.(*ir.AssignStmt)
+		if !ok || !as.Def || as.X != x || !recordDecl(as, x) {
+			break
+		}
+		y, ok := as.Y.(*ir.Name)
+		if !ok || !errorLocal(y) || y.Curfn != x.Curfn {
+			break
+		}
+		if *m == nil {
+			*m = make(errorOrigins)
+		}
+		(*m)[x] = nil // a cycle has no certified source
+		path = append(path, x)
+		x = y
 	}
-	x, ok := values[len(values)-1].(*ir.Name)
-	if !ok {
-		return nil
+	for _, v := range path {
+		(*m)[v] = x
 	}
-	return errorDefinition(x)
+	return x
 }
 
 func errorLocal(x *ir.Name) bool {

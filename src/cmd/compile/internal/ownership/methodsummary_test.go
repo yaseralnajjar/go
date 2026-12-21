@@ -578,3 +578,45 @@ func TestBufferMethodDirectory(t *testing.T) {
 		}
 	}
 }
+
+// A field-access template and a zero-argument callable method have the
+// same Go signature. Only the latter supplies a checked result contract.
+func TestRecordAccessDirectory(t *testing.T) {
+	initReleaseTestTypes()
+	prev := typecheck.Target
+	defer func() { typecheck.Target = prev }()
+	pos := src.NoXPos
+	p := types.NewPkg("access.test", "access")
+	typ := types.NewNamed(ir.NewDeclNameAt(pos, ir.OTYPE, p.Lookup("R")))
+	typ.SetUnderlying(types.NewStruct([]*types.Field{types.NewField(pos, p.Lookup("err"), types.ErrorType)}))
+	types.CalcSize(typ)
+	method := func(name string) *types.Field {
+		recv := types.NewField(pos, p.Lookup("r"), types.NewPtr(typ))
+		sig := types.NewSignature(recv, nil, []*types.Field{types.NewField(pos, nil, types.ErrorType)})
+		fn := ir.NewFunc(pos, pos, p.Lookup("R."+name), sig)
+		m := types.NewField(pos, p.Lookup(name), sig)
+		m.Nname = fn.Nname
+		return m
+	}
+	methods := []*types.Field{method("Take"), method("Other")}
+	take, other := methods[0].Nname.(*ir.Name).Func, methods[1].Nname.(*ir.Name).Func
+	typecheck.Target = ir.NewPackage(true)
+	markTemplate(typecheck.Target, take)
+	saveSummary(typecheck.Target, other, ir.OwnershipSummary{ErrorResult: true, ReadOnly: []byte{0}, ReceiverFields: []byte{1}})
+	var buf bytes.Buffer
+	WriteMethodSummaries(&buf, methods)
+	data := buf.String()
+	for i := range len(data) {
+		typecheck.Target = ir.NewPackage(true)
+		if err := ReadMethodSummaries(strings.NewReader(data[:i]), methods); err == nil || len(typecheck.Target.OwnershipTemplates) != 0 || len(typecheck.Target.OwnershipSummaries) != 0 {
+			t.Fatalf("published incomplete directory at byte %d: %v", i, err)
+		}
+	}
+	typecheck.Target = ir.NewPackage(true)
+	if err := ReadMethodSummaries(strings.NewReader(data), methods); err != nil {
+		t.Fatal(err)
+	}
+	if !typecheck.Target.OwnershipTemplates[take] || typecheck.Target.OwnershipTemplates[other] || typecheck.Target.OwnershipSummaries[take].ErrorResult || !typecheck.Target.OwnershipSummaries[other].ErrorResult {
+		t.Fatal("confused template and callable method")
+	}
+}
