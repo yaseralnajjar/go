@@ -54,6 +54,29 @@ type rangeDeferSite struct {
 	call         ir.Node
 }
 
+// A pointer argument saves the selected address. The underlying
+// storage must exist before this loop starts and survive every backedge.
+// A pointer created inside the loop can still select such a slot. Range
+// variables declared by the loop itself get fresh storage each iteration.
+func (c *checker) rangeDeferBorrow(loop *ir.RangeStmt, stmt *ir.GoDeferStmt, call *ir.CallExpr, arg ir.Node) bool {
+	if !pointer(arg.Type()) || c.late[call] != 0 || !deferredStackArgument(arg, call, stmt) {
+		return false
+	}
+	root := derivedPointer(c.fn, arg, c.localBorrows).Root
+	if root == nil {
+		addr, ok := stackPointerOperand(arg).(*ir.AddrExpr)
+		if !ok || addr.Op() != ir.OADDR || len(addr.Init()) != 0 || addr.Prealloc != nil {
+			return false
+		}
+		b, ok := directStackAddress(c.fn, nil, addr)
+		if !ok {
+			return false
+		}
+		root = b.Root
+	}
+	return c.deferSlots.Has(root) && (!loop.Def || root != loop.Key && root != loop.Value)
+}
+
 func (c *checker) prepareRangeDefers(n *ir.RangeStmt) *rangeDefers {
 	if len(c.loops) != 0 {
 		return nil
@@ -119,11 +142,11 @@ func (c *checker) prepareRangeDefers(n *ir.RangeStmt) *rangeDefers {
 			results = []*types.Field{types.NewField(n.Pos(), nil, types.Types[types.TBOOL])}
 		}
 		for _, a := range call.Args {
-			if literalPrintArg(call, a) {
+			if staticDeferArg(call, a) {
 				continue
 			}
-			if !copyValue(a.Type()) {
-				reject(a, "a deferred call in a loop requires scalar arguments")
+			if !copyValue(a.Type()) && !c.rangeDeferBorrow(n, stmt, call, a) {
+				reject(a, "a deferred call in a loop requires scalar arguments or fixed stack borrows of storage declared outside the loop")
 				return &rangeDefers{} // diagnosed, suppress storage and replay
 			}
 			add(types.NewArray(a.Type(), group.trips))
@@ -144,7 +167,7 @@ func (c *checker) prepareRangeDefers(n *ir.RangeStmt) *rangeDefers {
 	group.frame = typecheck.TempAt(pos, c.fn, frameType)
 	group.frame.SetNonMergeable(true)
 	if frameType.HasPointers() {
-		// A string header must be initialized on every incoming path.
+		// Initialize saved addresses and string headers on every path.
 		// Stack liveness does not model the registration masks.
 		c.deferInit = append(c.deferInit, typecheck.Stmt(ir.NewAssignStmt(pos, group.frame, nil)))
 	} else {
@@ -237,7 +260,7 @@ func (g *rangeDefers) finish(n *ir.RangeStmt, signals unwindPlan) {
 			call.Args = slices.Clone(call.Args)
 			field := site.first + 1
 			for k, arg := range call.Args {
-				if literalPrintArg(call, arg) {
+				if staticDeferArg(call, arg) {
 					continue
 				}
 				call.Args[k] = savedOperand(pos, frame, field, i)

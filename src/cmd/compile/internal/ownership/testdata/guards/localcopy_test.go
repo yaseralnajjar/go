@@ -55,6 +55,7 @@ func checkCells(t *testing.T, typ string, cells []cell) {
 		{"direct", "p := &x%s; q := p; r := q; t := &x%s; u := t; return %s(r, u)"},
 		{"through pointer", "row := &x; p := &row%s; q := p; r := q; t := &row%s; u := t; return %s(r, u)"},
 		{"deferred", "row := &x; defer %[3]s(&row%[1]s, &row%[2]s); return 0"},
+		{"range defer", "row := &x; for range 2 { defer %[3]s(&row%[1]s, &row%[2]s) }; return 0"},
 		{"converted", "type ref *int; row := &x; defer %[3]s((*int)(ref(&row%[1]s)), (*int)(ref(&row%[2]s))); return 0"},
 	} {
 		t.Run(tc.name, func(t *testing.T) { checkCellCalls(t, typ, cells, tc.body) })

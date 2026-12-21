@@ -784,7 +784,8 @@ type checker struct {
 	shared          map[ir.Node]bool // initialized channel locals or worker formals
 	channels        map[*ir.Name]*localChannel
 	channelQueries  map[ir.Node]int64
-	deferFrameBytes int64 // fixed loop-defer storage reserved in this function
+	deferSlots      ir.NameSet // addressable locals declared outside loops
+	deferFrameBytes int64      // fixed loop-defer storage reserved in this function
 	defers          []deferredCall
 	handlers        recoverySites
 	cancellation    cancellationProof

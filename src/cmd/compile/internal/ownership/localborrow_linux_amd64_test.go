@@ -91,3 +91,26 @@ func main(){run(1)}
 	compareOutputs(t, dir, "pass\n")
 	checkUnwindTrace(t, dir, "1 write -1")
 }
+
+func TestRangeDeferStackUnwind(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", relayLibrary)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func step(p *int, i int){
+	*p=*p*10+i
+	if i==2 {panic(2)}
+}
+func main() {
+	page:=leaf.New(4)
+	x:=0
+	p:=&x
+	defer func(){if recover()!=nil && *p==3210 && page[0]==4 {println("pass")}}()
+	for i:=range 6 {
+		if i==4 {panic(1)}
+		defer step(p,i)
+	}
+}`)
+	compareOutputs(t, dir, "pass\n")
+	checkUnwindTrace(t, dir, "1 write -1")
+}

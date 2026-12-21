@@ -717,7 +717,17 @@ func (g *flowGraph) stmt(stmt ir.Node, next *flowPoint, targets flowTargets) *fl
 		}
 		g.edge(p, next)
 		head := g.evaluation(p)
-		g.edge(p, g.list(n.Body, head, targets.enter(n.Label, next, head)))
+		step := p
+		if g.forward != nil && g.forward.indices != nil {
+			// Only a successful step writes the range variables. The
+			// exit edge carries their previous values, including when
+			// the loop executes zero times.
+			step = new(flowPoint)
+			delete(g.forward.stmt, p)
+			g.forward.stmt[step] = n
+			g.edge(p, step)
+		}
+		g.edge(step, g.list(n.Body, head, targets.enter(n.Label, next, head)))
 		// The range expression runs only once, before the first test.
 		init := new(flowPoint)
 		g.record(init, n.X)

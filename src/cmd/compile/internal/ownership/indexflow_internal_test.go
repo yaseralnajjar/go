@@ -298,3 +298,65 @@ func TestArrayIndexEffects(t *testing.T) {
 		})
 	}
 }
+
+// Compare bounds at three different reads of a reused range variable.
+// The implicit assignment happens only on the edge into the body. The
+// exit can see either the initial value or the last explicit assignment.
+func FuzzRangeIndexFlow(f *testing.F) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	pkg := types.NewPkg("ownership.rangeindex", "rangeindex")
+	word := types.Types[types.TINT]
+	array := types.NewArray(word, 3)
+	types.CalcSize(array)
+	sig := types.NewSignature(nil, nil, nil)
+	for kind := range uint8(6) {
+		f.Add(kind, uint8(3), int8(-1), int8(1))
+		f.Add(kind, uint8(4), int8(0), int8(3))
+		f.Add(kind, uint8(0), int8(2), int8(1))
+	}
+	f.Fuzz(func(t *testing.T, kind, count uint8, initial, last int8) {
+		fn := ir.NewFunc(pos, pos, pkg.Lookup("f"), sig)
+		local := func(name string, typ *types.Type) *ir.Name {
+			v := ir.NewNameAt(pos, pkg.Lookup(name), typ)
+			v.Class, v.Curfn = ir.PAUTO, fn
+			return v
+		}
+		i := local("i", word)
+		x := local("x", array)
+		at := func() *ir.IndexExpr {
+			n := ir.NewIndexExpr(pos, x, i)
+			n.SetType(word)
+			return n
+		}
+		assign := func(dst, src ir.Node) *ir.AssignStmt { return ir.NewAssignStmt(pos, dst, src) }
+		init := assign(i, indexInt(int64(initial)))
+		init.Def, i.Defn = true, init
+		head, body, exit := at(), at(), at()
+		stmts := ir.Nodes{assign(head, indexInt(0)), assign(i, indexInt(int64(last))), assign(body, indexInt(1))}
+		var key, value, source ir.Node = i, nil, indexInt(int64(count))
+		keyFits := count > 0 && count <= 3
+		switch kind % 6 {
+		case 1:
+			source, keyFits = x, true
+		case 2:
+			source, keyFits = local("p", types.NewPtr(array)), true
+		case 3:
+			source, keyFits = local("c", types.NewChan(word, types.Cboth)), false
+		case 4:
+			key, value, source, keyFits = nil, i, x, false
+		case 5:
+			value, source, keyFits = i, x, false
+		}
+		loop := ir.NewRangeStmt(pos, key, value, source, stmts, false)
+		fn.Body = ir.Nodes{init, loop, assign(exit, indexInt(2)), assign(i, indexInt(3))}
+		resolveIndexNames(fn)
+		lastFits := last >= 0 && last < 3
+		exitFits := initial >= 0 && initial < 3 && lastFits
+		if head.Bounded() != keyFits || body.Bounded() != lastFits || exit.Bounded() != exitFits ||
+			head.Index != i || body.Index != i || exit.Index != i {
+			t.Fatalf("entry, body, exit bounds = %t, %t, %t, want %t, %t, %t",
+				head.Bounded(), body.Bounded(), exit.Bounded(), keyFits, lastFits, exitFits)
+		}
+	})
+}

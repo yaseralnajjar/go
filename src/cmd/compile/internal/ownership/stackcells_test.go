@@ -37,6 +37,7 @@ func TestStackCells(t *testing.T) {
 		{"saved", "a:=&x[i].a;b:=&x[j].b;*a=40;*b=2;return leaf.Update(a,b)"},
 		{"copied", "p:=&x[i];q:=&x[j];a:=&p.a;b:=&q.b;r:=a;s:=b;*r=40;*s=2;return leaf.Update(r,s)"},
 		{"deferred generic", "p:=&x[i];p.a=42;defer update(&p.a,&p.b);return p.a"},
+		{"deferred loop", "p:=&x[i];p.b=42;for range 2{defer leaf.Read(&p.b)};return p.b"},
 		{"deferred field", "p:=&x[i];p.b=42;defer leaf.Read(&p.b);return p.b"},
 		{"same row", "p:=&x[i];p.a=40;p.b=2;return leaf.Update(&p.a,&p.b)"},
 		{"sibling", "p:=&x[i];a:=&p.a;*a=40;p.b=2;return leaf.Update(a,&p.b)"},
@@ -139,7 +140,7 @@ func TestStackCellsReject(t *testing.T) {
 		{"direct deferred index", "defer leaf.Read(&x[n].a);return 0", "deferred stack borrow requires a proven array index"},
 		{"nested deferred index", "var y [2][2]int;defer leaf.Read(&y[i][m+1]);return 0", "deferred stack borrow requires a proven array index"},
 		{"deferred index", "var y table;p:=&y;k:=n+2;defer leaf.Read(&p.rows[k].tail);return 0", "deferred stack borrow requires a proven array index"},
-		{"deferred loop", "p:=&x[i];for range 2{defer leaf.Read(&p.b)};return 0", "a deferred call in a loop requires scalar arguments"},
+		{"deferred loop", "p:=&x[i];for range 2{defer leaf.Update(&p.b,&x[j].b)};return 0", overlap},
 		{"goroutine", "p:=&x[i];go leaf.Read(&p.b);return 0", "goroutines are unsupported outside direct worker spawns"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

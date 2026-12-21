@@ -141,3 +141,93 @@ func main(){run(70)}`)
 		})
 	}
 }
+
+func TestRangeDeferStackBorrow(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", scalarAccess)
+	write(t, dir, "main.go", `package main
+
+import "example.org/check/leaf"
+
+type pair struct{ a,b int }
+type ref *int
+
+func show(p *int, before int) { println(before,*p) }
+func add[T ~int](p,q *T) { *p+=*q }
+
+func run(stop int) {
+	var x [3]pair
+	p:=&x
+	for i:=range 3 {
+		if i==stop { return }
+		if i==1 { continue }
+		x[i]=pair{i,10}
+		row:=&p[i]
+		var saved ref=&row.a
+		defer show((*int)(saved),row.a)
+		defer add(&p[i].a,&row.b)
+		defer leaf.Add(&x[i].b,1)
+		i=1
+	}
+	x[0].a=31
+}
+
+func reused() {
+	var i int
+	for i=range 3 { defer show(&i,i) }
+	i=8
+}
+
+func main(){
+	run(0)
+	run(2)
+	run(-1)
+	reused()
+}`)
+	checkProfiles(t, dir, "0 11\n2 13\n0 42\n2 8\n1 8\n0 8\n")
+}
+
+func TestRangeDeferStackWorker(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func inc(p *int){ *p++; println(*p) }
+func work(done chan int){
+	defer close(done)
+	x:=1
+	p:=&x
+	for range 3 { defer inc(p) }
+	x=39
+}
+func main(){
+	done:=make(chan int)
+	go work(done)
+	<-done
+}`)
+	checkProfiles(t, dir, "40\n41\n42\n")
+}
+
+func TestRangeDeferStackReject(t *testing.T) {
+	const local = "storage declared outside the loop"
+	for _, tc := range []struct{ name, body, want string }{
+		{"iteration key", "for i:=range 2{defer read(&i)}", local},
+		{"iteration slot", "for i:=range 2{x:=i;defer read(&x)}", local},
+		{"shadow", "x:=1;defer read(&x);for i:=range 2{x:=i;defer read(&x)}", local},
+		{"inner array", "for i:=range 2{var x [2]int;p:=&x;defer read(&p[i])}", local},
+		{"inner field", "for range 2{var x pair;p:=&x;q:=p;defer read(&q.a)}", local},
+		{"inner copy", "for range 2{x:=1;p:=&x;q:=p;defer read(q)}", local},
+		{"outer heap", "x:=new(int);for range 2{defer read(x)}", local},
+		{"generic overlap", "x:=1;p:=&x;for range 2{defer add(p,&x)}", "overlapping exclusive borrows"},
+		{"index overflow", "var x [2]int;for i:=range 3{defer read(&x[i])}", "deferred stack borrow requires a proven array index"},
+		{"frame limit", "x,y:=1,2;for range 64{defer add(&x,&y)}", "loop defer storage exceeds"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+type pair struct{a,b int}
+func read(p *int){println(*p)}
+func add[T ~int](p,q *T){*p+=*q}
+func main(){`+tc.body+`}`)
+			rejectProfilesWith(t, dir, tc.want)
+		})
+	}
+}

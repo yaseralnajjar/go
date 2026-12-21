@@ -23,8 +23,12 @@ func (c *checker) dictionaryArg(call *ir.CallExpr, fn *ir.Func, arg ir.Node) boo
 		return ok && conv.Op() == ir.OCONVNOP && arg == proof.Argument && call.Fun == proof.Target &&
 			proof.Target.Func == fn && proof.Formal != nil && c.dictionaryBase(conv.X, proof.Slot) == proof.Formal
 	}
+	return staticDictionaryAddress(arg)
+}
+
+func staticDictionaryAddress(arg ir.Node) bool {
 	addr, ok := arg.(*ir.AddrExpr)
-	if !ok {
+	if !ok || addr.Op() != ir.OADDR || len(addr.Init()) != 0 || addr.Prealloc != nil {
 		return false
 	}
 	sym, ok := addr.X.(*ir.Name)

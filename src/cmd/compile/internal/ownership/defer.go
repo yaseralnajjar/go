@@ -78,8 +78,14 @@ func (c *checker) deferCall(n *ir.GoDeferStmt) ir.Node {
 				return n
 			}
 		}
+		deferred := group == nil
 		if group != nil {
 			for _, a := range call.Args {
+				// A loop snapshots scalar inputs, but saved pointers
+				// still need the lifetime and bounds checks for defer.
+				if a.Type().IsPtr() && !staticDeferArg(call, a) {
+					deferred = true
+				}
 				if a.Op() == ir.OBYTES2STR {
 					reject(a, "temporary byte string requires an immediate call")
 					return n
@@ -90,7 +96,7 @@ func (c *checker) deferCall(n *ir.GoDeferStmt) ir.Node {
 				}
 			}
 		}
-		c.call(call, group == nil)
+		c.call(call, deferred)
 		if call.Type() != nil && call.Type().IsPtr() && relaySource(call) == nil {
 			reject(call, "discarded owner in deferred call")
 			return n
@@ -105,7 +111,7 @@ func (c *checker) deferCall(n *ir.GoDeferStmt) ir.Node {
 		saved = make(ir.Nodes, 0, len(args))
 		values := make(ir.Nodes, 0, len(args))
 		for i, arg := range args {
-			if literalPrintArg(call, arg) {
+			if staticDeferArg(call, arg) {
 				continue
 			}
 			// Map descriptors and stable pointer bindings have the same
@@ -380,8 +386,15 @@ func deferUpdate(call *ir.CallExpr, pending *ir.Name) ir.Node {
 	return typecheck.Stmt(ir.NewAssignStmt(call.Pos(), pending, update))
 }
 
-// Constants have no evaluation to save. Registration and replay must
-// agree on the position of every dynamic operand, including named types.
-func literalPrintArg(call *ir.CallExpr, arg ir.Node) bool {
-	return (call.Op() == ir.OPRINT || call.Op() == ir.OPRINTLN) && arg.Op() == ir.OLITERAL
+// Print literals and the address of a static dictionary are the same at
+// registration and replay. The checker still validates the hidden argument.
+// Frame layout, argument saving and replay must skip the same operands.
+func staticDeferArg(call *ir.CallExpr, arg ir.Node) bool {
+	switch call.Op() {
+	case ir.OPRINT, ir.OPRINTLN:
+		return arg.Op() == ir.OLITERAL
+	case ir.OCALLFUNC:
+		return call.Args[0] == arg && staticDictionaryAddress(arg)
+	}
+	return false
 }

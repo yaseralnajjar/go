@@ -121,6 +121,16 @@ func (facts *indexIntervals) recordRange(fn *ir.Func, r *ir.RangeStmt, writes *i
 		x.IsClosureVar() || ir.IsBlank(x) || x.Addrtaken() || !x.Type().IsInteger() || writes.Reassigned(x) {
 		return nil
 	}
+	n := facts.rangeLimit(r)
+	if n > 0 && uint64(n-1) <= indexTypeMax(x.Type()) {
+		facts.set(x, interval(0, uint64(n-1)))
+	}
+	return x
+}
+
+// rangeLimit bounds the key produced by a successful iteration.
+// A zero limit carries no information about the key.
+func (facts indexIntervals) rangeLimit(r *ir.RangeStmt) int64 {
 	var n int64
 	switch t := r.X.Type(); {
 	case t.IsArray():
@@ -134,10 +144,7 @@ func (facts *indexIntervals) recordRange(fn *ir.Func, r *ir.RangeStmt, writes *i
 			n = int64(hi)
 		}
 	}
-	if n > 0 && uint64(n-1) <= indexTypeMax(x.Type()) {
-		facts.set(x, interval(0, uint64(n-1)))
-	}
-	return x
+	return n
 }
 
 func (facts *indexIntervals) set(x *ir.Name, r indexInterval) {

@@ -64,13 +64,6 @@ func boundLocalIndices(fn *ir.Func, points map[*ir.IndexExpr]*flowPoint, endpoin
 	if !g.valid || entry == nil {
 		return
 	}
-	// A range may execute zero times. Its implicit writes cannot
-	// establish a bound on the exit edge.
-	for _, n := range f.stmt {
-		if _, ok := n.(*ir.RangeStmt); ok {
-			indices.blockWrites(n)
-		}
-	}
 	// An initializer inside an operand may run after an earlier operand
 	// has read the same local. Do not assume it runs before every read.
 	for _, lists := range f.initializers {
@@ -303,6 +296,16 @@ func (f *indexFlow) prove(fn *ir.Func, flow *forwardFlow, entry *flowPoint) {
 func (g indexGoal) source(n ir.Node, x *ir.Name) (*ir.Name, bool) {
 	if !writesIndex(n, x, nil) {
 		return x, true
+	}
+	if r, ok := n.(*ir.RangeStmt); ok {
+		// The graph puts this write on the edge into the body. It
+		// establishes a bound only for a key, never for a value or a
+		// channel receive. A later assignment supersedes this proof.
+		if g.literal != nil || r.Key != x || r.Value == x {
+			return nil, false
+		}
+		limit := indexIntervals(nil).rangeLimit(r)
+		return nil, limit > 0 && limit <= g.length && uint64(limit-1) <= indexTypeMax(x.Type())
 	}
 	rhs := indexAssignment(n, x)
 	if rhs == nil || len(rhs.Init()) != 0 || !types.Identical(rhs.Type(), x.Type()) {

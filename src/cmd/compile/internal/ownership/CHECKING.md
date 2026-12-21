@@ -504,7 +504,7 @@ func run() {
 
 For a pointer to a local record, `defer update(&p.left, &p.right)` saves both field addresses immediately. If `p := &rows[i]`, changing `i` later has no effect on those addresses. An index in the argument itself, as in `defer report(&p.cells[j], 0)`, needs a bounds proof at registration. The [overlap check](stackcells.go) compares the possible fields and elements of the saved addresses. A write through one argument requires every other argument to stay outside that storage. [Field and element tests](stackcells_test.go) · [Independent comparison](testdata/guards/localcopy_test.go)
 
-A deferred literal or recovery handler can also read the pointee through a fixed capture. Its pointer is loaded at exit. The [stack check](localborrow.go) verifies that the pointer still has its original binding and the storage stays in this frame. Every deferred call must satisfy the same argument overlap checks as an immediate call. Pointers selected by reassignment, repeated registrations in loops and transfers to workers need separate lifetime proofs. [Execution and rejection tests](localborrow_test.go) · [Stack placement and release traces](localborrow_linux_amd64_test.go)
+A deferred literal or recovery handler can also read the pointee through a fixed capture. Its pointer is loaded at exit. The [stack check](localborrow.go) verifies that the pointer still has its original binding and the storage stays in this frame. Every deferred call must satisfy the same argument overlap checks as an immediate call. A [bounded range](#saving-addresses-in-a-range-loop) can save an address into an outer stack slot on each iteration. Pointers selected by reassignment and transfers to workers need separate lifetime proofs. [Execution and rejection tests](localborrow_test.go) · [Stack placement and release traces](localborrow_linux_amd64_test.go)
 
 ### Selecting a field through a local pointer
 
@@ -1684,6 +1684,29 @@ The compiler checks the original source and its dependencies before replacing th
 [Frame tests](../noder/ownershiprange_test.go) cover two cases where the rewrite would change Go semantics. Omitting an array element read can suppress a nil pointer panic. Moving a call to `recover` out of the implicit loop closure can change which panic is recovered. [Behavior tests](forwardrange_test.go) compare array copies and slice views, shadowing, loop exits and deferred calls. [Lifetime tests](forwardrange_linux_amd64_test.go) count releases during return and nested panic recovery. Indirect callbacks and arbitrary iterator bodies do not qualify for this rewrite.
 
 A [range defer](rangedefer.go) reserves a frame for the maximum trip count. An early return on `n > 64` also proves the limit for a later `range n` if n cannot change. Other examples include `range min(n, 64)`, `range (n & 63)`, arrays and local slices of known length. Each defer site records which iterations executed it. A registration uses one bit, so up to eight iterations need one byte and larger loops use a 64-bit mask. Arguments count against the frame limit. [Replay tests](rangedefer_test.go) exercise negative counts, early exits, skipped registrations and panics.
+
+### Saving addresses in a range loop
+
+For each pointer argument the [range checker](rangedefer.go) follows the local borrow to its original storage. The slot must be a pointer-free local declared outside the loop. The selected element can change across iterations. Every registration saves its own address and scalar arguments.
+
+```go
+func show(p *int, before int) { println(before, *p) }
+
+func run() {
+	var values [3]int
+	for i := range 3 {
+		p := &values[i]
+		defer show(p, i)
+		values[i] = i + 10
+	}
+}
+```
+
+This prints `2 12`, `1 11` and `0 10` on separate lines. The address belongs to the outer array even though the pointer is declared inside the loop. Replacing `p` with `&i` would require distinct storage for each iteration variable, which the checker rejects. Heap owners, lifted pointer captures and nested loops also fall outside this proof.
+
+The [index analysis](indexflow.go) treats the assignment of a range key as a write on the path into the body. It checks later assignments separately. A loop that never executes leaves an existing key unchanged. A value from a channel has no index bound. A successful bounds proof does not distinguish two potentially overlapping arguments. [Execution and rejection tests](rangedefer_test.go) · [Range key tests](indexflow_internal_test.go) · [Release traces](localborrow_linux_amd64_test.go)
+
+### Deferred captures
 
 An explicit argument is evaluated at registration. A top-level deferred literal can also read and update captured integer or Boolean locals, parameters and named results in its enclosing function. It observes those slots when it runs. It can read the current value of a local owner through a read-only capture. [Tests with both kinds of capture](implicit_test.go)
 

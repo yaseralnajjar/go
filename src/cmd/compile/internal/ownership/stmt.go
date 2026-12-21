@@ -614,6 +614,9 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 		}
 		return c.spawn(n)
 	case *ir.Decl:
+		if len(c.loops) == 0 && n.X.Addrtaken() {
+			c.deferSlots.Add(n.X)
+		}
 		if c.stored[n.X] != nil || rowBinding(n.X) != nil {
 			return n
 		}
