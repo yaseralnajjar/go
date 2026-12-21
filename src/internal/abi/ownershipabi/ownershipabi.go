@@ -68,3 +68,8 @@ const (
 	WorkerChannelUnit = FuncFlagGlobal << 1
 	WorkerChannelMask = MaxWorkerChannels * WorkerChannelUnit
 )
+
+// SliceMessage distinguishes owned slice descriptors from fixed-size
+// payloads. A channel stores SliceMessage plus its element width. The
+// tag lies above the maximum allocation size on the checked target.
+const SliceMessage = 1 << 62

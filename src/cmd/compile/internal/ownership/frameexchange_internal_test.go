@@ -246,3 +246,63 @@ func TestFrameHandle(t *testing.T) {
 		})
 	}
 }
+
+// Corrupt the lowered transfer independently of the source checker.
+// Only a successful send retires the owner in the audit.
+func TestSliceMessageAudit(t *testing.T) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	pkg := types.NewPkg("audit.message", "message")
+	elem := types.NewSlice(types.Types[types.TUINT16])
+	target := ir.NewFunc(pos, pos, ir.Pkgs.Runtime.Lookup("ownershipSendSlice"), types.NewSignature(nil, nil, nil))
+	for _, mutation := range []string{"valid", "wrong direction", "second send", "different record", "escaped record", "width", "stack", "outer scope", "hidden effect", "no return"} {
+		t.Run(mutation, func(t *testing.T) {
+			dir := types.Csend
+			if mutation == "wrong direction" {
+				dir = types.Crecv
+			}
+			channel := types.NewChan(elem, dir)
+			ch := ir.NewNameAt(pos, pkg.Lookup("ch"), channel)
+			field := types.NewField(pos, ch.Sym(), channel)
+			field.Nname = ch
+			fn := ir.NewFunc(pos, pos, pkg.Lookup("worker"), types.NewSignature(nil, []*types.Field{field}, nil))
+			ch.Class, ch.Curfn = ir.PPARAM, fn
+			handle := ir.NewConvExpr(pos, ir.OCONVNOP, types.Types[types.TUNSAFEPTR], ch)
+			p := ir.NewNameAt(pos, pkg.Lookup("data"), elem)
+			rec := ir.NewNameAt(pos, pkg.Lookup("record"), types.NewStruct(nil))
+			addr := ir.NewAddrExpr(pos, rec)
+			def := ir.NewAssignStmt(pos, p, nil)
+			call := ir.NewCallExpr(pos, ir.OCALLFUNC, target.Nname, ir.Nodes{handle, p, addr, ir.NewUintptr(pos, 2)})
+			guard := ir.NewIfStmt(pos, call, ir.Nodes{ir.NewReturnStmt(pos, nil)}, nil)
+			a := fixedAudit{
+				viewCaller: fn,
+				owners:     map[*ir.Name]frameOwner{p: {def: def}},
+				defined:    map[*ir.Name]bool{p: true},
+				storage:    map[*ir.Name]*ir.Name{p: rec},
+				statements: map[ir.Node]ir.Node{def: fn, guard: fn},
+			}
+			switch mutation {
+			case "second send":
+				a.defined[p] = false
+			case "different record":
+				addr.X = ir.NewNameAt(pos, pkg.Lookup("other"), rec.Type())
+			case "escaped record":
+				rec.SetEsc(ir.EscHeap)
+			case "width":
+				call.Args[3] = ir.NewUintptr(pos, 1)
+			case "stack":
+				a.stackGrowth.Add(p)
+			case "outer scope":
+				a.statements[guard] = ir.NewBlockStmt(pos, nil)
+			case "hidden effect":
+				call.SetInit(ir.Nodes{def})
+			case "no return":
+				guard.Body = nil
+			}
+			before := a.defined[p]
+			if ok := a.sliceMessage(call, guard, true); ok != (mutation == "valid") || a.defined[p] != (before && !ok) {
+				t.Fatalf("transfer accepted = %t, owner live = %t", ok, a.defined[p])
+			}
+		})
+	}
+}

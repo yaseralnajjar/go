@@ -201,10 +201,7 @@ func (w *workerPlan) validChannels() bool {
 		if call == nil || !types.Identical(as.Y.Type(), ch.Type()) {
 			return false
 		}
-		var size int64
-		if elem := ch.Type().Elem(); elem.IsPtr() {
-			size = elem.Elem().Size()
-		}
+		size := channelPayload(ch.Type().Elem())
 		capacity, width := call.Args[2], call.Args[3]
 		if len(capacity.Init()) != 0 || !capacity.Type().IsUintptr() || len(width.Init()) != 0 || bound(width, -1) != size {
 			return false

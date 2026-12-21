@@ -51,7 +51,7 @@ func handoffWorker(fn *ir.Func) bool {
 	}
 	channels := 0
 	for _, f := range WorkerParams(fn) {
-		if f.Type.IsChan() && handoffElement(f.Type.Elem()) {
+		if f.Type.IsChan() && (handoffElement(f.Type.Elem()) || fixedSlice(f.Type.Elem())) {
 			channels++
 		} else if !ValueCapture(f.Type) {
 			return false
@@ -643,6 +643,9 @@ func (c *checker) exchangePointer(n, channel ir.Node, p *ir.Name, sending bool) 
 }
 
 func (c *checker) receiveShared(n ir.Node, recv *ir.UnaryExpr, dst ir.Nodes, direct bool) ir.Node {
+	if fixedSlice(recv.Type()) {
+		return c.receiveSlice(n, recv, direct)
+	}
 	if len(recv.Init()) == 0 && len(dst) == 2 && wordValue(recv.Type()) {
 		return c.commaReceive(n.(*ir.AssignListStmt), recv.X)
 	}

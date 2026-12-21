@@ -28,7 +28,7 @@ func frameScheduler(fn *ir.Func) bool {
 // addition to checking slot identity across launches in validChannels.
 func frameHandle(v ir.Node) bool {
 	conv, ok := v.(*ir.ConvExpr)
-	if !ok || !conv.Type().IsChan() || !wordValue(conv.Type().Elem()) {
+	if !ok || !conv.Type().IsChan() || !frameElement(conv.Type().Elem()) {
 		return false
 	}
 	call, ok := conv.X.(*ir.CallExpr)
@@ -37,7 +37,7 @@ func frameHandle(v ir.Node) bool {
 	}
 	slot, count := bound(call.Args[0], -1), bound(call.Args[1], -1)
 	return slot >= 0 && slot < count && count <= ownershipabi.MaxChannels &&
-		sharedHandle(conv, int(slot), int(count)) == call && integerLiteral(call.Args[3], 0)
+		sharedHandle(conv, int(slot), int(count)) == call && len(call.Args[3].Init()) == 0 && bound(call.Args[3], -1) == channelPayload(conv.Type().Elem())
 }
 
 func frameChannel(fn *ir.Func, handle ir.Node) *ir.Name {
@@ -46,7 +46,7 @@ func frameChannel(fn *ir.Func, handle ir.Node) *ir.Name {
 		return nil
 	}
 	ch, ok := conv.X.(*ir.Name)
-	if !ok || ch.Curfn != fn || !ch.Type().IsChan() || !wordValue(ch.Type().Elem()) {
+	if !ok || ch.Curfn != fn || !ch.Type().IsChan() || !frameElement(ch.Type().Elem()) {
 		return nil
 	}
 	if ch.Class == ir.PAUTO && frameMain(fn) {
@@ -65,7 +65,7 @@ func frameChannel(fn *ir.Func, handle ir.Node) *ir.Name {
 
 func frameDirection(fn *ir.Func, handle, sending ir.Node) bool {
 	ch := frameChannel(fn, handle)
-	if ch == nil || !ir.IsConst(sending, constant.Bool) {
+	if ch == nil || !wordValue(ch.Type().Elem()) || !ir.IsConst(sending, constant.Bool) {
 		return false
 	}
 	dir := ch.Type().ChanDir()
@@ -112,7 +112,7 @@ func frameExchange(fn *ir.Func, as *ir.AssignListStmt, next ir.Node) bool {
 			!exchangeTemp(fn, as.Lhs[2], types.TBOOL) || as.Lhs[1] == as.Lhs[2] {
 			return false
 		}
-		if ch := frameChannel(fn, args[0]); ch == nil || !ch.Type().ChanDir().CanRecv() {
+		if ch := frameChannel(fn, args[0]); ch == nil || !wordValue(ch.Type().Elem()) || !ch.Type().ChanDir().CanRecv() {
 			return false
 		}
 	default:

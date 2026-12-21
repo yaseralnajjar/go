@@ -58,7 +58,7 @@ func channelClose(stmt ir.Node) (end *ir.UnaryExpr, deferred bool) {
 
 func closeShared(n *ir.UnaryExpr) ir.Node {
 	ch := typecheck.ConvNop(n.X, types.Types[types.TUNSAFEPTR])
-	return typecheck.Call(n.Pos(), typecheck.LookupRuntime("ownershipClose"), ir.Nodes{ch, ir.NewBool(n.Pos(), n.X.Type().Elem().IsPtr())}, false)
+	return typecheck.Call(n.Pos(), typecheck.LookupRuntime("ownershipClose"), ir.Nodes{ch, ir.NewBool(n.Pos(), channelPayload(n.X.Type().Elem()) != 0)}, false)
 }
 
 // A single goroutine can close a channel at alternative sites. Every

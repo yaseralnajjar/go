@@ -92,7 +92,7 @@ func checkFixedConsumers(pkg *ir.Package, optimize bool, report func(ir.Node, st
 			report(fn, "frame audit: invalid fresh slice signature")
 			continue
 		}
-		if len(calls) == 0 && !returnsOwnedSlice(fn) {
+		if len(calls) == 0 && !returnsOwnedSlice(fn) && !ir.Any(fn, func(n ir.Node) bool { return borrowRuntimeCall(n) == "ownershipSendSlice" }) {
 			for v, b := range pkg.OwnershipLocalBorrows[fn] {
 				if v.Type().IsSlice() && b.View == nil {
 					report(v, "frame audit: missing consumer for local slice view")
@@ -121,6 +121,14 @@ func checkFixedConsumers(pkg *ir.Package, optimize bool, report func(ir.Node, st
 		var oracle *ir.ReassignOracle
 		var transferred ir.NameSet
 		ir.VisitList(fn.Body, func(as ir.Node) {
+			if borrowRuntimeCall(as) == "ownershipSendSlice" {
+				call := as.(*ir.CallExpr)
+				if len(call.Args) == 4 {
+					if p, ok := call.Args[1].(*ir.Name); ok {
+						transferred.Add(p)
+					}
+				}
+			}
 			// Recover which zero declarations can become results.
 			// Other nil slices can still grow into local scratch buffers.
 			if ret, ok := as.(*ir.ReturnStmt); ok && returnsOwnedSlice(fn) {
@@ -160,7 +168,7 @@ func checkFixedConsumers(pkg *ir.Package, optimize bool, report func(ir.Node, st
 			}
 			var bytes, length int64
 			switch {
-			case p.Type().IsSlice() && (cloneCallee(call) || ownedSliceCall(call) || pkg.OwnershipSliceMakes[call] != nil):
+			case p.Type().IsSlice() && (cloneCallee(call) || ownedSliceCall(call) || borrowRuntimeCall(call) == "ownershipReceiveSlice" || pkg.OwnershipSliceMakes[call] != nil):
 				if m := pkg.OwnershipSliceMakes[call]; m != nil && !verifiedSizedSlice(call, m) {
 					report(as, "frame audit: invalid slice allocation size")
 					return
@@ -446,7 +454,14 @@ func (a *fixedAudit) children(n ir.Node, lists ...ir.Nodes) bool {
 				}
 				a.defined[p] = false
 			}
-			if p, _ := frameBinding(stmt); a.owners[p].def == stmt && a.storage[p] != nil {
+			if p, rhs := frameBinding(stmt); a.owners[p].def == stmt && a.storage[p] != nil {
+				if borrowRuntimeCall(rhs) == "ownershipReceiveSlice" {
+					if i+1 >= len(list) || !receivedSliceGuard(a.viewCaller, rhs, list[i+1]) {
+						a.fail(stmt, "missing slice receive cancellation guard")
+						return false
+					}
+					continue
+				}
 				if as, ok := stmt.(*ir.AssignStmt); ok && a.zeroSliceDecl(as, p) {
 					continue
 				}
@@ -492,6 +507,13 @@ func (a *fixedAudit) uses(n, parent ir.Node) bool {
 		return true
 	}
 	if name := borrowRuntimeCall(n); len(a.owners) != 0 && name != "" && name != "ownershipFree" && name != "ownershipMakeSlice" {
+		if name == "ownershipSendSlice" || name == "ownershipReceiveSlice" {
+			if !a.sliceMessage(n.(*ir.CallExpr), parent, name == "ownershipSendSlice") {
+				a.fail(n, "invalid channel transfer of slice storage")
+				return false
+			}
+			return true
+		}
 		if name == "ownershipAlloc" {
 			// Only the recorded initializer may create storage.
 			// Matching the allocator and byte count alone would
@@ -681,7 +703,7 @@ func (a *fixedAudit) uses(n, parent ir.Node) bool {
 			return false
 		}
 		p, named := call.Args[0].(*ir.Name)
-		if returnsOwnedSlice(a.viewCaller) && !typecheck.Target.OwnershipHeapGrowth[call] {
+		if named && !typecheck.Target.OwnershipHeapGrowth[call] {
 			// flow checks transfers after visiting the complete body,
 			// including growth on a backedge after an early return.
 			a.stackGrowth.Add(p)

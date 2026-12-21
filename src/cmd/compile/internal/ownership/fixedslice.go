@@ -153,7 +153,7 @@ func fixedHost(fn *ir.Func) bool {
 	for _, f := range fn.Type().RecvParams() {
 		// A word exchange can suspend the frame, but cannot transfer
 		// any part of its storage. Audit the cancellation exit as well.
-		if f.Type.IsChan() && wordValue(f.Type.Elem()) && handoffWorker(fn) {
+		if f.Type.IsChan() && frameElement(f.Type.Elem()) && handoffWorker(fn) {
 			continue
 		}
 		// A borrowed table is never acquired by this frame. The
@@ -175,6 +175,9 @@ func fixedHost(fn *ir.Func) bool {
 				}
 			}
 		case ir.ODEFER:
+			if end, deferred := channelClose(n); deferred && end != nil && frameScheduler(fn) && frameElement(end.X.Type().Elem()) {
+				return false // the channel protocol verifies exclusive close rights
+			}
 			// Scalars are copied at registration. A recovery handler
 			// may also borrow a scalar slot for the entire frame. Its
 			// address cannot designate any part of a slice allocation.
@@ -203,15 +206,14 @@ func fixedHost(fn *ir.Func) bool {
 		case ir.OSELECT:
 			return !frameScheduler(fn)
 		case ir.OGO:
-			// The launch planner checks the target, arguments and
-			// captures. Only word channels and pointer-free snapshots
-			// can cross this boundary without retaining frame storage.
+			// The launch plan checks captures independently. Channel
+			// operations need a corresponding frame audit as well.
 			target := directTarget(n.(*ir.GoDeferStmt).Call)
 			if !frameScheduler(fn) || !handoffWorker(target) {
 				return true
 			}
 			for _, param := range WorkerParams(target) {
-				if param.Type.IsChan() && !wordValue(param.Type.Elem()) {
+				if param.Type.IsChan() && !frameElement(param.Type.Elem()) {
 					return true
 				}
 			}

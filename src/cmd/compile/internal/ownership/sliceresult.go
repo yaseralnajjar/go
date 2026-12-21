@@ -240,8 +240,18 @@ func sliceResultCaps(fn *ir.Func, private map[*ir.Name]bool, transferred *ir.Nam
 					transferred.Add(p)
 				}
 			}
+		case *ir.SendStmt:
+			if fixedSlice(v.Value.Type()) {
+				p, _ = v.Value.(*ir.Name)
+				if p != nil {
+					transferred.Add(p)
+				}
+			}
 		case *ir.AssignStmt, *ir.AssignListStmt:
 			dst, rhs := frameBinding(v)
+			if rhs != nil && rhs.Op() == ir.ORECV && fixedSlice(rhs.Type()) {
+				p = dst
+			}
 			if call, ok := rhs.(*ir.CallExpr); ok && ownedSliceCall(call) {
 				p = dst
 			}

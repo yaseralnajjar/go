@@ -400,11 +400,14 @@ func (e *escape) tagHole(ks []hole, fn *ir.Name, param *types.Field) hole {
 		return e.addr(param.Nname.(*ir.Name))
 	}
 
-	// A futex wait uses the word only for the duration of the call.
-	// Both operations modify it, and neither stores its address.
-	if base.Flag.Ownership && fn.Sym().Pkg == ir.Pkgs.Runtime && param.Type.IsPtr() &&
-		(fn.Sym().Name == "ownershipMutexLock" || fn.Sym().Name == "ownershipMutexUnlock") {
-		return e.mutatorHole()
+	// A parked goroutine retains its frame. The runtime can update
+	// a futex word, slice storage record or cancellation result only
+	// during the call. The slice itself can outlive the sender.
+	if base.Flag.Ownership && fn.Sym().Pkg == ir.Pkgs.Runtime && param.Type.IsPtr() {
+		switch fn.Sym().Name {
+		case "ownershipMutexLock", "ownershipMutexUnlock", "ownershipSendSlice", "ownershipReceiveSlice":
+			return e.mutatorHole()
+		}
 	}
 
 	// The kernel borrows the buffer for exactly one system call.

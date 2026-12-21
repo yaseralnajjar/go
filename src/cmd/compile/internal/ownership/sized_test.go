@@ -350,6 +350,24 @@ func main(){if read(0)==42&&read(-1)==0&&read(1)==0{println("ok")}}`
 	}
 }
 
+func TestSavedAllocationSize(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func verify(k int)bool{
+ if k<0||k>100{return false}
+ for i:=range 4{
+  n:=k+i
+  m:=3-i
+  a:=make([]uint32,n)
+  b:=make([]int,m)
+  if len(a)!=k+i||len(b)!=3-i{return false}
+ }
+ return true
+}
+func main(){if verify(0)&&verify(100){println("ok")}}`)
+	checkProfiles(t, dir, "ok\n")
+}
+
 func TestClampedSliceCount(t *testing.T) {
 	dir := setup(t)
 	write(t, dir, "main.go", `package main
@@ -373,6 +391,9 @@ func main(){
 func TestClampedSliceCountReject(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
 		{"negative", `n:=2*min(len(s),-1)`},
+		{"subtract", `if k<0||k>4{return};n:=3-k`},
+		{"sum_overflow", `if k<0{return};n:=k+1`},
+		{"stale", `n:=k+1;k=0;if k<0||k>10{return}`},
 		{"signed", `n:=2*min(len(s),k,16)`},
 		{"overflow", `n:=2*min(len(s),1<<62)`},
 		{"size", `n:=2*min(len(s),1<<48)`},

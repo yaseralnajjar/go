@@ -106,7 +106,16 @@ func ownershipBufferRelease(ch *ownershipChannel) {
 	}
 	for ch.elemBytes != 0 && ch.count != 0 {
 		msg := ownershipBufferSlot(ch, ownershipDequeue)
-		ownershipFree(unsafe.Pointer(msg.payload), ch.elemBytes)
+		if ch.elemBytes >= ownershipabi.SliceMessage {
+			// Keep both releases in the scheduler's existing stack frame.
+			m := (*ownershipSliceMessage)(unsafe.Pointer(msg.payload))
+			if m.bytes != 0 {
+				ownershipFree(unsafe.Pointer(m.array), m.bytes)
+			}
+			ownershipFree(unsafe.Pointer(m), unsafe.Sizeof(*m))
+		} else {
+			ownershipFree(unsafe.Pointer(msg.payload), ch.elemBytes)
+		}
 		msg.payload = nil
 	}
 	if ch.ring != nil {

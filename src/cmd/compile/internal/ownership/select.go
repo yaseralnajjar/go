@@ -145,6 +145,10 @@ func (c *checker) selectCase(active *ir.CommClause, body *ir.Nodes) (ir.Node, ir
 			reject(comm, "select requires a direct send on the shared channel")
 			return nil, nil, nil
 		}
+		if fixedSlice(channel.Type().Elem()) {
+			reject(comm, "slice send cannot be registered in select")
+			return nil, nil, nil
+		}
 		if channel.Type().Elem().IsPtr() {
 			// The slot is stable throughout evaluation. The normal send
 			// check in the selected arm proves the move and handles

@@ -52,6 +52,10 @@ func frameBindings(fn *ir.Func, stable, transferred ir.NameSet) frameDefs {
 			}
 			hasSlice = true
 		case *ir.UnaryExpr:
+			if v.Op() == ir.ORECV && fixedSlice(v.Type()) {
+				hasSlice = true
+				break
+			}
 			// Only a defining new marked for stable storage
 			// becomes a call to ownershipAlloc in bind.
 			if !stable.Has(p) || !localNew(p) {

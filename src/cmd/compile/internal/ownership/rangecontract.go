@@ -278,29 +278,31 @@ func (c *checker) integerBounds(v ir.Node) (low, high int64) {
 	return
 }
 
-func (c *checker) provesRange(v ir.Node, r *ir.OwnershipRange) bool {
-	low, high := c.integerBounds(v)
-	if r.Low <= low && low <= high && high <= r.High {
-		return true
-	}
-	// Combine only known nonnegative intervals. A missing lower
-	// bound has the sentinel -1, not a proof that the value is >= -1.
+// expressionBounds extends integerBounds to one operation on two
+// nonnegative machine integers. Treat a possible wrap as unknown.
+func (c *checker) expressionBounds(v ir.Node) (low, high int64) {
 	expr, ok := v.(*ir.BinaryExpr)
 	if !ok || expr.Op() != ir.OADD && expr.Op() != ir.OSUB || expr.Type() != types.Types[types.TINT] || len(expr.Init()) != 0 {
-		return false
+		return c.integerBounds(v)
 	}
 	a, b := c.integerBounds(expr.X)
 	d, e := c.integerBounds(expr.Y)
 	if a < 0 || a > b || d < 0 || d > e {
-		return false
+		return -1, math.MaxInt64
 	}
 	if expr.Op() == ir.OSUB {
-		// Both operands fit in int. Subtracting two nonnegative
-		// operands cannot wrap, even at the endpoints.
-		return a-e >= r.Low && b-d <= r.High
+		// Subtracting two nonnegative ints cannot wrap.
+		return a - e, b - d
 	}
-	// Check the room for the largest sum before computing the smallest.
-	return e <= r.High && b <= r.High-e && a+d >= r.Low
+	if b > math.MaxInt64-e {
+		return -1, math.MaxInt64
+	}
+	return a + d, b + e
+}
+
+func (c *checker) provesRange(v ir.Node, r *ir.OwnershipRange) bool {
+	low, high := c.expressionBounds(v)
+	return r.Low <= low && low <= high && high <= r.High
 }
 
 // Narrowing can turn a nonzero integer into zero.

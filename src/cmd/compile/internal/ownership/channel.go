@@ -100,7 +100,7 @@ func (c *checker) makeLocalChannel(n *ir.AssignStmt, direct bool) ir.Node {
 	if index, shared := c.workers.channels[p]; shared && c.depth == 1 && direct && !c.shared[p] && named && made &&
 		p.Defn == n && p.Class == ir.PAUTO && !p.Addrtaken() && !p.IsClosureVar() &&
 		mk.Op() == ir.OMAKECHAN && len(mk.Init()) == 0 &&
-		(mk.Len == nil || len(mk.Len.Init()) == 0) && handoffElement(p.Type().Elem()) {
+		(mk.Len == nil || len(mk.Len.Init()) == 0) && (handoffElement(p.Type().Elem()) || fixedSlice(p.Type().Elem())) {
 		// An omitted size can appear as an untyped zero. Resolve
 		// literals before asking the target for any representation.
 		var capacity ir.Node
@@ -117,10 +117,7 @@ func (c *checker) makeLocalChannel(n *ir.AssignStmt, direct bool) ir.Node {
 			c.shared = make(map[ir.Node]bool)
 		}
 		c.shared[p] = true
-		var size int64
-		if elem := p.Type().Elem(); elem.IsPtr() {
-			size = elem.Elem().Size()
-		}
+		size := channelPayload(p.Type().Elem())
 		n.Y = sharedChan(n.Pos(), p.Type(), index, len(c.workers.channels), capacity, size)
 		return n
 	}

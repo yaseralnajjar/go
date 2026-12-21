@@ -317,7 +317,12 @@ func (c *checker) scope(list ir.Nodes) ir.Nodes {
 		if len(c.fixed) != 0 {
 			if p, rhs := frameBinding(n); rhs != nil && c.frame[p] == n && view(p.Type()) && c.growing[p] != nil {
 				expanded = append(expanded, list[startList:i+1]...)
-				expanded = append(expanded, adoptStorage(p, c.growing[p], c.fixed[p]))
+				if stop := receiveStop(rhs); stop != nil {
+					drops := append(c.cleanup(n.Pos(), frameExit(nil)), ir.NewReturnStmt(n.Pos(), nil))
+					expanded = append(expanded, typecheck.Stmt(ir.NewIfStmt(n.Pos(), stop, drops, nil)))
+				} else {
+					expanded = append(expanded, adoptStorage(p, c.growing[p], c.fixed[p]))
+				}
 				startList = i + 1
 			}
 		}
@@ -326,7 +331,7 @@ func (c *checker) scope(list ir.Nodes) ir.Nodes {
 			for _, p := range drops {
 				// A saved header can remain observable during deferred calls
 				// or across growth. Its record belongs to frame cleanup.
-				if c.retainedSlices[p] || c.pinned[p] || c.observed[p] {
+				if c.retainedSlices[p] || c.pinned[p] || c.observed[p] || c.resultSlices.Has(p) && c.live[p] == 0 {
 					continue
 				}
 				local := c.localLife.defs[p] != nil
@@ -679,6 +684,9 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 		}
 	case *ir.SendStmt:
 		if c.shared[n.Chan] {
+			if fixedSlice(n.Chan.Type().Elem()) {
+				return c.sendSlice(n, allowOwner)
+			}
 			if n.Chan.Type().Elem().IsPtr() {
 				p := sentOwner(c.fn, n)
 				if !allowOwner || p == nil {

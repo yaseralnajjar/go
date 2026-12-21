@@ -884,6 +884,28 @@ The [pipeline](testdata/bench/forwardpipe/main.go) launches this worker twice, c
 
 A forwarder may modify the elements. Its slice header must still refer to the original array at transfer, and every borrow must end before that transfer. The final receiver can append and take responsibility for separate storage on growth. The same distinction applies to records. A failed loan check cannot grant final-receiver access. [Rejection tests](packetslice_linux_amd64_test.go) cover later reads and writes, competing sends, changed headers, closure and conflicting layouts. The [shutdown test](ledger_linux_amd64_test.go) varies both queue capacities from zero to two and checks which payloads reached the forwarder before cancellation.
 
+### Sending variable-length slices
+
+A [slice channel](slicemessage.go) can move an exclusive local allocation
+between scheduler frames when the elements contain no pointers. The
+sender gives up the backing array and every view into it. A receiver
+can read, grow or forward the slice. A direct receive declares a fresh
+owner. Registering a dynamic slice in a select remains unsupported.
+
+The [runtime](../../../../runtime/ownership_slicemsg_linux_amd64.go) moves
+the array without copying its elements. Each send allocates a 32-byte
+descriptor on linux/amd64. It holds the original base, length, capacity
+and allocation size, including any spare space reserved during growth.
+A nil slice has a descriptor too. A closed, empty channel has none.
+The existing fixed-layout packet path avoids this extra allocation.
+
+Before parking, the sender clears its own cleanup record. A matched
+receiver installs the record before checking cancellation. An unmatched
+sender recovers its record on cancellation. Queue destruction releases
+unread arrays and descriptors. The [tests](slicemessage_linux_amd64_test.go)
+trace these transfers and compare the output of [streamcmp](testdata/streamcmp/main.go)
+with ordinary Go while both input pipes are active.
+
 ### Transferring a heap owner over a channel
 
 The [operand pass](sendoperand.go) gives direct sends such as `ch <- new(42)` a private owner slot. It also handles nonempty pointer-free composite literals and checked factories. In a select, all send values are evaluated before probing readiness. A send that wins transfers its slot. The other slots are released when control leaves the select, including default, break, return, panic and cancellation. Receive destinations stay on the selected path. The [tests](pointerselect_linux_amd64_test.go) cover mixed scalar and pointer evaluation order, duplicate channels and a worker cancelled immediately after a match.

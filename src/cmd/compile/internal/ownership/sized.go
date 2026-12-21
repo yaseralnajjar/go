@@ -147,6 +147,10 @@ func (c *checker) allocationRange(v ir.Node) (int64, int64) {
 		if as, ok := x.Defn.(*ir.AssignStmt); ok && as.Def && as.X == x && as.Y != nil && !ir.Reassigned(x) {
 			if limit := countLimit(as.Y); limit >= 0 {
 				lo, hi = max(lo, 0), min(hi, limit)
+			} else if low, high := c.expressionBounds(as.Y); low >= 0 {
+				// As with a call argument, use only facts about
+				// immutable operands of the saved expression.
+				lo, hi = max(lo, low), min(hi, high)
 			}
 		}
 	}

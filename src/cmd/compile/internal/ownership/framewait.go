@@ -81,5 +81,5 @@ func frameProbe(fn *ir.Func, call *ir.CallExpr, name string, parent ir.Node) boo
 		return frameDirection(fn, args[0], args[1])
 	}
 	ch := frameChannel(fn, args[0])
-	return ch != nil && (name == "ownershipChanInfo" || name == "ownershipClose" && !ir.BoolVal(args[1]) && ch.Type().ChanDir().CanSend())
+	return ch != nil && (name == "ownershipChanInfo" || name == "ownershipClose" && ir.BoolVal(args[1]) == fixedSlice(ch.Type().Elem()) && ch.Type().ChanDir().CanSend())
 }
