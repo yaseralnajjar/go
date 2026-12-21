@@ -105,15 +105,12 @@ func main(){
 	}
 }
 
-// Repeated short operations on the same G must hand back the helper
-// and buffer every time, including after an error. Account for all
-// mappings after shutdown and fail closed if clone fails.
+// A lone worker can run a blocking syscall on the scheduler M.
+// Keeping a timer pending instead requires a separate M, even when
+// the queue is empty and each call happens to return immediately.
 func TestWorkerFileReuse(t *testing.T) {
 	requireWorkerTrace(t)
-	dir := setup(t)
-	write(t, dir, "main.go", `package main
-import "syscall"
-func work(c chan int){
+	const worker = `func work(c chan int){
 	p:=make([]byte,131072)
 	total:=0
 	for range 32 {
@@ -125,36 +122,52 @@ func work(c chan int){
 	}
 	c<-total
 }
+`
+	for _, tc := range []struct {
+		name, imports, setup string
+		starts               int
+	}{
+		{"alone", "", "", 0},
+		{"timer", `import "time"
+func timer(c chan int){time.Sleep(time.Hour);c<-0}
+`, "go timer(c)", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", "package main\nimport \"syscall\"\n"+tc.imports+worker+`
 func main(){
 	c:=make(chan int)
+	`+tc.setup+`
 	go work(c)
 	n:=<-c
 	println(n)
 }`)
-	if out, err := build(t, dir, "-ownership"); err != nil {
-		t.Fatalf("%v %s", err, out)
-	}
-	app := filepath.Join(dir, "app")
-	trace := filepath.Join(dir, "trace")
-	ownershipMappingTrace(t, app, "32\n")
-	for _, fail := range []bool{false, true} {
-		args := []string{"-qq", "-o", trace, "-e", "trace=clone"}
-		if fail {
-			args = append(args, "-e", "inject=clone:error=EAGAIN:when=1+")
-		}
-		out, err := testenv.Command(t, "strace", append(args, app)...).CombinedOutput()
-		log, readErr := os.ReadFile(trace)
-		if readErr != nil || bytes.Count(log, []byte("clone(")) != 1 {
-			t.Fatalf("want one helper start: %v %s", readErr, log)
-		}
-		if fail {
-			exit, ok := err.(*exec.ExitError)
-			if !ok || exit.ExitCode() != 2 || len(out) != 0 || !strings.Contains(string(log), "EAGAIN") {
-				t.Fatalf("want failure before descriptor access: %v %q %s", err, out, log)
+			if out, err := build(t, dir, "-ownership"); err != nil {
+				t.Fatalf("%v %s", err, out)
 			}
-		} else if err != nil || string(out) != "32\n" {
-			t.Fatalf("worker: %v %q", err, out)
-		}
+			app := filepath.Join(dir, "app")
+			trace := filepath.Join(dir, "trace")
+			ownershipMappingTrace(t, app, "32\n")
+			for _, fail := range []bool{false, true} {
+				args := []string{"-qq", "-o", trace, "-e", "trace=clone"}
+				if fail {
+					args = append(args, "-e", "inject=clone:error=EAGAIN:when=1+")
+				}
+				out, err := testenv.Command(t, "strace", append(args, app)...).CombinedOutput()
+				log, readErr := os.ReadFile(trace)
+				if readErr != nil || bytes.Count(log, []byte("clone(")) != tc.starts {
+					t.Fatalf("want %d helper starts: %v %s", tc.starts, readErr, log)
+				}
+				if fail && tc.starts > 0 {
+					exit, ok := err.(*exec.ExitError)
+					if !ok || exit.ExitCode() != 2 || len(out) != 0 || !strings.Contains(string(log), "EAGAIN") {
+						t.Fatalf("want failure before descriptor access: %v %q %s", err, out, log)
+					}
+				} else if err != nil || string(out) != "32\n" {
+					t.Fatalf("worker: %v %q", err, out)
+				}
+			}
+		})
 	}
 }
 

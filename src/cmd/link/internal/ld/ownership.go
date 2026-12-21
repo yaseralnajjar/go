@@ -353,7 +353,7 @@ func (ctxt *Link) checkOwnershipText() {
 		dataUsers = map[loader.Sym][]loader.Sym{
 			aux:          {lookupChannel, spawnChild, compute, submit, serve, schedule, stop, sleep, yield, collectFiles},
 			fileDone:     {finishFile, fileReady},
-			queue:        {publish, take},
+			queue:        {publish, take, schedule},
 			waitState:    {waitMatch, waitCancel, schedule},
 			channelTable: append(slices.Clone(callers[channelAt]), reserveChannels, channelAt, findChannel, lookupChannel, tryBuffer, info, checkSliceChannel),
 			record:       {main, adapter},

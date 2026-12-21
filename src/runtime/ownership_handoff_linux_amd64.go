@@ -858,6 +858,26 @@ func ownershipSchedule() {
 				*delay = ownershipTrimDelay
 			}
 		}
+		// A descriptor job is itself the only source of progress if
+		// all other Gs are blocked and no timer or helper can wake them.
+		// Include dequeued work and launches awaiting publication. The
+		// run queue always drains its overflow before the ring empties.
+		if status == _Gsyscall && gp != &ownershipMainG && head == tail && h.requested == launched &&
+			ownershipFileState == ownershipFileScheduled && h.files.active == 0 && h.timers.root == 0 &&
+			ownershipP.runqhead == ownershipP.runqtail {
+			if own.state != ownershipIdle || own.payload != nil || gp.m != nil {
+				ownershipFatal()
+			}
+			atomic.Store(ownershipStatus(gp), _Grunnable)
+			ownershipDispatch(gp)
+			// ownershipEndFile parks at the same boundary that a helper
+			// would use. Rejoin the ordinary runnable publication below.
+			status = atomic.Load(ownershipStatus(gp))
+			if gp.m != nil || status != _Grunnable || own.state != ownershipIdle {
+				ownershipFatal()
+			}
+			runnable = true
+		}
 		if status == _Gdead {
 			if own.state != ownershipIdle || own.payload != nil {
 				ownershipFatal()
