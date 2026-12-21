@@ -83,7 +83,11 @@ func (edge exitEdge) valid(n ir.Node, helper map[*ir.Func]bool) bool {
 }
 
 func exitResult(ret *ir.ReturnStmt, want bool) bool {
-	return len(ret.Results) == 1 && len(ret.Results[0].Init()) == 0 && ir.IsConst(ret.Results[0], constant.Bool) && ir.BoolVal(ret.Results[0]) == want
+	return len(ret.Results) == 1 && exitFlag(ret.Results[0], want)
+}
+
+func exitFlag(x ir.Node, want bool) bool {
+	return len(x.Init()) == 0 && ir.IsConst(x, constant.Bool) && ir.BoolVal(x) == want
 }
 
 func runtimeExit(name *ir.Name) bool {

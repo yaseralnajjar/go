@@ -84,14 +84,13 @@ func planCancellation(pkg *ir.Package, results *cancelResults) {
 	pkg.OwnershipCancel = helpers
 	for _, fn := range pkg.Funcs {
 		if helpers[fn] {
-			if len(results.fields[fn]) != 0 {
-				ir.WithFunc(fn, func() { lowerCancelReturns(fn, results.fields[fn]) })
-			}
 			replaceResults(fn, 0, types.TBOOL)
-			ordinaryExitResults(fn)
-			ir.WithFunc(fn, func() {
-				fn.Body.Append(typecheck.Stmt(ir.NewReturnStmt(fn.Endlineno, ir.Nodes{ir.NewBool(fn.Endlineno, false)})))
-			})
+			if len(results.fields[fn]) == 0 {
+				ordinaryExitResults(fn)
+				ir.WithFunc(fn, func() {
+					fn.Body.Append(typecheck.Stmt(ir.NewReturnStmt(fn.Endlineno, ir.Nodes{ir.NewBool(fn.Endlineno, false)})))
+				})
+			}
 		}
 	}
 }
@@ -108,16 +107,30 @@ func (c *checker) cancelGuard(call ir.Node) ir.Node {
 	pos := call.Pos()
 	var results ir.Nodes
 	if typecheck.Target.OwnershipCancel[c.fn] {
-		results = ir.Nodes{ir.NewBool(pos, true)}
+		results = c.currentResults(pos, false)
+		results[len(results)-1] = ir.NewBool(pos, true)
 	} else if c.fn.Type().NumResults() != 0 || !c.canSuspend() {
 		reject(call, "cancellation must propagate to a scheduler entry")
 		return call
 	}
 	body := append(c.cleanup(pos, frameExit(nil)), ir.NewReturnStmt(pos, results))
-	guard := ir.NewIfStmt(pos, call, body, nil)
-	typecheck.Stmt(guard)
+	target := directTarget(call)
+	var guard ir.Node
+	if target.Type().NumResults() > 1 {
+		x := call.(*ir.CallExpr)
+		slots := c.cancelSlots[x]
+		if len(slots)+1 != target.Type().NumResults() {
+			reject(call, "missing scheduler result storage")
+			return call
+		}
+		as := ir.NewAssignListStmt(pos, ir.OAS2, slices.Clone(slots), ir.Nodes{call})
+		guard = c.signalGuard(as, x, target, body)
+	} else {
+		call.SetType(types.Types[types.TBOOL])
+		guard = typecheck.Stmt(ir.NewIfStmt(pos, call, body, nil))
+	}
 	if c.cancellation != nil {
-		c.cancellation[guard] = cancelEdge{c.fn, call, directTarget(call), slices.Clone(guard.Body)}
+		c.cancellation[guard] = cancelEdge{c.fn, call, target, slices.Clone(body)}
 	}
 	return guard
 }
@@ -136,6 +149,10 @@ type cancelEdge struct {
 
 func (proof cancellationProof) verify(funcs []*ir.Func, helpers map[*ir.Func]bool) bool {
 	seen := make(map[ir.Node]bool)
+	// A scalar guard owns the call directly. A tuple guard owns it
+	// through its single assignment. Consume each permission once.
+	sites := make(map[ir.Node]cancelEdge)
+	stops := make(map[ir.Node]bool)
 	for _, fn := range funcs {
 		var invalid func(n, parent, outer ir.Node) bool
 		invalid = func(n, parent, outer ir.Node) bool {
@@ -144,15 +161,27 @@ func (proof cancellationProof) verify(funcs []*ir.Func, helpers map[*ir.Func]boo
 					return true
 				}
 				seen[n] = true
+				site := n
+				if b, ok := n.(*ir.BlockStmt); ok {
+					site = b.List[0]
+				}
+				sites[site] = edge
+				if helpers[fn] {
+					stops[edge.body[len(edge.body)-1]] = true
+				}
 			}
 			// Only the shutdown arm can stop the caller. Even a
 			// recovered panic must let the caller resume.
-			if ret, ok := n.(*ir.ReturnStmt); ok && helpers[fn] && !exitResult(ret, seen[parent]) {
-				return true
+			if ret, ok := n.(*ir.ReturnStmt); ok && helpers[fn] {
+				if !cancelReturn(fn, ret, stops[ret]) {
+					return true
+				}
+				delete(stops, ret)
 			}
 			if x, ok := n.(*ir.Name); ok && x.Class == ir.PFUNC &&
 				(helpers[x.Func] || x.Sym().Pkg == ir.Pkgs.Runtime && (x.Sym().Name == "ownershipSleep" || x.Sym().Name == "ownershipYield")) {
-				edge, ok := proof[outer]
+				edge, ok := sites[outer]
+				delete(sites, outer)
 				return !ok || edge.call != parent || edge.target != x.Func || x != x.Func.Nname
 			}
 			return ir.DoChildrenWithHidden(n, func(child ir.Node) bool { return invalid(child, n, parent) })
@@ -163,18 +192,49 @@ func (proof cancellationProof) verify(funcs []*ir.Func, helpers map[*ir.Func]boo
 			}
 		}
 	}
-	return len(seen) == len(proof)
+	return len(seen) == len(proof) && len(sites) == 0 && len(stops) == 0
+}
+
+// Only a shutdown edge can return true. Its other results must
+// be inert zero values even when a named result is already initialized.
+func cancelReturn(fn *ir.Func, ret *ir.ReturnStmt, stop bool) bool {
+	last := fn.Type().NumResults() - 1
+	if last < 0 || fn.Type().Result(last).Type != types.Types[types.TBOOL] || len(ret.Results) != last+1 || !exitFlag(ret.Results[last], stop) {
+		return false
+	}
+	if stop {
+		for i, x := range ret.Results[:last] {
+			if x.Op() != ir.OLITERAL || len(x.Init()) != 0 || x.Type() != fn.Type().Result(i).Type || !ir.IsZero(x) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func (edge cancelEdge) valid(n ir.Node, helpers map[*ir.Func]bool) bool {
-	guard, ok := n.(*ir.IfStmt)
-	if !ok || len(guard.Init()) != 0 || len(guard.Else) != 0 || guard.Cond != edge.call || len(guard.Body) == 0 ||
-		!slices.Equal(guard.Body, edge.body) || edge.target == nil || directTarget(edge.call) != edge.target {
+	if edge.target == nil || directTarget(edge.call) != edge.target {
 		return false
 	}
 	call := edge.call.(*ir.CallExpr)
-	if call.GoDefer || len(call.Init()) != 0 || call.Type() != types.Types[types.TBOOL] ||
-		!helpers[edge.target] && !edge.suspension() {
+	var guard *ir.IfStmt
+	switch n := n.(type) {
+	case *ir.BlockStmt:
+		as := checkedSignal(n)
+		if as == nil || as.Rhs[0] != call || !helpers[edge.target] {
+			return false
+		}
+		guard = n.List[1].(*ir.IfStmt)
+	case *ir.IfStmt:
+		if n.Cond != call || len(n.Init()) != 0 || len(n.Else) != 0 || call.GoDefer || len(call.Init()) != 0 || call.Type() != types.Types[types.TBOOL] ||
+			edge.target.Type().NumResults() != 1 || !helpers[edge.target] && !edge.suspension() {
+			return false
+		}
+		guard = n
+	default:
+		return false
+	}
+	if len(guard.Body) == 0 || !slices.Equal(guard.Body, edge.body) {
 		return false
 	}
 	ret, ok := guard.Body[len(guard.Body)-1].(*ir.ReturnStmt)
@@ -182,7 +242,7 @@ func (edge cancelEdge) valid(n ir.Node, helpers map[*ir.Func]bool) bool {
 		return false
 	}
 	if helpers[edge.caller] {
-		return exitResult(ret, true)
+		return cancelReturn(edge.caller, ret, true)
 	}
 	return len(ret.Results) == 0
 }

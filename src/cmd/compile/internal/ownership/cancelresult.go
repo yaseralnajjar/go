@@ -17,10 +17,9 @@ type cancelResults struct {
 	slots  map[*ir.CallExpr]ir.Nodes   // private destination for each result
 }
 
-// A cancellable call must be a statement so its guard can release all
-// live owners before the caller resumes. Give each scalar result a
-// distinct caller temporary. The callee borrows the temporaries until
-// return. Only the normal edge commits them to user variables.
+// A cancellable call needs a statement for its guard. Keep the original
+// results in the Go calling convention and collect them into distinct,
+// private temporaries. Only the normal edge can use those temporaries.
 func (r *cancelResults) stage(pkg *ir.Package, helpers map[*ir.Func]bool) {
 	r.fields = make(map[*ir.Func][]*types.Field)
 	for _, fn := range pkg.Funcs {
@@ -28,8 +27,8 @@ func (r *cancelResults) stage(pkg *ir.Package, helpers map[*ir.Func]bool) {
 			continue
 		}
 		sig := fn.Type()
-		if sig.Recv() != nil || sig.HasShape() || slices.ContainsFunc(sig.Results(), func(f *types.Field) bool { return f.Sym != nil }) {
-			reject(fn, "a cancellable helper requires unnamed scalar results")
+		if sig.Recv() != nil || sig.HasShape() {
+			reject(fn, "a cancellable helper requires an ordinary scalar signature")
 			continue
 		}
 		r.fields[fn] = sig.Results()
@@ -114,17 +113,12 @@ func (r *cancelResults) stageCall(fn *ir.Func, stmt ir.Node) ir.Nodes {
 	if len(fields) == 0 {
 		return nil
 	}
-	pos := call.Pos()
-	var before, temps ir.Nodes
+	var temps ir.Nodes
 	for _, field := range fields {
-		tmp := typecheck.TempAt(pos, fn, field.Type)
-		before.Append(typecheck.Stmt(ir.NewAssignStmt(pos, tmp, ir.NewZero(pos, field.Type))))
-		call.Args.Append(typecheck.Expr(ir.NewAddrExpr(pos, tmp)))
-		temps.Append(tmp)
+		temps.Append(typecheck.TempAt(call.Pos(), fn, field.Type))
 	}
 	r.slots[call] = slices.Clone(temps)
 	call.SetType(nil)
-	before.Append(call)
 	switch n := stmt.(type) {
 	case *ir.AssignStmt:
 		n.Y = temps[0]
@@ -135,83 +129,36 @@ func (r *cancelResults) stageCall(fn *ir.Func, stmt ir.Node) ir.Nodes {
 	case *ir.ReturnStmt:
 		n.Results = temps
 	default:
-		return before
+		return ir.Nodes{call}
 	}
-	return append(before, stmt)
+	return ir.Nodes{call, stmt}
 }
 
-// No caller can observe any intermediate stores. Evaluate the original
-// return operands together, before cleanup or a user defer can change
-// them. A recovered panic leaves the caller's zero values in place.
-func lowerCancelReturns(fn *ir.Func, fields []*types.Field) {
-	sig := fn.Type()
-	var params []*types.Field
-	var names []*ir.Name
-	for i, f := range fields {
-		p := ir.NewNameAt(fn.Pos(), typecheck.LookupNum(".output", i), types.NewPtr(f.Type))
-		p.Class, p.Curfn = ir.PPARAM, fn
-		field := types.NewField(p.Pos(), p.Sym(), p.Type())
-		field.Nname = p
-		params = append(params, field)
-		names = append(names, p)
-	}
-	off := sig.NumParams()
-	fn.Dcl = slices.Replace(fn.Dcl, off, off+len(fields), names...)
-	fn.Nname.SetType(types.NewSignature(nil, slices.Concat(sig.Params(), params), nil))
-	ir.Visit(fn, func(n ir.Node) {
-		ret, ok := n.(*ir.ReturnStmt)
-		if !ok {
-			return
-		}
-		if len(ret.Results) != len(fields) {
-			reject(ret, "a cancellable helper must return its results explicitly")
-			return
-		}
-		var dst ir.Nodes
-		for _, p := range names {
-			dst.Append(ir.NewStarExpr(ret.Pos(), p))
-		}
-		var as ir.Node
-		if len(dst) == 1 {
-			as = ir.NewAssignStmt(ret.Pos(), dst[0], ret.Results[0])
-		} else {
-			as = ir.NewAssignListStmt(ret.Pos(), ir.OAS2, dst, ret.Results)
-		}
-		ret.PtrInit().Append(typecheck.Stmt(as))
-		ret.Results = nil
-	})
-}
-
-// Recheck the actual calls after cleanup insertion. The original result
-// fields determine the output arity independently of the rewritten ABI.
-// A guard must borrow exactly the private slots created for this call,
-// in result order. No two outputs can share storage.
+// Check the actual result order after cleanup insertion, independently
+// of the augmented signature. A temporary cannot belong to two sites.
 func (r *cancelResults) verify(proof cancellationProof) bool {
-	if len(r.fields) == 0 {
-		return len(r.slots) == 0
-	}
 	seen := make(map[ir.Node]bool)
 	count := 0
-	for _, edge := range proof {
+	for n, edge := range proof {
 		fields := r.fields[edge.target]
 		if len(fields) == 0 {
 			continue
 		}
-		call, ok := edge.call.(*ir.CallExpr)
-		if !ok || len(call.Args) != edge.target.Type().NumParams() || len(r.slots[call]) != len(fields) {
+		block, ok := n.(*ir.BlockStmt)
+		if !ok {
 			return false
 		}
-		start := len(call.Args) - len(fields)
-		if start < 0 {
+		as := checkedSignal(block)
+		if as == nil || as.Rhs[0] != edge.call || directTarget(edge.call) != edge.target || len(as.Lhs) != len(fields)+1 {
 			return false
 		}
-		for i, f := range fields {
-			addr, ok := call.Args[start+i].(*ir.AddrExpr)
-			if !ok || addr.Op() != ir.OADDR || len(addr.Init()) != 0 || addr.X != r.slots[call][i] || addr.Type() != edge.target.Type().Param(start+i).Type {
-				return false
-			}
-			x, ok := addr.X.(*ir.Name)
-			if !ok || seen[x] || x.Curfn != edge.caller || x.Class != ir.PAUTO || !x.AutoTemp() || !x.Addrtaken() || x.Type() != f.Type || !scalar(x.Type()) || !addr.Type().IsPtr() || addr.Type().Elem() != x.Type() {
+		call := as.Rhs[0].(*ir.CallExpr)
+		if len(call.Args) != edge.target.Type().NumParams() || !slices.Equal(as.Lhs[:len(fields)], r.slots[call]) {
+			return false
+		}
+		for i, dst := range as.Lhs {
+			x := dst.(*ir.Name)
+			if seen[x] || x.Curfn != edge.caller || !scalar(x.Type()) || i < len(fields) && x.Type() != fields[i].Type {
 				return false
 			}
 			seen[x] = true

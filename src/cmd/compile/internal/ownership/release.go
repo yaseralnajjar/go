@@ -75,6 +75,7 @@ const (
 type releaseAudit struct {
 	*releasePlan
 	cancellation cancellationProof
+	cancellable  bool
 	signals      unwindPlan
 	lowered      bool
 	problem      string
@@ -168,14 +169,18 @@ func (a *releaseAudit) releasedExit(drop ir.Node, prefix, tail ir.Nodes, top boo
 				a.exits++
 				return
 			}
-			for _, v := range ret.Results {
+			values := ret.Results
+			if a.cancellable && cancelReturn(a.owner.Curfn, ret, false) {
+				values = values[:len(values)-1]
+			}
+			for _, v := range values {
 				tmp, ok := v.(*ir.Name)
 				if !ok || !tmp.AutoTemp() || !scalar(tmp.Type()) {
 					a.fail(v, "return value evaluated after release")
 					return
 				}
 			}
-			if len(ret.Results) != 0 && !stagedResults(prefix, ret.Results) {
+			if len(values) != 0 && !stagedResults(prefix, values) {
 				a.fail(ret, "return does not match staged values")
 				return
 			}
@@ -205,7 +210,7 @@ func (a *releaseAudit) unwindResults(results ir.Nodes) bool {
 	if len(results) == 1 {
 		return !a.signals.value(fn)
 	}
-	if !a.signals.value(fn) || len(results) != fn.Type().NumResults() || fn.Type().Result(len(results)-1).Type != types.Types[types.TBOOL] || !ir.BoolVal(flag) {
+	if !a.cancellable && !a.signals.value(fn) || len(results) != fn.Type().NumResults() || fn.Type().Result(len(results)-1).Type != types.Types[types.TBOOL] || !ir.BoolVal(flag) {
 		return false
 	}
 	for i, v := range results[:len(results)-1] {
@@ -300,6 +305,11 @@ func (a *releaseAudit) stmt(n ir.Node, state releaseState) releaseState {
 		a.expr(n.Y, state)
 	case *ir.BlockStmt:
 		if a.lowered {
+			if edge, ok := a.cancellation[n]; ok && edge.caller == a.owner.Curfn {
+				if as := checkedSignal(n); as != nil && as.Rhs[0] == edge.call {
+					return a.checkedCall(n, as, state)
+				}
+			}
 			if as := a.signals.checkedValue(n); as != nil {
 				return a.checkedCall(n, as, state)
 			}

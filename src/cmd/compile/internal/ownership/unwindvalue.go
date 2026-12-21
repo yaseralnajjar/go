@@ -215,6 +215,13 @@ func (c *checker) singleResultGuard(call *ir.CallExpr, fn *ir.Func, rollback ir.
 // The existing statement computes every result once into temporary
 // slots. On failure none of the original destinations has been written.
 func (c *checker) resultGuard(assign *ir.AssignListStmt, call *ir.CallExpr, fn *ir.Func, rollback ir.Nodes) ir.Node {
+	return c.signalGuard(assign, call, fn, append(rollback, c.unwind(call)...))
+}
+
+// A failed call must leave the frame before any result can be observed.
+// Panic and scheduler shutdown share this convention but have different
+// cleanup obligations on the failure edge.
+func (c *checker) signalGuard(assign *ir.AssignListStmt, call *ir.CallExpr, fn *ir.Func, failure ir.Nodes) ir.Node {
 	pos := call.Pos()
 	failed := typecheck.TempAt(pos, c.fn, types.Types[types.TBOOL])
 	// The original reshape applies to a single scalar. Applying
@@ -223,14 +230,22 @@ func (c *checker) resultGuard(assign *ir.AssignListStmt, call *ir.CallExpr, fn *
 	call.Reshape = false
 	call.SetType(fn.Type().ResultsTuple())
 	assign.Lhs = append(assign.Lhs, failed)
-	guard := ir.NewIfStmt(pos, failed, append(rollback, c.unwind(call)...), nil)
+	guard := ir.NewIfStmt(pos, failed, failure, nil)
 	return typecheck.Stmt(ir.NewBlockStmt(pos, ir.Nodes{assign, guard}))
 }
 
 // The failure bit must control an immediate exit before any use of the
 // value slot. Verify the final IR separately from construction.
 func (signals unwindPlan) checkedValue(block *ir.BlockStmt) *ir.AssignListStmt {
-	if len(block.List) != 2 {
+	as := checkedSignal(block)
+	if as == nil || !signals.value(directTarget(as.Rhs[0])) {
+		return nil
+	}
+	return as
+}
+
+func checkedSignal(block *ir.BlockStmt) *ir.AssignListStmt {
+	if len(block.Init()) != 0 || len(block.List) != 2 {
 		return nil
 	}
 	as, ok := block.List[0].(*ir.AssignListStmt)
@@ -239,7 +254,7 @@ func (signals unwindPlan) checkedValue(block *ir.BlockStmt) *ir.AssignListStmt {
 	}
 	call, ok := as.Rhs[0].(*ir.CallExpr)
 	fn := directTarget(as.Rhs[0])
-	if !ok || !signals.value(fn) || call.Reshape || call.Type() != fn.Type().ResultsTuple() || len(call.Init()) != 0 || call.GoDefer {
+	if !ok || fn == nil || call.Reshape || call.Type() != fn.Type().ResultsTuple() || len(call.Init()) != 0 || call.GoDefer {
 		return nil
 	}
 	last := len(as.Lhs) - 1

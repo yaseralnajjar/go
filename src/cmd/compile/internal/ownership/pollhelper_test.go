@@ -59,7 +59,6 @@ func TestPollHelperReject(t *testing.T) {
 		{"exported parent", "func Public(){spin()};func wait(){Public()}"},
 		{"mixed callers", "func Public(){spin()};func wait(){spin();Public()}"},
 		{"deferred call", "func wait(){defer spin()}"},
-		{"named result", "func x()(v int){for{}};func wait(){v:=x();println(v)}"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := setup(t)
@@ -79,8 +78,6 @@ func TestImportedSuspensionReject(t *testing.T) {
 		{"variable", "func Wait(){for{}}", "f:=leaf.Wait;f()"},
 		{"aliased arguments", "func Wait(p,q *int)int{for *p>0{*p--};return *q}", "n:=1;x:=leaf.Wait(&n,&n);println(x)"},
 		{"package state", "var n int;func Wait(){for n==0{}}", "leaf.Wait()"},
-		{"timer result", `import "time"
-func Wait()(n int){time.Sleep(1);return 1}`, "v:=leaf.Wait();println(v)"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := setup(t)
@@ -99,7 +96,7 @@ func TestPollExpressions(t *testing.T) {
 	write(t, dir, "leaf/leaf.go", "package leaf; func Wait()int{for{}}")
 	write(t, dir, "main.go", `package main
 import "example.org/check/leaf"
-func x()int{for{}}
+func x()(v int){for{}}
 func w(c chan int){println(1+x());println(leaf.Wait()+1);c<-1}
 func main(){c:=make(chan int);go w(c);<-c}`)
 	checkPolledHelper(t, dir)
@@ -133,4 +130,37 @@ func main(){c:=make(chan int);go work(c);<-c}`)
 			checkProfiles(t, dir, tc.want)
 		})
 	}
+}
+
+// Cancellation shares the ordinary Go result slots. A recovered panic
+// and a bare return both expose the last committed values after defers.
+func TestNamedSuspensionResults(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", `package leaf
+import "time"
+func Wait()(n int){time.Sleep(1);return 1}
+func Pair(n int)(a,b int){a,b=n,n+1;time.Sleep(1);return}`)
+	write(t, dir, "main.go", `package main
+import (
+ "time"
+ "example.org/check/leaf"
+)
+func add(n *int){*n+=2}
+func run(n int)(a,b int){
+ defer add(&b)
+ defer func(){recover()}()
+ a,b=leaf.Pair(n)
+ time.Sleep(1)
+ if n==0 {panic(1)}
+ if n==1 {return}
+ return b,a
+}
+func work(c chan int){
+ a,b:=run(0);println(a,b)
+ a,b=run(1);println(a,b)
+ a,b=run(2);println(a,b)
+ c<-leaf.Wait()+41
+}
+func main(){c:=make(chan int);go work(c);println(<-c)}`)
+	checkProfiles(t, dir, "0 3\n1 4\n3 4\n42\n")
 }

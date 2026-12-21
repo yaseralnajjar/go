@@ -282,8 +282,11 @@ func Send(c chan<- int){c<-value.Int()}`)
 		write(t, dir, "value/value.go", "package value\nfunc Int()int{for {}}")
 		checkPolledHelper(t, dir)
 	})
+	t.Run("named result", func(t *testing.T) {
+		write(t, dir, "value/value.go", "package value\nfunc Int()(v int){for {}}")
+		checkPolledHelper(t, dir)
+	})
 	for _, tc := range []struct{ name, source, want string }{
-		{"unstaged result", `func Int()(v int){for {}}`, "worker reaches potentially unbounded function example.org/check/value.Int"},
 		{"nested spawn", `func f(){}; func Int()int{if false { go f() };return 1}`, "direct worker spawns"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

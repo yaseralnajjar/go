@@ -5,8 +5,6 @@
 package ownership
 
 import (
-	"slices"
-
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/types"
 )
@@ -29,8 +27,7 @@ func cancellationSources(pkg *ir.Package, main *ir.Func) (map[*ir.Func][]*ir.Fun
 	for _, fn := range pkg.Funcs {
 		if poll && (fn == main || handoffWorker(fn)) {
 			entries = append(entries, fn)
-		} else if poll && (!concreteBody(fn) || !privateHelper(fn) || !scalarResults(fn.Type()) ||
-			slices.ContainsFunc(fn.Type().Results(), func(f *types.Field) bool { return f.Sym != nil })) {
+		} else if poll && (!concreteBody(fn) || !privateHelper(fn) || !scalarResults(fn.Type())) {
 			blocked = append(blocked, fn)
 		}
 
@@ -102,8 +99,7 @@ func cancellationSources(pkg *ir.Package, main *ir.Func) (map[*ir.Func][]*ir.Fun
 func PollSignature(fn *ir.Func) bool {
 	sig := fn.Type()
 	return !fn.IsPackageInit() && fn.Sym().Linkname == "" && fn.OClosure == nil && !fn.Wrapper() && !fn.Dupok() &&
-		sig.Recv() == nil && !sig.IsVariadic() && !sig.HasShape() && scalarResults(sig) &&
-		!slices.ContainsFunc(sig.Results(), func(f *types.Field) bool { return f.Sym != nil })
+		sig.Recv() == nil && !sig.IsVariadic() && !sig.HasShape() && scalarResults(sig)
 }
 
 // PollBody requires the ordinary checked calling convention on both

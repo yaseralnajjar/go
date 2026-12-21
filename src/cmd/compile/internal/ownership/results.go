@@ -284,22 +284,40 @@ func (c *checker) tupleReturn(ret *ir.ReturnStmt) ir.Node {
 		}
 		ret.Results = append(ret.Results, ir.NewZero(ret.Pos(), types.Types[types.TBOOL]))
 	}
+	pos := ret.Pos()
+	// Keep the private cancellation flag literal on every exit. User
+	// results still follow the normal evaluation and defer convention.
+	cancel := typecheck.Target.OwnershipCancel[c.fn]
+	if cancel && len(ret.Results) == 0 {
+		values := c.currentResults(pos, true)
+		ret.Results = values[:len(values)-1]
+	}
 	if len(c.heap) == 0 && len(c.defers) == 0 {
+		if cancel {
+			ret.Results.Append(ir.NewBool(pos, false))
+		}
 		return ret
 	}
-	pos := ret.Pos()
 	body := ir.TakeInit(ret)
 	if len(ret.Results) > 0 {
 		dst := make(ir.Nodes, len(ret.Results))
-		for i, result := range c.fn.Type().Results() {
+		for i := range dst {
+			result := c.fn.Type().Result(i)
 			if len(c.defers) != 0 {
 				dst[i] = result.Nname.(*ir.Name)
 			} else {
 				dst[i] = typecheck.TempAt(pos, c.fn, result.Type)
 			}
 		}
-		body = append(body, typecheck.Stmt(ir.NewAssignListStmt(pos, ir.OAS2, dst, ret.Results)))
+		if len(dst) == 1 {
+			body.Append(typecheck.Stmt(ir.NewAssignStmt(pos, dst[0], ret.Results[0])))
+		} else {
+			body.Append(typecheck.Stmt(ir.NewAssignListStmt(pos, ir.OAS2, dst, ret.Results)))
+		}
 		ret.Results = slices.Clone(dst)
+	}
+	if cancel {
+		ret.Results.Append(ir.NewBool(pos, false))
 	}
 	body = append(body, c.deferredCalls()...)
 	body = append(body, c.cleanup(pos, frameExit(nil))...)

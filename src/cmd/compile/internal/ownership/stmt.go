@@ -1079,14 +1079,14 @@ func (c *checker) callStmt(n *ir.CallExpr) ir.Node {
 		c.printValues(n)
 		return n
 	}
+	if fn := directTarget(n); typecheck.Target.OwnershipCancel[fn] {
+		c.checkedCall(n, false)
+		return c.cancelGuard(n)
+	}
 	if fn := directTarget(n); fn != nil && !n.GoDefer && len(n.Init()) == 0 && fn.Type().NumResults() > 1 && plainResults(fn.Type()) {
 		return c.discardValues(n, fn)
 	}
 	c.call(n, false)
-	if fn := directTarget(n); typecheck.Target.OwnershipCancel[fn] {
-		n.SetType(types.Types[types.TBOOL])
-		return c.cancelGuard(n)
-	}
 	if fn := directTarget(n); sleepFunction(fn) {
 		return c.sleep(n, fn)
 	}

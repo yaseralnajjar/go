@@ -408,6 +408,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 		}
 		c := checker{fn: fn, tables: tables, tableLengths: lengths, signals: signals, handlers: handlers, functions: functions, effects: &effects, ownerState: ownerState{live: make(map[*ir.Name]int)}, growing: growingSlices(fn)}
 		c.cancellation = cancellation
+		c.cancelSlots = results.slots
 		c.readGuards = readGuards
 		c.packetSlices = packets
 		c.promoted = promoted
@@ -624,7 +625,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 				pkg.OwnershipStringDrops[fn] = c.earlyStrings
 			}
 			if plan != nil && base.Errors() == 0 {
-				a := releaseAudit{releasePlan: plan, lowered: true, cancellation: cancellation, signals: signals}
+				a := releaseAudit{releasePlan: plan, lowered: true, cancellation: cancellation, cancellable: pkg.OwnershipCancel[fn], signals: signals}
 				a.body(fn.Body)
 				if a.problem != "" {
 					base.FatalfAt(a.at.Pos(), "ownership release verification for %v: %s", plan.owner, a.problem)
@@ -771,6 +772,7 @@ type checker struct {
 	defers          []deferredCall
 	handlers        recoverySites
 	cancellation    cancellationProof
+	cancelSlots     map[*ir.CallExpr]ir.Nodes
 	signals         unwindPlan
 	canRecover      bool
 	guardedLogic    *ir.LogicalExpr

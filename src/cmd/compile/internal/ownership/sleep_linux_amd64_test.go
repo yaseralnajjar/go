@@ -402,7 +402,6 @@ func TestSleepHelperReject(t *testing.T) {
 		{"signed descent", "func f(n int)int{if n==0{pause();return 1};return f(n-1)}", "n:=f(-1);println(n)"},
 		{"recursive base", "func f(n int)int{if n<=0{pause();return f(n-1)};return f(n-1)}", "n:=f(1);println(n)"},
 		{"deferred value", "func f()int{pause();return 1}", "defer f()"},
-		{"named value", "func f()(n int){pause();return 1}", "x:=f();println(x)"},
 		{"map tuple", "func f()(int,int){pause();return 1,2}", "m:=make(map[int]int);m[0],_=f()"},
 		{"guarded", "func f()bool{pause();return true}", "if len(c)>0 && f(){println(1)}"},
 		{"scalar alias", "func f(x,y *int)int{*x++;pause();return *y}", "x:=1;n:=f(&x,&x);println(n)"},
@@ -620,10 +619,12 @@ func TestSuspendingExpressionShutdown(t *testing.T) {
 import "time"
 //go:noinline
 func cell(n int)*int{return new(n)}
-func pause()int{
+func pause()(n int){
  p:=cell(3)
+ n=19
  time.Sleep(1<<63-1)
- return *p
+ n+=*p
+ return
 }
 func after()int{println("unexpected call");return 0}
 func check()bool{
