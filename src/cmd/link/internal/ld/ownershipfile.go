@@ -69,8 +69,7 @@ func (p ownershipPaths) finish() {
 
 // Check the exact sequence of file runtime calls in each reachable
 // wrapper. The raw operations must follow the wait and pass through the
-// result check. checkOwnershipGoroutine separately excludes workers,
-// including calls through imported wrappers.
+// result check. Main and workers share these same checked wrappers.
 func (ctxt *Link) ownershipFilePaths() ownershipPaths {
 	p := ctxt.ownershipPaths("file")
 	p.add("syscall.Read", "runtime.ownershipReadFD")

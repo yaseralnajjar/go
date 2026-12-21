@@ -20,12 +20,9 @@ func ownershipSysRead(fd int, p []byte) int
 //go:noescape
 func ownershipSysWrite(fd int, p []byte) int
 
-// The scheduler is the only writer outside ownershipWaitFile. A
-// worker may never enter either file operation (verified at link time).
-// Without a worker scheduler this word stays zero.
+// Only the scheduler and main access the main descriptor state.
 const (
-	ownershipFileDirect = iota
-	ownershipFileScheduled
+	ownershipFileScheduled = iota
 	ownershipFileWaiting
 	ownershipFileActive // a helper owns main until the system call returns
 )
@@ -41,16 +38,8 @@ var ownershipFileState uint8
 //go:noinline
 //go:nowritebarrierrec
 func ownershipWaitFile() {
-	if ownershipFileState == ownershipFileDirect {
-		return
-	}
-	if ownershipFileState != ownershipFileScheduled {
-		ownershipFatal()
-	}
-	ownershipFileState = ownershipFileWaiting
-	ownershipPark(_Grunnable)
-	if ownershipFileState != ownershipFileScheduled && ownershipFileState != ownershipFileActive {
-		ownershipFatal()
+	if !ownershipSerial {
+		ownershipPark(_Gsyscall)
 	}
 }
 
@@ -61,11 +50,11 @@ func ownershipWaitFile() {
 //go:noinline
 //go:nowritebarrierrec
 func ownershipEndFile() {
-	if ownershipFileState != ownershipFileActive {
+	if ownershipSerial || getg() == &ownershipMainG && ownershipFileState != ownershipFileActive {
 		return
 	}
 	ownershipPark(_Grunnable)
-	if ownershipFileState != ownershipFileScheduled {
+	if getg() == &ownershipMainG && ownershipFileState != ownershipFileScheduled {
 		ownershipFatal()
 	}
 }
@@ -82,18 +71,18 @@ func ownershipReadFD(fd int, p []byte, table string) (int, string, string) {
 // descriptors 1 and 2. The hosted runtime catches SIGPIPE and leaves
 // any decision to re-raise it to os.File. The checked executable has
 // no signal handlers. Ignore SIGPIPE before the first write instead.
-// Only main can enter this path, including in a worker program.
-var ownershipPipeReady bool
+// Concurrent first writers can install the same disposition.
+var ownershipPipeReady uint8
 
 //go:nosplit
 func ownershipWriteFD(fd int, p []byte, table string) (int, string, string) {
 	ownershipWaitFile()
-	if !ownershipPipeReady {
+	if atomic.Load8(&ownershipPipeReady) == 0 {
 		sa := sigactiont{sa_handler: _SIG_IGN}
 		if rt_sigaction(_SIGPIPE, &sa, nil, unsafe.Sizeof(sa.sa_mask)) != 0 {
 			ownershipFatal()
 		}
-		ownershipPipeReady = true
+		atomic.Store8(&ownershipPipeReady, 1)
 	}
 	n := ownershipSysWrite(fd, p)
 	ownershipEndFile()
@@ -144,50 +133,3 @@ func ownershipFileResult(n, limit int, table string) (int, string, string) {
 // Use the first compute slot. If even one helper has started, a
 // subsequent descriptor operation never needs another thread.
 const ownershipFileThread = 0
-
-// The first helper is unavailable to compute batches while it owns
-// main. Check for completion between dispatches. When idle, sleep
-// until the helper acknowledges or the next worker timer is due.
-//
-//go:nosplit
-//go:noinline
-//go:nowritebarrierrec
-func ownershipFileReady(idle bool) bool {
-	t := &ownershipAux[ownershipFileThread]
-	if !t.file {
-		ownershipFatal()
-	}
-	const job uint32 = 1
-	for {
-		word := atomic.Load(&t.job)
-		if word&^ownershipWaiting == 0 {
-			return true
-		}
-		if word&^ownershipWaiting != job {
-			ownershipFatal()
-		}
-		if !idle {
-			return false
-		}
-		var ts timespec
-		var timeout *timespec
-		if id := ownershipHandoff.timers.root; id != 0 {
-			_, first := ownershipTimerSlot(id)
-			now := ownershipNow()
-			if first.word <= now {
-				return false
-			}
-			d := first.word - now
-			ts.tv_sec, ts.tv_nsec = int64(d/1e9), int64(d%1e9)
-			timeout = &ts
-		}
-		if word == job && !atomic.Cas(&t.job, job, job|ownershipWaiting) {
-			continue
-		}
-		const timedOut = 110 // Linux amd64 ETIMEDOUT
-		r := futex(unsafe.Pointer(&t.job), _FUTEX_WAIT_PRIVATE, job|ownershipWaiting, timeout, nil, 0)
-		if r != 0 && r != -_EINTR && r != -_EAGAIN && r != -timedOut {
-			ownershipFatal()
-		}
-	}
-}

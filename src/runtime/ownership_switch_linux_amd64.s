@@ -55,7 +55,7 @@ TEXT runtime·ownershipDispatch<ABIInternal>(SB),NOSPLIT|NOFRAME,$0
 bad:
 	JMP runtime·ownershipFatal<ABIInternal>(SB)
 
-// Park transfers control back to the outstanding Dispatch. A runnable G
+// Park transfers control back to the outstanding Dispatch. A runnable or syscall G
 // resumes immediately after its caller's CALL. A dead G has unwound to
 // its launch frame, and has no saved SP that can be dispatched again.
 TEXT runtime·ownershipPark<ABIInternal>(SB),NOSPLIT|NOFRAME,$0
@@ -63,8 +63,11 @@ TEXT runtime·ownershipPark<ABIInternal>(SB),NOSPLIT|NOFRAME,$0
 	CMPQ R14, m_curg(CX)
 	JNE bad
 	LEAQ 8(SP), BX
+	CMPL AX, $const__Gsyscall
+	JE save
 	CMPL AX, $const__Grunnable
 	JNE finish
+save:
 	CMPQ BX, g_stktopsp(R14)
 	JHI bad
 	MOVQ BX, (g_sched+gobuf_sp)(R14)

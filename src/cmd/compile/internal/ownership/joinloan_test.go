@@ -338,6 +338,29 @@ func main(){
 	checkProfiles(t, dir, "ok\n")
 }
 
+// The call returns a copied string and can mutate the selected window.
+// The header still supplies a bounds fact, even for an empty window.
+func TestJoinedWindowResult(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/label.go", `package leaf
+func Label(b []byte) string {
+	if len(b)==0{return "empty"}
+	b[0]++
+	return "ok"
+}`)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func choose(flag bool) {
+	a:=[]byte{1,2}
+	b:=[]byte{3,4}
+	s:=a
+	if flag{s=b}
+	println(leaf.Label(s[:0]),leaf.Label(s[1:2]),s[1])
+}
+func main(){choose(true);choose(false)}`)
+	checkProfiles(t, dir, "empty ok 5\nempty ok 3\n")
+}
+
 func TestJoinedSliceReject(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
 		{"old length", "s=a;n:=len(s);if flag{s=b};if n>2{s[2]=9}"},
@@ -354,6 +377,8 @@ func TestJoinedSliceReject(t *testing.T) {
 		{"overlapping projections", "if flag{s=a}else{s=b};both(a[:1],s[:1])"},
 		{"deferred projection", "if flag{s=a}else{s=b};defer touch(s[:])"},
 		{"worker projection", "if flag{s=a}else{s=b};go touch(s[:])"},
+		{"window result overlap", "if flag{s=a}else{s=b};touch(a);println(label(s[:1]))"},
+		{"window result rebound", "s=a;if len(s)>2{println(label(s[:0]));s=b;s[2]=1}"},
 		{"lost capacity", "if flag{s=a}else{s=b};touch(s[:3])"},
 		{"address", "p:=&a[0];if flag{s=a}else{s=b};*p=32;touch(s)"},
 		{"nested conflict", "if flag{s=a}else{s=b};t:=s;touch(a);touch(t)"},
@@ -370,6 +395,7 @@ func TestJoinedSliceReject(t *testing.T) {
 			write(t, dir, "main.go", `package main
 func touch(s []int){if len(s)>0{s[0]++}}
 func both(a,b []int){touch(a);touch(b)}
+func label(s []int)string{touch(s);return "ok"}
 func choose(flag bool){
  a:=[]int{1,2,3}
  b:=[]int{4}

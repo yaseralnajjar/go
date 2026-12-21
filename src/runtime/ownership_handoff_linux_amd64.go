@@ -34,6 +34,7 @@ const (
 	ownershipSleeping
 	ownershipComputing // queued independently, with no channel operation in flight
 	ownershipYielding  // runnable at a loop boundary on the scheduler thread
+	ownershipInFile    // in a descriptor call until the scheduler resumes the caller
 )
 
 // A non-nil payload is an allocator object owned by this mailbox.
@@ -62,6 +63,7 @@ type ownershipScheduler struct {
 	selectors   ownershipSelectorQueue
 	mainSelect  ownershipSelection
 	timers      ownershipTimers
+	files       ownershipFilePool
 }
 
 type ownershipChannel struct {
@@ -682,7 +684,7 @@ func ownershipSchedule() {
 					ownershipFatal()
 				}
 				kind := ownershipFileJob
-				if overlap || h.timers.root != 0 {
+				if overlap || h.timers.root != 0 || h.files.active != 0 {
 					kind = ownershipRequiredFileJob
 				}
 				compute := false
@@ -702,19 +704,24 @@ func ownershipSchedule() {
 					}
 				}
 			}
-			if ownershipFileState == ownershipFileActive && ownershipFileReady(gp == nil) {
-				if ownershipMainG.m != nil || atomic.Load(ownershipStatus(&ownershipMainG)) != _Grunnable {
-					ownershipFatal()
+			if ownershipFileState == ownershipFileActive || h.files.active != 0 {
+				if ownershipFileReady(gp == nil) {
+					if ownershipMainG.m != nil || atomic.Load(ownershipStatus(&ownershipMainG)) != _Grunnable {
+						ownershipFatal()
+					}
+					ownershipFileState = ownershipFileScheduled
+					if gp == nil {
+						gp = &ownershipMainG
+					} else {
+						ownershipPublish(&ownershipMainG)
+					}
 				}
-				ownershipFileState = ownershipFileScheduled
 				if gp == nil {
-					gp = &ownershipMainG
-				} else {
-					ownershipPublish(&ownershipMainG)
+					gp = ownershipNext() // worker descriptor completions
 				}
 			}
 			if h.timers.root != 0 {
-				ownershipWakeTimers(gp == nil && ownershipFileState != ownershipFileActive)
+				ownershipWakeTimers(gp == nil && ownershipFileState != ownershipFileActive && h.files.active == 0)
 				if gp == nil {
 					gp = ownershipNext()
 				}
@@ -763,6 +770,12 @@ func ownershipSchedule() {
 			}
 			own = &worker.box
 			delay = &worker.trimDelay
+			if own.state == ownershipInFile {
+				if worker.file != nil || gp.stack.lo == 0 {
+					ownershipFatal()
+				}
+				own.state = ownershipIdle
+			}
 			compute := own.state == ownershipComputing
 			if gp.stack.lo == 0 {
 				// A queued launch owns no stack until its first dispatch.
@@ -814,14 +827,14 @@ func ownershipSchedule() {
 			for i := uint(0); i < parallel; i++ {
 				next := pending[i%ownershipBatchSize]
 				t := &ownershipAux[(first+i)%ownershipHelpers]
-				if t.file || ownershipWaitThread(t, uint32(next.goid)) != 0 {
+				if t.file != 0 || ownershipWaitThread(t, uint32(next.goid)) != 0 {
 					ownershipFatal()
 				}
 				status := atomic.Load(ownershipStatus(next))
-				if next.m != nil || status != _Grunnable && status != _Gdead {
+				if next.m != nil || status != _Grunnable && status != _Gdead && status != _Gsyscall {
 					ownershipFatal()
 				}
-				if status == _Gdead {
+				if status != _Grunnable {
 					finished |= 1 << i
 				}
 			}
@@ -836,16 +849,16 @@ func ownershipSchedule() {
 		// The batch has joined and gp is detached. Trim before
 		// publishing a runnable continuation or parking a waiter.
 		// A loop can yield indefinitely without ever blocking.
-		dead := atomic.Load(ownershipStatus(gp)) == _Gdead
+		status := atomic.Load(ownershipStatus(gp))
 		runnable := own.state == ownershipComputing || own.state == ownershipYielding
-		if !dead && gp.stack.hi-gp.stack.lo > 4*ownershipabi.StackSize {
+		if status != _Gdead && gp.stack.hi-gp.stack.lo > 4*ownershipabi.StackSize {
 			if runnable && *delay != 0 {
 				*delay--
 			} else if ownershipShrinkStack(gp) {
 				*delay = ownershipTrimDelay
 			}
 		}
-		if dead {
+		if status == _Gdead {
 			if own.state != ownershipIdle || own.payload != nil {
 				ownershipFatal()
 			}
@@ -886,6 +899,22 @@ func ownershipSchedule() {
 				h.requested = 0
 				launched, retired = 0, 0
 			}
+		} else if status == _Gsyscall {
+			// The whole batch has detached. Only the descriptor
+			// helper may resume this frame until its acknowledgment.
+			if own.state != ownershipIdle || own.payload != nil || gp.m != nil {
+				ownershipFatal()
+			}
+			if gp == &ownershipMainG {
+				if ownershipFileState != ownershipFileScheduled {
+					ownershipFatal()
+				}
+				ownershipFileState = ownershipFileWaiting
+				atomic.Store(ownershipStatus(gp), _Gwaiting)
+			} else {
+				atomic.Store(ownershipStatus(gp), _Grunnable)
+				ownershipStartFile(ownershipWorkerAt(gp.goid - 1))
+			}
 		} else if runnable {
 			// Neither boundary has a wait node or an unmatched payload.
 			// Requeue once. Only compute boundaries can start a batch.
@@ -897,11 +926,7 @@ func ownershipSchedule() {
 			}
 			ownershipPublish(gp)
 		} else {
-			if gp == &ownershipMainG && ownershipFileState == ownershipFileWaiting {
-				if own.state != ownershipIdle || own.payload != nil {
-					ownershipFatal()
-				}
-			} else if own.state != ownershipSleeping && own.state != ownershipSending && own.state != ownershipReceiving && own.state != ownershipSelecting {
+			if own.state != ownershipSleeping && own.state != ownershipSending && own.state != ownershipReceiving && own.state != ownershipSelecting {
 				ownershipFatal()
 			}
 			atomic.Store(ownershipStatus(gp), _Gwaiting)
@@ -920,6 +945,10 @@ func ownershipSchedule() {
 	}
 
 	ownershipStopThreads()
+	if t := h.files.spare; t != nil {
+		h.files.spare = nil
+		ownershipReleaseFile(t)
+	}
 
 	// Discard the timer heap before resuming the cancelled frames.
 	h.timers = ownershipTimers{}
@@ -936,7 +965,10 @@ func ownershipSchedule() {
 		} else {
 			worker := ownershipWorkerAt(i - 1)
 			wp, own = &worker.g, &worker.box
-			if wp.stack.lo == 0 {
+			// Main's return terminates outstanding system calls with
+			// the process. Never join a blocked descriptor, invalidate
+			// its buffer or run its caller after main has returned.
+			if own.state == ownershipInFile || wp.stack.lo == 0 {
 				continue
 			}
 		}
@@ -971,6 +1003,9 @@ func ownershipSchedule() {
 				continue
 			}
 			own = &worker.box
+			if own.state == ownershipInFile {
+				continue
+			}
 		} else if !deadlocked {
 			ownershipFatal()
 		}
@@ -995,6 +1030,9 @@ func ownershipSchedule() {
 	}
 	for i := uint64(0); i < launched; i++ {
 		worker := ownershipWorkerAt(i)
+		if worker.box.state == ownershipInFile {
+			continue
+		}
 		wp, node := &worker.g, &worker.wait.link
 		if atomic.Load(ownershipStatus(wp)) != _Gidle || wp.stack.lo != 0 || worker.box.payload != nil ||
 			!ownershipWaitNodeOK(node, nil) || node.next != nil || node.prev != nil {
@@ -1004,7 +1042,10 @@ func ownershipSchedule() {
 	}
 	ownershipFlushStacks(&ownershipIdleStacks.run, true)
 	ownershipReleaseChannels()
-	ownershipReleaseWorkers()
+	// A descriptor M may still be using its embedded G.
+	if h.files.active == 0 {
+		ownershipReleaseWorkers()
+	}
 	if ownershipIdleStacks.active {
 		ownershipCycleStacks(false)
 	}

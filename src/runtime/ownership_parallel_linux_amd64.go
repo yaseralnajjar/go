@@ -24,14 +24,16 @@ const (
 // its own guarded stack. Only buffered messages may pass directly between Ms.
 // Linux clears tid and wakes its futex after the child stops executing.
 type ownershipThread struct {
+	_      notInHeap
 	thread m
 	system g
 	tid    uint32
 	job    uint32 // idle, worker ID or stop, plus the peer's wait bit
 	stack  [ownershipSystemStack / 8]uint64
-	file   bool // protected by the job handoff
+	file   guintptr // G for a descriptor job, zero for computation
+	next   uint32   // previous head of the completion list
 	// Only the scheduler touches the retry counters, and only
-	// before a successful clone. The helper lives until shutdown.
+	// before a successful clone. Compute slots live until shutdown.
 	backoff uint8
 	skip    uint8
 }
@@ -44,8 +46,11 @@ func ownershipOnHelper() bool {
 	return offset < unsafe.Sizeof(ownershipAux)
 }
 
-func ownershipFork(index uint) bool
-func ownershipJoin(index uint)
+//go:noescape
+func ownershipFork(t *ownershipThread) bool
+
+//go:noescape
+func ownershipJoin(t *ownershipThread)
 
 // Only a new launch or a worker parked explicitly at a loop boundary
 // can run on an auxiliary M. Main cannot execute again before the join.
@@ -91,22 +96,33 @@ const (
 )
 
 // The scheduler owns the slot until it publishes the job. A live
-// thread reads the file flag only after acquiring that job. The same
-// acknowledgment returns ownership of the slot and the suspended G.
+// thread reads the file G only after acquiring that job. Computation
+// returns the slot through the job word, I/O via the completion list.
 //
 //go:nosplit
 //go:noinline
 //go:nowritebarrierrec
 func ownershipSubmit(index uint, id uint32, kind ownershipJob) bool {
 	file := kind != ownershipComputeJob
-	if kind > ownershipRequiredFileJob || index >= ownershipHelpers || id == 0 || id >= ownershipStop || file && (index != ownershipFileThread || id != 1) {
+	if kind > ownershipRequiredFileJob || index >= ownershipHelpers || file && (index != ownershipFileThread || id != 1) {
 		ownershipFatal()
 	}
 	t := &ownershipAux[index%ownershipHelpers]
-	if atomic.Load(&t.job)&^ownershipWaiting != 0 {
+	var gp *g
+	if file {
+		gp = &ownershipMainG
+	}
+	return ownershipStartThread(t, gp, id, kind)
+}
+
+//go:nosplit
+//go:noinline
+//go:nowritebarrierrec
+func ownershipStartThread(t *ownershipThread, gp *g, id uint32, kind ownershipJob) bool {
+	if atomic.Load(&t.job)&^ownershipWaiting != 0 || id == 0 || id >= ownershipStop || (gp == nil) != (kind == ownershipComputeJob) {
 		ownershipFatal()
 	}
-	t.file = file
+	t.file = gp.guintptr()
 	if t.tid != 0 {
 		ownershipSignalThread(t, 0, id)
 		return true
@@ -121,7 +137,7 @@ func ownershipSubmit(index uint, id uint32, kind ownershipJob) bool {
 	}
 	// No other thread can observe this slot until clone succeeds.
 	atomic.Store(&t.job, id)
-	if ownershipFork(index) {
+	if ownershipFork(t) {
 		return true
 	}
 	atomic.Store(&t.job, 0)
@@ -222,7 +238,7 @@ func ownershipYield() bool {
 
 // The primary M is the only submitter. Each helper runs at most one
 // G per assignment, then returns to its own g0 and acknowledges
-// completion. The descriptor job resumes main only between its two
+// completion. The descriptor job resumes its G only between its two
 // checked suspension points. No stack address enters a job word.
 const (
 	ownershipWaiting uint32 = 1 << 31
@@ -241,21 +257,31 @@ func ownershipServe(t *ownershipThread) {
 		if id == ownershipStop {
 			return
 		}
-		gp := &ownershipMainG
-		if t.file {
+		gp := t.file.ptr()
+		file := gp != nil
+		if !file {
+			gp = &ownershipWorkerAt(uint64(id) - 1).g
+		}
+		if gp == &ownershipMainG {
 			if id != 1 || t != &ownershipAux[ownershipFileThread] {
 				ownershipFatal()
 			}
-		} else {
-			gp = &ownershipWorkerAt(uint64(id) - 1).g
-			if gp.goid != uint64(id) {
-				ownershipFatal()
-			}
+		} else if gp.goid != uint64(id) {
+			ownershipFatal()
 		}
+		// Only a compute job returns the G through the job word.
+		// A descriptor job also has to publish its completion.
+		main := gp == &ownershipMainG
 		ownershipDispatch(gp)
 		// The scheduler can take the G back as soon as it observes
 		// zero. Do not touch gp again until another submission.
 		ownershipSignalThread(t, id, 0)
+		if file {
+			if main {
+				id = ownershipMainFile
+			}
+			ownershipFinishFile(t, id)
+		}
 	}
 }
 
@@ -308,8 +334,14 @@ func ownershipStopThreads() {
 	for i := range ownershipAux {
 		t := &ownershipAux[i]
 		if t.tid != 0 {
-			ownershipSignalThread(t, 0, ownershipStop)
-			ownershipJoin(uint(i))
+			ownershipStopThread(t)
 		}
 	}
+}
+
+//go:nosplit
+//go:noinline
+func ownershipStopThread(t *ownershipThread) {
+	ownershipSignalThread(t, 0, ownershipStop)
+	ownershipJoin(t)
 }

@@ -154,11 +154,9 @@ func TestFileReject(t *testing.T) {
 	for _, tc := range []struct{ name, want, body string }{
 		{"read alias", "overlapping exclusive borrows", `func main(){p:=make([]byte,4);f(p,p)}
 func f(p,q []byte){n,e:=syscall.Read(0,p);if len(q)>0{println(n,e==nil,q[0])}}`},
-		{"worker", "worker reaches unsupported operation runtime.ownershipReadFD", `func work(out chan int){p:=make([]byte,4);n,e:=syscall.Read(0,p);if e!=nil{return};out<-n}
-func main(){c:=make(chan int,1);go work(c);x:=<-c;println(x)}`},
-		{"indirect worker write", "worker reaches unsupported operation runtime.ownershipWriteFD", `func write(p []byte)int{n,e:=syscall.Write(1,p);if e!=nil{return 0};return n}
-func work(out chan int){p:=make([]byte,1);x:=write(p);out<-x}
-func main(){c:=make(chan int,1);go work(c);x:=<-c;println(x)}`},
+		{"worker read alias", "overlapping exclusive borrows", `func main(){c:=make(chan int);go work(c);println(<-c)}
+func work(c chan int){p:=make([]byte,4);f(p,p);c<-0}
+func f(p,q []byte){n,e:=syscall.Read(0,p);if len(q)>0{println(n,e==nil,q[0])}}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := setup(t)
@@ -524,16 +522,16 @@ func main(){
 func TestFileTransitions(t *testing.T) {
 	const wait = "ownershipWaitFile()\n\tn := ownershipSysRead(fd, p)\n\townershipEndFile()"
 	const park = "ownershipPark(_Grunnable)"
-	const before = park + "\n\tif ownershipFileState != ownershipFileScheduled && ownershipFileState != ownershipFileActive {"
-	const after = park + "\n\tif ownershipFileState != ownershipFileScheduled {"
+	const before = "ownershipPark(_Gsyscall)"
+	const after = park + "\n\tif getg() == &ownershipMainG && ownershipFileState != ownershipFileScheduled {"
 	for _, tc := range []struct{ name, old, replacement, want string }{
 		{"missing wait", wait, "n:=ownershipSysRead(fd,p);ownershipEndFile()", "unexpected file operation runtime.ownershipSysRead"},
 		{"duplicate wait", wait, "ownershipWaitFile();" + wait, "unexpected file operation runtime.ownershipWaitFile"},
 		{"wrong operation", wait, "ownershipWaitFile();n:=ownershipSysWrite(fd,p);ownershipEndFile()", "unexpected file operation runtime.ownershipSysWrite"},
 		{"missing result", wait + "\n\treturn ownershipFileResult(n, len(p), table)", wait + `;return n,"",""`, "missing file operation runtime.ownershipFileResult"},
 		{"missing completion", wait, "ownershipWaitFile();n:=ownershipSysRead(fd,p)", "unexpected file operation runtime.ownershipFileResult"},
-		{"missing park", before, strings.TrimPrefix(before, park), "missing file operation runtime.ownershipPark"},
-		{"duplicate park", before, park + ";" + before, "unexpected file operation runtime.ownershipPark"},
+		{"missing park", before, "", "missing file operation runtime.ownershipPark"},
+		{"duplicate park", before, before + ";" + before, "unexpected file operation runtime.ownershipPark"},
 		{"missing return park", after, strings.TrimPrefix(after, park), "missing file operation runtime.ownershipPark"},
 		{"duplicate return park", after, park + ";" + after, "unexpected file operation runtime.ownershipPark"},
 	} {

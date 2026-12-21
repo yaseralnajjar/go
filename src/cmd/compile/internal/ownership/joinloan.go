@@ -378,17 +378,18 @@ func joinedSlot(n ir.Node) ir.OwnershipSlotBorrow {
 	return ir.OwnershipSlotBorrow{}
 }
 
-// A temporary window can be used by one synchronous call whose
-// results carry no references. The graph records an exclusive access
-// to the full source. Keep the use visible to the stability check
-// because the bounds may depend on the current header.
+// A temporary window has the same no-retention requirement as the
+// full slice. Its elements are pointer-free, so a checked string result
+// cannot alias them. The graph records an exclusive access to the full
+// source. Keep it visible to the stability check because the bounds
+// may depend on the current header.
 func windowArgument(x *ir.Name, s *ir.SliceExpr, parent ir.Node) bool {
 	call, ok := parent.(*ir.CallExpr)
 	if !ok || s.X != x || len(s.Init()) != 0 || !slices.Contains(call.Args, ir.Node(s)) || !localBorrowCall(s, call, nil) {
 		return false
 	}
 	fn := directTarget(call)
-	return fn != nil && !fn.Type().IsVariadic() && plainResults(fn.Type())
+	return fn != nil && !fn.Type().IsVariadic() && copyResults(fn.Type())
 }
 
 // A copied slice header could hide an overlapping write from the flow

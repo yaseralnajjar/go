@@ -18,6 +18,7 @@ import (
 type ownershipWorker struct {
 	g
 	box       ownershipMailbox
+	file      *ownershipThread // scheduler only, until completion
 	wait      ownershipWaitNode
 	selection *ownershipSelection
 	limit     uintptr

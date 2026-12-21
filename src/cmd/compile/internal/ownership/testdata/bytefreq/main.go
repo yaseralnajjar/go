@@ -42,17 +42,11 @@ loop:
 	out <- h
 }
 
-func main() {
-	in := make(chan *block, workers)
-	stop := make(chan bool)
-	out := make(chan *histogram, workers)
-	for range workers {
-		go count(in, stop, out)
-	}
+func read(fd int, in chan<- *block, stop chan<- bool, done chan<- bool) {
 	failed := false
 	for {
 		b := new(block)
-		n, err := syscall.Read(syscall.Stdin, b.data[:])
+		n, err := syscall.Read(fd, b.data[:])
 		if err != nil {
 			failed = true
 			close(stop)
@@ -65,6 +59,19 @@ func main() {
 		in <- b
 	}
 	close(in)
+	done <- failed
+}
+
+func main() {
+	in := make(chan *block, workers)
+	stop := make(chan bool)
+	out := make(chan *histogram, workers)
+	for range workers {
+		go count(in, stop, out)
+	}
+	done := make(chan bool)
+	go read(syscall.Stdin, in, stop, done)
+	failed := <-done
 	var total histogram
 	for range workers {
 		h := <-out
