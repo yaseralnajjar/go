@@ -271,7 +271,7 @@ func TestBoundedTrimWire(t *testing.T) {
 				t.Fatalf("tag %d trim %d: %+v, %v", tag, n, v, err)
 			}
 		}
-		for _, data := range [][]byte{nil, {0}, {0, 0}, {0, 128, 0, 0}, {0, 1, 0, 0}, {1, 0, 0}} {
+		for _, data := range [][]byte{nil, {0}, {0, 0}, {0, 128, 0, 0}, {0, 1, 0, 0}, {2, 0, 0}, {3, 0, 0}} {
 			if v, err := readSummary(strings.NewReader(trailer(1, tag, data)), 1); err == nil || v != nil {
 				t.Errorf("accepted %x", data)
 			}
@@ -352,19 +352,20 @@ func TestViewSourceSummary(t *testing.T) {
 		wire  []byte
 		valid bool
 	}{
-		{"last", []byte{2, 1}, true},
-		{"source marked nonretaining", []byte{2, 4}, false},
-		{"scalar", []byte{1, 0}, false},
-		{"out of range", []byte{3, 0}, false},
+		{"last", []byte{4, 1}, true},
+		{"within length", []byte{5, 1}, true},
+		{"source marked nonretaining", []byte{4, 4}, false},
+		{"scalar", []byte{2, 0}, false},
+		{"out of range", []byte{6, 0}, false},
 		{"missing source", []byte{0}, false},
-		{"noncanonical", []byte{130, 0, 1}, false},
+		{"noncanonical", []byte{132, 0, 1}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fn := ir.NewFunc(pos, pos, pkg.Lookup("View"), sig)
 			wire := trailer(3, writeViewResult, tc.wire)
 			err := ReadSummary(strings.NewReader(wire), fn)
 			fact, ok := typecheck.Target.OwnershipSummaries[fn]
-			if (err == nil) != tc.valid || ok != tc.valid || ok && (fact.View.Source != 2 || !fact.WritesView || !readsParam(fact.ReadOnly, 0)) {
+			if (err == nil) != tc.valid || ok != tc.valid || ok && (fact.View.Source != 2 || fact.ViewWithinLen != (tc.name == "within length") || !fact.WritesView || !readsParam(fact.ReadOnly, 0)) {
 				t.Fatalf("saved=%t, fact=%+v: %v", ok, fact, err)
 			}
 		})

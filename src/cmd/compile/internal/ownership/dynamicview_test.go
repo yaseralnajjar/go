@@ -565,9 +565,8 @@ func Next(s []byte) ([]byte, []byte, bool) {
 	write(t, dir, "main.go", `package main
 import "example.org/check/leaf"
 func main() {
-	line:=make([]byte,14)
-	copy(line,"  abc = def   ")
-	sep:=[]byte{'='}
+	line:=[]byte("  abc = def   ")
+	sep:=[]byte("=")
 	v:=leaf.Value(sep,line)
 	if len(v)!=3 || v[0]!='d' || v[2]!='f' {return}
 	key,rest,ok:=leaf.Next(v)
@@ -578,4 +577,60 @@ func main() {
 	if no==nil {println("pass")}
 }`)
 	checkProfiles(t, dir, "pass\n")
+}
+
+func TestViewCapacity(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", `package leaf
+func Pick(ignore,s []byte)[]byte{if len(s)>0{return s[1:]};return s}
+func Parts(s []byte)([]byte,[]byte,bool){if len(s)>0{return s[:1],s[1:],true};return s,s,false}`)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func tail(s []byte)[]byte{
+	_,t,_:=leaf.Parts(s)
+	return t
+}
+func main(){
+	x:=[]byte("abc")
+	y:=make([]byte,3,17)
+	v:=leaf.Pick(x,y)
+	w:=tail(x)
+	if cap(v)==16 && len(w)==2 && w[0]=='b'{println("ok")}
+}`)
+	checkProfiles(t, dir, "ok\n")
+}
+
+func TestViewCapacityReject(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"result", "v:=leaf.Tail(s);println(cap(v))"},
+		{"first", "a,_,_:=leaf.Parts(s);println(cap(a))"},
+		{"second", "_,b,_:=leaf.Parts(s);println(cap(b))"},
+		{"nested", "v:=leaf.Tail(s);w:=leaf.Tail(v);println(cap(w))"},
+		{"observed by callee", "v:=leaf.Test(s);println(len(v))"},
+		{"other input", "v:=leaf.Pick(s,t);println(len(v))"},
+		{"local", "v:=local(s);println(cap(v))"},
+		{"spare", "v:=leaf.Head(s);println(len(v))"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "leaf/leaf.go", `package leaf
+func Tail(s []byte)[]byte{if len(s)>0{return s[1:]};return s}
+func Parts(s []byte)([]byte,[]byte,bool){if len(s)>0{return s[:1],s[1:],true};return s,s,false}
+func Test(s []byte)[]byte{if cap(s)>len(s){return nil};return s}
+func Pick(t,s []byte)[]byte{if cap(t)>len(t){return nil};return s}
+func Head(s []byte)[]byte{return s[:2]}`)
+			write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func local(s []byte)[]byte{return leaf.Tail(s)}
+func main(){s:=[]byte("abc");t:=make([]byte,2);_=len(t);`+tc.body+"}")
+			rejectProfilesWith(t, dir, "capacity affected by slice lowering")
+		})
+	}
+}
+
+func TestStaleViewCapacity(t *testing.T) {
+	const decl = "func Tail(s []byte)[]byte{"
+	const body = "if len(s)>0{return s[1:]};return s}"
+	checkStaleEffect(t, decl+body, decl+"if cap(s)>len(s){return nil};"+body,
+		`s:=[]byte("abc");v:=leaf.Tail(s);if len(v)==2`, "capacity affected by slice lowering")
 }

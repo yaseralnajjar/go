@@ -241,6 +241,7 @@ type OwnershipSummary struct {
 	IntRange                      *OwnershipRange // required interval for one integer parameter
 	Stride                        uint64          // minimum destination elements per input element
 	MinLength                     uint64          // required length of the first slice parameter
+	ViewWithinLen                 bool            // only the returned headers can expose spare capacity
 	WritesView                    bool            // the call may write through the source of its returned projection
 	View                          OwnershipView   // present only for a returned slice view
 	SliceField                    uint64          // one-based field index for a split record result

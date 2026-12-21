@@ -27,9 +27,45 @@ func SourcePragmas(fn *ir.Func) ir.PragmaFlag {
 // This proof concerns observable capacity, independently of which loans
 // the lifetime analysis can establish.
 type capacityFlow struct {
+	private []*ir.Name
+	results map[*ir.CallExpr][]*ir.Name
+	calls   []capacityCall
 	sources map[*ir.Name][]*ir.Name
 	uses    map[*ir.Name]capacityUse
 	work    []*ir.Name
+}
+
+// Record the original operands before lowering replaces declarations
+// and inserts capacity reads for cleanup. Local view summaries become
+// available only after bounds checking.
+type capacityCall struct {
+	call   *ir.CallExpr
+	target *ir.Func
+	index  int
+	source *ir.Name
+}
+
+func (f *capacityFlow) resolve() {
+	for _, edge := range f.calls {
+		fact := typecheck.Target.OwnershipSummaries[edge.target]
+		dst := f.results[edge.call]
+		if len(dst) == 0 || !fact.ViewWithinLen || !fact.View.Dynamic || directTarget(edge.call) != edge.target ||
+			edge.index == fact.View.Source && viewSource(edge.call) != edge.source {
+			f.mark(edge.source, capacityUse{observed: true})
+			continue
+		}
+		if edge.index == fact.View.Source {
+			for _, x := range dst {
+				f.link(x, edge.source)
+			}
+		}
+	}
+	f.propagate()
+	for _, p := range f.private {
+		if f.uses[p].observed {
+			reject(p, "cannot observe a capacity affected by slice lowering")
+		}
+	}
 }
 
 type capacityUse struct {
@@ -67,7 +103,17 @@ func (f *capacityFlow) assign(dst, src ir.Node) {
 	if !ok || ir.IsBlank(x) || x.Type() == nil || !x.Type().IsSlice() {
 		return
 	}
-	if y := capacitySource(src); y != nil && y != x {
+	if call, ok := src.(*ir.CallExpr); ok && call.Op() == ir.OCALLFUNC {
+		if f.results == nil {
+			f.results = make(map[*ir.CallExpr][]*ir.Name)
+		}
+		f.results[call] = append(f.results[call], x)
+	}
+	f.link(x, capacitySource(src))
+}
+
+func (f *capacityFlow) link(x, y *ir.Name) {
+	if y != nil && y != x {
 		if f.sources == nil {
 			f.sources = make(map[*ir.Name][]*ir.Name)
 		}
@@ -110,7 +156,7 @@ func (f *capacityFlow) propagate() {
 // A checked call keeps its own frame, so its cap can agree on the first
 // invocation and differ on the next one. Inlining a borrower can also
 // change which growth strategy the ordinary slice optimizer selects.
-func checkAppendCapacity(fn *ir.Func, privateCap map[*ir.Name]bool) {
+func checkAppendCapacity(fn *ir.Func, privateCap map[*ir.Name]bool) *capacityFlow {
 	checked := make(capacityProofs)
 	stableFrame := SourcePragmas(fn)&ir.Noinline != 0 || entryFrame(fn)
 	var candidates []*ir.CallExpr
@@ -190,13 +236,26 @@ func checkAppendCapacity(fn *ir.Func, privateCap map[*ir.Name]bool) {
 				if callee == nil || callee.Func == nil || SourcePragmas(callee.Func)&ir.Noinline == 0 {
 					call = x
 				}
+				target := staticTarget(x)
+				clone := cloneCallee(x)
+				projects := !clone && target != nil && target.Type().NumResults() > 0 && target.Type().Result(0).Type.IsSlice()
 				for i, arg := range x.Args {
-					if arg.Type().IsSlice() {
-						// Even a length-only borrower can change stack
-						// placement if another use observes capacity.
-						observes := !cloneCallee(x) && !checked.elementsOnly(staticTarget(x), i)
-						flow.mark(capacitySource(arg), capacityUse{observed: observes, borrower: call})
+					if !arg.Type().IsSlice() {
+						continue
 					}
+					src := capacitySource(arg)
+					if src == nil {
+						continue
+					}
+					// Even a length-only borrower can change stack
+					// placement if another use observes capacity.
+					use := capacityUse{borrower: call}
+					if projects {
+						flow.calls = append(flow.calls, capacityCall{x, target, i, src})
+					} else {
+						use.observed = !clone && !checked.elementsOnly(target, i)
+					}
+					flow.mark(src, use)
 				}
 			} else if x.Op() == ir.OAPPEND && !x.IsDDD && typecheck.Target.OwnershipAppends[x] != nil {
 				candidates = append(candidates, x)
@@ -204,16 +263,21 @@ func checkAppendCapacity(fn *ir.Func, privateCap map[*ir.Name]bool) {
 		}
 	})
 	flow.checkWindows(fn, windows)
-	flow.propagate()
-	// Moving an append from a helper to its caller can change the
-	// ordinary compiler's choice of stack buffer, even without inlining.
+	// Keep the original declarations even if lowering will remove
+	// them from fn.Dcl. Delay only checks that need a view summary.
 	if privateCap != nil {
 		for _, p := range fn.Dcl {
-			if privateCap[p] && flow.uses[p].observed {
-				reject(p, "cannot observe a capacity affected by slice lowering")
+			if privateCap[p] {
+				flow.private = append(flow.private, p)
 			}
 		}
-		return
+		if len(flow.calls) != 0 {
+			return &flow
+		}
+	}
+	flow.resolve()
+	if privateCap != nil {
+		return nil
 	}
 	for _, a := range candidates {
 		p := a.Args[0].(*ir.Name)
@@ -227,6 +291,7 @@ func checkAppendCapacity(fn *ir.Func, privateCap map[*ir.Name]bool) {
 		}
 		delete(flow.uses, p)
 	}
+	return nil
 }
 
 // The full-buffer path requires an empty slice, an insufficient old cap,

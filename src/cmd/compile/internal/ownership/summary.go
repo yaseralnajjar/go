@@ -362,7 +362,13 @@ func WriteSummary(w *bytes.Buffer, fn *ir.Func) {
 			kind = lengthViewResult
 		}
 		data = binary.AppendUvarint(data, kind)
-		data = binary.AppendUvarint(data, uint64(fact.View.Source))
+		// A dynamic result names a parameter. The low bit records
+		// whether only the result can reveal its spare capacity.
+		source := uint64(fact.View.Source) << 1
+		if fact.ViewWithinLen {
+			source |= 1
+		}
+		data = binary.AppendUvarint(data, source)
 		if fact.View.BoundedTrim {
 			data = binary.AppendUvarint(data, uint64(fact.View.MaxTrim))
 		}
@@ -661,6 +667,10 @@ func readSummary(r *strings.Reader, arity int) (*ir.OwnershipSummary, error) {
 	switch result {
 	case stringViewResult, dynamicViewResult, lengthViewResult, writeViewResult, writeLengthViewResult:
 		source, ok := summaryUint(r)
+		if result != stringViewResult {
+			fact.ViewWithinLen = source&1 != 0
+			source >>= 1
+		}
 		if !ok || source >= uint64(arity) {
 			return nil, errors.New("invalid view source")
 		}

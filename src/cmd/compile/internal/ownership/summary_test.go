@@ -259,7 +259,14 @@ func FuzzReadSummary(f *testing.F) {
 			tail = append(binary.AppendUvarint(nil, uint64(fact.View.MaxTrim)), tail...)
 		}
 		if fact.View.Dynamic || fact.Result == stringViewResult {
-			tail = append(binary.AppendUvarint(nil, uint64(fact.View.Source)), tail...)
+			source := uint64(fact.View.Source)
+			if fact.View.Dynamic {
+				source <<= 1
+				if fact.ViewWithinLen {
+					source++
+				}
+			}
+			tail = append(binary.AppendUvarint(nil, source), tail...)
 		}
 		if fact.SliceField != 0 {
 			tag = fixedRecordResult

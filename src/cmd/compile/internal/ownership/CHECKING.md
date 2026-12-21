@@ -883,7 +883,13 @@ The [filter proof](filter.go) checks that the write cursor cannot overtake the r
 
 Bind the result to a fresh local. Its source still owns the backing storage. Growing the owner during a live borrow is rejected when growth might release that storage. The [tests](filter_test.go) cover nil and non-nil empty inputs, capacity, comparison counts, zeroed tails, mutation across two package boundaries and two simultaneous workers.
 
-The [archive contract](summary.go) in version 151 records the source index of a dynamic slice or substring result. The compiler checks the signature, index and effects at import. It derives the source on each [specialized body](dynamicview_test.go) after inserting dictionary and capture arguments. The [allocation ledger](ledger_linux_amd64_test.go) checks that a temporary argument can be reclaimed while the returned view still refers to the correct allocation.
+The [archive contract](summary.go) in version 152 records the source index of a dynamic slice or substring result. A dynamic slice result can also carry a proof that only the returned headers can expose spare capacity. The compiler checks the signature, index and effects at import. It derives the source on each [specialized body](dynamicview_test.go) after inserting dictionary and capture arguments. The [allocation ledger](ledger_linux_amd64_test.go) checks that a temporary argument can be reclaimed while the returned view still refers to the correct allocation.
+
+### Spare capacity through calls
+
+Converting a string to a byte slice may produce a different capacity under ownership lowering. A parser can still take `b := []byte(line)`, trim it and split it into fields. The [body check](viewcapacity.go) accounts for each slice use. Slicing within the visible length and calling a length-only reader preserves the guarantee. An operation justified only by the capacity of the backing array cannot establish it.
+
+The compiler records the original assignments before lowering adds cleanup operations. After proving the callee bounds it links each returned header to the source argument in the [capacity analysis](slicecap.go). Reading the capacity of either half of a split can therefore disallow the original conversion, even across package boundaries. A different slice passed to the same call keeps its own capacity. The [tests](dynamicview_test.go) include a previously compiled caller whose dependency changes to inspect spare capacity.
 
 ### Splitting a view
 

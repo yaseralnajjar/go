@@ -85,6 +85,8 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 	// Keep the source restrictions through borrow inference, when an
 	// otherwise invisible difference can become observable via an alias.
 	privateCaps := make(map[*ir.Name]bool)
+	var capacityChecks []*capacityFlow
+	windows := make(lengthWindows)
 	// Resolve optional methods and concrete argument types before
 	// checking whether a helper forwards a private builder write.
 	buffers := lowerInterfaceParams(pkg)
@@ -224,7 +226,9 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 			if len(privateCaps) != 0 {
 				for _, p := range fn.Dcl {
 					if privateCaps[p] {
-						checkAppendCapacity(fn, privateCaps)
+						if flow := checkAppendCapacity(fn, privateCaps); flow != nil {
+							capacityChecks = append(capacityChecks, flow)
+						}
 						break
 					}
 				}
@@ -432,6 +436,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 		c.packetSlices = packets
 		c.promoted = promoted
 		c.privateCaps = privateCaps
+		c.lengthWindows = windows
 		c.contractCalls = contracts
 		c.indexFacts(fn)
 		c.late = late
@@ -729,6 +734,12 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 			}
 		}
 	}
+	if base.Errors() == 0 {
+		windows.recordViews(pkg, checked)
+		for _, flow := range capacityChecks {
+			flow.resolve()
+		}
+	}
 	if base.Errors() == 0 && base.Flag.LowerL != 0 && len(pkg.OwnershipAppends) != 0 {
 		for _, fn := range pkg.Funcs {
 			checkAppendCapacity(fn, nil)
@@ -826,11 +837,12 @@ type checker struct {
 	sliceArgs       map[int]*ir.Name            // owner by argument position in the current defer
 	loopViews       map[*ir.Name]*ir.Name       // one reusable release slot per backing owner
 	savedViews      map[*ir.AssignStmt]*ir.Name // backing owner for a header live across growth
-	privateCaps     map[*ir.Name]bool           // capacity changed by source lowering
-	retainedSlices  map[*ir.Name]bool           // backing storage saved for a view or deferred argument
-	deferredSlots   map[*ir.Name]retainedOwner  // replaceable slots and their latest deferred readers
-	deferMarks      ir.Nodes                    // activate borrowed inputs after evaluating this defer's arguments
-	deferredDrops   []*ir.Name                  // function cleanup slots discovered in the current statement
+	lengthWindows   lengthWindows
+	privateCaps     map[*ir.Name]bool          // capacity changed by source lowering
+	retainedSlices  map[*ir.Name]bool          // backing storage saved for a view or deferred argument
+	deferredSlots   map[*ir.Name]retainedOwner // replaceable slots and their latest deferred readers
+	deferMarks      ir.Nodes                   // activate borrowed inputs after evaluating this defer's arguments
+	deferredDrops   []*ir.Name                 // function cleanup slots discovered in the current statement
 	effects         *effects
 	contractCalls   contractCalls
 	fn              *ir.Func

@@ -58,6 +58,9 @@ func (c *checker) viewExtent(n *ir.SliceExpr) extent {
 		e = extent{t.Elem().NumElem(), t.Elem().NumElem()}
 	case x != nil && (view(t) || stringList(t) || t.IsString()):
 		if c.boundedWindow(n, x) {
+			if c.lengthWindows != nil && t.IsSlice() {
+				c.lengthWindows[n] = x
+			}
 			n.SetBounded(true)
 			return extent{}
 		}
@@ -84,6 +87,13 @@ func (c *checker) viewExtent(n *ir.SliceExpr) extent {
 	}
 	if currentLength(n.Max, x) {
 		limit = e.length
+	}
+	// A constant prefix may be safe only because a dominating
+	// condition established enough visible elements. A capacity
+	// guarantee alone can never establish this stronger fact.
+	if c.lengthWindows != nil && x != nil && t.IsSlice() && hi >= 0 && hi <= e.length &&
+		(n.Max == nil || limit >= hi && limit <= e.length) {
+		c.lengthWindows[n] = x
 	}
 	// A stable endpoint with both an upper and a lower bound can
 	// select a prefix even when the length is not a constant. Keep
