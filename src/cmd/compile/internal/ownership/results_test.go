@@ -140,6 +140,36 @@ func main() {
 	checkProfiles(t, dir, "pass\n")
 }
 
+func TestProjectedFieldIndex(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+
+type cursor struct { next int }
+type reader struct { pos cursor }
+
+func advance(i *int, n int) (int, int, int) {
+	*i = n
+	return 1, 7, 9
+}
+func run(n int) {
+	var r reader
+	var a [3]int
+	p := &r.pos.next
+	defer func() {
+		if recover() != nil { println("panic") }
+		println(r.pos.next, a[0], a[1], a[2])
+	}()
+	// Save both field reads after the call and before the aliased write.
+	*p, a[r.pos.next], a[r.pos.next+1] = advance(p, n)
+}
+func main() {
+	run(0)
+	run(2)
+	run(3)
+}`)
+	checkProfiles(t, dir, "1 7 9 0\npanic\n1 0 0 7\npanic\n1 0 0 0\n")
+}
+
 func TestProjectedResultOrder(t *testing.T) {
 	dir := setup(t)
 	write(t, dir, "main.go", `package main
@@ -233,6 +263,7 @@ func TestScalarCallResultRejections(t *testing.T) {
 		{"aliasBlank", "", "x:=3; _,_=leaf.Write(&x,&x)", "overlapping exclusive borrows"},
 		{"overlappingStores", "func update(p,q *int){ *p,*q=1,2 }", "n:=0; update(&n,&n)", "overlapping exclusive borrows"},
 		{"projected alias", "", "x:=3;var a [1]int;a[0],_=leaf.Write(&x,&x)", "overlapping exclusive borrows"},
+		{"field index alias", "type cursor struct{ i int }", "var r cursor; var a [1]int; a[r.i],_=leaf.Write(&r.i,&r.i)", "overlapping exclusive borrows"},
 		{"projected writes", "func update(p,q []int){p[0],_,q[0]=leaf.Three(1)}", "s:=[]int{0};update(s,s)", "overlapping exclusive borrows"},
 		{"field writes", "type cell struct{n int;ok bool};func update(p,q *cell){p.n,q.ok=leaf.Count(2)}", "var x cell;update(&x,&x)", "overlapping exclusive borrows"},
 		{"map destination", "", "m:=make(map[int]int);m[0],_,_=leaf.Three(0)", "unsupported multiple-result destination"},

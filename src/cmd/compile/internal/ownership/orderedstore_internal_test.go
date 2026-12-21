@@ -13,7 +13,37 @@ import (
 	"cmd/internal/src"
 )
 
-// Model assignments to scalars, a local array and a slice. Track which
+// A field read through an implicit dereference or a call
+// cannot be treated as a plain load from a named value.
+func TestOrderedFieldRead(t *testing.T) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	pkg := types.NewPkg("fieldread.test", "fieldread")
+	word := types.Types[types.TINT]
+	field := types.NewField(pos, pkg.Lookup("n"), word)
+	record := types.NewStruct([]*types.Field{field})
+	x := ir.NewNameAt(pos, pkg.Lookup("x"), record)
+	p := ir.NewNameAt(pos, pkg.Lookup("p"), types.NewPtr(record))
+	fn := ir.NewFunc(pos, pos, pkg.Lookup("next"), types.NewSignature(nil, nil, []*types.Field{types.NewField(pos, nil, record)}))
+	call := ir.NewCallExpr(pos, ir.OCALLFUNC, fn.Nname, nil)
+	call.SetType(record)
+	for _, base := range []ir.Node{x, p, call} {
+		op := ir.ODOT
+		if base == p {
+			op = ir.ODOTPTR
+		}
+		n := ir.NewSelectorExpr(pos, op, base, field.Sym)
+		n.Selection = field
+		n.SetType(word)
+		var slot ir.Node = n
+		var order operandOrder
+		if got, want := order.collect(&slot), base == x; got != want {
+			t.Fatalf("field on %v, got %v, want %v", base.Op(), got, want)
+		}
+	}
+}
+
+// Model assignments to scalars, a field, a local array and a slice. Track which
 // storage each source depends on and whether a check must precede the
 // first write or stay at the individual store.
 func FuzzParallelStore(f *testing.F) {
@@ -25,6 +55,8 @@ func FuzzParallelStore(f *testing.F) {
 	a := ir.NewNameAt(pos, pkg.Lookup("a"), types.NewArray(typ, 4))
 	s := ir.NewNameAt(pos, pkg.Lookup("s"), types.NewSlice(typ))
 	a.Class, s.Class = ir.PAUTO, ir.PPARAM
+	member := types.NewField(pos, pkg.Lookup("index"), typ)
+	record := types.NewStruct([]*types.Field{member})
 	call := func() ir.Node {
 		c := ir.NewCallExpr(pos, ir.OCALLFUNC, fn.Nname, nil)
 		c.SetType(typ)
@@ -44,6 +76,9 @@ func FuzzParallelStore(f *testing.F) {
 	f.Add([]byte{17, 13, 33, 9, 65, 11})
 	f.Add([]byte{145, 13, 33, 9, 65, 11})
 	f.Add([]byte{0, 129})
+	f.Add([]byte{67, 193})
+	f.Add([]byte{81, 193})
+	f.Add([]byte{1, 65})
 	f.Add([]byte{2, 162, 0, 33})
 	f.Add([]byte{145, 161, 3, 2})
 	f.Fuzz(func(t *testing.T, data []byte) {
@@ -54,6 +89,15 @@ func FuzzParallelStore(f *testing.F) {
 		x := ir.NewNameAt(pos, pkg.Lookup("x"), typ)
 		i.Class, x.Class = ir.PAUTO, ir.PAUTO
 		i.SetAddrtaken(data[0]&128 != 0)
+		r := ir.NewNameAt(pos, pkg.Lookup("r"), record)
+		r.Class = ir.PAUTO
+		r.SetAddrtaken(data[0]&64 != 0)
+		field := func() ir.Node {
+			n := ir.NewSelectorExpr(pos, ir.ODOT, r, member.Sym)
+			n.Selection = member
+			n.SetType(typ)
+			return n
+		}
 		div := func() ir.Node {
 			n := ir.NewBinaryExpr(pos, ir.ODIV, i, i)
 			n.SetType(typ)
@@ -63,7 +107,7 @@ func FuzzParallelStore(f *testing.F) {
 		tuple := len(data) > 1 && data[1]&128 != 0
 		var left, right, save []*ir.Node
 		at := make([][]*ir.Node, len(data))
-		var split, named, scalarWrite, arrayWrite, memoryWrite bool
+		var split, named, scalarWrite, fieldWrite, arrayWrite, memoryWrite bool
 		for k, b := range data {
 			changed := scalarWrite || i.Addrtaken() && memoryWrite
 			// Affected values must survive all stores. Other checks
@@ -85,17 +129,24 @@ func FuzzParallelStore(f *testing.F) {
 			case 1:
 				dst := index(base, i)
 				lhs[k] = dst
-				if b&32 != 0 {
-					dst.Index = div()
+				if b&64 != 0 {
+					dst.Index = field()
+					expect(&dst.Index, fieldWrite || r.Addrtaken() && memoryWrite, true)
+				} else {
+					if b&32 != 0 {
+						dst.Index = div()
+					}
+					expect(&dst.Index, changed, b&32 != 0)
 				}
-				expect(&dst.Index, changed, b&32 != 0)
 			case 2:
 				dst := index(base, call())
 				lhs[k] = dst
 				left = append(left, &dst.Index)
 			case 3:
 				lhs[k] = ir.BlankNode
-				if b&64 != 0 {
+				if b&64 != 0 && tuple {
+					lhs[k] = field()
+				} else if b&64 != 0 {
 					lhs[k] = x
 				}
 			}
@@ -131,6 +182,12 @@ func FuzzParallelStore(f *testing.F) {
 				named = true
 				scalarWrite = true
 				if i.Addrtaken() {
+					memoryWrite = true
+				}
+			case lhs[k].Op() == ir.ODOT:
+				split = true
+				fieldWrite = true
+				if r.Addrtaken() {
 					memoryWrite = true
 				}
 			case lhs[k].Op() == ir.OINDEX:

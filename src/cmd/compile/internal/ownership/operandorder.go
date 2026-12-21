@@ -39,6 +39,18 @@ func (o *operandOrder) snapshot(operand *ir.Node) {
 	}
 }
 
+// fieldBase strips direct field selections. An initializer on the path
+// can introduce ordering constraints of its own.
+func fieldBase(x ir.Node) ir.Node {
+	for len(x.Init()) == 0 {
+		if x.Op() != ir.ODOT {
+			return x
+		}
+		x = x.(*ir.SelectorExpr).X
+	}
+	return nil
+}
+
 func (o *operandOrder) collect(slot *ir.Node) bool {
 	v := *slot
 	if v == nil || v.Type() == nil || len(v.Init()) != 0 {
@@ -47,6 +59,11 @@ func (o *operandOrder) collect(slot *ir.Node) bool {
 	switch v.Op() {
 	case ir.ONAME, ir.OLITERAL, ir.ONIL:
 		return true
+	case ir.ODOT:
+		// Direct field reads from a named value cannot call or fault.
+		// Keep the selection intact for the assignment alias check.
+		x := fieldBase(v)
+		return x != nil && x.Op() == ir.ONAME && scalar(v.Type())
 	case ir.OADDR:
 		return v.(*ir.AddrExpr).X.Op() == ir.ONAME
 	case ir.OLEN, ir.OCAP:

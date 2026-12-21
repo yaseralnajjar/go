@@ -224,10 +224,8 @@ func (s *storePlanner) destination(p *storePlan, writes *ir.AssignmentWrites, i 
 	if !p.tuple {
 		return nil, false
 	}
-	for x.Op() == ir.ODOT && len(x.Init()) == 0 {
-		x = x.(*ir.SelectorExpr).X
-	}
-	if len(x.Init()) != 0 {
+	x = fieldBase(x)
+	if x == nil {
 		return nil, false
 	}
 	switch x.Op() {
