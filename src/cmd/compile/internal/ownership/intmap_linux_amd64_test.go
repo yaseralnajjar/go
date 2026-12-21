@@ -16,8 +16,8 @@ import (
 	"testing"
 )
 
-// Each iteration creates and drops a distinct table. A blocked worker keeps
-// its final table alive until main returns and cancellation unwinds the site.
+// A receive with no later use retires the table before parking. A
+// pending send or a read after the receive keeps it until cancellation.
 func TestIntegerMapWorkerCleanup(t *testing.T) {
 	for _, tc := range []struct {
 		name                string
@@ -25,7 +25,7 @@ func TestIntegerMapWorkerCleanup(t *testing.T) {
 	}{
 		{"cell", 2, 1, 0}, {"page", 33, 0, 1}, {"page7KiB", 128, 0, 1}, {"mapping", 513, 0, 0},
 	} {
-		for _, exchange := range []string{"c<-len(m)", "<-c"} {
+		for _, exchange := range []string{"c<-len(m)", "<-c", "<-c;println(len(m))"} {
 			t.Run(fmt.Sprintf("%s/%s", tc.name, exchange), func(t *testing.T) {
 				dir := setup(t)
 				src := fmt.Sprintf(`package main
@@ -42,12 +42,16 @@ func worker(c chan int){
 func main(){c:=make(chan int);go worker(c);v:=<-c;if v==%d{println("pass")}}
 `, tc.count, tc.count, tc.count-1, exchange, tc.count-1)
 				write(t, dir, "main.go", src)
+				cells, pages, mappings := tc.cells, tc.pages, 1
+				if exchange == "<-c" {
+					cells, pages, mappings = 0, 0, 0
+				}
 				for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
 					if out, err := build(t, dir, flags...); err != nil {
 						t.Fatalf("build %v: %v %s", flags, err, out)
 					}
 					app := filepath.Join(dir, "app")
-					checkWorkerPools(t, app, tc.cells, tc.pages)
+					checkWorkerPools(t, app, cells, pages)
 					if tc.count != 513 {
 						continue
 					}
@@ -60,7 +64,7 @@ func main(){c:=make(chan int);go worker(c);v:=<-c;if v==%d{println("pass")}}
 					// loop-local tables and the suspended table then uses
 					// three mappings, of 14, 28 and 56 KiB.
 					sizes := slices.Repeat([]int{14 << 10, 28 << 10, 56 << 10}, 5)
-					checkWorkerMappings(t, path, len(sizes), 1, sizes...)
+					checkWorkerMappings(t, path, len(sizes), mappings, sizes...)
 				}
 			})
 		}
@@ -253,8 +257,11 @@ func main(){defer func(){if recover()!=nil{println("pass")}}();run()}`, "1 2 -1 
 		{"deferred growth", `
 func run(){m:=make(map[int]int);a:=m;defer leaf.Fill(a,513);leaf.Fill(m,257);panic("stop")}
 func main(){defer func(){if recover()!=nil{println("pass")}}();run()}`, "1 2 -1 3 -2 -3 write"},
-		{"blocked", `
+		{"last send", `
 func worker(c chan int){m:=make(map[int]int);leaf.Forward(m,513);c<-m[512];<-c}
+func main(){c:=make(chan int);go worker(c);if <-c==1024{println("pass")}}`, "A B 1 2 -1 3 -2 -3 write -B -A"},
+		{"blocked", `
+func worker(c chan int){m:=make(map[int]int);leaf.Forward(m,513);c<-m[512];<-c;println(m[512])}
 func main(){c:=make(chan int);go worker(c);if <-c==1024{println("pass")}}`, "A B 1 2 -1 3 -2 write -3 -B -A"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

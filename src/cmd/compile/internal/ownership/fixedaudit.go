@@ -58,12 +58,12 @@ func checkFixedConsumers(pkg *ir.Package, optimize bool, report func(ir.Node, st
 			continue
 		}
 		if defs := pkg.OwnershipLists[fn]; len(defs) != 0 || returnsList(fn) {
-			if reason := verifyListResults(fn, defs, pkg.OwnershipStringDrops[fn]); reason != "" {
+			if reason := verifyListResults(fn, defs, pkg.OwnershipEarlyDrops[fn]); reason != "" {
 				report(fn, "list audit: "+reason)
 				continue
 			}
 			if len(pkg.OwnershipFrameCalls[fn]) == 0 {
-				delete(pkg.OwnershipStringDrops, fn)
+				delete(pkg.OwnershipEarlyDrops, fn)
 			}
 		}
 		if len(pkg.OwnershipSliceSaves[fn]) > 0 && !verifySliceSaves(pkg, fn) {
@@ -105,9 +105,9 @@ func checkFixedConsumers(pkg *ir.Package, optimize bool, report func(ir.Node, st
 			viewCaller: fn,
 			owners:     make(map[*ir.Name]frameOwner),
 			defined:    make(map[*ir.Name]bool),
-			early:      pkg.OwnershipStringDrops[fn],
+			early:      pkg.OwnershipEarlyDrops[fn],
 		}
-		delete(pkg.OwnershipStringDrops, fn)
+		delete(pkg.OwnershipEarlyDrops, fn)
 		var oracle *ir.ReassignOracle
 		ir.VisitList(fn.Body, func(node ir.Node) {
 			as, ok := node.(*ir.AssignStmt)
@@ -241,8 +241,8 @@ func checkFixedConsumers(pkg *ir.Package, optimize bool, report func(ir.Node, st
 	for call := range pkg.OwnershipViews {
 		report(call, "frame audit: returned slice view disappeared during compilation")
 	}
-	for fn := range pkg.OwnershipStringDrops {
-		report(fn, "frame audit: missing snapshot consumer")
+	for fn := range pkg.OwnershipEarlyDrops {
+		report(fn, "frame audit: missing early release consumer")
 	}
 	for fn := range pkg.OwnershipFrameCalls {
 		report(fn, "frame audit: allocation consumer disappeared during compilation")
@@ -406,7 +406,13 @@ func (a *fixedAudit) children(n ir.Node, lists ...ir.Nodes) bool {
 			// The ordinary use checks now reject even hidden reads of
 			// the old owner or views derived from it after this point.
 			// The snapshot audit follows string headers and their aliases.
-			if p := a.early[stmt]; p != nil && !p.Type().IsString() {
+			if p := a.early[stmt]; p != nil && p.Type().IsMap() {
+				def, _ := p.Defn.(*ir.AssignStmt)
+				if a.containers[def] != p || a.statements[def] != n || !a.free(stmt, p) {
+					a.fail(stmt, "invalid early map release")
+					return false
+				}
+			} else if p != nil && !p.Type().IsString() {
 				if !a.defined[p] || a.statements[a.owners[p].def] != n || !a.free(stmt, p) {
 					a.fail(stmt, "invalid early release")
 					return false
@@ -830,8 +836,7 @@ func (a *fixedAudit) free(n ir.Node, p *ir.Name) bool {
 		return releasedString(n) == p
 	}
 	if p.Type().IsMap() {
-		clear, ok := n.(*ir.UnaryExpr)
-		return ok && clear.Op() == ir.OCLEAR && clear.X == p && len(clear.Init()) == 0
+		return mapRelease(n, p)
 	}
 	if record := a.storage[p]; record != nil {
 		return sliceRelease(n) == record

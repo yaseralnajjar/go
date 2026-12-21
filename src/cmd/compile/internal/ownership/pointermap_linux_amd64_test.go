@@ -158,7 +158,7 @@ func TestPointerTableRelease(t *testing.T) {
 	k:="a"
 	m[k]=leaf.New(1)
 	m["b"]=leaf.New(2)
-	panic(1)`, "1 2 write -2 -1"},
+	panic(1)`, "1 2 -2 -1 write"},
 		{"failure", `
 	defer func(){if recover()!=nil{println("pass")}}()
 	m:=make(map[int]*leaf.Page)
@@ -189,24 +189,35 @@ func main(){` + tc.body + "}\n"
 }
 
 func TestPointerTableCancel(t *testing.T) {
-	dir := setup(t)
-	write(t, dir, "leaf/leaf.go", relayLibrary)
-	write(t, dir, "main.go", `package main
+	for _, tc := range []struct {
+		name, resume, events string
+		cells                int
+	}{
+		{"dead", "", "A B 1 2 3 -3 -2 -1 write -B -A", 0},
+		{"live", "println(len(m))", "A B 1 2 3 write -3 -2 -1 -B -A", 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "leaf/leaf.go", relayLibrary)
+			write(t, dir, "main.go", `package main
 import "example.org/check/leaf"
 func worker(c chan int) {
 	m:=make(map[int]*leaf.Page)
 	for i:=range 3 {m[i]=leaf.New(i+1)}
 	c<-len(m)
 	<-c
+	`+tc.resume+`
 }
 func main(){c:=make(chan int);go worker(c);v:=<-c;if v==3{println("pass")}}`)
-	for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
-		if out, err := build(t, dir, flags...); err != nil {
-			t.Fatalf("build %v: %v %s", flags, err, out)
-		}
-		app := filepath.Join(dir, "app")
-		checkWorkerPools(t, app, 2, 0)
-		checkOwnershipMappingTrace(t, app, "A B 1 2 3 write -3 -2 -1 -B -A", 16384, 16384, 16384)
+			for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+				if out, err := build(t, dir, flags...); err != nil {
+					t.Fatalf("build %v: %v %s", flags, err, out)
+				}
+				app := filepath.Join(dir, "app")
+				checkWorkerPools(t, app, tc.cells, 0)
+				checkOwnershipMappingTrace(t, app, tc.events, 16384, 16384, 16384)
+			}
+		})
 	}
 }
 

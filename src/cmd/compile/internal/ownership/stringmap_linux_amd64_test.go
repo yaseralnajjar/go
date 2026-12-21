@@ -12,8 +12,8 @@ import (
 	"testing"
 )
 
-// A parked worker still owns the table when main prints. Cancellation
-// must release it, even after a clear and a second growth sequence.
+// A table with copied string keys can end before the worker parks,
+// even after a user clear and a second growth sequence.
 func TestStringMapWorkerCleanup(t *testing.T) {
 	for _, size := range []int{16, 193} {
 		t.Run(fmt.Sprint(size), func(t *testing.T) {
@@ -39,17 +39,16 @@ func main(){c:=make(chan int);go worker(c);v:=<-c;if v==%d{println("pass")}}`, s
 					t.Fatalf("build %v: %v %s", flags, err, out)
 				}
 				app := filepath.Join(dir, "app")
+				checkWorkerPools(t, app, 0, 0)
 				if size == 16 {
-					checkWorkerPools(t, app, 0, 1)
 					continue
 				}
-				checkWorkerPools(t, app, 0, 0)
 				testenv.MustHaveExecPath(t, "strace")
 				path := filepath.Join(dir, "trace")
 				if out, err := testenv.Command(t, "strace", "-qq", "-e", "trace=mmap,munmap,write", "-o", path, app).CombinedOutput(); err != nil || string(out) != "pass\n" {
 					t.Fatalf("trace: %v %s", err, out)
 				}
-				checkWorkerMappings(t, path, 2, 1, 16<<10, 16<<10)
+				checkWorkerMappings(t, path, 2, 0, 16<<10, 16<<10)
 			}
 		})
 	}

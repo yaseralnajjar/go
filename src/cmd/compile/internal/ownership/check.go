@@ -544,7 +544,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 			if r := pkg.OwnershipSummaries[fn].IntRange; r != nil {
 				guards.Append(rangeGuard(fn, r))
 			}
-			c.pointerLife = c.planPointerLifetimes()
+			c.localLife = c.planLocalLifetimes()
 			fn.Body = c.block(fn.Body)
 			verifyAppendReturns(pkg, fn)
 			if len(guards) != 0 {
@@ -596,7 +596,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 				if len(c.retainedSlices) != 0 && !verifySliceSaves(pkg, fn) {
 					reject(fn, "cannot verify retained slice storage")
 				}
-				if problem := verifyHeaderSlices(fn, c.growing, c.takes, c.earlyStrings); problem != "" {
+				if problem := verifyHeaderSlices(fn, c.growing, c.takes, c.earlyDrops); problem != "" {
 					reject(fn, "slice lifetime verification failed: "+problem)
 				}
 			}
@@ -621,29 +621,29 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 				}
 			}
 			if len(c.strings) != 0 && base.Errors() == 0 {
-				if problem := verifySnapshots(fn, c.strings, c.earlyStrings, ownsString(fn)); problem != "" {
+				if problem := verifySnapshots(fn, c.strings, c.earlyDrops, ownsString(fn)); problem != "" {
 					reject(fn, "string lifetime verification failed: "+problem)
 				}
 			}
-			if len(c.earlyStrings) != 0 && (len(pkg.OwnershipFrameCalls[fn]) != 0 || len(c.listStorage) != 0) && base.Errors() == 0 {
-				if pkg.OwnershipStringDrops == nil {
-					pkg.OwnershipStringDrops = make(map[*ir.Func]map[ir.Node]*ir.Name)
+			if len(c.earlyDrops) != 0 && (len(pkg.OwnershipFrameCalls[fn]) != 0 || len(c.listStorage) != 0) && base.Errors() == 0 {
+				if pkg.OwnershipEarlyDrops == nil {
+					pkg.OwnershipEarlyDrops = make(map[*ir.Func]map[ir.Node]*ir.Name)
 				}
-				pkg.OwnershipStringDrops[fn] = c.earlyStrings
+				pkg.OwnershipEarlyDrops[fn] = c.earlyDrops
 			}
 			for as, guard := range c.extensions {
 				if init := as.Init(); len(init) == 0 || init[len(init)-1] != guard || !verifiedSizeGuard(guard, assignedMake(as)) {
 					reject(as, "invalid slice extension guard")
 				}
 			}
-			if len(c.pointerLife.drops) != 0 && base.Errors() == 0 {
-				if problem := c.pointerLife.verify(fn.Body); problem != "" {
-					reject(fn, "pointer lifetime verification failed: "+problem)
+			if len(c.localLife.drops) != 0 && base.Errors() == 0 {
+				if problem := c.localLife.verify(fn.Body); problem != "" {
+					reject(fn, "local lifetime verification failed: "+problem)
 				}
 			}
 			if plan != nil && base.Errors() == 0 {
 				a := releaseAudit{
-					releasePlan: plan, lowered: true, early: c.pointerLife.drops,
+					releasePlan: plan, lowered: true, early: c.localLife.drops,
 					cancellation: cancellation, cancellable: pkg.OwnershipCancel[fn], signals: signals,
 				}
 				a.body(fn.Body)
@@ -761,9 +761,9 @@ type checker struct {
 	extensions   map[*ir.AssignStmt]*ir.IfStmt
 	savedLengths map[*ir.AssignStmt]bool
 	countSizes   []*ir.AssignStmt
-	pointerLife  pointerLifetimes
+	localLife    localLifetimes
 
-	earlyStrings map[ir.Node]*ir.Name // last uses beneath newer acquisitions
+	earlyDrops   map[ir.Node]*ir.Name // last uses beneath newer acquisitions
 	tableLoans   tableLoans
 	listRoots    map[*ir.Name]*ir.Name // backing array of each immutable list view
 	listStorage  map[*ir.Name]*ir.AssignStmt

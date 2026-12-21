@@ -3071,3 +3071,59 @@ func main(){run(-1);run(1024);println("ok")}`)
 		return nil
 	})
 }
+
+// All tables share a lexical scope. Each has a short-lived alias and
+// one complete growth sequence, with no overlap between sequences.
+func TestTableLastUseLedger(t *testing.T) {
+	dir := setup(t)
+	var src strings.Builder
+	src.WriteString("package main\nfunc main(){sum:=0\n")
+	for i := range 32 {
+		fmt.Fprintf(&src, `m%[1]d:=make(map[int]int)
+for k:=range 4096{m%[1]d[k]=k}
+a%[1]d:=m%[1]d
+sum+=a%[1]d[4095]
+`, i)
+	}
+	src.WriteString("if sum==32*4095{println(\"ok\")}}")
+	write(t, dir, "main.go", src.String())
+	checkLedgerProfiles(t, dir, func(r io.Reader) error {
+		stats, err := readLedger(r, "ok\n", func(generation, uint64) {})
+		if err != nil || stats.acquired != 32*13 || stats.released != stats.acquired ||
+			stats.peakObjects != 2 || stats.peakBytes != 56*(2048+4096) {
+			return fmt.Errorf("table lifetimes %+v: %v", stats, err)
+		}
+		return nil
+	})
+}
+
+// The older map ends below a newer table, while the deferred reader
+// keeps that second table through both normal return and recovery.
+func TestTableBorrowLedger(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func check(m map[int]int){if m[0]!=42{println("bad")}}
+func run(fail bool){
+	defer func(){recover()}()
+	a:=make(map[int]int)
+	a[0]=1
+	b:=make(map[int]int)
+	b[0]=42
+	defer check(b)
+	clear(a)
+	a[0]=2
+	if a[0]!=2{println("bad")}
+	if fail{panic(1)}
+	c:=make(map[int]int)
+	c[0]=3
+	if c[0]!=3{println("bad")}
+}
+func main(){run(false);run(true);println("ok")}`)
+	checkLedgerProfiles(t, dir, func(r io.Reader) error {
+		stats, err := readLedger(r, "ok\n", func(generation, uint64) {})
+		if err != nil || stats.acquired != 7 || stats.released != 7 || stats.peakObjects != 2 {
+			return fmt.Errorf("borrowed tables %+v: %v", stats, err)
+		}
+		return nil
+	})
+}

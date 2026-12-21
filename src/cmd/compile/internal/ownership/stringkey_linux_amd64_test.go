@@ -70,8 +70,8 @@ func main(){c:=make(chan int);go worker(c);if <-c==42{println("pass")}}`)
 			t.Fatalf("build: %v %s", err, out)
 		}
 		app := filepath.Join(dir, "app")
-		checkOwnershipMappingTrace(t, app, "A B 1 2 -1 write -2 -B -A", 8193, 8193)
-		checkWorkerPools(t, app, 0, 1)
+		checkOwnershipMappingTrace(t, app, "A B 1 2 -1 -2 write -B -A", 8193, 8193)
+		checkWorkerPools(t, app, 0, 0)
 	}
 }
 
@@ -103,6 +103,7 @@ func worker(c chan int) {
     }
     c<-len(m)
     <-c
+    println(len(m))
 }
 func main(){
     c:=make(chan int)

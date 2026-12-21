@@ -102,8 +102,7 @@ func (c *checker) checkRelease(n ir.Node, p *ir.Name) bool {
 	case p.Type().IsString():
 		return releasedString(n) == p
 	case p.Type().IsMap():
-		clear, ok := n.(*ir.UnaryExpr)
-		return ok && clear.Op() == ir.OCLEAR && clear.X == p
+		return mapRelease(n, p)
 	case c.listStorage[p] != nil:
 		call, ok := n.(*ir.CallExpr)
 		return ok && plainRuntimeCall(call, "ownershipFreeList", 1) && call.Args[0] == p
@@ -119,4 +118,9 @@ func elementRelease(n ir.Node, p *ir.Name) bool {
 	call, ok := n.(*ir.CallExpr)
 	return ok && plainRuntimeCall(call, "ownershipDropPointers", 2) && call.Args[0] == p && len(call.Args[1].Init()) == 0 &&
 		bound(call.Args[1], -1) == p.Type().Elem().Elem().Size()
+}
+
+func mapRelease(n ir.Node, p *ir.Name) bool {
+	clear, ok := n.(*ir.UnaryExpr)
+	return ok && clear.Op() == ir.OCLEAR && clear.X == p && len(clear.Init()) == 0
 }

@@ -30,7 +30,9 @@ func main(){c:=make(chan int);go worker(c);a:=<-c;c<-4;b:=<-c;if a==132 && b==27
 		if out, err := build(t, dir, flags...); err != nil {
 			t.Fatalf("build %v: %v %s", flags, err, out)
 		}
-		checkWorkerPools(t, filepath.Join(dir, "app"), 1, 0)
+		// The pointer ends after the second send. The pending call
+		// uses only the closure environment, not the old pointer.
+		checkWorkerPools(t, filepath.Join(dir, "app"), 0, 0)
 	}
 }
 

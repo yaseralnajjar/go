@@ -128,10 +128,61 @@ func TestPointerLifetimeAudit(t *testing.T) {
 		{"partial drop", ir.Nodes{a, branch(free(x, 8)), drop, b, other}, false},
 		{"nested release", ir.Nodes{a, hidden, drop, b, other}, false},
 	} {
-		life := pointerLifetimes{
+		life := localLifetimes{
 			defs:  map[*ir.Name]*ir.AssignStmt{x: a, y: b},
 			roots: map[*ir.Name]*ir.Name{x: x, y: y, q: x},
 			drops: map[ir.Node]*ir.Name{drop: x, other: y},
+		}
+		if problem := life.verify(tc.body); (problem == "") != tc.valid {
+			t.Errorf("%s: got %q, want valid=%v", tc.name, problem, tc.valid)
+		}
+	}
+}
+
+// The source program may clear and refill a map. Only a generated
+// retirement can end the obligation, and only at a statement boundary.
+func TestMapLifetimeAudit(t *testing.T) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	pkg := types.NewPkg("test.maplife", "maplife")
+	word := types.Types[types.TINT]
+	typ := types.NewMap(word, word)
+	m := ir.NewNameAt(pos, pkg.Lookup("m"), typ)
+	m.Class = ir.PAUTO
+	mk := ir.NewMakeExpr(pos, ir.OMAKEMAP, ir.NewInt(pos, 0), nil)
+	mk.SetType(typ)
+	def := ir.NewAssignStmt(pos, m, mk)
+	def.Def = true
+	m.Defn = def
+	clear := func() ir.Node { return ir.NewUnaryExpr(pos, ir.OCLEAR, m) }
+	user, drop, unwind := clear(), clear(), clear()
+	read := ir.NewAssignStmt(pos, ir.BlankNode, ir.NewUnaryExpr(pos, ir.OLEN, m))
+	hidden := ir.NewAssignStmt(pos, ir.BlankNode, ir.NewInt(pos, 0))
+	hidden.SetInit(ir.Nodes{drop})
+	cond := ir.NewNameAt(pos, pkg.Lookup("cond"), types.Types[types.TBOOL])
+	branch := func(body ...ir.Node) ir.Node { return ir.NewIfStmt(pos, cond, body, nil) }
+	for _, tc := range []struct {
+		name  string
+		body  ir.Nodes
+		valid bool
+	}{
+		{"refill", ir.Nodes{def, user, read, drop}, true},
+		{"branch", ir.Nodes{def, branch(unwind, ir.NewReturnStmt(pos, nil)), read, drop}, true},
+		{"user clear only", ir.Nodes{def, user}, false},
+		{"late use", ir.Nodes{def, drop, read}, false},
+		{"second release", ir.Nodes{def, drop, unwind}, false},
+		{"branch leak", ir.Nodes{def, branch(ir.NewReturnStmt(pos, nil)), drop}, false},
+		{"nested drop", ir.Nodes{def, hidden}, false},
+		{"partial", ir.Nodes{def, branch(unwind), read, drop}, false},
+	} {
+		life := localLifetimes{
+			defs:   map[*ir.Name]*ir.AssignStmt{m: def},
+			roots:  map[*ir.Name]*ir.Name{m: m},
+			drops:  map[ir.Node]*ir.Name{drop: m},
+			tables: map[ir.Node]*ir.Name{drop: m},
+		}
+		if ir.Any(ir.NewBlockStmt(pos, tc.body), func(n ir.Node) bool { return n == unwind }) {
+			life.tables[unwind] = m
 		}
 		if problem := life.verify(tc.body); (problem == "") != tc.valid {
 			t.Errorf("%s: got %q, want valid=%v", tc.name, problem, tc.valid)
