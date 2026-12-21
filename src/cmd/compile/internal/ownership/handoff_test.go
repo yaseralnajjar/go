@@ -217,7 +217,6 @@ func TestSharedChannelReject(t *testing.T) {
 		{"second launch", "c<-1", "for range 2 {go w(c); <-c; go w(c)}", "direct worker spawns"},
 		{"dead second launch", "c<-1", "for range 2 {go w(c); <-c; if false {go w(c)}}", "direct worker spawns"},
 		{"after statement", "c<-1", "for range 2 {println(0); go w(c); <-c}", "direct worker spawns"},
-		{"unbounded", "c<-1; for {}", "go w(c); <-c", "potentially unbounded"},
 		{"two closes", "close(c);close(c)", "go w(c); <-c", "cannot prove exclusive close"},
 		{"sender after close", "close(c); c<-1", "go w(c); <-c", "cannot prove exclusive close"},
 		{"competing sender", "close(c)", "go w(c); c<-1", "cannot prove exclusive close"},

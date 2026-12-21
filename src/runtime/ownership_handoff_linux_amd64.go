@@ -33,6 +33,7 @@ const (
 	ownershipSelectedRecv
 	ownershipSleeping
 	ownershipComputing // queued independently, with no channel operation in flight
+	ownershipYielding  // runnable at a loop boundary on the scheduler thread
 )
 
 // A non-nil payload is an allocator object owned by this mailbox.
@@ -815,10 +816,10 @@ func ownershipSchedule() {
 				h.requested = 0
 				launched, retired = 0, 0
 			}
-		} else if own.state == ownershipComputing {
-			// A compute boundary has no wait node or unmatched payload.
-			// Requeue once, behind workers that can join this batch.
-			if gp == &ownershipMainG || own.payload != nil {
+		} else if own.state == ownershipComputing || own.state == ownershipYielding {
+			// Neither boundary has a wait node or an unmatched payload.
+			// Requeue once. Only compute boundaries can start a batch.
+			if gp == &ownershipMainG && own.state != ownershipYielding || own.payload != nil {
 				ownershipFatal()
 			}
 			ownershipPublish(gp)
@@ -874,7 +875,7 @@ func ownershipSchedule() {
 		state := own.state
 		ownershipWaitCancel(wp, state, own.channel)
 		own.state = ownershipCancelled
-		if state != ownershipMatched && state != ownershipComputing {
+		if state != ownershipMatched && state != ownershipComputing && state != ownershipYielding {
 			ownershipReady(wp)
 		} else if atomic.Load(ownershipStatus(wp)) != _Grunnable {
 			ownershipFatal()
@@ -1106,7 +1107,7 @@ func ownershipWaitCancel(gp *g, state uint8, channel uint32) {
 	if gp != &ownershipMainG {
 		w = &ownershipWorkerAt(gp.goid - 1).wait
 	}
-	if state == ownershipSleeping || state == ownershipMatched || state == ownershipSelecting || state == ownershipComputing {
+	if state == ownershipSleeping || state == ownershipMatched || state == ownershipSelecting || state == ownershipComputing || state == ownershipYielding {
 		if !ownershipWaitNodeOK(&w.link, nil) || w.link.next != nil || w.link.prev != nil {
 			ownershipFatal()
 		}

@@ -309,8 +309,10 @@ func (a *releaseAudit) stmt(n ir.Node, state releaseState) releaseState {
 		// Only a recorded suspension may introduce a runtime call here.
 		// Check its argument in the pre-suspension state, then verify
 		// both exits just as for a source branch.
-		if edge, ok := a.cancellation[n]; ok && edge.caller == a.owner.Curfn && edge.call == n.Cond && edge.sleep() {
-			a.expr(edge.call.(*ir.CallExpr).Args[0], state)
+		if edge, ok := a.cancellation[n]; ok && edge.caller == a.owner.Curfn && edge.call == n.Cond && edge.suspension() {
+			for _, arg := range edge.call.(*ir.CallExpr).Args {
+				a.expr(arg, state)
+			}
 		} else {
 			a.expr(n.Cond, state)
 		}

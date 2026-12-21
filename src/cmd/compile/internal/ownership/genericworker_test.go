@@ -46,8 +46,6 @@ func TestGenericWorkerReject(t *testing.T) {
 	for _, tc := range []struct{ name, src, want string }{
 		{"alias", `func w[T ~int](c chan T,d chan T){c<-1;d<-2}
 func main(){c:=make(chan int);go w(c,c);<-c}`, "worker channel arguments must be distinct"},
-		{"unbounded", `func w[T ~int](c chan T){for {c<-1}}
-func main(){c:=make(chan int);go w(c);<-c}`, "worker reaches potentially unbounded function"},
 		{"direct call", `func w[T ~int](c chan T){c<-1}
 func main(){c:=make(chan int);go w(c);w(c)}`, "channel arguments require a direct worker launch"},
 		{"moved", `func w[T ~int](c chan *T){p:=new(T);c<-p;c<-p}

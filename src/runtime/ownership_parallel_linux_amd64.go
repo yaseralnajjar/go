@@ -121,6 +121,45 @@ func ownershipCompute() bool {
 	return false
 }
 
+// A loop without a finite bound must give runnable peers a turn, even
+// if every channel operation succeeds immediately. First finish any
+// parallel batch, as for a channel wait. Only the scheduler M publishes
+// the continuation. No pointer into the suspended stack escapes.
+//
+//go:nosplit
+//go:noinline
+//go:nowritebarrierrec
+func ownershipYield() bool {
+	if ownershipBatchActive {
+		ownershipPark(_Grunnable)
+		if ownershipBatchActive || ownershipOnHelper() {
+			ownershipFatal()
+		}
+	}
+	gp := getg()
+	own := &ownershipHandoff.main
+	if gp != &ownershipMainG {
+		worker := ownershipWorkerAt(gp.goid - 1)
+		if gp != &worker.g {
+			ownershipFatal()
+		}
+		own = &worker.box
+	}
+	if own.state != ownershipIdle || own.payload != nil {
+		ownershipFatal()
+	}
+	own.state = ownershipYielding
+	ownershipPark(_Grunnable)
+	if own.state == ownershipCancelled {
+		return true
+	}
+	if own.state != ownershipYielding {
+		ownershipFatal()
+	}
+	own.state = ownershipIdle
+	return false
+}
+
 // The primary M is the only submitter. Each helper runs at most one
 // G per batch, then returns to its own g0 and acknowledges completion.
 // A worker ID refers to a permanent slot. No pointer into a user stack

@@ -156,7 +156,7 @@ func (proof cancellationProof) verify(funcs []*ir.Func, helpers map[*ir.Func]boo
 				return true
 			}
 			if x, ok := n.(*ir.Name); ok && x.Class == ir.PFUNC &&
-				(helpers[x.Func] || x.Sym().Pkg == ir.Pkgs.Runtime && x.Sym().Name == "ownershipSleep") {
+				(helpers[x.Func] || x.Sym().Pkg == ir.Pkgs.Runtime && (x.Sym().Name == "ownershipSleep" || x.Sym().Name == "ownershipYield")) {
 				edge, ok := proof[outer]
 				return !ok || edge.call != parent || edge.target != x.Func || x != x.Func.Nname
 			}
@@ -179,7 +179,7 @@ func (edge cancelEdge) valid(n ir.Node, helpers map[*ir.Func]bool) bool {
 	}
 	call := edge.call.(*ir.CallExpr)
 	if call.GoDefer || len(call.Init()) != 0 || call.Type() != types.Types[types.TBOOL] ||
-		!helpers[edge.target] && !edge.sleep() {
+		!helpers[edge.target] && !edge.suspension() {
 		return false
 	}
 	ret, ok := guard.Body[len(guard.Body)-1].(*ir.ReturnStmt)
@@ -192,9 +192,16 @@ func (edge cancelEdge) valid(n ir.Node, helpers map[*ir.Func]bool) bool {
 	return len(ret.Results) == 0
 }
 
-func (edge cancelEdge) sleep() bool {
+func (edge cancelEdge) suspension() bool {
 	call, ok := edge.call.(*ir.CallExpr)
-	return ok && borrowRuntimeCall(call) == "ownershipSleep" && directTarget(call) == edge.target &&
-		len(call.Init()) == 0 && !call.GoDefer && !call.IsDDD && call.Type() == types.Types[types.TBOOL] &&
-		len(call.Args) == 1 && call.Args[0].Type() == types.Types[types.TINT64]
+	if !ok || directTarget(call) != edge.target || len(call.Init()) != 0 || call.GoDefer || call.IsDDD || call.Type() != types.Types[types.TBOOL] {
+		return false
+	}
+	switch borrowRuntimeCall(call) {
+	case "ownershipSleep":
+		return len(call.Args) == 1 && call.Args[0].Type() == types.Types[types.TINT64]
+	case "ownershipYield":
+		return len(call.Args) == 0
+	}
+	return false
 }

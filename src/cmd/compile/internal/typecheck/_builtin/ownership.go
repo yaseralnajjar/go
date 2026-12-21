@@ -83,6 +83,7 @@ func ownershipRWMutexRLock(state *uint32, try bool) bool
 func ownershipRWMutexUnlock(state *uint32)
 func ownershipRWMutexRUnlock(state *uint32)
 func ownershipCompute() bool
+func ownershipYield() bool
 func ownershipDelay(ns int64)
 func ownershipSleep(ns int64) bool
 func ownershipSpawnChild(tag, ordinal, count int, first, second uint64, terminal bool) bool

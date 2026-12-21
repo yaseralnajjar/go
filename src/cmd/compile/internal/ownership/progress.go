@@ -73,6 +73,14 @@ func (g *flowGraph) mustSchedule(entry, end *flowPoint, proofs scheduleProofs) b
 		if p == end || proofs != nil && stmt != nil && stmt.Op() == ir.ORETURN {
 			return false
 		}
+		// Loop-variable rewriting can insert assignments and an exit
+		// test before the poll. Check every path to the backedge in
+		// the final graph. The cancellation audit separately checks
+		// the guard, its cleanup and the return on shutdown.
+		if guard, ok := stmt.(*ir.IfStmt); ok && proofs == nil && len(guard.Init()) == 0 && borrowRuntimeCall(guard.Cond) == "ownershipYield" {
+			found = true
+			continue
+		}
 		if proofs.schedules(statementTarget(stmt)) {
 			found = true
 			continue

@@ -231,6 +231,8 @@ func main(){
 	checkProfiles(t, dir, "397\n")
 }
 
+// Keep the induction check independent of the poll inserted at worker
+// entries. A helper has no implicit scheduler cancellation edge.
 func TestWorkerCounterReject(t *testing.T) {
 	for _, tc := range []struct{ name, loop string }{
 		{"unsigned wrap", "for i:=uint8(0);i<=255;i++{}"},
@@ -253,7 +255,8 @@ func TestWorkerCounterReject(t *testing.T) {
 			dir := setup(t)
 			write(t, dir, "main.go", `package main
 func dec(p *int){*p--}
-func work(c chan int,n uint8){`+tc.loop+`;c<-1}
+func count(n uint8){`+tc.loop+`}
+func work(c chan int,n uint8){count(n);c<-1}
 func main(){c:=make(chan int);go work(c,255);<-c}`)
 			if out, err := build(t, dir); err != nil {
 				t.Fatalf("ordinary: %v %s", err, out)

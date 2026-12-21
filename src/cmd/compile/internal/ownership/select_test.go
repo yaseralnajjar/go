@@ -105,23 +105,26 @@ func main() {
 	compareOutputs(t, dir, "pass\n")
 }
 
-// Neither a nonblocking select nor a send followed by a receive from the
-// same buffer establishes progress for a cooperative scheduler.
+// A nonblocking select and a send followed by a receive from the
+// same buffer can both run forever without blocking. A loop poll must
+// let another goroutine make progress, including main at shutdown.
 func TestWorkerProgress(t *testing.T) {
-	for _, tc := range []struct{ name, code, want string }{
+	for _, tc := range []struct{ name, code string }{
 		{"poll", `func w(c chan int){c<-1}
-func main(){c:=make(chan int);go w(c);for {select{case <-c:return;default:}}}`, "main reaches potentially unbounded function"},
+func main(){c:=make(chan int);go w(c);for {select{case v:=<-c:println(v);return;default:}}}`},
 		{"cycle", `func w(c chan int){c<-1;for{c<-2;<-c}}
-func main(){c:=make(chan int,1);go w(c);<-c}`, "worker reaches potentially unbounded function"},
+func main(){c:=make(chan int,1);go w(c);println(<-c)}`},
+		{"spin", `func w(c chan int){c<-1;for{}}
+func main(){c:=make(chan int);go w(c);println(<-c)}`},
+		{"generic", `func w[T ~int](c chan T){for {c<-1}}
+func main(){c:=make(chan int);go w(c);println(<-c)}`},
+		{"both", `func w(c chan int,r chan int){r<-1;for{select{case v:=<-c:r<-v;return;default:}}}
+func main(){c:=make(chan int,1);r:=make(chan int);go w(c,r);c<- <-r;for {select{case v:=<-r:println(v);return;default:}}}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := setup(t)
 			write(t, dir, "main.go", "package main\n"+tc.code)
-			for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
-				if out, err := build(t, dir, flags...); err == nil || !strings.Contains(out, tc.want) {
-					t.Fatalf("want %q: %v\n%s", tc.want, err, out)
-				}
-			}
+			checkProfiles(t, dir, "1\n")
 		})
 	}
 }
@@ -140,14 +143,10 @@ func main(){
 	c:=make(chan int)
 	go w(c)
 	for i:=0;i<1;i++ {
-		select {case <-c: return; default: `+update+` }
+		select {case v:=<-c: println(v);return; default: `+update+` }
 	}
 }`)
-			for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
-				if out, err := build(t, dir, flags...); err == nil || !strings.Contains(out, "main reaches potentially unbounded function") {
-					t.Fatalf("%v: expected unbounded main: %v\n%s", flags, err, out)
-				}
-			}
+			checkProfiles(t, dir, "1\n")
 		})
 	}
 }

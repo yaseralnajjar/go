@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"cmd/compile/internal/ir"
+	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/types"
 	"cmd/internal/src"
 )
@@ -216,6 +217,51 @@ func TestCancelResultStorage(t *testing.T) {
 			}
 			if got := r.verify(proof); got != (change == "valid") {
 				t.Fatalf("result proof accepted=%t", got)
+			}
+		})
+	}
+}
+
+// Progress and cancellation are separate obligations. An intact guard
+// cannot prove progress if a continue can bypass it. A reachable poll
+// cannot prove that cancellation releases the right owners.
+func TestLoopPollProof(t *testing.T) {
+	initReleaseTestTypes()
+	old := typecheck.Target
+	defer func() { typecheck.Target = old }()
+	typecheck.Target = ir.NewPackage(true)
+	pos := src.NoXPos
+	sig := types.NewSignature(nil, nil, []*types.Field{types.NewField(pos, nil, types.Types[types.TBOOL])})
+	yield := ir.NewFunc(pos, pos, ir.Pkgs.Runtime.Lookup("ownershipYield"), sig)
+	fn := ir.NewFunc(pos, pos, types.NewPkg("poll.audit", "poll").Lookup("main"), types.NewSignature(nil, nil, nil))
+	call := ir.NewCallExpr(pos, ir.OCALLFUNC, yield.Nname, nil)
+	call.SetType(types.Types[types.TBOOL])
+	ret := ir.NewReturnStmt(pos, nil)
+	guard := ir.NewIfStmt(pos, call, ir.Nodes{ret}, nil)
+	proof := cancellationProof{guard: {fn, call, yield, ir.Nodes{ret}}}
+	next := ir.NewBranchStmt(pos, ir.OCONTINUE, nil)
+	flag := ir.NewNameAt(pos, fn.Sym().Pkg.Lookup("flag"), types.Types[types.TBOOL])
+	skip := ir.NewIfStmt(pos, flag, ir.Nodes{next}, nil)
+	for _, tc := range []struct {
+		name            string
+		body            ir.Nodes
+		progress, valid bool
+	}{
+		{"guard", ir.Nodes{guard}, true, true},
+		{"continue before", ir.Nodes{skip, guard}, false, true},
+		{"continue after", ir.Nodes{guard, skip}, true, true},
+		{"removed", nil, false, false},
+		{"duplicated", ir.Nodes{guard, guard}, true, false},
+		{"unguarded", ir.Nodes{call}, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			loop := ir.NewForStmt(pos, nil, nil, nil, tc.body, false)
+			fn.Body = ir.Nodes{loop}
+			if got := scheduledLoop(loop); got != tc.progress {
+				t.Errorf("progress = %v, want %v", got, tc.progress)
+			}
+			if got := proof.verify([]*ir.Func{fn}, nil); got != tc.valid {
+				t.Errorf("guard valid = %v, want %v", got, tc.valid)
 			}
 		})
 	}

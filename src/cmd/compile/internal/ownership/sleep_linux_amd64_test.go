@@ -118,6 +118,13 @@ func main(){
 	for range 65{<-ready}
 	println("ok")
 }`)
+	checkSuspendedOwners(t, dir)
+}
+
+// Idle workers waiting on timers and runnable workers at loop polls
+// must both release every owner exactly once during shutdown.
+func checkSuspendedOwners(t *testing.T, dir string) {
+	t.Helper()
 	overlay := ledgerOverlay(t)
 	for _, flags := range [][]string{{"-ownership", overlay}, {"-ownership", overlay, "-gcflags=all=-N -l"}} {
 		if out, err := build(t, dir, flags...); err != nil {
