@@ -45,6 +45,7 @@ type linker struct {
 	pkgs   map[string]index
 	decls  map[*types.Sym]index
 	bodies map[*types.Sym]index
+	poll   map[*ir.Func]bool
 }
 
 // relocAll ensures that all elements specified by pr and relocs are
@@ -248,7 +249,7 @@ func (l *linker) exportBody(obj *ir.Name, local bool) {
 	assert(obj.Op() == ir.ONAME && obj.Class == ir.PFUNC)
 
 	fn := obj.Func
-	template := base.Flag.Ownership && typecheck.Target.OwnershipTemplates[fn]
+	template := base.Flag.Ownership && (typecheck.Target.OwnershipTemplates[fn] || l.poll[fn])
 	// An ownership inline copy is local to its checked caller. Keep
 	// the metadata for DWARF, but never export an unchecked body.
 	if (fn.Inl == nil || base.Flag.Ownership) && !template {

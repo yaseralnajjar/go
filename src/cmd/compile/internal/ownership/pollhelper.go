@@ -91,3 +91,29 @@ func cancellationSources(pkg *ir.Package, main *ir.Func) (map[*ir.Func][]*ir.Fun
 	walk(entries, true)
 	return callers, roots
 }
+
+// PollSignature matches the scalar result convention used to pass
+// cancellation through direct helpers. Parameter loans are inferred
+// again for each local copy.
+func PollSignature(fn *ir.Func) bool {
+	sig := fn.Type()
+	return !fn.IsPackageInit() && fn.Sym().Linkname == "" && fn.OClosure == nil && !fn.Wrapper() && !fn.Dupok() &&
+		sig.Recv() == nil && !sig.IsVariadic() && !sig.HasShape() && scalarResults(sig) &&
+		!slices.ContainsFunc(sig.Results(), func(f *types.Field) bool { return f.Sym != nil })
+}
+
+// PollBody requires the ordinary checked calling convention on both
+// sides of the package boundary. A template or a fault-propagating
+// function has a separate convention.
+func PollBody(pkg *ir.Package, fn *ir.Func) bool {
+	fact, ok := pkg.OwnershipSummaries[fn]
+	return ok && !pkg.OwnershipTemplates[fn] && fact.Result == 0 && !fact.Unwinds &&
+		!fact.ErrorResult && !fact.Frozen && !fact.AppendWriter && PollSignature(fn)
+}
+
+// RequiresScheduler reports a call whose ordinary implementation blocks
+// the scheduler thread. Both the direct and scheduled conventions are
+// checked by the linker.
+func RequiresScheduler(fn *ir.Func) bool {
+	return sleepFunction(fn) && sleepSignature(fn)
+}

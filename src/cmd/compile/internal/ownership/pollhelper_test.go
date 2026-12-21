@@ -73,3 +73,25 @@ func main(){c:=make(chan int);go w(c);<-c}`)
 		})
 	}
 }
+
+func TestImportedSuspensionReject(t *testing.T) {
+	for _, tc := range []struct{ name, leaf, caller string }{
+		{"defer", "func Wait(){for{}}", "defer leaf.Wait()"},
+		{"expression", "func Wait()int{for{}}", "println(leaf.Wait()+1)"},
+		{"variable", "func Wait(){for{}}", "f:=leaf.Wait;f()"},
+		{"aliased arguments", "func Wait(p,q *int)int{for *p>0{*p--};return *q}", "n:=1;x:=leaf.Wait(&n,&n);println(x)"},
+		{"package state", "var n int;func Wait(){for n==0{}}", "leaf.Wait()"},
+		{"timer result", `import "time"
+func Wait()(n int){time.Sleep(1);return 1}`, "v:=leaf.Wait();println(v)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "leaf/leaf.go", "package leaf\n"+tc.leaf)
+			write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func worker(c chan int){`+tc.caller+`;c<-1}
+func main(){c:=make(chan int);go worker(c);<-c}`)
+			rejectProfiles(t, dir)
+		})
+	}
+}

@@ -100,6 +100,10 @@ type PackageOwnership struct {
 	// the post-escape allocation audit.
 	OwnershipViews map[*CallExpr]OwnershipViewCall
 
+	// OwnershipPollCalls retains source calls that can propagate a
+	// scheduling obligation through a checked library.
+	OwnershipPollCalls map[*Func][]*Func
+
 	// OwnershipTemplates identifies source bodies requiring specialization and a new ownership proof in the consuming package.
 	OwnershipTemplates map[*Func]bool
 

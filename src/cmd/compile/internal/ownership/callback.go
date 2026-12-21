@@ -455,7 +455,8 @@ func retargetCallbackDictionary(pkg *ir.Package, c *ir.CallExpr, target, dst *ir
 // checked declaration in the transitive package.
 func transitiveTemplateTarget(caller, callee *ir.Func) bool {
 	pkg := typecheck.Target
-	if pkg.OwnershipCallbackOrigins[caller] == nil {
+	replayed := types.LocalPkg.Name == "main" && slices.Contains(pkg.OwnershipPollCalls[caller], callee)
+	if pkg.OwnershipCallbackOrigins[caller] == nil && !replayed {
 		original := pkg.OwnershipMethodOrigins[caller]
 		if original == nil || original.Sym().Pkg == types.LocalPkg || !scalarStringMethod(original) {
 			return false

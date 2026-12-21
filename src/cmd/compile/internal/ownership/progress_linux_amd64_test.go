@@ -394,3 +394,103 @@ func main() {
 		}
 	}
 }
+
+// Exercise the same exported signatures in a process without workers,
+// a scheduled process, and a caller that imports only the forwarder.
+// Both invocation sites of the private helper must use the same ABI.
+func TestImportedSuspension(t *testing.T) {
+	for _, tc := range []struct {
+		name, leaf, want string
+		poll             bool
+	}{
+		{"loop", `
+func run(n,step int)(int,int){
+	sum:=0
+	for n>0{sum+=n;n-=step}
+	return n,sum
+}`, "20 12\n", true},
+		{"timer", `
+import "time"
+func run(n,step int)(int,int){
+	time.Sleep(time.Duration(n))
+	return n,step
+}`, "10 8\n", false},
+		{"bounded", `
+func run(n,step int)(int,int){
+	sum:=0
+	for range n{sum+=step}
+	return n,sum
+}`, "24 18\n", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "leaf/leaf.go", "package leaf\n"+tc.leaf+`
+func Run(n,step int)(int,int){a,b:=run(n,step);return a,b}`)
+			write(t, dir, "lib/lib.go", `package lib
+import "example.org/check/leaf"
+func Compute(n int)int{x,y:=leaf.Run(n,2);return x+y}`)
+			const prefix = `package main
+import "example.org/check/lib"
+`
+			const direct = `func main(){a:=lib.Compute(8);b:=lib.Compute(6);println(a,b)}`
+			const scheduled = `func worker(c chan int){c<-lib.Compute(8)}
+func main(){c:=make(chan int);go worker(c);b:=lib.Compute(6);a:=<-c;println(a,b)}`
+			for _, body := range []string{direct, scheduled} {
+				write(t, dir, "main.go", prefix+body)
+				compareOutputs(t, dir, tc.want)
+				checkLoopPoll(t, dir, body == scheduled && tc.poll)
+				if out, err := build(t, dir, "-ownership", "-gcflags=all=-N -l"); err != nil {
+					t.Fatalf("debug: %v %s", err, out)
+				}
+				checkLoopPoll(t, dir, body == scheduled && tc.poll)
+				if out, err := testenv.Command(t, filepath.Join(dir, "app")).CombinedOutput(); err != nil || string(out) != tc.want {
+					t.Fatalf("debug: %v %q", err, out)
+				}
+			}
+		})
+	}
+}
+
+// Cancellation crosses private and exported calls in two dependencies.
+// No result store, user defer or ordinary continuation can run on shutdown.
+func TestImportedSuspensionShutdown(t *testing.T) {
+	for _, tc := range []struct{ name, imports, wait string }{
+		{"loop", "", "for *p==3{}"},
+		{"timer", `import "time"`, "time.Sleep(time.Hour)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "leaf/leaf.go", "package leaf\n"+tc.imports+`
+//go:noinline
+func Cell(n int)*int{return new(n)}
+func Late(){println("unexpected defer")}
+func spin()(int,int){
+	p:=Cell(3)
+	defer Late()
+	`+tc.wait+`
+	return *p,42
+}
+func Wait()(int,int){x,y:=spin();return x,y}`)
+			write(t, dir, "lib/lib.go", `package lib
+import "example.org/check/leaf"
+func Invoke()int{
+	p:=leaf.Cell(2)
+	defer leaf.Late()
+	x,y:=leaf.Wait()
+	return *p+x+y
+}`)
+			write(t, dir, "main.go", `package main
+import "example.org/check/lib"
+//go:noinline
+func cell(n int)*int{return new(n)}
+func wait(ready chan<- int){
+	p:=cell(1)
+	ready<-1
+	v:=lib.Invoke()
+	println(*p+v)
+}
+func main(){ready:=make(chan int,1);go wait(ready);<-ready;println("ok")}`)
+			checkSuspendedFrames(t, dir, 3, func(id uint64) uint64 { return id })
+		})
+	}
+}

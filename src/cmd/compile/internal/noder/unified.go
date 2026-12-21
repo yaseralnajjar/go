@@ -211,6 +211,7 @@ func unified(m posMap, noders []*noder) {
 	if base.Flag.Ownership {
 		ownership.CollectSingletons(target)
 		instantiateOwnershipTemplates(target)
+		preparePollBodies(target)
 	}
 
 	// Check that nothing snuck past typechecking.
@@ -498,6 +499,10 @@ func writeUnifiedExport(out io.Writer) {
 		pkgs:   make(map[string]index),
 		decls:  make(map[*types.Sym]index),
 		bodies: make(map[*types.Sym]index),
+	}
+
+	if base.Flag.Ownership {
+		l.poll = exportPollBodies(typecheck.Target)
 	}
 
 	publicRootWriter := l.pw.NewEncoder(pkgbits.SectionMeta, pkgbits.SyncPublic)
