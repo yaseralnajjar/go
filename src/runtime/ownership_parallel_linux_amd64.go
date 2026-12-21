@@ -29,6 +29,7 @@ type ownershipThread struct {
 	tid    uint32
 	job    uint32 // idle, worker ID or stop, plus the peer's wait bit
 	stack  [ownershipSystemStack / 8]uint64
+	file   bool // protected by the job handoff
 }
 
 var ownershipAux [ownershipHelpers]ownershipThread
@@ -72,11 +73,25 @@ func ownershipTryParallel(current, next *g, launched uint64, index uint) bool {
 	} else if own.state != ownershipComputing {
 		return false
 	}
-	if index >= ownershipHelpers {
+	return ownershipSubmit(index, uint32(next.goid), false)
+}
+
+// The scheduler owns the slot until it publishes the job. A live
+// thread reads the file flag only after acquiring that job. The same
+// acknowledgment returns ownership of the slot and the suspended G.
+//
+//go:nosplit
+//go:noinline
+//go:nowritebarrierrec
+func ownershipSubmit(index uint, id uint32, file bool) bool {
+	if index >= ownershipHelpers || id == 0 || id >= ownershipStop || file && (index != ownershipFileThread || id != 1) {
 		ownershipFatal()
 	}
 	t := &ownershipAux[index%ownershipHelpers]
-	id := uint32(next.goid)
+	if atomic.Load(&t.job)&^ownershipWaiting != 0 {
+		ownershipFatal()
+	}
+	t.file = file
 	if t.tid != 0 {
 		ownershipSignalThread(t, 0, id)
 		return true
@@ -161,9 +176,9 @@ func ownershipYield() bool {
 }
 
 // The primary M is the only submitter. Each helper runs at most one
-// G per batch, then returns to its own g0 and acknowledges completion.
-// A worker ID refers to a permanent slot. No pointer into a user stack
-// crosses the thread boundary.
+// G per assignment, then returns to its own g0 and acknowledges
+// completion. The descriptor job resumes main only between its two
+// checked suspension points. No stack address enters a job word.
 const (
 	ownershipWaiting uint32 = 1 << 31
 	ownershipStop           = ownershipWaiting - 1
@@ -181,9 +196,16 @@ func ownershipServe(t *ownershipThread) {
 		if id == ownershipStop {
 			return
 		}
-		gp := &ownershipWorkerAt(uint64(id) - 1).g
-		if gp.goid != uint64(id) {
-			ownershipFatal()
+		gp := &ownershipMainG
+		if t.file {
+			if id != 1 || t != &ownershipAux[ownershipFileThread] {
+				ownershipFatal()
+			}
+		} else {
+			gp = &ownershipWorkerAt(uint64(id) - 1).g
+			if gp.goid != uint64(id) {
+				ownershipFatal()
+			}
 		}
 		ownershipDispatch(gp)
 		// The scheduler can take the G back as soon as it observes

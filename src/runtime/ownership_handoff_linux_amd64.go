@@ -654,7 +654,7 @@ func ownershipNext() *g {
 func ownershipSchedule() {
 	h := &ownershipHandoff
 	var launched, retired uint64
-	var deadlocked bool
+	var deadlocked, overlap bool
 	// Keep dequeued launches in FIFO order. Only this M may dispatch
 	// a continuation or reclaim an exited worker's stack after joining.
 	var pending [ownershipBatchSize]*g
@@ -668,9 +668,34 @@ func ownershipSchedule() {
 		completed := false
 		if head == tail {
 			head, tail, finished = 0, 0, 0
+			// Never sleep in a descriptor call while a timer is armed or
+			// a polling worker needs another turn. Reserve a helper only
+			// between batches, after all earlier jobs have joined.
+			if ownershipFileState == ownershipFileWaiting && (overlap || h.timers.root != 0) {
+				if h.main.state != ownershipIdle || h.main.payload != nil || atomic.Load(ownershipStatus(&ownershipMainG)) != _Gwaiting {
+					ownershipFatal()
+				}
+				overlap = false
+				ownershipFileState = ownershipFileActive
+				atomic.Store(ownershipStatus(&ownershipMainG), _Grunnable)
+				if !ownershipSubmit(ownershipFileThread, 1, true) {
+					ownershipFatal()
+				}
+			}
 			gp = ownershipNext()
+			if ownershipFileState == ownershipFileActive && ownershipFileReady(gp == nil) {
+				if ownershipMainG.m != nil || atomic.Load(ownershipStatus(&ownershipMainG)) != _Grunnable {
+					ownershipFatal()
+				}
+				ownershipFileState = ownershipFileScheduled
+				if gp == nil {
+					gp = &ownershipMainG
+				} else {
+					ownershipPublish(&ownershipMainG)
+				}
+			}
 			if h.timers.root != 0 {
-				ownershipWakeTimers(gp == nil)
+				ownershipWakeTimers(gp == nil && ownershipFileState != ownershipFileActive)
 				if gp == nil {
 					gp = ownershipNext()
 				}
@@ -733,7 +758,11 @@ func ownershipSchedule() {
 				// Publish the batch mode before the first job. No thread
 				// may change it while a helper is running.
 				ownershipBatchActive = true
-				for parallel < ownershipHelpers {
+				limit := uint(ownershipHelpers)
+				if ownershipFileState == ownershipFileActive {
+					limit = ownershipFileThread
+				}
+				for parallel < limit {
 					next := ownershipNext()
 					if next == nil {
 						break
@@ -821,6 +850,9 @@ func ownershipSchedule() {
 			// Requeue once. Only compute boundaries can start a batch.
 			if gp == &ownershipMainG && own.state != ownershipYielding || own.payload != nil {
 				ownershipFatal()
+			}
+			if own.state == ownershipYielding && ownershipFileState == ownershipFileWaiting {
+				overlap = true
 			}
 			ownershipPublish(gp)
 		} else {

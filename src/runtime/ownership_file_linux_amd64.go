@@ -6,7 +6,10 @@
 
 package runtime
 
-import "unsafe"
+import (
+	"internal/runtime/atomic"
+	"unsafe"
+)
 
 // These leaves execute exactly one system call. In particular, leave
 // short operations and EINTR visible to syscall.Read and syscall.Write.
@@ -24,14 +27,15 @@ const (
 	ownershipFileDirect = iota
 	ownershipFileScheduled
 	ownershipFileWaiting
+	ownershipFileActive // a helper owns main until the system call returns
 )
 
 var ownershipFileState uint8
 
 // Yield before entering the kernel, while the buffer still belongs to
-// the caller's frame. The scheduler resumes main only when every other
-// goroutine has exited or needs a channel operation to make progress.
-// No file descriptor or buffer pointer ever enters a scheduler queue.
+// the caller's frame. If other goroutines can make progress, the
+// scheduler can dispatch this frame on a helper until ownershipEndFile.
+// No descriptor or buffer pointer ever enters a scheduler queue.
 //
 //go:nosplit
 //go:noinline
@@ -45,6 +49,22 @@ func ownershipWaitFile() {
 	}
 	ownershipFileState = ownershipFileWaiting
 	ownershipPark(_Grunnable)
+	if ownershipFileState != ownershipFileScheduled && ownershipFileState != ownershipFileActive {
+		ownershipFatal()
+	}
+}
+
+// Only the syscall and its immediate setup can run on another M.
+// Resume on the scheduler M before processing results or errors.
+//
+//go:nosplit
+//go:noinline
+//go:nowritebarrierrec
+func ownershipEndFile() {
+	if ownershipFileState != ownershipFileActive {
+		return
+	}
+	ownershipPark(_Grunnable)
 	if ownershipFileState != ownershipFileScheduled {
 		ownershipFatal()
 	}
@@ -53,7 +73,9 @@ func ownershipWaitFile() {
 //go:nosplit
 func ownershipReadFD(fd int, p []byte, table string) (int, string, string) {
 	ownershipWaitFile()
-	return ownershipFileResult(ownershipSysRead(fd, p), len(p), table)
+	n := ownershipSysRead(fd, p)
+	ownershipEndFile()
+	return ownershipFileResult(n, len(p), table)
 }
 
 // A raw syscall.Write to a closed pipe returns EPIPE, including on
@@ -73,7 +95,9 @@ func ownershipWriteFD(fd int, p []byte, table string) (int, string, string) {
 		}
 		ownershipPipeReady = true
 	}
-	return ownershipFileResult(ownershipSysWrite(fd, p), len(p), table)
+	n := ownershipSysWrite(fd, p)
+	ownershipEndFile()
+	return ownershipFileResult(n, len(p), table)
 }
 
 //go:nosplit
@@ -115,4 +139,50 @@ func ownershipFileResult(n, limit int, table string) (int, string, string) {
 	text := stringStruct{unsafe.Add(data, 2), end - start - 2}
 	tag := stringStruct{data, 2}
 	return -1, *(*string)(unsafe.Pointer(&text)), *(*string)(unsafe.Pointer(&tag))
+}
+
+const ownershipFileThread = ownershipHelpers - 1
+
+// The last helper is unavailable to compute batches while it owns
+// main. Check for completion between dispatches. When idle, sleep
+// until the helper acknowledges or the next worker timer is due.
+//
+//go:nosplit
+//go:noinline
+//go:nowritebarrierrec
+func ownershipFileReady(idle bool) bool {
+	t := &ownershipAux[ownershipFileThread]
+	const job uint32 = 1
+	for {
+		word := atomic.Load(&t.job)
+		if word&^ownershipWaiting == 0 {
+			return true
+		}
+		if word&^ownershipWaiting != job {
+			ownershipFatal()
+		}
+		if !idle {
+			return false
+		}
+		var ts timespec
+		var timeout *timespec
+		if id := ownershipHandoff.timers.root; id != 0 {
+			_, first := ownershipTimerSlot(id)
+			now := ownershipNow()
+			if first.word <= now {
+				return false
+			}
+			d := first.word - now
+			ts.tv_sec, ts.tv_nsec = int64(d/1e9), int64(d%1e9)
+			timeout = &ts
+		}
+		if word == job && !atomic.Cas(&t.job, job, job|ownershipWaiting) {
+			continue
+		}
+		const timedOut = 110 // Linux amd64 ETIMEDOUT
+		r := futex(unsafe.Pointer(&t.job), _FUTEX_WAIT_PRIVATE, job|ownershipWaiting, timeout, nil, 0)
+		if r != 0 && r != -_EINTR && r != -_EAGAIN && r != -timedOut {
+			ownershipFatal()
+		}
+	}
 }

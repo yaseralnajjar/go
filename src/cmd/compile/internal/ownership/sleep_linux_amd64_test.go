@@ -164,10 +164,6 @@ func TestSleepReject(t *testing.T) {
 func delay()*int{time.Sleep(time.Second);return new(1)}
 func wait(out chan int){n:=delay();out<-*n}
 func main(){c:=make(chan int);go wait(c);x:= <-c;println(x)}`},
-		{"file", "cannot overlap blocking file operations", `
-import "syscall"
-func wait(out chan int){time.Sleep(time.Second);out<-1}
-func main(){c:=make(chan int);go wait(c);p:=make([]byte,1);n,e:=syscall.Read(0,p);x:= <-c;println(n,e==nil,x)}`},
 		{"defer", "ownership:", `
 func wait(out chan int){defer time.Sleep(time.Second);out<-1}
 func main(){c:=make(chan int);go wait(c);x:= <-c;println(x)}`},

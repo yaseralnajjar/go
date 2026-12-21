@@ -217,26 +217,19 @@ func main(){
 }
 
 func TestScheduledLoopReject(t *testing.T) {
-	for _, tc := range []struct{ name, worker, body, want string }{
-		{"capacity observer", "for n:=range in{println(n)}", "stream.Observe(b)", "cannot observe a capacity"},
-		{"runnable worker", "for{}", "stream.Get(b)", "may prevent synchronous file I/O"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			dir := setup(t)
-			write(t, dir, "stream/file.go", fileHelpers)
-			write(t, dir, "main.go", `package main
+	dir := setup(t)
+	write(t, dir, "stream/file.go", fileHelpers)
+	write(t, dir, "main.go", `package main
 import("example.org/check/stream";"strconv")
-func work(in <-chan int){`+tc.worker+`}
+func work(in <-chan int){for n:=range in{println(n)}}
 func main(){
 	in:=make(chan int)
 	go work(in)
 	b:=make([]byte,0,8)
 	b=strconv.AppendInt(b,42,10)
-	`+tc.body+`
+	stream.Observe(b)
 }`)
-			rejectProfilesWith(t, dir, tc.want)
-		})
-	}
+	rejectProfilesWith(t, dir, "cannot observe a capacity")
 }
 
 func TestLoopPollTransitions(t *testing.T) {

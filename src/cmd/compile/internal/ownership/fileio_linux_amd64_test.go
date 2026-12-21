@@ -10,6 +10,7 @@ import (
 	"internal/testenv"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -316,13 +317,30 @@ func main(){b:=make([]byte,2);io.ReadFull(R(syscall.Stdin),b)}
 // Keep the worker blocked on a channel across the first read and let it
 // finish during a later file operation.
 func TestFileScheduler(t *testing.T) {
+	t.Run("direct", func(t *testing.T) { checkFileScheduler(t, "", "") })
+	// A second timer outlives the entire test. Waiting for all timers
+	// before reading or waiting for input before running a timer hangs.
+	t.Run("timers", func(t *testing.T) {
+		checkFileScheduler(t, `import "time"
+func idle(c chan int){time.Sleep(time.Hour);c<-0}`, "time.Sleep(10*time.Millisecond)")
+	})
+}
+
+func checkFileScheduler(t *testing.T, extra, delay string) {
+	t.Helper()
 	dir := setup(t)
+	var launch string
+	if extra != "" {
+		launch = "stop:=make(chan int);go idle(stop)"
+	}
 	write(t, dir, "relay/read.go", `package relay
 import "syscall"
 func Read(b []byte)(int,error){return syscall.Read(0,b)}`)
 	write(t, dir, "main.go", `package main
 import("example.org/check/relay";"syscall")
+`+extra+`
 func worker(c chan int){
+ `+delay+`
  println("ready")
  n:=<-c
  c<-n+1
@@ -330,6 +348,7 @@ func worker(c chan int){
 func main(){
  c:=make(chan int)
  go worker(c)
+ `+launch+`
  b:=make([]byte,1)
  n,e:=relay.Read(b)
  if n!=1||e!=nil{return}
@@ -373,6 +392,70 @@ func main(){
 			}
 		}()
 	}
+}
+
+// A runnable worker cannot be drained before a blocking system call.
+// The same helper must be available for a later computation, with no
+// stale association to main or the previous buffer.
+func TestFileHelperReuse(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "syscall"
+const iterations = 1<<20
+func work(out chan int,n int){
+	for i:=range iterations{n+=i}
+	out<-n
+}
+func poll(stop chan int){
+	for {select {case <-stop:return;default:}}
+}
+func main(){
+	out:=make(chan int)
+	stop:=make(chan int)
+	go poll(stop)
+	b:=make([]byte,1)
+	for range 64 {
+		n,e:=syscall.Read(0,b)
+		if n!=1||e!=nil{return}
+		b[0]++
+		m,err:=syscall.Write(1,b)
+		if m!=1||err!=nil{return}
+	}
+	for i:=range 4{go work(out,i)}
+	total:=0
+	for range 4{n:=<-out;total+=n}
+	stop<-1
+	if total==2*iterations*(iterations-1)+6{println("ok")}
+}`)
+	run := func(t *testing.T, program string, args ...string) (string, error) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+		defer cancel()
+		cmd := testenv.CommandContext(t, ctx, program, args...)
+		cmd.Stdin = strings.NewReader(strings.Repeat("A", 64))
+		out, err := cmd.CombinedOutput()
+		return string(out), err
+	}
+	app := filepath.Join(dir, "app")
+	for _, flags := range [][]string{nil, {"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("%v: %v %s", flags, err, out)
+		}
+		if out, err := run(t, app); err != nil || out != strings.Repeat("B", 64)+"ok\n" {
+			t.Fatalf("%v: %v %q", flags, err, out)
+		}
+	}
+	t.Run("thread unavailable", func(t *testing.T) {
+		requireWorkerTrace(t)
+		trace := filepath.Join(dir, "trace")
+		out, err := run(t, "strace", "-qq", "-o", trace, "-e", "trace=clone", "-e", "inject=clone:error=EAGAIN:when=1+", app)
+		if log, readErr := os.ReadFile(trace); readErr != nil || !bytes.Contains(log, []byte("EAGAIN")) {
+			t.Fatalf("missing thread failure: %v %s", readErr, log)
+		}
+		if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 2 || out != "" {
+			t.Fatalf("want fatal exit before I/O, got %v %q", err, out)
+		}
+	})
 }
 
 // A failed file operation returns through main's ordinary error path.
@@ -427,15 +510,20 @@ func main(){
 }
 
 func TestFileTransitions(t *testing.T) {
-	const wait = "ownershipWaitFile()\n\treturn ownershipFileResult(ownershipSysRead(fd, p), len(p), table)"
+	const wait = "ownershipWaitFile()\n\tn := ownershipSysRead(fd, p)\n\townershipEndFile()"
 	const park = "ownershipPark(_Grunnable)"
+	const before = park + "\n\tif ownershipFileState != ownershipFileScheduled && ownershipFileState != ownershipFileActive {"
+	const after = park + "\n\tif ownershipFileState != ownershipFileScheduled {"
 	for _, tc := range []struct{ name, old, replacement, want string }{
-		{"missing wait", wait, "return ownershipFileResult(ownershipSysRead(fd,p),len(p),table)", "unexpected file operation runtime.ownershipSysRead"},
+		{"missing wait", wait, "n:=ownershipSysRead(fd,p);ownershipEndFile()", "unexpected file operation runtime.ownershipSysRead"},
 		{"duplicate wait", wait, "ownershipWaitFile();" + wait, "unexpected file operation runtime.ownershipWaitFile"},
-		{"wrong operation", wait, "ownershipWaitFile();return ownershipFileResult(ownershipSysWrite(fd,p),len(p),table)", "unexpected file operation runtime.ownershipSysWrite"},
-		{"missing result", wait, `ownershipWaitFile();return ownershipSysRead(fd,p),"",""`, "missing file operation runtime.ownershipFileResult"},
-		{"missing park", park, "", "missing file operation runtime.ownershipPark"},
-		{"duplicate park", park, park + ";" + park, "unexpected file operation runtime.ownershipPark"},
+		{"wrong operation", wait, "ownershipWaitFile();n:=ownershipSysWrite(fd,p);ownershipEndFile()", "unexpected file operation runtime.ownershipSysWrite"},
+		{"missing result", wait + "\n\treturn ownershipFileResult(n, len(p), table)", wait + `;return n,"",""`, "missing file operation runtime.ownershipFileResult"},
+		{"missing completion", wait, "ownershipWaitFile();n:=ownershipSysRead(fd,p)", "unexpected file operation runtime.ownershipFileResult"},
+		{"missing park", before, strings.TrimPrefix(before, park), "missing file operation runtime.ownershipPark"},
+		{"duplicate park", before, park + ";" + before, "unexpected file operation runtime.ownershipPark"},
+		{"missing return park", after, strings.TrimPrefix(after, park), "missing file operation runtime.ownershipPark"},
+		{"duplicate return park", after, park + ";" + after, "unexpected file operation runtime.ownershipPark"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := setup(t)

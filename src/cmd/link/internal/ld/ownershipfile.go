@@ -10,11 +10,19 @@ import (
 )
 
 // A direct-entry program can link the dormant scheduler branch in
-// ownershipWaitFile. Only the worker scheduler can enable that branch.
+// either file suspension point. Only the scheduler enables that branch.
 // Apply the same private call checks to Park and gogo on every entry.
 func (ctxt *Link) ownershipCanPark() bool {
-	wait := ctxt.loader.Lookup("runtime.ownershipWaitFile", sym.SymVerABIInternal)
-	return ownershipUserStacks() || wait != 0 && ctxt.loader.AttrReachable(wait)
+	if ownershipUserStacks() {
+		return true
+	}
+	for _, name := range [...]string{"runtime.ownershipWaitFile", "runtime.ownershipEndFile"} {
+		s := ctxt.loader.Lookup(name, sym.SymVerABIInternal)
+		if s != 0 && ctxt.loader.AttrReachable(s) {
+			return true
+		}
+	}
+	return false
 }
 
 // ownershipPaths checks direct calls to private runtime operations in
@@ -68,10 +76,11 @@ func (ctxt *Link) ownershipFilePaths() ownershipPaths {
 	p.add("syscall.Read", "runtime.ownershipReadFD")
 	p.add("syscall.Write", "runtime.ownershipWriteFD")
 	p.add("syscall.errnoText", "runtime.ownershipErrnoText")
-	p.add("runtime.ownershipReadFD", "runtime.ownershipWaitFile", "runtime.ownershipSysRead", "runtime.ownershipFileResult")
-	p.add("runtime.ownershipWriteFD", "runtime.ownershipWaitFile", "runtime.rt_sigaction", "runtime.ownershipSysWrite", "runtime.ownershipFileResult")
+	p.add("runtime.ownershipReadFD", "runtime.ownershipWaitFile", "runtime.ownershipSysRead", "runtime.ownershipEndFile", "runtime.ownershipFileResult")
+	p.add("runtime.ownershipWriteFD", "runtime.ownershipWaitFile", "runtime.rt_sigaction", "runtime.ownershipSysWrite", "runtime.ownershipEndFile", "runtime.ownershipFileResult")
 	p.add("runtime.ownershipErrnoText", "runtime.ownershipFileResult")
 	p.add("runtime.ownershipWaitFile", "runtime.ownershipPark")
+	p.add("runtime.ownershipEndFile", "runtime.ownershipPark")
 	return p
 }
 
@@ -83,6 +92,7 @@ func (ctxt *Link) ownershipTimerPaths() ownershipPaths {
 	p.add("time.Sleep", "runtime.ownershipDelay")
 	p.add("runtime.ownershipDelay", "runtime.ownershipNow", "runtime.ownershipWaitUntil")
 	p.add("runtime.ownershipNow", "runtime.ownershipClock")
+	p.add("runtime.ownershipFileReady", "runtime.ownershipNow")
 	p.add("runtime.ownershipWaitUntil", "runtime.ownershipClockSleep")
 	p.add("runtime.ownershipSleep", "runtime.ownershipNow", "runtime.ownershipSetTimer")
 	p.add("runtime.ownershipSchedule", "runtime.ownershipWakeTimers")

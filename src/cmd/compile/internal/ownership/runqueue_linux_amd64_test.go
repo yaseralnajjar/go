@@ -363,6 +363,8 @@ func TestNativeHandoffQueueFailures(t *testing.T) {
 	const handoff = "ownership_handoff_linux_amd64.go"
 	const child = "ownership_workers_linux_amd64.go"
 	const spawn = "ownershipSpawn(false, tag*ownershipabi.ChildOffset+record, 1)"
+	const compute = "own.state = ownershipComputing"
+	const computePark = compute + "\n\townershipPark(_Grunnable)"
 	const startChild = "if uint(count) > 2"
 	const readChild = "if gp != &w.g || uint(i)"
 	const reuse = "incomplete or duplicate worker stack reuse"
@@ -391,6 +393,8 @@ func TestNativeHandoffQueueFailures(t *testing.T) {
 		{"duplicate child spawn", child, spawn, spawn + ";" + spawn, nested, ""},
 		{"missing child yield", child, "return ownershipCompute()", "return false", nested, ""},
 		{"missing join", "ownership_parallel_linux_amd64.go", "ownershipJoin(uint(i))", "", "incomplete or duplicate parallel worker transitions", ""},
+		{"missing file submission", handoff, "!ownershipSubmit(ownershipFileThread, 1, true)", "false", "incomplete helper submission or file completion", ""},
+		{"missing file completion", handoff, "ownershipFileReady(gp == nil)", "true", "incomplete helper submission or file completion", ""},
 		{"missing batch wait", handoff, "ownershipWaitThread(&ownershipAux[i%ownershipHelpers], uint32(next.goid))", "0", "incomplete or duplicate parallel worker transitions", ""},
 		{"missing acknowledgment", "ownership_parallel_linux_amd64.go", "ownershipSignalThread(t, id, 0)", "", "incomplete or duplicate parallel worker transitions", ""},
 		{"missing stop", handoff, "ownershipStopThreads()", "", "incomplete or duplicate parallel worker transitions", ""},
@@ -429,8 +433,8 @@ func TestNativeHandoffQueueFailures(t *testing.T) {
 		{"wrong cancel queue", handoff, "ownershipWaitRemove(ch, send, w)", "ownershipWaitRemove(ch, !send, w)", "", "pass\n"},
 		{"changed channel leaf", "chan.go", "sgp.next = nil\n\tx := q.last", "if sgp.isSelect { return }; sgp.next = nil\n\tx := q.last", "unverified native channel wait queue entry runtime.ownershipWaitPut", ""},
 		{"wake inferred by scheduler", handoff, "ownershipDispatch(gp)", "ownershipDispatch(gp)\n\t\tif ownershipHandoff.main.state == ownershipMatched { ownershipPublish(&ownershipMainG) }", "incomplete or duplicate runnable publication", ""},
-		{"missing compute yield", "ownership_parallel_linux_amd64.go", "ownershipPark(_Grunnable)", "", "incomplete or duplicate parallel worker transitions", ""},
-		{"duplicate compute yield", "ownership_parallel_linux_amd64.go", "ownershipPark(_Grunnable)", "ownershipPark(_Grunnable);ownershipPark(_Grunnable)", "incomplete or duplicate parallel worker transitions", ""},
+		{"missing compute yield", "ownership_parallel_linux_amd64.go", computePark, compute, "incomplete or duplicate parallel worker transitions", ""},
+		{"duplicate compute yield", "ownership_parallel_linux_amd64.go", computePark, computePark + ";ownershipPark(_Grunnable)", "incomplete or duplicate parallel worker transitions", ""},
 		{"missing compute dispatch", handoff, "\t\t\townershipPublish(gp)", "", "incomplete or duplicate runnable publication", ""},
 		{"unpublished worker", handoff, start, "", "incomplete or duplicate runnable publication", ""},
 		{"missing match wake", handoff, "ownershipReady(gp)\n\t\t}\n\t\treturn value, false", "_ = gp }; return value, false", "incomplete or duplicate runnable publication", ""},
