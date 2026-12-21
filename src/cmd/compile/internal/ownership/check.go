@@ -606,6 +606,11 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 				}
 				joinedLoans[fn] = c.joined
 			}
+			if len(c.reservations) != 0 && base.Errors() == 0 {
+				if problem := c.reservations.verify(fn.Body); problem != "" {
+					reject(fn, "conditional owner verification failed: "+problem)
+				}
+			}
 			if len(c.strings) != 0 && base.Errors() == 0 {
 				if problem := verifySnapshots(fn, c.strings, ownsString(fn)); problem != "" {
 					reject(fn, "string lifetime verification failed: "+problem)
@@ -779,7 +784,8 @@ type checker struct {
 	loops           []loopScope
 	switchScope     *switchScope
 	guarded         map[*ir.Name]bool // cleanup slots that may be empty
-	slotDepth       map[*ir.Name]int  // declaration depth of reusable cleanup slots
+	reservations    reservations
+	slotDepth       map[*ir.Name]int // declaration depth of reusable cleanup slots
 	nullable        ir.NameSet
 	checkedDeref    map[*ir.StarExpr]*ir.Name
 	pending         map[*ir.Name]bool           // deferred initialization candidates

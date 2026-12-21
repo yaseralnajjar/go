@@ -53,3 +53,23 @@ func run()(caught bool) {
 func main(){if run(){println("ok")}}`)
 	checkReplacementLedger(t, dir, 8, []uint64{11, 12, 3}, 2)
 }
+
+// Save the result before cleanup, including when another reserved
+// slot sits above it. The receiver must be the one to release it.
+func TestReservedResult(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", "package main\n"+cellFactory+`
+func pick(first bool) *int {
+	var a,b *int
+	a=cell(1)
+	b=cell(2)
+	if first {return a}
+	return b
+}
+func run(first bool) {
+	p:=pick(first)
+	*p+=10
+}
+func main(){run(true);run(false);println("ok")}`)
+	checkReplacementLedger(t, dir, 8, []uint64{11, 2, 1, 12}, 2)
+}

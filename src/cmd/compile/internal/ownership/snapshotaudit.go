@@ -11,15 +11,6 @@ import (
 	"cmd/compile/internal/ir"
 )
 
-// A snapshot's declaration is its only acquisition point. Each point
-// therefore has a single incoming stack of obligations, even in a loop.
-// A saved result stays live through deferred calls but skips its drop.
-type snapshotState struct {
-	top    *ir.Name
-	moved  *ir.Name
-	result *ir.Name
-}
-
 // origins resolves each header to the acquisition that keeps its bytes
 // alive. Cache every step of a chain, even when the declaration table
 // starts with the last alias. A nil entry marks the path in progress:
@@ -107,18 +98,16 @@ func verifySnapshots(fn *ir.Func, defs snapshotDefs, returns bool) string {
 	}
 	// No reference to the checker's declaration order is needed. Recover
 	// it from the order in which the generated program acquires storage.
-	parent := make(map[*ir.Name]*ir.Name)
-	return verifyObligations(f, entry, "outstanding snapshot at exit", func(p *flowPoint, s *snapshotState) string {
+	parent := make(dropParents)
+	return verifyObligations(f, entry, "outstanding snapshot at exit", func(p *flowPoint, s *dropState) string {
 		for _, use := range p.uses {
 			wants := lists[use.root]
 			if wants == nil {
 				wants = []*ir.Name{roots[use.root]}
 			}
 			for _, want := range wants {
-				for x := s.top; x != want; x = parent[x] {
-					if x == nil {
-						return "use outside lifetime"
-					}
+				if !s.contains(parent, want) {
+					return "use outside lifetime"
 				}
 			}
 		}
@@ -132,12 +121,8 @@ func verifySnapshots(fn *ir.Func, defs snapshotDefs, returns bool) string {
 				if defs[x] != n || p.def != x {
 					return "unexpected assignment"
 				}
-				if roots[x] == x {
-					if _, seen := parent[x]; seen || s.moved != nil {
-						return "duplicate acquisition"
-					}
-					parent[x] = s.top
-					s.top = x
+				if roots[x] == x && !s.push(parent, x) {
+					return "duplicate acquisition"
 				}
 			} else if src, ok := n.Y.(*ir.Name); ok && roots[src] != nil {
 				if !returns || s.result != nil || x == nil || !x.AutoTemp() && x.Class != ir.PPARAMOUT ||
@@ -147,15 +132,8 @@ func verifySnapshots(fn *ir.Func, defs snapshotDefs, returns bool) string {
 				s.moved, s.result = roots[src], x
 			}
 		case *ir.CallExpr:
-			if borrowRuntimeCall(n) == "ownershipFreeString" {
-				x := releasedString(n)
-				if s.moved != nil && s.top == s.moved {
-					s.top = parent[s.top]
-				}
-				if x == nil || x != s.top || x == s.moved {
-					return "wrong release"
-				}
-				s.top = parent[x]
+			if borrowRuntimeCall(n) == "ownershipFreeString" && !s.pop(parent, releasedString(n)) {
+				return "wrong release"
 			}
 		case *ir.ReturnStmt:
 			if returns {
@@ -171,10 +149,7 @@ func verifySnapshots(fn *ir.Func, defs snapshotDefs, returns bool) string {
 					return "unverified result"
 				}
 			}
-			if s.moved != nil && s.top == s.moved {
-				s.top = parent[s.top]
-			}
-			s.result, s.moved = nil, nil
+			s.finish(parent)
 		}
 		return ""
 	})

@@ -45,6 +45,10 @@ func (c *checker) reserveOwner(as *ir.AssignStmt) bool {
 	if !c.pending[p] {
 		return true // never assigned, so there is no release obligation
 	}
+	if c.reservations == nil {
+		c.reservations = make(reservations)
+	}
+	c.reservations[p] = as
 	c.guardDrop(p)
 	c.heap = append(c.heap, p)
 	c.bindings = append(c.bindings, p)
