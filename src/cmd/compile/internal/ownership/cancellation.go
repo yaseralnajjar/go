@@ -13,12 +13,12 @@ import (
 	"cmd/compile/internal/types"
 )
 
-// A scheduled sleep can return because main exited. Returning normally
-// from a helper would resume user code. Carry that distinction back to
+// Shutdown can interrupt a sleep or a loop poll. Returning normally
+// from a helper would resume user code. Carry cancellation back to
 // the scheduler entry, dropping the live owners of each intervening
 // frame. Unlike Goexit, process shutdown must not run user defers.
 func planCancellation(pkg *ir.Package, results *cancelResults) {
-	if base.Ctxt.Pkgpath != "main" || types.PkgMap()["time"] == nil {
+	if base.Ctxt.Pkgpath != "main" {
 		return
 	}
 	var main *ir.Func
@@ -33,18 +33,7 @@ func planCancellation(pkg *ir.Package, results *cancelResults) {
 	}
 	// Follow the reverse call graph once. A launch terminates the
 	// propagation. A normal call to the same worker is never a launch.
-	callers := make(map[*ir.Func][]*ir.Func)
-	var work []*ir.Func
-	for _, fn := range pkg.Funcs {
-		ir.Visit(fn, func(n ir.Node) {
-			target := directTarget(n)
-			if sleepFunction(target) {
-				work = append(work, fn)
-			} else if target != nil && target.Sym().Pkg == types.LocalPkg {
-				callers[target] = append(callers[target], fn)
-			}
-		})
-	}
+	callers, work := cancellationSources(pkg, main)
 	helpers := make(map[*ir.Func]bool)
 	for len(work) > 0 {
 		fn := work[0]
@@ -107,6 +96,12 @@ func planCancellation(pkg *ir.Package, results *cancelResults) {
 	}
 }
 
+// Only an entry or a helper whose callers propagate cancellation
+// may suspend an active application frame.
+func (c *checker) canSuspend() bool {
+	return len(c.workers.sites) != 0 || handoffWorker(c.fn) || typecheck.Target.OwnershipCancel[c.fn]
+}
+
 // This guard is emitted after checking the original arguments. As in
 // workerGuard, the shutdown arm contains only compiler-generated cleanup.
 func (c *checker) cancelGuard(call ir.Node) ir.Node {
@@ -114,7 +109,7 @@ func (c *checker) cancelGuard(call ir.Node) ir.Node {
 	var results ir.Nodes
 	if typecheck.Target.OwnershipCancel[c.fn] {
 		results = ir.Nodes{ir.NewBool(pos, true)}
-	} else if c.fn.Type().NumResults() != 0 || len(c.workers.sites) == 0 && !handoffWorker(c.fn) {
+	} else if c.fn.Type().NumResults() != 0 || !c.canSuspend() {
 		reject(call, "cancellation must propagate to a scheduler entry")
 		return call
 	}

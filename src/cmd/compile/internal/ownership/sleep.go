@@ -50,7 +50,7 @@ func (c *checker) sleep(call *ir.CallExpr, fn *ir.Func) ir.Node {
 		reject(call, "time.Sleep requires a direct call with one duration")
 		return call
 	}
-	if len(c.workers.sites) == 0 && !handoffWorker(c.fn) && !typecheck.Target.OwnershipCancel[c.fn] {
+	if !c.canSuspend() {
 		return call
 	}
 	ns := typecheck.Conv(call.Args[0], types.Types[types.TINT64])

@@ -319,7 +319,7 @@ func main(){
 	<-ready
 	println("ok")
 }`)
-	checkSleepingFrames(t, dir, 3, func(id uint64) uint64 { return id })
+	checkSuspendedFrames(t, dir, 3, func(id uint64) uint64 { return id })
 }
 
 // Each recursive frame retains an allocation across the innermost
@@ -344,7 +344,7 @@ func main(){
 	<-ready
 	println("ok")
 }`)
-	checkSleepingFrames(t, dir, 1024, func(id uint64) uint64 { return 1025 - id })
+	checkSuspendedFrames(t, dir, 1024, func(id uint64) uint64 { return 1025 - id })
 }
 
 // Recovery resumes the caller, unlike scheduler shutdown. The
@@ -364,10 +364,10 @@ func pause() {
 func worker(c chan<-int){pause();c<-1}
 func main(){c:=make(chan int);go worker(c);if <-c!=1{println("wrong")}}`)
 	checkProfiles(t, dir, "ok\n")
-	checkSleepingFrames(t, dir, 1, func(uint64) uint64 { return 42 })
+	checkSuspendedFrames(t, dir, 1, func(uint64) uint64 { return 42 })
 }
 
-func checkSleepingFrames(t *testing.T, dir string, count uint64, value func(uint64) uint64) {
+func checkSuspendedFrames(t *testing.T, dir string, count uint64, value func(uint64) uint64) {
 	t.Helper()
 	overlay := ledgerOverlay(t)
 	for _, flags := range [][]string{{"-ownership", overlay}, {"-ownership", overlay, "-gcflags=all=-N -l"}} {
@@ -388,7 +388,7 @@ func checkSleepingFrames(t *testing.T, dir string, count uint64, value func(uint
 			want--
 		})
 		if err != nil || want != 0 || stats.acquired != count || stats.peakObjects != count {
-			t.Fatalf("missing sleep releases: %+v %v", stats, err)
+			t.Fatalf("missing suspended frame releases: %+v %v", stats, err)
 		}
 	}
 }
@@ -489,7 +489,7 @@ func main(){
 	go produce(out,ready)
 	if <-ready==1{println("ok")}
 }`)
-	checkSleepingFrames(t, dir, 2, func(id uint64) uint64 { return 40 + id })
+	checkSuspendedFrames(t, dir, 2, func(id uint64) uint64 { return 40 + id })
 }
 
 func TestSleepResults(t *testing.T) {
@@ -555,7 +555,7 @@ func work(c chan int){
  println(a[0])
 }
 func main(){c:=make(chan int,1);go work(c);<-c;println("ok")}`)
-			checkSleepingFrames(t, dir, 1, func(uint64) uint64 { return 12 })
+			checkSuspendedFrames(t, dir, 1, func(uint64) uint64 { return 12 })
 		})
 	}
 }
@@ -588,7 +588,7 @@ func work(c chan int){
  println(n,*p)
 }
 func main(){c:=make(chan int,1);go work(c);<-c;println("ok")}`)
-	checkSleepingFrames(t, dir, 3, func(id uint64) uint64 { return id })
+	checkSuspendedFrames(t, dir, 3, func(id uint64) uint64 { return id })
 }
 
 // Use the host library as the oracle. In particular, converting the

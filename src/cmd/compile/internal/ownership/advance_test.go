@@ -203,7 +203,7 @@ func main(){out:=make(chan int);go worker(out);if <-out==132{println("ok")}}`)
 	checkProfiles(t, dir, "ok\n")
 }
 
-func TestWorkerAdvanceReject(t *testing.T) {
+func TestWorkerAdvancePoll(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
 		{"continue", "for len(b)>0{if b[0]==0{continue};b=b[1:]}"},
 		{"labeled", "outer:for len(b)>0{for range 1{if b[0]==0{continue outer}};b=b[1:]}"},
@@ -218,7 +218,7 @@ func TestWorkerAdvanceReject(t *testing.T) {
 func scan(b,s []byte){`+tc.body+`}
 func worker(out chan<- int){b:=make([]byte,4);s:=make([]byte,4);scan(b,s);out<-1}
 func main(){out:=make(chan int);go worker(out);<-out}`)
-			rejectProfiles(t, dir)
+			checkPolledHelper(t, dir)
 		})
 	}
 }

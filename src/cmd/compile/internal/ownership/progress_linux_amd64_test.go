@@ -6,13 +6,14 @@ package ownership_test
 
 import (
 	"bytes"
-	"debug/elf"
+	"context"
 	"fmt"
 	"internal/testenv"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func streamProgram(t *testing.T) string {
@@ -158,29 +159,6 @@ func main(){
 	}
 }
 
-func checkLoopPoll(t *testing.T, dir string, want bool) {
-	t.Helper()
-	f, err := elf.Open(filepath.Join(dir, "app"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer f.Close()
-	syms, err := f.Symbols()
-	if err != nil {
-		t.Fatal(err)
-	}
-	found := false
-	for _, sym := range syms {
-		if sym.Name == "runtime.ownershipYield" {
-			found = true
-			break
-		}
-	}
-	if found != want {
-		t.Fatalf("loop poll present = %v, want %v", found, want)
-	}
-}
-
 // Do not execute intentional infinite loops. Verify the extra scheduling
 // point in the linked program whenever a path can skip the file operation.
 func TestScheduledLoopPaths(t *testing.T) {
@@ -312,6 +290,107 @@ func main(){
 		checkLoopPoll(t, dir, true)
 		if jobs := traceWorkerBatch(t, filepath.Join(dir, "app"), "", 4); jobs != 3 {
 			t.Fatalf("got %d jobs on helper threads, want 3", jobs)
+		}
+	}
+}
+
+// The suspended call chain has three live owners. Main exits before
+// the result of spin is available. All three frames release their
+// owners in reverse order without committing results or running defers.
+func TestPollHelperShutdown(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+//go:noinline
+func cell(n int)*int{return new(n)}
+func late(){println("unexpected defer")}
+func spin()int{
+	p:=cell(3)
+	defer late()
+	for *p==3{}
+	return *p
+}
+func invoke()int{
+	p:=cell(2)
+	defer late()
+	k:=spin()
+	return *p+k
+}
+func wait(ready chan<- int){
+	p:=cell(1)
+	defer late()
+	ready<-1
+	v:=invoke()
+	println(*p+v)
+}
+func main(){
+	ready:=make(chan int,1)
+	go wait(ready)
+	<-ready
+	println("ok")
+}`)
+	checkSuspendedFrames(t, dir, 3, func(id uint64) uint64 { return id })
+}
+
+func TestPollHelperLink(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func spin(){for{}}
+func work(c chan int){c<-1;spin()}
+func main(){c:=make(chan int);go work(c);<-c}`)
+	const marker = "func ownershipReady(gp *g) {"
+	overlay := runtimeSourceOverlay(t, "ownership_handoff_linux_amd64.go", [2]string{marker, marker + "\n ownershipYield()"})
+	if out, err := build(t, dir, "-ownership", overlay); err == nil || !strings.Contains(out, "runtime.ownershipReady cannot propagate cancellation from runtime.ownershipYield") {
+		t.Fatalf("unexpected linker result: %v %s", err, out)
+	}
+}
+
+// The worker and main each wait inside a helper for the other side.
+// Even with one runnable thread, both must eventually return. The worker
+// commits two scalar results to its caller before the send.
+func TestPollHelperResume(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+
+import "sync/atomic"
+
+var ready, proceed atomic.Bool
+
+func waitUntilReady() {
+	for !ready.Load() {}
+}
+
+func awaitPermission() (int, int) {
+	ready.Store(true)
+	for !proceed.Load() {}
+	return 19, 23
+}
+
+func run() int {
+	x, y := awaitPermission()
+	return x+y
+}
+
+func work(out chan<- int) { out <- run() }
+
+func main() {
+	out := make(chan int)
+	go work(out)
+	waitUntilReady()
+	proceed.Store(true)
+	if <-out == 42 {println("pass")}
+}`)
+	for _, flags := range [][]string{nil, {"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("%v: %v %s", flags, err, out)
+		}
+		if flags != nil {
+			checkLoopPoll(t, dir, true)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		out, err := testenv.CommandContext(t, ctx, filepath.Join(dir, "app")).CombinedOutput()
+		cancel()
+		if err != nil || string(out) != "pass\n" {
+			t.Fatalf("%v: %v %q", flags, err, out)
 		}
 	}
 }

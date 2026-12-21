@@ -47,7 +47,9 @@ func (r *cancelResults) stage(pkg *ir.Package, helpers map[*ir.Func]bool) {
 	}
 }
 
-func (r *cancelResults) stageCall(fn *ir.Func, stmt ir.Node) ir.Nodes {
+// Match a direct call that can be separated from its result stores
+// without changing evaluation order. Planning must not mutate the call.
+func cancellableCall(fn *ir.Func, stmt ir.Node) *ir.CallExpr {
 	var values ir.Nodes
 	switch n := stmt.(type) {
 	case *ir.AssignStmt:
@@ -84,17 +86,32 @@ func (r *cancelResults) stageCall(fn *ir.Func, stmt ir.Node) ir.Nodes {
 	operand := values[0]
 	if len(values) > 1 {
 		inner := resultCallInit(operand)
-		if inner == nil || !inner.Def || len(inner.Rhs) != 1 || !verifiedTemps(fn, r.fields[directTarget(inner.Rhs[0])], inner, values) {
+		if inner == nil || !inner.Def || len(inner.Rhs) != 1 {
+			return nil
+		}
+		if target := directTarget(inner.Rhs[0]); target == nil || !verifiedResultTemps(fn, target.Type(), inner, values) {
 			return nil
 		}
 		operand = inner.Rhs[0]
 	}
-	fields := r.fields[directTarget(operand)]
-	if len(fields) == 0 || stmt != operand && len(fields) != len(values) {
+	target := directTarget(operand)
+	if target == nil || stmt != operand && target.Type().NumResults() != len(values) {
 		return nil
 	}
 	call := operand.(*ir.CallExpr)
 	if call.GoDefer || call.IsDDD || len(call.Init()) != 0 || call.Reshape {
+		return nil
+	}
+	return call
+}
+
+func (r *cancelResults) stageCall(fn *ir.Func, stmt ir.Node) ir.Nodes {
+	call := cancellableCall(fn, stmt)
+	if call == nil {
+		return nil
+	}
+	fields := r.fields[directTarget(call)]
+	if len(fields) == 0 {
 		return nil
 	}
 	pos := call.Pos()

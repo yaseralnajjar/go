@@ -344,7 +344,7 @@ func (c *checker) loop(n ir.Node, defers *rangeDefers, root *ir.Name) {
 		n.Body = c.guardedBlock(n.Body, n.Cond, true)
 		c.indices = c.indices[:mark]
 		c.loopPost(n)
-		if base.Errors() == 0 && (len(c.workers.sites) != 0 || handoffWorker(c.fn)) && !LoopProgress(c.fn, n) {
+		if base.Errors() == 0 && c.canSuspend() && !LoopProgress(c.fn, n) {
 			// Every trip enters here, before any iteration-local
 			// allocation. A continue, including a labeled one, runs
 			// the post and condition before returning to this point.

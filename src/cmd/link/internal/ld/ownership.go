@@ -226,7 +226,6 @@ func (ctxt *Link) checkOwnershipText() {
 		}
 		callers[info] = append([]loader.Sym{main}, workers...)
 		callers[probe] = callers[info]
-		callers[yield] = callers[info]
 		callers[lookup("Choose")] = append(slices.Clone(callers[info]), selectPeer)
 		callers[register], callers[await] = callers[info], callers[info]
 		indexSelect := lookup("IndexSelect")
@@ -731,7 +730,7 @@ func (ctxt *Link) checkOwnershipText() {
 					Exitf("ownership: %s references private worker state %s", ldr.SymName(s), ldr.SymName(target))
 				}
 			}
-			if handoff && (target == sleep || cancelHelper(target)) &&
+			if handoff && (target == sleep || target == yield || cancelHelper(target)) &&
 				(!isText || !ctxt.ownershipCall(s, r) || !cancel && !slices.Contains(callers[info], s)) {
 				Exitf("ownership: %s cannot propagate cancellation from %s", ldr.SymName(s), ldr.SymName(target))
 			}

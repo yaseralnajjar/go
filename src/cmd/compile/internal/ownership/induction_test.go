@@ -119,11 +119,7 @@ func scan(s []int)int{
 }
 func worker(c chan int){var a [2]int;c<-scan(a[:])}
 func main(){c:=make(chan int);go worker(c);_= <-c}`)
-			for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
-				if out, err := build(t, dir, flags...); err == nil || !strings.Contains(out, "worker reaches potentially unbounded function main.scan") {
-					t.Fatalf("%v: expected unbounded worker: %v %s", flags, err, out)
-				}
-			}
+			checkPolledHelper(t, dir)
 		})
 	}
 }
@@ -231,9 +227,8 @@ func main(){
 	checkProfiles(t, dir, "397\n")
 }
 
-// Keep the induction check independent of the poll inserted at worker
-// entries. A helper has no implicit scheduler cancellation edge.
-func TestWorkerCounterReject(t *testing.T) {
+// These loops require a poll even though they resemble finite counters.
+func TestWorkerCounterPoll(t *testing.T) {
 	for _, tc := range []struct{ name, loop string }{
 		{"unsigned wrap", "for i:=uint8(0);i<=255;i++{}"},
 		{"signed wrap", "for i:=int8(0);i>=-128;i--{}"},
@@ -261,11 +256,7 @@ func main(){c:=make(chan int);go work(c,255);<-c}`)
 			if out, err := build(t, dir); err != nil {
 				t.Fatalf("ordinary: %v %s", err, out)
 			}
-			for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
-				if out, err := build(t, dir, flags...); err == nil || !strings.Contains(out, "worker reaches potentially unbounded function") || strings.Contains(out, "internal compiler error") {
-					t.Fatalf("expected progress rejection %v: %v %s", flags, err, out)
-				}
-			}
+			checkPolledHelper(t, dir)
 		})
 	}
 }

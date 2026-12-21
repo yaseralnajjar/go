@@ -460,7 +460,7 @@ func TestWorkerCallEdges(t *testing.T) {
 	for _, tc := range []struct{ name, code, want string }{
 		{"nil helper", `func w(c chan int){<-c};func h(){w(nil)};func main(){c:=make(chan int);go w(c);h()}`, "channel arguments require a direct worker launch"},
 		{"reenter main", `func w(c chan int){c<-1;main()};func main(){c:=make(chan int);go w(c);<-c}`, "worker may not call main.main"},
-		{"spin in parent", `func w(c chan int){println("worker started")};func spin(){for{}};func main(){c:=make(chan int);go w(c);spin()}`, "main reaches potentially unbounded function main.spin"},
+		{"public spin", `func w(c chan int){println("worker started")};func Spin(){for{}};func main(){c:=make(chan int);go w(c);Spin()}`, "main reaches potentially unbounded function main.Spin"},
 		{"unused spawn", `func w(c chan int){<-c};func main(){c:=make(chan int);x:=1;if x==1{return};go w(c)}`, "no reachable worker launch in main"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

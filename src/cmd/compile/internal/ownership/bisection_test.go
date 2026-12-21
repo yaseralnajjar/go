@@ -152,11 +152,7 @@ func seek(s []int,x int)int{
 }
 func worker(c chan int){var a [16]int;c<-seek(a[:],1)}
 func main(){c:=make(chan int);go worker(c);_= <-c}`)
-			for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
-				if out, err := build(t, dir, flags...); err == nil || !strings.Contains(out, "worker reaches potentially unbounded function main.seek") {
-					t.Fatalf("%v: expected worker rejection: %v %s", flags, err, out)
-				}
-			}
+			checkPolledHelper(t, dir)
 		})
 	}
 }
