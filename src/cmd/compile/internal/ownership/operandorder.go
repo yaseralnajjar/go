@@ -15,10 +15,11 @@ import (
 // known, so a barrier can discard an incomplete plan.
 type operandOrder struct {
 	early, late []*ir.Node
-	indirect    bool       // a guard depends on a load or another checked operation
-	conditional bool       // a branch contains a call or check
-	moves       ir.NameSet // sources consumed by simultaneous pointer stores
-	loads       []*ir.Node // scalar reads of those sources after all calls
+	calls       *[]*ir.CallExpr // when non-nil, expand and record scalar calls inside arguments and branches
+	indirect    bool            // a guard depends on a load or another checked operation
+	conditional bool            // a branch contains a call or check
+	moves       ir.NameSet      // sources consumed by simultaneous pointer stores
+	loads       []*ir.Node      // scalar reads of those sources after all calls
 }
 
 // Reuse the statement guards for each potentially trapping operation.
@@ -91,7 +92,7 @@ func (o *operandOrder) collect(slot *ir.Node) bool {
 		// among calls. Its two sides must never join the surrounding
 		// lists of unconditional calls, loads or guards.
 		n := v.(*ir.LogicalExpr)
-		var branch operandOrder
+		branch := operandOrder{calls: o.calls}
 		if !branch.collect(&n.X) || !branch.collect(&n.Y) {
 			return false
 		}
@@ -104,6 +105,12 @@ func (o *operandOrder) collect(slot *ir.Node) bool {
 		c := v.(*ir.CallExpr)
 		if directTarget(c) == nil || c.GoDefer || c.DeferAt != nil || !plainResult(c.Type()) {
 			return false
+		}
+		if o.calls != nil {
+			if !scalar(c.Type()) || c.IsDDD || c.Reshape || len(c.Fun.Init()) != 0 || !o.arguments(c) {
+				return false
+			}
+			*o.calls = append(*o.calls, c)
 		}
 		o.early = append(o.early, slot)
 		return true
@@ -323,6 +330,18 @@ func (o *operandOrder) needsStaging() bool {
 // separate stores on either side of a check.
 func scalarOperandsInOrder(stmt ir.Node) []*ir.Node {
 	var order operandOrder
+	if !order.collectScalarStatement(stmt) {
+		return nil
+	}
+	if n, ok := stmt.(*ir.AssignOpStmt); ok && integerTrap(n.AsOp, n.Y) {
+		order.snapshot(&n.Y)
+	} else if !order.needsStaging() {
+		return nil
+	}
+	return append(order.early, order.late...)
+}
+
+func (order *operandOrder) collectScalarStatement(stmt ir.Node) bool {
 	collect := func(slot *ir.Node) bool {
 		v := *slot
 		return v != nil && v.Type() != nil && scalar(v.Type()) && order.collect(slot)
@@ -331,11 +350,11 @@ func scalarOperandsInOrder(stmt ir.Node) []*ir.Node {
 	switch n := stmt.(type) {
 	case *ir.AssignListStmt:
 		if n.Op() != ir.OAS2 || len(n.Lhs) != len(n.Rhs) {
-			return nil
+			return false
 		}
 		for _, x := range n.Lhs {
 			if x.Op() != ir.ONAME || len(x.Init()) != 0 {
-				return nil
+				return false
 			}
 		}
 		values = n.Rhs
@@ -343,26 +362,28 @@ func scalarOperandsInOrder(stmt ir.Node) []*ir.Node {
 		values = n.Results
 	case *ir.AssignOpStmt:
 		if n.X.Op() != ir.ONAME || len(n.X.Init()) != 0 || !n.X.Type().IsInteger() || !collect(&n.Y) {
-			return nil
-		}
-		if integerTrap(n.AsOp, n.Y) {
-			order.snapshot(&n.Y)
-			return append(order.early, order.late...)
+			return false
 		}
 	default:
 		if slot := testOperand(stmt); slot == nil || !collect(slot) {
-			return nil
+			return false
 		}
 	}
 	for i := range values {
 		if !collect(&values[i]) {
-			return nil
+			return false
 		}
 	}
-	if !order.needsStaging() {
-		return nil
+	return true
+}
+
+func (o *operandOrder) arguments(call *ir.CallExpr) bool {
+	for i := range call.Args {
+		if !o.collect(&call.Args[i]) {
+			return false
+		}
 	}
-	return append(order.early, order.late...)
+	return true
 }
 
 // Finish each call's own arguments before its result. Failure skips all

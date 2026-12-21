@@ -41,6 +41,9 @@ func (r *cancelResults) stage(pkg *ir.Package, helpers map[*ir.Func]bool) {
 	for _, fn := range pkg.Funcs {
 		ir.WithFunc(fn, func() {
 			rewriteStatements(fn, func(stmt ir.Node) ir.Nodes {
+				return r.stageOperands(fn, stmt)
+			})
+			rewriteStatements(fn, func(stmt ir.Node) ir.Nodes {
 				return r.stageCall(fn, stmt)
 			})
 		})
@@ -65,8 +68,7 @@ func cancellableCall(fn *ir.Func, stmt ir.Node) *ir.CallExpr {
 	case *ir.SendStmt:
 		// The channel is evaluated before the value. Only an
 		// unaliased local handle can be read after the call.
-		ch, ok := n.Chan.(*ir.Name)
-		if !ok || ch.Curfn != fn || ch.Class != ir.PPARAM && ch.Class != ir.PAUTO || ch.Addrtaken() || ch.IsClosureVar() {
+		if !stableSendChannel(fn, n) {
 			return nil
 		}
 		values = ir.Nodes{n.Value}
@@ -78,10 +80,8 @@ func cancellableCall(fn *ir.Func, stmt ir.Node) *ir.CallExpr {
 	if len(values) == 0 {
 		return nil
 	}
-	for _, v := range stmt.Init() {
-		if _, ok := v.(*ir.Decl); !ok || len(v.Init()) != 0 {
-			return nil
-		}
+	if !declarationsOnly(stmt.Init()) {
+		return nil
 	}
 	operand := values[0]
 	if len(values) > 1 {

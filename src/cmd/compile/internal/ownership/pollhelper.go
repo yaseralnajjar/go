@@ -40,7 +40,11 @@ func cancellationSources(pkg *ir.Package, main *ir.Func) (map[*ir.Func][]*ir.Fun
 		if poll {
 			var scope lexicalScope
 			scope.walk(fn.Body, func(stmt ir.Node, _ *lexicalScope) {
-				if call := cancellableCall(fn, stmt); call != nil {
+				direct, nested, _ := cancellationOperands(fn, stmt)
+				if direct != nil {
+					sites[direct] = true
+				}
+				for _, call := range nested {
 					sites[call] = true
 				}
 			})

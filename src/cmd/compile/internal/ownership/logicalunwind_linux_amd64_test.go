@@ -19,18 +19,21 @@ func run(x,y,i int)bool{
 	a[0]=1
 	b[0]=2
 	`
+	// On a completed assignment the last read of a precedes the
+	// return. A fault in that assignment still unwinds b before a.
 	for _, tc := range []struct {
 		name, body, args string
 		want             bool
+		drops            string
 	}{
-		{"left", "return next(x)&&next(y)&&a[i]==1&&b[0]==2", "0,2,0", false},
-		{"right", "return next(x)&&next(y)&&a[i]==1&&b[0]==2", "1,0,0", false},
-		{"return", "return next(x)&&next(y)&&a[i]==1&&b[0]==2", "1,2,0", true},
-		{"skip", "return !next(x)||next(y)&&a[i]==1&&b[0]==2", "-1,0,7", true},
-		{"bounds", "if next(x)&&a[i]==1&&next(y){return b[0]==2};return false", "1,0,7", false},
-		{"index only", "if x!=0&&a[i]==1{return next(y)&&b[0]==2};return false", "1,0,7", false},
-		{"assign", "ok:=!(next(x)&&(!next(y)||a[i]!=1));return ok&&b[0]==2", "1,0,0", false},
-		{"success", "ok:=!(next(x)&&(!next(y)||a[i]!=1));return ok&&b[0]==2", "1,2,0", true},
+		{"left", "return next(x)&&next(y)&&a[i]==1&&b[0]==2", "0,2,0", false, "-2 -1"},
+		{"right", "return next(x)&&next(y)&&a[i]==1&&b[0]==2", "1,0,0", false, "-2 -1"},
+		{"return", "return next(x)&&next(y)&&a[i]==1&&b[0]==2", "1,2,0", true, "-2 -1"},
+		{"skip", "return !next(x)||next(y)&&a[i]==1&&b[0]==2", "-1,0,7", true, "-2 -1"},
+		{"bounds", "if next(x)&&a[i]==1&&next(y){return b[0]==2};return false", "1,0,7", false, "-2 -1"},
+		{"index only", "if x!=0&&a[i]==1{return next(y)&&b[0]==2};return false", "1,0,7", false, "-2 -1"},
+		{"assign", "ok:=!(next(x)&&(!next(y)||a[i]!=1));return ok&&b[0]==2", "1,0,0", false, "-2 -1"},
+		{"success", "ok:=!(next(x)&&(!next(y)||a[i]!=1));return ok&&b[0]==2", "1,2,0", true, "-1 -2"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := setup(t)
@@ -50,7 +53,7 @@ func main(){
 				if out, err := build(t, dir, flags...); err != nil {
 					t.Fatalf("%v: %v %s", flags, err, out)
 				}
-				checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), "1 2 -2 -1 write", 16402, 12289)
+				checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), "1 2 "+tc.drops+" write", 16402, 12289)
 			}
 		})
 	}

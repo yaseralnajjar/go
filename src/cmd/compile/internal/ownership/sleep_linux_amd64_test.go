@@ -404,11 +404,9 @@ func TestSleepHelperReject(t *testing.T) {
 		{"deferred value", "func f()int{pause();return 1}", "defer f()"},
 		{"named value", "func f()(n int){pause();return 1}", "x:=f();println(x)"},
 		{"map tuple", "func f()(int,int){pause();return 1,2}", "m:=make(map[int]int);m[0],_=f()"},
-		{"partial tuple", "func f()int{pause();return 1}", "a,b:=f(),1;println(a,b)"},
 		{"guarded", "func f()bool{pause();return true}", "if len(c)>0 && f(){println(1)}"},
 		{"scalar alias", "func f(x,y *int)int{*x++;pause();return *y}", "x:=1;n:=f(&x,&x);println(n)"},
 		{"escaping", "func f()int{pause();return 1};var fn=f", "n:=fn();println(n)"},
-		{"result", "func f()int{pause();return 1}", "println(f())"},
 		{"init", "func init(){pause()}", "pause()"},
 		{"indirect", "func f(p func()){p()};func other(){}", "p:=pause;if len(c)>0{p=other};f(p)"},
 		{"method", "type token int;func(n token) Delay(){pause()}", "token(1).Delay()"},
@@ -614,4 +612,30 @@ func main(){
 	dir := setup(t)
 	write(t, dir, "main.go", src.String())
 	checkProfiles(t, dir, "ok\n")
+}
+
+func TestSuspendingExpressionShutdown(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "time"
+//go:noinline
+func cell(n int)*int{return new(n)}
+func pause()int{
+ p:=cell(3)
+ time.Sleep(1<<63-1)
+ return *p
+}
+func after()int{println("unexpected call");return 0}
+func check()bool{
+ p:=cell(2)
+ return *p>0 && pause()+after()>*p
+}
+func work(c chan int){
+ p:=cell(1)
+ c<-1
+ if *p==0 || check(){println("unexpected branch")}
+ println(*p)
+}
+func main(){c:=make(chan int,1);go work(c);<-c;println("ok")}`)
+	checkSuspendedFrames(t, dir, 3, func(id uint64) uint64 { return id })
 }

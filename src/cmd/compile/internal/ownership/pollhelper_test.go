@@ -59,7 +59,6 @@ func TestPollHelperReject(t *testing.T) {
 		{"exported parent", "func Public(){spin()};func wait(){Public()}"},
 		{"mixed callers", "func Public(){spin()};func wait(){spin();Public()}"},
 		{"deferred call", "func wait(){defer spin()}"},
-		{"nested", "func x()int{for{}};func wait(){println(1+x())}"},
 		{"named result", "func x()(v int){for{}};func wait(){v:=x();println(v)}"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -77,7 +76,6 @@ func main(){c:=make(chan int);go w(c);<-c}`)
 func TestImportedSuspensionReject(t *testing.T) {
 	for _, tc := range []struct{ name, leaf, caller string }{
 		{"defer", "func Wait(){for{}}", "defer leaf.Wait()"},
-		{"expression", "func Wait()int{for{}}", "println(leaf.Wait()+1)"},
 		{"variable", "func Wait(){for{}}", "f:=leaf.Wait;f()"},
 		{"aliased arguments", "func Wait(p,q *int)int{for *p>0{*p--};return *q}", "n:=1;x:=leaf.Wait(&n,&n);println(x)"},
 		{"package state", "var n int;func Wait(){for n==0{}}", "leaf.Wait()"},
@@ -92,6 +90,47 @@ import "example.org/check/leaf"
 func worker(c chan int){`+tc.caller+`;c<-1}
 func main(){c:=make(chan int);go worker(c);<-c}`)
 			rejectProfiles(t, dir)
+		})
+	}
+}
+
+func TestPollExpressions(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", "package leaf; func Wait()int{for{}}")
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func x()int{for{}}
+func w(c chan int){println(1+x());println(leaf.Wait()+1);c<-1}
+func main(){c:=make(chan int);go w(c);<-c}`)
+	checkPolledHelper(t, dir)
+}
+
+func TestSuspendingExpressions(t *testing.T) {
+	for _, tc := range []struct{ name, body, want string }{
+		{"parallel", "a,b:=delay(1),delay(2);a,b=b+delay(a),a+delay(b);println(a,b)", "1\n2\n1\n2\n3 3\n"},
+		{"nested", "println(note(1)+delay(note(2)+delay(3)),note(4))", "1\n2\n3\n5\n4\n6 4\n"},
+		{"short circuit", "if delay(1)==1 && !(delay(2)==2 || delay(3)==3){println(9)};println(delay(4)==0 && delay(5)>0)", "1\n2\n4\nfalse\n"},
+		{"loop", "sum:=0;outer:for i:=0;delay(i)<3;i++{if i==1{continue outer};sum+=delay(i)+1};println(sum)", "0\n0\n1\n2\n2\n3\n4\n"},
+		{"return", "x,y:=pair();println(x,y)", "1\n2\n3\n3 4\n"},
+		{"load after call", "x:=2;println(x+step(&x))", "1\n"},
+		{"fault after calls", "guarded(2);guarded(0)", "3\n4\n25\n3\n4\nfault\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+import "time"
+func note(n int)int{println(n);return n}
+func delay(n int)int{time.Sleep(1);return note(n)}
+func step(p *int)int{time.Sleep(1);*p=1;return 0}
+func guarded(n int){
+ defer func(){if recover()!=nil{println("fault")}}()
+ v:=delay(3)+36/n+delay(4)
+ println(v)
+}
+func pair()(int,int){return delay(1)+delay(2),delay(3)+1}
+func work(c chan int){`+tc.body+`;c<-1}
+func main(){c:=make(chan int);go work(c);<-c}`)
+			checkProfiles(t, dir, tc.want)
 		})
 	}
 }
