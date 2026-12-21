@@ -15,14 +15,14 @@ import (
 // n < min <= len(buf), so returning any count in [0, len(buf[n:])] preserves
 // 0 <= n <= len(buf) without overflow. A zero count need not terminate.
 // Never assume a method follows the io.Reader contract based on its name.
-func (reads readCounts) proveReadProgress(fn *ir.Func) {
+func proveReadProgress(fn *ir.Func) *ir.Name {
 	loop, n, buf := readWindow(fn)
 	if loop == nil {
-		return
+		return nil
 	}
 	tail := progressSlice(loop, n)
 	if tail == nil || tail.X != buf {
-		return
+		return nil
 	}
 	tail.SetBounded(true)
 
@@ -31,7 +31,7 @@ func (reads readCounts) proveReadProgress(fn *ir.Func) {
 	// call could change it during recovery.
 	sig := fn.Type()
 	if sig.Recv() != nil || sig.NumResults() != 2 || !errorSignature(sig) || sig.Result(0).Nname != n {
-		return
+		return nil
 	}
 	if !ir.Any(fn, func(v ir.Node) bool {
 		if ret, ok := v.(*ir.ReturnStmt); ok && len(ret.Results) != 0 {
@@ -39,8 +39,9 @@ func (reads readCounts) proveReadProgress(fn *ir.Func) {
 		}
 		return v.Op() == ir.ODEFER
 	}) {
-		reads.record(fn, buf)
+		return buf
 	}
+	return nil
 }
 
 // readWindow establishes the initial bounds and the identity of the
@@ -230,7 +231,10 @@ func guardedCount(fn *ir.Func, ret *ir.ReturnStmt, p *ir.Name) bool {
 // itself or on its matching error excludes that case on the next path.
 func checkedCount(n, p *ir.Name, cond ir.Node) bool {
 	as, ok := n.Defn.(*ir.AssignListStmt)
-	if !ok || !as.Def || as.Op() != ir.OAS2 || len(as.Lhs) != 2 || as.Lhs[0] != n || countBuffer(errorTuple(as.Rhs)) != p {
+	if !ok || !as.Def || as.Op() != ir.OAS2 || len(as.Lhs) != 2 || as.Lhs[0] != n {
+		return false
+	}
+	if buf, _ := callCount(errorTuple(as.Rhs)); buf != p {
 		return false
 	}
 	if negativeCount(cond, n) {

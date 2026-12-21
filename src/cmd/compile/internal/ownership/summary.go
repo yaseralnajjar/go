@@ -546,6 +546,7 @@ const (
 	errorCount
 	errorView
 	errorViewWrite
+	errorNonnegative
 )
 
 func errorEffects(fact ir.OwnershipSummary) byte {
@@ -558,6 +559,9 @@ func errorEffects(fact ir.OwnershipSummary) byte {
 	}
 	if fact.CountParam != 0 {
 		flags |= errorCount
+		if fact.CountAllLengths {
+			flags |= errorNonnegative
+		}
 	}
 	if fact.View.Dynamic {
 		flags |= errorView
@@ -612,7 +616,7 @@ func readSummary(r *strings.Reader, arity int) (*ir.OwnershipSummary, error) {
 	}
 	if result == staticErrorResult {
 		flags, err := r.ReadByte()
-		if err != nil || flags&^(errorElements|errorSchedules|errorCount|errorView|errorViewWrite) != 0 || arity == 0 && flags&errorElements != 0 {
+		if err != nil || flags&^(errorElements|errorSchedules|errorCount|errorView|errorViewWrite|errorNonnegative) != 0 || arity == 0 && flags&errorElements != 0 {
 			return nil, errors.New("invalid error result effects")
 		}
 		fact.Result = 0
@@ -636,6 +640,9 @@ func readSummary(r *strings.Reader, arity int) (*ir.OwnershipSummary, error) {
 				return nil, errors.New("invalid count parameter")
 			}
 			fact.CountParam = int(param)
+			fact.CountAllLengths = flags&errorNonnegative != 0
+		} else if flags&errorNonnegative != 0 {
+			return nil, errors.New("missing count parameter")
 		}
 	}
 	if result == fallibleValuesResult {

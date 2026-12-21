@@ -297,3 +297,70 @@ func TestNumstat(t *testing.T) {
 		}
 	}
 }
+
+// A count may be valid even when its matching status reports a short
+// operation. Carry that fact through a join, an unchanged pair of
+// locals, and an imported declaration with the buffer in a later slot.
+func TestCountOnFailure(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "part/count.go", `package part
+import "io"
+func step(p []byte)(int,error){return copy(p,"abc"),io.ErrUnexpectedEOF}
+func Fill(skip bool,p []byte)(int,error){
+	if skip {return 0,nil}
+	n,err:=step(p)
+	return n,err
+}`)
+	write(t, dir, "main.go", `package main
+import ("io";"example.org/check/part")
+func split(p []byte)([]byte,[]byte,error){
+	n,e:=part.Fill(false,p)
+	return p[:n],p[n:],e
+}
+func check(p []byte,want int)bool{
+	a,b,e:=split(p)
+	if e!=io.ErrUnexpectedEOF || len(a)!=want || len(b)!=len(p)-want{return false}
+	n,_:=part.Fill(false,p)
+	buf:=make([]byte,n)
+	if len(buf)!=want{return false}
+	m,_:=part.Fill(true,p)
+	return len(p[:m])==0
+}
+func main(){
+	p:=make([]byte,131073)
+	if check(p,3)&&check(p[:2],2)&&check(p[:0],0)&&check(nil,0)&&p[2]=='c'{println("ok")}
+}`)
+	checkProfiles(t, dir, "ok\n")
+}
+
+func TestRejectCountOnFailure(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"prefix", "n,_:=part.Fill(false,p);return len(p[:n])"},
+		{"suffix", "n,_:=part.Fill(false,p);return len(p[n:])"},
+		{"allocation", "n,_:=part.Fill(false,p);s:=make([]byte,n);return len(s)"},
+		{"nonzero", "n,_:=part.Fill(false,p);if n!=0{return int(p[0])};return 0"},
+		{"zero exit", "n,_:=part.Fill(false,p);if 0==n{return 0};return int(p[0])"},
+		{"mutated", "n,_:=part.Fill(true,p);n++;return len(p[:n])"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "part/count.go", `package part
+import "syscall"
+func Fill(skip bool,p []byte)(int,error){
+	if skip{return len(p),nil}
+	return syscall.Read(-1,p)
+}`)
+			write(t, dir, "main.go", `package main
+import "example.org/check/part"
+func check(p []byte)int{`+tc.body+`}
+func main(){println(check(nil))}`)
+			rejectProfiles(t, dir)
+		})
+	}
+}
+
+func TestStaleCountBound(t *testing.T) {
+	const decl = "//go:noinline\nfunc Size(p []byte)(int,error){return "
+	checkStaleEffect(t, decl+"len(p),nil}", decl+"-1,nil}",
+		"p:=make([]byte,2);n,_:=leaf.Size(p);if len(p[:n])==2", "runtime.panicBounds")
+}

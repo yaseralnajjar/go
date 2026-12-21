@@ -70,9 +70,6 @@ func (fd descriptor) Read(p []byte) (int, error) {
 
 func block(r io.Reader, p []byte) ([]byte, error) {
 	n, err := io.ReadFull(r, p)
-	if n < 0 || n > len(p) {
-		return nil, io.ErrShortBuffer
-	}
 	return p[:n], err
 }
 

@@ -159,14 +159,14 @@ func TestErrorEffectsSummary(t *testing.T) {
 		}
 		wire := trailer(1, staticErrorResult, data)
 		fact, err := readSummary(strings.NewReader(wire), 1)
-		if flags & ^(errorElements|errorSchedules|errorCount) != 0 {
+		if flags & ^(errorElements|errorSchedules|errorCount|errorNonnegative) != 0 || flags&errorNonnegative != 0 && param == 0 {
 			if err == nil || fact != nil {
 				t.Fatalf("accepted unknown effects %#x", flags)
 			}
 			continue
 		}
 		if err != nil || fact == nil || !fact.ErrorResult || fact.ElementsOnly != (flags&1 != 0) ||
-			fact.Schedules != (flags&2 != 0) || fact.CountParam != param || readsParam(fact.ReadOnly, 0) {
+			fact.Schedules != (flags&2 != 0) || fact.CountParam != param || fact.CountAllLengths != (flags&errorNonnegative != 0) || readsParam(fact.ReadOnly, 0) {
 			t.Fatalf("effects %#x: got %+v, %v", flags, fact, err)
 		}
 	}
@@ -215,6 +215,7 @@ func FuzzReadSummary(f *testing.F) {
 	for flags := byte(0); flags <= errorElements|errorSchedules; flags++ {
 		f.Add(uint16(1), trailer(1, staticErrorResult, []byte{flags, 0}))
 		f.Add(uint16(2), trailer(2, staticErrorResult, []byte{flags | errorCount, 2, 0}))
+		f.Add(uint16(2), trailer(2, staticErrorResult, []byte{flags | errorCount | errorNonnegative, 2, 0}))
 	}
 	f.Add(uint16(0), trailer(0, fallibleValuesResult, nil))
 	f.Add(uint16(1), trailer(1, fallibleOwnerResult, []byte{0}))

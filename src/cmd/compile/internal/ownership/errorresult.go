@@ -67,12 +67,13 @@ func plainPrefix(fields []*types.Field) bool {
 	return true
 }
 
-func lowerErrorResults(pkg *ir.Package, matches errorMatches) {
+func lowerErrorResults(pkg *ir.Package, matches errorMatches, counts countProofs) {
 	for _, fn := range pkg.Funcs {
 		explicitErrorZeros(fn)
 	}
 	changed := errorFunctions(pkg)
 	inferCountParams(pkg, changed)
+	counts.recordGuards(pkg.Funcs)
 	named := make(map[*ir.Func]*ir.Name)
 	for fn := range changed {
 		if fn.Sym().Pkg == types.LocalPkg {
@@ -80,7 +81,9 @@ func lowerErrorResults(pkg *ir.Package, matches errorMatches) {
 			fact := pkg.OwnershipSummaries[fn]
 			fact.ErrorResult = true
 			bound := methodCountBound(fn)
-			fact.CountAllLengths = bound == countAnyLength
+			if fn.Type().Recv() != nil {
+				fact.CountAllLengths = bound == countAnyLength
+			}
 			fact.BoundedRead = bound != countUnknown && readCountSignature(fn.Type())
 			fact.FiniteRead = fact.BoundedRead && finiteReader(fn)
 			fact.ProgressRead = fact.BoundedRead && progressReader(fn)
@@ -104,6 +107,7 @@ func lowerErrorResults(pkg *ir.Package, matches errorMatches) {
 	}
 	for _, fn := range pkg.Funcs {
 		for s := range countWindows(fn) {
+			counts.windows[s] = s.X.(*ir.Name)
 			s.SetBounded(true)
 		}
 	}

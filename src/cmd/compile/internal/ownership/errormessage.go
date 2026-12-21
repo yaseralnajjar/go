@@ -86,7 +86,7 @@ func messageFactories(pkg *ir.Package) map[*ir.Func]*ir.Func {
 // The summary is a complete replacement for the two verified bodies.
 // No executable interface conversion, assertion or indirect call can
 // remain. The normal string checker proves the payload's lifetime.
-func lowerMessages(pkg *ir.Package, factories map[*ir.Func]*ir.Func) {
+func lowerMessages(pkg *ir.Package, factories map[*ir.Func]*ir.Func, counts countProofs) {
 	omitted := make(map[*ir.Func]bool)
 	for _, fn := range pkg.Funcs {
 		if method := factories[fn]; method != nil {
@@ -118,7 +118,7 @@ func lowerMessages(pkg *ir.Package, factories map[*ir.Func]*ir.Func) {
 	if base.Errors() != 0 {
 		return
 	}
-	lowerErrorResults(pkg, matches)
+	lowerErrorResults(pkg, matches, counts)
 	if base.Errors() != 0 {
 		return
 	}

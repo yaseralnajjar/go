@@ -282,7 +282,6 @@ func TestInterfaceViews(t *testing.T) {
 import "io"
 func Block(r io.Reader, p []byte) ([]byte,error) {
 	n,err:=io.ReadFull(r,p)
-	if n<0 || n>len(p) {return nil,io.ErrShortBuffer}
 	return p[:n],err
 }
 func Split(p []byte,r io.Reader)([]byte,int,[]byte) {

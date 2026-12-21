@@ -19,36 +19,38 @@ func validCountParam(sig *types.Type, param, results int) bool {
 		sig.NumResults() == results && sig.Result(0).Type == types.Types[types.TINT] && view(sig.Param(param-1).Type)
 }
 
-// countBuffer returns the exact header passed to the certified parameter.
-// A caller must also establish that this header is unchanged at the use.
-func countBuffer(call *ir.CallExpr) *ir.Name {
+// callCount identifies the exact input header and reports whether
+// the lower bound holds even on failure. Neither fact proves that
+// the caller still has the same header at a later use.
+func callCount(call *ir.CallExpr) (buf *ir.Name, nonnegative bool) {
 	if call == nil {
-		return nil
+		return nil, false
 	}
-	i := typecheck.Target.OwnershipSummaries[directTarget(call)].CountParam
+	fact := typecheck.Target.OwnershipSummaries[directTarget(call)]
+	i := fact.CountParam
 	if i <= 0 || i > len(call.Args) {
-		return nil
+		return nil, false
 	}
-	p, _ := call.Args[i-1].(*ir.Name)
-	return p
+	buf, _ = call.Args[i-1].(*ir.Name)
+	return buf, fact.CountAllLengths
 }
 
 // A count may be forwarded directly or as two unchanged local names.
 // Never pair a count from one operation with the status of another.
-func countSource(fn *ir.Func, results ir.Nodes) *ir.Name {
+func countSource(fn *ir.Func, results ir.Nodes) (*ir.Name, bool) {
 	if len(results) != 2 {
-		return nil
+		return nil, false
 	}
 	if n, ok := results[0].(*ir.Name); ok {
 		as, _ := n.Defn.(*ir.AssignListStmt)
 		err, ok := results[1].(*ir.Name)
 		if !ok || as == nil || !as.Def || as.Op() != ir.OAS2 || len(as.Lhs) != 2 || as.Lhs[0] != n || as.Lhs[1] != err ||
 			err.Defn != as || !stableCountLocal(fn, n) || !stableCountLocal(fn, err) {
-			return nil
+			return nil, false
 		}
 		results = as.Rhs
 	}
-	return countBuffer(errorTuple(results))
+	return callCount(errorTuple(results))
 }
 
 func stableCountLocal(fn *ir.Func, x *ir.Name) bool {
@@ -64,14 +66,15 @@ func inferCountParams(pkg *ir.Package, checked map[*ir.Func]bool) {
 			return
 		}
 		for _, fn := range group {
+			progress := proveReadProgress(fn)
 			sig := fn.Type()
-			if !checked[fn] || !concreteBody(fn) || sig.NumResults() != 2 || sig.Result(0).Type != types.Types[types.TINT] {
+			if !checked[fn] || sig.Recv() != nil || !concreteBody(fn) || sig.NumResults() != 2 || sig.Result(0).Type != types.Types[types.TINT] {
 				continue
 			}
 			var returns []*ir.ReturnStmt
 			if ir.Any(fn, func(n ir.Node) bool {
 				if ret, ok := n.(*ir.ReturnStmt); ok {
-					if len(ret.Results) != 2 || len(ret.Init()) != 0 {
+					if progress == nil && len(ret.Results) != 2 || len(ret.Init()) != 0 {
 						return true
 					}
 					returns = append(returns, ret)
@@ -86,13 +89,28 @@ func inferCountParams(pkg *ir.Package, checked map[*ir.Func]bool) {
 				if p == nil || p.Class != ir.PPARAM || p.Curfn != fn || !view(param.Type) || ir.Reassigned(p) {
 					continue
 				}
-				for _, ret := range returns {
-					if resultCountBound(ret.Results[0], p) != countAnyLength && countSource(fn, ret.Results) != p {
-						continue params
+				// A progress loop also covers bare returns of its named
+				// counter. Otherwise meet the proof from every return.
+				all := true
+				if progress != nil {
+					if progress != p {
+						continue
+					}
+				} else {
+					for _, ret := range returns {
+						if resultCountBound(ret.Results[0], p) == countAnyLength {
+							continue
+						}
+						buf, nonnegative := countSource(fn, ret.Results)
+						if buf != p {
+							continue params
+						}
+						all = all && nonnegative
 					}
 				}
 				fact := pkg.OwnershipSummaries[fn]
 				fact.CountParam = i + 1
+				fact.CountAllLengths = all
 				saveSummary(pkg, fn, fact)
 				break
 			}
@@ -134,8 +152,9 @@ func (f *forwardFlow) preservesLength(entry, use *flowPoint, def ir.Node, p, sna
 // Each result must still be bound to the exact temporaries from the
 // checked call. The third result is the identity tag, empty on success.
 type countBinding struct {
-	def         *ir.AssignListStmt
-	n, buf, tag *ir.Name
+	def               *ir.AssignListStmt
+	n, buf, tag       *ir.Name
+	alwaysNonnegative bool
 }
 
 func windowCount(fn *ir.Func, s *ir.SliceExpr) (countBinding, bool) {
@@ -171,7 +190,7 @@ func boundCountResult(fn *ir.Func, end ir.Node) (countBinding, bool) {
 		return b, false
 	}
 	call, _ := inner.Rhs[0].(*ir.CallExpr)
-	buf := countBuffer(call)
+	buf, nonnegative := callCount(call)
 	if buf == nil || buf.Curfn != fn || buf.IsClosureVar() || buf.Addrtaken() ||
 		buf.Class != ir.PPARAM && buf.Class != ir.PAUTO ||
 		!verifiedResultTemps(fn, call.Fun.Type(), inner, as.Rhs) {
@@ -181,7 +200,11 @@ func boundCountResult(fn *ir.Func, end ir.Node) (countBinding, bool) {
 	if tag != nil && (tag.Defn != as || !stableCountLocal(fn, tag)) {
 		tag = nil
 	}
-	return countBinding{as, n, buf, tag}, true
+	return countBinding{as, n, buf, tag, nonnegative}, true
+}
+
+func (b countBinding) inBounds(f *forwardFlow, entry, at *flowPoint) bool {
+	return b.alwaysNonnegative || f.provesGuard(entry, at, b.n, b.nonnegative)
 }
 
 // A successful status test and a nonnegative count test may establish
@@ -231,7 +254,7 @@ func countWindows(fn *ir.Func) map[*ir.SliceExpr]bool {
 	valid := make(map[*ir.SliceExpr]bool)
 	for s, b := range windows {
 		at := f.events[s]
-		if at != nil && f.preservesLength(entry, at, b.def, b.buf, nil) && f.provesGuard(entry, at, b.n, b.nonnegative) {
+		if at != nil && f.preservesLength(entry, at, b.def, b.buf, nil) && b.inBounds(f, entry, at) {
 			valid[s] = true
 		}
 	}
@@ -276,7 +299,7 @@ func (c *checker) verifyCountSizes() {
 			m = typecheck.Target.OwnershipSliceMakes[call]
 		}
 		b, ok := allocationCount(c.fn, m)
-		if !g.valid || !ok || at == nil || f.stmt[at] != as || !f.provesGuard(entry, at, b.n, b.nonnegative) {
+		if !g.valid || !ok || at == nil || f.stmt[at] != as || !b.inBounds(f, entry, at) {
 			reject(as, "allocation requires a successful call or a nonnegative count on every path")
 			return
 		}

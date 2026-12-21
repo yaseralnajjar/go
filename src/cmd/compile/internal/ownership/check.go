@@ -119,12 +119,10 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 	// Resolve interfaces with error results before inferring the error
 	// convention. Include synthesized dispatchers in the same proof.
 	traps := make(map[*ir.Func]ir.Node)
-	reads := make(readCounts)
 	for _, fn := range pkg.Funcs {
 		ir.WithFunc(fn, func() { lowerLocalInterfaces(fn, traps, true) })
 		resolveIndexNames(fn)
 		proveFilter(fn)
-		reads.proveReadProgress(fn)
 		proveReadPrefixes(fn, buffers)
 	}
 	if base.Errors() != 0 {
@@ -137,8 +135,8 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 	for _, fn := range pkg.Funcs {
 		proveWriteCounts(fn)
 	}
-	readGuards := reads.guards(pkg.Funcs)
-	lowerMessages(pkg, messages)
+	counts := countProofs{guards: make(map[*ir.BinaryExpr]*ir.Name), windows: windows}
+	lowerMessages(pkg, messages, counts)
 	verifySentinels(pkg)
 	tables, lengths := collectTables(pkg, base.Flag.Cfg.OwnershipRoots)
 	checkPackageVariables(pkg, tables)
@@ -432,7 +430,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 		c := checker{fn: fn, tables: tables, tableLengths: lengths, signals: signals, handlers: handlers, functions: functions, effects: &effects, ownerState: ownerState{live: make(map[*ir.Name]int)}, growing: growingSlices(fn)}
 		c.cancellation = cancellation
 		c.cancelSlots = results.slots
-		c.readGuards = readGuards
+		c.readGuards = counts.guards
 		c.packetSlices = packets
 		c.promoted = promoted
 		c.privateCaps = privateCaps
