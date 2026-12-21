@@ -126,3 +126,56 @@ func main(){read:=io.ReadFull;p:=make([]byte,3);read(reader(1),p)}`},
 		})
 	}
 }
+
+func TestCallbackCopyFlow(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"parameter", "g:=f;return g(n)"},
+		{"branch", "var g func(int)int;if n<0{g=f}else{h:=f;g=h};return g(n)"},
+		{"loop", "g,h:=f,f;for range 2{g,h=h,g};return h(n)"},
+		{"forward", "g:=f;return invoke(g,n)"},
+		{"static", "g:=f;return Add(g(n-1))"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "leaf/leaf.go", `package leaf
+func inc(x int)int{return x+1}
+var Add=inc
+func invoke(f func(int)int,n int)int{return f(n)}
+func Apply(f func(int)int,n int)int{`+tc.body+`}`)
+			write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func next(x int)int{return x+1}
+func main(){
+	p:=new(2)
+	a:=leaf.Apply(next,41)
+	b:=leaf.Apply(func(x int)int{*p++;return x+*p},39)
+	if a==42&&b==42&&*p==3{println("ok")}
+}`)
+			checkProfiles(t, dir, "ok\n")
+		})
+	}
+}
+
+func TestRejectCallbackCopyFlow(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"overwritten", "g:=f;f=nil;return g(n)"},
+		{"nil edge", "g:=f;if n>0{g=nil};return g(n)"},
+		{"changed target", "g:=f;if n>0{g=other};return g(n)"},
+		{"alias", "p:=&f;g:=f;*p=other;return g(n)"},
+		{"capture", "g:=f;h:=func()int{return g(n)};return h()"},
+		{"delayed", "g:=f;defer g(n);return n"},
+		{"concurrent", "g:=f;go g(n);return n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "leaf/leaf.go", `package leaf
+func other(x int)int{return x-1}
+func Apply(f func(int)int,n int)int{`+tc.body+`}`)
+			write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func next(x int)int{return x+1}
+func main(){println(leaf.Apply(next,41))}`)
+			rejectProfiles(t, dir)
+		})
+	}
+}

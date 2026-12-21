@@ -98,7 +98,7 @@ func TestCallbackRejections(t *testing.T) {
 		{"address", apply, "x:=0;_=leaf.Apply(func(n int)int{_= &x;return n+x},1)"},
 		{"nested", apply, "x:=0;_=leaf.Apply(func(n int)int{return func()int{return n+x}()},1)"},
 		{"return", "func Apply(f func(int)int,n int)func(int)int{return f}", "_=leaf.Apply(inc,1)"},
-		{"stored", "func Apply(f func(int)int,n int)int{g:=f;return g(n)}", "_=leaf.Apply(inc,1)"},
+		{"stored", "func Apply(f func(int)int,n int)int{g:=f;gp:=&g;return (*gp)(n)}", "_=leaf.Apply(inc,1)"},
 		{"delayed", "func Apply(f func(int)int,n int)int{defer f(n);return n}", "_=leaf.Apply(inc,1)"},
 		{"spawn", "func Apply(f func(int)int,n int)int{go f(n);return n}", "_=leaf.Apply(inc,1)"},
 		{"overwrite", "func Apply(f func(int)int,n int)int{f=nil;return f(n)}", "_=leaf.Apply(inc,1)"},

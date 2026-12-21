@@ -201,9 +201,11 @@ func ReadOwnershipTemplate(pkg *ir.Package, original *ir.Func) *ir.Func {
 	}
 	fn.Nname.Defn = fn
 	fn.Pragma = ir.Noinline
+	first := len(pkg.Funcs)
 	pkg.Funcs = append(pkg.Funcs, fn)
 	pri.funcBody(fn)
 	readBodies(pkg, false, nil)
+	ownership.ResolveTemplateFunctions(pkg, pkg.Funcs[first:])
 	return fn
 }
 

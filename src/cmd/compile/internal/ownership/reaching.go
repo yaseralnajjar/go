@@ -206,6 +206,7 @@ type reachingValues struct {
 	entry     *flowPoint
 	blocked   map[*ir.Name]bool
 	positions writePositions
+	parent    map[*flowPoint]*flowPoint
 	proofs    map[valueNeed]*valueProof
 	work      []valueNeed
 }
@@ -294,7 +295,7 @@ func (g valueGoal) source(n ir.Node, x *ir.Name) (*ir.Name, bool) {
 	}
 	if g.target != nil {
 		y := copiedName(n, x)
-		if y == nil || y.Class == ir.PFUNC {
+		if y == nil || y.Class == ir.PFUNC || y.Class == ir.PPARAM {
 			return nil, y == g.target
 		}
 		return y, true
@@ -345,13 +346,13 @@ func (flow *forwardFlow) predecessorTree(entry *flowPoint) map[*flowPoint]*flowP
 	return parent
 }
 
-func (flow *forwardFlow) candidate(parent map[*flowPoint]*flowPoint, positions writePositions, p *flowPoint, x *ir.Name, origin func(ir.Node, *ir.Name) *ir.Name) *ir.Name {
+func (r *reachingValues) candidate(p *flowPoint, x *ir.Name, origin func(ir.Node, *ir.Name) *ir.Name) *ir.Name {
 	for x != nil {
-		p = parent[positions.before(p, x)]
+		p = r.parent[r.positions.before(p, x)]
 		if p == nil {
 			return nil
 		}
-		stmt := flow.stmt[p]
+		stmt := r.flow.stmt[p]
 		if !writesIndex(stmt, x, nil) {
 			continue
 		}

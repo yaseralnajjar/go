@@ -112,20 +112,25 @@ func countOperand(n ir.Node) (x, buf *ir.Name, nonnegative bool) {
 	return
 }
 
+func countOrigin(n ir.Node, x *ir.Name) *ir.Name {
+	buf, _ := assignedCount(n, x)
+	return buf
+}
+
 func (sites *countSites) resolve(r *reachingValues) {
 	r.positions = r.flow.writePositions(r.entry, func(x *ir.Name) bool {
 		return x.Type() != nil && (x.Type().IsInteger() || x.Type().IsSlice())
 	})
-	parent := r.flow.predecessorTree(r.entry)
+	r.parent = r.flow.predecessorTree(r.entry)
 	fn := r.fn
 	oracle := indexOracle(fn)
 	for site, p := range sites.points {
-		if p == nil || parent[p] == nil {
+		if p == nil || r.parent[p] == nil {
 			continue
 		}
 		x, buf, both := countOperand(site)
 		if buf == nil {
-			buf = r.flow.candidate(parent, r.positions, p, x, func(n ir.Node, x *ir.Name) *ir.Name { buf, _ := assignedCount(n, x); return buf })
+			buf = r.candidate(p, x, countOrigin)
 		}
 		if buf == nil || buf.Curfn != fn || buf.IsClosureVar() || buf.Class != ir.PPARAM && buf.Class != ir.PAUTO || buf.Addrtaken() || oracle().Reassigned(buf) {
 			continue

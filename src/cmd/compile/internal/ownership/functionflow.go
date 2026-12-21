@@ -15,10 +15,11 @@ import (
 // Keep copies as writes until we have proved each read. In particular,
 // changing f after g = f must not change the target of a call through g.
 type functionSites struct {
-	fn     *ir.Func
-	points map[*ir.CallExpr]*flowPoint
-	writes map[ir.Node]bool
-	uses   []functionUse
+	fn       *ir.Func
+	callback *ir.Name
+	points   map[*ir.CallExpr]*flowPoint
+	writes   map[ir.Node]bool
+	uses     []functionUse
 }
 
 type functionUse struct {
@@ -34,6 +35,19 @@ func resolveLocalFunctions(fn *ir.Func) {
 		return
 	}
 	s := functionSites{fn: fn, points: make(map[*ir.CallExpr]*flowPoint), writes: make(map[ir.Node]bool)}
+	// A copy may use the parameter as its origin only when the same
+	// callback is still in that slot at every invocation. The template
+	// checker will also verify the lifetime and use of the callback.
+	if i := CallbackIndex(fn); i >= 0 && i < len(fn.Dcl) {
+		param := fn.Dcl[i]
+		if param == fn.Type().Param(i).Nname && param.Class == ir.PPARAM && !param.Addrtaken() {
+			var oracle ir.ReassignOracle
+			oracle.Init(fn)
+			if !oracle.Reassigned(param) {
+				s.callback = param
+			}
+		}
+	}
 	for _, stmt := range fn.Body {
 		if s.unsupported(stmt) {
 			return
@@ -74,7 +88,7 @@ func (s *functionSites) store(lhs, rhs ir.Nodes, init ir.Nodes) bool {
 		if len(y.Init()) != 0 || !types.Identical(x.Type(), y.Type()) {
 			return false
 		}
-		if ir.IsNil(y) || localFunction(y, s.fn) {
+		if ir.IsNil(y) || y == s.callback || localFunction(y, s.fn) {
 			continue
 		}
 		name, ok := y.(*ir.Name)
@@ -128,7 +142,7 @@ func (s *functionSites) unsupported(n ir.Node) bool {
 
 func functionOrigin(n ir.Node, x *ir.Name) *ir.Name {
 	y := copiedName(n, x)
-	if y != nil && y.Class == ir.PFUNC {
+	if y != nil && (y.Class == ir.PFUNC || y.Class == ir.PPARAM) {
 		return y
 	}
 	return nil
@@ -136,15 +150,15 @@ func functionOrigin(n ir.Node, x *ir.Name) *ir.Name {
 
 func (s *functionSites) resolve(r *reachingValues) {
 	r.positions = r.flow.writePositions(r.entry, func(x *ir.Name) bool { return localFunction(x, s.fn) })
-	parent := r.flow.predecessorTree(r.entry)
+	r.parent = r.flow.predecessorTree(r.entry)
 	for i := range s.uses {
 		use := &s.uses[i]
 		p := s.points[use.call]
-		if p == nil || parent[p] == nil {
+		if p == nil || r.parent[p] == nil {
 			return
 		}
-		use.target = r.flow.candidate(parent, r.positions, p, use.x, functionOrigin)
-		if use.target == nil {
+		use.target = r.candidate(p, use.x, functionOrigin)
+		if use.target == nil || use.target.Class == ir.PPARAM && use.target != s.callback {
 			return
 		}
 		use.proof = r.require(r.need(p, use.x, valueGoal{target: use.target}))

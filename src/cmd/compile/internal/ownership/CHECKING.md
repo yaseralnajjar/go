@@ -2301,6 +2301,8 @@ For a [local function value](functionflow.go), each call and callback argument n
 
 Only inert function stores may disappear. Address-taking, capture, unresolved uses and ambiguous or nil targets prevent substitution. An indirect call to an intrinsic can execute a different Go body, so the compiler preserves it for the original intrinsic checks. A [finite model](functionflow_internal_test.go) enumerates pairs of nil and named functions through branches and loops. [Source tests](functionflow_test.go) check moves into workers, recursive unwinding, callback specialization and alias rejection after resolution.
 
+A local copy of a synchronous callback may resolve to its parameter. The parameter must stay unchanged for the entire invocation. The compiler repeats the proof on [fresh bodies](../noder/ownershiptemplate.go) read from the archive. It then applies the ordinary callback and capture checks, including the restrictions on deferred and concurrent calls.
+
 A package can start its initializer list with a [stateless interface](singleton.go) such as `io.Discard`. Its concrete value must be a named empty struct from the same package. All uses must resolve to checked calls or local bindings. This preserves the concrete method set through forwarding packages without allocating an interface box. Reassignment, taking the address and observing the interface before initialization are rejected.
 
 [Discard](../../../../io/ownership.go) accepts byte slices and strings. If the source has no WriterTo method, Discard.ReadFrom uses a private 8 KiB scratch buffer. [Tests](singleton_test.go) check the buffer size, an empty read, data returned with an error, method priority and two packages that give their private receivers the same name.

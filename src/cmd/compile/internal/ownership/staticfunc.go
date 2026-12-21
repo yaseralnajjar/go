@@ -18,7 +18,7 @@ func ImportStaticFunction(pkg *ir.Package, x, target *ir.Name) bool {
 	if x == nil || x.Type() == nil || x.Type().Kind() != types.TFUNC || x.Sym() == nil ||
 		target == nil || target.Type() == nil || target.Type().Kind() != types.TFUNC || target.Sym() == nil ||
 		x.Class != ir.PEXTERN || !types.IsExported(x.Sym().Name) || x.Sym().Pkg != target.Sym().Pkg ||
-		x.Sym().Pkg == nil || x.Sym().Pkg == types.LocalPkg || x.Sym().Linkname != "" || target.Sym().Linkname != "" ||
+		x.Sym().Pkg == nil || x.Sym().Pkg == types.LocalPkg || x.Sym().Linkname != "" ||
 		!directFunction(target) || target.Func.OClosure != nil || !types.Identical(x.Type(), target.Type()) {
 		return false
 	}
@@ -60,7 +60,9 @@ func ResolveStaticFunctions(pkg *ir.Package) {
 		}
 	}
 	if len(bindings) != 0 {
-		bindings.checkUses(pkg)
+		if !bindings.checkUses(pkg.Funcs, pkg.OwnershipStaticFuncs) {
+			return
+		}
 		bindings.replace(pkg, initializer)
 	}
 	for _, fn := range pkg.Funcs {
@@ -68,15 +70,33 @@ func ResolveStaticFunctions(pkg *ir.Package) {
 	}
 }
 
-func (bindings staticFunctions) checkUses(pkg *ir.Package) {
+// ResolveTemplateFunctions runs the same checks on fresh copies of
+// serialized bodies. No new initialization proof is possible here.
+func ResolveTemplateFunctions(pkg *ir.Package, funcs []*ir.Func) {
+	bindings := staticFunctions(pkg.OwnershipStaticFuncs)
+	if len(bindings) != 0 {
+		if !bindings.checkUses(funcs, bindings) {
+			return
+		}
+		bindings.replaceUses(funcs)
+	}
+	for _, fn := range funcs {
+		resolveLocalFunctions(fn)
+	}
+}
+
+func (bindings staticFunctions) checkUses(funcs []*ir.Func, confirmed staticFunctions) bool {
+	valid := true
 	// Include unselected functions, closures and hidden operands.
 	// An importer cannot invalidate a promise made to other packages.
 	invalidate := func(x *ir.Name) {
 		if bindings[x] == nil {
 			return
 		}
-		if x.Sym().Pkg != types.LocalPkg {
+		if confirmed[x] != nil {
+			valid = false
 			reject(x, "cannot replace or take the address of an imported static function binding")
+			return
 		}
 		delete(bindings, x)
 	}
@@ -94,11 +114,12 @@ func (bindings staticFunctions) checkUses(pkg *ir.Package) {
 		}
 		return ir.DoChildrenWithHidden(n, check)
 	}
-	for _, fn := range pkg.Funcs {
+	for _, fn := range funcs {
 		for _, stmt := range fn.Body {
 			check(stmt)
 		}
 	}
+	return valid
 }
 
 func (bindings staticFunctions) replace(pkg *ir.Package, initializer *ir.Func) {
@@ -118,6 +139,10 @@ func (bindings staticFunctions) replace(pkg *ir.Package, initializer *ir.Func) {
 		})
 	}
 	pkg.Externs = slices.DeleteFunc(pkg.Externs, func(x *ir.Name) bool { return bindings[x] != nil })
+	bindings.replaceUses(pkg.Funcs)
+}
+
+func (bindings staticFunctions) replaceUses(funcs []*ir.Func) {
 	var edit func(ir.Node) ir.Node
 	edit = func(n ir.Node) ir.Node {
 		if x, ok := n.(*ir.Name); ok {
@@ -129,7 +154,7 @@ func (bindings staticFunctions) replace(pkg *ir.Package, initializer *ir.Func) {
 		ir.EditChildrenWithHidden(n, edit)
 		return n
 	}
-	for _, fn := range pkg.Funcs {
+	for _, fn := range funcs {
 		for i, stmt := range fn.Body {
 			fn.Body[i] = edit(stmt)
 		}
