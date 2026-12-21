@@ -253,23 +253,34 @@ func (t frozenTables) rows(n ir.Node) frozenSet {
 	return t[v]
 }
 
+// frozenBinding returns the initializer of a local whose value cannot
+// change between its definition and this use.
+func frozenBinding(n ir.Node) ir.Node {
+	x, ok := n.(*ir.Name)
+	if !ok || x.Op() != ir.ONAME || x.Class != ir.PAUTO || x.IsClosureVar() {
+		return nil
+	}
+	as, ok := x.Defn.(*ir.AssignStmt)
+	if !ok || !as.Def || as.X != x || as.Y == nil || !types.Identical(x.Type(), as.Y.Type()) || ir.Reassigned(x) {
+		return nil
+	}
+	return as.Y
+}
+
 // Only a dense literal with an explicit nonzero field in every row
 // proves a divisor safe. A read through an element pointer also needs
 // a read-only source, checked by the package write-effect analysis.
 func (t frozenTables) column(n ir.Node) (constant.Value, bool) {
+	// Operand ordering can save the divisor in a local before the
+	// division. Require the snapshot and the row to be immutable.
+	if n.Op() == ir.ONAME && n.Type().IsInteger() {
+		n = frozenBinding(n)
+	}
 	s, ok := n.(*ir.SelectorExpr)
 	if !ok || !s.Type().IsInteger() || s.Op() != ir.ODOT && s.Op() != ir.ODOTPTR || len(s.Init()) != 0 {
 		return nil, false
 	}
-	v, ok := s.X.(*ir.Name)
-	if !ok || v.Class != ir.PAUTO || v.IsClosureVar() || ir.Reassigned(v) {
-		return nil, false
-	}
-	as, ok := v.Defn.(*ir.AssignStmt)
-	if !ok || !as.Def || as.X != v {
-		return nil, false
-	}
-	value := as.Y
+	value := frozenBinding(s.X)
 	if a, ok := value.(*ir.AddrExpr); ok && a.Op() == ir.OADDR {
 		value = a.X
 	}

@@ -228,6 +228,37 @@ func main(){if `+test+`{println("ok")}}`)
 	}
 }
 
+// Operand ordering saves the field used by the remainder before
+// checking it. Both the generated slot and a user copy must retain
+// the nonzero fact, even when the column has no single constant value.
+func TestFrozenColumnSnapshot(t *testing.T) {
+	const body = `p:=s[i]
+		step:=p.step
+		if p.step==1 || p.value%p.step==0 {total+=p.value/step}`
+	source := strings.Replace(tableSource, "p:=&s[i]\n\t\ttotal+=p.value/p.step", body, 1)
+	if source == tableSource {
+		t.Fatal("missing row lookup")
+	}
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func main(){println(leaf.Read())}`)
+	write(t, dir, "leaf/leaf.go", source)
+	checkProfiles(t, dir, "7\n")
+
+	for _, tc := range []struct{ name, from, to string }{
+		{"zero column", "{9,3}", "{9,0}"},
+		{"changed row", "step:=", "p.step=0;step:="},
+		{"changed copy", "step:=p.step", "step:=p.step;step=0"},
+		{"addressed copy", "step:=p.step", "step:=p.step;q:=&step;*q=0"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			write(t, dir, "leaf/leaf.go", strings.Replace(source, tc.from, tc.to, 1))
+			rejectTable(t, dir)
+		})
+	}
+}
+
 func TestUnusedContainers(t *testing.T) {
 	dir := setup(t)
 	write(t, dir, "main.go", `package main
