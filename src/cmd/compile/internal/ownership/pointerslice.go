@@ -164,6 +164,9 @@ func (c *checker) truncatePointers(as *ir.AssignStmt, s *ir.Name, v *ir.SliceExp
 	tail := ir.NewSliceExpr(pos, ir.OSLICE, s, cut, nil, nil)
 	tail.SetBounded(true)
 	v.High = cut
+	// The cut was checked against the initialized prefix. Preserve
+	// that fact when the temporary replaces the original expression.
+	c.lengthWindows[v] = s
 	v.SetBounded(true)
 	elem := s.Type().Elem()
 	drop := typecheck.Call(pos, typecheck.LookupRuntime("ownershipDropPointers", elem), ir.Nodes{tail, ir.NewUintptr(pos, elem.Elem().Size())}, false)

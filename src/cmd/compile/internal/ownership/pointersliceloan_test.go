@@ -228,3 +228,24 @@ func TestIndexedPointerLoanReject(t *testing.T) {
 		})
 	}
 }
+
+// Lowering saves the cut in a temporary before draining the tail. The
+// saved length must not turn the drain into an observation of capacity.
+func TestPointerSliceDrainInLoop(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func drain[T ~int|~uint8](x T,n int)T{
+ var sum T
+ for i:=range n {
+  var stack []*T
+  stack=append(stack,new(x),new(T(i)))
+  for len(stack)>0 {
+   sum+=*stack[len(stack)-1]
+   stack=stack[:len(stack)-1]
+  }
+ }
+ return sum
+}
+func main(){println(drain(7,4),drain(uint8(255),3))}`)
+	checkProfiles(t, dir, "34 0\n")
+}
