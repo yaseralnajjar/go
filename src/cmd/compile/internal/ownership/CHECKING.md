@@ -973,6 +973,10 @@ A [result bound](component_test.go) records the input and result positions indep
 
 For example, the second result of `utf8.DecodeRune` can delimit a prefix even when the input is empty or malformed. A range step establishes a nonempty input only on entry to the body. A successful load establishes a minimum length only on its normal successor and only for an unchanged input. Neither rule removes the bounds check on the load itself. The v157 package summary carries these facts with the exact result ordinal. A change to either bound invalidates stale callers.
 
+The [cursor checks](cursorbounds_test.go) compose these facts across a loop. For `i += width`, the incoming `i` must be in `[0, len(p)]` and the width must be in `[0, len(p[i:])]`. Both operands must refer to the same input and cursor position. That proves the sum fits in an int and stays within the input. A copy of the initial cursor can serve as a lower endpoint until that copy changes. Zero width is safe for this arithmetic and cannot prove worker progress.
+
+This permits the original [bufio.ScanWords](../../../../bufio/scan.go) to return the bytes between its two cursors, including on malformed UTF-8 input. It does not establish a contract for an arbitrary split function or a complete Scanner.
+
 ### Cloning and comparing slices
 
 [bytes.Clone](../../../../bytes/ownership.go) preserves the difference between a nil and a non-nil empty slice. [strings.Clone and strings.Repeat](../../../../strings/ownership.go) return independently owned nonempty results. A nonempty string clone fills a fresh buffer of exactly the requested length. The result can take the entire buffer, including a run of pooled pages. This preserves its independent lifetime without another copy. A repeat count must be provably nonnegative and the byte length times the count must fit in an int. The [checker](rangecontract.go) records the two argument positions, tracks them through direct wrappers and verifies them at the lowered call. A literal supplies its exact length. For an unknown length the checker uses the maximum size of a checked allocation. It can reject valid calls with an insufficiently bounded count.

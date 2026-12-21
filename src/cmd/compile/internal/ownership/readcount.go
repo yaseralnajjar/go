@@ -35,16 +35,19 @@ func tupleCount(rhs ir.Nodes) (*ir.Name, bool) {
 
 // Keep the count, its error and its input together until the error ABI
 // is lowered. Only a checked call can introduce an origin.
-func assignedCount(stmt ir.Node, x *ir.Name) (buf *ir.Name, nonnegative, strict bool) {
-	if p, fact := lengthAssignment(stmt, x, typecheck.Target); p != nil {
-		return p, fact.Nonnegative, fact.Strict
+func assignedCount(stmt ir.Node, x *ir.Name) (buf ir.Node, nonnegative, strict bool) {
+	if arg, fact := lengthAssignment(stmt, x, typecheck.Target); fact != nil {
+		return arg, fact.Nonnegative, fact.Strict
 	}
 	as, ok := stmt.(*ir.AssignListStmt)
 	if !ok || as.Op() != ir.OAS2 || len(as.Lhs) != 2 || as.Lhs[0] != x || as.Lhs[1] == x {
 		return nil, false, false
 	}
-	buf, nonnegative = tupleCount(as.Rhs)
-	return buf, nonnegative, false
+	p, all := tupleCount(as.Rhs)
+	if p == nil {
+		return nil, false, false
+	}
+	return p, all, false
 }
 
 type countSites struct {
@@ -127,7 +130,10 @@ func countOperand(n ir.Node) (x *ir.Name, goal valueGoal) {
 		if end == nil {
 			end = v.Low
 		} else if v.Low != nil && !integerLiteral(v.Low, 0) {
-			return
+			goal.floor, _ = v.Low.(*ir.Name)
+			if goal.floor == nil || goal.floor.Class != ir.PAUTO || !goal.floor.Type().IsInteger() {
+				return
+			}
 		}
 		if add, ok := end.(*ir.BinaryExpr); ok && add.Op() == ir.OADD && len(add.Init()) == 0 && integerLiteral(add.Y, 1) {
 			end = add.X
@@ -140,7 +146,8 @@ func countOperand(n ir.Node) (x *ir.Name, goal valueGoal) {
 }
 
 func countOrigin(n ir.Node, x *ir.Name) *ir.Name {
-	buf, _, _ := assignedCount(n, x)
+	arg, _, _ := assignedCount(n, x)
+	buf, _ := arg.(*ir.Name)
 	return buf
 }
 
@@ -181,4 +188,65 @@ func (sites *countSites) resolve(r *reachingValues) {
 			s.SetBounded(true)
 		}
 	}
+}
+
+// A nonnegative width bounded by len(p[i:]) permits i += width.
+// The sum cannot overflow, even when len(p) is MaxInt. This says
+// nothing about progress. A decoder can return a zero width.
+func cursorStep(stmt ir.Node, x *ir.Name) *ir.Name {
+	var v ir.Node
+	switch as := stmt.(type) {
+	case *ir.AssignOpStmt:
+		if as.AsOp == ir.OADD && as.X == x {
+			v = as.Y
+		}
+	case *ir.AssignStmt:
+		if add, ok := as.Y.(*ir.BinaryExpr); ok && as.X == x && add.Op() == ir.OADD && add.X == x && len(add.Init()) == 0 {
+			v = add.Y
+		}
+	}
+	width, _ := v.(*ir.Name)
+	if width == x {
+		return nil
+	}
+	return width
+}
+
+func (g *valueGoal) countSource(n ir.Node, x *ir.Name) (*ir.Name, bool) {
+	// Recognize a call tuple before considering the temporary holding
+	// its second or subsequent result as a local copy.
+	input, all, strict := assignedCount(n, x)
+	if input == nil {
+		if g.floor == nil {
+			if v := assignmentValue(n, x); v != nil && integerLiteral(v, 0) {
+				return nil, !g.strict
+			}
+		}
+		name := copiedName(n, x)
+		return name, name != nil
+	}
+	// Only copies and monotone advances preserve a lower endpoint.
+	if g.floor != nil || !all && g.nonnegative || !strict && g.strict {
+		return nil, false
+	}
+	if g.offset == nil {
+		return nil, input == g.header
+	}
+	s, ok := input.(*ir.SliceExpr)
+	if !ok || s.Op() != ir.OSLICE && s.Op() != ir.OSLICESTR || len(s.Init()) != 0 || s.X != g.header || s.High != nil || s.Max != nil {
+		return nil, false
+	}
+	if s.Low == g.offset {
+		return nil, true
+	}
+	// Index analysis may have folded the endpoint to a literal before
+	// we saw the call. Prove the cursor had exactly that value at the
+	// call, including on paths that do not execute the loop body.
+	lit, ok := s.Low.(*ir.BasicLit)
+	if !ok || bound(lit, -1) < 0 || len(lit.Init()) != 0 {
+		return nil, false
+	}
+	cursor := g.offset
+	*g = valueGoal{literal: lit}
+	return cursor, true
 }

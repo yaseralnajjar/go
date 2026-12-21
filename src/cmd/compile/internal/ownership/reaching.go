@@ -195,6 +195,8 @@ type valueGoal struct {
 	length      int64
 	literal     *ir.BasicLit
 	header      *ir.Name
+	floor       *ir.Name // the value must be at least this lower endpoint
+	offset      *ir.Name // count measured on header[offset:]
 	nonnegative bool
 	strict      bool
 	target      *ir.Name
@@ -226,11 +228,17 @@ type reachingValues struct {
 // A straight-line block can skip the intervening statements. The
 // index must include writes to the backing header as well as x.
 func (r *reachingValues) need(p *flowPoint, x *ir.Name, goal valueGoal) valueNeed {
-	if p != r.entry && len(p.pred) == 1 && !writesIndex(r.flow.stmt[p.pred[0]], x, goal.header) {
+	// Reaching the lower endpoint proves ordering. It still needs its
+	// own proof of membership in [0, len(header)].
+	if goal.floor != nil && x == goal.floor {
+		goal.floor = nil
+		goal.nonnegative = true
+	}
+	if p != r.entry && len(p.pred) == 1 && !writesIndex(r.flow.stmt[p.pred[0]], x, goal.header) && !goal.invalidated(r.flow.stmt[p.pred[0]]) {
 		if r.positions == nil {
 			r.positions = r.flow.indexPositions(r.entry)
 		}
-		p = r.positions.before(p, x, goal.header)
+		p = r.positions.before(p, x, goal.header, goal.floor, goal.offset)
 	}
 	return valueNeed{p, x, goal}
 }
@@ -243,6 +251,19 @@ func (r *reachingValues) require(q valueNeed) *valueProof {
 	r.proofs[q] = proof
 	r.work = append(r.work, q)
 	return proof
+}
+
+func (g valueGoal) invalidated(n ir.Node) bool {
+	return (g.floor != nil || g.offset != nil) && writesIndex(n, g.floor, g.offset)
+}
+
+func (r *reachingValues) depend(proof *valueProof, at *flowPoint, x *ir.Name, goal valueGoal) bool {
+	parent := r.require(r.need(at, x, goal))
+	if parent.failed {
+		return false
+	}
+	parent.users = append(parent.users, proof)
+	return true
 }
 
 // Walk backwards only as far as the reaching assignments. A copy needs
@@ -272,18 +293,28 @@ func (r *reachingValues) solve() {
 			if goal.nonnegative && r.flow.nonnegativeEdge(prev, p, x) {
 				goal.nonnegative = false
 			}
-			source, ok := goal.source(r.flow.stmt[prev], x, prev)
-			if !ok {
+			stmt := r.flow.stmt[prev]
+			if goal.invalidated(stmt) {
 				fail(proof)
 				break
 			}
-			if source != nil {
-				parent := r.require(r.need(prev, source, goal))
-				if parent.failed {
-					fail(proof)
-					break
+			if goal.header != nil && goal.offset == nil && !goal.strict {
+				if width := cursorStep(stmt, x); width != nil {
+					// Before committing the addition, prove both operands against
+					// the same header and the same generation of the cursor.
+					goal.nonnegative = true
+					step := valueGoal{header: goal.header, offset: x, nonnegative: true}
+					if !r.depend(proof, prev, x, goal) || !r.depend(proof, prev, width, step) {
+						fail(proof)
+						break
+					}
+					continue
 				}
-				parent.users = append(parent.users, proof)
+			}
+			source, ok := goal.source(stmt, x, prev)
+			if !ok || source != nil && !r.depend(proof, prev, source, goal) {
+				fail(proof)
+				break
 			}
 		}
 	}
@@ -298,7 +329,8 @@ func (r *reachingValues) solve() {
 
 // Return the name whose incoming value suffices for x after n.
 // A nil name with ok means the assignment establishes the fact itself.
-func (g valueGoal) source(n ir.Node, x *ir.Name, at *flowPoint) (*ir.Name, bool) {
+// Each edge has its own goal, which can change along a copy or projection.
+func (g *valueGoal) source(n ir.Node, x *ir.Name, at *flowPoint) (*ir.Name, bool) {
 	if g.header != nil && writesIndex(n, g.header, nil) {
 		return nil, false
 	}
@@ -309,12 +341,7 @@ func (g valueGoal) source(n ir.Node, x *ir.Name, at *flowPoint) (*ir.Name, bool)
 		return g.lengthSource(n, x, at)
 	}
 	if g.header != nil {
-		buf, all, strict := assignedCount(n, x)
-		if buf != nil {
-			return nil, buf == g.header && (all || !g.nonnegative) && (strict || !g.strict)
-		}
-		name := copiedName(n, x)
-		return name, name != nil
+		return g.countSource(n, x)
 	}
 	if g.target != nil {
 		y := copiedName(n, x)

@@ -25,7 +25,7 @@ func lengthSignature(sig *types.Type, b *ir.OwnershipLength) bool {
 
 // Converting bytes to a string or back preserves byte offsets even
 // for malformed UTF-8. A rune conversion changes the unit of measure.
-func lengthArgument(call *ir.CallExpr, pkg *ir.Package, result int) (*ir.Name, *ir.OwnershipLength) {
+func lengthArgument(call *ir.CallExpr, pkg *ir.Package, result int) (ir.Node, *ir.OwnershipLength) {
 	fn := directTarget(call)
 	if fn == nil || call.GoDefer || call.IsDDD || len(call.Init()) != 0 || len(call.Args) != fn.Type().NumParams() {
 		return nil, nil
@@ -38,8 +38,7 @@ func lengthArgument(call *ir.CallExpr, pkg *ir.Package, result int) (*ir.Name, *
 	if conv, ok := arg.(*ir.ConvExpr); ok && len(conv.Init()) == 0 && (conv.Op() == ir.OBYTES2STR || conv.Op() == ir.OSTR2BYTES) {
 		arg = conv.X
 	}
-	x, _ := arg.(*ir.Name)
-	return x, b
+	return arg, b
 }
 
 // Follow a tuple only through the original noder temporaries. In
@@ -61,7 +60,7 @@ func lengthTuple(fn *ir.Func, values ir.Nodes) *ir.CallExpr {
 
 // All right-hand sides precede the stores. If x occurs twice, only
 // its last destination determines the outgoing value.
-func lengthAssignment(stmt ir.Node, x *ir.Name, pkg *ir.Package) (*ir.Name, *ir.OwnershipLength) {
+func lengthAssignment(stmt ir.Node, x *ir.Name, pkg *ir.Package) (ir.Node, *ir.OwnershipLength) {
 	switch as := stmt.(type) {
 	case *ir.AssignStmt:
 		if call, ok := as.Y.(*ir.CallExpr); ok && as.Op() == ir.OAS && as.X == x {
@@ -143,7 +142,7 @@ func (r *reachingValues) inputLengths(p *ir.Name) map[*flowPoint]int64 {
 	return (sliceLengths{after: after}).minimum(r.flow, r.entry, p)
 }
 
-func (g valueGoal) accepts(input *ir.Name, b *ir.OwnershipLength) bool {
+func (g valueGoal) accepts(input ir.Node, b *ir.OwnershipLength) bool {
 	return b != nil && g.limit.stable && input == g.limit.input && (!g.strict || b.Strict) && (!g.nonnegative || b.Nonnegative)
 }
 

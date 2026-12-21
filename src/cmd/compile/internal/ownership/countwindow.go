@@ -187,7 +187,8 @@ func boundCountResult(fn *ir.Func, end ir.Node) (countBinding, bool) {
 		if !ok {
 			return b, false
 		}
-		buf, fact := lengthArgument(call, typecheck.Target, 0)
+		arg, fact := lengthArgument(call, typecheck.Target, 0)
+		buf, _ := arg.(*ir.Name)
 		if buf == nil || !buf.Type().IsSlice() || buf.Curfn != fn || buf.IsClosureVar() || buf.Addrtaken() ||
 			buf.Class != ir.PPARAM && buf.Class != ir.PAUTO || ir.Reassigned(buf) {
 			return b, false
