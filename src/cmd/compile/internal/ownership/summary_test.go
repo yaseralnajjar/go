@@ -718,3 +718,43 @@ func TestLengthResultSummary(t *testing.T) {
 		})
 	}
 }
+
+func TestOwnedSliceSummary(t *testing.T) {
+	initReleaseTestTypes()
+	saved := typecheck.Target
+	defer func() { typecheck.Target = saved }()
+	typecheck.Target = ir.NewPackage(true)
+	pos := src.NoXPos
+	word := types.Types[types.TINT64]
+	buf := types.NewSlice(word)
+	ptrs := types.NewSlice(types.NewPtr(word))
+	for _, tc := range []struct {
+		name    string
+		in, out *types.Type
+		tag     uint64
+		mask    byte
+		valid   bool
+	}{
+		{"scalar input", word, buf, ownedSliceResult, 0, true},
+		{"read only", buf, buf, elementsSliceResult, 1, true},
+		{"capacity dependent", buf, buf, ownedSliceResult, 1, true},
+		{"mutable elements proof", buf, buf, elementsSliceResult, 0, false},
+		{"missing slice argument", word, buf, elementsSliceResult, 0, false},
+		{"scalar output", word, word, ownedSliceResult, 0, false},
+		{"pointer output", word, ptrs, ownedSliceResult, 0, false},
+		{"pointer input", ptrs, buf, ownedSliceResult, 0, false},
+		{"oversized element", word, types.NewSlice(types.NewArray(word, 17)), ownedSliceResult, 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in := types.NewField(pos, types.LocalPkg.Lookup("src"), tc.in)
+			out := types.NewField(pos, nil, tc.out)
+			sig := types.NewSignature(nil, []*types.Field{in}, []*types.Field{out})
+			fn := ir.NewFunc(pos, pos, types.LocalPkg.Lookup("Build"), sig)
+			err := ReadSummary(strings.NewReader(trailer(1, tc.tag, []byte{tc.mask})), fn)
+			fact, ok := typecheck.Target.OwnershipSummaries[fn]
+			if (err == nil) != tc.valid || ok != tc.valid || ok && (fact.Result != ownedSliceResult || fact.ElementsOnly != (tc.tag == elementsSliceResult)) {
+				t.Fatalf("got %+v, %v, want valid=%v", fact, err, tc.valid)
+			}
+		})
+	}
+}

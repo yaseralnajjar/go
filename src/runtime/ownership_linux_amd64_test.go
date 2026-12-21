@@ -549,3 +549,40 @@ func TestOwnershipSpanHoles(t *testing.T) {
 		runtime.OwnershipFree(p, page)
 	}
 }
+
+// A transfer preserves the entire accessible tail, even when the
+// published length is zero and the private allocation has padding.
+func TestOwnershipReturnSlice(t *testing.T) {
+	for _, tc := range []struct {
+		size, width      uintptr
+		length, capacity int
+	}{
+		{64, 1, 0, 64},
+		{64, 3, 1, 21},
+		{65536, 1, 0, 9472},
+		{65536, 3, 17, 21845},
+		{131072, 7, 3, 18724},
+		{131072, 128, 1024, 1024},
+	} {
+		before, pages := runtime.OwnershipPoolBits()
+		p := runtime.OwnershipMakeBytes(tc.size)
+		data := unsafe.Slice((*byte)(p), tc.size)
+		for i := range data {
+			data[i] = byte(i*37 + 1)
+		}
+		q, n, k := runtime.OwnershipReturnSlice(p, tc.size, tc.length, tc.capacity, tc.width)
+		size := uintptr(tc.capacity) * tc.width
+		if n != tc.length || k != tc.capacity || (q == p) != (size == tc.size) {
+			t.Fatalf("%+v: got len %d, cap %d, reused %t", tc, n, k, q == p)
+		}
+		for i, b := range unsafe.Slice((*byte)(q), size) {
+			if b != byte(i*37+1) {
+				t.Fatalf("%+v: byte %d = %d", tc, i, b)
+			}
+		}
+		runtime.OwnershipFree(q, size)
+		if after, rest := runtime.OwnershipPoolBits(); after != before || rest != pages {
+			t.Fatalf("%+v: leaked storage", tc)
+		}
+	}
+}

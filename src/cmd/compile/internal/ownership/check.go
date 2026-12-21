@@ -85,6 +85,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 	// Keep the source restrictions through borrow inference, when an
 	// otherwise invisible difference can become observable via an alias.
 	privateCaps := make(map[*ir.Name]bool)
+	var resultSlices ir.NameSet
 	var capacityChecks []*capacityFlow
 	windows := make(lengthWindows)
 	// Resolve optional methods and concrete argument types before
@@ -321,6 +322,12 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 				}
 			})
 		}
+		fact := pkg.OwnershipSummaries[fn]
+		if fact.Result == 0 && !fact.ErrorResult && !requiresContract(fact) && ownedSliceCandidate(fn) {
+			fact.Result = ownedSliceResult
+			saveSummary(pkg, fn, fact)
+			fn.Pragma |= ir.Noinline
+		}
 	}
 	forwardPrefixes(pkg)
 	// Staging happens before local return summaries are available.
@@ -339,6 +346,12 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 			lowerPrivateSends(fn)
 			factoryCalls = append(factoryCalls, lowerTemporaryOwners(fn)...)
 		})
+		// Include owners introduced for immediate arguments and discarded results.
+		if sliceResultCaps(fn, privateCaps, &resultSlices) {
+			if flow := windows.checkAppendCapacity(fn, privateCaps); flow != nil {
+				capacityChecks = append(capacityChecks, flow)
+			}
+		}
 	}
 	tables.recordLookups(pkg, checked)
 	effects.indices = planIndices(pkg)
@@ -440,7 +453,8 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 		c.late = late
 		c.protocol = protocol
 		c.ownerSlots = ownerSlots[fn]
-		c.frame = frameBindings(fn, stable)
+		c.resultSlices = resultSlices
+		c.frame = frameBindings(fn, stable, resultSlices)
 		for _, x := range fn.Dcl {
 			if x.Class == ir.PAUTO && x.Curfn == fn && bufferRecord(x.Type()) {
 				c.buffers.bind(x, c.frame)
@@ -534,7 +548,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 			}
 		}
 		for _, f := range fn.Type().Results() {
-			if view(f.Type) && !summary.View.Dynamic {
+			if view(f.Type) && !summary.View.Dynamic && !returnsOwnedSlice(fn) {
 				reject(fn, "cannot return a slice borrow")
 			}
 		}
@@ -836,6 +850,7 @@ type checker struct {
 	loopViews       map[*ir.Name]*ir.Name       // one reusable release slot per backing owner
 	savedViews      map[*ir.AssignStmt]*ir.Name // backing owner for a header live across growth
 	lengthWindows   lengthWindows
+	resultSlices    ir.NameSet                 // arrays that leave their allocation frame
 	privateCaps     map[*ir.Name]bool          // capacity changed by source lowering
 	retainedSlices  map[*ir.Name]bool          // backing storage saved for a view or deferred argument
 	deferredSlots   map[*ir.Name]retainedOwner // replaceable slots and their latest deferred readers

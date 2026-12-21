@@ -191,10 +191,23 @@ func ownedMake(m *ir.MakeExpr) bool {
 	return large || length != nil || sizedSource(m) != nil
 }
 
+// A returned array must have independent storage even when small.
+// Leave ordinary local stack placement unchanged in other functions.
+func frameMake(m *ir.MakeExpr, transferred bool) bool {
+	if ownedMake(m) {
+		return true
+	}
+	if !transferred {
+		return false
+	}
+	size, ok := constantMake(m)
+	return ok && appendElement(m.Type().Elem()) && (size.capacity == 0 || validFixedSize(uint64(size.capacity), uint64(m.Type().Elem().Size())))
+}
+
 func lowerSizedSlice(m *ir.MakeExpr) *ir.CallExpr {
 	pos := m.Pos()
 	length, capacity := variableSlice(m)
-	if size, large := largeSlice(m); large {
+	if size, fixed := constantMake(m); fixed {
 		length = ir.NewInt(pos, size.length)
 		capacity = ir.NewInt(pos, size.capacity)
 	} else if length == nil {
@@ -228,7 +241,7 @@ func verifiedSizedSlice(call *ir.CallExpr, m *ir.MakeExpr) bool {
 	if len(length.Init()) != 0 || len(capacity.Init()) != 0 || len(width.Init()) != 0 || !width.Type().IsUintptr() || bound(width, -1) != m.Type().Elem().Size() {
 		return false
 	}
-	if size, large := largeSlice(m); large {
+	if size, fixed := constantMake(m); fixed {
 		return bound(length, -1) == size.length && bound(capacity, -1) == size.capacity
 	}
 	if n, k := variableSlice(m); n != nil {

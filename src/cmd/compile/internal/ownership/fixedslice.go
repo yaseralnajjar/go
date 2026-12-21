@@ -147,7 +147,7 @@ func fixedCallee(call *ir.CallExpr) (ir.OwnershipSummary, bool) {
 
 func fixedHost(fn *ir.Func) bool {
 	if fn.OClosure != nil || fn.Wrapper() || fn.IsPackageInit() || fn.RangeParent != nil ||
-		len(fn.Body) == 0 || !scalarResults(fn.Type()) && !ownsString(fn) && !frameErrorResults(fn) {
+		len(fn.Body) == 0 || !scalarResults(fn.Type()) && !ownsString(fn) && !returnsOwnedSlice(fn) && !frameErrorResults(fn) {
 		return false
 	}
 	for _, f := range fn.Type().RecvParams() {
@@ -214,7 +214,8 @@ func fixedHost(fn *ir.Func) bool {
 func (c *checker) adoptFixed(as *ir.AssignStmt, p *ir.Name, call *ir.CallExpr, direct bool) {
 	fact, ok := fixedCallee(call)
 	sized := typecheck.Target.OwnershipSliceMakes[call]
-	dynamic := sized != nil || cloneCallee(call)
+	fresh := ownedSliceCall(call)
+	dynamic := sized != nil || cloneCallee(call) || fresh
 	if !ok && !dynamic {
 		if f, ok := call.Fun.(*ir.Name); ok && f.Class == ir.PFUNC {
 			reject(call, "no fixed slice certificate for "+f.Sym().String())
@@ -241,7 +242,7 @@ func (c *checker) adoptFixed(as *ir.AssignStmt, p *ir.Name, call *ir.CallExpr, d
 			return
 		}
 	}
-	if _, grows := c.growing[p]; grows || dynamic {
+	if _, grows := c.growing[p]; grows || dynamic || c.resultSlices.Has(p) {
 		if c.growing == nil {
 			c.growing = make(map[*ir.Name]*ir.Name)
 		}
@@ -263,10 +264,12 @@ func (c *checker) adoptFixed(as *ir.AssignStmt, p *ir.Name, call *ir.CallExpr, d
 		c.fixed = make(map[*ir.Name]int64)
 	}
 	c.fixed[p] = int64(fact.SliceCap * fact.ElemBytes)
-	if size, large := largeSlice(sized); large {
+	if size, fixed := constantMake(sized); fixed {
 		c.setExtent(p, size)
 	} else if n != nil {
 		c.setExtent(p, initial)
+	} else if fresh {
+		c.setExtent(p, extent{})
 	} else if dynamic {
 		source := call.Args[len(call.Args)-1]
 		empty := false

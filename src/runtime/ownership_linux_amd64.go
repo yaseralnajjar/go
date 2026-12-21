@@ -608,6 +608,36 @@ func ownershipMakeSlice(length, capacity int, width uintptr) slice {
 	return slice{p, length, capacity}
 }
 
+// Return a pointer-free array through the ordinary slice ABI. The
+// caller reconstructs the release size from cap and element width.
+// Growth can reserve extra pages or leave part of a trailing element.
+// In that case preserve every accessible element, including the tail
+// of a truncated slice, before releasing the private reservation.
+//
+//go:nosplit
+func ownershipReturnSlice(s slice, storage *ownershipSliceStorage, width uintptr) slice {
+	if uint(s.len) > uint(s.cap) || width == 0 {
+		ownershipFatal()
+	}
+	if s.cap == 0 {
+		if storage.base != nil || storage.bytes != 0 || s.array != nil && s.array != unsafe.Pointer(&zerobase) {
+			ownershipFatal()
+		}
+		return s
+	}
+	size := ownershipSliceSize(s.cap, width)
+	if storage.base == nil || unsafe.Pointer(storage.base) != s.array || storage.bytes < size {
+		ownershipFatal()
+	}
+	if storage.bytes == size {
+		return s
+	}
+	out := ownershipMakeSlice(s.len, s.cap, width)
+	memmove(out.array, s.array, size)
+	ownershipFree(s.array, storage.bytes)
+	return out
+}
+
 // ownershipCloneSlice creates the backing array for append([]T{}, s...).
 // A clone crosses the call boundary as a normal slice. Allocate exactly
 // cap*width bytes, without the private reserve used for local growth.

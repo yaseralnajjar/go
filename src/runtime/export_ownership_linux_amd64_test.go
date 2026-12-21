@@ -351,3 +351,9 @@ func OwnershipPopRetired(queued uint64, unused, first, second uintptr, high []ui
 	}
 	return r.retired.base, r.retired.size, r.alternate.base, r.alternate.size
 }
+
+func OwnershipReturnSlice(p unsafe.Pointer, size uintptr, length, capacity int, width uintptr) (unsafe.Pointer, int, int) {
+	rec := ownershipSliceStorage{(*notInHeap)(p), size}
+	s := ownershipReturnSlice(slice{p, length, capacity}, &rec, width)
+	return s.array, s.len, s.cap
+}

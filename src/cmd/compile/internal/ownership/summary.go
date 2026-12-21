@@ -47,7 +47,9 @@ const (
 	writeLengthViewResult = 23 // bounded trim with exclusive source access
 	fieldResult           = 24 // fixed subobject of the first data parameter
 	rowResult             = 25 // immutable package row or nil
-	firstParamResult      = 26
+	ownedSliceResult      = 26 // fresh array with a dynamic length and capacity
+	elementsSliceResult   = 27 // fresh array from capacity-independent reads
+	firstParamResult      = 28
 	// The maximum allocation size on the checked linux/amd64 runtime.
 	maxOwnedBytes = 1 << 48
 )
@@ -156,7 +158,7 @@ func recordSummaries(pkg *ir.Package, checked []*ir.Func, writes map[*ir.Name]bo
 		sig := fn.Type()
 		params := sig.RecvParams()
 		fact.ReadOnly = make([]byte, (len(params)+7)/8)
-		if fact.Result < viewResult || fact.Result == rowResult || fact.Result == stringViewResult || fact.View.Dynamic {
+		if fact.Result < viewResult || fact.Result == ownedSliceResult || fact.Result == rowResult || fact.Result == stringViewResult || fact.View.Dynamic {
 			if !fact.FrozenRow && sig.NumResults() == 1 && pointer(sig.Result(0).Type) {
 				if !freshPointerType(sig) {
 					reject(fn, "invalid allocation size for a fresh pointer result")
@@ -250,6 +252,9 @@ func WriteSummary(w *bytes.Buffer, fn *ir.Func) {
 	}
 	if fact.Result == stringViewResult && (!stringViewType(fn.Type(), fact.View.Source) || readsParam(fact.ReadOnly, fact.View.Source)) {
 		base.FatalfAt(fn.Pos(), "invalid string view summary for %v", fn)
+	}
+	if fact.Result == ownedSliceResult && !ownedSliceSignature(fn) {
+		base.FatalfAt(fn.Pos(), "invalid fresh slice summary for %v", fn)
 	}
 	if fact.Result == rowResult && !rowLookupSignature(fn) {
 		base.FatalfAt(fn.Pos(), "invalid record lookup summary for %v", fn)
@@ -349,9 +354,12 @@ func WriteSummary(w *bytes.Buffer, fn *ir.Func) {
 		if !validElementsSignature(fn, fact) {
 			base.FatalfAt(fn.Pos(), "invalid slice capacity summary for %v", fn)
 		}
-		if fact.Result == freshResult {
+		switch fact.Result {
+		case freshResult:
 			data = binary.AppendUvarint(data, elementsStringResult)
-		} else {
+		case ownedSliceResult:
+			data = binary.AppendUvarint(data, elementsSliceResult)
+		default:
 			data = binary.AppendUvarint(data, elementsResult)
 		}
 	} else if fact.Stride != 0 {
@@ -482,6 +490,8 @@ func ReadSummary(r *strings.Reader, fn *ir.Func) error {
 		f := factoryField(fn, fact.SliceField)
 		validResult = f != nil && types.IsExported(fn.Sym().Name) && fn.Sym().Linkname == "" &&
 			uint64(f.Type.Elem().Size()) == fact.ElemBytes
+	} else if fact.Result == ownedSliceResult {
+		validResult = ownedSliceSignature(fn)
 	} else if fact.Result == fixedSliceResult {
 		validResult = validFixedSummary(fn, *fact)
 	} else if fact.Result == freshResult {
@@ -716,13 +726,16 @@ func readSummary(r *strings.Reader, arity int) (*ir.OwnershipSummary, error) {
 		}
 		fact.IntRange = &ir.OwnershipRange{Param: int(i), Low: int64(lo), High: int64(hi)}
 	}
-	if result == elementsResult || result == elementsStringResult {
+	if result == elementsResult || result == elementsStringResult || result == elementsSliceResult {
 		if arity == 0 {
 			return nil, errors.New("missing slice argument")
 		}
 		fact.Result = 0
-		if result == elementsStringResult {
+		switch result {
+		case elementsStringResult:
 			fact.Result = freshResult
+		case elementsSliceResult:
+			fact.Result = ownedSliceResult
 		}
 		fact.ElementsOnly = true
 	}

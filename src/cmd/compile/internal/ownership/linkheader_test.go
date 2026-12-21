@@ -78,7 +78,9 @@ func TestOwnershipLinkHeader(t *testing.T) {
 	oldMapEffects := []byte(strings.TrimSuffix(objabi.HeaderString(), "\n") + " ownership-v142\n")
 	// Version 158 predates the per-variable package read markers.
 	oldGlobals := []byte(strings.TrimSuffix(objabi.HeaderString(), "\n") + " ownership-v158\n")
-	for _, stale := range [][]byte{oldGlobals, oldMapEffects, oldHeader, singleChannel, fixedStack, staticStrings, oldSpawn, staticStack, oldStrings, borrowedKeys, singleProbe, priorToolchain} {
+	// Version 159 interprets fresh slice tags as parameter ordinals.
+	oldSlices := []byte(strings.TrimSuffix(objabi.HeaderString(), "\n") + " ownership-v159\n")
+	for _, stale := range [][]byte{oldSlices, oldGlobals, oldMapEffects, oldHeader, singleChannel, fixedStack, staticStrings, oldSpawn, staticStack, oldStrings, borrowedKeys, singleProbe, priorToolchain} {
 		write(t, dir, "stale.a", string(bytes.Replace(machine, header, stale, 1)))
 		for _, flags := range [][]string{nil, {"-f"}} {
 			args := append([]string{"tool", "link", "-importcfg", "cfg", "-o", "stale"}, flags...)

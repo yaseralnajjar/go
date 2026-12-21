@@ -997,6 +997,9 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 		}
 	case *ir.ReturnStmt:
 		c.dead = true
+		if returnsOwnedSlice(c.fn) {
+			return c.transferSlice(n)
+		}
 		if c.signals[c.fn] != nil && !c.signals.owner(c.fn) && !c.signals.value(c.fn) {
 			n.Results = ir.Nodes{ir.NewZero(n.Pos(), c.fn.Type().Result(0).Type)}
 		}

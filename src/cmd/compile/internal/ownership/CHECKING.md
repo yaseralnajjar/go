@@ -2089,6 +2089,30 @@ The [source test](testdata/guards/guards_test.go) generates conditions on two he
 
 The [capacity check](capacitywindow.go) separately determines whether the borrower can distinguish spare capacity. A two-index slice can expose bytes past the length. A constant high bound must fit within the proved length, and the receiver of an unclipped window must itself ignore spare capacity. With a full slice ending in `:len(p)]`, the new capacity is independent of spare storage. All index expressions still need a bounds check or proof. [Multi-package cases](capacitywindow_test.go) · [Hash tails](testdata/compat/windowhash.go)
 
+## Returning a growing slice
+
+A function can build a pointer-free slice and transfer the backing array through its ordinary Go result. The caller can grow it again or pass it to a second checked producer, including in a different package.
+
+```go
+func Compact(src []byte) []byte {
+	dst := make([]byte, 0, len(src))
+	for _, c := range src {
+		if c != 0 {
+			dst = append(dst, c)
+		}
+	}
+	return dst
+}
+```
+
+The [source check](sliceresult.go) requires an unnamed slice result and a local owner at every return. Different branches may transfer different arrays. A zero-value slice grown with append stays nil if no append executes. An empty make stays non-nil. The compiler tracks the selected array across loop iterations and forces its appends to use storage that survives return. The [frame audit](fixedaudit.go) reconstructs the live owner, allocation record, element width and releases of the other owners after escape analysis.
+
+The caller derives the release size from capacity and element width. When that size matches the allocation, only the header crosses the call boundary. A private growth reserve or a partial trailing element requires an additional allocation and copy of the accessible capacity. The [runtime](../../../../runtime/ownership_linux_amd64.go) releases the original reservation before returning.
+
+This contract covers direct synchronous calls with scalar and borrowed slice arguments. It excludes named results, captured owners, interior pointers, deferred calls in the producer and mixed owned and borrowed return paths. Capacity can depend on stack placement and inlining. The compiler rejects observations of spare capacity on either side of the transfer, including through aliases and immediate arguments. A package summary records when a function reads only visible elements. Rebuild ownership archives from before v160.
+
+The [stream converter](testdata/dos2unix/main.go) uses a worker to normalize CRLF across input blocks. The [transfer tests](sliceresult_linux_amd64_test.go) compare stream output, exercise independent package builds and check that every acquired generation is released exactly once.
+
 ## Fixed slice results
 
 A named function can return an owned slice with a single statement such as `return make([]byte, 0, 4097)`. The factory can take scalar parameters and must return one unnamed slice type with supported pointer-free elements of 1 through 128 bytes. Length and capacity are constant, and capacity is positive. A declaration such as `buf := packet.New()` can appear inside a branch or loop. The result owns the entire backing allocation, even when its length is zero. It supports direct reads, immediate slice borrows, iteration and exclusive self-append. Local and imported factories establish the same initial length. A dominating append can raise this lower bound. A conditional append can leave it unchanged. Capacity alone cannot justify an index. After escape analysis, the compiler rechecks the owner, callee and allocation facts that justified each binding. The first allocation seeds the growth record. Subsequent growth replaces that record, and cleanup releases its current base and byte count.

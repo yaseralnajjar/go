@@ -1028,3 +1028,57 @@ func TestSliceResetAudit(t *testing.T) {
 		})
 	}
 }
+
+func TestOwnedSliceTransferAudit(t *testing.T) {
+	initReleaseTestTypes()
+	saved := typecheck.Target
+	defer func() { typecheck.Target = saved }()
+	typecheck.Target = ir.NewPackage(true)
+	pos := src.NoXPos
+	pkg := types.NewPkg("slice.transfer", "transfer")
+	typ := types.NewSlice(types.Types[types.TINT16])
+	fn := ir.NewFunc(pos, pos, pkg.Lookup("Build"), types.NewSignature(nil, nil, []*types.Field{types.NewField(pos, nil, typ)}))
+	saveSummary(typecheck.Target, fn, ir.OwnershipSummary{Result: ownedSliceResult})
+	handoff := ir.NewFunc(pos, pos, ir.Pkgs.Runtime.Lookup("ownershipReturnSlice"), types.NewSignature(nil, nil, nil))
+	p := ir.NewNameAt(pos, pkg.Lookup("p"), typ)
+	q := ir.NewNameAt(pos, pkg.Lookup("q"), typ)
+	rec := ir.NewNameAt(pos, pkg.Lookup("record"), types.NewStruct([]*types.Field{
+		types.NewField(pos, pkg.Lookup("base"), types.NewPtr(types.Types[types.TUINT8])),
+		types.NewField(pos, pkg.Lookup("bytes"), types.Types[types.TUINTPTR]),
+	}))
+	def := ir.NewAssignStmt(pos, p, nil)
+	for _, mutation := range []string{"valid", "base", "record", "width", "hidden effect", "stack growth", "missing acquisition", "missing release", "release before transfer"} {
+		t.Run(mutation, func(t *testing.T) {
+			a := fixedAudit{viewCaller: fn, owners: map[*ir.Name]frameOwner{p: {def: def}}, storage: map[*ir.Name]*ir.Name{p: rec}}
+			addr := ir.NewAddrExpr(pos, rec)
+			call := ir.NewCallExpr(pos, ir.OCALLFUNC, handoff.Nname, ir.Nodes{p, addr, ir.NewUintptr(pos, 2)})
+			call.SetType(typ)
+			ret := ir.NewReturnStmt(pos, ir.Nodes{call})
+			body := ir.Nodes{ret}
+			live := []*ir.Name{p}
+			switch mutation {
+			case "base":
+				call.Args[0] = q
+			case "record":
+				addr.X = ir.NewNameAt(pos, pkg.Lookup("other"), rec.Type())
+			case "width":
+				call.Args[2] = ir.NewUintptr(pos, 1)
+			case "hidden effect":
+				addr.SetInit(ir.Nodes{def})
+			case "stack growth":
+				a.stackGrowth.Add(p)
+			case "missing acquisition":
+				live = nil
+			case "missing release":
+				live = append(live, q)
+			case "release before transfer":
+				free := ir.NewFunc(pos, pos, ir.Pkgs.Runtime.Lookup("ownershipFree"), types.NewSignature(nil, nil, nil))
+				body = ir.Nodes{ir.NewCallExpr(pos, ir.OCALLFUNC, free.Nname, ir.Nodes{typecheck.DotField(pos, rec, 0), typecheck.DotField(pos, rec, 1)}), ret}
+			}
+			a.flow(body, live, true)
+			if (a.problem == "") != (mutation == "valid") {
+				t.Fatalf("unexpected audit result %q", a.problem)
+			}
+		})
+	}
+}

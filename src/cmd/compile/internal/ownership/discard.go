@@ -214,7 +214,7 @@ func temporaryOwner(n ir.Node) ir.Node {
 			return call
 		}
 	case t.IsSlice():
-		if _, ok := fixedCallee(call); ok || cloneCallee(call) || returnsList(directTarget(call)) {
+		if _, ok := fixedCallee(call); ok || cloneCallee(call) || ownedSliceCall(call) || returnsList(directTarget(call)) {
 			return call
 		}
 	}

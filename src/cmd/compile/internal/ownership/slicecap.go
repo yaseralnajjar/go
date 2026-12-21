@@ -238,7 +238,7 @@ func (lengths lengthWindows) checkAppendCapacity(fn *ir.Func, privateCap map[*ir
 				}
 				target := staticTarget(x)
 				clone := cloneCallee(x)
-				projects := !clone && target != nil && (viewOutput(target) != nil || errorViewType(target.Type(), false) != nil)
+				projects := !clone && !ownedSliceCall(x) && target != nil && (viewOutput(target) != nil || errorViewType(target.Type(), false) != nil)
 				for i, arg := range x.Args {
 					if !arg.Type().IsSlice() {
 						continue
@@ -350,8 +350,9 @@ func validElementsSignature(fn *ir.Func, fact ir.OwnershipSummary) bool {
 	sig := fn.Type()
 	scalarCall := fact.Result == 0 && scalarResults(sig)
 	stringCall := fact.Result == freshResult && freshStringType(sig)
+	sliceCall := fact.Result == ownedSliceResult && ownedSliceSignature(fn)
 	errorCall := fact.ErrorResult && fact.Result == 0 && (errorSignature(sig) || checkedErrorSignature(sig))
-	if !scalarCall && !stringCall && !errorCall || requiresContract(fact) || fact.Unwinds || fact.Frozen || fact.AppendWriter ||
+	if !scalarCall && !stringCall && !sliceCall && !errorCall || requiresContract(fact) || fact.Unwinds || fact.Frozen || fact.AppendWriter ||
 		sig.Recv() != nil || sig.IsVariadic() || sig.HasShape() {
 		return false
 	}

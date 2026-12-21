@@ -131,7 +131,7 @@ func (c *checker) sliceAssign(n *ir.AssignStmt, allowOwner bool) ir.Node {
 		reject(n, "cannot prove the slice view ends before growth or release of "+root.Sym().Name)
 		return n
 	}
-	if m, ok := n.Y.(*ir.MakeExpr); ok && ownedMake(m) {
+	if m, ok := n.Y.(*ir.MakeExpr); ok && frameMake(m, c.resultSlices.Has(p)) {
 		n.Y = lowerSizedSlice(m)
 	}
 	if call, ok := n.Y.(*ir.CallExpr); ok && call.Op() == ir.OCALLFUNC {
@@ -187,7 +187,9 @@ func (c *checker) sliceAssign(n *ir.AssignStmt, allowOwner bool) ir.Node {
 			}
 			pkg.OwnershipRetainedAppends[call] = true
 		}
-		if c.promoted[p] != localSlice {
+		// A transferred array must outlive this frame, including when
+		// the first append grows an empty (but non-nil) slice.
+		if c.promoted[p] != localSlice || c.resultSlices.Has(p) {
 			pkg := typecheck.Target
 			if pkg.OwnershipHeapGrowth == nil {
 				pkg.OwnershipHeapGrowth = make(map[*ir.CallExpr]bool)

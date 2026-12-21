@@ -13,7 +13,7 @@ import (
 // frameBindings collects declarations before rewriting any control flow.
 // Only fresh results have independent storage. A returned formal borrows
 // the caller's existing storage and is checked at the point of use.
-func frameBindings(fn *ir.Func, stable ir.NameSet) map[*ir.Name]*ir.AssignStmt {
+func frameBindings(fn *ir.Func, stable, transferred ir.NameSet) map[*ir.Name]*ir.AssignStmt {
 	var defs map[*ir.Name]*ir.AssignStmt
 	hasSlice := false
 	ir.VisitList(fn.Body, func(n ir.Node) {
@@ -22,12 +22,17 @@ func frameBindings(fn *ir.Func, stable ir.NameSet) map[*ir.Name]*ir.AssignStmt {
 			return
 		}
 		p, local := as.X.(*ir.Name)
-		if !local || p.Defn != as {
+		if !local || p.Defn != as && as.Y != nil {
 			return
 		}
 		switch v := as.Y.(type) {
+		case nil:
+			if as.Def || !transferred.Has(p) || !zeroSliceLocal(p) {
+				return
+			}
+			hasSlice = true
 		case *ir.MakeExpr:
-			if !ownedMake(v) {
+			if !frameMake(v, transferred.Has(p)) {
 				return
 			}
 			hasSlice = true
@@ -42,7 +47,7 @@ func frameBindings(fn *ir.Func, stable ir.NameSet) map[*ir.Name]*ir.AssignStmt {
 				return
 			}
 			if v.Type().IsSlice() {
-				if _, ok := fixedCallee(v); !ok && !cloneCallee(v) {
+				if _, ok := fixedCallee(v); !ok && !cloneCallee(v) && !ownedSliceCall(v) {
 					return
 				}
 				hasSlice = true
@@ -129,7 +134,7 @@ func scalarArguments(call *ir.CallExpr, sig *types.Type) bool {
 func frameCall(pkg *ir.Package, p *ir.Name, call *ir.CallExpr) ir.OwnershipFrameCall {
 	fn := directTarget(call)
 	fact := pkg.OwnershipSummaries[fn]
-	if size, large := largeSlice(pkg.OwnershipSliceMakes[call]); large {
+	if size, fixed := constantMake(pkg.OwnershipSliceMakes[call]); fixed {
 		fact.SliceLen = uint64(size.length)
 		fact.SliceCap = uint64(size.capacity)
 	}
@@ -378,6 +383,9 @@ func checkFrameUses(fn *ir.Func, defs map[*ir.Name]*ir.AssignStmt, inputs map[*i
 			}
 		}
 		if p, ok := n.(*ir.Name); ok && defs[p] != nil && !allowedFrameUse(p, parent, defs[p]) && !frameMapKey(p, parent, true) {
+			if ret, ok := parent.(*ir.ReturnStmt); ok && returnsOwnedSlice(fn) && len(ret.Results) == 1 && ret.Results[0] == p {
+				return // transferSlice checks its live storage record
+			}
 			if k, ok := parent.(*ir.StructKeyExpr); ok && inputs[k] == p && k.Value == p {
 				return
 			}

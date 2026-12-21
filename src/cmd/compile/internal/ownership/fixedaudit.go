@@ -44,6 +44,7 @@ type fixedAudit struct {
 	localSlices  map[*ir.Name]*ir.AssignStmt // local sources for returned or projected views
 	moves        map[*ir.Name]*ir.Name       // destination to previous binding
 	slots        map[*ir.Name]int            // cleanup position of a moved allocation
+	stackGrowth  ir.NameSet                  // append sites eligible for a stack buffer
 	defined      map[*ir.Name]bool
 	exits        int
 	targets      []frameTarget
@@ -87,7 +88,11 @@ func checkFixedConsumers(pkg *ir.Package, optimize bool, report func(ir.Node, st
 			}
 			continue
 		}
-		if len(calls) == 0 {
+		if returnsOwnedSlice(fn) && !ownedSliceSignature(fn) {
+			report(fn, "frame audit: invalid fresh slice signature")
+			continue
+		}
+		if len(calls) == 0 && !returnsOwnedSlice(fn) {
 			for v, b := range pkg.OwnershipLocalBorrows[fn] {
 				if v.Type().IsSlice() && b.View == nil {
 					report(v, "frame audit: missing consumer for local slice view")
@@ -150,7 +155,7 @@ func checkFixedConsumers(pkg *ir.Package, optimize bool, report func(ir.Node, st
 			}
 			var bytes, length int64
 			switch {
-			case p.Type().IsSlice() && (cloneCallee(call) || pkg.OwnershipSliceMakes[call] != nil):
+			case p.Type().IsSlice() && (cloneCallee(call) || ownedSliceCall(call) || pkg.OwnershipSliceMakes[call] != nil):
 				if m := pkg.OwnershipSliceMakes[call]; m != nil && !verifiedSizedSlice(call, m) {
 					report(as, "frame audit: invalid slice allocation size")
 					return
@@ -199,11 +204,22 @@ func checkFixedConsumers(pkg *ir.Package, optimize bool, report func(ir.Node, st
 		a.containersIn(pkg, fn, calls)
 		for as, p := range a.containers {
 			if a.zeroSliceDecl(as, p) {
+				if returnsOwnedSlice(fn) {
+					// The zero record is the complete acquisition. Only
+					// checked appends can install a backing array.
+					a.owners[p] = frameOwner{def: as}
+					delete(a.containers, as)
+					continue
+				}
 				if a.localSlices == nil {
 					a.localSlices = make(map[*ir.Name]*ir.AssignStmt)
 				}
 				a.localSlices[p] = as
 			}
+		}
+		if len(a.owners) == 0 {
+			report(fn, "frame audit: missing fresh slice acquisition")
+			continue
 		}
 		a.findViews(fn)
 		for v, b := range pkg.OwnershipLocalBorrows[fn] {
@@ -416,7 +432,7 @@ func (a *fixedAudit) children(n ir.Node, lists ...ir.Nodes) bool {
 			}
 			if as, ok := stmt.(*ir.AssignStmt); ok {
 				p, _ := as.X.(*ir.Name)
-				if a.owners[p].def == as && a.storage[p] != nil {
+				if a.owners[p].def == as && a.storage[p] != nil && !a.zeroSliceDecl(as, p) {
 					i++
 					if i >= len(list) || !a.validAdoption(list[i], p) {
 						a.fail(stmt, "missing or incorrect initial slice allocation record")
@@ -452,6 +468,13 @@ func (a *fixedAudit) usesChildren(n ir.Node) bool {
 }
 
 func (a *fixedAudit) uses(n, parent ir.Node) bool {
+	if ret, ok := n.(*ir.ReturnStmt); ok && returnsOwnedSlice(a.viewCaller) {
+		if p := a.returnedSlice(ret); p == nil || !a.defined[p] || a.statements[ret] != parent {
+			a.fail(n, "unverified slice transfer")
+			return false
+		}
+		return true
+	}
 	if name := borrowRuntimeCall(n); len(a.owners) != 0 && name != "" && name != "ownershipFree" && name != "ownershipMakeSlice" {
 		if name == "ownershipAlloc" {
 			// Only the recorded initializer may create storage.
@@ -642,6 +665,11 @@ func (a *fixedAudit) uses(n, parent ir.Node) bool {
 			return false
 		}
 		p, named := call.Args[0].(*ir.Name)
+		if returnsOwnedSlice(a.viewCaller) && !typecheck.Target.OwnershipHeapGrowth[call] {
+			// flow checks transfers after visiting the complete body,
+			// including growth on a backedge after an early return.
+			a.stackGrowth.Add(p)
+		}
 		if !ok || !named || !selfAppend(as, p) || as.Y != call || a.storage[p] == nil {
 			a.fail(n, "unverified append to owned slice")
 			return false
@@ -1008,11 +1036,15 @@ func (a *fixedAudit) flow(body ir.Nodes, live []*ir.Name, top bool) bool {
 			return false
 		case *ir.ReturnStmt:
 			var transferred *ir.Name
-			if ownsString(a.viewCaller) {
-				transferred = a.returnedSnapshot(s, body[:i])
+			if ownsString(a.viewCaller) || returnsOwnedSlice(a.viewCaller) {
+				if returnsOwnedSlice(a.viewCaller) {
+					transferred = a.returnedSlice(s)
+				} else {
+					transferred = a.returnedSnapshot(s, body[:i])
+				}
 				index := slices.Index(live, transferred)
 				if transferred == nil || index < 0 {
-					a.fail(s, "unverified snapshot transfer")
+					a.fail(s, "unverified result transfer")
 					return false
 				}
 				// Other paths share the live prefix.
@@ -1024,7 +1056,7 @@ func (a *fixedAudit) flow(body ir.Nodes, live []*ir.Name, top bool) bool {
 					a.recordReturn(block, s.Results[0], live)
 				}
 			}
-			if len(live) != 0 {
+			if len(live) != 0 && !returnsOwnedSlice(a.viewCaller) {
 				if len(s.Init()) != 0 {
 					a.fail(s, "return initializer after release")
 				}

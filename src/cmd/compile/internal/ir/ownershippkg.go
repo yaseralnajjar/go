@@ -53,8 +53,8 @@ type PackageOwnership struct {
 	// OwnershipRetainedAppends may grow past an array with a live reader.
 	OwnershipRetainedAppends map[*CallExpr]bool
 
-	// OwnershipHeapGrowth identifies appends to promoted slice fields.
-	// Their source headers were ineligible for a local append buffer.
+	// OwnershipHeapGrowth disables the local append buffer for promoted
+	// fields and for arrays that can be transferred out of the frame.
 	OwnershipHeapGrowth map[*CallExpr]bool
 
 	// OwnershipMapArgs tracks synchronous map borrows for validation after ordering.
