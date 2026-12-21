@@ -272,3 +272,62 @@ func main(){println(left.Run(true))}`)
 		})
 	}
 }
+
+// The defining package knows neither concrete receiver. The importer
+// must check both instances, including the short read that returns a
+// nonempty view and an error together.
+func TestInterfaceViews(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", `package leaf
+import "io"
+func Block(r io.Reader, p []byte) ([]byte,error) {
+	n,err:=io.ReadFull(r,p)
+	if n<0 || n>len(p) {return nil,io.ErrShortBuffer}
+	return p[:n],err
+}
+func Split(p []byte,r io.Reader)([]byte,int,[]byte) {
+	n,_:=r.Read(p)
+	if n<0 || n>len(p) {return nil,0,nil}
+	return p[:n],n,p[n:]
+}`)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+`+readerMethods+`
+func block(p []byte,r io.Reader)([]byte,error){return leaf.Block(r,p)}
+func main(){
+	p:=make([]byte,3)
+	r:=new(Cursor)
+	r.N=2
+	v,e:=block(p,r)
+	if e!=io.ErrUnexpectedEOF || len(v)!=2 || v[0]!=2 || v[1]!=1 || r.N!=0 {return}
+	w,err:=block(p,Source(5))
+	if err!=nil || len(w)!=3 || w[2]!=5 {return}
+	a,n,b:=leaf.Split(p,Source(7))
+	if n!=1 || len(a)!=1 || a[0]!=7 || len(b)!=2 || b[0]!=5 {return}
+	println("ok")
+}`)
+	checkProfiles(t, dir, "ok\n")
+}
+
+func TestRejectInterfaceViews(t *testing.T) {
+	for _, tc := range []struct{ name, results, body string }{
+		{"local", "return make([]byte,1),e", "v,_:=leaf.F(r,p,q);println(len(v))"},
+		{"different sources", "if e!=nil{return q,e};return p,e", "v,_:=leaf.F(r,p,q);println(len(v))"},
+		{"overlap", "return p,e", "v,_:=leaf.F(r,p,q);pair(v,p)"},
+		{"ignored error", "return p,e", "v,_:=leaf.F(r,p,q);p=append(p,1);println(len(v))"},
+		{"indirect", "return p,e", "f:=leaf.F;v,_:=f(r,p,q);println(len(v))"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "leaf/leaf.go", `package leaf
+import "io"
+func F(r io.Reader,p,q []byte)([]byte,error){_,e:=r.Read(p);`+tc.results+`}`)
+			write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+`+readerMethods+`
+func pair(a,b []byte){if len(a)>0&&len(b)>0{a[0]=1;b[0]=2}}
+func main(){r:=Source(1);p:=make([]byte,131073);q:=make([]byte,3);`+tc.body+`}`)
+			rejectProfilesWith(t, dir, "ownership:")
+		})
+	}
+}

@@ -68,8 +68,8 @@ func (fd descriptor) Read(p []byte) (int, error) {
 	return n, nil
 }
 
-func block(fd int, p []byte) ([]byte, error) {
-	n, err := io.ReadFull(descriptor(fd), p)
+func block(r io.Reader, p []byte) ([]byte, error) {
+	n, err := io.ReadFull(r, p)
 	if n < 0 || n > len(p) {
 		return nil, io.ErrShortBuffer
 	}
@@ -81,7 +81,7 @@ func main() {
 	buf := make([]byte, 8192)
 	var line []byte
 	for {
-		data, err := block(syscall.Stdin, buf)
+		data, err := block(descriptor(syscall.Stdin), buf)
 		if err != nil && err != io.ErrUnexpectedEOF && err != io.EOF {
 			println("numstat: read failed")
 			return

@@ -53,7 +53,7 @@ func lowerInterfaceParams(pkg *ir.Package) map[*ir.Name]bool {
 			continue
 		}
 		sig := fn.Type()
-		if !concreteBody(fn) || sig.IsVariadic() || fn.Sym().Linkname != "" || types.IsExported(fn.Sym().Name) || ir.IsIntrinsicSym(fn.Sym()) || !copyResults(sig) && !errorSignature(sig) {
+		if !concreteBody(fn) || sig.IsVariadic() || fn.Sym().Linkname != "" || types.IsExported(fn.Sym().Name) || ir.IsIntrinsicSym(fn.Sym()) || !interfaceResults(sig) {
 			continue
 		}
 		for i, f := range sig.Params() {

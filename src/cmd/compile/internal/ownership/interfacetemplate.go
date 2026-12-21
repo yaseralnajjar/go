@@ -28,10 +28,17 @@ func interfaceTemplate(fn *ir.Func) bool {
 	return !ir.IsIntrinsicSym(fn.Sym()) && templateSignature(fn)
 }
 
+// interfaceResults admits a result shape for specialization only. Each
+// concrete body must still prove the origin and bounds of every view,
+// including those returned alongside an error.
+func interfaceResults(sig *types.Type) bool {
+	return copyResults(sig) || errorCallSignature(sig) || sliceResultType(sig.Results()) != nil
+}
+
 func templateSignature(fn *ir.Func) bool {
 	sig := fn.Type()
 	if sig.Recv() != nil || sig.IsVariadic() || sig.HasShape() ||
-		fn.Sym().Linkname != "" || fn.Pragma&^ir.Noinline != 0 || !copyResults(sig) && !errorSignature(sig) {
+		fn.Sym().Linkname != "" || fn.Pragma&^ir.Noinline != 0 || !interfaceResults(sig) {
 		return false
 	}
 	found := false
