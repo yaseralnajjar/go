@@ -15,6 +15,20 @@ import tempfile
 
 # Every program prints "ok" only after checking the value returned by the API.
 cases = {
+    "bufio.ScanLines CRLF and incomplete input": (
+        "bufio",
+        r"""func check()bool{
+            p:=[]byte("abc\r\ndef")
+            n,v,e:=bufio.ScanLines(p,false)
+            if e!=nil||n!=5||len(v)!=3||v[2]!='c'{return false}
+            q:=p[5:]
+            m,w,err:=bufio.ScanLines(q,false)
+            if m!=0||len(w)!=0||err!=nil{return false}
+            k,t,last:=bufio.ScanLines(q,true)
+            return k==3&&len(t)==3&&last==nil&&t[0]=='d'
+        }""",
+        "check()",
+    ),
     "syscall.Read invalid descriptor": (
         "syscall",
         """func check()bool{

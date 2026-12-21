@@ -66,6 +66,7 @@ func inferCountParams(pkg *ir.Package, checked map[*ir.Func]bool) {
 			return
 		}
 		for _, fn := range group {
+			inferLengthResult(pkg, fn)
 			progress := proveReadProgress(fn)
 			sig := fn.Type()
 			if !checked[fn] || sig.Recv() != nil || !concreteBody(fn) || sig.NumResults() != 2 || sig.Result(0).Type != types.Types[types.TINT] {
@@ -152,7 +153,7 @@ func (f *forwardFlow) preservesLength(entry, use *flowPoint, def ir.Node, p, sna
 // Each result must still be bound to the exact temporaries from the
 // checked call. The third result is the identity tag, empty on success.
 type countBinding struct {
-	def               *ir.AssignListStmt
+	def               ir.Node
 	n, buf, tag       *ir.Name
 	alwaysNonnegative bool
 }
@@ -180,6 +181,18 @@ func boundCountResult(fn *ir.Func, end ir.Node) (countBinding, bool) {
 	n, ok := end.(*ir.Name)
 	if !ok || n.Type() != types.Types[types.TINT] {
 		return b, false
+	}
+	if as, ok := n.Defn.(*ir.AssignStmt); ok && as.Def && as.Op() == ir.OAS && as.X == n && stableCountLocal(fn, n) {
+		call, ok := as.Y.(*ir.CallExpr)
+		if !ok {
+			return b, false
+		}
+		buf := lengthArgument(call, typecheck.Target)
+		if buf == nil || !buf.Type().IsSlice() || buf.Curfn != fn || buf.IsClosureVar() || buf.Addrtaken() ||
+			buf.Class != ir.PPARAM && buf.Class != ir.PAUTO || ir.Reassigned(buf) {
+			return b, false
+		}
+		return countBinding{def: as, n: n, buf: buf}, true
 	}
 	as, ok := n.Defn.(*ir.AssignListStmt)
 	if !ok || !as.Def || as.Op() != ir.OAS2 || len(as.Lhs) != 3 || len(as.Rhs) != 3 || as.Lhs[0] != n || !stableCountLocal(fn, n) {

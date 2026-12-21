@@ -20,6 +20,7 @@ import (
 
 const (
 	summaryMagic          = "GoOB"
+	lengthMagic           = "GoOL" // optional upper bound on a single int result
 	workMagic             = "GoOW" // optional scheduling estimate before an ordinary summary
 	freshResult           = 1
 	fixedSliceResult      = 2
@@ -264,6 +265,10 @@ func WriteSummary(w *bytes.Buffer, fn *ir.Func) {
 		base.ErrorExit()
 	}
 	var header [2 * binary.MaxVarintLen64]byte
+	if fact.LengthParam != 0 && !fact.Unwinds && !fact.ErrorResult && fact.Result == 0 && lengthSignature(fn.Type(), fact.LengthParam) {
+		w.WriteString(lengthMagic)
+		w.Write(binary.AppendUvarint(header[:0], uint64(fact.LengthParam)))
+	}
 	if fact.Work != 0 {
 		w.WriteString(workMagic)
 		w.Write(binary.AppendUvarint(header[:0], uint64(fact.Work)))
@@ -427,6 +432,9 @@ func ReadSummary(r *strings.Reader, fn *ir.Func) error {
 	if err != nil || fact == nil {
 		return err
 	}
+	if fact.LengthParam != 0 && (fact.Unwinds || fact.ErrorResult || fact.Result != 0 || fact.AppendWriter || !lengthSignature(sig, fact.LengthParam)) {
+		return errors.New("invalid integer length bound")
+	}
 	if fact.AppendWriter {
 		if len(fact.RetainedKeys) != 0 || !validAppendWriter(fn, *fact, false) {
 			return errors.New("invalid append writer signature")
@@ -577,6 +585,17 @@ func readSummary(r *strings.Reader, arity int) (*ir.OwnershipSummary, error) {
 	if _, err := io.ReadFull(r, magic[:]); err != nil {
 		return nil, nil
 	}
+	var length int
+	if string(magic[:]) == lengthMagic {
+		n, ok := summaryUint(r)
+		if !ok || n == 0 || n > uint64(arity) {
+			return nil, errors.New("invalid length parameter")
+		}
+		length = int(n)
+		if _, err := io.ReadFull(r, magic[:]); err != nil {
+			return nil, err
+		}
+	}
 	var work uint64
 	if string(magic[:]) == workMagic {
 		n, ok := summaryUint(r)
@@ -606,7 +625,7 @@ func readSummary(r *strings.Reader, arity int) (*ir.OwnershipSummary, error) {
 	if !ok || result >= firstParamResult && result-firstParamResult >= count {
 		return nil, errors.New("invalid result ordinal")
 	}
-	fact := ir.OwnershipSummary{Result: result, Work: uint32(work)}
+	fact := ir.OwnershipSummary{Result: result, Work: uint32(work), LengthParam: length}
 	if result == fieldResult {
 		offset, ok := summaryUint(r)
 		if !ok || count != 1 || offset >= maxOwnedBytes {

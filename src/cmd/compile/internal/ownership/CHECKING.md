@@ -252,6 +252,10 @@ A [saved length](savedlength.go) can restore a prefix after growth. Given `n := 
 
 For a private local slice, `s = append(s, make([]T, n)...)[:len(s)]` combines these operations. The compiler stages the size expression, saves the length, extends the owner and restores its length. Zero-length extensions preserve a nil slice. A failed size check unwinds before the new header is stored.
 
+An [integer result](lengthresult.go) can have the upper bound `len(p)` for the original slice or string argument. A search can save that length on entry and subtract the length of a remaining suffix. The difference of two lengths fits in an `int`. All returns must agree on the source parameter or return a nonpositive constant. A checked call can forward the bound through a byte slice to string conversion because it preserves the byte count.
+
+The archive carries the parameter number. It gives no lower bound. At a slice use the [caller](countwindow.go) must prove that the result is nonnegative and the buffer still has the checked header. [Tests](lengthresult_test.go) cover the standard library's `bufio.ScanLines`, which passes a prefix to a second helper, a stale caller, and functions that change their input or index.
+
 A [checked count](countwindow.go) can also supply the length or capacity of a new slice. The source allocation bounds the count in bytes even when the original header has changed. Require a nonzero source element width at least as large as the destination width. On every incoming path the count must be nonnegative, established directly or by checking the matching success result. A declaration like `make([]byte, 1, n)` still needs separate evidence for the lower bound of one.
 
 The [streaming HTML escaper](testdata/htmlescape/main.go) uses the successful read count for both `Builder.Grow(n)` and `buf[:n]`. The former depends on the count alone. The latter also needs the current input length. The [integration test](countwindow_linux_amd64_test.go) compares the output with `html.EscapeString`, including malformed UTF-8 and text split across reads.
