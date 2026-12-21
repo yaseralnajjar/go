@@ -132,6 +132,19 @@ func (g *errorGuards) branch(v *ir.IfStmt) []*ir.Name {
 
 func (g *errorGuards) edit(n ir.Node) ir.Node {
 	switch v := n.(type) {
+	case *ir.UnaryExpr:
+		// The unwind protocol admits only a nil test on recover.
+		// A sentinel is always non-nil (even with empty text), and
+		// its read has no effects. Keep the panic and its initializer
+		// intact so the usual handler and cleanup checks still apply.
+		if v.Op() == ir.OPANIC {
+			if conv, ok := v.X.(*ir.ConvExpr); ok && conv.Op() == ir.OCONVIFACE && len(conv.Init()) == 0 {
+				if x, ok := sentinelName(conv.X); ok && len(x.Init()) == 0 {
+					text := typecheck.Target.OwnershipSentinels[x].Text
+					v.X = typecheck.Conv(ir.NewString(v.Pos(), text), conv.Type())
+				}
+			}
+		}
 	case *ir.BlockStmt:
 		g.block(v.Init())
 		g.block(v.List)

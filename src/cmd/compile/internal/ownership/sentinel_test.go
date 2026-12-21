@@ -157,3 +157,47 @@ func main(){`+body+`;println(alias==leaf.Err)}`)
 		})
 	}
 }
+
+func TestSentinelPanic(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", `package leaf
+import "errors"
+var Empty=errors.New("")
+`)
+	write(t, dir, "main.go", `package main
+import ("errors"; "example.org/check/leaf")
+var local=errors.New("failure")
+func fresh()*int{return new(int)}
+func fail(empty bool){
+ if empty{panic(leaf.Empty)}
+ panic(local)
+}
+func run(empty bool){
+ p:=fresh()
+ *p=3
+ defer func(){if recover()!=nil && *p==3 {println("ok")}}()
+ fail(empty)
+ println("bad")
+}
+func main(){run(false);run(true)}
+`)
+	checkProfiles(t, dir, "ok\nok\n")
+}
+
+func TestSentinelPanicReject(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"unhandled", "panic(failure)"},
+		{"identity", "defer func(){if recover()==failure{println(1)}}();panic(failure)"},
+		{"payload", "defer func(){println(recover().(error).Error())}();panic(failure)"},
+		{"replaced", "failure=nil;defer func(){recover()}();panic(failure)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+import "errors"
+var failure=errors.New("stop")
+func main(){`+tc.body+"}")
+			rejectProfiles(t, dir)
+		})
+	}
+}
