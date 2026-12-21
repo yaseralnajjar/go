@@ -229,3 +229,106 @@ func TestStreamCompare(t *testing.T) {
 		}
 	}
 }
+
+// Forward a nil slice and several owned arrays before closing. Break and
+// continue must retire the current allocation even when the next receive
+// uses a different declaration or discards its result.
+func TestSliceMessageDrain(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func produce(c chan<- []byte) {
+ defer close(c)
+ for i:=range 10{
+  var b []byte
+  for j:=range i*9000{ b=append(b,byte(j)) }
+  c<-b
+ }
+}
+func forward(in <-chan []byte,out chan<- []byte){
+ defer close(out)
+ for b:=range in {out<-b}
+}
+func main(){
+ in:=make(chan []byte,2)
+ out:=make(chan []byte,3)
+ go produce(in)
+ go forward(in,out)
+ b,ok:=<-out
+ if !ok||b!=nil{return}
+ if a,more:=<-out;!more||len(a)!=9000{return}
+ for data:=range out{
+  if len(data)==18000{continue}
+  if len(data)!=27000{return}
+  break
+ }
+ <-out
+ fifth,_:=<-out
+ if len(fifth)!=45000{return}
+ _,open:=<-out
+ if !open{return}
+ n:=0
+ for range out{n++}
+ tail,last:=<-out
+ if last||tail!=nil||n!=3{return}
+ println("ok")
+}`)
+	checkLedgerProfiles(t, dir, func(pipe io.Reader) error {
+		stats, err := readLedger(pipe, "ok\n", func(generation, uint64) {})
+		if err == nil && (stats.acquired != stats.released || stats.acquired < 29) {
+			return fmt.Errorf("draining allocations %+v", stats)
+		}
+		return err
+	})
+}
+
+func TestSliceMessageDrainReject(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"escaped view", "var v []byte;for b:=range in{v=b[:]};println(len(v))"},
+		{"stale owner", "for b:=range in{out<-b;println(len(b))}"},
+		{"stale loan", "for b:=range in{v:=b[:];out<-b;println(len(v))}"},
+		{"overwritten", "var b []byte;for b=range in{println(len(b))}"},
+		{"send twice", "b,ok:=<-in;println(ok);out<-b;out<-b"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+func relay(in <-chan []byte,out chan<- []byte){`+tc.body+`}
+func main(){
+ in:=make(chan []byte,1)
+ out:=make(chan []byte,1)
+ go relay(in,out)
+ var b []byte
+ b=append(b,42)
+ in<-b
+ close(in)
+}`)
+			rejectProfiles(t, dir)
+		})
+	}
+}
+
+// An empty make has no backing allocation but must survive a range
+// receive as non-nil. A sent nil is also distinct from end of stream.
+func TestSliceMessageEmpty(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func consume(in <-chan []byte, done chan<- bool) {
+ n:=0
+ for b:=range in{
+  if n!=0||b==nil||len(b)!=0{return}
+  n++
+ }
+ done<-n==1
+}
+func main(){
+ in:=make(chan []byte,1)
+ done:=make(chan bool)
+ go consume(in,done)
+ b:=make([]byte,0)
+ in<-b
+ close(in)
+ ok:=<-done
+ if ok{println("ok")}
+}`)
+	checkProfiles(t, dir, "ok\n")
+}

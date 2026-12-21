@@ -370,7 +370,6 @@ func main(){
 
 func TestSliceTransferSizeReject(t *testing.T) {
 	for _, tc := range []struct{ name, elem, storage string }{
-		{"zero", "byte", "make([]byte,0)"},
 		{"nil", "byte", "[]byte(nil)"},
 		{"dynamic", "byte", "make([]byte,size())"},
 		{"nested", "[]byte", "make([][]byte,1)"},

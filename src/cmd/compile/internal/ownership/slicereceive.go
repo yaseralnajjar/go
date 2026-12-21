@@ -1,0 +1,116 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package ownership
+
+import (
+	"cmd/compile/internal/ir"
+	"cmd/compile/internal/typecheck"
+	"cmd/compile/internal/types"
+)
+
+// A receive installs one owner and may also produce an independent
+// boolean. Keep that boolean private until the cancellation check.
+type sliceReceives map[*ir.UnaryExpr]*ir.Name
+
+// Normalize channel loops, discarded messages and comma-ok declarations
+// before inferring frame owners. All paths then use the same acquisition,
+// loan and cleanup checks as a single-value receive.
+func (r sliceReceives) statement(fn *ir.Func, stmt ir.Node) ir.Nodes {
+	pos := stmt.Pos()
+	switch n := stmt.(type) {
+	case *ir.RangeStmt:
+		ch, ok := n.X.(*ir.Name)
+		if !ok || !ch.Type().IsChan() || !fixedSlice(ch.Type().Elem()) || n.Label != nil || n.Value != nil {
+			return nil
+		}
+		// A checked shared handle is immutable, so every iteration
+		// receives from the channel evaluated at loop entry.
+		key, _ := n.Key.(*ir.Name)
+		if n.Key != nil && !ir.IsBlank(n.Key) && (!n.Def || key == nil || key.Defn != n || key.Addrtaken() || key.IsClosureVar()) {
+			return nil
+		}
+		recv := ir.NewUnaryExpr(pos, ir.ORECV, ch)
+		as := sliceBinding(fn, recv, key)
+		ready := typecheck.TempAt(pos, fn, types.Types[types.TBOOL])
+		r[recv] = ready
+		done := ir.NewUnaryExpr(pos, ir.ONOT, ready)
+		exit := ir.NewIfStmt(pos, done, ir.Nodes{ir.NewBranchStmt(pos, ir.OBREAK, nil)}, nil)
+		loop := ir.NewForStmt(pos, nil, nil, nil, append(ir.Nodes{as, exit}, n.Body...), false)
+		loop.SetInit(ir.TakeInit(n))
+		return ir.Nodes{typecheck.Stmt(loop)}
+	case *ir.IfStmt:
+		if len(n.Init()) == 1 {
+			if init := r.pair(fn, n.Init()[0]); init != nil {
+				n.SetInit(nil)
+				return ir.Nodes{typecheck.Stmt(ir.NewBlockStmt(pos, append(init, n)))}
+			}
+		}
+	case *ir.AssignListStmt:
+		return r.pair(fn, n)
+	case *ir.AssignStmt:
+		if !ir.IsBlank(n.X) || n.Def || len(n.Init()) != 0 {
+			return nil
+		}
+		stmt = n.Y
+	}
+	recv, ok := stmt.(*ir.UnaryExpr)
+	if !ok || recv.Op() != ir.ORECV || len(recv.Init()) != 0 || !fixedSlice(recv.X.Type().Elem()) {
+		return nil
+	}
+	// A discarded result dies at the end of this statement.
+	as := sliceBinding(fn, ir.NewUnaryExpr(pos, ir.ORECV, recv.X), nil)
+	return ir.Nodes{typecheck.Stmt(ir.NewBlockStmt(pos, ir.Nodes{as}))}
+}
+
+func sliceBinding(fn *ir.Func, recv *ir.UnaryExpr, dst *ir.Name) ir.Node {
+	pos := recv.Pos()
+	as := ir.NewAssignStmt(pos, dst, recv)
+	if dst == nil || ir.IsBlank(dst) {
+		bindOwnerSlot(fn, as, recv.X.Type().Elem())
+	} else {
+		as.Def, dst.Defn = true, as
+		as.PtrInit().Append(ir.NewDecl(pos, ir.ODCL, dst))
+	}
+	return typecheck.Stmt(as)
+}
+
+func (r sliceReceives) pair(fn *ir.Func, stmt ir.Node) ir.Nodes {
+	as, ok := stmt.(*ir.AssignListStmt)
+	if !ok || as.Op() != ir.OAS2 || len(as.Lhs) != 2 || len(as.Rhs) != 2 {
+		return nil
+	}
+	recv := receiveTemporaries(as, nil)
+	if recv == nil || !fixedSlice(recv.Type()) {
+		return nil
+	}
+	if ir.IsBlank(as.Lhs[1]) && !ir.IsBlank(as.Lhs[0]) {
+		dst, ok := as.Lhs[0].(*ir.Name)
+		if !ok || !as.Def || dst.Defn != as || !recordDecl(as, dst) || !types.Identical(dst.Type(), recv.Type()) {
+			return nil
+		}
+		return ir.Nodes{sliceBinding(fn, recv, dst)}
+	}
+	if !receiveBindings(as, recv, false) {
+		return nil
+	}
+	dst := as.Lhs[0].(*ir.Name)
+	bind := sliceBinding(fn, recv, dst)
+	if ir.IsBlank(dst) {
+		// End the temporary lifetime before publishing the status.
+		bind = typecheck.Stmt(ir.NewBlockStmt(stmt.Pos(), ir.Nodes{bind}))
+	}
+	status := as.Lhs[1].(*ir.Name)
+	if ir.IsBlank(status) {
+		return ir.Nodes{bind}
+	}
+	ready := typecheck.TempAt(stmt.Pos(), fn, types.Types[types.TBOOL])
+	r[recv] = ready
+	set := ir.NewAssignStmt(stmt.Pos(), status, ready)
+	if as.Def {
+		set.Def, status.Defn = true, set
+		set.PtrInit().Append(ir.NewDecl(stmt.Pos(), ir.ODCL, status))
+	}
+	return ir.Nodes{bind, typecheck.Stmt(set)}
+}

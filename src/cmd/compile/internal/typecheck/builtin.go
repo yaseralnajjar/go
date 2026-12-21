@@ -599,7 +599,7 @@ func ownershipTypes() []*types.Type {
 	typs[81] = newSig(params(typs[56], typs[2], typs[0]), params(typs[56]))
 	typs[82] = newSig(params(typs[34], typs[56], typs[2], typs[0]), params(typs[11]))
 	typs[83] = types.NewPtr(typs[11])
-	typs[84] = newSig(params(typs[34], typs[2], typs[0], typs[83]), params(typs[56]))
+	typs[84] = newSig(params(typs[34], typs[2], typs[0], typs[83], typs[83]), params(typs[56]))
 	return typs[:]
 }
 

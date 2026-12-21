@@ -889,8 +889,11 @@ A forwarder may modify the elements. Its slice header must still refer to the or
 A [slice channel](slicemessage.go) can move an exclusive local allocation
 between scheduler frames when the elements contain no pointers. The
 sender gives up the backing array and every view into it. A receiver
-can read, grow or forward the slice. A direct receive declares a fresh
-owner. Registering a dynamic slice in a select remains unsupported.
+can read, grow or forward the slice. A direct receive, comma-ok declaration or
+channel range acquires a fresh owner. [Receive lowering](slicereceive.go)
+makes each iteration a separate scope. Breaking or continuing releases
+the current message. A discarded message is released at the receive.
+Registering a dynamic slice in a select remains unsupported.
 
 The [runtime](../../../../runtime/ownership_slicemsg_linux_amd64.go) moves
 the array without copying its elements. Each send allocates a 32-byte

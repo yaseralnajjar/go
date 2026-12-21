@@ -306,3 +306,43 @@ func TestSliceMessageAudit(t *testing.T) {
 		})
 	}
 }
+
+func TestSliceReceiveFlags(t *testing.T) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	pkg := types.NewPkg("audit.receive", "receive")
+	sig := types.NewSignature(nil, nil, nil)
+	fn := ir.NewFunc(pos, pos, pkg.Lookup("worker"), sig)
+	target := ir.NewFunc(pos, pos, ir.Pkgs.Runtime.Lookup("ownershipReceiveSlice"), sig)
+	flag := func(name string) *ir.Name {
+		v := ir.NewNameAt(pos, pkg.Lookup(name), types.Types[types.TBOOL])
+		v.Class, v.Curfn = ir.PAUTO, fn
+		v.SetAutoTemp(true)
+		return v
+	}
+	for _, mutation := range []string{"valid", "aliased", "wrong guard", "no exit", "heap", "user flag", "missing status"} {
+		t.Run(mutation, func(t *testing.T) {
+			stop, ready := flag("stop"), flag("ready")
+			args := ir.Nodes{ir.BlankNode, ir.BlankNode, ir.BlankNode, ir.NewAddrExpr(pos, stop), ir.NewAddrExpr(pos, ready)}
+			call := ir.NewCallExpr(pos, ir.OCALLFUNC, target.Nname, args)
+			guard := ir.NewIfStmt(pos, stop, ir.Nodes{ir.NewReturnStmt(pos, nil)}, nil)
+			switch mutation {
+			case "aliased":
+				call.Args[4] = call.Args[3]
+			case "wrong guard":
+				guard.Cond = ready
+			case "no exit":
+				guard.Body = nil
+			case "heap":
+				ready.SetEsc(ir.EscHeap)
+			case "user flag":
+				stop.SetAutoTemp(false)
+			case "missing status":
+				call.Args = call.Args[:4]
+			}
+			if receivedSliceGuard(fn, call, guard) != (mutation == "valid") {
+				t.Fatal("unexpected slice receive guard proof")
+			}
+		})
+	}
+}

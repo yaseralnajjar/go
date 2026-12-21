@@ -13,9 +13,17 @@ import (
 // temporaries through the end of their last consuming expression.
 // Give them a private scope so normal binding, unwind and drop checks
 // apply on every exit.
-func lowerTemporaryOwners(fn *ir.Func) []*ir.CallExpr {
+func lowerTemporaryOwners(fn *ir.Func, receives sliceReceives) []*ir.CallExpr {
 	temps := temporaryOwners{fn: fn}
-	rewriteStatements(fn, temps.statement)
+	scheduler := frameScheduler(fn)
+	rewriteStatements(fn, func(stmt ir.Node) ir.Nodes {
+		if scheduler {
+			if body := receives.statement(fn, stmt); body != nil {
+				return body
+			}
+		}
+		return temps.statement(stmt)
+	})
 	return temps.factories
 }
 

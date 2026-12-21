@@ -336,10 +336,11 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 	if base.Errors() != before {
 		return
 	}
+	receives := make(sliceReceives)
 	for _, fn := range checked {
 		ir.WithFunc(fn, func() {
 			lowerPrivateSends(fn)
-			factoryCalls = append(factoryCalls, lowerTemporaryOwners(fn)...)
+			factoryCalls = append(factoryCalls, lowerTemporaryOwners(fn, receives)...)
 		})
 		// Include owners introduced for immediate arguments and discarded results.
 		if sliceResultCaps(fn, privateCaps, &resultSlices) {
@@ -440,6 +441,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 		c.cancelSlots = results.slots
 		c.readGuards = counts.guards
 		c.packetSlices = packets
+		c.receives = receives
 		c.promoted = promoted
 		c.privateCaps = privateCaps
 		c.lengthWindows = windows
@@ -791,6 +793,7 @@ type checker struct {
 	ownerState
 	takes        pointerTakes
 	packetSlices map[*ir.AssignStmt]packetView
+	receives     sliceReceives
 	promoted     promotedSlices
 	tables       frozenTables
 	tableLengths tableLengths

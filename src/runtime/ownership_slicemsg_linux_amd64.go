@@ -88,13 +88,15 @@ func ownershipSendSlice(channel unsafe.Pointer, s slice, storage *ownershipSlice
 //go:nosplit
 //go:noinline
 //go:nowritebarrierrec
-func ownershipReceiveSlice(channel unsafe.Pointer, storage *ownershipSliceStorage, width uintptr, cancelled *bool) slice {
+func ownershipReceiveSlice(channel unsafe.Pointer, storage *ownershipSliceStorage, width uintptr, cancelled, received *bool) slice {
 	ownershipCheckSliceChannel(channel, width)
 	if storage.base != nil || storage.bytes != 0 {
 		ownershipFatal()
 	}
 	payload, stop := ownershipDrainPointer(channel)
-	*cancelled = stop
+	// A nil slice arrives in a non-nil descriptor. Only a drained
+	// channel or an interrupted wait can return no descriptor.
+	*cancelled, *received = stop, payload != nil
 	if payload == nil {
 		return slice{}
 	}

@@ -191,7 +191,7 @@ func recordLocal(fn *ir.Func, as *ir.AssignStmt) *ir.Name {
 	return x
 }
 
-func recordDecl(as *ir.AssignStmt, x *ir.Name) bool {
+func recordDecl(as ir.Stmt, x *ir.Name) bool {
 	if len(as.Init()) != 1 {
 		return false
 	}

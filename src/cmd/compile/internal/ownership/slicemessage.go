@@ -75,9 +75,13 @@ func (c *checker) receiveSlice(n ir.Node, recv *ir.UnaryExpr, direct bool) ir.No
 	elem := p.Type().Elem()
 	storage := c.sliceRecord(p)
 	stop := typecheck.TempAt(pos, c.fn, types.Types[types.TBOOL])
+	received := c.receives[recv]
+	if received == nil {
+		received = typecheck.TempAt(pos, c.fn, types.Types[types.TBOOL])
+	}
 	channel := typecheck.ConvNop(recv.X, types.Types[types.TUNSAFEPTR])
 	fn := typecheck.LookupRuntime("ownershipReceiveSlice", storage.Type(), elem)
-	call := typecheck.Call(pos, fn, ir.Nodes{channel, typecheck.NodAddr(storage), ir.NewUintptr(pos, elem.Size()), typecheck.NodAddr(stop)}, false).(*ir.CallExpr)
+	call := typecheck.Call(pos, fn, ir.Nodes{channel, typecheck.NodAddr(storage), ir.NewUintptr(pos, elem.Size()), typecheck.NodAddr(stop), typecheck.NodAddr(received)}, false).(*ir.CallExpr)
 	as.Y = call
 	as.PtrInit().Append(typecheck.Stmt(ir.NewAssignStmt(pos, storage, nil)))
 	recordSliceStorage(call, storage)
@@ -93,10 +97,14 @@ func receiveStop(rhs ir.Node) *ir.Name {
 		return nil
 	}
 	call := rhs.(*ir.CallExpr)
-	if len(call.Args) != 4 {
+	if len(call.Args) != 5 {
 		return nil
 	}
-	addr, ok := call.Args[3].(*ir.AddrExpr)
+	return receiveFlag(call.Args[3])
+}
+
+func receiveFlag(arg ir.Node) *ir.Name {
+	addr, ok := arg.(*ir.AddrExpr)
 	if !ok || addr.Op() != ir.OADDR || len(addr.Init()) != 0 {
 		return nil
 	}
@@ -109,11 +117,11 @@ func receiveStop(rhs ir.Node) *ir.Name {
 // supply the base. A sender must retire in the declaration's scope,
 // so a loop cannot repeat the transfer without a new acquisition.
 func (a *fixedAudit) sliceMessage(call *ir.CallExpr, parent ir.Node, send bool) bool {
-	name := "ownershipReceiveSlice"
+	name, nargs := "ownershipReceiveSlice", 5
 	if send {
-		name = "ownershipSendSlice"
+		name, nargs = "ownershipSendSlice", 4
 	}
-	if !frameScheduler(a.viewCaller) || !plainRuntimeCall(call, name, 4) {
+	if !frameScheduler(a.viewCaller) || !plainRuntimeCall(call, name, nargs) {
 		return false
 	}
 	ch := frameChannel(a.viewCaller, call.Args[0])
@@ -157,7 +165,14 @@ func (a *fixedAudit) sliceMessage(call *ir.CallExpr, parent ir.Node, send bool) 
 
 func receivedSliceGuard(fn *ir.Func, call, next ir.Node) bool {
 	stop := receiveStop(call)
+	if stop == nil {
+		return false
+	}
+	received := receiveFlag(call.(*ir.CallExpr).Args[4])
+	valid := func(flag *ir.Name) bool {
+		return flag != nil && flag.AutoTemp() && flag.Class == ir.PAUTO && flag.Curfn == fn &&
+			flag.Type() == types.Types[types.TBOOL] && flag.Esc() != ir.EscHeap
+	}
 	guard, ok := next.(*ir.IfStmt)
-	return ok && stop != nil && stop.AutoTemp() && stop.Class == ir.PAUTO && stop.Curfn == fn && stop.Type() == types.Types[types.TBOOL] &&
-		stop.Esc() != ir.EscHeap && guard.Cond == stop && frameShutdown(guard)
+	return ok && received != stop && valid(stop) && valid(received) && guard.Cond == stop && frameShutdown(guard)
 }

@@ -99,4 +99,4 @@ func ownershipStringPointerMapPin(m *any, key string, size uintptr) *any
 func ownershipGrowSlice(old *any, newLen, oldCap, num int, width uintptr, storage *any, pointers bool, bufferLimit int) []any
 func ownershipReturnSlice(s []any, storage *any, width uintptr) []any
 func ownershipSendSlice(channel unsafe.Pointer, s []any, storage *any, width uintptr) bool
-func ownershipReceiveSlice(channel unsafe.Pointer, storage *any, width uintptr, cancelled *bool) []any
+func ownershipReceiveSlice(channel unsafe.Pointer, storage *any, width uintptr, cancelled, received *bool) []any
