@@ -24,7 +24,7 @@ func TestWorkerFileProgress(t *testing.T) {
 	write(t, dir, "relay/send.go", `package relay
 import "syscall"
 func Send(b []byte) int {
-	n, err := syscall.Write(1,b)
+	n, err := syscall.Write(syscall.Stdout,b)
 	if err != nil {return -1}
 	return n
 }`)
@@ -32,7 +32,7 @@ func Send(b []byte) int {
 import ("example.org/check/relay";"syscall";"time")
 func read() int {
 	p:=make([]byte,1)
-	n,e:=syscall.Read(0,p)
+	n,e:=syscall.Read(syscall.Stdin,p)
 	if e!=nil{return -1}
 	if n==1{return int(p[0])}
 	return 0
@@ -74,7 +74,7 @@ func TestWorkerFileExit(t *testing.T) {
 import("syscall";"time")
 func worker(c chan int){
 	p:=make([]byte,131072)
-	n,e:=syscall.Read(0,p)
+	n,e:=syscall.Read(syscall.Stdin,p)
 	println("continued",n,e==nil)
 	c<-n
 }

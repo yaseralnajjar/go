@@ -117,17 +117,17 @@ func UsesPackageState(fn *ir.Func) bool {
 	loans := collectTableLoans(fn)
 	published := typecheck.Target.OwnershipPublished
 	verify := len(published) != 0 && !slices.Contains(typecheck.Target.Inits, fn)
+	var globals packageReads
 	var reads presenceReads
 	var w nodeWalk
 	w.visit = func(n ir.Node) bool {
 		parent, grand, outer := w.parent, w.grand, w.outer
-		if verify {
-			packageWrites(n, func(x *ir.Name) {
-				if published[x] {
-					reject(n, "write or alias of published package value")
-				}
-			})
-		}
+		packageWrites(n, func(x *ir.Name) {
+			if verify && published[x] {
+				reject(n, "write or alias of published package value")
+			}
+			globals.access(x, true)
+		})
 		if x, ok := n.(*ir.Name); ok {
 			if x.Class == ir.PEXTERN && (guards[x] != nil || len(ranks) != 0 && mutexType(x.Type())) {
 				guarded = true
@@ -154,7 +154,10 @@ func UsesPackageState(fn *ir.Func) bool {
 						reject(n, "package atomic requires a direct integer atomic operation")
 					}
 				case scalar(x.Type()), packageAggregate(x):
-					private = private || !guardableValue(x) || guards[x] == nil
+					if !guardableValue(x) || guards[x] == nil {
+						private = true
+						globals.access(x, false)
+					}
 				}
 			}
 			return false
@@ -168,5 +171,6 @@ func UsesPackageState(fn *ir.Func) bool {
 	if guarded && !slices.Contains(typecheck.Target.Inits, fn) && !verifyMutexes(fn, guards, ranks) {
 		reject(fn, "cannot verify mutex protection after lowering")
 	}
+	globals.emit(fn)
 	return private
 }

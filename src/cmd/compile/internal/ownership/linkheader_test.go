@@ -76,7 +76,9 @@ func TestOwnershipLinkHeader(t *testing.T) {
 	singleProbe := []byte(strings.TrimSuffix(objabi.HeaderString(), "\n") + " ownership-v13\n")
 	// Version 142 cannot describe which keys a helper can retain.
 	oldMapEffects := []byte(strings.TrimSuffix(objabi.HeaderString(), "\n") + " ownership-v142\n")
-	for _, stale := range [][]byte{oldMapEffects, oldHeader, singleChannel, fixedStack, staticStrings, oldSpawn, staticStack, oldStrings, borrowedKeys, singleProbe, priorToolchain} {
+	// Version 158 predates the per-variable package read markers.
+	oldGlobals := []byte(strings.TrimSuffix(objabi.HeaderString(), "\n") + " ownership-v158\n")
+	for _, stale := range [][]byte{oldGlobals, oldMapEffects, oldHeader, singleChannel, fixedStack, staticStrings, oldSpawn, staticStack, oldStrings, borrowedKeys, singleProbe, priorToolchain} {
 		write(t, dir, "stale.a", string(bytes.Replace(machine, header, stale, 1)))
 		for _, flags := range [][]string{nil, {"-f"}} {
 			args := append([]string{"tool", "link", "-importcfg", "cfg", "-o", "stale"}, flags...)
@@ -144,5 +146,72 @@ func TestOwnershipLinkHeader(t *testing.T) {
 				t.Fatalf("forced link: %v %s", err, out)
 			}
 		})
+	}
+}
+
+// A variable can appear in several checked functions. Losing a single
+// read marker in main must withdraw permission from a worker, even if
+// that worker and the other variable still have valid markers.
+func TestPublishedObject(t *testing.T) {
+	dir := setup(t)
+	goTool := testenv.GoToolPath(t)
+	run, must := archiveCommands(t, dir)
+	write(t, dir, "main.go", `package main
+var Left=20
+var Right=22
+func worker(out chan int){out<-Left+Right}
+func main(){out:=make(chan int);go worker(out);n:=<-out;if n==Left+Right{println(n)}}`)
+	must(goTool, "tool", "compile", "-p", "main", "-complete", "-ownership", "-linkobj", "machine.a", "-o", "exports.a", "main.go")
+	cfg := must(goTool, "list", "-export", "-deps", "-tags=goownership", "-f", "{{if .Export}}packagefile {{.ImportPath}}={{.Export}}{{end}}", "runtime")
+	write(t, dir, "cfg", cfg)
+	link := []string{"tool", "link", "-importcfg", "cfg", "-o", "app", "machine.a"}
+	must(goTool, link...)
+	if out := must(filepath.Join(dir, "app")); out != "42\n" {
+		t.Fatalf("control: %q", out)
+	}
+	machine, err := os.ReadFile(filepath.Join(dir, "machine.a"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := bytes.Index(machine, []byte(goobj.Magic))
+	if start < 0 {
+		t.Fatal("missing object header")
+	}
+	for _, name := range []string{"main.main", "main.worker"} {
+		for _, malformed := range []bool{false, true} {
+			data := bytes.Clone(machine)
+			r := goobj.NewReaderFromBytes(data[start:], false)
+			found := 0
+			for i := range uint32(r.NSym()) {
+				if r.Sym(i).Name(r) != name {
+					continue
+				}
+				for j := range r.NReloc(i) {
+					m := r.Reloc(i, j)
+					if m.Type() != uint16(objabi.R_OWNERSHIPREAD) {
+						continue
+					}
+					found++
+					if found == 1 {
+						if malformed {
+							m.SetAdd(1)
+						} else {
+							m.SetType(uint16(objabi.R_USEFIELD))
+						}
+					}
+				}
+			}
+			if found != 2 {
+				t.Fatalf("got %d read markers for %s", found, name)
+			}
+			write(t, dir, "machine.a", string(data))
+			want := "worker reaches package state"
+			if malformed {
+				want = "invalid package read"
+			}
+			if out, err := run(goTool, link...); err == nil || !strings.Contains(out, want) {
+				t.Fatalf("%s want %q: %v %s", name, want, err, out)
+			}
+		}
 	}
 }

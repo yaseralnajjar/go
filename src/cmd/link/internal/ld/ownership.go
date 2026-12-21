@@ -395,6 +395,10 @@ func (ctxt *Link) checkOwnershipText() {
 	cancelHelper := func(s loader.Sym) bool {
 		return s != 0 && ldr.SymAttr(s)&goobj.SymFlagOwnershipCancel != 0
 	}
+	var globals ownershipGlobals
+	if handoff {
+		globals = ctxt.ownershipGlobals()
+	}
 	var unsupported loader.Sym
 	for i := 1; i < ldr.NDef(); i++ {
 		s := loader.Sym(i)
@@ -438,6 +442,9 @@ func (ctxt *Link) checkOwnershipText() {
 			}
 		}
 		relocs := ldr.Relocs(s)
+		if handoff {
+			globals.inspect(ldr, s, relocs)
+		}
 		for j := 0; j < relocs.Count(); j++ {
 			r := relocs.At(j)
 			if isText && r.Type() == objabi.R_CALLIND && s != ctxt.ownershipInitRunner {
@@ -858,7 +865,7 @@ func (ctxt *Link) checkOwnershipText() {
 			Exitf("ownership: inconsistent worker launches and adapter calls")
 		}
 		for _, worker := range workers {
-			ctxt.checkOwnershipGoroutine(worker, "worker")
+			ctxt.checkOwnershipGoroutine(worker, "worker", globals)
 		}
 		// Package initialization must finish before the first launch.
 		// A call back into main could replay the initializer list with
@@ -870,7 +877,7 @@ func (ctxt *Link) checkOwnershipText() {
 		if mainCalls != 1 {
 			Exitf("ownership: worker program requires one main entry")
 		}
-		ctxt.checkOwnershipGoroutine(main, "main")
+		ctxt.checkOwnershipGoroutine(main, "main", globals)
 	}
 }
 
@@ -1001,7 +1008,7 @@ func (ctxt *Link) ownershipWorkerTargets(adapter, main, shared, record, workerID
 // cancellation to the root. Each frame drops its own outstanding owners.
 // Workers cannot reach unguarded mutable state or unsafe imports. The only
 // mutable capture record contains scalar fields and has pinned callers.
-func (ctxt *Link) checkOwnershipGoroutine(root loader.Sym, role string) {
+func (ctxt *Link) checkOwnershipGoroutine(root loader.Sym, role string, globals ownershipGlobals) {
 	ldr := ctxt.loader
 	seen := map[loader.Sym]bool{root: true}
 	todo := []loader.Sym{root}
@@ -1012,7 +1019,7 @@ func (ctxt *Link) checkOwnershipGoroutine(root loader.Sym, role string) {
 		if !info.Valid() || info.FuncFlag()&ownershipabi.FuncFlagUnbounded != 0 {
 			Exitf("ownership: %s reaches potentially unbounded function %s", role, ldr.SymName(fn))
 		}
-		if role == "worker" && info.FuncFlag()&ownershipabi.FuncFlagGlobal != 0 {
+		if role == "worker" && info.FuncFlag()&ownershipabi.FuncFlagGlobal != 0 && !globals.published(fn) {
 			Exitf("ownership: worker reaches package state in %s", ldr.SymName(fn))
 		}
 		rs := ldr.Relocs(fn)

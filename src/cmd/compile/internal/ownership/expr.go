@@ -309,7 +309,7 @@ func packageValue(x *ir.Name) bool {
 }
 
 // Private arrays are read-only tables. An exported array, like a
-// record, can be replaced by an importer and is never a worker constant.
+// record, requires a link-time check for writes by an importer.
 func packageAggregate(x *ir.Name) bool {
 	t := x.Type()
 	return (t.IsStruct() || t.IsArray() && types.IsExported(x.Sym().Name)) && packageField(t)

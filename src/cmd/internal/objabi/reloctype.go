@@ -438,6 +438,10 @@ const (
 	R_DWTXTADDR_U3
 	R_DWTXTADDR_U4
 
+	// R_OWNERSHIPREAD marks a checked function that only reads a
+	// particular package variable. It carries no instruction bytes.
+	R_OWNERSHIPREAD
+
 	// R_WEAK marks the relocation as a weak reference.
 	// A weak relocation does not make the symbol it refers to reachable,
 	// and is only honored by the linker if the symbol is in some other way

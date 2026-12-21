@@ -168,23 +168,62 @@ func main(){`+tc.body+`}`)
 	}
 }
 
+// Exporting a value permits importer writes. Require the link to rule
+// those out, including writes through other packages and implicit stores.
+func TestPublishedImports(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", exportedState)
+	write(t, dir, "relay/relay.go", `package relay
+import "example.org/check/leaf"
+func init(){leaf.Current.Limit++}
+func Read() int {v:=leaf.Read();return int(v.Limit)}
+`)
+	write(t, dir, "main.go", `package main
+import ("example.org/check/leaf";"example.org/check/relay")
+func worker(c chan int){
+	if leaf.Active {c<-int(leaf.Total)+int(leaf.Current.Limit)+relay.Read()}
+}
+func main(){
+	c:=make(chan int)
+	go worker(c)
+	println(<-c)
+}`)
+	checkProfiles(t, dir, "load\n122\n")
+}
+
 func TestRejectPackageWorker(t *testing.T) {
-	for _, tc := range []struct{ name, body string }{
-		{"read", `c<-int(leaf.Total)`},
-		{"write", `leaf.Total++;c<-1`},
-		{"field read", `c<-int(leaf.Current.Limit)`},
-		{"field write", `leaf.Current.Ready=false;c<-1`},
-		{"through call", `c<-int(leaf.Next())`},
-		{"through method", `c<-int(leaf.Count(1).Add())`},
-		{"through copy", `v:=leaf.Read();c<-int(v.Limit)`},
+	for _, tc := range []struct{ name, worker, main string }{
+		{"read", `c<-int(leaf.Total)`, `leaf.Total++`},
+		{"write", `leaf.Total++;c<-1`, ""},
+		{"field read", `c<-int(leaf.Current.Limit)`, `leaf.Current.Ready=false`},
+		{"field write", `leaf.Current.Ready=false;c<-1`, ""},
+		{"through call", `c<-int(leaf.Next())`, ""},
+		{"through method", `c<-int(leaf.Count(1).Add())`, ""},
+		{"through copy", `v:=leaf.Read();c<-int(v.Limit)`, `leaf.Current.Limit++`},
+		{"mixed", `c<-int(leaf.Total+leaf.Current.Limit)`, `leaf.Next()`},
+		{"same body", `x:=leaf.Total;leaf.Total=2;c<-int(x)`, ""},
+		{"receive", `c<-int(leaf.Total)`, `d:=make(chan leaf.Count,1);d<-3;leaf.Total=<-d`},
+		{"range", `c<-int(leaf.Total)`, `for leaf.Total=range leaf.Count(2){}`},
+		{"sibling package", `c<-int(leaf.Current.Limit)`, `relay.Change()`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := setup(t)
 			write(t, dir, "leaf/leaf.go", exportedState)
+			var extra string
+			if tc.name == "sibling package" {
+				write(t, dir, "relay/relay.go", `package relay
+import "example.org/check/leaf"
+func Change(){leaf.Current.Ready=false}`)
+				extra = "import \"example.org/check/relay\""
+			}
 			write(t, dir, "main.go", `package main
 import "example.org/check/leaf"
-func w(c chan int){`+tc.body+`}
-func main(){c:=make(chan int);go w(c);<-c}`)
+`+extra+`
+func w(c chan int){`+tc.worker+`}
+func main(){c:=make(chan int);go w(c);`+tc.main+`; <-c}`)
+			if out, err := build(t, dir); err != nil {
+				t.Fatalf("ordinary: %v %s", err, out)
+			}
 			for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
 				if out, err := build(t, dir, flags...); err == nil || !strings.Contains(out, "worker reaches package state") {
 					t.Fatalf("%v: %v %s", flags, err, out)
@@ -216,9 +255,9 @@ func main(){leaf.Counter.Add(1)}`},
 		{"implicit address", `type N int;func (n *N) Inc(){*n++};var Value N`, `import "example.org/check/leaf"
 func main(){leaf.Value.Inc()}`},
 		{"indirect worker", `var Value int;func read()int{return Value};func Copy()int{return read()}`, `import "example.org/check/leaf"
-func main(){c:=make(chan int);go func(){c<-leaf.Copy()}();<-c}`},
+func main(){c:=make(chan int);go func(){c<-leaf.Copy()}();leaf.Value++;<-c}`},
 		{"literal worker", `var Value int`, `import "example.org/check/leaf"
-func main(){c:=make(chan int);go func(){c<-leaf.Value}();<-c}`},
+func main(){c:=make(chan int);go func(){c<-leaf.Value}();leaf.Value++;<-c}`},
 		{"initializer pointer", `type Config struct{Alias *int};var Current Config`, `import "example.org/check/leaf"
 func main(){_=leaf.Current.Alias}`},
 	} {
@@ -249,8 +288,9 @@ leaf.State.Rows[0].Data=[2]uint16{10,20}
 if leaf.State.Rows[1].Data[1]==7&&leaf.State.Rows[0].Data[1]==20{println("ok")}`, "ok\n"},
 		{"view", `a:=leaf.State.Rows[0].Data[:];a[0]++`, ""},
 		{"address", `p:=&leaf.State.Rows[0].Data[0];*p++`, ""},
-		{"worker", `c:=make(chan int);go func(){c<-int(leaf.State.Rows[0].Data[0])}();<-c`, ""},
-		{"worker copy", `c:=make(chan int);go func(){x:=leaf.Read();c<-int(x.Rows[0].Data[0])}();<-c`, ""},
+		{"worker", `c:=make(chan int);go func(){c<-int(leaf.State.Rows[0].Data[0])}();println(<-c)`, "40\n"},
+		{"worker copy", `c:=make(chan int);go func(){x:=leaf.Read();c<-int(x.Rows[0].Data[0])}();println(<-c)`, "40\n"},
+		{"worker sibling write", `c:=make(chan int);go func(){x:=leaf.Read();c<-int(x.Rows[0].Data[0])}();leaf.State.Rows[1].Ready=true;<-c`, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := setup(t)
@@ -302,7 +342,8 @@ if leaf.Default==(leaf.ID{})&&old[0]==1&&changed[0]==2&&changed[15]==42{println(
 if leaf.Get()==(leaf.ID{3,5}){println("ok")}`, "ok\n"},
 		{"address", `p:=&leaf.Default[15];*p++`, ""},
 		{"slice", `a:=leaf.Default[:];a[0]++`, ""},
-		{"worker", `c:=make(chan int);go func(){c<-int(leaf.Default[0])}();<-c`, ""},
+		{"worker", `c:=make(chan int);go func(){c<-int(leaf.Default[0])}();println(<-c)`, "1\n"},
+		{"concurrent reset", `c:=make(chan int);go func(){c<-int(leaf.Default[0])}();leaf.Reset();<-c`, ""},
 		{"worker reset", `c:=make(chan int);go func(){leaf.Reset();c<-1}();<-c`, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

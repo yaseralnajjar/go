@@ -1607,11 +1607,17 @@ go test -count=1 -run '^Test(StringSnapshot|StaleStringBorrow|ShortCircuitLength
 go test -tags=goownership -run '^$' -fuzz '^FuzzOwnershipStrings$' -fuzztime 35s runtime
 ```
 
+## Publishing package values to workers
+
 Checked packages can share unaddressed integers, booleans, floating-point values and small records by value, including across imports. Records and exported arrays may contain nested records and arrays with scalar leaves. The complete value must occupy 1 to 128 bytes. Zero-size members, synchronization cells and pointer fields are excluded. Private arrays retain their separate read-only table rules.
 
 The [publication check](published.go) allows workers to read private scalars and small records after initialization. An initializer can set several fields in Go order. Taking the address or writing any part after startup disqualifies the entire variable, even if a particular run would finish the write before starting a worker. The compiler checks the source and the lowered function bodies. The linker prohibits reentry into main so that workers cannot see a partial initialization. [Tests](published_test.go) include imported readers, multiple workers, range and receive targets and writes from closures.
 
-The [worker check](atomic.go) treats exported state and mutable aggregates as unsynchronized even when an individual package uses its own lock. Another importer could bypass that lock. A parent may copy a scalar into a worker argument before launch. A worker may also read a [package string](string.go) initialized with a constant or left at its zero value. Checked code cannot take its address or replace the header, including through another package.
+For exported values, every importer can be a writer. On v159 the [compiler](published.go) records a zero-width `R_OWNERSHIPREAD` relocation for each exported scalar or pointer-free record or array a function reads without modifying or aliasing it. A write to a sibling field, a range or receive target, or an address operation excludes the entire symbol. The function still carries the ordinary global-access flag.
+
+The [linker](../../../link/internal/ld/ownershipglobal.go) checks live references by symbol after dead-code elimination. Only functions on the startup list may initialize the variable. Every later reference must be a direct access from a function that certified a read of the same symbol. A worker that needs this permission must account for every writable data symbol it references. An unmarked reference anywhere else disqualifies that variable. The [object tests](linkheader_test.go) remove a single read marker from main or a worker and corrupt its payload. The [bytefreq reader](testdata/bytefreq/main.go) uses this rule for `syscall.Stdin`.
+
+The [worker check](atomic.go) treats mutable exported state as unsynchronized even when an individual package uses its own lock. Another importer could bypass that lock. A parent may copy a scalar into a worker argument before launch. A worker may also read a [package string](string.go) initialized with a constant or left at its zero value. Checked code cannot take its address or replace the header, including through another package.
 
 The [linker](../../../link/internal/ld/ownershipinit.go) uses Go's ordinary initialization task order to construct a closed table of checked functions. It includes every target in the stack analysis. The entry to main runs this table before any user statements. The linker rejects a worker that reaches unprotected mutable package state, including through imported helpers. [Initialization tests](init_test.go) cover a diamond import graph, blank imports, multiple initializers and worker access.
 
