@@ -126,7 +126,7 @@ func (c *checker) block(list ir.Nodes) ir.Nodes {
 // statement on its normal edge. Exceptional exits within it still clean
 // up the whole frame.
 func (c *checker) lastUses(list ir.Nodes) map[int][]*ir.Name {
-	if len(list) < 2 || len(c.strings) == 0 && len(c.buffers.owned) == 0 && c.listRoots == nil && len(c.frame) == 0 {
+	if len(list) < 2 || len(c.pointerLife.defs) == 0 && len(c.strings) == 0 && len(c.buffers.owned) == 0 && c.listRoots == nil && len(c.frame) == 0 {
 		return nil
 	}
 	var last map[*ir.Name]int
@@ -138,7 +138,7 @@ func (c *checker) lastUses(list ir.Nodes) map[int][]*ir.Name {
 			_, grows := c.growing[x]
 			array := x != nil && stringList(x.Type()) && listDefinition(as, x) && (grows || c.listRoots[x] == x)
 			frame := x != nil && c.frame[x] == as && view(x.Type()) && c.promoted[x] == localSlice
-			if frame || buffer || array || c.strings[x] == as && c.stringRoots[x] == x {
+			if c.pointerLife.defs[x] == as || frame || buffer || array || c.strings[x] == as && c.stringRoots[x] == x {
 				order = append(order, x)
 				if last == nil {
 					last = make(map[*ir.Name]int)
@@ -315,6 +315,18 @@ func (c *checker) scope(list ir.Nodes) ir.Nodes {
 				// A saved header can remain observable during deferred calls
 				// or across growth. Its record belongs to frame cleanup.
 				if c.retainedSlices[p] || c.pinned[p] || c.observed[p] {
+					continue
+				}
+				if c.pointerLife.defs[p] != nil {
+					if c.live[p] != c.depth || c.guarded[p] || c.slotDepth[p] != 0 || c.borrowRoots[p] != nil || slices.Index(c.heap, p) < start {
+						continue
+					}
+					drop := c.retireOwner(n, p)
+					if c.pointerLife.drops == nil {
+						c.pointerLife.drops = make(map[ir.Node]*ir.Name)
+					}
+					c.pointerLife.drops[drop] = p
+					expanded = append(expanded, drop)
 					continue
 				}
 				expanded = append(expanded, c.retireLocal(n, p, start))

@@ -97,9 +97,9 @@ func host(k int) int {
 		name, body, events string
 		sizes              []int
 	}{
-		{"returns", `func main(){if host(0)==1 && host(1)==9{println("pass")}}`, "1 2 3 -3 -2 -1 4 5 6 -6 -5 -4 write", []int{12289, 16402, 12289, 12289, 16402, 12289}},
+		{"returns", `func main(){if host(0)==1 && host(1)==9{println("pass")}}`, "1 2 3 -3 -2 -1 4 5 6 -4 -6 -5 write", []int{12289, 16402, 12289, 12289, 16402, 12289}},
 		{"worker", `func worker(c chan int){n:=host(1);c<-n;c<-8}
-func main(){c:=make(chan int);go worker(c);n:= <-c;if n==9{println("pass")}}`, "A B 1 2 3 -3 -2 -1 write -B -A", []int{12289, 16402, 12289}},
+func main(){c:=make(chan int);go worker(c);n:= <-c;if n==9{println("pass")}}`, "A B 1 2 3 -1 -3 -2 write -B -A", []int{12289, 16402, 12289}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			write(t, dir, "main.go", prefix+tc.body)

@@ -2972,3 +2972,38 @@ func main(){
 		return nil
 	})
 }
+
+// A new allocation consumes the previous stage through an inferred
+// loan. The owner is also read after the loan begins. Releasing at
+// either the last direct read or the end of the function is wrong.
+func TestPointerChainLedger(t *testing.T) {
+	const stages = 32
+	const size = 1 << 20
+	var src strings.Builder
+	src.WriteString(`package main
+type page struct{ value int; pad [1<<20-8]byte }
+//go:noinline
+func acquire(n int)*page{p:=new(page);p.value=n;return p}
+func main(){
+ p0:=acquire(1)
+`)
+	for i := 1; i < stages; i++ {
+		fmt.Fprintf(&src, " q%d:=p%d;if p%d.value!=%d{return};p%d:=acquire(q%d.value+1)\n", i, i-1, i-1, i, i, i)
+	}
+	fmt.Fprintf(&src, "if p%d.value==%d{println(\"ok\")}}", stages-1, stages)
+	dir := setup(t)
+	write(t, dir, "main.go", src.String())
+	checkLedgerProfiles(t, dir, func(r io.Reader) error {
+		var released uint64
+		stats, err := readLedger(r, "ok\n", func(g generation, v uint64) {
+			released++
+			if g.id != released || g.size != size || v != released {
+				t.Errorf("release %d: %+v, contents %d", released, g, v)
+			}
+		})
+		if err != nil || stats.acquired != stages || released != stages || stats.peakObjects != 2 || stats.peakBytes != 2*size {
+			return fmt.Errorf("pointer chain: %+v: %v", stats, err)
+		}
+		return nil
+	})
+}

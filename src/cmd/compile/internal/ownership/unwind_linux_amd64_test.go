@@ -129,7 +129,8 @@ func main(){
 
 // The first helper returns a scalar and releases its page. A fault in
 // the next helper must release its page without running the last helper
-// or committing any destination. The caller still owns its first page.
+// or committing any destination. The caller has already copied its
+// initial scalar out of the first page and released that page.
 func TestUnwindParallelCleanup(t *testing.T) {
 	dir := setup(t)
 	write(t, dir, "leaf/leaf.go", relayLibrary)
@@ -148,7 +149,7 @@ func main(){
  println("unreachable")
 }`)
 	compareOutputs(t, dir, "pass\n")
-	checkUnwindTrace(t, dir, "1 2 -2 3 -3 write -1")
+	checkUnwindTrace(t, dir, "1 -1 2 -2 3 -3 write")
 }
 
 // Roll back only fresh inputs. A scalar has no drop and an input name
@@ -167,7 +168,7 @@ func TestMixedRollback(t *testing.T) {
 		{"new owner before fault", "i:=0;b,p,c:=leaf.New(3),leaf.New(4),42/i;_=b[0]+c", "1 2 3 4 -1 -3 write -2 -4"},
 		{"new owner from displaced slot", "i:=0;p,b,c:=leaf.New(3),42/i,p;_=b+c[0]", "1 2 3 -1 write -2 -3"},
 		{"new owner between faults", "i:=1;p,b,c,d:=leaf.New(3),42/i,p,42/(i-1);_=b+c[0]+d", "1 2 3 -1 write -2 -3"},
-		{"new owner after success", "i:=1;p,b,c:=leaf.New(3),42/i,p;_=b+c[0];panic(1)", "1 2 3 write -1 -2 -3"},
+		{"new owner after success", "i:=1;p,b,c:=leaf.New(3),42/i,p;_=b+c[0];panic(1)", "1 2 -2 3 write -1 -3"},
 		{"after first store", "i:=0;p,n=leaf.New(3),42/i", "1 2 3 -1 write -2 -3"},
 		{"between stores", "i:=0;p,n,q=leaf.New(3),42/i,leaf.New(4)", "1 2 3 4 -1 -4 write -2 -3"},
 		{"same destination", "i:=0;p,n,p=leaf.New(3),42/i,leaf.New(4)", "1 2 3 4 -1 -4 write -2 -3"},
@@ -273,7 +274,7 @@ func main(){
 	panic(1)
 }`)
 	compareOutputs(t, dir, "pass\n")
-	checkUnwindTrace(t, dir, "1 2 -2 3 -3 write -1")
+	checkUnwindTrace(t, dir, "1 -1 2 -2 3 -3 write")
 }
 
 // The handler runs on both paths after the last deferred call drops

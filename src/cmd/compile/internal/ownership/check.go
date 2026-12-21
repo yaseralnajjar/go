@@ -544,6 +544,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 			if r := pkg.OwnershipSummaries[fn].IntRange; r != nil {
 				guards.Append(rangeGuard(fn, r))
 			}
+			c.pointerLife = c.planPointerLifetimes()
 			fn.Body = c.block(fn.Body)
 			verifyAppendReturns(pkg, fn)
 			if len(guards) != 0 {
@@ -624,8 +625,16 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 				}
 				pkg.OwnershipStringDrops[fn] = c.earlyStrings
 			}
+			if len(c.pointerLife.drops) != 0 && base.Errors() == 0 {
+				if problem := c.pointerLife.verify(fn.Body); problem != "" {
+					reject(fn, "pointer lifetime verification failed: "+problem)
+				}
+			}
 			if plan != nil && base.Errors() == 0 {
-				a := releaseAudit{releasePlan: plan, lowered: true, cancellation: cancellation, cancellable: pkg.OwnershipCancel[fn], signals: signals}
+				a := releaseAudit{
+					releasePlan: plan, lowered: true, early: c.pointerLife.drops,
+					cancellation: cancellation, cancellable: pkg.OwnershipCancel[fn], signals: signals,
+				}
 				a.body(fn.Body)
 				if a.problem != "" {
 					base.FatalfAt(a.at.Pos(), "ownership release verification for %v: %s", plan.owner, a.problem)
@@ -737,7 +746,9 @@ type checker struct {
 	promoted     promotedSlices
 	tables       frozenTables
 	tableLengths tableLengths
-	strings      snapshotDefs         // snapshots and borrowed string results
+	strings      snapshotDefs // snapshots and borrowed string results
+	pointerLife  pointerLifetimes
+
 	earlyStrings map[ir.Node]*ir.Name // last uses beneath newer acquisitions
 	tableLoans   tableLoans
 	listRoots    map[*ir.Name]*ir.Name // backing array of each immutable list view

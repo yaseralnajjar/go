@@ -51,7 +51,7 @@ func TestPointerChannelHandoff(t *testing.T) {
 		{"captured matched receive", "q:=<-c;first:=func()int{return q[0]};if first()!=4{println(\"bad\")};r:=<-c;second:=func()int{return r[0]};if second()==5{println(\"late\")}", "a:=batch.New(4);b:=batch.New(5);c<-a;c<-b", "A 1 2 B write -2 -1 -B -A"},
 		{"captured nested move", "q:=<-c;read:=func()int{return q[0]};if read()==4{r:=q;c<-r}", "p:=batch.New(4);get:=func()int{return p[0]};if get()!=4{println(\"bad\")};c<-p", "A 1 B write -1 -B -A"},
 		{"blocked send", "p:=<-c;defer println(\"late\");c<-p", "p:=batch.New(5);c<-p", "A 1 B write -1 -B -A"},
-		{"never started", "p:=New(9);c<-p", "p:=batch.New(4);_=p[0]", "A 1 write -1 -A"},
+		{"never started", "p:=New(9);c<-p", "p:=batch.New(4);_=p[0]", "A 1 -1 write -A"},
 		{"pair delivery", "p:=New(4);q:=New(5);c<-p;c<-q", "p,q:=<-c,<-c;if p[0]!=4||q[0]!=5{println(\"bad\")}", "A B 1 2 write -2 -1 -B -A"},
 		{"second blocked", "p,q:=<-c,<-c;println(p[0],q[0])", "p:=batch.New(1);c<-p", "A 1 B write -1 -B -A"},
 		{"second matched", "p,q:=<-c,<-c;println(p[0],q[0])", "p:=batch.New(1);q:=batch.New(2);c<-p;c<-q", "A 1 2 B write -2 -1 -B -A"},

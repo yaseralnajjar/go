@@ -39,7 +39,7 @@ func TestBorrowDeclsRelease(t *testing.T) {
  a,b:=x,y;a.value+=b.value
  c<-x.value;c<-y.value
  }
- func main(){c:=make(chan int);go wait(c);if <-c==42{println("pass")}}`, "A B 1 2 write -2 -1 -B -A"},
+ func main(){c:=make(chan int);go wait(c);if <-c==42{println("pass")}}`, "A B 1 2 -1 write -2 -B -A"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := setup(t)

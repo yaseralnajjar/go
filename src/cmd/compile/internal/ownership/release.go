@@ -69,11 +69,13 @@ type releaseState uint8
 const (
 	beforeBirth releaseState = iota
 	owned
+	released
 	terminated
 )
 
 type releaseAudit struct {
 	*releasePlan
+	early        map[ir.Node]*ir.Name
 	cancellation cancellationProof
 	cancellable  bool
 	signals      unwindPlan
@@ -110,6 +112,8 @@ func (a *releaseAudit) body(body ir.Nodes) {
 
 func (a *releaseAudit) exit(n ir.Node, state releaseState) {
 	switch state {
+	case released:
+		a.exits++
 	case owned:
 		if a.lowered {
 			a.fail(n, "missing release")
@@ -140,6 +144,11 @@ func (a *releaseAudit) list(list ir.Nodes, state releaseState, top bool) release
 				a.fail(n, "invalid release call")
 			} else if state != owned {
 				a.fail(n, "release without a live owner")
+			} else if a.early[n] == a.owner {
+				// Check the entire suffix, including both arms of a
+				// subsequent branch. No read can return to owned.
+				state = released
+				continue
 			} else {
 				a.releasedExit(n, list[:i], list[i+1:], top)
 			}

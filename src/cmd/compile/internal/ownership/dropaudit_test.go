@@ -85,3 +85,56 @@ func TestReservationAudit(t *testing.T) {
 		})
 	}
 }
+
+// Build a graph independently of last-use selection. A single drop
+// following a join may serve both paths, but a drop on only one path
+// must not make a later read through an alias safe.
+func TestPointerLifetimeAudit(t *testing.T) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	pkg := types.NewPkg("test.pointerlife", "pointerlife")
+	ptr := types.NewPtr(types.Types[types.TINT64])
+	name := func(sym string) *ir.Name {
+		x := ir.NewNameAt(pos, pkg.Lookup(sym), ptr)
+		x.Class = ir.PAUTO
+		return x
+	}
+	x, y, q := name("x"), name("y"), name("q")
+	a, b := ir.NewAssignStmt(pos, x, name("input")), ir.NewAssignStmt(pos, y, name("other"))
+	free := func(x *ir.Name, size int64) ir.Node {
+		return auditRuntimeCall("ownershipFree", x, ir.NewUintptr(pos, size))
+	}
+	drop, other := free(x, 8), free(y, 8)
+	cond := ir.NewNameAt(pos, pkg.Lookup("cond"), types.Types[types.TBOOL])
+	branch := func(body ...ir.Node) ir.Node { return ir.NewIfStmt(pos, cond, body, nil) }
+	exit := ir.NewReturnStmt(pos, nil)
+	read := ir.NewAssignStmt(pos, name("use"), q)
+	hidden := ir.NewAssignStmt(pos, name("save"), x)
+	hidden.SetInit(ir.Nodes{free(x, 8)})
+	for _, tc := range []struct {
+		name  string
+		body  ir.Nodes
+		valid bool
+	}{
+		{"early", ir.Nodes{a, b, read, drop, other}, true},
+		{"branch", ir.Nodes{a, branch(read, free(x, 8), exit), drop, b, other}, true},
+		{"loop", ir.Nodes{ir.NewForStmt(pos, nil, cond, nil, ir.Nodes{a, read, drop}, false), b, other}, true},
+		{"lost", ir.Nodes{a, b, other}, false},
+		{"duplicate", ir.Nodes{a, drop, free(x, 8), b, other}, false},
+		{"read after drop", ir.Nodes{a, drop, read, b, other}, false},
+		{"loan drop", ir.Nodes{a, free(q, 8), drop, b, other}, false},
+		{"bad size", ir.Nodes{a, branch(free(x, 4), exit), drop, b, other}, false},
+		{"missing on exit", ir.Nodes{a, branch(exit), drop, b, other}, false},
+		{"partial drop", ir.Nodes{a, branch(free(x, 8)), drop, b, other}, false},
+		{"nested release", ir.Nodes{a, hidden, drop, b, other}, false},
+	} {
+		life := pointerLifetimes{
+			defs:  map[*ir.Name]*ir.AssignStmt{x: a, y: b},
+			roots: map[*ir.Name]*ir.Name{x: x, y: y, q: x},
+			drops: map[ir.Node]*ir.Name{drop: x, other: y},
+		}
+		if problem := life.verify(tc.body); (problem == "") != tc.valid {
+			t.Errorf("%s: got %q, want valid=%v", tc.name, problem, tc.valid)
+		}
+	}
+}

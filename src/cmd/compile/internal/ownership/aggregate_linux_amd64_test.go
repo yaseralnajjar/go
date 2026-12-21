@@ -243,7 +243,10 @@ func TestRecordInitializerTrace(t *testing.T) {
  if p.data[0]==4 && q.data[0]==2 {println("pass")}`, "1 2 3 4 -1 -3 write -4 -2"},
 		{"panic in first", `p,q=&node{data:checked(9)},&node{data:checked(4)}`, "1 2 3 -3 -2 -1 write"},
 		{"panic in second", `p,q=&node{data:checked(3)},&node{data:checked(4),left:&node{data:checked(9)}}`, "1 2 3 4 5 -5 -4 -3 -2 -1 write"},
-		{"panic after move", `p,q=q,&node{data:checked(9)}`, "1 2 3 -3 -2 -1 write"},
+		// A record move reattaches the same leaf. If nothing can
+		// read it after the assignment it can die before the call.
+		{"unused move", `p,q=q,&node{data:checked(9)}`, "1 2 -2 3 -3 -1 write"},
+		{"panic after move", `p,q=q,&node{data:checked(9)};println(p.data[0])`, "1 2 3 -3 -2 -1 write"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := setup(t)
