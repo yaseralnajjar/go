@@ -56,6 +56,7 @@ type flowGraph struct {
 // A forward check needs the statement at each point and its successors.
 // Keep these out of the points used only for backward liveness.
 type forwardFlow struct {
+	joins        int                       // number of points with more than one predecessor, for sizing state tables
 	operand      func(ir.Node, *flowPoint) // observe each occurrence, including shared names
 	entries      map[ir.Node]*flowPoint    // before a selected lexical statement, outside its initializers and backedges
 	events       map[ir.Node]*flowPoint    // selected operations, including select communications
@@ -123,6 +124,9 @@ func (g *flowGraph) edge(from, to *flowPoint) {
 	if to != nil {
 		to.pred = append(to.pred, from)
 		if f := g.forward; f != nil {
+			if len(to.pred) == 2 {
+				f.joins++
+			}
 			f.next[from] = append(f.next[from], to)
 		} else if g.branches != nil {
 			// Most statements have just one successor.
@@ -1077,6 +1081,47 @@ func overwritesHeader(stmt ir.Node, roots map[*ir.Name]*ir.Name, result *ir.Name
 		directWrites(stmt, check)
 	}
 	return changed
+}
+
+// checkFlowStates explores every reachable combination of a point and
+// a finite incoming state. Each successor starts with the same independent
+// copy of the outgoing state. A failed transition rejects the whole proof.
+//
+// A join may have several legal states (for example two origins of a
+// borrowed view). Keep them distinct. For cleanup obligations that must
+// agree at every join, use verifyObligations instead.
+func checkFlowStates[S comparable](f *forwardFlow, entry *flowPoint, initial S, step func(*flowPoint, S) (S, bool)) bool {
+	type path struct {
+		at    *flowPoint
+		state S
+	}
+	seen := make(map[path]bool, f.joins+1)
+	work := []path{{entry, initial}}
+	for len(work) != 0 {
+		in := work[len(work)-1]
+		work = work[:len(work)-1]
+		p := in.at
+		if p == nil {
+			continue
+		}
+		// Every reachable cycle passes through entry or a join.
+		// Memoizing single-predecessor points between them would
+		// retain a copy of each state for every ordinary statement.
+		if p == entry || len(p.pred) != 1 {
+			if seen[in] {
+				continue
+			}
+			seen[in] = true
+		}
+		out, ok := step(p, in.state)
+		if !ok {
+			return false
+		}
+		for _, next := range f.next[p] {
+			work = append(work, path{next, out})
+		}
+	}
+	return true
 }
 
 // Each reachable point has one incoming set of cleanup obligations. A

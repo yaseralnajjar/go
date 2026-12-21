@@ -341,7 +341,6 @@ func (a *fixedAudit) verifyTransfers(g *flowGraph) {
 // Read the append operands before invalidating the old allocation.
 func (a *fixedAudit) validViewFlow(f *forwardFlow, entry *flowPoint, v *ir.Name, b viewBinding) bool {
 	type state struct {
-		at       *flowPoint
 		dynamic  bool // owner may have acquired replaceable storage
 		stable   bool // first view refers to stack or retained storage
 		grew     bool // append may have separated the first view from the owner
@@ -350,24 +349,7 @@ func (a *fixedAudit) validViewFlow(f *forwardFlow, entry *flowPoint, v *ir.Name,
 	}
 	save := a.saves[b.first]
 	startsDynamic := a.owners[b.owner].def != nil
-	work := []state{{at: entry, dynamic: startsDynamic}}
-	seen := make(map[state]bool)
-	for len(work) > 0 {
-		s := work[len(work)-1]
-		work = work[:len(work)-1]
-		p := s.at
-		if p == nil {
-			continue
-		}
-		// Every reachable cycle passes through the entry or a join.
-		// Between them each point has one predecessor, so remembering
-		// states there cannot prevent another trip around a cycle.
-		if p == entry || len(p.pred) != 1 {
-			if seen[s] {
-				continue
-			}
-			seen[s] = true
-		}
+	return checkFlowStates(f, entry, state{dynamic: startsDynamic}, func(p *flowPoint, s state) (state, bool) {
 		// A tuple has several defining names at the same statement.
 		// Its only RHS is the checked call, evaluated in an initializer
 		// before any result becomes live.
@@ -381,7 +363,7 @@ func (a *fixedAudit) validViewFlow(f *forwardFlow, entry *flowPoint, v *ir.Name,
 		if !s.live && !binds(v) {
 			for _, use := range p.uses {
 				if use.root == v {
-					return false
+					return s, false
 				}
 			}
 		}
@@ -393,7 +375,7 @@ func (a *fixedAudit) validViewFlow(f *forwardFlow, entry *flowPoint, v *ir.Name,
 		case a.transfers[f.stmt[p]] == b.owner || a.free(f.stmt[p], b.owner):
 			s.live, s.released = false, true
 		case s.released && (binds(v) || binds(b.first)):
-			return false
+			return s, false
 		case p.grow == b.owner:
 			s.dynamic = true
 			s.grew = save.Slot != nil
@@ -410,10 +392,6 @@ func (a *fixedAudit) validViewFlow(f *forwardFlow, entry *flowPoint, v *ir.Name,
 		case binds(v):
 			s.live = true
 		}
-		for _, next := range f.next[p] {
-			s.at = next
-			work = append(work, s)
-		}
-	}
-	return true
+		return s, true
+	})
 }

@@ -411,38 +411,25 @@ func elementSource(n ir.Node) (*ir.Name, ir.Node) {
 // The separate obligation check requires a live slice at every load.
 func validElementUses(g *flowGraph, entry *flowPoint, q *ir.Name) bool {
 	type state struct {
-		point *flowPoint
 		slice *ir.Name
 		index ir.Node
 	}
 	f := g.forward
-	work := []state{{point: entry}}
-	seen := make(map[state]bool)
-	for len(work) != 0 {
-		v := work[len(work)-1]
-		work = work[:len(work)-1]
-		if seen[v] {
-			continue
-		}
-		seen[v] = true
-		p := v.point
+	return checkFlowStates(f, entry, state{}, func(p *flowPoint, v state) (state, bool) {
 		n := f.stmt[p]
 		if as, ok := n.(*ir.AssignStmt); ok && as.X == q {
 			v.slice, v.index = elementSource(as.Y)
 		} else if v.slice == nil {
 			for _, use := range p.uses {
 				if use.root == q {
-					return false
+					return v, false
 				}
 			}
 		} else if invalidatesElement(n, v.slice, v.index) {
 			v.slice, v.index = nil, nil
 		}
-		for _, next := range f.next[p] {
-			work = append(work, state{next, v.slice, v.index})
-		}
-	}
-	return true
+		return v, true
+	})
 }
 
 // Appending can move the backing array but leaves its objects intact.

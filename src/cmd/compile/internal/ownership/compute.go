@@ -79,35 +79,21 @@ func (p computePhases) dispatch(fn *ir.Func, f *forwardFlow, entry *flowPoint, j
 		resume
 		running
 	)
-	type state struct {
-		at    *flowPoint
-		phase int
-	}
-	seen := make(map[state]bool)
-	work := []state{{entry, launch}}
-	for len(work) != 0 {
-		s := work[len(work)-1]
-		work = work[:len(work)-1]
-		if s.at == nil || seen[s] {
-			continue
-		}
-		seen[s] = true
-		if job := jobs[s.at]; job != nil {
-			switch s.phase {
+	checkFlowStates(f, entry, launch, func(at *flowPoint, phase int) (int, bool) {
+		if job := jobs[at]; job != nil {
+			switch phase {
 			case launch:
 				p.launch[fn] = true
 			case resume:
 				p.resume[job] = true
 			}
-			s.phase = running
+			phase = running
 		}
-		if comms[s.at] {
-			s.phase = resume
+		if comms[at] {
+			phase = resume
 		}
-		for _, next := range f.next[s.at] {
-			work = append(work, state{next, s.phase})
-		}
-	}
+		return phase, true
+	})
 }
 
 // Estimate the largest computation before a helper's first channel

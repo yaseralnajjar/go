@@ -426,3 +426,43 @@ func BenchmarkViewFlow(b *testing.B) {
 		})
 	}
 }
+
+// Compare long straight-line regions with regions that join two possible
+// origins. Every use must be safe for each origin that reaches it.
+func BenchmarkJoinedLoan(b *testing.B) {
+	initReleaseTestTypes()
+	typ := types.NewSlice(types.Types[types.TUINT8])
+	x, y, z := new(ir.Name), new(ir.Name), new(ir.Name)
+	for _, v := range []*ir.Name{x, y, z} {
+		v.SetType(typ)
+	}
+	left, right := ir.NewAssignStmt(src.NoXPos, x, y), ir.NewAssignStmt(src.NoXPos, x, z)
+	plan := joinedLoan{decl: left, sources: map[*ir.AssignStmt]loan{left: whole(y), right: whole(z)}}
+	for _, branches := range []int{0, 1, 32} {
+		b.Run(fmt.Sprint(branches), func(b *testing.B) {
+			g := newForwardGraph()
+			g.uses[x] = nil
+			entry := new(flowPoint)
+			g.forward.stmt[entry] = left
+			prev := entry
+			for i := range 1024 {
+				next := new(flowPoint)
+				if branches != 0 && i%(1024/branches) == 0 {
+					replace := new(flowPoint)
+					g.forward.stmt[replace] = right
+					g.edge(prev, replace)
+					g.edge(replace, next)
+				}
+				g.edge(prev, next)
+				g.access(next, flowAccess{loan: whole(x), read: true, transient: true})
+				prev = next
+			}
+			b.ReportAllocs()
+			for b.Loop() {
+				if !plan.safe(g.forward, entry, x, nil) {
+					b.Fatal("lost live loan at a join")
+				}
+			}
+		})
+	}
+}

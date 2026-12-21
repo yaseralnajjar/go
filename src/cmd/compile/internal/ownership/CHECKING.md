@@ -329,6 +329,22 @@ The [ownership visitor](nodewalk.go) saves ancestor nodes on the call stack. Eac
 
 [Flow analysis](flow.go) records each operand at the current control-flow point. The forward audit puts initializers on separate edges so their stores and failures remain visible in order. The [traversal tests](nodewalk_internal_test.go) check shared nodes, hidden operands, early stops and reuse at successive points against an independent recursive walk.
 
+### Following different lifetimes through a join
+
+A [borrow](joinloan.go) can refer to one owner on one incoming edge and
+another on the next. Checking only one predecessor would miss an
+invalidation. The [forward traversal](flow.go) keeps distinct incoming
+states at joins and at function entry, where a loop can start. A step
+examines the current state and passes its result to every successor.
+Straight-line statements need no history of their own.
+
+[Backing arrays](frameview.go), [saved buffers](slicesave.go),
+[pointer elements](pointersliceaudit.go) and [worker scheduling](compute.go)
+use the same traversal with separate transition rules. Cleanup still
+requires agreement on outstanding obligations at each join. The
+[reference test](flow_test.go) computes all reachable states by repeatedly
+scanning every edge, including backedges and duplicate edges.
+
 ### Borrows in short declarations
 
 A [short declaration](declarations.go) can introduce several borrows together. The compiler checks the lifetime of each binding separately.

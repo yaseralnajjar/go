@@ -627,3 +627,70 @@ func FuzzLiveTransfer(f *testing.F) {
 		}
 	})
 }
+
+// Compute the least fixed point by scanning all edges until no new
+// incoming states appear. Each node has an arbitrary transition on
+// four states. It can preserve, merge or permute its incoming states.
+func FuzzFlowStates(f *testing.F) {
+	f.Add([]byte{0x39, 0, 255}, byte(3)) // backedge to entry
+	f.Add([]byte{0xe4, 1, 2, 0x55, 3, 255, 0xaa, 3, 255, 0x39, 1, 2}, byte(13))
+	f.Add([]byte{0, 1, 1, 0xff, 255, 255, 0, 2, 2}, byte(8)) // duplicate edge, unreachable loop
+	f.Fuzz(func(t *testing.T, data []byte, probe byte) {
+		n := min(len(data)/3, 64)
+		if n == 0 {
+			return
+		}
+		transition := func(i int, s byte) byte { return data[3*i] >> (2 * s) & 3 }
+		g := newForwardGraph()
+		points := make([]flowPoint, n)
+		index := make(map[*flowPoint]int, n)
+		for i := range points {
+			index[&points[i]] = i
+			for _, dst := range data[3*i+1 : 3*i+3] {
+				if int(dst) < n {
+					g.edge(&points[i], &points[dst])
+				}
+			}
+		}
+		want := make([]byte, n)
+		want[0] = 1
+		for changed := true; changed; {
+			changed = false
+			for i, inputs := range want {
+				for s := range byte(4) {
+					if inputs&(1<<s) == 0 {
+						continue
+					}
+					bit := byte(1) << transition(i, s)
+					for _, dst := range data[3*i+1 : 3*i+3] {
+						if int(dst) < n && want[dst]&bit == 0 {
+							want[dst] |= bit
+							changed = true
+						}
+					}
+				}
+			}
+		}
+		got := make([]byte, n)
+		if !checkFlowStates(g.forward, &points[0], byte(0), func(p *flowPoint, s byte) (byte, bool) {
+			i := index[p]
+			got[i] |= 1 << s
+			return transition(i, s), true
+		}) {
+			t.Fatal("unexpected rejection")
+		}
+		for i := range want {
+			if want[i] != got[i] {
+				t.Fatalf("point %d: incoming states %04b, want %04b", i, got[i], want[i])
+			}
+		}
+		bad, invalid := int(probe>>2)%n, probe&3
+		ok := checkFlowStates(g.forward, &points[0], byte(0), func(p *flowPoint, s byte) (byte, bool) {
+			i := index[p]
+			return transition(i, s), i != bad || s != invalid
+		})
+		if ok != (want[bad]&(1<<invalid) == 0) {
+			t.Fatalf("point %d, rejected state %d, accepted %t", bad, invalid, ok)
+		}
+	})
+}

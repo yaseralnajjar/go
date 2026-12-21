@@ -518,36 +518,26 @@ func (p *flowPoint) loanAccess(place loan) (used, exclusive bool) {
 // after the last use is harmless and rebinding starts a new lifetime.
 func (plan *joinedLoan) safe(f *forwardFlow, entry *flowPoint, x *ir.Name, copies loanTree) bool {
 	type state struct {
-		point    *flowPoint
 		source   loan
 		shared   bool
 		observed bool // a slice header may have supplied a bounds fact
 	}
-	seen := make(map[state]bool)
-	work := []state{{point: entry}}
-	for len(work) != 0 {
-		s := work[len(work)-1]
-		work = work[:len(work)-1]
-		if seen[s] {
-			continue
-		}
-		seen[s] = true
-		p, origin := s.point, s.source
+	return checkFlowStates(f, entry, state{}, func(p *flowPoint, s state) (state, bool) {
 		as, _ := f.stmt[p].(*ir.AssignStmt)
 		if src := plan.sources[as]; src.root != nil {
 			// A loop-local declaration starts a fresh lifetime.
 			if s.observed && as != plan.decl {
-				return false
+				return s, false
 			}
-			origin, s.shared, s.observed = src, false, false
+			s.source, s.shared, s.observed = src, false, false
 		} else if as == plan.decl {
-			origin, s.shared, s.observed = loan{}, false, false
+			s.source, s.shared, s.observed = loan{}, false, false
 		} else {
 			// A scalar read through the owner leaves a shared loan. Only
 			// reads may use the selected pointer until the next definition.
-			if origin.root != nil {
-				if used, exclusive := p.loanAccess(origin); exclusive {
-					origin, s.shared = loan{}, false
+			if s.source.root != nil {
+				if used, exclusive := p.loanAccess(s.source); exclusive {
+					s.source, s.shared = loan{}, false
 				} else if used {
 					s.shared = true
 				}
@@ -556,19 +546,16 @@ func (plan *joinedLoan) safe(f *forwardFlow, entry *flowPoint, x *ir.Name, copie
 				if !copies.includes(x, use.root) {
 					continue
 				}
-				if origin.root == nil || s.shared && !use.read {
-					return false
+				if s.source.root == nil || s.shared && !use.read {
+					return s, false
 				}
 				if !use.transient && view(x.Type()) {
 					s.observed = true
 				}
 			}
 		}
-		for _, next := range f.next[p] {
-			work = append(work, state{next, origin, s.shared, s.observed})
-		}
-	}
-	return true
+		return s, true
+	})
 }
 
 // Only a direct selection of unchanged headers can inherit the

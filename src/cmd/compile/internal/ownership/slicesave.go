@@ -222,27 +222,17 @@ func validSliceSave(pkg *ir.Package, f *forwardFlow, entry *flowPoint, b *sliceS
 		released
 	)
 	type state struct {
-		at    *flowPoint
 		phase int
 		live  bool // the current allocation record has been initialized
 	}
 	def, _ := b.Owner.Defn.(*ir.AssignStmt)
 	frame := pkg.OwnershipFrameCalls[b.Owner.Curfn] != nil
-	seen := make(map[state]bool)
-	work := []state{{at: entry}}
-	for len(work) > 0 {
-		s := work[len(work)-1]
-		work = work[:len(work)-1]
-		if seen[s] {
-			continue
-		}
-		seen[s] = true
-		p := s.at
+	return checkFlowStates(f, entry, state{}, func(p *flowPoint, s state) (state, bool) {
 		n := f.stmt[p]
 		if s.phase == released || s.phase == captured {
 			for _, use := range p.uses {
 				if roots[use.root] == b.Owner {
-					return false
+					return s, false
 				}
 			}
 		}
@@ -254,7 +244,7 @@ func validSliceSave(pkg *ir.Package, f *forwardFlow, entry *flowPoint, b *sliceS
 					continue
 				}
 				if !arg.AutoTemp() || x.Op() != ir.OAS2 || len(x.Lhs) != len(x.Rhs) || s.phase != empty || !s.live {
-					return false
+					return s, false
 				}
 				s.phase = captured
 			}
@@ -264,19 +254,19 @@ func validSliceSave(pkg *ir.Package, f *forwardFlow, entry *flowPoint, b *sliceS
 			case b.args[dst]:
 				if !dst.AutoTemp() {
 					if x != dst.Defn || !s.live || s.phase != empty && !(b.refresh != nil && s.phase == held) {
-						return false
+						return s, false
 					}
 					s.phase = captured
 				}
 			case dst == b.Slot:
 				if x.Y == nil {
 					if s.phase != unset {
-						return false
+						return s, false
 					}
 					s.phase = empty
 				} else {
 					if b.refresh != nil || s.phase != captured || !s.live {
-						return false
+						return s, false
 					}
 					s.phase = held
 				}
@@ -285,24 +275,24 @@ func validSliceSave(pkg *ir.Package, f *forwardFlow, entry *flowPoint, b *sliceS
 				// enter between it and the store that disarms the old record.
 				if s.live {
 					if len(p.pred) != 1 || len(f.next[p.pred[0]]) != 1 {
-						return false
+						return s, false
 					}
 					prev, ok := f.stmt[p.pred[0]].(*ir.AssignStmt)
 					if !ok || prev.Y != b.Record {
-						return false
+						return s, false
 					}
 				} else if frame {
 					if def == nil || !slices.Contains(def.Init(), n) {
-						return false
+						return s, false
 					}
 					s.live = true
 				} else {
 					if len(p.pred) != 1 {
-						return false
+						return s, false
 					}
 					prev, ok := f.stmt[p.pred[0]].(*ir.AssignStmt)
 					if !ok || prev.X != b.Owner || selfAppend(prev, b.Owner) {
-						return false
+						return s, false
 					}
 					s.live = true
 				}
@@ -310,23 +300,23 @@ func validSliceSave(pkg *ir.Package, f *forwardFlow, entry *flowPoint, b *sliceS
 				if selfAppend(x, b.Owner) {
 					call := x.Y.(*ir.CallExpr)
 					if !s.live || s.phase == captured || pkg.OwnershipAppends[call] != b.Record || s.phase == held && !call.IsDDD && !pkg.OwnershipRetainedAppends[call] {
-						return false
+						return s, false
 					}
 				}
 			}
 			if slots[dst] == b.Record && x.Y != nil {
 				if len(f.next[p]) != 1 {
-					return false
+					return s, false
 				}
 				clear, ok := f.stmt[f.next[p][0]].(*ir.AssignStmt)
 				if !ok || clear.X != b.Record || clear.Y != nil || len(f.next[p][0].pred) != 1 {
-					return false
+					return s, false
 				}
 			}
 		case *ir.IfStmt:
 			if b.refresh[x] {
 				if s.phase != captured || !s.live {
-					return false
+					return s, false
 				}
 				s.phase = held
 				break
@@ -334,23 +324,19 @@ func validSliceSave(pkg *ir.Package, f *forwardFlow, entry *flowPoint, b *sliceS
 			switch sliceRelease(x) {
 			case b.Record:
 				if !s.live || s.phase == captured {
-					return false
+					return s, false
 				}
 				s.live = false
 			case b.Slot:
 				if s.phase != empty && s.phase != held {
-					return false
+					return s, false
 				}
 				s.phase = released
 			}
 		}
 		if len(f.next[p]) == 0 && (s.live || s.phase == captured || s.phase == held) {
-			return false
+			return s, false
 		}
-		for _, next := range f.next[p] {
-			s.at = next
-			work = append(work, s)
-		}
-	}
-	return true
+		return s, true
+	})
 }
