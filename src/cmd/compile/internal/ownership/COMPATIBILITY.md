@@ -4,6 +4,8 @@
 
 ## Dependency compatibility
 
+At `2e8eecdc`, the [v154 dependency run](testdata/compat/linux-amd64-v154-results.json) accepted 183 of 184 programs. All ordinary binaries matched the official Go 1.27.5 binaries. The four additions cover mutable and cloned buffer views, snapshots across writes, `io.WriteString` with both a buffer and a builder, and `xxhash.Sum64` with two producer groups. The previous 180 outcomes were unchanged. The rejected `uuid.MustParse` program reaches dependencies with function-valued global variables whose lifetimes the compiler cannot establish.
+
 The [v142 dependency run](testdata/compat/linux-amd64-v142-results.json) accepted 179 of 180 programs. All 180 ordinary executables matched Go 1.27.5. The 179 entries from the [previous corpus](testdata/compat/linux-amd64-v139-results.json) were unchanged. The one rejection remains `uuid.MustParse`. These are individual programs, and passing one does not establish support for the rest of its dependency graph.
 
 The [row statistics example](testdata/compat/rowstats.go) starts four workers with private arrays of imported records. A generic function updates two fields through pointers. The four inputs cover every pair of indices, including two cases where the fields belong to the same record. Each worker checks the updated fields and the untouched fields before reporting its result.

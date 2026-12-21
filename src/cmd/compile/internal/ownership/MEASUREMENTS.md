@@ -4,6 +4,26 @@
 
 Measurements refer to the revision identified by each linked result file. Older tables use different workloads and sampling methods. Compare toolchains within a run.
 
+## Repeated recursion on a runnable worker
+
+At `b3d5e4d5`, the [stackburst workload](testdata/bench/stackburst/main.go) runs 1,024 descents of 400 recursive calls each. A worker lends a pointer into each frame to its child, yields with a shallow stack between descents and sends the sum to main. The [trace test](shrink_linux_amd64_test.go) checks that the scheduler discards pages during this workload and bounds repeated attempts even when Linux refuses to protect the pages.
+
+The [Linux amd64 run](testdata/bench/results/linux-amd64-v154-stackburst.json) used 30 samples per mode on one logical CPU. A separate observer sampled resident memory in 24 runs per mode. Times and memory figures are medians except for the process p95.
+
+| Mode | Compile ms | Compiler peak KiB | Process ms | Process p95 ms | CPU ms | Descents/s | Process peak KiB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Go 1.27.5 | 12.12 | 19,884 | 11.54 | 16.67 | 11.00 | 88,706 | 2,590 |
+| Ordinary fork | 10.53 | 20,544 | 11.41 | 15.85 | 11.04 | 89,754 | 2,588 |
+| Ownership | 10.84 | 22,552 | 11.78 | 17.55 | 11.53 | 86,940 | 512 |
+
+The ordinary executables matched byte for byte. Ownership used less sampled process memory and more compiler memory. Its median process time was 2.1% higher than stock. The 95% confidence intervals for the medians overlapped. Process memory includes runtime overhead and does not isolate the effect of trimming. The p95 estimates are sensitive to individual samples.
+
+Reproduce from this directory with two available logical CPUs and the matching official toolchain.
+
+```sh
+GOAMD64=v1 GOFLAGS=-buildvcs=false GOMAXPROCS=1 taskset -c 3 python3 testdata/bench/measure.py "$GOROOT/bin/go" --stock-go "$STOCK_GO" --workload stackburst --samples 30 --sampler-cpu 1
+```
+
 ## Whole process and build costs
 
 The [index range comparison](#borrowing-from-disjoint-index-ranges) compares accesses to the same field and separate fields in disjoint array regions.
