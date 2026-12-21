@@ -88,6 +88,7 @@ func scalar() {
 	p := &x
 	defer report(p, *p)
 	defer leaf.Add(p, 3)
+	defer report(&*p, *p)
 	x = 7
 }
 
@@ -133,7 +134,7 @@ func main() {
 	partial(false)
 	partial(true)
 }`)
-	checkProfiles(t, dir, "2 10\ndone\ndone\n1 4\n5 16\n4 14\nlast 9\nlast 9\nrecover 9\n")
+	checkProfiles(t, dir, "2 7\n2 10\ndone\ndone\n1 4\n5 16\n4 14\nlast 9\nlast 9\nrecover 9\n")
 }
 
 func TestDeferredStackBorrowWorker(t *testing.T) {
@@ -287,7 +288,7 @@ type Ref *int
 		{"return", "func f()*int{x:=1;p:=&x;return p};func main(){_=f()}", use},
 		{"rebind overlapping another loan", "func main(){x:=1;y:=2;p:=&x;q:=&y;p=&y;_=write(p,q)}", use},
 		{"address", "func main(){x:=1;p:=&x;_=**(&p)}", use},
-		{"address of dereference", "func main(){x:=1;p:=&x;defer read(&*p)}", use},
+		{"overlapping dereference", "func main(){x:=1;p:=&x;defer write(&*p,p)}", "overlapping exclusive borrows"},
 		{"conversion", "func main(){x:=1;p:=&x;_=*Ref(p)}", use},
 		{"relay", "func main(){x:=1;p:=&x;_=*keep(p)}", use},
 		{"deferred relay", "func main(){x:=1;p:=&x;defer keep(p)}", use},

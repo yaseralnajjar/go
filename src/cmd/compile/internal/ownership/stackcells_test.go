@@ -36,6 +36,8 @@ func TestStackCells(t *testing.T) {
 		{"direct", "x[i].a=40;x[j].b=2;return leaf.Update(&x[i].a,&x[j].b)"},
 		{"saved", "a:=&x[i].a;b:=&x[j].b;*a=40;*b=2;return leaf.Update(a,b)"},
 		{"copied", "p:=&x[i];q:=&x[j];a:=&p.a;b:=&q.b;r:=a;s:=b;*r=40;*s=2;return leaf.Update(r,s)"},
+		{"deferred generic", "p:=&x[i];p.a=42;defer update(&p.a,&p.b);return p.a"},
+		{"deferred field", "p:=&x[i];p.b=42;defer leaf.Read(&p.b);return p.b"},
 		{"same row", "p:=&x[i];p.a=40;p.b=2;return leaf.Update(&p.a,&p.b)"},
 		{"sibling", "p:=&x[i];a:=&p.a;*a=40;p.b=2;return leaf.Update(a,&p.b)"},
 		{"fixed", "a:=&x[i].a;*a=40;x[1].b=2;return leaf.Update(a,&x[1].b)"},
@@ -61,6 +63,44 @@ func main(){if run(0,0)==42&&run(0,1)==42&&run(-1,0)==42&&run(1,1)==42{println("
 			checkProfiles(t, dir, "ok\n")
 		})
 	}
+}
+
+func TestDeferredStackProjection(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", scalarAccess)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+
+type pair struct{ a, b int }
+type record struct{ cells [2]pair }
+type ref *int
+
+func report(p *int, before int){ println(before, *p) }
+
+func run(n int, active bool) {
+	i:=n&1
+	var x record
+	x.cells[i]=pair{3,4}
+	p:=&x
+	row:=&p.cells[i]
+	q:=row
+	var saved ref=&q.a
+	defer report((*int)(saved), *saved)
+	defer report(&q.b, q.b)
+	if active {
+		defer leaf.Update(&p.cells[i].a, &row.b)
+	}
+	i=1-i
+	x.cells[i]=pair{50,60}
+	q.a=10
+	q.b=2
+}
+
+func main(){
+	run(0,false)
+	run(1,true)
+}`)
+	checkProfiles(t, dir, "4 2\n3 10\n4 2\n3 12\n")
 }
 
 func TestStackCellsReject(t *testing.T) {
@@ -91,7 +131,15 @@ func TestStackCellsReject(t *testing.T) {
 		{"unknown row", "k:=n;a:=&x[k].a;return leaf.Read(a)", bound},
 		{"possible overflow", "if m<0{i=2};a:=&x[i].a;return leaf.Read(a)", bound},
 		{"capture", "p:=&x[i].a;f:=func()int{return *p};return f()", "cannot be captured"},
-		{"defer", "p:=&x[i];defer leaf.Read(&p.b);return 0", "local pointer borrow"},
+		{"defer", "p:=&x[i];defer leaf.Update(&p.b,&x[j].b);return 0", overlap},
+		{"deferred generic", "p:=&x[i];defer update(&p.a,&x[j].a);return 0", overlap},
+		{"deferred copy", "p:=&x[i];q:=p;defer leaf.Update(&p.b,&q.b);return 0", overlap},
+		{"deferred conversion", "type ref *int;var p ref=&x[i].b;defer leaf.Update((*int)(p),&x[j].b);return 0", overlap},
+		{"converted deferred index", "type ref *int;p:=&x;defer leaf.Read((*int)(ref(&p[n].a)));return 0", "deferred stack borrow requires a proven array index"},
+		{"direct deferred index", "defer leaf.Read(&x[n].a);return 0", "deferred stack borrow requires a proven array index"},
+		{"nested deferred index", "var y [2][2]int;defer leaf.Read(&y[i][m+1]);return 0", "deferred stack borrow requires a proven array index"},
+		{"deferred index", "var y table;p:=&y;k:=n+2;defer leaf.Read(&p.rows[k].tail);return 0", "deferred stack borrow requires a proven array index"},
+		{"deferred loop", "p:=&x[i];for range 2{defer leaf.Read(&p.b)};return 0", "a deferred call in a loop requires scalar arguments"},
 		{"goroutine", "p:=&x[i];go leaf.Read(&p.b);return 0", "goroutines are unsupported outside direct worker spawns"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

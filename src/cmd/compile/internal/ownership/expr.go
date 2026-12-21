@@ -711,13 +711,18 @@ func (c *checker) checkedCall(n *ir.CallExpr, deferred bool) (result loan) {
 	for _, group := range seen {
 		if len(group) > 1 {
 			g := argumentGroup{args: group}
-			if !deferred {
-				for i := range group {
+			for i := range group {
+				// Explicit pointer arguments save the selected address at
+				// registration. Lifted captures are read at replay instead.
+				if !deferred || c.late[n] == 0 {
 					group[i].cells = c.argumentCells(group[i])
-					group[i].partition = c.slicePartition(group[i].at)
-					if group[i].partition.header != nil && g.limits == nil {
-						g.limits = slices.Clone(c.limits)
-					}
+				}
+				if deferred {
+					continue
+				}
+				group[i].partition = c.slicePartition(group[i].at)
+				if group[i].partition.header != nil && g.limits == nil {
+					g.limits = slices.Clone(c.limits)
 				}
 			}
 			c.effects.groups = append(c.effects.groups, g)

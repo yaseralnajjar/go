@@ -19,7 +19,7 @@ func (c *checker) argumentCells(a argument) stackCells {
 		!smallAggregate(a.root.Type()) || a.at == nil || !a.at.Type().IsPtr() {
 		return stackCells{}
 	}
-	slot := joinedSlot(a.at)
+	slot := joinedSlot(stackPointerOperand(a.at))
 	if slot.Root == nil {
 		slot = derivedPointer(c.fn, a.at, c.localBorrows).OwnershipSlotBorrow
 	}

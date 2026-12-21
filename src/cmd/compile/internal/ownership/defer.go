@@ -174,7 +174,17 @@ func (c *checker) pinDeferred(i int, arg ir.Node, l loan) {
 		return
 	}
 	if t := l.root.Type(); !pointer(t) && !view(t) && !pointerSlice(t) {
-		return // the captured address keeps the local stack slot live
+		// The saved address keeps the stack slot live. Check only
+		// indices evaluated here. Earlier bindings have already
+		// selected their addresses, even if the index has changed.
+		if addr, ok := stackPointerOperand(arg).(*ir.AddrExpr); ok {
+			ir.Visit(addr.X, func(n ir.Node) {
+				if idx, ok := n.(*ir.IndexExpr); ok && idx.X.Type().IsArray() && !idx.Bounded() {
+					reject(idx, "deferred stack borrow requires a proven array index")
+				}
+			})
+		}
+		return
 	}
 	if c.frame != nil && view(l.root.Type()) && (arg != l.root || c.growing[l.root] == nil || c.promoted[l.root] == packetFieldSlice) {
 		reject(arg, "a deferred frame slice must be a named allocation")

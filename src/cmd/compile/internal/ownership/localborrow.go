@@ -74,7 +74,7 @@ func (c *checker) localProjection(n ir.Node, b ir.OwnershipSlotBorrow) bool {
 	if b.Index == nil {
 		return c.borrow(n) == want
 	}
-	addr, ok := n.(*ir.AddrExpr)
+	addr, ok := stackPointerOperand(n).(*ir.AddrExpr)
 	if !ok {
 		return false
 	}
@@ -94,7 +94,7 @@ func (c *checker) localProjection(n ir.Node, b ir.OwnershipSlotBorrow) bool {
 // type conversion or projection. Translate each projection once,
 // retaining its immediate source for verification after escape analysis.
 func localPointerBinding(fn *ir.Func, def *ir.AssignStmt, borrows map[*ir.Name]ir.OwnershipLocalBorrow) (ir.OwnershipLocalBorrow, bool) {
-	if v, ok := def.Y.(*ir.AddrExpr); ok {
+	if v, ok := stackPointerOperand(def.Y).(*ir.AddrExpr); ok {
 		if v.Op() != ir.OADDR || len(v.Init()) != 0 || v.Prealloc != nil ||
 			!def.X.Type().IsPtr() || !types.Identical(v.X.Type(), def.X.Type().Elem()) {
 			return ir.OwnershipLocalBorrow{}, false
@@ -111,21 +111,27 @@ func localPointerBinding(fn *ir.Func, def *ir.AssignStmt, borrows map[*ir.Name]i
 	return b, true
 }
 
+// A change of pointer name preserves the selected address. Strip only
+// conversions that cannot evaluate other operands or change the pointee.
+func stackPointerOperand(n ir.Node) ir.Node {
+	for {
+		v, ok := n.(*ir.ConvExpr)
+		if !ok || v.Op() != ir.OCONVNOP || v.CheckPtr() || !bareConversion(v) ||
+			!pointer(v.Type()) || !pointer(v.X.Type()) || !types.Identical(v.Type().Elem(), v.X.Type().Elem()) {
+			return n
+		}
+		n = v.X
+	}
+}
+
 // A call argument and a binding must resolve the same projection.
 // Keep the immediate source so the escape audit can recheck every link.
 func derivedPointer(fn *ir.Func, n ir.Node, borrows map[*ir.Name]ir.OwnershipLocalBorrow) ir.OwnershipLocalBorrow {
 	var src *ir.Name
 	var part ir.OwnershipSlotBorrow
-	switch v := n.(type) {
+	switch v := stackPointerOperand(n).(type) {
 	case *ir.Name:
 		src = v
-	case *ir.ConvExpr:
-		if v.Op() != ir.OCONVNOP || len(v.Init()) != 0 || v.TypeWord != nil || v.SrcRType != nil ||
-			v.ElemRType != nil || v.ElemElemRType != nil || !pointer(v.Type()) || !pointer(v.X.Type()) ||
-			!types.Identical(v.Type().Elem(), v.X.Type().Elem()) {
-			return ir.OwnershipLocalBorrow{}
-		}
-		src, _ = v.X.(*ir.Name)
 	case *ir.AddrExpr:
 		if v.Op() != ir.OADDR || len(v.Init()) != 0 || v.Prealloc != nil {
 			return ir.OwnershipLocalBorrow{}
@@ -233,10 +239,11 @@ func localBorrows(fn *ir.Func, joined map[*ir.Name]*joinedLoan) map[*ir.Name]ir.
 	visit = func(n, parent, grand ir.Node) {
 		switch n := n.(type) {
 		case *ir.AddrExpr, *ir.ConvExpr:
-			// Only the direct argument may use this exception. In
-			// particular a return, go or defer may outlive the source.
+			// A direct argument can select the same stack location as
+			// a named copy. A defer saves the address at registration.
 			if call, ok := parent.(*ir.CallExpr); ok && slices.Contains(call.Args, n) &&
-				localBorrowCall(n, call, grand) && derivedPointer(fn, n, borrows).Root != nil {
+				(localBorrowCall(n, call, grand) || deferredStackArgument(n, call, grand)) &&
+				derivedPointer(fn, n, borrows).Root != nil {
 				return
 			}
 		case *ir.ClosureExpr:

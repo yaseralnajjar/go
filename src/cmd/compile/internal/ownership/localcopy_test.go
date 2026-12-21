@@ -11,6 +11,9 @@ import "testing"
 func TestLocalPointerCopy(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
 		{"address of dereference", "x:=40;p:=&x;q:=&*p;*q+=2;return x"},
+		{"named address", "type ref *int;x:=40;var p ref=&x;*p+=2;return x"},
+		{"named indexed address", "type ref *int;var x [2]pair;i:=n&1;var p ref=&x[i].a;*p=42;return x[n&1].a"},
+		{"converted fields", "type ref *int;var x [2]pair;i:=n&1;p:=&x[i];p.a=40;p.b=2;return leaf.Update((*int)(ref(&p.a)),(*int)(ref(&p.b)))"},
 		{"named pointer", "type ref *int;x:=40;p:=&x;var q ref=p;r:=(*int)(q);*r+=2;return *p"},
 		{"field through pointer", "var x pair;p:=&x;q:=p;r:=&q.a;*r=42;return x.a"},
 		{"nested field through pointer", "var x struct{a,b pair};p:=&x.b;q:=&p.a;r:=q;*r=42;return x.b.a"},
@@ -63,6 +66,8 @@ func TestLocalPointerCopyReject(t *testing.T) {
 		{"two range indices", "var x [2][3]int;for i:=range 2{p:=&x[i];q:=&p[i];println(*q)}", "pointer binding requires a fresh owner"},
 		{"double index through copy", "var x [2][3]int;i:=n&1;p:=&x[i];r:=p;q:=&r[i];println(*q)", "pointer binding requires a fresh owner"},
 		{"uncertain row", "var x [2]pair;i:=n&1;p:=&x[i];q:=&p.a;r:=q;leaf.Update(r,&x[1].a)", "overlapping exclusive borrows"},
+		{"named index", "type ref *int;var x [2]int;var p ref=&x[n];*p=42", "local pointer borrow requires a stable field or array element"},
+		{"converted overlap", "type ref *int;var x pair;p:=&x;leaf.Update((*int)(ref(&p.a)),&x.a)", "overlapping exclusive borrows"},
 		{"named overlap", "type ref *int;x:=40;p:=&x;var q ref=p;r:=(*int)(q);leaf.Update(p,r)", "overlapping exclusive borrows"},
 		{"escape derived field", "var x pair;p:=&x;q:=&p.b;return q", "local pointer borrow"},
 		{"escape conversion", "type ref *int;x:=40;p:=&x;var q ref=p;return q", "local pointer borrow"},

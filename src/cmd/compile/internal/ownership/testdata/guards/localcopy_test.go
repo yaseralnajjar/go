@@ -49,15 +49,19 @@ func TestStackIndices(t *testing.T) {
 }
 
 func checkCells(t *testing.T, typ string, cells []cell) {
-	t.Run("direct", func(t *testing.T) { checkCellCalls(t, typ, cells, "") })
-	t.Run("through pointer", func(t *testing.T) { checkCellCalls(t, typ, cells, "row := &x") })
+	// The masks describe the same addresses whether the call uses
+	// copies of the pointers or saves both projections for replay.
+	for _, tc := range []struct{ name, body string }{
+		{"direct", "p := &x%s; q := p; r := q; t := &x%s; u := t; return %s(r, u)"},
+		{"through pointer", "row := &x; p := &row%s; q := p; r := q; t := &row%s; u := t; return %s(r, u)"},
+		{"deferred", "row := &x; defer %[3]s(&row%[1]s, &row%[2]s); return 0"},
+		{"converted", "type ref *int; row := &x; defer %[3]s((*int)(ref(&row%[1]s)), (*int)(ref(&row%[2]s))); return 0"},
+	} {
+		t.Run(tc.name, func(t *testing.T) { checkCellCalls(t, typ, cells, tc.body) })
+	}
 }
 
-func checkCellCalls(t *testing.T, typ string, cells []cell, binding string) {
-	root := "x"
-	if binding != "" {
-		root = "row"
-	}
+func checkCellCalls(t *testing.T, typ string, cells []cell, body string) {
 	dir := t.TempDir()
 	file := filepath.Join(dir, "cells.go")
 	compiler := filepath.Join(testenv.GOROOT(t), "pkg", "tool", runtime.GOOS+"_"+runtime.GOARCH, "compile")
@@ -79,15 +83,9 @@ func use(n, m int) int {
 	i, j := %s, %s
 	_, _ = i, j
 	%s
-	p := &%s
-	q := p
-	r := q
-	t := &%s
-	u := t
-	return %s(r, u)
 }
 `, typ, a.index, strings.ReplaceAll(b.index, "n", "m"),
-						binding, root+a.expr, root+strings.ReplaceAll(b.expr, "i", "j"), call)
+						fmt.Sprintf(body, a.expr, strings.ReplaceAll(b.expr, "i", "j"), call))
 					if err := os.WriteFile(file, []byte(source), 0600); err != nil {
 						t.Fatal(err)
 					}

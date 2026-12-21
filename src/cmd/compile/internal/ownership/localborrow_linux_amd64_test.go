@@ -62,3 +62,32 @@ func main() {
 	compareOutputs(t, dir, "pass\n")
 	checkUnwindTrace(t, dir, "1 write -1")
 }
+
+func TestDeferredProjectionRelease(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", relayLibrary)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+
+type pair struct {a,b int}
+func add(p,q *int){ *p+=*q }
+func run(i int){
+	page:=leaf.New(4)
+	var x [2]pair
+	j:=i&1
+	p:=&x[j]
+	defer func(){
+		if recover()!=nil && p.a==42 && page[0]==4 { println("pass") }
+	}()
+	defer add(&p.a,&p.b)
+	j=1-j
+	x[j]=pair{1,3}
+	p.a=40
+	p.b=2
+	panic(1)
+}
+func main(){run(1)}
+`)
+	compareOutputs(t, dir, "pass\n")
+	checkUnwindTrace(t, dir, "1 write -1")
+}

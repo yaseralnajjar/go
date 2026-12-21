@@ -103,6 +103,26 @@ func TestLocalPointerSource(t *testing.T) {
 	if !ok || d.Root != root || d.Lo != 8 || d.Hi != 16 || d.Index != index {
 		t.Fatal("variable index must borrow the complete inner array")
 	}
+	conv := ir.NewConvExpr(pos, ir.OCONVNOP, p.Type(), addr)
+	def.Y = conv
+	if projected, ok := localPointerSource(fn, def); !ok || projected.OwnershipSlotBorrow != d.OwnershipSlotBorrow {
+		t.Fatal("conversion changed the selected array cell")
+	}
+	conv.TypeWord = index
+	if _, ok := localPointerSource(fn, def); ok {
+		t.Fatal("accepted a conversion with a hidden type operand")
+	}
+	conv.TypeWord = nil
+	conv.SetCheckPtr(true)
+	if _, ok := localPointerSource(fn, def); ok {
+		t.Fatal("accepted a conversion with a pointer check")
+	}
+	conv.SetCheckPtr(false)
+	conv.SetType(types.NewPtr(types.Types[types.TINT16]))
+	if _, ok := localPointerSource(fn, def); ok {
+		t.Fatal("accepted a conversion that changes the pointee")
+	}
+	def.Y = addr
 	frozen := joinedSlot(addr)
 	if frozen != d.OwnershipSlotBorrow || joinedSource(addr) != stackLoan(frozen) {
 		t.Fatal("inconsistent selection and local borrow regions")
