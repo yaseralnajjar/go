@@ -29,7 +29,7 @@ func rowTable(n ir.Node) bool {
 	return packageStorage(x) || x.Type().IsArray() && x.Sym().Pkg == types.LocalPkg && x.Sym().Linkname == ""
 }
 
-func immutableTable(n ir.Node) bool { return textTable(n) || rowTable(n) }
+func immutableTable(n ir.Node) bool { return textTable(n) || rowTable(n) || sharedScalarSlice(n) }
 
 // A range declaration copies the row. Reusing an existing variable
 // could replace a value with a different lifetime.
@@ -134,7 +134,7 @@ func rowUse(fn *ir.Func, x *ir.Name, parent, grand, outer ir.Node) bool {
 	}
 	switch n := parent.(type) {
 	case *ir.AssignStmt:
-		return n == x.Defn && n.X == x && fn.IsPackageInit() && staticTextTable(x)
+		return n == x.Defn && n.X == x && fn.IsPackageInit() && staticTable(x)
 	case *ir.UnaryExpr:
 		return n.X == x && (n.Op() == ir.OLEN || n.Op() == ir.OCAP)
 	case *ir.RangeStmt:

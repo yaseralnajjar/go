@@ -730,7 +730,7 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 			}
 		}
 		if name, ok := n.X.(*ir.Name); ok {
-			if c.fn.IsPackageInit() && (privateTable(name) && constantTable(n.Y) || (c.tables[name] != nil || packageText(name) || staticTextTable(name)) && name.Defn == n) {
+			if c.fn.IsPackageInit() && (privateTable(name) && constantTable(n.Y) || (c.tables[name] != nil || packageText(name) || staticTable(name)) && name.Defn == n) {
 				return n
 			}
 			if p := c.stored[name]; p != nil && n == p.Definition {
@@ -930,7 +930,7 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 		case pointerSlice(n.X.Type()):
 			c.rangePointers(n)
 			return n
-		case c.tables.global(n.X) || rowTable(n.X):
+		case c.tables.global(n.X) || rowTable(n.X) || sharedScalarSlice(n.X):
 			// A frozen slice and its backing array live for the
 			// whole program. No local owner needs to be pinned.
 		case view(n.X.Type()):

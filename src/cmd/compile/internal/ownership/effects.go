@@ -54,7 +54,7 @@ func (e *effects) pass(root, param *ir.Name) {
 		e.callers[param] = append(e.callers[param], sources...)
 		return
 	}
-	if root != nil && (e.tables[root] != nil || borrowedTable(root) || root.Class == ir.PPARAM && (pointer(root.Type()) || view(root.Type()) || recordReceiver(root.Type()) || BorrowableMapType(root.Type()))) {
+	if root != nil && (e.tables[root] != nil || scalarTable(root) || root.Class == ir.PPARAM && (pointer(root.Type()) || view(root.Type()) || recordReceiver(root.Type()) || BorrowableMapType(root.Type()))) {
 		e.callers[param] = append(e.callers[param], root)
 	}
 }
@@ -75,7 +75,7 @@ func (e *effects) check() map[*ir.Name]bool {
 		p := queue[0]
 		queue = queue[1:]
 		for _, caller := range e.callers[p] {
-			if e.tables[caller] != nil || borrowedTable(caller) {
+			if e.tables[caller] != nil || scalarTable(caller) {
 				reject(caller, "cannot write through a frozen table borrow")
 				continue
 			}

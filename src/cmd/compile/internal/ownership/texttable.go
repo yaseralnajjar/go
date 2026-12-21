@@ -88,8 +88,8 @@ func textTableType(t *types.Type) bool {
 	return t != nil && (t.IsArray() || t.IsSlice()) && t.Elem().IsString()
 }
 
-// String lists and record tables share the same constant-data rule.
-func staticTextTable(x *ir.Name) bool {
+// Immutable tables must have constant data or an implicit zero value.
+func staticTable(x *ir.Name) bool {
 	if !immutableTable(x) || x.Embed != nil {
 		return false
 	}
@@ -99,6 +99,9 @@ func staticTextTable(x *ir.Name) bool {
 	as, ok := x.Defn.(*ir.AssignStmt)
 	if !ok || as.X != x || len(as.Init()) != 0 || as.Y == nil || !types.Identical(as.Y.Type(), x.Type()) {
 		return false
+	}
+	if staticBytes(as.Y) {
+		return true
 	}
 	op := ir.OARRAYLIT
 	if x.Type().IsSlice() {
@@ -124,7 +127,7 @@ func (loans tableLoans) use(fn *ir.Func, x *ir.Name, parent, grand ir.Node, fina
 		if x.Class == ir.PAUTO {
 			return loans.binding(fn, n, n.Y)
 		}
-		return n == x.Defn && fn.IsPackageInit() && staticTextTable(x)
+		return n == x.Defn && fn.IsPackageInit() && staticTable(x)
 	case *ir.SliceExpr:
 		if listSource(n) != x || final && !n.Bounded() {
 			return false

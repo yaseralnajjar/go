@@ -215,3 +215,62 @@ func main(){read(table[:]);`+tc.code+`}`)
 		})
 	}
 }
+
+// The importer knows the type of each table but cannot assume its
+// length. All three packages must agree that the backing data is static.
+func TestSharedScalarSlice(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "data/data.go", `package data
+var Codes=[]int{1,2:5,9}
+var Label=[]byte("A\x00\xff")
+var Empty=[]byte{}
+var Missing []byte
+var prefix=[]byte("AB")
+func Prefix() int { return int(prefix[1]) }
+`)
+	write(t, dir, "reader/reader.go", `package reader
+func Sum(s []int)int{n:=0;for _,v:=range s{n+=v};return n}
+func Size(p []byte)int{if p==nil{return -1};return len(p)+cap(p)}
+`)
+	write(t, dir, "main.go", `package main
+import ("example.org/check/data"; "example.org/check/reader")
+func worker(c chan int){c<-reader.Sum(data.Codes)+data.Prefix()}
+func main(){
+ c:=make(chan int)
+ go worker(c)
+ n:=0
+ for i,b:=range data.Label{n+=int(b)+int(data.Label[i])}
+ if <-c==81 && n==640 && reader.Size(data.Label)==6 && reader.Size(data.Empty)==0 && reader.Size(data.Missing)==-1 {println("ok")}
+}`)
+	checkProfiles(t, dir, "ok\n")
+	checkNoAllocations(t, dir, []byte("ok\n"))
+}
+
+func TestSharedScalarSliceReject(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"write", "data.Table[0]=3"},
+		{"implicit write", "data.Table[0]++"},
+		{"replace", "data.Table=nil"},
+		{"clear", "clear(data.Table)"},
+		{"copy", "copy(data.Table,[]byte{4})"},
+		{"view", "p:=data.Table[:];p[0]=5"},
+		{"pointer", "p:=&data.Table[0];*p=6"},
+		{"header", "p:=&data.Table;*p=nil"},
+		{"callee", "mutate(data.Table)"},
+		{"indirect callee", "relay(data.Table)"},
+		{"unchecked index", "println(data.Table[3])"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "data/data.go", `package data
+var Table=[]byte("ab")
+`)
+			write(t, dir, "main.go", `package main
+import "example.org/check/data"
+func mutate(s []byte){if len(s)>0{s[0]=9}}
+func relay(s []byte){mutate(s)}
+func main(){`+tc.body+"}")
+			rejectProfiles(t, dir)
+		})
+	}
+}

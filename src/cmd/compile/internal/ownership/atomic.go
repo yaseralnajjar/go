@@ -135,9 +135,9 @@ func UsesPackageState(fn *ir.Func) bool {
 			if x.Op() == ir.ONAME && reads.checkRowUse(fn, x, &w) {
 				return false
 			}
-			if x.Op() == ir.ONAME && borrowedTable(x) {
+			if x.Op() == ir.ONAME && scalarTable(x) {
 				if !scalarTableUse(fn, x, parent, grand, outer, true) {
-					reject(x, "package array requires a read-only access")
+					reject(x, "package table requires a read-only access")
 				}
 				return false
 			}

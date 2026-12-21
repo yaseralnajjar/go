@@ -39,7 +39,7 @@ func unusedInitializers(pkg *ir.Package, roots map[string]bool) pendingInitializ
 		if x.Defn == nil {
 			// Only source variables are candidates. Keep immutable tables:
 			// the linker can populate their headers at process entry.
-			if x.AutoTemp() || x.Readonly() || !token.IsIdentifier(x.Sym().Name) || staticTextTable(x) {
+			if x.AutoTemp() || x.Readonly() || !token.IsIdentifier(x.Sym().Name) || staticTable(x) {
 				continue
 			}
 		} else {
@@ -147,6 +147,8 @@ func (s initializerScope) value(v ir.Node) bool {
 		if s.proof == nil || !scalar(v.Type()) {
 			return false
 		}
+	case ir.OSTR2BYTES:
+		return s.proof != nil && staticBytes(v)
 	case ir.OMAPLIT:
 		// Restrict keys to types whose hash and equality cannot panic.
 		if key := v.Type().Key(); !mapKey(key) {

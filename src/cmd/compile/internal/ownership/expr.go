@@ -637,7 +637,9 @@ func (c *checker) checkedCall(n *ir.CallExpr, deferred bool) (result loan) {
 		}
 		var l loan
 		if x := tableArgument(n, a, false); x != nil && !deferred {
-			a.(*ir.SliceExpr).SetBounded(true)
+			if s, ok := a.(*ir.SliceExpr); ok {
+				s.SetBounded(true)
+			}
 			n.NoInline = true
 			l = whole(x)
 		} else if a.Type().IsMap() {

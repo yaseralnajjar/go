@@ -79,7 +79,7 @@ func collectTables(pkg *ir.Package, roots map[string]bool) (frozenTables, tableL
 			if !ok || v.Class != ir.PEXTERN || v.Sym().Pkg != types.LocalPkg || v.Defn != as {
 				return nil, nil
 			}
-			if staticTextTable(v) {
+			if staticTable(v) {
 				if v.Type().IsSlice() {
 					// Keep these proofs separate from the private tables.
 					// Their elements can contain static pointers and they
@@ -87,7 +87,11 @@ func collectTables(pkg *ir.Package, roots map[string]bool) (frozenTables, tableL
 					if lengths == nil {
 						lengths = make(tableLengths)
 					}
-					lengths[v] = as.Y.(*ir.CompLitExpr).Len
+					if staticBytes(as.Y) {
+						lengths[v] = int64(len(ir.StringVal(as.Y.(*ir.ConvExpr).X)))
+					} else {
+						lengths[v] = as.Y.(*ir.CompLitExpr).Len
+					}
 				}
 				continue
 			}
