@@ -35,6 +35,9 @@ func recordAccessBody(fn *ir.Func) bool {
 		return false
 	}
 	recv := fn.Type().RecvParams()[0]
+	if recv.Nname == nil || !recordReceiver(recv.Type) {
+		return false
+	}
 	fields := recv.Type.Elem().Fields()
 	field := func(n ir.Node) bool {
 		s, ok := n.(*ir.SelectorExpr)
@@ -87,13 +90,23 @@ func recordAccessBody(fn *ir.Func) bool {
 
 func lowerRecordAccesses(pkg *ir.Package) {
 	methods := make(map[*ir.Func]bool)
-	for fn, original := range pkg.OwnershipMethodOrigins {
-		if !recordAccessMethod(original) {
-			continue
-		}
-		if !recordAccessBody(fn) {
-			reject(fn, "invalid record field transfer template")
-			return
+	// Library callers can still refer to the original method. Imported
+	// callers use a private copy with the receiver as its first argument.
+	// Require the same field-only body in either calling convention.
+	for _, fn := range pkg.Funcs {
+		original := pkg.OwnershipMethodOrigins[fn]
+		if original == nil {
+			if !recordAccessMethod(fn) || !recordAccessBody(fn) {
+				continue
+			}
+		} else {
+			if !recordAccessMethod(original) {
+				continue
+			}
+			if !recordAccessBody(fn) {
+				reject(fn, "invalid record field transfer template")
+				return
+			}
 		}
 		methods[fn] = true
 		markTemplate(pkg, fn)
@@ -101,9 +114,8 @@ func lowerRecordAccesses(pkg *ir.Package) {
 	if len(methods) == 0 {
 		return
 	}
-	pkg.Funcs = slices.DeleteFunc(pkg.Funcs, func(fn *ir.Func) bool { return methods[fn] })
 	for _, fn := range pkg.Funcs {
-		if !concreteBody(fn) {
+		if methods[fn] || !concreteDeclaration(fn) {
 			continue
 		}
 		ir.WithFunc(fn, func() {
@@ -124,10 +136,14 @@ func lowerRecordAccesses(pkg *ir.Package) {
 					expr = n.Results[0]
 				}
 				call, ok := expr.(*ir.CallExpr)
-				if !ok || !methods[directTarget(call)] {
+				if !ok {
 					return nil
 				}
-				return expandRecordAccess(fn, stmt, call, &addressed)
+				target := errorTarget(call)
+				if !methods[target] {
+					return nil
+				}
+				return expandRecordAccess(fn, target, stmt, call, &addressed)
 			}
 			rewriteStatements(fn, func(stmt ir.Node) ir.Nodes {
 				if branch, ok := stmt.(*ir.IfStmt); ok && len(branch.Init()) == 1 {
@@ -141,18 +157,15 @@ func lowerRecordAccesses(pkg *ir.Package) {
 			checkRecordAddresses(fn, addressed)
 		})
 	}
-	for fn := range methods {
-		fn.Body = nil
-	}
 }
 
-func expandRecordAccess(fn *ir.Func, stmt ir.Node, call *ir.CallExpr, addressed *ir.NameSet) ir.Nodes {
+func expandRecordAccess(fn, target *ir.Func, stmt ir.Node, call *ir.CallExpr, addressed *ir.NameSet) ir.Nodes {
 	if len(call.Init()) != 0 || len(call.Args) != 1 || call.GoDefer || call.IsDDD || call.DeferAt != nil || call.RType != nil || len(call.KeepAlive) != 0 {
 		return nil
 	}
-	target := directTarget(call)
+	recv := target.Type().RecvParams()[0].Type
 	arg := call.Args[0]
-	if !types.Identical(arg.Type(), target.Type().Param(0).Type) {
+	if !types.Identical(arg.Type(), recv) {
 		return nil
 	}
 	if addr, ok := arg.(*ir.AddrExpr); ok && addr.Op() == ir.OADDR && len(addr.Init()) == 0 {
@@ -171,7 +184,7 @@ func expandRecordAccess(fn *ir.Func, stmt ir.Node, call *ir.CallExpr, addressed 
 		addressed.Add(x)
 	}
 	pos := call.Pos()
-	fields := target.Type().Param(0).Type.Elem().Fields()
+	fields := recv.Elem().Fields()
 	locals := make(map[*ir.Name]*ir.Name)
 	project := func(n ir.Node) ir.Node {
 		if s, ok := n.(*ir.SelectorExpr); ok {

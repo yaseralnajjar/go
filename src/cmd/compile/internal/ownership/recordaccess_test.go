@@ -113,3 +113,26 @@ func TestRecordAccessReject(t *testing.T) {
 		})
 	}
 }
+
+func TestRecordAccessWithinPackage(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", "package leaf\nimport \"io\"\n"+errorState+`
+func Result() error {
+ var s State
+ s.Stop()
+ return s.Take()
+}
+func Checked() bool {
+ s:=new(State)
+ s.Stop()
+ return s.Take()==io.EOF && s.Take()==nil
+}`)
+	write(t, dir, "main.go", `package main
+import("io";"example.org/check/leaf")
+func main(){
+ var s leaf.State
+ s.Stop()
+ if s.Take()==io.EOF && leaf.Result()==io.EOF && leaf.Checked(){println("ok")}
+}`)
+	checkProfiles(t, dir, "ok\n")
+}
