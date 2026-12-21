@@ -25,11 +25,27 @@ func makePage(i int)*page{p:=new(page);p[0]=i;return p}
 	a=append(a,makePage(2))
 	`
 	for _, tc := range []struct{ name, body, want string }{
+		// The borrow keeps a alive through the acquisition of b. The
+		// complete drop of a then precedes the acquisition of c.
+		{"interleaved", `func main(){
+	var a []*page
+	a=append(a,makePage(1))
+	q:=a[0]
+	var b []*page
+	b=append(b,makePage(2))
+	sum:=q[0]
+	var c []*page
+	c=append(c,makePage(3))
+	sum+=b[0][0]
+	if sum+c[0][0]==6{println("pass")}
+}`, "1 2 -1 3 -2 write -3"},
+		{"live across wait", `func run(c chan int){` + buildList + `c<-len(a);<-c;if len(a)>0{println(a[0][0])}}
+func main(){c:=make(chan int);go run(c);if <-c==5{println("pass")}}`, "A B 1 2 3 4 5 write -5 -4 -3 -2 -1 -B -A"},
 		{"swap", `func main(){s:=[]*page{makePage(1),makePage(2),makePage(3)};s[0],s[2]=s[2],s[0];s=s[:2];if s[0][0]==3{println("pass")}}`, "1 2 3 -1 write -2 -3"},
 		{"swap panic", `func run(){s:=[]*page{makePage(1),makePage(2),makePage(3)};s[0],s[2]=s[2],s[0];panic(s[1][0])}
 func main(){defer func(){if recover()!=nil{println("pass")}}();run()}`, "1 2 3 -1 -2 -3 write"},
 		{"swap cancellation", `func run(c chan int){s:=[]*page{makePage(1),makePage(2)};s[0],s[1]=s[1],s[0];c<-s[0][0];<-c}
-func main(){c:=make(chan int);go run(c);if <-c==2{println("pass")}}`, "A B 1 2 write -1 -2 -B -A"},
+func main(){c:=make(chan int);go run(c);if <-c==2{println("pass")}}`, "A B 1 2 -1 -2 write -B -A"},
 		{"keyed literal", `func main(){s:=[]*page{2:makePage(1),0:makePage(2),makePage(3)};if s[2][0]==1 && s[0][0]==2{println("pass")}}`, "1 2 3 write -1 -3 -2"},
 		{"keyed rollback", `func fail()*page{p:=makePage(3);if p[0]==3{panic(3)};return p}
 func run(){s:=[]*page{2:makePage(1),0:makePage(2),fail()};_=len(s)}
@@ -40,7 +56,7 @@ func main(){defer func(){if recover()!=nil{println("pass")}}();run()}`, "1 2 3 -
 func run(){var s []*page;s=append(s,makePage(1));s=append(s,makePage(2),fail(),makePage(4))}
 func main(){defer func(){if recover()!=nil{println("pass")}}();run()}`, "1 2 3 -3 -2 -1 write"},
 		{"batch cancellation", `func run(c chan int){var s []*page;s=append(s,makePage(1),makePage(2),makePage(3));c<-s[2][0];<-c}
-func main(){c:=make(chan int);go run(c);if <-c==3{println("pass")}}`, "A B 1 2 3 write -3 -2 -1 -B -A"},
+func main(){c:=make(chan int);go run(c);if <-c==3{println("pass")}}`, "A B 1 2 3 -3 -2 -1 write -B -A"},
 		{"saved head panic", `type node struct{v *page;next *node}
 func run(){
 	var h *node
@@ -54,7 +70,7 @@ func run(){
 func main(){
 	defer func(){if recover()!=nil{println("pass")}}()
 	run()
-}`, "1 2 3 -2 -3 -1 write"},
+}`, "1 2 3 -3 -1 -2 write"},
 		{"chain cancellation", `type node struct{v *page;next *node}
 func run(c chan int){
 	var h *node
@@ -64,7 +80,7 @@ func run(c chan int){
 	c<-sum
 	<-c
 }
-func main(){c:=make(chan int);go run(c);if <-c==10{println("pass")}}`, "A B 1 2 3 4 5 write -5 -4 -3 -2 -1 -B -A"},
+func main(){c:=make(chan int);go run(c);if <-c==10{println("pass")}}`, "A B 1 2 3 4 5 -5 -4 -3 -2 -1 write -B -A"},
 		{"take break", `func main(){` + buildList + `
 	for len(a)>0{
 		p:=a[len(a)-1]
@@ -92,7 +108,7 @@ func main(){c:=make(chan int);go run(c);if <-c==10{println("pass")}}`, "A B 1 2 
 func main(){
 	defer func(){if recover()!=nil{println("pass")}}()
 	run()
-}`, "1 2 3 -2 -3 -1 write"},
+}`, "1 2 3 -3 -1 -2 write"},
 		{"suffix", `func main(){
 	a:=make([]*page,0,4)
 	a=append(a,makePage(1))
@@ -169,7 +185,7 @@ func main(){if run()==3{println("pass")}}`, "1 2 3 4 5 -5 -4 -3 -2 -1 write"},
 	return false}
 func main(){if run(){println("pass")}}`, "1 2 3 -3 -2 -1 write"},
 		{"worker", `func run(c chan int){` + buildList + `c<-len(a);<-c}
-func main(){c:=make(chan int);go run(c);if <-c==5{println("pass")}}`, "A B 1 2 3 4 5 write -5 -4 -3 -2 -1 -B -A"},
+func main(){c:=make(chan int);go run(c);if <-c==5{println("pass")}}`, "A B 1 2 3 4 5 -5 -4 -3 -2 -1 write -B -A"},
 		{"loop", `func main(){
 	for i:=range 2{
 		var a []*page

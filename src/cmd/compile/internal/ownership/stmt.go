@@ -88,36 +88,39 @@ func (c *checker) cleanup(pos src.XPos, exit cleanupExit) ir.Nodes {
 		if p == exit.moved {
 			continue
 		}
-		if p.Type().IsString() {
-			list = append(list, dropString(pos, p))
-			continue
-		}
-		if c.listStorage[p] != nil {
-			list = append(list, dropList(pos, p))
-			continue
-		}
-		if p.Type().IsMap() {
-			list = append(list, c.dropMap(pos, p))
-			continue
-		}
-		if record := c.growing[p]; record != nil {
-			if pointerSlice(p.Type()) {
-				elem := p.Type().Elem()
-				list = append(list, typecheck.Call(pos, typecheck.LookupRuntime("ownershipDropPointers", elem), ir.Nodes{p, ir.NewUintptr(pos, elem.Elem().Size())}, false))
-			}
-			list = append(list, dropSlice(pos, record))
-			continue
-		}
-		if bytes, ok := c.fixed[p]; ok {
-			list = append(list, dropFixedSlice(pos, p, bytes))
-			continue
-		}
-		list = append(list, dropPointer(pos, c.dropSlot(p), c.guarded[p]))
+		list = c.appendDrop(list, pos, p)
 	}
 	if !c.checkCleanup(list, exit) {
 		base.ErrorfAt(pos, 0, "ownership: inconsistent release sequence at scope exit")
 	}
 	return list
+}
+
+// Emit the same destruction sequence at last use and on scope exits.
+// For an owning slice, drain the initialized elements before retiring
+// their backing storage. Nothing may run between these two operations.
+func (c *checker) appendDrop(list ir.Nodes, pos src.XPos, p *ir.Name) ir.Nodes {
+	switch {
+	case p.Type().IsString():
+		return append(list, dropString(pos, p))
+	case c.listStorage[p] != nil:
+		return append(list, dropList(pos, p))
+	case p.Type().IsMap():
+		return append(list, c.dropMap(pos, p))
+	case c.growing[p] != nil:
+		if pointerSlice(p.Type()) {
+			elem := p.Type().Elem()
+			drain := typecheck.LookupRuntime("ownershipDropPointers", elem)
+			args := ir.Nodes{p, ir.NewUintptr(pos, elem.Elem().Size())}
+			list = append(list, typecheck.Call(pos, drain, args, false))
+		}
+		return append(list, dropSlice(pos, c.growing[p]))
+	default:
+		if bytes, ok := c.fixed[p]; ok {
+			return append(list, dropFixedSlice(pos, p, bytes))
+		}
+		return append(list, dropPointer(pos, c.dropSlot(p), c.guarded[p]))
+	}
 }
 
 // block starts a control-flow body. A plain nested scope introduces
@@ -136,7 +139,7 @@ func (c *checker) block(list ir.Nodes) ir.Nodes {
 // statement on its normal edge. Exceptional exits within it still clean
 // up the whole frame.
 func (c *checker) lastUses(list ir.Nodes) map[int][]*ir.Name {
-	if len(list) < 2 || len(c.localLife.defs) == 0 && len(c.strings) == 0 && len(c.buffers.owned) == 0 && c.listRoots == nil && len(c.frame) == 0 {
+	if len(list) < 2 || len(c.localLife.defs) == 0 && len(c.growing) == 0 && len(c.strings) == 0 && len(c.buffers.owned) == 0 && c.listRoots == nil && len(c.frame) == 0 {
 		return nil
 	}
 	var last map[*ir.Name]int
@@ -147,8 +150,9 @@ func (c *checker) lastUses(list ir.Nodes) map[int][]*ir.Name {
 			buffer := x != nil && c.buffers.owned[x] == x && x.Defn == as
 			_, grows := c.growing[x]
 			array := x != nil && stringList(x.Type()) && listDefinition(as, x) && (grows || c.listRoots[x] == x)
+			elements := x != nil && grows && pointerSlice(x.Type()) && emptyPointerSlice(as, x)
 			frame := x != nil && c.frame[x] == as && view(x.Type()) && c.promoted[x] == localSlice
-			if c.localLife.defs[x] == as || frame || buffer || array || c.strings[x] == as && c.stringRoots[x] == x {
+			if c.localLife.defs[x] == as || frame || buffer || array || elements || c.strings[x] == as && c.stringRoots[x] == x {
 				order = append(order, x)
 				if last == nil {
 					last = make(map[*ir.Name]int)
@@ -203,38 +207,30 @@ func (c *checker) lastUses(list ir.Nodes) map[int][]*ir.Name {
 // End only a local obligation. Exits inside the statement already
 // include cleanup for the entire live frame. Later exits must retain
 // the relative order of all surviving acquisitions.
-func (c *checker) retireLocal(at ir.Node, p *ir.Name, start int) ir.Node {
-	if !p.Type().IsString() && !stringList(p.Type()) && !p.Type().IsMap() {
-		return c.retireOwner(at, p)
+func (c *checker) retireLocal(out ir.Nodes, at ir.Node, p *ir.Name, start int) ir.Nodes {
+	if !p.Type().IsString() && !stringList(p.Type()) && !p.Type().IsMap() && !pointerSlice(p.Type()) {
+		return append(out, c.retireOwner(at, p))
 	}
 	i := slices.Index(c.heap, p)
 	if i < start || c.live[p] != c.depth {
 		reject(at, "release outside its declaring scope")
-		return ir.NewBlockStmt(at.Pos(), nil)
+		return out
 	}
-	var drop ir.Node
-	switch {
-	case p.Type().IsMap():
-		drop = c.dropMap(at.Pos(), p)
-	case p.Type().IsString():
-		drop = dropString(at.Pos(), p)
-	case c.listStorage[p] != nil:
-		drop = dropList(at.Pos(), p)
-	case c.growing[p] != nil:
-		drop = dropSlice(at.Pos(), c.growing[p])
-	default:
-		reject(at, "missing list storage")
-		return ir.NewBlockStmt(at.Pos(), nil)
+	if p.Type().IsSlice() && c.listStorage[p] == nil && c.growing[p] == nil {
+		reject(at, "missing slice storage")
+		return out
 	}
+	first := len(out)
+	out = c.appendDrop(out, at.Pos(), p)
 	if i != len(c.heap)-1 || p.Type().IsMap() {
 		if c.earlyDrops == nil {
 			c.earlyDrops = make(map[ir.Node]*ir.Name)
 		}
-		c.earlyDrops[drop] = p
+		c.earlyDrops[out[first]] = p
 	}
 	c.heap = slices.Delete(c.heap, i, i+1)
 	delete(c.live, p)
-	return drop
+	return out
 }
 
 func (c *checker) scope(list ir.Nodes) ir.Nodes {
@@ -330,19 +326,18 @@ func (c *checker) scope(list ir.Nodes) ir.Nodes {
 				if c.retainedSlices[p] || c.pinned[p] || c.observed[p] {
 					continue
 				}
-				if c.localLife.defs[p] != nil {
-					if c.live[p] != c.depth || c.guarded[p] || c.slotDepth[p] != 0 || c.borrowRoots[p] != nil || slices.Index(c.heap, p) < start {
-						continue
-					}
-					drop := c.retireLocal(n, p, start)
+				local := c.localLife.defs[p] != nil
+				if local && (c.live[p] != c.depth || c.guarded[p] || c.slotDepth[p] != 0 || c.borrowRoots[p] != nil || slices.Index(c.heap, p) < start) {
+					continue
+				}
+				first := len(expanded)
+				expanded = c.retireLocal(expanded, n, p, start)
+				if local && first < len(expanded) {
 					if c.localLife.drops == nil {
 						c.localLife.drops = make(map[ir.Node]*ir.Name)
 					}
-					c.localLife.drops[drop] = p
-					expanded = append(expanded, drop)
-					continue
+					c.localLife.drops[expanded[first]] = p
 				}
-				expanded = append(expanded, c.retireLocal(n, p, start))
 			}
 			startList = i + 1
 		}

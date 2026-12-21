@@ -319,7 +319,7 @@ func verifyHeaderSlices(fn *ir.Func, storage map[*ir.Name]*ir.Name, takes pointe
 				return "invalid element release"
 			}
 			s, _ := args[0].(*ir.Name)
-			if s == nil || !pointerSlice(s.Type()) || !live.pop(s) || bound(args[1], -1) != s.Type().Elem().Elem().Size() || len(node.Init()) != 0 ||
+			if s == nil || !pointerSlice(s.Type()) || !elementRelease(node, s) || !live.release(order, s, early[node]) ||
 				next == nil || sliceRelease(next) != storage[s] {
 				return "invalid element release"
 			}

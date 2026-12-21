@@ -1186,6 +1186,8 @@ An [indexed swap](pointerswap.go) such as `s[0], s[len(s)-1] = s[len(s)-1], s[0]
 
 A [private pointer slice](pointerslice.go) can start empty or with one owner per element. Empty forms include a zero declaration, nil and a constant-capacity make with length zero that fits on the stack. Each initialized slot owns a non-nil pointer to a positive-size, pointer-free object. Append a local owner, a channel result bound to a local, a call to a checked factory, `new(T)` or the address of a small record or array literal.
 
+The [drop emitter](stmt.go) uses the same sequence at a proved last use and on a scope exit. First release the remaining elements in reverse order, then immediately release the backing record. A displaced or transferred element no longer belongs to that prefix. The [control-flow audit](pointersliceaudit.go) requires the two operations to be adjacent with a single incoming edge to the backing release. It checks element loans against the actual retirement and requires an explicit last-use decision to release an older slice below a newer acquisition.
+
 ```go
 list := make([]*point, 0, 16)
 list = append(list, &point{x: 1})
