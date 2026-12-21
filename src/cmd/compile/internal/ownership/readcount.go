@@ -35,19 +35,19 @@ func tupleCount(rhs ir.Nodes) (*ir.Name, bool) {
 
 // Keep the count, its error and its input together until the error ABI
 // is lowered. Only a checked call can introduce an origin.
-func assignedCount(stmt ir.Node, x *ir.Name) (buf ir.Node, nonnegative, strict bool) {
+func assignedCount(stmt ir.Node, x *ir.Name) (ir.Node, ir.OwnershipLength) {
 	if arg, fact := lengthAssignment(stmt, x, typecheck.Target); fact != nil {
-		return arg, fact.Nonnegative, fact.Strict
+		return arg, *fact
 	}
 	as, ok := stmt.(*ir.AssignListStmt)
 	if !ok || as.Op() != ir.OAS2 || len(as.Lhs) != 2 || as.Lhs[0] != x || as.Lhs[1] == x {
-		return nil, false, false
+		return nil, ir.OwnershipLength{}
 	}
 	p, all := tupleCount(as.Rhs)
 	if p == nil {
-		return nil, false, false
+		return nil, ir.OwnershipLength{}
 	}
-	return p, all, false
+	return p, ir.OwnershipLength{Nonnegative: all}
 }
 
 type countSites struct {
@@ -146,7 +146,7 @@ func countOperand(n ir.Node) (x *ir.Name, goal valueGoal) {
 }
 
 func countOrigin(n ir.Node, x *ir.Name) *ir.Name {
-	arg, _, _ := assignedCount(n, x)
+	arg, _ := assignedCount(n, x)
 	buf, _ := arg.(*ir.Name)
 	return buf
 }
@@ -215,18 +215,18 @@ func cursorStep(stmt ir.Node, x *ir.Name) *ir.Name {
 func (g *valueGoal) countSource(n ir.Node, x *ir.Name) (*ir.Name, bool) {
 	// Recognize a call tuple before considering the temporary holding
 	// its second or subsequent result as a local copy.
-	input, all, strict := assignedCount(n, x)
+	input, fact := assignedCount(n, x)
 	if input == nil {
 		if g.floor == nil {
 			if v := assignmentValue(n, x); v != nil && integerLiteral(v, 0) {
-				return nil, !g.strict
+				return nil, !g.strict && !g.progress
 			}
 		}
 		name := copiedName(n, x)
 		return name, name != nil
 	}
 	// Only copies and monotone advances preserve a lower endpoint.
-	if g.floor != nil || !all && g.nonnegative || !strict && g.strict {
+	if g.floor != nil || !g.satisfiedBy(fact) {
 		return nil, false
 	}
 	if g.offset == nil {
@@ -234,6 +234,9 @@ func (g *valueGoal) countSource(n ir.Node, x *ir.Name) (*ir.Name, bool) {
 	}
 	s, ok := input.(*ir.SliceExpr)
 	if !ok || s.Op() != ir.OSLICE && s.Op() != ir.OSLICESTR || len(s.Init()) != 0 || s.X != g.header || s.High != nil || s.Max != nil {
+		return nil, false
+	}
+	if g.progress && !s.Bounded() {
 		return nil, false
 	}
 	if s.Low == g.offset {

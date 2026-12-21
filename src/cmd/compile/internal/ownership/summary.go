@@ -268,12 +268,15 @@ func WriteSummary(w *bytes.Buffer, fn *ir.Func) {
 	if b := fact.Length; b != nil && !fact.Unwinds && !fact.ErrorResult && !fact.AppendWriter && fact.Result == 0 && lengthSignature(fn.Type(), b) {
 		w.WriteString(lengthMagic)
 		data := binary.AppendUvarint(header[:0], uint64(b.Param+1))
-		component := uint64(b.Result) << 2
+		component := uint64(b.Result) << 3
 		if b.Nonnegative {
 			component |= 1
 		}
 		if b.Strict {
 			component |= 2
+		}
+		if b.Progress {
+			component |= 4
 		}
 		w.Write(binary.AppendUvarint(data, component))
 	}
@@ -600,10 +603,18 @@ func readSummary(r *strings.Reader, arity int) (*ir.OwnershipSummary, error) {
 			return nil, errors.New("invalid length parameter")
 		}
 		component, ok := summaryUint(r)
-		if !ok || component>>2 > uint64(^uint(0)>>1) {
+		if !ok || component>>3 > uint64(^uint(0)>>1) {
 			return nil, errors.New("invalid length result")
 		}
-		length = &ir.OwnershipLength{Param: int(n) - 1, Result: int(component >> 2), Nonnegative: component&1 != 0, Strict: component&2 != 0}
+		length = &ir.OwnershipLength{
+			Param: int(n) - 1, Result: int(component >> 3),
+			Nonnegative: component&1 != 0,
+			Strict:      component&2 != 0,
+			Progress:    component&4 != 0,
+		}
+		if length.Progress && !length.Nonnegative {
+			return nil, errors.New("invalid length progress bound")
+		}
 		if _, err := io.ReadFull(r, magic[:]); err != nil {
 			return nil, err
 		}

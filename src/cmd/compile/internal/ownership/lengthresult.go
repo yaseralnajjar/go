@@ -107,6 +107,7 @@ type lengthLimitProof struct {
 	input, snapshot *ir.Name
 	stable          bool
 	minimum         map[*flowPoint]int64
+	nonempty        map[*flowPoint]bool
 }
 
 // The original index still needs its own bounds proof. On the normal
@@ -143,16 +144,20 @@ func (r *reachingValues) inputLengths(p *ir.Name) map[*flowPoint]int64 {
 }
 
 func (g valueGoal) accepts(input ir.Node, b *ir.OwnershipLength) bool {
-	return b != nil && g.limit.stable && input == g.limit.input && (!g.strict || b.Strict) && (!g.nonnegative || b.Nonnegative)
+	return b != nil && g.limit.stable && input == g.limit.input && g.satisfiedBy(*b)
+}
+
+func (g valueGoal) satisfiedBy(b ir.OwnershipLength) bool {
+	return (!g.strict || b.Strict) && (!g.nonnegative || b.Nonnegative) && (!g.progress || b.Progress)
 }
 
 func (g valueGoal) lengthSource(n ir.Node, x *ir.Name, at *flowPoint) (*ir.Name, bool) {
 	b := g.limit
 	if r, ok := n.(*ir.RangeStmt); ok {
-		return nil, b.stable && r.Key == x && r.Value != x && (r.X == b.input || currentLength(r.X, b.input))
+		return nil, !g.progress && b.stable && r.Key == x && r.Value != x && (r.X == b.input || currentLength(r.X, b.input))
 	}
 	if as, ok := n.(*ir.AssignStmt); ok && as.Y == nil && as.Op() == ir.OAS {
-		return nil, !g.strict || b.minimum[at] > 0
+		return nil, (!g.strict || b.minimum[at] > 0) && (!g.progress || !b.nonempty[at])
 	}
 	if input, fact := lengthAssignment(n, x, b.pkg); fact != nil {
 		return nil, g.accepts(input, fact)
@@ -170,7 +175,7 @@ func (g valueGoal) lengthOperand(v ir.Node, at *flowPoint) (*ir.Name, bool) {
 	minLen := b.minimum[at]
 	if ir.IsConst(v, constant.Int) {
 		n := ir.Int64Val(v)
-		return nil, (!g.nonnegative || n >= 0) && (n < minLen || !g.strict && n == minLen)
+		return nil, (!g.progress || n > 0 || !b.nonempty[at]) && (!g.nonnegative || n >= 0) && (n < minLen || !g.strict && n == minLen)
 	}
 	if call, ok := v.(*ir.CallExpr); ok {
 		return nil, g.accepts(lengthArgument(call, b.pkg, 0))
@@ -181,7 +186,7 @@ func (g valueGoal) lengthOperand(v ir.Node, at *flowPoint) (*ir.Name, bool) {
 	// Subtraction cannot overflow. Both operands lie in [0, MaxInt].
 	if sub, ok := v.(*ir.BinaryExpr); ok && sub.Op() == ir.OSUB && len(sub.Y.Init()) == 0 {
 		if k := bound(sub.Y, -1); k >= 0 {
-			if g.strict && k == 0 || g.nonnegative && k > minLen {
+			if g.strict && k == 0 || g.nonnegative && k > minLen || g.progress && k > 0 && k >= minLen {
 				return nil, false
 			}
 		} else if sub.Y.Op() != ir.OLEN || g.strict || g.nonnegative {
@@ -302,6 +307,10 @@ func inferLengthResult(pkg *ir.Package, fn *ir.Func) {
 				Param: i, Result: j,
 				Strict:      graph.provesResult(returns, j, valueGoal{limit: proof, strict: true}),
 				Nonnegative: graph.provesResult(returns, j, valueGoal{limit: proof, nonnegative: true}),
+			}
+			if fact.Length.Nonnegative {
+				proof.nonempty = graph.nonemptyPaths(proof)
+				fact.Length.Progress = graph.provesResult(returns, j, valueGoal{limit: proof, nonnegative: true, progress: true})
 			}
 			saveSummary(pkg, fn, fact)
 			return

@@ -83,14 +83,17 @@ func (values *valueFlow) analyze(fn *ir.Func) {
 }
 
 func (values *valueFlow) graph(fn *ir.Func, events map[ir.Node]*flowPoint) *reachingValues {
+	// Preserve both edges of a final conditional, including fallthrough.
+	return values.region(fn, fn.Body, events, new(flowPoint), flowTargets{})
+}
+
+func (values *valueFlow) region(fn *ir.Func, body ir.Nodes, events map[ir.Node]*flowPoint, end *flowPoint, targets flowTargets) *reachingValues {
 	g := newForwardGraph()
 	f := g.forward
 	f.events = events
 	values.blocked = make(map[*ir.Name]bool)
 	f.values = values
-	// Preserve both edges of a final conditional, including the
-	// fallthrough that leaves the function without an explicit return.
-	entry := g.list(fn.Body, new(flowPoint), flowTargets{})
+	entry := g.list(body, end, targets)
 	if !g.valid || entry == nil {
 		return nil
 	}
@@ -199,6 +202,7 @@ type valueGoal struct {
 	offset      *ir.Name // count measured on header[offset:]
 	nonnegative bool
 	strict      bool
+	progress    bool
 	target      *ir.Name
 	limit       *lengthLimitProof
 }
@@ -290,7 +294,7 @@ func (r *reachingValues) solve() {
 		}
 		for _, prev := range p.pred {
 			goal := q.goal
-			if goal.nonnegative && r.flow.nonnegativeEdge(prev, p, x) {
+			if goal.nonnegative && !goal.progress && r.flow.nonnegativeEdge(prev, p, x) {
 				goal.nonnegative = false
 			}
 			stmt := r.flow.stmt[prev]

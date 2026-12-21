@@ -23,7 +23,7 @@ func LoopProgress(fn *ir.Func, loop *ir.ForStmt) bool {
 		return true
 	}
 	lo, _, _ = c.parameterBisection(loop)
-	return lo != nil || boundedReadLoop(fn, loop) || c.forwardProgress(loop) || scheduledLoop(loop)
+	return lo != nil || boundedCursorLoop(fn, loop) || boundedReadLoop(fn, loop) || c.forwardProgress(loop) || scheduledLoop(loop)
 }
 
 // Every backedge must consume a nonempty prefix of the same

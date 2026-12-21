@@ -4,6 +4,10 @@
 
 ## Dependency compatibility
 
+At `d168db8e`, the v157 dependency comparison reproduced the [v156 report](testdata/compat/linux-amd64-v156-results.json) byte for byte. The ordinary builds of all 185 executables matched Go 1.27.5. The checked builds ran 184 examples and rejected `uuid.MustParse`.
+
+On the same revision, `numstat` read 2,515 records from `git diff --numstat go1.27.5 d168db8e`. It reported 1,364,440 insertions and 365 deletions. Repeating this input 64 times through `streamwc` gave 160,960 lines, 482,880 words and 12,157,888 bytes. With 30 copies encoded as CSV and a header, `csvstat` reported 75,451 rows of three fields each. The stock, optimized ownership and debug ownership builds matched the independent results on Linux/amd64. These comparisons cover output only.
+
 At `00a7fe29`, the [v156 dependency run](testdata/compat/linux-amd64-v156-results.json) matched stock Go 1.27.5 byte for byte for all 185 ordinary executables. Ownership mode ran 184 examples. All previously accepted examples still passed. The new example exercises the original `bufio.ScanLines` on CRLF and incomplete input. General `bufio.Scanner` use and the `uuid.MustParse` dependency graph remain unsupported.
 
 On the same revision, [numstat](testdata/numstat/main.go) read 2,512 records from `git diff --numstat go1.27.5 00a7fe29`. It reported 1,362,196 insertions, 365 deletions and no binary files. [streamwc](testdata/streamwc/main.go) read 64 repetitions of this stream through a worker channel and agreed with `LC_ALL=C wc -l -w -c` on 160,768 lines, 482,304 words and 12,144,512 bytes. [csvstat](testdata/csvstat/main.go) read a quoted CSV header and 30 repetitions of the records, reporting 75,361 rows and three columns. The stock, optimized ownership and unoptimized ownership builds agreed in all three runs.

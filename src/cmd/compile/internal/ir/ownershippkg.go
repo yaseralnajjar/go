@@ -228,6 +228,7 @@ type OwnershipLength struct {
 	Param, Result int
 	Strict        bool // result < len(input), otherwise result <= len(input)
 	Nonnegative   bool
+	Progress      bool // positive on every normal return for a nonempty input
 }
 
 // OwnershipSummary describes a direct call. Result identifies the storage
