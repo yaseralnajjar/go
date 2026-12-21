@@ -76,3 +76,24 @@ func main(){m:=make(map[*int]int);n:=make(map[*int]int);leaf.Run(m,n,true);print
 		})
 	}
 }
+
+// The only direct use of p after initialization is the call to Save.
+// Its address remains a live identity until the younger map is cleared.
+func TestRetainedKeyLastUse(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", `package leaf
+func Fresh()*int{return new(int)}
+func Save(m map[*int]int,p *int){m[p]=*p}
+`)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func main(){
+ p:=leaf.Fresh()
+ *p=17
+ m:=make(map[*int]int)
+ leaf.Save(m,p)
+ q:=leaf.Fresh()
+ if len(m)==1 && m[q]==0{println("ok")}
+}`)
+	checkProfiles(t, dir, "ok\n")
+}

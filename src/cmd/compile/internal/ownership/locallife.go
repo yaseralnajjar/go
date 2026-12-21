@@ -4,7 +4,10 @@
 
 package ownership
 
-import "cmd/compile/internal/ir"
+import (
+	"cmd/compile/internal/ir"
+	"cmd/compile/internal/types"
+)
 
 // localLifetimes identifies local allocations whose responsibility never
 // leaves the declaring binding. A copy can extend the lifetime only when
@@ -111,7 +114,18 @@ func (life localLifetimes) localUse(x *ir.Name, parent ir.Node) bool {
 		dst, _ := n.X.(*ir.Name)
 		return n.Y == x && dst != nil && dst.Defn == n && life.roots[dst] == life.roots[x]
 	case *ir.CallExpr:
-		return !n.GoDefer && frameBorrowArg(n, x) && scalarResults(n.Fun.Type())
+		if n.GoDefer || !frameBorrowArg(n, x) || !scalarResults(n.Fun.Type()) {
+			return false
+		}
+		// An identity table can retain the address beyond this call.
+		// The interprocedural key proof runs after drop planning. Keep
+		// compatible owners in its ordered cleanup stack until then.
+		for _, arg := range n.Args {
+			if t := arg.Type(); t != nil && identityMap(t) && types.Identical(t.Key(), x.Type()) {
+				return false
+			}
+		}
+		return true
 	}
 	return allowedFrameUse(x, parent, nil)
 }
