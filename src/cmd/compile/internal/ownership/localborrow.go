@@ -249,7 +249,8 @@ func localBorrows(fn *ir.Func, joined map[*ir.Name]*joinedLoan) map[*ir.Name]ir.
 				}
 			}
 		case *ir.Name:
-			if b, ok := borrows[n]; ok && b.Slots == nil && !localBorrowUse(n, b.Def, parent, grand) {
+			if b, ok := borrows[n]; ok && b.Slots == nil &&
+				!localBorrowUse(n, b.Def, parent, grand) && !deferredStackArgument(n, parent, grand) {
 				at := parent
 				if at == nil {
 					at = n
@@ -291,6 +292,21 @@ func localBorrows(fn *ir.Func, joined map[*ir.Name]*joinedLoan) map[*ir.Name]ir.
 		}
 	}
 	return borrows
+}
+
+// A fixed local address remains valid through calls made on this
+// frame's exit. Only a direct argument may outlive its lexical scope.
+// deferCall checks the target, registration and overlapping arguments.
+// The post-escape audit still requires the original stack binding.
+func deferredStackArgument(p, parent, grand ir.Node) bool {
+	d, ok := grand.(*ir.GoDeferStmt)
+	if !ok || d.Op() != ir.ODEFER || d.DeferAt != nil || d.Call != parent {
+		return false
+	}
+	call, ok := parent.(*ir.CallExpr)
+	return ok && call.Op() == ir.OCALLFUNC && len(call.Init()) == 0 &&
+		call.DeferAt == nil && call.RType == nil && len(call.KeepAlive) == 0 &&
+		slices.Contains(call.Args, p) && relaySource(call) == nil
 }
 
 func localBorrowUse(p *ir.Name, def *ir.AssignStmt, parent, grand ir.Node) bool {

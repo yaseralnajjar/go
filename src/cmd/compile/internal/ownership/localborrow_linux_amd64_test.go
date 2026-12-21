@@ -39,3 +39,26 @@ func TestLocalScalarBorrowPlacement(t *testing.T) {
 		checkOwnershipMappingTrace(t, app, "write")
 	}
 }
+
+func TestDeferredStackBorrowRelease(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", relayLibrary)
+	write(t, dir, "main.go", `package main
+
+import "example.org/check/leaf"
+
+func inc(p *int) { *p++ }
+func main() {
+	page := leaf.New(4)
+	x := 1
+	p := &x
+	defer func() {
+		if recover() != nil && *p == 8 && page[0] == 4 { println("pass") }
+	}()
+	defer inc(p)
+	x = 7
+	panic(1)
+}`)
+	compareOutputs(t, dir, "pass\n")
+	checkUnwindTrace(t, dir, "1 write -1")
+}

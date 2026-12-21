@@ -153,7 +153,26 @@ func (c *checker) deferCall(n *ir.GoDeferStmt) ir.Node {
 	return typecheck.Stmt(ir.NewBlockStmt(n.Pos(), init))
 }
 
+// A negative index denotes a lifted capture, read when the defer runs.
+// Explicit arguments are saved at registration.
 func (c *checker) pinDeferred(i int, arg ir.Node, l loan) {
+	if i < 0 && arg.Op() == ir.ONAME {
+		// A fixed local borrow has the same stack address on every
+		// exit. The deferred call reads the contents at that address.
+		v := arg.(*ir.Name)
+		if pointer(v.Type()) && c.localBorrows[v].Root == l.root {
+			return
+		}
+		if l.root != v || c.live[v] != 1 {
+			reject(arg, "deferred capture requires a function-local owner")
+			return
+		}
+		if c.observed == nil {
+			c.observed = make(map[*ir.Name]bool)
+		}
+		c.observed[v] = true
+		return
+	}
 	if t := l.root.Type(); !pointer(t) && !view(t) && !pointerSlice(t) {
 		return // the captured address keeps the local stack slot live
 	}

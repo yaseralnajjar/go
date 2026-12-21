@@ -485,7 +485,24 @@ func count(n int) int {
 
 The compiler checks the index when it evaluates `&hits[i]`. Copying `p` preserves the selected address. Unless it can prove which element was selected, the checker assumes that a simultaneous access to any element could overlap. A call may read through both names. A call that writes through one argument needs disjoint storage for the other.
 
-The [local borrow check](localborrow.go) records the immediate source and the original byte range for every copy. After escape analysis it verifies each link against the saved declaration and checks that the root stays on the stack. Both pointers need fixed bindings in the same function. A conversion between pointer names must leave the element type unchanged. Returning the pointer, sending it to a worker or capturing it in a closure needs a longer lifetime than this check establishes.
+The [local borrow check](localborrow.go) records the immediate source and the original byte range for every copy. After escape analysis it verifies each link against the saved declaration and checks that the root stays on the stack. Both pointers need fixed bindings in the same function. A conversion between pointer names must leave the element type unchanged. Returning the pointer, sending it to a worker or capturing it in a stored closure falls outside this proof.
+
+### Borrowing a local address until a deferred call
+
+A [checked defer](defer.go) runs before the current frame disappears. It can use a fixed local pointer directly, including a copy or a checked field or element address. In the following function, the deferred call receives the pointer and the number 2. It reads 7 through the pointer when it runs.
+
+```go
+func report(p *int, before int) { println(before, *p) }
+
+func run() {
+	x := 2
+	p := &x
+	defer report(p, *p)
+	x = 7
+}
+```
+
+A deferred literal or recovery handler can also read the pointee through a fixed capture. Its pointer is loaded at exit. The [stack check](localborrow.go) verifies that the pointer still has its original binding and the storage stays in this frame. Every deferred call must satisfy the same argument overlap checks as an immediate call. Pointers selected by reassignment, repeated registrations in loops and transfers to workers need separate lifetime proofs. [Execution and rejection tests](localborrow_test.go) · [Stack placement and release traces](localborrow_linux_amd64_test.go)
 
 ### Selecting a field through a local pointer
 

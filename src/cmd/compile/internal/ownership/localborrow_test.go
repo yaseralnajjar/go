@@ -24,6 +24,7 @@ func Update(p,q *int)int{*p+=*q;return *p}
 const scalarBorrows = `package main
 import "example.org/check/leaf"
 func snapshot(n *int, v int){*n=v}
+func observe()(n int){x:=1;p:=&x;defer func(){n=*p}();defer leaf.Add(p,2);x=3;return}
 func delayed()(n int){x:=7;p:=&x;defer snapshot(&n,*p);*p=8;return x}
 func branch(n int)int{
 	x:=n
@@ -43,7 +44,7 @@ func run()bool{
 	x++
 	if *q!=21{return false}
 	{ x:=3;q:=&x;*q+=2;if x!=5{return false} }
-	return *p==21 && branch(2)==3 && branch(-1)==0 && delayed()==7
+	return *p==21 && branch(2)==3 && branch(-1)==0 && delayed()==7 && observe()==5
 }
 func main(){if run(){println("pass")}}`
 
@@ -73,6 +74,89 @@ func main(){
 	compareOutputs(t, dir, "pass\n")
 }
 
+func TestDeferredStackBorrow(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", scalarAccess)
+	write(t, dir, "main.go", `package main
+
+import "example.org/check/leaf"
+
+func report(p *int, before int) { println(before, *p) }
+
+func scalar() {
+	x := 2
+	p := &x
+	defer report(p, *p)
+	defer leaf.Add(p, 3)
+	x = 7
+}
+
+func branch(active bool) {
+	if active {
+		x := 1
+		p := &x
+		defer report(p, *p)
+		*p = 4
+	}
+	println("done")
+}
+
+func element(i int) {
+	a := [2]int{5, 4}
+	if i >= 0 && i < len(a) {
+		p := &a[i]
+		defer report(p, *p)
+		*p += 10
+	}
+	a[0]++
+}
+
+func partial(stop bool) {
+	var r struct{ a [2]int }
+	p := &r.a[1]
+	q := p
+	defer func() {
+		if recover() != nil { println("recover", *q) }
+	}()
+	defer func(){ println("last", *p) }()
+	defer leaf.Add(q, 1)
+	r.a[1] = 8
+	if stop { panic(1) }
+}
+func main() {
+	scalar()
+	branch(false)
+	branch(true)
+	element(0)
+	element(1)
+	element(2)
+	partial(false)
+	partial(true)
+}`)
+	checkProfiles(t, dir, "2 10\ndone\ndone\n1 4\n5 16\n4 14\nlast 9\nlast 9\nrecover 9\n")
+}
+
+func TestDeferredStackBorrowWorker(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func show(p *int) { println(*p) }
+func work(done chan int) {
+	defer close(done)
+	x := 2
+	p := &x
+	defer show(p)
+	done <- 1
+	*p = 4
+}
+func main() {
+	done := make(chan int)
+	go work(done)
+	<-done
+	<-done
+}`)
+	checkProfiles(t, dir, "4\n")
+}
+
 func TestLocalScalarBorrowPositions(t *testing.T) {
 	dir := setup(t)
 	const prefix = `package main
@@ -84,7 +168,7 @@ func main(){
 `
 	for _, tc := range []struct{ stmt, want string }{
 		{"\tuse(relay(&x), *p)", "main.go:7:17: ownership: sibling computation"},
-		{"\tdefer use(p, 0)", "main.go:7:11: ownership: local pointer borrow"},
+		{"\tdefer relay(p)", "main.go:7:13: ownership: local pointer borrow"},
 	} {
 		write(t, dir, "main.go", prefix+tc.stmt+"\n}")
 		if out, err := build(t, dir, "-ownership"); err == nil || !strings.Contains(out, tc.want) {
@@ -206,7 +290,10 @@ type Ref *int
 		{"address of dereference", "func main(){x:=1;p:=&x;defer read(&*p)}", use},
 		{"conversion", "func main(){x:=1;p:=&x;_=*Ref(p)}", use},
 		{"relay", "func main(){x:=1;p:=&x;_=*keep(p)}", use},
-		{"defer", "func main(){x:=1;p:=&x;defer read(p)}", use},
+		{"deferred relay", "func main(){x:=1;p:=&x;defer keep(p)}", use},
+		{"deferred overlap", "func main(){x:=1;p:=&x;defer write(p,&x)}", "overlapping exclusive borrows"},
+		{"deferred capture overlap", "func main(){x:=1;p:=&x;defer func(){if recover()!=nil{x++;println(*p)}}();panic(1)}", "overlapping exclusive borrows"},
+		{"loop defer", "func main(){for i:=range 3{x:=i;p:=&x;defer read(p)}}", "deferred call in a loop requires scalar arguments"},
 		{"goroutine", "func main(){x:=1;p:=&x;go read(p)}", use},
 		{"send", "func main(){x:=1;p:=&x;c:=make(chan *int,1);c<-p}", use},
 		{"compare", "func main(){x:=1;p:=&x;if p==nil{return}}", use},
@@ -246,6 +333,11 @@ func F(n int)int{
  p:=&x
  return leaf.Read(p)
 }
+func Deferred(n int){
+ x:=n
+ p:=&x
+ defer leaf.Read(p)
+}
 func Copy(n int)int{
  x:=n
  p:=&x
@@ -276,7 +368,7 @@ func G(n int)int{
 		flags := append([]string{}, args...)
 		flags = append(flags, mode...)
 		out, err := run(goTool, append(flags, "-o", "bad.a", "use.go")...)
-		if err == nil || strings.Count(out, "local pointer borrow requires a fixed stack slot") != 6 || strings.Contains(out, "internal compiler error") {
+		if err == nil || strings.Count(out, "local pointer borrow requires a fixed stack slot") != 7 || strings.Contains(out, "internal compiler error") {
 			t.Fatalf("heap-placed scalar: %v\n%s", err, out)
 		}
 		if _, err := os.Stat(filepath.Join(dir, "bad.a")); !os.IsNotExist(err) {
