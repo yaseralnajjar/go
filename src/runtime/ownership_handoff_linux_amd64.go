@@ -738,7 +738,7 @@ func ownershipSchedule() {
 			ownershipFlushStacks(&ownershipIdleStacks.run, false)
 		}
 		own := &h.main
-		var parallel uint
+		var first, parallel uint
 		if gp != &ownershipMainG {
 			worker := ownershipWorkerAt(gp.goid - 1)
 			if gp.goid == 0 || gp.goid > launched || gp != &worker.g {
@@ -761,9 +761,12 @@ func ownershipSchedule() {
 				// Publish the batch mode before the first job. No thread
 				// may change it while a helper is running.
 				ownershipBatchActive = true
+				// Keep the same helper interval for submission and
+				// acknowledgment, even if the system call finishes meanwhile.
 				limit := uint(ownershipHelpers)
 				if ownershipFileState == ownershipFileActive {
-					limit = ownershipFileThread
+					first = ownershipFileThread + 1
+					limit = ownershipHelpers - (ownershipFileThread + 1)
 				}
 				for parallel < limit {
 					next := ownershipNext()
@@ -772,7 +775,7 @@ func ownershipSchedule() {
 					}
 					pending[parallel] = next
 					tail++
-					if !ownershipTryParallel(gp, next, launched, parallel) {
+					if !ownershipTryParallel(gp, next, launched, first+parallel) {
 						break
 					}
 					parallel++
@@ -792,7 +795,8 @@ func ownershipSchedule() {
 			}
 			for i := uint(0); i < parallel; i++ {
 				next := pending[i%ownershipBatchSize]
-				if ownershipWaitThread(&ownershipAux[i%ownershipHelpers], uint32(next.goid)) != 0 {
+				t := &ownershipAux[(first+i)%ownershipHelpers]
+				if t.file || ownershipWaitThread(t, uint32(next.goid)) != 0 {
 					ownershipFatal()
 				}
 				status := atomic.Load(ownershipStatus(next))

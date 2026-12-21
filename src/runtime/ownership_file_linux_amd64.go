@@ -141,9 +141,11 @@ func ownershipFileResult(n, limit int, table string) (int, string, string) {
 	return -1, *(*string)(unsafe.Pointer(&text)), *(*string)(unsafe.Pointer(&tag))
 }
 
-const ownershipFileThread = ownershipHelpers - 1
+// Use the first compute slot. If even one helper has started, a
+// subsequent descriptor operation never needs another thread.
+const ownershipFileThread = 0
 
-// The last helper is unavailable to compute batches while it owns
+// The first helper is unavailable to compute batches while it owns
 // main. Check for completion between dispatches. When idle, sleep
 // until the helper acknowledges or the next worker timer is due.
 //
@@ -152,6 +154,9 @@ const ownershipFileThread = ownershipHelpers - 1
 //go:nowritebarrierrec
 func ownershipFileReady(idle bool) bool {
 	t := &ownershipAux[ownershipFileThread]
+	if !t.file {
+		ownershipFatal()
+	}
 	const job uint32 = 1
 	for {
 		word := atomic.Load(&t.job)

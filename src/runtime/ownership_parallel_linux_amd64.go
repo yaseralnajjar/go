@@ -30,6 +30,10 @@ type ownershipThread struct {
 	job    uint32 // idle, worker ID or stop, plus the peer's wait bit
 	stack  [ownershipSystemStack / 8]uint64
 	file   bool // protected by the job handoff
+	// Only the scheduler touches the retry counters, and only
+	// before a successful clone. The helper lives until shutdown.
+	backoff uint8
+	skip    uint8
 }
 
 var ownershipAux [ownershipHelpers]ownershipThread
@@ -96,12 +100,22 @@ func ownershipSubmit(index uint, id uint32, file bool) bool {
 		ownershipSignalThread(t, 0, id)
 		return true
 	}
+	// A required file job cannot run on the scheduler M. Always try
+	// to start it, even if recent compute requests could not start.
+	// For optional work, retry one transient failure immediately,
+	// then skip 1, 3, 7, ... opportunities, up to 255 per slot.
+	if !file && t.skip != 0 {
+		t.skip--
+		return false
+	}
 	// No other thread can observe this slot until clone succeeds.
 	atomic.Store(&t.job, id)
 	if ownershipFork(index) {
 		return true
 	}
 	atomic.Store(&t.job, 0)
+	t.skip = t.backoff
+	t.backoff = t.backoff<<1 | 1
 	return false
 }
 

@@ -303,6 +303,12 @@ func main(){
 				helperJobs += jobs
 			}
 			failed := strings.Count(parent, "EAGAIN")
+			// Even permanent failure must cause only logarithmically many
+			// attempts during these batches. A transient failure must still
+			// allow the whole pool to start on the next dispatch.
+			if failed > 9 {
+				t.Fatalf("%d failed starts for %d jobs", failed, workers)
+			}
 			want := 4
 			switch tc.inject {
 			case "1+":

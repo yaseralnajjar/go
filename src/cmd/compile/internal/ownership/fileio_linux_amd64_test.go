@@ -363,35 +363,47 @@ func main(){
 		if out, err := build(t, dir, flags...); err != nil {
 			t.Fatalf("%v: %v %s", flags, err, out)
 		}
-		func() {
-			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
-			defer cancel()
-			cmd := testenv.CommandContext(t, ctx, filepath.Join(dir, "app"))
-			in, err := cmd.StdinPipe()
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer in.Close()
-			log, err := cmd.StderrPipe()
-			if err != nil {
-				t.Fatal(err)
-			}
-			var out bytes.Buffer
-			cmd.Stdout = &out
-			if err := cmd.Start(); err != nil {
-				t.Fatal(err)
-			}
-			var first [6]byte
-			_, readErr := io.ReadFull(log, first[:])
-			_, writeErr := in.Write([]byte{41})
-			in.Close()
-			tail, tailErr := io.ReadAll(log)
-			err = cmd.Wait()
-			if readErr != nil || writeErr != nil || tailErr != nil || err != nil || string(first[:]) != "ready\n" || string(tail) != "done\n" || out.String() != "*" {
-				t.Fatalf("%v: ready %q stdin %v stderr %q stdout %q read %v/%v wait %v", flags, first, writeErr, tail, out.Bytes(), readErr, tailErr, err)
-			}
-		}()
+		out, tail := inputAfter(t, "ready\n", 41, filepath.Join(dir, "app"))
+		if out != "*" || tail != "done\n" {
+			t.Fatalf("%v: stdout %q stderr %q", flags, out, tail)
+		}
 	}
+}
+
+// Keep stdin open but empty until the workers report progress. A
+// scheduler blocked in read on its only M cannot reach the marker.
+func inputAfter(t *testing.T, marker string, input byte, program string, args ...string) (stdout, stderr string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	cmd := testenv.CommandContext(t, ctx, program, args...)
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer in.Close()
+	log, err := cmd.StderrPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	// A tracer may exit before the traced process drops its pipe.
+	stop := context.AfterFunc(ctx, func() { in.Close(); log.Close() })
+	defer stop()
+	first := make([]byte, len(marker))
+	_, readErr := io.ReadFull(log, first)
+	_, writeErr := in.Write([]byte{input})
+	in.Close()
+	tail, tailErr := io.ReadAll(log)
+	err = cmd.Wait()
+	if readErr != nil || writeErr != nil || tailErr != nil || err != nil || string(first) != marker {
+		t.Fatalf("%v: marker %q want %q stdin %v stderr %q stdout %q read %v/%v wait %v", cmd.Args, first, marker, writeErr, tail, out.Bytes(), readErr, tailErr, err)
+	}
+	return out.String(), string(tail)
 }
 
 // A runnable worker cannot be drained before a blocking system call.
@@ -572,4 +584,111 @@ func main(){
  }
 }`)
 	checkProfiles(t, dir, "4 false\n11 true\n23 false\n24 false\n110 true\n")
+}
+
+// A read while a worker polls requires a helper. If only one helper
+// could be created for computation, it must be reused. Even after two
+// failed optional starts the required read must try immediately.
+func TestComputeHelperReuse(t *testing.T) {
+	requireWorkerTrace(t)
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "syscall"
+func work(c chan int,n int) {
+ for i:=range 1<<20 {n+=i}
+ c<-n
+}
+func poll(c chan int) {
+ for {select{case <-c:return;default:}}
+}
+func main(){
+ c:=make(chan int)
+ for i:=range 4 {go work(c,i)}
+ stop:=make(chan int)
+ go poll(stop)
+ total:=0
+ for range 4{n:=<-c;total+=n}
+ if total!=2*(1<<20)*(1<<20-1)+6{return}
+ b:=make([]byte,1)
+ n,err:=syscall.Read(0,b)
+ if n==1 && err==nil && b[0]==42{println("ok")}
+ stop<-1
+}`)
+	if out, err := build(t, dir, "-ownership"); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	for _, tc := range []struct {
+		name, fail string
+		failures   int
+	}{
+		{"reuse", "2+", 1},
+		{"retry", "1..2", 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+			defer cancel()
+			trace := filepath.Join(t.TempDir(), "trace")
+			cmd := testenv.CommandContext(t, ctx, "strace", "-qq", "-f", "-o", trace, "-e", "trace=clone,read", "-e", "inject=clone:error=EAGAIN:when="+tc.fail, filepath.Join(dir, "app"))
+			cmd.Stdin = strings.NewReader("*")
+			out, err := cmd.CombinedOutput()
+			data, readErr := os.ReadFile(trace)
+			log := string(data)
+			if err != nil || string(out) != "ok\n" || readErr != nil || strings.Count(log, "clone(") != tc.failures+1 || strings.Count(log, "EAGAIN") != tc.failures || strings.Count(log, "read(0,") != 1 {
+				t.Fatalf("run %v %q, trace %v\n%s", err, out, readErr, log)
+			}
+		})
+	}
+}
+
+// Main must stay parked in read until all four computations finish.
+// The descriptor slot and both remaining helpers are busy at the same
+// time. No dispatch or join can mistake the read for worker number one.
+func TestFileDuringBatch(t *testing.T) {
+	requireWorkerTrace(t)
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import ("syscall";"time")
+func idle(c chan int){time.Sleep(time.Hour);c<-1}
+func work(out chan int,n int){
+ for i:=range 1<<20 {n+=i}
+ println("job")
+ out<-n
+}
+func main(){
+ stop:=make(chan int)
+ go idle(stop)
+ c:=make(chan int,4)
+ for i:=range 4 {go work(c,i)}
+ b:=make([]byte,1)
+ n,err:=syscall.Read(0,b)
+ if n!=1||err!=nil||b[0]!=42{return}
+ total:=0
+ for range 4{v:=<-c;total+=v}
+ if total==2*(1<<20)*(1<<20-1)+6{println("ok")}
+}`)
+	for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("%v: %v %s", flags, err, out)
+		}
+		trace := filepath.Join(t.TempDir(), "events")
+		out, tail := inputAfter(t, strings.Repeat("job\n", 4), 42, "strace", "-ff", "-qq", "-o", trace, "-e", "trace=read,write,clone", filepath.Join(dir, "app"))
+		if out != "" || tail != "ok\n" {
+			t.Fatalf("%v: stdout %q stderr %q", flags, out, tail)
+		}
+		files, err := filepath.Glob(trace + ".*")
+		if err != nil || len(files) != 4 {
+			t.Fatalf("%v: want four threads, got %q %v", flags, files, err)
+		}
+		for _, name := range files {
+			data, err := os.ReadFile(name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			read := bytes.Contains(data, []byte("read(0,"))
+			work := bytes.Contains(data, []byte("job"))
+			if read == work {
+				t.Fatalf("%v: expected either read or computation on thread %s: %s", flags, name, data)
+			}
+		}
+	}
 }
