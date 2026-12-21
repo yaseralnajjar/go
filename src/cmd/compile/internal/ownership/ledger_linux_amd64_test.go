@@ -1391,6 +1391,10 @@ func TestFrameTupleLedger(t *testing.T) {
 	dir := setup(t)
 	write(t, dir, "main.go", `package main
 import "bytes"
+func field(s,sep []byte)(int,[]byte,bool,[]byte){
+ m,b,end:=bytes.CutLast(s,sep)
+ return len(m),m,end,b
+}
 func run(found bool)bool{
 	line:=make([]byte,131073)
 	if found{
@@ -1400,8 +1404,8 @@ func run(found bool)bool{
 	sep:=[]byte{':'}
 	a,tail,ok:=bytes.Cut(line,sep)
 	if !ok{return !found && tail==nil && len(a)==131073}
-	m,b,end:=bytes.CutLast(tail,sep)
-	if !end || len(a)!=1 || len(b)!=1 || len(m)!=131069 {return false}
+	n,_,end,b:=field(tail,sep)
+	if !end || len(a)!=1 || len(b)!=1 || n!=131069 {return false}
 	a[0]='A'
 	b[0]='B'
 	return line[0]=='A' && line[131072]=='B'

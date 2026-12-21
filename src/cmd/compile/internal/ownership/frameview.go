@@ -190,9 +190,9 @@ func (a *fixedAudit) findViews(fn *ir.Func) {
 			}
 		case *ir.AssignListStmt:
 			if call := viewTuple(as); call != nil {
-				for _, v := range as.Lhs[:len(as.Lhs)-1] {
-					if !ir.IsBlank(v) {
-						a.addView(v.(*ir.Name), viewSource(call))
+				for _, v := range as.Lhs {
+					if p := tupleView(v); p != nil {
+						a.addView(p, viewSource(call))
 					}
 				}
 			}

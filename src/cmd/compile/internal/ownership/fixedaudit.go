@@ -741,11 +741,11 @@ func (a *fixedAudit) uses(n, parent ir.Node) bool {
 	}
 	if as, ok := n.(*ir.AssignListStmt); ok && as.Op() == ir.OAS2 {
 		if a.defined != nil && viewTuple(as) != nil {
-			for _, dst := range as.Lhs[:len(as.Lhs)-1] {
-				if ir.IsBlank(dst) {
+			for _, dst := range as.Lhs {
+				p := tupleView(dst)
+				if p == nil {
 					continue
 				}
-				p := dst.(*ir.Name)
 				if _, seen := a.defined[p]; seen || !a.defined[a.views[p].source] || a.statements[as] != parent {
 					a.fail(as, "invalid tuple view declaration")
 					return false

@@ -296,3 +296,73 @@ func main(){
 		})
 	}
 }
+
+func TestMixedViewResults(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", `package leaf
+func Fields[T any](s []T)(int,[]T,bool,[]T,[]T) {
+	if len(s)<2{return 0,nil,false,nil,s}
+	a:=s[:1]
+	b:=s[1:2]
+	rest:=s[2:]
+	return 2,a,true,b,rest
+}
+func Split[T any](s []T)(int,[]T,bool,[]T,[]T){return Fields(s)}
+func Next(s []byte)(int,[]byte){
+	n,_,_,_,v:=Split(s)
+	return n,v
+}
+`)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func parse(s []byte)(int,[]byte,bool,[]byte,[]byte){return leaf.Split(s)}
+func main(){
+	s:=[]byte("abcd")
+	i,a,ok,b,r:=parse(s)
+	if i!=2 || !ok || len(a)!=1 || a[0]!='a'||len(b)!=1||b[0]!='b'||len(r)!=2{return}
+	r[0]='x'
+	n,v:=leaf.Next(s)
+	if n!=2 || len(v)!=2 || v[0]!='x' || s[2]!='x'{return}
+	q:=make([]int,1)
+	k,x,ok,y,z:=leaf.Split(q)
+	if k==0 && x==nil && !ok && y==nil && len(z)==1{println("ok")}
+}`)
+	checkProfiles(t, dir, "ok\n")
+}
+
+func TestMixedViewReject(t *testing.T) {
+	for _, tc := range []struct{ name, body, want string }{
+		{"last overlap", "_,x,_,y:=split(a);write(x,y)", "overlapping exclusive"},
+		{"source overlap", "_,_,_,y:=split(a);write(a,y)", "overlapping exclusive"},
+		{"last capacity", `s:=[]byte("abc");_,_,_,y:=split(s);println(cap(y))`, "cannot observe a capacity"},
+		{"reused result", "y:=a;_,_,ok,y:=split(a);println(ok,len(y))", "ownership:"},
+		{"last bounds", "_,_,_,y:=split(a);println(y[0])", "ownership:"},
+		{"replace input", "_,_,_,y:=split(a);a=append(a,1);println(len(y))", "ownership:"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+func split(s []byte)(int,[]byte,bool,[]byte){return len(s),s,true,s}
+func write(x,y []byte){if len(x)>0 && len(y)>0{x[0]=1;y[0]=2}}
+func main(){a:=make([]byte,131073);_=len(a);`+tc.body+"}")
+			rejectProfilesWith(t, dir, tc.want)
+		})
+	}
+}
+
+func TestViewWithMetadata(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+type meta struct{size int; ok bool}
+func read(s []byte) (meta,[]byte,[2]int) {
+	m:=meta{len(s),len(s)>0}
+	dims:=[2]int{len(s),0}
+	return m,s,dims
+}
+func main(){
+	s:=[]byte("abc")
+	m,p,d:=read(s)
+	if m.ok && m.size==3 && len(p)==3 && d[0]==3{println("ok")}
+}`)
+	checkProfiles(t, dir, "ok\n")
+}

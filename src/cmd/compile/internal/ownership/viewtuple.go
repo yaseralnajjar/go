@@ -12,24 +12,27 @@ import (
 	"cmd/compile/internal/types"
 )
 
-// A tuple contains one or two slice views followed by a boolean status.
-// A dynamic view contract on this signature applies to every slice. It
-// grants no lower bound on length and no disjointness between the views.
-func sliceTupleType(sig *types.Type) bool {
-	count := sig.NumResults()
-	if count < 2 || count > 3 || !view(sig.Result(0).Type) {
-		return false
-	}
-	for i, f := range sig.Results() {
-		want := sig.Result(0).Type
-		if i == count-1 {
-			want = types.Types[types.TBOOL]
+// A dynamic slice contract covers every slice result. Plain values
+// can appear in any position because they carry no storage. All the
+// headers borrow the same root, without any promise of disjointness.
+func sliceResultType(sig *types.Type) *types.Type {
+	var result *types.Type
+	for _, f := range sig.Results() {
+		if f.Sym != nil {
+			return nil
 		}
-		if f.Sym != nil || !types.Identical(f.Type, want) {
-			return false
+		if !f.Type.IsSlice() {
+			if !plainResult(f.Type) {
+				return nil
+			}
+			continue
 		}
+		if !view(f.Type) || result != nil && !types.Identical(f.Type, result) {
+			return nil
+		}
+		result = f.Type
 	}
-	return true
+	return result
 }
 
 // Source inference establishes provenance. The post-escape audit also
@@ -48,13 +51,16 @@ func viewResults(fn *ir.Func, ret *ir.ReturnStmt, defs viewDefinitions) (*ir.Nam
 	var origins viewOrigins
 	for i, v := range ret.Results {
 		t := fn.Type().Result(i).Type
+		if !types.Identical(v.Type(), t) {
+			return nil, false
+		}
 		if !t.IsSlice() && !t.IsString() {
-			if !types.Identical(v.Type(), types.Types[types.TBOOL]) {
+			if !plainResult(t) {
 				return nil, false
 			}
 			continue
 		}
-		if t.IsString() && (!types.Identical(t, v.Type()) || ir.IsNil(v)) {
+		if t.IsString() && ir.IsNil(v) {
 			return nil, false
 		}
 		x, ok := defs.origin(fn, v)
@@ -68,10 +74,10 @@ func viewResults(fn *ir.Func, ret *ir.ReturnStmt, defs viewDefinitions) (*ir.Nam
 	return origins.root, true
 }
 
-// Reuse noder's single evaluation of the call. Each destination must be
+// Reuse noder's single evaluation of the call. Each slice destination must be
 // fresh. The tuple temporaries themselves are checked by checkResultTemps.
 func viewTuple(as *ir.AssignListStmt) *ir.CallExpr {
-	if as == nil || !as.Def || as.Op() != ir.OAS2 || len(as.Lhs) < 2 || len(as.Lhs) > 3 || len(as.Rhs) != len(as.Lhs) {
+	if as == nil || !as.Def || as.Op() != ir.OAS2 || len(as.Lhs) < 2 || len(as.Rhs) != len(as.Lhs) {
 		return nil
 	}
 	inner := resultCallInit(as.Rhs[0])
@@ -83,12 +89,19 @@ func viewTuple(as *ir.AssignListStmt) *ir.CallExpr {
 		return nil
 	}
 	fn := directTarget(call)
-	if fn.Type().NumResults() != len(as.Lhs) || !sliceTupleType(fn.Type()) ||
+	if fn.Type().NumResults() != len(as.Lhs) || sliceResultType(fn.Type()) == nil ||
 		!typecheck.Target.OwnershipSummaries[fn].View.Dynamic {
 		return nil
 	}
-	for _, dst := range as.Lhs[:len(as.Lhs)-1] {
+	for i, dst := range as.Lhs {
 		if ir.IsBlank(dst) {
+			continue
+		}
+		t := fn.Type().Result(i).Type
+		if !types.Identical(dst.Type(), t) {
+			return nil
+		}
+		if !t.IsSlice() {
 			continue
 		}
 		p, ok := dst.(*ir.Name)
@@ -99,7 +112,15 @@ func viewTuple(as *ir.AssignListStmt) *ir.CallExpr {
 	return call
 }
 
-// Bind both headers to the whole source interval. An empty or nil result
+// tupleView returns the local header at a checked destination.
+func tupleView(dst ir.Node) *ir.Name {
+	if ir.IsBlank(dst) || !dst.Type().IsSlice() {
+		return nil
+	}
+	return dst.(*ir.Name)
+}
+
+// Bind all headers to the whole source interval. An empty or nil result
 // still carries this conservative dependency. A frame allocation can
 // supply the storage only while its original header remains intact.
 func (c *checker) bindViewTuple(as *ir.AssignListStmt, call *ir.CallExpr) bool {
@@ -112,12 +133,12 @@ func (c *checker) bindViewTuple(as *ir.AssignListStmt, call *ir.CallExpr) bool {
 		reject(as, "returned slice views require a stable source buffer")
 		return false
 	}
-	proof := ir.OwnershipViewCall{Tuple: as, Source: x}
-	for i, dst := range as.Lhs[:len(as.Lhs)-1] {
-		if ir.IsBlank(dst) {
+	proof := ir.OwnershipViewCall{Tuple: as, Source: x, Outputs: make([]*ir.Name, len(as.Lhs))}
+	for i, dst := range as.Lhs {
+		p := tupleView(dst)
+		if p == nil {
 			continue
 		}
-		p := dst.(*ir.Name)
 		if c.live[p] != 0 || c.reborrows[p] != whole(root).unknown() {
 			reject(dst, "invalid use of returned slice view")
 			return false
@@ -143,7 +164,7 @@ func viewParent(x *ir.Name) *ir.Name {
 			return parent
 		}
 	case *ir.AssignListStmt:
-		if call := viewTuple(as); call != nil && slices.Contains(as.Lhs[:len(as.Lhs)-1], ir.Node(x)) {
+		if call := viewTuple(as); call != nil && x.Type().IsSlice() && slices.Contains(as.Lhs, ir.Node(x)) {
 			return viewSource(call)
 		}
 	}
@@ -205,18 +226,16 @@ func (a *fixedAudit) validViewTuple(proof ir.OwnershipViewCall, call *ir.CallExp
 	if parent != inner || !verifiedAssignmentTemps(proof.Caller, proof.Callee.Type(), inner, as) {
 		return false
 	}
-	var outputs [2]*ir.Name
-	for i, dst := range as.Lhs[:len(as.Lhs)-1] {
-		if ir.IsBlank(dst) {
-			continue
-		}
-		p := dst.(*ir.Name)
-		if p.Curfn != proof.Caller || p.Esc() == ir.EscHeap {
+	if len(proof.Outputs) != len(as.Lhs) {
+		return false
+	}
+	for i, dst := range as.Lhs {
+		p := tupleView(dst)
+		if p != proof.Outputs[i] || p != nil && (p.Curfn != proof.Caller || p.Esc() == ir.EscHeap) {
 			return false
 		}
-		outputs[i] = p
 	}
-	return outputs == proof.Outputs
+	return true
 }
 
 // A direct return must forward every result of one checked call in
@@ -242,7 +261,7 @@ func forwardTuple(fn *ir.Func, ret *ir.ReturnStmt) (*ir.CallExpr, *ir.AssignList
 		return nil, nil
 	}
 	target := directTarget(call)
-	if !typecheck.Target.OwnershipSummaries[target].View.Dynamic || !sliceTupleType(target.Type()) ||
+	if !typecheck.Target.OwnershipSummaries[target].View.Dynamic || sliceResultType(target.Type()) == nil ||
 		!verifiedResultTemps(fn, target.Type(), inner, values) {
 		return nil, nil
 	}

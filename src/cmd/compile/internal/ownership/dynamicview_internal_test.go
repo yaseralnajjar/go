@@ -185,8 +185,12 @@ func FuzzTupleViewSummary(f *testing.F) {
 		wire := trailer(1, kind, append([]byte{0}, data...))
 		err := ReadSummary(strings.NewReader(wire), fn)
 		fact, saved := typecheck.Target.OwnershipSummaries[fn]
-		want := len(fields) <= 3 && fields[0]%8 == 0 && fields[len(fields)-1]%8 == 1 &&
-			(len(fields) == 2 || fields[1]%8 == 0) && mask == 0 && tag&1 == 0
+		var header, invalid bool
+		for _, f := range fields {
+			header = header || f%8 == 0
+			invalid = invalid || f%8 > 2
+		}
+		want := header && !invalid && mask == 0 && tag&1 == 0
 		if saved != want || (err == nil) != want || saved && fact.WritesView != (tag&2 != 0) {
 			t.Fatalf("fields %v, mask %d, tag %d: saved=%v, want %v: %v", fields, mask, tag, saved, want, err)
 		}

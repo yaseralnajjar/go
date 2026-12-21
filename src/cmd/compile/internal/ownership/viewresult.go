@@ -62,7 +62,7 @@ func viewSignature(fn *ir.Func, v ir.OwnershipView) bool {
 	if sig.Recv() != nil || v.Source < i || v.Source >= sig.NumParams() || sig.NumResults() == 0 || sig.IsVariadic() || fn.OClosure != nil {
 		return false
 	}
-	if sig.NumResults() > 1 && (!dynamic || !sliceTupleType(sig)) {
+	if sig.NumResults() > 1 && !dynamic {
 		return false
 	}
 	if fn.Wrapper() {
@@ -90,8 +90,8 @@ func viewSignature(fn *ir.Func, v ir.OwnershipView) bool {
 			return false
 		}
 	}
-	p, r := sig.Param(v.Source), sig.Result(0)
-	return borrowFormal(p) && view(p.Type) && scalar(p.Type.Elem()) && r.Sym == nil && types.Identical(p.Type, r.Type)
+	p, r := sig.Param(v.Source), sliceResultType(sig)
+	return borrowFormal(p) && view(p.Type) && scalar(p.Type.Elem()) && r != nil && types.Identical(p.Type, r)
 }
 
 // A generated adapter supplies its static dictionary and forwards
@@ -193,7 +193,7 @@ func (o viewOrigins) parameter(fn *ir.Func) int {
 // lower bound on length. No call site can choose among multiple roots.
 func recordDynamicView(pkg *ir.Package, fn *ir.Func) {
 	sig := fn.Type()
-	if sig.NumResults() == 0 || !view(sig.Result(0).Type) || pkg.OwnershipSummaries[fn].Result != 0 {
+	if sliceResultType(sig) == nil || pkg.OwnershipSummaries[fn].Result != 0 {
 		return
 	}
 	var origins viewOrigins
@@ -437,7 +437,7 @@ func (a *fixedAudit) validViewCall(proof ir.OwnershipViewCall, fn *ir.Func, call
 		if ret := proof.Return; ret != nil {
 			forward, inner := forwardTuple(fn, ret)
 			return ret == a.returning && parent == inner && forward == call && proof.Tuple == nil &&
-				proof.Def == nil && proof.Destination == nil && proof.Outputs == [2]*ir.Name{} &&
+				proof.Def == nil && proof.Destination == nil && proof.Outputs == nil &&
 				typecheck.Target.OwnershipSummaries[fn].View.Dynamic && viewParameter(fn) == stableViewSource(fn, proof.Source)
 		}
 		return a.validViewTuple(proof, call, parent)
