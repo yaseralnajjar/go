@@ -39,7 +39,7 @@ func TestSummaryCheckedBodies(t *testing.T) {
 	checked := []*ir.Func{reader, writer}
 	pkg := ir.NewPackage(true)
 	pkg.Funcs = append(checked, drain)
-	recordSummaries(pkg, checked, map[*ir.Name]bool{writer.Dcl[0]: true})
+	recordSummaries(pkg, checked, map[*ir.Name]bool{writer.Dcl[0]: true}, nil)
 	if len(pkg.OwnershipSummaries) != 2 || !readsParam(pkg.OwnershipSummaries[reader].ReadOnly, 0) || readsParam(pkg.OwnershipSummaries[writer].ReadOnly, 0) {
 		t.Fatalf("want a read-only summary for the checked reader alone")
 	}

@@ -79,7 +79,7 @@ func FuzzRetainedKeyGraph(f *testing.F) {
 		for _, fn := range funcs {
 			fn.Body.Append(ir.NewReturnStmt(pos, nil))
 		}
-		recordSummaries(p, funcs[:], writes)
+		recordSummaries(p, funcs[:], writes, nil)
 		recordKeyEffects(p, funcs[:], stores)
 		var kept uint16
 		for i := range size {

@@ -224,7 +224,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 			if len(privateCaps) != 0 {
 				for _, p := range fn.Dcl {
 					if privateCaps[p] {
-						if flow := checkAppendCapacity(fn, privateCaps); flow != nil {
+						if flow := windows.checkAppendCapacity(fn, privateCaps); flow != nil {
 							capacityChecks = append(capacityChecks, flow)
 						}
 						break
@@ -740,12 +740,12 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 	}
 	if base.Errors() == 0 && base.Flag.LowerL != 0 && len(pkg.OwnershipAppends) != 0 {
 		for _, fn := range pkg.Funcs {
-			checkAppendCapacity(fn, nil)
+			windows.checkAppendCapacity(fn, nil)
 		}
 	}
 	base.Ctxt.Ownership = base.Errors() == 0
 	if base.Ctxt.Ownership {
-		recordSummaries(pkg, checked, writes)
+		recordSummaries(pkg, checked, writes, windows)
 		phases.work.publish(pkg)
 		recordKeyEffects(pkg, checked, effects.keyStores)
 		for _, fn := range checked {

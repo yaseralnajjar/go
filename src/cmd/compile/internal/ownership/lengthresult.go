@@ -60,17 +60,59 @@ func initialLength(fn *ir.Func) (snapshot, input *ir.Name) {
 	return x, p
 }
 
-// Meet the upper bounds from all exits. Subtracting two lengths cannot
-// overflow an int, since each ranges from zero to MaxInt. The second
-// length need not be measured on the original buffer.
+// A proof is relative to a single incoming parameter. A range key is
+// bounded by the header evaluated at loop entry. If that header can
+// change, only the original length snapshot remains valid.
+type lengthLimitProof struct {
+	pkg      *ir.Package
+	input    *ir.Name
+	snapshot *ir.Name
+	stable   bool
+}
+
+func (b *lengthLimitProof) assignment(n ir.Node, x *ir.Name) (*ir.Name, bool) {
+	if r, ok := n.(*ir.RangeStmt); ok {
+		return nil, b.stable && r.Key == x && r.Value != x && (r.X == b.input || currentLength(r.X, b.input))
+	}
+	if as, ok := n.(*ir.AssignStmt); ok && as.Y == nil && as.Op() == ir.OAS {
+		return nil, true // implicit zero
+	}
+	return b.operand(assignmentValue(n, x))
+}
+
+// Return an incoming requirement for a copy, or discharge the upper
+// bound directly. Subtracting two lengths cannot overflow an int since
+// each ranges from zero to MaxInt. The same holds for a folded length.
+func (b *lengthLimitProof) operand(v ir.Node) (*ir.Name, bool) {
+	if v == nil || len(v.Init()) != 0 || v.Type() != types.Types[types.TINT] {
+		return nil, false
+	}
+	if ir.IsConst(v, constant.Int) {
+		return nil, ir.Int64Val(v) <= 0
+	}
+	if call, ok := v.(*ir.CallExpr); ok {
+		return nil, b.stable && lengthArgument(call, b.pkg) == b.input
+	}
+	if x, ok := v.(*ir.Name); ok && x != b.snapshot {
+		return x, x.Class == ir.PAUTO
+	}
+	if sub, ok := v.(*ir.BinaryExpr); ok && sub.Op() == ir.OSUB && len(sub.Y.Init()) == 0 &&
+		(sub.Y.Op() == ir.OLEN || ir.IsConst(sub.Y, constant.Int) && ir.Int64Val(sub.Y) >= 0) {
+		v = sub.X
+	}
+	return nil, v == b.snapshot || b.stable && currentLength(v, b.input)
+}
+
+// The same length must bound all exits. Only build a graph if a
+// return depends on a local value. A loop can change that value any
+// number of times, including zero.
 func inferLengthResult(pkg *ir.Package, fn *ir.Func) {
 	sig := fn.Type()
 	if !concreteBody(fn) || fn.Sym().Linkname != "" || ir.IsIntrinsicSym(fn.Sym()) || sig.NumParams() == 0 ||
 		sig.NumResults() != 1 || sig.Result(0).Type != types.Types[types.TINT] || sig.Result(0).Sym != nil {
 		return
 	}
-	snapshot, initial := initialLength(fn)
-	var root *ir.Name
+	var returns []*ir.ReturnStmt
 	if ir.Any(fn, func(n ir.Node) bool {
 		ret, ok := n.(*ir.ReturnStmt)
 		if !ok {
@@ -79,41 +121,63 @@ func inferLengthResult(pkg *ir.Package, fn *ir.Func) {
 		if len(ret.Results) != 1 || len(ret.Init()) != 0 {
 			return true
 		}
-		v := ret.Results[0]
-		if len(v.Init()) != 0 {
-			return true
-		}
-		if ir.IsConst(v, constant.Int) {
-			return ir.Int64Val(v) > 0
-		}
-		var p *ir.Name
-		if call, ok := v.(*ir.CallExpr); ok {
-			p = lengthArgument(call, pkg)
-		} else {
-			if sub, ok := v.(*ir.BinaryExpr); ok && sub.Op() == ir.OSUB && len(sub.Y.Init()) == 0 &&
-				(sub.Y.Op() == ir.OLEN || ir.IsConst(sub.Y, constant.Int) && ir.Int64Val(sub.Y) >= 0) {
-				v = sub.X
-			}
-			if v == snapshot {
-				p = initial
-			} else if size, ok := v.(*ir.UnaryExpr); ok && size.Op() == ir.OLEN && len(size.Init()) == 0 {
-				p, _ = size.X.(*ir.Name)
-			}
-		}
-		if p == nil || p.Class != ir.PPARAM || p.Curfn != fn || p.Addrtaken() || v != snapshot && ir.Reassigned(p) || root != nil && root != p {
-			return true
-		}
-		root = p
+		returns = append(returns, ret)
 		return false
-	}) || root == nil {
+	}) || len(returns) == 0 {
 		return
 	}
-	for i, p := range sig.Params() {
-		if p.Nname == root && lengthSignature(sig, i+1) {
-			fact := pkg.OwnershipSummaries[fn]
-			fact.LengthParam = i + 1
-			saveSummary(pkg, fn, fact)
-			return
+	snapshot, initial := initialLength(fn)
+	var graph *reachingValues
+	oracle := indexOracle(fn)
+params:
+	for i, field := range sig.Params() {
+		p, _ := field.Nname.(*ir.Name)
+		if p == nil || p.Class != ir.PPARAM || p.Curfn != fn || p.Addrtaken() || !lengthSignature(sig, i+1) {
+			continue
 		}
+		proof := &lengthLimitProof{pkg: pkg, input: p, stable: !oracle().Reassigned(p)}
+		if initial == p {
+			proof.snapshot = snapshot
+		}
+		if !proof.stable && proof.snapshot == nil {
+			continue
+		}
+		var pending []*valueProof
+		for _, ret := range returns {
+			x, ok := proof.operand(ret.Results[0])
+			if !ok {
+				continue params
+			}
+			if x == nil {
+				continue
+			}
+			if graph == nil {
+				events := make(map[ir.Node]*flowPoint, len(returns))
+				for _, ret := range returns {
+					events[ret] = nil
+				}
+				graph = new(valueFlow).graph(fn, events)
+				if graph == nil {
+					return
+				}
+			}
+			at := graph.flow.events[ret]
+			if at == nil {
+				return
+			}
+			pending = append(pending, graph.require(graph.need(at, x, valueGoal{limit: proof})))
+		}
+		if len(pending) > 0 {
+			graph.solve()
+			for _, q := range pending {
+				if q.failed {
+					continue params
+				}
+			}
+		}
+		fact := pkg.OwnershipSummaries[fn]
+		fact.LengthParam = i + 1
+		saveSummary(pkg, fn, fact)
+		return
 	}
 }

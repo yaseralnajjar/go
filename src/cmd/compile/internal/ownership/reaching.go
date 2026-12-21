@@ -68,22 +68,10 @@ func boundLocalIndices(fn *ir.Func, points map[*ir.IndexExpr]*flowPoint, endpoin
 }
 
 func (values *valueFlow) analyze(fn *ir.Func) {
-	g := newForwardGraph()
-	f := g.forward
-	values.blocked = make(map[*ir.Name]bool)
-	f.values = values
-	entry := g.list(fn.Body, nil, flowTargets{})
-	if !g.valid || entry == nil {
+	r := values.graph(fn, nil)
+	if r == nil {
 		return
 	}
-	// An initializer inside an operand may run after an earlier operand
-	// has read the same local. Do not assume it runs before every read.
-	for _, lists := range f.initializers {
-		for _, init := range lists {
-			ir.VisitList(init.body, values.blockWrites)
-		}
-	}
-	r := &reachingValues{fn: fn, flow: f, entry: entry, blocked: values.blocked, proofs: make(map[valueNeed]*valueProof)}
 	switch {
 	case values.functions != nil:
 		values.functions.resolve(r)
@@ -92,6 +80,26 @@ func (values *valueFlow) analyze(fn *ir.Func) {
 	default:
 		values.proveIndices(r)
 	}
+}
+
+func (values *valueFlow) graph(fn *ir.Func, events map[ir.Node]*flowPoint) *reachingValues {
+	g := newForwardGraph()
+	f := g.forward
+	f.events = events
+	values.blocked = make(map[*ir.Name]bool)
+	f.values = values
+	entry := g.list(fn.Body, nil, flowTargets{})
+	if !g.valid || entry == nil {
+		return nil
+	}
+	// An initializer inside an operand may run after an earlier operand
+	// has read the same local. Do not assume it runs before every read.
+	for _, lists := range f.initializers {
+		for _, init := range lists {
+			ir.VisitList(init.body, values.blockWrites)
+		}
+	}
+	return &reachingValues{fn: fn, flow: f, entry: entry, blocked: values.blocked, proofs: make(map[valueNeed]*valueProof)}
 }
 
 // A straight-line block has only one way in. Between writes to x,
@@ -187,6 +195,7 @@ type valueGoal struct {
 	header      *ir.Name
 	nonnegative bool
 	target      *ir.Name
+	limit       *lengthLimitProof
 }
 
 type valueNeed struct {
@@ -288,6 +297,9 @@ func (g valueGoal) source(n ir.Node, x *ir.Name) (*ir.Name, bool) {
 	}
 	if !writesIndex(n, x, nil) {
 		return x, true
+	}
+	if g.limit != nil {
+		return g.limit.assignment(n, x)
 	}
 	if g.header != nil {
 		buf, all := assignedCount(n, x)

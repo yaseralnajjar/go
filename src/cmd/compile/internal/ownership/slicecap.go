@@ -156,8 +156,8 @@ func (f *capacityFlow) propagate() {
 // A checked call keeps its own frame, so its cap can agree on the first
 // invocation and differ on the next one. Inlining a borrower can also
 // change which growth strategy the ordinary slice optimizer selects.
-func checkAppendCapacity(fn *ir.Func, privateCap map[*ir.Name]bool) *capacityFlow {
-	checked := make(capacityProofs)
+func (lengths lengthWindows) checkAppendCapacity(fn *ir.Func, privateCap map[*ir.Name]bool) *capacityFlow {
+	checked := lengths.capacityProofs()
 	stableFrame := SourcePragmas(fn)&ir.Noinline != 0 || entryFrame(fn)
 	var candidates []*ir.CallExpr
 	var saved map[*ir.AssignStmt]bool
@@ -214,7 +214,7 @@ func checkAppendCapacity(fn *ir.Func, privateCap map[*ir.Name]bool) *capacityFlo
 			// A view within len(s) cannot read spare capacity. Any later
 			// operation that observes the capacity of that view follows
 			// the projection back to its owner through capacitySource.
-			if prefix[x] || withinLength(x) || cappedAtLength(x) {
+			if prefix[x] || lengths.withinLength(x) || cappedAtLength(x) {
 				return
 			}
 			if p, ok := x.X.(*ir.Name); ok && privateCap[p] {
@@ -394,7 +394,14 @@ func errorBufferMethod(sig *types.Type) bool {
 		(errorSignature(sig) || checkedErrorSignature(sig))
 }
 
-type capacityProofs map[*ir.Name]bool
+type capacityProofs struct {
+	memo    map[*ir.Name]bool
+	lengths lengthWindows
+}
+
+func (windows lengthWindows) capacityProofs() capacityProofs {
+	return capacityProofs{memo: make(map[*ir.Name]bool), lengths: windows}
+}
 
 // elementsOnly proves a borrower cannot distinguish two slices with
 // identical elements, length and nilness but different capacities.
@@ -417,10 +424,10 @@ func (checked capacityProofs) elementsOnly(fn *ir.Func, i int) bool {
 	if !ok || p == nil || p.Curfn != fn || p.Addrtaken() || !view(p.Type()) && !stringList(p.Type()) {
 		return false
 	}
-	if yes, seen := checked[p]; seen {
+	if yes, seen := checked.memo[p]; seen {
 		return yes
 	}
-	checked[p] = false // cycles cannot prove their own preconditions
+	checked.memo[p] = false // cycles cannot prove their own preconditions
 	var windows capacityWindows
 	var observes func(ir.Node, ir.Node) bool
 	observes = func(n, parent ir.Node) bool {
@@ -462,6 +469,6 @@ func (checked capacityProofs) elementsOnly(fn *ir.Func, i int) bool {
 			return false
 		}
 	}
-	checked[p] = windows.valid(fn, p)
-	return checked[p]
+	checked.memo[p] = windows.valid(fn, p)
+	return checked.memo[p]
 }

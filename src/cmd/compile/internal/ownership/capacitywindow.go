@@ -18,11 +18,16 @@ func cappedAtLength(v *ir.SliceExpr) bool {
 // whenever it succeeds. An omitted high bound, len(p), and len(p)-k for
 // nonnegative k cannot exceed len(p). An invalid bound can still panic.
 // The resulting header can still expose capacity to its users.
-func withinLength(v *ir.SliceExpr) bool {
+func (windows lengthWindows) withinLength(v *ir.SliceExpr) bool {
+	// The bounds check alone may use spare capacity. A length proof
+	// applies only to the header evaluated at this particular slice.
+	if windows[v] == v.X {
+		return true
+	}
 	if v.Op() != ir.OSLICE || v.Max != nil {
 		return false
 	}
-	if v.High == nil {
+	if v.High == nil || integerLiteral(v.High, 0) {
 		return true
 	}
 	x, ok := v.X.(*ir.Name)
@@ -89,6 +94,10 @@ func (w *capacityWindows) borrow(checked capacityProofs, p *ir.Name, v *ir.Slice
 		if !checked.forwards(use, v) {
 			return false
 		}
+	case *ir.UnaryExpr:
+		if use.Op() != ir.OLEN || use.X != v {
+			return false
+		}
 	case *ir.ConvExpr:
 		if !readsBytes(use, v) {
 			return false
@@ -96,7 +105,7 @@ func (w *capacityWindows) borrow(checked capacityProofs, p *ir.Name, v *ir.Slice
 	default:
 		return false
 	}
-	return withinLength(v) || w.record(v)
+	return checked.lengths.withinLength(v) || w.record(v)
 }
 
 // record defers a constant high bound to the length proof at the use.

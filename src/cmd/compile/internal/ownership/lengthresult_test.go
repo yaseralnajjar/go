@@ -4,7 +4,10 @@
 
 package ownership_test
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestLengthResult(t *testing.T) {
 	for _, tc := range []struct{ name, decl, body string }{
@@ -119,6 +122,80 @@ func TestRejectLengthResultFlow(t *testing.T) {
 func size(p []byte)int{if len(p)==0{return -1};return len(p)}
 func length(p,q []byte,odd bool)int{`+tc.body+`}
 func main(){p:=make([]byte,0);q:=make([]byte,3);println(length(p,q,true))}`)
+			rejectProfiles(t, dir)
+		})
+	}
+}
+
+func TestLoopSearchBounds(t *testing.T) {
+	for _, tc := range []struct{ name, decl string }{
+		{"first", "for i,b:=range p{if b=='x'{return i}};return -1"},
+		{"last", "match:=-1;for i,b:=range p{if b=='x'{match=i}};return match"},
+		{"copy", "n:=-1;for i:=range len(p){j:=i;if p[i]=='x'{n=j}};return n"},
+		{"join", "n:=-1;for i,b:=range p{if b=='x'{n=i;break}};if n<0{return -1};v:=n;return v"},
+		{"forward", "idx:=bytes.IndexAny(p,\"x\");return idx"},
+		{"last rune", "idx:=bytes.LastIndexAny(p,\"x\");return idx"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			imports := ""
+			if strings.Contains(tc.decl, "bytes.") {
+				imports = "import \"bytes\"\n"
+			}
+			write(t, dir, "leaf/leaf.go", "package leaf\n"+imports+"func Match(p []byte)int{"+tc.decl+"}")
+			write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func scan(p []byte)int{
+	n:=leaf.Match(p)
+	if n<0{return -1}
+	return len(p[:n])
+}
+func main(){p:=[]byte("πxn");q:=[]byte("abc");if scan(p)==2&&scan(q)==-1&&scan(q[:0])==-1{println("ok")}}`)
+			checkProfiles(t, dir, "ok\n")
+		})
+	}
+}
+
+func TestRejectLoopSearchBounds(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"other range", "for i:=range q{return i};return -1"},
+		{"value", "for _,v:=range p{return int(v)};return -1"},
+		{"zero trips", "n:=1;for i:=range p{n=i};return n"},
+		{"overwrite", "for i:=range p{i=9;return i};return -1"},
+		{"other arm", "n:=-1;for i,b:=range p{if b>0{n=i}else{n=len(q)}};return n"},
+		{"post", "n:=-1;for i:=range p{n=i};n++;n++;return n"},
+		{"rebound", "p=q;for i:=range p{return i};return -1"},
+		{"oversized range", "for i:=range len(p)+2{return i};return -1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+func match(p,q []byte)int{`+tc.body+`}
+func scan(p,q []byte)int{n:=match(p,q);if n<0{return -1};return len(p[:n])}
+func main(){p:=make([]byte,1);q:=make([]byte,8);println(scan(p,q))}`)
+			rejectProfiles(t, dir)
+		})
+	}
+}
+
+func TestSearchCapacityReject(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"capacity", "return cap(p[:n])"},
+		{"indirect", "return space(p[:n])"},
+		{"copy", "q:=p[:n];return cap(q)"},
+		{"spare", "return len(p[:cap(p)])"},
+		{"second slice", "q:=p[:n];return len(q[:cap(q)])"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "leaf/leaf.go", `package leaf
+func match(p []byte)int{for i:=range p{return i};return -1}
+func space(p []byte)int{return cap(p)}
+func Read(p []byte)int{n:=match(p);if n<0{return 0};`+tc.body+`}`)
+			write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func read(s string)int{p:=[]byte(s);return leaf.Read(p)}
+func main(){println(read("abc"))}`)
 			rejectProfiles(t, dir)
 		})
 	}

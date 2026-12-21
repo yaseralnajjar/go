@@ -277,6 +277,7 @@ func FuzzVisibleBytes(f *testing.F) {
 	}
 	for mode := range byte(8) {
 		f.Add(mode, int64(3), int64(7), int64(1))
+		f.Add(mode, int64(0), int64(16), int64(0))
 		f.Add(mode, int64(0), int64(0), int64(-1))
 		f.Add(mode, int64(1<<63-1), int64(0), int64(1<<63-1))
 	}
@@ -309,24 +310,25 @@ func FuzzVisibleBytes(f *testing.F) {
 			value = capacity
 		case 6:
 			high = ir.NewInt(pos, k)
+			want = k == 0
 			value = k
 		case 7:
 			high = ir.NewBinaryExpr(pos, ir.OSUB, size(ir.OCAP, x), ir.NewInt(pos, k))
 			value = capacity - k
 		}
 		view := ir.NewSliceExpr(pos, ir.OSLICE, x, nil, high, nil)
-		if got := withinLength(view); got != want || got && value > length {
+		if got := lengthWindows(nil).withinLength(view); got != want || got && value > length {
 			t.Fatalf("mode %d, len %d, cap %d, k %d: withinLength = %t", mode, length, capacity, k, got)
 		}
 		var windows capacityWindows
 		copy := ir.NewConvExpr(pos, ir.OBYTES2STR, types.Types[types.TSTRING], view)
-		ok := windows.borrow(nil, x, view, copy)
-		// A constant upper bound still needs a separate length proof.
+		ok := windows.borrow(capacityProofs{}, x, view, copy)
+		// A positive constant upper bound still needs a separate length proof.
 		n, tracked := windows.reads[view]
 		if ok != (want || mode%8 == 6 && k >= 0) || tracked != (ok && !want) || tracked && n != k {
 			t.Fatalf("mode %d, k %d: borrow = %t, proof = %d, tracked = %t", mode, k, ok, n, tracked)
 		}
-		if windows.borrow(nil, x, view, ir.NewConvExpr(pos, ir.OCONVNOP, buf, view)) {
+		if windows.borrow(capacityProofs{}, x, view, ir.NewConvExpr(pos, ir.OCONVNOP, buf, view)) {
 			t.Fatal("slice conversion could expose capacity")
 		}
 	})

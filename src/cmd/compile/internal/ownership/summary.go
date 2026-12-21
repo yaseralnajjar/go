@@ -117,8 +117,8 @@ func validFreshResult(sig *types.Type, readOnly []byte) bool {
 		!sig.HasShape() && cloneSignature(sig) && readsParam(readOnly, 0)
 }
 
-func recordSummaries(pkg *ir.Package, checked []*ir.Func, writes map[*ir.Name]bool) {
-	capacities := make(capacityProofs)
+func recordSummaries(pkg *ir.Package, checked []*ir.Func, writes map[*ir.Name]bool, windows lengthWindows) {
+	capacities := windows.capacityProofs()
 	progress := make(scheduleProofs)
 	fields := fieldResults(pkg, checked)
 	for _, fn := range checked {

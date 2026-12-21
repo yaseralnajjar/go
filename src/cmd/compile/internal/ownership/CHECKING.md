@@ -957,6 +957,10 @@ Median wall time and CPU time fell in both runs. The direction of the change in 
 
 ### Searching a slice
 
+A [search helper](lengthresult.go) can return the first or last matching range key. The compiler follows copies to each return through branches, breaks and loop backedges. The path that skips the loop must also supply a valid result. A key from a string range measures bytes, even for malformed UTF-8. An element value carries no such bound.
+
+The caller can use a nonnegative result as an endpoint on the same input. The [capacity check](capacitywindow.go) uses this proof when a conversion can change spare capacity. Reading the prefix length is safe. Observing its capacity or passing it to a helper that could do so still fails the check. See the [cross-package tests](lengthresult_test.go).
+
 ```go
 i, found := slices.BinarySearch(sorted, target)
 ```

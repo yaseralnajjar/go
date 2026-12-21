@@ -14,7 +14,7 @@ type lengthWindows map[*ir.SliceExpr]*ir.Name
 // Prove that nothing else in the body can distinguish it. No recursive
 // group can supply its own evidence.
 func (windows lengthWindows) recordViews(pkg *ir.Package, funcs []*ir.Func) {
-	checked := make(capacityProofs)
+	checked := windows.capacityProofs()
 	ir.VisitFuncsBottomUp(funcs, func(group []*ir.Func, recursive bool) {
 		if recursive {
 			return
@@ -68,7 +68,7 @@ func (windows lengthWindows) permits(pkg *ir.Package, fn *ir.Func, checked capac
 	case *ir.UnaryExpr:
 		return n.Op() == ir.OLEN
 	case *ir.SliceExpr:
-		return n.X == v && (withinLength(n) || cappedAtLength(n) || windows[n] == v)
+		return n.X == v && (windows.withinLength(n) || cappedAtLength(n))
 	case *ir.IndexExpr:
 		return n.X == v && n.Op() == ir.OINDEX
 	case *ir.RangeStmt:
