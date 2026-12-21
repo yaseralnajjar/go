@@ -893,8 +893,8 @@ func (pr *pkgReader) objIdxMayFail(idx index, implicits, explicits []*types.Type
 		rext.varExt(name)
 		if base.Flag.Ownership && rext.Data.Len() != 0 {
 			if name.Type() != types.ErrorType {
-				if !rext.readSingleton(name) {
-					base.ErrorfAt(name.Pos(), 0, "ownership: invalid stateless interface for %v", sym)
+				if !rext.readStaticBinding(name) {
+					base.ErrorfAt(name.Pos(), 0, "ownership: invalid static binding for %v", sym)
 				}
 			} else if err := ownership.ReadSentinel(&rext.Data, name); err != nil {
 				base.ErrorfAt(name.Pos(), 0, "ownership: invalid error sentinel for %v: %v", sym, err)
@@ -1312,13 +1312,24 @@ func (r *reader) typeExt(name *ir.Name) {
 	typecheck.SetBaseTypeIndex(typ, r.Int64(), r.Int64())
 }
 
-func (r *reader) readSingleton(name *ir.Name) bool {
+func (r *reader) readStaticBinding(name *ir.Name) bool {
 	if r.Uint64() != objabi.OwnershipVersion {
 		return false
 	}
 	idx := r.Reloc(pkgbits.SectionObj)
 	path, _, tag := r.p.PeekObj(idx)
-	if r.Data.Len() != 0 || path != name.Sym().Pkg.Path || tag != pkgbits.ObjType {
+	if r.Data.Len() != 0 || path != name.Sym().Pkg.Path {
+		return false
+	}
+	if name.Type().Kind() == types.TFUNC {
+		if tag != pkgbits.ObjFunc {
+			return false
+		}
+		obj, err := r.p.objIdxMayFail(idx, nil, nil, false)
+		target, ok := obj.(*ir.Name)
+		return err == nil && ok && ownership.ImportStaticFunction(typecheck.Target, name, target)
+	}
+	if tag != pkgbits.ObjType {
 		return false
 	}
 	typ, err := r.p.objIdxMayFail(idx, nil, nil, false)

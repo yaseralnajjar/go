@@ -194,10 +194,16 @@ func (l *linker) relocObj(pr *pkgReader, idx index) index {
 		case pkgbits.ObjVar:
 			l.relocVarExt(wext, obj)
 			if base.Flag.Ownership {
+				// Relocate the declaration itself. Its name need not
+				// appear in any exported signature.
+				var binding *types.Sym
 				if t := typecheck.Target.OwnershipSingletons[obj]; t != nil {
-					// Relocate the type itself. A private receiver need not
-					// appear in any exported signature.
-					pri, ok := objReader[t.Sym()]
+					binding = t.Sym()
+				} else if fn := typecheck.Target.OwnershipStaticFuncs[obj]; fn != nil {
+					binding = fn.Sym()
+				}
+				if binding != nil {
+					pri, ok := objReader[binding]
 					assert(ok)
 					wext.Uint64(objabi.OwnershipVersion)
 					wext.Reloc(pkgbits.SectionObj, l.relocObj(pri.pr, pri.idx))

@@ -48,6 +48,14 @@ func selectFunctions(pkg *ir.Package, roots map[string]bool) bool {
 	for _, fn := range pkg.Inits {
 		add(fn)
 	}
+	// A selected variable may be the only reference to a private
+	// function. Its callers need the body or the ordinary call proof.
+	static := make(map[*ir.Func]bool)
+	for x, target := range pkg.OwnershipStaticFuncs {
+		if x.Sym().Pkg == types.LocalPkg && roots[x.Sym().Name] {
+			static[target.Func] = true
+		}
+	}
 	// A direct call to an imported generic creates a local copy of
 	// the shape body and may also create a wrapper. These definitions
 	// have no local source-level entry point. Follow their references
@@ -70,7 +78,7 @@ func selectFunctions(pkg *ir.Package, roots map[string]bool) bool {
 		// before it can omit an ordinary method's implementation.
 		omitted := fn.Type().Recv() != nil && fn.Body == nil && !fn.Dupok() && !fn.Wrapper() && fn.Sym().Pkg == types.LocalPkg
 		if !omitted && !concreteDeclaration(fn) || fn.IsPackageInit() || fn.Sym().Linkname != "" ||
-			fn.Pragma&^ir.Noinline != 0 || key == "" || roots[key] {
+			fn.Pragma&^ir.Noinline != 0 || key == "" || roots[key] || static[fn] {
 			add(fn)
 		}
 	}

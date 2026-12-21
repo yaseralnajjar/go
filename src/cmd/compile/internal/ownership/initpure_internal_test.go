@@ -151,3 +151,47 @@ func TestFunctionInitializer(t *testing.T) {
 		})
 	}
 }
+
+func TestStaticFunctionImportProof(t *testing.T) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	leaf := types.NewPkg("initializer.static", "leaf")
+	other := types.NewPkg("initializer.other", "other")
+	sig := types.NewSignature(nil, nil, nil)
+	for _, kind := range []string{"checked", "missing proof", "other package", "private variable", "wrong signature", "nonfunction", "local", "missing target", "wrapper", "detached"} {
+		t.Run(kind, func(t *testing.T) {
+			pkg := ir.NewPackage(true)
+			x := ir.NewNameAt(pos, leaf.Lookup("Apply"), sig)
+			fn := ir.NewFunc(pos, pos, leaf.Lookup("apply"), sig)
+			x.Class = ir.PEXTERN
+			target := fn.Nname
+			switch kind {
+			case "other package":
+				x = ir.NewNameAt(pos, other.Lookup("Apply"), sig)
+				x.Class = ir.PEXTERN
+			case "private variable":
+				x = ir.NewNameAt(pos, leaf.Lookup("alias"), sig)
+				x.Class = ir.PEXTERN
+			case "wrong signature":
+				x.SetType(types.NewSignature(nil, nil, []*types.Field{types.NewField(pos, nil, types.Types[types.TINT])}))
+			case "nonfunction":
+				target.SetType(types.Types[types.TINT])
+			case "local":
+				x.Class = ir.PAUTO
+			case "missing target":
+				target = nil
+			case "wrapper":
+				fn.SetWrapper(true)
+			case "detached":
+				fn.Nname = nil
+			}
+			if kind != "missing proof" {
+				saveSummary(pkg, fn, ir.OwnershipSummary{})
+			}
+			want := kind == "checked"
+			if ImportStaticFunction(pkg, x, target) != want || (len(pkg.OwnershipStaticFuncs) != 0) != want || want && pkg.OwnershipStaticFuncs[x] != target {
+				t.Fatalf("unexpected static binding for %s", kind)
+			}
+		})
+	}
+}

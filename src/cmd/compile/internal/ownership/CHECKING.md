@@ -2293,6 +2293,10 @@ A [byte reader](../../../../bytes/ownership_reader.go) borrows a mutable backing
 
 The [writer proof](writecount.go) requires every result to be between zero and the input length, including for an empty input. It follows a direct method or a wrapper that forwards the result unchanged. A writer that always reports one byte fails this check. An [imported count bound](methodsummary.go) distinguishes this stronger guarantee from a bound that requires a nonempty input.
 
+A [package function variable](staticfunc.go) can name a fixed call target. The compiler follows copies in the initial sequence of inert declarations, before an initializer could observe the zero value by calling user code. It checks for writes and address-taking even in functions omitted from the selected dependency graph. Private bindings may hold a noncapturing literal or copy a checked import.
+
+For an exported variable, the archive identifies a named function in the same package. Importers check its identity, signature and call proof or specialization template. The ordinary checks for the target still determine which arguments it borrows and which results it owns. [Tests](staticfunc_test.go) cover aliases, initialization order, replacement attempts and linking a stale caller after a change in the returned borrow.
+
 A package can start its initializer list with a [stateless interface](singleton.go) such as `io.Discard`. Its concrete value must be a named empty struct from the same package. All uses must resolve to checked calls or local bindings. This preserves the concrete method set through forwarding packages without allocating an interface box. Reassignment, taking the address and observing the interface before initialization are rejected.
 
 [Discard](../../../../io/ownership.go) accepts byte slices and strings. If the source has no WriterTo method, Discard.ReadFrom uses a private 8 KiB scratch buffer. [Tests](singleton_test.go) check the buffer size, an empty read, data returned with an error, method priority and two packages that give their private receivers the same name.

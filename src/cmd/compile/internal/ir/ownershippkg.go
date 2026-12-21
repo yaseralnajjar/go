@@ -125,6 +125,10 @@ type PackageOwnership struct {
 	OwnershipMethodOrigins map[*Func]*Func
 	OwnershipMethodCalls   map[*CallExpr]*Func
 
+	// OwnershipStaticFuncs maps immutable package variables to their
+	// checked, same-package function declarations.
+	OwnershipStaticFuncs map[*Name]*Name
+
 	// OwnershipSingletons maps immutable interfaces to named empty structs.
 	OwnershipSingletons map[*Name]*types.Type
 
