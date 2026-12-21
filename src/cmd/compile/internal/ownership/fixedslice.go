@@ -235,14 +235,10 @@ func (c *checker) adoptFixed(as *ir.AssignStmt, p *ir.Name, call *ir.CallExpr, d
 	n, k := variableSlice(sized)
 	if n != nil {
 		var ok bool
-		initial, ok = c.allocationBounds(n, k, p.Type().Elem().Size())
+		initial, guard, ok = c.checkSliceSize(as, sized, n, k, c.canGuard(direct))
 		if !ok {
-			if !c.canGuard(direct) {
-				reject(sized, "cannot prove nonnegative slice length, sufficient capacity and bounded allocation size")
-				return
-			}
-			guard = c.sizeGuard(sized, n, k)
-			as.PtrInit().Append(guard)
+			reject(sized, "cannot prove nonnegative slice length, sufficient capacity and bounded allocation size")
+			return
 		}
 	}
 	if _, grows := c.growing[p]; grows || dynamic {

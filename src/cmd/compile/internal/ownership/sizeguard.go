@@ -127,14 +127,12 @@ func (c *checker) extendZeros(as *ir.AssignStmt, dst *ir.Name, m *ir.MakeExpr) {
 		}
 	}
 	c.value(n)
-	size, ok := c.allocationBounds(n, n, dst.Type().Elem().Size())
+	size, guard, ok := c.checkSliceSize(as, m, n, n, c.handlesFault())
 	if !ok {
-		if !c.handlesFault() {
-			reject(n, "cannot prove a nonnegative, bounded slice extension")
-			return
-		}
-		guard := c.sizeGuard(m, n, n)
-		as.PtrInit().Append(guard)
+		reject(n, "cannot prove a nonnegative, bounded slice extension")
+		return
+	}
+	if guard != nil {
 		if c.extensions == nil {
 			c.extensions = make(map[*ir.AssignStmt]*ir.IfStmt)
 		}
@@ -142,6 +140,21 @@ func (c *checker) extendZeros(as *ir.AssignStmt, dst *ir.Name, m *ir.MakeExpr) {
 	}
 	m.SetBounded(true)
 	c.extend(dst, size.length)
+}
+
+// A fresh allocation and an extension have the same byte limit.
+// Use the native failure path when this frame can unwind. Otherwise
+// require a static proof, including a guard on a checked count.
+func (c *checker) checkSliceSize(as *ir.AssignStmt, m *ir.MakeExpr, n, k ir.Node, canGuard bool) (extent, *ir.IfStmt, bool) {
+	if size, ok := c.allocationBounds(n, k, m.Type().Elem().Size()); ok {
+		return size, nil, true
+	}
+	if !canGuard {
+		return extent{}, nil, c.requireCountSize(as, m)
+	}
+	guard := c.sizeGuard(m, n, k)
+	as.PtrInit().Append(guard)
+	return extent{}, guard, true
 }
 
 // Include a possible size failure in call graph planning. At the

@@ -98,6 +98,7 @@ func (a *fixedAudit) containersIn(pkg *ir.Package, fn *ir.Func, calls map[*ir.Ca
 		a.storage[p] = record
 		records[record] = p
 	})
+	var saved map[*ir.AssignStmt]bool
 	ir.VisitList(fn.Body, func(n ir.Node) {
 		as, ok := n.(*ir.AssignStmt)
 		if !ok {
@@ -107,7 +108,12 @@ func (a *fixedAudit) containersIn(pkg *ir.Package, fn *ir.Func, calls map[*ir.Ca
 		if !ok || a.storage[p] == nil || as.Y != nil && as.Y.Op() == ir.OAPPEND {
 			return
 		}
-		if selfReset(as, p) {
+		// Restoring a proved prefix preserves both the base and the
+		// capacity. Reconstruct the proof from the audited body.
+		if saved == nil && savedLength(fn, as) != nil {
+			saved = savedPrefixes(fn)
+		}
+		if selfReset(as, p) || saved[as] {
 			return
 		}
 		// The slice optimizer can adjust capacity just before a header

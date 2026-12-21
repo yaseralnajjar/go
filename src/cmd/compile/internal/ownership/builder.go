@@ -443,7 +443,10 @@ func (s *storePlanner) lowerBuilderLocals(plans map[*ir.Func]builderPlan, calls 
 
 func reserveBuilder(fn *ir.Func, pos src.XPos, b *ir.Name, arg ir.Node, private bool) ir.Node {
 	var body ir.Nodes
-	if bound(arg, -1) < 0 {
+	// Keep a checked count tied to its original definition. The
+	// capacity test cannot change a private local between reads.
+	x, named := arg.(*ir.Name)
+	if bound(arg, -1) < 0 && (!named || x.Addrtaken() || x.IsClosureVar() || x.Curfn != fn) {
 		save := ir.NewAssignStmt(pos, nil, arg)
 		arg = bindOwnerSlot(fn, save, types.Types[types.TINT])
 		body.Append(save)

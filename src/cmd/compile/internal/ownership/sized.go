@@ -97,6 +97,15 @@ func countLimit(n ir.Node) int64 {
 	}
 	switch n.Op() {
 	case ir.OLEN, ir.OCAP:
+		// The saved count is independent of later header changes.
+		// A zero-width element supplies no bound on the count.
+		t := n.(*ir.UnaryExpr).X.Type()
+		if view(t) && t.Elem().Size() > 0 {
+			return maxOwnedBytes / t.Elem().Size()
+		}
+		if t.IsString() {
+			return maxOwnedBytes
+		}
 		return math.MaxInt64
 	case ir.OMIN:
 		limit := int64(math.MaxInt64)

@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"encoding/csv"
 	"fmt"
+	"html"
 	"internal/testenv"
 	"os"
 	"path/filepath"
@@ -181,5 +182,78 @@ func TestCSVStat(t *testing.T) {
 				t.Fatalf("%v input %d: got %q, %q, %v, want %q, %q", flags, i, got, &log, err, want, diagnostic)
 			}
 		}
+	}
+}
+
+func TestHTMLEscape(t *testing.T) {
+	dir := setup(t)
+	src, err := os.ReadFile("testdata/htmlescape/main.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, dir, "main.go", string(src))
+	for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("%v: %v %s", flags, err, out)
+		}
+		for i, input := range []string{
+			"", "<a title=\"a&b\">'", "\xff\x00&\x80",
+			strings.Repeat("&", 4095) + "π\n",
+			strings.Repeat("a<'bc>\x00&\xff", 16385),
+		} {
+			cmd := testenv.Command(t, filepath.Join(dir, "app"))
+			cmd.Stdin = strings.NewReader(input)
+			got, err := cmd.CombinedOutput()
+			want := html.EscapeString(input)
+			if err != nil || string(got) != want {
+				t.Fatalf("%v input %d: %v, got %d bytes, want %d", flags, i, err, len(got), len(want))
+			}
+		}
+	}
+}
+
+func TestAllocationCount(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", `package leaf
+func Size(p []byte)(int,error){return len(p),nil}`)
+	write(t, dir, "main.go", `package main
+import ("strings";"example.org/check/leaf")
+func run(p []byte){
+	n,e:=leaf.Size(p)
+	if e!=nil{return}
+	a:=make([]byte,n)
+	d:=make([]byte,0,n)
+	var c []byte
+	c=append(c,make([]byte,n)...)
+	var b strings.Builder
+	b.Grow(len(p))
+	b.Grow(n)
+	b.Write(p)
+	println(len(a),cap(d),len(c),b.Len())
+}
+func main(){run(nil);run([]byte{1,2,3})}`)
+	checkProfiles(t, dir, "0 0 0 0\n3 3 3 3\n")
+}
+
+func TestRejectAllocationCount(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"negative", "n,_:=read(p);a:=make([]byte,n);println(len(a))"},
+		{"failure", "n,e:=read(p);if e==nil{return};a:=make([]byte,n);println(len(a))"},
+		{"width", "n,e:=read(p);if e!=nil{return};a:=make([]uint64,n);println(len(a))"},
+		{"capacity", "n,e:=read(p);if e!=nil{return};a:=make([]byte,1,n);println(len(a))"},
+		{"unrelated", "n,_:=read(p);_,e:=read(p);if e!=nil{return};var a []byte;a=append(a,make([]byte,n)...);println(len(a))"},
+		{"mutated", "n,e:=read(p);if e!=nil{return};n--;a:=make([]byte,n);println(len(a))"},
+		{"narrow source", "n:=len(p);a:=make([]int,n);println(len(a))"},
+		{"zero width", "s:=make([]struct{},1);n:=len(s);a:=make([]byte,n);println(len(a))"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+import "syscall"
+func read(p []byte)(int,error){return syscall.Read(syscall.Stdin,p)}
+func run(p []byte){`+tc.body+`}
+func main(){run(nil)}`)
+			rejectProfiles(t, dir)
+		})
 	}
 }

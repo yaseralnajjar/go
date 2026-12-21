@@ -149,6 +149,15 @@ func windowCount(fn *ir.Func, s *ir.SliceExpr) (countBinding, bool) {
 	} else if s.Low != nil && !integerLiteral(s.Low, 0) {
 		return b, false
 	}
+	b, ok := boundCountResult(fn, end)
+	return b, ok && b.buf == s.X && (b.buf.Class == ir.PPARAM || !ir.Reassigned(b.buf))
+}
+
+// A copy of the count can outlive the input header. Keep the identity
+// of the original call and its status together. Only uses that access
+// the input again need to check the current header.
+func boundCountResult(fn *ir.Func, end ir.Node) (countBinding, bool) {
+	var b countBinding
 	n, ok := end.(*ir.Name)
 	if !ok || n.Type() != types.Types[types.TINT] {
 		return b, false
@@ -163,9 +172,9 @@ func windowCount(fn *ir.Func, s *ir.SliceExpr) (countBinding, bool) {
 	}
 	call, _ := inner.Rhs[0].(*ir.CallExpr)
 	buf := countBuffer(call)
-	if buf == nil || buf != s.X || buf.Curfn != fn || buf.IsClosureVar() || buf.Addrtaken() ||
+	if buf == nil || buf.Curfn != fn || buf.IsClosureVar() || buf.Addrtaken() ||
 		buf.Class != ir.PPARAM && buf.Class != ir.PAUTO ||
-		buf.Class != ir.PPARAM && ir.Reassigned(buf) || !verifiedResultTemps(fn, call.Fun.Type(), inner, as.Rhs) {
+		!verifiedResultTemps(fn, call.Fun.Type(), inner, as.Rhs) {
 		return b, false
 	}
 	tag, _ := as.Lhs[2].(*ir.Name)
@@ -227,4 +236,49 @@ func countWindows(fn *ir.Func) map[*ir.SliceExpr]bool {
 		}
 	}
 	return valid
+}
+
+// A checked count can size an allocation of elements no wider than
+// the input elements. This follows from the allocation byte limit at
+// the call, even if the header has since been reassigned. A negative
+// failure result still needs to be excluded on every incoming edge.
+func allocationCount(fn *ir.Func, m *ir.MakeExpr) (countBinding, bool) {
+	n, k := variableSlice(m)
+	if n == nil || n != k && !integerLiteral(n, 0) {
+		return countBinding{}, false
+	}
+	b, ok := boundCountResult(fn, k)
+	return b, ok && b.buf.Type().Elem().Size() >= m.Type().Elem().Size()
+}
+
+// Record an obligation only when the normal bounds and unwind paths
+// are unavailable. The assignment must survive until the final check.
+func (c *checker) requireCountSize(as *ir.AssignStmt, m *ir.MakeExpr) bool {
+	if _, ok := allocationCount(c.fn, m); !ok {
+		return false
+	}
+	c.countSizes = append(c.countSizes, as)
+	return true
+}
+
+func (c *checker) verifyCountSizes() {
+	g := newForwardGraph()
+	f := g.forward
+	f.events = make(map[ir.Node]*flowPoint, len(c.countSizes))
+	for _, as := range c.countSizes {
+		f.events[as] = nil
+	}
+	entry := g.list(c.fn.Body, new(flowPoint), flowTargets{})
+	for _, as := range c.countSizes {
+		at := f.events[as]
+		m := assignedMake(as)
+		if call, ok := as.Y.(*ir.CallExpr); ok && as.Def {
+			m = typecheck.Target.OwnershipSliceMakes[call]
+		}
+		b, ok := allocationCount(c.fn, m)
+		if !g.valid || !ok || at == nil || f.stmt[at] != as || !f.provesGuard(entry, at, b.n, b.nonnegative) {
+			reject(as, "allocation requires a successful call or a nonnegative count on every path")
+			return
+		}
+	}
 }

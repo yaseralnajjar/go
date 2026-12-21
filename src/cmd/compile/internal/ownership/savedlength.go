@@ -4,7 +4,10 @@
 
 package ownership
 
-import "cmd/compile/internal/ir"
+import (
+	"cmd/compile/internal/ir"
+	"cmd/compile/internal/types"
+)
 
 // savedLength recognizes the relation n == len(s) at the definition
 // of n. The path to the use is checked after lowering.
@@ -14,7 +17,8 @@ func savedLength(fn *ir.Func, as *ir.AssignStmt) *ir.Name {
 		return nil
 	}
 	v := as.Y.(*ir.SliceExpr)
-	if v.Op() != ir.OSLICE || v.Max != nil || v.Low != nil && !integerLiteral(v.Low, 0) {
+	if as.Def || len(as.Init()) != 0 || len(v.Init()) != 0 || !types.Identical(x.Type(), v.Type()) ||
+		v.Op() != ir.OSLICE || v.Max != nil || v.Low != nil && !integerLiteral(v.Low, 0) {
 		return nil
 	}
 	n, ok := v.High.(*ir.Name)
