@@ -77,8 +77,18 @@ func ownershipTryParallel(current, next *g, launched uint64, index uint) bool {
 	} else if own.state != ownershipComputing {
 		return false
 	}
-	return ownershipSubmit(index, uint32(next.goid), false)
+	return ownershipSubmit(index, uint32(next.goid), ownershipComputeJob)
 }
+
+// Required jobs must make progress independently of the scheduler M.
+// An optional job can stay with the scheduler after a failed start.
+type ownershipJob uint8
+
+const (
+	ownershipComputeJob ownershipJob = iota
+	ownershipFileJob
+	ownershipRequiredFileJob
+)
 
 // The scheduler owns the slot until it publishes the job. A live
 // thread reads the file flag only after acquiring that job. The same
@@ -87,8 +97,9 @@ func ownershipTryParallel(current, next *g, launched uint64, index uint) bool {
 //go:nosplit
 //go:noinline
 //go:nowritebarrierrec
-func ownershipSubmit(index uint, id uint32, file bool) bool {
-	if index >= ownershipHelpers || id == 0 || id >= ownershipStop || file && (index != ownershipFileThread || id != 1) {
+func ownershipSubmit(index uint, id uint32, kind ownershipJob) bool {
+	file := kind != ownershipComputeJob
+	if kind > ownershipRequiredFileJob || index >= ownershipHelpers || id == 0 || id >= ownershipStop || file && (index != ownershipFileThread || id != 1) {
 		ownershipFatal()
 	}
 	t := &ownershipAux[index%ownershipHelpers]
@@ -101,10 +112,10 @@ func ownershipSubmit(index uint, id uint32, file bool) bool {
 		return true
 	}
 	// A required file job cannot run on the scheduler M. Always try
-	// to start it, even if recent compute requests could not start.
+	// to start it, even after recent failures to start optional jobs.
 	// For optional work, retry one transient failure immediately,
 	// then skip 1, 3, 7, ... opportunities, up to 255 per slot.
-	if !file && t.skip != 0 {
+	if kind != ownershipRequiredFileJob && t.skip != 0 {
 		t.skip--
 		return false
 	}
@@ -114,6 +125,9 @@ func ownershipSubmit(index uint, id uint32, file bool) bool {
 		return true
 	}
 	atomic.Store(&t.job, 0)
+	if kind == ownershipRequiredFileJob {
+		ownershipFatal()
+	}
 	t.skip = t.backoff
 	t.backoff = t.backoff<<1 | 1
 	return false

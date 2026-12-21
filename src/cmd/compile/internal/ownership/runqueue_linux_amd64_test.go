@@ -393,7 +393,7 @@ func TestNativeHandoffQueueFailures(t *testing.T) {
 		{"duplicate child spawn", child, spawn, spawn + ";" + spawn, nested, ""},
 		{"missing child yield", child, "return ownershipCompute()", "return false", nested, ""},
 		{"missing join", "ownership_parallel_linux_amd64.go", "ownershipJoin(uint(i))", "", "incomplete or duplicate parallel worker transitions", ""},
-		{"missing file submission", handoff, "!ownershipSubmit(ownershipFileThread, 1, true)", "false", "incomplete helper submission or file completion", ""},
+		{"missing file submission", handoff, "!ownershipSubmit(ownershipFileThread, 1, kind)", "false", "incomplete helper submission or file completion", ""},
 		{"missing file completion", handoff, "ownershipFileReady(gp == nil)", "true", "incomplete helper submission or file completion", ""},
 		{"missing batch wait", handoff, "ownershipWaitThread(t, uint32(next.goid))", "0", "incomplete or duplicate parallel worker transitions", ""},
 		{"missing acknowledgment", "ownership_parallel_linux_amd64.go", "ownershipSignalThread(t, id, 0)", "", "incomplete or duplicate parallel worker transitions", ""},

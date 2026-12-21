@@ -692,3 +692,122 @@ func main(){
 		}
 	}
 }
+
+// A large computation can overlap a descriptor call without a timer or
+// polling loop. With no helper available it must still run to completion
+// before main enters the kernel. The parent supplies input only after
+// receiving the worker's marker.
+func TestComputeFileOverlap(t *testing.T) {
+	requireWorkerTrace(t)
+	const src = `package main
+import "syscall"
+func work(in chan int,out chan int){
+ n:=0
+ START
+ for i:=range 1<<20{n+=i}
+ println("job")
+ out<-n
+}
+func main(){
+ in:=make(chan int,1)
+ out:=make(chan int,1)
+ in<-1
+ go work(in,out)
+ b:=make([]byte,1)
+ n,err:=syscall.Read(0,b)
+ if n!=1||err!=nil||b[0]!=42{return}
+ v:=<-out
+ if v==(1<<20)*(1<<20-1)/2+1{println("ok")}
+}`
+	for _, tc := range []struct{ name, start string }{
+		{"launch", "n=1"},
+		{"resume", "n=<-in"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", strings.Replace(src, "START", tc.start, 1))
+			for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+				if out, err := build(t, dir, flags...); err != nil {
+					t.Fatalf("%v: %v %s", flags, err, out)
+				}
+				for _, fail := range []bool{false, true} {
+					trace := filepath.Join(t.TempDir(), "events")
+					args := []string{"-ff", "-qq", "-o", trace, "-e", "trace=read,write,clone"}
+					if fail {
+						args = append(args, "-e", "inject=clone:error=EAGAIN")
+					}
+					out, tail := inputAfter(t, "job\n", 42, "strace", append(args, filepath.Join(dir, "app"))...)
+					if out != "" || tail != "ok\n" {
+						t.Fatalf("stdout %q stderr %q", out, tail)
+					}
+					files, err := filepath.Glob(trace + ".*")
+					if err != nil || len(files) != 2 && !fail || len(files) != 1 && fail {
+						t.Fatalf("failure=%t: %q %v", fail, files, err)
+					}
+					reads := 0
+					for _, file := range files {
+						data, err := os.ReadFile(file)
+						if err != nil {
+							t.Fatal(err)
+						}
+						count := bytes.Count(data, []byte("read(0,"))
+						reads += count
+						if count > 0 && (bytes.Contains(data, []byte("job")) != fail || bytes.Contains(data, []byte("EAGAIN")) != fail) {
+							t.Fatalf("failure=%t: wrong read thread: %s", fail, data)
+						}
+					}
+					if reads != 1 {
+						t.Fatalf("got %d reads", reads)
+					}
+				}
+			}
+		})
+	}
+}
+
+// A single worker never needs a second compute thread. Failed file
+// starts must still consume the backoff even without a compute request.
+func TestComputeFileRetry(t *testing.T) {
+	requireWorkerTrace(t)
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "syscall"
+func work(in <-chan int,out chan<- int){
+ for range 5{
+  n:=<-in
+  for j:=range 1<<20 {n+=j}
+  out<-n
+ }
+}
+func main(){
+ in:=make(chan int,1)
+ out:=make(chan int,1)
+ go work(in,out)
+ b:=make([]byte,1)
+ for i:=range 5 {
+  in<-i
+  n,err:=syscall.Read(0,b)
+  if n!=1||err!=nil||int(b[0])!=65+i{return}
+  v:=<-out
+  if v!=i+(1<<20)*(1<<20-1)/2{return}
+ }
+ println("ok")
+}`)
+	if out, err := build(t, dir, "-ownership"); err != nil {
+		t.Fatalf("build: %v %s", err, out)
+	}
+	trace := filepath.Join(dir, "trace")
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	cmd := testenv.CommandContext(t, ctx, "strace", "-qq", "-o", trace, "-e", "trace=clone,read", "-e", "inject=clone:error=EAGAIN:when=1..2", filepath.Join(dir, "app"))
+	cmd.Stdin = strings.NewReader("ABCDE")
+	if out, err := cmd.CombinedOutput(); err != nil || string(out) != "ok\n" {
+		t.Fatalf("run: %v %q", err, out)
+	}
+	data, err := os.ReadFile(trace)
+	// Two failed starts, one skipped attempt, then one helper for
+	// both remaining reads. Only the primary thread is traced.
+	if err != nil || bytes.Count(data, []byte("clone(")) != 3 || bytes.Count(data, []byte("EAGAIN")) != 2 || bytes.Count(data, []byte("read(0,")) != 3 {
+		t.Fatalf("retry: %v %s", err, data)
+	}
+}

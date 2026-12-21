@@ -671,21 +671,36 @@ func ownershipSchedule() {
 		completed := false
 		if head == tail {
 			head, tail, finished = 0, 0, 0
-			// Never sleep in a descriptor call while a timer is armed or
-			// a polling worker needs another turn. Reserve a helper only
-			// between batches, after all earlier jobs have joined.
-			if ownershipFileState == ownershipFileWaiting && (overlap || h.timers.root != 0) {
+			gp = ownershipNext()
+			// A timer or yielding worker requires progress while main
+			// sleeps in the kernel. For a compute batch, overlap the
+			// call when possible. Decide before submitting any worker
+			// so the batch reserves the same slots through its join.
+			if ownershipFileState == ownershipFileWaiting {
 				if h.main.state != ownershipIdle || h.main.payload != nil || atomic.Load(ownershipStatus(&ownershipMainG)) != _Gwaiting {
 					ownershipFatal()
 				}
-				overlap = false
-				ownershipFileState = ownershipFileActive
-				atomic.Store(ownershipStatus(&ownershipMainG), _Grunnable)
-				if !ownershipSubmit(ownershipFileThread, 1, true) {
-					ownershipFatal()
+				kind := ownershipFileJob
+				if overlap || h.timers.root != 0 {
+					kind = ownershipRequiredFileJob
+				}
+				compute := false
+				if kind == ownershipFileJob && gp != nil {
+					worker := ownershipWorkerAt(gp.goid - 1)
+					compute = worker.box.state == ownershipComputing || gp.stack.lo == 0 && worker.compute
+				}
+				if kind == ownershipRequiredFileJob || compute {
+					overlap = false
+					ownershipFileState = ownershipFileActive
+					atomic.Store(ownershipStatus(&ownershipMainG), _Grunnable)
+					if !ownershipSubmit(ownershipFileThread, 1, kind) {
+						// No helper observed the job. Keep the original
+						// call pending until the scheduler can run it.
+						atomic.Store(ownershipStatus(&ownershipMainG), _Gwaiting)
+						ownershipFileState = ownershipFileWaiting
+					}
 				}
 			}
-			gp = ownershipNext()
 			if ownershipFileState == ownershipFileActive && ownershipFileReady(gp == nil) {
 				if ownershipMainG.m != nil || atomic.Load(ownershipStatus(&ownershipMainG)) != _Grunnable {
 					ownershipFatal()
