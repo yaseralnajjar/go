@@ -701,3 +701,31 @@ func main(){
 			131073, 147457, 155649, 163841, 131073, 147457, 155649, 163841, 131073, 147457, 155649)
 	}
 }
+
+// A single frame can combine sized allocations and growth from both
+// empty and stack-backed headers. End each loan at its last read.
+func TestMixedBufferLastUse(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func main(){
+ var a []byte
+ a=append(a,make([]byte,1<<18)...)
+ a[0]=1
+ v:=a[:1]
+ b:=make([]byte,131073)
+ b[0]=2
+ n:=int(v[0])
+ c:=[]byte{3}
+ c=append(c,make([]byte,(1<<18)-1)...)
+ n+=int(c[0])
+ n+=int(b[0])
+ if n==6{println("pass")}
+}`)
+	for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("%v: %v %s", flags, err, out)
+		}
+		checkOwnershipMappingTrace(t, filepath.Join(dir, "app"),
+			"1 2 -1 3 -3 -2 write", 1<<18, 131073, 1<<18)
+	}
+}

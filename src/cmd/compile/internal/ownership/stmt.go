@@ -152,7 +152,8 @@ func (c *checker) lastUses(list ir.Nodes) map[int][]*ir.Name {
 			array := x != nil && stringList(x.Type()) && listDefinition(as, x) && (grows || c.listRoots[x] == x)
 			elements := x != nil && grows && pointerSlice(x.Type()) && emptyPointerSlice(as, x)
 			frame := x != nil && c.frame[x] == as && view(x.Type()) && c.promoted[x] == localSlice
-			if c.localLife.defs[x] == as || frame || buffer || array || elements || c.strings[x] == as && c.stringRoots[x] == x {
+			private := x != nil && grows && c.promoted[x] == localSlice && c.frame[x] == nil && privateSliceDecl(as, x)
+			if c.localLife.defs[x] == as || frame || private || buffer || array || elements || c.strings[x] == as && c.stringRoots[x] == x {
 				order = append(order, x)
 				if last == nil {
 					last = make(map[*ir.Name]int)
@@ -208,7 +209,8 @@ func (c *checker) lastUses(list ir.Nodes) map[int][]*ir.Name {
 // include cleanup for the entire live frame. Later exits must retain
 // the relative order of all surviving acquisitions.
 func (c *checker) retireLocal(out ir.Nodes, at ir.Node, p *ir.Name, start int) ir.Nodes {
-	if !p.Type().IsString() && !stringList(p.Type()) && !p.Type().IsMap() && !pointerSlice(p.Type()) {
+	private := view(p.Type()) && c.frame[p] == nil && c.promoted[p] == localSlice && c.growing[p] != nil && c.buffers.owned[p] != p
+	if !private && !p.Type().IsString() && !stringList(p.Type()) && !p.Type().IsMap() && !pointerSlice(p.Type()) {
 		return append(out, c.retireOwner(at, p))
 	}
 	i := slices.Index(c.heap, p)
@@ -222,7 +224,7 @@ func (c *checker) retireLocal(out ir.Nodes, at ir.Node, p *ir.Name, start int) i
 	}
 	first := len(out)
 	out = c.appendDrop(out, at.Pos(), p)
-	if i != len(c.heap)-1 || p.Type().IsMap() {
+	if private || i != len(c.heap)-1 || p.Type().IsMap() {
 		if c.earlyDrops == nil {
 			c.earlyDrops = make(map[ir.Node]*ir.Name)
 		}

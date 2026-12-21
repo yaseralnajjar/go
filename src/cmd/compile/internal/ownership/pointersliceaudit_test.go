@@ -279,6 +279,38 @@ func TestPointerSliceAudit(t *testing.T) {
 		})
 	}
 
+	buf := local("buf", types.NewSlice(types.Types[types.TUINT8]))
+	bufDecl := ir.NewAssignStmt(pos, buf, nil)
+	mixed := ir.NewAssignStmt(pos, buf, nil)
+	mixed.SetInit(ir.Nodes{seed})
+	growth := ir.NewCallExpr(pos, ir.OAPPEND, nil, ir.Nodes{buf, ir.NewInt(pos, 1)})
+	growth.SetType(buf.Type())
+	typecheck.Target.OwnershipAppends[growth] = record
+	grow := ir.NewAssignStmt(pos, buf, growth)
+	replace := ir.NewAssignStmt(pos, buf, local("otherBuf", buf.Type()))
+	for _, tc := range []struct {
+		name  string
+		body  ir.Nodes
+		valid bool
+	}{
+		{"local", ir.Nodes{bufDecl, seed, grow, backing}, true},
+		{"local mixed", ir.Nodes{mixed, grow, backing}, true},
+		{"local lost record", ir.Nodes{bufDecl, grow, backing}, false},
+		{"local repeated", ir.Nodes{mixed, grow, mixed, backing}, false},
+		{"local replaced", ir.Nodes{mixed, replace, backing}, false},
+		{"local expired", ir.Nodes{mixed, backing, grow}, false},
+		{"local duplicate", ir.Nodes{mixed, backing, backing}, false},
+		{"local leaked", ir.Nodes{mixed, grow, exit, backing}, false},
+		{"local conditional", ir.Nodes{mixed, branch, grow, backing}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fn.Body = tc.body
+			problem := verifyHeaderSlices(fn, map[*ir.Name]*ir.Name{buf: record}, nil, map[ir.Node]*ir.Name{backing: buf})
+			if (problem == "") != tc.valid {
+				t.Fatalf("valid=%v, diagnostic %q", tc.valid, problem)
+			}
+		})
+	}
 }
 
 // Compare the minimum-length analysis with the exact set of initialized

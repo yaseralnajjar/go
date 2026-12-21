@@ -111,29 +111,33 @@ func (a *fixedAudit) zeroSliceDecl(as *ir.AssignStmt, x *ir.Name) bool {
 	return len(init) == 1 && init[0] == zero
 }
 
-// An immutable local header initialized from fresh stack storage has
-// the lifetime of its declaration. No allocation record is involved.
-func stackSliceDef(x *ir.Name) *ir.AssignStmt {
-	if x.Class != ir.PAUTO || x.Addrtaken() || x.IsClosureVar() || !view(x.Type()) {
-		return nil
+// A private slice starts empty or with storage on the stack. Its
+// backing record, when present, owns only subsequent growth.
+func privateSliceDecl(as *ir.AssignStmt, x *ir.Name) bool {
+	if as.X != x || x.Class != ir.PAUTO || x.Addrtaken() || x.IsClosureVar() || !view(x.Type()) {
+		return false
 	}
-	as, ok := x.Defn.(*ir.AssignStmt)
-	if !ok || !as.Def || as.X != x || as.Y == nil || len(as.Y.Init()) != 0 {
-		return nil
+	if as.Y == nil {
+		return !as.Def && x.Defn == nil
+	}
+	if x.Defn != as || !as.Def || len(as.Y.Init()) != 0 {
+		return false
 	}
 	switch v := as.Y.(type) {
 	case *ir.MakeExpr:
-		if v.Op() != ir.OMAKESLICE || bound(v.Len, -1) < 0 || bound(v.Cap, 0) < 0 || ownedMake(v) {
-			return nil
-		}
+		_, ok := constantMake(v)
+		return ok && !ownedMake(v)
 	case *ir.CompLitExpr:
-		if v.Op() != ir.OSLICELIT || v.Prealloc != nil {
-			return nil
-		}
-	default:
-		return nil
+		return v.Op() == ir.OSLICELIT && v.Prealloc == nil
 	}
-	if ir.Reassigned(x) {
+	return nilSlice(as.Y)
+}
+
+// An immutable local header initialized from fresh stack storage has
+// the lifetime of its declaration. No allocation record is involved.
+func stackSliceDef(x *ir.Name) *ir.AssignStmt {
+	as, ok := x.Defn.(*ir.AssignStmt)
+	if !ok || !privateSliceDecl(as, x) || nilSlice(as.Y) || ir.Reassigned(x) {
 		return nil
 	}
 	return as

@@ -3127,3 +3127,43 @@ func main(){run(false);run(true);println("ok")}`)
 		return nil
 	})
 }
+
+// An alias keeps the first buffer alive while a second one grows.
+// Subsequent independent buffers should never overlap either one.
+func TestGrowingBufferLedger(t *testing.T) {
+	dir := setup(t)
+	var src strings.Builder
+	src.WriteString(`package main
+func main(){
+var a []byte
+a=append(a,make([]byte,1<<20)...)
+a[0]=1
+v:=a[:1]
+b:=[]byte{2}
+b=append(b,make([]byte,(1<<20)-1)...)
+sum:=int(v[0])
+sum+=int(b[0])
+`)
+	for i := range 32 {
+		fmt.Fprintf(&src, `s%[1]d:=make([]byte,0,8)
+s%[1]d=append(s%[1]d,make([]byte,1<<20)...)
+s%[1]d[0]=1
+sum+=int(s%[1]d[0])
+`, i)
+	}
+	src.WriteString("if sum==35{println(\"ok\")}}")
+	write(t, dir, "main.go", src.String())
+	checkLedgerProfiles(t, dir, func(r io.Reader) error {
+		var released uint64
+		stats, err := readLedger(r, "ok\n", func(g generation, _ uint64) {
+			released++
+			if g.id != released || g.size != 1<<20 {
+				t.Errorf("release %d: got %+v", released, g)
+			}
+		})
+		if err != nil || stats.acquired != 34 || released != 34 || stats.peakObjects != 2 || stats.peakBytes != 2<<20 {
+			return fmt.Errorf("buffer lifetimes %+v: %v", stats, err)
+		}
+		return nil
+	})
+}

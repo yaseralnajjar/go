@@ -590,7 +590,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 				fn.Pragma |= ir.Noinline
 			}
 			if len(c.growing) != 0 && base.Errors() == 0 {
-				if c.frame == nil && len(c.reborrows) != 0 {
+				if c.frame == nil && (len(c.reborrows) != 0 || len(c.earlyDrops) != 0) {
 					c.verifyGrowingViews()
 				}
 				if len(c.retainedSlices) != 0 && !verifySliceSaves(pkg, fn) {

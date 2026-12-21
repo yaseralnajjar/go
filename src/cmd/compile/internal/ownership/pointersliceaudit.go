@@ -154,14 +154,53 @@ func pointerCut(fn *ir.Func, f *forwardFlow, p *flowPoint, next ir.Node) ir.Node
 	return nil
 }
 
+// A mixed allocation frame initializes the record in the declaration
+// itself. Other locals initialize it immediately after the declaration.
+func initialRecord(as *ir.AssignStmt, record *ir.Name, next ir.Node) bool {
+	init := as.Init()
+	if len(init) > 0 && !declarationsOnly(init) {
+		next = init[len(init)-1]
+		if !declarationsOnly(init[:len(init)-1]) {
+			return false
+		}
+	}
+	zero, ok := next.(*ir.AssignStmt)
+	return ok && !zero.Def && zero.X == record && zero.Y == nil && len(zero.Init()) == 0
+}
+
+// A prefix keeps the original base. Growth must update this exact
+// allocation record, even if the old array was still on the stack.
+func preservesRecord(as *ir.AssignStmt, s, record *ir.Name) bool {
+	// The graph checks as.Init separately, including unwind edges.
+	if as.Def {
+		return false
+	}
+	if selfAppend(as, s) {
+		call := as.Y.(*ir.CallExpr)
+		return len(call.Init()) == 0 && typecheck.Target.OwnershipAppends[call] == record
+	}
+	v, ok := as.Y.(*ir.SliceExpr)
+	return ok && v.Op() == ir.OSLICE && v.X == s && len(v.Init()) == 0 && v.Bounded() &&
+		(v.Low == nil || integerLiteral(v.Low, 0)) && v.Max == nil
+}
+
 // Reconstruct the lexical drop order from the lowered control flow. The
 // pointer array and its elements form a single obligation at every join.
 // String arrays own only their headers. verifySnapshots checks the bytes.
 // Verify each paired operation without relying on the emitter's heap list.
 func verifyHeaderSlices(fn *ir.Func, storage map[*ir.Name]*ir.Name, takes pointerTakes, early map[ir.Node]*ir.Name) string {
 	var records map[*ir.Name]*ir.Name
+	var private ir.NameSet
+	for drop, x := range early {
+		if view(x.Type()) {
+			if storage[x] == nil || sliceRelease(drop) != storage[x] || private.Has(x) {
+				return "invalid local backing release"
+			}
+			private.Add(x)
+		}
+	}
 	for x, record := range storage {
-		if !pointerSlice(x.Type()) && !stringList(x.Type()) {
+		if !pointerSlice(x.Type()) && !stringList(x.Type()) && !private.Has(x) {
 			continue
 		}
 		if record == nil || records[record] != nil || record.Curfn != fn || !record.AutoTemp() {
@@ -237,7 +276,15 @@ func verifyHeaderSlices(fn *ir.Func, storage map[*ir.Name]*ir.Name, takes pointe
 			s, _ := as.X.(*ir.Name)
 			if record := storage[s]; record != nil && records[record] == s {
 				list := stringList(s.Type())
-				if list && listDefinition(as, s) || !list && emptyPointerSlice(as, s) {
+				if private.Has(s) {
+					if privateSliceDecl(as, s) {
+						if !live.push(order, s) || !initialRecord(as, record, following(p)) {
+							return "invalid local backing acquisition"
+						}
+					} else if !preservesRecord(as, s, record) {
+						return "invalid local backing update"
+					}
+				} else if list && listDefinition(as, s) || !list && emptyPointerSlice(as, s) {
 					if list && !freshList(as) {
 						return "invalid initial list storage"
 					}
@@ -325,9 +372,9 @@ func verifyHeaderSlices(fn *ir.Func, storage map[*ir.Name]*ir.Name, takes pointe
 			}
 		}
 		if owner := records[sliceRelease(node)]; owner != nil {
-			if stringList(owner.Type()) {
+			if !pointerSlice(owner.Type()) {
 				if !live.release(order, owner, early[node]) {
-					return "unexpected string list release"
+					return "unexpected backing release"
 				}
 			} else if len(p.pred) != 1 || borrowRuntimeCall(f.stmt[p.pred[0]]) != "ownershipDropPointers" {
 				return "unpaired backing release"

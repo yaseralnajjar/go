@@ -206,6 +206,16 @@ func checkFixedConsumers(pkg *ir.Package, optimize bool, report func(ir.Node, st
 				report(v, "frame audit: missing local slice source")
 			}
 		}
+		// Track the definition of every private array released before
+		// frame cleanup, including those without any borrowed views.
+		for _, p := range a.early {
+			if def, ok := p.Defn.(*ir.AssignStmt); ok && a.containers[def] == p && privateSliceDecl(def, p) {
+				if a.localSlices == nil {
+					a.localSlices = make(map[*ir.Name]*ir.AssignStmt)
+				}
+				a.localSlices[p] = def
+			}
+		}
 		if saves := pkg.OwnershipSliceSaves[fn]; len(saves) > 0 {
 			a.saves = saves
 			a.savedSlots = make(map[*ir.Name]*ir.Name)
@@ -413,7 +423,11 @@ func (a *fixedAudit) children(n ir.Node, lists ...ir.Nodes) bool {
 					return false
 				}
 			} else if p != nil && !p.Type().IsString() {
-				if !a.defined[p] || a.statements[a.owners[p].def] != n || !a.free(stmt, p) {
+				def := a.owners[p].def
+				if def == nil {
+					def = a.localSlices[p]
+				}
+				if !a.defined[p] || def == nil || a.statements[def] != n || !a.free(stmt, p) {
 					a.fail(stmt, "invalid early release")
 					return false
 				}

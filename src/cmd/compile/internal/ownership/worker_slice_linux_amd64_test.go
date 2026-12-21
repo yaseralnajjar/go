@@ -87,7 +87,7 @@ func TestWorkerSliceMappings(t *testing.T) {
 		t.Run(scenario.name, func(t *testing.T) {
 			write(t, dir, "main.go", fmt.Sprintf(`package main
 //go:noinline
-func w(c chan int){var s []int;for i:=range 32768 {s=append(s,i)};sum:=0;for _,v:=range s{sum+=v};c<-sum;%s;println("late")}
+func w(c chan int){var s []int;for i:=range 32768 {s=append(s,i)};sum:=0;for _,v:=range s{sum+=v};c<-sum;%s;println("late",len(s))}
 func main(){c:=make(chan int);go w(c);x:=<-c;%sif x==32768*32767/2 {println("pass")}}`, scenario.wop, scenario.mop))
 			if out, err := build(t, dir, "-ownership"); err != nil {
 				t.Fatalf("build: %v\n%s", err, out)
@@ -136,11 +136,19 @@ func main(){c:=make(chan int);go w(c);x:=<-c;%sif x==32768*32767/2 {println("pas
 	}
 }
 
-// Both slice records remain on the worker stack while main owns the sent
-// pointer. Cancellation must release all three allocations exactly once.
+// Only buffers read after resumption must survive the send. Main
+// owns the sent pointer in both cases, including during cancellation.
 func TestWorkerSlicePools(t *testing.T) {
-	dir := setup(t)
-	write(t, dir, "main.go", `package main
+	for _, tc := range []struct {
+		name, after  string
+		cells, pages int
+	}{
+		{"last use before send", "", 1, 0},
+		{"live across wait", "println(len(small),len(large))", 2, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
 //go:noinline
 func fresh(v int) *int { p:=new(int); *p=v; return p }
 func worker(c chan *int) {
@@ -154,6 +162,7 @@ func worker(c chan *int) {
 	c<-p
 	q:=<-c
 	_=*q
+	`+tc.after+`
 }
 func main() {
 	c:=make(chan *int)
@@ -161,11 +170,13 @@ func main() {
 	q:=<-c
 	if *q==15+4950 {println("pass")}
 }`)
-	for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
-		if out, err := build(t, dir, flags...); err != nil {
-			t.Fatalf("build %v: %v\n%s", flags, err, out)
-		}
-		checkWorkerPools(t, filepath.Join(dir, "app"), 2, 1)
+			for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+				if out, err := build(t, dir, flags...); err != nil {
+					t.Fatalf("build %v: %v\n%s", flags, err, out)
+				}
+				checkWorkerPools(t, filepath.Join(dir, "app"), tc.cells, tc.pages)
+			}
+		})
 	}
 }
 
@@ -184,6 +195,7 @@ func worker(c chan int,n int) {
 	for _,v:=range s {total+=v}
 	c<-total
 	<-c
+	println(len(s))
 }
 func main(){
 	c:=make(chan int)
@@ -282,7 +294,7 @@ func worker(c chan int){
 	b=append(b,b...)
 	if len(b)==262144&&b[262143]=='z'{c<-len(b)}
 	c<-0
-	println("late")
+	println("late",len(b))
 }
 func main(){c:=make(chan int);go worker(c);n:=<-c;if n==262144{println("pass")}}`)
 	b := make([]byte, size)
