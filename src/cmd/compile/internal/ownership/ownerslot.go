@@ -138,7 +138,8 @@ func (c *checker) retireOwner(at ir.Node, p *ir.Name) ir.Node {
 		drop = dropPointer(at.Pos(), p, guarded)
 	}
 	if def := c.frame[p]; def != nil {
-		call, _ := def.Y.(*ir.CallExpr)
+		_, rhs := frameBinding(def)
+		call, _ := rhs.(*ir.CallExpr)
 		calls := typecheck.Target.OwnershipFrameCalls[c.fn]
 		fact := calls[call]
 		if fact.Owner != p || fact.EarlyDrop != nil || guarded {

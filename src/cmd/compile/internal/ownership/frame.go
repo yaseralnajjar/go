@@ -10,24 +10,39 @@ import (
 	"cmd/compile/internal/types"
 )
 
+// The defining statement is either a single assignment or a tuple
+// declaration whose leading result carries the allocation.
+type frameDefs map[*ir.Name]ir.Node
+
+func frameBinding(n ir.Node) (*ir.Name, ir.Node) {
+	switch as := n.(type) {
+	case *ir.AssignStmt:
+		p, _ := as.X.(*ir.Name)
+		return p, as.Y
+	case *ir.AssignListStmt:
+		if call := ownedSliceTuple(as); call != nil {
+			p, _ := as.Lhs[0].(*ir.Name)
+			return p, call
+		}
+	}
+	return nil, nil
+}
+
 // frameBindings collects declarations before rewriting any control flow.
 // Only fresh results have independent storage. A returned formal borrows
 // the caller's existing storage and is checked at the point of use.
-func frameBindings(fn *ir.Func, stable, transferred ir.NameSet) map[*ir.Name]*ir.AssignStmt {
-	var defs map[*ir.Name]*ir.AssignStmt
+func frameBindings(fn *ir.Func, stable, transferred ir.NameSet) frameDefs {
+	var defs frameDefs
 	hasSlice := false
-	ir.VisitList(fn.Body, func(n ir.Node) {
-		as, ok := n.(*ir.AssignStmt)
-		if !ok {
+	ir.VisitList(fn.Body, func(node ir.Node) {
+		p, rhs := frameBinding(node)
+		if p == nil || p.Defn != node && rhs != nil {
 			return
 		}
-		p, local := as.X.(*ir.Name)
-		if !local || p.Defn != as && as.Y != nil {
-			return
-		}
-		switch v := as.Y.(type) {
+		switch v := rhs.(type) {
 		case nil:
-			if as.Def || !transferred.Has(p) || !zeroSliceLocal(p) {
+			as, ok := node.(*ir.AssignStmt)
+			if !ok || as.Def || !transferred.Has(p) || !zeroSliceLocal(p) {
 				return
 			}
 			hasSlice = true
@@ -46,7 +61,7 @@ func frameBindings(fn *ir.Func, stable, transferred ir.NameSet) map[*ir.Name]*ir
 			if v.Op() != ir.OCALLFUNC || v.Type() == nil {
 				return
 			}
-			if v.Type().IsSlice() {
+			if p.Type().IsSlice() {
 				if _, ok := fixedCallee(v); !ok && !cloneCallee(v) && !ownedSliceCall(v) {
 					return
 				}
@@ -58,9 +73,9 @@ func frameBindings(fn *ir.Func, stable, transferred ir.NameSet) map[*ir.Name]*ir
 			return
 		}
 		if defs == nil {
-			defs = make(map[*ir.Name]*ir.AssignStmt)
+			defs = make(frameDefs)
 		}
-		defs[p] = as
+		defs[p] = node
 	})
 	if !hasSlice || !fixedHost(fn) {
 		return nil
@@ -199,8 +214,10 @@ func frameMapKey(p *ir.Name, parent ir.Node, provisional bool) bool {
 
 // allowedFrameUse checks a use of the binding itself. The usual borrow
 // checker separately validates the projections and the callee's effects.
-func allowedFrameUse(p *ir.Name, parent ir.Node, def *ir.AssignStmt) bool {
+func allowedFrameUse(p *ir.Name, parent, def ir.Node) bool {
 	switch x := parent.(type) {
+	case *ir.AssignListStmt:
+		return x == def && len(x.Lhs) > 0 && x.Lhs[0] == p
 	case *ir.AssignStmt:
 		return x.X == p && (x == def || p.Type().IsSlice() && selfAppend(x, p))
 	case *ir.Decl:
@@ -358,7 +375,7 @@ func frameViewUse(n, parent ir.Node) bool {
 	return false
 }
 
-func checkFrameUses(fn *ir.Func, defs map[*ir.Name]*ir.AssignStmt, inputs map[*ir.StructKeyExpr]*ir.Name) {
+func checkFrameUses(fn *ir.Func, defs frameDefs, inputs map[*ir.StructKeyExpr]*ir.Name) {
 	bindSnapshotWindows(fn, defs)
 	var visit func(ir.Node, ir.Node)
 	visit = func(n, parent ir.Node) {
@@ -383,7 +400,7 @@ func checkFrameUses(fn *ir.Func, defs map[*ir.Name]*ir.AssignStmt, inputs map[*i
 			}
 		}
 		if p, ok := n.(*ir.Name); ok && defs[p] != nil && !allowedFrameUse(p, parent, defs[p]) && !frameMapKey(p, parent, true) {
-			if ret, ok := parent.(*ir.ReturnStmt); ok && returnsOwnedSlice(fn) && len(ret.Results) == 1 && ret.Results[0] == p {
+			if ret, ok := parent.(*ir.ReturnStmt); ok && returnsOwnedSlice(fn) && len(ret.Results) > 0 && ret.Results[0] == p {
 				return // transferSlice checks its live storage record
 			}
 			if k, ok := parent.(*ir.StructKeyExpr); ok && inputs[k] == p && k.Value == p {

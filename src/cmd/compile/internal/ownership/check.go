@@ -323,7 +323,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 			})
 		}
 		fact := pkg.OwnershipSummaries[fn]
-		if fact.Result == 0 && !fact.ErrorResult && !requiresContract(fact) && ownedSliceCandidate(fn) {
+		if fact.Result == 0 && !requiresContract(fact) && ownedSliceCandidate(fn) {
 			fact.Result = ownedSliceResult
 			saveSummary(pkg, fn, fact)
 			fn.Pragma |= ir.Noinline
@@ -413,7 +413,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 			reject(fn, "unsupported function declaration or initializer")
 			continue
 		}
-		if fn.Type().NumResults() > 1 && (fn.OClosure != nil || !copyResults(fn.Type()) && !pkg.OwnershipSummaries[fn].View.Dynamic) {
+		if fn.Type().NumResults() > 1 && (fn.OClosure != nil || !copyResults(fn.Type()) && !pkg.OwnershipSummaries[fn].View.Dynamic && !returnsOwnedSlice(fn)) {
 			reject(fn, "multiple results require a named function returning scalars, static strings or small pointer-free aggregates")
 			continue
 		}
@@ -870,9 +870,9 @@ type checker struct {
 	slotDepth       map[*ir.Name]int // declaration depth of reusable cleanup slots
 	nullable        ir.NameSet
 	checkedDeref    map[*ir.StarExpr]*ir.Name
-	pending         map[*ir.Name]bool           // deferred initialization candidates
-	frame           map[*ir.Name]*ir.AssignStmt // source definitions with independent, static drops
-	fixed           map[*ir.Name]int64          // immutable slice headers with a certified allocation size
+	pending         map[*ir.Name]bool  // deferred initialization candidates
+	frame           frameDefs          // source definitions with independent, static drops
+	fixed           map[*ir.Name]int64 // immutable slice headers with a certified allocation size
 	readGuards      map[*ir.BinaryExpr]*ir.Name
 	extents         map[*ir.Name]extent
 	extentStack     []savedExtent // bounds valid only in the current block or expression

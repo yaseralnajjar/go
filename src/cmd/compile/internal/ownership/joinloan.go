@@ -25,7 +25,7 @@ type joinedLoan struct {
 	roots        map[*ir.Name]bool
 }
 
-func joinedDeclarations(fn *ir.Func, slots *ownerSlotPlan, frame map[*ir.Name]*ir.AssignStmt) (map[*ir.Name]*joinedLoan, map[*ir.Name]*lexicalScope) {
+func joinedDeclarations(fn *ir.Func, slots *ownerSlotPlan, frame frameDefs) (map[*ir.Name]*joinedLoan, map[*ir.Name]*lexicalScope) {
 	outer := new(lexicalScope)
 	var candidates map[*ir.Name]*joinedLoan
 	owners := make(map[*ir.Name]*lexicalScope)
@@ -47,7 +47,7 @@ func joinedDeclarations(fn *ir.Func, slots *ownerSlotPlan, frame map[*ir.Name]*i
 				if !ok || x.Defn != as || x.Class != ir.PAUTO || x.Curfn != fn || x.AutoTemp() || x.IsClosureVar() {
 					continue
 				}
-				if stackSlot(x) || pointers && !x.Addrtaken() && pointer(x.Type()) && freshLoanRoot(as.Rhs[i]) {
+				if frame[x] == as && view(x.Type()) && !x.Addrtaken() || stackSlot(x) || pointers && !x.Addrtaken() && pointer(x.Type()) && freshLoanRoot(as.Rhs[i]) {
 					owners[x] = scope
 				}
 			}
@@ -102,7 +102,7 @@ func freshLoanRoot(v ir.Node) bool {
 	return v.Op() == ir.ONEW || directTarget(v) != nil && relaySource(v) == nil && fieldGetter(v) == nil
 }
 
-func inferJoinedLoans(fn *ir.Func, packets map[*ir.AssignStmt]packetView, slots *ownerSlotPlan, frame map[*ir.Name]*ir.AssignStmt) map[*ir.Name]*joinedLoan {
+func inferJoinedLoans(fn *ir.Func, packets map[*ir.AssignStmt]packetView, slots *ownerSlotPlan, frame frameDefs) map[*ir.Name]*joinedLoan {
 	candidates, owners := joinedDeclarations(fn, slots, frame)
 	if frame != nil {
 		// In a fixed frame every source must have an independently

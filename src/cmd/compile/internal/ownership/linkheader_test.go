@@ -80,7 +80,9 @@ func TestOwnershipLinkHeader(t *testing.T) {
 	oldGlobals := []byte(strings.TrimSuffix(objabi.HeaderString(), "\n") + " ownership-v158\n")
 	// Version 159 interprets fresh slice tags as parameter ordinals.
 	oldSlices := []byte(strings.TrimSuffix(objabi.HeaderString(), "\n") + " ownership-v159\n")
-	for _, stale := range [][]byte{oldSlices, oldGlobals, oldMapEffects, oldHeader, singleChannel, fixedStack, staticStrings, oldSpawn, staticStack, oldStrings, borrowedKeys, singleProbe, priorToolchain} {
+	// Version 160 cannot convey a fresh leading result beside an error.
+	oldTuples := []byte(strings.TrimSuffix(objabi.HeaderString(), "\n") + " ownership-v160\n")
+	for _, stale := range [][]byte{oldTuples, oldSlices, oldGlobals, oldMapEffects, oldHeader, singleChannel, fixedStack, staticStrings, oldSpawn, staticStack, oldStrings, borrowedKeys, singleProbe, priorToolchain} {
 		write(t, dir, "stale.a", string(bytes.Replace(machine, header, stale, 1)))
 		for _, flags := range [][]string{nil, {"-f"}} {
 			args := append([]string{"tool", "link", "-importcfg", "cfg", "-o", "stale"}, flags...)

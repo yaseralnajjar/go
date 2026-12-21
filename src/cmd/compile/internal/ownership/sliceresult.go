@@ -15,10 +15,36 @@ import (
 // Unlike a view, a fresh slice has no source parameter. Unlike a
 // clone, it promises no relationship between input and output lengths.
 func ownedSliceSignature(fn *ir.Func) bool {
+	return validOwnedSliceSignature(fn, typecheck.Target.OwnershipSummaries[fn].ErrorResult, true)
+}
+
+// The only non-scalar suffix is a checked error. It arrives in export
+// data as an interface and becomes two static strings before checking.
+func validOwnedSliceSignature(fn *ir.Func, withError, lowered bool) bool {
 	sig := fn.Type()
 	if fn.Wrapper() || fn.OClosure != nil || fn.Sym().Linkname != "" || sig.HasShape() || sig.IsVariadic() || sig.Recv() != nil ||
-		sig.NumResults() != 1 || sig.Result(0).Sym != nil || !fixedSlice(sig.Result(0).Type) {
+		sig.NumResults() == 0 || sig.Result(0).Sym != nil || !fixedSlice(sig.Result(0).Type) {
 		return false
+	}
+	tail := sig.Results()[1:]
+	if withError {
+		n := len(tail)
+		if lowered {
+			if n < 2 || tail[n-2].Type != types.Types[types.TSTRING] || tail[n-1].Type != types.Types[types.TSTRING] {
+				return false
+			}
+			tail = tail[:n-2]
+		} else {
+			if n == 0 || tail[n-1].Type != types.ErrorType {
+				return false
+			}
+			tail = tail[:n-1]
+		}
+	}
+	for _, f := range tail {
+		if f.Sym != nil || !scalar(f.Type) {
+			return false
+		}
 	}
 	for _, f := range sig.Params() {
 		if !scalar(f.Type) && !view(f.Type) {
@@ -34,11 +60,66 @@ func returnsOwnedSlice(fn *ir.Func) bool {
 
 func ownedSliceCall(call *ir.CallExpr) bool {
 	fn := directTarget(call)
-	return returnsOwnedSlice(fn) && ownedSliceSignature(fn) && !call.GoDefer && !call.IsDDD && len(call.Init()) == 0 &&
-		len(call.Args) == fn.Type().NumParams() && types.Identical(call.Type(), fn.Type().Result(0).Type)
+	if !returnsOwnedSlice(fn) || !ownedSliceSignature(fn) || call.GoDefer || call.IsDDD || len(call.Init()) != 0 ||
+		len(call.Args) != fn.Type().NumParams() || call.Type() == nil {
+		return false
+	}
+	sig := fn.Type()
+	if sig.NumResults() > 1 {
+		return call.Type() == sig.ResultsTuple()
+	}
+	return types.Identical(call.Type(), sig.Result(0).Type)
 }
 
-// The existing frame analysis checks the acquisitions, growth and
+// Only a fresh local can receive the leading owner. The existing
+// tuple verifier checks the single evaluation and all result slots.
+func ownedSliceTuple(as *ir.AssignListStmt) *ir.CallExpr {
+	if as == nil || as.Op() != ir.OAS2 || !as.Def || len(as.Lhs) < 2 || len(as.Lhs) != len(as.Rhs) {
+		return nil
+	}
+	p, ok := as.Lhs[0].(*ir.Name)
+	if !ok || ir.IsBlank(p) || p.Defn != as || p.Class != ir.PAUTO || p.IsClosureVar() || p.Addrtaken() || !view(p.Type()) {
+		return nil
+	}
+	inner := resultCallInit(as.Rhs[0])
+	if inner == nil || !inner.Def || len(inner.Rhs) != 1 {
+		return nil
+	}
+	call, ok := inner.Rhs[0].(*ir.CallExpr)
+	if !ok || !ownedSliceCall(call) || call.Fun.Type().NumResults() != len(as.Lhs) || !types.Identical(call.Fun.Type().Result(0).Type, p.Type()) {
+		return nil
+	}
+	return call
+}
+
+func (c *checker) adoptSliceTuple(as, inner *ir.AssignListStmt, call *ir.CallExpr, direct bool) {
+	p := as.Lhs[0].(*ir.Name)
+	if !direct || c.frame[p] != as || c.live[p] != 0 || !verifiedResultTemps(c.fn, call.Fun.Type(), inner, as.Rhs) {
+		reject(as, "owned slice tuple requires a new local and a direct call")
+		return
+	}
+	if !c.checkResultTemps(inner, as.Rhs, inner.Lhs[0], call) {
+		return
+	}
+	for i, dst := range as.Lhs[1:] {
+		if ir.IsBlank(dst) {
+			continue
+		}
+		x, ok := dst.(*ir.Name)
+		if !ok || !types.Identical(x.Type(), inner.Lhs[i+1].Type()) || !copyValue(x.Type()) {
+			reject(dst, "invalid scalar destination beside an owned result")
+			return
+		}
+		c.write(x)
+	}
+	c.seedSlice(as, p, call)
+	recordFrameCall(c.fn, p, call, nil)
+	c.declare(p)
+	c.trackSlice(p, 0)
+	c.setExtent(p, extent{})
+}
+
+// The frame analysis checks the acquisitions, growth and
 // exits. Only nominate direct returns of local declarations here.
 // Require a distinct allocation proof at every return, including
 // returns inside loops and branches.
@@ -52,8 +133,11 @@ func ownedSliceCandidate(fn *ir.Func) bool {
 		case *ir.GoDeferStmt, *ir.ClosureExpr:
 			return true
 		case *ir.ReturnStmt:
-			if len(n.Results) != 1 {
+			if len(n.Results) != fn.Type().NumResults() {
 				return true
+			}
+			if nilSlice(n.Results[0]) {
+				return false // no owner crosses this edge
 			}
 			p, ok := n.Results[0].(*ir.Name)
 			if !ok || p.Curfn != fn || p.Class != ir.PAUTO || p.Addrtaken() || p.IsClosureVar() {
@@ -62,6 +146,10 @@ func ownedSliceCandidate(fn *ir.Func) bool {
 			if zeroSliceLocal(p) {
 				found = true
 				return false
+			}
+			if as, ok := p.Defn.(*ir.AssignListStmt); ok {
+				found = true
+				return !as.Def || len(as.Lhs) == 0 || as.Lhs[0] != p
 			}
 			as, ok := p.Defn.(*ir.AssignStmt)
 			if !ok || as.X != p || !as.Def || as.Y == nil {
@@ -84,15 +172,16 @@ func sliceResultCaps(fn *ir.Func, private map[*ir.Name]bool, transferred *ir.Nam
 		var p *ir.Name
 		switch v := n.(type) {
 		case *ir.ReturnStmt:
-			if returnsOwnedSlice(fn) && len(v.Results) == 1 {
+			if returnsOwnedSlice(fn) && len(v.Results) > 0 {
 				p, _ = v.Results[0].(*ir.Name)
 				if p != nil {
 					transferred.Add(p)
 				}
 			}
-		case *ir.AssignStmt:
-			if call, ok := v.Y.(*ir.CallExpr); ok && ownedSliceCall(call) {
-				p, _ = v.X.(*ir.Name)
+		case *ir.AssignStmt, *ir.AssignListStmt:
+			dst, rhs := frameBinding(v)
+			if call, ok := rhs.(*ir.CallExpr); ok && ownedSliceCall(call) {
+				p = dst
 			}
 		}
 		if p != nil {
@@ -104,48 +193,73 @@ func sliceResultCaps(fn *ir.Func, private map[*ir.Name]bool, transferred *ir.Nam
 }
 
 func (c *checker) transferSlice(ret *ir.ReturnStmt) ir.Node {
-	if len(ret.Results) != 1 || len(ret.Init()) != 0 || len(c.defers) != 0 {
+	if len(ret.Results) != c.fn.Type().NumResults() || len(ret.Init()) != 0 || len(c.defers) != 0 {
 		reject(ret, "slice transfer requires a direct return")
 		return ret
 	}
 	p, ok := ret.Results[0].(*ir.Name)
 	record := c.growing[p]
-	if !ok || !c.resultSlices.Has(p) || c.frame[p] == nil || c.live[p] <= 0 || record == nil || !slices.Contains(c.heap, p) || c.retainedSlices[p] || c.pinned[p] {
+	if !nilSlice(ret.Results[0]) && (!ok || !c.resultSlices.Has(p) || c.frame[p] == nil || c.live[p] <= 0 ||
+		record == nil || !slices.Contains(c.heap, p) || c.retainedSlices[p] || c.pinned[p]) {
 		reject(ret, "cannot return a slice borrow or an unverified backing array")
 		return ret
 	}
 	pos := ret.Pos()
-	elem := p.Type().Elem()
-	fn := typecheck.LookupRuntime("ownershipReturnSlice", elem, record.Type(), elem)
-	ret.Results[0] = typecheck.Call(pos, fn, ir.Nodes{p, typecheck.NodAddr(record), ir.NewUintptr(pos, elem.Size())}, false)
-	drops := c.cleanup(pos, frameExit(p))
-	if len(drops) == 0 {
+	// Evaluate the other results before releasing any inputs or
+	// repacking the array. The returned header itself is a local
+	// variable, read after evaluating all call operands as in Go.
+	var body ir.Nodes
+	for i, v := range ret.Results[1:] {
+		c.copyOperand(v)
+		tmp := typecheck.TempAt(pos, c.fn, c.fn.Type().Result(i+1).Type)
+		body.Append(typecheck.Stmt(ir.NewAssignStmt(pos, tmp, v)))
+		ret.Results[i+1] = tmp
+	}
+	exit := frameExit(nil)
+	if p != nil {
+		elem := p.Type().Elem()
+		fn := typecheck.LookupRuntime("ownershipReturnSlice", elem, record.Type(), elem)
+		ret.Results[0] = typecheck.Call(pos, fn, ir.Nodes{p, typecheck.NodAddr(record), ir.NewUintptr(pos, elem.Size())}, false)
+		exit = frameExit(p)
+	}
+	body = append(body, c.cleanup(pos, exit)...)
+	if len(body) == 0 {
 		return ret
 	}
-	return typecheck.Stmt(ir.NewBlockStmt(pos, append(drops, ret)))
+	return typecheck.Stmt(ir.NewBlockStmt(pos, append(body, ret)))
 }
 
 // Reconstruct the transfer from the final IR. The result must use
 // precisely the storage record seeded by the allocation and updated at
 // every growth. flow independently checks liveness and the drop suffix.
-func (a *fixedAudit) returnedSlice(ret *ir.ReturnStmt) *ir.Name {
-	if !returnsOwnedSlice(a.viewCaller) || len(ret.Init()) != 0 || len(ret.Results) != 1 {
-		return nil
+func (a *fixedAudit) returnedSlice(ret *ir.ReturnStmt) (*ir.Name, bool) {
+	if !returnsOwnedSlice(a.viewCaller) || len(ret.Init()) != 0 || len(ret.Results) != a.viewCaller.Type().NumResults() {
+		return nil, false
+	}
+	for i, v := range ret.Results[1:] {
+		tmp, ok := v.(*ir.Name)
+		if !ok || !tmp.AutoTemp() || tmp.Curfn != a.viewCaller || tmp.Class != ir.PAUTO || tmp.Addrtaken() ||
+			!types.Identical(tmp.Type(), a.viewCaller.Type().Result(i+1).Type) {
+			return nil, false
+		}
+	}
+	if nilSlice(ret.Results[0]) {
+		return nil, types.Identical(ret.Results[0].Type(), a.viewCaller.Type().Result(0).Type)
 	}
 	call, ok := ret.Results[0].(*ir.CallExpr)
 	if !ok || !plainRuntimeCall(call, "ownershipReturnSlice", 3) {
-		return nil
+		return nil, false
 	}
 	p, ok := call.Args[0].(*ir.Name)
 	if !ok || a.stackGrowth.Has(p) || a.owners[p].def == nil || a.storage[p] == nil || !types.Identical(p.Type(), call.Type()) ||
 		!types.Identical(p.Type(), a.viewCaller.Type().Result(0).Type) {
-		return nil
+		return nil, false
 	}
 	addr, ok := call.Args[1].(*ir.AddrExpr)
 	width := call.Args[2]
 	if !ok || addr.Op() != ir.OADDR || len(addr.Init()) != 0 || addr.X != a.storage[p] ||
 		!width.Type().IsUintptr() || len(width.Init()) != 0 || bound(width, -1) != p.Type().Elem().Size() {
-		return nil
+		return nil, false
 	}
-	return p
+	return p, true
 }

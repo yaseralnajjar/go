@@ -243,14 +243,7 @@ func (c *checker) adoptFixed(as *ir.AssignStmt, p *ir.Name, call *ir.CallExpr, d
 		}
 	}
 	if _, grows := c.growing[p]; grows || dynamic || c.resultSlices.Has(p) {
-		if c.growing == nil {
-			c.growing = make(map[*ir.Name]*ir.Name)
-		}
-		// A full definition precedes the field stores so the record is
-		// dead on entry even when control returns before the first append.
-		record := c.sliceRecord(p)
-		recordSliceStorage(call, record)
-		as.PtrInit().Append(typecheck.Stmt(ir.NewAssignStmt(as.Pos(), record, nil)))
+		c.seedSlice(as, p, call)
 	}
 	recordFrameCall(c.fn, p, call, guard)
 	if sized != nil {
@@ -260,10 +253,7 @@ func (c *checker) adoptFixed(as *ir.AssignStmt, p *ir.Name, call *ir.CallExpr, d
 		c.checkedCall(call, false)
 	}
 	c.declare(p)
-	if c.fixed == nil {
-		c.fixed = make(map[*ir.Name]int64)
-	}
-	c.fixed[p] = int64(fact.SliceCap * fact.ElemBytes)
+	c.trackSlice(p, int64(fact.SliceCap*fact.ElemBytes))
 	if size, fixed := constantMake(sized); fixed {
 		c.setExtent(p, size)
 	} else if n != nil {
@@ -294,7 +284,25 @@ func (c *checker) adoptFixed(as *ir.AssignStmt, p *ir.Name, call *ir.CallExpr, d
 		// The post-escape audit rechecks both bounds and this call.
 		c.setExtent(p, extent{length: int64(fact.SliceLen), capacity: int64(fact.SliceCap)})
 	}
+}
+
+func (c *checker) trackSlice(p *ir.Name, bytes int64) {
+	if c.fixed == nil {
+		c.fixed = make(map[*ir.Name]int64)
+	}
+	c.fixed[p] = bytes
 	c.heap = append(c.heap, p)
+}
+
+func (c *checker) seedSlice(as ir.Stmt, p *ir.Name, call *ir.CallExpr) {
+	if c.growing == nil {
+		c.growing = make(map[*ir.Name]*ir.Name)
+	}
+	// A full definition precedes the field stores so the record is
+	// dead on entry even when control returns before the first append.
+	record := c.sliceRecord(p)
+	recordSliceStorage(call, record)
+	as.PtrInit().Append(typecheck.Stmt(ir.NewAssignStmt(as.Pos(), record, nil)))
 }
 
 // CheckFixedSlices rechecks factory and caller bodies after inlining,

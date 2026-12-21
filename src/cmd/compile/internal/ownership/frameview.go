@@ -154,7 +154,7 @@ type viewBinding struct {
 // is read-only. The use audit also checks for a release before the
 // selector's last use, which lexical containment alone cannot detect.
 func (a *fixedAudit) findSelections(fn *ir.Func) {
-	frame := make(map[*ir.Name]*ir.AssignStmt)
+	frame := make(frameDefs)
 	for p, owner := range a.owners {
 		if view(p.Type()) {
 			frame[p] = owner.def

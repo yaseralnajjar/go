@@ -100,6 +100,14 @@ func (a *fixedAudit) containersIn(pkg *ir.Package, fn *ir.Func, calls map[*ir.Ca
 	})
 	var saved map[*ir.AssignStmt]bool
 	ir.VisitList(fn.Body, func(n ir.Node) {
+		if as, ok := n.(*ir.AssignListStmt); ok {
+			if p, rhs := frameBinding(as); rhs != nil && a.owners[p].def == as {
+				if !a.recordInitializer(as, p, records) {
+					a.fail(as, "uninitialized tuple allocation record")
+				}
+			}
+			return
+		}
 		as, ok := n.(*ir.AssignStmt)
 		if !ok {
 			return
@@ -123,25 +131,35 @@ func (a *fixedAudit) containersIn(pkg *ir.Package, fn *ir.Func, calls map[*ir.Ca
 			move.Slice == p && !as.Def && len(as.Init()) == 0 && len(move.Init()) == 0 && types.Identical(move.Type(), p.Type()) {
 			return
 		}
-		for _, init := range as.Init() {
-			if zero, ok := init.(*ir.AssignStmt); ok && zero.X == a.storage[p] && zero.Y == nil && len(zero.Init()) == 0 {
-				if a.records[a.storage[p]] != nil {
-					a.fail(as, "repeated slice acquisition")
-					return
-				}
-				a.records[a.storage[p]] = zero
-				if a.owners[p].def != as {
-					a.containers[as] = p
-				}
-				delete(records, a.storage[p])
-				return
+		if a.recordInitializer(as, p, records) {
+			if a.owners[p].def != as {
+				a.containers[as] = p
 			}
+			return
 		}
 		a.fail(as, "uninitialized slice allocation record")
 	})
 	for _, p := range records {
 		a.fail(p, "missing slice acquisition")
 	}
+}
+
+// Each allocation needs exactly one zeroed record in its declaration.
+func (a *fixedAudit) recordInitializer(as ir.Node, p *ir.Name, records map[*ir.Name]*ir.Name) bool {
+	record := a.storage[p]
+	for _, init := range as.Init() {
+		if zero, ok := init.(*ir.AssignStmt); ok && zero.X == record && zero.Y == nil && len(zero.Init()) == 0 {
+			if a.records[record] != nil || records[record] != p {
+				return false
+			}
+			a.records[record] = zero
+		}
+	}
+	if records[record] != p || a.records[record] == nil {
+		return false
+	}
+	delete(records, record)
+	return true
 }
 
 // A direct runtime operation must have no deferred execution or hidden evaluation.

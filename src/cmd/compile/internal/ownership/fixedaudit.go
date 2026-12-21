@@ -18,7 +18,7 @@ import (
 // only after the previous iteration has discharged all its local owners.
 type frameOwner struct {
 	sizeGuard *ir.IfStmt
-	def       *ir.AssignStmt
+	def       ir.Node
 	bytes     int64
 	length    int64 // confirmed initial slice length, zero if unavailable
 }
@@ -119,14 +119,10 @@ func checkFixedConsumers(pkg *ir.Package, optimize bool, report func(ir.Node, st
 		}
 		delete(pkg.OwnershipEarlyDrops, fn)
 		var oracle *ir.ReassignOracle
-		ir.VisitList(fn.Body, func(node ir.Node) {
-			as, ok := node.(*ir.AssignStmt)
-			if !ok {
-				return
-			}
-			call, ok := as.Y.(*ir.CallExpr)
-			p, local := as.X.(*ir.Name)
-			if !local || !ok || calls[call].Owner == nil {
+		ir.VisitList(fn.Body, func(as ir.Node) {
+			p, rhs := frameBinding(as)
+			call, ok := rhs.(*ir.CallExpr)
+			if p == nil || !ok || calls[call].Owner == nil {
 				return
 			}
 			fact := calls[call]
@@ -330,9 +326,16 @@ func (a *fixedAudit) findMoves(fn *ir.Func, oracle *ir.ReassignOracle) {
 	})
 }
 
-func fixedAcquisition(fn *ir.Func, as *ir.AssignStmt, p *ir.Name, call *ir.CallExpr) bool {
+func fixedAcquisition(fn *ir.Func, as ir.Node, p *ir.Name, call *ir.CallExpr) bool {
+	t := call.Type()
+	if tuple, ok := as.(*ir.AssignListStmt); ok {
+		if ownedSliceTuple(tuple) != call || !verifiedAssignmentTemps(fn, call.Fun.Type(), resultCallInit(tuple.Rhs[0]), tuple) {
+			return false
+		}
+		t = call.Fun.Type().Result(0).Type
+	}
 	return call.NoInline && p.Curfn == fn && p.Class == ir.PAUTO && p.Defn == as &&
-		!p.Addrtaken() && p.Esc() != ir.EscHeap && types.Identical(p.Type(), call.Type())
+		!p.Addrtaken() && p.Esc() != ir.EscHeap && types.Identical(p.Type(), t)
 }
 
 func (a *fixedAudit) fail(n ir.Node, msg string) {
@@ -351,6 +354,10 @@ func (a *fixedAudit) frameInitializer(n ir.Node) bool {
 		return true
 	case ir.OAS2MAPR, ir.OAS2FUNC:
 		as := n.(*ir.AssignListStmt)
+		if call := ownedSliceTuple(a.tuple); call != nil && resultCallInit(a.tuple.Rhs[0]) == as {
+			p, _ := frameBinding(a.tuple)
+			return a.owners[p].def == a.tuple && verifiedAssignmentTemps(a.viewCaller, call.Fun.Type(), as, a.tuple)
+		}
 		if call := viewTuple(a.tuple); call != nil && resultCallInit(a.tuple.Rhs[0]) == as {
 			return typecheck.Target.OwnershipViews[call].Tuple == a.tuple
 		}
@@ -430,21 +437,21 @@ func (a *fixedAudit) children(n ir.Node, lists ...ir.Nodes) bool {
 				}
 				a.defined[p] = false
 			}
-			if as, ok := stmt.(*ir.AssignStmt); ok {
-				p, _ := as.X.(*ir.Name)
-				if a.owners[p].def == as && a.storage[p] != nil && !a.zeroSliceDecl(as, p) {
-					i++
-					if i >= len(list) || !a.validAdoption(list[i], p) {
-						a.fail(stmt, "missing or incorrect initial slice allocation record")
-						return false
-					}
+			if p, _ := frameBinding(stmt); a.owners[p].def == stmt && a.storage[p] != nil {
+				if as, ok := stmt.(*ir.AssignStmt); ok && a.zeroSliceDecl(as, p) {
+					continue
+				}
+				i++
+				if i >= len(list) || !a.validAdoption(list[i], p) {
+					a.fail(stmt, "missing or incorrect initial slice allocation record")
+					return false
 				}
 			}
 		}
 		for _, stmt := range list {
 			if as, ok := stmt.(*ir.AssignListStmt); ok {
 				for _, dst := range as.Lhs {
-					if p, ok := dst.(*ir.Name); ok && p.Defn == as && a.views[p].source != nil {
+					if p, ok := dst.(*ir.Name); ok && p.Defn == as && (a.views[p].source != nil || a.owners[p].def == as) {
 						a.defined[p] = false
 					}
 				}
@@ -469,7 +476,7 @@ func (a *fixedAudit) usesChildren(n ir.Node) bool {
 
 func (a *fixedAudit) uses(n, parent ir.Node) bool {
 	if ret, ok := n.(*ir.ReturnStmt); ok && returnsOwnedSlice(a.viewCaller) {
-		if p := a.returnedSlice(ret); p == nil || !a.defined[p] || a.statements[ret] != parent {
+		if p, ok := a.returnedSlice(ret); !ok || p != nil && !a.defined[p] || a.statements[ret] != parent {
 			a.fail(n, "unverified slice transfer")
 			return false
 		}
@@ -712,6 +719,12 @@ func (a *fixedAudit) uses(n, parent ir.Node) bool {
 				return false
 			}
 		}
+		if call, ok := n.(*ir.CallExpr); ok && n.Type().IsFuncArgStruct() && returnsOwnedSlice(directTarget(call)) {
+			if ownedSliceTuple(a.tuple) != call || resultCallInit(a.tuple.Rhs[0]) != parent {
+				a.fail(n, "unbound tuple allocation")
+				return false
+			}
+		}
 		if len(a.owners) != 0 && n.Type().IsPtr() {
 			call, ok := n.(*ir.CallExpr)
 			if !ok {
@@ -768,6 +781,34 @@ func (a *fixedAudit) uses(n, parent ir.Node) bool {
 		defer func() { a.returning = prev }()
 	}
 	if as, ok := n.(*ir.AssignListStmt); ok && as.Op() == ir.OAS2 {
+		if p, call := frameBinding(as); call != nil {
+			if _, seen := a.defined[p]; seen || a.owners[p].def != as || a.statements[as] != parent {
+				a.fail(as, "invalid tuple acquisition")
+				return false
+			}
+			// Only the declaration names the new owner. Evaluate the
+			// call and verify all temporary bindings before publication.
+			prev := a.tuple
+			a.tuple = as
+			defer func() { a.tuple = prev }()
+			for _, init := range as.Init() {
+				if !a.uses(init, as) {
+					return false
+				}
+			}
+			for _, rhs := range as.Rhs {
+				if !a.uses(rhs, as) {
+					return false
+				}
+			}
+			for _, dst := range as.Lhs[1:] {
+				if !a.uses(dst, as) {
+					return false
+				}
+			}
+			a.defined[p] = true
+			return true
+		}
 		if a.defined != nil && viewTuple(as) != nil {
 			for _, dst := range as.Lhs {
 				p := tupleView(dst)
@@ -1015,7 +1056,11 @@ func (a *fixedAudit) flow(body ir.Nodes, live []*ir.Name, top bool) bool {
 			a.loop(s.Label, s.Body, live)
 		case *ir.RangeStmt:
 			a.loop(s.Label, s.Body, live)
-		case *ir.Decl, *ir.AssignListStmt, *ir.AssignOpStmt, *ir.CallExpr, *ir.LabelStmt:
+		case *ir.AssignListStmt:
+			if p, _ := frameBinding(s); a.owners[p].def == s {
+				live = append(live, p)
+			}
+		case *ir.Decl, *ir.AssignOpStmt, *ir.CallExpr, *ir.LabelStmt:
 			// These statements have no control-flow successors of their own.
 		case *ir.BinaryExpr:
 			if s.Op() != ir.OCOPY || !view(s.X.Type()) {
@@ -1036,14 +1081,23 @@ func (a *fixedAudit) flow(body ir.Nodes, live []*ir.Name, top bool) bool {
 			return false
 		case *ir.ReturnStmt:
 			var transferred *ir.Name
-			if ownsString(a.viewCaller) || returnsOwnedSlice(a.viewCaller) {
-				if returnsOwnedSlice(a.viewCaller) {
-					transferred = a.returnedSlice(s)
-				} else {
-					transferred = a.returnedSnapshot(s, body[:i])
+			if returnsOwnedSlice(a.viewCaller) {
+				var ok bool
+				transferred, ok = a.returnedSlice(s)
+				if !ok {
+					a.fail(s, "unverified slice result")
+					return false
 				}
+			} else if ownsString(a.viewCaller) {
+				transferred = a.returnedSnapshot(s, body[:i])
+				if transferred == nil {
+					a.fail(s, "unverified snapshot transfer")
+					return false
+				}
+			}
+			if transferred != nil {
 				index := slices.Index(live, transferred)
-				if transferred == nil || index < 0 {
+				if index < 0 {
 					a.fail(s, "unverified result transfer")
 					return false
 				}

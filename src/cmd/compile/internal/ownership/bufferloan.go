@@ -98,7 +98,7 @@ type bufferLoans struct {
 	fields map[*ir.AssignStmt]*ir.Name    // projected header to receiver
 }
 
-func (b *bufferLoans) bind(x *ir.Name, frame map[*ir.Name]*ir.AssignStmt) bool {
+func (b *bufferLoans) bind(x *ir.Name, frame frameDefs) bool {
 	as, ok := x.Defn.(*ir.AssignStmt)
 	if !ok {
 		return false

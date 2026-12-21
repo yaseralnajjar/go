@@ -297,6 +297,9 @@ func WriteSummary(w *bytes.Buffer, fn *ir.Func) {
 		if fact.Result == viewResult {
 			valid = fact.View.Dynamic && !fact.ElementsOnly && fact.CountParam == 0 && errorViewType(fn.Type(), true) != nil
 		}
+		if fact.Result == ownedSliceResult {
+			valid = ownedSliceSignature(fn) && fact.CountParam == 0 && !fact.View.Dynamic
+		}
 		if !valid || fact.Unwinds || fact.MinLength != 0 {
 			base.FatalfAt(fn.Pos(), "invalid checked error signature for %v", fn)
 		}
@@ -473,6 +476,9 @@ func ReadSummary(r *strings.Reader, fn *ir.Func) error {
 		if fact.View.Dynamic {
 			validResult = !fn.Wrapper() && viewSignatureFor(fn, fact.View, errorViewType(sig, false)) && !readsParam(fact.ReadOnly, fact.View.Source)
 		}
+		if fact.Result == ownedSliceResult {
+			validResult = validOwnedSliceSignature(fn, true, false)
+		}
 		validResult = validResult && types.IsExported(fn.Sym().Name) && fn.Sym().Linkname == ""
 	} else if fact.Result == rowResult {
 		validResult = rowLookupSignature(fn)
@@ -576,10 +582,14 @@ const (
 	errorView
 	errorViewWrite
 	errorNonnegative
+	errorOwnedSlice
 )
 
 func errorEffects(fact ir.OwnershipSummary) byte {
 	var flags byte
+	if fact.Result == ownedSliceResult {
+		flags |= errorOwnedSlice
+	}
 	if fact.ElementsOnly {
 		flags |= errorElements
 	}
@@ -668,13 +678,19 @@ func readSummary(r *strings.Reader, arity int) (*ir.OwnershipSummary, error) {
 	}
 	if result == staticErrorResult {
 		flags, err := r.ReadByte()
-		if err != nil || flags&^(errorElements|errorSchedules|errorCount|errorView|errorViewWrite|errorNonnegative) != 0 || arity == 0 && flags&errorElements != 0 {
+		if err != nil || flags&^(errorElements|errorSchedules|errorCount|errorView|errorViewWrite|errorNonnegative|errorOwnedSlice) != 0 || arity == 0 && flags&errorElements != 0 {
 			return nil, errors.New("invalid error result effects")
 		}
 		fact.Result = 0
 		fact.ErrorResult = true
 		fact.ElementsOnly = flags&errorElements != 0
 		fact.Schedules = flags&errorSchedules != 0
+		if flags&errorOwnedSlice != 0 {
+			if flags&(errorView|errorCount) != 0 {
+				return nil, errors.New("conflicting slice ownership effects")
+			}
+			fact.Result = ownedSliceResult
+		}
 		if flags&errorView != 0 {
 			if flags&(errorElements|errorCount) != 0 {
 				return nil, errors.New("conflicting error result effects")

@@ -25,13 +25,17 @@ type scalarPlan struct {
 // and its header. A fresh pointer result has no such purity guarantee,
 // so require its complete local body.
 func scalarCandidate(owner frameOwner) *scalarPlan {
-	for _, init := range owner.def.Init() {
+	def, ok := owner.def.(*ir.AssignStmt)
+	if !ok {
+		return nil
+	}
+	for _, init := range def.Init() {
 		decl, ok := init.(*ir.Decl)
-		if !ok || decl.X != owner.def.X || len(init.Init()) != 0 {
+		if !ok || decl.X != def.X || len(init.Init()) != 0 {
 			return nil
 		}
 	}
-	call, ok := owner.def.Y.(*ir.CallExpr)
+	call, ok := def.Y.(*ir.CallExpr)
 	if !ok || len(call.Args) != 0 || len(call.Init()) != 0 {
 		return nil
 	}
@@ -47,7 +51,7 @@ func scalarCandidate(owner frameOwner) *scalarPlan {
 			owner.length != int64(fact.SliceLen) || owner.bytes != int64(fact.SliceCap*fact.ElemBytes) {
 			return nil
 		}
-		return &scalarPlan{def: owner.def, length: owner.length, capacity: int64(fact.SliceCap)}
+		return &scalarPlan{def: def, length: owner.length, capacity: int64(fact.SliceCap)}
 	}
 	if !concreteBody(f.Func) || f.Func.Pragma&ir.Noinline != 0 || len(f.Func.Body) != 1 {
 		return nil
@@ -57,7 +61,7 @@ func scalarCandidate(owner frameOwner) *scalarPlan {
 		return nil
 	}
 	v := ret.Results[0]
-	plan := &scalarPlan{def: owner.def}
+	plan := &scalarPlan{def: def}
 	if borrowRuntimeCall(v) != "ownershipAlloc" || len(v.Init()) != 0 {
 		return nil
 	}

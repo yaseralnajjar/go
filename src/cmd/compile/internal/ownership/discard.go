@@ -40,6 +40,26 @@ func (t *temporaryOwners) statement(stmt ir.Node) ir.Nodes {
 		return typecheck.Stmt(ir.NewBlockStmt(stmt.Pos(), body))
 	}
 	switch n := stmt.(type) {
+	case *ir.CallExpr:
+		if n.Type() != nil && n.Type().IsFuncArgStruct() && ownedSliceCall(n) {
+			values := callValues(t.fn, n)
+			dst := make(ir.Nodes, len(values))
+			for i := range dst {
+				dst[i] = ir.BlankNode
+			}
+			as := ir.NewAssignListStmt(n.Pos(), ir.OAS2, dst, values)
+			bindDiscardedSlice(t.fn, as)
+			return ir.Nodes{typecheck.Stmt(as)}
+		}
+	case *ir.AssignListStmt:
+		if n.Op() == ir.OAS2 && len(n.Lhs) > 1 && len(n.Lhs) == len(n.Rhs) && ir.IsBlank(n.Lhs[0]) {
+			inner := resultCallInit(n.Rhs[0])
+			if inner != nil && len(inner.Rhs) == 1 {
+				if call, ok := inner.Rhs[0].(*ir.CallExpr); ok && ownedSliceCall(call) {
+					bindDiscardedSlice(t.fn, n)
+				}
+			}
+		}
 	case *ir.SendStmt:
 		if freshSend(t.fn, n) {
 			// A private queue and its sends share a lexical scope.
@@ -90,6 +110,13 @@ func (t *temporaryOwners) statement(stmt ir.Node) ir.Nodes {
 		return ir.Nodes{block(append(body, stmt))}
 	}
 	return ir.Nodes{block(append(body, t.save(operand))), stmt}
+}
+
+// A blank leading result has the same lifetime as a temporary used
+// only in its defining statement. Leave every other destination intact.
+func bindDiscardedSlice(fn *ir.Func, as *ir.AssignListStmt) {
+	as.Def = true
+	as.Lhs[0] = declareOwnerSlot(fn, as, as.Rhs[0].Type())
 }
 
 // Only scalar values leave a temporary scope.

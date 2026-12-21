@@ -403,10 +403,33 @@ func main(){
 	checkProfiles(t, dir, "ok\n")
 }
 
+// The error value does not determine whether the slice is owned.
+// Mutating either buffer must leave the other one unchanged.
+func TestErrorOwnedSlice(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "io"
+func f(a []byte)([]byte,error){
+	v:=make([]byte,3)
+	copy(v,a)
+	return v,io.EOF
+}
+func main(){
+	a:=make([]byte,131073)
+	a[0]=7
+	v,e:=f(a)
+	a[0]=8
+	if e!=io.EOF||len(v)!=3||v[0]!=7{return}
+	v[0]=9
+	if a[0]==8{println("ok")}
+}`)
+	checkProfiles(t, dir, "ok\n")
+}
+
 func TestErrorViewReject(t *testing.T) {
 	for _, tc := range []struct{ name, decl, body string }{
 		{"two inputs", "func f(a,b []byte)([]byte,error){if len(a)==0{return b,nil};return a,io.EOF}", "v,e:=f(a,b);println(len(v),e==nil)"},
-		{"local input", "func f(a []byte)([]byte,error){v:=make([]byte,3);return v,io.EOF}", "v,e:=f(a);println(len(v),e==nil)"},
+		{"mixed ownership", "func f(a []byte)([]byte,error){v:=make([]byte,3);if len(a)==0{return a,nil};return v,io.EOF}", "v,e:=f(a);println(len(v),e==nil)"},
 		{"error case overlap", "", "v,e:=leaf.Prefix(100,a);if e!=nil{pair(a,v)}"},
 		{"discard status", "", "v,_:=leaf.Prefix(3,a);pair(v,a)"},
 		{"spare capacity", "", `s:=[]byte("abc");v,_:=leaf.Prefix(1,s);println(cap(v))`},

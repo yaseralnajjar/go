@@ -259,7 +259,7 @@ func TestJoinedCopyAudit(t *testing.T) {
 	selectX := ir.NewIfStmt(pos, ir.NewBool(pos, true), ir.Nodes{ir.NewAssignStmt(pos, x, a)}, ir.Nodes{ir.NewAssignStmt(pos, x, b)})
 	use := ir.NewUnaryExpr(pos, ir.OCLEAR, z)
 	fn.Body = ir.Nodes{left, right, decl, selectX, first, second, use}
-	plans := inferJoinedLoans(fn, nil, nil, map[*ir.Name]*ir.AssignStmt{a: left, b: right})
+	plans := inferJoinedLoans(fn, nil, nil, frameDefs{a: left, b: right})
 	valid := func() bool { return verifyJoinedLoans(fn, plans, nil) }
 	if len(plans) != 3 || !valid() {
 		t.Fatal("valid copy chain rejected")

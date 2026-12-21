@@ -411,7 +411,7 @@ func (c *checker) snapshotUse(owners snapshotDefs, x *ir.Name, parent, grand ir.
 // s := string(b[i:j]) into v := b[i:j] and s := string(v). Evaluate
 // both bounds once, in the same block, before the copy. No initializer
 // with effects may move across the new declaration.
-func bindSnapshotWindows(fn *ir.Func, owners map[*ir.Name]*ir.AssignStmt) {
+func bindSnapshotWindows(fn *ir.Func, owners frameDefs) {
 	rewriteStatements(fn, func(stmt ir.Node) ir.Nodes {
 		as, ok := stmt.(*ir.AssignStmt)
 		if !ok || !as.Def {

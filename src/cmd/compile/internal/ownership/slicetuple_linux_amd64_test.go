@@ -1,0 +1,158 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package ownership_test
+
+import (
+	"bytes"
+	"encoding/hex"
+	"internal/testenv"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+const sliceTuples = `package leaf
+import "errors"
+func Prefix(src []byte) ([]byte,int,error) {
+	dst:=make([]byte,0,len(src))
+	for i,b:=range src {
+		if b==0 {
+			if i==0 {return nil,0,errors.New("empty")}
+			return dst,i,errors.New("partial")
+		}
+		dst=append(dst,b)
+	}
+	return dst,len(dst),nil
+}
+func Grow(n int) ([]byte,int) {
+	var dst []byte
+	for i:=range n {dst=append(dst,byte(i))}
+	return dst,len(dst)
+}
+`
+
+// Discarded buffers must be retired after the call. Keeping them until
+// the end of the block would overlap independent four-byte generations.
+func TestSliceTupleTransfer(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/f.go", sliceTuples)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func prefix(s []byte)([]byte,int,error){
+	b,n,e:=leaf.Prefix(s)
+	return b,n,e
+}
+func check(s []byte)bool{
+	_,_,err:=leaf.Prefix(s)
+	if err==nil || err.Error()!="partial"{return false}
+	leaf.Prefix(s)
+	_,n,_:=leaf.Prefix(s)
+	if n!=2{return false}
+	b,m,e:=prefix(s)
+	if e==nil||e.Error()!="partial"||m!=2||len(b)!=2{return false}
+	clear(s)
+	if b[0]!=9||b[1]!=8{return false}
+	out,k,fail:=prefix(b)
+	if fail!=nil||k!=2||len(out)!=2{return false}
+	out=append(out,7)
+	if len(out)!=3||out[2]!=7{return false}
+	none,zero,bad:=prefix(s)
+	return bad!=nil&&bad.Error()=="empty"&&zero==0&&none==nil
+}
+func main(){
+	for range 3 {
+		s:=[]byte{9,8,0,6}
+		if !check(s){return}
+		leaf.Grow(19000)
+		_,_=leaf.Grow(70000)
+		a,n:=leaf.Grow(100)
+		if len(a)!=n||n!=100{return}
+	}
+	println("pass")
+}`)
+	overlay := ledgerOverlay(t)
+	for _, flags := range [][]string{nil, {"-ownership", overlay}, {"-ownership", overlay, "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("%v: %v\n%s", flags, err, out)
+		}
+		log, err := testenv.Command(t, filepath.Join(dir, "app")).CombinedOutput()
+		if err != nil {
+			t.Fatalf("run %v: %v", flags, err)
+		}
+		if flags == nil {
+			if string(log) != "pass\n" {
+				t.Fatalf("ordinary: %q", log)
+			}
+			continue
+		}
+		fours := 0
+		stats, err := readLedger(bytes.NewReader(log), "pass\n", func(g generation, _ uint64) {
+			if g.size == 4 {
+				fours++
+			}
+		})
+		if err != nil || fours != 15 || stats.acquired != stats.released || stats.peakObjects > 2 {
+			t.Fatalf("%v: %d prefix buffers, %+v, %v", flags, fours, stats, err)
+		}
+	}
+}
+
+func TestSliceTupleTransferReject(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/f.go", sliceTuples)
+	for _, tc := range []struct{ name, body string }{
+		{"observe", "p,n:=leaf.Grow(6);println(cap(p),n)"},
+		{"observe error", "s:=[]byte{0};p,_,e:=leaf.Prefix(s);println(cap(p),e==nil)"},
+		{"replace", "p,n:=leaf.Grow(6);p,m:=leaf.Grow(3);println(len(p),n,m)"},
+		{"aliased growth", "p,_:=leaf.Grow(6);q:=p[:];p=append(p,0);println(len(q))"},
+		{"escape", "p,_:=leaf.Grow(6);go func(){println(len(p))}()"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			write(t, dir, "main.go", "package main\nimport \"example.org/check/leaf\"\nfunc main(){"+tc.body+"}")
+			if out, err := build(t, dir); err != nil {
+				t.Fatalf("ordinary: %v %s", err, out)
+			}
+			if out, err := build(t, dir, "-ownership"); err == nil || !strings.Contains(out, "ownership:") || strings.Contains(out, "internal compiler error") {
+				t.Fatalf("ownership: %v %s", err, out)
+			}
+		})
+	}
+}
+
+func TestUnhex(t *testing.T) {
+	dir := streamProgram(t, "unhex")
+	var alphabet [256]byte
+	for i := range alphabet {
+		alphabet[i] = byte(i)
+	}
+	data := bytes.Repeat(alphabet[:], 1024)
+	text := hex.EncodeToString(data)
+	// Force a high nibble across a full block and the following spaces.
+	input := text[:32767] + " \r\n" + text[32767:]
+	for _, flags := range [][]string{nil, {"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("%v: %v %s", flags, err, out)
+		}
+		for _, tc := range []struct {
+			src  string
+			want []byte
+			msg  string
+		}{
+			{"", nil, ""}, {" A\tB fF", []byte{0xab, 255}, ""},
+			{input, data, ""}, {input + "7", data, "unhex: incomplete byte\n"},
+			{input + "0z", data, "unhex: invalid digit\n"},
+			{"\xff", nil, "unhex: invalid digit\n"},
+		} {
+			cmd := testenv.Command(t, filepath.Join(dir, "app"))
+			cmd.Stdin = strings.NewReader(tc.src)
+			var stderr bytes.Buffer
+			cmd.Stderr = &stderr
+			got, err := cmd.Output()
+			if err != nil || !bytes.Equal(got, tc.want) || stderr.String() != tc.msg {
+				t.Fatalf("%v input length %d: got %d bytes and %q, %v", flags, len(tc.src), len(got), &stderr, err)
+			}
+		}
+	}
+}
