@@ -88,6 +88,7 @@ func TestBufferLoanReject(t *testing.T) {
 		{"write", "r:=bytes.NewReader(b);b[0]=4;println(r.Len())"},
 		{"branch", "r:=bytes.NewReader(b);if flag{b[0]++};println(r.Len())"},
 		{"backedge", "r:=bytes.NewReader(b);for range 2{println(r.Len());b[0]++}"},
+		{"range", "r:=bytes.NewReader(b);for _,v:=range b{println(v)};println(r.Len())"},
 		{"overlap", "r:=bytes.NewReader(b);n,e:=r.Read(b);println(n,e==nil)"},
 		{"sibling", "r:=bytes.NewReader(b);q:=bytes.NewReader(b);println(q.Len(),r.Len())"},
 		{"address", "p:=&b[0];r:=bytes.NewReader(b);*p=2;println(r.Len())"},

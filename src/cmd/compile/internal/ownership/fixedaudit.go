@@ -119,7 +119,16 @@ func checkFixedConsumers(pkg *ir.Package, optimize bool, report func(ir.Node, st
 		}
 		delete(pkg.OwnershipEarlyDrops, fn)
 		var oracle *ir.ReassignOracle
+		var transferred ir.NameSet
 		ir.VisitList(fn.Body, func(as ir.Node) {
+			// Recover which zero declarations can become results.
+			// Other nil slices can still grow into local scratch buffers.
+			if ret, ok := as.(*ir.ReturnStmt); ok && returnsOwnedSlice(fn) {
+				if p, _ := sliceTransfer(ret); p != nil {
+					transferred.Add(p)
+				}
+				return
+			}
 			p, rhs := frameBinding(as)
 			call, ok := rhs.(*ir.CallExpr)
 			if p == nil || !ok || calls[call].Owner == nil {
@@ -200,7 +209,7 @@ func checkFixedConsumers(pkg *ir.Package, optimize bool, report func(ir.Node, st
 		a.containersIn(pkg, fn, calls)
 		for as, p := range a.containers {
 			if a.zeroSliceDecl(as, p) {
-				if returnsOwnedSlice(fn) {
+				if transferred.Has(p) {
 					// The zero record is the complete acquisition. Only
 					// checked appends can install a backing array.
 					a.owners[p] = frameOwner{def: as}

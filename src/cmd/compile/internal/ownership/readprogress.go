@@ -172,6 +172,7 @@ func methodCountBound(fn *ir.Func) countBound {
 	if p == nil || out == nil || out.Addrtaken() || ir.Reassigned(p) {
 		return countUnknown
 	}
+	var guards countGuards
 	seen := false
 	bound := countAnyLength
 	bad := ir.Any(fn, func(n ir.Node) bool {
@@ -190,7 +191,7 @@ func methodCountBound(fn *ir.Func) countBound {
 			return true
 		}
 		b := resultCountBound(ret.Results[0], p)
-		if b == countUnknown && guardedCount(fn, ret, p) {
+		if b == countUnknown && guards.prove(fn, ret, p) {
 			b = countAnyLength
 		}
 		bound = min(bound, b)
@@ -202,46 +203,73 @@ func methodCountBound(fn *ir.Func) countBound {
 	return bound
 }
 
-// A top-level guard that returns on failure dominates a subsequent
-// top-level return. Neither the count nor the buffer header can change,
-// and methodCountBound excludes jumps past the guard. Check the other
-// returns (including the guard's own return) independently.
-func guardedCount(fn *ir.Func, ret *ir.ReturnStmt, p *ir.Name) bool {
-	n, ok := ret.Results[0].(*ir.Name)
-	if !ok || n.Class != ir.PAUTO || n.Curfn != fn || n.IsClosureVar() || ir.Reassigned(n) {
-		return false
-	}
-	bounded := false
-	for _, stmt := range fn.Body {
-		if stmt == ret {
-			return bounded
-		}
-		guard, ok := stmt.(*ir.IfStmt)
-		if !ok || len(guard.Init()) != 0 || len(guard.Else) != 0 || len(guard.Body) != 1 || guard.Body[0].Op() != ir.ORETURN {
-			continue
-		}
-		if invalidCount(guard.Cond, n, p) || checkedCount(n, p, guard.Cond) {
-			bounded = true
-		}
-	}
-	return false
+// Build the graph only for results that need a path proof. A count
+// and the header it describes must each have a single definition.
+type countGuards struct {
+	flow  *forwardFlow
+	entry *flowPoint
 }
 
-// A certified count can be negative on failure. A guard on the count
-// itself or on its matching error excludes that case on the next path.
-func checkedCount(n, p *ir.Name, cond ir.Node) bool {
-	as, ok := n.Defn.(*ir.AssignListStmt)
-	if !ok || !as.Def || as.Op() != ir.OAS2 || len(as.Lhs) != 2 || as.Lhs[0] != n {
+func (g *countGuards) prove(fn *ir.Func, ret *ir.ReturnStmt, p *ir.Name) bool {
+	n, ok := ret.Results[0].(*ir.Name)
+	if !ok || !stableCountLocal(fn, n) || n.Addrtaken() || len(ret.Init()) != 0 {
 		return false
 	}
-	if buf, _ := callCount(errorTuple(as.Rhs)); buf != p {
+	if g.flow == nil {
+		graph := newForwardGraph()
+		g.flow = graph.forward
+		g.flow.events = make(map[ir.Node]*flowPoint)
+		ir.Visit(fn, func(v ir.Node) {
+			if v.Op() == ir.ORETURN {
+				g.flow.events[v] = nil
+			}
+		})
+		entry := graph.list(fn.Body, new(flowPoint), flowTargets{})
+		if graph.valid {
+			g.entry = entry
+		}
+	}
+	at := g.flow.events[ret]
+	if g.entry == nil || at == nil {
 		return false
 	}
-	if negativeCount(cond, n) {
-		return true
+
+	// A count summary supplies the upper bound even on failure.
+	// Only a successful status from this exact call can discharge
+	// the lower bound in place of a test on the count itself.
+	var status *ir.Name
+	upper := false
+	if as, ok := n.Defn.(*ir.AssignListStmt); ok && as.Def && as.Op() == ir.OAS2 && len(as.Lhs) == 2 && as.Lhs[0] == n {
+		if buf, nonnegative := callCount(errorTuple(as.Rhs)); buf == p {
+			if nonnegative {
+				return true
+			}
+			upper = true
+			if err, ok := as.Lhs[1].(*ir.Name); ok && err.Defn == as && stableCountLocal(fn, err) {
+				status = err
+			}
+		}
 	}
-	err, tag, nonNil := errorTest(cond)
-	return nonNil && tag == "" && err != nil && err == as.Lhs[1] && err.Defn == as && !ir.Reassigned(err)
+	if !upper && !g.flow.checkGuard(g.entry, at, n, false, func(test *ir.BinaryExpr, yes bool) bool {
+		if test.X != n || !currentLength(test.Y, p) {
+			return false
+		}
+		if yes {
+			return test.Op() == ir.OLE || test.Op() == ir.OLT || test.Op() == ir.OEQ
+		}
+		return test.Op() == ir.OGT || test.Op() == ir.OGE || test.Op() == ir.ONE
+	}) {
+		return false
+	}
+	return g.flow.checkGuard(g.entry, at, n, false, func(test *ir.BinaryExpr, yes bool) bool {
+		if status != nil {
+			err, tag, nonNil := errorTest(test)
+			if err == status && tag == "" && nonNil != yes {
+				return true
+			}
+		}
+		return nonnegativeCount(test, yes, n)
+	})
 }
 
 func negativeCount(cond ir.Node, n *ir.Name) bool {

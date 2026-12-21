@@ -144,7 +144,7 @@ func TestFixedSliceRejections(t *testing.T) {
 		{"shortCap", "func F()[]byte{s:=make([]byte,6);return s[:1:1]}", "", "cannot return a slice borrow"},
 		{"namedSlice", "type S []byte;func F()S{return make(S,1)}", "", "cannot return a slice borrow"},
 		{"namedResult", "func F()(s []byte){return make([]byte,1)}", "", "cannot return a slice borrow"},
-		{"parameter", "func F(n *int)[]byte{return make([]byte,1)}", "", "cannot return a slice borrow"},
+		{"parameter", "func F(n *int,b []byte)[]byte{if *n==0{return b};return make([]byte,1)}", "", "cannot return a slice borrow"},
 		{"tooLarge", "func F()[]uint64{return make([]uint64,1<<46)}", "", "cannot return a slice borrow"},
 		{"element", "func F()[]struct{}{return make([]struct{},2)}", "", "cannot return a slice borrow"},
 		{"deferElement", "func note(p *leaf.Word){*p++}", "s:=leaf.New();defer note(&s[0])", "local declaration"},

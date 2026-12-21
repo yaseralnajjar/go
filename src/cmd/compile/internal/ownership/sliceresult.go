@@ -47,7 +47,7 @@ func validOwnedSliceSignature(fn *ir.Func, withError, lowered bool) bool {
 		}
 	}
 	for _, f := range sig.Params() {
-		if !copyValue(f.Type) && !view(f.Type) {
+		if !copyValue(f.Type) && !view(f.Type) && !pointer(f.Type) && !borrowedRecord(f.Type) {
 			return false
 		}
 	}
@@ -289,6 +289,18 @@ func (c *checker) transferSlice(ret *ir.ReturnStmt) ir.Node {
 	return typecheck.Stmt(ir.NewBlockStmt(pos, append(body, ret)))
 }
 
+func sliceTransfer(ret *ir.ReturnStmt) (*ir.Name, *ir.CallExpr) {
+	if len(ret.Results) == 0 {
+		return nil, nil
+	}
+	call, ok := ret.Results[0].(*ir.CallExpr)
+	if !ok || !plainRuntimeCall(call, "ownershipReturnSlice", 3) {
+		return nil, nil
+	}
+	p, _ := call.Args[0].(*ir.Name)
+	return p, call
+}
+
 // Reconstruct the transfer from the final IR. The result must use
 // precisely the storage record seeded by the allocation and updated at
 // every growth. flow independently checks liveness and the drop suffix.
@@ -306,12 +318,8 @@ func (a *fixedAudit) returnedSlice(ret *ir.ReturnStmt) (*ir.Name, bool) {
 	if nilSlice(ret.Results[0]) {
 		return nil, types.Identical(ret.Results[0].Type(), a.viewCaller.Type().Result(0).Type)
 	}
-	call, ok := ret.Results[0].(*ir.CallExpr)
-	if !ok || !plainRuntimeCall(call, "ownershipReturnSlice", 3) {
-		return nil, false
-	}
-	p, ok := call.Args[0].(*ir.Name)
-	if !ok || a.stackGrowth.Has(p) || a.owners[p].def == nil || a.storage[p] == nil || !types.Identical(p.Type(), call.Type()) ||
+	p, call := sliceTransfer(ret)
+	if p == nil || a.stackGrowth.Has(p) || a.owners[p].def == nil || a.storage[p] == nil || !types.Identical(p.Type(), call.Type()) ||
 		!types.Identical(p.Type(), a.viewCaller.Type().Result(0).Type) {
 		return nil, false
 	}

@@ -281,3 +281,46 @@ func copyLoop(dst Writer, src Reader, buf []byte) (int64, error) {
 		}
 	}
 }
+
+// ReadAll reads from r until an error or EOF and returns the data it read.
+// A successful call returns err == nil, not err == EOF.
+func ReadAll(r Reader) ([]byte, error) {
+	data := make([]byte, 0, 512)
+	want, next := 512, 256
+	for {
+		// Match the read windows in io.go, including the size class
+		// rounding performed by append. Bound each request by the
+		// larger of the initial window and the data already read.
+		// After the first window, each completed chunk adds more
+		// than 15/16 of its size while requests grow by at most half.
+		size := min(max(want, 256), max(len(data), 512))
+		var chunk []byte
+		chunk = append(chunk, make([]byte, size)...)
+		buf := chunk[:cap(chunk)]
+		n, err := readChunk(r, buf, len(buf)-len(buf)/16+1)
+		// Copy the prefix now so only one scratch array stays live.
+		data = append(data, buf[:n]...)
+		if err != nil {
+			if err == EOF {
+				return data, nil
+			}
+			return data, err
+		}
+		want = next
+		next += next / 2
+	}
+}
+
+// readChunk is like ReadAtLeast but preserves the final error even
+// when the last read filled the buffer.
+func readChunk(r Reader, buf []byte, min int) (n int, err error) {
+	if len(buf) < min {
+		return 0, ErrShortBuffer
+	}
+	for n < min && err == nil {
+		var nn int
+		nn, err = r.Read(buf[n:])
+		n += nn
+	}
+	return
+}

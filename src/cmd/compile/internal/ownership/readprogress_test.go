@@ -321,3 +321,34 @@ func main(){p:=make([]byte,0);q:=make([]byte,3);println(check(p,q,true))}`)
 		})
 	}
 }
+
+// The two inequalities need not come from the same test or appear
+// in the same order on different paths. Export the result to a caller
+// that uses the prefix even on error.
+func TestGuardedCountJoin(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/read.go", `package leaf
+import "io"
+func Limit(p []byte, m int, early bool)(int,error) {
+ n:=m+1
+ if early {
+  if n>len(p){return 0,io.ErrShortBuffer}
+  if n<0{return 0,io.ErrUnexpectedEOF}
+ }else if n<0||n>len(p){return 0,io.ErrShortBuffer}
+ return n,io.EOF
+}`)
+	write(t, dir, "main.go", `package main
+import("io";"example.org/check/leaf")
+func check(p []byte,m int,early bool)bool{
+ n,e:=leaf.Limit(p,m,early)
+ part:=p[:n]
+ if m< -1||m>=len(p){return e!=nil&&len(part)==0}
+ return e==io.EOF&&len(part)==m+1
+}
+func main(){
+ p:=make([]byte,8)
+ for i:= -2;i<=9;i++ {if !check(p,i,false)||!check(p,i,true){return}}
+ println("pass")
+}`)
+	checkProfiles(t, dir, "pass\n")
+}

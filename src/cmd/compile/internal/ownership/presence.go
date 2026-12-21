@@ -93,6 +93,11 @@ func (f *forwardFlow) provesPresent(entry, read *flowPoint, x *ir.Name) bool {
 // use. Each graph must ask the same question for all uses of a name.
 // A join with only one successor cannot convey a branch predicate.
 func (f *forwardFlow) provesGuard(entry, read *flowPoint, x *ir.Name, proves func(*ir.BinaryExpr, bool) bool) bool {
+	return f.checkGuard(entry, read, x, true, proves)
+}
+
+// Independent facts about the same binding must bypass the per-name cache.
+func (f *forwardFlow) checkGuard(entry, read *flowPoint, x *ir.Name, cache bool, proves func(*ir.BinaryExpr, bool) bool) bool {
 	// Cache only completed proofs. A failed query for a local
 	// slot must not establish presence for a subsequent query.
 	seen := make(map[*flowPoint]bool)
@@ -100,7 +105,7 @@ func (f *forwardFlow) provesGuard(entry, read *flowPoint, x *ir.Name, proves fun
 	for len(work) != 0 {
 		p := work[len(work)-1]
 		work = work[:len(work)-1]
-		if p.seen == x || seen[p] {
+		if cache && p.seen == x || seen[p] {
 			continue
 		}
 		seen[p] = true
@@ -130,8 +135,10 @@ func (f *forwardFlow) provesGuard(entry, read *flowPoint, x *ir.Name, proves fun
 			work = append(work, pred)
 		}
 	}
-	for p := range seen {
-		p.seen = x
+	if cache {
+		for p := range seen {
+			p.seen = x
+		}
 	}
 	return true
 }

@@ -84,6 +84,7 @@ func inferCountParams(pkg *ir.Package, checked map[*ir.Func]bool) {
 			}) || len(returns) == 0 {
 				continue
 			}
+			var guards countGuards
 		params:
 			for i, param := range sig.Params() {
 				p, _ := param.Nname.(*ir.Name)
@@ -99,7 +100,7 @@ func inferCountParams(pkg *ir.Package, checked map[*ir.Func]bool) {
 					}
 				} else {
 					for _, ret := range returns {
-						if resultCountBound(ret.Results[0], p) == countAnyLength {
+						if resultCountBound(ret.Results[0], p) == countAnyLength || guards.prove(fn, ret, p) {
 							continue
 						}
 						buf, nonnegative := countSource(fn, ret.Results)

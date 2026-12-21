@@ -162,7 +162,7 @@ func fixedHost(fn *ir.Func) bool {
 			continue
 		}
 		// A read-only list of strings can only lend immutable bytes.
-		if !copyValue(f.Type) && !EmptyStruct(f.Type) && !pointer(f.Type) && !view(f.Type) && !stringList(f.Type) {
+		if !copyValue(f.Type) && !EmptyStruct(f.Type) && !pointer(f.Type) && !view(f.Type) && !stringList(f.Type) && !borrowedRecord(f.Type) {
 			return false
 		}
 	}

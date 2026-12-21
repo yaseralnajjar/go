@@ -183,6 +183,10 @@ func (b *bufferLoans) sourceUses(fn *ir.Func, lowered bool) bool {
 					return !ok || typecheck.Target.OwnershipSliceMakes[call] == nil || typecheck.Target.OwnershipAppends[call] == nil
 				}
 				return p.Op() != ir.OLEN && p.Op() != ir.OCAP && p.Op() != ir.OCLEAR
+			case *ir.RangeStmt:
+				// Range copies scalar elements. The loan graph records
+				// the initial header and every subsequent element read.
+				return p.X != x
 			case *ir.IndexExpr:
 				return p.X != x || p.Op() != ir.OINDEX || grand == nil || grand.Op() == ir.OADDR
 			case *ir.BinaryExpr:
