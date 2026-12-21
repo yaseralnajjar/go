@@ -110,19 +110,20 @@ func (w *workerPlan) childArms(body ir.Nodes, site workerSite, id *ir.Name) (ir.
 		parent := w.children[queue[0]]
 		queue = queue[1:]
 		left := parent.count
-		if left < 0 || left >= ownershipabi.MaxWorkerID {
+		if left < 0 || left >= ownershipabi.MaxWorkerID || parent.indices != nil && len(parent.indices) != len(parent.sites) {
 			return nil, false
 		}
-		for _, edge := range parent.sites {
+		for i, edge := range parent.sites {
 			if incoming.snapshot && !edge.snapshot || edge.tag < 1 || edge.tag >= ownershipabi.MaxWorkerID || edge.target == nil || edge.target.Func == nil ||
 				!types.Identical(site.target.Type(), edge.target.Type()) {
 				return nil, false
 			}
 			n := w.children[edge.target.Func].count
-			if n < 0 || n >= left {
+			repeat := parent.index(i).repeat
+			if n < 0 || n >= left || repeat < 1 || repeat > left/(1+n) {
 				return nil, false
 			}
-			left -= 1 + n
+			left -= repeat * (1 + n)
 			if first, ok := targets[edge.tag]; ok {
 				if first.target != edge.target || first.snapshot != edge.snapshot {
 					return nil, false
@@ -322,20 +323,24 @@ func (w *workerPlan) validBatchLaunch(body ir.Nodes, site *workerSite, slot *ir.
 // independently, including hidden operands and guard cleanup, so a call
 // outside the allowed statement lists cannot evade the check.
 func validChildGuards(body ir.Nodes, plan childLaunch) bool {
+	if plan.indices != nil && len(plan.indices) != len(plan.sites) {
+		return false
+	}
 	next := 0
 	valid := true
-	arms := childIntervals(body, func(n ir.Node) bool {
+	arms, loops := childIntervals(body, func(n ir.Node) bool {
 		branch, ok := n.(*ir.IfStmt)
 		if !ok || borrowRuntimeCall(branch.Cond) != "ownershipSpawnChild" {
 			return false
 		}
-		if next >= len(plan.sites) || !validChildGuard(branch, plan.sites[next], int64(next)+1) {
+		if next >= len(plan.sites) || !validChildGuard(branch, plan.sites[next], plan.index(next)) {
 			valid = false
 		}
 		next++
 		return true
 	})
-	if !valid || next != len(plan.sites) || !slices.Equal(arms, plan.arms) {
+	indices, ok := childIndices(next, loops)
+	if !ok || !slices.EqualFunc(indices, plan.indices, childIndex.equal) || !valid || next != len(plan.sites) || !slices.Equal(arms, plan.arms) {
 		return false
 	}
 	var count func(ir.Node) bool
@@ -351,7 +356,7 @@ func validChildGuards(body ir.Nodes, plan childLaunch) bool {
 	return !slices.ContainsFunc(body, count) && next == 0
 }
 
-func validChildGuard(branch *ir.IfStmt, edge childSite, ordinal int64) bool {
+func validChildGuard(branch *ir.IfStmt, edge childSite, index childIndex) bool {
 	if len(branch.Init()) != 0 || len(branch.Else) != 0 || len(branch.Body) == 0 {
 		return false
 	}
@@ -367,13 +372,8 @@ func validChildGuard(branch *ir.IfStmt, edge childSite, ordinal int64) bool {
 	if terminal == nil || len(terminal.Init()) != 0 || terminal.Type() != types.Types[types.TBOOL] || !ir.IsConst(terminal, constant.Bool) || ir.BoolVal(terminal) {
 		return false
 	}
-	for i, want := range [...]int64{edge.tag, ordinal} {
-		arg := call.Args[i]
-		if arg == nil || len(arg.Init()) != 0 || arg.Type() != types.Types[types.TINT] || bound(arg, -1) != want {
-			return false
-		}
-	}
-	return true
+	tag := call.Args[0]
+	return tag != nil && tag.Type() == types.Types[types.TINT] && integerLiteral(tag, edge.tag) && index.matches(call.Args[1])
 }
 
 // Reconstruct the call list from the source edges, including repeated

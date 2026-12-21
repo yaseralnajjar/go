@@ -14,7 +14,7 @@ import (
 // Snapshot scalar expressions at the go statement, in their original
 // order. The channel arguments are unchanged names and have no effects.
 // The runtime receives only values, even when an operand reads an owner.
-func (c *checker) spawnChild(edge childSite, ordinal int) ir.Node {
+func (c *checker) spawnChild(edge childSite, index childIndex) ir.Node {
 	pos := edge.stmt.Pos()
 	word := types.Types[types.TUINT64]
 	values := [2]ir.Node{ir.NewZero(pos, word), ir.NewZero(pos, word)}
@@ -33,7 +33,7 @@ func (c *checker) spawnChild(edge childSite, ordinal int) ir.Node {
 			count++
 		}
 	}
-	return c.workerGuard(pos, "ownershipSpawnChild", ir.NewInt(pos, edge.tag), ir.NewInt(pos, int64(ordinal)), ir.NewInt(pos, int64(count)), values[0], values[1], ir.NewBool(pos, false))
+	return c.workerGuard(pos, "ownershipSpawnChild", ir.NewInt(pos, edge.tag), index.ordinal(pos), ir.NewInt(pos, int64(count)), values[0], values[1], ir.NewBool(pos, false))
 }
 
 // After auditing every guard, follow only paths that end at the

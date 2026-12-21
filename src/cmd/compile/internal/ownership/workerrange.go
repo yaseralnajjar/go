@@ -6,6 +6,7 @@ package ownership
 
 import (
 	"cmd/compile/internal/ir"
+	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/types"
 	"math"
 )
@@ -39,6 +40,21 @@ func workerExchangeLoop(loop *ir.RangeStmt) bool {
 		}
 	}
 	return false
+}
+
+// A launch needs a stable iteration number even if the source omits
+// the index. Preserve Go's key type, including named integer types.
+func workerKey(fn *ir.Func, loop *ir.RangeStmt) bool {
+	if loop.Key == nil || ir.IsBlank(loop.Key) {
+		t := loop.X.Type()
+		if !t.IsInteger() {
+			t = types.Types[types.TINT]
+		}
+		loop.Key = typecheck.TempAt(loop.Pos(), fn, t)
+		return true
+	}
+	key, ok := loop.Key.(*ir.Name)
+	return ok && loop.Def && key.Defn == loop
 }
 
 // workerIterations is shared by WaitGroup accounting and the capture
@@ -155,16 +171,21 @@ func (c *checker) workerLimit(n ir.Node) int64 {
 		return -1
 	}
 	_, high := c.integerBounds(n)
-	// An unchanged narrow count can have a useful bound even when
-	// there is no explicit comparison in the caller.
+	if x, ok := n.(*ir.Name); ok && x.Curfn != c.fn {
+		return -1
+	}
+	return workerCeiling(n, high)
+}
+
+// Combine a control-flow bound with limits inherent in the expression
+// and its type. A parent worker can use these limits even before its
+// body has been checked.
+func workerCeiling(n ir.Node, high int64) int64 {
 	if bits := 8 * n.Type().Size(); bits < 64 {
 		if n.Type().IsSigned() {
 			bits--
 		}
 		high = min(high, 1<<bits-1)
-	}
-	if x, ok := n.(*ir.Name); ok && x.Curfn != c.fn {
-		return -1
 	}
 	high = min(high, tripCeiling(n))
 	if high == math.MaxInt64 {

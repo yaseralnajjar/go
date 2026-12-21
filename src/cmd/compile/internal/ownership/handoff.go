@@ -192,13 +192,7 @@ func (c *checker) initHandoff(tasks *taskChecks) {
 				reject(s, "worker range requires a bounded integer or a fixed-length local array or slice")
 				return
 			}
-			if loop.Key == nil || ir.IsBlank(loop.Key) {
-				t := loop.X.Type()
-				if !t.IsInteger() {
-					t = types.Types[types.TINT]
-				}
-				loop.Key = typecheck.TempAt(loop.Pos(), c.fn, t)
-			} else if key, ok := loop.Key.(*ir.Name); !ok || !loop.Def || key.Defn != loop {
+			if !workerKey(c.fn, loop) {
 				reject(s, "worker range requires a fresh index")
 				return
 			}
@@ -342,9 +336,10 @@ func (c *checker) spawn(n *ir.GoDeferStmt) ir.Node {
 			reject(n, "child worker requires checked launch arguments and source order")
 			return n
 		}
+		index := plan.index(w.next)
 		edge := plan.sites[w.next]
 		w.next++
-		return c.spawnChild(edge, w.next)
+		return c.spawnChild(edge, index)
 	}
 	call, ok := n.Call.(*ir.CallExpr)
 	if w.next >= len(w.sites) || w.sites[w.next].stmt != n || !ok || call.Op() != ir.OCALLFUNC {

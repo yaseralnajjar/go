@@ -939,6 +939,34 @@ func TestConditionalChildCancellation(t *testing.T) {
 	testSiblingCancellation(t, "branchworkers", 288)
 }
 
+func TestChildRangeCancellation(t *testing.T) {
+	// Keep all payloads live across parent exit, then cancel at each
+	// stage of the handoff. Skipped sites leave gaps between siblings.
+	const program = `package main
+func send(id int,ready chan<- int,start <-chan int,out chan<- *int){
+ p:=new(id)
+ ready<-*p
+ <-start
+ out<-p
+}
+func parent(n int,ready chan<- int,start <-chan int,out chan<- *int){
+ for i:=range 4{
+  for j:=range 8{
+   if j&1!=0{continue}
+   go send(n*16+i*4+j/2,ready,start,out)
+  }
+ }
+}
+func main(){
+ ready:=make(chan int)
+ start:=make(chan int)
+ out:=make(chan *int)
+ for n:=range 18{go parent(n,ready,start,out)}
+ for range 288{<-ready}
+`
+	checkSiblingCancellation(t, program, 288, false)
+}
+
 func testSiblingCancellation(t *testing.T, name string, children int) {
 	t.Helper()
 	src, err := os.ReadFile(filepath.Join("testdata", "bench", name, "main.go"))
@@ -949,6 +977,11 @@ func testSiblingCancellation(t *testing.T, name string, children int) {
 	if !ok || strings.Count(prefix, "make(chan *int)") != 1 {
 		t.Fatal("missing sibling barrier")
 	}
+	checkSiblingCancellation(t, prefix, children, name == "siblings")
+}
+
+func checkSiblingCancellation(t *testing.T, prefix string, children int, extraBlock bool) {
+	t.Helper()
 	overlay := ledgerOverlay(t)
 	for _, tc := range []struct {
 		name            string
@@ -988,11 +1021,11 @@ func testSiblingCancellation(t *testing.T, name string, children int) {
 					seen[v] = true
 					retired++
 				})
-				// All three workloads cross slots 64, 128 and 256. Only
+				// All workloads cross slots 64, 128 and 256. Only
 				// the unoptimized unconditional siblings retain enough
 				// parents to need a fourth block at slot 512.
 				peak := uint64(len(seen) + 3)
-				if name == "siblings" && profile != 0 {
+				if extraBlock && profile != 0 {
 					peak++
 				}
 				if err != nil || retired != len(seen) || stats.acquired != peak || stats.peakObjects != peak || stats.resizes != 0 {

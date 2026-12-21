@@ -58,10 +58,9 @@ func (pw *pkgWriter) checkOwnershipSyntax(noders []*noder) {
 	}
 }
 
-// Only descend through branch arms that cannot repeat a launch.
-// In particular, a loop or a function literal in a condition is not
-// part of the launch plan. The IR pass checks the exact arguments,
-// target and lifetime of the shared capture.
+// Only descend through the structured statements in the launch plan.
+// The IR pass verifies the trip counts, arguments, target and lifetime
+// of the shared capture. A function literal has its own launch scope.
 func allowChildLaunches(stmt syntax.Stmt, allowed map[*syntax.CallStmt]bool) {
 	switch n := stmt.(type) {
 	case *syntax.CallStmt:
@@ -75,6 +74,10 @@ func allowChildLaunches(stmt syntax.Stmt, allowed map[*syntax.CallStmt]bool) {
 	case *syntax.IfStmt:
 		allowChildLaunches(n.Then, allowed)
 		allowChildLaunches(n.Else, allowed)
+	case *syntax.ForStmt:
+		if _, ok := n.Init.(*syntax.RangeClause); ok {
+			allowChildLaunches(n.Body, allowed)
+		}
 	case *syntax.SwitchStmt:
 		if _, ok := n.Tag.(*syntax.TypeSwitchGuard); ok {
 			return

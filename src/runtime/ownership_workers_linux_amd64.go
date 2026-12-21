@@ -171,8 +171,8 @@ func ownershipSpawnChild(tag, ordinal, count int, first, second uint64, terminal
 	// Low bits identify the immutable capture. High bits select
 	// a statically verified child target. A second launch of the
 	// same target gets a new slot with the same dispatch entry.
-	// Untaken arms leave gaps. The compiler counts all arms and
-	// verifies that no path can repeat a site or go backwards.
+	// Each iteration reserves a disjoint range of ordinals. Skipped
+	// branches and short loops leave gaps in the increasing sequence.
 	record := w.entry % ownershipabi.ChildOffset
 	if gp != &w.g || w.entry < 1 || w.entry > ownershipabi.MaxWorkerEntry ||
 		record < 1 || record > ownershipabi.MaxWorkerID || tag < 1 || tag >= ownershipabi.MaxWorkerID ||

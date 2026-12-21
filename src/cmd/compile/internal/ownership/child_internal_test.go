@@ -446,3 +446,110 @@ func FuzzChildGuards(f *testing.F) {
 		}
 	})
 }
+
+// Compare the compact launch plan with an explicit traversal of a
+// family of loop nests. Reserving every branch gives the maximal trace.
+// Any skipped branch or iteration must leave the same order on the rest.
+func TestChildIndices(t *testing.T) {
+	guard := childGuardFactory()
+	pos := src.NoXPos
+	pkg := types.NewPkg("child.indices", "indices")
+	integer := types.Types[types.TINT]
+	number := func(v int64) ir.Node {
+		x := ir.NewInt(pos, v)
+		x.SetType(integer)
+		return x
+	}
+	loop := func(name string, count int64, body ...ir.Node) *ir.RangeStmt {
+		key := ir.NewNameAt(pos, pkg.Lookup(name), integer)
+		key.Class = ir.PAUTO
+		r := ir.NewRangeStmt(pos, key, nil, number(count), body, false)
+		r.Def = true
+		key.Defn = r
+		return r
+	}
+	for a := int64(1); a <= 6; a++ {
+		for b := int64(1); b <= 6; b++ {
+			inner := loop("j", b, guard(1, 1), guard(1, 1))
+			outer := loop("i", a, guard(1, 1), inner, guard(1, 1))
+			body := ir.Nodes{guard(1, 1), outer, guard(1, 1)}
+			_, loops := childIntervals(body, func(n ir.Node) bool { return n.Op() == ir.OIF })
+			indices, ok := childIndices(6, loops)
+			if !ok || len(indices) != 6 {
+				t.Fatal("missing launch indices")
+			}
+			var next int64
+			var visits [6]int64
+			keys := make(map[ir.Node]int64)
+			visit := func(site int) {
+				visits[site]++
+				next++
+				idx := indices[site]
+				got := idx.base
+				for _, term := range idx.steps {
+					got += keys[term.key] * term.stride
+				}
+				if got != next {
+					t.Fatalf("range %d x %d, site %d got %d, want %d", a, b, site, got, next)
+				}
+			}
+			visit(0)
+			for i := range a {
+				keys[outer.Key] = i
+				visit(1)
+				for j := range b {
+					keys[inner.Key] = j
+					visit(2)
+					visit(3)
+				}
+				visit(4)
+			}
+			visit(5)
+			for i, want := range visits {
+				if indices[i].repeat != want {
+					t.Fatalf("site %d reserved %d launches, want %d", i, indices[i].repeat, want)
+				}
+			}
+		}
+	}
+
+	// Construct guards independently of ordinal generation. A stale
+	// count, a wrong stride, or an effect in an operand must fail audit.
+	first, second := guard(1, 1), guard(1, 2)
+	r := loop("k", 3, first, second)
+	body := ir.Nodes{r}
+	bin := func(op ir.Op, x, y ir.Node) *ir.BinaryExpr {
+		b := ir.NewBinaryExpr(pos, op, x, y)
+		b.SetType(integer)
+		return b
+	}
+	product := bin(ir.OMUL, r.Key, number(2))
+	first.Cond.(*ir.CallExpr).Args[1] = bin(ir.OADD, number(1), product)
+	second.Cond.(*ir.CallExpr).Args[1] = bin(ir.OADD, number(2), bin(ir.OMUL, r.Key, number(2)))
+	plan := childLaunch{sites: []childSite{{tag: 1}, {tag: 1}}, arms: []childArm{{&r.Body, 0, 2}}}
+	for i := range 2 {
+		plan.indices = append(plan.indices, childIndex{int64(i + 1), 3, []childStep{{r.Key.(*ir.Name), 2}}})
+	}
+	if !validChildGuards(body, plan) {
+		t.Fatal("rejected repeated guards")
+	}
+	r.X = number(4)
+	if validChildGuards(body, plan) {
+		t.Error("accepted a changed trip count")
+	}
+	r.X = number(3)
+	product.Y = number(1)
+	if validChildGuards(body, plan) {
+		t.Error("accepted overlapping ordinals")
+	}
+	product.Y = number(2)
+	product.X = loop("other", 3).Key
+	if validChildGuards(body, plan) {
+		t.Error("accepted an unrelated key")
+	}
+	product.X = r.Key
+	product.SetInit(ir.Nodes{ir.NewReturnStmt(pos, nil)})
+	if validChildGuards(body, plan) {
+		t.Error("accepted hidden control flow")
+	}
+}

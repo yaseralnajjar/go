@@ -105,9 +105,13 @@ func TestChildLaunchReject(t *testing.T) {
 		{"sibling_cycle", "go child(c,n);go parent(c,n)"},
 		{"indirect", "f:=child;fp:=&f;go (*fp)(c,n)"},
 		{"recursive", "go parent(c,n)"},
-		{"loop", "for range 2{go child(c,n)}"},
-		{"conditional loop", "for i:=range 2{if i==0{go child(c,n)}}"},
-		{"loop in branch", "if n>0{for range 2{go child(c,n)}}"},
+		{"unbounded", "for range n{go child(c,n)}"},
+		{"reassigned key", "for i:=range 2{i=0;if i==0{go child(c,n)}}"},
+		{"reused key", "var i int;for i=range 2{go child(c,i)}"},
+		{"loop in branch", "if n>0{for range n{go child(c,n)}}"},
+		{"loop cycle", "for range 2{go parent(c,n)}"},
+		{"nested overflow", "for range 65536{for range 65536{go child(c,n)}}"},
+		{"descendant overflow", "for range 1073741823{go other(c,n)}"},
 		{"conditional cycle", "if n>0{go child(c,n)}else{go parent(c,n)}"},
 		{"conditional close", "if n>0{go child(c,n)};close(c)"},
 		{"sync_call", "other(c,n)"},
@@ -369,4 +373,40 @@ func main(){
     if n==14{println("ok")}
 }`)
 	checkProfiles(t, dir, "ok\n")
+}
+
+func TestChildRanges(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+		count, sum int
+	}{
+		{"index free", "for range 2{go child(c,n)}", 2, 18},
+		{"branch", "if n>0{for range 2{go child(c,n)}}", 2, 18},
+		{"key", "for i:=range 5{go child(c,i)}", 5, 10},
+		{"snapshot", "for i:=range 64{go child(c,n+i)}", 64, 2592},
+		{"typed", "for i:=range uint8(7){go child(c,n+int(i))}", 7, 84},
+		{"gaps", "for i:=range 8{if i==0{go child(c,n)};if i%2==0{continue};go child(c,i)}", 5, 25},
+		{"break", "for i:=range 9{if i>2{break};go child(c,i)};go child(c,n)", 4, 12},
+		{"nested", "for i:=range 3{go child(c,i);for j:=range 4{go child(c,10*i+j)};go child(c,n)};go child(c,n)", 19, 177},
+		{"array", "var a [4]int;for i,v:=range a{go child(c,i+v)}", 4, 6},
+		{"slice", "a:=[]int{2,3,5,7};for _,v:=range a{go child(c,v)}", 4, 17},
+		{"clamp", "for i:=range min(n,4){go child(c,i)}", 4, 6},
+		{"narrow", "for i:=range uint8(n){go child(c,int(i))}", 9, 36},
+		{"mask", "for i:=range n&7{go child(c,i)};go child(c,n)", 2, 9},
+		{"dependent", "for i:=range 6{for j:=range min(i,3){go child(c,j)}}", 12, 10},
+		{"negative", "for i:=range min(n-10,8){go child(c,i)};go child(c,n)", 1, 9},
+		{"chain", "for i:=range 4{go relay(c,i)}", 8, 16},
+		{"zero", "for range 0{go child(c,n)};go child(c,n)", 1, 9},
+		{"switch", "for i:=range 4{switch i{case 0:go child(c,10);fallthrough;case 1:go child(c,i);default:go child(c,2*i)}}", 5, 21},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", fmt.Sprintf(`package main
+func child(c chan int,n int){c<-n}
+func relay(c chan int,n int){for i:=range 2{go child(c,n+i)}}
+func parent(c chan int,n int){%s}
+func main(){c:=make(chan int,3);go parent(c,9);s:=0;for range %d{s+= <-c};println(s)}`, tc.body, tc.count))
+			checkProfiles(t, dir, fmt.Sprintf("%d\n", tc.sum))
+		})
+	}
 }

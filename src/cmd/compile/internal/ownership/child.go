@@ -22,12 +22,13 @@ type childSite struct {
 }
 
 type childLaunch struct {
-	sites  []childSite
-	arms   []childArm
-	count  int64    // upper bound including both sides of each branch
-	entry  *ir.Name // first worker that does more than forward its arguments
-	group  bool     // the entire body launches leaf workers
-	guards ir.Nodes // nil for an unconditional group
+	sites   []childSite
+	arms    []childArm
+	indices []childIndex
+	count   int64    // upper bound including both sides of each branch
+	entry   *ir.Name // first worker that does more than forward its arguments
+	group   bool     // the entire body launches leaf workers
+	guards  ir.Nodes // nil for an unconditional group
 }
 
 // An arm covers a half-open interval of source launch ordinals. Keep
@@ -38,11 +39,10 @@ type childArm struct {
 	first, end int
 }
 
-// Only descend through constructs which execute each statement at most
-// once. A switch fallthrough always goes forward. A loop containing a
-// launch, even underneath a conditional, has no interval in this plan.
-func childIntervals(body ir.Nodes, launch func(ir.Node) bool) []childArm {
-	var arms []childArm
+// Visit launch sites in source order. Branches can skip sites, and
+// fallthrough can only advance. Record ranges in postorder so their
+// iteration counts can be checked before assigning launch ordinals.
+func childIntervals(body ir.Nodes, launch func(ir.Node) bool) (arms []childArm, loops []childRange) {
 	var next int
 	var visit func(*ir.Nodes)
 	visit = func(list *ir.Nodes) {
@@ -59,6 +59,12 @@ func childIntervals(body ir.Nodes, launch func(ir.Node) bool) []childArm {
 			case *ir.IfStmt:
 				visit(&n.Body)
 				visit(&n.Else)
+			case *ir.RangeStmt:
+				start := next
+				visit(&n.Body)
+				if next > start {
+					loops = append(loops, childRange{n, start, next})
+				}
 			case *ir.SwitchStmt:
 				for _, c := range n.Cases {
 					visit(&c.Body)
@@ -70,7 +76,7 @@ func childIntervals(body ir.Nodes, launch func(ir.Node) bool) []childArm {
 		}
 	}
 	visit(&body)
-	return arms
+	return arms, loops
 }
 
 func planChildren(funcs []*ir.Func, local map[*ir.Func]bool, tasks *taskChecks) map[*ir.Func]childLaunch {
@@ -85,7 +91,8 @@ func planChildren(funcs []*ir.Func, local map[*ir.Func]bool, tasks *taskChecks) 
 		}
 		var plan childLaunch
 		var launches []*ir.GoDeferStmt
-		plan.arms = childIntervals(fn.Body, func(n ir.Node) bool {
+		var loops []childRange
+		plan.arms, loops = childIntervals(fn.Body, func(n ir.Node) bool {
 			stmt, ok := n.(*ir.GoDeferStmt)
 			if !ok || stmt.Op() != ir.OGO {
 				return false
@@ -113,6 +120,16 @@ func planChildren(funcs []*ir.Func, local map[*ir.Func]bool, tasks *taskChecks) 
 			plan.sites = append(plan.sites, childSite{stmt: stmt, target: child, tag: tag, snapshot: snapshot})
 		}
 		if len(plan.sites) != 0 {
+			for _, span := range loops {
+				if childLimit(span.loop) < 0 || !workerKey(fn, span.loop) {
+					return nil
+				}
+			}
+			var ok bool
+			plan.indices, ok = childIndices(len(plan.sites), loops)
+			if !ok {
+				return nil
+			}
 			plans[fn] = plan
 		}
 	}
@@ -160,10 +177,13 @@ func childCounts(plans map[*ir.Func]childLaunch) bool {
 					path = append(path, frame{fn: target})
 					continue
 				}
-				if child.count < 0 || child.count >= ownershipabi.MaxWorkerID-1-top.total {
+				// Each launch reserves the entire subtree. Both factors fit
+				// in 31 bits, including when a branch is never taken.
+				launches := p.index(top.next).repeat * (1 + child.count)
+				if child.count < 0 || launches >= ownershipabi.MaxWorkerID-top.total {
 					return false
 				}
-				top.total += 1 + child.count
+				top.total += launches
 				top.next++
 				continue
 			}
