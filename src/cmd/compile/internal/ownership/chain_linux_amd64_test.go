@@ -34,8 +34,8 @@ func main(){for i:=range 80{if !run(131072,i%2==0){return}};println("ok")}`)
 	}
 }
 
-// The receiver exits with the sender suspended. Its live chain owns
-// exactly one page before teardown, and no slot may survive shutdown.
+// Sending the final scalar releases the chain before the receiver
+// prints. A subsequent blocking receive must not prolong the loan.
 func TestChainWorkerRelease(t *testing.T) {
 	dir := setup(t)
 	write(t, dir, "main.go", `package main
@@ -51,7 +51,7 @@ func main(){c:=make(chan int);go worker(c);if <-c==99{println("pass")}}`)
 		if out, err := build(t, dir, flags...); err != nil {
 			t.Fatalf("build %v: %v %s", flags, err, out)
 		}
-		checkWorkerPools(t, filepath.Join(dir, "app"), 0, 1)
+		checkWorkerPools(t, filepath.Join(dir, "app"), 0, 0)
 	}
 }
 
@@ -74,6 +74,7 @@ func produce(c chan int){
 	for i:=range 100{head=&node{i,head,-i,i%2==0}}
 	if head!=nil{c<-head.x-head.y}
 	<-c
+	if head!=nil{println(head.x,head.y)}
 }
 func main(){
 	for i:=range 20{if !build(131072,i%2==0){return}}

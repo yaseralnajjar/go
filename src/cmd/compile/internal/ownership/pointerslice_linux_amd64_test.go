@@ -214,10 +214,18 @@ func main(){c:=make(chan int);go run(c);if <-c==5{println("pass")}}`, "A B 1 2 3
 
 // The first 1024 payloads fit in static cells. The rest require three
 // groups of 16 pages. The pointer array itself fits inside the page pool.
-// Require exactly three mappings and a matching munmap at each address.
+// Moving the print across the last read must move all three releases
+// across it, without changing the order or the number of mappings.
 func TestPointerSliceOverflow(t *testing.T) {
-	dir := setup(t)
-	write(t, dir, "main.go", `package main
+	const read = "for i,x:=range s{if *x!=i{println(\"bad\");return}}\n"
+	const print = "println(\"pass\")\n"
+	for _, tc := range []struct{ name, body, want string }{
+		{"live", print + read, "1 2 3 write -3 -2 -1"},
+		{"retired", read + print, "1 2 3 -3 -2 -1 write"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
 func main() {
 	var s []*int
 	for i:=range 3300{
@@ -225,13 +233,13 @@ func main() {
 		*p=i
 		s=append(s,p)
 	}
-	for i,x:=range s{if *x!=i{return}}
-	println("pass")
-}`)
-	for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
-		if out, err := build(t, dir, flags...); err != nil {
-			t.Fatalf("%v: %v %s", flags, err, out)
-		}
-		checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), "1 2 3 write -3 -2 -1", 65536, 65536, 65536)
+	`+tc.body+"}")
+			for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+				if out, err := build(t, dir, flags...); err != nil {
+					t.Fatalf("%v: %v %s", flags, err, out)
+				}
+				checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), tc.want, 65536, 65536, 65536)
+			}
+		})
 	}
 }
