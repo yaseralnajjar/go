@@ -5,9 +5,13 @@
 package ownership_test
 
 import (
+	"context"
 	"fmt"
+	"internal/testenv"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestTaskBatch(t *testing.T) {
@@ -49,10 +53,37 @@ func TestTaskBatchResults(t *testing.T) {
 	}
 }
 
-func TestTaskBatchReject(t *testing.T) {
+// A worker in the first batch waits for the first worker beyond the
+// inline directory. An early drain or a missed poll would deadlock.
+func TestTaskBatchDependency(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
 		{"atomic spin", `for i:=range 65{wg.Go(func(){if i==0{for count.Load()==0{}}else if i==64{count.Store(1)}})};wg.Wait()`},
 		{"helper spin", `for i:=range 65{wg.Go(func(){if i==0{spin()}else if i==64{count.Store(1)}})};wg.Wait()`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", waitGroupSource+tc.body+`;println(count.Load())}
+func spin(){for count.Load()==0{}}`)
+			for _, flags := range [][]string{nil, {"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+				if out, err := build(t, dir, flags...); err != nil {
+					t.Fatalf("%v: %v %s", flags, err, out)
+				}
+				if flags != nil {
+					checkLoopPoll(t, dir, true)
+				}
+				ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+				out, err := testenv.CommandContext(t, ctx, filepath.Join(dir, "app")).CombinedOutput()
+				cancel()
+				if err != nil || string(out) != "1\n" {
+					t.Fatalf("%v: %v %q", flags, err, out)
+				}
+			}
+		})
+	}
+}
+
+func TestTaskBatchReject(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
 		{"recursive spin", `for i:=range 65{wg.Go(func(){if i==0{again()}else if i==64{count.Store(1)}})};wg.Wait()`},
 		{"ordinary worker", `go add();for range 128{wg.Go(add)};wg.Wait()`},
 		{"short result", `var a [64]int;for i:=range 65{wg.Go(func(){a[i]=i})};wg.Wait()`},
@@ -64,7 +95,7 @@ func TestTaskBatchReject(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := setup(t)
-			write(t, dir, "main.go", waitGroupSource+tc.body+"}\nfunc spin(){for count.Load()==0{}}\nfunc again(){if count.Load()==0{again()}}")
+			write(t, dir, "main.go", waitGroupSource+tc.body+"}\nfunc again(){if count.Load()==0{again()}}")
 			if out, err := build(t, dir); err != nil {
 				t.Fatalf("ordinary: %v %s", err, out)
 			}

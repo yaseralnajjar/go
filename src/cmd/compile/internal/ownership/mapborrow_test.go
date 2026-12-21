@@ -151,7 +151,7 @@ func main(){
 	checkProfiles(t, dir, "ok\n")
 	// A reachable link to the runtime map representation is still forbidden.
 	write(t, dir, "main.go", strings.Replace(source, "if maps.Equal(m,n)", "if maps.Equal(maps.Clone(m),n)", 1))
-	rejectSelectedImport(t, dir)
+	rejectProfilesWith(t, dir, "cannot verify function clone linked to maps.clone by //go:linkname")
 	write(t, dir, "main.go", source)
 	checkProfiles(t, dir, "ok\n")
 }

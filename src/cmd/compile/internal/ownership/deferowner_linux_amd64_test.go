@@ -255,6 +255,11 @@ func TestDeferredOwnerJoins(t *testing.T) {
 			if n>0 {p=cell(1);defer bump(p)}
 			p=cell(2)
 			*p+=20`, "run(0);run(1)", []uint64{22, 11, 22}},
+		{"call after first store", `
+   var p *int
+   if n>0 {p=cell(1);defer bump(p)}
+   p=cell(2)
+   bump(p)`, "run(0);run(1)", []uint64{12, 11, 12}},
 		{"move replacement", `
 			p:=cell(1)
 			defer bump(p)

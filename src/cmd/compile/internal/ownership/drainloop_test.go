@@ -18,8 +18,8 @@ func TestWorkerTruncation(t *testing.T) {
 		{"regrow", "for len(s)>0{s=s[:len(s)-1];s=append(s,1)}", ""},
 		{"skip cut", "for len(s)!=0{if n==0{continue};s=s[:0]}", ""},
 		{"labeled", "outer:for len(s)!=0{for range 2{if n==0{continue outer}};s=s[:0]}", ""},
-		{"unchanged", "for len(s)!=0{s=s[:len(s)]}", ""},
-		{"wrong step", "for len(s)>0{s=s[:len(s)-2]}", ""},
+		{"unchanged", "for len(s)!=0{s=s[:len(s)]}", "reject"},
+		{"wrong step", "for len(s)>0{s=s[:len(s)-2]}", "reject"},
 		{"other header", "var q []int;q=append(q,1);for len(s)>0{q=q[:0]}", ""},
 		{"zero allowed", "for len(s)>=0{s=s[:0]}", ""},
 	} {
@@ -33,9 +33,12 @@ func worker(c chan int,n int){
  c<-n
 }
 func main(){c:=make(chan int);go worker(c,0);println(<-c)}`)
-			if tc.want == "" {
+			switch tc.want {
+			case "reject":
 				rejectProfiles(t, dir)
-			} else {
+			case "":
+				checkPolledHelper(t, dir)
+			default:
 				checkProfiles(t, dir, tc.want+"\n")
 			}
 		})
@@ -45,7 +48,7 @@ func main(){c:=make(chan int);go worker(c,0);println(<-c)}`)
 func TestWorkerChainDrain(t *testing.T) {
 	for _, tc := range []struct {
 		name, body string
-		reject     bool
+		poll       bool
 	}{
 		{"drain", "p:=head;sum+=*p.value;head=head.next", false},
 		{"branch", "if sum>0{head=nil}else{sum+=*head.value;head=head.next}", false},
@@ -65,8 +68,8 @@ func worker(c chan int){
  c<-sum
 }
 func main(){c:=make(chan int);go worker(c);println(<-c)}`)
-			if tc.reject {
-				rejectProfiles(t, dir)
+			if tc.poll {
+				checkPolledHelper(t, dir)
 				return
 			}
 			want := "8256\n"

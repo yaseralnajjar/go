@@ -173,7 +173,7 @@ func TestAggregateElementReject(t *testing.T) {
 		"var p *int;p=cell(*p)",
 		"var p *int;p,p=p,cell(2)",
 		"var p *int;p=cell(1);if condition(){q:=cell(9);q=p;add(q)};add(p)",
-		"var p *int;if condition(){p=cell(1);defer add(p)};p=cell(2);add(p)",
+		"p:=cell(1);if condition(){defer add(p)};q:=cell(2);q=p;add(q)",
 		"var p *int;if condition(){p=cell(1)}else{p=cell(2)};q:=p;p=cell(*p);add(q)",
 		"var p *int;p=cell(1);f:=func(){add(p)};f()",
 		"var p *int;if condition(){p=cell(1)}else{p=cell(2)};c:=make(chan *int,1);c<-p;add(p)",
