@@ -272,7 +272,7 @@ func FuzzScopedLength(f *testing.F) {
 		if len(input) > 30 {
 			return
 		}
-		c := checker{depth: 2, live: map[*ir.Name]int{x: 1}, resliced: map[*ir.Name]bool{x: true}}
+		c := checker{depth: 2, ownerState: ownerState{live: map[*ir.Name]int{x: 1}}, resliced: map[*ir.Name]bool{x: true}}
 		type arm struct {
 			mark    boundsMark
 			skipped uint64

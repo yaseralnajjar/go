@@ -10,7 +10,6 @@ import (
 	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/types"
 	"cmd/internal/src"
-	"maps"
 	"slices"
 )
 
@@ -321,24 +320,11 @@ func takeFrameGuards(n ir.Node) ir.Nodes {
 }
 
 func (c *checker) loop(n ir.Node, defers *rangeDefers, root *ir.Name) {
-	dead := c.dead
+	entry := c.ownerState.clone()
 	c.loops = append(c.loops, loopScope{depth: c.depth, firstOwner: len(c.heap), defers: defers, rangeRoot: root})
 	switch n := n.(type) {
 	case *ir.ForStmt:
 		c.loops[len(c.loops)-1].label = n.Label
-		// Check the post statement under the same backedge rule as the
-		// body. Replacing a slot preserves it. Consuming a separate
-		// enclosing owner would leave the next iteration without one.
-		if n.Post != nil {
-			var replace bool
-			switch post := n.Post.(type) {
-			case *ir.AssignStmt:
-				replace = replacementSlot(post) != nil
-			case *ir.AssignListStmt:
-				replace = pointerAssignment(post)
-			}
-			n.Post = c.stmt(n.Post, replace)
-		}
 		mark := len(c.indices)
 		lo, mid, header := c.bisection(n)
 		if mid != nil {
@@ -348,6 +334,7 @@ func (c *checker) loop(n ir.Node, defers *rangeDefers, root *ir.Name) {
 		}
 		n.Body = c.guardedBlock(n.Body, n.Cond, true)
 		c.indices = c.indices[:mark]
+		c.loopPost(n)
 		if lo != nil {
 			c.indices = append(c.indices, indexFact{lo, nil})
 		}
@@ -358,9 +345,9 @@ func (c *checker) loop(n ir.Node, defers *rangeDefers, root *ir.Name) {
 		c.rangeLengths(n)
 		n.Body = c.block(n.Body)
 		c.restoreBounds(mark)
+		c.loopPost(n)
 	}
-	c.loopExit(n)
-	c.dead = dead // the loop may execute zero times
+	c.loopExit(n, entry)
 }
 
 // A direct transfer at the end of an arm leaves no path to the join.
@@ -402,10 +389,9 @@ func leavesIteration(body ir.Nodes) bool {
 // path that can reach the following statement. Inner declarations have
 // already been retired by block.
 func (c *checker) branches(n *ir.IfStmt) {
-	entry, dead := maps.Clone(c.live), c.dead
-	entryPinned := maps.Clone(c.pinned)
+	entry := c.ownerState.clone()
 	g := c.receiveGuards[n]
-	c.presentOn(n.Cond, true, func(p *ir.Name) { c.live[p] = 1 })
+	c.presentOn(n.Cond, true, func(p *ir.Name) { c.live[p] = c.slotDepth[p] })
 	if g.owner != nil && !g.negated {
 		c.live[g.owner] = c.depth
 	}
@@ -426,12 +412,9 @@ func (c *checker) branches(n *ir.IfStmt) {
 		bounds[i].old = c.extents[s.x]
 		c.setExtent(s.x, s.old)
 	}
-	thenLive, thenDead := c.live, c.dead
-	thenPinned := c.pinned
-
-	c.live, c.dead = entry, dead
-	c.pinned = entryPinned
-	c.presentOn(n.Cond, false, func(p *ir.Name) { c.live[p] = 1 })
+	then := c.ownerState
+	c.ownerState = entry
+	c.presentOn(n.Cond, false, func(p *ir.Name) { c.live[p] = c.slotDepth[p] })
 	if g.owner != nil && g.negated {
 		c.live[g.owner] = c.depth
 	}
@@ -439,7 +422,7 @@ func (c *checker) branches(n *ir.IfStmt) {
 	// Intersect only the paths that can still reach this point.
 	for _, s := range bounds {
 		switch {
-		case thenLeaves && thenDead:
+		case thenLeaves && then.dead:
 			// The else path already has the right bounds.
 		case elseLeaves && c.dead:
 			c.setExtent(s.x, s.old)
@@ -448,34 +431,16 @@ func (c *checker) branches(n *ir.IfStmt) {
 		}
 	}
 	// Only the continuing edge can reach the rest of this block.
-	if thenDead != c.dead {
+	if then.dead != c.dead {
 		arm := n.Body
-		if thenDead {
+		if then.dead {
 			arm = n.Else
 		}
-		c.edgeLengths(n.Cond, !thenDead, func(x *ir.Name, limit int64) {
+		c.edgeLengths(n.Cond, !then.dead, func(x *ir.Name, limit int64) {
 			c.survivingLength(x, limit, arm)
 		})
 	}
-	switch {
-	case thenDead:
-		// Only the else path can reach the next statement.
-	case c.dead:
-		c.live, c.dead = thenLive, false
-		c.pinned = thenPinned
-	default:
-		// A pending defer on either incoming path can use the owner.
-		if c.pinned == nil {
-			c.pinned = thenPinned
-		} else {
-			maps.Copy(c.pinned, thenPinned)
-		}
-		for p := range c.live {
-			if thenLive[p] == 0 {
-				delete(c.live, p)
-			}
-		}
-	}
+	c.ownerState.join(then, c.depth)
 }
 
 func (c *checker) copyOperand(n ir.Node) {
@@ -1104,7 +1069,7 @@ func (c *checker) branch(n *ir.BranchStmt) (int, bool) {
 			} else if n.Label != s.label {
 				continue
 			}
-			s.join(c)
+			s.exit.join(c.ownerState, s.depth)
 			return s.firstOwner, true
 		}
 	case ir.OCONTINUE:
@@ -1113,8 +1078,13 @@ func (c *checker) branch(n *ir.BranchStmt) (int, bool) {
 	}
 	for i := len(c.loops) - 1; i >= 0; i-- {
 		if n.Label == nil || c.loops[i].label == n.Label {
-			c.loopEdge(n, i)
-			return c.loops[i].firstOwner, true
+			l := &c.loops[i]
+			if n.Op() == ir.OBREAK {
+				l.exit.join(c.ownerState, l.depth)
+			} else {
+				l.next.join(c.ownerState, l.depth)
+			}
+			return l.firstOwner, true
 		}
 	}
 	return 0, false

@@ -181,7 +181,7 @@ func (c *checker) logical(n *ir.LogicalExpr) {
 		c.value(v)
 		c.presentOn(v, n.Op() == ir.OANDAND, func(p *ir.Name) {
 			present = append(present, p)
-			c.live[p] = 1
+			c.live[p] = c.slotDepth[p]
 		})
 		c.edgeLengths(v, n.Op() == ir.OANDAND, c.scopedLength)
 	}

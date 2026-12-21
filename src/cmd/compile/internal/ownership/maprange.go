@@ -61,7 +61,7 @@ func (c *checker) rangeMap(n *ir.RangeStmt) {
 			}
 			c.entryLoans = append(c.entryLoans, entryBinding{stmt: n, value: x, table: m})
 			c.live[x] = -1
-			defer delete(c.live, x)
+			defer func() { delete(c.live, x) }()
 			continue
 		}
 		if want.IsString() && c.stringRoots[x] != x {

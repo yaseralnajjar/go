@@ -1117,7 +1117,9 @@ func choose(b bool) *int {
 }
 ```
 
-A function-scope declaration such as `var p *int` can reserve a cleanup slot before the first assignment. The same rule applies to a pointer leaf in a local struct or array. The [branch](stmt.go) and [switch](switch.go) checks permit a later read only if every continuing path has a live owner. An absent branch can return early. A loop can run zero times, so the compiler rejects a first store from inside a loop.
+An independent local declaration such as `var p *int` can reserve a cleanup slot in its declaring block. Each execution of the declaration starts with an empty slot. The [shared ownership state](ownerstate.go) at an `if`, switch, lowered select or loop exit keeps only owners initialized on every reachable incoming edge. A deferred call on any of those edges can still require the value or the slot. A labeled branch discards the locals of every scope it leaves.
+
+The [loop check](loopowner.go) joins the end of the body and all matching continues before checking the post statement. Every backedge must preserve the header's initialized owners and cannot introduce an outstanding deferred loan. The body may fill an initially empty slot, move the value and fill it again. For a range or conditional loop, the exit includes the path that skipped the body. After an unconditional `for`, only matching breaks contribute. A first store on every such break makes the result readable.
 
 A maybe-initialized slot uses its zero pointer as a drop flag. A move out of such a slot on one branch clears the source on that path. [Replacement](replace.go) evaluates every operand before storing and conditionally frees any displaced allocation. A [separate check](replaceaudit.go) verifies the guard, the displaced generation, and release order. [Trace tests](aggregate_linux_amd64_test.go) cover cancellation before and after the first store, a failed assignment with repeated destinations, and recovery after the first, middle or last call in a keyed composite literal. Initializers run in source order, so the order of completed acquisitions can differ from the array index order.
 

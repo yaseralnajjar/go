@@ -406,7 +406,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 				continue // the entire body is a verified allocation or projection
 			}
 		}
-		c := checker{fn: fn, tables: tables, tableLengths: lengths, signals: signals, handlers: handlers, functions: functions, effects: &effects, live: make(map[*ir.Name]int), growing: growingSlices(fn)}
+		c := checker{fn: fn, tables: tables, tableLengths: lengths, signals: signals, handlers: handlers, functions: functions, effects: &effects, ownerState: ownerState{live: make(map[*ir.Name]int)}, growing: growingSlices(fn)}
 		c.cancellation = cancellation
 		c.readGuards = readGuards
 		c.packetSlices = packets
@@ -717,6 +717,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 }
 
 type checker struct {
+	ownerState
 	takes        pointerTakes
 	packetSlices map[*ir.AssignStmt]packetView
 	promoted     promotedSlices
@@ -761,13 +762,11 @@ type checker struct {
 	termGuards      []termGuard
 	deferInit       ir.Nodes                    // initialize registration flags before any branches
 	late            map[*ir.CallExpr]int        // leading arguments read at exit
-	observed        map[*ir.Name]bool           // slots read by pending defers
 	sliceArgs       map[int]*ir.Name            // owner by argument position in the current defer
 	loopViews       map[*ir.Name]*ir.Name       // one reusable release slot per backing owner
 	savedViews      map[*ir.AssignStmt]*ir.Name // backing owner for a header live across growth
 	privateCaps     map[*ir.Name]bool           // capacity changed by source lowering
 	retainedSlices  map[*ir.Name]bool           // backing storage saved for a view or deferred argument
-	pinned          map[*ir.Name]bool           // owners needed by a pending call
 	deferredSlots   map[*ir.Name]retainedOwner  // replaceable slots and their latest deferred readers
 	deferMarks      ir.Nodes                    // activate borrowed inputs after evaluating this defer's arguments
 	deferredDrops   []*ir.Name                  // function cleanup slots discovered in the current statement
@@ -779,9 +778,8 @@ type checker struct {
 	controlDepth    int // start of the current straight-line region
 	loops           []loopScope
 	switchScope     *switchScope
-	dead            bool              // the current path terminated in return, break, or continue
 	guarded         map[*ir.Name]bool // cleanup slots that may be empty
-	slotDepth       map[*ir.Name]int  // declaration depth of moved, replaceable slots
+	slotDepth       map[*ir.Name]int  // declaration depth of reusable cleanup slots
 	nullable        ir.NameSet
 	checkedDeref    map[*ir.StarExpr]*ir.Name
 	pending         map[*ir.Name]bool           // deferred initialization candidates
@@ -801,14 +799,13 @@ type checker struct {
 	rangeBounds     map[*ir.Name]ir.Node  // fresh range index to its header or stable trip count
 	growing         map[*ir.Name]*ir.Name // slice owners and their allocation records
 	escaping        map[ir.Node]bool
-	live            map[*ir.Name]int // initialized owners and incoming exclusive borrows
-	bindings        []*ir.Name       // declarations to retire when leaving a block
-	heap            []*ir.Name       // owners to release in reverse acquisition order
+	bindings        []*ir.Name // declarations to retire when leaving a block
+	heap            []*ir.Name // owners to release in reverse acquisition order
 }
 
 type loopScope struct {
 	label             *types.Sym
-	carried           map[*ir.Name]carriedOwner
+	next, exit        ownerState // continue and break targets
 	depth, firstOwner int
 	rangeRoot         *ir.Name // backing array borrowed for the entire iteration
 	defers            *rangeDefers
@@ -1090,10 +1087,7 @@ func (c *checker) move(at ir.Node, p *ir.Name) (depth, slot int, ok bool) {
 	// Keep the declaration depth for a later store. Only a live
 	// cleanup obligation with an empty-slot guard allows reuse.
 	if _, replaceable := c.deferredSlots[p]; replaceable && slot >= 0 && c.frame == nil && c.independentSlot(p) {
-		if c.slotDepth == nil {
-			c.slotDepth = make(map[*ir.Name]int)
-		}
-		c.slotDepth[p] = depth
+		c.trackSlot(p, depth)
 	}
 	if c.effects != nil && len(typecheck.Target.OwnershipMaps[c.fn]) != 0 && p.Type().IsPtr() {
 		c.effects.keyMoves.Add(p)

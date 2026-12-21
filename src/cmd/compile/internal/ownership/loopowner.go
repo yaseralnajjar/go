@@ -6,19 +6,10 @@ package ownership
 
 import "cmd/compile/internal/ir"
 
-// Each iteration starts with the owners visible at the header. Record
-// only slots that actually move in the body. A break may leave one empty,
-// but the condition, post and next iteration require all of them.
-type carriedOwner struct {
-	depth int
-	lost  bool // at least one break can reach the exit without this owner
-}
-
+// Each loop crossed by a move must keep the original cleanup slot
+// until the loop exits. A range also retains its backing array.
 func (c *checker) carry(p *ir.Name, depth, slot int) bool {
-	if slot < 0 || c.frame != nil || p.Addrtaken() || p.IsClosureVar() || p.AutoTemp() {
-		return false
-	}
-	if _, captured := c.captureDrops[p]; captured {
+	if slot < 0 || c.frame != nil || !c.independentSlot(p) {
 		return false
 	}
 	for i := len(c.loops) - 1; i >= 0; i-- {
@@ -26,52 +17,69 @@ func (c *checker) carry(p *ir.Name, depth, slot int) bool {
 		if depth > l.depth {
 			break
 		}
-		// The post runs under the header invariant and must preserve it.
-		// A range retains the backing array even after its last explicit use.
-		if c.depth <= l.depth || l.rangeRoot == p || slot >= l.firstOwner {
+		if l.rangeRoot == p || slot >= l.firstOwner {
 			return false
-		}
-		if l.carried == nil {
-			l.carried = make(map[*ir.Name]carriedOwner)
-		}
-		if _, exists := l.carried[p]; !exists {
-			l.carried[p] = carriedOwner{depth: depth}
 		}
 	}
 	return true
 }
 
-// Check explicit continues and implicit backedges alike. Breaks from
-// switches and selects have their own join and never arrive here.
-func (c *checker) loopEdge(at ir.Node, i int) {
-	if c.dead {
+// A continue and normal completion of the body both enter the post.
+// Breaks bypass it. Check the post once, with just the facts common
+// to all paths that execute it.
+func (c *checker) loopPost(loop ir.Node) {
+	l := &c.loops[len(c.loops)-1]
+	c.ownerState.join(l.next, l.depth)
+	n, ok := loop.(*ir.ForStmt)
+	if !ok || n.Post == nil {
 		return
 	}
-	l := &c.loops[i]
-	for p, state := range l.carried {
-		if c.live[p] == state.depth {
-			continue
-		}
-		if at.Op() != ir.OBREAK {
-			reject(at, "cannot move an enclosing owner across a loop backedge")
-			return
-		}
-		state.lost = true
-		l.carried[p] = state
+	var replace bool
+	switch post := n.Post.(type) {
+	case *ir.AssignStmt:
+		replace = replacementSlot(post) != nil
+	case *ir.AssignListStmt:
+		replace = pointerAssignment(post)
 	}
+	n.Post = c.stmt(n.Post, replace)
 }
 
-func (c *checker) loopExit(n ir.Node) {
-	c.loopEdge(n, len(c.loops)-1)
+// The entry facts must be inductive. An empty slot may become occupied
+// on the backedge, but the header cannot assume that store took place.
+// Conversely, a deferred loan must already be known when checking the
+// first iteration if it can constrain a later iteration.
+func (c *checker) loopExit(n ir.Node, entry ownerState) {
 	l := &c.loops[len(c.loops)-1]
-	for p, state := range l.carried {
-		if state.lost {
-			delete(c.live, p)
-		} else {
-			// The loop may execute zero times. Returns and panics do
-			// not contribute to the state after the loop.
-			c.live[p] = state.depth
+	if !c.dead {
+		for p, depth := range entry.live {
+			if c.live[p] != depth {
+				reject(n, "cannot move an enclosing owner across a loop backedge")
+				break
+			}
 		}
+		for p := range c.pinned {
+			if !entry.pinned[p] {
+				reject(n, "cannot carry a new deferred borrow across a loop backedge")
+				break
+			}
+		}
+		for p := range c.observed {
+			if !entry.observed[p] {
+				reject(n, "cannot carry a new deferred capture across a loop backedge")
+				break
+			}
+		}
+	}
+	// Only a condition or an exhausted range can leave without a
+	// break. An unconditional for has exactly its explicit break edges.
+	if loop, ok := n.(*ir.ForStmt); !ok || loop.Cond != nil {
+		entry.join(l.exit, l.depth)
+		c.ownerState = entry
+	} else if l.exit.live != nil {
+		c.ownerState = l.exit
+	} else {
+		c.ownerState = entry
+		c.dead = true
 	}
 	c.loops = c.loops[:len(c.loops)-1]
 }
@@ -81,19 +89,6 @@ func (c *checker) loopExit(n ir.Node) {
 func (c *checker) restoreDepth(p *ir.Name) int {
 	if c.live[p] != 0 || !c.guarded[p] || c.pinned[p] || c.observed[p] {
 		return 0
-	}
-	if len(c.loops) != 0 {
-		// A local declared inside this iteration has no entry
-		// obligation. For an outer slot, only a move recorded
-		// by this loop can establish a backedge obligation.
-		loop := &c.loops[len(c.loops)-1]
-		if depth := c.slotDepth[p]; depth > loop.depth {
-			return depth
-		}
-		return loop.carried[p].depth
-	}
-	if c.pending[p] {
-		return 1 // reserveOwner only accepts function-scope declarations
 	}
 	return c.slotDepth[p]
 }

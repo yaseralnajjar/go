@@ -5,8 +5,6 @@
 package ownership
 
 import (
-	"maps"
-
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/types"
 )
@@ -17,35 +15,7 @@ type switchScope struct {
 	label                    *types.Sym
 	outer                    *switchScope
 	loops, depth, firstOwner int
-	live                     map[*ir.Name]int
-	pinned                   map[*ir.Name]bool
-}
-
-func (s *switchScope) join(c *checker) {
-	if c.dead {
-		return
-	}
-	if s.live == nil {
-		s.live = maps.Clone(c.live)
-		// A break can leave more than one block. None of their locals
-		// are visible after the switch.
-		for p, depth := range s.live {
-			if depth > s.depth {
-				delete(s.live, p)
-			}
-		}
-	} else {
-		for p := range s.live {
-			if c.live[p] == 0 {
-				delete(s.live, p)
-			}
-		}
-	}
-	if s.pinned == nil {
-		s.pinned = maps.Clone(c.pinned)
-	} else {
-		maps.Copy(s.pinned, c.pinned)
-	}
+	exit                     ownerState
 }
 
 // A fallthrough belongs to the lexical end of a non-final case.
@@ -86,35 +56,29 @@ func (c *checker) switchStmt(n *ir.SwitchStmt) {
 	s := &switchScope{label: n.Label, outer: c.switchScope, loops: len(c.loops), depth: c.depth, firstOwner: len(c.heap)}
 	c.switchScope = s
 	if !hasDefault {
-		s.join(c)
+		s.exit.join(c.ownerState, s.depth)
 	}
-	live, pinned, dead := c.live, c.pinned, c.dead
-	var incoming *switchScope
+	entry := c.ownerState
+	var incoming ownerState
 	for i, clause := range n.Cases {
-		c.live, c.pinned, c.dead = maps.Clone(live), maps.Clone(pinned), dead
-		if incoming != nil {
-			// Direct dispatch and fallthrough both enter this body.
-			// Intersect live owners and retain either path's loans.
-			incoming.join(c)
-			c.live, c.pinned = incoming.live, incoming.pinned
-			incoming = nil
-		}
+		c.ownerState = entry.clone()
+		// Direct dispatch and fallthrough both enter this body.
+		c.ownerState.join(incoming, c.depth)
+		incoming = ownerState{}
 		body, branch := switchBody(n.Cases, i)
 		clause.Body = c.block(body)
 		if branch == nil {
-			s.join(c)
+			s.exit.join(c.ownerState, s.depth)
 			continue
 		}
 		clause.Body.Append(branch)
-		if !c.dead {
-			incoming = &switchScope{depth: c.depth}
-			incoming.join(c)
-		}
+		incoming = c.ownerState
 	}
 	c.switchScope = s.outer
-	if s.live == nil {
-		c.live, c.pinned, c.dead = live, pinned, true
+	if s.exit.live == nil {
+		c.ownerState = entry
+		c.dead = true
 	} else {
-		c.live, c.pinned, c.dead = s.live, s.pinned, false
+		c.ownerState = s.exit
 	}
 }

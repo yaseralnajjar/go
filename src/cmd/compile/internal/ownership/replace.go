@@ -20,10 +20,17 @@ func (c *checker) independentSlot(p *ir.Name) bool {
 	return p.Class == ir.PAUTO && p.Curfn == c.fn && !p.AutoTemp() && !p.Addrtaken() && !p.IsClosureVar() && !captured
 }
 
+func (c *checker) trackSlot(p *ir.Name, depth int) {
+	if c.slotDepth == nil {
+		c.slotDepth = make(map[*ir.Name]int)
+	}
+	c.slotDepth[p] = depth
+}
+
 // reserveOwner registers a conditional drop without granting read access.
-// Only independent, function-scope zero declarations qualify.
+// A declaration in a loop starts empty on each execution.
 func (c *checker) reserveOwner(as *ir.AssignStmt) bool {
-	if c.depth != 1 || c.frame != nil || len(as.Init()) != 1 {
+	if c.frame != nil || len(as.Init()) != 1 {
 		return false
 	}
 	d, ok := as.Init()[0].(*ir.Decl)
@@ -34,6 +41,7 @@ func (c *checker) reserveOwner(as *ir.AssignStmt) bool {
 	if !c.independentSlot(p) {
 		return false
 	}
+	c.trackSlot(p, c.depth)
 	if !c.pending[p] {
 		return true // never assigned, so there is no release obligation
 	}
@@ -181,8 +189,6 @@ func (c *checker) replace(n ir.Node, lhs, rhs ir.Nodes) ir.Node {
 		}
 		// An empty or conditionally initialized slot cannot be read.
 		// It can receive a new generation if its drop is still registered.
-		// A loop might execute zero times, so never export a first store
-		// from its body or post statement.
 		if c.restoreDepth(p) != 0 && slices.Contains(c.heap, p) {
 			if maybe == nil {
 				maybe = make(map[ir.Node]bool)
