@@ -3009,3 +3009,33 @@ func main(){
 		return nil
 	})
 }
+
+// A zero extension must preserve the old allocation while a view is
+// live. Both arrays carry distinct writes. No intermediate slice of
+// zeros should appear in the allocation ledger, even without optimization.
+func TestSliceExtensionLedger(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+//go:noinline
+func test() int {
+ var s []int
+ s=append(s,1,2,3,4,5,6,7,8)
+ first:=s
+ s=append(s,make([]int,8)...)
+ s[0]=2
+ first[0]=3
+ return first[0]+s[0]+s[15]
+}
+func main(){if test()==5{println("ok")}}`)
+	checkLedgerProfiles(t, dir, func(r io.Reader) error {
+		stats, err := readLedger(r, "ok\n", func(g generation, v uint64) {
+			if g.id < 1 || g.id > 2 || g.size != 64*g.id || v != 4-g.id {
+				t.Errorf("release %+v with value %d", g, v)
+			}
+		})
+		if err != nil || stats.acquired != 2 || stats.peakObjects != 2 || stats.peakBytes != 192 {
+			return fmt.Errorf("extension: %+v: %v", stats, err)
+		}
+		return nil
+	})
+}

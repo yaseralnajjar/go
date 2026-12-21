@@ -36,14 +36,71 @@ func sizeOperands(m *ir.MakeExpr) []*ir.Node {
 	return append(append(order.early, order.late...), reads...)
 }
 
+// Both a separate allocation and append(s, make([]T, n)...) evaluate
+// the size before committing the destination. The latter never needs
+// an intermediate backing array.
+func assignedMake(as *ir.AssignStmt) *ir.MakeExpr {
+	if as.Def {
+		m, _ := as.Y.(*ir.MakeExpr)
+		return m
+	}
+	call, ok := as.Y.(*ir.CallExpr)
+	if !ok || as.X == nil || !call.IsDDD || !eagerAppend(as.X, call) {
+		return nil
+	}
+	m, _ := call.Args[1].(*ir.MakeExpr)
+	if m == nil || m.Cap != nil {
+		return nil
+	}
+	return m
+}
+
+func (c *checker) extendZeros(as *ir.AssignStmt, dst *ir.Name, m *ir.MakeExpr) {
+	if assignedMake(as) != m || m.Op() != ir.OMAKESLICE || len(m.Init()) != 0 || !types.Identical(dst.Type().Elem(), m.Type().Elem()) {
+		reject(m, "slice extension requires make with a single length")
+		return
+	}
+	n := m.Len
+	// len of a live array of at least the same element width
+	// supplies its own byte bound. The source need not be dst.
+	if sizedSource(m) != nil {
+		c.value(n)
+		m.SetBounded(true)
+		c.extend(dst, 0)
+		return
+	}
+	if bound(n, -1) < 0 {
+		if x, _ := variableSlice(m); x == nil {
+			reject(m, "slice extension requires a stable int length")
+			return
+		}
+	}
+	c.value(n)
+	size, ok := c.allocationBounds(n, n, dst.Type().Elem().Size())
+	if !ok {
+		if !c.handlesFault() {
+			reject(n, "cannot prove a nonnegative, bounded slice extension")
+			return
+		}
+		guard := c.sizeGuard(m, n, n)
+		as.PtrInit().Append(guard)
+		if c.extensions == nil {
+			c.extensions = make(map[*ir.AssignStmt]*ir.IfStmt)
+		}
+		c.extensions[as] = guard
+	}
+	m.SetBounded(true)
+	c.extend(dst, size.length)
+}
+
 // Include a possible size failure in call graph planning. At the
 // declaration the checker can omit the guard if range facts suffice.
 func sizeFault(stmt ir.Node) *ir.MakeExpr {
 	as, ok := stmt.(*ir.AssignStmt)
-	if !ok || !as.Def {
+	if !ok {
 		return nil
 	}
-	m, _ := as.Y.(*ir.MakeExpr)
+	m := assignedMake(as)
 	if n, _ := variableSlice(m); n == nil {
 		return nil
 	}

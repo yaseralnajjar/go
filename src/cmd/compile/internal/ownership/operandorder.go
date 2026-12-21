@@ -265,7 +265,7 @@ func stageOperands(fn *ir.Func, stmt ir.Node) ir.Nodes {
 			return stageIndexedStore(fn, idx, &n.Y, ir.OXXX, stmt)
 		}
 		if n.X != nil && n.X.Op() == ir.ONAME && len(n.X.Init()) == 0 {
-			if m, ok := n.Y.(*ir.MakeExpr); ok && n.Def {
+			if m := assignedMake(n); m != nil {
 				if slots := sizeOperands(m); len(slots) != 0 {
 					return append(stageSlots(fn, slots, nil), stmt)
 				}

@@ -538,7 +538,7 @@ func appendSlice(n *ir.CallExpr, init *ir.Nodes) ir.Node {
 // isAppendOfMake reports whether n is of the form append(x, make([]T, y)...).
 // isAppendOfMake assumes n has already been typechecked.
 func isAppendOfMake(n ir.Node) bool {
-	if base.Flag.N != 0 || base.Flag.Cfg.Instrumenting {
+	if base.Flag.N != 0 && !base.Flag.Ownership || base.Flag.Cfg.Instrumenting {
 		return false
 	}
 
@@ -605,6 +605,18 @@ func isAppendOfMake(n ir.Node) bool {
 //	growslice will have done the clearing for us.
 
 func extendSlice(n *ir.CallExpr, init *ir.Nodes) ir.Node {
+	// Ownership checking has proved or guarded the length at the
+	// original evaluation point. Preserve this lowering even with -N:
+	// there is no separate allocation for the temporary zero slice.
+	var record *ir.Name
+	if base.Flag.Ownership {
+		record = typecheck.Target.OwnershipAppends[n]
+		if record == nil || record.Curfn != ir.CurFunc || n.Type().Elem().HasPointers() || !n.Args[1].(*ir.MakeExpr).Bounded() {
+			base.ErrorfAt(n.Pos(), 0, "ownership: unchecked slice extension")
+			return n.Args[0]
+		}
+	}
+
 	// isAppendOfMake made sure all possible positive values of l2 fit into a uint.
 	// The case of l2 overflow when converting from e.g. uint to int is handled by an explicit
 	// check of l2 < 0 at runtime which is generated below.
@@ -619,13 +631,15 @@ func extendSlice(n *ir.CallExpr, init *ir.Nodes) ir.Node {
 
 	var nodes []ir.Node
 
-	// if l2 >= 0 (likely happens), do nothing
-	nifneg := ir.NewIfStmt(base.Pos, ir.NewBinaryExpr(base.Pos, ir.OGE, l2, ir.NewInt(base.Pos, 0)), nil, nil)
-	nifneg.Likely = true
+	if record == nil {
+		// if l2 >= 0 (likely happens), do nothing
+		nifneg := ir.NewIfStmt(base.Pos, ir.NewBinaryExpr(base.Pos, ir.OGE, l2, ir.NewInt(base.Pos, 0)), nil, nil)
+		nifneg.Likely = true
 
-	// else panicmakeslicelen()
-	nifneg.Else = []ir.Node{mkcall("panicmakeslicelen", nil, init)}
-	nodes = append(nodes, nifneg)
+		// else panicmakeslicelen()
+		nifneg.Else = []ir.Node{mkcall("panicmakeslicelen", nil, init)}
+		nodes = append(nodes, nifneg)
+	}
 
 	// s := l1
 	s := typecheck.TempAt(base.Pos, ir.CurFunc, l1.Type())
@@ -655,14 +669,18 @@ func extendSlice(n *ir.CallExpr, init *ir.Nodes) ir.Node {
 	nt.SetBounded(true)
 	nif.Body = []ir.Node{ir.NewAssignStmt(base.Pos, s, nt)}
 
-	// else { s = growslice(s.ptr, n, s.cap, l2, T) }
-	nif.Else = []ir.Node{
-		ir.NewAssignStmt(base.Pos, s, walkGrowslice(s, nif.PtrInit(),
-			ir.NewUnaryExpr(base.Pos, ir.OSPTR, s),
-			nn,
-			ir.NewUnaryExpr(base.Pos, ir.OCAP, s),
-			l2)),
+	// Only the allocation convention changes. Both paths use the
+	// same in-place extension and clear the newly visible elements.
+	oldPtr := ir.NewUnaryExpr(base.Pos, ir.OSPTR, s)
+	oldCap := ir.NewUnaryExpr(base.Pos, ir.OCAP, s)
+	var grow *ir.CallExpr
+	if record != nil {
+		fn := typecheck.LookupRuntime("ownershipGrowSlice", elemtype, record.Type(), elemtype)
+		grow = mkcall1(fn, s.Type(), nif.PtrInit(), oldPtr, nn, oldCap, l2, ir.NewUintptr(base.Pos, elemtype.Size()), typecheck.NodAddr(record), ir.NewBool(base.Pos, false), ir.NewInt(base.Pos, 0))
+	} else {
+		grow = walkGrowslice(s, nif.PtrInit(), oldPtr, nn, oldCap, l2)
 	}
+	nif.Else = []ir.Node{ir.NewAssignStmt(base.Pos, s, grow)}
 
 	nifnz.Body = append(nifnz.Body, nif)
 

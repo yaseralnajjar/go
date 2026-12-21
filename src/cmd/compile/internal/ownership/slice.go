@@ -157,8 +157,12 @@ func (c *checker) sliceAssign(n *ir.AssignStmt, allowOwner bool) ir.Node {
 		}
 		if call.IsDDD {
 			src := call.Args[1]
-			c.bulkSource(src)
-			c.extend(p, c.minimumLength(src))
+			if m, ok := src.(*ir.MakeExpr); ok {
+				c.extendZeros(n, p, m)
+			} else {
+				c.bulkSource(src)
+				c.extend(p, c.minimumLength(src))
+			}
 		} else {
 			for _, arg := range call.Args[1:] {
 				if scalar(arg.Type()) {

@@ -96,3 +96,4 @@ func ownershipFreeList(a []string)
 
 func ownershipIntPointerMapPin(m *any, key uint64, size uintptr) *any
 func ownershipStringPointerMapPin(m *any, key string, size uintptr) *any
+func ownershipGrowSlice(old *any, newLen, oldCap, num int, width uintptr, storage *any, pointers bool, bufferLimit int) []any

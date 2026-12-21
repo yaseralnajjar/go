@@ -126,3 +126,74 @@ func main(){run(-1);run(2)}`)
 		})
 	}
 }
+
+func TestSliceExtension(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+//go:noinline
+func test(n int) {
+ defer func(){if recover()!=nil {println("bad size")}}()
+ var p []int
+ p=append(p,42,43,44)
+ p=p[:1]
+ p=append(p,make([]int,n)...)
+ println(len(p),cap(p))
+ for i,v:=range p{if i==0 && v!=42 || i!=0 && v!=0 {println("bad data",i,v)}}
+}
+func main(){test(0);test(1);test(2);test(10);test(80000);test(-1);test(1<<62)}`)
+	checkProfiles(t, dir, "1 3\n2 3\n3 3\n11 12\n80001 80896\nbad size\nbad size\n")
+}
+
+func TestSliceExtensionCount(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func count(n int)int{println("count",n);return n}
+func extend(n int){
+ defer func(){if recover()!=nil{println("caught")}}()
+ var b []byte
+ b=append(b,make([]byte,count(n))...)
+ b=append(b,make([]byte,len(b))...)
+ println(len(b))
+}
+func main(){
+ extend(7);extend(-1)
+ var a []int
+ a=append(a,make([]int,0)...)
+ println(a==nil)
+ a=append(a,make([]int,16)...)
+ a[15]=42
+ println(a[15])
+}`)
+	checkProfiles(t, dir, "count 7\n14\ncount -1\ncaught\ntrue\n42\n")
+}
+
+func TestSliceExtensionImported(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", `package leaf
+func Extend(n int)int {
+ var p []int
+ p=append(p,2)
+ p=append(p,make([]int,n)...)
+ return len(p)
+}`)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func run(n int){defer func(){if recover()!=nil{println("caught")}}();println(leaf.Extend(n))}
+func main(){run(5);run(-1);run(1<<62)}`)
+	checkProfiles(t, dir, "6\ncaught\ncaught\n")
+}
+
+func TestSliceExtensionReject(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"unbounded", "var p []int;p=append(p,make([]int,n)...);println(len(p))"},
+		{"extra capacity", "var p []int;p=append(p,make([]int,2,n)...);println(len(p))"},
+		{"pointer elements", "var p []*int;p=append(p,make([]*int,1)...);println(len(p))"},
+		{"borrowed by range", "p:=[]int{1,2};for range p{p=append(p,make([]int,1)...)};println(len(p))"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", "package main\nfunc test(n int){"+tc.body+"}\nfunc main(){test(2)}")
+			rejectProfiles(t, dir)
+		})
+	}
+}

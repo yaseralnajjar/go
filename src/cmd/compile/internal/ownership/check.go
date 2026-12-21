@@ -625,6 +625,11 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 				}
 				pkg.OwnershipStringDrops[fn] = c.earlyStrings
 			}
+			for as, guard := range c.extensions {
+				if init := as.Init(); len(init) == 0 || init[len(init)-1] != guard || !verifiedSizeGuard(guard, assignedMake(as)) {
+					reject(as, "invalid slice extension guard")
+				}
+			}
 			if len(c.pointerLife.drops) != 0 && base.Errors() == 0 {
 				if problem := c.pointerLife.verify(fn.Body); problem != "" {
 					reject(fn, "pointer lifetime verification failed: "+problem)
@@ -747,6 +752,7 @@ type checker struct {
 	tables       frozenTables
 	tableLengths tableLengths
 	strings      snapshotDefs // snapshots and borrowed string results
+	extensions   map[*ir.AssignStmt]*ir.IfStmt
 	pointerLife  pointerLifetimes
 
 	earlyStrings map[ir.Node]*ir.Name // last uses beneath newer acquisitions
