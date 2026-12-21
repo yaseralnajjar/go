@@ -133,11 +133,11 @@ func (c *checker) deferOwner(at ir.Node, p *ir.Name) {
 
 // Publish the displaced owner only on the first store after a
 // registration. A skipped store leaves the bit set for the next one.
-func (keep retainedOwner) displace(at ir.Node, old *ir.Name) *ir.IfStmt {
+func (keep retainedOwner) displace(at ir.Node, old *ir.Name, maybeEmpty bool) *ir.IfStmt {
 	pos := at.Pos()
 	save := ir.NewAssignStmt(pos, keep.slot, old)
 	clear := ir.NewAssignStmt(pos, keep.active, ir.NewBool(pos, false))
-	return typecheck.Stmt(ir.NewIfStmt(pos, keep.active, ir.Nodes{save, clear}, ir.Nodes{freePointer(pos, old)})).(*ir.IfStmt)
+	return typecheck.Stmt(ir.NewIfStmt(pos, keep.active, ir.Nodes{save, clear}, ir.Nodes{dropPointer(pos, old, maybeEmpty)})).(*ir.IfStmt)
 }
 
 // replaceable requires an independent cleanup slot. A pending defer or
@@ -322,12 +322,11 @@ func (c *checker) replace(n ir.Node, lhs, rhs ir.Nodes) ir.Node {
 			}
 			keep := c.deferredSlots[p]
 			retained[p] = keep
-			drops.Append(keep.displace(n, save(p)))
-			// A direct store displaces the entry owner on every
-			// continuing path. Other paths can still need the guard.
-			if c.depth == 1 && len(c.loops) == 0 && slices.Contains(c.fn.Body, n) {
-				delete(c.pinned, p)
-			}
+			drops.Append(keep.displace(n, save(p), maybe[p]))
+			// The saved argument follows the displaced value. The
+			// incoming loan survives only on edges bypassing this
+			// store. A late-bound capture still follows the slot.
+			delete(c.pinned, p)
 		} else if !moved[p] {
 			drops = append(drops, dropPointer(pos, save(p), maybe[p] && c.live[p] == 0))
 		}

@@ -14,7 +14,7 @@ import (
 // Both arms dispose of the same input. A deferred reader must
 // receive the displaced generation exactly once. Every later store
 // releases its input until another registration sets the flag.
-func checkRetention(g *ir.IfStmt, slots map[*ir.Name]ir.Node, retained map[*ir.Name]retainedOwner) *ir.Name {
+func checkRetention(g *ir.IfStmt, slots map[*ir.Name]ir.Node, retained map[*ir.Name]retainedOwner, maybe map[ir.Node]bool) *ir.Name {
 	if len(g.Body) != 2 {
 		return nil
 	}
@@ -28,7 +28,7 @@ func checkRetention(g *ir.IfStmt, slots map[*ir.Name]ir.Node, retained map[*ir.N
 	}
 	root, ok := slots[old].(*ir.Name)
 	keep := retained[root]
-	if !ok || !keep.validGuard(g, old) || slots[keep.active] != nil || slots[keep.slot] != nil {
+	if !ok || !keep.validGuard(g, old, maybe[root]) || slots[keep.active] != nil || slots[keep.slot] != nil {
 		return nil
 	}
 	return root
@@ -37,7 +37,7 @@ func checkRetention(g *ir.IfStmt, slots map[*ir.Name]ir.Node, retained map[*ir.N
 // A replacement saves its input in a temporary before the store.
 // A retirement still has the original name. In either case the same
 // input must reach the reserved slot or the matching release.
-func (keep retainedOwner) validGuard(g *ir.IfStmt, old *ir.Name) bool {
+func (keep retainedOwner) validGuard(g *ir.IfStmt, old *ir.Name, maybeEmpty bool) bool {
 	flag, slot := keep.active, keep.slot
 	if flag == nil || slot == nil || slot == old || !slot.AutoTemp() || !flag.AutoTemp() ||
 		!pointer(slot.Type()) || !flag.Type().IsBoolean() || !types.Identical(old.Type(), slot.Type()) ||
@@ -53,6 +53,9 @@ func (keep retainedOwner) validGuard(g *ir.IfStmt, old *ir.Name) bool {
 		len(clear.Y.Init()) != 0 || !ir.IsConst(clear.Y, constant.Bool) || ir.BoolVal(clear.Y) {
 		return false
 	}
+	if maybeEmpty {
+		return guardedDrop(g.Else[0], old)
+	}
 	return staticFree(g.Else[0], old, old.Type().Elem().Size())
 }
 
@@ -61,7 +64,8 @@ func (keep retainedOwner) validGuard(g *ir.IfStmt, old *ir.Name) bool {
 // generation and each allocating expression denotes a distinct new one.
 // Copies may temporarily share a generation, but each generation must end
 // in exactly one destination or be released exactly once. A possibly empty
-// input may only be saved and conditionally released, never transferred.
+// input cannot be a source operand. Its displaced value is either kept
+// for a deferred call or released under a non-nil guard.
 func (signals unwindPlan) verifyReplacement(source ir.Node, lhs, rhs, body ir.Nodes, retained map[*ir.Name]retainedOwner, maybe map[ir.Node]bool) string {
 	slots := make(map[*ir.Name]ir.Node)
 	live := make(map[ir.Node]bool)
@@ -148,9 +152,9 @@ func (signals unwindPlan) verifyReplacement(source ir.Node, lhs, rhs, body ir.No
 		var guard ir.Node
 		if g, ok := stmt.(*ir.IfStmt); ok {
 			if len(g.Else) != 0 {
-				root := checkRetention(g, slots, retained)
+				root := checkRetention(g, slots, retained, maybe)
 				keep := retained[root]
-				if root == nil || store != len(lhs) || maybe[root] || !live[root] || guarded[keep.slot] || guarded[keep.active] {
+				if root == nil || store != len(lhs) || !live[root] || guarded[keep.slot] || guarded[keep.active] {
 					return "invalid guarded retention"
 				}
 				if guarded == nil {
@@ -234,7 +238,7 @@ func (signals unwindPlan) verifyReplacement(source ir.Node, lhs, rhs, body ir.No
 	}
 	// The flag and its cleanup slot cannot be operand temporaries.
 	for p, keep := range retained {
-		if want[p] == nil || maybe[p] || p.Defn == source || !guarded[keep.slot] || !guarded[keep.active] ||
+		if want[p] == nil || p.Defn == source || !guarded[keep.slot] || !guarded[keep.active] ||
 			slots[keep.slot] != nil || slots[keep.active] != nil {
 			return "missing guarded retention"
 		}

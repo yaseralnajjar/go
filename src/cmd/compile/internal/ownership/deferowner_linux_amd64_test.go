@@ -233,3 +233,76 @@ func main(){c:=make(chan int);go worker(c);if <-c==2{println("pass")}}`, "A B 1 
 		})
 	}
 }
+
+// A branch may leave an unborrowed value, a value needed by a pending
+// call, or an empty slot. Distinguish the generations by their final
+// contents, including the mutation performed by the deferred call.
+func TestDeferredOwnerJoins(t *testing.T) {
+	for _, tc := range []struct {
+		name, body, calls string
+		values            []uint64
+	}{
+		{"three predecessors", `
+			p:=cell(1)
+			switch n {
+			case 0: defer bump(p)
+			case 1: q:=cell(2);q=p;*q+=20
+			}
+			p=cell(3)
+			*p+=30`, "run(0);run(1);run(2)", []uint64{11, 33, 21, 2, 33, 1, 33}},
+		{"first store", `
+			var p *int
+			if n>0 {p=cell(1);defer bump(p)}
+			p=cell(2)
+			*p+=20`, "run(0);run(1)", []uint64{22, 11, 22}},
+		{"move replacement", `
+			p:=cell(1)
+			defer bump(p)
+			if n>0 {p=cell(2);q:=cell(3);q=p;*q+=20}
+			p,p=cell(4),cell(5)
+			*p+=30`, "run(0);run(1)", []uint64{11, 4, 35, 11, 22, 3, 4, 35}},
+		{"both arms replace", `
+			p:=cell(1)
+			defer bump(p)
+			if n>0 {p=cell(2)} else {p=cell(3)}
+			q:=cell(4)
+			q=p
+			*q+=20`, "run(0);run(1)", []uint64{11, 23, 4, 11, 22, 4}},
+		{"loop generations", `
+			p:=cell(1)
+			defer bump(p)
+			for i:=range n{
+				p=cell(i+2)
+				q:=cell(4)
+				q=p
+				*q+=20
+				p=cell(5)
+			}
+			*p+=30`, "run(0);run(2)", []uint64{41, 11, 22, 4, 5, 23, 4, 35}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", "package main\n"+cellFactory+`
+func bump(p *int){*p+=10}
+func run(n int){`+tc.body+`}
+func main(){`+tc.calls+`;println("ok")}`)
+			checkReplacementLedger(t, dir, 8, tc.values, 0)
+		})
+	}
+}
+
+func TestDeferredOwnerJoinRollback(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", "package main\n"+cellFactory+`
+func bump(p *int){*p+=10}
+func fail(i int)*int{p:=cell(3);if i>=0{panic(1)};return p}
+func run(n int){
+	defer func(){recover()}()
+	p:=cell(1)
+	if n>0 {defer bump(p)} else {q:=cell(2);q=p;*q+=20}
+	p=fail(n)
+	*p+=30
+}
+func main(){run(0);run(1);println("ok")}`)
+	checkReplacementLedger(t, dir, 8, []uint64{21, 2, 3, 11, 3}, 2)
+}

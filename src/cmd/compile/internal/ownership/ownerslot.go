@@ -168,8 +168,8 @@ func (c *checker) retireDeferred(at ir.Node, p *ir.Name) ir.Node {
 		// The saved pointer keeps its stack allocation live.
 		return ir.NewBlockStmt(at.Pos(), nil)
 	}
-	guard := keep.displace(at, p)
-	if !keep.validGuard(guard, p) {
+	guard := keep.displace(at, p, false)
+	if !keep.validGuard(guard, p, false) {
 		reject(at, "invalid deferred retirement")
 		return at
 	}

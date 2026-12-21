@@ -87,7 +87,13 @@ func (c *checker) loopExit(n ir.Node, entry ownerState) {
 // A conditional move leaves a nil drop slot on the path that moved.
 // Reinitializing it must retire the previous occupant on all other paths.
 func (c *checker) restoreDepth(p *ir.Name) int {
-	if c.live[p] != 0 || !c.guarded[p] || c.pinned[p] || c.observed[p] {
+	if c.live[p] != 0 || !c.guarded[p] || c.observed[p] {
+		return 0
+	}
+	// A deferred argument on one edge and a move on another
+	// can meet at an empty slot. Only a reserved retention slot
+	// can preserve the argument while the owner is replaced.
+	if c.pinned[p] && c.deferredSlots[p].slot == nil {
 		return 0
 	}
 	return c.slotDepth[p]

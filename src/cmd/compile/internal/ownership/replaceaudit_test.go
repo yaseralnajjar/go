@@ -58,6 +58,26 @@ func TestReplacementAudit(t *testing.T) {
 		if msg := verify(good()); msg != "" {
 			t.Fatal(msg)
 		}
+		// A move on one predecessor makes the old generation
+		// optional. Its inactive release needs the same nil guard
+		// as an ordinary conditional replacement.
+		optional := func(g *ir.IfStmt) string {
+			plan := map[*ir.Name]retainedOwner{p: {slot: slot, active: active}}
+			return verifyReplacement(store, ir.Nodes{p}, ir.Nodes{call}, append(keep, g), plan, map[ir.Node]bool{p: true})
+		}
+		if optional(good()) == "" {
+			t.Fatal("unguarded release of possibly empty owner")
+		}
+		g := good()
+		test := ir.NewBinaryExpr(pos, ir.ONE, old, ir.NewNilExpr(pos, ptr))
+		g.Else = ir.Nodes{ir.NewIfStmt(pos, test, g.Else, nil)}
+		if msg := optional(g); msg != "" {
+			t.Fatal(msg)
+		}
+		test.X = a
+		if optional(g) == "" {
+			t.Fatal("guard on the wrong generation")
+		}
 		if verify() == "" || verify(good(), good()) == "" || verify(drop(old, 8)) == "" {
 			t.Fatal("missing or duplicate guard accepted")
 		}
