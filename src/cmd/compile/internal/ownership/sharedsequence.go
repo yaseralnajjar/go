@@ -14,16 +14,17 @@ import (
 )
 
 // A sequence has one publication phase. Each writer extends it by a
-// known number of elements. A private WaitGroup drain establishes the
+// bounded number of elements. A private WaitGroup drain establishes the
 // exact length seen by readers, even if workers finish out of order.
 // The lock protects both the next index and the element stored there.
 type sequencePlan struct {
-	root    *ir.Name
-	chain   *chain
-	elem    *types.Type
-	size    int64
-	writers []ir.OwnershipWriter
-	values  map[*ir.AssignStmt]ir.Node
+	root     *ir.Name
+	chain    *chain
+	elem     *types.Type
+	size     int64
+	variable bool
+	writers  []ir.OwnershipWriter
+	values   map[*ir.AssignStmt]ir.Node
 }
 
 func (tasks *taskChecks) lowerSharedSequences(pkg *ir.Package, main *ir.Func, workers workerRoots, written map[*ir.Name]bool) {
@@ -134,7 +135,7 @@ func sequenceInput(fn *ir.Func, stmt ir.Node) bool {
 	return x != nil && x.Defn == as && recordDecl(as, x) && scalar(x.Type())
 }
 
-// A fixed backing array needs an exact count on each path through a
+// Reserve the maximum number of elements across paths through a
 // writer. Distinguish the number of syntactic stores from the number
 // executed per invocation. The mutex audit separately proves that all
 // conditions and payloads are fault-free and under the same guard.
@@ -156,7 +157,7 @@ func (p *sequencePlan) mentions(n ir.Node) bool {
 	})
 }
 
-// Return -1 if a path can bypass a publication. Each nested region
+// Return -1 if a path cannot be accounted for. Each nested region
 // must release only its own locks and rejoin at its incoming depth.
 func (p *sequencePlan) publications(w *ir.OwnershipWriter, body ir.Nodes, entry int) int64 {
 	depth := entry
@@ -186,10 +187,12 @@ func (p *sequencePlan) publications(w *ir.OwnershipWriter, body ir.Nodes, entry 
 				return -1
 			}
 			then := p.publications(w, n.Body, depth)
-			if then < 0 || then != p.publications(w, n.Else, depth) {
+			other := p.publications(w, n.Else, depth)
+			if then < 0 || other < 0 {
 				return -1
 			}
-			count += then
+			p.variable = p.variable || then != other
+			count += max(then, other)
 			continue
 		case *ir.BlockStmt:
 			if len(n.Init()) != 0 {
@@ -294,6 +297,14 @@ func (p *sequencePlan) lower(pkg *ir.Package, main *ir.Func, decl *ir.AssignStmt
 	count.Class = ir.PEXTERN
 	pkg.Externs = append(pkg.Externs, count)
 	seq := &ir.OwnershipSequence{Local: data, Count: count, Writers: p.writers}
+	var length *ir.Name
+	if p.variable {
+		length = main.NewLocal(pos, typecheck.LookupNum(".ownershipLength", len(pkg.OwnershipSequences)), count.Type())
+		seq.Snapshot = ir.NewAssignStmt(pos, length, count)
+		seq.Snapshot.Def = true
+		seq.Snapshot.PtrInit().Append(ir.NewDecl(pos, ir.ODCL, length))
+		length.Defn = seq.Snapshot
+	}
 	pkg.OwnershipSequences = append(pkg.OwnershipSequences, seq)
 	data.Defn = decl
 	decl.X = data
@@ -304,15 +315,31 @@ func (p *sequencePlan) lower(pkg *ir.Package, main *ir.Func, decl *ir.AssignStmt
 		for i, stmt := range main.Body {
 			if loop, ok := stmt.(*ir.ForStmt); ok && len(loop.Init()) == 1 {
 				if init, ok := loop.Init()[0].(*ir.AssignStmt); ok && init.Y == p.root {
-					main.Body[i] = p.chain.traversal(loop, init)
+					main.Body[i] = p.chain.traversal(loop, init, length)
 				}
 			}
 		}
 	} else {
+		var reads []*ir.IndexExpr
 		var edit func(ir.Node) ir.Node
 		edit = func(n ir.Node) ir.Node {
 			if v, ok := n.(*ir.UnaryExpr); ok && v.Op() == ir.OLEN && v.X == p.root {
+				if length != nil {
+					return length
+				}
 				return ir.NewBasicLit(v.Pos(), v.Type(), constant.MakeInt64(p.size))
+			}
+			if length != nil {
+				switch v := n.(type) {
+				case *ir.RangeStmt:
+					if v.X == p.root {
+						limitSequenceRange(main, v, length)
+					}
+				case *ir.IndexExpr:
+					if v.X == p.root {
+						reads = append(reads, v)
+					}
+				}
 			}
 			if n == p.root {
 				return data
@@ -321,6 +348,9 @@ func (p *sequencePlan) lower(pkg *ir.Package, main *ir.Func, decl *ir.AssignStmt
 			return n
 		}
 		ir.EditChildrenWithHidden(main, edit)
+		if len(reads) != 0 {
+			checkPrefixIndices(main, length, reads)
+		}
 	}
 	for _, fn := range pkg.Funcs {
 		fn.ClosureVars = slices.DeleteFunc(fn.ClosureVars, func(v *ir.Name) bool { return v.Canonical() == p.root })
@@ -353,4 +383,24 @@ func (p *sequencePlan) lower(pkg *ir.Package, main *ir.Func, decl *ir.AssignStmt
 			fn.Body = lower(fn.Body)
 		})
 	}
+}
+
+// The backing array is zero-initialized. Do not expose the unused tail
+// through the range body or an assignment to an existing range target.
+func limitSequenceRange(main *ir.Func, loop *ir.RangeStmt, length *ir.Name) {
+	pos := loop.Pos()
+	if !loop.Def && (loop.Key != nil || loop.Value != nil) {
+		reject(loop, "range over a variable publication needs fresh iteration variables")
+		return
+	}
+	if loop.Key == nil || ir.IsBlank(loop.Key) {
+		key := main.NewLocal(pos, typecheck.LookupNum(".ownershipIndex", len(main.Dcl)), length.Type())
+		key.Defn = loop
+		loop.PtrInit().Append(ir.NewDecl(pos, ir.ODCL, key))
+		loop.Key = key
+		loop.Def = true
+	}
+	test := typecheck.Expr(ir.NewBinaryExpr(pos, ir.OGE, loop.Key, length))
+	stop := typecheck.Stmt(ir.NewIfStmt(pos, test, ir.Nodes{ir.NewBranchStmt(pos, ir.OBREAK, nil)}, nil))
+	loop.Body = append(ir.Nodes{stop}, loop.Body...)
 }

@@ -223,6 +223,82 @@ func main(){
 	checkProfiles(t, dir, "80\n")
 }
 
+func TestSequencePrefix(t *testing.T) {
+	for _, tc := range []struct{ name, body, want string }{
+		{"additional write", `
+ var data []int
+ for i:=range 2{
+  wg.Go(func(){
+   mu.Lock()
+   data=append(data,1)
+   if i==0{data=append(data,1)}
+   mu.Unlock()
+  })
+ }
+ wg.Wait()
+ println(len(data))`, "3\n"},
+		{"empty", `
+ var data []int
+ var head *node
+ for i:=range 3 {
+    wg.Go(func(){mu.Lock();if i<0 {data=append(data,i);head=&node{i,head}};mu.Unlock()})
+ }
+ wg.Wait()
+ for range data{return}
+ for p:=head;p!=nil;p=p.next{return}
+ println(len(data))`, "0\n"},
+		{"nested", `
+ var data []int
+ var head *node
+ for i:=range 2{
+   wg.Go(func(){
+    for j:=range 3{
+     wg.Go(func(){
+      mu.Lock()
+      if i==0{
+       if j!=0 {
+        data=append(data,j)
+        head=&node{j,head}
+       }
+      } else {
+       data=append(data,3)
+       data=append(data,4)
+       head=&node{3,head}
+       head=&node{4,head}
+      }
+      mu.Unlock()
+     })
+    }
+   })
+ }
+ wg.Wait()
+ s,n:=0,0
+ for p:=head;p!=nil;p=p.next{s+=p.value;n++}
+ total:=0
+ for i,x:=range data{if data[i]!=x{return};total+=x}
+ for _,x:=range data{total+=x}
+ for i:=0;i<len(data);i++{j:=i;total+=data[j]}
+ if len(data)>0 && data[0]==0{return}
+ println(len(data),total,n,s)`, "8 72 8 24\n"},
+		{"multiple", `
+ var a,b []int
+ for i:=range 5{
+  wg.Go(func(){mu.Lock();if i%2==0{a=append(a,i)}else{b=append(b,i)};mu.Unlock()})
+ }
+ wg.Wait()
+ s:=0
+ for _,x:=range a{s+=x}
+ for _,x:=range b{s+=x}
+ println(len(a),len(b),s)`, "3 2 10\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", sequencePrelude+tc.body+"}")
+			checkProfiles(t, dir, tc.want)
+		})
+	}
+}
+
 func TestSequenceReject(t *testing.T) {
 	const start = "var data []int;"
 	const push = "data=append(data,1);"
@@ -230,9 +306,16 @@ func TestSequenceReject(t *testing.T) {
 	const launch = "wg.Go(func(){" + locked + "});"
 	const done = "wg.Wait();"
 	const read = "println(len(data))"
+	const partial = start + "for i:=range 2{wg.Go(func(){mu.Lock();if i==0{" + push + "};mu.Unlock()})};" + done
 	for _, tc := range []struct{ name, body string }{
-		{"unbalanced", start + "for i:=range 2{wg.Go(func(){mu.Lock();if i==0{" + push + "}else{" + push + push + "};mu.Unlock()})};" + done + read},
-		{"missing arm", start + "for i:=range 2{wg.Go(func(){mu.Lock();if i==0{" + push + "};mu.Unlock()})};" + done + read},
+		{"different sequence", start + "var other []int;for i:=range 2{wg.Go(func(){mu.Lock();if i==0{" + push + "};if i<0{other=append(other,i)};mu.Unlock()})};" + done + "for i:=range data{println(other[i])}"},
+		{"unguarded prefix", partial + "println(data[0])"},
+		{"past prefix", partial + "if len(data)>=1{println(data[1])}"},
+		{"updated prefix index", partial + "for i:=range data{i++;println(data[i])}"},
+		{"stale prefix index", partial + "for i:=0;i<len(data);i++{j:=i;i++;println(data[i],j)}"},
+		{"negative prefix index", partial + "for i:=-1;i<len(data);i++{println(data[i])}"},
+		{"unrelated prefix", partial + "if len(data)<2{println(data[0])}"},
+		{"prefix before wait", start + "for i:=range 2{wg.Go(func(){mu.Lock();if i==0{" + push + "};mu.Unlock()})};" + read + ";" + done},
 		{"branch read", start + "wg.Go(func(){mu.Lock();if len(data)==0{" + push + "}else{" + push + "};mu.Unlock()});" + done + read},
 		{"branch escape", start + "for i:=range 2{wg.Go(func(){mu.Lock();if i==0{mu.Unlock();return}else{" + push + "};mu.Unlock()})};" + done + read},
 		{"branch fault", start + "for i:=range 2{wg.Go(func(){mu.Lock();if 8/i==0{" + push + "}else{" + push + "};mu.Unlock()})};" + done + read},
@@ -245,7 +328,6 @@ func TestSequenceReject(t *testing.T) {
 		{"early", start + launch + read + ";" + done},
 		{"missing", start + launch + read},
 		{"conditional", start + "for i:=range 2{wg.Go(func(){if i==0{return};" + locked + "})};" + done + read},
-		{"additional write", start + "for i:=range 2{wg.Go(func(){mu.Lock();" + push + "if i==0{" + push + "};mu.Unlock()})};" + done + read},
 		{"repeat", start + "wg.Go(func(){for range 2{" + locked + "}});" + done + read},
 		{"unguarded", start + "wg.Go(func(){" + push + "});" + launch + done + read},
 		{"lock mismatch", start + launch + "var m sync.Mutex;wg.Go(func(){m.Lock();" + push + "m.Unlock()});" + done + read},

@@ -114,6 +114,14 @@ func (a *mutexAudit) checkSequenceWrites(fn *ir.Func) {
 			}
 			return false
 		})
+		if a.fixed && frameMain(fn) && seq.Snapshot != nil {
+			if !seqSnapshot(fn, seq, pkg.OwnershipShares) || a.guards[seq.Count] == nil || a.guards[seq.Count] != a.guards[seq.Cell] {
+				a.fail(fn, "cannot verify shared sequence length acquisition")
+				return
+			}
+			a.uses[seq.Count]--
+			uses--
+		}
 		for _, writer := range seq.Writers {
 			if writer.Func != fn {
 				continue
@@ -133,7 +141,7 @@ func (a *mutexAudit) checkSequenceWrites(fn *ir.Func) {
 
 // Replay each branch from its incoming publication index. Every
 // physical store must occur once in the IR, while the index after each
-// join must be independent of the choice of branch. The mutex audit
+// join is exact unless main acquires the actual count. The mutex audit
 // separately checks both arms, including code after the last store.
 func (a *mutexAudit) sequenceWriter(fn *ir.Func, seq *ir.OwnershipSequence, w ir.OwnershipWriter) bool {
 	if w.PerCall <= 0 || len(w.Stores) == 0 || anyWithHidden(fn, func(n ir.Node) bool { return n.Op() == ir.OGOTO }) {
@@ -169,10 +177,11 @@ func (a *mutexAudit) sequenceWriter(fn *ir.Func, seq *ir.OwnershipSequence, w ir
 					return -1
 				}
 				end := replay(v.Body, depth, next)
-				if end < 0 || replay(v.Else, depth, next) != end {
+				other := replay(v.Else, depth, next)
+				if end < 0 || other < 0 || end != other && seq.Snapshot == nil {
 					return -1
 				}
-				next = end
+				next = max(end, other)
 				continue
 			case *ir.BlockStmt:
 				if len(v.Init()) != 0 {
@@ -217,4 +226,48 @@ func (a *mutexAudit) sequenceWriter(fn *ir.Func, seq *ir.OwnershipSequence, w ir
 		return next
 	}
 	return replay(fn.Body, 0, 0) == w.PerCall && len(stores) == 0
+}
+
+// The length is private to the parent and defined once, immediately
+// after the matching data acquisition. The transfer audit independently
+// checks that every writer has joined before that acquisition.
+func seqSnapshot(fn *ir.Func, seq *ir.OwnershipSequence, shares []*ir.OwnershipShare) bool {
+	read := seq.Snapshot
+	length, ok := read.X.(*ir.Name)
+	if !ok || length.Class != ir.PAUTO || length.Curfn != fn || length.Addrtaken() || length.IsClosureVar() || length.Type() != seq.Count.Type() || read.Y != seq.Count || !read.Def || length.Defn != read || !recordDecl(read, length) {
+		return false
+	}
+	var prev ir.Node
+	seen := false
+	for _, stmt := range fn.Body {
+		if stmt == read {
+			if seen {
+				return false
+			}
+			for _, s := range shares {
+				if s.Cell == seq.Cell && s.Local == seq.Local && prev == s.Acquire {
+					seen = true
+					break
+				}
+			}
+			if !seen {
+				return false
+			}
+		} else if anyWithHidden(stmt, func(n ir.Node) bool {
+			if !seen && n == length || n == read {
+				return true
+			}
+			changed := false
+			storageTargets(n, func(dst ir.Node) {
+				if dst == length {
+					changed = true
+				}
+			})
+			return changed
+		}) {
+			return false
+		}
+		prev = stmt
+	}
+	return seen
 }

@@ -309,6 +309,11 @@ func (tasks *taskChecks) transferShares(pkg *ir.Package, shares []*sharedCapture
 			if !isolateShare(main, s, first, last, edges) {
 				return
 			}
+			for _, seq := range pkg.OwnershipSequences {
+				if seq.Local == s.Local && seq.Snapshot != nil {
+					edges[last+1] = append(edges[last+1], typecheck.Stmt(seq.Snapshot))
+				}
+			}
 			pkg.OwnershipShares = append(pkg.OwnershipShares, s)
 		}
 	}

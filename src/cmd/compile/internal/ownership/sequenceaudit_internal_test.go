@@ -129,15 +129,20 @@ func TestSequenceStoreProof(t *testing.T) {
 					inner := ir.NewIfStmt(pos, ir.NewBool(pos, true), y, z)
 					outer := ir.NewIfStmt(pos, ir.NewBool(pos, true), x, ir.Nodes{inner})
 					fn.Body = ir.Nodes{testMutexCall(mu, "Lock"), outer, testMutexCall(mu, "Unlock")}
-					a := mutexAudit{fixed: true}
-					want := claimed > 0 && left == claimed && middle == claimed && right == claimed
-					if a.sequenceWriter(fn, seq, w) != want {
-						t.Fatalf("path counts %d, %d, %d with claim %d: want %v", left, middle, right, claimed, want)
+					for _, snapshot := range []*ir.AssignStmt{nil, ir.NewAssignStmt(pos, nil, nil)} {
+						seq.Snapshot = snapshot
+						a := mutexAudit{fixed: true}
+						want := claimed > 0 && max(left, middle, right) == claimed &&
+							(snapshot != nil || min(left, middle, right) == claimed)
+						if a.sequenceWriter(fn, seq, w) != want {
+							t.Fatalf("path counts %d, %d, %d with claim %d (snapshot %t): want %v", left, middle, right, claimed, snapshot != nil, want)
+						}
 					}
 				}
 			}
 		}
 	}
+	seq.Snapshot = nil
 	for _, edit := range []string{"none", "base", "index", "annotation", "gap", "advance", "step", "direction", "missing", "guard", "duplicate"} {
 		t.Run(edit, func(t *testing.T) {
 			fn := ir.NewFunc(pos, pos, pkg.Lookup("write"), types.NewSignature(nil, nil, nil))
@@ -243,4 +248,57 @@ func FuzzWriterOrigins(f *testing.F) {
 			t.Fatalf("incorrect origin for %d, %d, %d, mutation %d", x, y, z, edit)
 		}
 	})
+}
+
+func TestSequenceSnapshot(t *testing.T) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	pkg := types.NewPkg("ownership.snapshot", "snapshot")
+	word := types.Types[types.TINT]
+	for _, edit := range []string{"none", "early", "changed cell", "other counter", "duplicate", "hidden", "overwrite", "alias", "before", "gap"} {
+		t.Run(edit, func(t *testing.T) {
+			fn := ir.NewFunc(pos, pos, pkg.Lookup("main"), types.NewSignature(nil, nil, nil))
+			size := ir.NewNameAt(pos, pkg.Lookup("length"), word)
+			size.Class = ir.PAUTO
+			size.Curfn = fn
+			count := ir.NewNameAt(pos, pkg.Lookup("counter"), word)
+			seq := &ir.OwnershipSequence{
+				Cell:     ir.NewNameAt(pos, pkg.Lookup("cell"), types.NewArray(word, 3)),
+				Local:    ir.NewNameAt(pos, pkg.Lookup("data"), types.NewArray(word, 3)),
+				Count:    count,
+				Snapshot: ir.NewAssignStmt(pos, size, count),
+			}
+			read := seq.Snapshot
+			read.Def = true
+			read.PtrInit().Append(ir.NewDecl(pos, ir.ODCL, size))
+			size.Defn = read
+			acquire := ir.NewAssignStmt(pos, seq.Local, seq.Cell)
+			share := &ir.OwnershipShare{Local: seq.Local, Cell: seq.Cell, Acquire: acquire}
+			use := ir.NewAssignStmt(pos, ir.NewNameAt(pos, pkg.Lookup("x"), word), size)
+			fn.Body = ir.Nodes{acquire, read, use}
+			switch edit {
+			case "early":
+				fn.Body = ir.Nodes{read, acquire, use}
+			case "changed cell":
+				share.Cell = seq.Local
+			case "other counter":
+				read.Y = ir.NewNameAt(pos, pkg.Lookup("other"), word)
+			case "duplicate":
+				fn.Body.Append(read)
+			case "hidden":
+				read.PtrInit().Append(use)
+			case "overwrite":
+				fn.Body.Append(ir.NewAssignStmt(pos, size, ir.NewInt(pos, 0)))
+			case "alias":
+				size.SetAddrtaken(true)
+			case "before":
+				fn.Body = ir.Nodes{use, acquire, read}
+			case "gap":
+				fn.Body = ir.Nodes{acquire, ir.NewBlockStmt(pos, nil), read, use}
+			}
+			if seqSnapshot(fn, seq, []*ir.OwnershipShare{share}) != (edit == "none") {
+				t.Fatalf("unexpected snapshot verdict for %s", edit)
+			}
+		})
+	}
 }

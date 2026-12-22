@@ -420,7 +420,7 @@ func lowerChains(fn *ir.Func) {
 			if len(n.Init()) == 1 {
 				if init, ok := n.Init()[0].(*ir.AssignStmt); ok {
 					if c := root(init.Y); c != nil {
-						if body := c.traversal(n, init); body != nil {
+						if body := c.traversal(n, init, nil); body != nil {
 							return edit(body)
 						}
 					}
@@ -577,7 +577,7 @@ func (c *chain) cursor(loop *ir.ForStmt, init *ir.AssignStmt) *ir.Name {
 // Replace a local cursor with a reverse index. Never copy the header of
 // an owning pointer slice. The induction check verifies its stability
 // throughout the loop, even if it grew before traversal.
-func (c *chain) traversal(loop *ir.ForStmt, init *ir.AssignStmt) ir.Node {
+func (c *chain) traversal(loop *ir.ForStmt, init *ir.AssignStmt, length *ir.Name) ir.Node {
 	p := c.cursor(loop, init)
 	if p == nil {
 		return nil
@@ -585,11 +585,20 @@ func (c *chain) traversal(loop *ir.ForStmt, init *ir.AssignStmt) ir.Node {
 	pos := loop.Pos()
 	fn := c.head.Curfn
 	i := fn.NewLocal(pos, typecheck.LookupNum(".ownershipCursor", len(fn.Dcl)), types.Types[types.TINT])
-	start := ir.NewAssignStmt(pos, i, c.last(pos))
+	last := c.last(pos)
+	if length != nil {
+		last = typecheck.Expr(ir.NewBinaryExpr(pos, ir.OSUB, length, ir.NewInt(pos, 1)))
+	}
+	start := ir.NewAssignStmt(pos, i, last)
 	start.Def = true
 	start.PtrInit().Append(ir.NewDecl(pos, ir.ODCL, i))
 	i.Defn = start
 	test := typecheck.Expr(ir.NewBinaryExpr(pos, ir.OGE, i, ir.NewInt(pos, 0)))
+	if length != nil {
+		// Keep the backing array bound visible to the ordinary index proof.
+		upper := typecheck.Expr(ir.NewBinaryExpr(pos, ir.OLT, i, ir.NewInt(pos, c.values.Type().NumElem())))
+		test = typecheck.Expr(ir.NewLogicalExpr(pos, ir.OANDAND, test, upper))
+	}
 	step := typecheck.Stmt(ir.NewAssignOpStmt(pos, ir.OSUB, i, ir.NewInt(pos, 1)))
 
 	var project func(ir.Node) ir.Node

@@ -198,6 +198,7 @@ func (at writePositions) before(p *flowPoint, x *ir.Name, owners ...*ir.Name) *f
 // requires the same declaration on every incoming path.
 type valueGoal struct {
 	length      int64
+	prefix      *ir.Name // immutable logical length of a partially filled array
 	literal     *ir.BasicLit
 	staticError bool // a nil error or package sentinel on every path
 	header      *ir.Name
@@ -320,7 +321,7 @@ func (r *reachingValues) solve() {
 				goal.nonnegative, goal.minimum, goal.success = false, 0, nil
 			}
 			if goal.length > 0 {
-				goal.upper = goal.upper || r.flow.indexUpper(prev, p, x, goal.length)
+				goal.upper = goal.upper || r.flow.indexUpper(prev, p, x, goal.length, goal.prefix)
 				if goal.upper && !goal.nonnegative {
 					continue
 				}

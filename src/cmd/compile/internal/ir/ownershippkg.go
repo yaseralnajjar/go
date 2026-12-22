@@ -462,9 +462,10 @@ type OwnershipEvent struct {
 }
 
 // An OwnershipSequence is filled in lock acquisition order. Each launch
-// contributes a fixed number of stores before its private completion.
+// contributes at most its write budget before its private completion.
 type OwnershipSequence struct {
 	Local, Cell, Count *Name
+	Snapshot           *AssignStmt // acquire the actual count with Cell when the budget is inexact
 	Writers            []OwnershipWriter
 }
 
@@ -472,6 +473,6 @@ type OwnershipWriter struct {
 	Func    *Func
 	Launch  *GoDeferStmt
 	Trips   int64
-	PerCall int64         // exact number of publications on every completing path
+	PerCall int64         // maximum number of publications per completing path
 	Stores  []*AssignStmt // all physical sites, including mutually exclusive arms
 }
