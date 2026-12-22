@@ -184,3 +184,28 @@ func main(){
 }`)
 	checkProjection(t, dir, 9000, 1)
 }
+
+// A call through a reader may borrow its input and return a separate
+// allocation. The result must survive replacement of the input.
+func TestInterfaceFreshResult(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", `package leaf
+import "io"
+func F(r io.Reader,p []byte)([]byte,error){
+ _,e:=r.Read(p)
+ return make([]byte,9000),e
+}`)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+`+readerMethods+`
+func main(){
+ p:=make([]byte,131073)
+ v,e:=leaf.F(Source(7),p)
+ if e!=nil||len(v)!=9000||p[0]!=7{return}
+ v[0]=42
+ w,err:=leaf.F(Source(0),p)
+ p=nil
+ if err==io.EOF&&len(w)==9000&&w[0]==0&&v[0]==42{println("ok")}
+}`)
+	checkProjection(t, dir, 9000, 2)
+}

@@ -310,7 +310,7 @@ func main(){
 
 func TestRejectInterfaceViews(t *testing.T) {
 	for _, tc := range []struct{ name, results, body string }{
-		{"local", "return make([]byte,1),e", "v,_:=leaf.F(r,p,q);println(len(v))"},
+		{"mixed owner and view", "if e!=nil{return p,e};return make([]byte,1),e", "v,_:=leaf.F(r,p,q);println(len(v))"},
 		{"different sources", "if e!=nil{return q,e};return p,e", "v,_:=leaf.F(r,p,q);println(len(v))"},
 		{"overlap", "return p,e", "v,_:=leaf.F(r,p,q);pair(v,p)"},
 		{"ignored error", "return p,e", "v,_:=leaf.F(r,p,q);p=append(p,1);println(len(v))"},
