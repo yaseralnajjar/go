@@ -62,12 +62,19 @@ func packageWrites(n ir.Node, write func(*ir.Name)) {
 }
 
 func storageWrites(n ir.Node, write func(*ir.Name)) {
-	target := func(v ir.Node) {
-		if v == nil {
-			return
-		}
+	storageTargets(n, func(v ir.Node) {
 		if x, ok := ir.OuterValue(v).(*ir.Name); ok {
 			write(x)
+		}
+	})
+}
+
+// Keep the destination intact for analyses that distinguish a write
+// through a pointer from a change to the pointer itself.
+func storageTargets(n ir.Node, visit func(ir.Node)) {
+	target := func(v ir.Node) {
+		if v != nil {
+			visit(v)
 		}
 	}
 	switch n := n.(type) {

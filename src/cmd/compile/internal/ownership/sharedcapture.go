@@ -33,6 +33,7 @@ func sharedCaptures(pkg *ir.Package) []*sharedCapture {
 func shareWorkers(pkg *ir.Package, main *ir.Func) []*sharedCapture {
 	workers := make(map[*ir.Func]*ir.GoDeferStmt)
 	written := make(map[*ir.Name]bool)
+	var indirect ir.NameSet
 	for _, stmt := range main.Body {
 		site, _ := workerLaunch(stmt)
 		if site == nil {
@@ -54,9 +55,12 @@ func shareWorkers(pkg *ir.Package, main *ir.Func) []*sharedCapture {
 			return x != nil && mutexType(x.Type())
 		}) {
 			ir.Visit(fn, func(n ir.Node) {
-				storageWrites(n, func(v *ir.Name) {
-					if v.IsClosureVar() {
+				storageTargets(n, func(dst ir.Node) {
+					root := ir.OuterValue(dst)
+					if v, ok := root.(*ir.Name); ok && v.IsClosureVar() {
 						written[v.Canonical()] = true
+					} else if p := cellProjection(root); p != nil && p.IsClosureVar() {
+						indirect.Add(p.Canonical())
 					}
 				})
 			})
@@ -64,6 +68,9 @@ func shareWorkers(pkg *ir.Package, main *ir.Func) []*sharedCapture {
 	}
 	if len(workers) == 0 || functionReferences(pkg)[main] != 0 {
 		return nil
+	}
+	if len(indirect) != 0 {
+		normalizeSharedOwners(pkg, main, workers, indirect, written)
 	}
 	// All captures of one storage location must participate. A
 	// retained closure or a second level of indirection invalidates it.

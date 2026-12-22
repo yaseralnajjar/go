@@ -301,8 +301,30 @@ func main(){
 // A half-close must deliver EOF without losing the preceding reply.
 func TestWorkerTCP(t *testing.T) {
 	dir := setup(t)
+	write(t, dir, "stats/counter.go", `package stats
+import "sync"
+type stats struct { bytes,completed int }
+type state struct { totals [2]stats }
+var data=new(state)
+var mu sync.RWMutex
+func Add(n int) {
+ p:=data
+ t:=&p.totals[1]
+ size:=&t.bytes
+ mu.Lock()
+ *size+=n
+ t.completed++
+ mu.Unlock()
+}
+func Snapshot()(int,int) {
+ r:=&data.totals[1]
+ mu.RLock()
+ defer mu.RUnlock()
+ return r.bytes,r.completed
+}
+`)
 	write(t, dir, "main.go", `package main
-import ("syscall";"time")
+import ("syscall";"time";"example.org/check/stats")
 func echo(fd int,done chan int){
  p:=make([]byte,131073)
  total:=0
@@ -315,6 +337,7 @@ func echo(fd int,done chan int){
   if err!=nil || sent!=n{done <- -2;return}
  }
  if err:=syscall.Close(fd);err!=nil{done <- -3;return}
+ stats.Add(total)
  done<-total
 }
 func main(){
@@ -324,6 +347,8 @@ func main(){
  println("ready")
  n:=0
  for range 8 {x:=<-done;n+=x}
+ size,completed:=stats.Snapshot()
+ if size!=n || completed!=8{return}
  println(n)
 }
 `)

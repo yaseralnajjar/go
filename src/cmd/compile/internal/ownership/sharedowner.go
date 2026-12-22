@@ -1,0 +1,232 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package ownership
+
+import (
+	"slices"
+
+	"cmd/compile/internal/ir"
+	"cmd/compile/internal/typecheck"
+)
+
+// A cellOwner is one fresh allocation and all its stable pointer copies.
+// When identity is unobservable, its contents can use the publication,
+// guard and join proofs for a captured value. No worker receives an
+// address into the parent's stack.
+type cellOwner struct {
+	root             *ir.Name
+	init             ir.Node
+	storage          *ir.Name
+	written, invalid bool
+}
+
+type cellBinding struct {
+	owner *cellOwner
+	path  ir.Node // fixed projection through an earlier binding, nil for the whole object
+}
+
+type cellBindings map[*ir.Name]cellBinding
+
+// Only unconditional declarations can introduce aliases. Resolve them
+// in execution order. A pointer copy keeps its original path. Taking
+// the address of a field or element extends that path by a fixed suffix.
+func (bindings cellBindings) collect(fn *ir.Func, indirect ir.NameSet) {
+	for _, stmt := range fn.Body {
+		as, ok := stmt.(*ir.AssignStmt)
+		if !ok || !as.Def || as.Y == nil {
+			continue
+		}
+		x := recordLocal(fn, as)
+		if x == nil || x.Defn != as || !recordDecl(as, x) || !pointer(x.Type()) ||
+			as.Y.Type() != x.Type() || x.Type().HasShape() || !packageField(x.Type().Elem()) {
+			continue
+		}
+		b := bindings.source(as.Y)
+		// Only the unique entry frame may introduce new local roots.
+		// For package storage, the initializer pass supplied every root.
+		if b.owner == nil && indirect != nil {
+			b.owner = localCell(fn, x, as.Y)
+		}
+		if b.owner != nil {
+			b.owner.written = b.owner.written || indirect.Has(x)
+			bindings[x] = b
+		}
+	}
+}
+
+func (bindings cellBindings) source(rhs ir.Node) cellBinding {
+	if len(rhs.Init()) != 0 {
+		return cellBinding{}
+	}
+	switch v := rhs.(type) {
+	case *ir.Name:
+		return bindings[v]
+	case *ir.AddrExpr:
+		if v.Op() != ir.OADDR || v.Prealloc != nil {
+			break
+		}
+		// Reconstructing a projection must never re-evaluate an index,
+		// perform a bounds check or expose another address.
+		base := cellProjection(ir.OuterValue(v.X))
+		b := bindings[base]
+		if b.owner == nil {
+			break
+		}
+		part := stackRegion(v.X, nil)
+		if part.Root != base || part.Index != nil {
+			break
+		}
+		if v.X.Op() != ir.ODEREF {
+			b.path = v.X
+		}
+		return b
+	}
+	return cellBinding{}
+}
+
+func localCell(fn *ir.Func, x *ir.Name, rhs ir.Node) *cellOwner {
+	// A private array at the root has a separate read-only table
+	// contract. An array within a record follows its containing guard.
+	if x.Type().Elem().IsArray() {
+		return nil
+	}
+	b := &cellOwner{root: x}
+	if n, ok := rhs.(*ir.UnaryExpr); ok && n.Op() == ir.ONEW && n.X.Op() == ir.OTYPE && len(n.Init()) == 0 {
+		return b
+	}
+	if init := newInitializer(fn, rhs); init != nil {
+		b.init = init.Y
+	} else if lit := literalInitializer(rhs); lit != nil {
+		b.init = lit
+	} else {
+		return nil
+	}
+	return b
+}
+
+func (bindings cellBindings) check(pkg *ir.Package, workers map[*ir.Func]*ir.GoDeferStmt) {
+	for _, fn := range pkg.Funcs {
+		for _, v := range fn.ClosureVars {
+			x := v.Canonical()
+			if b := bindings[x].owner; b != nil && (workers[fn] == nil || v.Outer != x || v.Curfn != fn || v.Addrtaken()) {
+				b.invalid = true
+			}
+		}
+		bindings.inspect(fn)
+	}
+}
+
+// Check every occurrence before editing. A write to a binding, an
+// address observation or an untracked alias invalidates the whole owner.
+// The initializer of a root can itself read another candidate.
+func (bindings cellBindings) inspect(n ir.Node) bool {
+	if cellProjection(n) != nil {
+		return false
+	}
+	var base ir.Node
+	switch v := n.(type) {
+	case *ir.AssignStmt:
+		if x, ok := v.X.(*ir.Name); ok && x.Defn == v {
+			if b := bindings[x].owner; b != nil {
+				if b.root == x && b.init != nil {
+					bindings.inspect(b.init)
+				}
+				return false
+			}
+		}
+	case *ir.Name:
+		if b := bindings[v.Canonical()].owner; b != nil {
+			b.invalid = true
+		}
+		return false
+	case *ir.AddrExpr:
+		base = v.X
+	case *ir.SliceExpr:
+		base = v.X
+	}
+	if base != nil {
+		if x := cellProjection(ir.OuterValue(base)); x != nil {
+			if b := bindings[x.Canonical()].owner; b != nil {
+				b.invalid = true
+			}
+		}
+	}
+	return ir.DoChildrenWithHidden(n, bindings.inspect)
+}
+
+func normalizeSharedOwners(pkg *ir.Package, main *ir.Func, workers map[*ir.Func]*ir.GoDeferStmt, indirect ir.NameSet, written map[*ir.Name]bool) {
+	bindings := make(cellBindings)
+	bindings.collect(main, indirect)
+	if len(bindings) == 0 {
+		return
+	}
+	bindings.check(pkg, workers)
+	// Commit in declaration order so generated names are deterministic.
+	for _, stmt := range main.Body {
+		as, ok := stmt.(*ir.AssignStmt)
+		if !ok {
+			continue
+		}
+		x, ok := as.X.(*ir.Name)
+		if !ok || x.Defn != as {
+			continue
+		}
+		b := bindings[x].owner
+		if b == nil || b.root != x || !b.written || b.invalid {
+			continue
+		}
+		b.storage = main.NewLocal(as.Pos(), typecheck.LookupNum(".ownershipShared", len(main.Dcl)), x.Type().Elem())
+		b.storage.Defn = as
+		as.X, as.Y = b.storage, b.init
+		as.Init()[0].(*ir.Decl).X = b.storage
+		written[b.storage] = true
+	}
+	for _, fn := range pkg.Funcs {
+		if fn == main || workers[fn] != nil {
+			bindings.rewrite(fn)
+		}
+	}
+}
+
+func (bindings cellBindings) replaced(x *ir.Name) bool {
+	b := bindings[x.Canonical()].owner
+	return b != nil && b.storage != nil
+}
+
+// Rebuild every path from the same capture. Each path step selects a
+// strictly smaller subobject type. Simple pointer copies share the path.
+func (bindings cellBindings) rewrite(fn *ir.Func) {
+	fn.Dcl = slices.DeleteFunc(fn.Dcl, bindings.replaced)
+	fn.ClosureVars = slices.DeleteFunc(fn.ClosureVars, bindings.replaced)
+	captures := make(map[*cellOwner]*ir.Name)
+	var edit func(ir.Node) ir.Node
+	edit = func(n ir.Node) ir.Node {
+		// All root declarations now initialize their backing storage.
+		// Only the proved, side-effect-free alias declarations remain.
+		if as, ok := n.(*ir.AssignStmt); ok {
+			if x, ok := as.X.(*ir.Name); ok && x.Defn == as && bindings.replaced(x) {
+				return typecheck.Stmt(ir.NewBlockStmt(as.Pos(), nil))
+			}
+		}
+		x := cellProjection(n)
+		if x == nil || !bindings.replaced(x) {
+			ir.EditChildrenWithHidden(n, edit)
+			return n
+		}
+		b := bindings[x.Canonical()]
+		if b.path != nil {
+			return projectCell(n, edit(ir.DeepCopy(n.Pos(), b.path)))
+		}
+		local := b.owner.storage
+		if local.Class == ir.PEXTERN || fn == local.Curfn {
+			return projectCell(n, local)
+		}
+		if captures[b.owner] == nil {
+			captures[b.owner] = ir.NewClosureVar(x.Pos(), fn, local)
+		}
+		return projectCell(n, captures[b.owner])
+	}
+	ir.EditChildrenWithHidden(fn, edit)
+}

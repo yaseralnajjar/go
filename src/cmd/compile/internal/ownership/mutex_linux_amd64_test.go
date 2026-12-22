@@ -309,6 +309,45 @@ func TestMutexSnapshots(t *testing.T) {
 	checkProfiles(t, dir, "ok\n")
 	// The error branch sends and returns. Its channel operation
 	// must not serialize the iterations that reach the backedge.
+	checkParallelSnapshots(t, dir)
+}
+
+func TestSharedOwnerThreads(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "sync"
+type Row struct{a,b int}
+type Box struct{rows [2]Row; count int}
+func main(){
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	p:=new(Box)
+	q:=&p.rows[1]
+	r:=&q.a
+	s:=r
+	*s=1
+	for i:=range 12 {
+		wg.Go(func(){
+			for j:=range 1<<20 {
+				if j&255!=0 {continue}
+				mu.Lock()
+				*s+=i+1
+				p.count++
+				q.b++
+				mu.Unlock()
+			}
+		})
+	}
+	wg.Wait()
+	const n=1<<20/256
+	if p.rows[1].a==1+78*n && p.rows[1].b==12*n && p.count==12*n {println("ok")}
+}`)
+	checkProfiles(t, dir, "ok\n")
+	checkParallelSnapshots(t, dir)
+}
+
+func checkParallelSnapshots(t *testing.T, dir string) {
+	t.Helper()
 	t.Run("parallel", func(t *testing.T) {
 		requireWorkerTrace(t)
 		t.Setenv("GOMAXPROCS", "12")

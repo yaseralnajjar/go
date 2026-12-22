@@ -12,6 +12,11 @@ func TestStaticCell(t *testing.T) {
 func init(){*count=40}
 func add(n int){*count+=n}
 func main(){add(2);if *count==42{println("ok")}}`},
+		{"alias", `var p=new(int);func main(){q:=p;*q=42;if *p==42{println("ok")}}`},
+		{"field borrow", `type R struct{X int};var p=&R{42};func main(){q:=&p.X;if *q==42{println("ok")}}`},
+		{"nested field", `type V struct{X int};type R struct{v V};var p=new(R)
+func main(){q:=&p.v.X;*q+=42;if p.v.X==42{println("ok")}}`},
+		{"table element", `var p=new([2]int{1,2});func main(){q:=&p[0];if *q==1{println("ok")}}`},
 		{"literal", `var count=new(41)
 var after=*count+1
 func main(){*count=1;if after==42&&*count==1{println("ok")}}`},
@@ -66,14 +71,18 @@ func TestStaticCellReject(t *testing.T) {
 	for _, tc := range []struct{ name, source string }{
 		{"table write", `var p=&[2]int{1,2};func main(){p[1]=4;println(p[1])}`},
 		{"table slice", `var p=&[2]int{1,2};func main(){q:=p[:];println(q[1])}`},
-		{"table element", `var p=new([2]int{1,2});func main(){q:=&p[0];println(*q)}`},
+		{"table update", `var p=new([2]int{1,2});func main(){q:=&p[0];*q=1;println(*q)}`},
+		{"variable index", `var p=new([2]int{1,2});func main(){i:=1;q:=&p[i];println(*q)}`},
+		{"alias replacement", `var p=new(42);func main(){q:=p;q=new(1);println(*q)}`},
+		{"pointer argument", `var p=new(42);func use(q *int){println(*q)};func main(){q:=p;use(q)}`},
+		{"field return", `type R struct{x int};var p=new(R)
+func ptr()*int{q:=&p.x;return q};func main(){q:=ptr();println(*q)}`},
+		{"alias view", `type R struct{a [2]int};var p=new(R)
+func main(){q:=&p.a;s:=q[:];println(s[1])}`},
 		{"computed field", `type R struct{X int};func calc()int{println(1);return 2};var p=new(R{calc()});func main(){println(p.X)}`},
 		{"exported", `var Count=new(1);func main(){println(*Count)}`},
-		{"alias", `var p=new(int);func main(){q:=p;println(*q)}`},
 		{"address", `var p=new(int);func main(){q:=&p;println(**q)}`},
 		{"replace", `var p=new(int);func main(){p=new(int);println(*p)}`},
-		{"field borrow", `type R struct{X int};var p=&R{42};func main(){q:=&p.X;println(*q)}`},
-		{"nested field", `type V struct{X int};type R struct{v V};var p=&R{V{42}};func main(){q:=&p.v.X;println(*q)}`},
 		{"array view", `type R struct{a [2]int};var p=&R{[2]int{42,1}};func main(){s:=p.a[:];println(s[0])}`},
 		{"closure alias", `var p=new(42);func main(){q:=p;f:=func()int{return *q};println(f())}`},
 		{"receiver pointer", `type R struct{x int};func (r *R)value()int{return r.x};var p=&R{42};func main(){println(p.value())}`},
@@ -105,6 +114,7 @@ func TestStaticCellPublication(t *testing.T) {
 		{"worker write", "func Value()int{*slot++;return *slot}", ""},
 		{"ordinary write", "func Value()int{return *slot};func Change(){*slot=0}", "store.Change()"},
 		{"deferred write", "func Value()int{return *slot};func Change(){*slot=0}", "defer store.Change()"},
+		{"alias write", "func Value()int{q:=slot;return *q};func Change(){p:=slot;*p=0}", "store.Change()"},
 		{"alias return", "func Value()int{return *slot};func Ptr()*int{return slot}", "p:=store.Ptr();*p=0"},
 		{"generic alias", "func Value()int{return *slot};func Ptr[T any](v T)*int{return slot}", "p:=store.Ptr(1);*p=0"},
 		{"generic write", "func Value()int{return *slot};func Change[T any](v T){*slot=0}", "store.Change(1)"},

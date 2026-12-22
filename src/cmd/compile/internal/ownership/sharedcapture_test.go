@@ -95,6 +95,45 @@ func TestSharedCaptures(t *testing.T) {
 	<-c
 	wg.Wait()
 	println(n)`, "4\n"},
+		{"shared record", `
+	type Pair struct { x, y int; a [2]int }
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	p:=&Pair{x:1}
+	q:=p
+	r:=q
+	for i:=range 6 {
+		wg.Go(func(){mu.Lock();r.x+=i;q.y++;p.a[1]++;mu.Unlock()})
+	}
+	wg.Wait()
+	println(q.x,p.y,r.a[1])`, "16 6 6\n"},
+		{"dependent initializers", `
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	p:=new(int)
+	*p=4
+	q:=new(*p)
+	wg.Go(func(){mu.Lock();*p++;*q+=*p;mu.Unlock()})
+	wg.Wait()
+	println(*p,*q)`, "5 9\n"},
+		{"shared subobjects", `
+	type Row struct{a,b int}
+	type Box struct{rows [2]Row}
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	p:=new(Box)
+	rows:=&p.rows
+	r:=&rows[1]
+	a:=&r.a
+	*a=1
+	done:=make(chan int)
+	go func(){mu.Lock();*a++;mu.Unlock();done<-1}()
+	go func(){mu.Lock();r.b++;mu.Unlock();done<-1}()
+	<-done
+	<-done
+	wg.Go(func(){mu.Lock();p.rows[1].a+=r.b;mu.Unlock()})
+	wg.Wait()
+	println(*a,r.b)`, "3 1\n"},
 		{"typed atomic", `
 	var wg sync.WaitGroup
 	var sum atomic.Int64
@@ -156,6 +195,40 @@ func main(){
 			if out, err := build(t, dir, "-ownership"); err == nil || !strings.Contains(out, "ownership:") || strings.Contains(out, "internal compiler error") {
 				t.Fatalf("expected rejection: %v\n%s", err, out)
 			}
+		})
+	}
+}
+
+func TestSharedOwnerReject(t *testing.T) {
+	const start = `package main
+import "sync"
+type Box struct{a [2]int}
+func use(p *int){println(*p)}
+func main(){
+	var mu sync.RWMutex
+	var wg sync.WaitGroup
+	p:=new(Box)
+	q:=&p.a[1]
+`
+	const launch = "wg.Go(func(){mu.Lock();*q++;mu.Unlock()});"
+	for _, tc := range []struct{ name, body string }{
+		{"early read", launch + "println(p.a[1]);wg.Wait()"},
+		{"early initializer", launch + "r:=new(*q);wg.Wait();println(*r)"},
+		{"no join", launch + "println(*q)"},
+		{"unguarded", launch + "wg.Go(func(){p.a[1]++});wg.Wait()"},
+		{"read lock", launch + "wg.Go(func(){mu.RLock();p.a[1]++;mu.RUnlock()});wg.Wait()"},
+		{"guard mismatch", launch + "var m sync.Mutex;wg.Go(func(){m.Lock();p.a[1]++;m.Unlock()});wg.Wait()"},
+		{"pointer use", launch + "wg.Wait();use(q)"},
+		{"view", "s:=p.a[:];" + launch + "wg.Wait();println(s[1])"},
+		{"defer", "defer func(){println(*q)}();" + launch + "wg.Wait()"},
+		{"replace root", "p=new(Box);" + launch + "wg.Wait();println(p.a[1])"},
+		{"replace alias", "q=&p.a[0];" + launch + "wg.Wait();println(*q)"},
+		{"dynamic index", "i:=0;i++;r:=&p.a[i];i=0;" + launch + "wg.Wait();println(*r)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", start+tc.body+"}")
+			rejectProfiles(t, dir)
 		})
 	}
 }

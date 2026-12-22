@@ -9,6 +9,7 @@ import (
 
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/staticinit"
+	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/types"
 )
 
@@ -22,7 +23,7 @@ func lowerStaticCells(pkg *ir.Package) {
 		if !fn.IsPackageInit() {
 			continue
 		}
-		var cells map[*ir.Name]ir.Node
+		var cells cellBindings
 		for _, stmt := range fn.Body {
 			as, ok := stmt.(*ir.AssignStmt)
 			if !ok || as.Op() != ir.OAS || len(as.Init()) != 0 || as.Y == nil {
@@ -42,9 +43,9 @@ func lowerStaticCells(pkg *ir.Package) {
 				break
 			}
 			if cells == nil {
-				cells = make(map[*ir.Name]ir.Node)
+				cells = make(cellBindings)
 			}
-			cells[x] = v
+			cells[x] = cellBinding{owner: &cellOwner{root: x, init: v}}
 		}
 		if len(cells) != 0 {
 			replaceStaticCells(pkg, cells)
@@ -62,7 +63,7 @@ func staticCellValue(fn *ir.Func, x *ir.Name, rhs ir.Node) ir.Node {
 		return nil
 	}
 	if n, ok := rhs.(*ir.UnaryExpr); ok && n.Op() == ir.ONEW && n.X.Op() == ir.OTYPE && len(n.Init()) == 0 {
-		return ir.NewZero(rhs.Pos(), elem)
+		return typecheck.Expr(ir.NewZero(rhs.Pos(), elem))
 	}
 	if init := newInitializer(fn, rhs); init != nil {
 		switch v := init.Y; v.Op() {
@@ -93,7 +94,7 @@ func cellProjection(n ir.Node) *ir.Name {
 			base = v.X
 		}
 	case *ir.SelectorExpr:
-		if v.Op() == ir.ODOTPTR {
+		if v.Op() == ir.ODOTPTR && v.Prealloc == nil {
 			base = v.X
 		}
 	}
@@ -101,68 +102,38 @@ func cellProjection(n ir.Node) *ir.Name {
 	return x
 }
 
-func replaceStaticCells(pkg *ir.Package, cells map[*ir.Name]ir.Node) {
-	// The only legal occurrences are the definition, *p, and p.field.
-	// A comparison, move, write to p itself or call argument disqualifies
-	// that cell. Treat addresses of projected fields as aliases too.
-	var visit func(ir.Node) bool
-	visit = func(n ir.Node) bool {
-		if cells[cellProjection(n)] != nil {
-			return false
-		}
-		switch n := n.(type) {
-		case *ir.AssignStmt:
-			if x, ok := n.X.(*ir.Name); ok && cells[x] != nil && x.Defn == n {
-				return false
-			}
-		case *ir.AddrExpr:
-			if n.Op() == ir.OADDR {
-				delete(cells, cellProjection(ir.OuterValue(n.X)))
-			}
-		case *ir.Name:
-			delete(cells, n)
-			return false
-		}
-		return ir.DoChildrenWithHidden(n, visit)
+// Project the same field after replacing the pointer by its contents.
+func projectCell(n, value ir.Node) ir.Node {
+	if sel, ok := n.(*ir.SelectorExpr); ok {
+		sel.X = value
+		sel.SetOp(ir.ODOT)
+		return sel
 	}
-	for _, fn := range pkg.Funcs {
-		for _, n := range fn.Body {
-			visit(n)
-		}
-	}
-	if len(cells) == 0 {
-		return
-	}
+	return value
+}
 
-	// Allocate in declaration order so generated names are deterministic.
-	storage := make(map[*ir.Name]*ir.Name, len(cells))
-	for _, x := range pkg.Externs {
-		if v := cells[x]; v != nil {
-			slot := staticinit.StaticName(x.Type().Elem())
-			slot.SetPos(x.Pos())
-			def := x.Defn.(*ir.AssignStmt)
-			def.X, def.Y = slot, v
-			slot.Defn = def
-			storage[x] = slot
-		}
-	}
-	pkg.Externs = slices.DeleteFunc(pkg.Externs, func(x *ir.Name) bool { return storage[x] != nil })
-	var edit func(ir.Node) ir.Node
-	edit = func(n ir.Node) ir.Node {
-		if slot := storage[cellProjection(n)]; slot != nil {
-			if sel, ok := n.(*ir.SelectorExpr); ok {
-				sel.X = slot
-				sel.SetOp(ir.ODOT)
-				return sel
-			}
-			return slot
-		}
-		ir.EditChildrenWithHidden(n, edit)
-		return n
-	}
+func replaceStaticCells(pkg *ir.Package, cells cellBindings) {
 	for _, fn := range pkg.Funcs {
-		for i, n := range fn.Body {
-			fn.Body[i] = edit(n)
+		if concreteBody(fn) {
+			cells.collect(fn, nil)
 		}
+	}
+	cells.check(pkg, nil)
+	// Allocate in declaration order so generated names are deterministic.
+	for _, x := range pkg.Externs {
+		b := cells[x].owner
+		if b == nil || b.invalid {
+			continue
+		}
+		slot := staticinit.StaticName(x.Type().Elem())
+		slot.SetPos(x.Pos())
+		def := x.Defn.(*ir.AssignStmt)
+		def.X, def.Y = slot, b.init
+		slot.Defn = def
+		b.storage = slot
+	}
+	pkg.Externs = slices.DeleteFunc(pkg.Externs, cells.replaced)
+	for _, fn := range pkg.Funcs {
+		cells.rewrite(fn)
 	}
 }
