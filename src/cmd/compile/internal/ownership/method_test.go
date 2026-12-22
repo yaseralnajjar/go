@@ -182,12 +182,7 @@ func main(){if a.Value()+bridge.Get().Value()+b.T(1).Value()==53{println("ok")}}
 import "example.org/check/bridge"
 func main(){if bridge.Get().Value()==9{println("ok")}}
 `)
-	if out, err := build(t, dir); err != nil {
-		t.Fatalf("ordinary: %v %s", err, out)
-	}
-	if out, err := build(t, dir, "-ownership"); err == nil || !strings.Contains(out, "direct checked value or pointer receiver") {
-		t.Fatalf("transitive method: %v %s", err, out)
-	}
+	checkProfiles(t, dir, "ok\n")
 }
 
 // Ordinary Go can read a variable receiver after evaluating a call in

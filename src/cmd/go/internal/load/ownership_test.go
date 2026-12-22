@@ -298,3 +298,79 @@ func main(){println(outer.Call(a.A(0)))}`, deps...)
 		}
 	}
 }
+
+// Only the final type declaration can supply the method. The intervening
+// packages expose its aliases in return types without ever calling it.
+// A retained body can itself require a previously omitted dependency.
+func TestOwnershipReturnedMethods(t *testing.T) {
+	file := ownershipTestFile(t)
+	dep := file("dep", `func Live()int{return 1}
+func Dead()int{return 0}`)
+	leaf := file("leaf", `import "dep"
+type N int
+func(n N)Next() N{return n}
+func(n *N)Value()int{return dep.Live()}
+func(n N)Dead()int{return dep.Dead()}
+func Value()int{return dep.Dead()}`, dep)
+	mid := file("mid", `import l "leaf"
+type Alias=l.N`, leaf)
+	bridge := file("bridge", `import "mid"
+type Local=mid.Alias
+func Get() *Local{return nil}`, mid)
+	app := file("main", `import "bridge"
+func main(){x:=bridge.Get().Next();println(x.Value())}`, bridge)
+	ownershipRoots([]*Package{app}, map[*Package]bool{app: true, bridge: true, mid: true, leaf: true, dep: true})
+	for p, want := range map[*Package]string{leaf: ".Next .Value N", mid: "Alias", bridge: ".Next .Value Get", dep: "Live"} {
+		if got := p.Internal.OwnershipRoots; got != "ownershiproots "+want+"\n" {
+			t.Errorf("%s roots = %q, want %q", p.Name, got, want)
+		}
+	}
+}
+
+func TestOwnershipResultSiblings(t *testing.T) {
+	file := ownershipTestFile(t)
+	a := file("a", `type T int
+func (T) Read(){}
+func (T) Write(){}`)
+	b := file("b", `type T int
+func (T) Read(){}
+func (T) Write(){}`)
+	bridge := file("bridge", `import("a";"b")
+func A()a.T{return 0}
+func B()b.T{return 1}`, a, b)
+	left := file("left", `import "bridge"
+func F(){bridge.A().Read()}`, bridge)
+	right := file("right", `import "bridge"
+func G(){bridge.B().Write()}`, bridge)
+	app := file("main", `import("left";"right")
+func main(){left.F();right.G()}`, left, right)
+	ownershipRoots([]*Package{app}, map[*Package]bool{app: true, left: true, right: true, bridge: true, a: true, b: true})
+	for p, want := range map[*Package]string{a: ".Read T", b: ".Write T"} {
+		if got := p.Internal.OwnershipRoots; got != "ownershiproots "+want+"\n" {
+			t.Errorf("%s roots = %q, want %q", p.Name, got, want)
+		}
+	}
+}
+
+func TestOwnershipReturnedTemplate(t *testing.T) {
+	file := ownershipTestFile(t)
+	input := file("input", `type Source int
+func(Source)Read()int{return 42}
+func(Source)Skip()int{return 0}`)
+	leaf := file("leaf", `type Reader interface{ Read()int }
+type Consumer int
+func(Consumer)Use(r Reader)int{return r.Read()}
+func(Consumer)Skip()int{return 0}`)
+	bridge := file("bridge", `import "leaf"
+func Target()leaf.Consumer{return 0}`, leaf)
+	origin := file("origin", `import "input"
+func Get()input.Source{return 0}`, input)
+	app := file("main", `import("bridge";"origin")
+func main(){println(bridge.Target().Use(origin.Get()))}`, bridge, origin)
+	ownershipRoots([]*Package{app}, map[*Package]bool{app: true, leaf: true, bridge: true, origin: true, input: true})
+	for p, want := range map[*Package]string{input: ".Read Source", leaf: ".Use Consumer"} {
+		if got := p.Internal.OwnershipRoots; got != "ownershiproots "+want+"\n" {
+			t.Errorf("%s roots = %q, want %q", p.Name, got, want)
+		}
+	}
+}

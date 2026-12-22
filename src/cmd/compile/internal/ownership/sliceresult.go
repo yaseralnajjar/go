@@ -12,11 +12,8 @@ import (
 	"cmd/compile/internal/types"
 )
 
-// Every package that emits an instantiated body must check it locally.
-// Never infer a transfer from a shape signature or its dictionary alone.
 func sliceInstance(fn *ir.Func) bool {
-	return shapeFunction(fn.Type()) && fn.Dupok() && !fn.Wrapper() && fn.OClosure == nil &&
-		fn.Sym().Linkname == "" && len(fn.Body) != 0 && fn.Pragma&^(ir.Noinline|ir.Nosplit) == 0
+	return shapeBody(fn) && fn.Pragma&^(ir.Noinline|ir.Nosplit) == 0
 }
 
 // Unlike a view, a fresh slice has no source parameter. Unlike a

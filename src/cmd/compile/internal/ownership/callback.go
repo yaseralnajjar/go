@@ -454,19 +454,3 @@ func retargetCallbackDictionary(pkg *ir.Package, c *ir.CallExpr, target, dst *ir
 	}
 	return true
 }
-
-// The body of an imported template may refer to a dependency
-// that the current package does not import directly. Require a
-// checked declaration in the transitive package.
-func transitiveTemplateTarget(caller, callee *ir.Func) bool {
-	pkg := typecheck.Target
-	replayed := types.LocalPkg.Name == "main" && slices.Contains(pkg.OwnershipPollCalls[caller], callee)
-	if pkg.OwnershipCallbackOrigins[caller] == nil && !replayed {
-		original := pkg.OwnershipMethodOrigins[caller]
-		if original == nil || original.Sym().Pkg == types.LocalPkg || !scalarStringMethod(original) {
-			return false
-		}
-	}
-	_, ok := typecheck.Target.OwnershipSummaries[callee]
-	return ok
-}

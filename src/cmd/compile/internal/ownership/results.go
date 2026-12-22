@@ -33,7 +33,8 @@ func scalarResults(sig *types.Type) bool { return resultsMatch(sig, scalar) }
 
 // replaceResults changes the checked calling convention only after
 // type checking. Keep the leading result fields and parameter names
-// referenced by the body. Imported declarations have no local slots.
+// referenced by the body. An imported declaration has no local slots.
+// An instantiated body has slots even when its symbol belongs to an import.
 func replaceResults(fn *ir.Func, drop int, extra ...types.Kind) {
 	var fields []*types.Type
 	for _, kind := range extra {
@@ -52,7 +53,7 @@ func replaceResultTypes(fn *ir.Func, drop int, extra ...*types.Type) {
 	sig := fn.Type()
 	keep := sig.NumResults() - drop
 	results := slices.Clone(sig.Results()[:keep])
-	local := fn.Sym().Pkg == types.LocalPkg
+	local := fn.Sym().Pkg == types.LocalPkg || shapeBody(fn)
 	firstResult := len(sig.RecvParams())
 	if local && drop != 0 {
 		fn.Dcl = slices.Delete(fn.Dcl, firstResult+keep, firstResult+sig.NumResults())
@@ -68,7 +69,11 @@ func replaceResultTypes(fn *ir.Func, drop int, extra ...*types.Type) {
 		results = append(results, f)
 	}
 	fn.Pragma |= ir.Noinline
-	fn.Nname.SetType(types.NewSignature(sig.Recv(), sig.Params(), results))
+	next := types.NewSignature(sig.Recv(), sig.Params(), results)
+	if sig.HasShape() {
+		next.SetHasShape(true)
+	}
+	fn.Nname.SetType(next)
 }
 
 // multiExpr in noder assigns the call to temporaries in the initializer

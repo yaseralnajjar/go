@@ -5,6 +5,8 @@
 package ownership
 
 import (
+	"slices"
+
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/types"
@@ -68,7 +70,7 @@ func (c *checker) methodTarget(call *ir.CallExpr, sel *ir.SelectorExpr, deferred
 	name := ir.MethodExprName(sel)
 	if name == nil || name.Func == nil || !supportedMethod(name.Func) || waitMethod(name.Func) != "" ||
 		!types.Identical(sel.X.Type(), name.Func.Type().Recv().Type) ||
-		!c.functions[name.Func] && !name.Sym().Pkg.Direct && !singletonMethod(name.Func) ||
+		!c.functions[name.Func] && !name.Sym().Pkg.Direct && !importedMethod(sel, name) ||
 		len(call.Args) != 1+name.Func.Type().NumParams() || deferred {
 		reject(call, "method call requires a direct checked value or pointer receiver")
 		return nil
@@ -203,4 +205,36 @@ func staticTarget(call *ir.CallExpr) *ir.Func {
 		}
 	}
 	return directTarget(call)
+}
+
+// The importer can receive a concrete named type through a function
+// result or instantiate a body which calls one of its methods. In either
+// case the receiver declaration carries the original method directory.
+// Require the summary of the exact declaration, never a wrapper or a
+// same-named method reached through a different receiver.
+func importedMethod(sel *ir.SelectorExpr, name *ir.Name) bool {
+	fn := name.Func
+	fact, ok := typecheck.Target.OwnershipSummaries[fn]
+	if !ok || name != fn.Nname || name.Sym().Linkname != "" || sel.Selection == nil || sel.Sel == nil ||
+		sel.Selection.Sym != sel.Sel || sel.Selection.Nname != name {
+		return false
+	}
+	sig := fn.Type()
+	recv := sig.Recv().Type
+	t := recv
+	if t.IsPtr() {
+		t = t.Elem()
+	}
+	if t.Sym() == nil || t.Sym().Pkg == types.LocalPkg || t.Sym().Pkg != name.Sym().Pkg || ir.MethodSymSuffix(recv, sel.Sel, "") != name.Sym() {
+		return false
+	}
+	// An error method keeps its source declaration in the directory.
+	// Only the final error changes to the checked text and identity pair.
+	decl := sel.Selection.Type
+	if !fact.ErrorResult {
+		return types.Identical(decl, sig)
+	}
+	return errorSignature(decl) && checkedErrorSignature(sig) && sig.NumResults() == decl.NumResults()+1 &&
+		slices.Equal(decl.RecvParams(), sig.RecvParams()) &&
+		slices.Equal(decl.Results()[:decl.NumResults()-1], sig.Results()[:sig.NumResults()-2])
 }

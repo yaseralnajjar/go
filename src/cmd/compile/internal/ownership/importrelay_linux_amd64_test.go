@@ -45,3 +45,34 @@ func main(){ if value(19)==43 && check()==9 {println("pass")} }`)
 		})
 	}
 }
+
+// Every instantiation calls through to the same allocator. Its contract
+// must survive re-export, a generic call and a return on either branch.
+func TestTransitiveGenericReclamation(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/l.go", relayLibrary)
+	write(t, dir, "bridge/b.go", `package bridge
+import "example.org/check/leaf"
+//go:noinline
+func New[T ~int](n T)*leaf.Page{return leaf.New(int(n))}
+//go:noinline
+func Local(n int)*leaf.Page{return New(n)}`)
+	write(t, dir, "main.go", `package main
+import "example.org/check/bridge"
+//go:noinline
+func value(n int)int{
+ p:=bridge.New(n)
+ if n<0{return p[0]}
+ q:=bridge.Local(n+1)
+ return p[0]+q[0]
+}
+func main(){if value(-1)+value(21)==42{println("pass")}}`)
+	for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=example.org/check/bridge=-N -l"}, {"-ownership", "-gcflags=all=-N -l"}} {
+		t.Run(strings.Join(flags, " "), func(t *testing.T) {
+			if out, err := build(t, dir, flags...); err != nil {
+				t.Fatalf("build: %v\n%s", err, out)
+			}
+			checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), "1 -1 2 3 -3 -2 write")
+		})
+	}
+}

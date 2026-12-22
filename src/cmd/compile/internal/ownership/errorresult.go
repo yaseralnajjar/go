@@ -18,8 +18,12 @@ import (
 // only the final error with static text and a tag. A nonempty tag
 // distinguishes an empty message from nil.
 func errorSignature(sig *types.Type) bool {
+	return !sig.HasShape() && plainErrorResults(sig)
+}
+
+func plainErrorResults(sig *types.Type) bool {
 	n := sig.NumResults()
-	return !sig.IsVariadic() && !sig.HasShape() && n > 0 && sig.Result(n-1).Type == types.ErrorType &&
+	return !sig.IsVariadic() && n > 0 && sig.Result(n-1).Type == types.ErrorType &&
 		plainPrefix(sig.Results()[:n-1])
 }
 
@@ -51,6 +55,9 @@ func errorViewType(sig *types.Type, lowered bool) *types.Type {
 }
 
 func errorCallSignature(sig *types.Type) bool {
+	if shapeFunction(sig) {
+		return plainErrorResults(sig)
+	}
 	return errorSignature(sig) || errorViewType(sig, false) != nil
 }
 
@@ -68,6 +75,14 @@ func plainPrefix(fields []*types.Field) bool {
 }
 
 func lowerErrorResults(pkg *ir.Package, matches errorMatches, counts countProofs) {
+	// Direct calls pass the dictionary to the shape. An unused
+	// function-value wrapper has no caller to consume a changed ABI.
+	discardUnusedWrappers(pkg, func(fn *ir.Func) bool {
+		return errorSignature(fn.Type()) && ir.Any(fn, func(n ir.Node) bool {
+			target := directTarget(n)
+			return target != nil && errorShape(target)
+		})
+	})
 	for _, fn := range pkg.Funcs {
 		explicitErrorZeros(fn)
 	}
@@ -75,7 +90,7 @@ func lowerErrorResults(pkg *ir.Package, matches errorMatches, counts countProofs
 	inferCountParams(pkg, changed)
 	named := make(map[*ir.Func]*ir.Name)
 	for fn := range changed {
-		if fn.Sym().Pkg == types.LocalPkg {
+		if fn.Sym().Pkg == types.LocalPkg || shapeBody(fn) {
 			named[fn] = errorOutput(fn)
 			fact := pkg.OwnershipSummaries[fn]
 			fact.ErrorResult = true

@@ -91,25 +91,6 @@ func singletonValue(n ir.Node) ir.Node {
 	return v
 }
 
-// A helper can bring a private receiver into the executable through
-// an indirect dependency. Only admit the exact named type with its
-// declaring package's checked method summary. The ordinary call checker
-// enforces that summary, including the argument and result conventions.
-func singletonMethod(fn *ir.Func) bool {
-	pkg := typecheck.Target
-	t := fn.Type().Recv().Type
-	if _, ok := pkg.OwnershipSummaries[fn]; !ok || !EmptyStruct(t) || t.Sym() == nil ||
-		t.Sym().Pkg != fn.Sym().Pkg || t.Sym().Pkg == types.LocalPkg {
-		return false
-	}
-	for _, recv := range pkg.OwnershipSingletons {
-		if t == recv {
-			return true
-		}
-	}
-	return false
-}
-
 // After argument and local specialization, only immediate method calls
 // may remain. Check the hidden operands as well as source expressions.
 func lowerSingletonCalls(pkg *ir.Package) {

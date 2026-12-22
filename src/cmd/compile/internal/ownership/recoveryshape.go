@@ -9,7 +9,6 @@ import (
 
 	"cmd/compile/internal/base"
 	"cmd/compile/internal/ir"
-	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/types"
 )
 
@@ -17,13 +16,8 @@ import (
 // package main has no importer, so its own instantiations have one
 // producer for both the handler signature and private failure result.
 func localShape(fn *ir.Func) bool {
-	sig := fn.Type()
-	if !sig.HasShape() || base.Ctxt.Pkgpath != "main" || fn.Sym().Pkg != types.LocalPkg ||
-		!fn.Dupok() || fn.OClosure != nil || fn.Wrapper() || len(fn.Body) == 0 || sig.Recv() != nil || sig.NumParams() == 0 {
-		return false
-	}
-	dict := sig.Param(0)
-	return dict.Sym != nil && dict.Sym.Name == typecheck.LocalDictName && dict.Nname != nil && dict.Type.IsPtr()
+	return base.Ctxt.Pkgpath == "main" && fn.Sym().Pkg == types.LocalPkg && shapeBody(fn) &&
+		fn.Type().Param(0).Nname != nil
 }
 
 // Direct generic calls invoke the shape with a dictionary. The reader

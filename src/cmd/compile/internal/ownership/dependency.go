@@ -184,6 +184,13 @@ func importedInstance(fn *ir.Func) bool {
 	return shapeFunction(t)
 }
 
+// Each package emitting a generic body checks the body it received.
+// A dictionary or function signature alone never establishes its effects.
+func shapeBody(fn *ir.Func) bool {
+	return shapeFunction(fn.Type()) && fn.Dupok() && !fn.Wrapper() && fn.OClosure == nil &&
+		fn.Sym().Linkname == "" && len(fn.Body) != 0
+}
+
 func shapeFunction(t *types.Type) bool {
 	return t.Recv() == nil && t.HasShape() && t.NumParams() > 0 && t.Param(0).Sym != nil &&
 		t.Param(0).Sym.Name == typecheck.LocalDictName && t.Param(0).Type.IsPtr()
@@ -286,4 +293,36 @@ func checkRegistrations(pkg *ir.Package) {
 			}
 		}
 	}
+}
+
+// A shape instantiated here still names the dependencies of its declaring
+// package. Require the exact non-generic declaration and the original
+// checked summary copied by the export linker. Function values, dictionary
+// dispatch and wrappers cannot acquire this authority.
+func importedShapeCall(caller, callee *ir.Func) bool {
+	if callee == nil || callee.Sym().Pkg == types.LocalPkg || callee.Sym().Linkname != "" ||
+		callee.Nname != callee.Sym().Def || callee.Wrapper() || callee.ABIWrapper() ||
+		callee.Type().Recv() != nil || callee.Type().HasShape() || caller.Sym().Pkg == types.LocalPkg ||
+		caller.Nname.Addrtaken() || !shapeBody(caller) {
+		return false
+	}
+	_, ok := typecheck.Target.OwnershipSummaries[callee]
+	return ok
+}
+
+// Specialized templates and poll replays also carry declaration origins.
+func transitiveTemplateTarget(caller, callee *ir.Func) bool {
+	if importedShapeCall(caller, callee) {
+		return true
+	}
+	pkg := typecheck.Target
+	replayed := types.LocalPkg.Name == "main" && slices.Contains(pkg.OwnershipPollCalls[caller], callee)
+	if pkg.OwnershipCallbackOrigins[caller] == nil && !replayed {
+		original := pkg.OwnershipMethodOrigins[caller]
+		if original == nil || original.Sym().Pkg == types.LocalPkg || !scalarStringMethod(original) {
+			return false
+		}
+	}
+	_, ok := typecheck.Target.OwnershipSummaries[callee]
+	return ok
 }

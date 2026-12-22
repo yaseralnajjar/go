@@ -49,7 +49,7 @@ func fieldResults(pkg *ir.Package, funcs []*ir.Func) map[*ir.Func]uint64 {
 				continue
 			}
 			fact := pkg.OwnershipSummaries[target]
-			if target.Sym().Pkg.Direct && step.valid(fact) {
+			if (target.Sym().Pkg.Direct || importedShapeCall(fn, target)) && step.valid(fact) {
 				c.offset += fact.FieldOffset
 				c.missing--
 			}
@@ -360,7 +360,7 @@ func fieldResultLoan(call *ir.CallExpr, c *checker) loan {
 	}
 	var start int64
 	for _, s := range steps {
-		if c != nil && !c.functions[s.fn] && (!exportableGetter(s.fn) || !s.fn.Sym().Pkg.Direct) {
+		if c != nil && !c.functions[s.fn] && (!exportableGetter(s.fn) || !s.fn.Sym().Pkg.Direct && !importedShapeCall(c.fn, s.fn)) {
 			return loan{}
 		}
 		fact := typecheck.Target.OwnershipSummaries[s.fn]

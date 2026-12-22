@@ -194,3 +194,39 @@ func Keep(x int) int{return x}
 		}
 	}
 }
+
+// Re-exporting a receiver and a generic body must not turn an omitted
+// declaration into a checked method or function.
+func TestTransitiveOmittedContracts(t *testing.T) {
+	dir := setup(t)
+	run, must := archiveCommands(t, dir)
+	tool := testenv.GoToolPath(t)
+	write(t, dir, "leaf.go", methodImport+`
+func Size(x int)int{return int(unsafe.Sizeof(x))}
+`)
+	write(t, dir, "roots", "ownershiproots .Read Sum @Size\n")
+	write(t, dir, "bridge.go", `package bridge
+import "leaf"
+func Get()leaf.N{return 3}
+func Size[T ~int](x T)int{return leaf.Size(int(x))}
+func Sum[T ~int](x T)int{return int(x)+leaf.Sum()}`)
+	write(t, dir, "leaf.cfg", "packagefile leaf=leaf.a\n")
+	write(t, dir, "bridge.cfg", "packagefile bridge=bridge.a\npackagefile leaf=leaf.a\n")
+	args := func(pkg, cfg string) []string {
+		return []string{"tool", "compile", "-complete", "-ownership", "-pack", "-p", pkg, "-importcfg", cfg, "-o", pkg + ".a", pkg + ".go"}
+	}
+	must(tool, args("leaf", "roots")...)
+	must(tool, args("bridge", "leaf.cfg")...)
+	const src = `package user
+import "bridge"
+func Call()int{return `
+	write(t, dir, "user.go", src+"bridge.Get().Read()+bridge.Sum(0)}")
+	must(tool, args("user", "bridge.cfg")...)
+	for _, call := range []string{"bridge.Get().Sum()", "bridge.Size(1)"} {
+		write(t, dir, "user.go", src+call+"}")
+		out, err := run(tool, args("user", "bridge.cfg")...)
+		if err == nil || !strings.Contains(out, "ownership:") || strings.Contains(out, "internal compiler error") {
+			t.Errorf("%s: expected ownership rejection, got %v %s", call, err, out)
+		}
+	}
+}

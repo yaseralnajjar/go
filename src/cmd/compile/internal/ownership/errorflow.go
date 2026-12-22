@@ -24,7 +24,11 @@ func errorFunctions(pkg *ir.Package) map[*ir.Func]bool {
 		}
 	}
 	for _, fn := range pkg.Funcs {
-		if !concreteDeclaration(fn) || fn.Type().Recv() != nil && !supportedMethod(fn) || fn.Sym().Linkname != "" || fn.Pragma&^ir.Noinline != 0 || !errorCallSignature(fn.Type()) {
+		if !concreteDeclaration(fn) && !errorShape(fn) {
+			continue
+		}
+		if fn.Type().Recv() != nil && !supportedMethod(fn) || fn.Sym().Linkname != "" ||
+			fn.Pragma&^ir.Noinline != 0 || !errorCallSignature(fn.Type()) {
 			continue
 		}
 		out := errorOutput(fn)
@@ -267,4 +271,12 @@ func discardError(fn *ir.Func, stmt ir.Node, changed map[*ir.Func]bool, locals m
 	}
 	as.SetTypecheck(0)
 	return typecheck.Stmt(as), call
+}
+
+// A direct shape has a body in every package emitting it. Infer the
+// same static error convention in each copy. A dictionary supplies
+// neither the error payload nor the identity of a checked callee.
+func errorShape(fn *ir.Func) bool {
+	return shapeFunction(fn.Type()) && fn.Dupok() && !fn.Wrapper() && fn.OClosure == nil &&
+		!fn.Nname.Addrtaken() && len(fn.Body) != 0 && errorCallSignature(fn.Type())
 }

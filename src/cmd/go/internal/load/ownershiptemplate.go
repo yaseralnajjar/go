@@ -7,8 +7,8 @@ package load
 import (
 	"go/ast"
 	"go/token"
-	"maps"
 	"slices"
+	"strings"
 )
 
 // A helper in another package can call a method on an argument
@@ -20,8 +20,10 @@ type templateFunc struct {
 }
 
 type templateUses struct {
-	methods []string
-	forward []templateFunc
+	methods  []string
+	forward  []templateFunc
+	results  []templateFunc // named result types or alias targets
+	declares []string       // exported methods of a named type
 }
 
 type templateGraph map[templateFunc]templateUses
@@ -31,6 +33,7 @@ type templateGraph map[templateFunc]templateUses
 // a forwarded argument. The compiler still has to check the exact call.
 func (g templateGraph) record(p *Package, f *ast.File, imports map[string]*Package, dots []*Package) {
 	for _, d := range f.Decls {
+		g.recordResults(p, d, imports, dots)
 		fn, ok := d.(*ast.FuncDecl)
 		if !ok || fn.Recv != nil && !fn.Name.IsExported() || fn.Body == nil || fn.Type.TypeParams != nil {
 			continue
@@ -127,10 +130,28 @@ func optionalReceiver(stmt ast.Stmt, param func(ast.Expr) bool) string {
 	return v.Name
 }
 
+// Keep selectors local to one importer. A method can be demanded by the
+// caller or by a template invoked with a caller-supplied receiver. Results
+// can expose additional receiver types and methods can call more templates,
+// so resolve both directions together. Each declaration is visited once.
 func (g templateGraph) retainMethods(caller *Package, calls []templateFunc, uses map[*Package]map[string]bool) {
 	work := slices.Clone(calls)
 	seen := make(map[templateFunc]bool)
-	methods := make(map[string]bool)
+	selected := make(map[string]bool)
+	for _, f := range calls {
+		if strings.HasPrefix(f.name, ".") {
+			selected[f.name] = true
+		}
+	}
+	// A result type might be reached before a template selects one of
+	// its methods. Hold such candidates until the selector is known.
+	waiting := make(map[string][]*Package)
+	retain := func(p *Package, name string) {
+		if uses[p] != nil {
+			uses[p][name] = true
+			work = append(work, templateFunc{p, name})
+		}
+	}
 	for len(work) > 0 {
 		f := work[0]
 		work = work[1:]
@@ -139,25 +160,26 @@ func (g templateGraph) retainMethods(caller *Package, calls []templateFunc, uses
 		}
 		seen[f] = true
 		u := g[f]
-		for _, name := range u.methods {
-			if methods[name] {
-				continue
-			}
-			methods[name] = true
-			// A chosen method can forward a second interface into
-			// another package, as in Copy, WriteTo and WriteString.
-			for _, dep := range caller.Internal.Imports {
-				key := templateFunc{dep, name}
-				if _, ok := g[key]; ok {
-					work = append(work, key)
-				}
+		work = append(work, u.forward...)
+		work = append(work, u.results...)
+		for _, name := range u.declares {
+			if selected[name] {
+				retain(f.pkg, name)
+			} else {
+				waiting[name] = append(waiting[name], f.pkg)
 			}
 		}
-		work = append(work, u.forward...)
-	}
-	for _, dep := range caller.Internal.Imports {
-		if uses[dep] != nil {
-			maps.Copy(uses[dep], methods)
+		for _, name := range u.methods {
+			if selected[name] {
+				continue
+			}
+			selected[name] = true
+			for _, dep := range caller.Internal.Imports {
+				retain(dep, name)
+			}
+			for _, dep := range waiting[name] {
+				retain(dep, name)
+			}
 		}
 	}
 }

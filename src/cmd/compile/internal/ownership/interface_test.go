@@ -276,18 +276,12 @@ func main(){if left.Score()==80 && right.Score()==10 && host.F(false)==2 && host
 	write(t, dir, "main.go", `package main
 import "example.org/check/host"
 type Local int
-func(Local)Value()int{return 2}
+func(Local)Value()int{return 9}
 type I interface{Value()int}
 func pick(b bool)int{var x I=Local(0);if b{x=host.Fetch()};return x.Value()}
-func main(){_=pick(true)}
+func main(){println(pick(true),pick(false))}
 `)
-	if out, err := build(t, dir); err != nil {
-		t.Fatalf("ordinary indirect import: %v %s", err, out)
-	}
-	if out, err := build(t, dir, "-ownership"); err == nil || !strings.Contains(out, "direct checked value or pointer receiver") {
-		t.Fatalf("indirect method: %v %s", err, out)
-	}
-
+	checkProfiles(t, dir, "2 9\n")
 }
 
 func TestInterfaceBorrow(t *testing.T) {
