@@ -5,6 +5,8 @@
 package ownership_test
 
 import (
+	"fmt"
+	"io"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -636,6 +638,58 @@ func main(){run("`+strings.Repeat("a", 131073)+`")}`)
 				}
 				checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), "1 2 write -2 -1", 131073, 131071)
 			}
+		})
+	}
+}
+
+// Run three iterations normally and two before unwinding. Each takes
+// one allocation for b. A live mutable source or a subrange needs a
+// second allocation for the snapshot.
+func TestLocalSnapshotTransfer(t *testing.T) {
+	const buf = `b:=make([]byte,len(input));copy(b,input);`
+	const snapshot = `text:=string(b);if text!=input{return 0}`
+	for _, tc := range []struct {
+		name, body  string
+		total, peak uint64
+	}{
+		{"local", buf + snapshot, 5, 1},
+		{"record", buf + `r:=Row{string(b)};if r.Text!=input{return 0}`, 5, 1},
+		{"branch", `if fail{` + buf + snapshot + `}`, 2, 1},
+		{"join", buf + `if fail{text:=string(b);b[0]='x';if text!=input{return 0}}else{b[0]='y'}`, 7, 2},
+		{"write", buf + `text:=string(b);b[0]='x';if text!=input{return 0}`, 10, 2},
+		{"slice", buf + `text:=string(b[1:]);if text!=input[1:]{return 0}`, 10, 2},
+		{"short", buf + `b=b[:len(b)-1];text:=string(b);if text!=input[:len(input)-1]{return 0}`, 10, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+type Row struct{Text string}
+func run(input string,fail bool)int{
+ if len(input)==0{return 0}
+ for i:=range 3{
+  `+tc.body+`
+  if fail&&i==1{panic(i)}
+ }
+ return 1
+}
+func checked(s string,fail bool)(r int){
+ defer func(){if recover()!=nil{r= -1}}()
+ return run(s,fail)
+}
+func main(){
+ s:="`+strings.Repeat("a", 8193)+`"
+ if checked(s,false)==1&&checked(s,true)== -1{println("ok")}
+}`)
+			checkLedgerProfiles(t, dir, func(r io.Reader) error {
+				stats, err := readLedger(r, "ok\n", func(generation, uint64) {})
+				if err != nil {
+					return err
+				}
+				if stats.acquired != tc.total || stats.released != stats.acquired || stats.peakObjects != tc.peak {
+					return fmt.Errorf("got %+v, want %d acquisitions and peak %d", stats, tc.total, tc.peak)
+				}
+				return nil
+			})
 		})
 	}
 }
