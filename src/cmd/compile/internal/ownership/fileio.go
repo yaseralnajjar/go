@@ -227,7 +227,7 @@ func fileOperation(fn *ir.Func, table string) (string, ir.OwnershipSummary) {
 // Only the explicitly typed buffer, path and stat arguments can
 // reference memory. All endpoint control arguments are plain integers.
 func validDescriptorSignature(op *objabi.OwnershipFD, sig *types.Type) bool {
-	if sig.NumParams() != op.Params || sig.NumResults() == 0 || sig.Result(sig.NumResults()-1).Type != types.ErrorType {
+	if sig.NumParams() != len(op.Params) || sig.NumResults() == 0 || sig.Result(sig.NumResults()-1).Type != types.ErrorType {
 		return false
 	}
 	integer := types.Types[types.TINT]
@@ -240,6 +240,10 @@ func validDescriptorSignature(op *objabi.OwnershipFD, sig *types.Type) bool {
 		if sig.NumResults() != 2 || sig.Result(0).Type != integer {
 			return false
 		}
+	case objabi.FDInt64:
+		if sig.NumResults() != 2 || sig.Result(0).Type != types.Types[types.TINT64] {
+			return false
+		}
 	case objabi.FDPair:
 		if sig.NumResults() != 2 || !types.IdenticalStrict(sig.Result(0).Type, types.NewArray(integer, 2)) {
 			return false
@@ -248,58 +252,37 @@ func validDescriptorSignature(op *objabi.OwnershipFD, sig *types.Type) bool {
 		return false
 	}
 	for i, p := range sig.Params() {
-		want := integer
-		switch op.Name {
-		case "bindInet4", "connectInet4", "bindInet6", "connectInet6":
-			if i == 1 {
-				if !socketAddress(p.Type, op.Name == "bindInet6" || op.Name == "connectInet6") {
-					return false
-				}
-				continue
-			}
-		case "Openat":
-			if i == 1 {
-				want = types.Types[types.TSTRING]
-			} else if i == 3 {
-				want = types.Types[types.TUINT32]
-			}
-		case "EpollCtl", "EpollWait":
-			if op.Name == "EpollCtl" && i == 3 || op.Name == "EpollWait" && i == 1 {
-				if !epollBuffer(p.Type, op.Name == "EpollWait") {
-					return false
-				}
-				continue
-			}
-		case "Select":
-			if i != 0 {
-				if !descriptorRecord(p.Type, i < 4) {
-					return false
-				}
-				continue
-			}
-		case "SetsockoptTimeval":
-			if i == 3 {
-				if !descriptorRecord(p.Type, false) {
-					return false
-				}
-				continue
-			}
-		case "Fstat":
-			if i == 1 {
-				continue // checked against the kernel layout above
-			}
-		case "Read", "Write", "Pread", "Pwrite":
-			if i == 1 {
-				want = types.NewSlice(types.Types[types.TUINT8])
-			} else if i == 2 {
-				want = types.Types[types.TINT64]
-			}
-		}
-		if !types.IdenticalStrict(p.Type, want) {
+		if !validDescriptorParam(op.Params[i], p.Type) {
 			return false
 		}
 	}
 	return true
+}
+
+func validDescriptorParam(param objabi.OwnershipFDParam, t *types.Type) bool {
+	switch param {
+	case objabi.FDWord:
+		return t == types.Types[types.TINT]
+	case objabi.FDOffset:
+		return t == types.Types[types.TINT64]
+	case objabi.FDFlags:
+		return t == types.Types[types.TUINT32]
+	case objabi.FDPath:
+		return t == types.Types[types.TSTRING]
+	case objabi.FDPosition:
+		return types.IdenticalStrict(t, types.NewPtr(types.Types[types.TINT64]))
+	case objabi.FDDestination, objabi.FDSource:
+		return types.IdenticalStrict(t, types.NewSlice(types.Types[types.TUINT8]))
+	case objabi.FDStat:
+		return statPointer(t)
+	case objabi.FDInet4, objabi.FDInet6:
+		return socketAddress(t, param == objabi.FDInet6)
+	case objabi.FDEvent, objabi.FDEvents:
+		return epollBuffer(t, param == objabi.FDEvents)
+	case objabi.FDSet, objabi.FDDuration, objabi.FDTimeout:
+		return descriptorRecord(t, param == objabi.FDSet)
+	}
+	return false
 }
 
 // Linux/amd64 packs each event into twelve bytes. The eight-byte
@@ -465,16 +448,16 @@ func installFileOperation(fn *ir.Func, target string, e *effects, table string) 
 	// analysis uses the same borrow contract for the runtime call.
 	var subst []*types.Type
 	op := objabi.OwnershipFDWrapper(target)
-	for _, a := range args {
+	for i, a := range args {
 		if !a.Type().IsPtr() && !a.Type().IsSlice() {
 			continue
 		}
 		subst = append(subst, a.Type().Elem())
-		if op == nil || op.Borrow == objabi.FDNoBorrow {
+		if op == nil || i >= len(op.Params) || op.Params[i].Borrow() == objabi.FDNoBorrow {
 			reject(fn, "missing descriptor borrow contract")
 			return
 		}
-		if op.Borrow == objabi.FDWritable {
+		if op.Params[i].Borrow() == objabi.FDWritable {
 			e.pass(a.(*ir.Name), nil)
 		}
 	}

@@ -113,8 +113,9 @@ func (ctxt *Link) ownershipFilePaths() ownershipPaths {
 			p.share(wrapper, "runtime.ownershipAlloc", "runtime.memmove")
 		}
 		p.add(wrapper, "runtime.ownershipWaitFile")
-		if op == "Write" {
-			p.add(wrapper, "runtime.rt_sigaction")
+		switch op {
+		case "Write", "Sendfile", "Splice", "Tee":
+			p.add(wrapper, "runtime.ownershipIgnorePipe")
 		}
 		p.add(wrapper, "runtime.ownershipSys"+op, "runtime.ownershipEndFile")
 		if op == "Open" {
@@ -122,6 +123,7 @@ func (ctxt *Link) ownershipFilePaths() ownershipPaths {
 		}
 		p.add(wrapper, "runtime.ownershipFileResult")
 	}
+	p.add("runtime.ownershipIgnorePipe", "runtime.rt_sigaction")
 	p.add("syscall.errnoText", "runtime.ownershipErrnoText")
 	p.add("runtime.ownershipErrnoText", "runtime.ownershipFileResult")
 	p.share("runtime.ownershipWaitFile", "runtime.ownershipPark")
@@ -170,6 +172,8 @@ func ownershipFileLeafAMD64(op string, code []byte) bool {
 		two        = one + "\x48\x89\xde"                   // MOVQ BX, SI
 		three      = two + "\x48\x89\xca"                   // MOVQ CX, DX
 		four       = "\x49\x89\xfa" + three                 // MOVQ DI, R10 before overwriting DI
+		five       = "\x49\x89\xf0" + four                  // MOVQ SI, R8
+		six        = "\x4d\x89\xc1" + five                  // MOVQ R8, R9
 		inet4      = two + "\xba\x10\x00\x00\x00"           // MOVL $16, DX
 		inet6      = two + "\xba\x1c\x00\x00\x00"           // MOVL $28, DX
 		buffer     = three + "\x48\x85\xd2\x48\x0f\x44\xf4" // TESTQ DX, DX; CMOVQEQ SP, SI
@@ -190,6 +194,26 @@ func ownershipFileLeafAMD64(op string, code []byte) bool {
 		args, number = positioned, 17
 	case "Pwrite":
 		args, number = positioned, 18
+	case "Seek":
+		args, number = three, 8
+	case "Sendfile":
+		args, number = four, 40
+	case "Fsync":
+		args, number = one, 74
+	case "Fdatasync":
+		args, number = one, 75
+	case "Ftruncate":
+		args, number = two, 77
+	case "Splice":
+		args, number = six, 275
+	case "Tee":
+		args, number = four, 276
+	case "SyncFileRange":
+		args, number = four, 277
+	case "Fallocate":
+		args, number = four, 285
+	case "Pipe2":
+		args, number = two, 293
 	case "EpollCreate1":
 		args, number = one, 291
 	case "EpollCtl":
@@ -197,7 +221,7 @@ func ownershipFileLeafAMD64(op string, code []byte) bool {
 	case "EpollWait":
 		args, number = positioned, 232
 	case "Select":
-		args, number = "\x49\x89\xf0"+four, 23 // MOVQ SI, R8
+		args, number = five, 23
 	case "SetsockoptTimeval":
 		args, number = "\x41\xb8\x10\x00\x00\x00"+four, 54 // MOVL $16, R8
 	case "Dup":
@@ -223,7 +247,7 @@ func ownershipFileLeafAMD64(op string, code []byte) bool {
 	case "SetsockoptInt":
 		args, number = "\x41\xb8\x04\x00\x00\x00"+four, 54 // MOVL $4, R8
 	case "GetsockoptInt":
-		args, number = "\x49\x89\xf0"+four, 55 // MOVQ SI, R8
+		args, number = five, 55
 	case "Open":
 		args, number = "\x41\x89\xfa"+three, 257 // MOVL DI, R10
 	case "Dup3":

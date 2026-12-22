@@ -89,8 +89,8 @@ func ownershipReadFD(fd int, p []byte, table string) (int, string, string) {
 var ownershipPipeReady uint8
 
 //go:nosplit
-func ownershipWriteFD(fd int, p []byte, table string) (int, string, string) {
-	ownershipWaitFile()
+//go:noinline
+func ownershipIgnorePipe() {
 	if atomic.Load8(&ownershipPipeReady) == 0 {
 		sa := sigactiont{sa_handler: _SIG_IGN}
 		if rt_sigaction(_SIGPIPE, &sa, nil, unsafe.Sizeof(sa.sa_mask)) != 0 {
@@ -98,6 +98,12 @@ func ownershipWriteFD(fd int, p []byte, table string) (int, string, string) {
 		}
 		atomic.Store8(&ownershipPipeReady, 1)
 	}
+}
+
+//go:nosplit
+func ownershipWriteFD(fd int, p []byte, table string) (int, string, string) {
+	ownershipWaitFile()
+	ownershipIgnorePipe()
 	n := ownershipSysWrite(fd, p)
 	ownershipEndFile()
 	return ownershipFileResult(n, len(p), table)
@@ -120,7 +126,10 @@ func ownershipErrnoText(n int, table string) string {
 //go:noinline
 func ownershipFileResult(n, limit int, table string) (int, string, string) {
 	if n >= 0 {
-		if n > limit {
+		// Transfer counts use the Linux size_t convention even when the
+		// calling Go code supplied a negative int. Validate the returned
+		// count without changing the value passed to the kernel.
+		if uint(n) > uint(limit) {
 			ownershipFatal()
 		}
 		return n, "", ""

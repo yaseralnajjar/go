@@ -11,6 +11,7 @@ import (
 	"cmd/compile/internal/types"
 	"cmd/internal/objabi"
 	"cmd/internal/src"
+	"slices"
 	"strings"
 )
 
@@ -410,7 +411,11 @@ func (e *escape) tagHole(ks []hole, fn *ir.Name, param *types.Field) hole {
 			return e.discardHole()
 		}
 		if fd := objabi.OwnershipFDWrapper(fn.Sym().Name); fd != nil {
-			switch fd.Borrow {
+			i := slices.Index(fn.Type().Params(), param)
+			if i < 0 || i >= len(fd.Params) {
+				return e.heapHole()
+			}
+			switch fd.Params[i].Borrow() {
 			case objabi.FDReadOnly:
 				return e.discardHole()
 			case objabi.FDWritable:

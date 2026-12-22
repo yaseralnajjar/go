@@ -550,7 +550,7 @@ func (ctxt *Link) checkOwnershipText() {
 			if target == fileState && (!isText || s != endFile && (!handoff || s != schedule && s != collectFiles)) {
 				Exitf("ownership: private file scheduler state in %s", ldr.SymName(s))
 			}
-			if target == pipeReady && (!isText || ldr.SymName(s) != "runtime.ownershipWriteFD") {
+			if target == pipeReady && (!isText || ldr.SymName(s) != "runtime.ownershipIgnorePipe") {
 				Exitf("ownership: %s references private file state", ldr.SymName(s))
 			}
 			// Only the two entries without a scheduler can select ordinary
@@ -1263,7 +1263,7 @@ func (ctxt *Link) ownershipTextOK(s loader.Sym) bool {
 	case "runtime.ownershipClock", "runtime.ownershipClockSleep":
 		relocs := ldr.Relocs(s)
 		return ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal && relocs.Count() == 0
-	case "runtime.ownershipWaitFile", "runtime.ownershipEndFile", "runtime.ownershipFileResult", "runtime.ownershipErrnoText":
+	case "runtime.ownershipWaitFile", "runtime.ownershipEndFile", "runtime.ownershipFileResult", "runtime.ownershipErrnoText", "runtime.ownershipIgnorePipe":
 		return !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
 	case "runtime.memclrNoHeapPointers":
 		// The stock amd64 leaf reads only the CPU feature table.

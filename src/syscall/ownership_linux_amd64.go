@@ -236,3 +236,70 @@ func bindInet6(fd int, addr *RawSockaddrInet6) error
 
 //go:noescape
 func connectInet6(fd int, addr *RawSockaddrInet6) error
+
+// Pipe creates a pipe and stores the read and write descriptors in p.
+func Pipe(p []int) error { return Pipe2(p, 0) }
+
+// Pipe2 is like Pipe with additional descriptor flags. As with the
+// ordinary Linux wrapper, a failure leaves both elements untouched.
+func Pipe2(p []int, flags int) error {
+	if len(p) != 2 {
+		return EINVAL
+	}
+	pair, err := pipePair(flags)
+	if err == nil {
+		p[0] = pair[0]
+		p[1] = pair[1]
+	}
+	return err
+}
+
+//go:noescape
+func pipePair(flags int) ([2]int, error)
+
+// Seek sets the file offset and returns its new value.
+//
+//go:noescape
+func Seek(fd int, offset int64, whence int) (off int64, err error)
+
+// Ftruncate changes the length of the file.
+//
+//go:noescape
+func Ftruncate(fd int, length int64) error
+
+// Fallocate manipulates the allocation of space within a file.
+//
+//go:noescape
+func Fallocate(fd int, mode uint32, off, length int64) error
+
+// Fsync synchronizes file data and metadata.
+//
+//go:noescape
+func Fsync(fd int) error
+
+// Fdatasync synchronizes file data and the metadata needed to read it.
+//
+//go:noescape
+func Fdatasync(fd int) error
+
+// SyncFileRange controls writeback for a range of the file.
+//
+//go:noescape
+func SyncFileRange(fd int, off, n int64, flags int) error
+
+// Sendfile transfers data from infd to outfd. A non-nil offset replaces
+// the input descriptor position and is updated by the kernel.
+//
+//go:noescape
+func Sendfile(outfd, infd int, offset *int64, count int) (written int, err error)
+
+// Splice transfers data between descriptors, at least one of which must
+// be a pipe. A pipe has no file offset and requires a nil offset pointer.
+//
+//go:noescape
+func Splice(rfd int, roff *int64, wfd int, woff *int64, length, flags int) (n int64, err error)
+
+// Tee copies data between pipes without consuming it from rfd.
+//
+//go:noescape
+func Tee(rfd, wfd, length, flags int) (n int64, err error)

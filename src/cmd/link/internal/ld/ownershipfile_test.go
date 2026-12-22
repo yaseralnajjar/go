@@ -21,7 +21,7 @@ func TestOwnershipDescriptorABI(t *testing.T) {
 	testenv.MustHaveGoBuild(t)
 	root := testenv.GOROOT(t)
 	leaves := make(map[string][]byte)
-	for _, file := range []string{"ownership_file_linux_amd64.s", "ownership_socket_linux_amd64.s"} {
+	for _, file := range []string{"ownership_file_linux_amd64.s", "ownership_socket_linux_amd64.s", "ownership_transfer_linux_amd64.s"} {
 		path := filepath.Join(t.TempDir(), "descriptor.o")
 		cmd := testenv.Command(t, testenv.GoToolPath(t), "tool", "asm", "-p", "runtime", "-I", filepath.Join(root, "pkg", "include"), "-o", path, filepath.Join(root, "src", "runtime", file))
 		cmd.Env = append(os.Environ(), "GOOS=linux", "GOARCH=amd64", "GOAMD64=v1")

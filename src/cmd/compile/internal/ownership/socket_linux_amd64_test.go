@@ -108,7 +108,7 @@ func TestSocketContract(t *testing.T) {
 		{"long address", "runtime", "ownership_socket_linux_amd64.s", "$28, DX // sizeof(sockaddr_in6)\n\tMOVL $42", "$32, DX\n\tMOVL $42", "runtime.ownershipSysConnectInet6"},
 		{"address layout", "syscall", "ztypes_linux_amd64.go", "Zero   [8]uint8", "Zero   [7]uint8", "invalid file buffer or result type"},
 		{"timeout size", "runtime", "ownership_socket_linux_amd64.s", "$16, R8 // sizeof(timeval)", "$32, R8", "runtime.ownershipSysSetsockoptTimeval"},
-		{"pair", "syscall", "ownership_linux_amd64.go", "([2]int, error)", "([2]uint, error)", "invalid file buffer or result type"},
+		{"pair", "syscall", "ownership_linux_amd64.go", "func Socketpair(domain, typ, proto int) ([2]int, error)", "func Socketpair(domain, typ, proto int) ([2]uint, error)", "invalid file buffer or result type"},
 		{"option", "syscall", "ownership_linux_amd64.go", "func GetsockoptInt(fd, level, opt int)", "func GetsockoptInt(fd, level, opt uint)", "invalid file operation declaration"},
 		{"wrong call", "runtime", "ownership_socket_linux_amd64.go", "n := ownershipSysShutdown(fd, how)", "n := ownershipSysListen(fd, how)", "unexpected file operation runtime.ownershipSysListen"},
 		{"missing resume", "runtime", "ownership_socket_linux_amd64.go", "ownershipSysListen(fd, backlog)\n\townershipEndFile()", "ownershipSysListen(fd, backlog)", "unexpected file operation runtime.ownershipFileResult"},

@@ -538,10 +538,20 @@ var ownershipDecls = [...]builtinDecl{
 	{"ownershipBindInet6FD", funcTag, 94},
 	{"ownershipConnectInet6FD", funcTag, 94},
 	{"ownershipDeadline", funcTag, 105},
+	{"ownershipPipe2FD", funcTag, 106},
+	{"ownershipSeekFD", funcTag, 107},
+	{"ownershipFtruncateFD", funcTag, 108},
+	{"ownershipFallocateFD", funcTag, 109},
+	{"ownershipFsyncFD", funcTag, 65},
+	{"ownershipFdatasyncFD", funcTag, 65},
+	{"ownershipSyncFileRangeFD", funcTag, 110},
+	{"ownershipSendfileFD", funcTag, 111},
+	{"ownershipSpliceFD", funcTag, 112},
+	{"ownershipTeeFD", funcTag, 113},
 }
 
 func ownershipTypes() []*types.Type {
-	var typs [106]*types.Type
+	var typs [114]*types.Type
 	typs[0] = types.Types[types.TUINTPTR]
 	typs[1] = types.Types[types.TANY]
 	typs[2] = types.NewPtr(typs[1])
@@ -648,6 +658,14 @@ func ownershipTypes() []*types.Type {
 	typs[103] = newSig(params(typs[36], typs[56], typs[36], typs[9]), params(typs[36], typs[9], typs[9]))
 	typs[104] = newSig(params(typs[36], typs[2], typs[2], typs[2], typs[2], typs[9]), params(typs[36], typs[9], typs[9]))
 	typs[105] = newSig(params(typs[66]), params(typs[5]))
+	typs[106] = newSig(params(typs[36], typs[9]), params(typs[99], typs[9], typs[9]))
+	typs[107] = newSig(params(typs[36], typs[66], typs[36], typs[9]), params(typs[66], typs[9], typs[9]))
+	typs[108] = newSig(params(typs[36], typs[66], typs[9]), params(typs[9], typs[9]))
+	typs[109] = newSig(params(typs[36], typs[63], typs[66], typs[66], typs[9]), params(typs[9], typs[9]))
+	typs[110] = newSig(params(typs[36], typs[66], typs[66], typs[36], typs[9]), params(typs[9], typs[9]))
+	typs[111] = newSig(params(typs[36], typs[36], typs[2], typs[36], typs[9]), params(typs[36], typs[9], typs[9]))
+	typs[112] = newSig(params(typs[36], typs[2], typs[36], typs[2], typs[36], typs[36], typs[9]), params(typs[66], typs[9], typs[9]))
+	typs[113] = newSig(params(typs[36], typs[36], typs[36], typs[36], typs[9]), params(typs[66], typs[9], typs[9]))
 	return typs[:]
 }
 
