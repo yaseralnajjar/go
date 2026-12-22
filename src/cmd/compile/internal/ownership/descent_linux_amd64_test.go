@@ -406,6 +406,14 @@ func TestJSONCheck(t *testing.T) {
 		`{"a":[1,]}`, `{"a":[1}}`, `{"":true,"b":null]`, `"\\u"`, `"\u123"`, `"\u12g4"`,
 		"\ufeff{}", "\v[]", "[]\x00",
 	}
+	// Exercise each byte position after a word of ordinary text.
+	// The scalar scan must restart before the first special byte.
+	for i := range 8 {
+		prefix := `"` + strings.Repeat("a", 8+i)
+		for _, suffix := range []string{`"`, `\u1234"`, `\"abc"`, `\q"`, "\x1faaaaaaa\"", "\xffaaaaaaa\"", `"extra"`} {
+			cases = append(cases, prefix+suffix)
+		}
+	}
 	for _, program := range []string{"jsoncheck", "jsonvalid"} {
 		t.Run(program, func(t *testing.T) {
 			checkJSON(t, streamProgram(t, program), nil, cases, func(input string) string {

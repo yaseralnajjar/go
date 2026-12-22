@@ -7,6 +7,8 @@
 // Package json checks the syntax of JSON as defined in RFC 7159.
 package json
 
+import "encoding/binary"
+
 // Match the nesting limit of the ordinary scanner.
 const maxNestingDepth = 10000
 
@@ -138,9 +140,28 @@ func quoted(p []byte) int {
 	if len(p) == 0 || p[0] != '"' {
 		return 0
 	}
+	size := len(p)
+	p = p[1:]
+	// Skip whole words until a byte might be a control character,
+	// a quote or a backslash. Subtraction sets the high bit of the
+	// first byte below the threshold. A borrow can affect later
+	// bytes, so check the entire matching word in the scalar loop.
+	const ones = 0x0101010101010101
+	for len(p) >= 8 {
+		w := binary.LittleEndian.Uint64(p)
+		q := w ^ ('"' * ones)
+		b := w ^ ('\\' * ones)
+		controls := (w - ' '*ones) &^ w
+		quotes := (q - ones) &^ q
+		slashes := (b - ones) &^ b
+		if (controls|quotes|slashes)&(ones<<7) != 0 {
+			break
+		}
+		p = p[8:]
+	}
 	escape := false
 	hex := 0
-	for i, c := range p[1:] {
+	for i, c := range p {
 		switch {
 		case hex != 0:
 			if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F') {
@@ -157,7 +178,7 @@ func quoted(p []byte) int {
 				return 0
 			}
 		case c == '"':
-			return i + 2
+			return size - len(p) + i + 1
 		case c == '\\':
 			escape = true
 		case c < ' ':
