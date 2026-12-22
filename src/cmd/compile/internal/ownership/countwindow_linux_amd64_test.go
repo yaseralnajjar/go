@@ -426,3 +426,29 @@ func TestStaleCountBound(t *testing.T) {
 	checkStaleEffect(t, decl+"len(p),nil}", decl+"-1,nil}",
 		"p:=make([]byte,2);n,_:=leaf.Size(p);if len(p[:n])==2", "runtime.panicBounds")
 }
+
+func TestByteSpan(t *testing.T) {
+	dir := setup(t)
+	src, err := os.ReadFile("testdata/bytespan/main.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, dir, "main.go", string(src))
+	for _, flags := range [][]string{nil, {"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("%v: %v %s", flags, err, out)
+		}
+		for _, tc := range []struct{ input, want string }{
+			{"", "empty\n"},
+			{"\xff", "1 255 255\n"},
+			{"\x00\xff", "2 0 255\n"},
+			{"a" + strings.Repeat("b", 65535) + "c", "65537 97 99\n"},
+		} {
+			cmd := testenv.Command(t, filepath.Join(dir, "app"))
+			cmd.Stdin = strings.NewReader(tc.input)
+			if out, err := cmd.CombinedOutput(); err != nil || string(out) != tc.want {
+				t.Fatalf("%v, %d bytes: %v, got %q, want %q", flags, len(tc.input), err, out, tc.want)
+			}
+		}
+	}
+}

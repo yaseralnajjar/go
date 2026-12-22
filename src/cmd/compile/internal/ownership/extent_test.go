@@ -226,9 +226,13 @@ func FuzzIndexConditions(f *testing.F) {
 				for r, high := range endpoints {
 					lo, hi := []int64{a, b, 0}[l], []int64{a, b, size}[r]
 					slice := ir.NewSliceExpr(pos, ir.OSLICE, header, low, high, nil)
-					c.viewExtent(slice)
-					if slice.Bounded() && (lo < 0 || lo > hi || hi > size) {
-						t.Fatalf("%v is %t, marked %v bounded with [%d:%d] and length %d", cond, truth, slice, lo, hi, size)
+					e := c.viewExtent(slice)
+					if lo < 0 || lo > hi || hi > size {
+						if slice.Bounded() {
+							t.Fatalf("%v is %t, marked %v bounded with [%d:%d] and length %d", cond, truth, slice, lo, hi, size)
+						}
+					} else if e.length > hi-lo || e.capacity > size-lo || e.length > e.capacity {
+						t.Fatalf("%v is %t, [%d:%d] of cap %d inferred %+v", cond, truth, lo, hi, size, e)
 					}
 				}
 			}

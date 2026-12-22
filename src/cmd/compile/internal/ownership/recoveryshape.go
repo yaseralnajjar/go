@@ -18,23 +18,29 @@ func recoveryShape(fn *ir.Func) bool {
 	return shapeBody(fn) && !fn.Nname.Addrtaken() && fn.Type().Param(0).Nname != nil
 }
 
-// Only the checked callers of a shape know whether it has a failure
-// result. A lifted handler also has a frame-specific signature. Neither
-// entry may coalesce with the same instantiation in another package.
+// Failure results, lifted handlers and proven argument requirements
+// depend on the callers in this package. Such entries must not coalesce
+// with the same instantiation in another package.
 // Bind the verified names after analysis, so checking still sees each
 // original declaration and its dependencies.
-func (signals unwindPlan) bindRecoveryShapes(funcs []*ir.Func, handlers recoverySites) {
-	for i, fn := range funcs {
+func (signals unwindPlan) bindPrivateShapes(pkg *ir.Package, handlers recoverySites) {
+	for i, fn := range pkg.Funcs {
 		parent := fn.ClosureParent
 		handler := handlers.entries[fn] && parent != nil && parent.Type().HasShape()
-		if !handler && (signals[fn] == nil || !fn.Type().HasShape()) {
+		var name string
+		switch {
+		case handler || fn.Type().HasShape() && signals[fn] != nil:
+			name = ".ownershipUnwind"
+		case fn.Type().HasShape() && pkg.OwnershipSummaries[fn].MinLength != 0:
+			name = ".ownershipPrefix"
+		default:
 			continue
 		}
 		if fn.LSym != nil || fn.Sym().Linkname != "" || fn.Nname.Addrtaken() || !fn.Dupok() {
-			reject(fn, "generic recovery requires a private checked entry")
+			reject(fn, "generic contract requires a private checked entry")
 			continue
 		}
-		sym := types.LocalPkg.LookupNum(".ownershipUnwind", i)
+		sym := types.LocalPkg.LookupNum(name, i)
 		sym.SetFunc(true)
 		fn.Nname.SetSym(sym)
 		fn.SetDupok(false)

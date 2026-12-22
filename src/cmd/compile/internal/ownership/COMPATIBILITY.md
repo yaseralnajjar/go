@@ -55,6 +55,8 @@ Two [nested borrow examples](testdata/compat/measure.py) select an array element
 
 The [string table examples](testdata/compat/measure.py) join a sparse package slice with strings.Join and search a fixed array with strings.EqualFold. The search includes the final sigma and Kelvin sign.
 
+The [bytespan command](testdata/bytespan/main.go) uses `slices.Min` and `slices.Max` on each nonempty block read from standard input. The length requirement follows from the checked read count on the continuing path. The compiler keeps the original endpoint check unless it independently proves that the window fits. A potentially empty input requires a supported recovery path or a separate guard in the caller.
+
 The [slice selection examples](testdata/compat/measure.py) pass successive borrowers to slices.Reverse and use xxhash.Sum64 with a different slice length on each iteration.
 
 The generic recovery [examples](testdata/compat/measure.py) use cmp.Less in an owner factory and slices.Index before returning two scalar results. The caller handles an invalid input and a missing key. Both examples preserve local ownership across the library call.

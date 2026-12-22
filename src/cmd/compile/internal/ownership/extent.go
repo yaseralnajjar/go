@@ -90,6 +90,27 @@ func (c *checker) endpointBounds(n ir.Node, omitted int64) (int64, int64) {
 // even when the ordinary dynamic bounds check has to stay in place.
 // The upper limit for a two-index slice is cap, not len.
 func (c *checker) viewExtent(n *ir.SliceExpr) extent {
+	e := c.checkWindow(n)
+	if n.High == nil {
+		return e
+	}
+	// Success implies 0 <= low <= high <= cap. In particular a nonzero
+	// high endpoint must be positive, even for a signed read count. Use
+	// this only for the resulting header, never to elide the check.
+	high, _ := c.endpointBounds(n.High, -1)
+	if high <= 0 && c.knownNonzero(n.High) {
+		high = 1
+	}
+	if high > e.length {
+		if low, last := c.endpointBounds(n.Low, 0); low >= 0 && low <= last && last < high {
+			e.length = max(e.length, high-last)
+			e.capacity = max(e.capacity, e.length)
+		}
+	}
+	return e
+}
+
+func (c *checker) checkWindow(n *ir.SliceExpr) extent {
 	x, _ := n.X.(*ir.Name)
 	t := n.X.Type()
 	var e extent

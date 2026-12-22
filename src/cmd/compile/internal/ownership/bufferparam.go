@@ -5,9 +5,9 @@
 package ownership
 
 import (
-	"cmd/compile/internal/ir"
-	"go/constant"
 	"slices"
+
+	"cmd/compile/internal/ir"
 )
 
 // The interface plan has verified every caller, including forwarding
@@ -100,26 +100,7 @@ func removeEmptyPanic(fn *ir.Func, x *ir.Name) {
 	if returnsOnNil(fn, x) {
 		i++
 	}
-	if i >= len(fn.Body) {
-		return
-	}
-	guard, ok := fn.Body[i].(*ir.IfStmt)
-	if !ok || len(guard.Init()) != 0 || len(guard.Else) != 0 || len(guard.Body) != 1 {
-		return
-	}
-	b, ok := guard.Cond.(*ir.BinaryExpr)
-	if !ok || len(b.Init()) != 0 || !currentLength(b.X, x) {
-		return
-	}
-	if !(b.Op() == ir.OEQ && integerLiteral(b.Y, 0) || b.Op() == ir.OLT && integerLiteral(b.Y, 1)) {
-		return
-	}
-	fail, ok := guard.Body[0].(*ir.UnaryExpr)
-	if !ok || fail.Op() != ir.OPANIC || len(fail.Init()) != 0 {
-		return
-	}
-	msg, ok := fail.X.(*ir.ConvExpr)
-	if !ok || msg.Op() != ir.OCONVIFACE || len(msg.Init()) != 0 || !ir.IsConst(msg.X, constant.String) || len(msg.X.Init()) != 0 {
+	if i >= len(fn.Body) || panicPrefix(fn.Body[i], x) != 1 {
 		return
 	}
 	fn.Body = slices.Delete(fn.Body, i, i+1)

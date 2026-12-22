@@ -156,7 +156,7 @@ func (c *checker) value(v ir.Node) {
 			c.tables.checkColumn(n)
 		}
 		if n.Op() == ir.ODIV || n.Op() == ir.OMOD {
-			if c.nonzeroDivisor(n.Y) {
+			if c.knownNonzero(n.Y) {
 				n.SetBounded(true)
 			}
 		}

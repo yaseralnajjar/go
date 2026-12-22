@@ -5,6 +5,8 @@
 package ownership
 
 import (
+	"go/constant"
+
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/types"
@@ -37,12 +39,71 @@ func recordPrefix(pkg *ir.Package, fn *ir.Func) {
 	saveSummary(pkg, fn, fact)
 }
 
+// A receiver and a generic dictionary precede the explicit arguments.
+func prefixArgument(fn *ir.Func) int {
+	return fn.Type().NumRecvs() + firstDataParam(fn)
+}
+
+// panicPrefix recognizes exactly the inputs excluded by a pure leading
+// length check. A lower bound on the success edge alone is insufficient:
+// len(x) != k also excludes inputs longer than k.
+func panicPrefix(stmt ir.Node, x *ir.Name) int64 {
+	guard, ok := stmt.(*ir.IfStmt)
+	if !ok || len(guard.Init()) != 0 || len(guard.Else) != 0 || len(guard.Body) != 1 {
+		return 0
+	}
+	b, ok := guard.Cond.(*ir.BinaryExpr)
+	if !ok || len(b.Init()) != 0 || len(b.X.Init()) != 0 || len(b.Y.Init()) != 0 {
+		return 0
+	}
+	v, op, k := limitOperands(b)
+	if !currentLength(v, x) || !(op == ir.OLT || op == ir.OLE || op == ir.OEQ && k == 0) {
+		return 0
+	}
+	fail, ok := guard.Body[0].(*ir.UnaryExpr)
+	if !ok || fail.Op() != ir.OPANIC || len(fail.Init()) != 0 {
+		return 0
+	}
+	msg, ok := fail.X.(*ir.ConvExpr)
+	if !ok || msg.Op() != ir.OCONVIFACE || len(msg.Init()) != 0 || !ir.IsConst(msg.X, constant.String) || len(msg.X.Init()) != 0 {
+		return 0
+	}
+	_, _, n := lengthLimit(x, op, k)
+	return n
+}
+
+// In the final package every caller must prove the entry requirement.
+// Keep the original panic for recoverable calls and library boundaries,
+// where a short argument can have observable behavior.
+func recordPanicPrefix(pkg *ir.Package, fn *ir.Func) bool {
+	if len(fn.Body) < 2 || fn.Body[0].Op() != ir.OIF || !prefixSignature(fn) || !privateHelper(fn) {
+		return false
+	}
+	fact := pkg.OwnershipSummaries[fn]
+	if requiresContract(fact) || fact.Result != 0 || fact.Unwinds || fact.ErrorResult {
+		return false
+	}
+	x, ok := fn.Type().Param(firstDataParam(fn)).Nname.(*ir.Name)
+	if !ok || x.Class != ir.PPARAM || x.Curfn != fn || x.Addrtaken() {
+		return false
+	}
+	n := panicPrefix(fn.Body[0], x)
+	if n == 0 || n > maxOwnedBytes/x.Type().Elem().Size() || ir.Reassigned(x) {
+		return false
+	}
+	fact.MinLength = uint64(n)
+	saveSummary(pkg, fn, fact)
+	fn.Body = fn.Body[1:]
+	return true
+}
+
 // A decoder wrapper that forwards its sole slice unchanged needs the
 // same proof as its callee. Visit callees first so a chain of wrappers
 // gets the contract independently of source order. A conditional call
 // or a transformed argument needs a separate proof at the call site.
-func forwardPrefixes(pkg *ir.Package) {
-	if !hasContract(pkg) {
+func forwardPrefixes(pkg *ir.Package, local, protected map[*ir.Func]bool) {
+	closed := types.LocalPkg.Name == "main"
+	if !closed && !hasContract(pkg) {
 		return
 	}
 	ir.VisitFuncsBottomUp(pkg.Funcs, func(group []*ir.Func, recursive bool) {
@@ -51,14 +112,21 @@ func forwardPrefixes(pkg *ir.Package) {
 		}
 		for _, fn := range group {
 			sig := fn.Type()
-			if !concreteBody(fn) || sig.NumParams() != 1 || sig.NumResults() != 1 {
+			if !concreteBody(fn) && !(closed && local[fn] && recoveryShape(fn)) {
+				continue
+			}
+			if closed && local[fn] && !protected[fn] && recordPanicPrefix(pkg, fn) {
+				continue
+			}
+			first := firstDataParam(fn)
+			if sig.NumParams() != first+1 || sig.NumResults() != 1 {
 				continue
 			}
 			if ownerPrefixSignature(fn) {
 				recordOwnerPrefix(pkg, fn)
 				continue
 			}
-			if len(fn.Body) != 1 || !prefixCandidate(fn) {
+			if len(fn.Body) != 1 || !prefixSignature(fn) {
 				continue
 			}
 			ret, ok := fn.Body[0].(*ir.ReturnStmt)
@@ -73,8 +141,8 @@ func forwardPrefixes(pkg *ir.Package) {
 			if name == nil || name.Func == nil {
 				continue
 			}
-			i := name.Func.Type().NumRecvs()
-			if len(call.Args) != i+1 || call.Args[i] != sig.Param(0).Nname {
+			i := prefixArgument(name.Func)
+			if len(call.Args) != i+1 || call.Args[i] != sig.Param(first).Nname {
 				continue
 			}
 			if callee := pkg.OwnershipSummaries[name.Func]; callee.MinLength != 0 {
@@ -211,10 +279,16 @@ func prefixCandidate(fn *ir.Func) bool {
 			return false
 		}
 	}
-	if sig.IsVariadic() || sig.HasShape() || sig.NumParams() == 0 || !scalarResults(sig) {
+	return !sig.HasShape() && prefixSignature(fn)
+}
+
+func prefixSignature(fn *ir.Func) bool {
+	sig := fn.Type()
+	first := firstDataParam(fn)
+	if sig.IsVariadic() || sig.NumParams() <= first || !scalarResults(sig) {
 		return false
 	}
-	x := sig.Param(0)
+	x := sig.Param(first)
 	return borrowFormal(x) && view(x.Type) && scalar(x.Type.Elem())
 }
 
@@ -232,7 +306,7 @@ func (c *checker) prefixGuard() ir.Node {
 	if n == 0 {
 		return nil
 	}
-	p := fn.Type().Param(0).Nname.(*ir.Name)
+	p := fn.Type().Param(firstDataParam(fn)).Nname.(*ir.Name)
 	c.requireLength(p, int64(n))
 	return guardPrefix(fn.Body[0].Pos(), p, n)
 }
@@ -258,7 +332,7 @@ type contractProof struct {
 type contractCalls map[*ir.CallExpr]contractProof
 
 func (c *checker) checkPrefix(call *ir.CallExpr, fn *ir.Func, n uint64, deferred bool) {
-	i := fn.Type().NumRecvs()
+	i := prefixArgument(fn)
 	if deferred || len(call.Args) <= i || c.minimumLength(call.Args[i]) < int64(n) {
 		reject(call, "cannot prove required slice length for direct call")
 		return
@@ -313,7 +387,7 @@ func (p contractProof) matches(fn *ir.Func, fact ir.OwnershipSummary, args ir.No
 	if fact.Stride != 0 {
 		return fact.IntRange == nil && fact.MinLength == 0 && len(args) == 2 && p.argument == args[0] && p.source == args[1]
 	}
-	i := fn.Type().NumRecvs()
+	i := prefixArgument(fn)
 	if r := fact.IntRange; r != nil {
 		if r.Length < 0 || r.Length > len(args) || r.Length > 0 && p.text != args[r.Length-1] {
 			return false

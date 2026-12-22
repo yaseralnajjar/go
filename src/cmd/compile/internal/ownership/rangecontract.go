@@ -306,7 +306,7 @@ func (c *checker) provesRange(v ir.Node, r *ir.OwnershipRange) bool {
 }
 
 // Narrowing can turn a nonzero integer into zero.
-func (c *checker) nonzeroDivisor(v ir.Node) bool {
+func (c *checker) knownNonzero(v ir.Node) bool {
 	if conv, ok := v.(*ir.ConvExpr); ok && (conv.Op() == ir.OCONVNOP || conv.Op() == ir.OCONV) &&
 		conv.Type().IsInteger() && conv.X.Type().IsInteger() && conv.Type().Size() >= conv.X.Type().Size() {
 		v = conv.X

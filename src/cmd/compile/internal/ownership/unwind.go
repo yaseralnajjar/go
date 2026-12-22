@@ -222,10 +222,23 @@ func privateHelper(fn *ir.Func) bool {
 		(freshPointerType(t) || plainResults(t) || sliceSignal(fn) || errorSignal(fn))
 }
 
+// Choose entry requirements before propagating failures. An input
+// excluded by a verified precondition cannot raise a fault. Preserve
+// the original checks where a caller may observe a recovered panic.
+func planExits(pkg *ir.Package, handlers recoverySites, local map[*ir.Func]bool, recursive recursionPlan) (writerPlan, unwindPlan) {
+	var protected map[*ir.Func]bool
+	if len(handlers.entries) != 0 {
+		protected = protectedHelpers(pkg, handlers, local, recursive)
+	}
+	forwardPrefixes(pkg, local, protected)
+	writers := planWriters(pkg)
+	return writers, planUnwind(pkg, handlers, local, recursive, writers, protected)
+}
+
 // Propagate faults along unprotected return edges until no new frame
 // needs a signal. An unconditional recovery handler cuts those edges.
 // Each function joins the worklist at most once, even in a cycle.
-func planUnwind(pkg *ir.Package, handlers recoverySites, local map[*ir.Func]bool, recursive recursionPlan, writers writerPlan) unwindPlan {
+func planUnwind(pkg *ir.Package, handlers recoverySites, local map[*ir.Func]bool, recursive recursionPlan, writers writerPlan, implicit map[*ir.Func]bool) unwindPlan {
 	// Import the obligation even if the only reference takes the
 	// address of the function. verify must see every indirect use.
 	signals := make(unwindPlan)
@@ -246,10 +259,6 @@ func planUnwind(pkg *ir.Package, handlers recoverySites, local map[*ir.Func]bool
 	}
 	callers := make(map[*ir.Func][]edge)
 	called := make(map[*ir.Func]bool)
-	var implicit map[*ir.Func]bool
-	if len(handlers.entries) != 0 {
-		implicit = protectedHelpers(pkg, handlers, local, recursive)
-	}
 	var work []*ir.Func
 	mark := func(fn *ir.Func, at ir.Node) {
 		if signals[fn] == nil {

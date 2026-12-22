@@ -354,7 +354,6 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 		}
 	}
 	recordSliceResults(pkg, checked, handlers)
-	forwardPrefixes(pkg)
 	// Staging happens before local return summaries are available.
 	// Never treat a relay or a field borrow as a private allocation.
 	// The final audit below also requires a verified fresh result.
@@ -385,8 +384,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 	effects.indices = planIndices(pkg)
 	stable := stableAddresses(pkg, checked, functions)
 	recursive := recursiveEntries(checked)
-	writers := planWriters(pkg)
-	signals := planUnwind(pkg, handlers, functions, recursive, writers)
+	writers, signals := planExits(pkg, handlers, functions, recursive)
 	if base.Errors() != before {
 		return // lowering requires a complete plan
 	}
@@ -830,8 +828,8 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 	if base.Errors() == 0 && base.Flag.N == 0 && base.Flag.LowerL != 0 {
 		contracts.expandWords(pkg)
 	}
-	if base.Errors() == 0 && (len(handlers.entries) > 0 || len(signals) > 0) {
-		signals.bindRecoveryShapes(pkg.Funcs, handlers)
+	if base.Errors() == 0 {
+		signals.bindPrivateShapes(pkg, handlers)
 	}
 	return drops
 }

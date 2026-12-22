@@ -536,7 +536,7 @@ func (c *checker) nonnegativeShift(count ir.Node) bool {
 		return true
 	}
 	if sub, ok := count.(*ir.BinaryExpr); ok && sub.Op() == ir.OSUB && len(sub.Init()) == 0 && integerLiteral(sub.Y, 1) {
-		if x, ok := sub.X.(*ir.Name); ok && c.rangeBounds[x] != nil && c.nonzeroDivisor(x) {
+		if x, ok := sub.X.(*ir.Name); ok && c.rangeBounds[x] != nil && c.knownNonzero(x) {
 			return true
 		}
 	}
