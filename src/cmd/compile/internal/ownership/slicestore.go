@@ -223,7 +223,7 @@ func (c *checker) moveSlice(as *ir.AssignStmt, dst, src *ir.Name) ir.Node {
 	recordSliceStorage(call, to)
 	as.Y = call
 	c.live[dst] = depth
-	c.setExtent(dst, extent{})
+	c.setExtent(dst, c.moveLengths.extent(dst))
 	c.scopedLength(dst, c.extents[header].length)
 	return as
 }

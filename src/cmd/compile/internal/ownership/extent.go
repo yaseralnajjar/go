@@ -828,7 +828,7 @@ func (c *checker) loopLengths(loop ir.Node) {
 			if plan := c.joined[x]; plan != nil {
 				c.setExtent(x, plan.minimum)
 			} else if e := c.extents[x]; x.Class == ir.PPARAM || prefixTarget(n) == nil {
-				c.setExtent(x, extent{})
+				c.setExtent(x, c.moveLengths.extent(x))
 			} else if e.length > 0 {
 				e.length = 0
 				c.setExtent(x, e)

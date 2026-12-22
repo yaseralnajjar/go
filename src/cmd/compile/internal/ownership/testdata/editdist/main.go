@@ -31,20 +31,12 @@ func distance(a, b []byte) int {
 	if size < 1 || size > maxField+1 {
 		return -1
 	}
-	left := make([]int, size)
-	right := make([]int, size)
-	for j := range left {
-		left[j] = j
+	prev := make([]int, size)
+	cur := make([]int, size)
+	for j := range prev {
+		prev[j] = j
 	}
-	var prev, cur []int
 	for i, x := range a {
-		if i&1 == 0 {
-			prev = left
-			cur = right
-		} else {
-			prev = right
-			cur = left
-		}
 		cur[0] = i + 1
 		for j, y := range b {
 			d := 0
@@ -53,11 +45,9 @@ func distance(a, b []byte) int {
 			}
 			cur[j+1] = min(cur[j]+1, prev[j+1]+1, prev[j]+d)
 		}
+		prev, cur = cur, prev
 	}
-	if len(a)&1 == 0 {
-		return left[len(b)]
-	}
-	return right[len(b)]
+	return prev[len(b)]
 }
 
 func emit(a, b []byte) bool {

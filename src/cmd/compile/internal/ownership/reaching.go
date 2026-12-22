@@ -204,6 +204,7 @@ type valueGoal struct {
 	offset      *ir.Name // count measured on header[offset:]
 	success     *ir.Name // this path tested a local error for nil
 	descending  bool     // the cursor must not exceed endpoint
+	allocation  *ir.Name // exact count used at allocation
 	sizeAtLeast int64    // required minimum slice length or allocation count
 	minimum     int64    // lower endpoint or the operand required for a decrement
 	nonnegative bool
@@ -247,7 +248,7 @@ func (r *reachingValues) need(p *flowPoint, x *ir.Name, goal valueGoal) valueNee
 		if r.positions == nil {
 			r.positions = r.flow.indexPositions(r.entry)
 		}
-		p = r.positions.before(p, x, goal.header, goal.endpoint, goal.offset, goal.success)
+		p = r.positions.before(p, x, goal.header, goal.endpoint, goal.offset, goal.success, goal.allocation)
 	}
 	return valueNeed{p, x, goal}
 }
@@ -263,7 +264,10 @@ func (r *reachingValues) require(q valueNeed) *valueProof {
 }
 
 func (g valueGoal) invalidated(n ir.Node) bool {
-	return (g.endpoint != nil || g.offset != nil) && writesIndex(n, g.endpoint, g.offset)
+	// The same declaration can execute on a later loop iteration.
+	// An older allocation used an earlier value of that count.
+	return g.allocation != nil && writesIndex(n, g.allocation, nil) ||
+		(g.endpoint != nil || g.offset != nil) && writesIndex(n, g.endpoint, g.offset)
 }
 
 // Equality discharges the ordering requirement. The common value
@@ -379,6 +383,13 @@ func (g *valueGoal) source(n ir.Node, x *ir.Name, at *flowPoint) (*ir.Name, bool
 	}
 	if !writesIndex(n, x, nil) {
 		return x, true
+	}
+	if g.allocation != nil {
+		if m, ok := assignmentValue(n, x).(*ir.MakeExpr); ok {
+			return nil, m.Op() == ir.OMAKESLICE && m.Len == g.allocation
+		}
+		y := copiedName(n, x)
+		return y, y != nil
 	}
 	if g.sizeAtLeast > 0 {
 		return sizeSource(n, x, g.sizeAtLeast)

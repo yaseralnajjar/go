@@ -270,10 +270,14 @@ func (c *checker) adoptFixed(as *ir.AssignStmt, p *ir.Name, call *ir.CallExpr, d
 	if size, fixed := constantMake(sized); fixed {
 		c.setExtent(p, size)
 	} else if n != nil {
-		if src, extra := c.allocationLength(n); src != nil && !c.resliced[p] && !ir.Reassigned(p) {
+		invariant := c.moveLengths[p]
+		if src, extra := c.allocationLength(n); src != nil && (invariant != nil || !c.resliced[p] && !ir.Reassigned(p)) {
 			c.lengthOrder = append(c.lengthOrder, lengthPair{short: src, long: p, rate: 1, extra: extra})
 			initial.length = max(initial.length, extra)
 			initial.capacity = max(initial.capacity, extra)
+		}
+		if invariant != nil {
+			invariant.minimum = initial.length
 		}
 		c.setExtent(p, initial)
 	} else if fresh {

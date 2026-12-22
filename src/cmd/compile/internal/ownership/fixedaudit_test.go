@@ -1348,3 +1348,73 @@ func TestSliceGuardAudit(t *testing.T) {
 	saveSummary(typecheck.Target, fn, ir.OwnershipSummary{Result: ownedSliceResult})
 	accept(false)
 }
+
+// The move record can be valid even when the source has the wrong
+// length. Check both the recorded make and its actual operands.
+func TestMoveLengthAudit(t *testing.T) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	syms := types.NewPkg("move.length", "length")
+	typ := types.NewSlice(types.Types[types.TINT16])
+	sig := types.NewSignature(nil, nil, nil)
+	makeSlice := ir.NewFunc(pos, pos, ir.Pkgs.Runtime.Lookup("ownershipMakeSlice"), sig)
+	move := ir.NewFunc(pos, pos, ir.Pkgs.Runtime.Lookup("ownershipMoveSlice"), sig)
+	for _, mutation := range []string{"valid", "count", "operand", "record", "source", "reassign", "missing definition", "deferred"} {
+		t.Run(mutation, func(t *testing.T) {
+			pkg := ir.NewPackage(true)
+			pkg.OwnershipSliceMakes = make(map[*ir.CallExpr]*ir.MakeExpr)
+			fn := ir.NewFunc(pos, pos, syms.Lookup("f"), sig)
+			define := func(name string, val ir.Node) *ir.Name {
+				x := ir.NewNameAt(pos, syms.Lookup(name), val.Type())
+				x.Class, x.Curfn = ir.PAUTO, fn
+				fn.Dcl = append(fn.Dcl, x)
+				as := ir.NewAssignStmt(pos, x, val)
+				as.Def, x.Defn = true, as
+				fn.Body.Append(as)
+				return x
+			}
+			count := func(name string, value int64) *ir.Name {
+				n := ir.NewInt(pos, value)
+				n.SetType(types.Types[types.TINT])
+				return define(name, n)
+			}
+			n, k := count("n", 7), count("k", 3)
+			allocate := func(count *ir.Name) *ir.CallExpr {
+				m := ir.NewMakeExpr(pos, ir.OMAKESLICE, count, nil)
+				m.SetType(typ)
+				call := ir.NewCallExpr(pos, ir.OCALLFUNC, makeSlice.Nname, ir.Nodes{count, count, ir.NewUintptr(pos, 2)})
+				call.SetType(typ)
+				pkg.OwnershipSliceMakes[call] = m
+				return call
+			}
+			a := define("a", allocate(n))
+			call := allocate(n)
+			b := define("b", call)
+			short := define("short", allocate(k))
+			transfer := ir.NewCallExpr(pos, ir.OCALLFUNC, move.Nname, ir.Nodes{b, ir.NewInt(pos, 0), ir.NewInt(pos, 0), ir.NewUintptr(pos, 2)})
+			transfer.SetType(typ)
+			switch mutation {
+			case "count":
+				call.Args[0], call.Args[1] = k, k
+				pkg.OwnershipSliceMakes[call].Len = k
+			case "operand":
+				call.Args[0] = k
+			case "record":
+				delete(pkg.OwnershipSliceMakes, call)
+			case "source":
+				transfer.Args[0] = short
+			case "reassign":
+				fn.Body.Append(ir.NewAssignStmt(pos, n, k))
+			case "missing definition":
+				fn.Body = slices.Delete(fn.Body, 2, 3)
+			case "deferred":
+				transfer.GoDefer = true
+			}
+			fn.Body.Append(ir.NewAssignStmt(pos, a, transfer))
+			proof := moveLengths{a: {count: n}}
+			if got := proof.verify(pkg, fn); got != (mutation == "valid") {
+				t.Fatalf("verify = %v", got)
+			}
+		})
+	}
+}

@@ -462,6 +462,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 		c.ownerSlots = ownerSlots[fn]
 		c.resultSlices = resultSlices
 		c.frame = frameBindings(fn, stable, resultSlices)
+		c.moveLengths = c.inferMoveLengths()
 		for _, x := range fn.Dcl {
 			if x.Class == ir.PAUTO && x.Curfn == fn && bufferRecord(x.Type()) {
 				c.buffers.bind(x, c.frame)
@@ -593,6 +594,9 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 			}
 			c.localLife = c.planLocalLifetimes()
 			fn.Body = c.block(fn.Body)
+			if base.Errors() == 0 && !c.moveLengths.verify(pkg, fn) {
+				reject(fn, "cannot verify slice lengths after ownership transfer")
+			}
 			verifyAppendReturns(pkg, fn)
 			if len(guards) != 0 {
 				fn.Body = append(guards, fn.Body...)
@@ -886,6 +890,7 @@ type checker struct {
 	frame           frameDefs          // source definitions with independent, static drops
 	fixed           map[*ir.Name]int64 // immutable slice headers with a certified allocation size
 	readGuards      map[*ir.BinaryExpr]*ir.Name
+	moveLengths     moveLengths
 	extents         map[*ir.Name]extent
 	extentStack     []savedExtent // bounds valid only in the current block or expression
 	resliced        map[*ir.Name]bool
