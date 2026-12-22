@@ -377,7 +377,7 @@ func (c *checker) stableHeader(v ir.Node) *ir.Name {
 		}
 		return nil
 	}
-	if x.Curfn != c.fn || x.IsClosureVar() || !view(x.Type()) && !stringList(x.Type()) || ir.Reassigned(x) {
+	if x.Curfn != c.fn || x.IsClosureVar() || !view(x.Type()) && !stringList(x.Type()) || c.resliced[x] || ir.Reassigned(x) {
 		return nil
 	}
 	return x
@@ -742,9 +742,14 @@ func endOffset(n ir.Node, x *ir.Name) int64 {
 // A prefix can shorten the slice. Replacing its allocation can also
 // reduce capacity. Recognize both before and after rewriting a move.
 func shorterHeader(n ir.Node) *ir.Name {
-	if as, ok := n.(*ir.AssignStmt); ok && (sliceStoreSource(as) != nil || sliceMoveCall(as) != nil) {
+	if as, ok := n.(*ir.AssignStmt); ok && !as.Def {
 		x, _ := as.X.(*ir.Name)
-		return x
+		// Direct header replacements include borrowed and named slices
+		// even when no allocation record moves.
+		if _, direct := as.Y.(*ir.Name); direct && x != nil && x.Type() != nil && view(x.Type()) ||
+			sliceStoreSource(as) != nil || sliceMoveCall(as) != nil {
+			return x
+		}
 	}
 	return prefixTarget(n)
 }
@@ -771,7 +776,9 @@ func (c *checker) loopLengths(loop ir.Node) {
 	}
 	ir.Visit(loop, func(n ir.Node) {
 		if x := shorterHeader(n); x != nil {
-			if e := c.extents[x]; x.Class == ir.PPARAM || prefixTarget(n) == nil {
+			if plan := c.joined[x]; plan != nil {
+				c.setExtent(x, plan.minimum)
+			} else if e := c.extents[x]; x.Class == ir.PPARAM || prefixTarget(n) == nil {
 				c.setExtent(x, extent{})
 			} else if e.length > 0 {
 				e.length = 0

@@ -978,7 +978,7 @@ func TestFrameSelectionAudit(t *testing.T) {
 	pos := src.NoXPos
 	pkg := types.NewPkg("audit.selection", "selection")
 	typ := types.NewSlice(types.Types[types.TINT])
-	for _, name := range []string{"valid", "early left", "early right", "missing", "growth", "alias", "capture address", "stale length", "lost binding", "borrower escapes", "outlives"} {
+	for _, name := range []string{"valid", "early left", "early right", "missing", "growth", "alias", "capture address", "observed length", "live range", "lost binding", "borrower escapes", "outlives"} {
 		t.Run(name, func(t *testing.T) {
 			fn := ir.NewFunc(pos, pos, pkg.Lookup("host"), types.NewSignature(nil, nil, nil))
 			slot := func(name string) (*ir.Name, *ir.AssignStmt) {
@@ -1009,8 +1009,15 @@ func TestFrameSelectionAudit(t *testing.T) {
 				fn.Body[4] = ir.NewAssignStmt(pos, other, a)
 			case "capture address":
 				b.SetAddrtaken(true)
-			case "stale length":
-				fn.Body[4] = ir.NewUnaryExpr(pos, ir.OLEN, x)
+			case "observed length":
+				length := ir.NewUnaryExpr(pos, ir.OLEN, x)
+				length.SetType(types.Types[types.TINT])
+				fn.Body[4] = ir.NewAssignStmt(pos, ir.BlankNode, length)
+			case "live range":
+				v := ir.NewNameAt(pos, pkg.Lookup("v"), typ.Elem())
+				v.Class, v.Curfn = ir.PAUTO, fn
+				loop := ir.NewRangeStmt(pos, ir.BlankNode, v, x, ir.Nodes{second}, false)
+				fn.Body = ir.Nodes{left, right, decl, first, loop, use}
 			case "lost binding":
 				fn.Body[3] = ir.NewBlockStmt(pos, nil)
 			case "borrower escapes":
@@ -1022,7 +1029,7 @@ func TestFrameSelectionAudit(t *testing.T) {
 			// Reconstruct the origins independently of the release
 			// schedule, then check that both remain live at the read.
 			early := name == "early left" || name == "early right"
-			want := name == "valid" || early
+			want := name == "valid" || name == "observed length" || early
 			if want && audit.uses(x, use) == early {
 				t.Fatalf("selection access after release=%t: %s", early, audit.problem)
 			}

@@ -121,6 +121,8 @@ func TestJoinedSliceRelease(t *testing.T) {
 //go:noinline
 func use(a,b []byte,first bool)int{
  var s []byte
+ if first{s=b}else{s=a}
+ if len(s)>0{s[0]++}
  if first{s=a}else{s=b}
  if len(s)>0{s[0]=42}
  if !first{panic(1)}
@@ -130,7 +132,7 @@ func run(first bool)bool{
  a:=make([]byte,131073)
  b:=make([]byte,147457)
  n:=use(a,b,first)
- return n==len(a)&&a[0]==42&&b[0]==0
+ return n==len(a)&&a[0]==42&&b[0]==1
 }
 func main(){
  defer func(){if recover()!=nil{println("pass")}}()

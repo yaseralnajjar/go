@@ -593,12 +593,65 @@ func main(){if test(true)==25&&test(false)==34{println("ok")}}`)
 	}
 }
 
+// A fresh binding kills the old bounds. A completed traversal doesn't
+// keep the previous header live on the next iteration.
+func TestSliceGenerations(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", `package leaf
+func Accumulate[T ~int](a,b []T) T {
+	var s []T
+	var sum T
+	for i:=range 6 {
+		if i&1==0{s=a}else{s=b}
+		if len(s)>0{s[0]++}
+		for _,v:=range s{sum+=v}
+	}
+	return sum
+}`)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func change(a,b []int, flag bool) int {
+	s:=a
+	n:=len(s)
+	if n>0 && len(s)>0{s[0]++}
+	if flag{s=b}
+	if len(s)>1{s[1]++}
+	return n+len(s)
+}
+func main(){
+	a:=[]int{2,3}
+	b:=[]int{5}
+	s:=a
+	t:=s[:1]
+	u:=t
+	u[0]++
+	s=b
+	s[0]++
+	println(leaf.Accumulate(a,b),a[0],b[0])
+	println(leaf.Accumulate(nil,b),b[0])
+	println(change(a,b,true),change(a,b,false),a[0],a[1])
+}`)
+	for _, flags := range [][]string{nil, {"-gcflags=all=-N -l"}} {
+		compareAppendOutput(t, dir, flags...)
+	}
+}
+
 func TestRebindRetainsConflict(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
 		{"read after write", "s=a;touch(s);a[0]++;if flag{s=b};touch(s)"},
 		{"append", "s=a;touch(s);a=append(a,4);if flag{s=b};touch(s)"},
 		{"length before call", "s=a;if len(s)>2{touch(s);s=b;s[2]++}"},
 		{"saved length", "s=a;n:=len(s);touch(s);s=b;if n>2{s[2]++}"},
+		{"branch join", "s=a;if len(s)>2{if flag{s=b};s[2]++}"},
+		{"surviving guard", "s=a;if len(s)<3{return}else{s=b};s[2]++"},
+		{"switch break", "s=a;if len(s)>2{switch{case flag:s=b;break};s[2]++}"},
+		{"loop backedge", "s=a;if len(s)>2{for range 2{s[2]++;s=b}}"},
+		{"loop exit", "s=a;if len(s)>2{for range 2{s=b;break};s[2]++}"},
+		{"old window", "s=a;if len(s)>2{s=b;touch(s[:3:3])}"},
+		{"old suffix", "s=a;if len(s)>2{s=b;touch(s[2:])}"},
+		{"live descendant", "s=a;t:=s;u:=t;if flag{s=b};touch(u)"},
+		{"live window", "s=a;t:=s[:1];s=b;touch(t)"},
+		{"copied backedge", "s=a;t:=s;for range 2{touch(t);s=b}"},
 		{"range before call", "s=a;for i:=range s{touch(s);s=b;s[i]++}"},
 		{"hidden range use", "s=a;for _,v:=range s{touch(s);s=b;a=append(a,v)}"},
 		{"later use after clear", "s=a;if len(s)>2{clear(s);s=b;s[2]++}"},

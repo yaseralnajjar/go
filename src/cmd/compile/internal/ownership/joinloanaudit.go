@@ -73,7 +73,7 @@ func verifyJoinedLoans(fn *ir.Func, plans map[*ir.Name]*joinedLoan, reads callRe
 			descendants.Add(child)
 			work = append(work, children[child]...)
 		}
-		if !bindings[plan.decl] || view(x.Type()) && plan.packet == nil && !plan.stableAfterUse(g.forward, x) {
+		if !bindings[plan.decl] {
 			return false
 		}
 		places := make(map[loan]bool)
@@ -157,41 +157,6 @@ func (plan *joinedLoan) verify(g *flowGraph, entry *flowPoint, x *ir.Name, origi
 		for _, prev := range p.pred {
 			work = append(work, demand{prev, d.exclusive, d.conflict})
 		}
-	}
-	return true
-}
-
-// A length fact for one header must never reach a use of a
-// different header under the same name. Walk back from all bindings
-// to exclude any earlier bounds fact, including one across a backedge.
-// A declaration starts with no length facts from a prior iteration.
-func (plan *joinedLoan) stableAfterUse(f *forwardFlow, x *ir.Name) bool {
-	var work []*flowPoint
-	for p, n := range f.stmt {
-		if as, ok := n.(*ir.AssignStmt); ok && as != plan.decl && plan.sources[as].root != nil {
-			work = append(work, p.pred...)
-		}
-	}
-	seen := make(map[*flowPoint]bool)
-	for len(work) > 0 {
-		p := work[len(work)-1]
-		work = work[:len(work)-1]
-		if seen[p] {
-			continue
-		}
-		seen[p] = true
-		as, _ := f.stmt[p].(*ir.AssignStmt)
-		if as == plan.decl {
-			continue
-		}
-		if plan.sources[as].root == nil {
-			for _, use := range p.uses {
-				if use.root == x && !use.transient {
-					return false
-				}
-			}
-		}
-		work = append(work, p.pred...)
 	}
 	return true
 }

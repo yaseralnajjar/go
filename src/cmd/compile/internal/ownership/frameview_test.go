@@ -454,7 +454,7 @@ func BenchmarkJoinedLoan(b *testing.B) {
 					g.edge(replace, next)
 				}
 				g.edge(prev, next)
-				g.access(next, flowAccess{loan: whole(x), read: true, transient: true})
+				g.access(next, flowAccess{loan: whole(x), read: true})
 				prev = next
 			}
 			b.ReportAllocs()

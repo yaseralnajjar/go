@@ -78,30 +78,25 @@ func FuzzJoinedLoans(f *testing.F) {
 							access.hi = 2
 						}
 					}
-					g.access(p, flowAccess{loan: access, read: bits == 1, transient: name == x && bits == 3})
+					g.access(p, flowAccess{loan: access, read: bits == 1})
 				}
 			}
 		}
 		entry := &points[0]
-		x.SetType(ptr)
-		inferred := plan.safe(&forward, entry, x, nil)
-		audited := true
-		for _, place := range places {
-			if !plan.verify(&g, entry, x, place, nil) {
-				audited = false
-				break
+		want := selectionModel(b[:2*n])
+		for _, typ := range []*types.Type{ptr, slice} {
+			x.SetType(typ)
+			inferred := plan.safe(&forward, entry, x, nil)
+			audited := true
+			for _, place := range places {
+				if !plan.verify(&g, entry, x, place, nil) {
+					audited = false
+					break
+				}
 			}
-		}
-		want, stable := selectionModel(b[:2*n])
-		if inferred != want || audited != want {
-			t.Fatalf("inferred=%t audited=%t want=%t graph=%x", inferred, audited, want, b[:2*n])
-		}
-		x.SetType(slice)
-		inferred = plan.safe(&forward, entry, x, nil)
-		audited = audited && plan.stableAfterUse(&forward, x)
-		want = want && stable
-		if inferred != want || audited != want {
-			t.Fatalf("slice inferred=%t audited=%t want=%t graph=%x", inferred, audited, want, b[:2*n])
+			if inferred != want || audited != want {
+				t.Fatalf("%v inferred=%t audited=%t want=%t graph=%x", typ, inferred, audited, want, b[:2*n])
+			}
 		}
 	})
 }
@@ -109,10 +104,10 @@ func FuzzJoinedLoans(f *testing.F) {
 // selectionModel computes transitive closure directly from the input
 // bytes. Cut edges into a new binding. The remaining paths describe the
 // lifetime of one selection. Each row fits in a word.
-func selectionModel(b []byte) (safe, stable bool) {
+func selectionModel(b []byte) bool {
 	n := len(b) / 2
 	var reaches [64]uint64
-	var uses, writes, rebinds uint64
+	var uses, writes uint64
 	for i := range n {
 		bit := uint64(1) << i
 		reaches[i] = bit
@@ -120,9 +115,7 @@ func selectionModel(b []byte) (safe, stable bool) {
 			if j >= n {
 				continue
 			}
-			if b[2*j+1]&3 != 0 {
-				rebinds |= bit
-			} else {
+			if b[2*j+1]&3 == 0 {
 				reaches[i] |= 1 << j
 			}
 		}
@@ -157,16 +150,13 @@ func selectionModel(b []byte) (safe, stable bool) {
 			active[source] |= reaches[i]
 		}
 	}
-	safe, stable = active[0]&uses == 0, true
+	safe := active[0]&uses == 0
 	for i := range n {
 		flags := b[2*i+1]
 		if flags&3 != 0 {
 			continue
 		}
 		bit := uint64(1) << i
-		if uses&bit != 0 && flags&12 != 12 && reaches[i]&rebinds != 0 {
-			stable = false
-		}
 		for source := 1; source <= 3; source++ {
 			if active[source]&bit == 0 {
 				continue
@@ -184,7 +174,7 @@ func selectionModel(b []byte) (safe, stable bool) {
 			}
 		}
 	}
-	return safe, stable
+	return safe
 }
 
 // Use a bit matrix to compute all connected borrowers independently
@@ -270,6 +260,18 @@ func TestJoinedCopyAudit(t *testing.T) {
 			t.Errorf("missed write through %v", v)
 		}
 	}
+	// Reusing the parent is safe exactly after the last descendant use.
+	rebind := ir.NewAssignStmt(pos, x, b)
+	plans[x].sources[rebind] = whole(b)
+	fn.Body[6] = ir.NewBlockStmt(pos, ir.Nodes{use, rebind})
+	if !valid() {
+		t.Error("rejected rebinding after last use")
+	}
+	fn.Body[6] = ir.NewBlockStmt(pos, ir.Nodes{rebind, use})
+	if valid() {
+		t.Error("accepted rebinding before last use")
+	}
+	delete(plans[x].sources, rebind)
 	fn.Body[6] = use
 	second.Y = x
 	if valid() {

@@ -15,6 +15,7 @@ import (
 // sources. Every selected origin must outlive the borrowing variable.
 type joinedLoan struct {
 	window       *loanWindow // endpoints of a slice derived from a selector
+	minimum      extent      // bounds common to every binding, including backedges
 	fixedHeaders bool        // every possible slice source has an unchanged header
 	parent       *ir.Name    // immediate source of a direct copy
 	scope        *lexicalScope
@@ -81,8 +82,8 @@ func joinedDeclarations(fn *ir.Func, slots *ownerSlotPlan, frame frameDefs) (map
 			owners[x] = scope
 			return
 		}
-		// A default slice can be replaced before its first use.
-		// No header can be changed after an observation of len or cap.
+		// A selector borrows storage. Its header can change independently
+		// of the owners, so track each binding through the graph.
 		selector := view(x.Type()) && scalar(x.Type().Elem()) && (as.Y == nil || copySource(as.Y) != nil)
 		if !pointer(x.Type()) && !selector {
 			return
@@ -441,23 +442,6 @@ func transientStackUse(addr *ir.AddrExpr, parent, grand ir.Node) bool {
 	return fn != nil && !fn.Type().IsVariadic() && plainResults(fn.Type())
 }
 
-// A synchronous call receives a copy of the header. It can use or
-// modify the elements, but the caller gains no bounds from that copy.
-// Clear likewise has no result. Keep tracking the actual backing array
-// access for conflicts. A saved length, range or index must still use
-// one stable header through every later use of the resulting fact.
-func transientSliceUse(x *ir.Name, parent, grand ir.Node) bool {
-	if n, ok := parent.(*ir.UnaryExpr); ok {
-		return n.Op() == ir.OCLEAR && n.X == x
-	}
-	call, ok := parent.(*ir.CallExpr)
-	if !ok || !localBorrowCall(x, call, grand) {
-		return false
-	}
-	fn := directTarget(call)
-	return fn != nil && plainResults(fn.Type())
-}
-
 func joinedUse(x *ir.Name, decl *ir.AssignStmt, parent, grand ir.Node) bool {
 	if view(x.Type()) {
 		switch n := parent.(type) {
@@ -501,7 +485,20 @@ func joinedGraph(fn *ir.Func, plans map[*ir.Name]*joinedLoan, reads callReads) (
 			g.uses[root] = nil
 		}
 	}
-	return g, g.list(fn.Body, new(flowPoint), flowTargets{})
+	entry := g.list(fn.Body, new(flowPoint), flowTargets{})
+	// A value range keeps reading its original backing array. The
+	// implicit accesses at the loop head must designate that same
+	// array until the range ends. An index-only range has no such
+	// reads and indexFacts checks the validity of its snapshot.
+	for _, stmt := range g.forward.stmt {
+		if loop, ok := stmt.(*ir.RangeStmt); ok && loop.Value != nil {
+			if x, ok := loop.X.(*ir.Name); ok && plans[x] != nil && writesIndices(loop.Body, x, nil) {
+				g.valid = false
+				break
+			}
+		}
+	}
+	return g, entry
 }
 
 func (p *flowPoint) loanAccess(place loan) (used, exclusive bool) {
@@ -520,22 +517,20 @@ func (p *flowPoint) loanAccess(place loan) (used, exclusive bool) {
 // uninitialized or invalidated by a conflicting access. Keep that path
 // at a join even when another predecessor has a live owner. A conflict
 // after the last use is harmless and rebinding starts a new lifetime.
+// Each derived copy has its own check with the parent as its source.
+// A parent assignment is an exclusive access, so it can only precede
+// another use of the child if the child itself has been bound again.
 func (plan *joinedLoan) safe(f *forwardFlow, entry *flowPoint, x *ir.Name, copies loanTree) bool {
 	type state struct {
-		source   loan
-		shared   bool
-		observed bool // a slice header may have supplied a bounds fact
+		source loan
+		shared bool
 	}
 	return checkFlowStates(f, entry, state{}, func(p *flowPoint, s state) (state, bool) {
 		as, _ := f.stmt[p].(*ir.AssignStmt)
 		if src := plan.sources[as]; src.root != nil {
-			// A loop-local declaration starts a fresh lifetime.
-			if s.observed && as != plan.decl {
-				return s, false
-			}
-			s.source, s.shared, s.observed = src, false, false
+			s = state{source: src}
 		} else if as == plan.decl {
-			s.source, s.shared, s.observed = loan{}, false, false
+			s = state{}
 		} else {
 			// A scalar read through the owner leaves a shared loan. Only
 			// reads may use the selected pointer until the next definition.
@@ -552,9 +547,6 @@ func (plan *joinedLoan) safe(f *forwardFlow, entry *flowPoint, x *ir.Name, copie
 				}
 				if s.source.root == nil || s.shared && !use.read {
 					return s, false
-				}
-				if !use.transient && view(x.Type()) {
-					s.observed = true
 				}
 			}
 		}
@@ -612,7 +604,8 @@ func (c *checker) bindJoined(as *ir.AssignStmt, x *ir.Name, plan *joinedLoan) {
 	if as == plan.decl {
 		plan.depth = c.depth
 		if view(x.Type()) && plan.packet == nil {
-			c.setExtent(x, c.selectedExtent(plan))
+			plan.minimum = c.selectedExtent(plan)
+			c.setExtent(x, plan.minimum)
 		}
 		// The borrow has no independent storage. Calls and writes
 		// through it affect every parameter that it can designate.
@@ -629,6 +622,14 @@ func (c *checker) bindJoined(as *ir.AssignStmt, x *ir.Name, plan *joinedLoan) {
 		if as.Y == nil {
 			return
 		}
+	} else if view(x.Type()) {
+		// A guard may have strengthened the previous header. Retain
+		// only bounds valid for every possible incoming generation.
+		if !c.resliced[x] || shorterHeader(as) != x {
+			reject(as, "untracked change to borrowed slice header")
+			return
+		}
+		c.setExtent(x, plan.minimum)
 	}
 	origin := plan.sources[as]
 	if v := plan.packet; v != nil {

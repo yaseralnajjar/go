@@ -236,7 +236,22 @@ For heap borrows the containing allocation still has a single owner. [Release tr
 
 A direct checked [method](method.go) can borrow a local pointer or a saved view in any argument position. The overlap check includes the receiver. Two mutable arguments must have disjoint storage. A borrow cannot escape the call in its result, a goroutine or a deferred call. This includes [named slice and string receivers](namedreceiver_test.go). Calling a method copies the header and borrows the bytes. Passing a converted string to another call checks whether that call could retain the original storage. A [method summary](methodsummary.go) records when a slice receiver with scalar arguments and results only needs its elements and length. The permission to modify those elements remains separate. The [method tests](method_test.go) cover a view of the original stack array across growth and reject a view of replaceable storage across a later append.
 
-A [selected slice](joinloan.go) can borrow different backing arrays on different paths. Each path to a use must establish a binding. The [second check](joinloanaudit.go) traces the possible sources back from each use. A synchronous call with plain results or a clear can finish before the next binding, even on a loop backedge. Once an operation can establish bounds or save the header for a range, the checker requires that binding to stay fixed.
+A [selected slice](joinloan.go) can borrow different backing arrays on different paths. Each path to a use must establish a binding. The [second check](joinloanaudit.go) traces the possible sources back from each use. The same lifetime check applies to pointers and slices. A binding can change after its last use, including a use through a copy or a completed range. A value range reads the original backing array on every iteration, so its source must stay bound through the loop.
+
+The [bounds check](extent.go) treats each assignment as a new header. Guards on the old header expire at that assignment and at loops that can reach their next iteration with a different header. Only lower bounds common to all stable sources survive. A saved length remains an ordinary integer. An index into the new slice needs a proof for that slice.
+
+```go
+func incrementFirst(a, b []int) {
+    s := a
+    if len(s) > 0 {
+        s[0]++
+    }
+    s = b
+    if len(s) > 0 {
+        s[0]++
+    }
+}
+```
 
 A direct copy of a selected pointer or slice borrows the selected binding. For example, both possible owners must survive the write through `r` below.
 
@@ -256,7 +271,7 @@ The [copy tree](loancopy.go) gives each binding a contiguous interval containing
 
 The [backward audit](joinloanaudit.go) rebuilds the copy edges from the lowered assignments. It checks for missing bindings and traces every use back to a live origin. The [tests](joinloan_test.go) include write effects through imported functions and reads through generics. Each derived copy needs a single definition. The original selector can still have different definitions on different paths.
 
-A saved view such as `r := q[1:4:4]` borrows the whole parent conservatively. When every possible source has an unchanged header, the selector inherits the smallest guaranteed length and the smallest guaranteed capacity. Those two bounds can come from different sources. A view gets its own bounds relative to its starting offset. Reading `len(q)` or `cap(q)` still requires a live header and records a bounds observation, but accesses no element. The audit checks the saved endpoints and the source headers after lowering.
+A saved view such as `r := q[1:4:4]` borrows the whole parent conservatively. When every possible source has an unchanged header, the selector inherits the smallest guaranteed length and the smallest guaranteed capacity. Those two bounds can come from different sources. A view gets its own bounds relative to its starting offset. Reading `len(q)` or `cap(q)` requires a live header and accesses no element. The audit checks the saved endpoints and the source headers after lowering.
 
 Several local borrowers can take turns using the same scalar slot or slice. A new binding requires exclusive access to its source. If an earlier borrower can still access that source, the checker rejects the overlap. A name that might hide a later access invalidates the proof for every connected borrower. The [tests](joinloan_test.go) include paths that reuse one buffer, change buffers or exit before the next binding.
 
