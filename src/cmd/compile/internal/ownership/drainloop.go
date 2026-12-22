@@ -36,11 +36,7 @@ func boundedTruncation(fn *ir.Func, loop *ir.ForStmt) bool {
 
 	g := newForwardGraph()
 	back := new(flowPoint)
-	post := back
-	if loop.Post != nil {
-		post = g.stmt(loop.Post, back, flowTargets{})
-	}
-	entry := g.list(loop.Body, post, flowTargets{}.enter(loop.Label, nil, post))
+	entry := g.iteration(loop, back)
 	if !g.valid {
 		return false
 	}
@@ -54,12 +50,13 @@ func boundedTruncation(fn *ir.Func, loop *ir.ForStmt) bool {
 		}
 		writes--
 	}
-	if writes != 0 {
-		return false
-	}
+	return writes == 0 && g.forward.mustWrite(entry, back, x)
+}
 
-	// Walk backwards from the next condition to the first decrease on
-	// each path. The start of this iteration must be unreachable.
+// Stop at the last write on each path to the next condition.
+// The caller proves every write is monotone and makes progress
+// when the loop condition holds.
+func (f *forwardFlow) mustWrite(entry, back *flowPoint, x *ir.Name) bool {
 	work := []*flowPoint{back}
 	for len(work) > 0 {
 		p := work[len(work)-1]
@@ -68,7 +65,7 @@ func boundedTruncation(fn *ir.Func, loop *ir.ForStmt) bool {
 			continue
 		}
 		p.seen = x
-		if as, ok := g.forward.stmt[p].(*ir.AssignStmt); ok && as.X == x {
+		if writesIndex(f.stmt[p], x, nil) {
 			continue
 		}
 		if p == entry {

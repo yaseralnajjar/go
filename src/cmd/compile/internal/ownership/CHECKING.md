@@ -1021,6 +1021,8 @@ A [reverse scan](testdata/tac/main.go) can start at the input length and save an
 
 A [worker loop](cursorprogress.go) additionally needs a positive width on every backedge when the suffix is nonempty. The v158 summary distinguishes this from a width that is only nonnegative. The compiler follows all paths reachable with nonempty input, including paths whose conditions it cannot classify. It rechecks one iteration of the final loop in isolation so a width from a previous iteration cannot satisfy a skipped decode. See the [progress tests](cursorprogress_test.go).
 
+Cursor advances, shrinking slices and scheduling checks share a [single iteration graph](progress.go). A continue goes through the post statement, while a break or return owes no further progress. Every path back to the condition must cross a checked step. Multiple advances in the body are safe when each reads a width from its own suffix. The first must consume a nonempty prefix. A later step can return zero at the end. A stale width, a bypass or a write to the scanned header prevents this proof.
+
 This permits the original [bufio.ScanWords](../../../../bufio/scan.go) to return the bytes between its two cursors, including on malformed UTF-8 input. It does not establish a contract for an arbitrary split function or a complete Scanner.
 
 ### Cloning and comparing slices

@@ -16,12 +16,19 @@ import (
 func scheduledLoop(loop *ir.ForStmt) bool {
 	g := newForwardGraph()
 	back := new(flowPoint)
+	entry := g.iteration(loop, back)
+	return g.mustSchedule(entry, back, nil)
+}
+
+// iteration cuts a loop at the next condition. All continues to
+// this loop pass through the post. A break or return leaves the
+// region without needing to establish a fact for the next trip.
+func (g *flowGraph) iteration(loop *ir.ForStmt, back *flowPoint) *flowPoint {
 	post := back
 	if loop.Post != nil {
 		post = g.stmt(loop.Post, back, flowTargets{})
 	}
-	entry := g.list(loop.Body, post, flowTargets{}.enter(loop.Label, nil, post))
-	return g.mustSchedule(entry, back, nil)
+	return g.list(loop.Body, post, flowTargets{}.enter(loop.Label, nil, post))
 }
 
 // scheduleProofs summarizes ordinary returns of checked error helpers.

@@ -40,37 +40,73 @@ func (r *reachingValues) nonemptyPaths(b *lengthLimitProof) map[*flowPoint]bool 
 	return seen
 }
 
-// Check a complete iteration in isolation. The loop test makes the
-// suffix nonempty. On every edge to the post statement, including
-// continue, the width must have been obtained in this iteration from
-// that suffix. Its result contract makes the sum strictly larger and
-// at most len(input), so the addition cannot wrap.
+// Every path back to the condition must advance the cursor using
+// widths derived from the current suffix. The first advance has a
+// nonempty suffix, so is strictly positive. Later steps may consume
+// zero at the end, but cannot wrap or move backwards.
 func boundedCursorLoop(fn *ir.Func, loop *ir.ForStmt) bool {
 	test, ok := loop.Cond.(*ir.BinaryExpr)
-	if !ok || test.Op() != ir.OLT || len(test.Init()) != 0 || loop.Post == nil || len(loop.Post.Init()) != 0 {
+	if !ok || test.Op() != ir.OLT || len(test.Init()) != 0 {
 		return false
 	}
 	x, ok := test.X.(*ir.Name)
 	if !ok || x.Curfn != fn || x.Class != ir.PAUTO || x.Addrtaken() || x.IsClosureVar() || x.Type() != types.Types[types.TINT] {
 		return false
 	}
-	width := cursorStep(loop.Post, x)
 	length, ok := test.Y.(*ir.UnaryExpr)
-	if width == nil || !ok || length.Op() != ir.OLEN || len(length.Init()) != 0 {
+	if !ok || length.Op() != ir.OLEN || len(length.Init()) != 0 {
 		return false
 	}
 	p, ok := length.X.(*ir.Name)
-	if !ok || p.Curfn != fn || p.Class != ir.PAUTO && p.Class != ir.PPARAM || p.Addrtaken() || p.IsClosureVar() || !(p.Type().IsString() || view(p.Type())) || writesIndices(loop.Body, x, p) {
+	if !ok || p.Curfn != fn || p.Class != ir.PAUTO && p.Class != ir.PPARAM || p.Addrtaken() || p.IsClosureVar() || !(p.Type().IsString() || view(p.Type())) {
 		return false
 	}
-	post := new(flowPoint)
-	targets := flowTargets{}.enter(loop.Label, new(flowPoint), post)
-	r := new(valueFlow).region(fn, loop.Body, nil, post, targets)
-	if r == nil || len(post.pred) == 0 {
+
+	// Require a distinct statement in the graph for every write,
+	// including writes inside initializers and nested loops.
+	writes := 0
+	invalid := func(n ir.Node) bool {
+		if n.Op() == ir.OCLOSURE || n.Op() == ir.OGOTO || writesIndex(n, p, nil) {
+			return true
+		}
+		if writesIndex(n, x, nil) {
+			writes++
+			return len(n.Init()) != 0 || cursorStep(n, x) == nil
+		}
+		return false
+	}
+	if ir.Any(loop.Post, invalid) {
+		return false
+	}
+	for _, stmt := range loop.Body {
+		if ir.Any(stmt, invalid) {
+			return false
+		}
+	}
+	if writes == 0 {
+		return false
+	}
+
+	back := new(flowPoint)
+	r := new(valueFlow).region(fn, nil, func(g *flowGraph) *flowPoint { return g.iteration(loop, back) })
+	if r == nil || r.blocked[x] || r.blocked[p] || !r.flow.mustWrite(r.entry, back, x) {
 		return false
 	}
 	goal := valueGoal{header: p, offset: x, nonnegative: true, progress: true}
-	q := r.require(r.need(post, width, goal))
+	var steps []*valueProof
+	for at, stmt := range r.flow.stmt {
+		if width := cursorStep(stmt, x); width != nil {
+			steps = append(steps, r.require(r.need(at, width, goal)))
+		}
+	}
+	if len(steps) != writes {
+		return false
+	}
 	r.solve()
-	return !q.failed
+	for _, proof := range steps {
+		if proof.failed {
+			return false
+		}
+	}
+	return true
 }

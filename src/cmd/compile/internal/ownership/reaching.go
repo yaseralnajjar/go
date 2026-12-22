@@ -84,16 +84,18 @@ func (values *valueFlow) analyze(fn *ir.Func) {
 
 func (values *valueFlow) graph(fn *ir.Func, events map[ir.Node]*flowPoint) *reachingValues {
 	// Preserve both edges of a final conditional, including fallthrough.
-	return values.region(fn, fn.Body, events, new(flowPoint), flowTargets{})
+	return values.region(fn, events, func(g *flowGraph) *flowPoint {
+		return g.list(fn.Body, new(flowPoint), flowTargets{})
+	})
 }
 
-func (values *valueFlow) region(fn *ir.Func, body ir.Nodes, events map[ir.Node]*flowPoint, end *flowPoint, targets flowTargets) *reachingValues {
+func (values *valueFlow) region(fn *ir.Func, events map[ir.Node]*flowPoint, build func(*flowGraph) *flowPoint) *reachingValues {
 	g := newForwardGraph()
 	f := g.forward
 	f.events = events
 	values.blocked = make(map[*ir.Name]bool)
 	f.values = values
-	entry := g.list(body, end, targets)
+	entry := build(g)
 	if !g.valid || entry == nil {
 		return nil
 	}
