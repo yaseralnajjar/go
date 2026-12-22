@@ -22,17 +22,17 @@ type versionSlot struct {
 	copies                        []*versionSlot
 	stores                        map[*ir.AssignStmt]ir.Node
 	shared, replaced, initialized bool
-	storage                       *ir.Name // private package replacement, locals keep their names
+	storage                       ir.Node // private package cell or snapshot expression
 	invalid, seen, lower          bool
 }
 
-type versionSlots map[*ir.Name]*versionSlot
+type versionSlots map[ir.Node]*versionSlot
 
 func (slots versionSlots) lookup(n ir.Node) *versionSlot {
 	if x, ok := n.(*ir.Name); ok {
-		return slots[x.Canonical()]
+		n = x.Canonical()
 	}
-	return nil
+	return slots[n]
 }
 
 // Prove a whole connected component at once. A later store can connect
@@ -116,13 +116,22 @@ func (slots versionSlots) store(fn *ir.Func, as *ir.AssignStmt, s *versionSlot) 
 // its operands. An address or array slice can hide a later mutation.
 func (slots versionSlots) inspect(fn *ir.Func) {
 	invalidate := func(dst ir.Node) {
-		if x := cellProjection(ir.OuterValue(dst)); x != nil {
+		if x := projectionBase(ir.OuterValue(dst)); x != nil {
 			if s := slots.lookup(x); s != nil {
 				s.invalid = true
 			}
 		}
 	}
 	var visit func(ir.Node) bool
+	// A read-modify-write returns a snapshot but also evaluates a
+	// replacement. Its argument can itself observe other snapshots.
+	input := func(s *versionSlot) {
+		if s != nil {
+			if call, ok := s.storage.(*ir.CallExpr); ok {
+				visit(call)
+			}
+		}
+	}
 	visit = func(n ir.Node) bool {
 		switch v := n.(type) {
 		case *ir.AssignStmt:
@@ -131,18 +140,21 @@ func (slots versionSlots) inspect(fn *ir.Func) {
 				// A fresh initializer may still contain other version reads.
 				if src := s.stores[v]; src != nil {
 					visit(src)
+				} else {
+					input(slots.lookup(v.Y))
 				}
 				return false
 			}
-		case *ir.Name:
+		case *ir.Name, *ir.CallExpr:
 			if s := slots.lookup(v); s != nil {
 				s.invalid = true
+				return false
 			}
-			return false
 		case *ir.SliceExpr:
 			invalidate(v.X)
 		}
-		if cellProjection(n) != nil {
+		if s := slots.lookup(projectionBase(n)); s != nil {
+			input(s)
 			return false
 		}
 		storageTargets(n, invalidate)
@@ -183,9 +195,10 @@ func normalizeStaticVersions(pkg *ir.Package, cells cellBindings) {
 	// Allocate in declaration order to preserve deterministic names.
 	for _, x := range pkg.Externs {
 		if s := slots[x]; s != nil && s.lower {
-			s.storage = staticinit.StaticName(x.Type().Elem())
-			s.storage.SetPos(x.Pos())
-			s.storage.Defn = x.Defn
+			cell := staticinit.StaticName(x.Type().Elem())
+			cell.SetPos(x.Pos())
+			cell.Defn = x.Defn
+			s.storage = cell
 			delete(cells, x)
 		}
 	}
@@ -224,10 +237,11 @@ func (slots versionSlots) plan(pkg *ir.Package, main *ir.Func, workers workerRoo
 
 func (slots versionSlots) apply(pkg *ir.Package, written map[*ir.Name]bool) {
 	// Fix all names, including closure operands, before changing projections.
-	for x, s := range slots {
+	for key, s := range slots {
 		if !s.lower || s.storage != nil {
 			continue
 		}
+		x := key.(*ir.Name)
 		x.SetType(x.Type().Elem())
 		if s.shared && s.replaced {
 			written[x] = true
@@ -247,7 +261,7 @@ func (slots versionSlots) rewrite(fn *ir.Func) {
 	var edit func(ir.Node) ir.Node
 	edit = func(n ir.Node) ir.Node {
 		if s := slots.lookup(n); s != nil && s.storage != nil {
-			return s.storage
+			return edit(s.storage)
 		}
 		if as, ok := n.(*ir.AssignStmt); ok {
 			if s := slots.lookup(as.X); s != nil && s.lower {
@@ -263,10 +277,10 @@ func (slots versionSlots) rewrite(fn *ir.Func) {
 				}
 			}
 		}
-		if x := cellProjection(n); x != nil {
+		if x := projectionBase(n); x != nil {
 			if s := slots.lookup(x); s != nil && s.lower {
 				if s.storage != nil {
-					x = s.storage
+					x = edit(s.storage)
 				}
 				return projectCell(n, x)
 			}

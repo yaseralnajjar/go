@@ -208,6 +208,8 @@ func main(){
 	checkProfiles(t, dir, "-1 true 3000\n")
 }
 
+// An asynchronous preemption signal can interrupt select in ordinary
+// Go. Linux returns the remaining timeout, so retry only EINTR.
 func TestSocketSets(t *testing.T) {
 	dir := setup(t)
 	write(t, dir, "main.go", `package main
@@ -216,11 +218,19 @@ func main(){
  var r,w,e syscall.FdSet
  var tv syscall.Timeval
  tv.Usec=500
- n,x:=syscall.Select(1024,&r,&w,&e,&tv)
- println(n,x==nil,tv.Sec,tv.Usec)
+ for {
+  n,x:=syscall.Select(1024,&r,&w,&e,&tv)
+  if x==syscall.EINTR && n== -1 && tv.Sec==0 && tv.Usec>=0 && tv.Usec<=500 {continue}
+  println(n,x==nil,tv.Sec,tv.Usec)
+  break
+ }
  tv.Usec=500
- k,y:=syscall.Select(0,nil,nil,nil,&tv)
- println(k,y==nil,tv.Sec,tv.Usec)
+ for {
+  k,y:=syscall.Select(0,nil,nil,nil,&tv)
+  if y==syscall.EINTR && k== -1 && tv.Sec==0 && tv.Usec>=0 && tv.Usec<=500 {continue}
+  println(k,y==nil,tv.Sec,tv.Usec)
+  break
+ }
  tv.Usec= -1
  j,z:=syscall.Select(0,nil,nil,nil,&tv)
  println(j,z==syscall.EINVAL)

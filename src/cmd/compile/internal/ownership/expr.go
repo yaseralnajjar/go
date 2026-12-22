@@ -381,6 +381,13 @@ func (c *checker) projection(v ir.Node) loan {
 			(n.Class == ir.PAUTO || n.Class == ir.PPARAM || n.Class == ir.PPARAMOUT) && plain(n.Type()) {
 			return whole(n)
 		}
+	case *ir.CallExpr:
+		// Fields and elements of a returned aggregate are copies.
+		// Go does not allow taking their address or writing through them.
+		if n.Op() == ir.OCALLFUNC && smallAggregate(n.Type()) {
+			c.call(n, false)
+			return loan{}
+		}
 	case *ir.StarExpr:
 		if p := c.checkedDeref[n]; p != nil && n.X == p {
 			delete(c.checkedDeref, n)

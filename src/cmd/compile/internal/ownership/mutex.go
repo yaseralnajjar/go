@@ -66,7 +66,12 @@ func installMutexOperation(fn *ir.Func, e *effects) {
 // A shared mutex must have one stable address. No copy, pointer alias
 // or indirect call may outlive the checked critical section.
 func mutexType(t *types.Type) bool {
-	return t != nil && t.IsStruct() && t.Sym() != nil && t.Sym().Pkg.Path == "sync" && (t.Sym().Name == "Mutex" || t.Sym().Name == "RWMutex")
+	if t == nil || !t.IsStruct() || t.Sym() == nil {
+		return false
+	}
+	s := t.Sym()
+	return s.Pkg.Path == "sync" && (s.Name == "Mutex" || s.Name == "RWMutex") ||
+		s.Pkg.Path == "sync/atomic" && s.Name == "pointerLock"
 }
 
 func mutexCall(n ir.Node) (*ir.Name, string) {

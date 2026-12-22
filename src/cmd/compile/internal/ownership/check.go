@@ -165,8 +165,6 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 	verifySentinels(pkg)
 	tables, lengths := collectTables(pkg, base.Flag.Cfg.OwnershipRoots)
 	checkRegistrations(pkg)
-	checkPackageVariables(pkg, tables)
-	runtimePkg := checkPackageImports(pkg, droppedAliases)
 	if base.Errors() != 0 {
 		return
 	}
@@ -181,6 +179,17 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 		if base.Errors() != 0 {
 			return
 		}
+	}
+	if checkAtomics && tasks.lowerPublications(pkg) {
+		if base.Errors() != 0 {
+			return
+		}
+		checkLocks = true
+	}
+	checkPackageVariables(pkg, tables)
+	runtimePkg := checkPackageImports(pkg, droppedAliases)
+	if base.Errors() != 0 {
+		return
 	}
 	var shares []*sharedCapture
 	if checkLocks || checkAtomics {
@@ -439,7 +448,11 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 			continue
 		}
 		if base.Ctxt.Pkgpath == "sync/atomic" && len(fn.Body) == 0 && !fn.IsPackageInit() {
-			checkAtomic(pkg, fn)
+			if fn.Sym().Name == "lock" || fn.Sym().Name == "unlock" {
+				installMutexOperation(fn, &effects)
+			} else {
+				checkAtomic(pkg, fn)
+			}
 			continue
 		}
 		if base.Ctxt.Pkgpath == "sync" && waitMethod(fn) != "" {

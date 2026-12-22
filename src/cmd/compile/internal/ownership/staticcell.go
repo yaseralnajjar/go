@@ -87,6 +87,11 @@ func staticCellValue(fn *ir.Func, x *ir.Name, rhs ir.Node) ir.Node {
 }
 
 func cellProjection(n ir.Node) *ir.Name {
+	x, _ := projectionBase(n).(*ir.Name)
+	return x
+}
+
+func projectionBase(n ir.Node) ir.Node {
 	if len(n.Init()) != 0 {
 		return nil
 	}
@@ -101,8 +106,7 @@ func cellProjection(n ir.Node) *ir.Name {
 			base = v.X
 		}
 	}
-	x, _ := base.(*ir.Name)
-	return x
+	return base
 }
 
 // Project the same field after replacing the pointer by its contents.

@@ -605,8 +605,10 @@ func (ctxt *Link) checkOwnershipText() {
 					want = "sync.rwunlock"
 				}
 				fromSync := unit != nil && unit.Lib.Pkg == "sync" && unit.Lib.Ownership && !ldr.IsFromAssembly(s) && ldr.SymName(s) == want
+				fromAtomic := unit != nil && unit.Lib.Pkg == "sync/atomic" && unit.Lib.Ownership && !ldr.IsFromAssembly(s) &&
+					(target == lock && ldr.SymName(s) == "sync/atomic.lock" || target == unlock && ldr.SymName(s) == "sync/atomic.unlock")
 				fromPrint := unit != nil && unit.Lib.Pkg == "runtime" && (s == printLock && target == lock || s == printUnlock && target == unlock)
-				if !isText || !ctxt.ownershipCall(s, r) || !fromSync && !fromPrint {
+				if !isText || !ctxt.ownershipCall(s, r) || !fromSync && !fromAtomic && !fromPrint {
 					Exitf("ownership: invalid mutex call in %s", ldr.SymName(s))
 				}
 			}

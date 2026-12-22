@@ -1198,10 +1198,13 @@ func (w *writer) funcExt(obj *types2.Func) {
 			// Linknamed functions are allowed to have no body. Hopefully
 			// the linkname target has a body. See issue 23311.
 			// Wasmimport functions are also allowed to have no body.
-			// The back end supplies bodies for checked integer atomics.
+			// The back end supplies checked integer atomics. Ownership
+			// lowering supplies guarded pointer operations and mutexes.
 			// The ownership pass verifies each declaration and effect.
 			atomic := base.Flag.Ownership && base.Flag.Std && base.Ctxt.Pkgpath == "sync/atomic" &&
-				ir.IsIntrinsicSym(types.LocalPkg.Lookup(decl.Name.Value))
+				(ir.IsIntrinsicSym(types.LocalPkg.Lookup(decl.Name.Value)) ||
+					decl.Recv == nil && (decl.Name.Value == "lock" || decl.Name.Value == "unlock") ||
+					decl.Recv != nil && (decl.Name.Value == "Load" || decl.Name.Value == "Store" || decl.Name.Value == "Swap"))
 			var syncOp bool
 			if base.Flag.Ownership && base.Flag.Std && base.Ctxt.Pkgpath == "sync" {
 				switch decl.Name.Value {

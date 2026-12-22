@@ -125,6 +125,24 @@ Under these conditions the reader can copy the value at the original pointer loa
 [Tests](sharedversion_test.go) cover repeated replacement, branches, readers and writers, and a million publications with the allocation ledger enabled. A [graph oracle](sharedversion_internal_test.go) checks selection against transitive closure. A [separate package](testdata/bench/versions/store/store.go) exercises concrete instantiations of a generic record.
 
 
+### Atomic publication
+
+A direct `sync/atomic.Pointer[T]` operation can publish an immutable scalar or small record or array with scalar leaves. The cell must be a local of the single entry frame or a private package variable in main. The first unconditional store must precede all reads and every launch that can access the cell. Each replacement supplies a fresh non-nil value.
+
+```go
+var latest atomic.Pointer[Reading]
+latest.Store(&Reading{N: 1})
+saved := latest.Load()
+previous := latest.Swap(&Reading{N: saved.N + 1})
+println(previous.N, latest.Load().N)
+```
+
+[Publication lowering](publication.go) gives each Load and Swap result its own vertex in the version graph. Returning the previous value from Swap requires a single critical section containing both the read and the write. The compiler evaluates the replacement before entering that section. Each helper call stays at the original evaluation point, so a short-circuited exchange has no effect. Readers keep private copies after the lock is released. Space is bounded by payload sizes and live frames.
+
+The generated helpers use the same [lock and unlock protocol](mutex.go) as checked mutexes. The linker restricts the two private guard operations to their respective runtime entries. This implementation can block. It makes no lock-free progress guarantee. A copied cell, an escaping receiver, a write through an alias, a derived slice or address, and a pointer comparison all invalidate the proof. CompareAndSwap would require preserving pointer identity.
+
+The [parallel workload](testdata/bench/publication/main.go) checks consistency of correlated fields and accounts for old and final values across exchanges. [Compiler tests](publication_test.go) also cover nested exchanges, retained aliases, concurrent readers, invalid initialization order and allocation accounting.
+
 ## Package string tables
 
 A [string table](texttable.go) is a package array or slice of strings with a zero value or constant literal initializer. Its elements refer to program-lifetime storage. Code in the defining package, its importers and workers can read individual strings or range over them. A fresh iteration variable holds a copy of the string header. Indexing a slice requires a proof from the actual header. In particular, the initializer's element count cannot justify an access before initialization.

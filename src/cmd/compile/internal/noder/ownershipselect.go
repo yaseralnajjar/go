@@ -26,6 +26,11 @@ func (pw *pkgWriter) selectOwnershipDecls(noders []*noder, roots map[string]bool
 	if roots == nil || pw.curpkg.Name() == "main" {
 		return nil
 	}
+	// The compiler inserts these guard calls in importers after
+	// source dependency selection, including through type aliases.
+	if base.Flag.Std && pw.curpkg.Path() == "sync/atomic" {
+		roots[".Lock"], roots[".Unlock"] = true, true
+	}
 	remove := make(map[string]bool)
 	for _, imp := range pw.curpkg.Imports() {
 		switch imp.Path() {
