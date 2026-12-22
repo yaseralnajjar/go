@@ -9,6 +9,7 @@ import (
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/types"
 	"internal/abi/ownershipabi"
+	"slices"
 )
 
 // Siblings read the same immutable record even if their parent has
@@ -22,6 +23,7 @@ type childSite struct {
 }
 
 type childLaunch struct {
+	signal  bool // must run an exit signal, even when only forwarding
 	sites   []childSite
 	arms    []childArm
 	indices []childIndex
@@ -80,7 +82,7 @@ func childIntervals(body ir.Nodes, launch func(ir.Node) bool) (arms []childArm, 
 }
 
 func planChildren(funcs []*ir.Func, local map[*ir.Func]bool, tasks *taskChecks) map[*ir.Func]childLaunch {
-	if base.Ctxt.Pkgpath != "main" || len(tasks.launches) != 0 {
+	if base.Ctxt.Pkgpath != "main" {
 		return nil
 	}
 	var plans map[*ir.Func]childLaunch
@@ -89,7 +91,7 @@ func planChildren(funcs []*ir.Func, local map[*ir.Func]bool, tasks *taskChecks) 
 		if !handoffWorker(fn) || fn.Type().HasShape() || fn.Wrapper() {
 			continue
 		}
-		var plan childLaunch
+		plan := childLaunch{signal: tasks.completion[fn] != nil}
 		var launches []*ir.GoDeferStmt
 		var loops []childRange
 		plan.arms, loops = childIntervals(fn.Body, func(n ir.Node) bool {
@@ -186,13 +188,15 @@ func childCounts(plans map[*ir.Func]childLaunch) bool {
 			p.count = top.total
 			// Starting a sole forwarding child directly preserves the
 			// happens-before edge. Never elide a sibling or a defer.
-			if len(p.arms) == 0 && len(p.sites) == 1 && !p.sites[0].snapshot && len(fn.Body) == 1 && fn.Body[0] == p.sites[0].stmt && fn.Pragma&ir.Noinline == 0 {
+			if !p.signal && len(p.arms) == 0 && len(p.sites) == 1 && !p.sites[0].snapshot && len(fn.Body) == 1 && fn.Body[0] == p.sites[0].stmt && fn.Pragma&ir.Noinline == 0 {
 				p.entry = p.sites[0].target
 				if next := plans[p.entry.Func].entry; next != nil {
 					p.entry = next
 				}
 			}
-			p.guards, p.group = forwardingGroup(fn, p)
+			if !p.signal {
+				p.guards, p.group = forwardingGroup(fn, p)
+			}
 			plans[fn] = p
 			path = path[:len(path)-1]
 		}
@@ -200,9 +204,26 @@ func childCounts(plans map[*ir.Func]childLaunch) bool {
 	return true
 }
 
-// A child reuses its parent's channel handles. If any scalar argument
-// differs from the original capture, snapshot all scalar arguments at
-// the launch, before the parent can suspend or change a local.
+// A child shares its root's ordered vector of channel handles. Scalar
+// arguments occupy a separate record and need not have the same shape.
+func workerHandles(fn *ir.Func) []*types.Field {
+	handles := make([]*types.Field, 0, ownershipabi.MaxWorkerChannels)
+	for _, p := range WorkerParams(fn) {
+		if p.Type.IsChan() {
+			handles = append(handles, p)
+		}
+	}
+	return handles
+}
+
+func sameHandles(a, b *ir.Func) bool {
+	return slices.EqualFunc(workerHandles(a), workerHandles(b), func(x, y *types.Field) bool {
+		return types.IdenticalStrict(x.Type, y.Type)
+	})
+}
+
+// Reuse the immutable root record only when the entire signature and
+// every argument match. Otherwise snapshot all values at the launch.
 func childTarget(parent *ir.Func, stmt *ir.GoDeferStmt) (*ir.Name, bool) {
 	call, ok := stmt.Call.(*ir.CallExpr)
 	if !ok || len(stmt.Init()) != 0 || len(call.Init()) != 0 || call.Op() != ir.OCALLFUNC ||
@@ -211,28 +232,30 @@ func childTarget(parent *ir.Func, stmt *ir.GoDeferStmt) (*ir.Name, bool) {
 	}
 	target, ok := call.Fun.(*ir.Name)
 	if !ok || target.Class != ir.PFUNC || !handoffWorker(target.Func) || target.Func.Wrapper() ||
-		!types.Identical(parent.Type(), target.Type()) || len(call.Args) != parent.Type().NumParams() {
+		target.Type().HasShape() || len(call.Args) != target.Type().NumParams() || !sameHandles(parent, target.Func) {
 		return nil, false
 	}
-	snapshot, words := false, 0
+	handles := workerHandles(parent)
+	snapshot := !types.IdenticalStrict(parent.Type(), target.Type())
+	words := 0
 	for i, arg := range call.Args {
-		param := parent.Type().Param(i)
-		if len(arg.Init()) != 0 || !types.IdenticalStrict(param.Type, arg.Type()) {
+		typ := target.Type().Param(i).Type
+		if len(arg.Init()) != 0 || !types.IdenticalStrict(typ, arg.Type()) {
 			return nil, false
 		}
 		x, ok := arg.(*ir.Name)
-		same := ok && param.Nname == x && x.Curfn == parent && x.Class == ir.PPARAM &&
-			!x.Addrtaken() && !ir.Reassigned(x)
-		if param.Type.IsChan() {
-			if !same {
+		immutable := ok && x.Curfn == parent && x.Class == ir.PPARAM && !x.Addrtaken() && !ir.Reassigned(x)
+		if typ.IsChan() {
+			if !immutable || handles[0].Nname != x {
 				return nil, false
 			}
+			handles = handles[1:]
 			continue
 		}
-		if !scalar(param.Type) {
+		if !scalar(typ) {
 			return nil, false
 		}
-		snapshot = snapshot || !same
+		snapshot = snapshot || !immutable || parent.Type().Param(i).Nname != x
 		words++
 	}
 	if snapshot && words > 2 {

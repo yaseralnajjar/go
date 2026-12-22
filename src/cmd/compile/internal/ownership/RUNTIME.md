@@ -395,7 +395,7 @@ The compiler reserves capacity in the launch count for both sides of a condition
 
 The [conditional workload](testdata/bench/branchworkers/main.go) creates 192 parents and 288 children. Each child acquires a different payload. The [cancellation test](ledger_linux_amd64_test.go) checks for one release per payload when children are waiting for a start signal, blocked on a send or using a buffered channel. [Exit tests](workerexit_test.go) check that a child calling Goexit does not stop its parent.
 
-A [local worker](child.go) can launch several children directly or inside checked branches. The child has the same signature as the parent and receives the same channel handles in order. If all scalar parameters pass through unchanged, the child can read the original capture. For example, two launches of the same function may both reach a common consumer through a shared channel. Each invocation receives a separate stack, mailbox and ownership obligations. The only shared argument storage is the original immutable record, which outlives the parent stack.
+A [local worker](child.go) can launch several children directly or inside checked branches. The child receives the same channel handles in order. Scalar parameters can change position, type and number independently of these handles. With identical signatures and unchanged arguments, the child can read the original capture. For example, two launches of the same function may both reach a common consumer through a shared channel. Each invocation receives a separate stack, mailbox and ownership obligations. The only shared argument storage is the original immutable record, which outlives the parent stack.
 
 A parent normally yields to publish a new child. After checking the launch arguments and cancellation path, the [compiler](childsnapshot.go) marks a launch that ends the parent's lowered body. This includes the end of a final branch or switch case. A fallthrough, loop backedge or pending cleanup prevents this optimization. For a marked launch, the parent's return transfers control to the [scheduler](../../../../runtime/ownership_handoff_linux_amd64.go) directly. The worker directory stays live until every requested child has run or been cancelled, including children waiting for publication when their parent exits.
 
@@ -426,6 +426,14 @@ A worker can launch children in nested integer, array and slice ranges with a pr
 
 A short range, `continue`, `break` or return can leave positions unused. Skipped launches consume no worker slots. Each actual launch takes its own argument snapshot when needed. The compiler checks the full descendant count against the worker ID limit, then checks the emitted arithmetic against the loop structure and the dispatch table against the count. [Cancellation tests](ledger_linux_amd64_test.go) trace each child's payload through blocked receives, queued sends and buffered channels.
 
+#### Joining a tree of workers
+
+A worker launched with `WaitGroup.Go` can register more tasks on the same group. A parent may finish before any of its children starts. Each [registered task](tasktree.go) therefore sends its own private signal on exit, after defers. The optimizer keeps intermediate workers that owe a signal. No child borrows the stack of an earlier generation.
+
+For a tree with two parents and four children per parent, Wait must observe ten exits. The compiler counts all registrations before constructing the private queue. After lifting closures it checks the actual targets, captured handles, loop counts, exit signals and drain against the worker plan. This check also runs when main never closes a channel. The [TCP test](workerfile_linux_amd64_test.go) passes both indices to each child and reads the shared counters and buffered results after Wait. The [allocation ledger](joinedclose_linux_amd64_test.go) checks both drained and unread buffers.
+
+This proof requires intermediate bodies made up of direct registrations or fixed ranges of registrations. A conditional child launch would need dynamic accounting to avoid waiting for a signal that cannot arrive. The checker rejects it. The activation count must fit the worker budget. Children can carry at most two scalar snapshots in addition to the inherited handles. The [mutation tests](channeljoin_internal_test.go) independently change counts, handles, calls and exit paths.
+
 #### Closing after completion signals
 
 Main can close a shared output once it has received one completion signal per producer on a fresh private channel. For example, each producer below sends at most one buffer and then signals completion.
@@ -447,11 +455,11 @@ for b := range out {
 
 The [close analysis](signaljoin.go) accounts for every reference to the signal channel. A launch or a discarded receive can stand alone in main or be the sole operation of a range with a known trip count. All launches must precede the waits. In each producer, a backward walk from operations that require an open channel rules out any signal that can reach another such operation, including another signal on a loop backedge. Mutually exclusive branches may signal separately.
 
-This proves an ordering only if the wait completes. A missing signal can still block the program. A signal gives no permission to reuse a worker stack, release borrowed memory or assume that defers have run. Children retain their own requirements. [Tests](signaljoin_linux_amd64_test.go) exercise buffered and unbuffered signals, transferred buffers, branching producers and invalid waits.
+This proves an ordering only if the wait completes. A missing signal can still block the program. A signal gives no permission to reuse a worker stack, release borrowed memory or assume that defers have run. In a worker tree, a signal from the parent alone leaves all child requirements outstanding. A complete drain can discharge them when each worker forwards the same handle to every child and all send at most one terminal signal. The drain must cover the upper bound including every descendant. Any skipped launch leaves it incomplete. [Tests](signaljoin_linux_amd64_test.go) exercise buffered and unbuffered signals, transferred buffers, branching producers and invalid waits.
 
 #### Closing a channel shared with descendants
 
-A child can outlive the worker that launched it. The [close analysis](closeflow.go) visits the launch graph from leaves to parents. It follows each handle through the same parameter position at every launch, including through conditional and repeated sites. A send or a receive that assumes a non-nil owner requires the channel to stay open. Joining the parent alone cannot discharge that requirement.
+A child can outlive the worker that launched it. The [close analysis](closeflow.go) visits the launch graph from leaves to parents. It follows each handle through the same position among channel arguments at every launch, including through conditional and repeated sites. A send or a receive that assumes a non-nil owner requires the channel to stay open. Joining the parent alone cannot discharge that requirement.
 
 Main or a single direct worker can close an input used by descendants that check for closure. The [tests](closeflow_test.go) cover a parent closing an input immediately after launch or in a defer, and reject an outstanding send through a grandchild. A nested launch cannot itself take the right to close. The [byte frequency test](bytefreq_linux_amd64_test.go) traces all input blocks and four result histograms through both end of input and a read error.
 

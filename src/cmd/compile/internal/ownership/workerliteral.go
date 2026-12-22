@@ -93,6 +93,25 @@ func liftWorker(call *ir.CallExpr, fn *ir.Func, loop, outer *ir.RangeStmt, write
 	if sig.IsVariadic() || sig.NumResults() != 0 || sig.NumParams() != len(call.Args) || sig.Recv() != nil || sig.HasShape() {
 		return false
 	}
+	// Lift registered children first so that forwarding a capture
+	// becomes a direct reference in the enclosing worker.
+	if tasks.completion[fn] != nil {
+		for _, stmt := range fn.Body {
+			site, r := workerLaunch(stmt)
+			if site == nil {
+				continue
+			}
+			child := taskLiteral(site, fn)
+			if child == nil || tasks.completion[child] == nil {
+				continue
+			}
+			var local ir.ReassignOracle
+			local.Init(fn)
+			if !liftWorker(site.Call.(*ir.CallExpr), child, r, nil, &local, tasks) {
+				return false
+			}
+		}
+	}
 	// A nested literal with no captures (for example, a recovery
 	// guard) does not need any references into the lifted frame.
 	if ir.Any(fn, func(n ir.Node) bool {
@@ -105,7 +124,12 @@ func liftWorker(call *ir.CallExpr, fn *ir.Func, loop, outer *ir.RangeStmt, write
 	params := make(map[ir.Node]*ir.Name)
 	for _, v := range fn.ClosureVars {
 		x := workerSource(fn, v, loop, outer)
-		if x == nil || writes.Reassigned(x) && !tasks.snapshots[v] {
+		if outer := v.Outer; outer != nil && outer.IsClosureVar() && tasks.completion[fn] != nil && tasks.completion[fn.ClosureParent] != nil {
+			if outer.Curfn != fn.ClosureParent || outer.Addrtaken() || v.Addrtaken() || !outer.Type().IsChan() && !scalar(outer.Type()) || writesIndices(fn.Body, v, nil) {
+				return false
+			}
+			x = outer
+		} else if x == nil || writes.Reassigned(x) && !tasks.snapshots[v] {
 			return false
 		}
 		index := len(handles.fields) + len(values.fields)

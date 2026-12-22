@@ -44,3 +44,41 @@ func main(){
 		})
 	}
 }
+
+func TestTreeQueueLifetime(t *testing.T) {
+	for _, tc := range []struct{ name, drain string }{
+		{"unread", ""},
+		{"received", `var mask uint64
+  for b:=range out{
+   if len(b)!=1{return}
+   mask|=uint64(1)<<b[0]
+  }
+  if mask!=^uint64(0){return}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+import "sync"
+func main(){
+ var wg sync.WaitGroup
+ out:=make(chan []byte,64)
+ for i:=range 8 {
+  wg.Go(func(){
+   for j:=range 8{
+    wg.Go(func(){
+     b:=make([]byte,1,4101)
+     b[0]=byte(i*8+j)
+     out<-b
+    })
+   }
+  })
+ }
+ wg.Wait()
+ close(out)
+ `+tc.drain+`
+ println("ok")
+}`)
+			checkProjection(t, dir, 4101, 64)
+		})
+	}
+}

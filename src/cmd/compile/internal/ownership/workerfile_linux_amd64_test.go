@@ -324,6 +324,23 @@ func Snapshot(group int)(int,int) {
  return r.bytes,r.completed
 }
 `)
+	write(t, dir, "stream/echo.go", `package stream
+import ("syscall";"example.org/check/stats")
+func Echo(fd int) int {
+ p:=make([]byte,131073)
+ total:=0
+ for {
+  n,e:=syscall.Read(fd,p)
+  if e!=nil{return -1}
+  if n==0{break}
+  total+=n
+  sent,err:=syscall.Write(fd,p[:n])
+  if err!=nil || sent!=n{return -2}
+ }
+ if err:=syscall.Close(fd);err!=nil{return -3}
+ stats.Add(fd,total)
+ return total
+}`)
 	return dir
 }
 
@@ -396,22 +413,41 @@ func main(){
  if mask!=2040 || even+odd!=total || a!=4 || b!=4{return}
  println(total)
 }`)
-	write(t, dir, "stream/echo.go", `package stream
-import ("syscall";"example.org/check/stats")
-func Echo(fd int) int {
- p:=make([]byte,131073)
- total:=0
- for {
-  n,e:=syscall.Read(fd,p)
-  if e!=nil{return -1}
-  if n==0{break}
-  total+=n
-  sent,err:=syscall.Write(fd,p[:n])
-  if err!=nil || sent!=n{return -2}
+	runWorkerTCP(t, dir)
+}
+
+// Each parent can return before its children start. Pass both range
+// indices by value and close the result queue only after every echo.
+func TestWorkerTCPTree(t *testing.T) {
+	dir := workerTCPDir(t)
+	write(t, dir, "main.go", `package main
+import ("sync";"time";"example.org/check/stats";"example.org/check/stream")
+func main(){
+ var wg sync.WaitGroup
+ out:=make(chan int,8)
+ for i:=range 2{
+  wg.Go(func(){
+   for j:=range 4 {
+    wg.Go(func(){
+     n:=stream.Echo(3+i*4+j)
+     out<-n
+    })
+   }
+  })
  }
- if err:=syscall.Close(fd);err!=nil{return -3}
- stats.Add(fd,total)
- return total
+ time.Sleep(2*time.Millisecond)
+ println("ready")
+ wg.Wait()
+ close(out)
+ total:=0
+ for n:=range out{
+  if n!=16384{return}
+  total+=n
+ }
+ even,a:=stats.Snapshot(0)
+ odd,b:=stats.Snapshot(1)
+ if even+odd!=total || a!=4 || b!=4{return}
+ println(total)
 }`)
 	runWorkerTCP(t, dir)
 }

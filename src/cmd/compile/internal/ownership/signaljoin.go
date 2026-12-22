@@ -20,7 +20,7 @@ type signalGroup struct {
 // Walk back from all operations requiring an open channel. A send
 // reached by that walk cannot signal completion, including when a
 // backedge can execute the same send twice.
-func (flows channelFlows) terminalSignals(fn *ir.Func, shared bool) ir.NameSet {
+func (flows channelFlows) terminalSignals(fn *ir.Func, shared bool, forwards int) ir.NameSet {
 	if !concreteBody(fn) {
 		return nil
 	}
@@ -64,7 +64,7 @@ func (flows channelFlows) terminalSignals(fn *ir.Func, shared bool) ir.NameSet {
 	refs := channelReferences(fn)
 	var terminal ir.NameSet
 	for ch, u := range uses {
-		if ch.Class != ir.PPARAM || ch.Curfn != fn || ch.Addrtaken() || len(u.open) != refs[ch] || !u.sends || u.invalid {
+		if ch.Class != ir.PPARAM || ch.Curfn != fn || ch.Addrtaken() || len(u.open)+forwards != refs[ch] || !u.sends || u.invalid {
 			continue
 		}
 		valid := true
@@ -78,6 +78,36 @@ func (flows channelFlows) terminalSignals(fn *ir.Func, shared bool) ir.NameSet {
 		if valid {
 			terminal.Add(ch)
 		}
+	}
+	return terminal
+}
+
+// Each forwarded handle accounts for one syntactic reference in the
+// parent at every child site. A signal joins the whole tree only when
+// every child forwards it under the same contract. The child plan
+// verifies handle identity, order and execution bounds independently.
+func (flows channelFlows) treeSignals(children map[*ir.Func]childLaunch) map[*ir.Func]ir.NameSet {
+	terminal := make(map[*ir.Func]ir.NameSet)
+	for _, fn := range childOrder(children) {
+		plan := children[fn]
+		set := flows.terminalSignals(fn, false, len(plan.sites))
+		handles := workerHandles(fn)
+		for _, edge := range plan.sites {
+			target := edge.target.Func
+			signals, seen := terminal[target]
+			if !seen {
+				signals = flows.terminalSignals(target, false, 0)
+				terminal[target] = signals
+			}
+			for i, param := range workerHandles(target) {
+				ch, _ := param.Nname.(*ir.Name)
+				if !signals.Has(ch) {
+					x, _ := handles[i].Nname.(*ir.Name)
+					delete(set, x)
+				}
+			}
+		}
+		terminal[fn] = set
 	}
 	return terminal
 }
@@ -108,7 +138,7 @@ func signalOperation(stmt ir.Node) (ir.Node, int64) {
 // to it. Each can send at most once. Receiving one message per launch
 // proves every sender passed its last operation requiring an open channel.
 // A path that never sends cannot satisfy the wait.
-func (flows channelFlows) signalJoins(main *ir.Func, joins channelJoins, shared bool, excluded ir.NameSet) channelJoins {
+func (flows channelFlows) signalJoins(main *ir.Func, joins channelJoins, shared bool, excluded ir.NameSet, children map[*ir.Func]childLaunch) channelJoins {
 	groups := make(map[*ir.Name]*signalGroup)
 	for i, stmt := range main.Body {
 		op, n := signalOperation(stmt)
@@ -136,7 +166,7 @@ func (flows channelFlows) signalJoins(main *ir.Func, joins channelJoins, shared 
 		return joins
 	}
 	refs := channelReferences(main)
-	terminal := make(map[*ir.Func]ir.NameSet)
+	terminal := flows.treeSignals(children)
 	for i, stmt := range main.Body {
 		if as, ok := stmt.(*ir.AssignStmt); ok {
 			x, _ := as.X.(*ir.Name)
@@ -158,6 +188,10 @@ func (flows channelFlows) signalJoins(main *ir.Func, joins channelJoins, shared 
 		if len(args) != fn.Type().NumParams() {
 			continue
 		}
+		// A skipped launch or a branch without a signal leaves the
+		// drain incomplete. Reaching the close requires every potential
+		// sender to have signaled exactly once, including all descendants.
+		n *= 1 + children[fn].count
 		for j, arg := range args {
 			p := groups[workerChannel(arg)]
 			if p == nil || i >= p.waits[0] || n > maxTasks-p.launches {
@@ -165,7 +199,7 @@ func (flows channelFlows) signalJoins(main *ir.Func, joins channelJoins, shared 
 			}
 			set, seen := terminal[fn]
 			if !seen {
-				set = flows.terminalSignals(fn, shared)
+				set = flows.terminalSignals(fn, shared, 0)
 				terminal[fn] = set
 			}
 			param, _ := fn.Type().Param(j).Nname.(*ir.Name)
@@ -184,7 +218,7 @@ func (flows channelFlows) signalJoins(main *ir.Func, joins channelJoins, shared 
 		if joins == nil {
 			joins = make(channelJoins)
 		}
-		end := joinPoint{at: p.waits[len(p.waits)-1], earlier: p.waits[:len(p.waits)-1]}
+		end := joinPoint{tree: true, at: p.waits[len(p.waits)-1], earlier: p.waits[:len(p.waits)-1]}
 		for _, site := range p.sites {
 			if old, ok := joins[site]; !ok || old.waiter == nil && end.at < old.at {
 				joins[site] = end

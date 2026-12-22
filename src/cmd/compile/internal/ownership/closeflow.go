@@ -10,7 +10,6 @@ import (
 	"slices"
 
 	"cmd/compile/internal/ir"
-	"cmd/compile/internal/types"
 )
 
 // A channel handle can occur at several launch sites. Analyze its
@@ -179,21 +178,17 @@ func (flows channelFlows) childRequirements(children map[*ir.Func]childLaunch, d
 	if len(children) == 0 {
 		return nil, true
 	}
-	order := slices.Collect(maps.Keys(children))
-	slices.SortFunc(order, func(a, b *ir.Func) int { return cmp.Compare(children[a].count, children[b].count) })
 	var required ir.NameSet
-	for _, fn := range order {
+	for _, fn := range childOrder(children) {
 		parent := children[fn]
 		for _, edge := range parent.sites {
 			target := edge.target.Func
-			if children[target].count >= parent.count || !types.Identical(fn.Type(), target.Type()) {
+			if children[target].count >= parent.count || !sameHandles(fn, target) {
 				return nil, false
 			}
-			for i, param := range target.Type().Params() {
-				if !param.Type.IsChan() {
-					continue
-				}
-				src, _ := fn.Type().Param(i).Nname.(*ir.Name)
+			handles := workerHandles(fn)
+			for i, param := range workerHandles(target) {
+				src, _ := handles[i].Nname.(*ir.Name)
 				dst, _ := param.Nname.(*ir.Name)
 				end, ok := flows.workerEndpoint(target, param)
 				if !ok || src == nil || len(end.closes) != 0 {
@@ -209,4 +204,11 @@ func (flows channelFlows) childRequirements(children map[*ir.Func]childLaunch, d
 		}
 	}
 	return required, true
+}
+
+// The descendant bound strictly decreases along every checked edge.
+func childOrder(children map[*ir.Func]childLaunch) []*ir.Func {
+	order := slices.Collect(maps.Keys(children))
+	slices.SortFunc(order, func(a, b *ir.Func) int { return cmp.Compare(children[a].count, children[b].count) })
+	return order
 }

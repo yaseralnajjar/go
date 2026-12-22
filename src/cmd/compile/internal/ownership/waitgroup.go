@@ -30,7 +30,8 @@ type taskGroup struct {
 }
 
 type taskChecks struct {
-	loads      map[ir.Node]*ir.Func // scalar projections created for this task
+	trees      map[*ir.GoDeferStmt]int64 // invocations per root, including the root
+	loads      map[ir.Node]*ir.Func      // scalar projections created for this task
 	batches    map[*ir.RangeStmt]*taskBatch
 	cycles     map[*ir.RangeStmt]taskCycle
 	launches   map[*ir.GoDeferStmt]*ir.Name        // private completion channel
@@ -476,6 +477,19 @@ func (c *taskChecks) lowerTasks(pkg *ir.Package, fn *ir.Func) {
 					c.completion = make(map[*ir.Func]*ir.Name)
 				}
 				c.completion[task] = ir.NewClosureVar(task.Pos(), task, g.done)
+				if op == ".Go" {
+					size := c.expandTree(pkg, task, x, c.completion[task])
+					if size == 0 || size > 1 && (repeat != nil || phase != nil || g.batch != nil || !g.launch((size-1)*count, false)) {
+						reject(n, "nested WaitGroup requires unconditional bounded launches on the same group")
+						return
+					}
+					if size > 1 {
+						if c.trees == nil {
+							c.trees = make(map[*ir.GoDeferStmt]int64)
+						}
+						c.trees[(*slot).(*ir.GoDeferStmt)] = size
+					}
+				}
 			}
 		})
 		if phase != nil {

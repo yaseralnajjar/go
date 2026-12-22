@@ -4,6 +4,18 @@
 
 Measurements refer to the revision identified by each linked result file. Older tables use different workloads and sampling methods. Compare toolchains within a run.
 
+## Sequence publication
+
+The [sequence workload](testdata/bench/sequence/main.go) checks the order of 16 mutex-protected publications. The [Linux amd64 measurements](testdata/bench/results/linux-amd64-58aa9e96-sequence.json) used 31 samples per mode at GOAMD64 v1 with GOMAXPROCS set to 12 and four CPUs available to the workload.
+
+| Mode | Compile ms | Compiler peak KiB | Process ms | Process p95 ms | CPU ms | Publications/s | Process peak KiB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Go 1.27.5 | 10.00 | 19,880 | 1.72 | 6.27 | 1.624 | 9,299 | 1,984 |
+| Ordinary fork | 9.31 | 20,562 | 1.76 | 4.23 | 1.689 | 9,080 | 1,958 |
+| Ownership | 8.38 | 23,630 | 0.56 | 1.11 | 0.351 | 28,819 | 128 |
+
+The ownership compiler's sampled peak was 19% above stock. The sampler observed only 18 of 24 short ownership processes, making the process memory estimate particularly uncertain. The 95% intervals for median elapsed time were 1.55–1.95 ms for stock and 0.50–0.70 ms for ownership. Startup is included. These figures do not measure sustained parallel throughput.
+
 ## Indexed shared storage
 
 The [histogram](testdata/bench/guardindex/main.go) in 25567708 checks both fields of every bucket after 12 workers complete 49,152 updates. Each update increments the number of observations and adds a worker-specific weight under a mutex. The [Linux amd64 run](testdata/bench/results/linux-amd64-25567708-guardindex.json) used 15 samples per mode and separate resident memory sampling. The process timings include startup.

@@ -179,7 +179,7 @@ func (tasks *taskChecks) transferShares(pkg *ir.Package, shares []*sharedCapture
 			}
 		}
 	}
-	joins = make(channelFlows).signalJoins(main, joins, true, captured)
+	joins = make(channelFlows).signalJoins(main, joins, true, captured, nil)
 	start := make(map[*ir.GoDeferStmt]int)
 	for i, stmt := range main.Body {
 		if site, _ := workerLaunch(stmt); site != nil {

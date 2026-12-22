@@ -21,6 +21,12 @@ func main() {
 
 func TestWaitGroup(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
+		{"nested", `wg.Go(func(){wg.Go(add)});wg.Wait()`},
+		{"nested deferred", `wg.Go(func(){wg.Go(func(){wg.Go(func(){defer add();return})})});wg.Wait()`},
+		{"nested siblings", `wg.Go(func(){wg.Go(func(){count.Add(14)});wg.Go(func(){count.Add(28)})});wg.Wait()`},
+		{"nested snapshots", `for i:=range 3{wg.Go(func(){for j:=range 4{wg.Go(func(){count.Add(int64(2*i+j))})}})};wg.Wait()`},
+		{"nested owners", `c:=make(chan *int,7);wg.Go(func(){for i:=range 7{wg.Go(func(){p:=new(int);*p=2*i;c<-p})}});wg.Wait();close(c);for p:=range c{count.Add(int64(*p))}`},
+		{"nested phases", `wg.Go(func(){wg.Go(func(){count.Add(30)})});wg.Wait();wg.Go(func(){wg.Go(func(){count.Add(12)})});wg.Wait()`},
 		{"counted captures", `var a [7]int;for i:=0;i<len(a);i++{wg.Go(func(){a[i]=2*i})};wg.Wait();for i:=range a{count.Add(int64(a[i]))}`},
 		{"counted explicit", `wg.Add(7);for i:=0;7>i;i=i+1{go func(x int){defer wg.Done();count.Add(2*int64(x))}(i)};wg.Wait()`},
 		{"counted registrations", `for i:=0;i<7;i+=1{wg.Add(1);go func(){defer wg.Done();count.Add(2*int64(i))}()};wg.Wait()`},
@@ -97,7 +103,12 @@ func TestWaitGroupReject(t *testing.T) {
 		{"conditional", `if count.Load()==0{wg.Go(add)};wg.Wait()`},
 		{"changed count", `n:=4;wg.Add(n);n--;for range n{go func(){defer wg.Done();add()}()};wg.Wait()`},
 		{"other group", `var other sync.WaitGroup;wg.Add(1);go func(){defer other.Done();add()}();wg.Wait()`},
-		{"nested", `wg.Go(func(){wg.Go(add)});wg.Wait()`},
+		{"nested conditional", `wg.Go(func(){if count.Load()==0{wg.Go(add)}});wg.Wait()`},
+		{"nested cross group", `var other sync.WaitGroup;wg.Go(func(){other.Go(add)});wg.Wait();other.Wait()`},
+		{"nested dynamic", `n:=count.Load();wg.Go(func(){for range n{wg.Go(add)}});wg.Wait()`},
+		{"nested write", `for i:=range 4{wg.Go(func(){wg.Go(func(){i++})})};wg.Wait()`},
+		{"nested overflow", `for range 65536{wg.Go(func(){for range 65536{wg.Go(add)}})};wg.Wait()`},
+		{"nested early close", `c:=make(chan int,1);wg.Go(func(){wg.Go(func(){c<-1})});close(c);wg.Wait()`},
 		{"copied", `wg.Go(add);x:=wg;x.Wait();wg.Wait()`},
 		{"address", `wg.Go(add);p:=&wg;p.Wait();wg.Wait()`},
 		{"method value", `f:=wg.Wait;wg.Go(add);f();wg.Wait()`},

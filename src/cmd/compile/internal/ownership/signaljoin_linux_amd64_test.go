@@ -89,3 +89,59 @@ func main(){
 		})
 	}
 }
+
+func TestTreeSignals(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func leaf(i int,out,done chan int,j int){
+ p:=i*4+j
+ out<-p
+ done<-1
+}
+func relay(out chan int,i int,done chan int){
+ for j:=range 4{go leaf(i,out,done,j)}
+ done<-1
+}
+func root(out,done chan int){
+ for i:=range 3{go relay(out,i,done)}
+ done<-1
+}
+func main(){
+ out:=make(chan int,24)
+ done:=make(chan int)
+ for range 2{go root(out,done)}
+ for range 12{<-done}
+ for range 20{<-done}
+ close(out)
+ total:=0
+ for n:=range out{total+=n}
+ println(total)
+}`)
+	checkProfiles(t, dir, "132\n")
+}
+
+func TestTreeSignalsReject(t *testing.T) {
+	for _, tc := range []struct{ name, leaf, parent, wait string }{
+		{"only parent", "out<-1", "done<-1", "<-done"},
+		{"early leaf", "done<-1;out<-1", "done<-1", "for range 4{<-done}"},
+		{"duplicate leaf", "out<-1;done<-1;done<-1", "done<-1", "for range 4{<-done}"},
+		{"late parent", "out<-1;done<-1", "done<-1;out<-1", "for range 4{<-done}"},
+		{"missing child", "out<-1;done<-1", "done<-1", "for range 3{<-done}"},
+		{"alias", "out<-1;done<-1", "other:=done;other<-1", "for range 4{<-done}"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+func leaf(out,done chan int){`+tc.leaf+`}
+func root(out,done chan int){for range 3{go leaf(out,done)};`+tc.parent+`}
+func main(){
+ out:=make(chan int,4)
+ done:=make(chan int,8)
+ go root(out,done)
+ `+tc.wait+`
+ close(out)
+}`)
+			rejectProfilesWith(t, dir, "cannot prove exclusive close")
+		})
+	}
+}

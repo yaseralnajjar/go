@@ -12,7 +12,8 @@ import (
 // A complete drain orders the waiter after the producers. If another
 // goroutine waits, only that goroutine can use the ordering.
 type joinPoint struct {
-	at int
+	tree bool // includes the effects of all descendant workers
+	at   int
 	// A drain split over several statements also needs every earlier
 	// receive to establish the last event as a lifetime boundary.
 	earlier []int
@@ -139,7 +140,9 @@ func (tasks *taskChecks) channelJoins(main *ir.Func) channelJoins {
 	for done, p := range phases {
 		if refs[done] == len(p.sites)+3 && p.complete(tasks, done) {
 			for _, site := range p.sites {
-				joins[site] = p.end
+				end := p.end
+				end.tree = tasks.trees[site] != 0
+				joins[site] = end
 			}
 		}
 	}
@@ -205,7 +208,15 @@ func (p *joinPhase) add(tasks *taskChecks, done *ir.Name, spawn *ir.GoDeferStmt,
 	if !p.declared || p.wait != nil || p.repeat != nil {
 		return false
 	}
-	signal := completionParam(spawn, done, 0)
+	var signal *ir.Name
+	size := tasks.trees[spawn]
+	if size == 0 {
+		signal = completionParam(spawn, done, 0)
+		size = 1
+	} else {
+		// verifyTrees accounts for forwarding uses in the lifted body.
+		signal = launchParam(spawn, done)
+	}
 	if signal == nil || tasks.completion[signal.Curfn] != signal {
 		return false
 	}
@@ -222,10 +233,10 @@ func (p *joinPhase) add(tasks *taskChecks, done *ir.Name, spawn *ir.GoDeferStmt,
 			p.repeat, n = bounds.taskLimit(workerTrips(loop))
 		}
 	}
-	if n < 1 || n > maxTasks-p.count {
+	if n < 1 || size < 1 || n > (maxTasks-p.count)/size {
 		return false
 	}
-	p.count += n
+	p.count += n * size
 	p.sites = append(p.sites, spawn)
 	return true
 }

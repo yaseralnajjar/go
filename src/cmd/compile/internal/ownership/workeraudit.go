@@ -115,7 +115,7 @@ func (w *workerPlan) childArms(body ir.Nodes, site workerSite, id *ir.Name) (ir.
 		}
 		for i, edge := range parent.sites {
 			if incoming.snapshot && !edge.snapshot || edge.tag < 1 || edge.tag >= ownershipabi.MaxWorkerID || edge.target == nil || edge.target.Func == nil ||
-				!types.Identical(site.target.Type(), edge.target.Type()) {
+				!sameHandles(site.target.Func, edge.target.Func) || !edge.snapshot && !types.Identical(site.target.Type(), edge.target.Type()) {
 				return nil, false
 			}
 			n := w.children[edge.target.Func].count

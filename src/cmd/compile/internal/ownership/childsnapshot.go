@@ -90,7 +90,7 @@ func validChildWords(args ir.Nodes, edge childSite) bool {
 				return false
 			}
 		}
-		if count == 0 {
+		if count == 0 && (edge.target == nil || edge.target.Func == nil || len(call.Args) == 0 || len(workerHandles(edge.target.Func)) != len(call.Args)) {
 			return false
 		}
 	}

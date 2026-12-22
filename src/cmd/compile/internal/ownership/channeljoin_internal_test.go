@@ -361,3 +361,58 @@ func FuzzWorkerPrefix(f *testing.F) {
 		}
 	})
 }
+
+// The drain includes three parents and two children of each. Corrupt
+// one side of the source-to-dispatch correspondence at a time.
+func TestTaskTreeAudit(t *testing.T) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	pkg := types.NewPkg("channel.tree", "tree")
+	typ := types.NewChan(types.Types[types.TINT], types.Cboth)
+	for _, change := range []string{"valid", "root count", "site count", "multiplicity", "capture", "missing exit", "premature signal", "bypass", "wrong callee", "missing child", "extra reference", "short wait"} {
+		t.Run(change, func(t *testing.T) {
+			main, site, c := testChannelJoin(pkg, typ, 3, 9, 9)
+			parent := directTarget(site.Call)
+			p := c.completion[parent]
+			childSignal := ir.NewNameAt(pos, pkg.Lookup("childSignal"), typ)
+			field := types.NewField(pos, childSignal.Sym(), typ)
+			field.Nname = childSignal
+			child := ir.NewFunc(pos, pos, pkg.Lookup("child"), types.NewSignature(nil, []*types.Field{field}, nil))
+			childSignal.Class, childSignal.Curfn = ir.PPARAM, child
+			c.completion[child] = childSignal
+			c.trees = map[*ir.GoDeferStmt]int64{site: 3}
+			call := ir.NewCallExpr(pos, ir.OCALLFUNC, child.Nname, ir.Nodes{p})
+			launch := ir.NewGoDeferStmt(pos, ir.OGO, call)
+			loop := ir.NewRangeStmt(pos, nil, nil, ir.NewInt(pos, 2), ir.Nodes{launch}, false)
+			parent.Body = ir.Nodes{loop}
+			plan := childLaunch{signal: true, count: 2, sites: []childSite{{stmt: launch, target: child.Nname}}, indices: []childIndex{{base: 1, repeat: 2}}}
+			switch change {
+			case "root count":
+				c.trees[site]++
+			case "site count":
+				plan.count--
+			case "multiplicity":
+				plan.indices[0].repeat--
+			case "capture":
+				call.Args[0] = c.launches[site]
+			case "missing exit":
+				delete(c.completion, child)
+			case "premature signal":
+				child.Body = ir.Nodes{ir.NewSendStmt(pos, childSignal, ir.NewInt(pos, 0))}
+			case "bypass":
+				plan.entry = child.Nname
+			case "wrong callee":
+				plan.sites[0].target = parent.Nname
+			case "missing child":
+				loop.Body = nil
+			case "extra reference":
+				parent.Body = append(parent.Body, ir.NewUnaryExpr(pos, ir.ORECV, p))
+			case "short wait":
+				main.Body[2].(*ir.RangeStmt).X = ir.NewInt(pos, 8)
+			}
+			if got := c.verifyTrees(c.channelJoins(main), map[*ir.Func]childLaunch{parent: plan}); got != (change == "valid") {
+				t.Fatalf("accepted = %v", got)
+			}
+		})
+	}
+}

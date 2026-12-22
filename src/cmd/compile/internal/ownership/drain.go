@@ -101,13 +101,18 @@ func (flows channelFlows) workerEndpoint(fn *ir.Func, param *types.Field) (chann
 
 func mainProtocol(main *ir.Func, tasks *taskChecks, children map[*ir.Func]childLaunch) channelProtocol {
 	joins := tasks.channelJoins(main)
+	if !tasks.verifyTrees(joins, children) {
+		reject(main, "cannot verify nested WaitGroup launches and completion drain")
+		return channelProtocol{}
+	}
 	flows := make(channelFlows)
-	joins = flows.signalJoins(main, joins, false, nil)
 	plan := channelProtocol{drains: make(map[ir.Node]bool)}
 	required, ok := flows.childRequirements(children, plan.drains)
 	if !ok {
 		return channelProtocol{}
 	}
+
+	joins = flows.signalJoins(main, joins, false, nil, children)
 
 	// Collect all send capabilities before certifying any close. A worker
 	// body can be reached by several launches with different bindings. If
@@ -161,11 +166,11 @@ func mainProtocol(main *ir.Func, tasks *taskChecks, children map[*ir.Func]childL
 					}
 					u.closer = closeSite{end.closes, index}
 				}
-				if name, _ := param.Nname.(*ir.Name); required.Has(name) {
+				if name, _ := param.Nname.(*ir.Name); required.Has(name) && !last.tree {
 					// A join of the immediate worker cannot end a child's
 					// lifetime. The child can still use the handle at exit.
 					u.required = append(u.required, joinPoint{at: len(main.Body)})
-				} else if end.needsOpen {
+				} else if end.needsOpen || required.Has(name) {
 					u.required = append(u.required, last)
 				}
 				if end.drain != nil {
