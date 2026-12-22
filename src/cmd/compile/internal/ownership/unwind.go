@@ -225,7 +225,7 @@ func privateHelper(fn *ir.Func) bool {
 // Propagate faults along unprotected return edges until no new frame
 // needs a signal. An unconditional recovery handler cuts those edges.
 // Each function joins the worklist at most once, even in a cycle.
-func planUnwind(pkg *ir.Package, handlers recoverySites, local map[*ir.Func]bool, recursive recursionPlan) unwindPlan {
+func planUnwind(pkg *ir.Package, handlers recoverySites, local map[*ir.Func]bool, recursive recursionPlan, writers writerPlan) unwindPlan {
 	// Import the obligation even if the only reference takes the
 	// address of the function. verify must see every indirect use.
 	signals := make(unwindPlan)
@@ -262,7 +262,7 @@ func planUnwind(pkg *ir.Package, handlers recoverySites, local map[*ir.Func]bool
 			continue
 		}
 		if boundary(fn) && pkg.OwnershipSummaries[fn].MinLength == 0 && pkg.OwnershipSummaries[fn].Stride == 0 {
-			if site := entryFault(fn); site != nil {
+			if site := entryFault(fn, writers[fn]); site != nil {
 				mark(fn, site)
 			}
 		}

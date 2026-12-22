@@ -831,6 +831,9 @@ func (c *checker) loopLengths(loop ir.Node) {
 		if x := shorterHeader(n); x != nil {
 			if plan := c.joined[x]; plan != nil {
 				c.setExtent(x, plan.minimum)
+			} else if c.reborrows[x].root != nil {
+				// A suffix can reduce both length and capacity on a backedge.
+				c.setExtent(x, extent{})
 			} else if e := c.extents[x]; x.Class == ir.PPARAM || prefixTarget(n) == nil {
 				c.setExtent(x, c.moveLengths.extent(x))
 			} else if e.length > 0 {

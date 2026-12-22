@@ -384,7 +384,8 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 	effects.indices = planIndices(pkg)
 	stable := stableAddresses(pkg, checked, functions)
 	recursive := recursiveEntries(checked)
-	signals := planUnwind(pkg, handlers, functions, recursive)
+	writers := planWriters(pkg)
+	signals := planUnwind(pkg, handlers, functions, recursive, writers)
 	if base.Errors() != before {
 		return // lowering requires a complete plan
 	}
@@ -399,7 +400,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 		return
 	}
 	inferSliceLengths(pkg, checked)
-	writerPrefixes(pkg)
+	writers.declare(pkg)
 	phases := planCompute(checked, functions)
 	children := planChildren(checked, functions, &tasks)
 	protocol := planChannel(checked, &tasks, children)
@@ -657,6 +658,13 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 				pkg.OwnershipLists[fn] = c.listStorage
 				fn.Pragma |= ir.Noinline
 			}
+			if len(c.advances) != 0 && base.Errors() == 0 {
+				if c.verifyAdvances() {
+					c.recordCursors(pkg)
+				} else {
+					reject(fn, "cannot prove remaining length for slice advance")
+				}
+			}
 			if len(c.growing) != 0 && base.Errors() == 0 {
 				if c.frame == nil && (len(c.reborrows) != 0 || len(c.earlyDrops) != 0) {
 					c.verifyGrowingViews()
@@ -673,9 +681,6 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 			}
 			if len(c.savedLengths) != 0 && base.Errors() == 0 {
 				c.verifySavedLengths()
-			}
-			if len(c.advances) != 0 && base.Errors() == 0 && !c.verifyAdvances() {
-				reject(fn, "cannot prove remaining length for slice advance")
 			}
 			if len(c.joined) != 0 {
 				if joinedLoans == nil {

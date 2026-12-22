@@ -42,7 +42,7 @@ func (c *checker) sliceAssign(n *ir.AssignStmt, allowOwner bool) ir.Node {
 		c.setExtent(p, extent{length, length})
 		return n
 	}
-	if ok && p.Class == ir.PPARAM && c.advance(n, p) {
+	if ok && (p.Class == ir.PPARAM || c.borrowRoots[p] != nil) && c.advance(n, p) {
 		return n
 	}
 	if !allowOwner || !ok || p.Class != ir.PAUTO || p.IsClosureVar() || p.Curfn != c.fn {
@@ -91,6 +91,7 @@ func (c *checker) sliceAssign(n *ir.AssignStmt, allowOwner bool) ir.Node {
 				e = c.viewExtent(slice)
 			}
 		}
+		l.ranged = l.ranged || c.resliced[p]
 		if l != source || !l.root.Type().IsArray() && c.live[l.root] == 0 {
 			reject(n, "slice view requires a live backing owner")
 			return n

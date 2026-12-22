@@ -24,6 +24,7 @@ type PackageOwnership struct {
 	OwnershipEpilogues     map[*Func][]OwnershipEpilogue
 	OwnershipCallTemps     []OwnershipCallTemp
 	OwnershipLocalBorrows  map[*Func]map[*Name]OwnershipLocalBorrow
+	OwnershipCursors       map[*Func]map[*Name]OwnershipCursor
 	OwnershipSubdicts      map[*CallExpr]OwnershipSubdict
 	OwnershipClosures      map[*Func][]*OwnershipClosure
 	OwnershipBorrowEntries map[*Func]*OwnershipClosure
@@ -190,6 +191,16 @@ type OwnershipLocalBorrow struct {
 	Source *Name      // immediate source of a copied stack pointer
 	View   *SliceExpr // original array projection, if any
 	Slots  map[*AssignStmt]OwnershipSlotBorrow
+}
+
+// OwnershipCursor records the source and checked changes to a local
+// borrowed slice header. Its backing allocation is owned elsewhere.
+type OwnershipCursor struct {
+	Def     *AssignStmt
+	Source  *Name
+	Initial Node  // copy of a slice projection, or the original source expression
+	Length  int64 // proven lower bound at the declaration
+	Steps   map[*AssignStmt]*SliceExpr
 }
 
 // OwnershipCallTemp identifies a fresh argument that must remain in

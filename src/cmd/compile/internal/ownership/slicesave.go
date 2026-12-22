@@ -252,6 +252,14 @@ func validSliceSave(pkg *ir.Package, f *forwardFlow, entry *flowPoint, b *sliceS
 			dst, _ := x.X.(*ir.Name)
 			switch {
 			case b.args[dst]:
+				// Advancing a retained view does not register another
+				// reader or release the generation saved at its binding.
+				if cursor := pkg.OwnershipCursors[b.Owner.Curfn][dst]; cursor.Def != nil && x != cursor.Def {
+					if s.phase != held || !s.live || cursor.Source != b.Owner || !validCursorStep(dst, x, cursor.Steps[x]) {
+						return s, false
+					}
+					break
+				}
 				if !dst.AutoTemp() {
 					if x != dst.Defn || !s.live || s.phase != empty && !(b.refresh != nil && s.phase == held) {
 						return s, false

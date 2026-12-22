@@ -49,14 +49,14 @@ func boundedTruncation(fn *ir.Func, loop *ir.ForStmt) bool {
 			continue
 		}
 		writes--
-		if x.Class == ir.PAUTO {
-			if !shortensSlice(fn, r.flow, p, as, x, minimum) {
+		step := advanceStep(as, x)
+		if step == 0 {
+			if x.Class != ir.PAUTO || !shortensSlice(fn, r.flow, p, as, x, minimum) {
 				return false
 			}
 			continue
 		}
-		step := advanceStep(as, x)
-		if step == 0 || step > minimum || !as.Y.(*ir.SliceExpr).Bounded() {
+		if step > minimum || !as.Y.(*ir.SliceExpr).Bounded() {
 			return false
 		}
 		if step != variableAdvance {

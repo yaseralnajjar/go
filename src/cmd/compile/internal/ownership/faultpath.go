@@ -434,13 +434,22 @@ func (p *faultPath) collect(stmt, site ir.Node) {
 // A witness requests a checked failure return. Unknown predicates,
 // cycles and writes stop the walk. Exhausting the search never
 // discharges a run-time check or certifies that an input is safe.
-func conditionalFault(fn *ir.Func) ir.Node {
+func conditionalFault(fn *ir.Func, writer writerPrefix) ir.Node {
 	p := faultPath{fn: fn, oracle: indexOracle(fn)}
 	ir.Visit(fn, func(stmt ir.Node) {
 		if m := sizeFault(stmt); m != nil {
 			p.collect(stmt, m)
 		}
 		for _, site := range faultSites(stmt) {
+			// If a writer must already supply a checked prefix to a
+			// callee, account for its own constant stores in that same
+			// contract. Keep looking for unrelated failure paths. A
+			// standalone conditional store may intentionally unwind.
+			if idx, ok := site.(*ir.IndexExpr); ok && writer.delegates && idx.X == fn.Type().Param(0).Nname {
+				if i := bound(idx.Index, -1); i >= 0 && uint64(i) < writer.width {
+					continue
+				}
+			}
 			p.collect(stmt, site)
 		}
 	})

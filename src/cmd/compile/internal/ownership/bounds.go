@@ -331,11 +331,11 @@ func logicalFaults(stmt ir.Node) (*ir.LogicalExpr, []termGuard) {
 // An imported caller can supply any integer or slice length. Look for
 // checks on unmodified inputs before the first branch or defer. Beyond
 // that point, require a path through the actual branch predicates.
-func entryFault(fn *ir.Func) ir.Node {
+func entryFault(fn *ir.Func, writer writerPrefix) ir.Node {
 	if site := prefixFault(fn); site != nil {
 		return site
 	}
-	return conditionalFault(fn)
+	return conditionalFault(fn, writer)
 }
 
 func prefixFault(fn *ir.Func) ir.Node {

@@ -12,6 +12,7 @@ import "cmd/compile/internal/ir"
 // path, but leaves the header unchanged.
 type sliceLengths struct {
 	origin   *ir.AssignStmt // start of a fresh local lifetime, if any
+	initial  int64          // known minimum at the declaration
 	cuts     map[*flowPoint]ir.Node
 	advances map[*flowPoint]int64
 	reads    map[*flowPoint]int64
@@ -63,7 +64,7 @@ func (proof sliceLengths) minimum(f *forwardFlow, entry *flowPoint, s *ir.Name) 
 		case *ir.AssignStmt:
 			if n.X == s {
 				if n == proof.origin {
-					length = 0
+					length = proof.initial
 					if mk, ok := n.Y.(*ir.MakeExpr); ok && mk.Op() == ir.OMAKESLICE {
 						length = max(0, bound(mk.Len, 0))
 					}

@@ -68,11 +68,23 @@ func suffixWindow(s *ir.SliceExpr, x *ir.Name) bool {
 // proof permits zero, so loop progress needs a separate check.
 const variableAdvance = -1
 
-// An advancing parameter changes a copy of the caller's header. The
-// caller keeps the allocation base, including for a capacity-limited
-// suffix. No such transformation is valid on a local drop slot.
+// A cursor changes only a borrowed header. Parameters borrow from the
+// caller. A local view must have a distinct source, and the checker
+// must separately establish its live loan. Never rebase a drop slot.
 func advanceStep(as *ir.AssignStmt, x *ir.Name) int64 {
-	if x.Class != ir.PPARAM || x.Addrtaken() || x.IsClosureVar() || as.X != x || as.Def || len(as.Init()) != 0 || !view(x.Type()) && !x.Type().IsString() {
+	if x.Addrtaken() || x.IsClosureVar() || as.X != x || as.Def || len(as.Init()) != 0 {
+		return 0
+	}
+	switch x.Class {
+	case ir.PPARAM:
+		if !view(x.Type()) && !x.Type().IsString() {
+			return 0
+		}
+	case ir.PAUTO:
+		if cursorSource(x) == nil {
+			return 0
+		}
+	default:
 		return 0
 	}
 	s, ok := as.Y.(*ir.SliceExpr)
@@ -89,7 +101,18 @@ func advanceStep(as *ir.AssignStmt, x *ir.Name) int64 {
 
 func (c *checker) advance(as *ir.AssignStmt, p *ir.Name) bool {
 	step := advanceStep(as, p)
-	if step == 0 || p.Curfn != c.fn || !p.Type().IsString() && c.live[p] != -1 {
+	if step == 0 || p.Curfn != c.fn {
+		return false
+	}
+	if p.Class == ir.PAUTO {
+		l := c.reborrows[p]
+		if !l.ranged || l.root == nil || c.borrowRoots[p] != l.root || c.live[p] != 0 {
+			return false
+		}
+		if !l.root.Type().IsArray() {
+			c.ownerAt(l.root, as)
+		}
+	} else if !p.Type().IsString() && c.live[p] != -1 {
 		return false
 	}
 	// Offsets for stored loans refer to the original header. Do not
@@ -113,7 +136,14 @@ func (c *checker) advance(as *ir.AssignStmt, p *ir.Name) bool {
 		c.advances = make(map[*ir.AssignStmt]int64)
 	}
 	c.advances[as] = step
-	c.setExtent(p, extent{})
+	// A constant step preserves the remaining prefix for subsequent
+	// calls. Even a clipped suffix retains this much capacity. A
+	// variable step can consume the entire input.
+	var remaining int64
+	if step > 0 {
+		remaining = max(0, c.extents[p].length-step)
+	}
+	c.setExtent(p, extent{remaining, remaining})
 	return true
 }
 
@@ -157,7 +187,12 @@ func (c *checker) verifyAdvances() bool {
 		if x.Type().IsString() && !stringCursor(x) {
 			return false
 		}
-		lower := sliceLengths{advances: moves}.minimum(g.forward, entry, x)
+		proof := sliceLengths{advances: moves}
+		if x.Class == ir.PAUTO {
+			proof.origin = x.Defn.(*ir.AssignStmt)
+			proof.initial = cursorLength(proof.origin.Y)
+		}
+		lower := proof.minimum(g.forward, entry, x)
 		if lower == nil {
 			return false
 		}
@@ -200,4 +235,47 @@ func (sites *countSites) verifyAdvances(fn *ir.Func) bool {
 		}
 	}
 	return true
+}
+
+// The cursor's initial length may be known from the projection
+// itself, a fixed array or an unchanged source header. In particular,
+// never use the original make length of a reassigned source.
+func cursorLength(v ir.Node) int64 {
+	if n := exactSliceLength(v); n >= 0 {
+		return n
+	}
+	s, ok := v.(*ir.SliceExpr)
+	if !ok || s.High != nil {
+		return 0
+	}
+	lo := bound(s.Low, 0)
+	if lo < 0 {
+		return 0
+	}
+	if a := arrayViewRoot(s); a != nil {
+		return max(0, a.Type().NumElem()-lo)
+	}
+	if x, ok := s.X.(*ir.Name); ok {
+		if n := exactSliceLength(x); n >= lo {
+			return n - lo
+		}
+	}
+	return 0
+}
+
+// A local cursor starts from a projection of one particular header
+// or a slice of a fixed array. Returning the immediate source keeps
+// every link of a chain independently checkable.
+func cursorSource(x *ir.Name) *ir.Name {
+	def, ok := x.Defn.(*ir.AssignStmt)
+	if !ok || !def.Def || def.X != x || !view(x.Type()) {
+		return nil
+	}
+	if _, src := frameViewBinding(def); src != nil {
+		return src
+	}
+	if v, ok := def.Y.(*ir.SliceExpr); ok && len(v.Init()) == 0 {
+		return arrayViewRoot(v)
+	}
+	return nil
 }

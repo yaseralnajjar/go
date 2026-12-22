@@ -128,7 +128,7 @@ func FuzzFaultPath(f *testing.F) {
 		// A replaced parameter, retained address or mutable local
 		// cannot establish this single-definition proof.
 		want = want && flags&(16|32|64) == 0
-		if got := conditionalFault(fn) == site; got != want {
+		if got := conditionalFault(fn, writerPrefix{}) == site; got != want {
 			t.Fatalf("k=%d cut=%d limit=%d flags=%#x mode=%d got %v, want %v", k, cut, limit, flags, mode, got, want)
 		}
 	})

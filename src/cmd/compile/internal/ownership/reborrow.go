@@ -315,6 +315,9 @@ func (ck *checker) inferReborrows() map[*ir.Name]loan {
 			}
 			if as, ok := x.Defn.(*ir.AssignStmt); ok {
 				c.place = viewInterval(c.place, as.Y)
+				// An advancing header can point anywhere in its original
+				// interval. Projections through any copy must reserve it all.
+				c.place.ranged = c.place.ranged || ck.resliced[x]
 			} else {
 				c.place = c.place.unknown()
 			}
@@ -632,6 +635,9 @@ func (w *nodeWalk) reborrowUse(q *ir.Name) bool {
 			// and comparisons the byte-view proof checks retention.
 			return ir.StringSnapshotSource(n) && frameViewUse(q, n)
 		case *ir.AssignStmt:
+			if n.X == q && advanceStep(n, q) != 0 {
+				return true
+			}
 			if n.Y == q && sliceStoreSource(n) != nil && sliceTransferOwner(q) != q {
 				return true
 			}

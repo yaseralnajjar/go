@@ -9,53 +9,59 @@ package main
 import (
 	"bytes"
 	"encoding/json"
-	"io"
 	"syscall"
 )
 
-type descriptor int
-
-func (fd descriptor) Read(p []byte) (int, error) {
-	n, err := syscall.Read(int(fd), p)
-	if err != nil {
-		return 0, err
-	}
-	if n == 0 && len(p) > 0 {
-		return 0, io.EOF
-	}
-	return n, nil
-}
-
-func check(data []byte) (int, int) {
+func count() (int, int) {
+	buf := make([]byte, 8192)
+	// Only records crossing a read boundary need a copy.
+	var partial []byte
 	valid, invalid := 0, 0
-	for len(data) > 0 {
-		i := bytes.IndexByte(data, '\n')
-		if i < 0 {
-			i = len(data)
+	for {
+		n, err := syscall.Read(syscall.Stdin, buf)
+		if err != nil {
+			return -1, -1
 		}
-		if json.Valid(data[:i]) {
+		if n == 0 {
+			break
+		}
+		data := buf[:n]
+		for len(data) > 0 {
+			i := bytes.IndexByte(data, '\n')
+			if i < 0 {
+				partial = append(partial, data...)
+				break
+			}
+			var ok bool
+			if len(partial) == 0 {
+				ok = json.Valid(data[:i])
+			} else {
+				partial = append(partial, data[:i]...)
+				ok = json.Valid(partial)
+				partial = partial[:0]
+			}
+			if ok {
+				valid++
+			} else {
+				invalid++
+			}
+			data = data[i+1:]
+		}
+	}
+	if len(partial) != 0 {
+		if json.Valid(partial) {
 			valid++
 		} else {
 			invalid++
 		}
-		if i == len(data) {
-			break
-		}
-		data = data[i+1:]
 	}
 	return valid, invalid
 }
 
 func worker(out chan<- int) {
-	src, err := io.ReadAll(descriptor(syscall.Stdin))
-	if err != nil {
-		out <- -1
-		out <- -1
-		return
-	}
-	good, bad := check(src)
-	out <- good
-	out <- bad
+	valid, invalid := count()
+	out <- valid
+	out <- invalid
 }
 
 func main() {

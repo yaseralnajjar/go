@@ -408,7 +408,7 @@ func TestJSONCheck(t *testing.T) {
 	}
 	for _, program := range []string{"jsoncheck", "jsonvalid"} {
 		t.Run(program, func(t *testing.T) {
-			checkJSON(t, streamProgram(t, program), cases, func(input string) string {
+			checkJSON(t, streamProgram(t, program), nil, cases, func(input string) string {
 				if json.Valid([]byte(input)) {
 					return "valid\n"
 				}
@@ -423,10 +423,18 @@ func TestJSONCheck(t *testing.T) {
 func TestJSONLines(t *testing.T) {
 	dir := streamProgram(t, "jsonlines")
 	deep := strings.Repeat("[", 1024) + "0" + strings.Repeat("]", 1024)
-	cases := []string{"", "\n", "\n\n", "false", "[]\n", "{}\r\n[1,]\ntrue",
+	// Complete, shallow records fit in the worker's stack buffers.
+	stack := []string{"", "\n", "\n\n", "[]\n", "true\nnull\n"}
+	cases := []string{"false", "{}\r\n[1,]\ntrue",
 		strings.Repeat("\n\"π\"\n{\"a\":1}\nnot json\n", 2048) + deep,
-		strings.Repeat(deep+"\n"+deep[:len(deep)-1]+"\n", 32)}
-	checkJSON(t, dir, cases, func(input string) string {
+		strings.Repeat(deep+"\n"+deep[:len(deep)-1]+"\n", 32),
+		strings.Repeat(" ", 65536) + "true\nfalse\n" + strings.Repeat("[", 32768),
+		strings.Repeat(" ", 8191) + "1\r\n\nnull\n",
+	}
+	for _, n := range []int{8191, 8192, 8193} {
+		cases = append(cases, strings.Repeat(" ", n-1)+"0\n"+strings.Repeat(" ", n)+"!")
+	}
+	checkJSON(t, dir, stack, cases, func(input string) string {
 		valid, invalid := 0, 0
 		for line := range strings.Lines(input) {
 			if json.Valid([]byte(line)) {
@@ -439,14 +447,14 @@ func TestJSONLines(t *testing.T) {
 	})
 }
 
-func checkJSON(t *testing.T, dir string, cases []string, oracle func(string) string) {
+func checkJSON(t *testing.T, dir string, stack, cases []string, oracle func(string) string) {
 	t.Helper()
 	overlay := ledgerOverlay(t)
 	for _, flags := range [][]string{{"-ownership", overlay}, {"-ownership", overlay, "-gcflags=all=-N -l"}} {
 		if out, err := build(t, dir, flags...); err != nil {
 			t.Fatalf("build %v: %v %s", flags, err, out)
 		}
-		for i, input := range cases {
+		for i, input := range append(stack, cases...) {
 			cmd := testenv.Command(t, filepath.Join(dir, "app"))
 			cmd.Stdin = strings.NewReader(input)
 			out, err := cmd.CombinedOutput()
@@ -454,6 +462,12 @@ func checkJSON(t *testing.T, dir string, cases []string, oracle func(string) str
 				t.Fatalf("case %d: %v", i, err)
 			}
 			want := oracle(input)
+			if i < len(stack) {
+				if string(out) != want {
+					t.Fatalf("case %d: want %q with no heap events, got %q", i, want, out)
+				}
+				continue
+			}
 			stats, err := readLedger(bytes.NewReader(out), want, func(generation, uint64) {})
 			if err != nil || stats.acquired == 0 {
 				t.Fatalf("case %d, want %q: %+v, %v", i, want, stats, err)

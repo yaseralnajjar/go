@@ -232,7 +232,14 @@ func (a *fixedAudit) viewSource(n, parent ir.Node) bool {
 		return k.Value == n && a.bufferFields[k] != nil && a.bufferFields[k] == n
 	}
 	as, ok := parent.(*ir.AssignStmt)
-	if !ok || as.Y != n {
+	if !ok {
+		return false
+	}
+	if x, ok := as.X.(*ir.Name); ok && !as.Def && a.views[x].source != nil && (n == x || n == as.Y) {
+		cursor := typecheck.Target.OwnershipCursors[a.viewCaller][x]
+		return cursor.Source == a.views[x].source && validCursorStep(x, as, cursor.Steps[as])
+	}
+	if as.Y != n {
 		return false
 	}
 	if x, ok := as.X.(*ir.Name); ok && a.selections[x] != nil {

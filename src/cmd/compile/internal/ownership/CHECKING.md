@@ -1576,6 +1576,8 @@ A [wrapper](prefixcontract_test.go) can forward its first slice directly to a wr
 
 The [prefix analysis](prefixcontract.go) visits callees before callers. A scalar writer can require space for the largest constant index written by any branch, including a write in a forwarded helper. The original `utf8.EncodeRune` therefore needs a four-byte destination even on an ASCII-only call. The checker requires a bound on the length. Reserving capacity alone cannot satisfy the contract.
 
+The compiler plans writer lengths before deciding which functions need a failure return. When a writer delegates to a helper that requires a prefix, the same contract can cover constant stores on its other branches. An independent fault still needs a checked exit. A conditional store without a delegated requirement can still signal a bounds failure to a recovering caller. A checked constant cursor step subtracts its width from the minimum available to a following writer.
+
 The original `utf8.AppendRune` returns a slice. When every return appends a bounded number of scalar values to the first parameter and no other operation reads that parameter, the [compiler](appendwriter.go) passes a small private output array to the helper. The helper writes into that array and returns the count. The caller appends exactly that many elements and remains responsible for the backing allocation. For a maximum of four elements or fewer, the compiler generates ordinary fixed-count appends with inline capacity checks. Wider outputs use a single spread append. The scratch array may occupy up to 128 bytes. Every call must either assign back to its first argument or forward through another certified helper. An indirect call or a use that observes the resulting capacity is rejected. [Archive tests](appendwriter_test.go) check the size and write permission of the exported contract.
 
 Direct value methods can use the same convention. The receiver must be pointer-free. It stays in the first argument position and the scratch buffer takes the place of the first explicit parameter. Only the caller appends the initialized prefix to the owner. For example, this preserves the leading byte even when the second append grows the array.
@@ -2214,6 +2216,10 @@ func scan(p []byte, ready bool) int {
 	return sum(p[:4])
 }
 ```
+
+A local slice can also serve as a cursor when its declaration borrows a live slice or a fixed array. For example, `data := buf[:n]` can advance with `data = data[i+1:]` while `buf` stays in place. The declaration resets length facts on each iteration. Views derived from a moving header reserve its full original capacity interval for overlap checks. A full slice expression at the declaration can narrow that interval. The owner retains the release obligation, even when growth requires keeping the previous allocation alive.
+
+The [post-escape check](cursoraudit.go) verifies the declaration, immediate source, initial projection and each checked advance. It rejects extra writes, captures and missing steps. An advance can use a retained allocation only while that generation remains live. It cannot acquire a new generation or transfer ownership. [Local cursor tests](localcursor_test.go) exercise both constraints.
 
 A variable step can come from an ordinary computation. After lowering, the [cursor check](advance.go) replays the [same analysis](readcount.go) used for slice expressions. Every incoming path must establish `0 <= n && n <= len(p)` for the current values of both operands. For example, `if n <= 0 || n > len(p) { return false }` allows `p = p[n:]`. The new header has no known minimum length. The next iteration must check again. A zero step is safe for slicing but supplies no evidence of loop progress. [Advance tests](advance_test.go) cover joins, backedges, changing headers and changing counts.
 

@@ -145,3 +145,44 @@ func run(s string)string{
 func main(){s:=run("abcdefghijkl");if s=="\x01\x00\x00\x00\x00\x02\x00\x00\x00\x00\x00\x04"{println("ok")}}`)
 	checkProfiles(t, dir, "ok\n")
 }
+
+// Fast and slow paths share the maximum length required by any store.
+// A separate conditional store without a writer contract must still
+// signal a short input to a recovering caller.
+func TestWriterBoundaries(t *testing.T) {
+	const source = `package leaf
+func Put(p []byte,n int)int{
+	if n<0 {p[6]=7;return 7}
+	return encode(p,n)
+}
+func encode(p []byte,n int)int{
+	if n==0 {p[1]=2;return 2}
+	return last(p)
+}
+func last(p []byte)int{p[4]=5;return 5}
+func Try(p []byte,n int)int{
+	if n<0 {p[1]=2;return 2}
+	return 0
+}`
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", source)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func run(p []byte,n int)(v int){
+	defer func(){if recover()!=nil{v=42}}()
+	return leaf.Try(p,n)
+}
+func main(){
+	var a [8]byte
+	p:=a[:]
+	p=p[1:]
+	if leaf.Put(p,-1)!=7||leaf.Put(p,0)!=2||leaf.Put(p,1)!=5{return}
+	if a[7]!=7||a[2]!=2||a[5]!=5{return}
+	if run(p[:1],-1)==42&&run(p[:1],1)==0&&run(p,-1)==2{println("ok")}
+}`)
+	checkProfiles(t, dir, "ok\n")
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func main(){p:=make([]byte,7);v:=p[:];v=v[1:];leaf.Put(v,0)}`)
+	rejectProfilesWith(t, dir, "cannot prove required slice length")
+}

@@ -337,11 +337,21 @@ func hasContract(pkg *ir.Package) bool {
 	return false
 }
 
-// A conditional encoder can write a different number of elements on
-// each branch. Require space for the largest write on any path. Analyze
-// callees first so a fast path and its slow helper share one obligation.
-// Keep existing unwind edges: a short input may be deliberately recovered.
-func writerPrefixes(pkg *ir.Package) {
+// A writer borrows an unchanged header. Its required length covers
+// both its own stores and those delegated to callees. A delegated
+// requirement already holds at the call boundary: the callee cannot
+// turn a short argument into a recoverable failure.
+type writerPrefix struct {
+	width     uint64
+	delegates bool
+}
+
+type writerPlan map[*ir.Func]writerPrefix
+
+// Discover requirements bottom up before choosing the failure ABI.
+// Publish them only after resolving all explicit and implicit exits.
+func planWriters(pkg *ir.Package) writerPlan {
+	writers := make(writerPlan)
 	ir.VisitFuncsBottomUp(pkg.Funcs, func(group []*ir.Func, recursive bool) {
 		if recursive {
 			return
@@ -354,20 +364,30 @@ func writerPrefixes(pkg *ir.Package) {
 			if requiresContract(fact) || fact.Unwinds || fact.Result != 0 {
 				continue
 			}
-			if need := writerLength(pkg, fn); need != 0 {
-				fact.MinLength = need
-				saveSummary(pkg, fn, fact)
+			if prefix := writers.infer(pkg, fn); prefix.width != 0 {
+				writers[fn] = prefix
 			}
 		}
 	})
+	return writers
 }
 
-func writerLength(pkg *ir.Package, fn *ir.Func) uint64 {
+func (writers writerPlan) declare(pkg *ir.Package) {
+	for fn, prefix := range writers {
+		fact := pkg.OwnershipSummaries[fn]
+		if !fact.Unwinds {
+			fact.MinLength = prefix.width
+			saveSummary(pkg, fn, fact)
+		}
+	}
+}
+
+func (writers writerPlan) infer(pkg *ir.Package, fn *ir.Func) writerPrefix {
 	p, ok := fn.Type().Param(0).Nname.(*ir.Name)
 	if !ok || p.Addrtaken() || ir.Reassigned(p) {
-		return 0
+		return writerPrefix{}
 	}
-	var need uint64
+	var prefix writerPrefix
 	var writes bool
 	var invalid func(ir.Node, ir.Node, ir.Node) bool
 	invalid = func(n, parent, outer ir.Node) bool {
@@ -388,7 +408,7 @@ func writerLength(pkg *ir.Package, fn *ir.Func) uint64 {
 			if i < 0 || i >= maxOwnedBytes/use.Type().Size() {
 				return true
 			}
-			need = max(need, uint64(i+1))
+			prefix.width = max(prefix.width, uint64(i+1))
 			writes = writes || as.X == use
 		case *ir.CallExpr:
 			target := staticTarget(use)
@@ -399,11 +419,12 @@ func writerLength(pkg *ir.Package, fn *ir.Func) uint64 {
 			if i >= len(use.Args) || use.Args[i] != p {
 				return true
 			}
-			minLength := pkg.OwnershipSummaries[target].MinLength
+			minLength := max(pkg.OwnershipSummaries[target].MinLength, writers[target].width)
 			if minLength == 0 {
 				return true
 			}
-			need = max(need, minLength)
+			prefix.delegates = true
+			prefix.width = max(prefix.width, minLength)
 			// A wrapper can delegate the entire write. Do not impose
 			// its callee's precondition on a path that skips the call.
 			if len(fn.Body) == 1 && fn.Body[0] == use && len(use.Init()) == 0 && target.Type().NumResults() == 0 {
@@ -416,11 +437,11 @@ func writerLength(pkg *ir.Package, fn *ir.Func) uint64 {
 	}
 	for _, stmt := range fn.Body {
 		if invalid(stmt, nil, nil) {
-			return 0
+			return writerPrefix{}
 		}
 	}
 	if !writes {
-		return 0
+		return writerPrefix{}
 	}
-	return need
+	return prefix
 }

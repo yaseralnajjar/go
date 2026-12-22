@@ -398,12 +398,10 @@ func validArrayView(fn *ir.Func, p *ir.Name, b ir.OwnershipLocalBorrow) bool {
 		p.Curfn != fn || p.Class != ir.PAUTO || p.Addrtaken() || p.Esc() == ir.EscHeap || p.Defn != b.Def || b.Def.X != p {
 		return false
 	}
-	v, ok := b.Def.Y.(*ir.SliceExpr)
-	old := b.View
-	if !ok || v.Op() != old.Op() || v.X != old.X || v.Low != old.Low || v.High != old.High || v.Max != old.Max {
+	if !sameProjection(b.Def.Y, b.View) {
 		return false
 	}
-	addr, ok := v.X.(*ir.AddrExpr)
+	addr, ok := b.View.X.(*ir.AddrExpr)
 	return ok && addr.Op() == ir.OADDR && addr.X == root && len(addr.Init()) == 0
 }
 
@@ -412,6 +410,11 @@ func validArrayView(fn *ir.Func, p *ir.Name, b ir.OwnershipLocalBorrow) bool {
 // so they share their outer function's oracle.
 func CheckLocalBorrows(pkg *ir.Package) {
 	checkCallTemps(pkg)
+	for fn, cursors := range pkg.OwnershipCursors {
+		if !verifyCursors(fn, cursors) {
+			reject(fn, "local slice cursor changed after ownership checking")
+		}
+	}
 	if len(pkg.OwnershipLocalBorrows) == 0 {
 		return
 	}
@@ -454,7 +457,7 @@ func CheckLocalBorrows(pkg *ir.Package) {
 			}
 			verified++
 			if b.View != nil {
-				if !validArrayView(fn, p, b) || oracle.Reassigned(p) {
+				if !validArrayView(fn, p, b) || oracle.Reassigned(p) && pkg.OwnershipCursors[fn][p].Def != b.Def {
 					reject(b.Def, "array view requires the original projection of a fixed stack slot")
 				}
 				continue
@@ -465,7 +468,7 @@ func CheckLocalBorrows(pkg *ir.Package) {
 				root := b.Root
 				def := stackSliceDef(root)
 				if p.Curfn != fn || root.Curfn != fn || p.Defn != b.Def || b.Def.X != p ||
-					p.Esc() == ir.EscHeap || root.Esc() == ir.EscHeap || oracle.Reassigned(p) ||
+					p.Esc() == ir.EscHeap || root.Esc() == ir.EscHeap || oracle.Reassigned(p) && pkg.OwnershipCursors[fn][p].Def != b.Def ||
 					!borrowedSliceParam(root) && !zeroSliceLocal(root) && (def == nil || def.Y.Esc() != ir.EscNone) {
 					reject(b.Def, "local slice view requires a stable source")
 				}
