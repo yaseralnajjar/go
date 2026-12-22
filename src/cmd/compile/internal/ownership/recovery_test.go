@@ -43,7 +43,7 @@ func TestLocalRecoveryReject(t *testing.T) {
 		{"late caller", "func fail(){panic(1)};func main(){fail();" + guard + "}", "call to panicking helper requires"},
 		{"exported", "func Fail(){panic(1)};func main(){" + guard + "Fail()}", "panic requires"},
 		{"recursive", "func fail(i int){if i==0{panic(1)};fail(i-1)};func main(){" + guard + "fail(-1)}", "cannot be recursive"},
-		{"mutually recursive", "func f(i int){g(i)};func g(i int){if i==0{panic(1)};f(i-1)};func main(){" + guard + "f(1)}", "cannot be recursive"},
+		{"negative relay", "func f(i int){g(i)};func g(i int){if i==0{panic(1)};f(i-1)};func main(){" + guard + "f(-1)}", "cannot be recursive"},
 		{"closure boundary", "func fail(){panic(1)};func main(){" + guard + "func(){fail()}()}", "call to panicking helper requires"},
 		{"method boundary", "type I int;func fail(){panic(1)};func (I)f(){fail()};func main(){" + guard + "I(1).f()}", "call to panicking helper requires"},
 		{"conditional defer without local guard", "func fail(){panic(1)};func f(b bool){if b{defer fail()}};func main(){" + guard + "f(true)}", "direct checked call"},

@@ -387,3 +387,28 @@ func main(){
 		})
 	}
 }
+
+// A later index or division can fail before the assignment commits.
+// It must not hide an earlier fallible call, even inside a logical arm.
+func TestCallsBeforeFault(t *testing.T) {
+	for _, tc := range []struct{ name, body, want string }{
+		{"index", "return mark(x)+mark(2)+a[i]", "1\n2\n7\n3\n2\ncaught 8\n-1\ncaught 8\n0\n2\ncaught 8\n"},
+		{"division", "return mark(x)+9/(i-2)", "1\n-8\n3\ncaught 8\n-1\ncaught 8\n0\ncaught 8\n"},
+		{"logical", "if x!=0&&mark(x)+a[i]>0{return 1};return 0", "1\n1\n3\ncaught 8\n-1\ncaught 8\n0\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+func mark(x int)int{println(x);if x<0{panic(99)};return x}
+func blend(a []int,x,i int)int{`+tc.body+`}
+func run(x,i int){
+	y:=8
+	defer func(){if recover()!=nil{println("caught",y)}}()
+	y=blend([]int{3,4},x,i)
+	println(y)
+}
+func main(){run(1,1);run(3,2);run(-1,2);run(0,2)}`)
+			checkProfiles(t, dir, tc.want)
+		})
+	}
+}

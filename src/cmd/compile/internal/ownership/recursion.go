@@ -17,21 +17,17 @@ import (
 // no safe descent was found. Only a true entry can grow the stack.
 type recursionPlan map[*ir.Func]bool
 
-// The first test of each function identifies its measure and the
-// least possible value on the recursive path. The argument position
-// can differ between members of a mutually recursive component.
+// A measure is an immutable integer parameter or the length of an
+// immutable header. The lower bound belongs to a particular call edge.
 type recursionMeasure struct {
-	param      *ir.Name
-	index      int
-	least      uint64
-	signedZero bool // requires nonnegative inputs on entry to the component
+	param *ir.Name
+	index int
+	least uint64
 }
 
-// Prove strict descent on every cycle, using the same parameter type
-// throughout the component so a conversion cannot wrap on a cycle.
 func recursiveEntries(funcs []*ir.Func) recursionPlan {
 	var guarded recursionPlan
-	entries := recursionIndex{funcs: funcs}
+	idx := recursionIndex{funcs: funcs}
 	ir.VisitFuncsBottomUp(funcs, func(group []*ir.Func, recursive bool) {
 		if !recursive {
 			return
@@ -39,40 +35,204 @@ func recursiveEntries(funcs []*ir.Func) recursionPlan {
 		if guarded == nil {
 			guarded = make(recursionPlan)
 		}
+		ok := idx.descends(group)
 		for _, fn := range group {
-			guarded[fn] = false
-		}
-		var typ *types.Type
-		measures := make(map[*ir.Func]recursionMeasure, len(group))
-		for _, fn := range group {
-			m := measureOf(fn)
-			if m.param == nil || typ != nil && m.param.Type() != typ {
-				return
-			}
-			typ = m.param.Type()
-			measures[fn] = m
-		}
-		level := make(map[*ir.Func][]*ir.Func)
-		for _, fn := range group {
-			if !entries.checkEdges(fn, measures, level) {
-				return
-			}
-			m := measures[fn]
-			if m.signedZero && !entries.nonnegative(fn, m.index, func(site recursionSite) bool {
-				_, internal := measures[site.caller]
-				return internal
-			}) {
-				return
-			}
-		}
-		if !acyclicCalls(level) {
-			return
-		}
-		for _, fn := range group {
-			guarded[fn] = true
+			guarded[fn] = ok
 		}
 	})
 	return guarded
+}
+
+// Collect all internal calls before trying any measure. Every call must
+// have a unique evaluation point, including calls in tests and initializers.
+type recursiveBody struct {
+	graph    *reachingValues
+	params   []recursionMeasure
+	incoming []recursionSite
+}
+
+func (idx *recursionIndex) descends(group []*ir.Func) bool {
+	bodies := make(map[*ir.Func]*recursiveBody, len(group))
+	for _, fn := range group {
+		if !concreteBody(fn) {
+			return false
+		}
+		bodies[fn] = new(recursiveBody)
+	}
+	for _, fn := range group {
+		body := bodies[fn]
+		events := make(map[ir.Node]*flowPoint)
+		if ir.Any(fn, func(n ir.Node) bool {
+			dst := bodies[directTarget(n)]
+			if dst == nil {
+				return false
+			}
+			call := n.(*ir.CallExpr)
+			if call.GoDefer || len(call.Init()) != 0 {
+				return true
+			}
+			events[call] = nil
+			dst.incoming = append(dst.incoming, recursionSite{fn, call})
+			return false
+		}) || len(events) == 0 {
+			return false
+		}
+		r := new(valueFlow).graph(fn, events)
+		if r == nil {
+			return false
+		}
+		body.graph = r
+		writes := indexOracle(fn)
+		for i, field := range fn.Type().Params() {
+			x, _ := field.Nname.(*ir.Name)
+			t := field.Type
+			if x == nil || x.Class != ir.PPARAM || x.Curfn != fn || x.Addrtaken() || x.IsClosureVar() ||
+				!t.IsInteger() && !t.IsString() && !t.IsSlice() || r.blocked[x] || writes().Reassigned(x) {
+				continue
+			}
+			body.params = append(body.params, recursionMeasure{param: x, index: i})
+		}
+		if len(body.params) == 0 {
+			return false
+		}
+	}
+	for _, first := range bodies[group[0]].params {
+		if idx.checkCycle(bodies, group[0], first) {
+			return true
+		}
+	}
+	return false
+}
+
+// Once a callee parameter is chosen, its argument at each incoming call
+// determines the caller's parameter. All paths back to the same function
+// must agree. This permits different parameter positions and unrelated
+// guards without searching the product of all the parameter lists.
+func (idx *recursionIndex) checkCycle(bodies map[*ir.Func]*recursiveBody, first *ir.Func, start recursionMeasure) bool {
+	chosen := map[*ir.Func]recursionMeasure{first: start}
+	work := []*ir.Func{first}
+	level := make(map[*ir.Func][]*ir.Func)
+	relays := make(map[*ir.Func][]*ir.Func)
+	var required []*ir.Func
+	for len(work) != 0 {
+		dst := work[len(work)-1]
+		work = work[:len(work)-1]
+		for _, site := range bodies[dst].incoming {
+			fn, call := site.caller, site.call
+			body := bodies[fn]
+			i := chosen[dst].index
+			if len(call.Args) <= i {
+				return false
+			}
+			r := body.graph
+			at := r.flow.events[call]
+			if at == nil {
+				return false
+			}
+			m, assigned := chosen[fn]
+			candidates := body.params
+			if assigned {
+				candidates = []recursionMeasure{m}
+			}
+			m, change, needsSign := idx.edgeMeasure(r, at, call.Args[i], candidates)
+			if needsSign {
+				required = append(required, fn)
+			}
+			switch change {
+			case unknownChange:
+				return false
+			case nonincreasing:
+				level[fn] = append(level[fn], dst)
+				if m.param.Type().IsInteger() && m.param.Type().IsSigned() && !r.flow.checkGuard(r.entry, at, m.param, false, func(test *ir.BinaryExpr, yes bool) bool {
+					return nonnegativeCount(test, yes, m.param)
+				}) {
+					relays[dst] = append(relays[dst], fn)
+				}
+			}
+			if !assigned {
+				chosen[fn] = m
+				work = append(work, fn)
+			}
+		}
+	}
+	if len(chosen) != len(bodies) || !acyclicCalls(level) {
+		return false
+	}
+	// A strictly decreasing edge always supplies a nonnegative value.
+	// An unchanged argument can instead carry a negative value through
+	// any number of wrappers. Propagate the precondition back to all
+	// such entries, stopping only at an independently checked guard.
+	seen := make(map[*ir.Func]bool)
+	for len(required) > 0 {
+		fn := required[len(required)-1]
+		required = required[:len(required)-1]
+		if seen[fn] {
+			continue
+		}
+		seen[fn] = true
+		if !idx.nonnegative(fn, chosen[fn].index, func(site recursionSite) bool { return bodies[site.caller] != nil }) {
+			return false
+		}
+		required = append(required, relays[fn]...)
+	}
+	return true
+}
+
+// All supported steps have a single input parameter. Try the normal
+// proof first so a stronger guard never acquires an entry precondition.
+func (idx *recursionIndex) edgeMeasure(r *reachingValues, at *flowPoint, arg ir.Node, candidates []recursionMeasure) (recursionMeasure, measureChange, bool) {
+	for _, m := range candidates {
+		t := m.param.Type()
+		if t != arg.Type() {
+			continue
+		}
+		if change := idx.guardedChange(r, m, at, arg, false); change != unknownChange {
+			return m, change, false
+		}
+		if t.IsInteger() && t.IsSigned() {
+			if change := idx.guardedChange(r, m, at, arg, true); change != unknownChange {
+				return m, change, true
+			}
+		}
+	}
+	return recursionMeasure{}, unknownChange, false
+}
+
+// Check the arithmetic against each incoming guard. A stronger test in
+// one branch cannot justify a larger step on the other branch. The shared
+// guard walker follows joins, backedges and short-circuit evaluation.
+func (idx *recursionIndex) guardedChange(r *reachingValues, m recursionMeasure, at *flowPoint, arg ir.Node, nonnegative bool) measureChange {
+	if idx.operand(r.fn, arg) == m.param {
+		return nonincreasing
+	}
+	change := unknownChange
+	ok := r.flow.checkGuard(r.entry, at, m.param, false, func(test *ir.BinaryExpr, yes bool) bool {
+		m.least = idx.guardFloor(r.fn, m.param, test, yes, nonnegative)
+		if m.least == 0 {
+			return false
+		}
+		result := idx.change(r.fn, m, arg)
+		if result == unknownChange {
+			return false
+		}
+		if change == unknownChange || result < change {
+			change = result
+		}
+		return true
+	})
+	if ok && change != unknownChange {
+		return change
+	}
+	// A suffix can start at zero. Even without a positive bound, a
+	// successful projection that cannot expose spare capacity does not
+	// increase the length. Another edge must prove strict descent.
+	if !m.param.Type().IsInteger() {
+		m.least = 0
+		if idx.change(r.fn, m, arg) != unknownChange {
+			return nonincreasing
+		}
+	}
+	return unknownChange
 }
 
 // Build once per pass. Reductions replace recursive calls with loops,
@@ -194,65 +354,46 @@ func recursionConstant(n ir.Node) (uint64, bool) {
 	return constant.Uint64Val(n.Val())
 }
 
-func measureOf(fn *ir.Func) recursionMeasure {
-	if !concreteBody(fn) || len(fn.Body) < 2 {
-		return recursionMeasure{}
-	}
-	first, ok := fn.Body[0].(*ir.IfStmt)
-	if !ok || len(first.Init()) != 0 || len(first.Body) == 0 || len(first.Else) != 0 {
-		return recursionMeasure{}
-	}
-	// The base case may do work before returning. It cannot jump
-	// past the exit, and checkEdges checks the entire arm
-	// for calls back into the recursive component.
-	if len(first.Body) > 1 && ir.Any(first, func(n ir.Node) bool { return n.Op() == ir.OGOTO }) {
-		return recursionMeasure{}
-	}
-	if op := first.Body[len(first.Body)-1].Op(); op != ir.ORETURN && op != ir.OPANIC {
-		return recursionMeasure{}
-	}
-	test, ok := first.Cond.(*ir.BinaryExpr)
-	if !ok || len(test.Init()) != 0 {
-		return recursionMeasure{}
-	}
-	p, _, length := lengthBounds(test)
-	var signedZero bool
-	least := uint64(length)
-	if p == nil {
-		p, ok = test.X.(*ir.Name)
-		if !ok || !p.Type().IsInteger() {
-			return recursionMeasure{}
-		}
-		k, ok := recursionConstant(test.Y)
+// Normalize to the false edge of a test against a nonnegative constant.
+// Treat a signed zero test as a lower bound only under a separately
+// discharged precondition on entries to the component.
+func (idx *recursionIndex) guardFloor(fn *ir.Func, param *ir.Name, test *ir.BinaryExpr, yes, nonnegative bool) uint64 {
+	x, y, op := idx.operand(fn, test.X), idx.operand(fn, test.Y), test.Op()
+	k, ok := recursionConstant(y)
+	if !ok {
+		k, ok = recursionConstant(x)
 		if !ok {
-			return recursionMeasure{}
+			return 0
 		}
-		// Signed equality is provisional. A strict decrease from a
-		// positive input never goes below zero. Check the initial inputs
-		// only after all parameter positions in the component are known.
-		signedZero = test.Op() == ir.OEQ && k == 0 && p.Type().IsSigned()
-		least = recursionFloor(test.Op(), p.Type().IsSigned(), k)
-		if signedZero {
-			least = 1 // conditional on the entry proof
+		x, op = y, commuteComparison(op)
+	}
+	integer := param.Type().IsInteger()
+	if integer && x != param || !integer && !currentLength(x, param) {
+		return 0
+	}
+	if yes {
+		switch op {
+		case ir.OGT:
+			op = ir.OLE
+		case ir.OGE:
+			op = ir.OLT
+		case ir.OEQ:
+			op = ir.ONE
+		case ir.ONE:
+			op = ir.OEQ
+		default:
+			return 0
 		}
 	}
-	if p.Class != ir.PPARAM || ir.Reassigned(p) {
-		return recursionMeasure{}
-	}
-	if least != 0 {
-		for i, f := range fn.Type().Params() {
-			if f.Nname == p {
-				return recursionMeasure{p, i, least, signedZero}
-			}
-		}
-	}
-	return recursionMeasure{}
+	return recursionFloor(op, integer && param.Type().IsSigned() && !nonnegative, k)
 }
 
 // Zero denotes no proof. On a signed argument a test for equality
 // with zero would still admit negative values on the recursive path.
 func recursionFloor(op ir.Op, signed bool, k uint64) uint64 {
 	switch op {
+	case ir.ONE:
+		return k // the false edge establishes equality
 	case ir.OLE:
 		return k + 1 // overflow also gives no proof
 	case ir.OLT:
@@ -385,36 +526,6 @@ func (idx *recursionIndex) smaller(fn *ir.Func, m recursionMeasure, arg ir.Node,
 	return false
 }
 
-func (idx *recursionIndex) checkEdges(fn *ir.Func, measures map[*ir.Func]recursionMeasure, level map[*ir.Func][]*ir.Func) bool {
-	m := measures[fn]
-	seen := false
-	for i, stmt := range fn.Body {
-		if ir.Any(stmt, func(n ir.Node) bool {
-			target := directTarget(n)
-			callee, ok := measures[target]
-			if !ok {
-				return false
-			}
-			call := n.(*ir.CallExpr)
-			// No recursive edge may precede the base-case return.
-			if i == 0 || len(call.Args) <= callee.index || len(call.Init()) != 0 || call.GoDefer {
-				return true
-			}
-			seen = true
-			switch idx.change(fn, m, call.Args[callee.index]) {
-			case unknownChange:
-				return true
-			case nonincreasing:
-				level[fn] = append(level[fn], target)
-			}
-			return false
-		}) {
-			return false
-		}
-	}
-	return seen
-}
-
 // All edges are nonincreasing. Removing the strictly decreasing
 // edges must leave a DAG, or an entire cycle could make no progress.
 func acyclicCalls(level map[*ir.Func][]*ir.Func) bool {
@@ -450,11 +561,19 @@ func acyclicCalls(level map[*ir.Func][]*ir.Func) bool {
 // run ahead of the first stack check. Keep the entry check for every
 // form other than returning constants and unmodified scalar arguments.
 func skipLeafCheck(fn *ir.Func) bool {
-	if p := measureOf(fn).param; p == nil || !p.Type().IsInteger() {
+	if len(fn.Body) < 2 {
 		return false
 	}
-	first := fn.Body[0].(*ir.IfStmt)
-	if len(first.Body) != 1 {
+	first, ok := fn.Body[0].(*ir.IfStmt)
+	if !ok || len(first.Init()) != 0 || len(first.Body) != 1 || len(first.Else) != 0 {
+		return false
+	}
+	test, ok := first.Cond.(*ir.BinaryExpr)
+	if !ok || len(test.Init()) != 0 {
+		return false
+	}
+	x, ok := test.X.(*ir.Name)
+	if !ok || x.Class != ir.PPARAM || x.Curfn != fn || !x.Type().IsInteger() || !ir.IsConst(test.Y, constant.Int) || len(test.Y.Init()) != 0 {
 		return false
 	}
 	ret, ok := first.Body[0].(*ir.ReturnStmt)

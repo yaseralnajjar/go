@@ -17,20 +17,55 @@ import (
 // Enumerate the inputs reaching a recursive edge. Use mathematical
 // integers for the result so wrapping subtraction cannot pass as progress.
 func TestRecursionByteDomain(t *testing.T) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	pkg := types.NewPkg("recursive.guard", "guard")
 	for _, signed := range []bool{false, true} {
 		min, max := 0, 255
+		typ := types.Types[types.TUINT8]
 		if signed {
 			min, max = -128, 127
+			typ = types.Types[types.TINT8]
 		}
-		for _, guard := range []ir.Op{ir.OLT, ir.OLE, ir.OEQ} {
-			for k := 0; k <= max; k++ {
-				floor := recursionFloor(guard, signed, uint64(k))
-				for n := min; n <= max; n++ {
-					if guard == ir.OLT && n < k || guard == ir.OLE && n <= k || guard == ir.OEQ && n == k {
-						continue
+		p := ir.NewNameAt(pos, pkg.Lookup("n"), typ)
+		for _, guard := range []struct {
+			op   ir.Op
+			test func(int, int) bool
+		}{
+			{ir.OLT, func(x, y int) bool { return x < y }},
+			{ir.OLE, func(x, y int) bool { return x <= y }},
+			{ir.OEQ, func(x, y int) bool { return x == y }},
+			{ir.ONE, func(x, y int) bool { return x != y }},
+			{ir.OGE, func(x, y int) bool { return x >= y }},
+			{ir.OGT, func(x, y int) bool { return x > y }},
+		} {
+			for k := min; k <= max; k++ {
+				c := ir.NewInt(pos, int64(k))
+				for _, reverse := range []bool{false, true} {
+					test := ir.NewBinaryExpr(pos, guard.op, p, c)
+					if reverse {
+						test.X, test.Y = test.Y, test.X
 					}
-					if floor != 0 && n < int(floor) {
-						t.Fatalf("guard n %v %d admits %d below %d", guard, k, n, floor)
+					for _, nonnegative := range []bool{false, true} {
+						var idx recursionIndex
+						yes := idx.guardFloor(nil, p, test, true, nonnegative)
+						no := idx.guardFloor(nil, p, test, false, nonnegative)
+						for n := min; n <= max; n++ {
+							if nonnegative && n < 0 {
+								continue
+							}
+							x, y := n, k
+							if reverse {
+								x, y = y, x
+							}
+							floor := no
+							if guard.test(x, y) {
+								floor = yes
+							}
+							if floor != 0 && n < int(floor) {
+								t.Fatalf("%d %v %d admits n=%d below %d", x, guard.op, y, n, floor)
+							}
+						}
 					}
 				}
 			}

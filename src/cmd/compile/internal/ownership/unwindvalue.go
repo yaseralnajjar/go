@@ -75,8 +75,10 @@ func eagerOperands(v ir.Node, visit func(*ir.Node) bool) bool {
 
 // valueCalls finds direct calls in evaluation order. The first result
 // identifies a short circuit: its calls may be used for planning, but
-// must never be staged as one group. A trapping operation or a nested
-// branch in an argument is left for normal operand checking.
+// must never be staged as one group. Keep the completed prefix before
+// the first potentially trapping operand. Later calls stay in place so
+// no call can move across that operand. A nested call with a complex
+// argument is checked as a unit.
 func valueCalls(stmt ir.Node) (*ir.Node, []*ir.Node) {
 	var calls []*ir.Node
 	var collect func(*ir.Node) bool
@@ -109,18 +111,11 @@ func valueCalls(stmt ir.Node) (*ir.Node, []*ir.Node) {
 		}
 		return eagerOperands(v, collect)
 	}
-	if root := logicalTerms(stmt, func(slot *ir.Node) {
-		start := len(calls)
-		if !collect(slot) {
-			calls = calls[:start]
-		}
-	}); root != nil {
+	if root := logicalTerms(stmt, func(slot *ir.Node) { collect(slot) }); root != nil {
 		return root, calls
 	}
 	if slot := testOperand(stmt); slot != nil {
-		if !collect(slot) {
-			return nil, nil
-		}
+		collect(slot)
 		return nil, calls
 	}
 	var values ir.Nodes
@@ -145,7 +140,7 @@ func valueCalls(stmt ir.Node) (*ir.Node, []*ir.Node) {
 	}
 	for i := range values {
 		if !collect(&values[i]) {
-			return nil, nil
+			break
 		}
 	}
 	return nil, calls

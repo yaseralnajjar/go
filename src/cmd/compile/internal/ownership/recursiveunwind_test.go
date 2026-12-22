@@ -13,6 +13,9 @@ func TestRecursiveUnwind(t *testing.T) {
 	for _, tc := range []struct{ name, src string }{
 		{"void", `func walk(n int){if n<=0{panic(1)};walk(n-1);println("bad")}
 func main(){defer func(){if recover()!=nil{println("ok")}}();walk(2000)}`},
+		{"positive relay", `func f(i int){g(i)}
+func g(i int){if i==0{panic(1)};f(i-1)}
+func main(){defer func(){if recover()!=nil{println("ok")}}();f(1)}`},
 		{"forwarding cycle", `func first(n int){if n<=0{panic(1)};second(n)}
 func second(n int){if n<=0{return};first(n-1)}
 func main(){defer func(){if recover()!=nil{println("ok")}}();first(501)}`},

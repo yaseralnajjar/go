@@ -148,7 +148,12 @@ func value(p []byte, depth int) int {
 	if depth >= 10000 {
 		return 0
 	}
-	q := p[1:]
+	return container(p[1:], close, depth+1)
+}
+
+// container starts after the opening delimiter. The parent's opening
+// byte has already been consumed, even when the first child starts at 0.
+func container(q []byte, close byte, depth int) int {
 	i := space(q, 0)
 	if i >= 0 && i < len(q) && q[i] == close {
 		return i + 2
@@ -168,7 +173,7 @@ func value(p []byte, depth int) int {
 		if i < 0 || i >= len(q) {
 			return 0
 		}
-		n := value(q[i:], depth+1)
+		n := value(q[i:], depth)
 		if n <= 0 || n > len(q)-i {
 			return 0
 		}

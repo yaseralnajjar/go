@@ -425,3 +425,51 @@ func TestJSONCheck(t *testing.T) {
 		}
 	}
 }
+
+// Every activation owns a page before it chooses an edge. The panic at
+// zero must unwind both step sizes through the forwarding function.
+func TestGuardedFrameUnwind(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", relayLibrary)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func check(p *leaf.Page,n int){if p[0]!=n{println("bad")}}
+func walk(n int)int{
+	p:=leaf.New(n)
+	defer check(p,n)
+	if n>=3{return step(n-3)+p[0]}
+	if n>0{return step(n-1)+p[0]}
+	panic(p[0])
+}
+func step(n int)int{return walk(n)}
+func main(){
+	x:=42
+	defer func(){if recover()!=nil&&x==42{println("pass")}}()
+	x=walk(7)
+}`)
+	compareOutputs(t, dir, "pass\n")
+	for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("build: %v %s", err, out)
+		}
+		const page = 2048 * 8
+		checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), "1 2 3 4 5 -5 -4 -3 -2 write -1", ownershipabi.MaxStackGrowth+ownershipabi.MinStackGrowth, page, page, page, page)
+	}
+}
+
+func TestGuardedFrameWorker(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func walk(p *int,n int)int{
+	var frame [128]int
+	frame[37]=n
+	if n>0{
+		v:=walk(&frame[37],n-1)
+		return v+*p+frame[37]
+	}
+	return *p
+}
+func worker(c chan int){x:=0;c<-walk(&x,1600)}
+func main(){c:=make(chan int);go worker(c);if <-c==2561600{println("pass")}}`)
+	checkProfiles(t, dir, "pass\n")
+}
