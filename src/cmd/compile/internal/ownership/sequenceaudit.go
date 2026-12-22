@@ -5,15 +5,66 @@
 package ownership
 
 import (
+	"slices"
+
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/types"
 )
 
+// Reconstruct invocation counts from the dispatch graph, independently
+// of the closure walk. Every descendant needs a known count and
+// a unique launch path. A reusable slot cannot
+// establish a unique originating launch.
+func (w *workerPlan) writerOrigins() workerRoots {
+	origins := make(workerRoots)
+	add := func(fn *ir.Func, origin workerOrigin) {
+		if _, seen := origins[fn]; seen {
+			origin = workerOrigin{}
+		}
+		origins[fn] = origin
+	}
+	for _, site := range w.sites {
+		if site.target == nil || site.target.Func == nil {
+			return nil
+		}
+		var origin workerOrigin
+		if site.dynamic == nil && site.batch == nil && !site.group && site.count > 0 && site.count <= maxTasks {
+			origin = workerOrigin{site.stmt, site.count}
+		}
+		add(site.target.Func, origin)
+	}
+	// A parent has a strictly greater descendant count than its children.
+	for _, fn := range slices.Backward(childOrder(w.children)) {
+		plan := w.children[fn]
+		if plan.indices != nil && len(plan.indices) != len(plan.sites) {
+			return nil
+		}
+		for i, edge := range plan.sites {
+			if edge.target == nil || edge.target.Func == nil || w.children[edge.target.Func].count >= plan.count {
+				return nil
+			}
+			origin := origins[fn]
+			n := plan.index(i).repeat
+			if !plan.signal || origin.root == nil || n < 1 || n > maxTasks/origin.repeat {
+				origin = workerOrigin{}
+			} else {
+				origin.repeat *= n
+			}
+			add(edge.target.Func, origin)
+		}
+	}
+	return origins
+}
+
 // Replay the writer budget against the scheduler's actual dispatch
 // table. Neither a reserved upper bound nor a reused slot is an exact
 // execution count.
 func (w *workerPlan) validSequenceLaunches(sequences []*ir.OwnershipSequence) bool {
+	if len(sequences) == 0 {
+		return true
+	}
+	origins := w.writerOrigins()
 	for _, seq := range sequences {
 		if !seq.Local.Type().IsArray() || seq.Cell == nil || seq.Local.Type() != seq.Cell.Type() || len(seq.Writers) == 0 {
 			return false
@@ -29,20 +80,7 @@ func (w *workerPlan) validSequenceLaunches(sequences []*ir.OwnershipSequence) bo
 				return false
 			}
 			left -= writer.Trips * int64(len(writer.Stores))
-			found := false
-			for _, site := range w.sites {
-				if site.target == nil {
-					return false
-				}
-				if site.target.Func != writer.Func {
-					continue
-				}
-				if found || site.stmt != writer.Launch || site.count != writer.Trips || site.dynamic != nil || site.batch != nil || site.group {
-					return false
-				}
-				found = true
-			}
-			if !found {
+			if origins[writer.Func] != (workerOrigin{writer.Launch, writer.Trips}) {
 				return false
 			}
 		}

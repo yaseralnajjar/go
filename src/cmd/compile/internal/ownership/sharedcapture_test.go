@@ -11,6 +11,45 @@ import (
 
 func TestSharedCaptures(t *testing.T) {
 	for _, tc := range []struct{ name, body, want string }{
+		{"tree reductions", `
+ var mu sync.Mutex
+ var wg sync.WaitGroup
+ n:=1
+ for i:=range 3{
+  wg.Go(func(){
+   wg.Go(func(){mu.Lock();n++;mu.Unlock()})
+   for j:=range 4{wg.Go(func(){mu.Lock();n+=2*i+j;mu.Unlock()})}
+  })
+ }
+ wg.Wait()
+ println(n)`, "46\n"},
+		{"tree projections", `
+ type record struct{counts [4]int;total int}
+ p:=new(record)
+ q:=&p.counts
+ var mu sync.Mutex
+ var wg sync.WaitGroup
+ for i:=range 8{
+  wg.Go(func(){for j:=range 4{wg.Go(func(){mu.Lock();q[j&3]+=i;p.total++;mu.Unlock()})}})
+ }
+ wg.Wait()
+ println(p.total,q[0],p.counts[3])`, "32 28 28\n"},
+		{"tree phases", `
+ var mu sync.Mutex
+ var wg sync.WaitGroup
+ x:=4
+ for range 8{wg.Go(func(){wg.Go(func(){mu.Lock();x++;mu.Unlock()})})}
+ wg.Wait()
+ x*=2
+ wg.Go(func(){wg.Go(func(){wg.Go(func(){mu.Lock();x+=5;mu.Unlock()})})})
+ wg.Wait()
+ println(x)`, "29\n"},
+		{"tree atomic", `
+ var wg sync.WaitGroup
+ var sum atomic.Int64
+ for i:=range 3{wg.Go(func(){for j:=range 4{wg.Go(func(){sum.Add(int64(2*i+j))})}})}
+ wg.Wait()
+ println(sum.Load())`, "42\n"},
 		{"signals", `
 	var m sync.Mutex
 	n:=5

@@ -140,13 +140,13 @@ func (a *mutexAudit) fail(n ir.Node, reason string) {
 	}
 }
 
-func auditMutexes(pkg *ir.Package) {
+func (tasks *taskChecks) auditMutexes(pkg *ir.Package) {
 	a := newMutexAudit(pkg.OwnershipGuards)
 	a.ranks = pkg.OwnershipLockRanks
 	if !a.fixed {
 		for _, main := range pkg.Funcs {
 			if frameMain(main) {
-				a.inputs = workerInputs(main)
+				a.inputs = tasks.workerInputs(main)
 				break
 			}
 		}

@@ -26,7 +26,7 @@ type sequencePlan struct {
 	values  map[*ir.AssignStmt]ir.Node
 }
 
-func (tasks *taskChecks) lowerSharedSequences(pkg *ir.Package, main *ir.Func, workers map[*ir.Func]*ir.GoDeferStmt, written map[*ir.Name]bool) {
+func (tasks *taskChecks) lowerSharedSequences(pkg *ir.Package, main *ir.Func, workers workerRoots, written map[*ir.Name]bool) {
 	for i, stmt := range main.Body {
 		as, ok := stmt.(*ir.AssignStmt)
 		if !ok || as.Y != nil {
@@ -52,7 +52,8 @@ func (tasks *taskChecks) lowerSharedSequences(pkg *ir.Package, main *ir.Func, wo
 	}
 }
 
-func (p *sequencePlan) collect(pkg *ir.Package, main *ir.Func, decl int, tasks *taskChecks, workers map[*ir.Func]*ir.GoDeferStmt) bool {
+func (p *sequencePlan) collect(pkg *ir.Package, main *ir.Func, decl int, tasks *taskChecks, workers workerRoots) bool {
+	roots := make(map[*ir.GoDeferStmt]int64)
 	var group *ir.Name
 	waited := false
 	for i, stmt := range main.Body {
@@ -67,7 +68,7 @@ func (p *sequencePlan) collect(pkg *ir.Package, main *ir.Func, decl int, tasks *
 			fn := taskLiteral(site, main)
 			if fn != nil && capturesLocal(fn, p.root) {
 				done := tasks.launches[site]
-				if i < decl || waited || done == nil || group != nil && group != done || tasks.completion[fn] == nil || workers[fn] != site {
+				if i < decl || waited || done == nil || group != nil && group != done || tasks.completion[fn] == nil || workers[fn].root != site {
 					return false
 				}
 				group = done
@@ -78,9 +79,10 @@ func (p *sequencePlan) collect(pkg *ir.Package, main *ir.Func, decl int, tasks *
 					}
 					trips = workerIterations(loop)
 				}
-				if trips < 1 || !p.writer(fn, site, trips) {
+				if trips < 1 || trips > maxTasks {
 					return false
 				}
+				roots[site] = trips
 			}
 		}
 		if !anyWithHidden(stmt, func(n ir.Node) bool { return n == p.root }) {
@@ -94,11 +96,29 @@ func (p *sequencePlan) collect(pkg *ir.Package, main *ir.Func, decl int, tasks *
 		return false
 	}
 	for _, fn := range pkg.Funcs {
-		if capturesLocal(fn, p.root) && !slices.ContainsFunc(p.writers, func(w ir.OwnershipWriter) bool { return w.Func == fn }) {
+		if !capturesLocal(fn, p.root) {
+			continue
+		}
+		root := workers[fn].root
+		trips := roots[root]
+		if trips == 0 {
+			return false
+		}
+		for _, v := range fn.ClosureVars {
+			if v.Canonical() == p.root && (!workers.captures(fn, v) || v.Addrtaken()) {
+				return false
+			}
+		}
+		// Intermediate closures can only forward this capture. A direct
+		// reference must be one of the audited stores of a leaf writer.
+		if !anyWithHidden(fn, func(n ir.Node) bool { x, ok := n.(*ir.Name); return ok && x.Canonical() == p.root }) {
+			continue
+		}
+		if !p.writer(fn, root, trips*workers[fn].repeat) {
 			return false
 		}
 	}
-	return true
+	return len(p.writers) != 0
 }
 
 // A helper may suspend before publication. Its result must be a
@@ -159,7 +179,7 @@ func (p *sequencePlan) writer(fn *ir.Func, site *ir.GoDeferStmt, trips int64) bo
 			return false
 		}
 		x, ok := as.X.(*ir.Name)
-		if !ok || !x.IsClosureVar() || x.Outer != p.root || x.Addrtaken() {
+		if !ok || !x.IsClosureVar() || x.Canonical() != p.root || x.Addrtaken() {
 			return false
 		}
 		var value ir.Node
@@ -268,9 +288,11 @@ func (p *sequencePlan) lower(pkg *ir.Package, main *ir.Func, decl *ir.AssignStmt
 		}
 		ir.EditChildrenWithHidden(main, edit)
 	}
+	for _, fn := range pkg.Funcs {
+		fn.ClosureVars = slices.DeleteFunc(fn.ClosureVars, func(v *ir.Name) bool { return v.Canonical() == p.root })
+	}
 	for _, w := range p.writers {
 		fn := w.Func
-		fn.ClosureVars = slices.DeleteFunc(fn.ClosureVars, func(x *ir.Name) bool { return x.Outer == p.root })
 		capture := ir.NewClosureVar(pos, fn, data)
 		ir.WithFunc(fn, func() {
 			var body ir.Nodes

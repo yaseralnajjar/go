@@ -124,11 +124,11 @@ func liftWorker(call *ir.CallExpr, fn *ir.Func, loop, outer *ir.RangeStmt, write
 	params := make(map[ir.Node]*ir.Name)
 	for _, v := range fn.ClosureVars {
 		x := workerSource(fn, v, loop, outer)
-		if outer := v.Outer; outer != nil && outer.IsClosureVar() && tasks.completion[fn] != nil && tasks.completion[fn.ClosureParent] != nil {
-			if outer.Curfn != fn.ClosureParent || outer.Addrtaken() || v.Addrtaken() || !outer.Type().IsChan() && !scalar(outer.Type()) || writesIndices(fn.Body, v, nil) {
+		if tasks.forwardedInput(fn, v) {
+			if writesIndices(fn.Body, v, nil) {
 				return false
 			}
-			x = outer
+			x = v.Outer
 		} else if x == nil || writes.Reassigned(x) && !tasks.snapshots[v] {
 			return false
 		}
@@ -178,6 +178,17 @@ func liftWorker(call *ir.CallExpr, fn *ir.Func, loop, outer *ir.RangeStmt, write
 	call.Fun = fn.Nname
 	call.Args = slices.Concat(handles.args, call.Args, values.args)
 	return true
+}
+
+// A registered child can take a scalar or handle from its parent's
+// input record. Validate each link separately, up to the declaration
+// that established the immutable snapshot.
+func (tasks *taskChecks) forwardedInput(fn *ir.Func, v *ir.Name) bool {
+	x := v.Outer
+	return x != nil && x.IsClosureVar() && v.Curfn == fn && x.Curfn == fn.ClosureParent &&
+		tasks.completion[fn] != nil && tasks.completion[fn.ClosureParent] != nil &&
+		v.Canonical() == x.Canonical() && !x.Addrtaken() && !v.Addrtaken() &&
+		(x.Type().IsChan() || scalar(x.Type()))
 }
 
 // Both the lock audit and worker lifting must use the same source and

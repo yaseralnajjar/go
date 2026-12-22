@@ -101,11 +101,11 @@ func localCell(fn *ir.Func, x *ir.Name, rhs ir.Node) *cellOwner {
 	return b
 }
 
-func (bindings cellBindings) check(pkg *ir.Package, workers map[*ir.Func]*ir.GoDeferStmt) {
+func (bindings cellBindings) check(pkg *ir.Package, workers workerRoots) {
 	for _, fn := range pkg.Funcs {
 		for _, v := range fn.ClosureVars {
 			x := v.Canonical()
-			if b := bindings[x].owner; b != nil && (workers[fn] == nil || v.Outer != x || v.Curfn != fn || v.Addrtaken()) {
+			if b := bindings[x].owner; b != nil && (!workers.captures(fn, v) || v.Addrtaken()) {
 				b.invalid = true
 			}
 		}
@@ -151,7 +151,7 @@ func (bindings cellBindings) inspect(n ir.Node) bool {
 	return ir.DoChildrenWithHidden(n, bindings.inspect)
 }
 
-func normalizeSharedOwners(pkg *ir.Package, main *ir.Func, workers map[*ir.Func]*ir.GoDeferStmt, indirect ir.NameSet, written map[*ir.Name]bool) {
+func normalizeSharedOwners(pkg *ir.Package, main *ir.Func, workers workerRoots, indirect ir.NameSet, written map[*ir.Name]bool) {
 	bindings := make(cellBindings)
 	bindings.collect(main, indirect)
 	if len(bindings) == 0 {
@@ -179,7 +179,7 @@ func normalizeSharedOwners(pkg *ir.Package, main *ir.Func, workers map[*ir.Func]
 		written[b.storage] = true
 	}
 	for _, fn := range pkg.Funcs {
-		if fn == main || workers[fn] != nil {
+		if fn == main || workers[fn].root != nil {
 			bindings.rewrite(fn)
 		}
 	}

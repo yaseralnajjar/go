@@ -382,15 +382,8 @@ func main(){
 // The helper can block and owns its buffer. On return only the byte
 // count and descriptor number enter the joined sequence.
 func TestWorkerTCPSequence(t *testing.T) {
-	dir := workerTCPDir(t)
-	write(t, dir, "main.go", `package main
-import ("sync";"time";"example.org/check/stats";"example.org/check/stream")
-type result struct{fd,n int; next *result}
-func main(){
- var mu sync.Mutex
- var wg sync.WaitGroup
- var head *result
- for i:=range 8 {
+	for _, tc := range []struct{ name, launch string }{
+		{"direct", ` for i:=range 8 {
   wg.Go(func(){
    n:=stream.Echo(3+i)
    mu.Lock()
@@ -398,6 +391,32 @@ func main(){
    mu.Unlock()
   })
  }
+`},
+		{"tree", `
+ for i:=range 2 {
+  wg.Go(func(){
+   for j:=range 4{
+    wg.Go(func(){
+     n:=stream.Echo(3+4*i+j)
+     mu.Lock()
+     head=&result{3+4*i+j,n,head}
+     mu.Unlock()
+    })
+   }
+  })
+ }
+`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := workerTCPDir(t)
+			write(t, dir, "main.go", `package main
+import ("sync";"time";"example.org/check/stats";"example.org/check/stream")
+type result struct{fd,n int; next *result}
+func main(){
+ var mu sync.Mutex
+ var wg sync.WaitGroup
+ var head *result
+`+tc.launch+`
  time.Sleep(2*time.Millisecond)
  println("ready")
  wg.Wait()
@@ -413,7 +432,9 @@ func main(){
  if mask!=2040 || even+odd!=total || a!=4 || b!=4{return}
  println(total)
 }`)
-	runWorkerTCP(t, dir)
+			runWorkerTCP(t, dir)
+		})
+	}
 }
 
 // Each parent can return before its children start. Pass both range

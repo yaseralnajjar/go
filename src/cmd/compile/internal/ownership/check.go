@@ -192,7 +192,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 		for _, fn := range pkg.Funcs {
 			ir.WithFunc(fn, func() { lowerDeferredUnlock(fn) })
 		}
-		auditMutexes(pkg)
+		tasks.auditMutexes(pkg)
 	}
 	if base.Errors() != 0 {
 		return
@@ -803,7 +803,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 		effects.verifyLookups(pkg)
 		effects.indices.verify(pkg)
 		if checkLocks {
-			auditMutexes(pkg)
+			tasks.auditMutexes(pkg)
 		}
 		if checkAtomics {
 			auditAtomics(pkg)

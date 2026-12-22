@@ -30,6 +30,40 @@ func main(){
 
 func TestSequenceWriters(t *testing.T) {
 	for _, tc := range []struct{ name, body, want string }{
+		{"tree order", `
+ var log []int
+ var head *node
+ n:=0
+ for range 4{
+  wg.Go(func(){
+   for range 4{
+    wg.Go(func(){
+     mu.Lock()
+     n++
+     log=append(log,n)
+     head=&node{n,head}
+     mu.Unlock()
+    })
+   }
+  })
+ }
+ wg.Wait()
+ for i,x:=range log {if x!=i+1{return}}
+ for x:=head;x!=nil;x=x.next{if x.value!=n{return};n--}
+ if n==0 && len(log)==16{println("ok")}`, "ok\n"},
+		{"tree mixed", `
+ var log []int
+ for i:=range 2{
+  wg.Go(func(){
+   for j:=range 4{wg.Go(func(){mu.Lock();log=append(log,4*i+j);mu.Unlock()})}
+   wg.Go(func(){mu.Lock();log=append(log,10);mu.Unlock()})
+  })
+ }
+ wg.Go(func(){mu.Lock();log=append(log,11);mu.Unlock()})
+ wg.Wait()
+ sum:=0
+ for _,x:=range log{sum+=x}
+ println(len(log),sum)`, "11 59\n"},
 		{"producers", `
 	var head *node
 	for i:=range 4 {
@@ -138,6 +172,12 @@ func TestSequenceReject(t *testing.T) {
 	const done = "wg.Wait();"
 	const read = "println(len(data))"
 	for _, tc := range []struct{ name, body string }{
+		{"tree over capacity", start + "for range 3{wg.Go(func(){for range 6{" + launch + "}})};" + done + read},
+		{"tree alias", start + "wg.Go(func(){" + launch + "wg.Go(func(){mu.Lock();println(len(data));mu.Unlock()})});" + done + read},
+		{"tree before wait", start + "wg.Go(func(){" + launch + "});" + read + ";" + done},
+		{"tree mixed lock", start + "var m sync.Mutex;wg.Go(func(){" + launch + "wg.Go(func(){m.Lock();" + push + "m.Unlock()})});" + done + read},
+		{"tree mutable read", "var x int;wg.Go(func(){wg.Go(func(){mu.Lock();x++;mu.Unlock()})});println(x);" + done},
+		{"tree pointer escape", "p:=new(int);wg.Go(func(){wg.Go(func(){mu.Lock();*p++;mu.Unlock()})});println(p);" + done},
 		{"early", start + launch + read + ";" + done},
 		{"missing", start + launch + read},
 		{"conditional", start + "for i:=range 2{wg.Go(func(){if i==0{return};" + locked + "})};" + done + read},

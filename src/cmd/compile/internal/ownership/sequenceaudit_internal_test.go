@@ -138,3 +138,69 @@ func TestSequenceStoreProof(t *testing.T) {
 		})
 	}
 }
+
+// Enumerate the invocations instead of computing a product. The
+// independent verifier must reject an ambiguous path even if its
+// trip count happens to agree with the original launch.
+func FuzzWriterOrigins(f *testing.F) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	pkg := types.NewPkg("ownership.tree", "tree")
+	sig := types.NewSignature(nil, nil, nil)
+	for edit := range 12 {
+		f.Add(byte(1), byte(2), byte(3), byte(edit))
+	}
+	f.Fuzz(func(t *testing.T, a, b, c, edit byte) {
+		root := ir.NewFunc(pos, pos, pkg.Lookup("root"), sig)
+		parent := ir.NewFunc(pos, pos, pkg.Lookup("parent"), sig)
+		writer := ir.NewFunc(pos, pos, pkg.Lookup("writer"), sig)
+		launch := ir.NewGoDeferStmt(pos, ir.OGO, nil)
+		x, y, z := int64(a%4+1), int64(b%4+1), int64(c%4+1)
+		plan := workerPlan{
+			sites:    []workerSite{{stmt: launch, target: root.Nname, count: x}},
+			children: make(map[*ir.Func]childLaunch),
+		}
+		first := childLaunch{signal: true, count: y * (1 + z), sites: []childSite{{target: parent.Nname}}, indices: []childIndex{{repeat: y}}}
+		second := childLaunch{signal: true, count: z, sites: []childSite{{target: writer.Nname}}, indices: []childIndex{{repeat: z}}}
+		var trips int64
+		for range x {
+			for range y {
+				for range z {
+					trips++
+				}
+			}
+		}
+		edit %= 12
+		switch edit {
+		case 1:
+			first.signal = false
+		case 2:
+			second.signal = false
+		case 3:
+			first.indices[0].repeat++
+		case 4:
+			second.indices[0].repeat = 0
+		case 5:
+			second.indices[0].repeat = maxTasks + 1
+		case 6:
+			first.count = second.count
+		case 7:
+			plan.sites = append(plan.sites, workerSite{stmt: launch, target: parent.Nname, count: x * y})
+		case 8:
+			first.sites = append(first.sites, first.sites[0])
+			first.indices = append(first.indices, first.indices[0])
+		case 9:
+			plan.sites[0].dynamic = new(ir.RangeStmt)
+		case 10:
+			plan.sites[0].group = true
+		case 11:
+			plan.sites[0].batch = new(taskBatch)
+		}
+		plan.children[root] = first
+		plan.children[parent] = second
+		got := plan.writerOrigins()[writer]
+		if (got == (workerOrigin{launch, trips})) != (edit == 0) {
+			t.Fatalf("incorrect origin for %d, %d, %d, mutation %d", x, y, z, edit)
+		}
+	})
+}

@@ -30,20 +30,84 @@ func (tasks *taskChecks) sharedCaptures(pkg *ir.Package) []*sharedCapture {
 	return nil
 }
 
+// A registered child shares the publication interval of its root in
+// main. Only follow private registrations. An arbitrary nested closure
+// can outlive the group, even when its parent is a registered task.
+type workerOrigin struct {
+	root   *ir.GoDeferStmt
+	repeat int64 // invocations per launch of root
+}
+
+type workerRoots map[*ir.Func]workerOrigin
+
+// Visit each registered parent before its children. The guard audit and
+// the publication analysis must agree on which launches share a join.
+func (tasks *taskChecks) walkWorkers(main *ir.Func, visit func(*ir.Func, *ir.RangeStmt, workerOrigin)) bool {
+	type scope struct {
+		parent *ir.Func
+		origin workerOrigin
+	}
+	work := []scope{{parent: main}}
+	for len(work) > 0 {
+		cur := work[0]
+		work = work[1:]
+		for _, stmt := range cur.parent.Body {
+			site, loop := workerLaunch(stmt)
+			if site == nil {
+				continue
+			}
+			fn := taskLiteral(site, cur.parent)
+			if fn == nil {
+				continue
+			}
+			origin := workerOrigin{site, 1}
+			if cur.parent != main {
+				if tasks.completion[fn] == nil {
+					continue
+				}
+				_, n := signalOperation(stmt)
+				if n < 1 || n > maxTasks/cur.origin.repeat {
+					return false
+				}
+				origin = workerOrigin{cur.origin.root, n * cur.origin.repeat}
+			}
+			visit(fn, loop, origin)
+			if tasks.trees[origin.root] != 0 {
+				work = append(work, scope{fn, origin})
+			}
+		}
+	}
+	return true
+}
+
+// Every link to the entry frame must belong to the same launch. The
+// canonical object alone says nothing about an intermediate closure.
+func (roots workerRoots) captures(fn *ir.Func, v *ir.Name) bool {
+	site := roots[fn].root
+	if site == nil {
+		return false
+	}
+	x := v.Canonical()
+	for v != x {
+		if fn == nil || v == nil || !v.IsClosureVar() || v.Curfn != fn || roots[fn].root != site {
+			return false
+		}
+		v, fn = v.Outer, fn.ClosureParent
+	}
+	return true
+}
+
 func (tasks *taskChecks) shareWorkers(pkg *ir.Package, main *ir.Func) []*sharedCapture {
-	workers := make(map[*ir.Func]*ir.GoDeferStmt)
+	workers := make(workerRoots)
+	ok := tasks.walkWorkers(main, func(fn *ir.Func, _ *ir.RangeStmt, origin workerOrigin) {
+		workers[fn] = origin
+	})
+	if !ok || len(workers) == 0 || functionReferences(pkg)[main] != 0 {
+		return nil
+	}
 	written := make(map[*ir.Name]bool)
 	var indirect ir.NameSet
-	for _, stmt := range main.Body {
-		site, _ := workerLaunch(stmt)
-		if site == nil {
-			continue
-		}
-		fn := taskLiteral(site, main)
-		if fn == nil {
-			continue
-		}
-		workers[fn] = site
+	for fn := range workers {
 		// A captured input still uses the ordinary snapshot path.
 		// Only a writer needs to establish shared storage.
 		if ir.Any(fn, func(n ir.Node) bool {
@@ -66,15 +130,12 @@ func (tasks *taskChecks) shareWorkers(pkg *ir.Package, main *ir.Func) []*sharedC
 			})
 		}
 	}
-	if len(workers) == 0 || functionReferences(pkg)[main] != 0 {
-		return nil
-	}
 	ir.WithFunc(main, func() { tasks.lowerSharedSequences(pkg, main, workers, written) })
 	if len(indirect) != 0 {
 		normalizeSharedOwners(pkg, main, workers, indirect, written)
 	}
 	// All captures of one storage location must participate. A
-	// retained closure or a second level of indirection invalidates it.
+	// retained closure outside the registered tree invalidates it.
 	sites := make(map[*ir.Name][]*ir.GoDeferStmt)
 	var excluded ir.NameSet
 	for _, fn := range pkg.Funcs {
@@ -83,10 +144,10 @@ func (tasks *taskChecks) shareWorkers(pkg *ir.Package, main *ir.Func) []*sharedC
 			if x.Curfn != main {
 				continue
 			}
-			if workers[fn] == nil || v.Outer != x || v.Curfn != fn || v.Addrtaken() && !mutexType(x.Type()) && !atomicType(x.Type()) {
+			if !workers.captures(fn, v) || v.Addrtaken() && !mutexType(x.Type()) && !atomicType(x.Type()) {
 				excluded.Add(x)
 			}
-			sites[x] = append(sites[x], workers[fn])
+			sites[x] = append(sites[x], workers[fn].root)
 		}
 	}
 	// A declaration in a loop could need a different identity each
@@ -140,7 +201,7 @@ func (tasks *taskChecks) shareWorkers(pkg *ir.Package, main *ir.Func) []*sharedC
 		return nil
 	}
 	for _, fn := range pkg.Funcs {
-		if fn != main && workers[fn] == nil {
+		if fn != main && workers[fn].root == nil {
 			continue
 		}
 		var edit func(ir.Node) ir.Node
@@ -192,7 +253,8 @@ func (tasks *taskChecks) transferShares(pkg *ir.Package, shares []*sharedCapture
 		// After its last join the parent can use the local again,
 		// including before another launch using the same storage.
 		slices.SortFunc(c.sites, func(x, y *ir.GoDeferStmt) int { return start[x] - start[y] })
-		for sites := c.sites; len(sites) > 0; {
+		// All siblings share a single publication and join interval.
+		for sites := slices.Compact(c.sites); len(sites) > 0; {
 			first := start[sites[0]]
 			last := first
 			s := &ir.OwnershipShare{Local: c.local, Cell: c.cell}
@@ -407,29 +469,31 @@ func (a *mutexAudit) transfers(fn *ir.Func, shares []*ir.OwnershipShare) {
 
 // Use the same distinction between definition and reassignment as
 // liftWorker. A fresh range key has a definition on every iteration.
-func workerInputs(main *ir.Func) ir.NameSet {
+func (tasks *taskChecks) workerInputs(main *ir.Func) ir.NameSet {
 	var inputs ir.NameSet
-	var writes *ir.ReassignOracle
-	for _, stmt := range main.Body {
-		site, loop := workerLaunch(stmt)
-		if site == nil {
-			continue
-		}
-		task := taskLiteral(site, main)
-		if task == nil {
-			continue
-		}
-		if writes == nil {
-			writes = new(ir.ReassignOracle)
-			writes.Init(main)
-		}
+	var parent *ir.Func
+	var writes ir.ReassignOracle
+	ok := tasks.walkWorkers(main, func(task *ir.Func, loop *ir.RangeStmt, _ workerOrigin) {
 		for _, v := range task.ClosureVars {
-			x := workerSource(task, v, loop, nil)
-			if x == nil || writes.Reassigned(x) {
+			if tasks.forwardedInput(task, v) && inputs.Has(v.Outer) {
+				inputs.Add(v)
 				continue
 			}
-			inputs.Add(v)
+			x := workerSource(task, v, loop, nil)
+			if x == nil {
+				continue
+			}
+			if parent != task.ClosureParent {
+				parent = task.ClosureParent
+				writes.Init(parent)
+			}
+			if !writes.Reassigned(x) {
+				inputs.Add(v)
+			}
 		}
+	})
+	if !ok {
+		return nil
 	}
 	return inputs
 }
