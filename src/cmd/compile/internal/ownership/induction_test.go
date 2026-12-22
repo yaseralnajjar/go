@@ -71,6 +71,15 @@ func TestInvalidInduction(t *testing.T) {
 		{"changed by range", "for i:=0;i<len(s);i++{for i=range 4{};_=s[i]}"},
 		{"changed on continue", "for i:=0;i<len(s);i++{if i==0{i=-2;continue};_=s[i]}"},
 		{"shortened", "a:=make([]int,1);for i:=0;i<len(a);i++{a=a[:0];_=a[i]}"},
+		{"step unchecked", "for i:=0;i<len(s);i++{i++;_=s[i]}"},
+		{"step double", "for i:=0;i<len(s);i++{if i+1<len(s){i++;i++;_=s[i]}}"},
+		{"step wrong length", "for i:=0;i<len(s);i++{if i+1<len(t){i++;_=s[i]}}"},
+		{"step branch", "for i:=0;i<len(s);i++{if i+1<len(s)||s[0]==0{i++;_=s[i]}}"},
+		{"step width", "for i:=0;i<len(s);i++{if i+1<len(s){i+=2;_=s[i]}}"},
+		{"step repeated", "for i:=0;i<len(s);i++{if i+1<len(s){for range 2{i++};_=s[i]}}"},
+		{"step after shrink", "for i:=0;i<len(s);i++{if i+1<len(s){s=s[:0];i++;_=s[i]}}"},
+		{"step stale lookahead", "for i:=0;i<len(s);i++{if i+1<len(s){i++;_=s[i+1]}}"},
+		{"step guard exit", "for i:=0;i<len(s);i++{if i+1<len(s){continue};i++;_=s[i]}"},
 		{"reverse start", "for i:=len(s);i>=0;i--{_=s[i]}"},
 		{"reverse test", "for i:=len(s)-1;i>=-1;i--{_=s[i]}"},
 		{"swapped update", "for i,j:=0,len(s)-1;i<j;i,j=j+1,i-1{_=s[i];_=s[j]}"},
@@ -344,4 +353,33 @@ func main(){a:=make([]int,4,7);b:=make([]int,3,7);_=len(a);_=len(b);`+tc.body+`}
 			rejectProfiles(t, dir)
 		})
 	}
+}
+
+func TestGuardedScan(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func sum(s []int)int{
+ total:=0
+ for i:=0;i<len(s);i++{
+  if i<len(s)-2{
+   total+=s[i]+s[i+1]+s[i+2]
+   i+=2
+   continue
+  }
+  total+=s[i]
+  if i+1>=len(s){break}
+  i++
+  total+=s[i]
+ }
+ return total
+}
+func main(){
+ var s []int
+ for i:=range 1025{
+  if sum(s)!=i*(i+1)/2{return}
+  s=append(s,i+1)
+ }
+ println("ok")
+}`)
+	checkProfiles(t, dir, "ok\n")
 }

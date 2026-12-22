@@ -118,7 +118,14 @@ func (c *checker) loopIndices(loop *ir.ForStmt) {
 	switch init := def.(type) {
 	case *ir.AssignStmt:
 		post, ok := loop.Post.(*ir.AssignOpStmt)
-		if !ok || !init.Def || init.X != test.X || post.X != init.X || !integerLiteral(post.Y, 1) || writesIndices(loop.Body, init.X, nil) {
+		if !ok || !init.Def || init.X != test.X || post.X != init.X || !integerLiteral(post.Y, 1) {
+			return
+		}
+		if writesIndices(loop.Body, init.X, nil) {
+			header := c.inductionHeader(test.Y, loop.Body)
+			if steppedScan(c.fn, loop, header) {
+				admit(header, init.X)
+			}
 			return
 		}
 		switch {

@@ -149,9 +149,15 @@ func moveLauncher(pkg *ir.Package, main, fn *ir.Func, index int, call *ir.CallEx
 // Give each value parameter a fresh local. A verified immutable channel
 // parameter denotes the same handle throughout the synchronous call.
 func bindFrameArguments(caller, fn *ir.Func, call *ir.CallExpr, body ir.Nodes) ir.Nodes {
+	return bindFrame(caller, fn, call, body, make(map[*ir.Name]*ir.Name))
+}
+
+func bindFrame(caller, fn *ir.Func, call *ir.CallExpr, body ir.Nodes, copies map[*ir.Name]*ir.Name) ir.Nodes {
 	var prefix ir.Nodes
-	copies := make(map[*ir.Name]*ir.Name)
 	for i, arg := range call.Args {
+		if copies[fn.Type().Param(i).Nname.(*ir.Name)] != nil {
+			continue
+		}
 		if arg.Type().IsChan() {
 			copies[fn.Type().Param(i).Nname.(*ir.Name)] = workerChannel(arg)
 			continue
@@ -323,13 +329,5 @@ func launcherCall(n ir.Node) (*ir.CallExpr, *ir.Node) {
 }
 
 func singleLauncher(pkg *ir.Package, fn *ir.Func, call *ir.CallExpr) bool {
-	uses := 0
-	for _, caller := range pkg.Funcs {
-		ir.VisitList(caller.Body, func(n ir.Node) {
-			if n == fn.Nname {
-				uses++
-			}
-		})
-	}
-	return call.Fun == fn.Nname && uses == 1
+	return call.Fun == fn.Nname && functionReferences(pkg)[fn] == 1
 }

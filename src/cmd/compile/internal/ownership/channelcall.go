@@ -42,7 +42,7 @@ func channelHelpers(pkg *ir.Package) (map[*ir.Func]int, int) {
 	if len(calls) == 0 {
 		return nil, 0
 	}
-	refs := workerReferences(pkg)
+	refs := functionReferences(pkg)
 	helpers := make(map[*ir.Func]int)
 	ir.VisitFuncsBottomUp(pkg.Funcs, func(group []*ir.Func, recursive bool) {
 		if recursive {

@@ -90,7 +90,7 @@ func (tasks *taskChecks) planForwarder(launch *ir.CallExpr, wrapper *ir.Func) (w
 // comes from one of these launches and every launch needs a signal.
 // Count hidden references and initializers before changing any signature.
 func (tasks *taskChecks) forwardWorkers(pkg *ir.Package, sites []workerForwarder) {
-	refs := workerReferences(pkg)
+	refs := functionReferences(pkg)
 	joined := make(map[*ir.Func]int)
 	for _, f := range sites {
 		if f.done != nil && refs[f.wrapper] == 1 {
@@ -139,7 +139,9 @@ func (tasks *taskChecks) forwardCompletion(fn *ir.Func, done ir.Node) bool {
 	return true
 }
 
-func workerReferences(pkg *ir.Package) map[*ir.Func]int {
+// Count every reference before moving or specializing a private
+// function, including hidden operands and package initializers.
+func functionReferences(pkg *ir.Package) map[*ir.Func]int {
 	refs := make(map[*ir.Func]int)
 	var visit func(ir.Node) bool
 	visit = func(n ir.Node) bool {

@@ -79,6 +79,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 	for _, fn := range pkg.Funcs {
 		pkg.OwnershipSourceNoInline[fn] = fn.Pragma&ir.Noinline != 0
 	}
+	joinSliceTails(pkg)
 	lowerLauncher(pkg)
 	lowerTreeConstructors(pkg)
 	lowerBorrowedFactories(pkg)
