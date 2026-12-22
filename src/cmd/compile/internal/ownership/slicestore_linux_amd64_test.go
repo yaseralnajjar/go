@@ -285,3 +285,64 @@ func TestSliceStoreInference(t *testing.T) {
 		})
 	}
 }
+
+// The temporary used to rotate each cycle holds an allocation record,
+// never a copy of the elements. No backing store can be retired while
+// another destination in the same assignment still needs it.
+func TestSlicePermutation(t *testing.T) {
+	for _, tc := range []struct {
+		name, body  string
+		allocations int
+	}{
+		{"cycles", `a:=make([]byte,9000)
+b:=make([]byte,9000)
+c:=make([]byte,9000)
+d:=make([]byte,9000)
+e:=make([]byte,9000)
+a[0]=1;b[0]=2;c[0]=3;d[0]=4;e[0]=5
+for range 7{
+ a,b,c,d,e=b,c,a,e,d
+}
+if len(a)==0||len(b)==0||len(c)==0||len(d)==0||len(e)==0{return}
+if a[0]!=2||b[0]!=3||c[0]!=1||d[0]!=5||e[0]!=4{return}`, 5},
+		{"empty", `var a []byte
+b:=make([]byte,0)
+c:=make([]byte,9000)
+a,b,c=c,a,b
+if a==nil||b!=nil||c==nil||len(a)!=9000||len(c)!=0{return}`, 1},
+		{"interior", `var a []byte
+{p:=make([]byte,9000);p[3]=42;a=p[3:4:4]}
+b:=make([]byte,9000)
+a,b=b,a
+b=append(b,7)
+if len(b)!=2||b[0]!=42||b[1]!=7||len(a)!=9000{return}`, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", "package main\nfunc main(){"+tc.body+";println(\"ok\")}")
+			checkProjection(t, dir, 9000, tc.allocations)
+		})
+	}
+}
+
+func TestSlicePermutationReject(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"overlapping view", "v:=a[:];a,b=b,a;use(v)"},
+		{"element loan", "p:=&b[0];a,b=b,a;println(*p)"},
+		{"duplicate source", "a,b=b,b"},
+		{"duplicate destination", "a,a=b,a"},
+		{"stale length", "a,b=b,a;println(a[7])"},
+		{"stale loop length", "for range 2{println(a[7]);a,b=b,a}"},
+		{"range", "for range a{a,b=b,a}"},
+		{"saved header", "defer use(a);a,b=b,a"},
+		{"moved", "var out []byte;out=a;a,b=b,a;use(out)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+func use(p []byte){println(len(p))}
+func main(){a:=make([]byte,8);b:=make([]byte,1);`+tc.body+";use(a);use(b)}")
+			rejectProfiles(t, dir)
+		})
+	}
+}

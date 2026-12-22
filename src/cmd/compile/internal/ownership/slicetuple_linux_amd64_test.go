@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"encoding/hex"
 	"internal/testenv"
+	"io"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -99,6 +100,30 @@ func main(){
 	}
 }
 
+// A by-value capture transfers the allocation returned by the call.
+// Join the worker before checking its result and the final releases.
+func TestSliceTupleLaunch(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/f.go", sliceTuples)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func main(){
+ p,n:=leaf.Grow(6)
+ done:=make(chan int)
+ go func(){
+  sum:=0
+  for _,v:=range p{sum+=int(v)}
+  done<-sum
+ }()
+ if <-done==15 && n==6{println("ok")}
+}`)
+	compareOutputs(t, dir, "ok\n")
+	checkLedgerProfiles(t, dir, func(r io.Reader) error {
+		_, err := readLedger(r, "ok\n", func(generation, uint64) {})
+		return err
+	})
+}
+
 func TestSliceTupleTransferReject(t *testing.T) {
 	dir := setup(t)
 	write(t, dir, "leaf/f.go", sliceTuples)
@@ -107,7 +132,9 @@ func TestSliceTupleTransferReject(t *testing.T) {
 		{"observe error", "s:=[]byte{0};p,_,e:=leaf.Prefix(s);println(cap(p),e==nil)"},
 		{"replace", "p,n:=leaf.Grow(6);p,m:=leaf.Grow(3);println(len(p),n,m)"},
 		{"aliased growth", "p,_:=leaf.Grow(6);q:=p[:];p=append(p,0);println(len(q))"},
-		{"escape", "p,_:=leaf.Grow(6);go func(){println(len(p))}()"},
+		{"reuse after launch", "p,_:=leaf.Grow(6);go func(){println(len(p))}();println(len(p))"},
+		{"view after launch", "p,_:=leaf.Grow(6);v:=p[:];go func(){println(len(p))}();println(len(v))"},
+		{"capture by reference", "p,_:=leaf.Grow(6);go func(){println(len(p))}();p=make([]byte,1);println(len(p))"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			write(t, dir, "main.go", "package main\nimport \"example.org/check/leaf\"\nfunc main(){"+tc.body+"}")

@@ -23,8 +23,11 @@ func emptySliceSlot(fn *ir.Func, as *ir.AssignStmt, t *types.Type) *ir.Name {
 
 // Keep acquisition separate from the commit. The previous header
 // stays valid through argument evaluation and all exceptional exits.
-func stageSliceStores(fn *ir.Func, plan *ownerSlotPlan) {
+func stageSliceStores(fn *ir.Func, plan *ownerSlotPlan, private map[*ir.Name]bool, transferred *ir.NameSet) {
 	rewriteStatements(fn, func(n ir.Node) ir.Nodes {
+		if as, ok := n.(*ir.AssignListStmt); ok {
+			return stageSlicePermutation(fn, as, private, transferred)
+		}
 		as, ok := n.(*ir.AssignStmt)
 		if !ok || as.Def || as.Y == nil || len(as.Init()) != 0 || len(as.Y.Init()) != 0 {
 			return nil
@@ -250,4 +253,66 @@ func sliceMoveCall(as *ir.AssignStmt) *ir.CallExpr {
 		return call
 	}
 	return nil
+}
+
+// A parallel assignment between independent owners is a permutation
+// if both sides contain the same distinct locals. With no indexing,
+// calls or conversions, no operand can observe an intermediate store.
+// Rotate each cycle through one empty record. Every destination is
+// empty at its commit, so none of the moves can retire an array.
+func stageSlicePermutation(fn *ir.Func, as *ir.AssignListStmt, private map[*ir.Name]bool, transferred *ir.NameSet) ir.Nodes {
+	if as.Op() != ir.OAS2 || as.Def || len(as.Init()) != 0 || len(as.Lhs) < 2 || len(as.Lhs) != len(as.Rhs) {
+		return nil
+	}
+	var next map[*ir.Name]*ir.Name
+	var sources ir.NameSet
+	for i, lhs := range as.Lhs {
+		dst, ok := lhs.(*ir.Name)
+		if !ok || dst.Class != ir.PAUTO || !sourceName(fn, dst) || dst.Addrtaken() || !fixedSlice(dst.Type()) || next[dst] != nil {
+			return nil
+		}
+		src, ok := as.Rhs[i].(*ir.Name)
+		if !ok || !types.Identical(dst.Type(), src.Type()) || sources.Has(src) {
+			return nil
+		}
+		if next == nil {
+			next = make(map[*ir.Name]*ir.Name)
+		}
+		next[dst] = src
+		sources.Add(src)
+	}
+	for x := range sources {
+		if next[x] == nil {
+			return nil
+		}
+	}
+
+	pos := as.Pos()
+	var body ir.Nodes
+	move := func(dst, src *ir.Name) {
+		body.Append(typecheck.Stmt(ir.NewAssignStmt(pos, dst, src)))
+	}
+	for _, lhs := range as.Lhs {
+		first := lhs.(*ir.Name)
+		if next[first] == nil {
+			continue
+		}
+		decl := ir.NewAssignStmt(pos, nil, nil)
+		tmp := emptySliceSlot(fn, decl, first.Type())
+		body.Append(typecheck.Stmt(decl))
+		move(tmp, first)
+		for dst := first; ; {
+			private[dst] = true
+			transferred.Add(dst)
+			src := next[dst]
+			delete(next, dst)
+			if src == first {
+				move(dst, tmp)
+				break
+			}
+			move(dst, src)
+			dst = src
+		}
+	}
+	return ir.Nodes{ir.NewBlockStmt(pos, body)}
 }

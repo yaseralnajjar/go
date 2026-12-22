@@ -44,9 +44,7 @@ func main() {
 				continue
 			}
 			if len(line) > len(best) {
-				next := make([]byte, len(line))
-				copy(next, line)
-				best = next
+				best, line = line, best
 			}
 			seen = true
 			line = line[:0]
