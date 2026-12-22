@@ -270,6 +270,10 @@ type result struct { n int; err error }
 
 func TestErrorRecord(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
+		{"parallel declarations", `a,b:=result{n:1,err:errors.New("before")},result{n:2}
+old,a:=a,b
+a.n,a.err=read(3)
+if a.err!=nil||a.n!=3||old.n!=1||old.err==nil||old.err.Error()!="before"{return}`},
 		{"nested tuple", `var r struct{ rows [3]result }
 r.rows[2].n,r.rows[2].err=read(-1)
 if r.rows[2].err==nil{return}

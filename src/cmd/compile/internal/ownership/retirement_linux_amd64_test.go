@@ -14,6 +14,7 @@ func TestDeferredRetirementTrace(t *testing.T) {
 		{"ancestor", "p:=new(node);p.child=&node{data:leaf.New(1)}", "p.child.data", "p=new(node)"},
 		{"repeated target", "p:=new(node);q:=&node{data:leaf.New(1)};r:=new(node)", "q.data", "p.child,p.child=q,r"},
 		{"displaced parent", "p:=&node{child:&node{data:leaf.New(1)}};q:=new(node);r:=new(node)", "p.child.data", "p,p.child=q,r"},
+		{"short declaration", "p:=&node{data:leaf.New(1)}", "p.data", "p,old:=new(node),node{};old.child=new(node)"},
 		{"initializers", "p:=&node{data:leaf.New(1)};q:=new(node);q.child=new(node)", "p.data", "p,q=&node{},&node{}"},
 		{"element", "var p [2]node;p[0].data=leaf.New(1)", "p[0].data", "p[0]=node{}"},
 		{"delete", "m:=make(map[int]*leaf.Page);m[1]=leaf.New(1)", "m[1]", "delete(m,1)"},

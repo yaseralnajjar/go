@@ -50,38 +50,12 @@ type storePlanner struct {
 	factories  []*ir.CallExpr
 }
 
-// A short declaration can also replace existing variables. Check the
-// entire initializer list before moving any declaration to its store.
-// No other initializer may be reordered or discarded.
 func (s *storePlanner) newPlan(n *ir.AssignListStmt) (storePlan, bool) {
-	if n.Op() != ir.OAS2 || len(n.Lhs) != len(n.Rhs) {
+	decls, ok := assignmentDecls(s.fn, n)
+	if !ok {
 		return storePlan{}, false
 	}
-	p := storePlan{at: make([][]*ir.Node, len(n.Lhs))}
-	init := n.Init()
-	if !n.Def {
-		return p, len(init) == 0
-	}
-	p.decls = make(map[*ir.Name]*ir.Decl, len(init))
-	for _, lhs := range n.Lhs {
-		x, ok := lhs.(*ir.Name)
-		if !ok {
-			return storePlan{}, false
-		}
-		if x.Defn != n {
-			continue
-		}
-		if len(init) == 0 || x.Class != ir.PAUTO || !sourceName(s.fn, x) {
-			return storePlan{}, false
-		}
-		d, ok := init[0].(*ir.Decl)
-		if !ok || d.Op() != ir.ODCL || d.X != x || len(d.Init()) != 0 || p.decls[x] != nil {
-			return storePlan{}, false
-		}
-		p.decls[x] = d
-		init = init[1:]
-	}
-	return p, len(init) == 0 && len(p.decls) != 0
+	return storePlan{at: make([][]*ir.Node, len(n.Lhs)), decls: decls}, true
 }
 
 func (p *storePlan) declare(as ir.Stmt, x *ir.Name) bool {

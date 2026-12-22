@@ -9,17 +9,59 @@ import (
 	"cmd/compile/internal/types"
 )
 
-func parallelRecordStore(as *ir.AssignListStmt) bool {
-	return as.Op() == ir.OAS2 && !as.Def && len(as.Init()) == 0 && len(as.Lhs) > 1 && len(as.Lhs) == len(as.Rhs)
+// A multi-name declaration may bind a new root and replace an existing
+// one. Reserve only the new names. Neither the zero value of a new name
+// nor an incoming value is available to the right-hand side.
+func (sel recordSelection) recordDecls(fn *ir.Func, as *ir.AssignListStmt) map[*ir.Name]*ir.Decl {
+	if !as.Def || len(as.Lhs) < 2 {
+		return nil
+	}
+	for _, lhs := range as.Lhs {
+		x, ok := lhs.(*ir.Name)
+		if !ok || x.Addrtaken() || sel != nil && !sel[x] || !recordOperand(x.Type()) {
+			return nil
+		}
+	}
+	decls, ok := assignmentDecls(fn, as)
+	if !ok {
+		return nil
+	}
+	return decls
 }
 
-// A parallel record transfer must belong entirely to the current
-// forest. Do not stage unrelated literals while splitting another
-// group of roots in the same block.
-func (records localRecords) destination(x ir.Node) bool {
-	p := records.place(x)
-	_, known := records[p.root]
-	return p.parent != nil || known
+// Decide whether the entire declaration belongs to this forest before
+// staging any literal. A receiver that must retain its identity or a
+// source from an enclosing scope cannot be split by this assignment.
+func (records localRecords) parallel(fn *ir.Func, as *ir.AssignListStmt) bool {
+	if as.Op() != ir.OAS2 || len(as.Lhs) < 2 || len(as.Lhs) != len(as.Rhs) {
+		return false
+	}
+	if !as.Def {
+		if len(as.Init()) != 0 {
+			return false
+		}
+		p := records.place(as.Lhs[0])
+		_, known := records[p.root]
+		return p.parent != nil || known
+	}
+	fresh := false
+	for i, lhs := range as.Lhs {
+		x, ok := lhs.(*ir.Name)
+		if !ok {
+			return false
+		}
+		if _, known := records[x]; !known {
+			return false
+		}
+		fresh = fresh || x.Defn == as
+		y := as.Rhs[i]
+		if !recordAllocation(fn, y) && !recordLiteralValue(y) {
+			if _, src := records.source(y); src == nil {
+				return false
+			}
+		}
+	}
+	return fresh
 }
 
 // stageRecords evaluates literals in order, each in a separate tree.

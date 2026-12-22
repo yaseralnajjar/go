@@ -307,19 +307,18 @@ func (records localRecords) put(p recordPlace, child *localRecord) {
 	}
 }
 
+func recordOperand(t *types.Type) bool {
+	return recordType(t) || t != nil && t.IsPtr() && recordType(t.Elem())
+}
+
 // Read only direct places. In particular, copying *p into a value is
 // not a move of p. Omitted inline fields have their parent's lifetime.
 func (records localRecords) source(x ir.Node) (recordPlace, *localRecord) {
-	if x == nil || x.Type() == nil || len(x.Init()) != 0 {
-		return recordPlace{}, nil
-	}
-	t := x.Type()
-	value := recordType(t)
-	if !value && !(t.IsPtr() && recordType(t.Elem())) {
+	if x == nil || len(x.Init()) != 0 || !recordOperand(x.Type()) {
 		return recordPlace{}, nil
 	}
 	p := records.place(x)
-	if value && p.parent != nil {
+	if !x.Type().IsPtr() && p.parent != nil {
 		return p, records.receiver(x)
 	}
 	return p, records.get(p)
@@ -439,7 +438,7 @@ func (sel recordSelection) recordInit(fn *ir.Func, n ir.Node) ir.Node {
 	switch n.Op() {
 	case ir.OIF, ir.OSWITCH, ir.OFOR:
 		for _, v := range n.Init() {
-			if as, ok := v.(*ir.AssignStmt); ok && sel.definition(fn, as) != nil {
+			if sel.collect(fn, v, nil) != nil {
 				body := append(ir.TakeInit(n), n)
 				return typecheck.Stmt(ir.NewBlockStmt(n.Pos(), body))
 			}
@@ -457,43 +456,51 @@ func (sel recordSelection) lowerLocalRecords(fn *ir.Func, promoted promotedSlice
 	// table, never out of a conditional arm or across a loop backedge.
 	// A later pass over the outer scope still sees all projections of
 	// its own records, including the operands of inner initializers.
-	var scopes []*ir.Nodes
+	type scope struct {
+		list  *ir.Nodes
+		roots localRecords
+	}
+	var scopes []scope
 	ir.Visit(fn, func(n ir.Node) {
 		statementLists(n, func(list *ir.Nodes) {
-			containsRecord := false
+			var roots localRecords
 			for i, stmt := range *list {
 				(*list)[i] = sel.recordInit(fn, stmt)
-				if as, ok := stmt.(*ir.AssignStmt); ok && sel.definition(fn, as) != nil {
-					containsRecord = true
-				}
+				roots = sel.collect(fn, stmt, roots)
 			}
-			if containsRecord {
-				scopes = append(scopes, list)
+			if roots != nil {
+				scopes = append(scopes, scope{list, roots})
 			}
 		})
 	})
-	for _, list := range slices.Backward(scopes) {
-		sel.lowerRecordScope(fn, list, promoted, plan)
+	for _, s := range slices.Backward(scopes) {
+		sel.lowerRecordScope(fn, s.list, s.roots, promoted, plan)
 	}
 }
 
-func (sel recordSelection) lowerRecordScope(fn *ir.Func, list *ir.Nodes, promoted promotedSlices, plan *ownerSlotPlan) {
-	var roots localRecords
-	for _, stmt := range *list {
-		as, ok := stmt.(*ir.AssignStmt)
-		if !ok {
-			continue
-		}
+// Keep a reserved but uninitialized root distinct from a name that
+// belongs to another scope or must retain its identity.
+func (sel recordSelection) collect(fn *ir.Func, stmt ir.Node, roots localRecords) localRecords {
+	switch as := stmt.(type) {
+	case *ir.AssignStmt:
 		if x := sel.definition(fn, as); x != nil {
 			if roots == nil {
 				roots = make(localRecords)
 			}
 			roots[x] = newRecord(nil, ir.NewBlockStmt(as.Pos(), nil))
 		}
+	case *ir.AssignListStmt:
+		for x := range sel.recordDecls(fn, as) {
+			if roots == nil {
+				roots = make(localRecords)
+			}
+			roots[x] = nil
+		}
 	}
-	if len(roots) == 0 {
-		return
-	}
+	return roots
+}
+
+func (sel recordSelection) lowerRecordScope(fn *ir.Func, list *ir.Nodes, roots localRecords, promoted promotedSlices, plan *ownerSlotPlan) {
 	// A pointer receiver needs one addressable record across calls.
 	// Keep those roots intact and let the scalar-field checker verify
 	// their initializers and method bodies instead of splitting fields.
@@ -503,7 +510,8 @@ func (sel recordSelection) lowerRecordScope(fn *ir.Func, list *ir.Nodes, promote
 			return
 		}
 		for _, a := range call.Args {
-			if x, ok := a.(*ir.Name); ok && roots[x] != nil && borrowedRecord(x.Type()) {
+			x, _ := a.(*ir.Name)
+			if _, ok := roots[x]; ok && borrowedRecord(x.Type()) {
 				delete(roots, x)
 			}
 		}
@@ -601,7 +609,7 @@ func (sel recordSelection) lowerRecordScope(fn *ir.Func, list *ir.Nodes, promote
 		return r
 	}
 	for _, stmt := range *list {
-		if as, ok := stmt.(*ir.AssignListStmt); ok && parallelRecordStore(as) && roots.destination(as.Lhs[0]) {
+		if as, ok := stmt.(*ir.AssignListStmt); ok && roots.parallel(fn, as) {
 			fresh := stageRecords(fn, as, initialize)
 			if displaced, ok := roots.assignRecords(as, fresh); ok {
 				for _, old := range displaced {
@@ -609,9 +617,17 @@ func (sel recordSelection) lowerRecordScope(fn *ir.Func, list *ir.Nodes, promote
 				}
 				continue
 			}
-			if fresh != nil {
+			if as.Def || fresh != nil {
 				reject(as, "record assignment requires independent moves into direct local paths")
 				continue
+			}
+		}
+		if as, ok := stmt.(*ir.AssignListStmt); ok && as.Def {
+			// Leave the entire unsplit group to the other assignment checks.
+			for _, lhs := range as.Lhs {
+				if x, ok := lhs.(*ir.Name); ok && x.Defn == as {
+					delete(roots, x)
+				}
 			}
 		}
 		if as, ok := stmt.(*ir.AssignStmt); ok {

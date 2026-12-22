@@ -128,6 +128,12 @@ func main(){
 		{"repeat retains longer cycle", "p.left,q.left,p.left=r,p,q"},
 		{"repeat with pending loan", "defer add(q.data);p.left,p.left=q,r;add(q.data)"},
 		{"unknown receiver", "var x *node;x.left,p=q,r"},
+		{"declare duplicate", "a,b:=p,p;add(a.data);add(b.data)"},
+		{"declare stale", "a,b:=p,q;add(a.data);add(b.data);add(p.data)"},
+		{"declare hole", "a,b:=p,p.left;add(b.data);add(a.left.data)"},
+		{"redeclare stale", "defer add(p.data);p,old:=q,r;add(old.data);add(q.data)"},
+		{"declare addressed", "v:=node{data:cell(1)};n:=&v.value;a,b:=v,p;add(a.data);add(b.data);add(n)"},
+		{"conditional escape", "if true{a,b:=p,q;add(a.data);add(b.data)};add(p.data)"},
 		{"inline stale source", "v:=node{data:cell(1)};w:=node{data:cell(2)};v,v.left=w,q;add(q.data)"},
 		{"inline duplicate", "v:=node{data:cell(1)};w:=node{data:cell(2),left:q};v,v.left=w,w.left;add(w.data)"},
 		{"inline moved child", "v:=node{data:cell(1),left:q};w:=node{data:cell(2)};w,r=v,v.left;add(w.left.data)"},
@@ -272,8 +278,7 @@ type batch[T ~int | ~uint8] struct{row [2]node[T]}
 func Shift[T ~int | ~uint8](x T)bool{
  a:=batch[T]{row:[2]node[T]{1:{next:&node[T]{value:new(x)}}}}
  b:=batch[T]{row:[2]node[T]{1:{next:&node[T]{value:new(x+1)}}}}
- p:=new(node[T])
- q:=&node[T]{value:new(x+2)}
+ p,q:=new(node[T]),&node[T]{value:new(x+2)}
  saved:=a.row[1].next.value
  p,a,a.row[1].next.next=a.row[1].next,b,q
  *saved+=3
@@ -284,4 +289,38 @@ import "example.org/check/tree"
 type byteKey uint8
 func main(){if tree.Shift(42)&&tree.Shift(byteKey(254)){println("ok")}}`)
 	checkProfiles(t, dir, "ok\n")
+}
+
+func TestRecordDeclarations(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"bind and replace", `a,b:=node{data:cell(3),left:&node{data:cell(4)}},node{data:cell(7)}
+old,a:=a,b
+x,y:=old,old.left
+if *a.data==7 && *x.data==3 && *y.data==4 {println("pass")}`},
+		{"mixed order", `a,b:=&node{data:cell(1)},&node{data:cell(2)}
+a,old,b,prev:=&node{data:cell(*b.data+1)},a,&node{data:cell(*a.data+3)},b
+if *a.data==3 && *old.data==1 && *b.data==4 && *prev.data==2{println("pass")}`},
+		{"array", `rows:=[3]node{{data:cell(2)},{data:cell(3)},{data:cell(5)}}
+x,y:=rows[0],rows[2]
+if *x.data+*y.data+*rows[1].data==10{println("pass")}`},
+		{"nested scope", `a:=node{data:cell(1)}
+if a,b:=(node{data:cell(*a.data+1)}),(&node{data:cell(*a.data+2)});*a.data+*b.data!=5{return}
+if *a.data==1{println("pass")}`},
+		{"repeat", `n:=0
+for i:=0;i<4;i++{
+ a,b:=node{data:cell(i)},node{data:cell(i+1)}
+ a,old:=b,a
+ n+=*a.data+*old.data
+}
+if n==16{println("pass")}`},
+		{"init scope", `if a,b:=(&node{data:cell(1)}),(node{data:cell(2)});*a.data+*b.data==3{println("pass")}`},
+		{"zero fields", `var a,b=node{data:cell(2)},node{data:cell(3)}
+if a.value+b.value==0&&*b.data-*a.data==1{println("pass")}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", valueTree+"func main(){"+tc.body+"}")
+			checkProfiles(t, dir, "pass\n")
+		})
+	}
 }

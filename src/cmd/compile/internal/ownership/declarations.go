@@ -16,6 +16,39 @@ func sourceName(fn *ir.Func, x *ir.Name) bool {
 	return x.Curfn == fn && !x.IsClosureVar() && !x.AutoTemp() && !ir.IsSynthetic(x) && !ir.IsBlank(x)
 }
 
+// A short declaration can also replace existing variables. Check the
+// entire initializer list before moving any declaration to its store.
+// No other initializer may be reordered or discarded.
+func assignmentDecls(fn *ir.Func, n *ir.AssignListStmt) (map[*ir.Name]*ir.Decl, bool) {
+	if n.Op() != ir.OAS2 || len(n.Lhs) != len(n.Rhs) {
+		return nil, false
+	}
+	init := n.Init()
+	if !n.Def {
+		return nil, len(init) == 0
+	}
+	decls := make(map[*ir.Name]*ir.Decl, len(init))
+	for _, lhs := range n.Lhs {
+		x, ok := lhs.(*ir.Name)
+		if !ok {
+			return nil, false
+		}
+		if x.Defn != n {
+			continue
+		}
+		if len(init) == 0 || x.Class != ir.PAUTO || !sourceName(fn, x) {
+			return nil, false
+		}
+		d, ok := init[0].(*ir.Decl)
+		if !ok || d.Op() != ir.ODCL || d.X != x || len(d.Init()) != 0 || decls[x] != nil {
+			return nil, false
+		}
+		decls[x] = d
+		init = init[1:]
+	}
+	return decls, len(init) == 0 && len(decls) != 0
+}
+
 // A short declaration can also assign to existing names. Only split
 // declarations where every destination is new and each initializer
 // is just the corresponding declaration, in source order.

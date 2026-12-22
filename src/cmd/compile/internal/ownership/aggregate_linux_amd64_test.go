@@ -277,6 +277,12 @@ func main(){defer func(){if recover()!=nil{println("pass")}}();work()}`)
 // Both staged trees are still separate when the second operand fails.
 func TestInlineTransferCleanup(t *testing.T) {
 	for _, tc := range []struct{ name, body, events string }{
+		{"short replace", `v,p:=node{data:checked(2)},&node{data:checked(3)}
+ if v.data[0]==2 && p.data[0]==3{println("pass")}`, "1 2 3 -1 write -3 -2"},
+		{"short extract", `old,v:=v,node{data:checked(2)}
+ if v.data[0]==2 && old.data[0]==1{println("pass")}`, "1 2 write -2 -1"},
+		{"short rollback", `v,p:=node{data:checked(2)},&node{data:checked(9)}
+ _=p.data[0]`, "1 2 3 -3 -2 -1 write"},
 		{"replace child", `v,v.left=node{data:checked(2),left:&node{data:checked(3)}},&node{data:checked(4)}
  if v.data[0]==2 && v.left.data[0]==4{println("pass")}`, "1 2 3 4 -1 -3 write -4 -2"},
 		{"replace parent", `v.left,v=&node{data:checked(2)},node{data:checked(3),left:&node{data:checked(4)}}
