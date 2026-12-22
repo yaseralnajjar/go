@@ -68,11 +68,12 @@ jobs:
         shell: bash
         run: |
           test "$(bin/go env GOHOSTARCH)" = arm64
-          bin/go test -v -count=1 -run '^(Test(ComputePaths|UninterruptedLoop|ReleaseVerification|FrameViewAudit|ResultLengthAudit|ResultCapacityAudit|SliceResultsSummary|NodeWalkFlow|FunctionFlowModel|RecordJoinPaths|ChannelJoinAudit|LedgerReject|ChannelMoveReject)|Fuzz(CellBindings|MutexGuards|SharedTransfers|ChannelJoins|ReadSummary|ProjectionLiveness|TransferGroups|LogicalUnwind|BorrowStorePaths|CapacityFlow))$' cmd/compile/internal/ownership \
+          bin/go test -v -count=1 -run '^(Test(GuardedIndices|ComputePaths|UninterruptedLoop|ReleaseVerification|FrameViewAudit|ResultLengthAudit|ResultCapacityAudit|SliceResultsSummary|NodeWalkFlow|FunctionFlowModel|RecordJoinPaths|ChannelJoinAudit|LedgerReject|ChannelMoveReject)|Fuzz(CellBindings|MutexGuards|SharedTransfers|ChannelJoins|ReadSummary|ProjectionLiveness|TransferGroups|LogicalUnwind|BorrowStorePaths|CapacityFlow))$' cmd/compile/internal/ownership \
             | tee "$RUNNER_TEMP/ownership-proofs.log"
           grep -q '^--- PASS: TestLedgerReject ' "$RUNNER_TEMP/ownership-proofs.log"
           grep -q '^--- PASS: TestChannelMoveReject ' "$RUNNER_TEMP/ownership-proofs.log"
           grep -q '^--- PASS: TestUninterruptedLoop ' "$RUNNER_TEMP/ownership-proofs.log"
+          grep -q '^--- PASS: TestGuardedIndices ' "$RUNNER_TEMP/ownership-proofs.log"
           grep -q '^--- PASS: FuzzMutexGuards ' "$RUNNER_TEMP/ownership-proofs.log"
           grep -q '^--- PASS: FuzzCellBindings ' "$RUNNER_TEMP/ownership-proofs.log"
           if grep -q -- '--- SKIP:' "$RUNNER_TEMP/ownership-proofs.log"; then exit 1; fi

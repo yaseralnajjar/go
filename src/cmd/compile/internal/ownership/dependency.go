@@ -205,7 +205,7 @@ func shapeFunction(t *types.Type) bool {
 // would permit writes through aliases in worker code.
 func privateTable(n *ir.Name) bool {
 	return n.Class == ir.PEXTERN && n.Sym().Pkg == types.LocalPkg && !types.IsExported(n.Sym().Name) &&
-		n.Type().IsArray() && !n.Type().HasPointers() && (!n.Addrtaken() || borrowedTable(n))
+		n.Type().IsArray() && !sharedArray(n) && !n.Type().HasPointers() && (!n.Addrtaken() || borrowedTable(n))
 }
 
 func constantTable(lit ir.Node) bool {

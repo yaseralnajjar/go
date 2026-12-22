@@ -307,19 +307,19 @@ type stats struct { bytes,completed int }
 type state struct { totals [2]stats }
 var data=new(state)
 var mu sync.RWMutex
-func Add(n int) {
+func Add(fd,n int) {
  p:=data
- t:=&p.totals[1]
- size:=&t.bytes
+ t:=&p.totals
  mu.Lock()
- *size+=n
- t.completed++
+ t[fd&1].bytes+=n
+ t[fd&1].completed++
  mu.Unlock()
 }
-func Snapshot()(int,int) {
- r:=&data.totals[1]
+func Snapshot(group int)(int,int) {
+ t:=&data.totals
  mu.RLock()
  defer mu.RUnlock()
+ r:=t[group&1]
  return r.bytes,r.completed
 }
 `)
@@ -337,7 +337,7 @@ func echo(fd int,done chan int){
   if err!=nil || sent!=n{done <- -2;return}
  }
  if err:=syscall.Close(fd);err!=nil{done <- -3;return}
- stats.Add(total)
+ stats.Add(fd,total)
  done<-total
 }
 func main(){
@@ -347,8 +347,9 @@ func main(){
  println("ready")
  n:=0
  for range 8 {x:=<-done;n+=x}
- size,completed:=stats.Snapshot()
- if size!=n || completed!=8{return}
+ even,a:=stats.Snapshot(0)
+ odd,b:=stats.Snapshot(1)
+ if even+odd!=n || a!=4 || b!=4{return}
  println(n)
 }
 `)

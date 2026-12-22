@@ -378,14 +378,20 @@ func (a *mutexAudit) region(held heldMutex, body ir.Nodes) bool {
 }
 
 // A lock covers an entire storage root, even when only part of it
-// is copied. A fixed projection cannot call, trap or hide an access.
-// Copies contain neither pointers into shared storage nor lock state.
+// is copied. Copies contain neither pointers into shared storage nor
+// lock state.
 func (a *mutexAudit) place(lock *ir.Name, n ir.Node, write bool) *ir.Name {
 	if n == nil || n.Type() == nil || !packageField(n.Type()) {
 		return nil
 	}
 	x, ok := ir.OuterValue(n).(*ir.Name)
-	if !ok || x.Type() == nil || !packageField(x.Type()) || projectionRange(n, x).root != x.Canonical() {
+	if !ok || x.Type() == nil || !packageField(x.Type()) {
+		return nil
+	}
+	// Protect the entire root. Every subscript must also be a
+	// nonblocking, fault-free computation under this same lock.
+	path := projectionPath{local: x, checkIndex: func(i ir.Node) bool { return a.expr(lock, i) }}
+	if path.resolve(n).root != x.Canonical() {
 		return nil
 	}
 	switch {
@@ -416,12 +422,20 @@ func (a *mutexAudit) expr(lock *ir.Name, n ir.Node) bool {
 		return a.place(lock, n, false) != nil
 	case *ir.BasicLit:
 		return true
+	case *ir.ConvExpr:
+		return (v.Op() == ir.OCONV || v.Op() == ir.OCONVNOP) &&
+			v.TypeWord == nil && v.SrcRType == nil && v.ElemRType == nil && v.ElemElemRType == nil &&
+			v.Type().IsInteger() && v.X.Type().IsInteger() && a.expr(lock, v.X)
 	case *ir.BinaryExpr:
 		if v.RType != nil {
 			return false
 		}
 		switch v.Op() {
 		case ir.OEQ, ir.ONE, ir.OLT, ir.OLE, ir.OGT, ir.OGE:
+		case ir.ODIV, ir.OMOD:
+			if !v.Type().IsInteger() || bound(v.Y, -1) <= 0 {
+				return false
+			}
 		default:
 			if !mutexOp(v.Op()) {
 				return false

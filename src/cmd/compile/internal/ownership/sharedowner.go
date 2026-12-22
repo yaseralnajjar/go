@@ -87,11 +87,6 @@ func (bindings cellBindings) source(rhs ir.Node) cellBinding {
 }
 
 func localCell(fn *ir.Func, x *ir.Name, rhs ir.Node) *cellOwner {
-	// A private array at the root has a separate read-only table
-	// contract. An array within a record follows its containing guard.
-	if x.Type().Elem().IsArray() {
-		return nil
-	}
 	b := &cellOwner{root: x}
 	if n, ok := rhs.(*ir.UnaryExpr); ok && n.Op() == ir.ONEW && n.X.Op() == ir.OTYPE && len(n.Init()) == 0 {
 		return b

@@ -333,14 +333,14 @@ func main(){
 				mu.Lock()
 				*s+=i+1
 				p.count++
-				q.b++
+				p.rows[i&1].b++
 				mu.Unlock()
 			}
 		})
 	}
 	wg.Wait()
 	const n=1<<20/256
-	if p.rows[1].a==1+78*n && p.rows[1].b==12*n && p.count==12*n {println("ok")}
+	if p.rows[1].a==1+78*n && q.b==6*n && p.rows[0].b==6*n && p.count==12*n {println("ok")}
 }`)
 	checkProfiles(t, dir, "ok\n")
 	checkParallelSnapshots(t, dir)

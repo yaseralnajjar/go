@@ -11,6 +11,8 @@ import "cmd/compile/internal/types"
 type PackageOwnership struct {
 	// OwnershipGuards associates each synchronized package value with its unique mutex.
 	OwnershipGuards map[*Name]*Name
+	// OwnershipSharedArrays distinguishes mutable worker storage from static lookup tables.
+	OwnershipSharedArrays NameSet
 	// OwnershipShares records transfers between entry locals and guarded worker cells.
 	OwnershipShares []*OwnershipShare
 	// OwnershipIntrinsics identifies declarations that can only occur

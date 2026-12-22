@@ -417,6 +417,9 @@ type projectionPath struct {
 	local    *ir.Name
 	step     *arrayStep
 	fromCall func(*ir.CallExpr) loan
+	// checkIndex accounts for the effects of evaluating a variable
+	// subscript. The path must independently prove its numeric bounds.
+	checkIndex func(ir.Node) bool
 }
 
 func (path projectionPath) deref(base ir.Node) loan {
@@ -471,6 +474,13 @@ func (path projectionPath) resolve(n ir.Node) loan {
 			break
 		}
 		if x.Index.Op() != ir.OLITERAL {
+			var facts indexIntervals
+			if path.checkIndex == nil || !x.X.Type().IsArray() || !facts.fits(x.Index, x.X.Type().NumElem()) || !path.checkIndex(x.Index) {
+				break
+			}
+			if l := path.resolve(x.X); l.root != nil {
+				return facts.access(l, x)
+			}
 			break
 		}
 		i := bound(x.Index, -1)

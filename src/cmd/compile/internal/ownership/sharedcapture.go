@@ -110,7 +110,7 @@ func shareWorkers(pkg *ir.Package, main *ir.Func) []*sharedCapture {
 			if as.Y != nil {
 				continue
 			}
-		} else if !written[x] || x.Addrtaken() || !(scalar(x.Type()) || x.Type().IsStruct() && packageField(x.Type())) {
+		} else if !written[x] || x.Addrtaken() || !packageField(x.Type()) {
 			continue
 		}
 		c := &sharedCapture{local: x, sites: sites[x]}
@@ -124,6 +124,9 @@ func shareWorkers(pkg *ir.Package, main *ir.Func) []*sharedCapture {
 			// The BSS cell is already zero and main runs exactly once.
 			main.Body[i] = typecheck.Stmt(ir.NewBlockStmt(as.Pos(), nil))
 		} else {
+			if x.Type().IsArray() {
+				pkg.OwnershipSharedArrays.Add(cell)
+			}
 			shared = append(shared, c)
 		}
 	}

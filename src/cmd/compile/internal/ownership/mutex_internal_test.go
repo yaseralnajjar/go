@@ -209,3 +209,50 @@ func TestMutexOrderChain(t *testing.T) {
 		t.Fatal("missed a long cycle")
 	}
 }
+
+// Enumerate every possible byte key independently of indexIntervals.
+// Neither an earlier bounds annotation nor a mask that discards all
+// bits may hide a read guarded by a different lock.
+func TestGuardedIndices(t *testing.T) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	old := types.LocalPkg
+	defer func() { types.LocalPkg = old }()
+	pkg := types.NewPkg("ownership.indices", "indices")
+	types.LocalPkg = pkg
+	keyType := types.Types[types.TUINT8]
+	key := ir.NewNameAt(pos, pkg.Lookup("key"), keyType)
+	key.Class = ir.PEXTERN
+	mu := ir.NewNameAt(pos, pkg.Lookup("mu"), types.Types[types.TINT])
+	mu.Class = ir.PEXTERN
+	other := ir.NewNameAt(pos, pkg.Lookup("other"), mu.Type())
+	other.Class = ir.PEXTERN
+	for _, length := range []int64{1, 3, 4, 7, 16} {
+		array := types.NewArray(keyType, length)
+		types.CalcSize(array)
+		table := ir.NewNameAt(pos, pkg.Lookup("table"), array)
+		table.Class = ir.PAUTO
+		for mask := range 256 {
+			fits := true
+			for i := range 256 {
+				if int64(i&mask) >= length {
+					fits = false
+					break
+				}
+			}
+			lit := ir.NewBasicLit(pos, keyType, constant.MakeInt64(int64(mask)))
+			and := ir.NewBinaryExpr(pos, ir.OAND, key, lit)
+			and.SetType(keyType)
+			at := ir.NewIndexExpr(pos, table, and)
+			at.SetType(keyType)
+			at.SetBounded(true)
+			for _, guard := range []*ir.Name{mu, other} {
+				a := newMutexAudit(map[*ir.Name]*ir.Name{key: guard})
+				got := a.place(mu, at, true) == table
+				if got != (fits && guard == mu) || got && a.uses[key] != -1 {
+					t.Fatalf("length %d, mask %d, guard %v: admitted %t, key reads %d", length, mask, guard, got, -a.uses[key])
+				}
+			}
+		}
+	}
+}

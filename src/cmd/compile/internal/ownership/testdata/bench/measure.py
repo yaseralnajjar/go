@@ -331,6 +331,7 @@ WORKLOADS = (
     ("deadlines", 64 * 64),
     ("guardpair", 3 << 14),
     ("guardcopy", 12 << 12),
+    ("guardindex", 12 << 12),
     ("guardtuple", 1 << 18),
     ("retarget", 1 << 19),
     ("catalog", 1 << 16),

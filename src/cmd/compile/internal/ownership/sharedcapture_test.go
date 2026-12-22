@@ -134,6 +134,48 @@ func TestSharedCaptures(t *testing.T) {
 	wg.Go(func(){mu.Lock();p.rows[1].a+=r.b;mu.Unlock()})
 	wg.Wait()
 	println(*a,r.b)`, "3 1\n"},
+		{"indexed capture", `
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	var grid [2][4]int
+	for i:=range 16 {
+		wg.Go(func(){mu.Lock();grid[(i/4)&1][i&3]++;mu.Unlock()})
+	}
+	wg.Wait()
+	println(grid[0][2],grid[1][3])`, "2 2\n"},
+		{"indexed owners", `
+	type pair struct{x,y int}
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	p:=new([4]pair)
+	q:=p
+	for i:=range 16 {
+		wg.Go(func(){mu.Lock();q[i&3].x+=i;p[i&3].y++;mu.Unlock()})
+	}
+	wg.Wait()
+	println(p[0].x,q[1].x,p[2].y,q[3].y)`, "24 28 4 4\n"},
+		{"indexed copies", `
+	type pair struct{x,y int}
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	var p [4]pair
+	v:=pair{x:1,y:2}
+	for i:=range 16 {
+		wg.Go(func(){mu.Lock();p[i&3]=v;mu.Unlock()})
+	}
+	wg.Wait()
+	println(p[1].x,p[2].y)`, "1 2\n"},
+		{"guarded subscript", `
+	type bucket struct{a [3]int; used int}
+	p:=new(bucket)
+	q:=&p.a
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	for range 16 {
+		wg.Go(func(){mu.Lock();q[uint(p.used)%3]++;p.used++;mu.Unlock()})
+	}
+	wg.Wait()
+	println(p.used,q[0],q[1],q[2])`, "16 6 5 5\n"},
 		{"typed atomic", `
 	var wg sync.WaitGroup
 	var sum atomic.Int64

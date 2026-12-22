@@ -318,11 +318,17 @@ func packageValue(x *ir.Name) bool {
 	return packageStorage(x) && (scalar(x.Type()) || packageAggregate(x))
 }
 
-// Private arrays are read-only tables. An exported array, like a
-// record, requires a link-time check for writes by an importer.
+// An array captured by joined workers is mutable, unlike a private
+// package table. Only the capture pass can establish this identity.
+func sharedArray(x *ir.Name) bool {
+	pkg := typecheck.Target
+	return pkg != nil && pkg.PackageOwnership != nil && pkg.OwnershipSharedArrays.Has(x)
+}
+
+// Exported arrays and records need a link-time check for importer writes.
 func packageAggregate(x *ir.Name) bool {
 	t := x.Type()
-	return (t.IsStruct() || t.IsArray() && types.IsExported(x.Sym().Name)) && packageField(t)
+	return (t.IsStruct() || t.IsArray() && (types.IsExported(x.Sym().Name) || sharedArray(x))) && packageField(t)
 }
 
 // Require scalar leaves throughout, excluding nested synchronization
