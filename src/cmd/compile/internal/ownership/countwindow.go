@@ -373,7 +373,7 @@ func allocationCount(fn *ir.Func, m *ir.MakeExpr) (countBinding, bool) {
 // Record an obligation only when the normal bounds and unwind paths
 // are unavailable. The assignment must survive until the final check.
 func (c *checker) requireCountSize(as *ir.AssignStmt, m *ir.MakeExpr) bool {
-	if _, ok := allocationCount(c.fn, m); !ok {
+	if _, ok := allocationCount(c.fn, m); !ok && !rangeCountSize(c.fn, as, m) {
 		return false
 	}
 	c.countSizes = append(c.countSizes, as)
@@ -395,7 +395,7 @@ func (c *checker) verifyCountSizes() {
 			m = typecheck.Target.OwnershipSliceMakes[call]
 		}
 		b, ok := allocationCount(c.fn, m)
-		if !g.valid || !ok || at == nil || f.stmt[at] != as || !b.inBounds(f, entry, at) {
+		if !g.valid || at == nil || f.stmt[at] != as || !(ok && b.inBounds(f, entry, at) || rangeCountSize(c.fn, as, m)) {
 			reject(as, "allocation requires a successful call or a nonnegative count on every path")
 			return
 		}

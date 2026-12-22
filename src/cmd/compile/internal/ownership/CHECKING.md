@@ -2451,6 +2451,8 @@ The [reaching assignment analysis](reaching.go) follows copies of the count back
 
 A count may be negative on failure. The [checked archive](summary.go) distinguishes functions that also guarantee a nonnegative result on every error path. Otherwise `n != 0` alone cannot prove that the buffer contains a byte. The same distinction controls when a caller can use an unguarded prefix, suffix or allocation size.
 
+A [range counting pass](rangecount.go) can also establish an allocation size. Start from the last unconditional reset and charge each pass for its maximum number of iterations times the largest increment along any one path. Branches merge by maximum, sequential increments add, and a break or continue ends the current path. A cycle within an iteration, a negative increment or an unaccounted write invalidates the proof. Check the budget in elements of the destination type before multiplying. The [reservation tests](rangecount_linux_amd64_test.go) distinguish a safe capacity from a lower bound on the length after appends.
+
 ## Optional methods and stream copies
 
 A synchronous helper can use a sequence of [leading type assertions](interfaceguard.go) of this form.
