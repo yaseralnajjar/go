@@ -15,16 +15,15 @@ import (
 // A slice can be nil on success. Keep failure out of band and require
 // that each successful slice has its own verified allocation record.
 func sliceSignal(fn *ir.Func) bool {
-	return returnsOwnedSlice(fn) && !typecheck.Target.OwnershipSummaries[fn].ErrorResult &&
-		!fn.Type().HasShape() && ownedSliceSignature(fn)
+	return returnsOwnedSlice(fn) && !fn.Type().HasShape() && ownedSliceSignature(fn)
 }
 
 func validSignal(fn *ir.Func, fact ir.OwnershipSummary) bool {
 	if fact.Result != ownedSliceResult {
 		return exportedSignal(fn)
 	}
-	return types.IsExported(fn.Sym().Name) && !fn.Type().HasShape() && !fact.ErrorResult &&
-		validOwnedSliceSignature(fn, false, false)
+	return types.IsExported(fn.Sym().Name) && !fn.Type().HasShape() &&
+		(validOwnedSliceSignature(fn, fact, false) || validOwnedSliceSignature(fn, fact, true))
 }
 
 func failureBit(sig *types.Type) bool {

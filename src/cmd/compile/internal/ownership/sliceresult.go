@@ -22,22 +22,27 @@ func sliceInstance(fn *ir.Func) bool {
 // Unlike a view, a fresh slice has no source parameter. Unlike a
 // clone, it promises no relationship between input and output lengths.
 func ownedSliceSignature(fn *ir.Func) bool {
-	return validOwnedSliceSignature(fn, typecheck.Target.OwnershipSummaries[fn].ErrorResult, true)
+	return validOwnedSliceSignature(fn, typecheck.Target.OwnershipSummaries[fn], true)
 }
 
 // Each slice result transfers independent storage. A trailing checked
 // error arrives in export data as an interface and becomes two static
 // strings before checking.
-func validOwnedSliceSignature(fn *ir.Func, withError, lowered bool) bool {
+func validOwnedSliceSignature(fn *ir.Func, fact ir.OwnershipSummary, lowered bool) bool {
 	sig := fn.Type()
 	if fn.Wrapper() || fn.OClosure != nil || fn.Sym().Linkname != "" || sig.HasShape() && !sliceInstance(fn) || sig.IsVariadic() || sig.Recv() != nil ||
 		sig.NumResults() == 0 {
 		return false
 	}
 	results := sig.Results()
-	if withError {
+	if fact.ErrorResult {
 		n := len(results)
 		if lowered {
+			// Error lowering precedes unwind planning. Before the
+			// failure bit is appended, the two strings end the tuple.
+			if fact.Unwinds && failureBit(sig) {
+				n--
+			}
 			if n < 3 || results[n-2].Type != types.Types[types.TSTRING] || results[n-1].Type != types.Types[types.TSTRING] {
 				return false
 			}

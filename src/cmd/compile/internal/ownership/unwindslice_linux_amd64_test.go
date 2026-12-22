@@ -146,3 +146,58 @@ func main(){`+tc.body+`}`)
 		})
 	}
 }
+
+// A partial result accompanied by an error belongs to the caller.
+// A bounds panic in the same function must leave no result to adopt.
+func TestSliceErrorUnwind(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", `package leaf
+import "io"
+func Decode(src []byte,n int)([]byte,error){
+ b:=make([]byte,131073)
+ b[0]=src[n]
+ if n==0{return nil,io.EOF}
+ if n==1{return b,io.ErrShortBuffer}
+ return b,nil
+}`)
+	write(t, dir, "mid/mid.go", `package mid
+import "example.org/check/leaf"
+func Forward(src []byte,n int)([]byte,error){
+ return leaf.Decode(src,n)
+}`)
+	write(t, dir, "main.go", `package main
+import ("example.org/check/mid";"io")
+func test(n int)(v int){
+ defer func(){if recover()!=nil{v=-1}}()
+ src:=[]byte{1,2,3,4}
+ b,e:=mid.Forward(src,n)
+ if e==io.EOF&&b==nil{return 0}
+ if e==io.ErrShortBuffer&&b[0]==2{return -len(b)}
+ if e!=nil{return -2}
+ return len(b)+int(b[0])
+}
+func main(){
+ if test(-1)==-1&&test(0)==0&&test(1)==-131073&&test(3)==131077&&test(4)==-1{println("ok")}
+}`)
+	checkProjection(t, dir, 131073, 5)
+}
+
+func TestSliceImportSizeUnwind(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", `package leaf
+func Make(n,k int)[]byte{b:=make([]byte,n,k);return b}`)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func test(n,k int)(v int){
+ defer func(){if recover()!=nil{v=-1}}()
+ b:=leaf.Make(n,k)
+ if b==nil{return -2}
+ return len(b)
+}
+func main(){println(test(-1,5),test(5,1),test(0,1<<50),test(3,3),test(0,0))}`)
+	checkProfiles(t, dir, "-1 -1 -1 3 0\n")
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func main(){b:=leaf.Make(2,-1);println(len(b))}`)
+	rejectProfilesWith(t, dir, "call to panicking helper")
+}

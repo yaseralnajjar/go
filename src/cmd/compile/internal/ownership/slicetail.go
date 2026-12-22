@@ -18,7 +18,7 @@ import (
 func joinSliceTails(pkg *ir.Package) {
 	candidates := make(map[*ir.Func]*ir.CallExpr)
 	for _, caller := range pkg.Funcs {
-		if !concreteBody(caller) || !validOwnedSliceSignature(caller, false, false) || caller.Type().NumResults() != 1 {
+		if !concreteBody(caller) || !validOwnedSliceSignature(caller, ir.OwnershipSummary{}, false) || caller.Type().NumResults() != 1 {
 			continue
 		}
 		ret, ok := caller.Body[len(caller.Body)-1].(*ir.ReturnStmt)
@@ -27,7 +27,7 @@ func joinSliceTails(pkg *ir.Package) {
 		}
 		target := directTarget(ret.Results[0])
 		if target == nil || target == caller || !concreteBody(target) || target.Pragma != 0 || types.IsExported(target.Sym().Name) ||
-			pkg.OwnershipTemplates[target] || pkg.OwnershipMethodOrigins[target] != nil || target.Nname.Addrtaken() || !validOwnedSliceSignature(target, false, false) || target.Type().NumResults() != 1 ||
+			pkg.OwnershipTemplates[target] || pkg.OwnershipMethodOrigins[target] != nil || target.Nname.Addrtaken() || !validOwnedSliceSignature(target, ir.OwnershipSummary{}, false) || target.Type().NumResults() != 1 ||
 			!types.IdenticalStrict(caller.Type().Result(0).Type, target.Type().Result(0).Type) {
 			continue
 		}

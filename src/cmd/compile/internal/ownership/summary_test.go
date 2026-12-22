@@ -159,13 +159,14 @@ func TestErrorEffectsSummary(t *testing.T) {
 		}
 		wire := trailer(1, staticErrorResult, data)
 		fact, err := readSummary(strings.NewReader(wire), 1)
-		if flags & ^(errorElements|errorSchedules|errorCount|errorNonnegative|errorOwnedSlice) != 0 || flags&errorOwnedSlice != 0 && param != 0 || flags&errorNonnegative != 0 && param == 0 {
+		badSignal := flags&errorUnwinds != 0 && flags&^errorSchedules != errorUnwinds|errorOwnedSlice
+		if badSignal || flags&(errorView|errorViewWrite) != 0 || flags&errorOwnedSlice != 0 && param != 0 || flags&errorNonnegative != 0 && param == 0 {
 			if err == nil || fact != nil {
 				t.Fatalf("accepted unknown effects %#x", flags)
 			}
 			continue
 		}
-		if err != nil || fact == nil || !fact.ErrorResult || (fact.Result == ownedSliceResult) != (flags&errorOwnedSlice != 0) || fact.ElementsOnly != (flags&1 != 0) ||
+		if err != nil || fact == nil || !fact.ErrorResult || fact.Unwinds != (flags&errorUnwinds != 0) || (fact.Result == ownedSliceResult) != (flags&errorOwnedSlice != 0) || fact.ElementsOnly != (flags&1 != 0) ||
 			fact.Schedules != (flags&2 != 0) || fact.CountParam != param || fact.CountAllLengths != (flags&errorNonnegative != 0) || readsParam(fact.ReadOnly, 0) {
 			t.Fatalf("effects %#x: got %+v, %v", flags, fact, err)
 		}
@@ -194,6 +195,8 @@ func FuzzReadSummary(f *testing.F) {
 	initReleaseTestTypes()
 	f.Add(uint16(1), trailer(1, 0, []byte{1}))
 	f.Add(uint16(1), trailer(1, fieldResult, []byte{8, 0}))
+	f.Add(uint16(1), trailer(1, fallibleSliceResult, []byte{1}))
+	f.Add(uint16(1), trailer(1, staticErrorResult, []byte{errorOwnedSlice | errorUnwinds, 1}))
 	f.Add(uint16(1), trailer(1, rowResult, []byte{1}))
 	f.Add(uint16(8), trailer(8, 1, []byte{0xff}))
 	f.Add(uint16(9), trailer(9, firstParamResult, []byte{0, 1}))
@@ -285,6 +288,8 @@ func FuzzReadSummary(f *testing.F) {
 			tail = append([]byte{errorEffects(*fact)}, tail...)
 		} else if fact.Unwinds && fact.Result == 0 {
 			tag = fallibleValuesResult
+		} else if fact.Unwinds && fact.Result == ownedSliceResult {
+			tag = fallibleSliceResult
 		} else if fact.Unwinds {
 			tag = fallibleOwnerResult
 		}
