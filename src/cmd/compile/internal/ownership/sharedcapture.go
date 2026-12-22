@@ -263,7 +263,7 @@ func (tasks *taskChecks) transferShares(pkg *ir.Package, shares []*sharedCapture
 	joins = make(channelFlows).signalJoins(main, joins, true, captured, nil)
 	start := make(map[*ir.GoDeferStmt]int)
 	for i, stmt := range main.Body {
-		if site, _ := workerLaunch(stmt); site != nil {
+		if site, _, _ := tasks.workerRoot(stmt); site != nil {
 			start[site] = i
 		}
 	}
@@ -278,19 +278,38 @@ func (tasks *taskChecks) transferShares(pkg *ir.Package, shares []*sharedCapture
 			first := start[sites[0]]
 			last := first
 			s := &ir.OwnershipShare{Local: c.local, Cell: c.cell}
+			loop, _ := main.Body[first].(*ir.RangeStmt)
+			cycle, repeated := tasks.cycles[loop]
 			groups := make(map[int]int)
 			for len(sites) > 0 && start[sites[0]] <= last {
 				site := sites[0]
 				sites = sites[1:]
 				at, found := start[site]
 				end, ok := joins[site]
-				if !found || !ok || end.waiter != nil || end.at <= at || pkg.OwnershipGuards[c.cell] == nil {
+				if !found || !ok || end.waiter != nil || pkg.OwnershipGuards[c.cell] == nil {
 					reject(site, "shared capture requires a common mutex and a complete join in main")
 					return
 				}
+				body := main.Body
+				if repeated {
+					// The outer range owns one self-contained phase.
+					// Interpret both endpoints in its body, before
+					// installing transfers for any of its captures.
+					if end.at != first || len(end.earlier) != 0 || tasks.launches[site] != cycle.done {
+						reject(site, "shared workers must join on every iteration")
+						return
+					}
+					s.Loop = loop
+					body, at, end.at = loop.Body, 0, 1
+				} else if end.at <= at {
+					reject(site, "shared capture requires a join after launch")
+					return
+				} else {
+					last = max(last, end.at)
+				}
 				j, exists := groups[end.at]
 				if !exists {
-					group, ok := sharedJoin(main, end)
+					group, ok := sharedJoin(body, end)
 					if !ok {
 						reject(site, "missing shared worker completion receive")
 						return
@@ -300,21 +319,36 @@ func (tasks *taskChecks) transferShares(pkg *ir.Package, shares []*sharedCapture
 					s.Joins = append(s.Joins, group)
 				}
 				launch := ir.OwnershipEvent{Op: site}
-				if loop, ok := main.Body[at].(*ir.RangeStmt); ok {
+				if loop, ok := body[at].(*ir.RangeStmt); ok {
 					launch.Trips = loop.X
 				}
 				s.Joins[j].Launches = append(s.Joins[j].Launches, launch)
-				last = max(last, end.at)
 			}
-			if !isolateShare(main, s, first, last, edges) {
+			interval := main.Body[first : last+1]
+			if repeated {
+				interval = loop.Body[:2]
+			}
+			if !isolateShare(interval, s) {
 				return
 			}
+			pkg.OwnershipShares = append(pkg.OwnershipShares, s)
+			if repeated {
+				cycle.shares = append(cycle.shares, s)
+				tasks.cycles[loop] = cycle
+				continue
+			}
+			edges[first] = append(edges[first], s.Publish)
+			edges[last+1] = append(edges[last+1], s.Acquire)
 			for _, seq := range pkg.OwnershipSequences {
 				if seq.Local == s.Local && seq.Snapshot != nil {
 					edges[last+1] = append(edges[last+1], typecheck.Stmt(seq.Snapshot))
 				}
 			}
-			pkg.OwnershipShares = append(pkg.OwnershipShares, s)
+		}
+	}
+	for loop, cycle := range tasks.cycles {
+		if len(cycle.shares) != 0 {
+			loop.Body = cycle.body()
 		}
 	}
 	var body ir.Nodes
@@ -327,32 +361,30 @@ func (tasks *taskChecks) transferShares(pkg *ir.Package, shares []*sharedCapture
 
 // Neither representation has an alias. Exclude all parent uses,
 // including hidden operands, from the interval owned by workers.
-func isolateShare(main *ir.Func, s *ir.OwnershipShare, first, last int, edges []ir.Nodes) bool {
+func isolateShare(interval ir.Nodes, s *ir.OwnershipShare) bool {
 	var exposed func(ir.Node) bool
 	exposed = func(n ir.Node) bool { return n == s.Local || ir.DoChildrenWithHidden(n, exposed) }
-	for _, stmt := range main.Body[first : last+1] {
+	for _, stmt := range interval {
 		if exposed(stmt) {
 			reject(stmt, "parent access before all shared workers have joined")
 			return false
 		}
 	}
-	s.Publish = ir.NewAssignStmt(main.Body[first].Pos(), s.Cell, s.Local)
-	s.Acquire = ir.NewAssignStmt(main.Body[last].Pos(), s.Local, s.Cell)
-	edges[first] = append(edges[first], typecheck.Stmt(s.Publish))
-	edges[last+1] = append(edges[last+1], typecheck.Stmt(s.Acquire))
+	s.Publish = typecheck.Stmt(ir.NewAssignStmt(interval[0].Pos(), s.Cell, s.Local)).(*ir.AssignStmt)
+	s.Acquire = typecheck.Stmt(ir.NewAssignStmt(interval[len(interval)-1].Pos(), s.Local, s.Cell)).(*ir.AssignStmt)
 	return true
 }
 
 // Preserve each distinct receive. Observing only the last one cannot
 // exclude a missing wait when several workers share a signal channel.
-func sharedJoin(fn *ir.Func, end joinPoint) (ir.OwnershipJoin, bool) {
+func sharedJoin(body ir.Nodes, end joinPoint) (ir.OwnershipJoin, bool) {
 	var group ir.OwnershipJoin
 	for i := 0; i <= len(end.earlier); i++ {
 		at := end.at
 		if i < len(end.earlier) {
 			at = end.earlier[i]
 		}
-		wait := ir.OwnershipEvent{Op: fn.Body[at]}
+		wait := ir.OwnershipEvent{Op: body[at]}
 		if loop, ok := wait.Op.(*ir.RangeStmt); ok && len(loop.Body) == 1 {
 			wait.Trips, wait.Op = loop.X, loop.Body[0]
 		}
@@ -384,7 +416,7 @@ func bindShareEvent(source, call ir.Node) {
 
 // Verify the actual calls and their order on the successful path.
 // Cancellation exits before a receive can restore a local value.
-func shareOrder(fn *ir.Func, s *ir.OwnershipShare, first, last int) bool {
+func shareOrder(fn *ir.Func, s *ir.OwnershipShare, body ir.Nodes, first, last int) bool {
 	if len(s.Joins) == 0 {
 		return false
 	}
@@ -413,7 +445,36 @@ func shareOrder(fn *ir.Func, s *ir.OwnershipShare, first, last int) bool {
 			events[call] = event{-1, recv.Trips}
 		}
 	}
-	for i, stmt := range fn.Body {
+	if s.Loop != nil {
+		// Scheduler lowering can wrap the loop in a block. Require
+		// exactly one unconditional occurrence and exclude copies of
+		// the ordering events elsewhere, including the range header.
+		found, nested := false, false
+		var outside func(ir.Node) bool
+		outside = func(n ir.Node) bool {
+			if n == s.Loop {
+				if found || nested {
+					return true
+				}
+				found = true
+				header := *s.Loop
+				header.Body = nil
+				return ir.DoChildrenWithHidden(&header, outside)
+			}
+			if _, ok := events[n]; ok || n.Op() == ir.OGOTO {
+				return true
+			}
+			old := nested
+			nested = nested || n.Op() != ir.OBLOCK
+			bad := ir.DoChildrenWithHidden(n, outside)
+			nested = old
+			return bad
+		}
+		if ir.DoChildrenWithHidden(fn, outside) || !found {
+			return false
+		}
+	}
+	for i, stmt := range body {
 		// A conditional receive or a changed range would no longer
 		// account for all producers. Keep cancellation exits outside
 		// the path to the event and inspect hidden operands as well.
@@ -421,7 +482,7 @@ func shareOrder(fn *ir.Func, s *ir.OwnershipShare, first, last int) bool {
 		var conditional int
 		var visit func(ir.Node) bool
 		visit = func(n ir.Node) bool {
-			if i > first && i < last && n == s.Local || n.Op() == ir.OGOTO {
+			if n.Op() == ir.OGOTO || i > first && i < last && (n == s.Local || n.Op() == ir.OBREAK || n.Op() == ir.OCONTINUE) {
 				return true
 			}
 			if e, ok := events[n]; ok {
@@ -481,10 +542,14 @@ func (a *mutexAudit) transfers(fn *ir.Func, shares []*ir.OwnershipShare) {
 	for _, s := range shares {
 		cell := s.Cell
 		p, q := s.Publish, s.Acquire
-		first, last := slices.Index(fn.Body, ir.Node(p)), slices.Index(fn.Body, ir.Node(q))
+		body := fn.Body
+		if s.Loop != nil {
+			body = s.Loop.Body
+		}
+		first, last := slices.Index(body, ir.Node(p)), slices.Index(body, ir.Node(q))
 		if a.guards[cell] == nil || first < 0 || last <= first || s.Local.Curfn != fn || s.Local.Addrtaken() ||
 			p.Def || q.Def || len(p.Init()) != 0 || len(q.Init()) != 0 ||
-			p.X != cell || p.Y != s.Local || q.X != s.Local || q.Y != cell || !shareOrder(fn, s, first, last) {
+			p.X != cell || p.Y != s.Local || q.X != s.Local || q.Y != cell || !shareOrder(fn, s, body, first, last) {
 			a.fail(cell, "cannot verify shared worker transfers")
 			return
 		}

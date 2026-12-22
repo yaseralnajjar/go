@@ -106,20 +106,39 @@ func FuzzSharedTransfers(f *testing.F) {
 				trace += string(ch)
 			}
 		}
-		a := newMutexAudit(map[*ir.Name]*ir.Name{cell: cell})
-		a.transfers(main, []*ir.OwnershipShare{s})
-		for _, c := range trace {
-			if c == 'p' || c == 'a' {
-				a.uses[cell]++
-			}
-		}
 		ordered := strings.Trim(trace, "x")
 		valid := ordered == "psra"
 		if two {
 			valid = ordered == "pstqra" || ordered == "ptsqra"
 		}
-		if got, want := a.valid(), valid && edit == 0; got != want {
-			t.Fatalf("trace %q edit %08b: got %v want %v", trace, edit, got, want)
+		check := func(scope string, want bool) {
+			t.Helper()
+			a := newMutexAudit(map[*ir.Name]*ir.Name{cell: cell})
+			a.transfers(main, []*ir.OwnershipShare{s})
+			ir.Visit(main, func(n ir.Node) {
+				if n == cell {
+					a.uses[cell]++
+				}
+			})
+			if got := a.valid(); got != want {
+				t.Fatalf("%s trace %q edit %08b: got %v want %v", scope, trace, edit, got, want)
+			}
+		}
+		check("single", valid && edit == 0)
+		loop := ir.NewRangeStmt(pos, nil, nil, ir.NewInt(pos, 4), main.Body[1:], false)
+		s.Loop = loop
+		main.Body = ir.Nodes{decl, ir.NewBlockStmt(pos, ir.Nodes{loop})}
+		check("repeated", valid && edit == 0)
+		if valid && edit == 0 {
+			main.Body = ir.Nodes{decl}
+			check("detached", false)
+			main.Body = ir.Nodes{decl, loop, receive}
+			check("extra drain", false)
+			main.Body = ir.Nodes{decl, ir.NewIfStmt(pos, ir.NewBool(pos, true), ir.Nodes{loop}, nil)}
+			check("conditional", false)
+			main.Body = ir.Nodes{decl, loop}
+			loop.Body = ir.Nodes{publish, start, ir.NewBranchStmt(pos, ir.OCONTINUE, nil), receive, acquire}
+			check("early backedge", false)
 		}
 	})
 }

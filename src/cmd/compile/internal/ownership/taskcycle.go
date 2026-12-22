@@ -19,6 +19,7 @@ type taskCycle struct {
 	wait   *ir.RangeStmt
 	done   *ir.Name
 	count  int64
+	shares []*ir.OwnershipShare
 	after  ir.Nodes // original parent statements following the join
 }
 
@@ -112,18 +113,32 @@ func (c *taskChecks) finishCycle(r *ir.RangeStmt, g *taskGroup, i int) {
 		return
 	}
 	phase.wait = wait
-	r.Body = append(ir.Nodes{phase.launch, phase.wait}, phase.after...)
+	r.Body = phase.body()
 	if c.cycles == nil {
 		c.cycles = make(map[*ir.RangeStmt]taskCycle)
 	}
 	c.cycles[r] = phase
 }
 
+// Every generation publishes the current parent values. No parent
+// continuation or loop backedge can precede the matching acquisitions.
+func (p taskCycle) body() ir.Nodes {
+	body := make(ir.Nodes, 0, 2*len(p.shares)+2+len(p.after))
+	for _, s := range p.shares {
+		body = append(body, s.Publish)
+	}
+	body = append(body, p.launch, p.wait)
+	for _, s := range p.shares {
+		body = append(body, s.Acquire)
+	}
+	return append(body, p.after...)
+}
+
 // Check the actual loop and drain before assigning a reusable worker
 // interval. A shorter drain could allow the next iteration to resume
 // while a worker still has access to its argument snapshot.
 func (p taskCycle) valid(r *ir.RangeStmt, checks *taskChecks, bounds *checker) bool {
-	if !cycleRange(r) || len(r.Body) < 2 || r.Body[0] != p.launch || r.Body[1] != p.wait || !slices.Equal(r.Body[2:], p.after) ||
+	if !cycleRange(r) || !slices.Equal(r.Body, p.body()) ||
 		p.done == nil || p.wait == nil || checks.waits[p.wait] != p.done || p.wait.Label != nil ||
 		p.count < 1 || p.count > maxTasks {
 		return false

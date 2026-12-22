@@ -11,6 +11,78 @@ import (
 
 func TestSharedCaptures(t *testing.T) {
 	for _, tc := range []struct{ name, body, want string }{
+		{"repeated tree", `
+	type totals struct{hits [4]int; mask int}
+	p:=new(totals)
+	q:=&p.hits
+	var mu sync.RWMutex
+	var wg sync.WaitGroup
+	sum:=1
+	for r:=range 12{
+		for i:=range 2{
+			wg.Go(func(){
+				for j:=range 2{
+					wg.Go(func(){
+						k:=2*i+j
+						mu.Lock()
+						q[k&3]+=r
+						p.mask|=1<<uint(k)
+						sum++
+						mu.Unlock()
+					})
+				}
+			})
+		}
+		wg.Wait()
+		if p.mask!=15 || sum!=5+5*r || q[2]!=r*(r+1)/2{return}
+		p.mask=0
+		sum++
+	}
+	println(p.hits[1],sum,p.mask)`, "66 61 0\n"},
+		{"successive scopes", `
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	x:=1
+	wg.Go(func(){mu.Lock();x++;mu.Unlock()})
+	wg.Wait()
+	for r:=range 9{
+		wg.Go(func(){mu.Lock();x<<=uint(1);mu.Unlock()})
+		wg.Wait()
+		if r==1{continue}
+		if r==3{break}
+		x++
+	}
+	wg.Go(func(){mu.Lock();x/=2;mu.Unlock()})
+	wg.Wait()
+	println(x)`, "21\n"},
+		{"dynamic repeated workers", `
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	var count atomic.Int64
+	count.Store(3)
+	n:=int(count.Load())
+	if n<0||n>8{return}
+	x:=3
+	for r:=range 8{
+		for i:=range n{wg.Go(func(){mu.Lock();x+=i+r;mu.Unlock()})}
+		wg.Wait()
+		x--
+	}
+	println(x)`, "103\n"},
+		{"empty generations", `
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	var count atomic.Int64
+	n:=int(count.Load())
+	if n<0||n>8{return}
+	x:=5
+	for range n{wg.Go(func(){mu.Lock();x++;mu.Unlock()});wg.Wait();x*=3}
+	for range 4{
+		for range n{wg.Go(func(){mu.Lock();x++;mu.Unlock()})}
+		wg.Wait()
+		x*=2
+	}
+	println(x)`, "80\n"},
 		{"tree reductions", `
  var mu sync.Mutex
  var wg sync.WaitGroup
@@ -259,6 +331,10 @@ func main(){
 		{"early signal", "go func(){done<-true;mu.Lock();n++;mu.Unlock()}();<-done;println(n)"},
 		{"late branch", "for i:=range 2 {go func(){mu.Lock();n++;mu.Unlock();done<-true;if i==0{mu.Lock();n++;mu.Unlock()}}()};<-done;<-done;println(n)"},
 		{"second signal", "go func(){mu.Lock();n++;mu.Unlock();done<-true;done<-false}();<-done;<-done;println(n)"},
+		{"parent before wait", "var wg sync.WaitGroup;for range 4{wg.Go(func(){mu.Lock();n++;mu.Unlock()});println(n);wg.Wait()};close(done)"},
+		{"skipped iteration wait", "var wg sync.WaitGroup;for i:=range 4{wg.Go(func(){mu.Lock();n++;mu.Unlock()});if i==1{continue};wg.Wait();println(n)};close(done)"},
+		{"unguarded descendant", "var wg sync.WaitGroup;for range 4{wg.Go(func(){wg.Go(func(){mu.Lock();n++;mu.Unlock()});wg.Go(func(){n++})});wg.Wait();println(n)};close(done)"},
+		{"different phase guards", "var wg sync.WaitGroup;var other sync.Mutex;for range 4{wg.Go(func(){mu.Lock();n++;mu.Unlock()});wg.Wait()};wg.Go(func(){other.Lock();n++;other.Unlock()});wg.Wait();close(done)"},
 		{"unguarded worker", launch + "go func(){n++;done<-true}();<-done;<-done;println(n)"},
 		{"aliased value", "p:=&n;" + launch + "<-done;println(*p)"},
 		{"copied lock", "other:=mu;" + launch + "<-done;other.Lock();println(n);other.Unlock()"},

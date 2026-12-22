@@ -449,12 +449,8 @@ func (a *mutexAudit) expr(lock *ir.Name, n ir.Node) bool {
 		}
 		switch v.Op() {
 		case ir.OEQ, ir.ONE, ir.OLT, ir.OLE, ir.OGT, ir.OGE:
-		case ir.ODIV, ir.OMOD:
-			if !v.Type().IsInteger() || bound(v.Y, -1) <= 0 {
-				return false
-			}
 		default:
-			if !mutexOp(v.Op()) {
+			if !mutexArithmetic(v.Op(), v.X, v.Y) {
 				return false
 			}
 		}
@@ -530,7 +526,7 @@ func (a *mutexAudit) statement(lock *ir.Name, n ir.Node, read bool) bool {
 	case *ir.AssignStmt:
 		return assign(s.X, s.Y)
 	case *ir.AssignOpStmt:
-		return mutexOp(s.AsOp) && assign(s.X, s.Y)
+		return mutexArithmetic(s.AsOp, s.X, s.Y) && assign(s.X, s.Y)
 	}
 	return false
 }
@@ -552,12 +548,11 @@ func (a *mutexAudit) access(lock, x *ir.Name) bool {
 	return true
 }
 
-func mutexOp(op ir.Op) bool {
-	switch op {
-	case ir.OADD, ir.OSUB, ir.OMUL, ir.OAND, ir.OOR, ir.OXOR, ir.OANDNOT:
-		return true
-	}
-	return false
+// The expression and compound assignment forms must agree. Neither
+// may introduce a fault edge that bypasses the matching unlock.
+func mutexArithmetic(op ir.Op, x, y ir.Node) bool {
+	return nonTrappingArithmetic(op) ||
+		arithmetic(op) && x.Type().IsInteger() && !integerTrap(op, y)
 }
 
 // The receiver of an immediately deferred unlock has a fixed address.

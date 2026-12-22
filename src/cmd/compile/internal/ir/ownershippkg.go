@@ -443,6 +443,7 @@ type OwnershipSliceSave struct {
 // OwnershipShare identifies the two unguarded accesses to a shared cell
 // in one phase, before the first launch and after the final join.
 type OwnershipShare struct {
+	Loop             *RangeStmt // nil for a single phase in main
 	Local, Cell      *Name
 	Publish, Acquire *AssignStmt
 	Joins            []OwnershipJoin
