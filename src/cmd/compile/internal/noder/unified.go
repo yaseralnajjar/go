@@ -346,7 +346,7 @@ func writePkgStub(m posMap, noders []*noder) string {
 		pw.rangeFuncBodyClosures = rewriteRangeFuncs(pkg, info, files)
 	}
 	if base.Flag.Ownership && base.Flag.Cfg.OwnershipRoots != nil {
-		pw.keepOwnershipHelpers(base.Flag.Cfg.OwnershipRoots)
+		typecheck.Target.OwnershipGenericGlobals = pw.keepOwnershipHelpers(base.Flag.Cfg.OwnershipRoots)
 	}
 
 	publicRootWriter := pw.newWriter(pkgbits.SectionMeta, pkgbits.SyncPublic)

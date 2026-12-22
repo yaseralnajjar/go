@@ -212,8 +212,11 @@ func (pw *pkgWriter) groupCall(stmt syntax.Stmt, method string, arity int) bool 
 
 // A generic body may first be instantiated in a different package. Retain
 // the local callees it references even when there is no local IR for the
-// caller. The ownership pass follows the rest of the call graph.
-func (pw *pkgWriter) keepOwnershipHelpers(roots map[string]bool) {
+// caller. Return its local variable references separately. An importer
+// can select a callback just to register it, but a generic reference
+// in its defining package may actually read it.
+func (pw *pkgWriter) keepOwnershipHelpers(roots map[string]bool) map[string]bool {
+	var globals map[string]bool
 	for fn, decl := range pw.funDecls {
 		sig := fn.Signature()
 		if decl.Body == nil || sig.TypeParams().Len()+sig.RecvTypeParams().Len() == 0 {
@@ -233,12 +236,17 @@ func (pw *pkgWriter) keepOwnershipHelpers(roots map[string]bool) {
 				case *types2.Var:
 					if obj.Parent() == pw.curpkg.Scope() {
 						roots[obj.Name()] = true
+						if globals == nil {
+							globals = make(map[string]bool)
+						}
+						globals[obj.Name()] = true
 					}
 				}
 			}
 			return true
 		})
 	}
+	return globals
 }
 
 // Only consider a private function with one direct call in the outer

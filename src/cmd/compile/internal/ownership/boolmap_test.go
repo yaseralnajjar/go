@@ -246,6 +246,18 @@ func main(){
 	compareOutputs(t, dir, "pass\n")
 }
 
+func TestBoolMapDeferredRead(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func main(){
+	m:=make(map[bool]int)
+	m[true]=1
+	defer func(){println(m[true])}()
+	m[true]=3
+}`)
+	checkProfiles(t, dir, "3\n")
+}
+
 func TestBoolMapRejections(t *testing.T) {
 	dir := setup(t)
 	for _, tc := range []struct{ name, code, diagnostic string }{
@@ -255,7 +267,8 @@ func TestBoolMapRejections(t *testing.T) {
 		{"capture", "func main(){m:=make(map[bool]int);func(){m[true]=1}()}", "unsupported closure capture"},
 		{"parameter_body", "func f(m map[bool]int)int{for range m{m[true]=1};return len(m)};func main(){}", "map mutation during iteration"},
 		{"blank_capture", "func main(){m:=make(map[bool]int);m[true]=1;func(){_=m}()}", "unsupported closure capture"},
-		{"deferred_capture", "func main(){m:=make(map[bool]int);m[true]=1;defer func(){_=m}()}", "unsupported closure capture"},
+		{"deferred_capture", "func main(){m:=make(map[bool]int);m[true]=1;defer func(){m=nil}()}", "unsupported closure capture"},
+		{"deferred_blank_copy", "func main(){m:=make(map[bool]int);m[true]=1;defer func(){_=m}()}", "expected a scalar value"},
 		{"blank_copy", "func main(){m:=make(map[bool]int);_=m}", "expected a scalar value"},
 		{"param", "func f(m map[bool]int){clear(m)};func main(){m:=make(map[bool]int);for range m{f(m)}}", "overlapping exclusive borrows"},
 		{"return", "func f() map[bool]int{m:=make(map[bool]int);return m};func main(){}", "unsupported parameter or result type"},

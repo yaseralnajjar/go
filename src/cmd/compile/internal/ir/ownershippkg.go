@@ -131,6 +131,10 @@ type PackageOwnership struct {
 	// checked, same-package function declarations.
 	OwnershipStaticFuncs map[*Name]*Name
 
+	// OwnershipGenericGlobals records references in retained templates
+	// that may have no instantiated body in this package.
+	OwnershipGenericGlobals map[string]bool
+
 	// OwnershipUnusedFuncs contains zero-initialized function variables
 	// with no storage in this build. Importers must verify all uses.
 	OwnershipUnusedFuncs NameSet

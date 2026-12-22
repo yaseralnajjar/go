@@ -38,7 +38,8 @@ func unusedInitializers(pkg *ir.Package, roots map[string]bool) pendingInitializ
 		// A selected callback declaration may only be a registration
 		// target. If no retained local code uses it, the export carries
 		// a no-storage obligation checked independently by each importer.
-		if roots[x.Sym().Name] && (x.Defn != nil || x.Type().Kind() != types.TFUNC || !types.IsExported(x.Sym().Name)) {
+		name := x.Sym().Name
+		if pkg.OwnershipGenericGlobals[name] || roots[name] && (x.Defn != nil || x.Type().Kind() != types.TFUNC || !types.IsExported(name)) {
 			continue
 		}
 		var def *ir.AssignStmt

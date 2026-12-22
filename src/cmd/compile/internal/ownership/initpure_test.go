@@ -116,6 +116,8 @@ func TestZeroValueDependencyReject(t *testing.T) {
 		{"called", "var value=Hook()"},
 		{"through alias", "var another=Hook;func init(){println(another==nil)}"},
 		{"generic", "func get[T any]()func()int{return Hook}"},
+		{"generic receiver", "type G[T any] struct{};func(G[T])Call()int{return Hook()}"},
+		{"generic closure", "func Get[T any]()func()int{return func()int{return Hook()}}"},
 		{"address", "func unused() *func()int{return &Hook}"},
 		{"named blank", "var _=Hook()"},
 	} {
