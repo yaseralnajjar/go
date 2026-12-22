@@ -76,3 +76,45 @@ func TestSlicePrefixReject(t *testing.T) {
 		})
 	}
 }
+
+// Both arms borrow part of the same buffer. Neither the current length
+// nor a previous request proves the bounds on the next iteration.
+func TestIntervalWindows(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "syscall"
+func main(){
+ b:=make([]byte,63)
+ for i:=range 256 {
+  k:=int(uint32(i)>>1&63)
+  if i&1==0{
+   n,e:=syscall.Pread(-1,b[:k],int64(i))
+   if e!=syscall.EBADF||n!=-1{return}
+  }else{
+   n,e:=syscall.Pwrite(-1,b[:k],int64(i))
+   if e!=syscall.EBADF||n!=-1{return}
+  }
+  low:=i&7
+  high:=8+(i&15)
+  limit:=32+(i&31)
+  v:=b[low:high:limit]
+  if len(v)!=high-low||cap(v)!=limit-low{return}
+ }
+ println("ok")
+}`)
+	checkProfiles(t, dir, "ok\n")
+}
+
+func TestIntervalWindowFaults(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func run(i int)(result int){
+ defer func(){if recover()!=nil{result=-1}}()
+ s:=make([]byte,8)
+ n:=i&7
+ if i>8{n=i}
+ return len(s[:n])
+}
+func main(){println(run(7),run(8),run(9))}`)
+	checkProfiles(t, dir, "7 0 -1\n")
+}

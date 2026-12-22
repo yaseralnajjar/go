@@ -30,13 +30,14 @@ func HasSuffix(s, suffix string) bool {
 	return len(suffix) <= len(s) && s[len(s)-len(suffix):] == suffix
 }
 
+const ones = 0x0101010101010101
+
 // IndexByte returns the first index of c in s, or -1.
 func IndexByte(s string, c byte) int {
 	size := len(s)
 	// XOR with eight copies of c. Subtracting one in each byte
 	// sets a high bit in the first zero byte. Check the matching
 	// block byte by byte, since a borrow can affect the next byte.
-	const ones = 0x0101010101010101
 	mask := uint64(c) * ones
 	for ; len(s) >= 8; s = s[8:] {
 		word := uint64(s[0]) | uint64(s[1])<<8 | uint64(s[2])<<16 | uint64(s[3])<<24 |
@@ -201,7 +202,33 @@ func Count(s, substr string) int {
 		}
 		return n
 	}
+	if len(substr) == 1 {
+		return countByte(s, substr[0])
+	}
 	return search(s, substr, countMatches)
+}
+
+func countByte(s string, c byte) int {
+	const low = 0x7f * ones
+	mask := uint64(c) * ones
+	n := 0
+	for ; len(s) >= 8; s = s[8:] {
+		word := uint64(s[0]) | uint64(s[1])<<8 | uint64(s[2])<<16 | uint64(s[3])<<24 |
+			uint64(s[4])<<32 | uint64(s[5])<<40 | uint64(s[6])<<48 | uint64(s[7])<<56
+		x := word ^ mask
+		// Unlike IndexByte, every match must be exact. Adding 127
+		// to the low seven bits sets the high bit for any nonzero
+		// low part, without carrying into the next byte. Include
+		// the original high bit, then sum the eight zero flags.
+		zero := ^((x & low) + low | x) & (ones << 7)
+		n += int((zero >> 7) * ones >> 56)
+	}
+	for ; len(s) > 0; s = s[1:] {
+		if s[0] == c {
+			n++
+		}
+	}
+	return n
 }
 
 // Use the rolling hash from internal/bytealg.IndexRabinKarp without

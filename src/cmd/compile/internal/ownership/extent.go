@@ -71,6 +71,21 @@ func (c *checker) projectionExtent(x *ir.Name, site ir.Node) extent {
 	return e
 }
 
+// endpointBounds combines branch guards with the same arithmetic
+// intervals used for element accesses. Neither proof may narrow a
+// negative or overflowing endpoint by converting it to a machine int.
+func (c *checker) endpointBounds(n ir.Node, omitted int64) (int64, int64) {
+	if n == nil {
+		return omitted, omitted
+	}
+	low, high := c.expressionBounds(n)
+	if lo, hi := c.arrayIndices.span(n); hi <= math.MaxInt64 {
+		low = max(low, int64(lo))
+		high = min(high, int64(hi))
+	}
+	return low, high
+}
+
 // A successful slice operation establishes facts about the new header
 // even when the ordinary dynamic bounds check has to stay in place.
 // The upper limit for a two-index slice is cap, not len.
@@ -105,65 +120,51 @@ func (c *checker) viewExtent(n *ir.SliceExpr) extent {
 			return window
 		}
 	}
-	lo := bound(n.Low, 0)
-	if x != nil && lo < 0 {
+	low, last := c.endpointBounds(n.Low, 0)
+	if x != nil && low < 0 {
 		if e, ok := c.tables.suffix(n, x); ok {
 			return e
 		}
 	}
-	hi := bound(n.High, e.length)
-	limit := bound(n.Max, e.capacity)
+	high, end := c.endpointBounds(n.High, e.length)
+	limit, ceiling := c.endpointBounds(n.Max, e.capacity)
+	// The actual length can exceed its known minimum. Use that
+	// minimum for an explicit len only if the next endpoint is
+	// necessarily at least as large.
 	if currentLength(n.High, x) && (n.Max == nil || currentLength(n.Max, x)) {
-		hi = e.length
+		high, end = e.length, e.length
 	}
 	if currentLength(n.Max, x) {
-		limit = e.length
+		limit, ceiling = e.length, e.length
 	}
-	// A constant prefix may be safe only because a dominating
-	// condition established enough visible elements. A capacity
-	// guarantee alone can never establish this stronger fact.
-	if c.lengthWindows != nil && x != nil && t.IsSlice() && hi >= 0 && hi <= e.length &&
-		(n.Max == nil || limit >= hi && limit <= e.length) {
+	// Prove every possible endpoint fits before removing a check.
+	// A visible-length proof is stronger than a capacity proof.
+	upper := high >= 0 && high <= end && end <= limit && limit <= ceiling
+	if upper && c.lengthWindows != nil && x != nil && t.IsSlice() && end <= e.length &&
+		(n.Max == nil || ceiling <= e.length) {
 		c.lengthWindows[n] = x
 	}
-	// A stable endpoint with both an upper and a lower bound can
-	// select a prefix even when the length is not a constant. Keep
-	// only the minimum guaranteed length of the resulting view.
-	if key, ok := n.High.(*ir.Name); ok && n.Max == nil {
-		minimum, maximum := c.integerBounds(key)
-		if lo >= 0 && lo <= minimum && minimum <= maximum && maximum <= e.capacity {
+	if upper && low >= 0 && low <= last && last <= high {
+		if ceiling <= e.capacity && (n.Max == nil || n.High != nil) {
 			n.SetBounded(true)
-			return extent{minimum - lo, e.capacity - lo}
 		}
-		// A comparison between immutable endpoints can order the
-		// interval even if the lower endpoint has no constant ceiling.
-		if start, ok := n.Low.(*ir.Name); ok && maximum <= e.capacity {
-			lower, _ := c.integerBounds(start)
-			if lower >= 0 && (start == key || slices.Contains(c.limits, sliceLimit{low: start, high: key})) {
-				n.SetBounded(true)
-				return extent{}
-			}
-		}
+		// Even when a check remains, a successful slice has at
+		// least this many elements after the largest possible start.
+		return extent{high - last, limit - last}
 	}
-	// A range loop often publishes the prefix through the element
-	// just written. Require a non-wrapping sum within the known
-	// capacity. No constant result length follows from this proof.
-	if n.Max == nil && lo >= 0 && lo <= e.capacity && n.High != nil && n.High.Op() == ir.OADD &&
-		c.provesRange(n.High, &ir.OwnershipRange{Low: lo, High: e.capacity}) {
-		n.SetBounded(true)
-		return extent{capacity: e.capacity - lo}
+	// A comparison can order two immutable endpoints even when
+	// their individual intervals overlap.
+	if start, ok := n.Low.(*ir.Name); ok && n.Max == nil && low >= 0 && end <= e.capacity {
+		if key, ok := n.High.(*ir.Name); ok && (start == key || slices.Contains(c.limits, sliceLimit{low: start, high: key})) {
+			n.SetBounded(true)
+			return extent{}
+		}
 	}
 	if window, ok := c.offsetWindow(n, e.capacity); ok {
 		n.SetBounded(true)
 		return window
 	}
-	if lo < 0 || hi < lo || limit < hi {
-		return extent{}
-	}
-	if limit <= e.capacity && (n.Max == nil || n.High != nil) {
-		n.SetBounded(true)
-	}
-	return extent{hi - lo, limit - lo}
+	return extent{}
 }
 
 type savedExtent struct {

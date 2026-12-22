@@ -499,3 +499,56 @@ func FuzzFullEndWindow(f *testing.F) {
 		}
 	})
 }
+
+// Enumerate the concrete slices represented by three independent
+// endpoint intervals. Both the decision to omit the bounds check and
+// the minimum length and capacity of the new view must hold for each.
+func TestEndpointIntervals(t *testing.T) {
+	initReleaseTestTypes()
+	old := typecheck.Target
+	typecheck.Target = ir.NewPackage(true)
+	defer func() { typecheck.Target = old }()
+	pos := src.NoXPos
+	pkg := types.NewPkg("window.intervals", "window")
+	buf := ir.NewNameAt(pos, pkg.Lookup("b"), types.NewSlice(types.Types[types.TUINT8]))
+	integer := types.Types[types.TINT]
+	i := ir.NewNameAt(pos, pkg.Lookup("i"), integer)
+	j := ir.NewNameAt(pos, pkg.Lookup("j"), integer)
+	k := ir.NewNameAt(pos, pkg.Lookup("k"), integer)
+	var c checker
+	c.setExtent(buf, extent{2, 4})
+	var spans []indexInterval
+	for lo := range uint64(6) {
+		for hi := lo; hi <= 5; hi++ {
+			spans = append(spans, interval(lo, hi))
+		}
+	}
+	for _, a := range spans {
+		c.arrayIndices.set(i, a)
+		for _, b := range spans {
+			c.arrayIndices.set(j, b)
+			for _, d := range spans {
+				c.arrayIndices.set(k, d)
+				s := ir.NewSliceExpr(pos, ir.OSLICE3, buf, i, j, k)
+				got := c.viewExtent(s)
+				all := true
+				for x := a.lo; x <= a.hi; x++ {
+					for y := b.lo; y <= b.hi; y++ {
+						for z := d.lo; z <= d.hi; z++ {
+							if x > y || y > z || z > 4 {
+								all = false
+								continue
+							}
+							if got.length > int64(y-x) || got.capacity > int64(z-x) {
+								t.Fatalf("%v %v %v: inferred %+v for b[%d:%d:%d]", a, b, d, got, x, y, z)
+							}
+						}
+					}
+				}
+				if s.Bounded() != all {
+					t.Fatalf("%v %v %v: bounded %t, want %t", a, b, d, s.Bounded(), all)
+				}
+			}
+		}
+	}
+}

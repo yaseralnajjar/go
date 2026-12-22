@@ -36,6 +36,31 @@ func TestBytePositions(t *testing.T) {
 	}
 }
 
+// Select every subset of byte positions in a word. Exercise adjacent
+// matches and non-matches that differ in either the low or high bit.
+func TestCountByte(t *testing.T) {
+	for value := range 256 {
+		c := byte(value)
+		for mask := range 256 {
+			var buf [16]byte
+			for i := range 8 {
+				buf[i], buf[i+8] = c, c
+				if mask&(1<<i) == 0 {
+					buf[i] ^= 1
+					buf[i+8] ^= 0x80
+				}
+			}
+			s := string(buf[:])
+			for start := range 8 {
+				part := s[start:]
+				if got, want := countByte(part, c), strings.Count(part, string([]byte{c})); got != want {
+					t.Fatalf("countByte(%x, %#x) = %d, want %d", part, c, got, want)
+				}
+			}
+		}
+	}
+}
+
 func FuzzSearch(f *testing.F) {
 	f.Add("", "", byte(0))
 	f.Add(strings.Repeat("a", 63)+"ab", "ab", byte('b'))
@@ -44,6 +69,12 @@ func FuzzSearch(f *testing.F) {
 	f.Fuzz(func(t *testing.T, s, sub string, c byte) {
 		if len(s) > 65536 || len(sub) > 256 {
 			return
+		}
+		if got, want := Count(s, sub), strings.Count(s, sub); got != want {
+			t.Fatalf("Count = %d, want %d", got, want)
+		}
+		if got, want := countByte(s, c), strings.Count(s, string([]byte{c})); got != want {
+			t.Fatalf("countByte = %d, want %d", got, want)
 		}
 		if got, want := IndexByte(s, c), strings.IndexByte(s, c); got != want {
 			t.Fatalf("IndexByte = %d, want %d", got, want)

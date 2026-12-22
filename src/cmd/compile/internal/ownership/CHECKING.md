@@ -795,6 +795,8 @@ Here `k` is between 0 and 3, so the first address can touch elements 0, 2, 4 and
 
 The [arithmetic checks](indexspan.go) test the endpoints before adding, subtracting, multiplying or shifting. A positive divisor and a nonnegative dividend permit a quotient or remainder bound. A conversion keeps the interval only if every value fits. When a proof fails, an unsigned result still has the full bound of its type. For example, `uint8(255+j)` can select element zero when `j` is one.
 
+For a slice such as `b[lo:hi:limit]`, the [checker](extent.go) combines these arithmetic intervals with the guards on the current control-flow edge. The largest possible start must fit below or equal to the smallest end, and the largest end must fit within the smallest limit. The limit must fit the known capacity before the bounds check can be removed. Visible length is a separate guarantee when a callee can observe only initialized elements. A successful projection keeps the minimum end and limit minus the maximum start as lower bounds on its length and capacity. [Tests](extent_test.go) compare inferred bounds with every concrete slice in small intervals.
+
 A [counted loop](counter.go) can establish a range for the body
 from a constant initializer, a comparison and a constant positive
 step up or down. The compiler checks the last possible update in
@@ -1571,6 +1573,8 @@ An immediate call such as `strings.Index(string(b), "go")` can [borrow the bytes
 After escape analysis and before expression ordering, [walk](../walk/walk.go) checks the exact call, parameter, slice and bounds and ensures the conversion occurs only once. SSA then builds a temporary header with the existing `OBYTES2STRTMP` operation. The lifetime follows the shared borrow used by Rust's [slice conversion](https://github.com/rust-lang/rust/blob/26ea3e3a208cb505e3e070165ac6ce744dbd37b5/library/core/src/str/converts.rs). Go strings preserve arbitrary bytes, including malformed UTF-8.
 
 The checked [bytes package](../../../../bytes/ownership.go) shares [searches](../../../../internal/byteview/search.go) and [Unicode folding](../../../../internal/byteview/fold.go) with strings. Sixteen read-only operations cover equality, ordering, counting, prefix and suffix checks, byte and rune searches. [Differential tests](bytealg_test.go) compare each answer to the ordinary library. Buffers, readers and APIs that retain or return slices remain outside this package subset.
+
+When counting a one-byte separator, [Count](../../../../internal/byteview/search.go) works on eight visible bytes at a time. Each byte contributes at most one match. The arithmetic keeps carries inside each byte until the final sum. The tail is counted byte by byte. This works for arbitrary bytes in both strings and byte slices. [Tests](../../../../internal/byteview/search_test.go) exercise every match pattern in a word and compare fuzzed inputs with the ordinary strings package.
 
 A [wrapper](prefixcontract_test.go) can forward its first slice directly to a writer such as `binary.BigEndian.PutUint64`. Its callers must prove a length of eight. A wrapper that checks the length before calling can instead take a short input. The compiler preserves a recoverable bounds failure on an earlier access.
 
