@@ -22,6 +22,31 @@ GOMAXPROCS=2 CGO_ENABLED=0 taskset -c 0,1 python3 testdata/bench/measure.py "$GO
 
 Stock and ordinary executable hashes matched. The 95% intervals for median process time overlapped across stock (13.31–21.29 ms), ordinary (13.17–21.91 ms) and ownership (11.32–19.80 ms). The timing differences remain uncertain. Peak compiler RSS increased in both fork modes. The median anonymous portion at peak was 3,744 KiB for stock, 3,760 KiB for ordinary and 3,788 KiB for ownership. Other resident pages accounted for most of the difference. RSS sampling can miss peaks. These results do not establish a general performance improvement.
 
+### Separate guards in a counter matrix
+
+To exercise [nested index projections](indexname.go), repeat the shards measurement above in a scratch copy with one change to the loop. Declare `var mu, total sync.Mutex` and split the two field updates between them. Keep the same group selector, explicit worker join and checks of every row. One update still means one pair of field changes.
+
+```go
+mu.Lock()
+g[j&63].hits++
+mu.Unlock()
+total.Lock()
+g[j&63].total += id + 1
+total.Unlock()
+```
+
+The following Linux/amd64 measurements on an AMD EPYC 9V74 used Go 1.27.5 and 31 samples per profile. Times are medians except where indicated. Memory was sampled separately.
+
+| Mode | Compile ms | Compiler peak KiB | Link ms | Process ms | Process p95 ms | CPU ms | Updates/s | Process peak KiB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Stock | 12.55 | 20,084 | 71.56 | 30.62 | 37.36 | 37.15 | 1,070,040 | 1,852 |
+| Ordinary | 12.09 | 20,944 | 77.04 | 30.67 | 36.51 | 55.49 | 1,068,567 | 1,856 |
+| Ownership | 11.97 | 23,396 | 37.71 | 20.17 | 25.99 | 37.44 | 1,624,355 | 200 |
+
+An earlier 21-sample run measured median process times of 29.77, 30.16 and 19.94 ms respectively. Ownership compilation used more resident memory in both runs. The 31-sample run measured 3,800 KiB of anonymous pages at peak for ownership and 3,894 KiB for stock. The increase was in other resident pages.
+
+Both comparison runs produced identical trimmed executables for stock and ordinary Go. Their reported CPU times differed enough to warrant a separate check. Running the executables alone in 60 randomly ordered pairs gave medians of 45.60 and 43.03 ms CPU. Repeating the protocol with the same path for both labels gave 42.96 and 42.40 ms. Process scheduling and surrounding build activity can affect these measurements. They provide no evidence of a general CPU saving or an ordinary code generation regression.
+
 ## Work sized after a receive
 
 The [inputwork benchmark](testdata/bench/inputwork/main.go) passes four owned jobs through a channel. Each worker reads its iteration count from the job and calls a helper. The final reduction checks all 64 million additions and the original seeds. On Linux/amd64 with Go 1.27.5 and ownership format 183, the [driver](testdata/bench/measure.py) ran 21 timing and 21 memory samples per mode on an AMD EPYC 9V74. Use CPUs 0 and 1 for the programs and CPU 3 for the memory sampler.

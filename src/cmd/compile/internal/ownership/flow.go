@@ -495,7 +495,7 @@ func (path projectionPath) resolve(n ir.Node) loan {
 		}
 		if x.X.Type().IsArray() && i >= 0 && i < x.X.Type().NumElem() {
 			if l := path.resolve(x.X); l.root != nil {
-				return l.elements(i, i+1, x.Type().Size())
+				return interval(uint64(i), uint64(i)).access(l, x)
 			}
 		}
 	}

@@ -122,3 +122,22 @@ var rows [2]row
 		rejectProfilesWith(t, dir, "outside its critical section")
 	}
 }
+
+func TestGuardMatrix(t *testing.T) {
+	const source = `package main
+import "sync"
+type pair struct{ a,b int }
+var data [4][8]pair
+var left,right sync.Mutex
+func store(i,j int) {
+ left.Lock();data[i&3][j&7].a++;left.Unlock()
+ right.Lock();data[j&3][i&7].`
+	const end = `++;right.Unlock()
+}
+func main(){store(1,1);println("ok")}`
+	dir := setup(t)
+	write(t, dir, "main.go", source+"b"+end)
+	checkProfiles(t, dir, "ok\n")
+	write(t, dir, "main.go", source+"a"+end)
+	rejectProfiles(t, dir)
+}

@@ -17,6 +17,10 @@ func advance(i *int){*i=2}
 
 func TestArrayLoan(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
+		{"matrix fields", "p:=new([4][4]record);j,k:=i&3,(i>>2)&3;set(&p[j][k].a,&p[k][j].b);return p[j][k].a+p[k][j].b"},
+		{"matrix parity", "p:=new([4][8]int);j,k:=i&3,(i>>2)&3;set(&p[j][2*k],&p[k][2*j+1]);return p[j][2*k]+p[k][2*j+1]"},
+		{"matrix columns", "p:=new([4][4]int);j,k:=i&3,(i>>2)&3;set(&p[j][1],&p[k][2]);return p[j][1]+p[k][2]"},
+		{"matrix nested", "p:=new([4][4][4]padded);j,k:=i&3,(i>>2)&3;set(&p[j][k][j].inner.a,&p[k][j][k].inner.b);return p[j][k][j].inner.a+p[k][j][k].inner.b"},
 		{"even odd", "p:=new([8]int);q:=p;j,k:=i&3,(i>>2)&3;p[j*2]=12;q[k*2+1]=30;return p[j*2]+p[k*2+1]"},
 		{"mask stride", "p:=new([8]int);x,y:=i&6,(i>>1)&6+1;left,right:=&p[x],&p[y];*left=12;*right=30;return p[x]+p[y]"},
 		{"unequal strides", "p:=new([16]int);j,k:=i&3,(i>>2)&3;x,y:=4*j,1+(k<<1);set(&p[x],&p[y]);return p[x]+p[y]"},
@@ -88,6 +92,10 @@ func TestArrayLoan(t *testing.T) {
 
 func TestArrayLoanReject(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
+		{"matrix transpose", "p:=new([4][4]record);j,k:=i&3,(i>>2)&3;set(&p[j][k].a,&p[k][j].a)"},
+		{"matrix parity conflict", "p:=new([4][8]int);j,k:=i&3,(i>>2)&3;set(&p[j][2*k],&p[k][2*j])"},
+		{"matrix fixed conflict", "p:=new([4][4]int);j,k:=i&3,(i>>2)&3;set(&p[j][k],&p[3][2])"},
+		{"matrix whole row", "p:=new([4][4]int);j,k:=i&3,(i>>2)&3;a:=&p[j][k];p[1]=[4]int{};*a=12;println(p[1][1])"},
 		{"intersecting strides", "p:=new([16]int);j,k:=i&3,(i>>2)&3;set(&p[2*j],&p[3*k+1])"},
 		{"stride hits fixed cell", "p:=new([16]int);j:=i&3;set(&p[6],&p[2*j])"},
 		{"stride becomes odd", "p:=new([8]int);x:=2*(i&3);if i==0{x=3};set(&p[x],&p[3])"},

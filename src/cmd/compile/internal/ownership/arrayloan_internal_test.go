@@ -270,3 +270,42 @@ func FuzzStridedLoans(f *testing.F) {
 		}
 	})
 }
+
+// Compare a compact projection with every address in a small padded
+// matrix. The projection may fill gaps but must contain every selected
+// byte and stay inside the parent allocation.
+func TestMatrixProjection(t *testing.T) {
+	for count := int64(1); count <= 8; count++ {
+		for width := int64(1); width <= 8; width++ {
+			row := count * width
+			for pad := int64(0); pad <= 4; pad++ {
+				pitch := row + pad
+				base := loan{lo: 3, hi: 3 + 3*pitch + row, ranged: true, stride: uint32(pitch), width: uint16(row)}
+				for first := int64(0); first < count; first++ {
+					for step := int64(1); step <= count; step++ {
+						for last := first; last < count; last += step {
+							r := interval(uint64(first), uint64(last))
+							if first != last {
+								r.step = uint64(step)
+							}
+							got := r.projectArray(base, row, width)
+							if got.lo < base.lo || got.hi > base.hi || got.stride == 0 {
+								t.Fatalf("invalid projection %+v of %+v", got, base)
+							}
+							for i := range 4 {
+								for j := first; j <= last; j += step {
+									for k := range width {
+										b := base.lo + int64(i)*pitch + j*width + k
+										if b < got.lo || b >= got.hi || (b-got.lo)%int64(got.stride) >= int64(got.width) {
+											t.Fatalf("projection %+v of %+v by %+v omits byte %d", got, base, r, b)
+										}
+									}
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+}

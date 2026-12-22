@@ -193,16 +193,39 @@ func (facts indexIntervals) access(base loan, n *ir.IndexExpr) loan {
 
 func (r indexInterval) access(base loan, n *ir.IndexExpr) loan {
 	width := n.Type().Size()
+	if base.ranged {
+		return r.projectArray(base, n.X.Type().Size(), width)
+	}
 	l := base.indexedRange(r.lo, r.hi, width)
-	// A second dynamic dimension needs more than one stride.
-	// Keep the enclosing footprint in that case. Large strides
-	// and wide elements can always use the full interval.
-	if !base.ranged && l.ranged && l.hi >= 0 && width > 0 && width <= math.MaxUint16 &&
-		r.step <= math.MaxUint32/uint64(width) && (r.step > 1 || n.Type().IsStruct()) {
+	// Retain element boundaries for later projections, even if
+	// adjacent rows have no gap between them.
+	if l.ranged && l.hi >= 0 && width > 0 && width <= math.MaxUint16 &&
+		r.step <= math.MaxUint32/uint64(width) && (r.step > 1 || n.Type().IsStruct() || n.Type().IsArray()) {
 		l.width = uint16(width)
 		l.stride = uint32(r.step * uint64(width))
 	}
 	return l
+}
+
+// The address of a selected element is the first address plus a
+// multiple of the row stride and a multiple of the column stride.
+// Their gcd describes a superset of those starts, including possible
+// gaps between rows. A constant column retains the row stride.
+// If an earlier projection lost the layout, keep the enclosing loan.
+func (r indexInterval) projectArray(base loan, row, width int64) loan {
+	if base.stride == 0 || row != int64(base.width) || width <= 0 || r.lo > r.hi ||
+		r.hi >= uint64(row/width) || r.step > r.hi-r.lo || r.step == 0 && r.hi != r.lo {
+		return base
+	}
+	stride := gcd(uint64(base.stride), r.step*uint64(width))
+	if stride < uint64(width) {
+		return base
+	}
+	base.lo += int64(r.lo) * width
+	base.hi -= row - (int64(r.hi)+1)*width
+	base.width = uint16(width)
+	base.stride = uint32(stride)
+	return base
 }
 
 // Peel fixed field selections without looking through a dereference

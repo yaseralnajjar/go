@@ -375,3 +375,37 @@ func set[T ~uint8|~int16|~int64](x,y *T){*x+=5;*y+=9}
 	compareTraces(t, good.String()+main.String(), accepted)
 	checkOverlappingWrites(t, bad.String(), first, rejected)
 }
+
+// Transpose the two selectors, including when they pick the same row.
+// Check every column parity and both field orders. An equal parity and
+// field has a concrete conflict at i=0. The other pairs must be disjoint.
+func TestMatrixBorrows(t *testing.T) {
+	const header = "type pair struct{a int; pad byte; b int}\nfunc set(x,y *int){*x=37;*y=41}\n"
+	var good, bad, main strings.Builder
+	good.WriteString("package main\n" + header)
+	bad.WriteString("package writes\n" + header)
+	first := strings.Count(bad.String(), "\n") + 1
+	main.WriteString("func main(){\n")
+	var cases, conflicts []string
+	for _, rows := range []int{2, 4, 8} {
+		for a := range 2 {
+			for b := range 2 {
+				for _, fields := range []string{"aa", "ab", "ba", "bb"} {
+					body := fmt.Sprintf("p:=new([%d][8]pair);j,k:=i&3,(i>>2)&3;set(&p[j&%d][2*k+%d].%c,&p[k&%d][2*j+%d].%c)", rows, rows-1, a, fields[0], rows-1, b, fields[1])
+					if a == b && fields[0] == fields[1] {
+						fmt.Fprintf(&bad, "func f%d(i int){%s}\n", len(conflicts), body)
+						conflicts = append(conflicts, body)
+						continue
+					}
+					id := len(cases)
+					cases = append(cases, body)
+					fmt.Fprintf(&good, "func f%d(i int)int{%s;sum:=0;for r:=range %d{for c:=range 8{v:=p[r][c];sum+=(8*r+c+1)*(v.a+3*v.b)}};return sum}\n", id, body, rows)
+					fmt.Fprintf(&main, "for i:=range 16{print(f%d(i),\" \")};println()\n", id)
+				}
+			}
+		}
+	}
+	main.WriteString("}\n")
+	checkOverlappingWrites(t, bad.String(), first, conflicts)
+	compareTraces(t, good.String()+main.String(), cases)
+}
