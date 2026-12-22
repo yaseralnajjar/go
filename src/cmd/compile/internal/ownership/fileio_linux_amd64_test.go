@@ -639,8 +639,8 @@ func main(){
 }
 
 // Main must stay parked in read until all four computations finish.
-// The descriptor slot and both remaining helpers are busy at the same
-// time. No dispatch or join can mistake the read for worker number one.
+// The descriptor thread holds no compute permit. It must remain
+// separate from every computation, even when the last clone fails.
 func TestFileDuringBatch(t *testing.T) {
 	requireWorkerTrace(t)
 	dir := setup(t)
@@ -668,24 +668,55 @@ func main(){
 		if out, err := build(t, dir, flags...); err != nil {
 			t.Fatalf("%v: %v %s", flags, err, out)
 		}
-		trace := filepath.Join(t.TempDir(), "events")
-		out, tail := inputAfter(t, strings.Repeat("job\n", 4), 42, "strace", "-ff", "-qq", "-o", trace, "-e", "trace=read,write,clone", filepath.Join(dir, "app"))
-		if out != "" || tail != "ok\n" {
-			t.Fatalf("%v: stdout %q stderr %q", flags, out, tail)
-		}
-		files, err := filepath.Glob(trace + ".*")
-		if err != nil || len(files) != 4 {
-			t.Fatalf("%v: want four threads, got %q %v", flags, files, err)
-		}
-		for _, name := range files {
-			data, err := os.ReadFile(name)
+		for _, tc := range []struct {
+			procs   string
+			compute int
+			fail    bool
+		}{
+			{"1", 1, false},
+			{"2", 2, false},
+			{"3", 3, false},
+			{"4", 4, false},
+			{"4", 3, true},
+		} {
+			t.Setenv("GOMAXPROCS", tc.procs)
+			trace := filepath.Join(t.TempDir(), "events")
+			args := []string{"-ff", "-qq", "-o", trace, "-e", "trace=read,write,clone"}
+			if tc.fail {
+				// The first clone takes the read. The next two compute
+				// workers must join before retrying the fourth worker.
+				args = append(args, "-e", "inject=clone:error=EAGAIN:when=4")
+			}
+			args = append(args, filepath.Join(dir, "app"))
+			out, tail := inputAfter(t, strings.Repeat("job\n", 4), 42, "strace", args...)
+			if out != "" || tail != "ok\n" {
+				t.Fatalf("%v %+v: stdout %q stderr %q", flags, tc, out, tail)
+			}
+			files, err := filepath.Glob(trace + ".*")
 			if err != nil {
 				t.Fatal(err)
 			}
-			read := bytes.Contains(data, []byte("read(0,"))
-			work := bytes.Contains(data, []byte("job"))
-			if read == work {
-				t.Fatalf("%v: expected either read or computation on thread %s: %s", flags, name, data)
+			var readers, workers int
+			var failed bool
+			for _, name := range files {
+				data, err := os.ReadFile(name)
+				if err != nil {
+					t.Fatal(err)
+				}
+				read := bytes.Contains(data, []byte("read(0,"))
+				work := bytes.Contains(data, []byte("job"))
+				if read == work {
+					t.Fatalf("%v %+v: expected either read or computation on thread %s: %s", flags, tc, name, data)
+				}
+				if read {
+					readers++
+				} else {
+					workers++
+				}
+				failed = failed || bytes.Contains(data, []byte("EAGAIN"))
+			}
+			if readers != 1 || workers != tc.compute || failed != tc.fail {
+				t.Fatalf("%v %+v: readers=%d workers=%d failed=%t", flags, tc, readers, workers, failed)
 			}
 		}
 	}

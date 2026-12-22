@@ -14,8 +14,11 @@ import (
 
 const (
 	// The scheduler runs the first launch on its own M.
-	ownershipBatchSize   = 4
-	ownershipHelpers     = ownershipBatchSize - 1
+	ownershipBatchSize = 4
+	ownershipHelpers   = ownershipBatchSize - 1
+	// Main can borrow the first helper for a blocking syscall. One
+	// extra slot keeps all compute permits available in that case.
+	ownershipThreadSlots = ownershipHelpers + 1
 	ownershipThreadFlags = cloneFlags | _CLONE_SETTLS | _CLONE_PARENT_SETTID | _CLONE_CHILD_CLEARTID
 	ownershipSystemStack = ownershipabi.StackSize
 )
@@ -38,7 +41,7 @@ type ownershipThread struct {
 	skip    uint8
 }
 
-var ownershipAux [ownershipHelpers]ownershipThread
+var ownershipAux [ownershipThreadSlots]ownershipThread
 
 //go:nosplit
 func ownershipOnHelper() bool {
@@ -104,10 +107,15 @@ const (
 //go:nowritebarrierrec
 func ownershipSubmit(index uint, id uint32, kind ownershipJob) bool {
 	file := kind != ownershipComputeJob
-	if kind > ownershipRequiredFileJob || index >= ownershipHelpers || file && (index != ownershipFileThread || id != 1) {
+	if kind > ownershipRequiredFileJob || index >= ownershipThreadSlots || file && (index != ownershipFileThread || id != 1) {
 		ownershipFatal()
 	}
-	t := &ownershipAux[index%ownershipHelpers]
+	t := &ownershipAux[index%ownershipThreadSlots]
+	// Even a completed descriptor job owns this slot until the
+	// scheduler has detached its completion link.
+	if t.file != 0 {
+		ownershipFatal()
+	}
 	var gp *g
 	if file {
 		gp = &ownershipMainG
@@ -122,18 +130,18 @@ func ownershipStartThread(t *ownershipThread, gp *g, id uint32, kind ownershipJo
 	if atomic.Load(&t.job)&^ownershipWaiting != 0 || id == 0 || id >= ownershipStop || (gp == nil) != (kind == ownershipComputeJob) {
 		ownershipFatal()
 	}
-	t.file = gp.guintptr()
-	if t.tid != 0 {
-		ownershipSignalThread(t, 0, id)
-		return true
-	}
 	// A required file job cannot run on the scheduler M. Always try
 	// to start it, even after recent failures to start optional jobs.
 	// For optional work, retry one transient failure immediately,
 	// then skip 1, 3, 7, ... opportunities, up to 255 per slot.
-	if kind != ownershipRequiredFileJob && t.skip != 0 {
+	if t.tid == 0 && kind != ownershipRequiredFileJob && t.skip != 0 {
 		t.skip--
 		return false
+	}
+	t.file = gp.guintptr()
+	if t.tid != 0 {
+		ownershipSignalThread(t, 0, id)
+		return true
 	}
 	// No other thread can observe this slot until clone succeeds.
 	atomic.Store(&t.job, id)
@@ -141,6 +149,7 @@ func ownershipStartThread(t *ownershipThread, gp *g, id uint32, kind ownershipJo
 		return true
 	}
 	atomic.Store(&t.job, 0)
+	t.file = 0
 	if kind == ownershipRequiredFileJob {
 		ownershipFatal()
 	}

@@ -802,12 +802,10 @@ func ownershipSchedule(envp **byte) {
 				ownershipBatchActive = true
 				// Keep the same helper interval for submission and
 				// acknowledgment, even if the system call finishes meanwhile.
-				limit := uint(ownershipHelpers)
 				if ownershipFileState == ownershipFileActive {
 					first = ownershipFileThread + 1
-					limit = ownershipHelpers - (ownershipFileThread + 1)
 				}
-				for parallel < limit && parallel < helpers {
+				for parallel < ownershipHelpers && parallel < helpers {
 					next := ownershipNext()
 					if next == nil {
 						break
@@ -834,7 +832,7 @@ func ownershipSchedule(envp **byte) {
 			}
 			for i := uint(0); i < parallel; i++ {
 				next := pending[i%ownershipBatchSize]
-				t := &ownershipAux[(first+i)%ownershipHelpers]
+				t := &ownershipAux[(first+i)%ownershipThreadSlots]
 				if t.file != 0 || ownershipWaitThread(t, uint32(next.goid)) != 0 {
 					ownershipFatal()
 				}
