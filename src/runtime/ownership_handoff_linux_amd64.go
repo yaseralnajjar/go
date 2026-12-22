@@ -656,7 +656,8 @@ func ownershipNext() *g {
 
 //go:nosplit
 //go:nowritebarrierrec
-func ownershipSchedule() {
+func ownershipSchedule(envp **byte) {
+	helpers := ownershipComputeLimit(envp)
 	h := &ownershipHandoff
 	var launched, retired uint64
 	var mainDelay uint16
@@ -795,7 +796,7 @@ func ownershipSchedule() {
 			}
 			// Finish an existing batch before dequeuing more work. A
 			// failed clone leaves an initialized continuation in pending.
-			if compute && tail == 0 {
+			if compute && tail == 0 && helpers != 0 {
 				// Publish the batch mode before the first job. No thread
 				// may change it while a helper is running.
 				ownershipBatchActive = true
@@ -806,7 +807,7 @@ func ownershipSchedule() {
 					first = ownershipFileThread + 1
 					limit = ownershipHelpers - (ownershipFileThread + 1)
 				}
-				for parallel < limit {
+				for parallel < limit && parallel < helpers {
 					next := ownershipNext()
 					if next == nil {
 						break

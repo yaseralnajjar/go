@@ -9,6 +9,7 @@ import (
 	"internal/testenv"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -224,6 +225,9 @@ func TestParallelWorkerAfterQuery(t *testing.T) {
 
 func requireWorkerTrace(t *testing.T) {
 	t.Helper()
+	// Thread counts and injected clone failures refer to a full batch.
+	// Do not inherit the test runner's processor limit or affinity default.
+	t.Setenv("GOMAXPROCS", "4")
 	testenv.MustHaveExecPath(t, "strace")
 	if out, err := testenv.Command(t, "strace", "-qq", "-o", os.DevNull, "true").CombinedOutput(); err != nil {
 		t.Skipf("strace unavailable: %v %s", err, out)
@@ -355,6 +359,11 @@ func main(){
 // blocking send. Also check partial helper startup and serial execution.
 func TestParallelLaunchOwners(t *testing.T) {
 	requireWorkerTrace(t)
+	checkFourWorkers(t, launchBatch(t))
+}
+
+func launchBatch(t *testing.T) string {
+	t.Helper()
 	dir := setup(t)
 	data, err := os.ReadFile(filepath.Join("testdata", "bench", "launchbatch", "main.go"))
 	if err != nil {
@@ -364,7 +373,68 @@ func TestParallelLaunchOwners(t *testing.T) {
  out <- p`, 1)
 	src = strings.Replace(src, `println("ok")`, `println("pass")`, 1)
 	write(t, dir, "main.go", src)
-	checkFourWorkers(t, dir)
+	return dir
+}
+
+func TestComputeLimit(t *testing.T) {
+	requireWorkerTrace(t)
+	dir := launchBatch(t)
+	for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("build %v: %v %s", flags, err, out)
+		}
+		for _, tc := range []struct {
+			n       string
+			threads int
+		}{
+			{"1", 1}, {"2", 2}, {"+03", 3}, {"4", 4}, {"2147483647", 4},
+			{"", min(runtime.NumCPU(), 4)}, {"0", 1}, {"-2", 1}, {"2x", 1}, {"2147483648", 1},
+		} {
+			t.Run(tc.n, func(t *testing.T) {
+				t.Setenv("GOMAXPROCS", tc.n)
+				// An empty value uses real CPU affinity. With other settings,
+				// force the query to fail so only a valid override can add helpers.
+				trace := filepath.Join(t.TempDir(), "log")
+				args := []string{"-qq", "-o", trace, "-e", "trace=clone,sched_getaffinity"}
+				if tc.n != "" {
+					args = append(args, "-e", "inject=sched_getaffinity:error=EPERM")
+				}
+				cmd := testenv.Command(t, "strace", append(args, filepath.Join(dir, "app"))...)
+				if out, err := cmd.CombinedOutput(); err != nil || string(out) != strings.Repeat("worker\n", 4)+"pass\n" {
+					t.Fatalf("%v: %v %s", flags, err, out)
+				}
+				log, err := os.ReadFile(trace)
+				if err != nil {
+					t.Fatal(err)
+				}
+				wantQuery := tc.n == "" || tc.threads == 1 && tc.n != "1"
+				if strings.Contains(string(log), "sched_getaffinity(") != wantQuery {
+					t.Fatalf("%v: expected affinity query %t: %s", flags, wantQuery, log)
+				}
+				if got := 1 + strings.Count(string(log), "clone("); got != tc.threads {
+					t.Fatalf("%v: got %d threads, want %d: %s", flags, got, tc.threads, log)
+				}
+			})
+		}
+	}
+}
+
+func TestComputeLimitContract(t *testing.T) {
+	const file = "ownership_handoff_linux_amd64.go"
+	const call = "helpers := ownershipComputeLimit(envp)"
+	for _, tc := range []struct{ name, code, want string }{
+		{"missing", "helpers := uint(ownershipHelpers)", "missing process table operation runtime.ownershipComputeLimit"},
+		{"twice", call + "\n ownershipComputeLimit(envp)", "unexpected process table operation runtime.ownershipComputeLimit"},
+		{"storage", "ownershipAffinity[0]=0\n" + call, "references private CPU affinity storage"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := launchBatch(t)
+			overlay := runtimeSourceOverlay(t, file, [2]string{call, tc.code})
+			if out, err := build(t, dir, "-ownership", overlay); err == nil || !strings.Contains(out, tc.want) {
+				t.Fatalf("expected %q: %v %s", tc.want, err, out)
+			}
+		})
+	}
 }
 
 func checkFourWorkers(t *testing.T, dir string) {

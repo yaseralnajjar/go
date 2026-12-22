@@ -383,6 +383,9 @@ func (ctxt *Link) checkOwnershipText() {
 	timers := ctxt.ownershipTimerPaths()
 	files := ctxt.ownershipFilePaths()
 	tables := ctxt.ownershipPaths("process table")
+	tables.add("runtime.ownershipSchedule", "runtime.ownershipComputeLimit")
+	tables.add("runtime.ownershipComputeLimit", "runtime.ownershipMaxProcs", "runtime.sched_getaffinity")
+	affinity, computeLimit := ldr.Lookup("runtime.ownershipAffinity", 0), lookup("ComputeLimit")
 	tables.add("runtime.ownershipInitArgs", "runtime.ownershipStartTable", "runtime.ownershipEnvSize", "runtime.ownershipStartTable")
 	tables.add("runtime.ownershipReleaseArgs", "runtime.ownershipDropTable", "runtime.ownershipDropTable")
 	initArgs, releaseArgs := lookup("InitArgs"), lookup("ReleaseArgs")
@@ -479,6 +482,9 @@ func (ctxt *Link) checkOwnershipText() {
 			}
 			if (target == args.slot || target == env.slot) && s != initArgs && s != releaseArgs {
 				Exitf("ownership: %s references private argument storage", ldr.SymName(s))
+			}
+			if target == affinity && s != computeLimit {
+				Exitf("ownership: %s references private CPU affinity storage", ldr.SymName(s))
 			}
 			if tables.private[target] && (!isText || !ctxt.ownershipCall(s, r) || !tables.consume(s, target)) {
 				Exitf("ownership: unexpected process table operation %s from %s", ldr.SymName(target), ldr.SymName(s))
@@ -1252,7 +1258,8 @@ func (ctxt *Link) ownershipTextOK(s loader.Sym) bool {
 		return *flagEntrySymbol == ownershipHandoffEntry && !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
 	case "runtime.(*ownershipSelection).clearOffers", "runtime.ownershipSelectPut", "runtime.ownershipUnselect", "runtime.ownershipIndexSelect", "runtime.ownershipSelectionSlot", "runtime.ownershipSelectionAt", "runtime.ownershipSelectPeer", "runtime.ownershipWaitMatch", "runtime.ownershipWaitCancel", "runtime.ownershipWaitPut", "runtime.ownershipWaitTake", "runtime.ownershipWaitRemove":
 		return *flagEntrySymbol == ownershipHandoffEntry && !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
-	case "runtime.ownershipShrinkStack", "runtime.ownershipStackRetain", "runtime.ownershipNext", "runtime.ownershipSelectorLinks", "runtime.ownershipGrowWorkers", "runtime.ownershipWaitOwner", "runtime.ownershipReleaseWorkers":
+	case "runtime.ownershipComputeLimit", "runtime.ownershipMaxProcs",
+		"runtime.ownershipShrinkStack", "runtime.ownershipStackRetain", "runtime.ownershipNext", "runtime.ownershipSelectorLinks", "runtime.ownershipGrowWorkers", "runtime.ownershipWaitOwner", "runtime.ownershipReleaseWorkers":
 		return *flagEntrySymbol == ownershipHandoffEntry && !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
 	case "runtime.ownershipTake":
 		return *flagEntrySymbol == ownershipHandoffEntry && ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
@@ -1274,7 +1281,7 @@ func (ctxt *Link) ownershipTextOK(s loader.Sym) bool {
 		return !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
 	case "runtime.ownershipRWMutexWait", "runtime.ownershipRWMutexWake":
 		return !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
-	case "runtime.madvise":
+	case "runtime.madvise", "runtime.sched_getaffinity":
 		relocs := ldr.Relocs(s)
 		return *flagEntrySymbol == ownershipHandoffEntry && ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABI0 && relocs.Count() == 0
 	case "runtime.futex", "runtime.procyieldAsm", "runtime.rt_sigaction":

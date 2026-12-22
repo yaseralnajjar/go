@@ -43,7 +43,7 @@ func (p ownershipPaths) add(caller string, targets ...string) {
 	fn := ldr.Lookup(caller, sym.SymVerABIInternal)
 	for _, name := range targets {
 		abi := sym.SymVerABIInternal
-		if name == "runtime.rt_sigaction" {
+		if name == "runtime.rt_sigaction" || name == "runtime.sched_getaffinity" {
 			abi = sym.SymVerABI0
 		}
 		target := ldr.Lookup(name, abi)

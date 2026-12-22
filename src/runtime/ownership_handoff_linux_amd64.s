@@ -17,6 +17,9 @@ TEXT _rt0_amd64_linux_ownership_handoff(SB),NOSPLIT|NOFRAME|TOPFRAME,$0
 	ORQ AX, DX
 	ORQ $1, DX
 	MOVQ DX, runtime·ownershipHandoff+ownershipScheduler_selectState(SB)
+	// envp follows the argc argument pointers and their nil terminator.
+	MOVQ runtime·ownershipProcess+ownershipProcessState_argc(SB), AX
+	LEAQ 16(SP)(AX*8), AX
 	CALL runtime·ownershipSchedule<ABIInternal>(SB)
 #ifdef GOOWNERSHIP_OS
 	CALL runtime·ownershipReleaseArgs<ABIInternal>(SB)
