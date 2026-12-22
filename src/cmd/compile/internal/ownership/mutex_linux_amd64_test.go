@@ -307,4 +307,27 @@ func TestMutexSnapshots(t *testing.T) {
 		write(t, dir, file, string(data))
 	}
 	checkProfiles(t, dir, "ok\n")
+	// The error branch sends and returns. Its channel operation
+	// must not serialize the iterations that reach the backedge.
+	t.Run("parallel", func(t *testing.T) {
+		requireWorkerTrace(t)
+		t.Setenv("GOMAXPROCS", "12")
+		for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+			if out, err := build(t, dir, flags...); err != nil {
+				t.Fatalf("build %v: %v %s", flags, err, out)
+			}
+			trace := filepath.Join(t.TempDir(), "events")
+			app := filepath.Join(dir, "app")
+			if out, err := testenv.Command(t, "strace", "-qq", "-e", "trace=clone", "-o", trace, app).CombinedOutput(); err != nil || string(out) != "ok\n" {
+				t.Fatalf("run %v: %v %q", flags, err, out)
+			}
+			data, err := os.ReadFile(trace)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if bytes.Count(data, []byte("clone(")) != 11 || bytes.Contains(data, []byte("= -1")) {
+				t.Fatalf("%v: want eleven helpers, got %s", flags, data)
+			}
+		}
+	})
 }

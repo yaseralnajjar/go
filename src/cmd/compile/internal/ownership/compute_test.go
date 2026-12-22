@@ -91,3 +91,47 @@ func TestComputePaths(t *testing.T) {
 		}
 	}
 }
+
+// Compare the backward walk with forward reachability. Point 0 is the
+// loop header. Reentering through the lexical entry starts another loop
+// invocation and must never be counted as a backedge.
+func TestUninterruptedLoop(t *testing.T) {
+	const n = 3
+	entry := new(flowPoint)
+	for edges := range 1 << (n * n) {
+		var points [n]flowPoint
+		var path [n][n]bool
+		for i := range points {
+			for j := range points {
+				if edges&(1<<(n*i+j)) != 0 {
+					path[i][j] = true
+					points[j].pred = append(points[j].pred, &points[i])
+				}
+			}
+		}
+		points[0].pred = append(points[0].pred, entry)
+		entry.pred = []*flowPoint{&points[0]}
+		for k := range n {
+			for i := range n {
+				for j := range n {
+					path[i][j] = path[i][j] || path[i][k] && path[k][j]
+				}
+			}
+		}
+		for mask := range 1 << n {
+			cuts := map[*flowPoint]bool{entry: true}
+			want := path[0][0]
+			for i := range points {
+				if mask&(1<<i) != 0 {
+					cuts[&points[i]] = true
+					if path[i][0] {
+						want = false
+					}
+				}
+			}
+			if got := uninterruptedLoop(entry, &points[0], cuts); got != want {
+				t.Fatalf("edges %09b cuts %03b: got %t, want %t", edges, mask, got, want)
+			}
+		}
+	}
+}

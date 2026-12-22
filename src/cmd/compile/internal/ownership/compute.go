@@ -41,8 +41,8 @@ func schedulingBoundary(n ir.Node) bool {
 }
 
 // Find the first large computation from entry or after each possible
-// suspension. Estimate an enclosing statement as a single job only if
-// it cannot straddle a boundary. Otherwise consider its parts separately.
+// suspension. A boundary on a loop exit need not split the cost of
+// preceding iterations. Check the paths that return to the header.
 func (p computePhases) scan(fn *ir.Func) {
 	g := newForwardGraph()
 	f := g.forward
@@ -58,10 +58,20 @@ func (p computePhases) scan(fn *ir.Func) {
 		}
 		return polls[loop]
 	}
+	mixed := make(map[ir.Node]bool)
 	new(lexicalScope).walk(fn.Body, func(stmt ir.Node, _ *lexicalScope) {
-		if p.work.estimate(stmt) >= parallelWork && !ir.Any(stmt, boundary) {
-			f.entries[stmt] = nil
+		if p.work.estimate(stmt) < parallelWork {
+			return
 		}
+		if ir.Any(stmt, boundary) {
+			switch stmt.(type) {
+			case *ir.ForStmt, *ir.RangeStmt:
+				mixed[stmt] = true
+			default:
+				return
+			}
+		}
+		f.entries[stmt] = nil
 	})
 	if len(f.entries) == 0 {
 		return
@@ -82,7 +92,9 @@ func (p computePhases) scan(fn *ir.Func) {
 	}
 	jobs := make(map[*flowPoint]ir.Node, len(f.entries))
 	for stmt, at := range f.entries {
-		jobs[at] = stmt
+		if !mixed[stmt] {
+			jobs[at] = stmt
+		}
 	}
 	// A channel range receives at each step. A polling loop may yield
 	// on any trip, including after a labeled continue. Mark its header
@@ -99,7 +111,45 @@ func (p computePhases) scan(fn *ir.Func) {
 			}
 		}
 	}
+	for head, loop := range f.headers {
+		if mixed[loop] {
+			at := f.entries[loop]
+			if uninterruptedLoop(at, head, cuts) {
+				jobs[at] = loop
+			}
+		}
+	}
 	p.dispatch(fn, f, entry, jobs, cuts)
+}
+
+// Walk back from the next iteration, stopping before the one-time
+// entry. This includes initializers, condition operands, post statements
+// and labeled continues, but excludes branches that leave the loop.
+// Require a backedge and no potential suspension on any returning path.
+// This is a scheduling estimate only. Exit paths retain their own cuts.
+func uninterruptedLoop(entry, head *flowPoint, cuts map[*flowPoint]bool) bool {
+	if entry == nil {
+		return false
+	}
+	seen := map[*flowPoint]bool{entry: true}
+	work := []*flowPoint{head}
+	repeats := false
+	for len(work) > 0 {
+		p := work[len(work)-1]
+		work = work[:len(work)-1]
+		if seen[p] {
+			if p == head {
+				repeats = true
+			}
+			continue
+		}
+		if cuts[p] {
+			return false
+		}
+		seen[p] = true
+		work = append(work, p.pred...)
+	}
+	return repeats
 }
 
 // A launch hint applies before the worker starts. A resume request
