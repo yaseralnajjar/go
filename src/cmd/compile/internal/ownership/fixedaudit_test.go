@@ -510,7 +510,7 @@ func TestFrameReconstruction(t *testing.T) {
 			case "missingFunction":
 				pkg.Funcs = nil
 			case "wrongBinding":
-				pkg.OwnershipFrameCalls[fn][ir.OwnershipResult{Call: call}] = frameCall(pkg, q, call)
+				pkg.OwnershipFrameCalls[fn][ir.OwnershipResult{Call: call}] = frameCall(pkg, q, call, 0)
 			case "changedLength", "changedField", "changedCallee":
 				target := directTarget(sliceCall)
 				fact := pkg.OwnershipSummaries[target]
@@ -1416,5 +1416,64 @@ func TestMoveLengthAudit(t *testing.T) {
 				t.Fatalf("verify = %v", got)
 			}
 		})
+	}
+}
+
+// Both parameters and both results have the same type. The signature
+// alone cannot detect a changed allocation operand or a reordered return.
+func TestResultLengthAudit(t *testing.T) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	syms := types.NewPkg("result.length", "length")
+	typ := types.NewSlice(types.Types[types.TUINT8])
+	field := func() *types.Field { return types.NewField(pos, nil, typ) }
+	pkg := ir.NewPackage(true)
+	pkg.OwnershipSliceMakes = make(map[*ir.CallExpr]*ir.MakeExpr)
+	sig := types.NewSignature(nil, []*types.Field{field(), field()}, []*types.Field{field(), field()})
+	fn := ir.NewFunc(pos, pos, syms.Lookup("pair"), sig)
+	local := func(name string, class ir.Class) *ir.Name {
+		x := ir.NewNameAt(pos, syms.Lookup(name), typ)
+		x.Class, x.Curfn = class, fn
+		fn.Dcl = append(fn.Dcl, x)
+		return x
+	}
+	a, b := local("a", ir.PPARAM), local("b", ir.PPARAM)
+	sig.Param(0).Nname, sig.Param(1).Nname = a, b
+	helper := func(name string) *ir.Name {
+		return ir.NewFunc(pos, pos, ir.Pkgs.Runtime.Lookup(name), types.NewSignature(nil, nil, nil)).Nname
+	}
+	alloc, release := helper("ownershipMakeSlice"), helper("ownershipReturnSlice")
+	allocate := func(name string, src *ir.Name) (*ir.CallExpr, *ir.CallExpr) {
+		x := local(name, ir.PAUTO)
+		size := ir.NewUnaryExpr(pos, ir.OLEN, src)
+		size.SetType(types.Types[types.TINT])
+		m := ir.NewMakeExpr(pos, ir.OMAKESLICE, size, nil)
+		m.SetType(typ)
+		call := ir.NewCallExpr(pos, ir.OCALLFUNC, alloc, ir.Nodes{size, size, ir.NewUintptr(pos, 1)})
+		call.SetType(typ)
+		pkg.OwnershipSliceMakes[call] = m
+		as := ir.NewAssignStmt(pos, x, call)
+		as.Def, x.Defn = true, as
+		fn.Body.Append(as)
+		transfer := ir.NewCallExpr(pos, ir.OCALLFUNC, release, ir.Nodes{x, ir.NewInt(pos, 0), ir.NewUintptr(pos, 1)})
+		transfer.SetType(typ)
+		return call, transfer
+	}
+	first, x := allocate("x", a)
+	second, y := allocate("y", b)
+	ret := ir.NewReturnStmt(pos, ir.Nodes{x, y})
+	fn.Body.Append(ret)
+	fact := ir.OwnershipSummary{Result: ownedSliceResult, SliceLengths: []int{1, 2}}
+	if !verifyResultLengths(pkg, fn, fact) {
+		t.Fatal("rejected matching pair")
+	}
+	ret.Results = ir.Nodes{y, x}
+	if verifyResultLengths(pkg, fn, fact) {
+		t.Fatal("accepted swapped results")
+	}
+	ret.Results = ir.Nodes{x, y}
+	first.Args[0] = second.Args[0]
+	if verifyResultLengths(pkg, fn, fact) {
+		t.Fatal("accepted changed count")
 	}
 }

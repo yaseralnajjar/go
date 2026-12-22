@@ -382,6 +382,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 	if base.Errors() != before {
 		return
 	}
+	inferSliceLengths(pkg, checked)
 	writerPrefixes(pkg)
 	phases := planCompute(checked, functions)
 	children := planChildren(checked, functions, &tasks)

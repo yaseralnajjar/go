@@ -214,6 +214,7 @@ func FuzzReadSummary(f *testing.F) {
 	f.Add(uint16(1), trailer(1, messageResult, []byte{0}))
 	f.Add(uint16(2), trailer(2, comparisonResult, []byte{0}))
 	f.Add(uint16(0), summaryMagic)
+	f.Add(uint16(2), sliceLengthsMagic+"\x02\x02\x01"+trailer(2, ownedSliceResult, []byte{1}))
 	f.Add(uint16(1), lengthMagic+"\x01\x00"+trailer(1, 0, []byte{1}))
 	f.Add(uint16(2), lengthMagic+"\x02\x03"+workMagic+"\x40"+trailer(2, elementsResult, []byte{3}))
 	f.Add(uint16(1), workMagic+"\x40"+trailer(1, 0, []byte{1}))
@@ -344,6 +345,13 @@ func FuzzReadSummary(f *testing.F) {
 			}
 			n := binary.AppendUvarint(nil, uint64(b.Param+1))
 			want = lengthMagic + string(binary.AppendUvarint(n, flags)) + want
+		}
+		if len(fact.SliceLengths) != 0 {
+			data := binary.AppendUvarint(nil, uint64(len(fact.SliceLengths)))
+			for _, source := range fact.SliceLengths {
+				data = binary.AppendUvarint(data, uint64(source))
+			}
+			want = sliceLengthsMagic + string(data) + want
 		}
 		if err != nil || len(fact.ReadOnly) != (int(count)+7)/8 || want != data {
 			t.Fatalf("noncanonical result for %d formals: %v, %v", count, fact, err)
@@ -793,5 +801,55 @@ func TestOwnedSliceShapeArchive(t *testing.T) {
 	}
 	if err := ReadSummary(strings.NewReader(trailer(1, ownedSliceResult, []byte{0})), fn); err == nil || err.Error() != "result kind does not match signature" || returnsOwnedSlice(fn) {
 		t.Fatalf("imported transfer for instantiated body: %v", err)
+	}
+}
+
+func TestSliceLengthsSummary(t *testing.T) {
+	initReleaseTestTypes()
+	old := typecheck.Target
+	typecheck.Target = ir.NewPackage(true)
+	defer func() { typecheck.Target = old }()
+	pos := src.NoXPos
+	pkg := types.NewPkg("length.slices", "length")
+	word := types.Types[types.TINT]
+	buf := types.NewSlice(types.Types[types.TUINT8])
+	wire := trailer(1, ownedSliceResult, []byte{0})
+	for _, tc := range []struct {
+		name     string
+		arg, out *types.Type
+		data     string
+		want     bool
+	}{
+		{"bytes", buf, buf, "\x01\x01" + wire, true},
+		{"string", types.Types[types.TSTRING], buf, "\x01\x01" + wire, true},
+		{"scalar input", word, buf, "\x01\x01" + wire, false},
+		{"scalar result", buf, word, "\x01\x01" + trailer(1, 0, []byte{0}), false},
+		{"fallible", buf, buf, "\x01\x01" + trailer(1, fallibleSliceResult, []byte{0}), false},
+		{"missing", buf, buf, "", false},
+		{"no results", buf, buf, "\x00" + wire, false},
+		{"no bounds", buf, buf, "\x01\x00" + wire, false},
+		{"unknown source", buf, buf, "\x01\x02" + wire, false},
+		{"wrong arity", buf, buf, "\x02\x01\x01" + wire, false},
+		{"noncanonical", buf, buf, "\x01\x81\x00" + wire, false},
+		{"truncated", buf, buf, "\xff\xff\xff\xff\x0f" + wire, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			param := types.NewField(pos, pkg.Lookup("p"), tc.arg)
+			sig := types.NewSignature(nil, []*types.Field{param}, []*types.Field{types.NewField(pos, nil, tc.out)})
+			fn := ir.NewFunc(pos, pos, pkg.Lookup("Build"), sig)
+			data := sliceLengthsMagic + tc.data
+			err := ReadSummary(strings.NewReader(data), fn)
+			fact, ok := typecheck.Target.OwnershipSummaries[fn]
+			if (err == nil) != tc.want || ok != tc.want || ok && (len(fact.SliceLengths) != 1 || fact.SliceLengths[0] != 1) {
+				t.Fatalf("want accepted=%t, got %+v, %v", tc.want, fact, err)
+			}
+			if ok {
+				var w bytes.Buffer
+				WriteSummary(&w, fn)
+				if w.String() != data {
+					t.Fatalf("round trip: got %q, want %q", w.String(), data)
+				}
+			}
+		})
 	}
 }

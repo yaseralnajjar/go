@@ -61,6 +61,10 @@ type fixedAudit struct {
 func checkFixedConsumers(pkg *ir.Package, optimize bool, report func(ir.Node, string)) {
 	for _, fn := range pkg.Funcs {
 		fact := pkg.OwnershipSummaries[fn]
+		if len(fact.SliceLengths) != 0 && !verifyResultLengths(pkg, fn, fact) {
+			report(fn, "frame audit: invalid slice result length")
+			continue
+		}
 		if fact.Result == stringViewResult && (!stringViewSignature(fn.Type(), fact.View.Source) || !validViewReturns(fn, fact.View)) {
 			report(fn, "frame audit: invalid returned string projection")
 			continue
@@ -188,7 +192,7 @@ func checkFixedConsumers(pkg *ir.Package, optimize bool, report func(ir.Node, st
 					a.early[drop] = p
 					fact.EarlyDrop = nil
 				}
-				if !fixedAcquisition(fn, as, p, call) || fact != frameCall(pkg, p, call) || a.owners[p].def != nil {
+				if !fixedAcquisition(fn, as, p, call) || fact != frameCall(pkg, p, call, i) || a.owners[p].def != nil {
 					report(as, "frame audit: invalid allocation binding")
 					return
 				}

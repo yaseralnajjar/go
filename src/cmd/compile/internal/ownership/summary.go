@@ -20,6 +20,7 @@ import (
 
 const (
 	summaryMagic          = "GoOB"
+	sliceLengthsMagic     = "GoOE" // input lengths preserved by fresh slice results
 	lengthMagic           = "GoOL" // optional input length bound on a scalar result
 	workMagic             = "GoOW" // optional scheduling estimate before an ordinary summary
 	freshResult           = 1
@@ -274,6 +275,16 @@ func WriteSummary(w *bytes.Buffer, fn *ir.Func) {
 		base.ErrorExit()
 	}
 	var header [2 * binary.MaxVarintLen64]byte
+	if len(fact.SliceLengths) != 0 {
+		if !validSliceLengths(fn.Type(), fact) {
+			base.FatalfAt(fn.Pos(), "invalid slice length contract for %v", fn)
+		}
+		w.WriteString(sliceLengthsMagic)
+		w.Write(binary.AppendUvarint(header[:0], uint64(len(fact.SliceLengths))))
+		for _, source := range fact.SliceLengths {
+			w.Write(binary.AppendUvarint(header[:0], uint64(source)))
+		}
+	}
 	if b := fact.Length; b != nil && !fact.Unwinds && !fact.ErrorResult && !fact.AppendWriter && fact.Result == 0 && lengthSignature(fn.Type(), b) {
 		w.WriteString(lengthMagic)
 		data := binary.AppendUvarint(header[:0], uint64(b.Param+1))
@@ -460,6 +471,9 @@ func ReadSummary(r *strings.Reader, fn *ir.Func) error {
 	if err != nil || fact == nil {
 		return err
 	}
+	if len(fact.SliceLengths) != 0 && !validSliceLengths(sig, *fact) {
+		return errors.New("invalid slice length contract")
+	}
 	if fact.Length != nil && (fact.Unwinds || fact.ErrorResult || fact.Result != 0 || fact.AppendWriter || !lengthSignature(sig, fact.Length)) {
 		return errors.New("invalid integer length bound")
 	}
@@ -626,6 +640,29 @@ func readSummary(r *strings.Reader, arity int) (*ir.OwnershipSummary, error) {
 	if _, err := io.ReadFull(r, magic[:]); err != nil {
 		return nil, nil
 	}
+	var sources []int
+	if string(magic[:]) == sliceLengthsMagic {
+		n, ok := summaryUint(r)
+		if !ok || n == 0 || n > uint64(r.Len()) {
+			return nil, errors.New("invalid slice length result count")
+		}
+		sources = make([]int, n)
+		found := false
+		for i := range sources {
+			source, ok := summaryUint(r)
+			if !ok || source > uint64(arity) {
+				return nil, errors.New("invalid slice length parameter")
+			}
+			sources[i] = int(source)
+			found = found || source != 0
+		}
+		if !found {
+			return nil, errors.New("empty slice length contract")
+		}
+		if _, err := io.ReadFull(r, magic[:]); err != nil {
+			return nil, err
+		}
+	}
 	var length *ir.OwnershipLength
 	if string(magic[:]) == lengthMagic {
 		n, ok := summaryUint(r)
@@ -678,7 +715,7 @@ func readSummary(r *strings.Reader, arity int) (*ir.OwnershipSummary, error) {
 	if !ok || result >= firstParamResult && result-firstParamResult >= count {
 		return nil, errors.New("invalid result ordinal")
 	}
-	fact := ir.OwnershipSummary{Result: result, Work: uint32(work), Length: length}
+	fact := ir.OwnershipSummary{Result: result, Work: uint32(work), Length: length, SliceLengths: sources}
 	if result == fieldResult {
 		offset, ok := summaryUint(r)
 		if !ok || count != 1 || offset >= maxOwnedBytes {

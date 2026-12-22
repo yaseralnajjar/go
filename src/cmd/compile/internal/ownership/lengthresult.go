@@ -209,6 +209,17 @@ func (r *reachingValues) provesResult(returns []*ir.ReturnStmt, result int, goal
 		if at == nil {
 			return false
 		}
+		if goal.allocation != nil {
+			if len(ret.Results) == 0 {
+				return false
+			}
+			x, ok := ret.Results[result].(*ir.Name)
+			if !ok {
+				return false
+			}
+			pending = append(pending, r.require(r.need(at, x, goal)))
+			continue
+		}
 		var v ir.Node
 		if len(ret.Results) == 0 {
 			x, _ := r.fn.Type().Result(result).Nname.(*ir.Name)
@@ -233,12 +244,7 @@ func (r *reachingValues) provesResult(returns []*ir.ReturnStmt, result int, goal
 		}
 	}
 	r.solve()
-	for _, q := range pending {
-		if q.failed {
-			return false
-		}
-	}
-	return true
+	return allProven(pending)
 }
 
 // Build one graph for all result components and parameter candidates.

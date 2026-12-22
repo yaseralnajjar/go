@@ -253,11 +253,12 @@ type OwnershipSummary struct {
 	Schedules                     bool   // every normal return passes through the scheduler in a worker executable
 	ErrorResult                   bool   // static error text and identity tag
 	Length                        *OwnershipLength
-	CountParam                    int  // one-based slice parameter bounding an int result, nonnegative on success
-	CountAllLengths               bool // first result in [0,len(p)] even for empty strings or slices
-	BoundedRead                   bool // first result in [0,len(p)] for a nonempty slice argument
-	FiniteRead                    bool // repeated calls on an exclusive receiver eventually return a non-nil error
-	ProgressRead                  bool // a nonempty buffer receives a positive count or a non-nil error
+	SliceLengths                  []int // per fresh result, one plus the parameter supplying its length, or zero
+	CountParam                    int   // one-based slice parameter bounding an int result, nonnegative on success
+	CountAllLengths               bool  // first result in [0,len(p)] even for empty strings or slices
+	BoundedRead                   bool  // first result in [0,len(p)] for a nonempty slice argument
+	FiniteRead                    bool  // repeated calls on an exclusive receiver eventually return a non-nil error
+	ProgressRead                  bool  // a nonempty buffer receives a positive count or a non-nil error
 	Result                        uint64
 	WordOrder                     uint8           // byte order of a checked fixed-width decoder, or zero
 	IntRange                      *OwnershipRange // required interval for one integer parameter
@@ -301,6 +302,7 @@ type OwnershipResult struct {
 // OwnershipFrameCall records the binding and the facts used to prove
 // slice bounds. Recheck them against the final call after escape analysis.
 type OwnershipFrameCall struct {
+	LengthSource                   *Name   // actual argument supplying the result length
 	Storage                        *Name   // allocation record for a result in a tuple
 	SizeGuard                      *IfStmt // optional failure edge before a runtime-sized slice allocation
 	EarlyDrop                      Node    // optional release of a displaced record field

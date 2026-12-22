@@ -374,6 +374,15 @@ func (r *reachingValues) solve() {
 	}
 }
 
+func allProven(proofs []*valueProof) bool {
+	for _, proof := range proofs {
+		if proof.failed {
+			return false
+		}
+	}
+	return true
+}
+
 // Return the name whose incoming value suffices for x after n.
 // A nil name with ok means the assignment establishes the fact itself.
 // Each edge has its own goal, which can change along a copy or projection.
@@ -385,8 +394,8 @@ func (g *valueGoal) source(n ir.Node, x *ir.Name, at *flowPoint) (*ir.Name, bool
 		return x, true
 	}
 	if g.allocation != nil {
-		if m, ok := assignmentValue(n, x).(*ir.MakeExpr); ok {
-			return nil, m.Op() == ir.OMAKESLICE && m.Len == g.allocation
+		if source := sliceCountSource(n, x); source != nil {
+			return nil, source == g.allocation
 		}
 		y := copiedName(n, x)
 		return y, y != nil

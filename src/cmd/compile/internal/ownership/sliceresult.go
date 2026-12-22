@@ -149,13 +149,13 @@ func (c *checker) adoptSliceTuple(as, inner *ir.AssignListStmt, call *ir.CallExp
 			reject(dst, "owned slice result requires a distinct new local")
 			return
 		}
-		fact := frameCall(typecheck.Target, p, call)
+		fact := frameCall(typecheck.Target, p, call, i)
 		fact.Storage = c.sliceRecord(p)
 		as.PtrInit().Append(typecheck.Stmt(ir.NewAssignStmt(as.Pos(), fact.Storage, nil)))
 		calls[ir.OwnershipResult{Call: call, Index: i}] = fact
 		c.declare(p)
 		c.trackSlice(p, 0)
-		c.setExtent(p, extent{})
+		c.resultExtent(p, fact.LengthSource)
 	}
 }
 

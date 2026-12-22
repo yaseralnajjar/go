@@ -34,10 +34,8 @@ func (c *checker) inferMoveLengths() moveLengths {
 		if !ok || !c.resultSlices.Has(x) || !c.resliced[x] || x.Addrtaken() {
 			continue
 		}
-		m, _ := as.Y.(*ir.MakeExpr)
-		n, _ := variableSlice(m)
-		count, ok := n.(*ir.Name)
-		if !ok || count.Curfn != c.fn || writes().Reassigned(count) {
+		count := sliceCountSource(as, x)
+		if count == nil || count.Curfn != c.fn || count.Addrtaken() || count.IsClosureVar() || writes().Reassigned(count) {
 			continue
 		}
 		if lengths == nil {
@@ -52,9 +50,7 @@ func (c *checker) inferMoveLengths() moveLengths {
 	if r == nil {
 		return nil
 	}
-	r.positions = r.flow.writePositions(r.entry, func(x *ir.Name) bool {
-		return x.Type() != nil && (x.Type().IsInteger() || x.Type().IsSlice())
-	})
+	r.indexAllocations()
 	checks := make(map[*ir.Name][]*valueProof)
 	for p, stmt := range r.flow.stmt {
 		directWrites(stmt, func(x *ir.Name) {
@@ -72,14 +68,8 @@ func (c *checker) inferMoveLengths() moveLengths {
 	}
 	r.solve()
 	for x := range lengths {
-		if len(checks[x]) == 0 {
+		if len(checks[x]) == 0 || !allProven(checks[x]) {
 			delete(lengths, x)
-		}
-		for _, proof := range checks[x] {
-			if proof.failed {
-				delete(lengths, x)
-				break
-			}
 		}
 	}
 	return lengths
@@ -87,7 +77,7 @@ func (c *checker) inferMoveLengths() moveLengths {
 
 // Reconstruct the proof on the lowered body. Work backwards directly
 // from each move, without the inference pass's block index. Only a
-// checked make using the same count may discharge a demand.
+// checked acquisition using the same count may discharge a demand.
 func (lengths moveLengths) verify(pkg *ir.Package, fn *ir.Func) bool {
 	if len(lengths) == 0 {
 		return true
@@ -110,19 +100,24 @@ func (lengths moveLengths) verify(pkg *ir.Package, fn *ir.Func) bool {
 			return false
 		}
 	}
-	type demand struct {
-		at       *flowPoint
-		x, count *ir.Name
-	}
-	var work []demand
+	var work []allocationDemand
 	for p, stmt := range r.flow.stmt {
 		directWrites(stmt, func(x *ir.Name) {
 			if fact := lengths[x]; fact != nil {
-				work = append(work, demand{p, x, fact.count})
+				work = append(work, allocationDemand{p, x, fact.count})
 			}
 		})
 	}
-	seen := make(map[demand]bool)
+	return r.verifyAllocations(pkg, work)
+}
+
+type allocationDemand struct {
+	at       *flowPoint
+	x, count *ir.Name
+}
+
+func (r *reachingValues) verifyAllocations(pkg *ir.Package, work []allocationDemand) bool {
+	seen := make(map[allocationDemand]bool)
 	for len(work) > 0 {
 		d := work[len(work)-1]
 		work = work[:len(work)-1]
@@ -138,21 +133,22 @@ func (lengths moveLengths) verify(pkg *ir.Package, fn *ir.Func) bool {
 			return false
 		}
 		if writesIndex(stmt, d.x, nil) {
-			as, ok := stmt.(*ir.AssignStmt)
-			if !ok || as.X != d.x {
-				return false
-			}
-			call, ok := as.Y.(*ir.CallExpr)
-			if !ok {
+			result := frameResult(stmt, d.x)
+			call := result.Call
+			if call == nil {
 				return false
 			}
 			if m := pkg.OwnershipSliceMakes[call]; m != nil {
-				if m.Len != d.count || !verifiedSizedSlice(call, m) {
+				if makeCount(m) != d.count || !verifiedSizedSlice(call, m) {
 					return false
 				}
 				continue
 			}
-			if as.Def || !plainRuntimeCall(call, "ownershipMoveSlice", 4) {
+			if resultLengthSource(pkg, call, result.Index) == d.count {
+				continue
+			}
+			as, ok := stmt.(*ir.AssignStmt)
+			if !ok || as.Def || !plainRuntimeCall(call, "ownershipMoveSlice", 4) {
 				return false
 			}
 			d.x, _ = call.Args[0].(*ir.Name)
@@ -161,7 +157,7 @@ func (lengths moveLengths) verify(pkg *ir.Package, fn *ir.Func) bool {
 			return false
 		}
 		for _, prev := range d.at.pred {
-			work = append(work, demand{prev, d.x, d.count})
+			work = append(work, allocationDemand{prev, d.x, d.count})
 		}
 	}
 	return true

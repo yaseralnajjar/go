@@ -281,7 +281,7 @@ func (c *checker) adoptFixed(as *ir.AssignStmt, p *ir.Name, call *ir.CallExpr, d
 		}
 		c.setExtent(p, initial)
 	} else if fresh {
-		c.setExtent(p, extent{})
+		c.resultExtent(p, resultLengthSource(typecheck.Target, call, 0))
 	} else if dynamic {
 		source := call.Args[len(call.Args)-1]
 		empty := false
@@ -293,12 +293,8 @@ func (c *checker) adoptFixed(as *ir.AssignStmt, p *ir.Name, call *ir.CallExpr, d
 		e := extent{length: count, capacity: count}
 		if empty {
 			e.length = 0
-		} else if x, ok := source.(*ir.Name); ok && c.rangeBounds != nil && !c.resliced[p] && !x.IsClosureVar() && !ir.Reassigned(x) {
-			// The new owner can grow, but cannot shorten in this frame.
-			c.lengthOrder = append(c.lengthOrder, lengthPair{short: x, long: p, rate: 1})
-			if !ir.Reassigned(p) {
-				c.lengthOrder = append(c.lengthOrder, lengthPair{short: p, long: x, rate: 1})
-			}
+		} else if x, ok := source.(*ir.Name); ok && !x.IsClosureVar() && !ir.Reassigned(x) {
+			c.recordResultLength(p, x, count)
 		}
 		c.setExtent(p, e)
 	} else {

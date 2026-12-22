@@ -176,7 +176,7 @@ func scalarArguments(call *ir.CallExpr, sig *types.Type) bool {
 	return true
 }
 
-func frameCall(pkg *ir.Package, p *ir.Name, call *ir.CallExpr) ir.OwnershipFrameCall {
+func frameCall(pkg *ir.Package, p *ir.Name, call *ir.CallExpr, result int) ir.OwnershipFrameCall {
 	fn := directTarget(call)
 	fact := pkg.OwnershipSummaries[fn]
 	if size, fixed := constantMake(pkg.OwnershipSliceMakes[call]); fixed {
@@ -184,7 +184,8 @@ func frameCall(pkg *ir.Package, p *ir.Name, call *ir.CallExpr) ir.OwnershipFrame
 		fact.SliceCap = uint64(size.capacity)
 	}
 	return ir.OwnershipFrameCall{
-		Owner: p, Callee: fn, SliceLen: fact.SliceLen, SliceCap: fact.SliceCap, SliceField: fact.SliceField,
+		LengthSource: resultLengthSource(pkg, call, result),
+		Owner:        p, Callee: fn, SliceLen: fact.SliceLen, SliceCap: fact.SliceCap, SliceField: fact.SliceField,
 	}
 }
 
@@ -205,7 +206,7 @@ func recordFrame(fn *ir.Func) map[ir.OwnershipResult]ir.OwnershipFrameCall {
 
 func recordFrameCall(fn *ir.Func, p *ir.Name, call *ir.CallExpr, guard *ir.IfStmt) {
 	calls := recordFrame(fn)
-	fact := frameCall(typecheck.Target, p, call)
+	fact := frameCall(typecheck.Target, p, call, 0)
 	fact.SizeGuard = guard
 	calls[ir.OwnershipResult{Call: call}] = fact
 	call.NoInline = true
