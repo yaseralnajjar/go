@@ -449,7 +449,7 @@ func TestFrameReconstruction(t *testing.T) {
 			case "reassigned":
 				fn.Body = append(fn.Body, ir.NewAssignStmt(pos, p, q))
 			case "unclaimed":
-				delete(pkg.OwnershipFrameCalls[fn], call)
+				delete(pkg.OwnershipFrameCalls[fn], ir.OwnershipResult{Call: call})
 			case "changedSize":
 				last.Args[1] = ir.NewUintptr(pos, 7)
 			case "doubleRelease":
@@ -461,7 +461,7 @@ func TestFrameReconstruction(t *testing.T) {
 			case "missingFunction":
 				pkg.Funcs = nil
 			case "wrongBinding":
-				pkg.OwnershipFrameCalls[fn][call] = frameCall(pkg, q, call)
+				pkg.OwnershipFrameCalls[fn][ir.OwnershipResult{Call: call}] = frameCall(pkg, q, call)
 			case "changedLength", "changedField", "changedCallee":
 				target := directTarget(sliceCall)
 				fact := pkg.OwnershipSummaries[target]
@@ -628,7 +628,7 @@ func TestSliceStorageAudit(t *testing.T) {
 			proof := map[*ir.Name]ir.OwnershipSliceSave{arg: {Owner: s, Record: record, Slot: other}}
 			target := ir.NewPackage(true)
 			target.OwnershipSliceSaves = map[*ir.Func]map[*ir.Name]ir.OwnershipSliceSave{fn: proof}
-			target.OwnershipFrameCalls = map[*ir.Func]map[*ir.CallExpr]ir.OwnershipFrameCall{fn: {read: {Owner: s}}}
+			target.OwnershipFrameCalls = map[*ir.Func]map[ir.OwnershipResult]ir.OwnershipFrameCall{fn: {{Call: read}: {Owner: s}}}
 			a := fixedAudit{
 				owners:  map[*ir.Name]frameOwner{s: {def: birth, bytes: 17}},
 				storage: map[*ir.Name]*ir.Name{s: record},
@@ -1111,7 +1111,7 @@ func TestSliceRecoveryAudit(t *testing.T) {
 				v = ir.NewNameAt(pos, pkg.Lookup("n"), word)
 			}
 			ret := ir.NewReturnStmt(pos, ir.Nodes{ir.NewNilExpr(pos, buf), v})
-			if p, ok := a.returnedSlice(ret); p != nil || ok != (mutation == "zero") {
+			if p, ok := a.returnedSlices(ret); p != nil || ok != (mutation == "zero") {
 				t.Fatalf("transfer %v, approved %v", p, ok)
 			}
 		})
@@ -1165,6 +1165,63 @@ func TestSliceStoreAudit(t *testing.T) {
 			}
 			if got := validSliceMove(as, call, storage); got != (mutation == "valid") {
 				t.Fatalf("validSliceMove = %v", got)
+			}
+		})
+	}
+}
+
+// Reconstruct the handoff from the lowered return, independently of the
+// source checker. Both elements have the same type, so a swapped record
+// or a duplicated owner cannot be detected by signature checks alone.
+func TestTupleTransferAudit(t *testing.T) {
+	initReleaseTestTypes()
+	saved := typecheck.Target
+	defer func() { typecheck.Target = saved }()
+	typecheck.Target = ir.NewPackage(true)
+	pos := src.NoXPos
+	pkg := types.NewPkg("slice.tuple", "tuple")
+	typ := types.NewSlice(types.Types[types.TUINT8])
+	fn := ir.NewFunc(pos, pos, pkg.Lookup("pair"), types.NewSignature(nil, nil, []*types.Field{types.NewField(pos, nil, typ), types.NewField(pos, nil, typ)}))
+	saveSummary(typecheck.Target, fn, ir.OwnershipSummary{Result: ownedSliceResult})
+	handoff := ir.NewFunc(pos, pos, ir.Pkgs.Runtime.Lookup("ownershipReturnSlice"), types.NewSignature(nil, nil, nil))
+	p, q := ir.NewNameAt(pos, pkg.Lookup("p"), typ), ir.NewNameAt(pos, pkg.Lookup("q"), typ)
+	record := types.NewStruct(nil)
+	x, y := ir.NewNameAt(pos, pkg.Lookup("x"), record), ir.NewNameAt(pos, pkg.Lookup("y"), record)
+	transfer := func(p, storage *ir.Name) *ir.CallExpr {
+		call := ir.NewCallExpr(pos, ir.OCALLFUNC, handoff.Nname, ir.Nodes{p, ir.NewAddrExpr(pos, storage), ir.NewUintptr(pos, 1)})
+		call.SetType(typ)
+		return call
+	}
+	for _, mutation := range []string{"valid", "reverse", "duplicate", "crossed", "shared", "missing", "extra", "width", "hidden"} {
+		t.Run(mutation, func(t *testing.T) {
+			a := fixedAudit{viewCaller: fn, owners: map[*ir.Name]frameOwner{
+				p: {def: ir.NewAssignStmt(pos, p, nil)},
+				q: {def: ir.NewAssignStmt(pos, q, nil)},
+			}, storage: map[*ir.Name]*ir.Name{p: x, q: y}}
+			values := ir.Nodes{transfer(p, x), transfer(q, y)}
+			live := []*ir.Name{p, q}
+			switch mutation {
+			case "reverse":
+				values[0], values[1] = values[1], values[0]
+			case "duplicate":
+				values[1] = transfer(p, x)
+			case "crossed":
+				values[0], values[1] = transfer(p, y), transfer(q, x)
+			case "shared":
+				a.storage[q] = x
+				values[1] = transfer(q, x)
+			case "missing":
+				live = live[:1]
+			case "extra":
+				values[1] = ir.NewNilExpr(pos, typ)
+			case "width":
+				values[1].(*ir.CallExpr).Args[2] = ir.NewUintptr(pos, 2)
+			case "hidden":
+				values[1].(*ir.CallExpr).SetInit(ir.Nodes{ir.NewReturnStmt(pos, nil)})
+			}
+			a.flow(ir.Nodes{ir.NewReturnStmt(pos, values)}, live, true)
+			if (a.problem == "") != (mutation == "valid" || mutation == "reverse") {
+				t.Fatalf("audit result %q", a.problem)
 			}
 		})
 	}

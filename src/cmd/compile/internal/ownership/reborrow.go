@@ -599,7 +599,7 @@ func (w *nodeWalk) reborrowUse(q *ir.Name) bool {
 		}
 		switch n := parent.(type) {
 		case *ir.ReturnStmt:
-			return returnedView(q) || returnsOwnedSlice(q.Curfn) && len(n.Results) > 0 && n.Results[0] == q && sliceTransferOwner(q) != q
+			return returnedView(q) || returnsOwnedSlice(q.Curfn) && slices.Contains(n.Results, ir.Node(q)) && sliceTransferOwner(q) != q
 		case *ir.SendStmt:
 			return n.Value == q && fixedSlice(n.Chan.Type().Elem()) && frameScheduler(q.Curfn) && sliceTransferOwner(q) != q
 		case *ir.ConvExpr:

@@ -124,7 +124,7 @@ func listPrefix(v ir.Node) *ir.Name {
 	return listSource(v)
 }
 
-func (c *checker) transferList(v ir.Node) ir.Node {
+func (c *checker) transferList(v ir.Node) *ir.Name {
 	if ir.IsNil(v) && len(v.Init()) == 0 {
 		return nil
 	}

@@ -138,16 +138,15 @@ func (c *checker) retireOwner(at ir.Node, p *ir.Name) ir.Node {
 		drop = dropPointer(at.Pos(), p, guarded)
 	}
 	if def := c.frame[p]; def != nil {
-		_, rhs := frameBinding(def)
-		call, _ := rhs.(*ir.CallExpr)
+		result := frameResult(def, p)
 		calls := typecheck.Target.OwnershipFrameCalls[c.fn]
-		fact := calls[call]
+		fact := calls[result]
 		if fact.Owner != p || fact.EarlyDrop != nil || guarded {
 			reject(at, "invalid early release in allocation frame")
 			return at
 		}
 		fact.EarlyDrop = drop
-		calls[call] = fact
+		calls[result] = fact
 	}
 	c.heap = slices.Delete(c.heap, i, i+1)
 	return drop

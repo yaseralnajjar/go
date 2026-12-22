@@ -97,7 +97,18 @@ func planSliceStores(fn *ir.Func, private map[*ir.Name]bool, transferred *ir.Nam
 	planned := false
 	found := false
 	outer.walkBindings(fn.Body, true, func(n ir.Node, scope *lexicalScope) {
-		x, rhs := frameBinding(n)
+		if _, ok := n.(*ir.AssignListStmt); ok {
+			for _, src := range frameSources(n) {
+				decl[src.owner] = scope
+			}
+			return
+		}
+		as, ok := n.(*ir.AssignStmt)
+		if !ok {
+			return
+		}
+		x, _ := as.X.(*ir.Name)
+		rhs := as.Y
 		if x == nil || x.Class != ir.PAUTO || x.Curfn != fn || x.Addrtaken() || x.IsClosureVar() || !fixedSlice(x.Type()) {
 			return
 		}
@@ -105,8 +116,7 @@ func planSliceStores(fn *ir.Func, private map[*ir.Name]bool, transferred *ir.Nam
 			decl[x] = scope
 			return
 		}
-		as, ok := n.(*ir.AssignStmt)
-		if !ok || decl[x] == nil {
+		if decl[x] == nil {
 			return
 		}
 		y := sliceStoreSource(as)

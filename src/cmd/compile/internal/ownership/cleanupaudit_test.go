@@ -203,7 +203,7 @@ func FuzzCleanupSlots(f *testing.F) {
 		if frame {
 			exit = frameExit(nil)
 			if k < n {
-				exit.moved = owners[k]
+				exit.moved.Add(owners[k])
 			}
 			body = append(body, pending)
 		}

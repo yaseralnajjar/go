@@ -60,7 +60,7 @@ func (t *temporaryOwners) statement(stmt ir.Node) ir.Nodes {
 			return ir.Nodes{typecheck.Stmt(as)}
 		}
 	case *ir.AssignListStmt:
-		if n.Op() == ir.OAS2 && len(n.Lhs) > 1 && len(n.Lhs) == len(n.Rhs) && ir.IsBlank(n.Lhs[0]) {
+		if n.Op() == ir.OAS2 && len(n.Lhs) > 1 && len(n.Lhs) == len(n.Rhs) {
 			inner := resultCallInit(n.Rhs[0])
 			if inner != nil && len(inner.Rhs) == 1 {
 				if call, ok := inner.Rhs[0].(*ir.CallExpr); ok && ownedSliceCall(call) {
@@ -120,11 +120,15 @@ func (t *temporaryOwners) statement(stmt ir.Node) ir.Nodes {
 	return ir.Nodes{block(append(body, t.save(operand))), stmt}
 }
 
-// A blank leading result has the same lifetime as a temporary used
-// only in its defining statement. Leave every other destination intact.
+// A blank owner lasts through its defining statement. Scalar blanks
+// need no temporary and named destinations keep their original identity.
 func bindDiscardedSlice(fn *ir.Func, as *ir.AssignListStmt) {
-	as.Def = true
-	as.Lhs[0] = declareOwnerSlot(fn, as, as.Rhs[0].Type())
+	for i, v := range as.Rhs {
+		if v.Type().IsSlice() && ir.IsBlank(as.Lhs[i]) {
+			as.Def = true
+			as.Lhs[i] = declareOwnerSlot(fn, as, v.Type())
+		}
+	}
 }
 
 // Only scalar values leave a temporary scope.

@@ -17,7 +17,7 @@ func (c *checker) checkCleanup(body ir.Nodes, exit cleanupExit) bool {
 	if exit.first < 0 || exit.first > len(c.heap) || exit.frame && exit.first != 0 || !exit.frame && exit.moved != nil {
 		return false
 	}
-	moved := exit.moved
+	pending := len(exit.moved)
 	seen := make(map[*ir.Name]bool)
 	for _, p := range c.heap[exit.first:] {
 		slot := c.cleanupSlot(p)
@@ -25,8 +25,8 @@ func (c *checker) checkCleanup(body ir.Nodes, exit cleanupExit) bool {
 			return false
 		}
 		seen[slot] = true
-		if p == moved {
-			moved = nil
+		if exit.moved.Has(p) {
+			pending--
 			continue
 		}
 		if len(body) == 0 || !c.checkRelease(body[len(body)-1], p) {
@@ -71,7 +71,7 @@ func (c *checker) checkCleanup(body ir.Nodes, exit cleanupExit) bool {
 		seen[slot] = true
 		body = body[:len(body)-1]
 	}
-	return len(body) == 0 && moved == nil
+	return len(body) == 0 && pending == 0
 }
 
 // Distinct names can refer to one captured pointer or backing record.

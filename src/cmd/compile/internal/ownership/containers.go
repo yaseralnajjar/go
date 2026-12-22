@@ -11,7 +11,7 @@ import (
 
 // containersIn reconstructs allocation obligations from the local maps and
 // append sites that walk and SSA will lower, independently of checker.heap.
-func (a *fixedAudit) containersIn(pkg *ir.Package, fn *ir.Func, calls map[*ir.CallExpr]ir.OwnershipFrameCall) {
+func (a *fixedAudit) containersIn(pkg *ir.Package, fn *ir.Func, calls map[ir.OwnershipResult]ir.OwnershipFrameCall) {
 	a.containers = make(map[*ir.AssignStmt]*ir.Name)
 	// The snapshot verifier checks all reads and transfers. Recover
 	// the storage owners here too so releases of strings, maps and
@@ -70,7 +70,7 @@ func (a *fixedAudit) containersIn(pkg *ir.Package, fn *ir.Func, calls map[*ir.Ca
 		}
 		a.containers[as] = p
 	}
-	if len(pkg.OwnershipAppends) == 0 {
+	if len(pkg.OwnershipAppends) == 0 && len(calls) == 0 {
 		return
 	}
 	a.storage = make(map[*ir.Name]*ir.Name)
@@ -106,7 +106,16 @@ func (a *fixedAudit) containersIn(pkg *ir.Package, fn *ir.Func, calls map[*ir.Ca
 		if !ok || borrowRuntimeCall(call) == "ownershipMoveSlice" || call.Op() != ir.OAPPEND && !cloneCallee(call) && !ownedSliceCall(call) && pkg.OwnershipSliceMakes[call] == nil && pkg.OwnershipAppends[call] == nil {
 			return
 		}
-		p := calls[call].Owner
+		if call.Type() != nil && call.Type().IsFuncArgStruct() && ownedSliceCall(call) {
+			for i, f := range call.Fun.Type().Results() {
+				if f.Type.IsSlice() {
+					fact := calls[ir.OwnershipResult{Call: call, Index: i}]
+					register(call, fact.Owner, fact.Storage)
+				}
+			}
+			return
+		}
+		p := calls[ir.OwnershipResult{Call: call}].Owner
 		if borrowRuntimeCall(call) == "ownershipSendSlice" && len(call.Args) == 4 {
 			// A sent nil slice can have no acquiring or growing call.
 			p = sliceTransferOwner(call.Args[1])
@@ -122,8 +131,9 @@ func (a *fixedAudit) containersIn(pkg *ir.Package, fn *ir.Func, calls map[*ir.Ca
 	var saved map[*ir.AssignStmt]bool
 	ir.VisitList(fn.Body, func(n ir.Node) {
 		if as, ok := n.(*ir.AssignListStmt); ok {
-			if p, rhs := frameBinding(as); rhs != nil && a.owners[p].def == as {
-				if !a.recordInitializer(as, p, records) {
+			for _, src := range frameSources(as) {
+				p := src.owner
+				if a.owners[p].def != as || !a.recordInitializer(as, p, records) {
 					a.fail(as, "uninitialized tuple allocation record")
 				}
 			}

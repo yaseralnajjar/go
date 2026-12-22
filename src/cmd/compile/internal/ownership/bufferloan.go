@@ -160,7 +160,7 @@ func (b *bufferLoans) sourceUses(fn *ir.Func, lowered bool) bool {
 			case *ir.AssignStmt:
 				return p != x.Defn || p.X != x
 			case *ir.AssignListStmt:
-				return p != x.Defn || b.owned[x] != x || ownedSliceTuple(p) == nil || p.Lhs[0] != x
+				return p != x.Defn || b.owned[x] != x || frameResult(p, x).Call == nil
 			case *ir.StructKeyExpr:
 				return b.inputs[p] != x
 			case *ir.UnaryExpr:
@@ -168,10 +168,9 @@ func (b *bufferLoans) sourceUses(fn *ir.Func, lowered bool) bool {
 					// An acquired array records its base for cleanup. The
 					// frame audit checks the complete store, including its
 					// destination, capacity guard and element width.
-					dst, rhs := frameBinding(x.Defn)
-					call, ok := rhs.(*ir.CallExpr)
-					return !ok || dst != x || b.owned[x] != x || p.X != x || len(p.Init()) != 0 ||
-						typecheck.Target.OwnershipAppends[call] == nil
+					call := frameResult(x.Defn, x).Call
+					return call == nil || b.owned[x] != x || p.X != x || len(p.Init()) != 0 ||
+						!call.Type().IsFuncArgStruct() && typecheck.Target.OwnershipAppends[call] == nil
 				}
 				return p.Op() != ir.OLEN && p.Op() != ir.OCAP && p.Op() != ir.OCLEAR
 			case *ir.RangeStmt:

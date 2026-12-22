@@ -96,7 +96,7 @@ type PackageOwnership struct {
 	// OwnershipFrameCalls identifies frames and their source acquisitions
 	// to recheck after escape analysis. An empty map marks a frame with
 	// owners acquired solely through zero declarations and growth.
-	OwnershipFrameCalls map[*Func]map[*CallExpr]OwnershipFrameCall
+	OwnershipFrameCalls map[*Func]map[OwnershipResult]OwnershipFrameCall
 
 	// OwnershipViews freezes checked caller-side slice projections until
 	// the post-escape allocation audit.
@@ -287,9 +287,17 @@ type OwnershipView struct {
 	MaxTrim        int64 // at most this many elements removed from both ends combined
 }
 
+// OwnershipResult identifies one acquisition, including when a call
+// transfers several independent allocations to its caller.
+type OwnershipResult struct {
+	Call  *CallExpr
+	Index int
+}
+
 // OwnershipFrameCall records the binding and the facts used to prove
 // slice bounds. Recheck them against the final call after escape analysis.
 type OwnershipFrameCall struct {
+	Storage                        *Name   // allocation record for a result in a tuple
 	SizeGuard                      *IfStmt // optional failure edge before a runtime-sized slice allocation
 	EarlyDrop                      Node    // optional release of a displaced record field
 	Owner                          *Name

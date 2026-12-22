@@ -143,74 +143,86 @@ func checkFixedConsumers(pkg *ir.Package, optimize bool, report func(ir.Node, st
 			// Recover which zero declarations can become results.
 			// Other nil slices can still grow into local scratch buffers.
 			if ret, ok := as.(*ir.ReturnStmt); ok && returnsOwnedSlice(fn) {
-				if p, _ := sliceTransfer(ret); p != nil {
-					transferred.Add(p)
+				for _, v := range ret.Results {
+					if p, _ := sliceTransfer(v); p != nil {
+						transferred.Add(p)
+					}
 				}
 				return
 			}
-			p, rhs := frameBinding(as)
-			call, ok := rhs.(*ir.CallExpr)
-			if p == nil || !ok || calls[call].Owner == nil {
-				return
-			}
-			fact := calls[call]
-			guard := fact.SizeGuard
-			if guard != nil {
-				if !verifiedSizeGuard(guard, pkg.OwnershipSliceMakes[call]) {
-					report(as, "frame audit: invalid slice size guard")
-					return
-				}
-				fact.SizeGuard = nil
-			}
-			if drop := fact.EarlyDrop; drop != nil {
-				if a.early[drop] != nil {
-					report(as, "frame audit: shared early release")
-					return
-				}
-				if a.early == nil {
-					a.early = make(map[ir.Node]*ir.Name)
-				}
-				a.early[drop] = p
-				fact.EarlyDrop = nil
-			}
-			if !fixedAcquisition(fn, as, p, call) || fact != frameCall(pkg, p, call) || a.owners[p].def != nil {
-				report(as, "frame audit: invalid allocation binding")
-				return
-			}
-			var bytes, length int64
-			switch {
-			case p.Type().IsSlice() && (cloneCallee(call) || ownedSliceCall(call) || borrowRuntimeCall(call) == "ownershipReceiveSlice" || pkg.OwnershipSliceMakes[call] != nil):
-				if m := pkg.OwnershipSliceMakes[call]; m != nil && !verifiedSizedSlice(call, m) {
-					report(as, "frame audit: invalid slice allocation size")
-					return
-				}
-				if pkg.OwnershipAppends[call] == nil {
-					report(as, "frame audit: missing slice allocation record")
-					return
-				}
-			case p.Type().IsSlice():
-				fact, ok := fixedCallee(call)
+			for i, src := range frameSources(as) {
+				p, rhs := src.owner, src.value
+				call, ok := rhs.(*ir.CallExpr)
 				if !ok {
-					report(as, "frame audit: missing fixed slice certificate")
+					continue
+				}
+				fact, exists := calls[ir.OwnershipResult{Call: call, Index: i}]
+				if !exists {
+					continue
+				}
+				record := pkg.OwnershipAppends[call]
+				if _, tuple := as.(*ir.AssignListStmt); tuple {
+					record = fact.Storage
+					fact.Storage = nil
+				}
+				guard := fact.SizeGuard
+				if guard != nil {
+					if !verifiedSizeGuard(guard, pkg.OwnershipSliceMakes[call]) {
+						report(as, "frame audit: invalid slice size guard")
+						return
+					}
+					fact.SizeGuard = nil
+				}
+				if drop := fact.EarlyDrop; drop != nil {
+					if a.early[drop] != nil {
+						report(as, "frame audit: shared early release")
+						return
+					}
+					if a.early == nil {
+						a.early = make(map[ir.Node]*ir.Name)
+					}
+					a.early[drop] = p
+					fact.EarlyDrop = nil
+				}
+				if !fixedAcquisition(fn, as, p, call) || fact != frameCall(pkg, p, call) || a.owners[p].def != nil {
+					report(as, "frame audit: invalid allocation binding")
 					return
 				}
-				bytes = int64(fact.SliceCap * fact.ElemBytes)
-				// A local factory has already passed checkFixedFactories.
-				// Imports carry the same verified length in their summary.
-				length = int64(fact.SliceLen)
-			case p.Type().IsPtr():
-				if !framePointer(call, false) || a.reassigned(p) {
-					report(as, "frame audit: invalid fresh pointer acquisition")
+				var bytes, length int64
+				switch {
+				case p.Type().IsSlice() && (cloneCallee(call) || ownedSliceCall(call) || borrowRuntimeCall(call) == "ownershipReceiveSlice" || pkg.OwnershipSliceMakes[call] != nil):
+					if m := pkg.OwnershipSliceMakes[call]; m != nil && !verifiedSizedSlice(call, m) {
+						report(as, "frame audit: invalid slice allocation size")
+						return
+					}
+					if record == nil {
+						report(as, "frame audit: missing slice allocation record")
+						return
+					}
+				case p.Type().IsSlice():
+					fact, ok := fixedCallee(call)
+					if !ok {
+						report(as, "frame audit: missing fixed slice certificate")
+						return
+					}
+					bytes = int64(fact.SliceCap * fact.ElemBytes)
+					// A local factory has already passed checkFixedFactories.
+					// Imports carry the same verified length in their summary.
+					length = int64(fact.SliceLen)
+				case p.Type().IsPtr():
+					if !framePointer(call, false) || a.reassigned(p) {
+						report(as, "frame audit: invalid fresh pointer acquisition")
+						return
+					}
+					bytes = p.Type().Elem().Size()
+				default:
+					report(as, "frame audit: unsupported allocation kind")
 					return
 				}
-				bytes = p.Type().Elem().Size()
-			default:
-				report(as, "frame audit: unsupported allocation kind")
-				return
-			}
-			a.owners[p] = frameOwner{def: as, bytes: bytes, length: length, sizeGuard: guard}
-			if base.Flag.LowerM > 1 && bytes != 0 {
-				base.WarnfAt(as.Pos(), "ownership: verified allocation of %d bytes for %v", bytes, p)
+				a.owners[p] = frameOwner{def: as, bytes: bytes, length: length, sizeGuard: guard}
+				if base.Flag.LowerM > 1 && bytes != 0 {
+					base.WarnfAt(as.Pos(), "ownership: verified allocation of %d bytes for %v", bytes, p)
+				}
 			}
 		})
 		if len(a.owners) != len(calls) {
@@ -356,7 +368,11 @@ func fixedAcquisition(fn *ir.Func, as ir.Node, p *ir.Name, call *ir.CallExpr) bo
 		if ownedSliceTuple(tuple) != call || !verifiedAssignmentTemps(fn, call.Fun.Type(), resultCallInit(tuple.Rhs[0]), tuple) {
 			return false
 		}
-		t = call.Fun.Type().Result(0).Type
+		i := slices.Index(tuple.Lhs, ir.Node(p))
+		if i < 0 || !call.Fun.Type().Result(i).Type.IsSlice() {
+			return false
+		}
+		t = call.Fun.Type().Result(i).Type
 	}
 	return call.NoInline && p.Curfn == fn && p.Class == ir.PAUTO && p.Defn == as &&
 		!p.Addrtaken() && p.Esc() != ir.EscHeap && types.Identical(p.Type(), t)
@@ -379,8 +395,12 @@ func (a *fixedAudit) frameInitializer(n ir.Node) bool {
 	case ir.OAS2MAPR, ir.OAS2FUNC:
 		as := n.(*ir.AssignListStmt)
 		if call := ownedSliceTuple(a.tuple); call != nil && resultCallInit(a.tuple.Rhs[0]) == as {
-			p, _ := frameBinding(a.tuple)
-			return a.owners[p].def == a.tuple && verifiedAssignmentTemps(a.viewCaller, call.Fun.Type(), as, a.tuple)
+			for _, src := range frameSources(a.tuple) {
+				if a.owners[src.owner].def != a.tuple {
+					return false
+				}
+			}
+			return verifiedAssignmentTemps(a.viewCaller, call.Fun.Type(), as, a.tuple)
 		}
 		if call := viewTuple(a.tuple); call != nil && resultCallInit(a.tuple.Rhs[0]) == as {
 			return typecheck.Target.OwnershipViews[call].Tuple == a.tuple
@@ -460,7 +480,11 @@ func (a *fixedAudit) children(n ir.Node, lists ...ir.Nodes) bool {
 				}
 				a.defined[p] = false
 			}
-			if p, rhs := frameBinding(stmt); a.owners[p].def == stmt && a.storage[p] != nil {
+			for _, src := range frameSources(stmt) {
+				p, rhs := src.owner, src.value
+				if a.owners[p].def != stmt || a.storage[p] == nil {
+					continue
+				}
 				if borrowRuntimeCall(rhs) == "ownershipReceiveSlice" {
 					if i+1 >= len(list) || !receivedSliceGuard(a.viewCaller, rhs, list[i+1]) {
 						a.fail(stmt, "missing slice receive cancellation guard")
@@ -515,7 +539,13 @@ func (a *fixedAudit) uses(n, parent ir.Node) bool {
 		}
 	}
 	if ret, ok := n.(*ir.ReturnStmt); ok && returnsOwnedSlice(a.viewCaller) {
-		if p, ok := a.returnedSlice(ret); !ok || p != nil && !a.defined[p] || a.statements[ret] != parent {
+		moved, ok := a.returnedSlices(ret)
+		for p := range moved {
+			if !a.defined[p] {
+				ok = false
+			}
+		}
+		if !ok || a.statements[ret] != parent {
 			a.fail(n, "unverified slice transfer")
 			return false
 		}
@@ -828,10 +858,13 @@ func (a *fixedAudit) uses(n, parent ir.Node) bool {
 		defer func() { a.returning = prev }()
 	}
 	if as, ok := n.(*ir.AssignListStmt); ok && as.Op() == ir.OAS2 {
-		if p, call := frameBinding(as); call != nil {
-			if _, seen := a.defined[p]; seen || a.owners[p].def != as || a.statements[as] != parent {
-				a.fail(as, "invalid tuple acquisition")
-				return false
+		if call := ownedSliceTuple(as); call != nil {
+			for _, src := range frameSources(as) {
+				p := src.owner
+				if _, seen := a.defined[p]; seen || a.owners[p].def != as || a.statements[as] != parent {
+					a.fail(as, "invalid tuple acquisition")
+					return false
+				}
 			}
 			// Only the declaration names the new owner. Evaluate the
 			// call and verify all temporary bindings before publication.
@@ -848,12 +881,14 @@ func (a *fixedAudit) uses(n, parent ir.Node) bool {
 					return false
 				}
 			}
-			for _, dst := range as.Lhs[1:] {
-				if !a.uses(dst, as) {
+			for i, dst := range as.Lhs {
+				if !call.Fun.Type().Result(i).Type.IsSlice() && !a.uses(dst, as) {
 					return false
 				}
 			}
-			a.defined[p] = true
+			for _, src := range frameSources(as) {
+				a.defined[src.owner] = true
+			}
 			return true
 		}
 		if a.defined != nil && viewTuple(as) != nil {
@@ -1104,8 +1139,10 @@ func (a *fixedAudit) flow(body ir.Nodes, live []*ir.Name, top bool) bool {
 		case *ir.RangeStmt:
 			a.loop(s.Label, s.Body, live)
 		case *ir.AssignListStmt:
-			if p, _ := frameBinding(s); a.owners[p].def == s {
-				live = append(live, p)
+			for _, src := range frameSources(s) {
+				if a.owners[src.owner].def == s {
+					live = append(live, src.owner)
+				}
 			}
 		case *ir.Decl, *ir.AssignOpStmt, *ir.CallExpr, *ir.LabelStmt:
 			// These statements have no control-flow successors of their own.
@@ -1127,29 +1164,31 @@ func (a *fixedAudit) flow(body ir.Nodes, live []*ir.Name, top bool) bool {
 			a.releases(body[:i], live[t.entry:], firstFree, n)
 			return false
 		case *ir.ReturnStmt:
-			var transferred *ir.Name
+			var transferred ir.NameSet
 			if returnsOwnedSlice(a.viewCaller) {
 				var ok bool
-				transferred, ok = a.returnedSlice(s)
+				transferred, ok = a.returnedSlices(s)
 				if !ok {
 					a.fail(s, "unverified slice result")
 					return false
 				}
 			} else if ownsString(a.viewCaller) {
-				transferred = a.returnedSnapshot(s, body[:i])
-				if transferred == nil {
+				p := a.returnedSnapshot(s, body[:i])
+				if p == nil {
 					a.fail(s, "unverified snapshot transfer")
 					return false
 				}
+				transferred.Add(p)
 			}
-			if transferred != nil {
-				index := slices.Index(live, transferred)
-				if index < 0 {
+			if len(transferred) > 0 {
+				// Other paths share the live prefix. Remove all transferred roots
+				// in one pass without disturbing the order of surviving obligations.
+				prior := len(live)
+				live = slices.DeleteFunc(slices.Clone(live), transferred.Has)
+				if prior-len(live) != len(transferred) {
 					a.fail(s, "unverified result transfer")
 					return false
 				}
-				// Other paths share the live prefix.
-				live = slices.Delete(slices.Clone(live), index, index+1)
 			}
 			a.releases(body[:i], live, firstFree, n)
 			if len(live) >= 2 && len(a.containers) == 0 && len(a.storage) == 0 && len(s.Results) == 1 && i == len(body)-1 {

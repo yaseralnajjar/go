@@ -8,24 +8,47 @@ import (
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/types"
+	"iter"
+	"slices"
 )
 
-// The defining statement is either a single assignment or a tuple
-// declaration whose leading result carries the allocation.
+// A tuple declaration can define multiple independent owners.
 type frameDefs map[*ir.Name]ir.Node
 
-func frameBinding(n ir.Node) (*ir.Name, ir.Node) {
-	switch as := n.(type) {
-	case *ir.AssignStmt:
-		p, _ := as.X.(*ir.Name)
-		return p, as.Y
-	case *ir.AssignListStmt:
-		if call := ownedSliceTuple(as); call != nil {
-			p, _ := as.Lhs[0].(*ir.Name)
-			return p, call
+type frameSource struct {
+	owner *ir.Name
+	value ir.Node
+}
+
+// frameSources visits binding sites in acquisition order. A tuple shares
+// one evaluation, but every slice result has its own storage and lifetime.
+func frameSources(n ir.Node) iter.Seq2[int, frameSource] {
+	return func(yield func(int, frameSource) bool) {
+		switch as := n.(type) {
+		case *ir.AssignStmt:
+			if p, ok := as.X.(*ir.Name); ok {
+				yield(0, frameSource{p, as.Y})
+			}
+		case *ir.AssignListStmt:
+			if call := ownedSliceTuple(as); call != nil {
+				for i, f := range call.Fun.Type().Results() {
+					if f.Type.IsSlice() && !yield(i, frameSource{as.Lhs[i].(*ir.Name), call}) {
+						return
+					}
+				}
+			}
 		}
 	}
-	return nil, nil
+}
+
+func frameResult(n ir.Node, p *ir.Name) ir.OwnershipResult {
+	for i, src := range frameSources(n) {
+		if src.owner == p {
+			call, _ := src.value.(*ir.CallExpr)
+			return ir.OwnershipResult{Call: call, Index: i}
+		}
+	}
+	return ir.OwnershipResult{}
 }
 
 // frameBindings collects declarations before rewriting any control flow.
@@ -35,51 +58,54 @@ func frameBindings(fn *ir.Func, stable, transferred ir.NameSet) frameDefs {
 	var defs frameDefs
 	hasSlice := false
 	ir.VisitList(fn.Body, func(node ir.Node) {
-		p, rhs := frameBinding(node)
-		if p == nil || p.Defn != node && rhs != nil {
-			return
-		}
-		switch v := rhs.(type) {
-		case nil:
-			as, ok := node.(*ir.AssignStmt)
-			if !ok || as.Def || !transferred.Has(p) || !zeroSliceLocal(p) {
-				return
+		for _, src := range frameSources(node) {
+			p, rhs := src.owner, src.value
+
+			if p == nil || p.Defn != node && rhs != nil {
+				continue
 			}
-			hasSlice = true
-		case *ir.MakeExpr:
-			if !frameMake(v, transferred.Has(p)) {
-				return
-			}
-			hasSlice = true
-		case *ir.UnaryExpr:
-			if v.Op() == ir.ORECV && fixedSlice(v.Type()) {
-				hasSlice = true
-				break
-			}
-			// Only a defining new marked for stable storage
-			// becomes a call to ownershipAlloc in bind.
-			if !stable.Has(p) || !localNew(p) {
-				return
-			}
-		case *ir.CallExpr:
-			if v.Op() != ir.OCALLFUNC || v.Type() == nil {
-				return
-			}
-			if p.Type().IsSlice() {
-				if _, ok := fixedCallee(v); !ok && !cloneCallee(v) && !ownedSliceCall(v) {
-					return
+			switch v := rhs.(type) {
+			case nil:
+				as, ok := node.(*ir.AssignStmt)
+				if !ok || as.Def || !transferred.Has(p) || !zeroSliceLocal(p) {
+					continue
 				}
 				hasSlice = true
-			} else if !p.Type().IsPtr() || relaySource(v) != nil || fieldGetter(v) != nil {
-				return
+			case *ir.MakeExpr:
+				if !frameMake(v, transferred.Has(p)) {
+					continue
+				}
+				hasSlice = true
+			case *ir.UnaryExpr:
+				if v.Op() == ir.ORECV && fixedSlice(v.Type()) {
+					hasSlice = true
+					break
+				}
+				// Only a defining new marked for stable storage
+				// becomes a call to ownershipAlloc in bind.
+				if !stable.Has(p) || !localNew(p) {
+					continue
+				}
+			case *ir.CallExpr:
+				if v.Op() != ir.OCALLFUNC || v.Type() == nil {
+					continue
+				}
+				if p.Type().IsSlice() {
+					if _, ok := fixedCallee(v); !ok && !cloneCallee(v) && !ownedSliceCall(v) {
+						continue
+					}
+					hasSlice = true
+				} else if !p.Type().IsPtr() || relaySource(v) != nil || fieldGetter(v) != nil {
+					continue
+				}
+			default:
+				continue
 			}
-		default:
-			return
+			if defs == nil {
+				defs = make(frameDefs)
+			}
+			defs[p] = node
 		}
-		if defs == nil {
-			defs = make(frameDefs)
-		}
-		defs[p] = node
 	})
 	if !hasSlice || !fixedHost(fn) {
 		return nil
@@ -164,14 +190,14 @@ func frameCall(pkg *ir.Package, p *ir.Name, call *ir.CallExpr) ir.OwnershipFrame
 
 // An initially nil slice can become an owner by appending to it.
 // Such a frame needs the complete audit even without an allocating call.
-func recordFrame(fn *ir.Func) map[*ir.CallExpr]ir.OwnershipFrameCall {
+func recordFrame(fn *ir.Func) map[ir.OwnershipResult]ir.OwnershipFrameCall {
 	pkg := typecheck.Target
 	if pkg.OwnershipFrameCalls == nil {
-		pkg.OwnershipFrameCalls = make(map[*ir.Func]map[*ir.CallExpr]ir.OwnershipFrameCall)
+		pkg.OwnershipFrameCalls = make(map[*ir.Func]map[ir.OwnershipResult]ir.OwnershipFrameCall)
 	}
 	calls := pkg.OwnershipFrameCalls[fn]
 	if calls == nil {
-		calls = make(map[*ir.CallExpr]ir.OwnershipFrameCall)
+		calls = make(map[ir.OwnershipResult]ir.OwnershipFrameCall)
 		pkg.OwnershipFrameCalls[fn] = calls
 	}
 	return calls
@@ -181,7 +207,7 @@ func recordFrameCall(fn *ir.Func, p *ir.Name, call *ir.CallExpr, guard *ir.IfStm
 	calls := recordFrame(fn)
 	fact := frameCall(typecheck.Target, p, call)
 	fact.SizeGuard = guard
-	calls[call] = fact
+	calls[ir.OwnershipResult{Call: call}] = fact
 	call.NoInline = true
 }
 
@@ -228,7 +254,7 @@ func frameMapKey(p *ir.Name, parent ir.Node, provisional bool) bool {
 func allowedFrameUse(p *ir.Name, parent, def ir.Node) bool {
 	switch x := parent.(type) {
 	case *ir.AssignListStmt:
-		return x == def && len(x.Lhs) > 0 && x.Lhs[0] == p
+		return x == def && slices.Contains(x.Lhs, ir.Node(p))
 	case *ir.AssignStmt:
 		return x.X == p && (x == def || p.Type().IsSlice() && (selfAppend(x, p) || selfPrefix(x, p)))
 	case *ir.Decl:
@@ -414,7 +440,7 @@ func checkFrameUses(fn *ir.Func, defs frameDefs, inputs map[*ir.StructKeyExpr]*i
 			}
 		}
 		if p, ok := n.(*ir.Name); ok && defs[p] != nil && !allowedFrameUse(p, parent, defs[p]) && !frameMapKey(p, parent, true) {
-			if ret, ok := parent.(*ir.ReturnStmt); ok && returnsOwnedSlice(fn) && len(ret.Results) > 0 && ret.Results[0] == p {
+			if ret, ok := parent.(*ir.ReturnStmt); ok && returnsOwnedSlice(fn) && slices.Contains(ret.Results, ir.Node(p)) {
 				return // transferSlice checks its live storage record
 			}
 			if k, ok := parent.(*ir.StructKeyExpr); ok && inputs[k] == p && k.Value == p {
