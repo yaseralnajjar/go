@@ -131,6 +131,7 @@ func (tasks *taskChecks) shareWorkers(pkg *ir.Package, main *ir.Func) []*sharedC
 		}
 	}
 	ir.WithFunc(main, func() { tasks.lowerSharedSequences(pkg, main, workers, written) })
+	normalizeSharedVersions(pkg, main, workers, written)
 	if len(indirect) != 0 {
 		normalizeSharedOwners(pkg, main, workers, indirect, written)
 	}
@@ -328,9 +329,7 @@ func (tasks *taskChecks) transferShares(pkg *ir.Package, shares []*sharedCapture
 			if repeated {
 				interval = loop.Body[:2]
 			}
-			if !isolateShare(interval, s) {
-				return
-			}
+			bindShare(interval, s)
 			pkg.OwnershipShares = append(pkg.OwnershipShares, s)
 			if repeated {
 				cycle.shares = append(cycle.shares, s)
@@ -359,20 +358,24 @@ func (tasks *taskChecks) transferShares(pkg *ir.Package, shares []*sharedCapture
 	main.Body = append(body, edges[len(main.Body)]...)
 }
 
-// Neither representation has an alias. Exclude all parent uses,
-// including hidden operands, from the interval owned by workers.
-func isolateShare(interval ir.Nodes, s *ir.OwnershipShare) bool {
-	var exposed func(ir.Node) bool
-	exposed = func(n ir.Node) bool { return n == s.Local || ir.DoChildrenWithHidden(n, exposed) }
-	for _, stmt := range interval {
-		if exposed(stmt) {
-			reject(stmt, "parent access before all shared workers have joined")
-			return false
+// Between publication and the last join the parent is another
+// participant. Redirect its accesses to the same guarded cell. The
+// fixed mutex audit counts every such use, including hidden operands.
+// Only the publish and acquire themselves have an unguarded exemption.
+func bindShare(interval ir.Nodes, s *ir.OwnershipShare) {
+	var edit func(ir.Node) ir.Node
+	edit = func(n ir.Node) ir.Node {
+		if n == s.Local {
+			return s.Cell
 		}
+		ir.EditChildrenWithHidden(n, edit)
+		return n
+	}
+	for _, stmt := range interval {
+		ir.EditChildrenWithHidden(stmt, edit)
 	}
 	s.Publish = typecheck.Stmt(ir.NewAssignStmt(interval[0].Pos(), s.Cell, s.Local)).(*ir.AssignStmt)
 	s.Acquire = typecheck.Stmt(ir.NewAssignStmt(interval[len(interval)-1].Pos(), s.Local, s.Cell)).(*ir.AssignStmt)
-	return true
 }
 
 // Preserve each distinct receive. Observing only the last one cannot

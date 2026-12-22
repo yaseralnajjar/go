@@ -82,11 +82,11 @@ func main(){q:=&p.a;s:=q[:];println(s[1])}`},
 		{"computed field", `type R struct{X int};func calc()int{println(1);return 2};var p=new(R{calc()});func main(){println(p.X)}`},
 		{"exported", `var Count=new(1);func main(){println(*Count)}`},
 		{"address", `var p=new(int);func main(){q:=&p;println(**q)}`},
-		{"replace", `var p=new(int);func main(){p=new(int);println(*p)}`},
+		{"nullable replacement", `var p=new(int);func main(){p=nil;println(*p)}`},
 		{"array view", `type R struct{a [2]int};var p=&R{[2]int{42,1}};func main(){s:=p.a[:];println(s[0])}`},
 		{"closure alias", `var p=new(42);func main(){q:=p;f:=func()int{return *q};println(f())}`},
 		{"receiver pointer", `type R struct{x int};func (r *R)value()int{return r.x};var p=&R{42};func main(){println(p.value())}`},
-		{"indirect replacement", `var p=new(42);func replace(){p=new(0)};func main(){replace();println(*p)}`},
+		{"indirect nullable replacement", `var p=new(42);func replace(){p=nil};func main(){replace();println(*p)}`},
 		{"initializer argument", `func seed()int{println(1);return 42};var p=new(seed());func main(){println(*p)}`},
 		{"nil test", `var p=new(int);func main(){if p!=nil{println(*p)}}`},
 		{"publish write", `var p=new(42)
@@ -132,6 +132,20 @@ func main(){
  println(<-c)
 }`)
 			rejectProfiles(t, dir)
+		})
+	}
+}
+
+func TestStaticVersionReplacement(t *testing.T) {
+	for _, tc := range []struct{ name, source string }{
+		{"replace", `var p=new(int);func main(){p=new(int);println(*p)}`},
+		{"indirect replacement", `var p=new(42);func replace(){p=new(0)};func main(){replace();println(*p)}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", "package main\n"+tc.source)
+			checkProfiles(t, dir, "0\n")
+			checkNoAllocations(t, dir, []byte("0\n"))
 		})
 	}
 }

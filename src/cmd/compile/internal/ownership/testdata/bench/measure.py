@@ -332,6 +332,7 @@ WORKLOADS = (
     ("deadlinechoice", 1 << 16),
     ("guardpair", 3 << 14),
     ("guardcopy", 12 << 12),
+    ("versions", 12 << 12),
     ("guardindex", 12 << 12),
     ("sequence", 16),
     ("guardtuple", 1 << 18),

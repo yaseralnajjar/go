@@ -370,3 +370,16 @@ func checkParallelSnapshots(t *testing.T, dir string) {
 		}
 	})
 }
+
+func TestVersionThreads(t *testing.T) {
+	dir := setup(t)
+	for _, file := range []string{"go.mod", "main.go", "store/store.go"} {
+		data, err := os.ReadFile(filepath.Join("testdata/bench/versions", file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		write(t, dir, file, string(data))
+	}
+	checkProfiles(t, dir, "ok\n")
+	checkParallelSnapshots(t, dir)
+}

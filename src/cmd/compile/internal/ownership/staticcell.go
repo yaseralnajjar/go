@@ -48,7 +48,10 @@ func lowerStaticCells(pkg *ir.Package) {
 			cells[x] = cellBinding{owner: &cellOwner{root: x, init: v}}
 		}
 		if len(cells) != 0 {
-			replaceStaticCells(pkg, cells)
+			normalizeStaticVersions(pkg, cells)
+			if len(cells) != 0 {
+				replaceStaticCells(pkg, cells)
+			}
 		}
 		return
 	}

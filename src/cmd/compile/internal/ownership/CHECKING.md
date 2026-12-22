@@ -95,9 +95,35 @@ A [callback template](callback.go) with a single unnamed string result is eligib
 
 ## Private package storage
 
-For `var p = new(41)`, the compiler can store the integer in the program image when uses of the pointer only access its contents. The same rule applies to a small record or a constant array read by index. [Initialization](staticcell.go) must start with literals or these cells. [Private aliases](sharedowner.go) may refer to the whole value, fields and fixed array elements. The compiler checks every body before omitting unreachable functions. Comparing, publishing or replacing any pointer prevents this transformation.
+For `var p = new(41)`, the compiler can store the integer in the program image when uses of the pointer only access its contents. The same rule applies to a small record or a constant array read by index. [Initialization](staticcell.go) must start with literals or these cells. [Private aliases](sharedowner.go) may refer to the whole value, fields and fixed array elements. The compiler checks every body before omitting unreachable functions. Comparing a pointer or allowing it to escape invalidates this proof. Whole-object replacement requires the separate [version proof](#immutable-versions).
 
 The resulting storage still undergoes package-state checks. A constant array cannot be sliced or modified through a derived pointer. Publication requires writes to end during initialization unless a separate guard proof covers the worker accesses. [Tests](staticcell_test.go) exercise derived reads, writes, retained aliases and package boundaries.
+
+### Immutable versions
+
+A writer can replace a pointer while a reader retains an earlier version. For example, with a private package variable initialized by `var current = &Reading{N: 0}`, a reader can capture the pointer inside a critical section and use it after unlocking.
+
+```go
+mu.RLock()
+saved := current
+mu.RUnlock()
+return saved.N
+```
+
+A writer using the same guard can publish a fresh immutable value.
+
+```go
+mu.Lock()
+current = &Reading{N: current.N + 1}
+mu.Unlock()
+```
+
+The [version analysis](sharedversion.go) connects pointer slots on every copy, including assignments on conditional paths and loop backedges. A component is eligible only if every slot starts initialized and every assignment constructs a fresh non-nil value or copies another slot in the component. A package root also needs an ordered constant initializer. The payload must have scalar leaves and fit the fixed aggregate limit. A write through any pointer, a derived address, a slice view, an identity comparison or an untracked use rules out the entire component.
+
+Under these conditions the reader can copy the value at the original pointer load. The writer overwrites only its own slot, so the reader retains its old value without keeping a heap object live. Storage depends on the live slots and payload sizes, independently of how many times a writer publishes. This proof applies to private package variables and registered captures. The [guard audit](mutex.go) still checks access to shared storage and the [transfer audit](sharedcapture.go) checks publication and acquisition across worker joins.
+
+[Tests](sharedversion_test.go) cover repeated replacement, branches, readers and writers, and a million publications with the allocation ledger enabled. A [graph oracle](sharedversion_internal_test.go) checks selection against transitive closure. A [separate package](testdata/bench/versions/store/store.go) exercises concrete instantiations of a generic record.
+
 
 ## Package string tables
 
@@ -1874,13 +1900,13 @@ wg.Wait()
 println(sum) // 33
 ```
 
-For a scalar, small record or array with scalar leaves, the compiler infers one guard from the worker accesses. It copies the value to private shared storage before the first launch and back after the last join. Overlapping groups share one interval. Main can update the local between completed groups. While workers use the cell, main cannot access the original variable. Every worker access must hold the same mutex, including reads and accesses to sibling fields. Exposing an address, retaining a closure or jumping across an interval prevents this transformation.
+For a scalar, small record or array with scalar leaves, the compiler infers one guard from the worker accesses. It copies the value to private shared storage before the first launch and back after the last join. Overlapping groups share one interval. Main can update the local between completed groups. During the shared interval, a parent access uses the same cell as a worker access. Both require the same mutex, including reads and accesses to sibling fields. The fixed audit exempts exactly the two copies at the boundaries. A parent holding a read lock may copy a value but cannot replace it. Exposing an address, retaining a closure or jumping across an interval prevents this transformation.
 
 In a [repeated group](taskcycle.go), each iteration owns a separate interval. The parent publishes its current values before launching any root. The complete drain covers the roots and their registered descendants. Only then can the parent read or reset the values for the next iteration. An empty inner range leaves the values unchanged. A skipped outer loop executes neither copy. The [transfer audit](sharedcapture_internal_test.go) locates the original loop after lowering and checks that the scheduler calls occur inside it with the original trip counts. It rejects a missing or conditional drain, a duplicate event outside the loop and a backedge before acquisition.
 
 The same guard and join proofs apply to [fresh local storage](sharedowner.go). For example, `p := new(Stats)`, `row := &p.rows[1]` and `count := &row.count` refer to one owner. A worker can increment `*count` under the guard and main can read `p.rows[1].count` after the join. Unconditional pointer copies keep their original paths. Every path must select the same location on every access without repeating effects or a bounds check. The compiler checks all uses before rewriting any of them. It evaluates the initializer once and retains a single capture per owner in each worker. The [tests](sharedcapture_test.go) include dependent initializers, nested arrays, overlapping workers and conflicting guards.
 
-Each link through an intermediate closure must belong to the same registered tree. A child can inherit an immutable input only from an already verified parent input. The guard audit checks this before lifting and verifies the resulting parameters afterward. For shared records the checker combines siblings into one publication interval per root. A parent may exit while its children continue updating the record. The entry frame may read it again only after joining the whole tree.
+Each link through an intermediate closure must belong to the same registered tree. A child can inherit an immutable input only from an already verified parent input. The guard audit checks this before lifting and verifies the resulting parameters afterward. For shared records the checker combines siblings into one publication interval per root. A parent may exit while its children continue updating the record. The entry frame regains exclusive access only after joining the whole tree.
 
 A complete [WaitGroup drain](channeljoin.go) in main establishes the join. A [completion channel](signaljoin.go) can also establish it if the compiler accounts for every sender and receive and proves that no sender can reach another critical section after signaling. This orders the protected accesses even if a worker has yet to exit. A delegated waiter gives main no such guarantee. The compiler groups launches by their completion channel. After lowering it rechecks each required receive, its channel and range operand, and the order of publication, launches, receives and acquisition. Removing an earlier receive invalidates the join even when the final receive remains. [Examples and rejections](sharedcapture_test.go) · [Transfer audit](sharedcapture_internal_test.go) · [Parallel traces](mutex_linux_amd64_test.go)
 
