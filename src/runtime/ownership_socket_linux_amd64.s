@@ -100,3 +100,35 @@ TEXT runtime·ownershipSysSetsockoptTimeval<ABIInternal>(SB),NOSPLIT|NOFRAME,$0
 	MOVL $54, AX // setsockopt
 	SYSCALL
 	RET
+
+TEXT runtime·ownershipSysBindInet4<ABIInternal>(SB),NOSPLIT|NOFRAME,$0
+	MOVQ AX, DI
+	MOVQ BX, SI
+	MOVL $16, DX // sizeof(sockaddr_in4)
+	MOVL $49, AX // bind
+	SYSCALL
+	RET
+
+TEXT runtime·ownershipSysConnectInet4<ABIInternal>(SB),NOSPLIT|NOFRAME,$0
+	MOVQ AX, DI
+	MOVQ BX, SI
+	MOVL $16, DX // sizeof(sockaddr_in4)
+	MOVL $42, AX // connect
+	SYSCALL
+	RET
+
+TEXT runtime·ownershipSysBindInet6<ABIInternal>(SB),NOSPLIT|NOFRAME,$0
+	MOVQ AX, DI
+	MOVQ BX, SI
+	MOVL $28, DX // sizeof(sockaddr_in6)
+	MOVL $49, AX // bind
+	SYSCALL
+	RET
+
+TEXT runtime·ownershipSysConnectInet6<ABIInternal>(SB),NOSPLIT|NOFRAME,$0
+	MOVQ AX, DI
+	MOVQ BX, SI
+	MOVL $28, DX // sizeof(sockaddr_in6)
+	MOVL $42, AX // connect
+	SYSCALL
+	RET

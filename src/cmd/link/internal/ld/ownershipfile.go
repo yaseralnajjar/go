@@ -96,20 +96,8 @@ func (p ownershipPaths) finish() {
 // Recognize only exact wrappers for declared operations. The path
 // audit below checks who can call each one.
 func ownershipFileWrapper(name string) bool {
-	op, ok := strings.CutPrefix(name, "runtime.ownership")
-	if !ok {
-		return false
-	}
-	op, ok = strings.CutSuffix(op, "FD")
-	if !ok {
-		return false
-	}
-	for _, fd := range objabi.OwnershipFDs {
-		if fd.Op == op {
-			return true
-		}
-	}
-	return false
+	symbol, ok := strings.CutPrefix(name, "runtime.")
+	return ok && objabi.OwnershipFDWrapper(symbol) != nil
 }
 
 // Check the exact sequence of file runtime calls in each reachable
@@ -177,6 +165,8 @@ func ownershipFileLeafAMD64(op string, code []byte) bool {
 		two        = one + "\x48\x89\xde"                   // MOVQ BX, SI
 		three      = two + "\x48\x89\xca"                   // MOVQ CX, DX
 		four       = "\x49\x89\xfa" + three                 // MOVQ DI, R10 before overwriting DI
+		inet4      = two + "\xba\x10\x00\x00\x00"           // MOVL $16, DX
+		inet6      = two + "\xba\x1c\x00\x00\x00"           // MOVL $28, DX
 		buffer     = three + "\x48\x85\xd2\x48\x0f\x44\xf4" // TESTQ DX, DX; CMOVQEQ SP, SI
 		positioned = "\x49\x89\xf2" + buffer                // MOVQ SI, R10
 	)
@@ -207,6 +197,14 @@ func ownershipFileLeafAMD64(op string, code []byte) bool {
 		args, number = three, 41
 	case "Shutdown":
 		args, number = two, 48
+	case "BindInet4":
+		args, number = inet4, 49
+	case "ConnectInet4":
+		args, number = inet4, 42
+	case "BindInet6":
+		args, number = inet6, 49
+	case "ConnectInet6":
+		args, number = inet6, 42
 	case "Listen":
 		args, number = two, 50
 	case "Socketpair":

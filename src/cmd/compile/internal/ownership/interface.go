@@ -282,7 +282,9 @@ func localInterfaceType(t *types.Type, errorResults bool) bool {
 	}
 	hasError := false
 	for _, m := range t.AllMethods() {
-		if !types.IsExported(m.Sym.Name) && m.Sym.Pkg != types.LocalPkg || m.Type.IsVariadic() {
+		// An imported template retains the declaring package's method
+		// symbol. Resolve it with that identity in the consumer as well.
+		if m.Type.IsVariadic() || !types.IsExported(m.Sym.Name) && m.Sym.Pkg != types.LocalPkg && m.Sym.Pkg != t.Sym().Pkg {
 			return false
 		}
 		// The dispatcher forwards a borrow synchronously. Its formal

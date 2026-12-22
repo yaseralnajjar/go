@@ -8,6 +8,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"errors"
 	"internal/testenv"
 	"io"
 	"net"
@@ -16,6 +17,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -601,6 +603,76 @@ func runWorkerTCP(t *testing.T, dir string) {
 			}
 			if err := cmd.Wait(); err != nil || string(rest) != "131072\n" {
 				t.Fatalf("completion: %q %v", rest, err)
+			}
+		})
+	}
+}
+
+// The worker creates its own endpoint. Both socket addresses live on
+// its stack while the scheduler can run the caller on another thread.
+func TestWorkerConnect(t *testing.T) {
+	for _, tc := range []struct{ network, ip, family, record, addr string }{
+		{"tcp4", "127.0.0.1", "AF_INET", "SockaddrInet4", "[4]byte{127,0,0,1}"},
+		{"tcp6", "::1", "AF_INET6", "SockaddrInet6", "[16]byte{15:1}"},
+	} {
+		t.Run(tc.network, func(t *testing.T) {
+			listener, err := net.ListenTCP(tc.network, &net.TCPAddr{IP: net.ParseIP(tc.ip)})
+			if err != nil {
+				if tc.network == "tcp6" && (errors.Is(err, syscall.EAFNOSUPPORT) || errors.Is(err, syscall.EADDRNOTAVAIL) || errors.Is(err, syscall.EPROTONOSUPPORT)) {
+					t.Skipf("no loopback IPv6: %v", err)
+				}
+				t.Fatal(err)
+			}
+			defer listener.Close()
+			dir := setup(t)
+			port := listener.Addr().(*net.TCPAddr).Port
+			write(t, dir, "main.go", `package main
+import "syscall"
+func send(done chan int){
+ fd,err:=syscall.Socket(syscall.`+tc.family+`,syscall.SOCK_STREAM,0)
+ if err!=nil{done<-1;return}
+ var a syscall.`+tc.record+`
+ a.Addr=`+tc.addr+`
+ if e:=syscall.Bind(fd,&a);e!=nil{done<-2;return}
+ a.Port=`+strconv.Itoa(port)+`
+ if e:=syscall.Connect(fd,&a);e!=nil{done<-3;return}
+ b:=make([]byte,1)
+ b[0]=42
+ n,e:=syscall.Write(fd,b)
+ if e!=nil || n!=1{done<-4;return}
+ if x:=syscall.Close(fd);x!=nil{done<-5;return}
+ done<-0
+}
+func main(){
+ done:=make(chan int)
+ go send(done)
+ println(<-done)
+}`)
+			for _, flags := range [][]string{nil, {"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+				if out, err := build(t, dir, flags...); err != nil {
+					t.Fatalf("%v: %v %s", flags, err, out)
+				}
+				ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+				defer cancel()
+				deadline, _ := ctx.Deadline()
+				if err := listener.SetDeadline(deadline); err != nil {
+					t.Fatal(err)
+				}
+				if out, err := testenv.CommandContext(t, ctx, filepath.Join(dir, "app")).CombinedOutput(); err != nil || string(out) != "0\n" {
+					t.Fatalf("%v: %v %q", flags, err, out)
+				}
+				conn, err := listener.AcceptTCP()
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer conn.Close()
+				if err := conn.SetReadDeadline(deadline); err != nil {
+					t.Fatal(err)
+				}
+				data, err := io.ReadAll(conn)
+				if err != nil || !bytes.Equal(data, []byte{42}) {
+					t.Fatalf("%v: %v %q", flags, err, data)
+				}
 			}
 		})
 	}

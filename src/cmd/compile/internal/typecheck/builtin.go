@@ -530,6 +530,10 @@ var ownershipDecls = [...]builtinDecl{
 	{"ownershipSetsockoptIntFD", funcTag, 100},
 	{"ownershipSelectFD", funcTag, 101},
 	{"ownershipSetsockoptTimevalFD", funcTag, 102},
+	{"ownershipBindInet4FD", funcTag, 93},
+	{"ownershipConnectInet4FD", funcTag, 93},
+	{"ownershipBindInet6FD", funcTag, 93},
+	{"ownershipConnectInet6FD", funcTag, 93},
 }
 
 func ownershipTypes() []*types.Type {

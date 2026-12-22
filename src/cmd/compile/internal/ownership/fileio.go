@@ -250,6 +250,13 @@ func validDescriptorSignature(op *objabi.OwnershipFD, sig *types.Type) bool {
 	for i, p := range sig.Params() {
 		want := integer
 		switch op.Name {
+		case "bindInet4", "connectInet4", "bindInet6", "connectInet6":
+			if i == 1 {
+				if !socketAddress(p.Type, op.Name == "bindInet6" || op.Name == "connectInet6") {
+					return false
+				}
+				continue
+			}
 		case "Openat":
 			if i == 1 {
 				want = types.Types[types.TSTRING]
@@ -343,6 +350,32 @@ func descriptorRecord(t *types.Type, mask bool) bool {
 		s.Field(0).Sym.Name == "Sec" && s.Field(1).Sym.Name == "Usec" && s.Field(0).Type == word && s.Field(1).Type == word
 }
 
+// The kernel reads the complete record, including padding. Match the
+// target declarations before passing a pointer to a fixed-size leaf.
+func socketAddress(t *types.Type, ipv6 bool) bool {
+	if !t.IsPtr() || t.Sym() != nil {
+		return false
+	}
+	s := t.Elem()
+	if !s.IsStruct() || s.Sym() == nil || s.Sym().Pkg != types.LocalPkg || s.HasPointers() {
+		return false
+	}
+	field := func(i int, name string, want *types.Type) bool {
+		f := s.Field(i)
+		return f.Sym != nil && f.Sym.Name == name && types.IdenticalStrict(f.Type, want)
+	}
+	if s.NumFields() < 2 || !field(0, "Family", types.Types[types.TUINT16]) || !field(1, "Port", types.Types[types.TUINT16]) {
+		return false
+	}
+	octet := types.Types[types.TUINT8]
+	if ipv6 {
+		return s.Sym().Name == "RawSockaddrInet6" && s.Size() == 28 && s.NumFields() == 5 &&
+			field(2, "Flowinfo", types.Types[types.TUINT32]) && field(3, "Addr", types.NewArray(octet, 16)) && field(4, "Scope_id", types.Types[types.TUINT32])
+	}
+	return s.Sym().Name == "RawSockaddrInet4" && s.Size() == 16 && s.NumFields() == 4 &&
+		field(2, "Addr", types.NewArray(octet, 4)) && field(3, "Zero", types.NewArray(octet, 8))
+}
+
 // File descriptor numbers alone never establish the length of a mask.
 // Arbitrary socket options can interpret a value as a record with
 // embedded addresses, so require the Linux/amd64 timeout ABI.
@@ -396,21 +429,23 @@ func installFileOperation(fn *ir.Func, target string, e *effects, table string) 
 	for _, p := range fn.Type().Params() {
 		args = append(args, p.Nname.(*ir.Name))
 	}
+	// Specialize each *any to the checked target layout. Escape
+	// analysis uses the same borrow contract for the runtime call.
 	var subst []*types.Type
-	// Each *any in the private runtime signature is specialized to
-	// the checked target layout. The selector updates every supplied
-	// record. Socket configuration only reads the timeout.
+	op := objabi.OwnershipFDWrapper(target)
 	for _, a := range args {
 		if a.Type().IsPtr() {
 			subst = append(subst, a.Type().Elem())
-			if fn.Sym().Name != "SetsockoptTimeval" {
-				e.pass(a.(*ir.Name), nil)
-			}
+		} else if !a.Type().IsSlice() {
+			continue
 		}
-	}
-	switch fn.Sym().Name {
-	case "Read", "Pread":
-		e.pass(args[1].(*ir.Name), nil)
+		if op == nil || op.Borrow == objabi.FDNoBorrow {
+			reject(fn, "missing descriptor borrow contract")
+			return
+		}
+		if op.Borrow == objabi.FDWritable {
+			e.pass(a.(*ir.Name), nil)
+		}
 	}
 	ir.WithFunc(fn, func() {
 		fn.Pragma = ir.Nosplit | ir.Noinline

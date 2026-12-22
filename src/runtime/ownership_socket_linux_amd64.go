@@ -159,3 +159,51 @@ func ownershipSetsockoptTimevalFD(fd, level, opt int, tv unsafe.Pointer, table s
 	_, text, tag := ownershipFileResult(n, 0, table)
 	return text, tag
 }
+
+//go:noescape
+func ownershipSysBindInet4(fd int, addr unsafe.Pointer) int
+
+//go:nosplit
+func ownershipBindInet4FD(fd int, addr unsafe.Pointer, table string) (string, string) {
+	ownershipWaitFile()
+	n := ownershipSysBindInet4(fd, addr)
+	ownershipEndFile()
+	_, text, tag := ownershipFileResult(n, 0, table)
+	return text, tag
+}
+
+//go:noescape
+func ownershipSysConnectInet4(fd int, addr unsafe.Pointer) int
+
+//go:nosplit
+func ownershipConnectInet4FD(fd int, addr unsafe.Pointer, table string) (string, string) {
+	ownershipWaitFile()
+	n := ownershipSysConnectInet4(fd, addr)
+	ownershipEndFile()
+	_, text, tag := ownershipFileResult(n, 0, table)
+	return text, tag
+}
+
+//go:noescape
+func ownershipSysBindInet6(fd int, addr unsafe.Pointer) int
+
+//go:nosplit
+func ownershipBindInet6FD(fd int, addr unsafe.Pointer, table string) (string, string) {
+	ownershipWaitFile()
+	n := ownershipSysBindInet6(fd, addr)
+	ownershipEndFile()
+	_, text, tag := ownershipFileResult(n, 0, table)
+	return text, tag
+}
+
+//go:noescape
+func ownershipSysConnectInet6(fd int, addr unsafe.Pointer) int
+
+//go:nosplit
+func ownershipConnectInet6FD(fd int, addr unsafe.Pointer, table string) (string, string) {
+	ownershipWaitFile()
+	n := ownershipSysConnectInet6(fd, addr)
+	ownershipEndFile()
+	_, text, tag := ownershipFileResult(n, 0, table)
+	return text, tag
+}

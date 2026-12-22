@@ -145,3 +145,71 @@ func (e Errno) Temporary() bool {
 func (e Errno) Timeout() bool {
 	return e == EAGAIN || e == EWOULDBLOCK || e == ETIMEDOUT
 }
+
+// Sockaddr is a socket address. Each implementation constructs its
+// kernel record and lends it directly to the descriptor operation.
+// No untyped address crosses the interface boundary.
+type Sockaddr interface {
+	sockaddr(fd int, connect bool) error
+}
+
+// Bind assigns the local socket address.
+func Bind(fd int, sa Sockaddr) error { return sa.sockaddr(fd, false) }
+
+// Connect initiates a connection to the peer.
+func Connect(fd int, sa Sockaddr) error { return sa.sockaddr(fd, true) }
+
+// SockaddrInet4 is an IPv4 socket address.
+type SockaddrInet4 struct {
+	Port int
+	Addr [4]byte
+	raw  RawSockaddrInet4
+}
+
+// SockaddrInet6 is an IPv6 socket address.
+type SockaddrInet6 struct {
+	Port   int
+	ZoneId uint32
+	Addr   [16]byte
+	raw    RawSockaddrInet6
+}
+
+func (sa *SockaddrInet4) sockaddr(fd int, connect bool) error {
+	if sa.Port < 0 || sa.Port > 65535 {
+		return EINVAL
+	}
+	sa.raw.Family = AF_INET
+	sa.raw.Port = uint16(sa.Port<<8 | sa.Port>>8)
+	sa.raw.Addr = sa.Addr
+
+	if connect {
+		return connectInet4(fd, &sa.raw)
+	}
+	return bindInet4(fd, &sa.raw)
+}
+
+//go:noescape
+func bindInet4(fd int, addr *RawSockaddrInet4) error
+
+//go:noescape
+func connectInet4(fd int, addr *RawSockaddrInet4) error
+
+func (sa *SockaddrInet6) sockaddr(fd int, connect bool) error {
+	if sa.Port < 0 || sa.Port > 65535 {
+		return EINVAL
+	}
+	sa.raw.Family = AF_INET6
+	sa.raw.Port = uint16(sa.Port<<8 | sa.Port>>8)
+	sa.raw.Addr = sa.Addr
+	sa.raw.Scope_id = sa.ZoneId
+	if connect {
+		return connectInet6(fd, &sa.raw)
+	}
+	return bindInet6(fd, &sa.raw)
+}
+
+//go:noescape
+func bindInet6(fd int, addr *RawSockaddrInet6) error
+
+//go:noescape
+func connectInet6(fd int, addr *RawSockaddrInet6) error

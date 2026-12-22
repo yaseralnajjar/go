@@ -330,3 +330,41 @@ func main(){r:=Source(1);p:=make([]byte,131073);q:=make([]byte,3);`+tc.body+`}`)
 		})
 	}
 }
+
+// Two packages can seal identically spelled interfaces independently.
+// The method selected by the importing template retains its package
+// identity, including the writes made through a pointer receiver.
+func TestSealedInterfaceTemplates(t *testing.T) {
+	dir := setup(t)
+	for _, name := range []string{"first", "second"} {
+		value := "1"
+		if name == "second" {
+			value = "2"
+		}
+		write(t, dir, name+"/api.go", "package "+name+`
+type Counter struct{N int}
+type Stepper interface{step()}
+func (c *Counter) step(){c.N+=`+value+`}
+func Step(s Stepper){s.step()}
+`)
+	}
+	write(t, dir, "main.go", `package main
+import("example.org/check/first";"example.org/check/second")
+func main(){
+ var a first.Counter
+ var b second.Counter
+ first.Step(&a)
+ second.Step(&b)
+ println(a.N,b.N)
+}`)
+	checkProfiles(t, dir, "1 2\n")
+	write(t, dir, "main.go", `package main
+import "example.org/check/first"
+func main(){
+ c:=new(first.Counter)
+ alias:=&c.N
+ first.Step(c)
+ println(*alias)
+}`)
+	rejectProfiles(t, dir)
+}

@@ -9,6 +9,7 @@ import (
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/types"
+	"cmd/internal/objabi"
 	"cmd/internal/src"
 	"strings"
 )
@@ -400,26 +401,24 @@ func (e *escape) tagHole(ks []hole, fn *ir.Name, param *types.Field) hole {
 		return e.addr(param.Nname.(*ir.Name))
 	}
 
-	// A parked goroutine retains its frame. The runtime can update
-	// a futex word, file status, slice storage record or cancellation
-	// result only during the call. A receiver or caller may retain the slice,
-	// but never the address of its allocation record.
-	if base.Flag.Ownership && fn.Sym().Pkg == ir.Pkgs.Runtime && param.Type.IsPtr() {
-		switch fn.Sym().Name {
-		case "ownershipSetsockoptTimevalFD":
-			return e.discardHole()
-		case "ownershipFstatFD", "ownershipSelectFD", "ownershipMutexLock", "ownershipMutexUnlock", "ownershipMoveSlice", "ownershipReturnSlice", "ownershipSendSlice", "ownershipReceiveSlice", "ownershipOfferSlice":
-			return e.mutatorHole()
+	// A parked goroutine retains its frame through a synchronous
+	// operation. Only the checked descriptor wrappers can pass their
+	// caller's storage directly to the kernel.
+	if base.Flag.Ownership && fn.Sym().Pkg == ir.Pkgs.Runtime && (param.Type.IsPtr() || param.Type.IsSlice()) {
+		if fd := objabi.OwnershipFDWrapper(fn.Sym().Name); fd != nil {
+			switch fd.Borrow {
+			case objabi.FDReadOnly:
+				return e.discardHole()
+			case objabi.FDWritable:
+				return e.mutatorHole()
+			}
 		}
-	}
-
-	// The kernel borrows the buffer for exactly one system call.
-	if base.Flag.Ownership && fn.Sym().Pkg == ir.Pkgs.Runtime && param.Type.IsSlice() {
-		switch fn.Sym().Name {
-		case "ownershipReadFD", "ownershipPreadFD":
-			return e.mutatorHole()
-		case "ownershipWriteFD", "ownershipPwriteFD":
-			return e.discardHole()
+		// These operations mutate a record but never retain its address.
+		if param.Type.IsPtr() {
+			switch fn.Sym().Name {
+			case "ownershipMutexLock", "ownershipMutexUnlock", "ownershipMoveSlice", "ownershipReturnSlice", "ownershipSendSlice", "ownershipReceiveSlice", "ownershipOfferSlice":
+				return e.mutatorHole()
+			}
 		}
 	}
 	if base.Flag.Ownership && param.Type.IsSlice() && ir.IsOwnershipSliceMutator(fn.Sym()) {

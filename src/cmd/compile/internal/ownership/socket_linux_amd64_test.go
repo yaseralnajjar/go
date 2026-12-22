@@ -101,6 +101,9 @@ func TestSocketContract(t *testing.T) {
 		{"mask size", "syscall", "ztypes_linux_amd64.go", "Bits [16]int64", "Bits [15]int64", "invalid file buffer or result type for syscall.Select"},
 		{"timeout layout", "syscall", "ztypes_linux_amd64.go", "Sec  int64\n\tUsec int64", "Sec  int64\n\tUsec uint64", "invalid file buffer or result type"},
 		{"timeout address", "runtime", "ownership_socket_linux_amd64.s", "MOVQ SI, R8 // select timeout", "MOVQ DI, R8", "runtime.ownershipSysSelect"},
+		{"short address", "runtime", "ownership_socket_linux_amd64.s", "$16, DX // sizeof(sockaddr_in4)\n\tMOVL $49", "$8, DX\n\tMOVL $49", "runtime.ownershipSysBindInet4"},
+		{"long address", "runtime", "ownership_socket_linux_amd64.s", "$28, DX // sizeof(sockaddr_in6)\n\tMOVL $42", "$32, DX\n\tMOVL $42", "runtime.ownershipSysConnectInet6"},
+		{"address layout", "syscall", "ztypes_linux_amd64.go", "Zero   [8]uint8", "Zero   [7]uint8", "invalid file buffer or result type"},
 		{"timeout size", "runtime", "ownership_socket_linux_amd64.s", "$16, R8 // sizeof(timeval)", "$32, R8", "runtime.ownershipSysSetsockoptTimeval"},
 		{"pair", "syscall", "ownership_linux_amd64.go", "([2]int, error)", "([2]uint, error)", "invalid file buffer or result type"},
 		{"option", "syscall", "ownership_linux_amd64.go", "func GetsockoptInt(fd, level, opt int)", "func GetsockoptInt(fd, level, opt uint)", "invalid file operation declaration"},
@@ -116,6 +119,10 @@ func TestSocketContract(t *testing.T) {
 			write(t, dir, "main.go", `package main
 import "syscall"
 func main(){
+ var a syscall.SockaddrInet4
+ var b syscall.SockaddrInet6
+ syscall.Bind(-1,&a)
+ syscall.Connect(-1,&b)
  var tv syscall.Timeval
  var r syscall.FdSet
  syscall.Select(1,&r,nil,nil,&tv)
@@ -263,4 +270,28 @@ func main(){check(1)}
 			}
 		})
 	}
+}
+
+// Invalid ports fail during address conversion before the kernel
+// checks the descriptor. Include both endpoints of the valid interval.
+func TestSocketAddress(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "syscall"
+func main(){
+ var a syscall.SockaddrInet4
+ a.Addr=[4]byte{127,0,0,1}
+ a.Port=0
+ if e:=syscall.Bind(-1,&a);e!=syscall.EBADF{return}
+ a.Port=-1
+ if e:=syscall.Connect(-1,&a);e!=syscall.EINVAL{return}
+ var b syscall.SockaddrInet6
+ b.Port=65535
+ if e:=syscall.Connect(-1,&b);e!=syscall.EBADF{return}
+ b.Port=65536
+ if e:=syscall.Bind(-1,&b);e!=syscall.EINVAL{return}
+ println("ok")
+}
+`)
+	checkProfiles(t, dir, "ok\n")
 }

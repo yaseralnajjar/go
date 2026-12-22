@@ -120,3 +120,7 @@ func ownershipSetsockoptIntFD(fd, level, opt, value int, errors string) (string,
 
 func ownershipSelectFD(nfd int, r, w, e, timeout *any, errors string) (int, string, string)
 func ownershipSetsockoptTimevalFD(fd, level, opt int, tv *any, errors string) (string, string)
+func ownershipBindInet4FD(fd int, addr *any, errors string) (string, string)
+func ownershipConnectInet4FD(fd int, addr *any, errors string) (string, string)
+func ownershipBindInet6FD(fd int, addr *any, errors string) (string, string)
+func ownershipConnectInet6FD(fd int, addr *any, errors string) (string, string)
