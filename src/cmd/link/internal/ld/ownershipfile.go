@@ -5,8 +5,11 @@
 package ld
 
 import (
+	"cmd/internal/objabi"
 	"cmd/link/internal/loader"
 	"cmd/link/internal/sym"
+	"encoding/binary"
+	"strings"
 )
 
 // A direct-entry program can link the dormant scheduler branch in
@@ -90,18 +93,34 @@ func (p ownershipPaths) finish() {
 	}
 }
 
+// Recognize only exact wrappers for declared operations. The path
+// audit below checks who can call each one.
+func ownershipFileWrapper(name string) bool {
+	op, ok := strings.CutPrefix(name, "runtime.ownership")
+	if !ok {
+		return false
+	}
+	op, ok = strings.CutSuffix(op, "FD")
+	if !ok {
+		return false
+	}
+	for _, fd := range objabi.OwnershipFDs {
+		if fd.Op == op {
+			return true
+		}
+	}
+	return false
+}
+
 // Check the exact sequence of file runtime calls in each reachable
 // wrapper. The raw operations must follow the wait and pass through the
 // result check. Main and workers share these same checked wrappers.
 func (ctxt *Link) ownershipFilePaths() ownershipPaths {
 	p := ctxt.ownershipPaths("file")
-	for _, op := range []string{"Read", "Write", "Pread", "Pwrite", "Open", "Close", "Fstat"} {
+	for _, fd := range objabi.OwnershipFDs {
+		op := fd.Op
 		wrapper := "runtime.ownership" + op + "FD"
-		name := op
-		if op == "Open" {
-			name = "Openat"
-		}
-		p.add("syscall."+name, wrapper)
+		p.add("syscall."+fd.Name, wrapper)
 		if op == "Open" {
 			p.share(wrapper, "runtime.ownershipAlloc", "runtime.memmove")
 		}
@@ -145,4 +164,69 @@ func (f ownershipPaths) consume(from, to loader.Sym) bool {
 	}
 	f.calls[from] = want[1:]
 	return true
+}
+
+// ownershipFileLeafAMD64 verifies the entire Linux kernel entry. A
+// relocation-free leaf alone does not establish the size or direction
+// of a kernel write. In particular, moving a slice capacity in place
+// of its length or passing a pointer as a size would invalidate the
+// lifetime proof in the caller. Use target encodings even on other hosts.
+func ownershipFileLeafAMD64(op string, code []byte) bool {
+	const (
+		one        = "\x48\x89\xc7"                         // MOVQ AX, DI
+		two        = one + "\x48\x89\xde"                   // MOVQ BX, SI
+		three      = two + "\x48\x89\xca"                   // MOVQ CX, DX
+		four       = "\x49\x89\xfa" + three                 // MOVQ DI, R10 before overwriting DI
+		buffer     = three + "\x48\x85\xd2\x48\x0f\x44\xf4" // TESTQ DX, DX; CMOVQEQ SP, SI
+		positioned = "\x49\x89\xf2" + buffer                // MOVQ SI, R10
+	)
+	var args string
+	var number uint32
+	switch op {
+	case "Read":
+		args = buffer
+	case "Write":
+		args, number = buffer, 1
+	case "Close":
+		args, number = one, 3
+	case "Fstat":
+		args, number = two, 5
+	case "Pread":
+		args, number = positioned, 17
+	case "Pwrite":
+		args, number = positioned, 18
+	case "Dup":
+		args, number = one, 32
+	case "Dup2":
+		args, number = two, 33
+	case "Socket":
+		args, number = three, 41
+	case "Shutdown":
+		args, number = two, 48
+	case "Listen":
+		args, number = two, 50
+	case "Socketpair":
+		args, number = four, 53
+	case "SetsockoptInt":
+		args, number = "\x41\xb8\x04\x00\x00\x00"+four, 54 // MOVL $4, R8
+	case "GetsockoptInt":
+		args, number = "\x49\x89\xf0"+four, 55 // MOVQ SI, R8
+	case "Open":
+		args, number = "\x41\x89\xfa"+three, 257 // MOVL DI, R10
+	case "Dup3":
+		args, number = three, 292
+	default:
+		return false
+	}
+	if len(code) < len(args) || string(code[:len(args)]) != args {
+		return false
+	}
+	code = code[len(args):]
+	const exit = "\x0f\x05\xc3" // SYSCALL; RET
+	if number == 0 {
+		return string(code) == "\x31\xc0"+exit // XORL AX, AX
+	}
+	// MOVL $number, AX
+	return len(code) == 5+len(exit) && code[0] == 0xb8 &&
+		binary.LittleEndian.Uint32(code[1:]) == number && string(code[5:]) == exit
 }

@@ -1,0 +1,123 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+//go:build goownership
+
+package runtime
+
+// Descriptor operations follow the same suspension protocol as Read
+// and Write. The kernel only sees scalar arguments and fixed-size
+// buffers on this goroutine's stack, never a pointer into user storage.
+func ownershipSysDup(oldfd int) int
+func ownershipSysDup2(oldfd, newfd int) int
+func ownershipSysDup3(oldfd, newfd, flags int) int
+func ownershipSysSocket(domain, typ, proto int) int
+func ownershipSysListen(fd, backlog int) int
+func ownershipSysShutdown(fd, how int) int
+
+//go:noescape
+func ownershipSysSocketpair(domain, typ, proto int, pair *[2]int32) int
+
+//go:noescape
+func ownershipSysGetsockoptInt(fd, level, opt int, value *int32, size *uint32) int
+
+//go:noescape
+func ownershipSysSetsockoptInt(fd, level, opt int, value *int32) int
+
+const ownershipMaxFD = 1<<31 - 1 // Linux file descriptors are signed ints.
+
+//go:nosplit
+func ownershipDupFD(oldfd int, table string) (int, string, string) {
+	ownershipWaitFile()
+	n := ownershipSysDup(oldfd)
+	ownershipEndFile()
+	return ownershipFileResult(n, ownershipMaxFD, table)
+}
+
+// The kernel returns the new descriptor on success. The Go functions
+// expose only the error, including when oldfd and newfd coincide.
+//
+//go:nosplit
+func ownershipDup2FD(oldfd, newfd int, table string) (string, string) {
+	ownershipWaitFile()
+	n := ownershipSysDup2(oldfd, newfd)
+	ownershipEndFile()
+	_, text, tag := ownershipFileResult(n, ownershipMaxFD, table)
+	return text, tag
+}
+
+//go:nosplit
+func ownershipDup3FD(oldfd, newfd, flags int, table string) (string, string) {
+	ownershipWaitFile()
+	n := ownershipSysDup3(oldfd, newfd, flags)
+	ownershipEndFile()
+	_, text, tag := ownershipFileResult(n, ownershipMaxFD, table)
+	return text, tag
+}
+
+//go:nosplit
+func ownershipSocketFD(domain, typ, proto int, table string) (int, string, string) {
+	ownershipWaitFile()
+	n := ownershipSysSocket(domain, typ, proto)
+	ownershipEndFile()
+	return ownershipFileResult(n, ownershipMaxFD, table)
+}
+
+// Only publish a pair on success. The syscall writes two 32-bit
+// descriptors even on a target with a 64-bit Go int.
+//
+//go:nosplit
+func ownershipSocketpairFD(domain, typ, proto int, table string) ([2]int, string, string) {
+	var pair [2]int32
+	ownershipWaitFile()
+	n := ownershipSysSocketpair(domain, typ, proto, &pair)
+	ownershipEndFile()
+	_, text, tag := ownershipFileResult(n, 0, table)
+	if n != 0 {
+		return [2]int{}, text, tag
+	}
+	return [2]int{int(pair[0]), int(pair[1])}, text, tag
+}
+
+//go:nosplit
+func ownershipListenFD(fd, backlog int, table string) (string, string) {
+	ownershipWaitFile()
+	n := ownershipSysListen(fd, backlog)
+	ownershipEndFile()
+	_, text, tag := ownershipFileResult(n, 0, table)
+	return text, tag
+}
+
+//go:nosplit
+func ownershipShutdownFD(fd, how int, table string) (string, string) {
+	ownershipWaitFile()
+	n := ownershipSysShutdown(fd, how)
+	ownershipEndFile()
+	_, text, tag := ownershipFileResult(n, 0, table)
+	return text, tag
+}
+
+// Like syscall.GetsockoptInt, supply a zeroed int32 and the exact
+// length of its storage. Some options initialize fewer than four bytes.
+//
+//go:nosplit
+func ownershipGetsockoptIntFD(fd, level, opt int, table string) (int, string, string) {
+	var value int32
+	size := uint32(4)
+	ownershipWaitFile()
+	n := ownershipSysGetsockoptInt(fd, level, opt, &value, &size)
+	ownershipEndFile()
+	_, text, tag := ownershipFileResult(n, 0, table)
+	return int(value), text, tag
+}
+
+//go:nosplit
+func ownershipSetsockoptIntFD(fd, level, opt, value int, table string) (string, string) {
+	v := int32(value)
+	ownershipWaitFile()
+	n := ownershipSysSetsockoptInt(fd, level, opt, &v)
+	ownershipEndFile()
+	_, text, tag := ownershipFileResult(n, 0, table)
+	return text, tag
+}

@@ -519,10 +519,19 @@ var ownershipDecls = [...]builtinDecl{
 	{"ownershipOfferSlice", funcTag, 89},
 	{"ownershipRunesString", funcTag, 92},
 	{"ownershipFstatFD", funcTag, 93},
+	{"ownershipDupFD", funcTag, 94},
+	{"ownershipDup2FD", funcTag, 95},
+	{"ownershipDup3FD", funcTag, 96},
+	{"ownershipSocketFD", funcTag, 97},
+	{"ownershipSocketpairFD", funcTag, 99},
+	{"ownershipListenFD", funcTag, 95},
+	{"ownershipShutdownFD", funcTag, 95},
+	{"ownershipGetsockoptIntFD", funcTag, 97},
+	{"ownershipSetsockoptIntFD", funcTag, 100},
 }
 
 func ownershipTypes() []*types.Type {
-	var typs [94]*types.Type
+	var typs [101]*types.Type
 	typs[0] = types.Types[types.TUINTPTR]
 	typs[1] = types.Types[types.TANY]
 	typs[2] = types.NewPtr(typs[1])
@@ -617,6 +626,13 @@ func ownershipTypes() []*types.Type {
 	typs[91] = types.NewSlice(typs[90])
 	typs[92] = newSig(params(typs[91]), params(typs[9]))
 	typs[93] = newSig(params(typs[36], typs[2], typs[9]), params(typs[9], typs[9]))
+	typs[94] = newSig(params(typs[36], typs[9]), params(typs[36], typs[9], typs[9]))
+	typs[95] = newSig(params(typs[36], typs[36], typs[9]), params(typs[9], typs[9]))
+	typs[96] = newSig(params(typs[36], typs[36], typs[36], typs[9]), params(typs[9], typs[9]))
+	typs[97] = newSig(params(typs[36], typs[36], typs[36], typs[9]), params(typs[36], typs[9], typs[9]))
+	typs[98] = types.NewArray(typs[36], 2)
+	typs[99] = newSig(params(typs[36], typs[36], typs[36], typs[9]), params(typs[98], typs[9], typs[9]))
+	typs[100] = newSig(params(typs[36], typs[36], typs[36], typs[36], typs[9]), params(typs[9], typs[9]))
 	return typs[:]
 }
 

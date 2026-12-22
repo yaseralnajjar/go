@@ -1,0 +1,129 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package ownership_test
+
+import (
+	"strings"
+	"testing"
+)
+
+// The worker borrows a live buffer across a blocking read and transfers
+// the view to main after EOF. The writer uses a duplicate of the socket
+// and closes the original before sending. No host listener is needed.
+func TestSocketRelay(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "relay/read.go", `package relay
+import "syscall"
+func Read(fd int,p []byte)(int,error){return syscall.Read(fd,p)}
+`)
+	write(t, dir, "main.go", `package main
+import("syscall";"example.org/check/relay";"time")
+func recv(fd int, c chan []byte) {
+ p:=make([]byte,4101)
+ n,e:=relay.Read(fd,p)
+ if e!=nil||n!=1 {syscall.Close(fd); c<-p[:0];return}
+ k,x:=relay.Read(fd,p[1:])
+ if k!=0||x!=nil {syscall.Close(fd); c<-p[:0];return}
+ syscall.Close(fd)
+ c<-p[:n]
+}
+func main(){
+ pair,e:=syscall.Socketpair(syscall.AF_UNIX,syscall.SOCK_STREAM|syscall.SOCK_CLOEXEC,0)
+ if e!=nil {return}
+ fd,r:=syscall.Dup(pair[0])
+ if r!=nil{return}
+ a:=syscall.Dup2(fd,pair[0])
+ if a!=nil{return}
+ b:=syscall.Dup3(fd,pair[0],syscall.O_CLOEXEC)
+ if b!=nil{return}
+ syscall.Close(pair[0])
+ c:=make(chan []byte)
+ go recv(pair[1],c)
+ time.Sleep(time.Millisecond)
+ n,w:=syscall.Write(fd,[]byte{42})
+ if w!=nil||n!=1 {return}
+ x:=syscall.Shutdown(fd,syscall.SHUT_WR)
+ if x!=nil{return}
+ syscall.Close(fd)
+ data:=<-c
+ if len(data)==1&&data[0]==42 {println("ok")}
+}`)
+	checkProjection(t, dir, 4101, 1)
+}
+
+func TestSocketControls(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "syscall"
+func main(){
+ fd,e:=syscall.Socket(syscall.AF_UNIX,syscall.SOCK_STREAM,0)
+ if e!=nil{return}
+ s:=syscall.SetsockoptInt(fd,syscall.SOL_SOCKET,syscall.SO_KEEPALIVE,1)
+ n,g:=syscall.GetsockoptInt(fd,syscall.SOL_SOCKET,syscall.SO_KEEPALIVE)
+ typ,t:=syscall.GetsockoptInt(fd,syscall.SOL_SOCKET,syscall.SO_TYPE)
+ println(s==nil,n,g==nil,typ==syscall.SOCK_STREAM,t==nil)
+ x:=syscall.Dup2(fd,fd)
+ y:=syscall.Dup3(fd,fd,0)
+ println(x==nil,y==syscall.EINVAL)
+ syscall.Close(fd)
+ bad,a:=syscall.Socketpair(-1,syscall.SOCK_STREAM,0)
+ d,b:=syscall.Socket(-1,syscall.SOCK_STREAM,0)
+ println(bad[0],bad[1],a==syscall.EAFNOSUPPORT,d,b!=nil)
+ l:=syscall.Listen(-1,1)
+ h:=syscall.Shutdown(-1,syscall.SHUT_WR)
+ v,k:=syscall.GetsockoptInt(-1,syscall.SOL_SOCKET,syscall.SO_TYPE)
+ z:=syscall.SetsockoptInt(-1,syscall.SOL_SOCKET,syscall.SO_KEEPALIVE,1)
+ println(l==syscall.EBADF,h==syscall.EBADF,v,k==syscall.EBADF,z==syscall.EBADF)
+}`)
+	checkProfiles(t, dir, "true 1 true true true\ntrue true\n0 0 true -1 true\ntrue true 0 true true\n")
+}
+
+func TestSocketErrorIdentity(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "syscall"
+func main(){
+ fd,e:=syscall.Socket(syscall.AF_INET6,syscall.SOCK_STREAM,0)
+ if e!=nil{println(fd,e==syscall.EAFNOSUPPORT,e.Error())}
+}`)
+	overlay := packageSourceOverlay(t, "syscall", "ownership_linux_amd64.go", [2]string{"var SocketDisableIPv6 bool", "var SocketDisableIPv6 = true"})
+	for _, flag := range []string{"-gcflags=all=", "-gcflags=all=-N -l"} {
+		if out := descriptorProgram(t, dir, "-ownership", flag, overlay); string(out) != "-1 true address family not supported by protocol\n" {
+			t.Fatalf("disabled IPv6 returned %q", out)
+		}
+	}
+}
+
+func TestSocketContract(t *testing.T) {
+	for _, tc := range []struct{ name, pkg, file, from, to, want string }{
+		{"pair", "syscall", "ownership_linux_amd64.go", "([2]int, error)", "([2]uint, error)", "invalid file buffer or result type"},
+		{"option", "syscall", "ownership_linux_amd64.go", "func GetsockoptInt(fd, level, opt int)", "func GetsockoptInt(fd, level, opt uint)", "invalid file operation declaration"},
+		{"wrong call", "runtime", "ownership_socket_linux_amd64.go", "n := ownershipSysShutdown(fd, how)", "n := ownershipSysListen(fd, how)", "unexpected file operation runtime.ownershipSysListen"},
+		{"missing resume", "runtime", "ownership_socket_linux_amd64.go", "ownershipSysListen(fd, backlog)\n\townershipEndFile()", "ownershipSysListen(fd, backlog)", "unexpected file operation runtime.ownershipFileResult"},
+		{"number", "runtime", "ownership_socket_linux_amd64.s", "$48, AX // shutdown", "$50, AX // shutdown", "runtime.ownershipSysShutdown"},
+		{"size", "runtime", "ownership_socket_linux_amd64.s", "$4, R8", "$8, R8", "runtime.ownershipSysSetsockoptInt"},
+		{"pointer", "runtime", "ownership_socket_linux_amd64.s", "MOVQ SI, R8", "MOVQ DI, R8", "runtime.ownershipSysGetsockoptInt"},
+		{"capacity", "runtime", "ownership_file_linux_amd64.s", "MOVQ CX, DX\n\tTESTQ DX, DX\n\tCMOVQEQ SP, SI\n\tXORL AX, AX", "MOVQ DI, DX\n\tTESTQ DX, DX\n\tCMOVQEQ SP, SI\n\tXORL AX, AX", "runtime.ownershipSysRead"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+import "syscall"
+func main(){
+ syscall.Socketpair(1,1,0)
+ syscall.Listen(0,1)
+ syscall.Shutdown(0,1)
+ syscall.GetsockoptInt(0,1,2)
+ syscall.SetsockoptInt(0,1,2,1)
+ p:=make([]byte,1)
+ syscall.Read(0,p)
+}`)
+			overlay := packageSourceOverlay(t, tc.pkg, tc.file, [2]string{tc.from, tc.to})
+			if out, err := build(t, dir, "-ownership", overlay); err == nil || !strings.Contains(out, "ownership:") || !strings.Contains(out, tc.want) {
+				t.Fatalf("want %q: %v %s", tc.want, err, out)
+			}
+		})
+	}
+}

@@ -15,6 +15,7 @@ import (
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/types"
+	"cmd/internal/objabi"
 )
 
 // Linux reserves -1 through -4095 for errors. Keep the message and
@@ -27,17 +28,19 @@ func errnoTag(n int) string {
 	return string(binary.LittleEndian.AppendUint16(nil, uint16(n)))
 }
 
+func appendErrno(dst []byte, names map[int]string, n int) []byte {
+	if text := names[n]; text != "" {
+		return append(dst, text...)
+	}
+	return strconv.AppendInt(append(dst, "errno "...), int64(n), 10)
+}
+
 func packErrnos(names map[int]string) string {
 	data := make([]byte, 2*(maxErrno+1))
 	for n := 1; n <= maxErrno; n++ {
 		binary.LittleEndian.PutUint16(data[2*(n-1):], uint16(len(data)))
 		data = binary.LittleEndian.AppendUint16(data, uint16(n))
-		if s := names[n]; s != "" {
-			data = append(data, s...)
-		} else {
-			data = append(data, "errno "...)
-			data = strconv.AppendInt(data, int64(n), 10)
-		}
+		data = appendErrno(data, names, n)
 		if len(data) > math.MaxUint16 {
 			return ""
 		}
@@ -119,17 +122,24 @@ func takeErrnos(pkg *ir.Package) string {
 		}
 	}
 	pkg.Externs = slices.DeleteFunc(pkg.Externs, func(x *ir.Name) bool { return tables[x] != nil })
+	pkg.OwnershipErrnos = names
 	return packErrnos(names)
 }
 
 // DescriptorOperation reports whether the checked syscall package
 // reserves name for a synchronous descriptor operation.
 func DescriptorOperation(name string) bool {
-	switch name {
-	case "Read", "Write", "Pread", "Pwrite", "Openat", "Close", "Fstat":
-		return true
+	return descriptorABI(name) != nil
+}
+
+func descriptorABI(name string) *objabi.OwnershipFD {
+	for i := range objabi.OwnershipFDs {
+		op := &objabi.OwnershipFDs[i]
+		if op.Name == name {
+			return op
+		}
 	}
-	return false
+	return nil
 }
 
 func descriptorOperation(fn *ir.Func) bool {
@@ -181,59 +191,87 @@ func fileOperation(fn *ir.Func, table string) (string, ir.OwnershipSummary) {
 		}
 	}
 
-	op := fn.Sym().Name
-	n, results := sig.NumParams(), 2
-	switch op {
-	case "errnoText":
-		if n != 1 || sig.NumResults() != 1 || sig.Result(0).Type != types.Types[types.TSTRING] {
+	name := fn.Sym().Name
+	if name == "errnoText" {
+		if sig.NumParams() != 1 || sig.NumResults() != 1 || sig.Result(0).Type != types.Types[types.TSTRING] {
 			reject(fn, "invalid system error declaration")
 			return "", fact
 		}
 		return "ownershipErrnoText", fact
-	case "Openat":
-		if n != 4 || sig.Param(1).Type != types.Types[types.TSTRING] ||
-			sig.Param(2).Type != types.Types[types.TINT] || sig.Param(3).Type != types.Types[types.TUINT32] {
-			reject(fn, "invalid file open declaration")
-			return "", fact
-		}
-		op = "Open"
-	case "Fstat":
-		if n != 2 || !statPointer(sig.Param(1).Type) {
-			reject(fn, "invalid file status declaration")
-			return "", fact
-		}
-		results = 1
-	case "Close":
-		if n != 1 {
-			reject(fn, "invalid file close declaration")
-			return "", fact
-		}
-		results = 1
-	case "Read", "Write", "Pread", "Pwrite":
-		valid := n == 2
-		if op == "Pread" || op == "Pwrite" {
-			valid = n == 3 && sig.Param(2).Type == types.Types[types.TINT64]
-		}
-		if !valid || !types.Identical(sig.Param(1).Type, types.NewSlice(types.Types[types.TUINT8])) {
-			reject(fn, "invalid file buffer or result type")
-			return "", fact
-		}
-		fact.ElementsOnly = true
-		fact.CountParam = 2
-	default:
-		reject(fn, "unknown file operation")
+	}
+	op := descriptorABI(name)
+	if op == nil {
+		reject(fn, "unknown descriptor operation")
 		return "", fact
 	}
-	if sig.NumResults() != results || sig.Result(results-1).Type != types.ErrorType ||
-		results == 2 && sig.Result(0).Type != types.Types[types.TINT] {
-		reject(fn, "invalid file buffer or result type")
+	if name == "Fstat" && (sig.NumParams() != 2 || !statPointer(sig.Param(1).Type)) {
+		reject(fn, "invalid file status declaration")
 		return "", fact
+	}
+	if !validDescriptorSignature(op, sig) {
+		reject(fn, "invalid file buffer or result type for syscall."+name)
+		return "", fact
+	}
+	switch name {
+	case "Read", "Write", "Pread", "Pwrite":
+		fact.ElementsOnly = true
+		fact.CountParam = 2
 	}
 	fact.ErrorResult = true
 	// Even a local path conversion failure passes through the
 	// descriptor scheduling boundary before returning to the caller.
 	fact.Schedules = true
-	return "ownership" + op + "FD", fact
+	return "ownership" + op.Op + "FD", fact
+}
+
+// Only the explicitly typed buffer, path and stat arguments can
+// reference memory. All endpoint control arguments are plain integers.
+func validDescriptorSignature(op *objabi.OwnershipFD, sig *types.Type) bool {
+	if sig.NumParams() != op.Params || sig.NumResults() == 0 || sig.Result(sig.NumResults()-1).Type != types.ErrorType {
+		return false
+	}
+	integer := types.Types[types.TINT]
+	switch op.Result {
+	case objabi.FDStatus:
+		if sig.NumResults() != 1 {
+			return false
+		}
+	case objabi.FDInt:
+		if sig.NumResults() != 2 || sig.Result(0).Type != integer {
+			return false
+		}
+	case objabi.FDPair:
+		if sig.NumResults() != 2 || !types.IdenticalStrict(sig.Result(0).Type, types.NewArray(integer, 2)) {
+			return false
+		}
+	default:
+		return false
+	}
+	for i, p := range sig.Params() {
+		want := integer
+		switch op.Name {
+		case "Openat":
+			if i == 1 {
+				want = types.Types[types.TSTRING]
+			} else if i == 3 {
+				want = types.Types[types.TUINT32]
+			}
+		case "Fstat":
+			if i == 1 {
+				continue // checked against the kernel layout above
+			}
+		case "Read", "Write", "Pread", "Pwrite":
+			if i == 1 {
+				want = types.NewSlice(types.Types[types.TUINT8])
+			} else if i == 2 {
+				want = types.Types[types.TINT64]
+			}
+		}
+		if !types.IdenticalStrict(p.Type, want) {
+			return false
+		}
+	}
+	return true
 }
 
 // Linux/amd64 fstat writes 144 bytes, including the reserved suffix.
@@ -297,21 +335,44 @@ func installFileOperation(fn *ir.Func, target string, e *effects, table string) 
 // identity, independently of the error text. Never discard conversion
 // operands or infer identity for an arbitrary integer error type.
 func errnoConstant(v ir.Node) (string, bool) {
+	n, ok := errnoNumber(v)
+	if !ok {
+		return "", false
+	}
+	return errnoTag(n), true
+}
+
+// A boxed constant in syscall must have the same identity and message
+// as an error returned by the kernel. Other packages do not have the
+// verified target table. In particular, never use the host's Errno.
+func staticErrno(v ir.Node) (text, tag string) {
+	pkg := typecheck.Target
+	if pkg == nil || pkg.PackageOwnership == nil || pkg.OwnershipErrnos == nil || v.Op() != ir.OCONVIFACE {
+		return "", ""
+	}
+	n, ok := errnoNumber(v)
+	if !ok {
+		return "", ""
+	}
+	return string(appendErrno(nil, pkg.OwnershipErrnos, n)), errnoTag(n)
+}
+
+func errnoNumber(v ir.Node) (int, bool) {
 	if conv, ok := v.(*ir.ConvExpr); ok && conv.Op() == ir.OCONVIFACE && conv.Type() == types.ErrorType && inertValue(conv, nil) {
 		v = conv.X
 	}
 	if !ir.IsConst(v, constant.Int) || len(v.Init()) != 0 {
-		return "", false
+		return 0, false
 	}
 	sym := v.Type().Sym()
 	if v.Type().Kind() != types.TUINTPTR || sym == nil || sym.Pkg == nil || sym.Pkg.Path != "syscall" || sym.Name != "Errno" {
-		return "", false
+		return 0, false
 	}
 	n, ok := constant.Uint64Val(v.Val())
 	if !ok || n == 0 || n > maxErrno {
-		return "", false
+		return 0, false
 	}
-	return errnoTag(int(n)), true
+	return int(n), true
 }
 
 // Mirror syscall.Errno.Is for the supported linux/amd64 target.

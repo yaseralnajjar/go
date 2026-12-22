@@ -9,6 +9,9 @@ import "cmd/compile/internal/types"
 // PackageOwnership holds the facts shared between the unified reader,
 // ownership checker, and back end. Each pass populates its maps on demand.
 type PackageOwnership struct {
+	// OwnershipErrnos holds the target messages consumed from package syscall.
+	OwnershipErrnos map[int]string
+
 	// OwnershipGuards associates each synchronized package value with its unique mutex.
 	OwnershipGuards map[*Name]*Name
 	// OwnershipSharedArrays distinguishes mutable worker storage from static lookup tables.

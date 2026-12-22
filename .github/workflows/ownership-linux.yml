@@ -68,6 +68,9 @@ jobs:
         shell: bash
         run: |
           test "$(bin/go env GOHOSTARCH)" = arm64
+          bin/go test -v -count=1 -run '^TestOwnershipDescriptorABI$' cmd/link/internal/ld \
+            | tee "$RUNNER_TEMP/ownership-descriptors.log"
+          grep -q '^--- PASS: TestOwnershipDescriptorABI ' "$RUNNER_TEMP/ownership-descriptors.log"
           bin/go test -v -count=1 -run '^(Test(SequenceStoreProof|GuardedIndices|ComputePaths|UninterruptedLoop|ReleaseVerification|FrameViewAudit|ResultLengthAudit|ResultCapacityAudit|SliceResultsSummary|NodeWalkFlow|FunctionFlowModel|RecordJoinPaths|ChannelJoinAudit|TaskTreeAudit|LedgerReject|ChannelMoveReject)|Fuzz(WriterOrigins|SequenceLaunches|CellBindings|MutexGuards|SharedTransfers|ChannelJoins|ReadSummary|ProjectionLiveness|TransferGroups|LogicalUnwind|BorrowStorePaths|CapacityFlow))$' cmd/compile/internal/ownership \
             | tee "$RUNNER_TEMP/ownership-proofs.log"
           grep -q '^--- PASS: TestLedgerReject ' "$RUNNER_TEMP/ownership-proofs.log"

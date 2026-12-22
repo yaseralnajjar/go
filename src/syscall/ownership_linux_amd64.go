@@ -53,6 +53,60 @@ func Fstat(fd int, stat *Stat_t) error
 //go:noescape
 func Close(fd int) error
 
+// SocketDisableIPv6 disables creation of IPv6 sockets for testing.
+var SocketDisableIPv6 bool
+
+// Socket creates a socket in the requested protocol family.
+func Socket(domain, typ, proto int) (int, error) {
+	if domain == AF_INET6 && SocketDisableIPv6 {
+		return -1, EAFNOSUPPORT
+	}
+	return socket(domain, typ, proto)
+}
+
+// Dup duplicates a file descriptor.
+//
+//go:noescape
+func Dup(oldfd int) (int, error)
+
+// Dup2 replaces newfd with a duplicate of oldfd.
+//
+//go:noescape
+func Dup2(oldfd, newfd int) error
+
+// Dup3 duplicates oldfd with the supplied descriptor flags.
+//
+//go:noescape
+func Dup3(oldfd, newfd, flags int) error
+
+//go:noescape
+func socket(domain, typ, proto int) (int, error)
+
+// Socketpair creates a connected pair of sockets.
+//
+//go:noescape
+func Socketpair(domain, typ, proto int) ([2]int, error)
+
+// Listen marks a socket as accepting incoming connections.
+//
+//go:noescape
+func Listen(fd, backlog int) error
+
+// Shutdown shuts down one or both directions of a connection.
+//
+//go:noescape
+func Shutdown(fd, how int) error
+
+// GetsockoptInt reads an integer socket option.
+//
+//go:noescape
+func GetsockoptInt(fd, level, opt int) (int, error)
+
+// SetsockoptInt sets an integer socket option.
+//
+//go:noescape
+func SetsockoptInt(fd, level, opt, value int) error
+
 // Pread reads from fd at offset without changing the file offset.
 //
 //go:noescape

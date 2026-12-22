@@ -143,6 +143,9 @@ func lowerErrorResults(pkg *ir.Package, matches errorMatches, counts countProofs
 }
 
 func staticMessage(v ir.Node) bool {
+	if _, tag := staticErrno(v); tag != "" {
+		return true
+	}
 	if _, ok := sentinelName(v); ok {
 		return true
 	}

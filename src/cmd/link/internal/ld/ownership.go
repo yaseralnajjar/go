@@ -1066,10 +1066,11 @@ func (ctxt *Link) checkOwnershipGoroutine(root loader.Sym, role string, globals 
 			if role != "worker" || ownershipWorkerLeaf(name) || ownershipMapEntry(name) || ownershipStringEntryPoint(name) {
 				continue
 			}
+			if ownershipFileWrapper(name) || name == "runtime.ownershipErrnoText" {
+				// Checked descriptor wrappers retain the caller's frame until return.
+				continue
+			}
 			switch name {
-			case "runtime.ownershipReadFD", "runtime.ownershipWriteFD", "runtime.ownershipPreadFD", "runtime.ownershipPwriteFD",
-				"runtime.ownershipOpenFD", "runtime.ownershipCloseFD", "runtime.ownershipFstatFD", "runtime.ownershipErrnoText":
-				// The checked wrappers keep the borrow on the caller's stack.
 			case "runtime.ownershipMutexLock", "runtime.ownershipMutexUnlock",
 				"runtime.ownershipRWMutexLock", "runtime.ownershipRWMutexUnlock",
 				"runtime.ownershipRWMutexRLock", "runtime.ownershipRWMutexRUnlock":
@@ -1221,6 +1222,15 @@ func (ctxt *Link) ownershipTextOK(s loader.Sym) bool {
 	if ownershipMapEntry(ldr.SymName(s)) || ownershipPrivateMapText(ldr.SymName(s)) || ownershipStringEntryPoint(ldr.SymName(s)) {
 		return !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
 	}
+	name := ldr.SymName(s)
+	if op, ok := strings.CutPrefix(name, "runtime.ownershipSys"); ok {
+		relocs := ldr.Relocs(s)
+		return ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal && relocs.Count() == 0 &&
+			ownershipFileLeafAMD64(op, ldr.Data(s))
+	}
+	if ownershipFileWrapper(name) {
+		return !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
+	}
 	switch ldr.SymName(s) {
 	case "runtime.ownershipYield", "runtime.ownershipSleep", "runtime.ownershipSetTimer", "runtime.ownershipTimerSlot", "runtime.ownershipTimerCell", "runtime.ownershipPopTimer", "runtime.ownershipWakeTimers":
 		return *flagEntrySymbol == ownershipHandoffEntry && !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
@@ -1229,12 +1239,10 @@ func (ctxt *Link) ownershipTextOK(s loader.Sym) bool {
 	case "runtime.ownershipInitArgs", "runtime.ownershipReleaseArgs", "runtime.ownershipStartTable", "runtime.ownershipDropTable",
 		"runtime.ownershipEnvSize", "runtime.ownershipTestArgs", "runtime.ownershipTestFail":
 		return !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
-	case "runtime.ownershipClock", "runtime.ownershipClockSleep", "runtime.ownershipSysRead", "runtime.ownershipSysWrite",
-		"runtime.ownershipSysPread", "runtime.ownershipSysPwrite", "runtime.ownershipSysOpen", "runtime.ownershipSysClose", "runtime.ownershipSysFstat":
+	case "runtime.ownershipClock", "runtime.ownershipClockSleep":
 		relocs := ldr.Relocs(s)
 		return ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal && relocs.Count() == 0
-	case "runtime.ownershipWaitFile", "runtime.ownershipEndFile", "runtime.ownershipReadFD", "runtime.ownershipWriteFD", "runtime.ownershipPreadFD", "runtime.ownershipPwriteFD",
-		"runtime.ownershipOpenFD", "runtime.ownershipCloseFD", "runtime.ownershipFstatFD", "runtime.ownershipFileResult", "runtime.ownershipErrnoText":
+	case "runtime.ownershipWaitFile", "runtime.ownershipEndFile", "runtime.ownershipFileResult", "runtime.ownershipErrnoText":
 		return !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
 	case "runtime.memclrNoHeapPointers":
 		// The stock amd64 leaf reads only the CPU feature table.

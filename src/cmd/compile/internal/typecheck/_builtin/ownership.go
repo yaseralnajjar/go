@@ -108,3 +108,12 @@ func ownershipReceiveSlice(channel unsafe.Pointer, storage *any, width uintptr, 
 func ownershipOfferSlice(channel unsafe.Pointer, s []any, storage *any, width uintptr) unsafe.Pointer
 func ownershipRunesString(r []int32) string
 func ownershipFstatFD(fd int, stat *any, errors string) (string, string)
+func ownershipDupFD(oldfd int, errors string) (int, string, string)
+func ownershipDup2FD(oldfd, newfd int, errors string) (string, string)
+func ownershipDup3FD(oldfd, newfd, flags int, errors string) (string, string)
+func ownershipSocketFD(domain, typ, proto int, errors string) (int, string, string)
+func ownershipSocketpairFD(domain, typ, proto int, errors string) ([2]int, string, string)
+func ownershipListenFD(fd, backlog int, errors string) (string, string)
+func ownershipShutdownFD(fd, how int, errors string) (string, string)
+func ownershipGetsockoptIntFD(fd, level, opt int, errors string) (int, string, string)
+func ownershipSetsockoptIntFD(fd, level, opt, value int, errors string) (string, string)

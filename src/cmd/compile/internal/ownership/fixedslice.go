@@ -376,14 +376,15 @@ func checkFixedFactories(pkg *ir.Package) {
 }
 
 // An error certificate proves both trailing strings refer to static
-// storage. No string header can retain bytes from a released frame.
+// storage. Earlier results must be copied by value and cannot contain
+// an alias into the frame, even inside an array or struct.
 func frameErrorResults(fn *ir.Func) bool {
 	if fn == nil || !typecheck.Target.OwnershipSummaries[fn].ErrorResult || !checkedErrorSignature(fn.Type()) {
 		return false
 	}
 	sig := fn.Type()
 	for _, field := range sig.Results()[:sig.NumResults()-2] {
-		if !scalar(field.Type) {
+		if !scalar(field.Type) && !smallAggregate(field.Type) {
 			return false
 		}
 	}

@@ -1,0 +1,82 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+//go:build goownership
+
+#include "textflag.h"
+
+// ABIInternal supplies AX, BX, CX, DI, SI. The Linux syscall ABI
+// expects DI, SI, DX, R10, R8. Save later arguments before moving
+// the earlier ones. Keep the operation number fixed in each leaf.
+TEXT runtime·ownershipSysDup<ABIInternal>(SB),NOSPLIT|NOFRAME,$0
+	MOVQ AX, DI
+	MOVL $32, AX // dup
+	SYSCALL
+	RET
+
+TEXT runtime·ownershipSysDup2<ABIInternal>(SB),NOSPLIT|NOFRAME,$0
+	MOVQ AX, DI
+	MOVQ BX, SI
+	MOVL $33, AX // dup2
+	SYSCALL
+	RET
+
+TEXT runtime·ownershipSysDup3<ABIInternal>(SB),NOSPLIT|NOFRAME,$0
+	MOVQ AX, DI
+	MOVQ BX, SI
+	MOVQ CX, DX
+	MOVL $292, AX // dup3
+	SYSCALL
+	RET
+
+TEXT runtime·ownershipSysSocket<ABIInternal>(SB),NOSPLIT|NOFRAME,$0
+	MOVQ AX, DI
+	MOVQ BX, SI
+	MOVQ CX, DX
+	MOVL $41, AX // socket
+	SYSCALL
+	RET
+
+TEXT runtime·ownershipSysSocketpair<ABIInternal>(SB),NOSPLIT|NOFRAME,$0
+	MOVQ DI, R10
+	MOVQ AX, DI
+	MOVQ BX, SI
+	MOVQ CX, DX
+	MOVL $53, AX // socketpair
+	SYSCALL
+	RET
+
+TEXT runtime·ownershipSysListen<ABIInternal>(SB),NOSPLIT|NOFRAME,$0
+	MOVQ AX, DI
+	MOVQ BX, SI
+	MOVL $50, AX // listen
+	SYSCALL
+	RET
+
+TEXT runtime·ownershipSysShutdown<ABIInternal>(SB),NOSPLIT|NOFRAME,$0
+	MOVQ AX, DI
+	MOVQ BX, SI
+	MOVL $48, AX // shutdown
+	SYSCALL
+	RET
+
+TEXT runtime·ownershipSysGetsockoptInt<ABIInternal>(SB),NOSPLIT|NOFRAME,$0
+	MOVQ SI, R8
+	MOVQ DI, R10
+	MOVQ AX, DI
+	MOVQ BX, SI
+	MOVQ CX, DX
+	MOVL $55, AX // getsockopt
+	SYSCALL
+	RET
+
+TEXT runtime·ownershipSysSetsockoptInt<ABIInternal>(SB),NOSPLIT|NOFRAME,$0
+	MOVL $4, R8 // sizeof(int32)
+	MOVQ DI, R10
+	MOVQ AX, DI
+	MOVQ BX, SI
+	MOVQ CX, DX
+	MOVL $54, AX // setsockopt
+	SYSCALL
+	RET

@@ -327,6 +327,9 @@ func Snapshot(group int)(int,int) {
 	write(t, dir, "stream/echo.go", `package stream
 import ("syscall";"example.org/check/stats")
 func Echo(fd int) int {
+ typ,err:=syscall.GetsockoptInt(fd,syscall.SOL_SOCKET,syscall.SO_TYPE)
+ if err!=nil||typ!=syscall.SOCK_STREAM{return -4}
+ if e:=syscall.SetsockoptInt(fd,syscall.IPPROTO_TCP,syscall.TCP_NODELAY,1);e!=nil{return -5}
  p:=make([]byte,131073)
  total:=0
  for {
@@ -337,6 +340,7 @@ func Echo(fd int) int {
   sent,err:=syscall.Write(fd,p[:n])
   if err!=nil || sent!=n{return -2}
  }
+ if e:=syscall.Shutdown(fd,syscall.SHUT_WR);e!=nil{return -6}
  if err:=syscall.Close(fd);err!=nil{return -3}
  stats.Add(fd,total)
  return total
