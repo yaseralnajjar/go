@@ -4,6 +4,31 @@
 
 Measurements refer to the revision identified by each linked result file. Older tables use different workloads and sampling methods. Compare toolchains within a run.
 
+## Shared storage and guarded paths
+
+Revision 9e13acd8 ran two workloads with GOMAXPROCS set to 3 on Linux/amd64. Each mode used 15 interleaved timing samples and separate memory samples. The ordinary executable matched stock Go byte for byte for each workload.
+
+| Workload | Mode | Compile ms | Compiler peak KiB | Process ms | Process p95 ms | CPU ms | Operations/s | Process peak KiB |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| [sequence](testdata/bench/results/linux-amd64-9e13acd8-sequence.json) | Go 1.27.5 | 12.59 | 19,548 | 2.02 | 20.68 | 2.102 | 7,908 | 1,804 |
+| [sequence](testdata/bench/results/linux-amd64-9e13acd8-sequence.json) | Ordinary fork | 10.36 | 20,196 | 1.90 | 3.46 | 1.987 | 8,410 | 1,880 |
+| [sequence](testdata/bench/results/linux-amd64-9e13acd8-sequence.json) | Ownership | 10.70 | 23,096 | 0.64 | 4.16 | 0.468 | 25,104 | 124 |
+| [guardindex](testdata/bench/results/linux-amd64-9e13acd8-guardindex.json) | Go 1.27.5 | 12.66 | 19,568 | 10.00 | 29.14 | 23.007 | 4,913,278 | 1,884 |
+| [guardindex](testdata/bench/results/linux-amd64-9e13acd8-guardindex.json) | Ordinary fork | 11.46 | 20,068 | 10.56 | 34.56 | 22.448 | 4,655,488 | 1,884 |
+| [guardindex](testdata/bench/results/linux-amd64-9e13acd8-guardindex.json) | Ownership | 11.82 | 22,984 | 7.79 | 14.92 | 18.027 | 6,307,424 | 140 |
+
+Both ownership runs used about 18% more sampled compiler memory than stock Go. The checked programs had lower median elapsed time in this run. The histogram median confidence intervals overlap, and the sequence run is dominated by startup. The sampler observed only 9 of 15 checked sequence processes. The p95 of 15 observations is the maximum. The high variation between byte-identical ordinary and stock programs illustrates the noise in these estimates. These figures do not establish service latency or a universal speedup.
+
+Reproduce from this directory using the fork and stock Go 1.27.5 installations.
+
+```sh
+for workload in sequence guardindex
+do
+  GOMAXPROCS=3 GOFLAGS=-buildvcs=false python3 testdata/bench/measure.py \
+    "$FORK/bin/go" --stock-go "$STOCK/bin/go" --samples 15 --workload "$workload"
+done
+```
+
 ## Sequence publication
 
 The [sequence workload](testdata/bench/sequence/main.go) checks the order of 16 mutex-protected publications. The [Linux amd64 measurements](testdata/bench/results/linux-amd64-58aa9e96-sequence.json) used 31 samples per mode at GOAMD64 v1 with GOMAXPROCS set to 12 and four CPUs available to the workload.

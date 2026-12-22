@@ -327,12 +327,22 @@ func Snapshot(group int)(int,int) {
 	write(t, dir, "stream/echo.go", `package stream
 import ("syscall";"example.org/check/stats")
 func Echo(fd int) int {
+ if fd<0||fd>=64{return -7}
+ var timeout syscall.Timeval
+ timeout.Sec=10
+ if e:=syscall.SetsockoptTimeval(fd,syscall.SOL_SOCKET,syscall.SO_SNDTIMEO,&timeout);e!=nil{return -8}
  typ,err:=syscall.GetsockoptInt(fd,syscall.SOL_SOCKET,syscall.SO_TYPE)
  if err!=nil||typ!=syscall.SOCK_STREAM{return -4}
  if e:=syscall.SetsockoptInt(fd,syscall.IPPROTO_TCP,syscall.TCP_NODELAY,1);e!=nil{return -5}
  p:=make([]byte,131073)
  total:=0
  for {
+  var set syscall.FdSet
+  set.Bits[0]=1<<uint(fd)
+  timeout.Sec=10
+  timeout.Usec=0
+  ready,wait:=syscall.Select(64,&set,nil,nil,&timeout)
+  if wait!=nil||ready!=1{return -9}
   n,e:=syscall.Read(fd,p)
   if e!=nil{return -1}
   if n==0{break}

@@ -87,6 +87,16 @@ func socket(domain, typ, proto int) (int, error)
 //go:noescape
 func Socketpair(domain, typ, proto int) ([2]int, error)
 
+// Select reports ready descriptors and updates the supplied sets and timeout.
+//
+//go:noescape
+func Select(nfd int, r, w, e *FdSet, timeout *Timeval) (int, error)
+
+// SetsockoptTimeval configures a socket send or receive timeout.
+//
+//go:noescape
+func SetsockoptTimeval(fd, level, opt int, tv *Timeval) error
+
 // Listen marks a socket as accepting incoming connections.
 //
 //go:noescape

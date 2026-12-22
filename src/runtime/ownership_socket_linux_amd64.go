@@ -6,9 +6,11 @@
 
 package runtime
 
+import "unsafe"
+
 // Descriptor operations follow the same suspension protocol as Read
-// and Write. The kernel only sees scalar arguments and fixed-size
-// buffers on this goroutine's stack, never a pointer into user storage.
+// and Write. These scalar operations use private fixed-size
+// buffers on this goroutine's stack.
 func ownershipSysDup(oldfd int) int
 func ownershipSysDup2(oldfd, newfd int) int
 func ownershipSysDup3(oldfd, newfd, flags int) int
@@ -117,6 +119,42 @@ func ownershipSetsockoptIntFD(fd, level, opt, value int, table string) (string, 
 	v := int32(value)
 	ownershipWaitFile()
 	n := ownershipSysSetsockoptInt(fd, level, opt, &v)
+	ownershipEndFile()
+	_, text, tag := ownershipFileResult(n, 0, table)
+	return text, tag
+}
+
+//go:noescape
+func ownershipSysSelect(nfd int, r, w, e, timeout unsafe.Pointer) int
+
+//go:noescape
+func ownershipSysSetsockoptTimeval(fd, level, opt int, tv unsafe.Pointer) int
+
+// The caller exclusively lends the sets and timeout through the wait.
+// Linux rounds nfd up to a whole word. Each mask holds 16 words and
+// each descriptor can contribute once per supplied mask to the result.
+//
+//go:nosplit
+func ownershipSelectFD(nfd int, r, w, e, timeout unsafe.Pointer, table string) (int, string, string) {
+	if uint(nfd) > 1024 {
+		ownershipFatal()
+	}
+	ownershipWaitFile()
+	n := ownershipSysSelect(nfd, r, w, e, timeout)
+	ownershipEndFile()
+	return ownershipFileResult(n, 3*nfd, table)
+}
+
+// Only the two Linux socket timeout options take the checked timeval
+// layout here. Recheck these limits at the kernel boundary.
+//
+//go:nosplit
+func ownershipSetsockoptTimevalFD(fd, level, opt int, tv unsafe.Pointer, table string) (string, string) {
+	if level != 1 || opt != 20 && opt != 21 {
+		ownershipFatal()
+	}
+	ownershipWaitFile()
+	n := ownershipSysSetsockoptTimeval(fd, level, opt, tv)
 	ownershipEndFile()
 	_, text, tag := ownershipFileResult(n, 0, table)
 	return text, tag

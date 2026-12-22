@@ -256,6 +256,20 @@ func validDescriptorSignature(op *objabi.OwnershipFD, sig *types.Type) bool {
 			} else if i == 3 {
 				want = types.Types[types.TUINT32]
 			}
+		case "Select":
+			if i != 0 {
+				if !descriptorRecord(p.Type, i < 4) {
+					return false
+				}
+				continue
+			}
+		case "SetsockoptTimeval":
+			if i == 3 {
+				if !descriptorRecord(p.Type, false) {
+					return false
+				}
+				continue
+			}
 		case "Fstat":
 			if i == 1 {
 				continue // checked against the kernel layout above
@@ -309,16 +323,92 @@ func statPointer(t *types.Type) bool {
 	return tail.IsArray() && tail.NumElem() == 3 && tail.Elem().Kind() == types.TINT64
 }
 
+// Linux/amd64 uses 16 native 64-bit mask words and a pair of signed
+// 64-bit time fields. An equal-size type with pointers or padding is
+// not interchangeable with either kernel record.
+func descriptorRecord(t *types.Type, mask bool) bool {
+	if !t.IsPtr() || t.Sym() != nil {
+		return false
+	}
+	s := t.Elem()
+	if !s.IsStruct() || s.Sym() == nil || s.Sym().Pkg != types.LocalPkg || s.HasPointers() {
+		return false
+	}
+	word := types.Types[types.TINT64]
+	if mask {
+		return s.Sym().Name == "FdSet" && s.Size() == 128 && s.NumFields() == 1 && s.Field(0).Sym.Name == "Bits" &&
+			types.IdenticalStrict(s.Field(0).Type, types.NewArray(word, 16))
+	}
+	return s.Sym().Name == "Timeval" && s.Size() == 16 && s.NumFields() == 2 &&
+		s.Field(0).Sym.Name == "Sec" && s.Field(1).Sym.Name == "Usec" && s.Field(0).Type == word && s.Field(1).Type == word
+}
+
+// File descriptor numbers alone never establish the length of a mask.
+// Arbitrary socket options can interpret a value as a record with
+// embedded addresses, so require the Linux/amd64 timeout ABI.
+var (
+	selectLimits  = [...]ir.OwnershipRange{{Param: 0, Low: 0, High: 1024}}
+	timeoutLimits = [...]ir.OwnershipRange{
+		{Param: 1, Low: 1, High: 1},   // SOL_SOCKET
+		{Param: 2, Low: 20, High: 21}, // SO_RCVTIMEO or SO_SNDTIMEO
+	}
+)
+
+func descriptorLimits(fn *ir.Func) []ir.OwnershipRange {
+	if fn == nil || fn.Nname == nil || fn.Sym() == nil || fn.Sym().Pkg == nil || fn.Sym().Pkg.Path != "syscall" {
+		return nil
+	}
+	switch fn.Sym().Name {
+	case "Select":
+		return selectLimits[:]
+	case "SetsockoptTimeval":
+		return timeoutLimits[:]
+	}
+	return nil
+}
+
+// Retain the exact operands so that the ordinary contract audit can
+// reject indirect calls and substitutions introduced during lowering.
+func (c *checker) descriptorBounds(call *ir.CallExpr, fn *ir.Func) {
+	limits := descriptorLimits(fn)
+	if len(limits) == 0 {
+		return
+	}
+	proof := contractProof{target: fn}
+	for i := range limits {
+		r := &limits[i]
+		if r.Param >= len(call.Args) {
+			reject(call, "missing descriptor control argument")
+			return
+		}
+		a := call.Args[r.Param]
+		if !c.provesRange(a, r) && !c.provesRange(ir.StaticValue(a), r) {
+			reject(call, "syscall."+fn.Sym().Name+" requires argument "+strconv.Itoa(r.Param+1)+" in ["+strconv.FormatInt(r.Low, 10)+", "+strconv.FormatInt(r.High, 10)+"]")
+			return
+		}
+		proof.controls = append(proof.controls, a)
+	}
+	c.contractCalls[call] = proof
+}
+
 func installFileOperation(fn *ir.Func, target string, e *effects, table string) {
 	var args ir.Nodes
 	for _, p := range fn.Type().Params() {
 		args = append(args, p.Nname.(*ir.Name))
 	}
 	var subst []*types.Type
+	// Each *any in the private runtime signature is specialized to
+	// the checked target layout. The selector updates every supplied
+	// record. Socket configuration only reads the timeout.
+	for _, a := range args {
+		if a.Type().IsPtr() {
+			subst = append(subst, a.Type().Elem())
+			if fn.Sym().Name != "SetsockoptTimeval" {
+				e.pass(a.(*ir.Name), nil)
+			}
+		}
+	}
 	switch fn.Sym().Name {
-	case "Fstat":
-		subst = []*types.Type{args[1].Type().Elem()}
-		fallthrough
 	case "Read", "Pread":
 		e.pass(args[1].(*ir.Name), nil)
 	}

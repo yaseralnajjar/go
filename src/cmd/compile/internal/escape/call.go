@@ -406,7 +406,9 @@ func (e *escape) tagHole(ks []hole, fn *ir.Name, param *types.Field) hole {
 	// but never the address of its allocation record.
 	if base.Flag.Ownership && fn.Sym().Pkg == ir.Pkgs.Runtime && param.Type.IsPtr() {
 		switch fn.Sym().Name {
-		case "ownershipFstatFD", "ownershipMutexLock", "ownershipMutexUnlock", "ownershipMoveSlice", "ownershipReturnSlice", "ownershipSendSlice", "ownershipReceiveSlice", "ownershipOfferSlice":
+		case "ownershipSetsockoptTimevalFD":
+			return e.discardHole()
+		case "ownershipFstatFD", "ownershipSelectFD", "ownershipMutexLock", "ownershipMutexUnlock", "ownershipMoveSlice", "ownershipReturnSlice", "ownershipSendSlice", "ownershipReceiveSlice", "ownershipOfferSlice":
 			return e.mutatorHole()
 		}
 	}

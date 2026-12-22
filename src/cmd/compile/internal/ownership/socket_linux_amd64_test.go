@@ -98,13 +98,17 @@ func main(){
 
 func TestSocketContract(t *testing.T) {
 	for _, tc := range []struct{ name, pkg, file, from, to, want string }{
+		{"mask size", "syscall", "ztypes_linux_amd64.go", "Bits [16]int64", "Bits [15]int64", "invalid file buffer or result type for syscall.Select"},
+		{"timeout layout", "syscall", "ztypes_linux_amd64.go", "Sec  int64\n\tUsec int64", "Sec  int64\n\tUsec uint64", "invalid file buffer or result type"},
+		{"timeout address", "runtime", "ownership_socket_linux_amd64.s", "MOVQ SI, R8 // select timeout", "MOVQ DI, R8", "runtime.ownershipSysSelect"},
+		{"timeout size", "runtime", "ownership_socket_linux_amd64.s", "$16, R8 // sizeof(timeval)", "$32, R8", "runtime.ownershipSysSetsockoptTimeval"},
 		{"pair", "syscall", "ownership_linux_amd64.go", "([2]int, error)", "([2]uint, error)", "invalid file buffer or result type"},
 		{"option", "syscall", "ownership_linux_amd64.go", "func GetsockoptInt(fd, level, opt int)", "func GetsockoptInt(fd, level, opt uint)", "invalid file operation declaration"},
 		{"wrong call", "runtime", "ownership_socket_linux_amd64.go", "n := ownershipSysShutdown(fd, how)", "n := ownershipSysListen(fd, how)", "unexpected file operation runtime.ownershipSysListen"},
 		{"missing resume", "runtime", "ownership_socket_linux_amd64.go", "ownershipSysListen(fd, backlog)\n\townershipEndFile()", "ownershipSysListen(fd, backlog)", "unexpected file operation runtime.ownershipFileResult"},
 		{"number", "runtime", "ownership_socket_linux_amd64.s", "$48, AX // shutdown", "$50, AX // shutdown", "runtime.ownershipSysShutdown"},
 		{"size", "runtime", "ownership_socket_linux_amd64.s", "$4, R8", "$8, R8", "runtime.ownershipSysSetsockoptInt"},
-		{"pointer", "runtime", "ownership_socket_linux_amd64.s", "MOVQ SI, R8", "MOVQ DI, R8", "runtime.ownershipSysGetsockoptInt"},
+		{"pointer", "runtime", "ownership_socket_linux_amd64.s", "MOVQ SI, R8 // option length", "MOVQ DI, R8", "runtime.ownershipSysGetsockoptInt"},
 		{"capacity", "runtime", "ownership_file_linux_amd64.s", "MOVQ CX, DX\n\tTESTQ DX, DX\n\tCMOVQEQ SP, SI\n\tXORL AX, AX", "MOVQ DI, DX\n\tTESTQ DX, DX\n\tCMOVQEQ SP, SI\n\tXORL AX, AX", "runtime.ownershipSysRead"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -112,6 +116,10 @@ func TestSocketContract(t *testing.T) {
 			write(t, dir, "main.go", `package main
 import "syscall"
 func main(){
+ var tv syscall.Timeval
+ var r syscall.FdSet
+ syscall.Select(1,&r,nil,nil,&tv)
+ syscall.SetsockoptTimeval(0,syscall.SOL_SOCKET,syscall.SO_RCVTIMEO,&tv)
  syscall.Socketpair(1,1,0)
  syscall.Listen(0,1)
  syscall.Shutdown(0,1)
@@ -122,6 +130,135 @@ func main(){
 }`)
 			overlay := packageSourceOverlay(t, tc.pkg, tc.file, [2]string{tc.from, tc.to})
 			if out, err := build(t, dir, "-ownership", overlay); err == nil || !strings.Contains(out, "ownership:") || !strings.Contains(out, tc.want) {
+				t.Fatalf("want %q: %v %s", tc.want, err, out)
+			}
+		})
+	}
+}
+
+// The worker holds the array across the readiness wait and read,
+// then transfers a view to main. Verify reclamation of the original
+// array, independently of the readiness result.
+func TestSocketReadiness(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import ("syscall";"time")
+func ready(fd int, done chan []byte){
+ p:=make([]byte,4101)
+ var r,e syscall.FdSet
+ var tv syscall.Timeval
+ tv.Sec=5
+ r.Bits[0]=1<<uint(fd)
+ n,err:=syscall.Select(64,&r,nil,&e,&tv)
+ if err!=nil||n!=1||r.Bits[0]!=1<<uint(fd)||e.Bits[0]!=0 {done<-p[:0];return}
+ k,x:=syscall.Read(fd,p)
+ if x!=nil || k!=1 {done<-p[:0];return}
+ done<-p[:k]
+}
+func main(){
+ pair,err:=syscall.Socketpair(syscall.AF_UNIX,syscall.SOCK_STREAM,0)
+ if err!=nil||pair[0]>=63{return}
+ c:=make(chan []byte)
+ go ready(pair[0],c)
+ time.Sleep(time.Millisecond)
+ syscall.Write(pair[1],[]byte{42})
+ v:=<-c
+ syscall.Close(pair[0])
+ syscall.Close(pair[1])
+ if len(v)==1&&v[0]==42{println("ok")}
+}
+`)
+	checkProjection(t, dir, 4101, 1)
+}
+
+func TestSocketTimeout(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "syscall"
+func main(){
+ pair,e:=syscall.Socketpair(syscall.AF_UNIX,syscall.SOCK_STREAM,0)
+ if e!=nil{return}
+ var tv syscall.Timeval
+ tv.Usec=3000
+ a:=syscall.SetsockoptTimeval(pair[0],syscall.SOL_SOCKET,syscall.SO_RCVTIMEO,&tv)
+ b:=syscall.SetsockoptTimeval(pair[1],syscall.SOL_SOCKET,syscall.SO_SNDTIMEO,&tv)
+ if a!=nil||b!=nil{return}
+ buf:=make([]byte,1)
+ n,r:=syscall.Read(pair[0],buf)
+ println(n,r==syscall.EAGAIN,tv.Usec)
+ syscall.Close(pair[0])
+ syscall.Close(pair[1])
+}
+`)
+	checkProfiles(t, dir, "-1 true 3000\n")
+}
+
+func TestSocketSets(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "syscall"
+func main(){
+ var r,w,e syscall.FdSet
+ var tv syscall.Timeval
+ tv.Usec=500
+ n,x:=syscall.Select(1024,&r,&w,&e,&tv)
+ println(n,x==nil,tv.Sec,tv.Usec)
+ tv.Usec=500
+ k,y:=syscall.Select(0,nil,nil,nil,&tv)
+ println(k,y==nil,tv.Sec,tv.Usec)
+ tv.Usec= -1
+ j,z:=syscall.Select(0,nil,nil,nil,&tv)
+ println(j,z==syscall.EINVAL)
+}`)
+	checkProfiles(t, dir, "0 true 0 0\n0 true 0 0\n-1 true\n")
+}
+
+// Numeric limits may be established in the borrowing package even
+// when the caller passes a count that is only known at run time.
+func TestSocketCountGuard(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "ready/wait.go", `package ready
+import "syscall"
+func Wait(n int)int{
+ if n>=0 {
+  if n<=1024{
+   var r syscall.FdSet
+   var tv syscall.Timeval
+   k,e:=syscall.Select(n,&r,nil,nil,&tv)
+   if e==nil{return k}
+  }
+ }
+ return -1
+}`)
+	write(t, dir, "main.go", `package main
+import "example.org/check/ready"
+func main(){println(ready.Wait(0),ready.Wait(1024),ready.Wait(1025),ready.Wait(-1))}
+`)
+	checkProfiles(t, dir, "0 0 -1 -1\n")
+}
+
+func TestSocketBounds(t *testing.T) {
+	for _, tc := range []struct{ name, statement, want string }{
+		{"mask overflow", "syscall.Select(1025,&set,nil,nil,&tv)", "argument 1 in [0, 1024]"},
+		{"unknown count", "syscall.Select(k,&set,nil,nil,&tv)", "argument 1 in [0, 1024]"},
+		{"mask alias", "syscall.Select(1,&set,nil,&set,&tv)", "overlapping exclusive borrows"},
+		{"reassigned count", "x:=1;if k!=0{x=1025};syscall.Select(x,&set,nil,nil,&tv)", "argument 1 in [0, 1024]"},
+		{"level", "syscall.SetsockoptTimeval(-1,k,syscall.SO_RCVTIMEO,&tv)", "argument 2 in [1, 1]"},
+		{"option", "syscall.SetsockoptTimeval(-1,syscall.SOL_SOCKET,syscall.SO_KEEPALIVE,&tv)", "argument 3 in [20, 21]"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+import "syscall"
+func check(k int){
+ var set syscall.FdSet
+ var tv syscall.Timeval
+ _=set
+ `+tc.statement+`
+}
+func main(){check(1)}
+`)
+			if out, err := build(t, dir, "-ownership"); err == nil || !strings.Contains(out, "ownership:") || !strings.Contains(out, tc.want) {
 				t.Fatalf("want %q: %v %s", tc.want, err, out)
 			}
 		})

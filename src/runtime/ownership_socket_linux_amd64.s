@@ -62,7 +62,7 @@ TEXT runtime·ownershipSysShutdown<ABIInternal>(SB),NOSPLIT|NOFRAME,$0
 	RET
 
 TEXT runtime·ownershipSysGetsockoptInt<ABIInternal>(SB),NOSPLIT|NOFRAME,$0
-	MOVQ SI, R8
+	MOVQ SI, R8 // option length
 	MOVQ DI, R10
 	MOVQ AX, DI
 	MOVQ BX, SI
@@ -73,6 +73,26 @@ TEXT runtime·ownershipSysGetsockoptInt<ABIInternal>(SB),NOSPLIT|NOFRAME,$0
 
 TEXT runtime·ownershipSysSetsockoptInt<ABIInternal>(SB),NOSPLIT|NOFRAME,$0
 	MOVL $4, R8 // sizeof(int32)
+	MOVQ DI, R10
+	MOVQ AX, DI
+	MOVQ BX, SI
+	MOVQ CX, DX
+	MOVL $54, AX // setsockopt
+	SYSCALL
+	RET
+
+TEXT runtime·ownershipSysSelect<ABIInternal>(SB),NOSPLIT|NOFRAME,$0
+	MOVQ SI, R8 // select timeout
+	MOVQ DI, R10
+	MOVQ AX, DI
+	MOVQ BX, SI
+	MOVQ CX, DX
+	MOVL $23, AX // select
+	SYSCALL
+	RET
+
+TEXT runtime·ownershipSysSetsockoptTimeval<ABIInternal>(SB),NOSPLIT|NOFRAME,$0
+	MOVL $16, R8 // sizeof(timeval)
 	MOVQ DI, R10
 	MOVQ AX, DI
 	MOVQ BX, SI

@@ -6,9 +6,14 @@ package ownership
 
 import (
 	"encoding/binary"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
+
+	"cmd/compile/internal/ir"
+	"cmd/compile/internal/types"
+	"cmd/internal/src"
 )
 
 func TestFileErrorTable(t *testing.T) {
@@ -41,5 +46,44 @@ func TestFileErrorTable(t *testing.T) {
 	}
 	if packErrnos(map[int]string{7: strings.Repeat("x", 1<<16)}) != "" {
 		t.Fatal("accepted overflowing offset")
+	}
+}
+
+// A proof belongs to the exact operation and operands. In particular,
+// a replacement of just the option value can change the kernel layout.
+func TestDescriptorControls(t *testing.T) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	pkg := types.NewPkg("syscall", "syscall")
+	sig := types.NewSignature(nil, nil, nil)
+	wait := ir.NewFunc(pos, pos, pkg.Lookup("Select"), sig)
+	set := ir.NewFunc(pos, pos, pkg.Lookup("SetsockoptTimeval"), sig)
+	fact := ir.OwnershipSummary{ErrorResult: true}
+	for _, tc := range []struct {
+		fn       *ir.Func
+		args     ir.Nodes
+		controls []int
+	}{
+		{wait, ir.Nodes{indexInt(64), nil, nil, nil, nil}, []int{0}},
+		{set, ir.Nodes{indexInt(4), indexInt(1), indexInt(20), nil}, []int{1, 2}},
+	} {
+		proof := contractProof{target: tc.fn}
+		for _, i := range tc.controls {
+			proof.controls = append(proof.controls, tc.args[i])
+		}
+		if !proof.matches(tc.fn, fact, tc.args) || proof.matches(tc.fn, ir.OwnershipSummary{}, tc.args) {
+			t.Fatalf("missing proof or result check for %v", tc.fn)
+		}
+		for _, i := range tc.controls {
+			args := slices.Clone(tc.args)
+			args[i] = indexInt(2048)
+			if proof.matches(tc.fn, fact, args) || proof.matches(tc.fn, fact, args[:i]) {
+				t.Fatalf("accepted replaced or removed argument %d of %v", i, tc.fn)
+			}
+		}
+		proof.controls = nil
+		if proof.matches(tc.fn, fact, tc.args) {
+			t.Fatalf("accepted missing control operands for %v", tc.fn)
+		}
 	}
 }

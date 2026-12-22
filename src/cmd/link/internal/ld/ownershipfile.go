@@ -195,6 +195,10 @@ func ownershipFileLeafAMD64(op string, code []byte) bool {
 		args, number = positioned, 17
 	case "Pwrite":
 		args, number = positioned, 18
+	case "Select":
+		args, number = "\x49\x89\xf0"+four, 23 // MOVQ SI, R8
+	case "SetsockoptTimeval":
+		args, number = "\x41\xb8\x10\x00\x00\x00"+four, 54 // MOVL $16, R8
 	case "Dup":
 		args, number = one, 32
 	case "Dup2":

@@ -117,3 +117,6 @@ func ownershipListenFD(fd, backlog int, errors string) (string, string)
 func ownershipShutdownFD(fd, how int, errors string) (string, string)
 func ownershipGetsockoptIntFD(fd, level, opt int, errors string) (int, string, string)
 func ownershipSetsockoptIntFD(fd, level, opt, value int, errors string) (string, string)
+
+func ownershipSelectFD(nfd int, r, w, e, timeout *any, errors string) (int, string, string)
+func ownershipSetsockoptTimevalFD(fd, level, opt int, tv *any, errors string) (string, string)

@@ -38,6 +38,8 @@ var OwnershipFDs = [...]OwnershipFD{
 	{"socket", "Socket", 3, FDInt},
 	{"Socketpair", "Socketpair", 3, FDPair},
 	{"Listen", "Listen", 2, FDStatus},
+	{"Select", "Select", 5, FDInt},
+	{"SetsockoptTimeval", "SetsockoptTimeval", 4, FDStatus},
 	{"Shutdown", "Shutdown", 2, FDStatus},
 	{"GetsockoptInt", "GetsockoptInt", 3, FDInt},
 	{"SetsockoptInt", "SetsockoptInt", 4, FDStatus},

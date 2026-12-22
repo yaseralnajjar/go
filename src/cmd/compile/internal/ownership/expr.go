@@ -525,6 +525,7 @@ func (c *checker) checkedCall(n *ir.CallExpr, deferred bool) (result loan) {
 		reject(n, "calls must target a checked function directly")
 		return
 	}
+	c.descriptorBounds(n, fn)
 	summary, certified := typecheck.Target.OwnershipSummaries[fn]
 	if summary.Result == fieldResult {
 		reject(n, "a returned field requires a borrow of a live owner")
@@ -651,6 +652,11 @@ func (c *checker) checkedCall(n *ir.CallExpr, deferred bool) (result loan) {
 		}
 		if !a.Type().IsPtr() && !view(a.Type()) && !a.Type().IsMap() {
 			c.value(a)
+			continue
+		}
+		// An omitted kernel record has no owner and cannot alias a
+		// live argument. No ordinary Go pointer parameter gets this rule.
+		if a.Type().IsPtr() && ir.IsNil(a) && len(a.Init()) == 0 && descriptorOperation(fn) {
 			continue
 		}
 		if !deferred && a.Type().IsPtr() && c.temporaryPointer(n, fn, i, a) {

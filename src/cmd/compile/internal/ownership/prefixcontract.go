@@ -328,6 +328,7 @@ type contractProof struct {
 	integer  ir.Node
 	text     ir.Node
 	window   [2]ir.Node
+	controls ir.Nodes
 }
 
 type contractCalls map[*ir.CallExpr]contractProof
@@ -363,7 +364,7 @@ func (calls contractCalls) verify(pkg *ir.Package) {
 				}
 			}
 		}
-		if fact, ok := pkg.OwnershipSummaries[fn]; ok && requiresContract(fact) {
+		if fact, ok := pkg.OwnershipSummaries[fn]; ok && (requiresContract(fact) || len(descriptorLimits(fn)) != 0) {
 			call, direct := parent.(*ir.CallExpr)
 			if !direct || call.Op() != ir.OCALLFUNC || call.Fun != n || !calls[call].matches(fn, fact, call.Args) {
 				reject(parent, "argument contract requires a verified direct call")
@@ -382,6 +383,17 @@ func (calls contractCalls) verify(pkg *ir.Package) {
 // needs both slice headers. A bounded encoder may also require an
 // integer argument within a specified interval.
 func (p contractProof) matches(fn *ir.Func, fact ir.OwnershipSummary, args ir.Nodes) bool {
+	if limits := descriptorLimits(fn); len(limits) != 0 || len(p.controls) != 0 {
+		if p.target != fn || len(limits) != len(p.controls) || !fact.ErrorResult || requiresContract(fact) {
+			return false
+		}
+		for i, r := range limits {
+			if r.Param >= len(args) || p.controls[i] != args[r.Param] {
+				return false
+			}
+		}
+		return true
+	}
 	if v := fact.View; v.Window != [2]int{} {
 		return p.target == fn && fact.Result == viewResult && fact.MinLength == 0 && fact.Stride == 0 && fact.IntRange == nil &&
 			matchesInterval(fn, v, args, p.window) && p.argument == args[v.Source]
@@ -408,8 +420,8 @@ func (p contractProof) matches(fn *ir.Func, fact ir.OwnershipSummary, args ir.No
 }
 
 func hasContract(pkg *ir.Package) bool {
-	for _, fact := range pkg.OwnershipSummaries {
-		if requiresContract(fact) {
+	for fn, fact := range pkg.OwnershipSummaries {
+		if requiresContract(fact) || len(descriptorLimits(fn)) != 0 {
 			return true
 		}
 	}
