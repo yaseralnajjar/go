@@ -297,7 +297,7 @@ func main(){
 
 func TestSliceMessageDrainReject(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
-		{"escaped view", "var v []byte;for b:=range in{v=b[:]};println(len(v))"},
+		{"moved view", "var v []byte;for b:=range in{v=b[:];println(len(b))};println(len(v))"},
 		{"stale owner", "for b:=range in{out<-b;println(len(b))}"},
 		{"stale loan", "for b:=range in{v:=b[:];out<-b;println(len(v))}"},
 		{"overwritten", "var b []byte;for b=range in{println(len(b))}"},

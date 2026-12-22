@@ -5,6 +5,7 @@
 package ownership_test
 
 import (
+	"bytes"
 	"internal/testenv"
 	"path/filepath"
 	"strings"
@@ -34,6 +35,31 @@ for range 4{
  b[0]=5
  if b[0]!=5{return}
 }`, 5},
+		{"same scope", `out:=make([]byte,9000)
+b:=make([]byte,9000)
+b[7]=42
+window:=b[2:]
+alias:=window
+out=alias[5:]
+if len(out)!=8993||out[0]!=42{return}`, 2},
+		{"window", `var out []byte
+for i:=range 4{
+ b:=make([]byte,9000)
+ for j:=range b{b[j]=byte(i+j)}
+ length,offset:=0,0
+ switch i{
+ case 0:out=b[1:4:4];length,offset=3,1
+ case 1:out=b[9000:]
+ case 2:v:=b[3:5];out=v;length,offset=2,3
+ case 3:out=b[:0:0]
+ }
+ if out==nil{return}
+ out=append(out,99)
+ if len(out)!=length+1{return}
+ for j,v:=range out{
+  if j==length{if v!=99{return}}else if v!=byte(i+j+offset){return}
+ }
+}`, 4},
 		{"record", `type Row struct{b []byte;n int}
 var row Row
 for i:=range 6{
@@ -81,6 +107,12 @@ for i,v:=range out{if v!=byte(i+5){return}}`, 4},
 func TestSliceStoreReject(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
 		{"source", "var out []byte;for range 3{b:=make([]byte,9);out=b;println(b[0])};println(len(out))"},
+		{"parent after move", "var out []byte;for range 2{b:=make([]byte,9);v:=b[2:];w:=v;out=w[2:];use(v)};use(out)"},
+		{"leaf after move", "var out []byte;for range 2{b:=make([]byte,9);v:=b[2:];out=v;use(v)};use(out)"},
+		{"old source", "var out []byte;for range 2{b:=make([]byte,9);v:=b[2:];b=make([]byte,7);out=v};use(out)"},
+		{"growth before move", "var out []byte;for range 2{b:=make([]byte,9);v:=b[2:];b=append(b,1);out=v};use(out)"},
+		{"old bounds", "out:=make([]byte,9);b:=make([]byte,9);out=b[:1:1];println(out[8])"},
+		{"spare capacity", "out:=make([]byte,9);b:=make([]byte,2,9);v:=b[:];w:=v;out=w[:4:4];use(out)"},
 		{"old projection", "out:=make([]byte,9);for range 3{v:=out[:];out=make([]byte,3);println(len(v))}"},
 		{"element loan", "out:=make([]byte,9);p:=&out[0];out=make([]byte,2);println(*p)"},
 		{"deferred use", "out:=make([]byte,9);defer use(out);out=make([]byte,1)"},
@@ -115,6 +147,58 @@ func TestLongestCommand(t *testing.T) {
 			cmd.Stdin = strings.NewReader(tc.in)
 			if out, err := cmd.CombinedOutput(); err != nil || string(out) != tc.want {
 				t.Fatalf("%v on %d input bytes: got %d bytes, want %d, %v", flags, len(tc.in), len(out), len(tc.want), err)
+			}
+		}
+	}
+}
+
+// Sending nil is an ordinary transfer. The receiver replaces its
+// previous owner on each iteration, including the final empty message.
+func TestSliceStoreDrain(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func worker(in <-chan []byte, done chan<- bool){
+ var v []byte
+ count:=0
+ for b:=range in{
+  v=b[:]
+  count++
+  if count==1 && (len(v)!=9000 || v[0]!=42){done<-false;return}
+ }
+ done<-count==2 && v==nil
+}
+func main(){
+ in:=make(chan []byte,1)
+ done:=make(chan bool)
+ go worker(in,done)
+ s:=make([]byte,9000)
+ s=make([]byte,9000)
+ s[0]=42
+ in<-s
+ in<-nil
+ close(in)
+ if <-done{println("ok")}
+}`)
+	checkProjection(t, dir, 9000, 2)
+}
+
+func TestTailCommand(t *testing.T) {
+	dir := streamProgram(t, "tail")
+	const size = 32 << 10
+	data := make([]byte, 5*size+1)
+	for i := range data {
+		data[i] = byte(i*31 + i/size)
+	}
+	for _, flags := range [][]string{nil, {"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("build %v: %v %s", flags, err, out)
+		}
+		for _, n := range []int{0, 1, size - 1, size, size + 1, 2 * size, 2*size + 1, 4 * size, len(data)} {
+			cmd := testenv.Command(t, filepath.Join(dir, "app"))
+			cmd.Stdin = bytes.NewReader(data[:n])
+			want := data[max(0, n-size):n]
+			if out, err := cmd.CombinedOutput(); err != nil || !bytes.Equal(out, want) {
+				t.Fatalf("%v on %d input bytes: got %d bytes, want %d, %v", flags, n, len(out), len(want), err)
 			}
 		}
 	}

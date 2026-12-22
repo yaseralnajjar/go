@@ -178,6 +178,24 @@ func countWindowShape(s *ir.SliceExpr) bool {
 	return (s.Op() == ir.OSLICE || s.Op() == ir.OSLICESTR) && s.Max == nil
 }
 
+// For a[k:n] and a[n-k:n], the same inequality k <= n proves the
+// lower endpoint is between zero and n. In the second form it also
+// proves that the subtraction cannot overflow. Both reads of n must
+// name the same int, with no intervening evaluation.
+func countWindowMinimum(s *ir.SliceExpr) int64 {
+	if s.High == nil {
+		return 0
+	}
+	if sub, ok := s.Low.(*ir.BinaryExpr); ok && sub.Op() == ir.OSUB && len(sub.Init()) == 0 {
+		high, ok := s.High.(*ir.Name)
+		if !ok || high != sub.X || high.Type() != types.Types[types.TINT] || len(sub.Y.Init()) != 0 {
+			return -1
+		}
+		return bound(sub.Y, -1)
+	}
+	return bound(s.Low, 0)
+}
+
 func windowCount(fn *ir.Func, s *ir.SliceExpr) (countBinding, bool) {
 	var b countBinding
 	if !countWindowShape(s) || s.Op() == ir.OSLICESTR {
@@ -186,7 +204,7 @@ func windowCount(fn *ir.Func, s *ir.SliceExpr) (countBinding, bool) {
 	end := s.High
 	if end == nil {
 		end = s.Low
-	} else if bound(s.Low, 0) < 0 {
+	} else if countWindowMinimum(s) < 0 {
 		return b, false
 	}
 	b, ok := boundCountResult(fn, end)
@@ -284,8 +302,8 @@ func (b countBinding) covers(f *forwardFlow, entry, at *flowPoint, s *ir.SliceEx
 	if !b.inBounds(f, entry, at) {
 		return false
 	}
-	low := bound(s.Low, 0)
-	if s.High == nil || low == 0 {
+	low := countWindowMinimum(s)
+	if low == 0 {
 		return true
 	}
 	return f.checkGuard(entry, at, b.n, false, func(test *ir.BinaryExpr, yes bool) bool {

@@ -73,6 +73,8 @@ func main() {
 func TestCountWindow(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
 		{"success", "if e==nil {return len(p[:n])};return -1"},
+		{"suffix", "_=e;if n<2{return 0};return len(p[n-2:n])+3"},
+		{"clipped suffix", "if e!=nil||n<=1{return 0};return len(p[n-2:n:n])+3"},
 		{"count", "_=e;if n<0{return -1};return len(p[:n])"},
 		{"alternative", "if e==nil||n>=0{return len(p[:n])};return -1"},
 		{"inverted", "if !(e!=nil){return len(p[:n])};return -1"},
@@ -114,6 +116,11 @@ func main(){p:=make([]byte,17);if parts(p)==6&&len(p)==17&&parts(p[:0])==0{print
 func TestCountWindowReject(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
 		{"unchecked", "n,_:=read(p);return len(p[:n])"},
+		{"short suffix", "n,e:=read(p);if e==nil&&n>0{return len(p[n-2:n])};return 0"},
+		{"larger low", "n,_:=read(p);if n>=1{return len(p[n-(-1):n])};return 0"},
+		{"other count", "n,_:=read(p);m,_:=read(p);if n>=2&&m>=2{return len(p[m-2:n])};return 0"},
+		{"stale count", "n,_:=read(p);if n>=2{n,_=read(p);return len(p[n-2:n])};return 0"},
+		{"stale suffix", "n,_:=read(p);if n>=2{p=p[:0];return len(p[n-2:n])};return 0"},
 		{"error edge", "n,e:=read(p);if e!=nil{return len(p[:n])};return 0"},
 		{"sibling", "n,e:=read(p);if len(p)>1{if e!=nil{return 0}};return len(p[:n])"},
 		{"unrelated", "n,_:=read(p);_,e:=read(p);if e!=nil{return 0};return len(p[:n])"},

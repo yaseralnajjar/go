@@ -24,6 +24,7 @@ type frameOwner struct {
 }
 
 type fixedAudit struct {
+	oracle       *ir.ReassignOracle
 	useWalk      nodeWalk
 	early        map[ir.Node]*ir.Name // candidate releases before the end of the block
 	viewCaller   *ir.Func
@@ -119,7 +120,6 @@ func checkFixedConsumers(pkg *ir.Package, optimize bool, report func(ir.Node, st
 			early:      pkg.OwnershipEarlyDrops[fn],
 		}
 		delete(pkg.OwnershipEarlyDrops, fn)
-		var oracle *ir.ReassignOracle
 		var transferred ir.NameSet
 		ir.VisitList(fn.Body, func(as ir.Node) {
 			if store, ok := as.(*ir.AssignStmt); ok && sliceMoveCall(store) != nil {
@@ -127,7 +127,7 @@ func checkFixedConsumers(pkg *ir.Package, optimize bool, report func(ir.Node, st
 					transferred.Add(p)
 				}
 				if call := sliceMoveCall(store); len(call.Args) == 4 {
-					if src, ok := call.Args[0].(*ir.Name); ok {
+					if src := sliceTransferOwner(call.Args[0]); src != nil {
 						transferred.Add(src)
 					}
 				}
@@ -199,11 +199,7 @@ func checkFixedConsumers(pkg *ir.Package, optimize bool, report func(ir.Node, st
 				// Imports carry the same verified length in their summary.
 				length = int64(fact.SliceLen)
 			case p.Type().IsPtr():
-				if oracle == nil {
-					oracle = new(ir.ReassignOracle)
-					oracle.Init(fn)
-				}
-				if !framePointer(call, false) || oracle.Reassigned(p) {
+				if !framePointer(call, false) || a.reassigned(p) {
 					report(as, "frame audit: invalid fresh pointer acquisition")
 					return
 				}
@@ -221,8 +217,8 @@ func checkFixedConsumers(pkg *ir.Package, optimize bool, report func(ir.Node, st
 			report(fn, "frame audit: acquisition was removed or moved")
 			continue
 		}
-		if oracle != nil {
-			a.findMoves(fn, oracle)
+		if a.oracle != nil {
+			a.findMoves(fn, a.oracle)
 		}
 		a.findSelections(fn)
 		a.containersIn(pkg, fn, calls)
@@ -1280,4 +1276,12 @@ func (a *fixedAudit) switchFlow(n *ir.SwitchStmt, live []*ir.Name) bool {
 	broke := a.targets[index].broke
 	a.targets = a.targets[:index]
 	return !hasDefault || reachesEnd || broke
+}
+
+func (a *fixedAudit) reassigned(p *ir.Name) bool {
+	if a.oracle == nil {
+		a.oracle = new(ir.ReassignOracle)
+		a.oracle.Init(a.viewCaller)
+	}
+	return a.oracle.Reassigned(p)
 }

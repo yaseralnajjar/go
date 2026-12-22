@@ -139,7 +139,7 @@ func countOperand(n ir.Node) (x *ir.Name, goal valueGoal) {
 		end := v.High
 		if end == nil {
 			end = v.Low
-		} else if low := bound(v.Low, 0); low >= 0 {
+		} else if low := countWindowMinimum(v); low >= 0 {
 			goal.minimum = low
 		} else {
 			goal.endpoint, _ = v.Low.(*ir.Name)

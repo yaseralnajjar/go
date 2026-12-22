@@ -93,7 +93,7 @@ func (a *fixedAudit) containersIn(pkg *ir.Package, fn *ir.Func, calls map[*ir.Ca
 				// A zero declaration can have no other operation
 				// connecting the source to its allocation record.
 				if len(call.Args) == 4 {
-					src, _ := call.Args[0].(*ir.Name)
+					src := sliceTransferOwner(call.Args[0])
 					if ref, ok := call.Args[1].(*ir.AddrExpr); ok {
 						record, _ := ref.X.(*ir.Name)
 						register(as, src, record)

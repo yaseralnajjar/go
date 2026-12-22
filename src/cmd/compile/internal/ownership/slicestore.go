@@ -51,15 +51,20 @@ func stageSliceStores(fn *ir.Func, plan *ownerSlotPlan) {
 		default:
 			return nil
 		}
-		temp := ir.NewAssignStmt(as.Pos(), nil, as.Y)
-		if plainNil(as.Y) {
-			temp.Y = nil
-			as.Y = emptySliceSlot(fn, temp, x.Type())
-		} else {
-			as.Y = bindOwnerSlot(fn, temp, x.Type())
-		}
-		return ir.Nodes{ir.NewBlockStmt(as.Pos(), ir.Nodes{typecheck.Stmt(temp), as})}
+		return stageSliceStore(fn, as)
 	})
+}
+
+func stageSliceStore(fn *ir.Func, as *ir.AssignStmt) ir.Nodes {
+	x := as.X.(*ir.Name)
+	temp := ir.NewAssignStmt(as.Pos(), nil, as.Y)
+	if plainNil(as.Y) {
+		temp.Y = nil
+		as.Y = emptySliceSlot(fn, temp, x.Type())
+	} else {
+		as.Y = bindOwnerSlot(fn, temp, x.Type())
+	}
+	return ir.Nodes{ir.NewBlockStmt(as.Pos(), ir.Nodes{typecheck.Stmt(temp), as})}
 }
 
 // An outer slot cannot borrow an allocation from a nested scope.
@@ -68,6 +73,7 @@ func stageSliceStores(fn *ir.Func, plan *ownerSlotPlan) {
 func planSliceStores(fn *ir.Func, private map[*ir.Name]bool, transferred *ir.NameSet) bool {
 	var outer lexicalScope
 	decl := make(map[*ir.Name]*lexicalScope)
+	var projected map[ir.Node]bool
 	found := false
 	outer.walk(fn.Body, func(n ir.Node, scope *lexicalScope) {
 		x, rhs := frameBinding(n)
@@ -83,14 +89,38 @@ func planSliceStores(fn *ir.Func, private map[*ir.Name]bool, transferred *ir.Nam
 			return
 		}
 		y := sliceStoreSource(as)
-		if y == nil || decl[y] == nil || decl[x] == decl[y] || !decl[x].contains(decl[y]) {
+		if y == nil || decl[y] == nil || !decl[x].contains(decl[y]) {
 			return
+		}
+		// A selector can start empty or with a borrowed header. Keep
+		// its bindings intact when the source outlives the selector.
+		if sliceHeaderSource(x) != nil || decl[x] == decl[y] && x.Defn == nil {
+			return
+		}
+		if _, ok := as.Y.(*ir.SliceExpr); ok {
+			if projected == nil {
+				projected = make(map[ir.Node]bool)
+			}
+			projected[as] = true
 		}
 		transferred.Add(x)
 		transferred.Add(y)
 		private[x], private[y] = true, true
 		found = true
 	})
+	// Only a move needs a separate header at the commit point.
+	// Preserve the original expressions for joined borrow inference.
+	if len(projected) != 0 {
+		ir.WithFunc(fn, func() {
+			rewriteStatements(fn, func(n ir.Node) ir.Nodes {
+				if projected[n] {
+					delete(projected, n)
+					return stageSliceStore(fn, n.(*ir.AssignStmt))
+				}
+				return nil
+			})
+		})
+	}
 	return found
 }
 
@@ -99,14 +129,22 @@ func sliceStoreSource(as *ir.AssignStmt) *ir.Name {
 	if !ok || as.Def || len(as.Init()) != 0 || dst.Type() == nil || !fixedSlice(dst.Type()) {
 		return nil
 	}
-	src, _ := as.Y.(*ir.Name)
-	if src == dst || src == nil || !types.Identical(dst.Type(), src.Type()) {
+	if as.Y == nil || !types.Identical(dst.Type(), as.Y.Type()) {
+		return nil
+	}
+	src := sliceTransferOwner(as.Y)
+	if src == dst {
 		return nil
 	}
 	return src
 }
 
 func (c *checker) moveSlice(as *ir.AssignStmt, dst, src *ir.Name) ir.Node {
+	if !c.sliceHeader(as.Y, src) {
+		reject(as, "slice replacement requires a current view of the source")
+		return as
+	}
+	header := as.Y.(*ir.Name)
 	for _, x := range []*ir.Name{src, dst} {
 		if !c.independentSlot(x) || !c.resultSlices.Has(x) || c.frame[x] == nil || c.live[x] <= 0 ||
 			c.growing[x] == nil || c.retainedSlices[x] || c.pinned[x] || c.observed[x] || !slices.Contains(c.heap, x) {
@@ -127,11 +165,11 @@ func (c *checker) moveSlice(as *ir.AssignStmt, dst, src *ir.Name) ir.Node {
 	elem := dst.Type().Elem()
 	pos := as.Pos()
 	fn := typecheck.LookupRuntime("ownershipMoveSlice", elem, from.Type(), to.Type(), elem)
-	call := typecheck.Call(pos, fn, ir.Nodes{src, typecheck.NodAddr(from), typecheck.NodAddr(to), ir.NewUintptr(pos, elem.Size())}, false).(*ir.CallExpr)
+	call := typecheck.Call(pos, fn, ir.Nodes{header, typecheck.NodAddr(from), typecheck.NodAddr(to), ir.NewUintptr(pos, elem.Size())}, false).(*ir.CallExpr)
 	recordSliceStorage(call, to)
 	as.Y = call
 	c.setExtent(dst, extent{})
-	c.scopedLength(dst, c.extents[src].length)
+	c.scopedLength(dst, c.extents[header].length)
 	return as
 }
 
@@ -142,8 +180,12 @@ func validSliceMove(as *ir.AssignStmt, call *ir.CallExpr, storage map[*ir.Name]*
 	if !ok || as.Def || len(as.Init()) != 0 || as.Y != call || !plainRuntimeCall(call, "ownershipMoveSlice", 4) {
 		return false
 	}
-	src, ok := call.Args[0].(*ir.Name)
-	if !ok || src == dst || !fixedSlice(dst.Type()) || !types.Identical(src.Type(), dst.Type()) || !types.Identical(call.Type(), dst.Type()) ||
+	header, ok := call.Args[0].(*ir.Name)
+	if !ok {
+		return false
+	}
+	src := sliceTransferOwner(header)
+	if src == nil || src == dst || !fixedSlice(dst.Type()) || !types.Identical(src.Type(), dst.Type()) || !types.Identical(call.Type(), dst.Type()) ||
 		storage[src] == storage[dst] || typecheck.Target.OwnershipAppends[call] != storage[dst] {
 		return false
 	}
@@ -161,7 +203,10 @@ func (a *fixedAudit) moveSlice(as *ir.AssignStmt, parent ir.Node, call *ir.CallE
 	if !validSliceMove(as, call, a.storage) || a.statements[as] != parent || parent == nil || a.transfers[as] != nil {
 		return false
 	}
-	src := call.Args[0].(*ir.Name)
+	src := a.sliceHeader(call.Args[0])
+	if src == nil || !a.defined[call.Args[0].(*ir.Name)] {
+		return false
+	}
 	for _, x := range []*ir.Name{src, as.X.(*ir.Name)} {
 		if !a.defined[x] || a.owners[x].def == nil || a.stackGrowth.Has(x) {
 			return false

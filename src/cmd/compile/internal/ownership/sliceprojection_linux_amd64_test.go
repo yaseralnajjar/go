@@ -147,3 +147,40 @@ func main(){
 	// Checked execution must also account for all of its storage.
 	checkProjection(t, dir, 8193, 3)
 }
+
+// Each handoff changes the header, but the last one still has to free
+// the complete allocation received from the sender.
+func TestProjectedSliceChain(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func part() []byte {
+ b:=make([]byte,9000)
+ for i:=range b{b[i]=byte(i)}
+ v:=b[2:]
+ w:=v
+ return w[3:100:100]
+}
+func send(c chan<- []byte){
+ b:=part()
+ if len(b)<3{return}
+ v:=b[1:]
+ w:=v
+ c<-w[1:]
+}
+func main(){
+ var out []byte
+ c:=make(chan []byte,1)
+ go send(c)
+ {
+  b:=<-c
+  if len(b)<5{return}
+  v:=b[2:]
+  w:=v
+  out=w[2:]
+ }
+ if len(out)!=91{return}
+ for i,v:=range out{if v!=byte(i+11){return}}
+ println("ok")
+}`)
+	checkProjection(t, dir, 9000, 1)
+}

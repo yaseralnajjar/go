@@ -234,17 +234,21 @@ func (lengths lengthWindows) checkAppendCapacity(fn *ir.Func, privateCap map[*ir
 			if prefix[x] || lengths.withinLength(x) || cappedAtLength(x) {
 				return
 			}
-			if p, ok := x.X.(*ir.Name); ok && privateCap[p] {
-				if x.Op() == ir.OSLICE3 && sliceProjection(x) == p {
-					flow.pending = append(flow.pending, x)
-					return
-				}
+			if p, ok := x.X.(*ir.Name); ok && privateCap[p] && x.Op() == ir.OSLICE {
 				if windows[p] == nil {
 					windows[p] = new(capacityWindows)
 				}
 				if windows[p].record(x) {
 					return
 				}
+			}
+			// A copy may depend on a private allocation even when it
+			// has no allocation record itself. Wait for the proof at
+			// the actual header, then propagate any observation back
+			// through every assignment to its possible origins.
+			if privateCap != nil && sliceProjection(x) != nil {
+				flow.pending = append(flow.pending, x)
+				return
 			}
 			flow.mark(capacitySource(x.X), capacityUse{observed: true})
 		case *ir.CallExpr:

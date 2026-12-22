@@ -617,6 +617,9 @@ func (w *nodeWalk) reborrowUse(q *ir.Name) bool {
 			// and comparisons the byte-view proof checks retention.
 			return n.Op() == ir.OBYTES2STR && frameViewUse(q, n)
 		case *ir.AssignStmt:
+			if n.Y == q && sliceStoreSource(n) != nil && sliceTransferOwner(q) != q {
+				return true
+			}
 			if n.Def && n.Y == q {
 				_, source := frameViewBinding(n)
 				return source == q
