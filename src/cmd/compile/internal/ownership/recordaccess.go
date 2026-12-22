@@ -189,48 +189,126 @@ func recordAccessCall(fn *ir.Func, stmt ir.Node) *ir.CallExpr {
 	return call
 }
 
-func lowerRecordAccesses(pkg *ir.Package) {
-	methods := make(map[*ir.Func]bool)
-	// Library callers can still refer to the original method. Imported
-	// callers use a private copy with the receiver as its first argument.
-	// Require the same field-only body in either calling convention.
+// A field transfer may delegate to other methods on the same receiver.
+// Check callees first. A private copy from the unified reader has an
+// explicit receiver and must earn exactly the same proof as its source.
+func recordTransfers(pkg *ir.Package) recordMethods {
+	origins := make(map[*ir.Func]*ir.Func)
+	var candidates []*ir.Func
+	var size int
 	for _, fn := range pkg.Funcs {
-		original := pkg.OwnershipMethodOrigins[fn]
-		if original == nil {
-			if !recordAccessMethod(fn) || !recordAccessBody(fn) {
-				continue
+		method := pkg.OwnershipMethodOrigins[fn]
+		if method == nil {
+			method = fn
+		}
+		if concreteDeclaration(fn) && recordAccessMethod(method) {
+			candidates = append(candidates, fn)
+			origins[fn] = method
+			size += recordCost(fn)
+		}
+	}
+	if len(candidates) == 0 {
+		return nil
+	}
+
+	// Bound duplication through diamonds, as for channel helpers.
+	budget := 8 * size
+	methods := make(recordMethods)
+	ir.VisitFuncsBottomUp(candidates, func(group []*ir.Func, recursive bool) {
+		for _, fn := range group {
+			original := origins[fn]
+			if original == nil {
+				continue // a callee outside the candidate set
 			}
-		} else {
-			if !recordAccessMethod(original) {
-				continue
+			composed := false
+			if !recursive && len(methods) != 0 {
+				ir.WithFunc(fn, func() {
+					composed = methods.compose(fn, &budget)
+				})
 			}
 			if !recordAccessBody(fn) {
-				reject(fn, "invalid record field transfer template")
-				return
+				if composed || fn != original {
+					reject(fn, "invalid record field transfer template")
+				}
+				continue
 			}
+			methods[fn] = recordCost(fn)
+			markTemplate(pkg, fn)
 		}
-		methods[fn] = true
-		markTemplate(pkg, fn)
+	})
+	return methods
+}
+
+type recordMethods map[*ir.Func]int // node count after composition
+
+func recordCost(fn *ir.Func) int {
+	size := 0
+	ir.Visit(fn, func(ir.Node) { size++ })
+	return size
+}
+
+func (methods recordMethods) call(fn *ir.Func, stmt ir.Node) (*ir.CallExpr, *ir.Func) {
+	call := recordAccessCall(fn, stmt)
+	if call == nil || !directErrorCall(call) || call.RType != nil {
+		return nil, nil
 	}
+	target := errorTarget(call)
+	if methods[target] == 0 || len(call.Args) != len(target.Type().RecvParams()) ||
+		!types.Identical(call.Args[0].Type(), target.Type().RecvParams()[0].Type) {
+		return nil, nil
+	}
+	return call, target
+}
+
+// Only substitute direct calls through the original, unchanged receiver.
+// The resulting body must still pass recordAccessBody. No callable
+// implementation or permission to borrow an arbitrary pointer is added.
+func (methods recordMethods) compose(fn *ir.Func, budget *int) bool {
+	recv, ok := fn.Type().RecvParams()[0].Nname.(*ir.Name)
+	if !ok || recv.Class != ir.PPARAM || recv.Curfn != fn || recv.IsClosureVar() || ir.Reassigned(recv) {
+		return false
+	}
+	composed := false
+	rewriteStatements(fn, func(stmt ir.Node) ir.Nodes {
+		call, target := methods.call(fn, stmt)
+		if call == nil || call.Args[0] != recv {
+			return nil
+		}
+		if methods[target] > *budget {
+			reject(call, "record method graph exceeds the checked expansion budget")
+			return nil
+		}
+		body := expandRecordAccess(fn, target, stmt, call, recv)
+		if len(body) != 0 {
+			*budget -= methods[target]
+			composed = true
+		}
+		return body
+	})
+	return composed
+}
+
+func lowerRecordAccesses(pkg *ir.Package) {
+	methods := recordTransfers(pkg)
 	if len(methods) == 0 {
 		return
 	}
 	for _, fn := range pkg.Funcs {
-		if methods[fn] || !concreteDeclaration(fn) {
+		if methods[fn] != 0 || !concreteDeclaration(fn) {
 			continue
 		}
 		ir.WithFunc(fn, func() {
 			var addressed ir.NameSet
 			expand := func(stmt ir.Node) ir.Nodes {
-				call := recordAccessCall(fn, stmt)
+				call, target := methods.call(fn, stmt)
 				if call == nil {
 					return nil
 				}
-				target := errorTarget(call)
-				if !methods[target] {
+				x := localRecordReceiver(fn, call.Args[0], &addressed)
+				if x == nil {
 					return nil
 				}
-				return expandRecordAccess(fn, target, stmt, call, &addressed)
+				return expandRecordAccess(fn, target, stmt, call, x)
 			}
 			rewriteStatements(fn, func(stmt ir.Node) ir.Nodes {
 				if branch, ok := stmt.(*ir.IfStmt); ok && len(branch.Init()) == 1 {
@@ -246,15 +324,7 @@ func lowerRecordAccesses(pkg *ir.Package) {
 	}
 }
 
-func expandRecordAccess(fn, target *ir.Func, stmt ir.Node, call *ir.CallExpr, addressed *ir.NameSet) ir.Nodes {
-	if len(call.Init()) != 0 || len(call.Args) != len(target.Type().RecvParams()) || call.GoDefer || call.IsDDD || call.DeferAt != nil || call.RType != nil || len(call.KeepAlive) != 0 {
-		return nil
-	}
-	recv := target.Type().RecvParams()[0].Type
-	arg := call.Args[0]
-	if !types.Identical(arg.Type(), recv) {
-		return nil
-	}
+func localRecordReceiver(fn *ir.Func, arg ir.Node, addressed *ir.NameSet) *ir.Name {
 	if addr, ok := arg.(*ir.AddrExpr); ok && addr.Op() == ir.OADDR && len(addr.Init()) == 0 {
 		arg = addr.X
 	}
@@ -270,8 +340,12 @@ func expandRecordAccess(fn, target *ir.Func, stmt ir.Node, call *ir.CallExpr, ad
 	} else {
 		addressed.Add(x)
 	}
+	return x
+}
+
+func expandRecordAccess(fn, target *ir.Func, stmt ir.Node, call *ir.CallExpr, x *ir.Name) ir.Nodes {
 	pos := call.Pos()
-	fields := recv.Elem().Fields()
+	fields := target.Type().RecvParams()[0].Type.Elem().Fields()
 	var body ir.Nodes
 	locals := make(map[*ir.Name]*ir.Name)
 	if !bindRecordInputs(fn, target, call, locals, &body) {

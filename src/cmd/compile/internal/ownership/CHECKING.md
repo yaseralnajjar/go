@@ -2530,6 +2530,13 @@ committing the writes from left to right. Callers can bind fresh names,
 discard results or forward them. [Tests](recordaccess_test.go) cover
 local and imported methods.
 
+A field transfer can call another transfer on the same unchanged
+receiver. The compiler checks callees first using Go's call graph.
+It snapshots arguments, expands each direct call, then checks the
+resulting body again. The importer repeats this process on its
+private copies. Recursive calls cannot justify expansion. A size
+budget bounds duplication when methods share callees.
+
 The [method directory](methodsummary.go) records the arity of a field
 transfer including its receiver. A consumer rechecks the imported body
 before splitting the record into local fields. A method value, deferred

@@ -349,3 +349,95 @@ func main(){var p Progress;p.Err=io.EOF;`+tc.body+`}`)
 		})
 	}
 }
+
+// The outer declaration comes first. A reader must check the same
+// chain again after the unified reader gives each method a new receiver.
+const transferChain = `
+type Status struct { Total int; err error }
+func(s *Status) Finish(n int, err error) (int, error) {
+ s.put(n,err)
+ return s.flush()
+}
+func(s *Status) flush() (int,error) {
+ n:=s.Total
+ return n,s.take()
+}
+func(s *Status) take() error { r:=s.err; s.err=nil; return r }
+func(s *Status) put(n int,e error) { s.Total+=n; s.err=e }
+func(s *Status) Peek() error { return s.err }
+`
+
+func TestRecordAccessComposition(t *testing.T) {
+	const body = `
+ a,e:=s.Finish(20,io.EOF)
+ if a!=20||e!=io.EOF||s.Peek()!=nil{return}
+ b,x:=s.Finish(22,io.ErrClosedPipe)
+ if b==42&&x==io.ErrClosedPipe&&s.Peek()==nil{println("ok")}
+}`
+	for _, tc := range []struct{ name, decl string }{
+		{"local", "var s Status"},
+		{"imported", "s:=new(leaf.Status)"},
+		{"forwarded", "var s leaf.Status"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			source := "package main\nimport \"io\"\n" + transferChain + "func main(){" + tc.decl + body
+			if tc.name != "local" {
+				write(t, dir, "leaf/status.go", "package leaf\n"+transferChain)
+				imports := "\nimport (\"io\";\"example.org/check/leaf\")\n"
+				if tc.name == "forwarded" {
+					write(t, dir, "mid/call.go", "package mid"+imports+"func Run(){"+tc.decl+body)
+					source = "package main\nimport \"example.org/check/mid\"\nfunc main(){mid.Run()}"
+				} else {
+					source = "package main" + imports + "func main(){" + tc.decl + body
+				}
+			}
+			write(t, dir, "main.go", source)
+			checkProfiles(t, dir, "ok\n")
+		})
+	}
+}
+
+func TestRecordAccessSnapshots(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/status.go", "package leaf\n"+transferChain+`
+func (s *Status) Restore(n int, e error) (int,error) {
+ s.put(n, e)
+ s.rotate(s.Total,s.err)
+ return s.flush()
+}
+func (s *Status) rotate(n int, e error) {
+ s.Total,s.err=0,nil
+ s.put(n,e)
+}
+`)
+	write(t, dir, "main.go", `package main
+import ("io";"example.org/check/leaf")
+func amount() int { print("count ");return 13 }
+func status() error { print("status ");return io.EOF }
+func main(){
+ var s leaf.Status
+ s.Total=29
+ n,e:=s.Restore(amount(),status())
+ if n==42 && e==io.EOF && s.Peek()==nil {println("ok")}
+}`)
+	checkProfiles(t, dir, "count status ok\n")
+}
+
+func TestRecordAccessCompositionReject(t *testing.T) {
+	for _, tc := range []struct{ name, method, body string }{
+		{"reassigned", "s=nil;return s.take()", "s.Drain()"},
+		{"different receiver", "var other *Status;return other.take()", "s.Drain()"},
+		{"recursive", "s.put(1,nil);return s.Drain()", "s.Drain()"},
+		{"defer", "defer s.take();return s.err", "s.Drain()"},
+		{"method value", "take:=s.take;return take()", "s.Drain()"},
+		{"alias", "return s.take()", "p:=&s;s.Drain();p.err=nil"},
+		{"stale guard", "return s.take()", "if s.err!=nil{s.Drain();println(s.err.Error())}"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", "package main\nimport \"io\"\n"+transferChain+"func(s *Status) Drain()error{"+tc.method+"}\nfunc main(){var s Status;s.err=io.EOF;"+tc.body+"}")
+			rejectProfiles(t, dir)
+		})
+	}
+}
