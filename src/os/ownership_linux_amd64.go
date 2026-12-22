@@ -46,6 +46,16 @@ func Getenv(key string) string {
 	return value
 }
 
+// Portable file errors share their identities with io/fs. A wrapped
+// system call error can match one of these through errors.Is.
+var (
+	ErrInvalid    = oserror.ErrInvalid
+	ErrPermission = oserror.ErrPermission
+	ErrExist      = oserror.ErrExist
+	ErrNotExist   = oserror.ErrNotExist
+	ErrClosed     = oserror.ErrClosed
+)
+
 // PathError records an error and the operation and file path that caused it.
 type PathError = oserror.PathError
 

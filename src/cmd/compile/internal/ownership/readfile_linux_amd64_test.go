@@ -44,6 +44,11 @@ func main(){
  syscall.Close(b)
  if a==b{println("ok")}
 }`)
+	checkFileReadLedger(t, dir)
+}
+
+func checkFileReadLedger(t *testing.T, dir string) {
+	t.Helper()
 	if out := descriptorProgram(t, dir); string(out) != "ok\n" {
 		t.Fatalf("ordinary: %q", out)
 	}
@@ -63,6 +68,8 @@ func TestRejectReadFileObservations(t *testing.T) {
 		{`if err!=nil{println(err.Error())}`, "projected error"},
 		{`_,other:=os.ReadFile(".");println(other==err)`, "both values may be freshly created"},
 		{`println(cap(data))`, "cannot observe a capacity"},
+		{`type Row struct{Err error};a:=Row{err};b:=Row{os.ErrNotExist};a,b=b,a;if b.Err!=nil{println(b.Err.Error())}`, "projected error"},
+		{`type Row struct{Err error};_,other:=os.ReadFile(".");a:=Row{err};b:=Row{other};a,b=b,a;println(a.Err==b.Err)`, "both values may be freshly created"},
 	} {
 		write(t, dir, "main.go", `package main
 import ("os";"io/fs";"errors")
@@ -139,6 +146,35 @@ func main(){
 			t.Fatalf("%v: %s", flags, out)
 		}
 	}
+}
+
+// The two empty snapshots come from different failures. Rotating
+// them with a successful read must preserve both error components,
+// their association with the names and the cleanup of the file data.
+func TestReadFileRecordTransfer(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "input", "hello")
+	write(t, dir, "main.go", `package main
+import ("errors";"os";"syscall";"io/fs")
+type Result struct{Name, Text string; Err error}
+func main(){
+ for i:=range 41{
+  x,e:=os.ReadFile("input")
+  y,f:=os.ReadFile("missing")
+  z,g:=os.ReadFile(".")
+  a:=Result{"input",string(x),e}
+  b:=Result{"missing",string(y),f}
+  c:=Result{"dir",string(z),g}
+  for range i%3{a,b,c=b,c,a}
+  switch i%3{
+  case 0: if a.Name!="input"||a.Text!="hello"||a.Err!=nil{return}
+  case 1: if a.Name!="missing"||a.Text!=""||!errors.Is(a.Err,os.ErrNotExist)||a.Err==fs.ErrNotExist{return}
+  case 2: if a.Name!="dir"||a.Text!=""||!errors.Is(a.Err,syscall.EISDIR)||errors.Is(a.Err,os.ErrNotExist){return}
+  }
+ }
+ println("ok")
+}`)
+	checkFileReadLedger(t, dir)
 }
 
 // A pipe reports a size of zero. Reads can stop at arbitrary offsets,

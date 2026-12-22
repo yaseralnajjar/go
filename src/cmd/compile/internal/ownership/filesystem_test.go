@@ -60,10 +60,12 @@ func Target(i int)error{
  return fs.ErrNotExist
 }`)
 	write(t, dir, "main.go", `package main
-import("io/fs";"syscall";"errors";"example.org/check/proxy")
-var missing=fs.ErrNotExist
+import("io/fs";"os";"syscall";"errors";"example.org/check/proxy")
+var missing=os.ErrNotExist
 var same=errors.New("permission denied")
 func main(){
+ if os.ErrNotExist!=fs.ErrNotExist||os.ErrExist!=fs.ErrExist||os.ErrClosed!=fs.ErrClosed||
+    os.ErrInvalid!=fs.ErrInvalid||os.ErrPermission!=fs.ErrPermission{return}
  if proxy.Denied!=fs.ErrPermission||errors.Is(syscall.EPERM,same){return}
  if !errors.Is(syscall.EACCES,proxy.Denied)||!errors.Is(syscall.EPERM,fs.ErrPermission){return}
  if !errors.Is(syscall.ENOTEMPTY,fs.ErrExist)||!errors.Is(syscall.EEXIST,fs.ErrExist){return}
