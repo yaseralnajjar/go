@@ -357,8 +357,9 @@ func ownershipWaitThread(t *ownershipThread, old uint32) uint32 {
 //go:nosplit
 //go:noinline
 //go:nowritebarrierrec
-func ownershipStopThreads() {
+func ownershipStopThreads(activeFiles uint64) {
 	ownershipTrimThreads()
+	ownershipTrimFiles(activeFiles)
 	for i := range ownershipAux {
 		t := &ownershipAux[i]
 		if t.tid != 0 {

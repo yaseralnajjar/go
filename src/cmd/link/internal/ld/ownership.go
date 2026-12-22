@@ -208,7 +208,7 @@ func (ctxt *Link) checkOwnershipText() {
 	pollBudget := ldr.Lookup("runtime.ownershipPollBudget", 0)
 	aux := ldr.Lookup("runtime.ownershipAux", 0)
 	primary := ldr.Lookup("runtime.ownershipPrimary", 0)
-	trimThreads := lookup("TrimThreads")
+	trimThreads, trimFiles := lookup("TrimThreads"), lookup("TrimFiles")
 	parallel, fork, join := lookup("TryParallel"), lookup("Fork"), lookup("Join")
 	serve, stop := lookup("Serve"), lookup("StopThreads")
 	threadWait, threadSignal := lookup("WaitThread"), lookup("SignalThread")
@@ -284,10 +284,10 @@ func (ctxt *Link) checkOwnershipText() {
 		// across independent control-flow paths is immaterial.
 		requiredCalls = make(map[[2]loader.Sym]bool)
 		for callee, users := range map[loader.Sym][]loader.Sym{
-			startFile: {schedule}, releaseThread: {schedule, collectFiles, trimThreads},
+			startFile: {schedule}, releaseThread: {trimFiles, trimThreads},
 			finishFile: {serve}, collectFiles: {fileReady},
 			startThread: {submit, startFile}, stopThread: {stop, releaseThread},
-			trimThreads: {schedule, stop},
+			trimThreads: {schedule, stop}, trimFiles: {schedule, stop},
 			growWorkers: {spawn}, releaseWorkers: {schedule, shutdown},
 			releaseChannels: {shutdown},
 		} {
@@ -376,7 +376,7 @@ func (ctxt *Link) checkOwnershipText() {
 			overflow:     {publish, next},
 			pollBudget:   {schedule, publish, yield},
 			batchActive:  {schedule, lookupChannel, info, spawnChild, workerExchange, receive, ptrWorker, drainPointer, sendSlice, sleep, yield},
-			state:        {entry, links, lookup("Choose"), lookup("SelectPut"), lookup("Unselect"), register, await, selection, selectPeer, schedule, shutdown, parallel, spawn, spawnChild, workerID, compute, lookupChannel, shared, probe, info, waitMatch, core, ptrCore, caller, closeChan, timerSlot, setTimer, wakeTimers, timerCell, popTimer, yield, fileReady, startFile, collectFiles},
+			state:        {entry, links, lookup("Choose"), lookup("SelectPut"), lookup("Unselect"), register, await, selection, selectPeer, schedule, shutdown, parallel, spawn, spawnChild, workerID, compute, lookupChannel, shared, probe, info, waitMatch, core, ptrCore, caller, closeChan, timerSlot, setTimer, wakeTimers, timerCell, popTimer, yield, fileReady, startFile, collectFiles, trimFiles},
 		}
 		mainGUsers = []loader.Sym{cycleStacks, allocStack, freeStack, stackCheck, stackLimit, shrink, schedule, shutdown, parallel, startMain, spawn, shared, exchange, ptrExchange, sendSlice, waitMatch, waitCancel, caller, selection, selectPeer, timerSlot, sleep, yield, serve, submit, collectFiles, endFile}
 	}
@@ -1268,7 +1268,7 @@ func (ctxt *Link) ownershipTextOK(s loader.Sym) bool {
 	case "runtime.ownershipReserveChannels", "runtime.ownershipReleaseChannels", "runtime.ownershipFindChannel", "runtime.ownershipChannelAt",
 		"runtime.ownershipCycleStacks", "runtime.ownershipBufferInit", "runtime.ownershipBufferRelease", "runtime.ownershipBufferSlot", "runtime.ownershipTryBuffer", "runtime.ownershipTryCount", "runtime.ownershipTransfer",
 		"runtime.ownershipStartThread", "runtime.ownershipStopThread", "runtime.ownershipStartFile", "runtime.ownershipReleaseThread", "runtime.ownershipFinishFile", "runtime.ownershipCollectFiles",
-		"runtime.ownershipSubmit", "runtime.ownershipFileReady", "runtime.ownershipServe", "runtime.ownershipStopThreads", "runtime.ownershipTrimThreads", "runtime.ownershipWaitThread", "runtime.ownershipSignalThread",
+		"runtime.ownershipSubmit", "runtime.ownershipFileReady", "runtime.ownershipServe", "runtime.ownershipStopThreads", "runtime.ownershipTrimThreads", "runtime.ownershipTrimFiles", "runtime.ownershipWaitThread", "runtime.ownershipSignalThread",
 		"runtime.ownershipSpawnChild", "runtime.ownershipCompute", "runtime.ownershipTryParallel", "runtime.ownershipLookupChannel", "runtime.ownershipCaller", "runtime.ownershipClose", "runtime.ownershipReceive", "runtime.ownershipSchedule", "runtime.ownershipShutdown", "runtime.ownershipWorkerID", "runtime.ownershipChildArg", "runtime.ownershipChanReady", "runtime.ownershipChoose", "runtime.ownershipRegister", "runtime.ownershipAwait", "runtime.ownershipChanInfo", "runtime.ownershipSpawn", "runtime.ownershipReady", "runtime.ownershipSharedChan", "runtime.ownershipExchange", "runtime.ownershipWorkerExchange", "runtime.ownershipExchangeCore",
 		"runtime.ownershipExchangePointer", "runtime.ownershipWorkerExchangePointer", "runtime.ownershipDrainPointer", "runtime.ownershipExchangePointerCore",
 		"runtime.ownershipSendSlice", "runtime.ownershipOfferSlice", "runtime.ownershipReceiveSlice", "runtime.ownershipOpenMessage", "runtime.ownershipCheckSliceChannel":

@@ -916,6 +916,9 @@ func ownershipSchedule(envp **byte) bool {
 			}
 			own.ownershipWait = ownershipWait{}
 			retired++
+			if h.files.total > ownershipInlineThreads-1 {
+				ownershipTrimFiles(max(launched-retired, ownershipInlineThreads-1))
+			}
 			// Completion sends use enough buffer space for all launches.
 			// They finish on this M before the awakened main can run.
 			// The last running parent may have left a child to publish
@@ -985,13 +988,7 @@ func ownershipSchedule(envp **byte) bool {
 		}
 	}
 
-	ownershipStopThreads()
-	for i := range h.files.idle {
-		if t := h.files.idle[i]; t != nil {
-			h.files.idle[i] = nil
-			ownershipReleaseThread(t)
-		}
-	}
+	ownershipStopThreads(h.files.active)
 
 	// Discard the timer heap before resuming the cancelled frames.
 	h.timers = ownershipTimers{}

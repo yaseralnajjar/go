@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -172,13 +173,21 @@ func main(){
 	}
 }
 
-// Withhold input until the entire group has begun each round. A single
-// spare cannot service the next burst without creating new threads.
+// Withhold input until each group has started its reads. The number
+// of helpers should depend on the peak simultaneous calls, even when
+// that exceeds the small reserve retained across worker generations.
 func TestWorkerFileBursts(t *testing.T) {
 	requireWorkerTrace(t)
+	for _, readers := range []int{3, 9} {
+		t.Run(strconv.Itoa(readers), func(t *testing.T) { testWorkerFileBursts(t, readers) })
+	}
+}
+
+func testWorkerFileBursts(t *testing.T, readers int) {
 	dir := setup(t)
 	write(t, dir, "main.go", `package main
 import "syscall"
+const readers = `+strconv.Itoa(readers)+`
 func reader(start,ready,done chan int){
  p:=make([]byte,1)
  for range 6{
@@ -191,15 +200,15 @@ func reader(start,ready,done chan int){
 }
 func main(){
  start:=make(chan int)
- ready:=make(chan int,3)
+ ready:=make(chan int,readers)
  done:=make(chan int)
- for range 3{go reader(start,ready,done)}
+ for range readers{go reader(start,ready,done)}
  total:=0
  for range 6{
-  for range 3{start<-1}
-  for range 3{<-ready}
+  for range readers{start<-1}
+  for range readers{<-ready}
   println("ready")
-  for range 3{n:=<-done;total+=n}
+  for range readers{n:=<-done;total+=n}
  }
  println(total)
 }`)
@@ -230,13 +239,13 @@ func main(){
 			if err != nil || line != "ready\n" {
 				t.Fatalf("round %d: %q, %v", i, line, err)
 			}
-			if _, err := io.WriteString(in, "123"); err != nil {
+			if _, err := io.WriteString(in, strings.Repeat("1", readers)); err != nil {
 				t.Fatal(err)
 			}
 		}
 		in.Close()
 		tail, readErr := io.ReadAll(r)
-		if err := cmd.Wait(); err != nil || readErr != nil || string(tail) != "900\n" {
+		if err := cmd.Wait(); err != nil || readErr != nil || string(tail) != strconv.Itoa(6*readers*int('1'))+"\n" {
 			t.Fatalf("%v: %v, %v, %q", flags, err, readErr, tail)
 		}
 		data, err := os.ReadFile(trace)
@@ -252,8 +261,8 @@ func main(){
 				mappings.WriteString(line)
 			}
 		}
-		if starts != 3 {
-			t.Fatalf("%v: started %d helpers for three concurrent readers", flags, starts)
+		if starts != readers {
+			t.Fatalf("%v: started %d helpers for %d concurrent readers", flags, starts, readers)
 		}
 		parseWorkerMappings(t, mappings.String())
 	}

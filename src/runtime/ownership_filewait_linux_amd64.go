@@ -14,11 +14,14 @@ import (
 // A blocking descriptor must never occupy the last M that can run
 // another goroutine. Main can borrow a compute slot. Worker calls use
 // independent Ms since any number of them may be waiting for a writer
-// that has yet to run. Only the scheduler touches idle. Cache a few
-// idle threads across bursts, without limiting concurrent calls.
+// that has yet to run. Only the scheduler touches the pool and the
+// more links. Each mapped M belongs to one active call or the free list.
+// Grow only at a new peak of simultaneous waits. As workers retire,
+// trim to the number still live, retaining a small reserve for reuse.
 type ownershipFilePool struct {
 	active uint64
-	idle   [ownershipInlineThreads - 1]*ownershipThread
+	total  uint64
+	idle   *ownershipThread
 }
 
 //go:nosplit
@@ -29,15 +32,18 @@ func ownershipStartFile(w *ownershipWorker) {
 	if w.file != nil || w.goid == 0 || w.goid > ownershipHandoff.requested || w.box.state != ownershipIdle || w.box.payload != nil {
 		ownershipFatal()
 	}
-	var t *ownershipThread
-	for i := range p.idle {
-		if p.idle[i] != nil {
-			t, p.idle[i] = p.idle[i], nil
-			break
-		}
-	}
+	t := p.idle
 	if t == nil {
+		if p.total != p.active {
+			ownershipFatal()
+		}
 		t = (*ownershipThread)(ownershipMap(unsafe.Sizeof(*t)))
+		p.total++
+	} else {
+		if p.active >= p.total || t.file != 0 || t.pending != 0 {
+			ownershipFatal()
+		}
+		p.idle, t.more = t.more, nil
 	}
 	w.file = t
 	w.box.state = ownershipInFile
@@ -101,18 +107,39 @@ func ownershipCollectFiles(id uint32) bool {
 		id = t.next
 		w.file, t.file = nil, 0
 		p.active--
-		for i := range p.idle {
-			if p.idle[i] == nil {
-				p.idle[i], t = t, nil
-				break
-			}
+		if t.more != nil {
+			ownershipFatal()
 		}
-		if t != nil {
-			ownershipReleaseThread(t)
-		}
+		t.more, p.idle = p.idle, t
 		ownershipPublish(&w.g)
 	}
 	return main
+}
+
+// A completion still on ownershipFileDone counts as active. It cannot
+// be reused or joined until ownershipCollectFiles takes back its link.
+// The helper may read its job word until ownershipReleaseThread joins it.
+//
+//go:nosplit
+//go:noinline
+//go:nowritebarrierrec
+func ownershipTrimFiles(keep uint64) {
+	p := &ownershipHandoff.files
+	if keep < p.active || p.total < p.active {
+		ownershipFatal()
+	}
+	for p.total > keep {
+		t := p.idle
+		if t == nil {
+			ownershipFatal()
+		}
+		p.idle, t.more = t.more, nil
+		p.total--
+		ownershipReleaseThread(t)
+	}
+	if (p.idle == nil) != (p.active == p.total) {
+		ownershipFatal()
+	}
 }
 
 // An idle scheduler waits on the same word that publishes a completed
