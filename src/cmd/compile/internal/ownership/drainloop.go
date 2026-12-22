@@ -63,6 +63,9 @@ func boundedTruncation(fn *ir.Func, loop *ir.ForStmt) bool {
 			continue
 		}
 		width, goal := countOperand(as.Y)
+		if width == nil {
+			return false
+		}
 		// For s[i+1:] the strict bound 0 <= i < len(s) proves a
 		// positive, non-wrapping step. For s[i:] require either a
 		// direct guard or a decoder that advances on nonempty input.

@@ -80,6 +80,10 @@ func validCursorStep(x *ir.Name, as *ir.AssignStmt, old *ir.SliceExpr) bool {
 	if keep := cursorPrefix(as, x); keep >= 0 {
 		return slicePrefix(old) && bound(old.High, -1) == keep
 	}
+	if i, j := intervalCut(v, x); i != nil {
+		before, after := intervalCut(old, x)
+		return before == i && after == j
+	}
 	if suffixWindow(v, x) && suffixWindow(old, x) {
 		return (v.High == nil) == (old.High == nil) && ir.SameSafeExpr(v.Low, old.Low)
 	}

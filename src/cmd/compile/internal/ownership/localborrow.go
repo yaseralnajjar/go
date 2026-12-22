@@ -410,6 +410,11 @@ func validArrayView(fn *ir.Func, p *ir.Name, b ir.OwnershipLocalBorrow) bool {
 // so they share their outer function's oracle.
 func CheckLocalBorrows(pkg *ir.Package) {
 	checkCallTemps(pkg)
+	for fn, windows := range pkg.OwnershipIntervals {
+		if !intervalWindows(windows).verify(fn, pkg.OwnershipSummaries[fn].View) {
+			reject(fn, "slice interval changed after ownership checking")
+		}
+	}
 	for fn, cursors := range pkg.OwnershipCursors {
 		if !verifyCursors(fn, cursors) {
 			reject(fn, "local slice cursor changed after ownership checking")

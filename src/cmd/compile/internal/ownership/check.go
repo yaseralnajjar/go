@@ -609,6 +609,10 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 				plan = planRelease(fn)
 			}
 			var guards ir.Nodes
+			if guard := c.intervalGuard(summary.View); guard != nil {
+				guards.Append(guard)
+			}
+			c.intervals = proveIntervals(fn, summary.View)
 			if guard := c.prefixGuard(); guard != nil {
 				guards.Append(guard)
 			}
@@ -662,6 +666,15 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 				}
 				pkg.OwnershipLists[fn] = c.listStorage
 				fn.Pragma |= ir.Noinline
+			}
+			if len(c.intervals) != 0 && base.Errors() == 0 {
+				if !c.intervals.verify(fn, summary.View) {
+					reject(fn, "slice interval changed after ownership checking")
+				}
+				if pkg.OwnershipIntervals == nil {
+					pkg.OwnershipIntervals = make(map[*ir.Func]map[*ir.SliceExpr]ir.OwnershipInterval)
+				}
+				pkg.OwnershipIntervals[fn] = c.intervals
 			}
 			if len(c.advances) != 0 && base.Errors() == 0 {
 				if c.verifyAdvances() {
@@ -929,6 +942,7 @@ type checker struct {
 	resliced        map[*ir.Name]bool
 	cursors         map[*ir.Name]bool // mutable strings, true for checked suffix advances
 	advances        map[*ir.AssignStmt]int64
+	intervals       intervalWindows
 	indices         []indexFact
 	limits          []sliceLimit
 	intLimits       []intLimit

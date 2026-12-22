@@ -207,6 +207,7 @@ func FuzzReadSummary(f *testing.F) {
 	f.Add(uint16(9), trailer(9, fixedSliceResult, []byte{4, 8, 0, 0, 0}))
 	f.Add(uint16(1), trailer(1, lengthViewResult, []byte{0, 0, 0}))
 	f.Add(uint16(1), trailer(1, writeLengthViewResult, []byte{0, 2, 0}))
+	f.Add(uint16(3), intervalMagic+"\x02\x03"+trailer(3, writeViewResult, []byte{0, 0}))
 	f.Add(uint16(2), trailer(2, writeViewResult, []byte{0, 2}))
 	f.Add(uint16(2), trailer(2, dynamicViewResult, []byte{0, 2}))
 	f.Add(uint16(2), trailer(2, staticErrorResult, []byte{errorView | errorViewWrite | errorSchedules, 3, 0}))
@@ -360,6 +361,10 @@ func FuzzReadSummary(f *testing.F) {
 				data = binary.AppendUvarint(data, uint64(source))
 			}
 			want = sliceLengthsMagic + string(data) + want
+		}
+		if w := fact.View.Window; w != [2]int{} {
+			data := binary.AppendUvarint(nil, uint64(w[0]))
+			want = intervalMagic + string(binary.AppendUvarint(data, uint64(w[1]))) + want
 		}
 		if err != nil || len(fact.ReadOnly) != (int(count)+7)/8 || want != data {
 			t.Fatalf("noncanonical result for %d formals: %v, %v", count, fact, err)
@@ -907,5 +912,25 @@ func TestSliceLengthsSummary(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestIntervalSummary(t *testing.T) {
+	view := trailer(3, writeViewResult, []byte{0, 0})
+	const prefix = intervalMagic + "\x03\x02"
+	fact, err := readSummary(strings.NewReader(prefix+view), 3)
+	if err != nil || fact == nil || !fact.WritesView || fact.View.Window != [2]int{3, 2} {
+		t.Fatalf("interval: %v, %v", fact, err)
+	}
+	for _, wire := range []string{
+		prefix, prefix + prefix + view, prefix + trailer(3, 0, []byte{0}),
+		intervalMagic + "\x02", intervalMagic + "\x00\x03" + view,
+		intervalMagic + "\x02\x01" + view, intervalMagic + "\x02\x02" + view,
+		intervalMagic + "\x04\x02" + view, intervalMagic + "\x82\x00\x03" + view,
+		intervalMagic + strings.Repeat("\xff", 11) + view,
+	} {
+		if got, err := readSummary(strings.NewReader(wire), 3); got != nil || err == nil {
+			t.Errorf("malformed %q: got %v, %v", wire, got, err)
+		}
 	}
 }

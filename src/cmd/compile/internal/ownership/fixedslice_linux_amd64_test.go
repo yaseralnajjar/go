@@ -795,3 +795,27 @@ func main(){
 		}
 	}
 }
+
+func TestOrderedWindowReleases(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "slices"
+//go:noinline
+func input() []byte{return make([]byte,70001)}
+func main(){
+ s:=input()
+ s[3]=7
+ s=slices.Delete(s,1,3)
+ if len(s)==69999 && s[1]==7{println("pass");return}
+}`)
+	for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("build %v: %v\n%s", flags, err, out)
+		}
+		const want = "1 write -1"
+		events := ownershipMappingTrace(t, filepath.Join(dir, "app"), "pass\n", 70001)
+		if events != want && events != "A "+want+" -A" {
+			t.Fatalf("%v: mapping events %q, want %q with balanced stack", flags, events, want)
+		}
+	}
+}

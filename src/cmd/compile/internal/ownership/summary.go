@@ -20,6 +20,7 @@ import (
 
 const (
 	summaryMagic          = "GoOB"
+	intervalMagic         = "GoOI" // input endpoints of a checked slice interval
 	sliceLengthsMagic     = "GoOE" // input lengths preserved by fresh slice results
 	lengthMagic           = "GoOL" // optional input length bound on a scalar result
 	workMagic             = "GoOW" // optional scheduling estimate before an ordinary summary
@@ -275,6 +276,14 @@ func WriteSummary(w *bytes.Buffer, fn *ir.Func) {
 		base.ErrorExit()
 	}
 	var header [2 * binary.MaxVarintLen64]byte
+	if bounds := fact.View.Window; bounds != [2]int{} {
+		if fact.Result != viewResult || !validInterval(fn, fact.View) || fact.ErrorResult {
+			base.FatalfAt(fn.Pos(), "invalid input interval for %v", fn)
+		}
+		w.WriteString(intervalMagic)
+		data := binary.AppendUvarint(header[:0], uint64(bounds[0]))
+		w.Write(binary.AppendUvarint(data, uint64(bounds[1])))
+	}
 	if len(fact.SliceLengths) != 0 {
 		if !validSliceLengths(fn.Type(), fact) {
 			base.FatalfAt(fn.Pos(), "invalid slice length contract for %v", fn)
@@ -643,6 +652,18 @@ func readSummary(r *strings.Reader, arity int) (*ir.OwnershipSummary, error) {
 	if _, err := io.ReadFull(r, magic[:]); err != nil {
 		return nil, nil
 	}
+	var bounds [2]int
+	if string(magic[:]) == intervalMagic {
+		lo, a := summaryUint(r)
+		hi, b := summaryUint(r)
+		if !a || !b || lo == 0 || hi == 0 || lo > uint64(arity) || hi > uint64(arity) || lo == hi {
+			return nil, errors.New("invalid slice interval")
+		}
+		bounds = [2]int{int(lo), int(hi)}
+		if _, err := io.ReadFull(r, magic[:]); err != nil {
+			return nil, err
+		}
+	}
 	var sources []int
 	if string(magic[:]) == sliceLengthsMagic {
 		n, ok := summaryUint(r)
@@ -701,6 +722,9 @@ func readSummary(r *strings.Reader, arity int) (*ir.OwnershipSummary, error) {
 		}
 	}
 	if string(magic[:]) != summaryMagic {
+		if bounds != [2]int{} {
+			return nil, errors.New("missing interval summary")
+		}
 		return nil, nil
 	}
 	version, err := r.ReadByte()
@@ -909,6 +933,12 @@ func readSummary(r *strings.Reader, arity int) (*ir.OwnershipSummary, error) {
 	bits, err := readBitmap(r, arity)
 	if err != nil {
 		return nil, err
+	}
+	if bounds != [2]int{} {
+		if fact.Result != viewResult || !fact.View.Dynamic || fact.ErrorResult || bounds[0] == fact.View.Source+1 || bounds[1] == fact.View.Source+1 {
+			return nil, errors.New("invalid interval source")
+		}
+		fact.View.Window = bounds
 	}
 	fact.ReadOnly = bits
 	fact.RetainedKeys, err = readKeySummary(r, arity)

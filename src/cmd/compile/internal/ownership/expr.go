@@ -566,6 +566,9 @@ func (c *checker) checkedCall(n *ir.CallExpr, deferred bool) (result loan) {
 		c.checkRange(n, fn, r, deferred)
 	}
 	if summary.Result == viewResult {
+		if summary.View.Window != [2]int{} {
+			c.checkInterval(n, fn, summary.View, deferred)
+		}
 		c.checkViewCall(n, summary.View)
 	}
 	if !c.functions[fn] && !certified {

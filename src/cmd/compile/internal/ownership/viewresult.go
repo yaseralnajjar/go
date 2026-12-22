@@ -5,6 +5,7 @@
 package ownership
 
 import (
+	"maps"
 	"slices"
 
 	"cmd/compile/internal/ir"
@@ -23,7 +24,11 @@ func recordViews(pkg *ir.Package, funcs []*ir.Func) {
 			if fn.Sym().Linkname != "" {
 				continue
 			}
-			ir.WithFunc(fn, func() { bindViewWindows(fn) })
+			ir.WithFunc(fn, func() {
+				lowerCompactions(fn)
+				splitViewBindings(fn)
+				bindViewWindows(fn)
+			})
 			// Instantiated bodies run the full checker in this package.
 			// A shared body never relies on a particular caller's bounds.
 			shape := shapeFunction(fn.Type()) && !fn.Wrapper() && fn.OClosure == nil && fn.Pragma&^ir.Noinline == 0
@@ -119,7 +124,7 @@ func viewSignatureFor(fn *ir.Func, v ir.OwnershipView, result *types.Type) bool 
 	dynamic := v.Dynamic
 	sig := fn.Type()
 	i := firstDataParam(fn)
-	if sig.Recv() != nil || v.Source < i || v.Source >= sig.NumParams() || sig.NumResults() == 0 || sig.IsVariadic() || fn.OClosure != nil {
+	if !validInterval(fn, v) || sig.Recv() != nil || v.Source < i || v.Source >= sig.NumParams() || sig.NumResults() == 0 || sig.IsVariadic() || fn.OClosure != nil {
 		return false
 	}
 	if sig.NumResults() > 1 && !dynamic {
@@ -320,6 +325,9 @@ func recordDynamicView(pkg *ir.Package, fn *ir.Func) {
 	v.Source = i
 	if !viewSignature(fn, v) {
 		return
+	}
+	if !pkg.OwnershipSummaries[fn].ErrorResult {
+		v.Window = inferInterval(fn, source, v)
 	}
 	if ir.Reassigned(source) {
 		if !preservesStorage(source, false) {
@@ -566,6 +574,9 @@ func (c *checker) recordViewCall(call *ir.CallExpr, proof ir.OwnershipViewCall) 
 	pkg := typecheck.Target
 	proof.Caller, proof.Callee = c.fn, directTarget(call)
 	proof.Bounds = pkg.OwnershipSummaries[proof.Callee].View
+	if proof.Bounds.Window != [2]int{} {
+		proof.Interval = c.contractCalls[call].window
+	}
 	if pkg.OwnershipViews == nil {
 		pkg.OwnershipViews = make(map[*ir.CallExpr]ir.OwnershipViewCall)
 	}
@@ -625,6 +636,9 @@ func (a *fixedAudit) validViewCall(proof ir.OwnershipViewCall, fn *ir.Func, call
 	}
 	x, window := returnViewInput(call)
 	if x != proof.Source || window != nil && (proof.Return == nil || !window.Bounded()) {
+		return false
+	}
+	if v := proof.Bounds; v.Window != [2]int{} && !matchesInterval(proof.Callee, v, call.Args, proof.Interval) {
 		return false
 	}
 	if proof.Callee.Type().HasShape() && !(&checker{fn: fn}).dictionaryArg(call, proof.Callee, call.Args[0]) {
@@ -745,4 +759,108 @@ func lowerViewClips(fn *ir.Func) {
 			as.Y = typecheck.Expr(s)
 		})
 	})
+}
+
+// An assignment s = f(s) can bind the returned header to
+// a new local. The old name keeps its lifetime and drop obligation.
+// All subsequent uses see the new name, including uses in nested
+// statements. A captured or addressed variable has observable identity.
+func splitViewBindings(fn *ir.Func) {
+	var candidates map[*ir.AssignStmt]*ir.Name
+	new(lexicalScope).walk(fn.Body, func(stmt ir.Node, scope *lexicalScope) {
+		if scope.repeated {
+			return
+		}
+		as, ok := stmt.(*ir.AssignStmt)
+		if !ok || as.Def || len(as.Init()) != 0 {
+			return
+		}
+		call, ok := as.Y.(*ir.CallExpr)
+		if !ok || call.GoDefer || call.IsDDD {
+			return
+		}
+		x, ok := as.X.(*ir.Name)
+		if !ok || x.Curfn != fn || x.Class != ir.PPARAM && x.Class != ir.PAUTO || x.Addrtaken() || x.IsClosureVar() || x.AutoTemp() || !view(x.Type()) || !types.IdenticalStrict(x.Type(), call.Type()) {
+			return
+		}
+		if src, _ := returnViewInput(call); src != x {
+			return
+		}
+		if candidates == nil {
+			candidates = make(map[*ir.AssignStmt]*ir.Name)
+		}
+		candidates[as] = x
+	})
+	if len(candidates) == 0 {
+		return
+	}
+	var captured ir.NameSet
+	if anyWithHidden(fn, func(n ir.Node) bool {
+		if cl, ok := n.(*ir.ClosureExpr); ok {
+			for _, v := range cl.Func.ClosureVars {
+				captured.Add(v.Canonical())
+			}
+		}
+		return n.Op() == ir.OGOTO
+	}) {
+		return
+	}
+	splitViewBlock(fn, fn.Body, candidates, captured)
+}
+
+// A new header may live in a branch only if no use crosses the join.
+// Inspect both branches with the same live-out set. An enclosing
+// binding is renamed last, including its uses in the nested blocks.
+func splitViewBlock(fn *ir.Func, body ir.Nodes, candidates map[*ir.AssignStmt]*ir.Name, liveOut ir.NameSet) {
+	if len(body) == 0 {
+		return
+	}
+	later := maps.Clone(liveOut)
+	var split bool
+	for _, stmt := range slices.Backward(body) {
+		switch n := stmt.(type) {
+		case *ir.AssignStmt:
+			if x := candidates[n]; x != nil && !liveOut.Has(x) {
+				split = true
+			}
+		case *ir.BlockStmt:
+			splitViewBlock(fn, n.List, candidates, later)
+		case *ir.IfStmt:
+			splitViewBlock(fn, n.Body, candidates, later)
+			splitViewBlock(fn, n.Else, candidates, later)
+		}
+		anyWithHidden(stmt, func(n ir.Node) bool {
+			if x, ok := n.(*ir.Name); ok && x.Curfn == fn && x.Type() != nil && x.Type().IsSlice() {
+				later.Add(x)
+			}
+			return false
+		})
+	}
+	if !split {
+		return
+	}
+	current := make(map[*ir.Name]*ir.Name)
+	var edit func(ir.Node) ir.Node
+	edit = func(n ir.Node) ir.Node {
+		if x, ok := n.(*ir.Name); ok {
+			if cur := current[x]; cur != nil {
+				return cur
+			}
+			return x
+		}
+		ir.EditChildrenWithHidden(n, edit)
+		return n
+	}
+	for _, stmt := range body {
+		if len(current) != 0 {
+			ir.EditChildrenWithHidden(stmt, edit)
+		}
+		if as, ok := stmt.(*ir.AssignStmt); ok {
+			if x := candidates[as]; x != nil && !liveOut.Has(x) {
+				next := bindOwnerSlot(fn, as, x.Type())
+				next.DictIndex = x.DictIndex
+				current[x] = next
+			}
+		}
+	}
 }

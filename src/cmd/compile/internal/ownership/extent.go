@@ -124,6 +124,13 @@ func (c *checker) checkWindow(n *ir.SliceExpr) extent {
 	case t.IsPtr() && t.Elem().IsArray():
 		e = extent{t.Elem().NumElem(), t.Elem().NumElem()}
 	case x != nil && (view(t) || stringList(t) || t.IsString()):
+		if proof, ok := c.intervals[n]; ok {
+			n.SetBounded(true)
+			if proof.Visible && c.lengthWindows != nil {
+				c.lengthWindows[n] = x
+			}
+			return extent{}
+		}
 		if c.boundedWindow(n, x) {
 			if c.lengthWindows != nil && t.IsSlice() {
 				c.lengthWindows[n] = x

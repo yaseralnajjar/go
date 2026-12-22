@@ -25,6 +25,7 @@ type PackageOwnership struct {
 	OwnershipCallTemps     []OwnershipCallTemp
 	OwnershipLocalBorrows  map[*Func]map[*Name]OwnershipLocalBorrow
 	OwnershipCursors       map[*Func]map[*Name]OwnershipCursor
+	OwnershipIntervals     map[*Func]map[*SliceExpr]OwnershipInterval
 	OwnershipSubdicts      map[*CallExpr]OwnershipSubdict
 	OwnershipClosures      map[*Func][]*OwnershipClosure
 	OwnershipBorrowEntries map[*Func]*OwnershipClosure
@@ -193,6 +194,15 @@ type OwnershipLocalBorrow struct {
 	Slots  map[*AssignStmt]OwnershipSlotBorrow
 }
 
+// OwnershipInterval freezes a checked projection until escape analysis.
+// A capacity proof cannot justify a subsequent access within length.
+type OwnershipInterval struct {
+	Bounds    [2]*Name
+	Source    *Name
+	Low, High Node
+	Visible   bool
+}
+
 // OwnershipCursor records the source and checked changes to a borrowed
 // header. A parameter is its own source and has no local definition.
 type OwnershipCursor struct {
@@ -302,7 +312,8 @@ type OwnershipRange struct {
 // use -1 for omitted bounds. A dynamic view can guarantee a minimum
 // length without identifying the first element of the result.
 type OwnershipView struct {
-	Source         int // formal index, including any leading dictionary
+	Source         int    // formal index, including any leading dictionary
+	Window         [2]int // one-based ordered bounds within the source length, or both zero
 	Low, High, Max int64
 	Dynamic        bool
 	BoundedTrim    bool
@@ -338,6 +349,7 @@ type OwnershipViewCall struct {
 	Source, Destination *Name
 	Return              *ReturnStmt
 	Bounds              OwnershipView
+	Interval            [2]Node // checked call operands for Bounds.Window
 }
 
 type OwnershipMapPin struct {

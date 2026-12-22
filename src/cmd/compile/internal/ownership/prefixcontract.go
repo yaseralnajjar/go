@@ -318,7 +318,7 @@ func guardPrefix(pos src.XPos, p *ir.Name, n uint64) ir.Node {
 }
 
 func requiresContract(fact ir.OwnershipSummary) bool {
-	return fact.MinLength != 0 || fact.Stride != 0 || fact.IntRange != nil
+	return fact.MinLength != 0 || fact.Stride != 0 || fact.IntRange != nil || fact.View.Window != [2]int{}
 }
 
 type contractProof struct {
@@ -327,6 +327,7 @@ type contractProof struct {
 	source   ir.Node
 	integer  ir.Node
 	text     ir.Node
+	window   [2]ir.Node
 }
 
 type contractCalls map[*ir.CallExpr]contractProof
@@ -381,6 +382,10 @@ func (calls contractCalls) verify(pkg *ir.Package) {
 // needs both slice headers. A bounded encoder may also require an
 // integer argument within a specified interval.
 func (p contractProof) matches(fn *ir.Func, fact ir.OwnershipSummary, args ir.Nodes) bool {
+	if v := fact.View; v.Window != [2]int{} {
+		return p.target == fn && fact.Result == viewResult && fact.MinLength == 0 && fact.Stride == 0 && fact.IntRange == nil &&
+			matchesInterval(fn, v, args, p.window) && p.argument == args[v.Source]
+	}
 	if p.target != fn || (fact.IntRange == nil) != (p.integer == nil) || (fact.IntRange != nil && fact.IntRange.Length != 0) != (p.text != nil) {
 		return false
 	}

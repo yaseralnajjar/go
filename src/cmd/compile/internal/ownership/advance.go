@@ -108,6 +108,11 @@ func advanceStep(as *ir.AssignStmt, x *ir.Name) int64 {
 	if !ok {
 		return 0
 	}
+	if x.Class == ir.PPARAM && view(x.Type()) {
+		if lo, _ := intervalCut(s, x); lo != nil {
+			return variableAdvance
+		}
+	}
 	if !suffixWindow(s, x) {
 		return trimStep(s, x)
 	}
@@ -236,10 +241,16 @@ func (c *checker) verifyAdvances() bool {
 			return false
 		}
 		if step == variableAdvance {
-			if windows.points == nil {
-				windows.points = make(map[ir.Node]*flowPoint)
+			if lo, _ := intervalCut(as.Y.(*ir.SliceExpr), x); lo != nil {
+				if !c.intervals[as.Y.(*ir.SliceExpr)].Visible {
+					return false
+				}
+			} else {
+				if windows.points == nil {
+					windows.points = make(map[ir.Node]*flowPoint)
+				}
+				windows.points[as.Y] = nil
 			}
-			windows.points[as.Y] = nil
 		}
 		seen[as] = true
 		if steps[x] == nil {
