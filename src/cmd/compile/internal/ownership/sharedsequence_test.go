@@ -30,6 +30,65 @@ func main(){
 
 func TestSequenceWriters(t *testing.T) {
 	for _, tc := range []struct{ name, body, want string }{
+		{"branch order", `
+ var log []int
+ var head *node
+ n:=0
+ for range 4 {
+  wg.Go(func(){
+   for range 4 {
+    wg.Go(func(){
+     mu.Lock()
+     n++
+     if n%3==0 {
+      log=append(log,-n)
+      head=&node{-n,head}
+     } else if n%3==1 {
+      log=append(log,n)
+      head=&node{n,head}
+     } else {
+      head=&node{0,head}
+      log=append(log,0)
+     }
+     mu.Unlock()
+    })
+   }
+  })
+ }
+ wg.Wait()
+ sum:=0
+ for i,v:=range log {
+  k:=i+1
+  if k%3==0 && v!= -k || k%3==1 && v!=k || k%3==2 && v!=0{return}
+  sum+=v
+ }
+ for x:=head;x!=nil;x=x.next{
+  v:=x.value
+  if n%3==0 && v!= -n || n%3==1 && v!=n || n%3==2 && v!=0{return}
+  n--
+  if n<0||n>=len(log){return}
+  if log[n]!=v{return}
+ }
+ println(n,len(log),sum)`, "0 16 6\n"},
+		{"nested pairs", `
+ var data []int
+ for i:=range 8{
+  wg.Go(func(){
+   mu.Lock()
+   if i<4 {
+    data=append(data,i)
+    data=append(data,i+10)
+   } else {
+    data=append(data,i+10)
+    data=append(data,i)
+   }
+   mu.Unlock()
+  })
+ }
+ wg.Wait()
+ sum:=0
+ for _,v:=range data{sum+=v}
+ println(len(data),sum)`, "16 136\n"},
 		{"tree order", `
  var log []int
  var head *node
@@ -172,6 +231,11 @@ func TestSequenceReject(t *testing.T) {
 	const done = "wg.Wait();"
 	const read = "println(len(data))"
 	for _, tc := range []struct{ name, body string }{
+		{"unbalanced", start + "for i:=range 2{wg.Go(func(){mu.Lock();if i==0{" + push + "}else{" + push + push + "};mu.Unlock()})};" + done + read},
+		{"missing arm", start + "for i:=range 2{wg.Go(func(){mu.Lock();if i==0{" + push + "};mu.Unlock()})};" + done + read},
+		{"branch read", start + "wg.Go(func(){mu.Lock();if len(data)==0{" + push + "}else{" + push + "};mu.Unlock()});" + done + read},
+		{"branch escape", start + "for i:=range 2{wg.Go(func(){mu.Lock();if i==0{mu.Unlock();return}else{" + push + "};mu.Unlock()})};" + done + read},
+		{"branch fault", start + "for i:=range 2{wg.Go(func(){mu.Lock();if 8/i==0{" + push + "}else{" + push + "};mu.Unlock()})};" + done + read},
 		{"tree over capacity", start + "for range 3{wg.Go(func(){for range 6{" + launch + "}})};" + done + read},
 		{"tree alias", start + "wg.Go(func(){" + launch + "wg.Go(func(){mu.Lock();println(len(data));mu.Unlock()})});" + done + read},
 		{"tree before wait", start + "wg.Go(func(){" + launch + "});" + read + ";" + done},

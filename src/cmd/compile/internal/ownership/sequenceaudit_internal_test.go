@@ -20,7 +20,7 @@ func FuzzSequenceLaunches(f *testing.F) {
 	pos := src.NoXPos
 	pkg := types.NewPkg("ownership.writers", "writers")
 	sig := types.NewSignature(nil, nil, nil)
-	for edit := range 12 {
+	for edit := range 15 {
 		f.Add(byte(3), byte(1), byte(edit))
 	}
 	f.Add(byte(0), byte(0), byte(0))
@@ -36,6 +36,7 @@ func FuzzSequenceLaunches(f *testing.F) {
 			for range 1 + int(n>>4)%3 {
 				w.Stores = append(w.Stores, ir.NewAssignStmt(pos, nil, nil))
 			}
+			w.PerCall = int64(len(w.Stores))
 			seq.Writers = append(seq.Writers, w)
 			plan.sites = append(plan.sites, workerSite{stmt: launch, target: fn.Nname, count: trips})
 			for range trips {
@@ -45,7 +46,7 @@ func FuzzSequenceLaunches(f *testing.F) {
 			}
 		}
 		x, y := &plan.sites[0], &plan.sites[1]
-		edit %= 12
+		edit %= 15
 		switch edit {
 		case 1:
 			count++
@@ -69,6 +70,12 @@ func FuzzSequenceLaunches(f *testing.F) {
 			plan.sites = append(plan.sites, *x)
 		case 11:
 			seq.Writers[0] = seq.Writers[1]
+		case 12:
+			seq.Writers[0].PerCall++
+		case 13:
+			seq.Writers[0].PerCall = 0
+		case 14:
+			seq.Writers[1].PerCall = -1
 		}
 		typ := types.NewArray(types.Types[types.TUINT8], count)
 		seq.Local = ir.NewNameAt(pos, pkg.Lookup("local"), typ)
@@ -97,6 +104,39 @@ func TestSequenceStoreProof(t *testing.T) {
 	seq := &ir.OwnershipSequence{
 		Cell:  ir.NewNameAt(pos, pkg.Lookup("cell"), types.NewArray(word, 4)),
 		Count: ir.NewNameAt(pos, pkg.Lookup("count"), word),
+	}
+	// Independently enumerate a nested branch. The total site count is
+	// deliberately unrelated to the expected number of stores per path.
+	for left := range 3 {
+		for middle := range 3 {
+			for right := range 3 {
+				for claimed := range 4 {
+					fn := ir.NewFunc(pos, pos, pkg.Lookup("branch"), types.NewSignature(nil, nil, nil))
+					w := ir.OwnershipWriter{Func: fn, PerCall: int64(claimed)}
+					arm := func(n int) ir.Nodes {
+						var body ir.Nodes
+						for range n {
+							at := ir.NewIndexExpr(pos, seq.Cell, seq.Count)
+							at.SetType(word)
+							at.SetBounded(true)
+							store := ir.NewAssignStmt(pos, at, ir.NewInt(pos, 2))
+							w.Stores = append(w.Stores, store)
+							body.Append(store, ir.NewAssignOpStmt(pos, ir.OADD, seq.Count, ir.NewInt(pos, 1)))
+						}
+						return body
+					}
+					x, y, z := arm(left), arm(middle), arm(right)
+					inner := ir.NewIfStmt(pos, ir.NewBool(pos, true), y, z)
+					outer := ir.NewIfStmt(pos, ir.NewBool(pos, true), x, ir.Nodes{inner})
+					fn.Body = ir.Nodes{testMutexCall(mu, "Lock"), outer, testMutexCall(mu, "Unlock")}
+					a := mutexAudit{fixed: true}
+					want := claimed > 0 && left == claimed && middle == claimed && right == claimed
+					if a.sequenceWriter(fn, seq, w) != want {
+						t.Fatalf("path counts %d, %d, %d with claim %d: want %v", left, middle, right, claimed, want)
+					}
+				}
+			}
+		}
 	}
 	for _, edit := range []string{"none", "base", "index", "annotation", "gap", "advance", "step", "direction", "missing", "guard", "duplicate"} {
 		t.Run(edit, func(t *testing.T) {
@@ -132,7 +172,7 @@ func TestSequenceStoreProof(t *testing.T) {
 				fn.Body = ir.Nodes{fn.Body[0], store, add, store, add, fn.Body[3]}
 			}
 			a := mutexAudit{fixed: true}
-			if a.sequenceWriter(fn, seq, stores) != (edit == "none") {
+			if a.sequenceWriter(fn, seq, ir.OwnershipWriter{Stores: stores, PerCall: int64(len(stores))}) != (edit == "none") {
 				t.Fatal("unexpected store proof")
 			}
 		})

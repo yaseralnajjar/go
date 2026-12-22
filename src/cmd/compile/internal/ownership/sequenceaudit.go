@@ -76,10 +76,10 @@ func (w *workerPlan) validSequenceLaunches(sequences []*ir.OwnershipSequence) bo
 				return false
 			}
 			seen[writer.Func] = true
-			if writer.Trips <= 0 || len(writer.Stores) == 0 || writer.Trips > left/int64(len(writer.Stores)) {
+			if writer.Trips <= 0 || writer.PerCall <= 0 || writer.PerCall > int64(len(writer.Stores)) || writer.Trips > left/writer.PerCall {
 				return false
 			}
-			left -= writer.Trips * int64(len(writer.Stores))
+			left -= writer.Trips * writer.PerCall
 			if origins[writer.Func] != (workerOrigin{writer.Launch, writer.Trips}) {
 				return false
 			}
@@ -118,7 +118,7 @@ func (a *mutexAudit) checkSequenceWrites(fn *ir.Func) {
 			if writer.Func != fn {
 				continue
 			}
-			if !a.sequenceWriter(fn, seq, writer.Stores) {
+			if !a.sequenceWriter(fn, seq, writer) {
 				a.fail(fn, "cannot verify shared sequence writer")
 				return
 			}
@@ -131,56 +131,90 @@ func (a *mutexAudit) checkSequenceWrites(fn *ir.Func) {
 	}
 }
 
-// Require the original sequence of top-level store/advance pairs.
-// Only the ordinary, separately audited lock regions may intervene.
-func (a *mutexAudit) sequenceWriter(fn *ir.Func, seq *ir.OwnershipSequence, stores []*ir.AssignStmt) bool {
-	if len(stores) == 0 || anyWithHidden(fn, func(n ir.Node) bool { return n.Op() == ir.OGOTO }) {
+// Replay each branch from its incoming publication index. Every
+// physical store must occur once in the IR, while the index after each
+// join must be independent of the choice of branch. The mutex audit
+// separately checks both arms, including code after the last store.
+func (a *mutexAudit) sequenceWriter(fn *ir.Func, seq *ir.OwnershipSequence, w ir.OwnershipWriter) bool {
+	if w.PerCall <= 0 || len(w.Stores) == 0 || anyWithHidden(fn, func(n ir.Node) bool { return n.Op() == ir.OGOTO }) {
 		return false
 	}
-	depth := 0
-	for i := 0; i < len(fn.Body); i++ {
-		stmt := fn.Body[i]
-		if _, op := mutexCall(stmt); op == "Lock" {
-			depth++
-			continue
-		} else if op == "Unlock" {
-			depth--
-			if depth < 0 {
-				return false
+	stores := w.Stores
+	var replay func(ir.Nodes, int, int64) int64
+	replay = func(body ir.Nodes, entry int, next int64) int64 {
+		depth := entry
+		for i := 0; i < len(body); i++ {
+			if len(stores) == 0 {
+				// The worker epilogue can include generated completion calls.
+				return next
 			}
-			continue
+			stmt := body[i]
+			switch _, op := mutexCall(stmt); op {
+			case "Lock":
+				depth++
+				continue
+			case "Unlock":
+				depth--
+				if depth < entry {
+					return -1
+				}
+				continue
+			}
+			if depth == 0 && sequenceInput(fn, stmt) {
+				continue
+			}
+			switch v := stmt.(type) {
+			case *ir.IfStmt:
+				if depth == 0 || len(v.Init()) != 0 {
+					return -1
+				}
+				end := replay(v.Body, depth, next)
+				if end < 0 || replay(v.Else, depth, next) != end {
+					return -1
+				}
+				next = end
+				continue
+			case *ir.BlockStmt:
+				if len(v.Init()) != 0 {
+					return -1
+				}
+				next = replay(v.List, depth, next)
+				if next < 0 {
+					return -1
+				}
+				continue
+			}
+			if depth == 0 || stmt.Op() != ir.OAS && stmt.Op() != ir.OASOP {
+				return -1
+			}
+			if stmt != stores[0] {
+				continue
+			}
+			as := stores[0]
+			at, ok := as.X.(*ir.IndexExpr)
+			if !ok || at.Op() != ir.OINDEX || at.X != seq.Cell || at.Index != seq.Count || at.RType != nil ||
+				len(at.Init()) != 0 || as.Def || len(as.Init()) != 0 || i+1 >= len(body) || a.fixed && !at.Bounded() {
+				return -1
+			}
+			i++
+			add, ok := body[i].(*ir.AssignOpStmt)
+			if !ok || add.X != seq.Count || add.AsOp != ir.OADD || len(add.Init()) != 0 || !integerLiteral(add.Y, 1) {
+				return -1
+			}
+			if a.stores == nil {
+				a.stores = make(map[*ir.IndexExpr]*ir.OwnershipSequence)
+			}
+			if a.stores[at] != nil {
+				return -1
+			}
+			a.stores[at] = seq
+			stores = stores[1:]
+			next++
 		}
-		if depth == 0 && sequenceInput(fn, stmt) {
-			continue
+		if depth != entry && len(stores) != 0 {
+			return -1
 		}
-		if depth == 0 || stmt.Op() != ir.OAS && stmt.Op() != ir.OASOP {
-			return false
-		}
-		if stmt != stores[0] {
-			continue
-		}
-		as := stores[0]
-		at, ok := as.X.(*ir.IndexExpr)
-		if !ok || at.Op() != ir.OINDEX || at.X != seq.Cell || at.Index != seq.Count || at.RType != nil ||
-			len(at.Init()) != 0 || as.Def || len(as.Init()) != 0 || i+1 >= len(fn.Body) || a.fixed && !at.Bounded() {
-			return false
-		}
-		i++
-		add, ok := fn.Body[i].(*ir.AssignOpStmt)
-		if !ok || add.X != seq.Count || add.AsOp != ir.OADD || len(add.Init()) != 0 || !integerLiteral(add.Y, 1) {
-			return false
-		}
-		if a.stores == nil {
-			a.stores = make(map[*ir.IndexExpr]*ir.OwnershipSequence)
-		}
-		if a.stores[at] != nil {
-			return false
-		}
-		a.stores[at] = seq
-		stores = stores[1:]
-		if len(stores) == 0 {
-			return true
-		}
+		return next
 	}
-	return false
+	return replay(fn.Body, 0, 0) == w.PerCall && len(stores) == 0
 }

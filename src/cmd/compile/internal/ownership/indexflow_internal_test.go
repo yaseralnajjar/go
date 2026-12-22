@@ -450,3 +450,73 @@ func TestLocalCountStates(t *testing.T) {
 		}
 	}
 }
+
+// Bounds can come from separate edges. A stale lower or upper bound
+// must not survive a write, even one that maps the interval to itself.
+func TestIndexGuardFlow(t *testing.T) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	pkg := types.NewPkg("ownership.indexguard", "indexguard")
+	word := types.Types[types.TINT]
+	for _, edit := range []string{"both", "commute", "only low", "only high", "stale", "copy", "reflected", "strict", "wide", "address", "bypass"} {
+		t.Run(edit, func(t *testing.T) {
+			fn := ir.NewFunc(pos, pos, pkg.Lookup("lookup"), types.NewSignature(nil, nil, nil))
+			x := ir.NewNameAt(pos, pkg.Lookup("x"), word)
+			x.Class, x.Curfn = ir.PPARAM, fn
+			y := ir.NewNameAt(pos, pkg.Lookup("y"), word)
+			y.Class, y.Curfn = ir.PAUTO, fn
+			data := ir.NewNameAt(pos, pkg.Lookup("data"), types.NewArray(word, 4))
+			data.Class, data.Curfn = ir.PAUTO, fn
+			types.CalcSize(data.Type())
+			guard := func(a ir.Node, op ir.Op, b ir.Node) *ir.IfStmt {
+				test := ir.NewBinaryExpr(pos, op, a, b)
+				test.SetType(types.Types[types.TBOOL])
+				return ir.NewIfStmt(pos, test, ir.Nodes{ir.NewReturnStmt(pos, nil)}, nil)
+			}
+			if edit == "address" {
+				x.SetAddrtaken(true)
+			}
+			if edit != "only high" {
+				low := guard(x, ir.OLT, indexInt(0))
+				if edit == "commute" {
+					low = guard(indexInt(0), ir.OGT, x)
+				}
+				fn.Body.Append(low)
+			}
+			i := x
+			switch edit {
+			case "copy", "reflected":
+				var src ir.Node = x
+				if edit == "reflected" {
+					src = ir.NewBinaryExpr(pos, ir.OSUB, indexInt(3), x)
+					src.SetType(word)
+				}
+				fn.Body.Append(ir.NewAssignStmt(pos, y, src))
+				i = y
+			case "stale":
+				fn.Body.Append(ir.NewAssignStmt(pos, x, indexInt(-1)))
+			}
+			high := guard(i, ir.OGE, indexInt(4))
+			switch edit {
+			case "only low":
+			case "commute":
+				fn.Body.Append(guard(indexInt(4), ir.OLE, i))
+			case "strict":
+				fn.Body.Append(guard(i, ir.OGT, indexInt(4)))
+			case "wide":
+				fn.Body.Append(guard(i, ir.OGE, indexInt(5)))
+			case "bypass":
+				fn.Body.Append(ir.NewIfStmt(pos, ir.NewBool(pos, false), ir.Nodes{high}, nil))
+			default:
+				fn.Body.Append(high)
+			}
+			at := ir.NewIndexExpr(pos, data, i)
+			at.SetType(word)
+			fn.Body.Append(ir.NewAssignStmt(pos, at, indexInt(0)))
+			resolveIndexNames(fn)
+			if want := edit == "both" || edit == "commute" || edit == "copy"; at.Bounded() != want {
+				t.Fatalf("bounded = %v, want %v", at.Bounded(), want)
+			}
+		})
+	}
+}

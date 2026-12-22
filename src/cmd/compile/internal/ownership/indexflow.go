@@ -27,7 +27,8 @@ func (f *valueFlow) proveIndices(r *reachingValues) {
 	need, require := r.need, r.require
 	access := func(at *ir.IndexExpr, p *flowPoint) valueNeed {
 		length := at.X.Type().NumElem()
-		return need(p, indexOperand(at.Index, length), valueGoal{length: length})
+		x := indexOperand(at.Index, length)
+		return need(p, x, valueGoal{length: length, nonnegative: !x.Type().IsUnsigned()})
 	}
 	for at, p := range f.points {
 		if p != nil {
@@ -65,7 +66,26 @@ func (f *valueFlow) proveIndices(r *reachingValues) {
 	}
 }
 
-func (g valueGoal) indexSource(n ir.Node, x *ir.Name) (*ir.Name, bool) {
+// A comparison may establish either end of the half-open interval.
+// Distinguish the actual CFG edge, including short-circuit fallthrough.
+// Never add one to a limit that could already be the maximum integer.
+func (f *forwardFlow) indexUpper(from, to *flowPoint, x *ir.Name, length int64) bool {
+	test, ok := f.predicate[from].(*ir.BinaryExpr)
+	next := f.next[from]
+	if !ok || len(next) != 2 || next[0] == next[1] {
+		return false
+	}
+	v, op, k := limitOperands(test)
+	if v != x || k < 0 {
+		return false
+	}
+	if next[0] == to {
+		return op == ir.OLT && k <= length || (op == ir.OLE || op == ir.OEQ) && k < length
+	}
+	return op == ir.OGE && k <= length || (op == ir.OGT || op == ir.ONE) && k < length
+}
+
+func (g *valueGoal) indexSource(n ir.Node, x *ir.Name) (*ir.Name, bool) {
 	if r, ok := n.(*ir.RangeStmt); ok {
 		// The graph puts this write on the edge into the body. It
 		// establishes a bound only for a key, never for a value or a
@@ -90,6 +110,12 @@ func (g valueGoal) indexSource(n ir.Node, x *ir.Name) (*ir.Name, bool) {
 		return nil, true
 	}
 	source := indexOperand(rhs, g.length)
+	if source != nil && rhs != source {
+		// A reflection preserves the whole interval but swaps its
+		// endpoints. Do not carry a one-sided fact across arithmetic.
+		g.upper = false
+		g.nonnegative = !source.Type().IsUnsigned()
+	}
 	return source, source != nil
 }
 

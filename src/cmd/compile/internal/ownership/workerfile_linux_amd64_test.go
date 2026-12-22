@@ -403,7 +403,11 @@ func TestWorkerTCPSequence(t *testing.T) {
     wg.Go(func(){
      n:=stream.Echo(3+4*i+j)
      mu.Lock()
-     head=&result{3+4*i+j,n,head}
+     if n<0 {
+      head=&result{3+4*i+j,0,head}
+     } else {
+      head=&result{3+4*i+j,n,head}
+     }
      mu.Unlock()
     })
    }

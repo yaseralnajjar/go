@@ -219,6 +219,26 @@ func (tasks *taskChecks) shareWorkers(pkg *ir.Package, main *ir.Func) []*sharedC
 		fn.ClosureVars = slices.DeleteFunc(fn.ClosureVars, func(v *ir.Name) bool { return cells[v.Canonical()] != nil })
 	}
 	main.Dcl = slices.DeleteFunc(main.Dcl, func(x *ir.Name) bool { return cells[x] != nil && cells[x].cell.Addrtaken() })
+	// Publication lowering has turned slices into arrays with a known
+	// length. Revisit their index uses after removing closure aliases.
+	if len(pkg.OwnershipSequences) != 0 {
+		var arrays ir.NameSet
+		for _, seq := range pkg.OwnershipSequences {
+			arrays.Add(seq.Local)
+		}
+		points := make(map[*ir.IndexExpr]*flowPoint)
+		ir.VisitList(main.Body, func(n ir.Node) {
+			if at, ok := n.(*ir.IndexExpr); ok && at.Op() == ir.OINDEX && len(at.Init()) == 0 && at.RType == nil {
+				x, ok := at.X.(*ir.Name)
+				if ok && arrays.Has(x) && indexOperand(at.Index, x.Type().NumElem()) != nil {
+					points[at] = nil
+				}
+			}
+		})
+		if len(points) != 0 {
+			boundLocalIndices(main, points, nil)
+		}
+	}
 	return shared
 }
 

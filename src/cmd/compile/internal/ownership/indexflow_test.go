@@ -8,6 +8,9 @@ import "testing"
 
 func TestArrayIndexFlow(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
+		{"guarded parameter", "if n<0||len(x)<=n{return 42};p:=&x[n];*p=42;return x[n]"},
+		{"split guard", "if n<0{return 42};i:=n;if i>=len(x){return 42};p:=&x[i];*p=42;return x[i]"},
+		{"unsigned guard", "i:=uint(n);if i>=2{return 42};p:=&x[i];*p=42;return x[i]"},
 		{"reflected load", "i:=n&1;x[i]=40;x[1-i]=2;return x[0]+x[1]"},
 		{"reflected copy", "i:=n&1;j:=1-i;i=2;x[j]=40;return x[0]+x[1]+i"},
 		{"reflected tuple", "i,j:=n&1,(n>>1)&1;k,l:=1-i,1-j;x[k]+=40;x[l]+=2;return x[0]+x[1]"},
@@ -43,6 +46,9 @@ func main(){if run(-1)==42&&run(0)==42&&run(1)==42&&run(2)==42{println("ok")}}
 func TestArrayIndexFlowReject(t *testing.T) {
 	const bounds = "local pointer borrow requires a stable field or array element"
 	for _, tc := range []struct{ name, body, want string }{
+		{"stale guard", "if n<0||n>=2{return};n++;p:=&x[n];println(*p)", bounds},
+		{"reflected guard", "if n<0{return};j:=1-n;if j>=2{return};p:=&x[j];println(*p)", bounds},
+		{"guard alias", "if n<0||n>=2{return};p:=&x[n];q:=&x[n];update(p,q)", "overlapping exclusive borrows"},
 		{"prior write", "i:=n&1;i=2;p:=&x[i];println(*p)", bounds},
 		{"branch", "i:=n&1;if n==0{i=-1};p:=&x[i];println(*p)", bounds},
 		{"initial", "i:=n;for range 3{p:=&x[i];println(*p);i=0}", bounds},

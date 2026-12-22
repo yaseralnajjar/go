@@ -75,6 +75,10 @@ func resolveIndexNames(fn *ir.Func) {
 			}
 			return
 		}
+		if x.Class == ir.PPARAM && x.Type().IsInteger() {
+			checkDynamic(at, x)
+			return
+		}
 		if x.Class != ir.PAUTO || x.Curfn != fn || x.IsClosureVar() || x.AutoTemp() || x.Addrtaken() || !x.Type().IsInteger() {
 			return
 		}

@@ -469,8 +469,9 @@ type OwnershipSequence struct {
 }
 
 type OwnershipWriter struct {
-	Func   *Func
-	Launch *GoDeferStmt
-	Trips  int64
-	Stores []*AssignStmt
+	Func    *Func
+	Launch  *GoDeferStmt
+	Trips   int64
+	PerCall int64         // exact number of publications on every completing path
+	Stores  []*AssignStmt // all physical sites, including mutually exclusive arms
 }

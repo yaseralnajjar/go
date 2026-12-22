@@ -462,7 +462,10 @@ func (a *mutexAudit) expr(lock *ir.Name, n ir.Node) bool {
 	case *ir.LogicalExpr:
 		return a.expr(lock, v.X) && a.expr(lock, v.Y)
 	case *ir.UnaryExpr:
-		return v.Op() == ir.ONOT && a.expr(lock, v.X)
+		switch v.Op() {
+		case ir.ONEG, ir.ONOT, ir.OBITNOT, ir.OPLUS:
+			return a.expr(lock, v.X)
+		}
 	}
 	return false
 }

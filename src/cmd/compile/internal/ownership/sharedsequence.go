@@ -111,7 +111,7 @@ func (p *sequencePlan) collect(pkg *ir.Package, main *ir.Func, decl int, tasks *
 		}
 		// Intermediate closures can only forward this capture. A direct
 		// reference must be one of the audited stores of a leaf writer.
-		if !anyWithHidden(fn, func(n ir.Node) bool { x, ok := n.(*ir.Name); return ok && x.Canonical() == p.root }) {
+		if !p.mentions(fn) {
 			continue
 		}
 		if !p.writer(fn, root, trips*workers[fn].repeat) {
@@ -122,7 +122,7 @@ func (p *sequencePlan) collect(pkg *ir.Package, main *ir.Func, decl int, tasks *
 }
 
 // A helper may suspend before publication. Its result must be a
-// private scalar. The caller has no branch, handler or early return
+// private scalar. The caller has no handler or early return
 // between successful computation and the guarded store. Cancellation
 // exits before the private completion can publish a partial result.
 func sequenceInput(fn *ir.Func, stmt ir.Node) bool {
@@ -134,17 +134,38 @@ func sequenceInput(fn *ir.Func, stmt ir.Node) bool {
 	return x != nil && x.Defn == as && recordDecl(as, x) && scalar(x.Type())
 }
 
-// Only straight-line writers contribute to an exact length. The mutex
-// audit must separately prove every expression fault-free and show that
-// all writes execute under the same exclusive lock.
+// A fixed backing array needs an exact count on each path through a
+// writer. Distinguish the number of syntactic stores from the number
+// executed per invocation. The mutex audit separately proves that all
+// conditions and payloads are fault-free and under the same guard.
 func (p *sequencePlan) writer(fn *ir.Func, site *ir.GoDeferStmt, trips int64) bool {
 	w := ir.OwnershipWriter{Func: fn, Launch: site, Trips: trips}
-	depth := 0
-	for _, stmt := range fn.Body {
+	w.PerCall = p.publications(&w, fn.Body, 0)
+	if w.PerCall <= 0 || trips > (maxAggregateSize/p.elem.Size()-p.size)/w.PerCall {
+		return false
+	}
+	p.size += trips * w.PerCall
+	p.writers = append(p.writers, w)
+	return true
+}
+
+func (p *sequencePlan) mentions(n ir.Node) bool {
+	return anyWithHidden(n, func(n ir.Node) bool {
+		x, ok := n.(*ir.Name)
+		return ok && x.Canonical() == p.root
+	})
+}
+
+// Return -1 if a path can bypass a publication. Each nested region
+// must release only its own locks and rejoin at its incoming depth.
+func (p *sequencePlan) publications(w *ir.OwnershipWriter, body ir.Nodes, entry int) int64 {
+	depth := entry
+	var count int64
+	for _, stmt := range body {
 		if call, ok := stmt.(*ir.CallExpr); ok {
 			x, sel := directSyncCall(call)
 			if x == nil || !mutexType(x.Type()) || sel.Sel == nil {
-				return false
+				return -1
 			}
 			switch sel.Sel.Name {
 			case "Lock":
@@ -152,35 +173,52 @@ func (p *sequencePlan) writer(fn *ir.Func, site *ir.GoDeferStmt, trips int64) bo
 			case "Unlock":
 				depth--
 			default:
-				return false
+				return -1
 			}
-			if depth < 0 {
-				return false
+			if depth < entry {
+				return -1
 			}
 			continue
 		}
-		// A writer may update other guarded values in the same
-		// section. Neither branches nor calls can skip a publication.
-		usesRoot := anyWithHidden(stmt, func(n ir.Node) bool {
-			x, ok := n.(*ir.Name)
-			return ok && x.Canonical() == p.root
-		})
-		if depth == 0 && !usesRoot && sequenceInput(fn, stmt) {
+		switch n := stmt.(type) {
+		case *ir.IfStmt:
+			if depth == 0 || len(n.Init()) != 0 || p.mentions(n.Cond) {
+				return -1
+			}
+			then := p.publications(w, n.Body, depth)
+			if then < 0 || then != p.publications(w, n.Else, depth) {
+				return -1
+			}
+			count += then
+			continue
+		case *ir.BlockStmt:
+			if len(n.Init()) != 0 {
+				return -1
+			}
+			part := p.publications(w, n.List, depth)
+			if part < 0 {
+				return -1
+			}
+			count += part
+			continue
+		}
+		usesRoot := p.mentions(stmt)
+		if depth == 0 && !usesRoot && sequenceInput(w.Func, stmt) {
 			continue
 		}
 		if depth == 0 || stmt.Op() != ir.OAS && stmt.Op() != ir.OASOP {
-			return false
+			return -1
 		}
 		if !usesRoot {
 			continue
 		}
 		as, ok := stmt.(*ir.AssignStmt)
 		if !ok || as.Def || as.Y == nil || len(as.Init()) != 0 {
-			return false
+			return -1
 		}
 		x, ok := as.X.(*ir.Name)
 		if !ok || !x.IsClosureVar() || x.Canonical() != p.root || x.Addrtaken() {
-			return false
+			return -1
 		}
 		var value ir.Node
 		if p.chain != nil {
@@ -194,20 +232,16 @@ func (p *sequencePlan) writer(fn *ir.Func, site *ir.GoDeferStmt, trips int64) bo
 			}
 		}
 		if value == nil || anyWithHidden(value, func(n ir.Node) bool { return n == x }) {
-			return false
+			return -1
 		}
-		if trips > maxAggregateSize/p.elem.Size()-p.size {
-			return false
-		}
-		p.size += trips
+		count++
 		p.values[as] = value
 		w.Stores = append(w.Stores, as)
 	}
-	if depth != 0 || len(w.Stores) == 0 {
-		return false
+	if depth != entry {
+		return -1
 	}
-	p.writers = append(p.writers, w)
-	return true
+	return count
 }
 
 func (p *sequencePlan) reader(stmt ir.Node) bool {
@@ -295,17 +329,28 @@ func (p *sequencePlan) lower(pkg *ir.Package, main *ir.Func, decl *ir.AssignStmt
 		fn := w.Func
 		capture := ir.NewClosureVar(pos, fn, data)
 		ir.WithFunc(fn, func() {
-			var body ir.Nodes
-			for _, stmt := range fn.Body {
-				body.Append(stmt)
-				as, _ := stmt.(*ir.AssignStmt)
-				if v := p.values[as]; v != nil {
-					as.X = typecheck.Expr(ir.NewIndexExpr(as.Pos(), capture, count))
-					as.Y = v
-					body.Append(typecheck.Stmt(ir.NewAssignOpStmt(as.Pos(), ir.OADD, count, ir.NewInt(as.Pos(), 1))))
+			var lower func(ir.Nodes) ir.Nodes
+			lower = func(list ir.Nodes) ir.Nodes {
+				var body ir.Nodes
+				for _, stmt := range list {
+					switch n := stmt.(type) {
+					case *ir.IfStmt:
+						n.Body = lower(n.Body)
+						n.Else = lower(n.Else)
+					case *ir.BlockStmt:
+						n.List = lower(n.List)
+					}
+					body.Append(stmt)
+					as, _ := stmt.(*ir.AssignStmt)
+					if v := p.values[as]; v != nil {
+						as.X = typecheck.Expr(ir.NewIndexExpr(as.Pos(), capture, count))
+						as.Y = v
+						body.Append(typecheck.Stmt(ir.NewAssignOpStmt(as.Pos(), ir.OADD, count, ir.NewInt(as.Pos(), 1))))
+					}
 				}
+				return body
 			}
-			fn.Body = body
+			fn.Body = lower(fn.Body)
 		})
 	}
 }

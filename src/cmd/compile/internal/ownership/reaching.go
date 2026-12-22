@@ -305,7 +305,7 @@ func (r *reachingValues) solve() {
 		r.work = r.work[:len(r.work)-1]
 		proof := r.proofs[q]
 		p, x := q.before, q.x
-		local := x.Class == ir.PAUTO || q.goal.limit != nil && x.Class == ir.PPARAMOUT || (q.goal.sizeAtLeast > 0 || q.goal.header != nil) && x.Class == ir.PPARAM
+		local := x.Class == ir.PAUTO || q.goal.limit != nil && x.Class == ir.PPARAMOUT || (q.goal.sizeAtLeast > 0 || q.goal.header != nil || q.goal.length > 0) && x.Class == ir.PPARAM
 		if p == r.entry || len(p.pred) == 0 || x.Curfn != r.fn || !local ||
 			x.IsClosureVar() || x.Addrtaken() || x.AutoTemp() || r.blocked[x] {
 			fail(proof)
@@ -318,6 +318,12 @@ func (r *reachingValues) solve() {
 			}
 			if (goal.nonnegative || goal.minimum > 0) && !goal.progress && r.flow.countEdge(prev, p, x, goal.minimum) {
 				goal.nonnegative, goal.minimum, goal.success = false, 0, nil
+			}
+			if goal.length > 0 {
+				goal.upper = goal.upper || r.flow.indexUpper(prev, p, x, goal.length)
+				if goal.upper && !goal.nonnegative {
+					continue
+				}
 			}
 			stmt := r.flow.stmt[prev]
 			if goal.header != nil && goal.offset == nil && goal.endpoint == nil && !goal.progress {
