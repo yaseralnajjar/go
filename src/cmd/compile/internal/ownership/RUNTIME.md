@@ -982,6 +982,29 @@ unread arrays and descriptors. The [tests](slicemessage_linux_amd64_test.go)
 trace these transfers and compare the output of [streamcmp](testdata/streamcmp/main.go)
 with ordinary Go while both input pipes are active.
 
+The [comm command](testdata/comm/main.go) merges two independently
+readable, bytewise-sorted inputs. To compare files, build the example
+and pass the second file on descriptor 3.
+
+```sh
+go build -ownership -o /tmp/comm ./testdata/comm
+/tmp/comm <left 3<right
+```
+
+Each reader transfers complete lines through an eight-slot channel.
+The consumer calls `bytes.Compare` on the two current lines, then
+replaces one or both by receiving into the same locals. A nil slice
+with a successful receive represents an empty line. A failed receive
+ends that input. The command assumes sorted input and omits command-line
+options and sort checking. Independent streams are important because
+a full queue can block its producer until the other stream advances.
+
+The [integration test](comm_linux_amd64_test.go) checks duplicate
+counts, binary lines, partial final records, draining either side and
+cleanup after descriptor errors. Live storage depends on the largest
+records in flight, the queue capacities and the I/O buffers. It need
+not grow with the total number of lines.
+
 ### Transferring a heap owner over a channel
 
 The [operand pass](sendoperand.go) gives direct sends such as `ch <- new(42)` a private owner slot. It also handles nonempty pointer-free composite literals and checked factories. In a select, all send values are evaluated before probing readiness. A send that wins transfers its slot. The other slots are released when control leaves the select, including default, break, return, panic and cancellation. Receive destinations stay on the selected path. The [tests](pointerselect_linux_amd64_test.go) cover mixed scalar and pointer evaluation order, duplicate channels and a worker cancelled immediately after a match.
