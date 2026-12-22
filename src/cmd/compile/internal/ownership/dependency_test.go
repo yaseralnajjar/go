@@ -348,3 +348,45 @@ func main(){if `+expr+`==42{println("ok")}}`)
 		checkProfiles(t, dir, "ok\n")
 	}
 }
+
+// A declaration can be needed solely to check an unused function in
+// another package. Restore its body when any caller needs to run it.
+func TestDependencySignatureOnlyBody(t *testing.T) {
+	dir := setup(t)
+	const leaf = `package leaf
+import "unsafe"
+func init(){println("init")}
+func Inc(n int)int{return n+1}
+func Size(n uint)uintptr{return unsafe.Sizeof(n)}
+`
+	const bridge = `package bridge
+import ("math/bits"; "example.org/check/leaf")
+func Solve(n int)int{return leaf.Inc(n)}
+func Hidden()uintptr{a,b:=bits.Div64(0,6,3);return leaf.Size(uint(a+b))}
+`
+	const main = `package main
+import "example.org/check/bridge"
+func main(){println(bridge.Solve(41))}
+`
+	write(t, dir, "leaf/leaf.go", leaf)
+	write(t, dir, "bridge/bridge.go", bridge)
+	write(t, dir, "main.go", main)
+	checkProfiles(t, dir, "init\n42\n")
+
+	write(t, dir, "main.go", `package main
+import ("example.org/check/bridge"; "example.org/check/leaf")
+func main(){println(bridge.Solve(41),leaf.Size(1))}`)
+	rejectProfilesWith(t, dir, `import of "unsafe" is unsupported`)
+	write(t, dir, "main.go", main)
+	write(t, dir, "bridge/bridge.go", bridge+"func init(){Hidden()}")
+	rejectProfilesWith(t, dir, `import of "unsafe" is unsupported`)
+
+	// Type checking must still diagnose an ill-typed call even when
+	// neither its enclosing function nor the callee will execute.
+	write(t, dir, "bridge/bridge.go", strings.Replace(bridge, "uint(a+b)", "int(a+b)", 1))
+	if out, err := build(t, dir, "-ownership"); err == nil || !strings.Contains(out, "cannot use") || !strings.Contains(out, "leaf.Size") {
+		t.Fatalf("missing type error: %v %s", err, out)
+	}
+	write(t, dir, "bridge/bridge.go", bridge)
+	checkProfiles(t, dir, "init\n42\n")
+}

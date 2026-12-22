@@ -156,8 +156,8 @@ import "bridge"
 func main(){bridge.Live()}`,
 		"bridge.go": `package bridge
 import ("leaf"; "other")
-func Live(){}
-func hidden(){leaf.Unused().Read(); other.Dead()}`,
+func Live(){leaf.Answer()}
+func hidden(){leaf.Answer(); leaf.Unused().Read(); other.Dead()}`,
 	}
 	for name, src := range files {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(src), 0666); err != nil {
@@ -188,8 +188,9 @@ func hidden(){leaf.Unused().Read(); other.Dead()}`,
 		ownershipRoots([]*Package{&app}, map[*Package]bool{&app: true, &bridge: true, &leaf: true, &other: true})
 		want := "ownershiproots"
 		if tc.keep {
-			want += " Unused"
+			want += " @Unused"
 		}
+		want += " Answer"
 		if leaf.Internal.OwnershipRoots != want+"\n" || other.Internal.OwnershipRoots != "ownershiproots\n" {
 			t.Errorf("import %s (standard %t): roots %q, %q, want %q and no roots for other", tc.path, tc.standard, leaf.Internal.OwnershipRoots, other.Internal.OwnershipRoots, want)
 		}

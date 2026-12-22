@@ -5,6 +5,7 @@
 package ownership
 
 import (
+	"cmd/compile/internal/base"
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/types"
@@ -74,9 +75,9 @@ func selectFunctions(pkg *ir.Package, roots map[string]bool) bool {
 			_, key = types.SplitMethSuffix(key)
 			methods[key] = append(methods[key], fn)
 		}
-		// With -complete the unified writer requires a source body
-		// before it can omit an ordinary method's implementation.
-		omitted := fn.Type().Recv() != nil && fn.Body == nil && !fn.Dupok() && !fn.Wrapper() && fn.Sym().Pkg == types.LocalPkg
+		// The unified writer retains signatures used by type checking.
+		// A later live reference must still have an implementation.
+		omitted := (fn.Type().Recv() != nil || base.Flag.Cfg.OwnershipSignatures[key]) && fn.Body == nil && !fn.Dupok() && !fn.Wrapper() && fn.Sym().Pkg == types.LocalPkg
 		if !omitted && !concreteDeclaration(fn) || fn.IsPackageInit() || fn.Sym().Linkname != "" ||
 			fn.Pragma&^ir.Noinline != 0 || key == "" || roots[key] || static[fn] {
 			add(fn)
@@ -115,6 +116,10 @@ func selectFunctions(pkg *ir.Package, roots map[string]bool) bool {
 	for len(work) != 0 {
 		fn := work[len(work)-1]
 		work = work[:len(work)-1]
+		if fn.Type().Recv() == nil && fn.Body == nil && base.Flag.Cfg.OwnershipSignatures[fn.Sym().Name] {
+			reject(fn, "selected function has no implementation")
+			continue
+		}
 		if fn.Type().Recv() != nil && fn.Body == nil && waitMethod(fn) == "" {
 			reject(fn, "selected method has no implementation")
 			continue

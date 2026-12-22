@@ -114,8 +114,11 @@ func (pw *pkgWriter) selectOwnershipDecls(noders []*noder, roots map[string]bool
 				key := fn.Name()
 				if d.Recv != nil {
 					key = "." + key
-					// Retain all signature dependencies, even if a caller
-					// needs the method only to satisfy a constraint.
+				}
+				keep := base.Flag.Cfg.OwnershipSignatures[key]
+				if d.Recv != nil || keep {
+					// Retain all signature dependencies. A caller can need
+					// the type even when it emits no call to this body.
 					sig := *d
 					sig.Body = nil
 					visit(&sig)
@@ -124,7 +127,7 @@ func (pw *pkgWriter) selectOwnershipDecls(noders []*noder, roots map[string]bool
 				// validate constructors returning the built-in error.
 				sig := fn.Signature()
 				if key == "init" || roots[key] || key == ".Error" ||
-					d.Recv != nil && (sig.RecvTypeParams().Len() != 0 || sig.TypeParams().Len() != 0) ||
+					(d.Recv != nil || keep) && (sig.RecvTypeParams().Len() != 0 || sig.TypeParams().Len() != 0) ||
 					!external && (linked || d.Body == nil || asPragmaFlag(d.Pragma) != 0) {
 					add(fn)
 				}
@@ -151,11 +154,11 @@ func (pw *pkgWriter) selectOwnershipDecls(noders []*noder, roots map[string]bool
 	omitted := make(map[string]bool)
 	for fn := range pw.funDecls {
 		if !seen[fn] {
-			if decl := pw.funDecls[fn]; decl.Recv != nil {
-				if pw.omittedMethods == nil {
-					pw.omittedMethods = make(map[*types2.Func]bool)
+			if decl := pw.funDecls[fn]; decl.Recv != nil || base.Flag.Cfg.OwnershipSignatures[fn.Name()] {
+				if pw.omittedBodies == nil {
+					pw.omittedBodies = make(map[*types2.Func]bool)
 				}
-				pw.omittedMethods[fn] = true
+				pw.omittedBodies[fn] = true
 				continue
 			}
 			omitted[fn.Name()] = true

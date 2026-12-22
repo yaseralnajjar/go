@@ -165,3 +165,32 @@ func F()int{verify[leaf.N]();return leaf.N(3).Read()}`
 		t.Fatalf("omitted method: %v %s", err, out)
 	}
 }
+
+func TestOmittedFunctionSignature(t *testing.T) {
+	dir := setup(t)
+	run, must := archiveCommands(t, dir)
+	tool := testenv.GoToolPath(t)
+	write(t, dir, "leaf.go", `package leaf
+import "unsafe"
+func Size(x int) uintptr {return unsafe.Sizeof(x)}
+func Keep(x int) int{return x}
+`)
+	write(t, dir, "roots", "ownershiproots Keep @Size\n")
+	write(t, dir, "cfg", "packagefile leaf=leaf.a\n")
+	must(tool, "tool", "compile", "-complete", "-ownership", "-pack", "-p", "leaf", "-importcfg", "roots", "-o", "leaf.a", "leaf.go")
+	if nm := must(tool, "tool", "nm", "leaf.a"); strings.Contains(nm, "leaf.Size") || !strings.Contains(nm, "leaf.Keep") {
+		t.Fatalf("unexpected code in archive:\n%s", nm)
+	}
+	// The declaration is exported and its signature participates in
+	// type checking. It must never authorize code generation.
+	args := []string{"tool", "compile", "-complete", "-ownership", "-p", "user", "-importcfg", "cfg", "-o", "user.a", "user.go"}
+	for _, tc := range []struct{ call, want string }{
+		{"leaf.Size(false)", "cannot use"},
+		{"leaf.Size(0)", "missing ownership summary"},
+	} {
+		write(t, dir, "user.go", "package user\nimport \"leaf\"\nfunc F()uintptr{return "+tc.call+"}")
+		if out, err := run(tool, args...); err == nil || !strings.Contains(out, tc.want) || strings.Contains(out, "internal compiler error") {
+			t.Fatalf("%s: expected %q, got %v %s", tc.call, tc.want, err, out)
+		}
+	}
+}

@@ -138,6 +138,13 @@ func ownershipRoots(pkgs []*Package, checked map[*Package]bool) {
 		delete(uses, p)
 	}
 	for p, names := range uses {
+		// A body request already includes its signature. Keep the
+		// action ID independent of redundant type-only references.
+		for name := range names {
+			if id, sig := strings.CutPrefix(name, "@"); sig && names[id] {
+				delete(names, name)
+			}
+		}
 		fields := append([]string{"ownershiproots"}, slices.Sorted(maps.Keys(names))...)
 		p.Internal.OwnershipRoots = strings.Join(fields, " ") + "\n"
 	}
@@ -310,14 +317,21 @@ func ownershipUses(p *Package, f *ast.File, deps map[string]*Package, uses map[*
 	// Only the compiler can prune declarations. Collect references
 	// from dead bodies separately, without requesting method bodies or
 	// adding roots to dependencies that keep all signatures.
+	request := func(dep *Package, name string, live bool) {
+		if live {
+			uses[dep][name] = true
+		} else if signatures[dep] {
+			// @ requests the declaration for type checking only. A live
+			// reference from any importer still requests the implementation.
+			uses[dep]["@"+name] = true
+		}
+	}
 	record := func(n ast.Node, live bool) {
 		switch n := n.(type) {
 		case *ast.SelectorExpr:
 			if x, ok := n.X.(*ast.Ident); ok && names[x.Name] != nil {
 				dep := names[x.Name]
-				if live || signatures[dep] {
-					uses[dep][n.Sel.Name] = true
-				}
+				request(dep, n.Sel.Name, live)
 				if unshadowed[x.Name] != nil {
 					return
 				}
@@ -328,9 +342,7 @@ func ownershipUses(p *Package, f *ast.File, deps map[string]*Package, uses map[*
 		case *ast.Ident:
 			if len(dots) != 0 && n.IsExported() {
 				for _, dep := range dots {
-					if live || signatures[dep] {
-						uses[dep][n.Name] = true
-					}
+					request(dep, n.Name, live)
 				}
 			}
 		}
