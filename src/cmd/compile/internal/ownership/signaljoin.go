@@ -1,0 +1,185 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package ownership
+
+import "cmd/compile/internal/ir"
+
+// A completion message orders earlier channel operations before its
+// receiver. It does not prove the sender has exited or run its defers.
+// Only the close analysis may use this fact.
+type signalGroup struct {
+	first, last        int
+	receives, launches int64
+	sites              []*ir.GoDeferStmt
+	waits              int
+	declared           bool
+}
+
+// Find parameters whose every occurrence sends a terminal signal.
+// Walk back from all operations requiring an open channel. A send
+// reached by that walk cannot signal completion, including when a
+// backedge can execute the same send twice.
+func (flows channelFlows) terminalSignals(fn *ir.Func) ir.NameSet {
+	if !concreteBody(fn) {
+		return nil
+	}
+	uses := flows[fn]
+	if uses == nil {
+		uses = channelUses(fn)
+		flows[fn] = uses
+	}
+	events := make(map[ir.Node]*flowPoint)
+	for _, u := range uses {
+		for _, op := range u.open {
+			events[op] = nil
+		}
+	}
+	g := newForwardGraph()
+	g.forward.events = events
+	g.list(fn.Body, nil, flowTargets{})
+	if !g.valid {
+		return nil
+	}
+	var work []*flowPoint
+	for _, p := range events {
+		if p == nil {
+			return nil
+		}
+		work = append(work, p.pred...)
+	}
+	// The function name cannot be redefined in its own body.
+	walkLive(fn.Nname, work, func(*flowPoint) bool { return true })
+	refs := channelReferences(fn)
+	var terminal ir.NameSet
+	for ch, u := range uses {
+		if ch.Class != ir.PPARAM || ch.Curfn != fn || ch.Addrtaken() || len(u.open) != refs[ch] || !u.sends || u.invalid {
+			continue
+		}
+		valid := true
+		for _, op := range u.open {
+			p := events[op]
+			if op.Op() != ir.OSEND || g.forward.stmt[p] != op || p.seen == fn.Nname {
+				valid = false
+				break
+			}
+		}
+		if valid {
+			terminal.Add(ch)
+		}
+	}
+	return terminal
+}
+
+// A single-operation range contributes its proven trip count. The
+// only initializers allowed here declare the range variables.
+func signalOperation(stmt ir.Node) (ir.Node, int64) {
+	if loop, ok := stmt.(*ir.RangeStmt); ok {
+		if loop.X == nil || len(loop.Body) != 1 {
+			return nil, 0
+		}
+		for _, init := range loop.Init() {
+			decl, ok := init.(*ir.Decl)
+			if !ok || decl.Op() != ir.ODCL || len(decl.Init()) != 0 || decl.X != loop.Key && decl.X != loop.Value {
+				return nil, 0
+			}
+		}
+		count := workerIterations(loop)
+		if count < 1 || count > maxTasks {
+			return nil, 0
+		}
+		return loop.Body[0], count
+	}
+	return stmt, 1
+}
+
+// A private channel is created empty, and only these workers can write
+// to it. Each can send at most once. Receiving one message per launch
+// proves every sender passed its last operation requiring an open channel.
+// A path that never sends cannot satisfy the wait.
+func (flows channelFlows) signalJoins(main *ir.Func, joins channelJoins) channelJoins {
+	groups := make(map[*ir.Name]*signalGroup)
+	for i, stmt := range main.Body {
+		op, n := signalOperation(stmt)
+		recv, ok := op.(*ir.UnaryExpr)
+		if !ok || recv.Op() != ir.ORECV || len(recv.Init()) != 0 {
+			continue
+		}
+		done, ok := recv.X.(*ir.Name)
+		if !ok || done.Class != ir.PAUTO || done.Curfn != main || done.Addrtaken() || done.IsClosureVar() || !wordValue(done.Type().Elem()) {
+			continue
+		}
+		as, ok := done.Defn.(*ir.AssignStmt)
+		if !ok || !as.Def || as.X != done || !simpleDefinition(as, done) || as.Y == nil || as.Y.Op() != ir.OMAKECHAN {
+			continue
+		}
+		p := groups[done]
+		if p == nil {
+			p = &signalGroup{first: i}
+			groups[done] = p
+		}
+		p.receives += n
+		p.last = i
+		p.waits++
+	}
+	if len(groups) == 0 {
+		return joins
+	}
+	refs := channelReferences(main)
+	terminal := make(map[*ir.Func]ir.NameSet)
+	for i, stmt := range main.Body {
+		if as, ok := stmt.(*ir.AssignStmt); ok {
+			x, _ := as.X.(*ir.Name)
+			if p := groups[x]; p != nil && x.Defn == as && len(as.Init()) == 1 && i < p.first {
+				p.declared = true
+			}
+			continue
+		}
+		op, n := signalOperation(stmt)
+		launch, ok := op.(*ir.GoDeferStmt)
+		if !ok || launch.Op() != ir.OGO {
+			continue
+		}
+		fn := directTarget(launch.Call)
+		if !handoffWorker(fn) {
+			continue
+		}
+		args := launch.Call.(*ir.CallExpr).Args
+		if len(args) != fn.Type().NumParams() {
+			continue
+		}
+		for j, arg := range args {
+			p := groups[workerChannel(arg)]
+			if p == nil || i >= p.first || n > maxTasks-p.launches {
+				continue
+			}
+			set, seen := terminal[fn]
+			if !seen {
+				set = flows.terminalSignals(fn)
+				terminal[fn] = set
+			}
+			param, _ := fn.Type().Param(j).Nname.(*ir.Name)
+			if set.Has(param) {
+				p.sites = append(p.sites, launch)
+				p.launches += n
+			}
+		}
+	}
+	for done, p := range groups {
+		// Count syntactic uses separately from dynamic executions. Each
+		// loop contributes one reference but can send or receive many times.
+		if !p.declared || refs[done] != 2+len(p.sites)+p.waits || p.launches != p.receives {
+			continue
+		}
+		if joins == nil {
+			joins = make(channelJoins)
+		}
+		for _, site := range p.sites {
+			if old, ok := joins[site]; !ok || old.waiter == nil && p.last < old.at {
+				joins[site] = joinPoint{at: p.last}
+			}
+		}
+	}
+	return joins
+}

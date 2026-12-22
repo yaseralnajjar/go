@@ -37,11 +37,26 @@ type joinPhase struct {
 	repeat   *ir.Name
 	sites    []*ir.GoDeferStmt
 	declared bool
-	refs     int
 	wait     *ir.RangeStmt
 	end      joinPoint
 	receiver *ir.Name
 	invalid  bool
+}
+
+// Count uses independently of the protocol, including hidden operands.
+// Matching the declaration, definition and each classified occurrence
+// to this total excludes aliases and unaccounted senders.
+func channelReferences(fn *ir.Func) map[*ir.Name]int {
+	refs := make(map[*ir.Name]int)
+	var visit func(ir.Node) bool
+	visit = func(n ir.Node) bool {
+		if x, ok := n.(*ir.Name); ok && x.Type() != nil && x.Type().IsChan() {
+			refs[x]++
+		}
+		return ir.DoChildrenWithHidden(n, visit)
+	}
+	ir.DoChildrenWithHidden(fn, visit)
+	return refs
 }
 
 // Verify the lowered program before using Wait to shorten a channel
@@ -61,16 +76,7 @@ func (tasks *taskChecks) channelJoins(main *ir.Func) channelJoins {
 		}
 		phases[done] = new(joinPhase)
 	}
-	var countRefs func(ir.Node) bool
-	countRefs = func(n ir.Node) bool {
-		if x, ok := n.(*ir.Name); ok {
-			if p := phases[x]; p != nil {
-				p.refs++
-			}
-		}
-		return ir.DoChildrenWithHidden(n, countRefs)
-	}
-	ir.DoChildrenWithHidden(main, countRefs)
+	refs := channelReferences(main)
 	bounds := checker{fn: main}
 	for i, n := range main.Body {
 		bounds.launchGuard(n)
@@ -128,7 +134,7 @@ func (tasks *taskChecks) channelJoins(main *ir.Func) channelJoins {
 	}
 	joins := make(channelJoins)
 	for done, p := range phases {
-		if p.complete(tasks, done) {
+		if refs[done] == len(p.sites)+3 && p.complete(tasks, done) {
 			for _, site := range p.sites {
 				joins[site] = p.end
 			}
@@ -222,7 +228,7 @@ func (p *joinPhase) add(tasks *taskChecks, done *ir.Name, spawn *ir.GoDeferStmt,
 }
 
 func (p *joinPhase) complete(tasks *taskChecks, done *ir.Name) bool {
-	if p.invalid || p.wait == nil || p.wait.Label != nil || p.count < 1 || p.refs != len(p.sites)+3 {
+	if p.invalid || p.wait == nil || p.wait.Label != nil || p.count < 1 {
 		return false
 	}
 	d := taskCycle{done: done, wait: p.wait, count: p.count}

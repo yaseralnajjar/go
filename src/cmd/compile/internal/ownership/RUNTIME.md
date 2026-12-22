@@ -406,6 +406,29 @@ A worker can launch children in nested integer, array and slice ranges with a pr
 
 A short range, `continue`, `break` or return can leave positions unused. Skipped launches consume no worker slots. Each actual launch takes its own argument snapshot when needed. The compiler checks the full descendant count against the worker ID limit, then checks the emitted arithmetic against the loop structure and the dispatch table against the count. [Cancellation tests](ledger_linux_amd64_test.go) trace each child's payload through blocked receives, queued sends and buffered channels.
 
+#### Closing after completion signals
+
+Main can close a shared output once it has received one completion signal per producer on a fresh private channel. For example, each producer below sends at most one buffer and then signals completion.
+
+```go
+out := make(chan []byte, 64)
+done := make(chan struct{})
+for i := range 64 {
+    go produce(i, out, done)
+}
+for range 64 {
+    <-done
+}
+close(out)
+for b := range out {
+    consume(b)
+}
+```
+
+The [close analysis](signaljoin.go) accounts for every reference to the signal channel. A launch or a discarded receive can stand alone in main or be the sole operation of a range with a known trip count. All launches must precede the waits. In each producer, a backward walk from operations that require an open channel rules out any signal that can reach another such operation, including another signal on a loop backedge. Mutually exclusive branches may signal separately.
+
+This proves an ordering only if the wait completes. A missing signal can still block the program. A signal gives no permission to reuse a worker stack, release borrowed memory or assume that defers have run. Children retain their own requirements. [Tests](signaljoin_linux_amd64_test.go) exercise buffered and unbuffered signals, transferred buffers, branching producers and invalid waits.
+
 #### Closing a channel shared with descendants
 
 A child can outlive the worker that launched it. The [close analysis](closeflow.go) visits the launch graph from leaves to parents. It follows each handle through the same parameter position at every launch, including through conditional and repeated sites. A send or a receive that assumes a non-nil owner requires the channel to stay open. Joining the parent alone cannot discharge that requirement.
