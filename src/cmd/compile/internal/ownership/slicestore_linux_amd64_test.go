@@ -346,3 +346,52 @@ func main(){a:=make([]byte,8);b:=make([]byte,1);`+tc.body+";use(a);use(b)}")
 		})
 	}
 }
+
+func TestSliceStoreFactory(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/f.go", fixedLeaf)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func clipped() []byte {
+ b:=make([]byte,6)
+ b[0]=42
+ return b[:1:1]
+}
+func main(){
+ s:=leaf.New()
+ s[0]=1
+ s=leaf.New()
+ if len(s)!=7||s[0]!=0{return}
+ p:=clipped()
+ p=append(p,7)
+ if len(p)==2&&p[0]==42&&p[1]==7{println("ok")}
+}`)
+	checkProjection(t, dir, 16402, 2)
+}
+
+func TestSliceForwardGrowth(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func relay(in <-chan []byte,out chan<- []byte,stop <-chan int) {
+ defer close(out)
+ select{
+ case s,ok:= <-in:
+  if ok{s=append(s,42);out<-s}
+ case <-stop:
+ }
+}
+func main(){
+ in:=make(chan []byte,1)
+ out:=make(chan []byte,1)
+ stop:=make(chan int)
+ go relay(in,out,stop)
+ s:=make([]byte,1,9000)
+ s[0]=7
+ in<-s
+ close(in)
+ for b:=range out{
+  if len(b)==2&&b[0]==7&&b[1]==42{println("ok")}
+ }
+}`)
+	checkProjection(t, dir, 9000, 1)
+}

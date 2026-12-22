@@ -436,7 +436,7 @@ func TestGuardedForwardReject(t *testing.T) {
 		{"second", "s,ok:= <-in;if ok{out<-s;out<-s}"},
 		{"selected late", "select{case s,ok:= <-in:if ok{out<-s;clear(s)};default:}"},
 		{"selected closed", "select{case s,ok:= <-in:if !ok{out<-s};default:}"},
-		{"selected growth", "select{case s,ok:= <-in:if ok{s=append(s,1);out<-s};default:}"},
+		{"reuse after selected growth", "select{case s,ok:= <-in:if ok{s=append(s,1);out<-s;clear(s)};default:}"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := setup(t)
