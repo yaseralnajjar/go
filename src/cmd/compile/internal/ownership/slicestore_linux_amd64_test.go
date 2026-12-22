@@ -289,11 +289,29 @@ func TestSliceStoreInference(t *testing.T) {
 // The temporary used to rotate each cycle holds an allocation record,
 // never a copy of the elements. No backing store can be retired while
 // another destination in the same assignment still needs it.
-func TestSlicePermutation(t *testing.T) {
+func TestParallelSliceStore(t *testing.T) {
 	for _, tc := range []struct {
 		name, body  string
 		allocations int
 	}{
+		{"path and cycle", `a:=make([]byte,9000)
+b:=make([]byte,9000)
+c:=make([]byte,9000)
+d:=make([]byte,9000)
+e:=make([]byte,9000)
+a[0]=1;b[0]=2;c[0]=3;d[0]=4;e[0]=5
+b,d,a,e=c,e,b,d
+c=make([]byte,9000)
+if len(a)==0||len(b)==0||len(c)==0||len(d)==0||len(e)==0{return}
+if a[0]!=2||b[0]!=3||c[0]!=0||d[0]!=5||e[0]!=4{return}`, 6},
+		{"nested destination", `a:=make([]byte,9000)
+b:=make([]byte,9000)
+a[0]=42;b[0]=19
+{
+ var x,y []byte
+ x,y=b,a
+ if len(x)!=9000||len(y)!=9000||x[0]!=19||y[0]!=42{return}
+}`, 2},
 		{"cycles", `a:=make([]byte,9000)
 b:=make([]byte,9000)
 c:=make([]byte,9000)
@@ -325,10 +343,15 @@ if len(b)!=2||b[0]!=42||b[1]!=7||len(a)!=9000{return}`, 2},
 	}
 }
 
-func TestSlicePermutationReject(t *testing.T) {
+func TestParallelSliceStoreReject(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
 		{"overlapping view", "v:=a[:];a,b=b,a;use(v)"},
 		{"element loan", "p:=&b[0];a,b=b,a;println(*p)"},
+		{"last source", "c:=make([]byte,9);a,b=b,c;use(c)"},
+		{"path alias", "c:=make([]byte,9);v:=c[:];a,b=b,c;use(v)"},
+		{"path old view", "c:=make([]byte,9);v:=a[:];a,b=b,c;use(v)"},
+		{"short path", "c:=make([]byte,1);a,b=b,c;println(a[7])"},
+		{"nested capacity", "{var x,y []byte;x,y=a,b;println(cap(x),len(y))};a=nil;b=nil"},
 		{"duplicate source", "a,b=b,b"},
 		{"duplicate destination", "a,a=b,a"},
 		{"stale length", "a,b=b,a;println(a[7])"},

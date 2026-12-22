@@ -232,8 +232,14 @@ func ownedSliceCandidate(fn *ir.Func, handlers recoverySites) bool {
 // An escaping result can change the stack growth strategy in ordinary
 // Go. Keep capacity unobservable on both sides of the call, including
 // through copies and projected views.
-func sliceResultCaps(fn *ir.Func, private map[*ir.Name]bool, transferred *ir.NameSet) bool {
-	found, stores := false, false
+func sliceResultCaps(fn *ir.Func, private map[*ir.Name]bool, transferred *ir.NameSet, parallel ir.NameSet) bool {
+	// Include both ends even when an outer owner moves into a nested
+	// scope. Classify the entire assignment before inferring loans.
+	for p := range parallel {
+		private[p] = true
+		transferred.Add(p)
+	}
+	found, stores := len(parallel) != 0, false
 	ir.VisitList(fn.Body, func(n ir.Node) {
 		var p *ir.Name
 		switch v := n.(type) {

@@ -2117,7 +2117,40 @@ A slice created in a nested scope can [move into an enclosing owner](slicestore.
 
 The checker drops stale length and capacity facts, including those that could reach a loop header on the next iteration. The [post-escape check](frameview.go) follows source uses and destination views independently. It rejects a surviving view of the displaced allocation, retained storage, incompatible joined borrows and possible stack storage. An assignment within a single scope can still represent a loan. The compiler does not infer an arbitrary mutable alias.
 
-The [longest command](testdata/longest/main.go) reads a binary stream and writes the first longest line. Its input buffer, current line and best line have independent lifetimes. [Allocation tests](slicestore_linux_amd64_test.go) check repeated replacement, assignment of nil and non-nil empty slices, growth, record fields and receipt of an interior slice from another goroutine.
+A zero-declared destination can borrow a stable source through its last use.
+If the source is replaced while the destination is still in use, the
+destination needs its own cleanup record. A transfer keeps the original
+allocation even when the visible header is a [window](sliceprojection.go).
+For example, the [tail command](testdata/tail/main.go) retains the final
+32 KiB of the last full block across calls to `io.ReadFull`. At EOF it
+can combine bytes from that window with a short final read.
+
+After a send or move, the source variable can receive another allocation.
+[Backward liveness](flow.go) stops at a verified replacement. A loop that
+sends the same variable on each iteration must restore it on every path
+to the next send, including a `continue`. Reassignment cannot revive an
+earlier borrow of the same variable.
+
+### Parallel slice assignments
+
+Each side must consist of distinct, independent local owners. For
+`a, b = b, c`, the compiler moves the old `b` into `a` before moving
+`c` into `b`. It frees the displaced array of `a` and leaves the cleanup
+record of `c` empty. A cycle needs one temporary record. For example,
+the [longest command](testdata/longest/main.go) reuses two buffers.
+
+```go
+if len(line) > len(best) {
+	best, line = line, best
+}
+line = line[:0]
+```
+
+The swap moves the headers and their allocation records together. It
+does not copy the line contents. [Allocation tests](slicestore_linux_amd64_test.go)
+cover separate cycles in one statement, interior windows, nil and
+non-nil empty slices, early exits and stale views. Indexed destinations,
+calls on the right and duplicate sources need different proofs.
 
 ## Returning a growing slice
 
@@ -2313,11 +2346,16 @@ func (r *Reader) takeError() error {
 
 This applies to direct calls on a local value or a fresh local pointer.
 The method takes no arguments and consists of field assignments,
-snapshots and an optional return. Imported bodies are checked again
+snapshots and an optional return. Scalar fields can accompany the error.
+For example, `n, err := r.n, r.err` saves both values before
+`r.n, r.err = 0, nil`. All right-hand values are saved before the first
+field changes. A caller can bind a tuple of fresh locals or forward the
+results. [Tests](recordaccess_test.go) cover both forms across packages.
+Imported bodies are checked again
 before the caller's record is split into local fields. A method value,
 deferred invocation or retained receiver address cannot use this proof.
-See the [cross-package tests](recordaccess_test.go). Rebuild checked
-archives made before v168.
+Rebuild checked
+archives made before v170.
 
 The [checked io declarations](../../../../io/ownership.go) include the package errors and interface definitions. Each interface use must pass the receiver, argument and result checks. The [method tests](errormethod_test.go) exercise calls like these with a local or imported concrete reader.
 

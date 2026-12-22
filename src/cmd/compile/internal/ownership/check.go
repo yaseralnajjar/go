@@ -344,13 +344,14 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 	}
 	receives := make(sliceReceives)
 	for _, fn := range checked {
+		var parallel ir.NameSet
 		ir.WithFunc(fn, func() {
 			lowerPrivateSends(fn)
-			stageSliceStores(fn, ownerSlots[fn], privateCaps, &resultSlices)
+			parallel = stageSliceStores(fn, ownerSlots[fn])
 			factoryCalls = append(factoryCalls, lowerTemporaryOwners(fn, receives)...)
 		})
 		// Include owners introduced for immediate arguments and discarded results.
-		if sliceResultCaps(fn, privateCaps, &resultSlices) {
+		if sliceResultCaps(fn, privateCaps, &resultSlices, parallel) {
 			if flow := windows.checkAppendCapacity(fn, privateCaps); flow != nil {
 				capacityChecks = append(capacityChecks, flow)
 			}

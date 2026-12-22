@@ -56,6 +56,13 @@ The [scheduler](../../../../runtime/ownership_handoff_linux_amd64.go) also runs 
 
 A worker can block indefinitely, including while another worker is about to produce its input. When other work is possible, the [descriptor pool](../../../../runtime/ownership_filewait_linux_amd64.go) needs one M per simultaneous worker call. After completion it keeps up to three idle Ms for the next burst, matching the compute helper count. Additional Ms stop as their calls finish. Each active or cached M costs a thread and a mapped system stack. At shutdown the scheduler joins and unmaps every cached M. Exceeding a thread or memory limit can terminate the program. Failure to start a required helper is fatal before entering the syscall.
 
+Before assigning a helper to main, the scheduler collects completed
+worker calls. While main has a pending call this poll cannot sleep.
+Main may need to write the data that another worker is waiting for.
+If a worker begins another call while main waits, the scheduler
+reserves a helper for main even when the new call finishes immediately.
+This keeps a stream of short calls from postponing main indefinitely.
+
 Each helper publishes the suspended G’s ID to an atomic completion list after detaching it. The scheduler takes the whole list, checks each job acknowledgment and returns completed workers to the runnable queue. The same list head acts as a futex. A completion racing with sleep either prevents the wait or wakes the scheduler. The earliest timer bounds the wait. Only the scheduler can reuse a helper, and only the kernel clearing its thread ID allows release of the mapping after shutdown.
 
 Returning from main cannot wait for input or resume user code. The scheduler cancels other parked exchanges normally. A G still in a descriptor call remains a live process root with its stack and buffer until Linux terminates the process. Active helpers also retain their G records. The runtime does not interrupt a syscall or synthesize a result to run cleanup.

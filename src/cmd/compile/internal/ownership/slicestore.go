@@ -23,10 +23,11 @@ func emptySliceSlot(fn *ir.Func, as *ir.AssignStmt, t *types.Type) *ir.Name {
 
 // Keep acquisition separate from the commit. The previous header
 // stays valid through argument evaluation and all exceptional exits.
-func stageSliceStores(fn *ir.Func, plan *ownerSlotPlan, private map[*ir.Name]bool, transferred *ir.NameSet) {
+func stageSliceStores(fn *ir.Func, plan *ownerSlotPlan) ir.NameSet {
+	var parallel ir.NameSet
 	rewriteStatements(fn, func(n ir.Node) ir.Nodes {
 		if as, ok := n.(*ir.AssignListStmt); ok {
-			return stageSlicePermutation(fn, as, private, transferred)
+			return stageParallelSlices(fn, as, &parallel)
 		}
 		as, ok := n.(*ir.AssignStmt)
 		if !ok || as.Def || as.Y == nil || len(as.Init()) != 0 || len(as.Y.Init()) != 0 {
@@ -56,6 +57,7 @@ func stageSliceStores(fn *ir.Func, plan *ownerSlotPlan, private map[*ir.Name]boo
 		}
 		return stageSliceStore(fn, as)
 	})
+	return parallel
 }
 
 func stageSliceStore(fn *ir.Func, as *ir.AssignStmt) ir.Nodes {
@@ -255,43 +257,55 @@ func sliceMoveCall(as *ir.AssignStmt) *ir.CallExpr {
 	return nil
 }
 
-// A parallel assignment between independent owners is a permutation
-// if both sides contain the same distinct locals. With no indexing,
-// calls or conversions, no operand can observe an intermediate store.
-// Rotate each cycle through one empty record. Every destination is
-// empty at its commit, so none of the moves can retire an array.
-func stageSlicePermutation(fn *ir.Func, as *ir.AssignListStmt, private map[*ir.Name]bool, transferred *ir.NameSet) ir.Nodes {
+// Distinct local sources and destinations form disjoint paths and
+// cycles. All operands are names, so no user expression can observe
+// the order in which the transfers commit. The ordinary move checks
+// still require independent storage and reject outstanding loans.
+func stageParallelSlices(fn *ir.Func, as *ir.AssignListStmt, owners *ir.NameSet) ir.Nodes {
 	if as.Op() != ir.OAS2 || as.Def || len(as.Init()) != 0 || len(as.Lhs) < 2 || len(as.Lhs) != len(as.Rhs) {
 		return nil
 	}
-	var next map[*ir.Name]*ir.Name
+	local := func(n ir.Node) *ir.Name {
+		x, ok := n.(*ir.Name)
+		if !ok || x.Class != ir.PAUTO || !sourceName(fn, x) || x.Addrtaken() || !fixedSlice(x.Type()) {
+			return nil
+		}
+		return x
+	}
+	next := make(map[*ir.Name]*ir.Name)
 	var sources ir.NameSet
 	for i, lhs := range as.Lhs {
-		dst, ok := lhs.(*ir.Name)
-		if !ok || dst.Class != ir.PAUTO || !sourceName(fn, dst) || dst.Addrtaken() || !fixedSlice(dst.Type()) || next[dst] != nil {
+		dst, src := local(lhs), local(as.Rhs[i])
+		if dst == nil || src == nil || !types.Identical(dst.Type(), src.Type()) || next[dst] != nil || sources.Has(src) {
 			return nil
-		}
-		src, ok := as.Rhs[i].(*ir.Name)
-		if !ok || !types.Identical(dst.Type(), src.Type()) || sources.Has(src) {
-			return nil
-		}
-		if next == nil {
-			next = make(map[*ir.Name]*ir.Name)
 		}
 		next[dst] = src
 		sources.Add(src)
-	}
-	for x := range sources {
-		if next[x] == nil {
-			return nil
-		}
 	}
 
 	pos := as.Pos()
 	var body ir.Nodes
 	move := func(dst, src *ir.Name) {
+		owners.Add(dst)
+		owners.Add(src)
 		body.Append(typecheck.Stmt(ir.NewAssignStmt(pos, dst, src)))
 	}
+	// A path starts at the only destination whose previous value is
+	// discarded. Consume each source before filling the slot it leaves.
+	for _, lhs := range as.Lhs {
+		dst := lhs.(*ir.Name)
+		if sources.Has(dst) {
+			continue
+		}
+		for next[dst] != nil {
+			src := next[dst]
+			delete(next, dst)
+			move(dst, src)
+			dst = src
+		}
+	}
+	// Each remaining cycle needs one empty record. Visit in source
+	// order for deterministic temporary names and cleanup order.
 	for _, lhs := range as.Lhs {
 		first := lhs.(*ir.Name)
 		if next[first] == nil {
@@ -301,18 +315,15 @@ func stageSlicePermutation(fn *ir.Func, as *ir.AssignListStmt, private map[*ir.N
 		tmp := emptySliceSlot(fn, decl, first.Type())
 		body.Append(typecheck.Stmt(decl))
 		move(tmp, first)
-		for dst := first; ; {
-			private[dst] = true
-			transferred.Add(dst)
+		dst := first
+		for next[dst] != first {
 			src := next[dst]
 			delete(next, dst)
-			if src == first {
-				move(dst, tmp)
-				break
-			}
 			move(dst, src)
 			dst = src
 		}
+		delete(next, dst)
+		move(dst, tmp)
 	}
 	return ir.Nodes{ir.NewBlockStmt(pos, body)}
 }
