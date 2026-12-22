@@ -74,6 +74,10 @@ func ownershipAppendSlice(dst []any, src *any, n int, width uintptr, storage *an
 func ownershipMakeSlice(length, capacity int, width uintptr) []any
 func ownershipCloneSlice(s []any, width uintptr, nilBase bool) []any
 func ownershipErrnoText(n int, table string) string
+func ownershipOpenFD(dirfd int, path string, flags int, mode uint32, errors string) (int, string, string)
+func ownershipCloseFD(fd int, errors string) (string, string)
+func ownershipPreadFD(fd int, p []byte, offset int64, errors string) (int, string, string)
+func ownershipPwriteFD(fd int, p []byte, offset int64, errors string) (int, string, string)
 func ownershipReadFD(fd int, p []byte, errors string) (int, string, string)
 func ownershipWriteFD(fd int, p []byte, errors string) (int, string, string)
 func ownershipMutexLock(state *uint32)

@@ -414,9 +414,9 @@ func (e *escape) tagHole(ks []hole, fn *ir.Name, param *types.Field) hole {
 	// The kernel borrows the buffer for exactly one system call.
 	if base.Flag.Ownership && fn.Sym().Pkg == ir.Pkgs.Runtime && param.Type.IsSlice() {
 		switch fn.Sym().Name {
-		case "ownershipReadFD":
+		case "ownershipReadFD", "ownershipPreadFD":
 			return e.mutatorHole()
-		case "ownershipWriteFD":
+		case "ownershipWriteFD", "ownershipPwriteFD":
 			return e.discardHole()
 		}
 	}

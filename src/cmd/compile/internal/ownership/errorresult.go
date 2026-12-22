@@ -85,7 +85,14 @@ func lowerErrorResults(pkg *ir.Package, matches errorMatches, counts countProofs
 	})
 	for _, fn := range pkg.Funcs {
 		explicitErrorZeros(fn)
-		rewriteStatements(fn, func(stmt ir.Node) ir.Nodes { return splitErrorDecls(fn, stmt) })
+		rewriteStatements(fn, func(stmt ir.Node) ir.Nodes {
+			// Only now are all local and imported message constructors
+			// known. Leave their static text and identity intact.
+			if ret, ok := stmt.(*ir.ReturnStmt); ok && len(ret.Init()) == 0 {
+				return bindTrailingError(fn, ret)
+			}
+			return splitErrorDecls(fn, stmt)
+		})
 	}
 	changed := errorFunctions(pkg)
 	inferCountParams(pkg, changed)

@@ -502,7 +502,7 @@ func (ctxt *Link) checkOwnershipText() {
 			if timers.private[target] && (!isText || !ctxt.ownershipCall(s, r) || !timers.consume(s, target)) {
 				Exitf("ownership: unexpected timer operation %s from %s", ldr.SymName(target), ldr.SymName(s))
 			}
-			if files.private[target] || (s == waitFile || s == endFile) && target == park {
+			if files.tracks(s, target) {
 				if !isText || !ctxt.ownershipCall(s, r) || !files.consume(s, target) {
 					Exitf("ownership: unexpected file operation %s from %s", ldr.SymName(target), ldr.SymName(s))
 				}
@@ -1060,7 +1060,8 @@ func (ctxt *Link) checkOwnershipGoroutine(root loader.Sym, role string, globals 
 				continue
 			}
 			switch name {
-			case "runtime.ownershipReadFD", "runtime.ownershipWriteFD", "runtime.ownershipErrnoText":
+			case "runtime.ownershipReadFD", "runtime.ownershipWriteFD", "runtime.ownershipPreadFD", "runtime.ownershipPwriteFD",
+				"runtime.ownershipOpenFD", "runtime.ownershipCloseFD", "runtime.ownershipErrnoText":
 				// The checked wrappers keep the borrow on the caller's stack.
 			case "runtime.ownershipMutexLock", "runtime.ownershipMutexUnlock",
 				"runtime.ownershipRWMutexLock", "runtime.ownershipRWMutexUnlock",
@@ -1221,10 +1222,12 @@ func (ctxt *Link) ownershipTextOK(s loader.Sym) bool {
 	case "runtime.ownershipInitArgs", "runtime.ownershipReleaseArgs", "runtime.ownershipStartTable", "runtime.ownershipDropTable",
 		"runtime.ownershipEnvSize", "runtime.ownershipTestArgs", "runtime.ownershipTestFail":
 		return !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
-	case "runtime.ownershipClock", "runtime.ownershipClockSleep", "runtime.ownershipSysRead", "runtime.ownershipSysWrite":
+	case "runtime.ownershipClock", "runtime.ownershipClockSleep", "runtime.ownershipSysRead", "runtime.ownershipSysWrite",
+		"runtime.ownershipSysPread", "runtime.ownershipSysPwrite", "runtime.ownershipSysOpen", "runtime.ownershipSysClose":
 		relocs := ldr.Relocs(s)
 		return ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal && relocs.Count() == 0
-	case "runtime.ownershipWaitFile", "runtime.ownershipEndFile", "runtime.ownershipReadFD", "runtime.ownershipWriteFD", "runtime.ownershipFileResult", "runtime.ownershipErrnoText":
+	case "runtime.ownershipWaitFile", "runtime.ownershipEndFile", "runtime.ownershipReadFD", "runtime.ownershipWriteFD", "runtime.ownershipPreadFD", "runtime.ownershipPwriteFD",
+		"runtime.ownershipOpenFD", "runtime.ownershipCloseFD", "runtime.ownershipFileResult", "runtime.ownershipErrnoText":
 		return !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
 	case "runtime.memclrNoHeapPointers":
 		// The stock amd64 leaf reads only the CPU feature table.

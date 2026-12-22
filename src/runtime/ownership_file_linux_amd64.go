@@ -20,6 +20,17 @@ func ownershipSysRead(fd int, p []byte) int
 //go:noescape
 func ownershipSysWrite(fd int, p []byte) int
 
+//go:noescape
+func ownershipSysPread(fd int, p []byte, offset int64) int
+
+//go:noescape
+func ownershipSysPwrite(fd int, p []byte, offset int64) int
+
+//go:noescape
+func ownershipSysOpen(dirfd int, name *byte, flags int, mode uint32) int
+
+func ownershipSysClose(fd int) int
+
 // Only the scheduler and main access the main descriptor state.
 const (
 	ownershipFileScheduled = iota
@@ -133,3 +144,71 @@ func ownershipFileResult(n, limit int, table string) (int, string, string) {
 // Use the first compute slot. If even one helper has started, a
 // subsequent descriptor operation never needs another thread.
 const ownershipFileThread = 0
+
+//go:nosplit
+func ownershipPreadFD(fd int, p []byte, offset int64, table string) (int, string, string) {
+	ownershipWaitFile()
+	n := ownershipSysPread(fd, p, offset)
+	ownershipEndFile()
+	return ownershipFileResult(n, len(p), table)
+}
+
+//go:nosplit
+func ownershipPwriteFD(fd int, p []byte, offset int64, table string) (int, string, string) {
+	ownershipWaitFile()
+	n := ownershipSysPwrite(fd, p, offset)
+	ownershipEndFile()
+	return ownershipFileResult(n, len(p), table)
+}
+
+// The kernel reads a NUL-terminated path. Copy the visible bytes into
+// zeroed storage before handing the frame to a helper. Release the copy
+// back on the scheduler, for both a descriptor and an error result.
+//
+//go:nosplit
+func ownershipOpenFD(dirfd int, path string, flags int, mode uint32, table string) (int, string, string) {
+	const (
+		pathMax = 4096 // Linux PATH_MAX includes the trailing NUL.
+		invalid = 22   // EINVAL
+	)
+	// BytePtrFromString rejects an embedded NUL before openat can
+	// reject an overlong path. Scan even the part beyond PATH_MAX.
+	hasNUL := false
+	for i := 0; i < len(path); i++ {
+		if path[i] == 0 {
+			hasNUL = true
+			break
+		}
+	}
+	n := -invalid
+	if !hasNUL {
+		// Linux inspects at most PATH_MAX bytes. Keep the full prefix
+		// even if it contains no terminator. The kernel checks flags
+		// before copying the name and decides which error to report.
+		size := uintptr(min(len(path), pathMax)) + 1
+		name := ownershipAlloc(size)
+		memmove(name, unsafe.Pointer(unsafe.StringData(path)), size-1)
+		ownershipWaitFile()
+		n = ownershipSysOpen(dirfd, (*byte)(name), flags, mode)
+		ownershipEndFile()
+		ownershipFree(name, size)
+	}
+	fd, text, tag := ownershipFileResult(n, 1<<31-1, table)
+	if hasNUL {
+		// The Go wrapper returns the zero descriptor on conversion
+		// failure. A kernel error returns -1, including kernel EINVAL.
+		fd = 0
+	}
+	return fd, text, tag
+}
+
+// Never retry close after EINTR. The descriptor may already be reused.
+//
+//go:nosplit
+func ownershipCloseFD(fd int, table string) (string, string) {
+	ownershipWaitFile()
+	n := ownershipSysClose(fd)
+	ownershipEndFile()
+	_, text, tag := ownershipFileResult(n, 0, table)
+	return text, tag
+}

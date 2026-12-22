@@ -261,6 +261,21 @@ func discardError(fn *ir.Func, stmt ir.Node, changed map[*ir.Func]bool, locals m
 	var call *ir.CallExpr
 	var as *ir.AssignListStmt
 	switch n := stmt.(type) {
+	case *ir.GoDeferStmt:
+		// Leave the call at its registration site. The defer pass
+		// snapshots its operands now and discards the returned scalars
+		// and static error strings only when it replays the call.
+		call, _ = n.Call.(*ir.CallExpr)
+		if n.Op() != ir.ODEFER || n.DeferAt != nil || call == nil || len(call.Init()) != 0 ||
+			call.IsDDD || call.DeferAt != nil || len(call.KeepAlive) != 0 {
+			return nil, nil
+		}
+		target := directTarget(call)
+		if target == nil || call.Fun != target.Nname || !changed[target] || !frameErrorResults(target) {
+			return nil, nil
+		}
+		call.SetType(target.Type().ResultsTuple())
+		return n, call
 	case *ir.CallExpr:
 		call = n
 	case *ir.AssignStmt:

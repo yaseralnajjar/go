@@ -62,6 +62,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 	omitRegistrations(pkg)
 	droppedAliases := selectFunctions(pkg, base.Flag.Cfg.OwnershipRoots)
 	intrinsic := takeIntrinsicStub(pkg)
+	files := planFileOperations(pkg, errnoTable)
 	if base.Errors() != 0 {
 		return
 	}
@@ -417,8 +418,8 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 			installSleep(fn)
 			continue
 		}
-		if base.Ctxt.Pkgpath == "syscall" && !fn.IsPackageInit() && (len(fn.Body) == 0 || descriptorOperation(fn)) {
-			installFileOperation(pkg, fn, &effects, errnoTable)
+		if target := files[fn]; target != "" {
+			installFileOperation(fn, target, &effects, errnoTable)
 			continue
 		}
 		if base.Ctxt.Pkgpath == "sync/atomic" && len(fn.Body) == 0 && !fn.IsPackageInit() {

@@ -47,6 +47,27 @@ func errorOperand(slot *ir.Node) *ir.Node {
 	return nil
 }
 
+// A trailing error-producing call must run before the return commits
+// any values. Bind it separately only when every preceding result is
+// a stable read. Earlier calls and potentially trapping expressions
+// must retain their original evaluation order.
+func bindTrailingError(fn *ir.Func, ret *ir.ReturnStmt) ir.Nodes {
+	n := len(ret.Results) - 1
+	if n < 1 {
+		return nil
+	}
+	call, _ := ret.Results[n].(*ir.CallExpr)
+	if !directErrorCall(call) || call.Type() != types.ErrorType || messageCall(call) != nil {
+		return nil
+	}
+	for _, v := range ret.Results[:n] {
+		if len(v.Init()) != 0 || v.Op() != ir.ONAME && v.Op() != ir.OLITERAL || !plainResult(v.Type()) || !stableInput(v) {
+			return nil
+		}
+	}
+	return bindErrorOperand(fn, ret, &ret.Results[n])
+}
+
 func bindErrorOperands(fn *ir.Func) {
 	if !ir.Any(fn, func(n ir.Node) bool { return n.Op() == ir.OCALLFUNC && n.Type() == types.ErrorType }) {
 		return
@@ -68,12 +89,15 @@ func bindErrorOperands(fn *ir.Func) {
 		if len(stmt.Init()) != 0 {
 			return nil
 		}
-		slot := errorOperand(testOperand(stmt))
-		if slot == nil {
-			return nil
-		}
-		as := ir.NewAssignStmt((*slot).Pos(), nil, *slot)
-		*slot = bindOwnerSlot(fn, as, types.ErrorType)
-		return ir.Nodes{typecheck.Stmt(as), stmt}
+		return bindErrorOperand(fn, stmt, errorOperand(testOperand(stmt)))
 	})
+}
+
+func bindErrorOperand(fn *ir.Func, stmt ir.Node, slot *ir.Node) ir.Nodes {
+	if slot == nil {
+		return nil
+	}
+	as := ir.NewAssignStmt((*slot).Pos(), nil, *slot)
+	*slot = bindOwnerSlot(fn, as, types.ErrorType)
+	return ir.Nodes{typecheck.Stmt(as), stmt}
 }

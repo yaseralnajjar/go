@@ -2474,6 +2474,10 @@ The [record splitter](aggregate.go) gives each direct field and constant array i
 
 [Named results](erroroutput.go) start at zero. An interrupted assignment leaves the last complete pair available to the recovering frame. An explicit discard still executes the call and its argument effects once. The representation excludes dynamic error payloads, address-taking, aliases that expose identity, closure capture, indirect calls and unchecked access to the message.
 
+For a return such as `return n, validate(n)`, the [operand pass](erroroperand.go) can bind a direct error call separately when the preceding results are literals or stable local values. The pass runs after identification of error constructors so it preserves their identity. It leaves earlier calls, addressable aliases and potentially trapping expressions in place.
+
+A [deferred direct call](defer.go) can return a checked error alone or after scalar results. The caller evaluates and saves its arguments at registration. Normal deferred loan checks apply until replay. On return or panic the caller executes the call in reverse registration order and discards the results, including both static strings. This rule cannot discard a returned owner. [Cross-package tests](errorresult_test.go) cover conditional registration, loops, recovery and conflicting borrows.
+
 ## Package errors and I/O methods
 
 For a declaration such as `var ErrDone = errors.New("done")`, the [compiler](sentinel.go) checks the initializer and consumes each reference. Taking its address, writing through an import or constructing the message with a side effect fails the check. Export data carries the literal and the original declaring package path and name. Direct copies in package initializers retain that identity through successive imports. The reader checks both lengths before publishing a fact. This keeps two errors with identical text distinct across packages. [Import tests](sentinel_test.go)

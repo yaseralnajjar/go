@@ -33,6 +33,31 @@ func errnoText(n int) string
 // Signal is a Linux signal number.
 type Signal int
 
+// Open opens path relative to the current working directory.
+func Open(path string, mode int, perm uint32) (int, error) {
+	return Openat(_AT_FDCWD, path, mode|O_LARGEFILE, perm)
+}
+
+// Openat opens path relative to dirfd.
+//
+//go:noescape
+func Openat(dirfd int, path string, flags int, mode uint32) (int, error)
+
+// Close closes fd.
+//
+//go:noescape
+func Close(fd int) error
+
+// Pread reads from fd at offset without changing the file offset.
+//
+//go:noescape
+func Pread(fd int, p []byte, offset int64) (int, error)
+
+// Pwrite writes to fd at offset without changing the file offset.
+//
+//go:noescape
+func Pwrite(fd int, p []byte, offset int64) (int, error)
+
 // Read reads up to len(p) bytes from fd. The kernel has finished using p
 // when the call returns, including on interruption.
 //

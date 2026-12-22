@@ -122,65 +122,127 @@ func takeErrnos(pkg *ir.Package) string {
 	return packErrnos(names)
 }
 
-// These two symbols are reserved in the checked syscall package.
-// Even a declaration with a Go body must pass installFileOperation,
-// which rejects replacements before they can export a count proof.
-func descriptorOperation(fn *ir.Func) bool {
-	return fn.Sym().Pkg.Path == "syscall" && (fn.Sym().Name == "Read" || fn.Sym().Name == "Write")
+// DescriptorOperation reports whether the checked syscall package
+// reserves name for a synchronous descriptor operation.
+func DescriptorOperation(name string) bool {
+	switch name {
+	case "Read", "Write", "Pread", "Pwrite", "Openat", "Close":
+		return true
+	}
+	return false
 }
 
-// All three declarations use the same static target-specific table.
-// Only the two descriptor operations have a buffer and an error result.
-func installFileOperation(pkg *ir.Package, fn *ir.Func, e *effects, table string) {
+func descriptorOperation(fn *ir.Func) bool {
+	return fn.Sym().Pkg.Path == "syscall" && DescriptorOperation(fn.Sym().Name)
+}
+
+// Declare the effects before error lowering. Ordinary Go wrappers in
+// syscall must see the same checked result as an importing package.
+// Install the runtime call only after the result ABI is final.
+type fileOperations map[*ir.Func]string
+
+func planFileOperations(pkg *ir.Package, table string) fileOperations {
+	if base.Ctxt.Pkgpath != "syscall" || !base.Flag.Std {
+		return nil
+	}
+	ops := make(fileOperations)
+	for _, fn := range pkg.Funcs {
+		if fn.IsPackageInit() || fn.Sym().Pkg != types.LocalPkg {
+			continue
+		}
+		if len(fn.Body) != 0 && !descriptorOperation(fn) && fn.Sym().Name != "errnoText" {
+			continue
+		}
+		target, fact := fileOperation(fn, table)
+		if target != "" {
+			ops[fn] = target
+			if fact.ErrorResult {
+				saveSummary(pkg, fn, fact)
+			}
+		}
+	}
+	return ops
+}
+
+func fileOperation(fn *ir.Func, table string) (string, ir.OwnershipSummary) {
+	var fact ir.OwnershipSummary
 	sig := fn.Type()
-	if !base.Flag.Std || base.Ctxt.Pkgpath != "syscall" || fn.Sym().Pkg != types.LocalPkg || fn.Sym().Linkname != "" ||
-		len(fn.Body) != 0 || fn.Pragma != ir.Noescape || sig.Recv() != nil || sig.IsVariadic() || sig.HasShape() ||
+	if fn.Sym().Linkname != "" || len(fn.Body) != 0 ||
+		fn.Pragma != ir.Noescape || sig.Recv() != nil || sig.IsVariadic() || sig.HasShape() ||
 		sig.NumParams() == 0 || sig.Param(0).Type != types.Types[types.TINT] || table == "" {
 		reject(fn, "invalid file operation declaration or error table")
-		return
+		return "", fact
 	}
-	var args ir.Nodes
 	for _, p := range sig.Params() {
 		x, _ := p.Nname.(*ir.Name)
 		if x == nil || ir.IsBlank(x) || x.Curfn != fn || x.Class != ir.PPARAM {
 			reject(fn, "missing file operation parameter")
-			return
+			return "", fact
 		}
-		args = append(args, x)
 	}
-	var name string
-	switch fn.Sym().Name {
+
+	op := fn.Sym().Name
+	n, results := sig.NumParams(), 2
+	switch op {
 	case "errnoText":
-		if len(args) != 1 || sig.NumResults() != 1 || sig.Result(0).Type != types.Types[types.TSTRING] {
+		if n != 1 || sig.NumResults() != 1 || sig.Result(0).Type != types.Types[types.TSTRING] {
 			reject(fn, "invalid system error declaration")
-			return
+			return "", fact
 		}
-		name = "ownershipErrnoText"
-	case "Read", "Write":
-		if len(args) != 2 || !types.Identical(sig.Param(1).Type, types.NewSlice(types.Types[types.TUINT8])) ||
-			sig.NumResults() != 2 || sig.Result(0).Type != types.Types[types.TINT] || sig.Result(1).Type != types.ErrorType {
+		return "ownershipErrnoText", fact
+	case "Openat":
+		if n != 4 || sig.Param(1).Type != types.Types[types.TSTRING] ||
+			sig.Param(2).Type != types.Types[types.TINT] || sig.Param(3).Type != types.Types[types.TUINT32] {
+			reject(fn, "invalid file open declaration")
+			return "", fact
+		}
+		op = "Open"
+	case "Close":
+		if n != 1 {
+			reject(fn, "invalid file close declaration")
+			return "", fact
+		}
+		results = 1
+	case "Read", "Write", "Pread", "Pwrite":
+		valid := n == 2
+		if op == "Pread" || op == "Pwrite" {
+			valid = n == 3 && sig.Param(2).Type == types.Types[types.TINT64]
+		}
+		if !valid || !types.Identical(sig.Param(1).Type, types.NewSlice(types.Types[types.TUINT8])) {
 			reject(fn, "invalid file buffer or result type")
-			return
+			return "", fact
 		}
-		name = "ownershipWriteFD"
-		if fn.Sym().Name == "Read" {
-			name = "ownershipReadFD"
-			e.pass(args[1].(*ir.Name), nil)
-		}
-		// The result uses the same text and identity pair as other checked
-		// errors. The runtime parks main before entering the kernel
-		// and passes only the base and length of the borrowed buffer.
-		saveSummary(pkg, fn, ir.OwnershipSummary{ErrorResult: true, ElementsOnly: true, Schedules: true, CountParam: 2})
-		replaceResults(fn, 1, types.TSTRING, types.TSTRING)
+		fact.ElementsOnly = true
+		fact.CountParam = 2
 	default:
 		reject(fn, "unknown file operation")
-		return
+		return "", fact
+	}
+	if sig.NumResults() != results || sig.Result(results-1).Type != types.ErrorType ||
+		results == 2 && sig.Result(0).Type != types.Types[types.TINT] {
+		reject(fn, "invalid file buffer or result type")
+		return "", fact
+	}
+	fact.ErrorResult = true
+	// Schedules means that every return has passed the scheduler.
+	// Openat may reject a path before attempting a system call.
+	fact.Schedules = op != "Open"
+	return "ownership" + op + "FD", fact
+}
+
+func installFileOperation(fn *ir.Func, target string, e *effects, table string) {
+	var args ir.Nodes
+	for _, p := range fn.Type().Params() {
+		args = append(args, p.Nname.(*ir.Name))
+	}
+	if fn.Sym().Name == "Read" || fn.Sym().Name == "Pread" {
+		e.pass(args[1].(*ir.Name), nil)
 	}
 	ir.WithFunc(fn, func() {
 		fn.Pragma = ir.Nosplit | ir.Noinline
 		pos := fn.Pos()
 		args.Append(ir.NewString(pos, table))
-		call := typecheck.Call(pos, typecheck.LookupRuntime(name), args, false)
+		call := typecheck.Call(pos, typecheck.LookupRuntime(target), args, false)
 		fn.Body = ir.Nodes{typecheck.Stmt(ir.NewReturnStmt(pos, ir.Nodes{call}))}
 	})
 }

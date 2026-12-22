@@ -96,7 +96,14 @@ func (c *checker) deferCall(n *ir.GoDeferStmt) ir.Node {
 				}
 			}
 		}
-		c.call(call, deferred)
+		if frameErrorResults(fn.Func) {
+			// The two trailing strings refer to static data. A captured
+			// argument still needs the normal deferred-borrow checks.
+			call.GoDefer = false
+			c.checkedCall(call, deferred)
+		} else {
+			c.call(call, deferred)
+		}
 		if call.Type() != nil && call.Type().IsPtr() && relaySource(call) == nil {
 			reject(call, "discarded owner in deferred call")
 			return n

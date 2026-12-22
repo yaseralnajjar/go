@@ -28,3 +28,42 @@ TEXT runtime·ownershipSysWrite<ABIInternal>(SB),NOSPLIT|NOFRAME,$0
 	MOVL $1, AX // write
 	SYSCALL
 	RET
+
+// The descriptor and slice occupy AX, BX, CX and DI. Linux takes
+// the 64-bit position in R10, independently of the descriptor offset.
+TEXT runtime·ownershipSysPread<ABIInternal>(SB),NOSPLIT|NOFRAME,$0
+	MOVQ SI, R10
+	MOVQ AX, DI
+	MOVQ BX, SI
+	MOVQ CX, DX
+	TESTQ DX, DX
+	CMOVQEQ SP, SI
+	MOVL $17, AX // pread64
+	SYSCALL
+	RET
+
+TEXT runtime·ownershipSysPwrite<ABIInternal>(SB),NOSPLIT|NOFRAME,$0
+	MOVQ SI, R10
+	MOVQ AX, DI
+	MOVQ BX, SI
+	MOVQ CX, DX
+	TESTQ DX, DX
+	CMOVQEQ SP, SI
+	MOVL $18, AX // pwrite64
+	SYSCALL
+	RET
+
+TEXT runtime·ownershipSysOpen<ABIInternal>(SB),NOSPLIT|NOFRAME,$0
+	MOVL DI, R10
+	MOVQ AX, DI
+	MOVQ BX, SI
+	MOVQ CX, DX
+	MOVL $257, AX // openat
+	SYSCALL
+	RET
+
+TEXT runtime·ownershipSysClose<ABIInternal>(SB),NOSPLIT|NOFRAME,$0
+	MOVQ AX, DI
+	MOVL $3, AX // close
+	SYSCALL
+	RET

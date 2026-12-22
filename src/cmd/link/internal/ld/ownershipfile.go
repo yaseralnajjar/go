@@ -31,14 +31,34 @@ type ownershipPaths struct {
 	ldr     *loader.Loader
 	kind    string
 	private map[loader.Sym]bool
+	shared  map[[2]loader.Sym]bool
 	calls   map[loader.Sym][]loader.Sym
 }
 
 func (ctxt *Link) ownershipPaths(kind string) ownershipPaths {
-	return ownershipPaths{ldr: ctxt.loader, kind: kind, private: make(map[loader.Sym]bool), calls: make(map[loader.Sym][]loader.Sym)}
+	return ownershipPaths{
+		ldr: ctxt.loader, kind: kind,
+		private: make(map[loader.Sym]bool),
+		shared:  make(map[[2]loader.Sym]bool),
+		calls:   make(map[loader.Sym][]loader.Sym),
+	}
 }
 
 func (p ownershipPaths) add(caller string, targets ...string) {
+	p.record(caller, true, targets...)
+}
+
+// Shared runtime operations can have unrelated callers. Check every
+// occurrence in this wrapper, including duplicates after its last call.
+func (p ownershipPaths) share(caller string, targets ...string) {
+	p.record(caller, false, targets...)
+}
+
+func (p ownershipPaths) tracks(from, to loader.Sym) bool {
+	return p.private[to] || p.shared[[2]loader.Sym{from, to}]
+}
+
+func (p ownershipPaths) record(caller string, private bool, targets ...string) {
 	ldr := p.ldr
 	fn := ldr.Lookup(caller, sym.SymVerABIInternal)
 	for _, name := range targets {
@@ -47,12 +67,15 @@ func (p ownershipPaths) add(caller string, targets ...string) {
 			abi = sym.SymVerABI0
 		}
 		target := ldr.Lookup(name, abi)
-		if target != 0 && name != "runtime.ownershipPark" {
+		if target != 0 && private {
 			p.private[target] = true
 		}
 		if fn != 0 && ldr.AttrReachable(fn) {
 			if target == 0 {
 				Exitf("ownership: missing %s operation %s in %s", p.kind, name, caller)
+			}
+			if !private {
+				p.shared[[2]loader.Sym{fn, target}] = true
 			}
 			p.calls[fn] = append(p.calls[fn], target)
 		}
@@ -72,14 +95,30 @@ func (p ownershipPaths) finish() {
 // result check. Main and workers share these same checked wrappers.
 func (ctxt *Link) ownershipFilePaths() ownershipPaths {
 	p := ctxt.ownershipPaths("file")
-	p.add("syscall.Read", "runtime.ownershipReadFD")
-	p.add("syscall.Write", "runtime.ownershipWriteFD")
+	for _, op := range []string{"Read", "Write", "Pread", "Pwrite", "Open", "Close"} {
+		wrapper := "runtime.ownership" + op + "FD"
+		name := op
+		if op == "Open" {
+			name = "Openat"
+		}
+		p.add("syscall."+name, wrapper)
+		if op == "Open" {
+			p.share(wrapper, "runtime.ownershipAlloc", "runtime.memmove")
+		}
+		p.add(wrapper, "runtime.ownershipWaitFile")
+		if op == "Write" {
+			p.add(wrapper, "runtime.rt_sigaction")
+		}
+		p.add(wrapper, "runtime.ownershipSys"+op, "runtime.ownershipEndFile")
+		if op == "Open" {
+			p.share(wrapper, "runtime.ownershipFree")
+		}
+		p.add(wrapper, "runtime.ownershipFileResult")
+	}
 	p.add("syscall.errnoText", "runtime.ownershipErrnoText")
-	p.add("runtime.ownershipReadFD", "runtime.ownershipWaitFile", "runtime.ownershipSysRead", "runtime.ownershipEndFile", "runtime.ownershipFileResult")
-	p.add("runtime.ownershipWriteFD", "runtime.ownershipWaitFile", "runtime.rt_sigaction", "runtime.ownershipSysWrite", "runtime.ownershipEndFile", "runtime.ownershipFileResult")
 	p.add("runtime.ownershipErrnoText", "runtime.ownershipFileResult")
-	p.add("runtime.ownershipWaitFile", "runtime.ownershipPark")
-	p.add("runtime.ownershipEndFile", "runtime.ownershipPark")
+	p.share("runtime.ownershipWaitFile", "runtime.ownershipPark")
+	p.share("runtime.ownershipEndFile", "runtime.ownershipPark")
 	return p
 }
 

@@ -18,6 +18,7 @@ import (
 
 	"cmd/compile/internal/base"
 	"cmd/compile/internal/ir"
+	"cmd/compile/internal/ownership"
 	"cmd/compile/internal/syntax"
 	"cmd/compile/internal/types"
 	"cmd/compile/internal/types2"
@@ -1211,7 +1212,7 @@ func (w *writer) funcExt(obj *types2.Func) {
 				}
 			}
 			fileOp := base.Flag.Ownership && base.Flag.Std && base.Ctxt.Pkgpath == "syscall" &&
-				decl.Recv == nil && (decl.Name.Value == "Read" || decl.Name.Value == "Write" || decl.Name.Value == "errnoText")
+				decl.Recv == nil && (ownership.DescriptorOperation(decl.Name.Value) || decl.Name.Value == "errnoText")
 			sleep := base.Flag.Ownership && base.Flag.Std && base.Ctxt.Pkgpath == "time" &&
 				decl.Recv == nil && decl.Name.Value == "Sleep"
 			testOp := base.Flag.Ownership && base.Flag.Std && base.Ctxt.Pkgpath == "testing/internal/testdeps" &&
