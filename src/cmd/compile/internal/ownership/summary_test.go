@@ -195,6 +195,8 @@ func FuzzReadSummary(f *testing.F) {
 	initReleaseTestTypes()
 	f.Add(uint16(1), trailer(1, 0, []byte{1}))
 	f.Add(uint16(1), trailer(1, fieldResult, []byte{8, 0}))
+	f.Add(uint16(1), trailer(1, ownedSliceResult, []byte{1}))
+	f.Add(uint16(1), trailer(1, elementsSliceResult, []byte{1}))
 	f.Add(uint16(1), trailer(1, fallibleSliceResult, []byte{1}))
 	f.Add(uint16(1), trailer(1, staticErrorResult, []byte{errorOwnedSlice | errorUnwinds, 1}))
 	f.Add(uint16(1), trailer(1, rowResult, []byte{1}))
@@ -306,9 +308,15 @@ func FuzzReadSummary(f *testing.F) {
 			}
 		}
 		if fact.ElementsOnly && !fact.ErrorResult {
-			tag = elementsResult
-			if fact.Result == freshResult {
+			switch fact.Result {
+			case 0:
+				tag = elementsResult
+			case freshResult:
 				tag = elementsStringResult
+			case ownedSliceResult:
+				tag = elementsSliceResult
+			default:
+				t.Fatalf("unexpected result %d with element-only reads", fact.Result)
 			}
 		} else if fact.Stride != 0 {
 			tag = strideResult
@@ -767,10 +775,25 @@ func TestOwnedSliceSummary(t *testing.T) {
 			out := types.NewField(pos, nil, tc.out)
 			sig := types.NewSignature(nil, []*types.Field{in}, []*types.Field{out})
 			fn := ir.NewFunc(pos, pos, types.LocalPkg.Lookup("Build"), sig)
-			err := ReadSummary(strings.NewReader(trailer(1, tc.tag, []byte{tc.mask})), fn)
+			wire := trailer(1, tc.tag, []byte{tc.mask})
+			err := ReadSummary(strings.NewReader(wire), fn)
 			fact, ok := typecheck.Target.OwnershipSummaries[fn]
 			if (err == nil) != tc.valid || ok != tc.valid || ok && (fact.Result != ownedSliceResult || fact.ElementsOnly != (tc.tag == elementsSliceResult) || fact.Unwinds != (tc.tag == fallibleSliceResult)) {
 				t.Fatalf("got %+v, %v, want valid=%v", fact, err, tc.valid)
+			}
+			if !tc.valid {
+				return
+			}
+			// The reader sees the source signature. The writer sees
+			// the checked ABI, including any extra failure result.
+			if fact.Unwinds {
+				failure := types.NewField(pos, nil, types.Types[types.TBOOL])
+				fn.Nname.SetType(types.NewSignature(nil, sig.Params(), []*types.Field{out, failure}))
+			}
+			var encoded bytes.Buffer
+			WriteSummary(&encoded, fn)
+			if encoded.String() != wire {
+				t.Fatalf("re-encoded summary %x, want %x", encoded.Bytes(), wire)
 			}
 		})
 	}
