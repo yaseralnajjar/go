@@ -29,6 +29,7 @@ const (
 	ledgerAcquire = 1 + iota
 	ledgerRelease
 	ledgerResize
+	ledgerTrim
 	ledgerPut
 	ledgerTake
 	ledgerRotate
@@ -83,6 +84,14 @@ func runtimeLedger(t *testing.T, transfers bool) string {
 		src = replace(src, resize, resize+`
    operation,address,length,detail:=uintptr(3),p,size,uintptr(old)
    `+log)
+		const trim = "return ownershipResize(base, storage.bytes, size)"
+		src = replace(src, trim, fmt.Sprintf(`
+   p:=ownershipResize(base, storage.bytes, size)
+   if p!=nil{
+    operation,address,length,detail:=uintptr(%d),p,size,uintptr(base)
+   `, ledgerTrim)+log+`
+   }
+   return p`)
 		const free = "func ownershipFree(ptr unsafe.Pointer, size uintptr) {"
 		return replace(src, free, free+`
    operation,address,length,detail:=uintptr(2),ptr,size,uintptr(0)
@@ -102,8 +111,8 @@ func runtimeLedger(t *testing.T, transfers bool) string {
 type generation struct{ id, size uint64 }
 
 type ledgerStats struct {
-	acquired, released, resizes uint64
-	peakObjects, peakBytes      uint64
+	acquired, released, resizes, trims uint64
+	peakObjects, peakBytes             uint64
 }
 
 // Keep live intervals sorted by base. Checking the immediate neighbors
@@ -207,19 +216,23 @@ func readLifetimeEvents(input io.Reader, completion string, retired func(generat
 			g := live[i].generation
 			live = slices.Delete(live, i, i+1)
 			retired(g, detail)
-		case ledgerResize:
+		case ledgerResize, ledgerTrim:
 			i, ok := live.find(detail)
-			if !ok || size <= live[i].size {
+			if !ok || op == ledgerResize && size <= live[i].size || op == ledgerTrim && size >= live[i].size {
 				return stats, fmt.Errorf("invalid resize of %x to %d", detail, size)
 			}
 			g := live[i].generation
 			live = slices.Delete(live, i, i+1)
-			liveBytes += size - g.size
+			liveBytes = liveBytes - g.size + size
 			g.size = size
 			if err := live.insert(addr, g); err != nil {
 				return stats, err
 			}
-			stats.resizes++
+			if op == ledgerTrim {
+				stats.trims++
+			} else {
+				stats.resizes++
+			}
 		default:
 			return stats, fmt.Errorf("unexpected event %d after %d allocations", op, stats.acquired)
 		}
@@ -244,7 +257,13 @@ func TestLedgerReject(t *testing.T) {
 		"move into previous": {alloc, {1, 32, 8, 0}, {3, 22, 12, 32}, {2, 22, 12, 0}, free},
 		"live":               {alloc}, "duplicate": {alloc, free, free}, "reuse": {alloc, alloc, free},
 		"dirty": {{1, 16, 8, 42}, free}, "size": {alloc, {2, 16, 4, 0}},
-		"resize": {alloc, {3, 32, 16, 16}, free}, "overlap": {alloc, {1, 32, 8, 0}, {3, 16, 16, 32}},
+		"trim zero":       {alloc, {ledgerTrim, 16, 0, 16}, {2, 16, 0, 0}},
+		"trim grows":      {alloc, {ledgerTrim, 16, 9, 16}, {2, 16, 9, 0}},
+		"trim unchanged":  {alloc, {ledgerTrim, 16, 8, 16}, free},
+		"trim stale size": {alloc, {ledgerTrim, 16, 4, 16}, free},
+		"trim unknown":    {alloc, {ledgerTrim, 16, 4, 24}, free},
+		"trim overlap":    {alloc, {1, 32, 8, 0}, {ledgerTrim, 30, 4, 16}, {2, 30, 4, 0}, {2, 32, 8, 0}},
+		"resize":          {alloc, {3, 32, 16, 16}, free}, "overlap": {alloc, {1, 32, 8, 0}, {3, 16, 16, 32}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var log bytes.Buffer

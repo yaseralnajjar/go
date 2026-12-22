@@ -144,6 +144,7 @@ func workerMappingEvents(t *testing.T, trace string, payloadSizes ...int) []stri
 func parseWorkerMappings(t *testing.T, data string, payloadSizes ...int) []string {
 	t.Helper()
 	mapping := regexp.MustCompile(`^mmap\(NULL, ([1-9][0-9]*),.* = (0x[0-9a-f]+)$`)
+	remap := regexp.MustCompile(`^mremap\((0x[0-9a-f]+), ([1-9][0-9]*), ([1-9][0-9]*), MREMAP_MAYMOVE\)\s+= (0x[0-9a-f]+)$`)
 	release := regexp.MustCompile(`^munmap\((0x[0-9a-f]+), ([1-9][0-9]*)\)\s+= 0$`)
 	type region struct {
 		names []string
@@ -190,6 +191,19 @@ func parseWorkerMappings(t *testing.T, data string, payloadSizes ...int) []strin
 			}
 			live[m[2]] = r
 			events = append(events, r.names...)
+		case strings.HasPrefix(line, "mremap"):
+			m := remap.FindStringSubmatch(line)
+			if m == nil || live[m[1]].size != m[2] {
+				t.Fatalf("unexpected resize: %s", line)
+			}
+			r := live[m[1]]
+			delete(live, m[1])
+			if len(r.names) != 1 || live[m[4]].names != nil {
+				t.Fatalf("invalid resize destination: %s", line)
+			}
+			r.size = m[3]
+			live[m[4]] = r
+			events = append(events, r.names[0]+"="+r.size)
 		case strings.HasPrefix(line, "munmap"):
 			m := release.FindStringSubmatch(line)
 			if m == nil || live[m[1]].size != m[2] {

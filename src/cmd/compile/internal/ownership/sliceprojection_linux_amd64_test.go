@@ -209,3 +209,51 @@ func main(){
 }`)
 	checkProjection(t, dir, 9000, 2)
 }
+
+// The release size of a three-byte element slice follows the capacity,
+// even when the sender publishes only one element. A shifted base must
+// still be repacked. Exercise the result ABI before a channel handoff.
+func TestProjectedSliceTrim(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", `package leaf
+func Frame(shift bool)[][3]byte{
+ a:=make([][3]byte,65537)
+ for i:=range a{a[i]=[3]byte{byte(i),2,3}}
+ if shift{return a[1:2:32770]}
+ return a[:1:32769]
+}`)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func send(ch chan<- [][3]byte){
+ for i:=range 2{a:=leaf.Frame(i==1);ch<-a}
+}
+func main(){
+ ch:=make(chan [][3]byte,2)
+ go send(ch)
+ for i:=range 2{
+  a:=<-ch
+  if len(a)!=1{return}
+  for _,v:=range a{if v[0]!=byte(i)||v[1]!=2||v[2]!=3{return}}
+ }
+ println("ok")
+}`)
+	compareOutputs(t, dir, "ok\n")
+	checkLedgerProfiles(t, dir, func(r io.Reader) error {
+		var small, large int
+		stats, err := readLedger(r, "ok\n", func(g generation, _ uint64) {
+			switch g.size {
+			case 3 * 32769:
+				small++
+			case 3 * 65537:
+				large++
+			}
+		})
+		if err != nil {
+			return err
+		}
+		if stats.trims != 1 || small != 2 || large != 1 {
+			return fmt.Errorf("unexpected transfer sizes %d/%d, %+v", small, large, stats)
+		}
+		return nil
+	})
+}

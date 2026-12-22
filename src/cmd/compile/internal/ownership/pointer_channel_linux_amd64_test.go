@@ -122,7 +122,7 @@ func ownershipMappingTrace(t *testing.T, app, output string, payloadSizes ...int
 	if out, err := testenv.Command(t, "strace", "-qq", "-o", trace, "true").CombinedOutput(); err != nil {
 		t.Skipf("ptrace unavailable: %v %s", err, out)
 	}
-	out, err := testenv.Command(t, "strace", "-qq", "-e", "trace=mmap,munmap,write", "-o", trace, app).CombinedOutput()
+	out, err := testenv.Command(t, "strace", "-qq", "-e", "trace=mmap,mremap,munmap,write", "-o", trace, app).CombinedOutput()
 	if err != nil || string(out) != output {
 		t.Fatalf("trace: %v %q", err, out)
 	}

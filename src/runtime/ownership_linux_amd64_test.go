@@ -642,3 +642,30 @@ func TestOwnershipSpanGrowth(t *testing.T) {
 		}
 	}
 }
+
+// A shortened mapping still owns every byte up to capacity, including
+// partial pages and initialized elements outside the published length.
+func TestOwnershipTrimSlice(t *testing.T) {
+	const reserved = 2*runtime.OwnershipSpanBytes + 1
+	for _, width := range []uintptr{1, 3, 7, 16, 127, 128} {
+		for _, length := range []int{0, 1, 37} {
+			capacity := int((reserved / 2) / width)
+			p := runtime.OwnershipMakeBytes(reserved)
+			data := unsafe.Slice((*byte)(p), reserved)
+			for i := range data {
+				data[i] = byte(1 + 37*i)
+			}
+			q, n, k := runtime.OwnershipReturnSlice(p, reserved, length, capacity, width)
+			if n != length || k != capacity {
+				t.Fatalf("width %d: got len %d, cap %d", width, n, k)
+			}
+			size := uintptr(capacity) * width
+			for i, b := range unsafe.Slice((*byte)(q), size) {
+				if b != byte(1+37*i) {
+					t.Fatalf("width %d, length %d: byte %d = %d", width, length, i, b)
+				}
+			}
+			runtime.OwnershipFree(q, size)
+		}
+	}
+}

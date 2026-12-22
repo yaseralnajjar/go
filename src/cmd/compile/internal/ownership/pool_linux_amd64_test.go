@@ -58,6 +58,8 @@ func TestOwnershipPrivatePoolMode(t *testing.T) {
 		{"startup", "ownership_handoff_linux_amd64.s", launch, "MOVB $1, runtime·ownershipSerial(SB)\n\t" + launch, "references private allocation mode"},
 		{"worker", "ownership_handoff_linux_amd64.go", spawn, "ownershipSerial=true;" + spawn, "references private allocation mode"},
 		{"bitmap", "ownership_handoff_linux_amd64.go", spawn, "ownershipUsed[0]=1;" + spawn, "private pool storage"},
+		{"transfer", "ownership_handoff_linux_amd64.go", spawn, "ownershipTransferStorage(nil, 1, nil);" + spawn, "private allocator operation"},
+		{"resize", "ownership_handoff_linux_amd64.go", spawn, "ownershipResize(nil, 1, 2);" + spawn, "private allocator operation"},
 		{"pages", "ownership_handoff_linux_amd64.go", spawn, "ownershipPagesUsed=1;" + spawn, "private pool storage"},
 		{"span", "ownership_handoff_linux_amd64.go", spawn, "ownershipSpanUsed[0]=1;" + spawn, "private pool storage"},
 	} {

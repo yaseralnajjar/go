@@ -95,7 +95,7 @@ func (m *channelMoves) record(op, addr, slot, other, actor uint64) error {
 			}
 			delete(m.owners, addr)
 		}
-	case ledgerResize:
+	case ledgerResize, ledgerTrim:
 		return fmt.Errorf("resized fixed channel payload %x", other)
 	case ledgerPut:
 		if !live || owner == 0 || owner != actor || slot == 0 || m.slots[slot] != 0 || other != 0 {

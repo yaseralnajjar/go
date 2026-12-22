@@ -296,8 +296,8 @@ func main(){
 }
 
 // A result can take the complete source allocation immediately before
-// its release. A write after the conversion or unused capacity requires
-// a separate copy. The caller must release the result after the write.
+// its release. A private mapping can shrink to the exact length.
+// A later write to the source still requires a separate copy.
 func TestSizedSnapshotRelease(t *testing.T) {
 	dir := setup(t)
 	for _, tc := range []struct {
@@ -313,7 +313,7 @@ func TestSizedSnapshotRelease(t *testing.T) {
  b:=make([]byte,0,len(s))
  if len(s)>131073{b=append(b,s[:131073]...)}
  return string(b)
- }`, "1 2 -1 write -2", []int{131074, 131073}},
+ }`, "1 1=131073 write -1", []int{131074}},
 		{"source", `func copyBytes(s string)string{
  b:=make([]byte,len(s))
  copy(b,s)
@@ -691,5 +691,49 @@ func main(){
 				return nil
 			})
 		})
+	}
+}
+
+// A failed trim must keep the original mapping live until the copy
+// completes. Check the kernel's mappings independently of the ledger.
+func TestSnapshotTrim(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+type Row struct{Text string}
+func consume(input string,fail bool)int{
+ if len(input)<65537{return 0}
+ b:=make([]byte,len(input))
+ copy(b,input)
+ b=b[:65537]
+ r:=Row{string(b)}
+ if r.Text!=input[:65537]{return 0}
+ if fail{panic(1)}
+ return len(r.Text)
+}
+func run(input string,fail bool)(n int){
+ defer func(){if recover()!=nil{n= -1}}()
+ return consume(input,fail)
+}
+func main(){
+ s:="`+strings.Repeat("abc", 65537)+`"
+ if run(s,false)==65537&&run(s,true)== -1{println("ok")}
+}`)
+	checkLedgerProfiles(t, dir, func(r io.Reader) error {
+		var sizes []uint64
+		stats, err := readLedger(r, "ok\n", func(g generation, _ uint64) { sizes = append(sizes, g.size) })
+		if err != nil {
+			return err
+		}
+		if stats.acquired != 2 || stats.released != 2 || stats.trims != 2 || stats.resizes != 0 || stats.peakObjects != 1 || len(sizes) != 2 || sizes[0] != 65537 || sizes[1] != 65537 {
+			return fmt.Errorf("unexpected trim events %+v, sizes %v", stats, sizes)
+		}
+		return nil
+	})
+	trace := sliceTrace(t, dir)
+	for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("build: %v %s", err, out)
+		}
+		traceResizes(t, dir, trace, "native", "ENOMEM", "EPERM", "ENOSYS", "EINVAL")
 	}
 }

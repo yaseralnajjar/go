@@ -132,6 +132,7 @@ func (ctxt *Link) checkOwnershipText() {
 	spread, clone, sliceBytes := lookup("AppendSlice"), lookup("CloneSlice"), lookup("SliceBytes")
 	dropPtrs, round := lookup("DropPointers"), lookup("RoundSlice")
 	grow, resize, claimSpan := lookup("GrowSlice"), lookup("Resize"), lookup("ClaimSpan")
+	takeString, transferStorage := lookup("TakeString"), lookup("TransferStorage")
 	bitmapUsers := []loader.Sym{alloc, free, claim, claimCell, retireCell, claimSpan}
 	mapEntry := func(s loader.Sym) bool {
 		return s != 0 && ldr.SymVersion(s) == sym.SymVerABIInternal && ownershipMapEntry(ldr.SymName(s))
@@ -638,7 +639,9 @@ func (ctxt *Link) checkOwnershipText() {
 				target == claimCell && (s != alloc || !ctxt.ownershipCall(s, r)) ||
 				target == retireCell && (s != claimCell && s != free || !ctxt.ownershipCall(s, r)) ||
 				target == claimSpan && (s != grow && s != makeSlice || !ctxt.ownershipCall(s, r)) ||
-				(target == resize || target == nextCap) && (s != grow || !ctxt.ownershipCall(s, r)) {
+				target == transferStorage && (s != returnSlice && s != takeString || !ctxt.ownershipCall(s, r)) ||
+				target == resize && (s != grow && s != transferStorage || !ctxt.ownershipCall(s, r)) ||
+				target == nextCap && (s != grow || !ctxt.ownershipCall(s, r)) {
 				Exitf("ownership: %s requires private allocator operation %s", ldr.SymName(s), ldr.SymName(target))
 			}
 			if s != entry && (target == settls || target == g0 || target == m0) {
@@ -1246,7 +1249,7 @@ func (ctxt *Link) ownershipTextOK(s loader.Sym) bool {
 		// these must be leaves with no references to code or data.
 		relocs := ldr.Relocs(s)
 		return !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal && relocs.Count() == 0
-	case "runtime.ownershipRunInits", "runtime.(*ownershipBitmap).load", "runtime.(*ownershipBitmap).update", "runtime.ownershipClaim", "runtime.ownershipClaimCell", "runtime.ownershipRetireCell", "runtime.ownershipClaimSpan", "runtime.ownershipReturnSlice", "runtime.ownershipMoveSlice", "runtime.ownershipMakeSlice", "runtime.ownershipCloneSlice", "runtime.ownershipReplacePointer", "runtime.ownershipSwapPointers", "runtime.ownershipTakePointer", "runtime.ownershipDropPointers", "runtime.ownershipAppendSlice", "runtime.ownershipGrowSlice", "runtime.ownershipRoundSlice", "runtime.ownershipSliceBytes", "runtime.ownershipSliceCount", "runtime.ownershipCheckSlice", "runtime.ownershipSliceSize", "runtime.nextslicecap":
+	case "runtime.ownershipRunInits", "runtime.(*ownershipBitmap).load", "runtime.(*ownershipBitmap).update", "runtime.ownershipClaim", "runtime.ownershipClaimCell", "runtime.ownershipRetireCell", "runtime.ownershipClaimSpan", "runtime.ownershipTransferStorage", "runtime.ownershipReturnSlice", "runtime.ownershipMoveSlice", "runtime.ownershipMakeSlice", "runtime.ownershipCloneSlice", "runtime.ownershipReplacePointer", "runtime.ownershipSwapPointers", "runtime.ownershipTakePointer", "runtime.ownershipDropPointers", "runtime.ownershipAppendSlice", "runtime.ownershipGrowSlice", "runtime.ownershipRoundSlice", "runtime.ownershipSliceBytes", "runtime.ownershipSliceCount", "runtime.ownershipCheckSlice", "runtime.ownershipSliceSize", "runtime.nextslicecap":
 		return !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
 	case "runtime.ownershipStartMain", "runtime.ownershipStartWorker", "runtime.ownershipWorkerTrampoline", "runtime.ownershipFork", "runtime.ownershipJoin":
 		return *flagEntrySymbol == ownershipHandoffEntry && ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal

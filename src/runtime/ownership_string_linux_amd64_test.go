@@ -68,7 +68,7 @@ func FuzzOwnershipStrings(f *testing.F) {
 }
 
 // Taking a complete allocation cancels the pending slice release.
-// Every other conversion must keep the caller's record intact.
+// Below the private mapping threshold a partial result always copies.
 func TestOwnershipTakeString(t *testing.T) {
 	beforeC, beforeP := runtime.OwnershipPoolBits()
 	for _, n := range []int{1, 63, 64, 65, 255, 256, 257, 4095, 4096, 4097, 8192, 8193, 65536} {
@@ -94,4 +94,51 @@ func TestOwnershipTakeString(t *testing.T) {
 			t.Fatalf("unreleased storage after %d bytes", n)
 		}
 	}
+}
+
+// A transfer consumes the whole release obligation. A copy leaves it
+// untouched, even if the input is a shifted or clipped view. Exercise
+// both pool spans and mappings without assuming that mremap succeeds.
+func FuzzOwnershipStringTransfer(f *testing.F) {
+	const span = uint32(runtime.OwnershipSpanBytes)
+	const page = uint32(runtime.OwnershipPageBytes)
+	for _, n := range []uint32{1, 64, page, page + 1, span, span + 1, 2 * span} {
+		for _, size := range []uint32{0, page, page + 1, n - 1, n} {
+			f.Add(n, size, false)
+		}
+		f.Add(n, n-1, true)
+	}
+	f.Fuzz(func(t *testing.T, n, size uint32, shift bool) {
+		if n == 0 || n > 2*span || size > n || shift && size == n {
+			return
+		}
+		base := runtime.OwnershipMakeBytes(uintptr(n))
+		b := unsafe.Slice((*byte)(base), n)
+		if shift {
+			b = b[1:]
+		}
+		b = b[:size:size]
+		for i := range b {
+			b[i] = byte(i*31 + 7)
+		}
+		s, p, left := runtime.OwnershipTakeString(b, base, uintptr(n))
+		if p != nil {
+			if p != base || left != uintptr(n) || size == n || size != 0 && unsafe.StringData(s) == unsafe.SliceData(b) {
+				t.Fatalf("invalid copy %d/%d, shifted %t, remaining %d", size, n, shift, left)
+			}
+			clear(b)
+			runtime.OwnershipFree(p, left)
+		} else if left != 0 || shift || size == 0 || size < n && (n <= span || size <= page) {
+			t.Fatalf("invalid transfer %d/%d, shifted %t, remaining %d", size, n, shift, left)
+		}
+		defer runtime.OwnershipFreeString(s)
+		if len(s) != int(size) {
+			t.Fatalf("length %d, want %d", len(s), size)
+		}
+		for i := range len(s) {
+			if s[i] != byte(i*31+7) {
+				t.Fatalf("byte %d changed after transfer", i)
+			}
+		}
+	})
 }

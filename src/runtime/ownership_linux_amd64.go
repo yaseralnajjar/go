@@ -651,6 +651,29 @@ func ownershipMoveSlice(s slice, from, to *ownershipSliceStorage, width uintptr)
 	return s
 }
 
+// ownershipTransferStorage tries to give an unshifted allocation to
+// a value whose header implies its release size. The caller relinquishes
+// storage only on success. A failed resize leaves the original owner
+// intact so that the caller can still copy from it.
+//
+// A reservation larger than the largest pool span is necessarily a
+// private mapping. Keep small results in the ordinary allocation pools.
+//
+//go:nosplit
+//go:noinline
+func ownershipTransferStorage(base unsafe.Pointer, size uintptr, storage *ownershipSliceStorage) unsafe.Pointer {
+	if base == nil || base != unsafe.Pointer(storage.base) || size == 0 {
+		return nil
+	}
+	if size == storage.bytes {
+		return base
+	}
+	if size > storage.bytes || size <= pageSize || storage.bytes <= ownershipMaxSpan {
+		return nil
+	}
+	return ownershipResize(base, storage.bytes, size)
+}
+
 // Return a pointer-free array through the ordinary slice ABI. The
 // caller reconstructs the release size from cap and element width.
 // Growth can reserve extra pages or leave part of a trailing element.
@@ -660,8 +683,11 @@ func ownershipMoveSlice(s slice, from, to *ownershipSliceStorage, width uintptr)
 //go:nosplit
 func ownershipReturnSlice(s slice, storage *ownershipSliceStorage, width uintptr) slice {
 	size := ownershipCheckSlice(s, storage, width)
-	if storage.base == nil || unsafe.Pointer(storage.base) == s.array && storage.bytes == size {
+	if storage.base == nil {
 		return s
+	}
+	if p := ownershipTransferStorage(s.array, size, storage); p != nil {
+		return slice{p, s.len, s.cap}
 	}
 	out := ownershipMakeSlice(s.len, s.cap, width)
 	if size != 0 {
