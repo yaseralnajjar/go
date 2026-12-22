@@ -10,6 +10,21 @@ import (
 	"go/token"
 )
 
+// File selection has already evaluated build constraints. Only a
+// remaining directive can affect how the compiler treats declarations.
+func ownershipDirectives(src []byte) bool {
+	for {
+		_, rest, found := bytes.Cut(src, []byte("//go:"))
+		if !found {
+			return false
+		}
+		if !bytes.HasPrefix(rest, []byte("build ")) && !bytes.HasPrefix(rest, []byte("build\t")) {
+			return true
+		}
+		src = rest
+	}
+}
+
 // A linkname directive can name a declaration in a different file.
 // Mirror noder's two directive forms. On ambiguous input keep the whole
 // package. Never change the import roots passed to the compiler.
@@ -41,9 +56,9 @@ func ownershipLinknames(src []byte, linked map[string]bool) bool {
 // The compiler checks typed references and requires a summary for
 // every retained cross-package call.
 func unusedOwnershipBodies(files []*ast.File, directives map[*ast.File]bool, roots map[string]bool) map[*ast.BlockStmt]bool {
-	// Group by spelling. An interface call can reach several receivers,
-	// and without type information we cannot distinguish a local function
-	// from a method with the same name.
+	// A bare name refers to a package function. A selector can reach
+	// methods on several receiver types, but never a package function
+	// declared in this package. Keep those namespaces distinct.
 	candidates := make(map[string]*ast.BlockStmt)
 	// Most names have just one body. Only repeated names need a link
 	// to the next declaration in the group.
@@ -58,13 +73,13 @@ func unusedOwnershipBodies(files []*ast.File, directives map[*ast.File]bool, roo
 				continue
 			}
 			name := fn.Name.Name
-			if name == "init" || name == "_" || roots[name] {
+			if name == "init" || name == "_" {
 				continue
 			}
 			if fn.Recv != nil {
 				// Error can be required implicitly by a conversion to error.
 				// Keep methods on generic receivers for later instantiation.
-				if name == "Error" || roots["."+name] || len(fn.Recv.List) != 1 {
+				if name == "Error" || len(fn.Recv.List) != 1 {
 					continue
 				}
 				recv := ast.Unparen(fn.Recv.List[0].Type)
@@ -74,6 +89,10 @@ func unusedOwnershipBodies(files []*ast.File, directives map[*ast.File]bool, roo
 				if _, ok := recv.(*ast.Ident); !ok {
 					continue
 				}
+				name = "." + name
+			}
+			if roots[name] {
+				continue
 			}
 			if prev := candidates[name]; prev != nil {
 				if next == nil {
@@ -97,25 +116,58 @@ func unusedOwnershipBodies(files []*ast.File, directives map[*ast.File]bool, roo
 	// Queue a group once. Keep unused unchanged while scanning the
 	// declarations so a forward reference does not visit a body twice.
 	var work []*ast.BlockStmt
-	visit := func(n ast.Node) bool {
-		if id, ok := n.(*ast.Ident); ok {
-			if head := candidates[id.Name]; head != nil {
-				delete(candidates, id.Name)
-				work = append(work, head)
-			}
+	keep := func(name string) {
+		if head := candidates[name]; head != nil {
+			delete(candidates, name)
+			work = append(work, head)
 		}
-		return len(candidates) != 0
+	}
+	visit := func(n ast.Node) {
+		ast.PreorderStack(n, nil, func(n ast.Node, stack []ast.Node) bool {
+			switch n := n.(type) {
+			case *ast.Ident:
+				// A selector's operand can itself be a package name,
+				// variable, function or nested selector.
+				if len(stack) != 0 {
+					switch parent := stack[len(stack)-1].(type) {
+					case *ast.SelectorExpr:
+						if parent.Sel == n {
+							keep("." + n.Name)
+							return false
+						}
+					case *ast.Field:
+						if parent.Type != n {
+							return false
+						}
+					}
+				}
+				keep(n.Name)
+			case *ast.InterfaceType:
+				// An implicit interface conversion can require a method
+				// without a selector in the current body.
+				for _, field := range n.Methods.List {
+					for _, id := range field.Names {
+						keep("." + id.Name)
+					}
+				}
+			}
+			return len(candidates) != 0
+		})
 	}
 	for _, file := range files {
 		for _, decl := range file.Decls {
-			if fn, ok := decl.(*ast.FuncDecl); ok && unused[fn.Body] {
-				// The declaration name is not a reference to the body.
-				if fn.Recv != nil {
-					ast.Inspect(fn.Recv, visit)
-				}
-				ast.Inspect(fn.Type, visit)
-			} else {
-				ast.Inspect(decl, visit)
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok {
+				visit(decl)
+				continue
+			}
+			// The declaration name is not a reference to a body.
+			if fn.Recv != nil {
+				visit(fn.Recv)
+			}
+			visit(fn.Type)
+			if fn.Body != nil && !unused[fn.Body] {
+				visit(fn.Body)
 			}
 		}
 	}
@@ -124,7 +176,7 @@ func unusedOwnershipBodies(files []*ast.File, directives map[*ast.File]bool, roo
 		work = work[:len(work)-1]
 		for body := head; body != nil; body = next[body] {
 			delete(unused, body)
-			ast.Inspect(body, visit)
+			visit(body)
 		}
 	}
 	if len(candidates) == 0 {

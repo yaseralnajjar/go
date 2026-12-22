@@ -282,3 +282,52 @@ func TestOwnershipLinknames(t *testing.T) {
 		}
 	}
 }
+
+// A package function and a method can have the same spelling. Neither
+// requires the other's implementation. A method selection can still
+// reach every receiver with that method.
+func TestOwnershipBodyNamespaces(t *testing.T) {
+	for _, tc := range []struct{ name, call, want string }{
+		{"function", "bridge.Read()", "Function"},
+		{"selector", "bridge.S(0).Read()", "First Second"},
+		{"local selector", "bridge.Use()", ".Read First Second"},
+		{"method expression", "_=bridge.S.Read", "First Second"},
+		{"both", "bridge.S(0).Read(); bridge.Read()", "First Function Second"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			file := ownershipTestFile(t)
+			leaf := file("leaf", "")
+			bridge := file("bridge", `import "leaf"
+type S int
+type T int
+func Read(){leaf.Function()}
+func (S) Read(){leaf.First()}
+func (*T) Read(){leaf.Second()}
+func Use(){S(0).Read()}`, leaf)
+			app := file("main", `import "bridge"
+func main(){`+tc.call+`}`, bridge)
+			ownershipRoots([]*Package{app}, map[*Package]bool{app: true, bridge: true, leaf: true})
+			if got, want := leaf.Internal.OwnershipRoots, "ownershiproots "+tc.want+"\n"; got != want {
+				t.Errorf("leaf roots %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+func TestOwnershipDirectives(t *testing.T) {
+	for _, tc := range []struct {
+		src  string
+		keep bool
+	}{
+		{"//go:build linux && amd64\n\npackage app", false},
+		{"//go:build\tlinux\n// +build linux\n", false},
+		{"//go:build !windows\npackage app\n//go:noinline\nfunc f(){}", true},
+		{"//go:build linux\n//go:linkname x y.x", true},
+		{"//go:buildfuture x", true},
+		{"//go:linknamestd name pkg.name\n//go:build linux", true},
+	} {
+		if ownershipDirectives([]byte(tc.src)) != tc.keep {
+			t.Errorf("%q: want keep %t", tc.src, tc.keep)
+		}
+	}
+}

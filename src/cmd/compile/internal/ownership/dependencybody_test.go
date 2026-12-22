@@ -136,3 +136,48 @@ func main(){var d bridge.Data;println(d.`+method+`())}
 	choose("Read")
 	checkProfiles(t, dir, "leaf\n42\n")
 }
+
+// Build tag selection precedes reachability. A tagged file still
+// needs all its types and initializers, but a reference in an unused
+// declaration should not force an unrelated package body into a build.
+func TestDependencyBodySelection(t *testing.T) {
+	for _, tc := range []struct{ name, body, live, unsupported string }{
+		{"tagged", `//go:build linux
+
+package bridge
+import "example.org/check/leaf"
+func Read()int{return leaf.Answer()}
+func Hidden()int{return leaf.Other()}`, "bridge.Read()", "bridge.Hidden()"},
+		{"method", `package bridge
+import "example.org/check/leaf"
+type T int
+func Read()int{return leaf.Other()}
+func(T)Read()int{return leaf.Answer()}
+func Use()int{return T(0).Read()}`, "bridge.Use()", "bridge.Read()"},
+		{"function", `package bridge
+import "example.org/check/leaf"
+type T int
+func Read()int{return leaf.Answer()}
+func(T)Read()int{return leaf.Other()}`, "bridge.Read()", "bridge.T(0).Read()"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "leaf/leaf.go", `package leaf
+func init(){println("init")}
+func Answer()int{return 42}
+func Other()int{m:=make(map[float64]int);m[0]=1;return m[0]}`)
+			write(t, dir, "bridge/bridge.go", tc.body)
+			main := func(expr string) {
+				write(t, dir, "main.go", `package main
+import "example.org/check/bridge"
+func main(){println(`+expr+`)}`)
+			}
+			main(tc.live)
+			checkProfiles(t, dir, "init\n42\n")
+			main(tc.unsupported)
+			rejectProfiles(t, dir)
+			main(tc.live)
+			compareOutputs(t, dir, "init\n42\n")
+		})
+	}
+}

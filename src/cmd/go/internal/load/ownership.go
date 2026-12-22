@@ -216,7 +216,7 @@ func ownershipPackageUses(p *Package, explicit bool, checked map[*Package]bool, 
 			continue
 		}
 		files = append(files, f)
-		if prune && bytes.Contains(src, []byte("//go:")) {
+		if prune && ownershipDirectives(src) {
 			if bytes.Contains(src, []byte("//go:linkname")) {
 				if linked == nil {
 					linked = make(map[string]bool)
