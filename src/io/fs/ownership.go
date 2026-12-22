@@ -131,3 +131,6 @@ func (m FileMode) Perm() FileMode {
 func (m FileMode) Type() FileMode {
 	return m & ModeType
 }
+
+// PathError records an error and the operation and file path that caused it.
+type PathError = oserror.PathError

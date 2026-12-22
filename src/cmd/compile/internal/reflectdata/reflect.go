@@ -1066,8 +1066,16 @@ func writeITab(lsym *obj.LSym, typ, iface *types.Type, allowNonImplement bool) {
 	//   fun    [1]uintptr // variable sized. fun[0]==0 means _type does not implement inter.
 	// }
 	c := rttype.NewCursor(lsym, 0, rttype.ITab)
-	c.Field("Inter").WritePtr(writeType(iface))
-	c.Field("Type").WritePtr(writeType(typ))
+	if base.Flag.Ownership {
+		// As with TypePtrAt, queue the descriptors for WriteRuntimeTypes.
+		// Eager emission would add generated equality and hash functions
+		// to the source IR before ownership checks interface conversions.
+		c.Field("Inter").WritePtr(TypeLinksym(iface))
+		c.Field("Type").WritePtr(TypeLinksym(typ))
+	} else {
+		c.Field("Inter").WritePtr(writeType(iface))
+		c.Field("Type").WritePtr(writeType(typ))
+	}
 	c.Field("Hash").WriteUint32(types.TypeHash(typ)) // copy of type hash
 
 	var delta int64

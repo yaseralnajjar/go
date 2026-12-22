@@ -10,16 +10,20 @@ import (
 	"cmd/compile/internal/types"
 )
 
-// Infer the static error convention before changing any signature.
-// Each return must supply a literal, nil, or a result with the same
-// certificate. Count edges, including distinct returns of the same
+// Infer the checked error convention before changing any signature.
+// Each return must supply a literal, nil, an inert record or another
+// certified result. Count edges, including distinct returns of the same
 // binding. A cycle or an unknown source never proves itself.
-func errorFunctions(pkg *ir.Package) map[*ir.Func]bool {
+func errorFunctions(pkg *ir.Package) (map[*ir.Func]bool, map[ir.Node]bool) {
+	var projected []ir.Node
 	users := make(map[*ir.Func][]*ir.Func)
 	pending := make(map[*ir.Func]int)
 	var ready []*ir.Func
 	for fn, fact := range pkg.OwnershipSummaries {
 		if fact.ErrorResult {
+			if fact.PresenceOnly {
+				projected = append(projected, fn)
+			}
 			ready = append(ready, fn)
 		}
 	}
@@ -64,6 +68,10 @@ func errorFunctions(pkg *ir.Package) map[*ir.Func]bool {
 			last := values[len(values)-1]
 			x, _ := last.(*ir.Name)
 			x = origins.source(x)
+			if v.Op() == ir.ORETURN && errorRecord(fn, last) {
+				projected = append(projected, fn)
+				return false
+			}
 			if last == out || staticMessage(last) || staticErrorLocal(x) {
 				return false
 			}
@@ -108,7 +116,7 @@ func errorFunctions(pkg *ir.Package) map[*ir.Func]bool {
 			}
 		}
 	}
-	return changed
+	return changed, errorPresence(pkg, changed, projected)
 }
 
 // The receiver is argument zero of a direct method expression. Leave

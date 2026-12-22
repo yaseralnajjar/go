@@ -207,6 +207,7 @@ func FuzzReadSummary(f *testing.F) {
 	f.Add(uint16(9), trailer(9, fixedSliceResult, []byte{4, 8, 0, 0, 0}))
 	f.Add(uint16(1), trailer(1, lengthViewResult, []byte{0, 0, 0}))
 	f.Add(uint16(1), trailer(1, writeLengthViewResult, []byte{0, 2, 0}))
+	f.Add(uint16(0), presenceMagic+trailer(0, staticErrorResult, []byte{0}))
 	f.Add(uint16(3), intervalMagic+"\x02\x03"+trailer(3, writeViewResult, []byte{0, 0}))
 	f.Add(uint16(2), trailer(2, writeViewResult, []byte{0, 2}))
 	f.Add(uint16(2), trailer(2, dynamicViewResult, []byte{0, 2}))
@@ -365,6 +366,9 @@ func FuzzReadSummary(f *testing.F) {
 		if w := fact.View.Window; w != [2]int{} {
 			data := binary.AppendUvarint(nil, uint64(w[0]))
 			want = intervalMagic + string(binary.AppendUvarint(data, uint64(w[1]))) + want
+		}
+		if fact.PresenceOnly {
+			want = presenceMagic + want
 		}
 		if err != nil || len(fact.ReadOnly) != (int(count)+7)/8 || want != data {
 			t.Fatalf("noncanonical result for %d formals: %v, %v", count, fact, err)
@@ -931,6 +935,19 @@ func TestIntervalSummary(t *testing.T) {
 	} {
 		if got, err := readSummary(strings.NewReader(wire), 3); got != nil || err == nil {
 			t.Errorf("malformed %q: got %v, %v", wire, got, err)
+		}
+	}
+}
+
+func TestErrorPresenceSummary(t *testing.T) {
+	body := trailer(0, staticErrorResult, []byte{0})
+	fact, err := readSummary(strings.NewReader(presenceMagic+body), 0)
+	if err != nil || fact == nil || !fact.PresenceOnly || !fact.ErrorResult {
+		t.Fatalf("read: %+v, %v", fact, err)
+	}
+	for _, s := range []string{"", presenceMagic + body, body[:len(body)-1], trailer(0, 0, nil)} {
+		if fact, err := readSummary(strings.NewReader(presenceMagic+s), 0); fact != nil || err == nil {
+			t.Fatalf("accepted %x", s)
 		}
 	}
 }

@@ -57,7 +57,7 @@ stderr 'ownership:'
 # os.Args is available before user initialization and remains a checked
 # read-only table. Ordinary builds must still see the complete os package.
 go list -ownership -f '{{.Standard}} {{.GoFiles}} {{.Imports}}' os
-stdout '^true \[ownership_linux_amd64.go\] \[\]$'
+stdout '^true \[ownership_linux_amd64.go\] \[internal/oserror syscall\]$'
 go run -ownership ./args first second
 stderr '^first/second$'
 go build -ownership -o $WORK/mixed/ . ./args

@@ -20,6 +20,7 @@ import (
 
 const (
 	summaryMagic          = "GoOB"
+	presenceMagic         = "GoOP" // only error nilness is observable
 	intervalMagic         = "GoOI" // input endpoints of a checked slice interval
 	sliceLengthsMagic     = "GoOE" // input lengths preserved by fresh slice results
 	lengthMagic           = "GoOL" // optional input length bound on a scalar result
@@ -36,7 +37,7 @@ const (
 	staticErrorResult     = 10 // plain results, literal text and error identity tag
 	fixedRecordResult     = 11 // record split at its only initialized slice field
 	appendWriterResult    = 12 // append-only function lowered to a bounded writer
-	elementsResult        = 13 // read-only slices whose spare capacity is unobservable
+	elementsResult        = 13 // slices whose spare capacity is unobservable
 	dynamicViewResult     = 14 // projection with callee-checked bounds
 	lengthViewResult      = 15 // dynamic projection with a bound on total trim
 	comparisonResult      = 16 // equality of two static error values
@@ -276,6 +277,12 @@ func WriteSummary(w *bytes.Buffer, fn *ir.Func) {
 		base.ErrorExit()
 	}
 	var header [2 * binary.MaxVarintLen64]byte
+	if fact.PresenceOnly {
+		if !fact.ErrorResult || fn.Type().Recv() != nil {
+			base.FatalfAt(fn.Pos(), "invalid presence-only error result for %v", fn)
+		}
+		w.WriteString(presenceMagic)
+	}
 	if bounds := fact.View.Window; bounds != [2]int{} {
 		if fact.Result != viewResult || !validInterval(fn, fact.View) || fact.ErrorResult {
 			base.FatalfAt(fn.Pos(), "invalid input interval for %v", fn)
@@ -511,7 +518,7 @@ func ReadSummary(r *strings.Reader, fn *ir.Func) error {
 		if fact.Result == ownedSliceResult {
 			validResult = !sig.HasShape() && validOwnedSliceSignature(fn, *fact, false)
 		}
-		validResult = validResult && types.IsExported(fn.Sym().Name) && fn.Sym().Linkname == ""
+		validResult = validResult && (!fact.PresenceOnly || sig.Recv() == nil) && types.IsExported(fn.Sym().Name) && fn.Sym().Linkname == ""
 	} else if fact.Result == rowResult {
 		validResult = rowLookupSignature(fn)
 	} else if fact.Result == fieldResult {
@@ -652,6 +659,12 @@ func readSummary(r *strings.Reader, arity int) (*ir.OwnershipSummary, error) {
 	if _, err := io.ReadFull(r, magic[:]); err != nil {
 		return nil, nil
 	}
+	presence := string(magic[:]) == presenceMagic
+	if presence {
+		if _, err := io.ReadFull(r, magic[:]); err != nil {
+			return nil, err
+		}
+	}
 	var bounds [2]int
 	if string(magic[:]) == intervalMagic {
 		lo, a := summaryUint(r)
@@ -722,8 +735,8 @@ func readSummary(r *strings.Reader, arity int) (*ir.OwnershipSummary, error) {
 		}
 	}
 	if string(magic[:]) != summaryMagic {
-		if bounds != [2]int{} {
-			return nil, errors.New("missing interval summary")
+		if presence || bounds != [2]int{} {
+			return nil, errors.New("missing ownership summary")
 		}
 		return nil, nil
 	}
@@ -940,6 +953,10 @@ func readSummary(r *strings.Reader, arity int) (*ir.OwnershipSummary, error) {
 		}
 		fact.View.Window = bounds
 	}
+	if presence && !fact.ErrorResult {
+		return nil, errors.New("missing error result")
+	}
+	fact.PresenceOnly = presence
 	fact.ReadOnly = bits
 	fact.RetainedKeys, err = readKeySummary(r, arity)
 	if err != nil {

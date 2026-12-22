@@ -39,7 +39,7 @@ func FuzzErrorFlow(f *testing.F) {
 			return
 		}
 		pkg := ir.NewPackage(true)
-		pkg.OwnershipSummaries = map[*ir.Func]ir.OwnershipSummary{trusted: {ErrorResult: true}}
+		pkg.OwnershipSummaries = map[*ir.Func]ir.OwnershipSummary{trusted: {ErrorResult: true, PresenceOnly: true}}
 		typecheck.Target = pkg
 		for i := range n {
 			// Mix explicit returns and successive assignments before
@@ -75,10 +75,12 @@ func FuzzErrorFlow(f *testing.F) {
 				fn.Body.Append(ir.NewReturnStmt(pos, nil))
 			}
 		}
-		got := errorFunctions(pkg)
+		got, limited := errorFunctions(pkg)
 		var valid func(int, uint16) bool
+		var reachesImport bool
 		valid = func(i int, path uint16) bool {
 			if i >= n {
+				reachesImport = reachesImport || i == n+1
 				return i <= n+1
 			}
 			if path&(1<<i) != 0 {
@@ -93,8 +95,12 @@ func FuzzErrorFlow(f *testing.F) {
 			return true
 		}
 		for i, fn := range pkg.Funcs {
+			reachesImport = false
 			if got[fn] != valid(i, 0) {
 				t.Fatalf("edges=%v function=%d accepted=%v", data[:2*n], i, got[fn])
+			}
+			if got[fn] && limited[fn] != reachesImport {
+				t.Fatalf("edges=%v function=%d presence-only=%v", data[:2*n], i, limited[fn])
 			}
 		}
 	})

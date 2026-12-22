@@ -6,6 +6,11 @@
 
 package os
 
+import (
+	"internal/oserror"
+	"syscall"
+)
+
 // Args holds the command-line arguments, starting with the program name.
 // In ownership builds the runtime supplies this read-only table before init.
 var Args []string
@@ -39,4 +44,39 @@ func LookupEnv(key string) (string, bool) {
 func Getenv(key string) string {
 	value, _ := LookupEnv(key)
 	return value
+}
+
+// PathError records an error and the operation and file path that caused it.
+type PathError = oserror.PathError
+
+// ReadFile reads the named file and returns the contents.
+// A successful call returns err == nil, not err == EOF.
+// If there is an error, it will be of type [*PathError].
+func ReadFile(name string) ([]byte, error) {
+	fd, err := syscall.Open(name, syscall.O_RDONLY|syscall.O_CLOEXEC, 0)
+	for err == syscall.EINTR {
+		fd, err = syscall.Open(name, syscall.O_RDONLY|syscall.O_CLOEXEC, 0)
+	}
+	if err != nil {
+		return nil, &PathError{Op: "open", Path: name, Err: err}
+	}
+	defer syscall.Close(fd)
+
+	// Read through a fixed window even when the file has no reported
+	// size. Keep empty files distinct from failures to open the file.
+	data := make([]byte, 0, 512)
+	buf := make([]byte, 8192)
+	for {
+		n, err := syscall.Read(fd, buf)
+		if err == syscall.EINTR {
+			continue
+		}
+		if err != nil {
+			return data, &PathError{Op: "read", Path: name, Err: err}
+		}
+		if n == 0 {
+			return data, nil
+		}
+		data = append(data, buf[:n]...)
+	}
 }

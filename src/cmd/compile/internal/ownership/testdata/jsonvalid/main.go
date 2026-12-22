@@ -2,12 +2,13 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-// Command jsonvalid validates a single JSON document on standard input.
+// Command jsonvalid validates JSON files or one document on standard input.
 package main
 
 import (
 	"encoding/json"
 	"io"
+	"os"
 	"syscall"
 )
 
@@ -25,6 +26,20 @@ func (fd descriptor) Read(p []byte) (int, error) {
 }
 
 func main() {
+	if len(os.Args) > 1 {
+		for _, path := range os.Args[1:] {
+			src, err := os.ReadFile(path)
+			switch {
+			case err != nil:
+				println(path, "read failed")
+			case json.Valid(src):
+				println(path, "valid")
+			default:
+				println(path, "invalid")
+			}
+		}
+		return
+	}
 	src, err := io.ReadAll(descriptor(syscall.Stdin))
 	if err != nil {
 		println("jsonvalid: read failed")

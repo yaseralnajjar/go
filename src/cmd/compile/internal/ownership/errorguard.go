@@ -14,6 +14,7 @@ import (
 )
 
 type errorGuards struct {
+	limited  map[ir.Node]bool
 	matches  errorMatches
 	fn       *ir.Func
 	changed  map[*ir.Func]bool
@@ -129,6 +130,10 @@ func (g *errorGuards) edit(n ir.Node) ir.Node {
 		}
 	case *ir.CallExpr:
 		x := errorReceiver(v)
+		if g.limited[x] {
+			reject(v, "cannot read the message of a presence-only error")
+			return v
+		}
 		if g.present[v] {
 			return g.locals[x].text
 		}
@@ -137,6 +142,10 @@ func (g *errorGuards) edit(n ir.Node) ir.Node {
 		}
 	case *ir.BinaryExpr:
 		if proof, ok := g.identity[v]; ok {
+			if g.limited[v.X] || g.limited[v.Y] {
+				reject(v, "presence-only error can only be compared to nil")
+				return v
+			}
 			if proof.left.failed && proof.right.failed {
 				reject(v, "cannot compare error identities when both values may be freshly created")
 				return v
@@ -151,6 +160,10 @@ func (g *errorGuards) edit(n ir.Node) ir.Node {
 			return typecheck.Conv(typecheck.Expr(ir.NewBinaryExpr(v.Pos(), v.Op(), tag(v.X), tag(v.Y))), v.Type())
 		}
 		if x, tag, _ := errorTest(v); x != nil {
+			if g.limited[x] && (tag != "" || len(g.matches[v]) != 0) {
+				reject(v, "presence-only error can only be compared to nil")
+				return v
+			}
 			if local := g.locals[x].tag; local != nil {
 				test := typecheck.Expr(ir.NewBinaryExpr(v.Pos(), v.Op(), local, ir.NewString(v.Pos(), tag)))
 				for _, extra := range g.matches[v] {
@@ -185,6 +198,10 @@ func (g *errorGuards) edit(n ir.Node) ir.Node {
 // A local error and a static message can be read without running
 // user code. Keep their message and identity together at every store.
 func (g *errorGuards) errorPair(at, last ir.Node) (ir.Node, ir.Node) {
+	if at.Op() == ir.ORETURN && g.limited[g.fn] && errorRecord(g.fn, last) {
+		// The text slot is dead. Only the nonempty tag is observable.
+		return ir.NewString(at.Pos(), ""), ir.NewString(at.Pos(), freshErrorTag)
+	}
 	if staticMessage(last) {
 		var text ir.Node = ir.NewString(at.Pos(), "")
 		tag := ""

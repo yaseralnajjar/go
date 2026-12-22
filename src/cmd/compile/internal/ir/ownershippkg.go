@@ -278,7 +278,8 @@ type OwnershipSummary struct {
 	ReceiverElementsOnly          bool   // the buffer in the receiver does not expose spare capacity
 	AppendWriter                  bool   // writes the suffix into caller scratch and returns its length
 	Schedules                     bool   // every normal return passes through the scheduler in a worker executable
-	ErrorResult                   bool   // static error text and identity tag
+	ErrorResult                   bool   // error text and identity tag
+	PresenceOnly                  bool   // only nilness of the error result can be observed
 	Length                        *OwnershipLength
 	SliceLengths                  []int // per fresh result, one plus the parameter supplying its length, or zero
 	CountParam                    int   // one-based slice parameter bounding an int result, nonnegative on success
