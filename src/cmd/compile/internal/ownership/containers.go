@@ -30,7 +30,7 @@ func (a *fixedAudit) containersIn(pkg *ir.Package, fn *ir.Func, calls map[ir.Own
 				a.containers[as] = p
 			}
 		case *ir.ConvExpr:
-			if pkg.OwnershipByteStrings[x].Source != nil {
+			if pkg.OwnershipStringSnapshots[x].Source != nil {
 				a.containers[as] = p
 			}
 		case *ir.CallExpr:

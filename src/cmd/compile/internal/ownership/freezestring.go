@@ -29,7 +29,7 @@ func FreezeByteStrings(fn *ir.Func) {
 		if !ok || conv.Op() != ir.OBYTES2STR || conv.Type() != types.Types[types.TSTRING] || len(conv.Init()) != 0 {
 			continue
 		}
-		info := typecheck.Target.OwnershipByteStrings[conv]
+		info := typecheck.Target.OwnershipStringSnapshots[conv]
 		record := info.Storage
 		if info.Source == nil || conv.X != info.Source || record == nil ||
 			record.Curfn != fn || record.Esc() == ir.EscHeap || sliceRelease(body[2]) != record {

@@ -41,7 +41,7 @@ func (defs snapshotDefs) origins() (map[*ir.Name]*ir.Name, string) {
 					return nil, "invalid declaration"
 				}
 				src = stringSource(as.Y)
-				if src == nil && as.Y.Op() != ir.OADDSTR && as.Y.Op() != ir.OBYTES2STR && !ownsString(directTarget(as.Y)) {
+				if src == nil && as.Y.Op() != ir.OADDSTR && as.Y.Op() != ir.OBYTES2STR && as.Y.Op() != ir.ORUNES2STR && !ownsString(directTarget(as.Y)) {
 					return nil, "unknown acquisition"
 				}
 			case *ir.AssignListStmt:

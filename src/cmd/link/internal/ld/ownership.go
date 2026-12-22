@@ -1145,7 +1145,7 @@ func ownershipIndexCall(from, to string) bool {
 
 func ownershipStringEntryPoint(name string) bool {
 	switch name {
-	case "runtime.ownershipConcat", "runtime.ownershipBytesString", "runtime.ownershipTakeString", "runtime.ownershipFreeString", "runtime.ownershipStoreString", "runtime.ownershipFreeList":
+	case "runtime.ownershipConcat", "runtime.ownershipBytesString", "runtime.ownershipRunesString", "runtime.ownershipTakeString", "runtime.ownershipFreeString", "runtime.ownershipStoreString", "runtime.ownershipFreeList":
 		return true
 	}
 	return false
@@ -1231,10 +1231,10 @@ func (ctxt *Link) ownershipTextOK(s loader.Sym) bool {
 			}
 		}
 		return ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
-	case "runtime.decoderune", "runtime.f32equal", "runtime.f64equal", "runtime.c64equal", "runtime.c128equal",
+	case "runtime.decoderune", "runtime.ownershipUTF8", "runtime.f32equal", "runtime.f64equal", "runtime.c64equal", "runtime.c128equal",
 		"runtime.ownershipFloat32Bits", "runtime.ownershipFloat32Value", "runtime.ownershipFloat64Bits", "runtime.ownershipFloat64Value":
 		// reflectdata also uses c64equal and c128equal for pairs
-		// of adjacent floats. Like the decoder and conversions,
+		// of adjacent floats. Like the UTF-8 helpers and conversions,
 		// these must be leaves with no references to code or data.
 		relocs := ldr.Relocs(s)
 		return !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal && relocs.Count() == 0

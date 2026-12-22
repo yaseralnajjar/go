@@ -120,7 +120,7 @@ func recordStringResults(pkg *ir.Package, funcs []*ir.Func) {
 			switch v.Op() {
 			case ir.OLITERAL:
 				copies = append(copies, r)
-			case ir.OADDSTR, ir.OBYTES2STR:
+			case ir.OADDSTR, ir.OBYTES2STR, ir.ORUNES2STR:
 			default:
 				// A checked, non-retaining function with only scalar
 				// arguments has no caller storage to lend. Its ordinary
@@ -206,7 +206,7 @@ func lowerStringTemps(fn *ir.Func) {
 		case *ir.CallExpr:
 			if (x.Op() == ir.OPRINT || x.Op() == ir.OPRINTLN) && len(x.Args) == 1 && len(x.Init()) == 0 && !x.GoDefer {
 				v := x.Args[0]
-				if v.Op() == ir.OBYTES2STR || v.Op() == ir.OADDSTR || ownsString(directTarget(v)) {
+				if v.Op() == ir.OBYTES2STR || v.Op() == ir.ORUNES2STR || v.Op() == ir.OADDSTR || ownsString(directTarget(v)) {
 					operand = &x.Args[0]
 				}
 			}

@@ -233,6 +233,11 @@ func scalarOperands(stmt ir.Node) ir.Nodes {
 // A pointer result with a provisional local fact is audited once all
 // functions have final summaries.
 func temporaryOwner(n ir.Node) ir.Node {
+	// Unlike byte views, a rune conversion always needs independent
+	// encoded storage, even for an immediate comparison or call.
+	if v, ok := n.(*ir.ConvExpr); ok && v.Op() == ir.ORUNES2STR && len(v.Init()) == 0 && ir.StringSnapshotSource(v) {
+		return v
+	}
 	if m, ok := n.(*ir.MakeExpr); ok {
 		if _, ok := constantMake(m); ok {
 			return m

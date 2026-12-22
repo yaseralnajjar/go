@@ -615,7 +615,7 @@ func (w *nodeWalk) reborrowUse(q *ir.Name) bool {
 			}
 			// A copied snapshot does not retain its source. For calls
 			// and comparisons the byte-view proof checks retention.
-			return n.Op() == ir.OBYTES2STR && frameViewUse(q, n)
+			return ir.StringSnapshotSource(n) && frameViewUse(q, n)
 		case *ir.AssignStmt:
 			if n.Y == q && sliceStoreSource(n) != nil && sliceTransferOwner(q) != q {
 				return true

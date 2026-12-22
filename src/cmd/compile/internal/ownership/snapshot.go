@@ -73,7 +73,7 @@ func (c *checker) localStrings() snapshotDefs {
 			continue
 		}
 		switch def.Y.Op() {
-		case ir.OADDSTR, ir.OBYTES2STR:
+		case ir.OADDSTR, ir.OBYTES2STR, ir.ORUNES2STR:
 			roots = append(roots, p)
 		case ir.OCALLFUNC:
 			if ownsString(directTarget(def.Y)) {
@@ -422,7 +422,7 @@ func bindSnapshotWindows(fn *ir.Func, owners frameDefs) {
 			return nil
 		}
 		conv, ok := as.Y.(*ir.ConvExpr)
-		if !ok || conv.Op() != ir.OBYTES2STR || len(conv.Init()) != 0 {
+		if !ok || !ir.StringSnapshotSource(conv) || len(conv.Init()) != 0 {
 			return nil
 		}
 		window, ok := conv.X.(*ir.SliceExpr)
@@ -466,18 +466,18 @@ func (c *checker) bindString(p *ir.Name, n *ir.AssignStmt) {
 		c.checkedCall(src, false)
 	case *ir.ConvExpr:
 		t := src.X.Type()
-		if src.Op() != ir.OBYTES2STR || !t.IsSlice() || !types.Identical(t.Elem(), types.Types[types.TUINT8]) {
-			reject(n, "string snapshot requires a live byte slice")
+		if !ir.StringSnapshotSource(src) {
+			reject(n, "string snapshot requires a live byte or rune slice")
 			return
 		}
 		b, ok := src.X.(*ir.Name)
 		if !ok {
-			// A direct slice expression lends its bytes only to this copy.
+			// A direct slice expression lends its elements only to this copy.
 			// Evaluate bounds once, at the conversion, and give walk the
 			// same checked header even after expression ordering.
 			v, ok := src.X.(*ir.SliceExpr)
 			if !ok || v.X.Op() != ir.ONAME && arrayViewRoot(v) == nil {
-				reject(n, "string snapshot requires a live byte slice")
+				reject(n, "string snapshot requires a live byte or rune slice")
 				return
 			}
 			c.borrow(v)
@@ -497,14 +497,18 @@ func (c *checker) bindString(p *ir.Name, n *ir.AssignStmt) {
 		} else {
 			c.borrow(b)
 		}
-		size := c.extents[b].length
-		c.setExtent(p, extent{size, size})
+		// A rune can take one to four UTF-8 bytes. Only a byte
+		// snapshot preserves the input length exactly.
+		if src.Op() == ir.OBYTES2STR {
+			size := c.extents[b].length
+			c.setExtent(p, extent{size, size})
+		}
 		// Keep the conversion through escape analysis so that the source
 		// remains a borrow. A synthetic call here would leak it to the heap.
-		if typecheck.Target.OwnershipByteStrings == nil {
-			typecheck.Target.OwnershipByteStrings = make(map[*ir.ConvExpr]ir.OwnershipByteString)
+		if typecheck.Target.OwnershipStringSnapshots == nil {
+			typecheck.Target.OwnershipStringSnapshots = make(map[*ir.ConvExpr]ir.OwnershipStringSnapshot)
 		}
-		typecheck.Target.OwnershipByteStrings[src] = ir.OwnershipByteString{Source: b, Storage: c.growing[b]}
+		typecheck.Target.OwnershipStringSnapshots[src] = ir.OwnershipStringSnapshot{Source: b, Storage: c.growing[b]}
 	case *ir.AddStringExpr:
 		if len(src.List) < 2 || src.Prealloc != nil || int64(len(src.List)) > ir.MaxImplicitStackVarSize/types.Types[types.TSTRING].Size() {
 			reject(n, "invalid owned string operand list")

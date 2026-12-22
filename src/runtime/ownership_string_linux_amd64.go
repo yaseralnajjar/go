@@ -46,6 +46,60 @@ func ownershipBytesString(b []byte) string {
 	return *(*string)(unsafe.Pointer(&s))
 }
 
+// Encode one scalar value using the constants and replacement rule
+// from encoderune. A fixed result has no unchecked destination length
+// and cannot call the ordinary runtime's bounds panic path.
+//
+//go:nosplit
+func ownershipUTF8(r rune) ([4]byte, uintptr) {
+	switch i := uint32(r); {
+	case i <= rune1Max:
+		return [4]byte{byte(r)}, 1
+	case i <= rune2Max:
+		return [4]byte{t2 | byte(r>>6), tx | byte(r)&maskx}, 2
+	case i > maxRune, surrogateMin <= i && i <= surrogateMax:
+		r = runeError
+		fallthrough
+	case i <= rune3Max:
+		return [4]byte{t3 | byte(r>>12), tx | byte(r>>6)&maskx, tx | byte(r)&maskx}, 3
+	default:
+		return [4]byte{t4 | byte(r>>18), tx | byte(r>>12)&maskx, tx | byte(r>>6)&maskx, tx | byte(r)&maskx}, 4
+	}
+}
+
+// The input is borrowed for both passes. Strings carry only a byte
+// length, so allocate exactly the encoded size, with no spare tail.
+//
+//go:nosplit
+func ownershipRunesString(a []rune) string {
+	if len(a) == 0 {
+		return ""
+	}
+	var size uintptr
+	for _, r := range a {
+		_, n := ownershipUTF8(r)
+		if n > maxAlloc-size {
+			ownershipFatal()
+		}
+		size += n
+	}
+	p := ownershipAlloc(size)
+	var used uintptr
+	for _, r := range a {
+		buf, n := ownershipUTF8(r)
+		if n > size-used {
+			ownershipFatal()
+		}
+		memmove(add(p, used), unsafe.Pointer(&buf), n)
+		used += n
+	}
+	if used != size {
+		ownershipFatal()
+	}
+	s := stringStruct{p, int(size)}
+	return *(*string)(unsafe.Pointer(&s))
+}
+
 //go:nosplit
 func ownershipFreeString(s string) {
 	if len(s) != 0 {

@@ -1470,7 +1470,7 @@ GOAMD64=v1 GOFLAGS=-buildvcs=false GOMAXPROCS=4 taskset -c 1-4 python3 testdata/
 
 A string range evaluates the header once. Go's existing loop produces byte offsets and runes, including U+FFFD for malformed input. The signed range index can establish a safe byte access only while both index and header remain unchanged. A range over snapshot bytes keeps them live through the loop. Only the scalar offset and rune leave the iterator. The linker accepts the stock `runtime.decoderune` only as a nosplit Go leaf with no relocations. [Decoding and bounds tests](runerange_test.go) · [Break, panic and cancellation traces](snapshot_linux_amd64_test.go)
 
-Literals and zero values have program-lifetime storage. Checked code can copy and slice them, return them from functions, use them as keys and pass them to supported deferred calls. A nonempty [snapshot](snapshot.go) from a byte slice, a checked projection of a stack byte array or a concatenation owns its bytes. Define it with a fresh local name. For example, mutating the input after the conversion leaves these bytes unchanged.
+Literals and zero values have program-lifetime storage. Checked code can copy and slice them, return them from functions, use them as keys and pass them to supported deferred calls. A nonempty [snapshot](snapshot.go) from a byte or rune slice, a checked projection of a stack byte array or a concatenation owns its bytes. Define it with a fresh local name. For example, mutating the input after the conversion leaves these bytes unchanged.
 
 ```go
 b := make([]byte, 2)
@@ -1481,6 +1481,8 @@ b[1] = 'x'
 message := s + ":" + tail
 println(message) // ab:b
 ```
+
+Converting a rune slice to a string borrows the source through both passes of the [UTF-8 encoder](../../../../runtime/ownership_string_linux_amd64.go). The first pass counts bytes with overflow checks. The second fills an independent allocation of exactly that size, replacing invalid scalars with U+FFFD. Only a byte slice preserves its length and can transfer its backing storage directly. A rune slice can change after conversion and remains subject to its own cleanup or transfer. [Execution, rejection and release tests](runesnapshot_linux_amd64_test.go) cover both sides of this contract.
 
 After the concatenation, neither `s` nor `tail` needs to keep the old bytes alive. The compiler can release them before printing `message`. A [last use](stmt.go) can retire a snapshot, a string header array or an owned reader buffer underneath later acquisitions. A loop or branch counts as one statement in its enclosing block. Early exits inside the statement still see the original obligations. Releases tied at a statement follow reverse acquisition order.
 

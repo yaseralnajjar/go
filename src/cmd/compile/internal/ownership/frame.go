@@ -278,8 +278,8 @@ func allowedFrameUse(p *ir.Name, parent, def ir.Node) bool {
 	case *ir.ConvExpr:
 		// Walk requires either an independently owned snapshot or
 		// a verified loan for one immediate call or comparison.
-		if x.Op() == ir.OBYTES2STR {
-			return x.X == p && view(p.Type()) && types.Identical(p.Type().Elem(), types.Types[types.TUINT8]) && len(x.Init()) == 0
+		if ir.StringSnapshotSource(x) {
+			return x.X == p && len(x.Init()) == 0
 		}
 		return x.X == p && x.Op() == ir.OCONVNOP && view(p.Type()) && view(x.Type()) &&
 			types.Identical(p.Type().Elem(), x.Type().Elem())
@@ -394,6 +394,9 @@ func frameViewUse(n, parent ir.Node) bool {
 	case *ir.SliceExpr:
 		return x.X == n
 	case *ir.ConvExpr:
+		if x.Op() == ir.ORUNES2STR {
+			return x.X == n && len(x.Init()) == 0 && ir.StringSnapshotSource(x)
+		}
 		if x.Op() == ir.OBYTES2STR {
 			// Check the projection here. The call checker and walk
 			// verify non-retention and the single use of this header.

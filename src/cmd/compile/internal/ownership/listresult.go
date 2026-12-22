@@ -185,7 +185,7 @@ walk:
 		}
 		switch {
 		case returnsList(target):
-			if v.Op() == ir.ONAME || v.Op() != ir.OADDSTR && v.Op() != ir.OBYTES2STR && !ownsString(directTarget(v)) && stringSource(v) == nil {
+			if v.Op() == ir.ONAME || v.Op() != ir.OADDSTR && v.Op() != ir.OBYTES2STR && v.Op() != ir.ORUNES2STR && !ownsString(directTarget(v)) && stringSource(v) == nil {
 				break walk
 			}
 		case ownsString(target) && listCall(v) != nil:

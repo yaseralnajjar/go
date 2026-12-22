@@ -78,9 +78,9 @@ type PackageOwnership struct {
 	// checking local calls, before computing read-only effects.
 	OwnershipSummaries map[*Func]OwnershipSummary
 
-	// OwnershipByteStrings binds a checked snapshot conversion to the
-	// borrowed slice that must supply its bytes after escape analysis.
-	OwnershipByteStrings map[*ConvExpr]OwnershipByteString
+	// OwnershipStringSnapshots binds a checked snapshot conversion to the
+	// source slice that must supply its elements after escape analysis.
+	OwnershipStringSnapshots map[*ConvExpr]OwnershipStringSnapshot
 
 	// OwnershipByteViews identifies temporary string and byte slice loans
 	// in calls and comparisons. Recheck each use before ordering.
@@ -337,10 +337,26 @@ type OwnershipMapArg struct {
 	Index  int
 }
 
-// OwnershipByteString identifies a snapshot source and its optional
+// OwnershipStringSnapshot identifies a snapshot source and its optional
 // allocation record. A borrowed slice has no record of its own.
-type OwnershipByteString struct {
+type OwnershipStringSnapshot struct {
 	Source, Storage *Name
+}
+
+// StringSnapshotSource checks the element representation before
+// binding a conversion and again before lowering the runtime call.
+func StringSnapshotSource(v *ConvExpr) bool {
+	if v.X == nil || v.X.Type() == nil || !v.X.Type().IsSlice() {
+		return false
+	}
+	elem := v.X.Type().Elem()
+	switch v.Op() {
+	case OBYTES2STR:
+		return types.IdenticalStrict(elem, types.Types[types.TUINT8])
+	case ORUNES2STR:
+		return types.IdenticalStrict(elem, types.Types[types.TINT32])
+	}
+	return false
 }
 
 // OwnershipByteView records one immediate use and its original operand.
