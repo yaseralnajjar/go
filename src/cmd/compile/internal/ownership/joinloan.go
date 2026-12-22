@@ -14,10 +14,11 @@ import (
 // Each assignment starts a new loan. Ownership and cleanup stay with the
 // sources. Every selected origin must outlive the borrowing variable.
 type joinedLoan struct {
-	window       *loanWindow // endpoints of a slice derived from a selector
-	minimum      extent      // bounds common to every binding, including backedges
-	fixedHeaders bool        // every possible slice source has an unchanged header
-	parent       *ir.Name    // immediate source of a direct copy
+	window       *loanWindow          // endpoints of a slice derived from a selector
+	origins      map[ir.Node]*ir.Name // unique source reaching a particular projection
+	minimum      extent               // bounds common to every binding, including backedges
+	fixedHeaders bool                 // every possible slice source has an unchanged header
+	parent       *ir.Name             // immediate source of a direct copy
 	scope        *lexicalScope
 	depth        int         // checker depth at the declaration
 	packet       *packetView // single binding to a record before transfer
@@ -222,6 +223,12 @@ func inferJoinedLoans(fn *ir.Func, packets map[*ir.AssignStmt]packetView, slots 
 				}
 				return false
 			}
+			if view(x.Type()) && projectionHeader(parent) == x {
+				if plan.origins == nil {
+					plan.origins = make(map[ir.Node]*ir.Name)
+				}
+				plan.origins[parent] = nil
+			}
 			binding := parent
 			if s, ok := parent.(*ir.SliceExpr); ok && s.X == x {
 				binding = grand
@@ -283,18 +290,31 @@ func inferJoinedLoans(fn *ir.Func, packets map[*ir.AssignStmt]packetView, slots 
 	if !ok {
 		return nil
 	}
+	writes := indexOracle(fn)
+	for x, plan := range candidates {
+		if plan.packet == nil && plan.parent == nil && view(x.Type()) {
+			plan.fixedHeaders = plan.stableSources(writes())
+		}
+		if !plan.fixedHeaders || len(plan.roots) < 2 {
+			plan.origins = nil
+		}
+	}
 	// Infer with provisional reads. The independent check of the
 	// lowered body uses actual effects after all calls have been seen.
 	graph, entry := joinedGraph(fn, candidates, func(*ir.CallExpr, *ir.Name) bool { return true })
 	if !graph.valid {
 		return nil
 	}
-	writes := indexOracle(fn)
 	for x, plan := range candidates {
 		if !plan.safe(graph.forward, entry, x, tree) {
 			delete(candidates, x)
-		} else if plan.packet == nil && plan.parent == nil && view(x.Type()) {
-			plan.fixedHeaders = plan.stableSources(writes())
+			continue
+		}
+		// Unreachable occurrences have no incoming source.
+		for site, root := range plan.origins {
+			if root == nil {
+				delete(plan.origins, site)
+			}
 		}
 	}
 	peers.prune(candidates)
@@ -481,6 +501,12 @@ func joinedGraph(fn *ir.Func, plans map[*ir.Name]*joinedLoan, reads callReads) (
 	g.reads = reads
 	for x, plan := range plans {
 		g.uses[x] = nil
+		for site := range plan.origins {
+			if g.forward.events == nil {
+				g.forward.events = make(map[ir.Node]*flowPoint)
+			}
+			g.forward.events[site] = nil
+		}
 		for root := range plan.roots {
 			g.uses[root] = nil
 		}
@@ -525,6 +551,17 @@ func (plan *joinedLoan) safe(f *forwardFlow, entry *flowPoint, x *ir.Name, copie
 		source loan
 		shared bool
 	}
+	// Record projections by occurrence, since all references to a
+	// variable share one Name. A second incoming source removes the
+	// exact fact for this use, without affecting any other use.
+	var sites map[*flowPoint][]ir.Node
+	if len(plan.origins) != 0 {
+		sites = make(map[*flowPoint][]ir.Node)
+		for site := range plan.origins {
+			p := f.events[site]
+			sites[p] = append(sites[p], site)
+		}
+	}
 	return checkFlowStates(f, entry, state{}, func(p *flowPoint, s state) (state, bool) {
 		as, _ := f.stmt[p].(*ir.AssignStmt)
 		if src := plan.sources[as]; src.root != nil {
@@ -539,6 +576,15 @@ func (plan *joinedLoan) safe(f *forwardFlow, entry *flowPoint, x *ir.Name, copie
 					s.source, s.shared = loan{}, false
 				} else if used {
 					s.shared = true
+				}
+			}
+			for _, site := range sites[p] {
+				if root, ok := plan.origins[site]; ok {
+					if s.source.root == nil || root != nil && root != s.source.root {
+						delete(plan.origins, site)
+					} else {
+						plan.origins[site] = s.source.root
+					}
 				}
 			}
 			for _, use := range p.uses {

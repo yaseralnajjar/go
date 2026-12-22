@@ -121,6 +121,18 @@ func (plan *joinedLoan) verify(g *flowGraph, entry *flowPoint, x *ir.Name, origi
 			}
 		}
 	}
+	// Check a projected bound independently of the forward walk.
+	// For each other origin, a path from that binding to the use
+	// without an intervening binding would disprove uniqueness.
+	for site, root := range plan.origins {
+		p := g.forward.events[site]
+		if p == nil || projectionHeader(site) != x || !plan.fixedHeaders || !plan.roots[root] {
+			return false
+		}
+		if root != origin.root {
+			work = append(work, demand{point: p, conflict: true})
+		}
+	}
 	demandUses(x)
 	for child := range descendants {
 		demandUses(child)

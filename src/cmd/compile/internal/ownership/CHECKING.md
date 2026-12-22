@@ -238,7 +238,9 @@ A direct checked [method](method.go) can borrow a local pointer or a saved view 
 
 A [selected slice](joinloan.go) can borrow different backing arrays on different paths. Each path to a use must establish a binding. The [second check](joinloanaudit.go) traces the possible sources back from each use. The same lifetime check applies to pointers and slices. A binding can change after its last use, including a use through a copy or a completed range. A value range reads the original backing array on every iteration, so its source must stay bound through the loop.
 
-The [bounds check](extent.go) treats each assignment as a new header. Guards on the old header expire at that assignment and at loops that can reach their next iteration with a different header. Only lower bounds common to all stable sources survive. A saved length remains an ordinary integer. An index into the new slice needs a proof for that slice.
+The [bounds check](extent.go) treats each assignment as a new header. Guards on the old header expire at that assignment and at loops that can reach their next iteration with a different header. Only lower bounds common to all stable sources survive. At an index or slice expression, the forward analysis also records a source when every incoming path selects the same unchanged header. The checker can use that source's length and capacity at this occurrence alone. The backward audit rejects the proof if another binding can reach the expression after lowering.
+
+A saved length remains an ordinary integer. An index into the new slice needs a proof for that slice.
 
 ```go
 func incrementFirst(a, b []int) {

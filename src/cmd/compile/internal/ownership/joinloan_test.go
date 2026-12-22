@@ -636,12 +636,40 @@ func main(){
 	}
 }
 
+// The shortest possible source for the whole function has one element.
+// The accesses at index two require the actual reaching definitions.
+func TestJoinedProjectionBounds(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func update(s []int){if len(s)>0{s[0]++}}
+func run(flag bool) int {
+	a:=[]int{1,2,3}
+	b:=[]int{4}
+	s:=a
+	s[2]++
+	for i:=range 4{
+		if i&1==0{s=b}else{s=a}
+		s[0]++
+		if flag{s=a}else{s=a}
+		update(s[2:3:3])
+		s[2]++
+	}
+	s=b
+	return a[2]+s[0]
+}
+func main(){println(run(true),run(false))}`)
+	checkProfiles(t, dir, "18 18\n")
+}
+
 func TestRebindRetainsConflict(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
 		{"read after write", "s=a;touch(s);a[0]++;if flag{s=b};touch(s)"},
 		{"append", "s=a;touch(s);a=append(a,4);if flag{s=b};touch(s)"},
 		{"length before call", "s=a;if len(s)>2{touch(s);s=b;s[2]++}"},
 		{"saved length", "s=a;n:=len(s);touch(s);s=b;if n>2{s[2]++}"},
+		{"ambiguous source", "s=a;s[2]++;if flag{s=b};s[2]++"},
+		{"ambiguous window", "s=a;touch(s[:3]);if flag{s=b};touch(s[:3])"},
+		{"mixed backedge", "s=a;for range 2{s[2]++;s=b}"},
 		{"branch join", "s=a;if len(s)>2{if flag{s=b};s[2]++}"},
 		{"surviving guard", "s=a;if len(s)<3{return}else{s=b};s[2]++"},
 		{"switch break", "s=a;if len(s)>2{switch{case flag:s=b;break};s[2]++}"},

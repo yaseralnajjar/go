@@ -41,6 +41,7 @@ func FuzzJoinedLoans(f *testing.F) {
 		forward := forwardFlow{stmt: make(map[*flowPoint]ir.Node), next: make(map[*flowPoint][]*flowPoint)}
 		g := flowGraph{forward: &forward, uses: map[*ir.Name][]*flowPoint{x: nil, a: nil, z: nil}}
 		points := make([]flowPoint, n+1)
+		sites := make([]ir.Node, n)
 		forward.stmt[&points[0]] = plan.decl
 		g.edge(&points[0], &points[1])
 		if b[2*n-2] == byte(n) {
@@ -67,6 +68,9 @@ func FuzzJoinedLoans(f *testing.F) {
 			for j, name := range []*ir.Name{x, a, z} {
 				bits := flags >> (2*j + 2) & 3
 				if bits != 0 {
+					if name == x {
+						sites[i] = ir.NewIndexExpr(src.NoXPos, x, ir.NewInt(src.NoXPos, 0))
+					}
 					access := loan{root: name, hi: 1}
 					if name == a {
 						switch b[2*i] >> 6 {
@@ -83,10 +87,26 @@ func FuzzJoinedLoans(f *testing.F) {
 			}
 		}
 		entry := &points[0]
-		want := selectionModel(b[:2*n])
+		want, onlyA, onlyZ := selectionModel(b[:2*n])
 		for _, typ := range []*types.Type{ptr, slice} {
 			x.SetType(typ)
+			if typ == slice {
+				plan.fixedHeaders = true
+				plan.roots = map[*ir.Name]bool{a: true, z: true}
+				plan.origins = make(map[ir.Node]*ir.Name)
+				forward.events = make(map[ir.Node]*flowPoint)
+				for i, idx := range sites {
+					if idx != nil {
+						forward.events[idx] = &points[i+1]
+						plan.origins[idx] = nil
+					}
+				}
+			}
 			inferred := plan.safe(&forward, entry, x, nil)
+			if !inferred {
+				// Audit failed loans independently of partial predictions.
+				plan.origins = nil
+			}
 			audited := true
 			for _, place := range places {
 				if !plan.verify(&g, entry, x, place, nil) {
@@ -97,6 +117,20 @@ func FuzzJoinedLoans(f *testing.F) {
 			if inferred != want || audited != want {
 				t.Fatalf("%v inferred=%t audited=%t want=%t graph=%x", typ, inferred, audited, want, b[:2*n])
 			}
+			if inferred && typ == slice {
+				var gotA, gotZ uint64
+				for i, idx := range sites {
+					switch plan.origins[idx] {
+					case a:
+						gotA |= 1 << i
+					case z:
+						gotZ |= 1 << i
+					}
+				}
+				if gotA != onlyA || gotZ != onlyZ {
+					t.Fatalf("unique origins %x/%x, want %x/%x, graph=%x", gotA, gotZ, onlyA, onlyZ, b[:2*n])
+				}
+			}
 		}
 	})
 }
@@ -104,7 +138,7 @@ func FuzzJoinedLoans(f *testing.F) {
 // selectionModel computes transitive closure directly from the input
 // bytes. Cut edges into a new binding. The remaining paths describe the
 // lifetime of one selection. Each row fits in a word.
-func selectionModel(b []byte) bool {
+func selectionModel(b []byte) (safe bool, onlyA, onlyZ uint64) {
 	n := len(b) / 2
 	var reaches [64]uint64
 	var uses, writes uint64
@@ -150,7 +184,7 @@ func selectionModel(b []byte) bool {
 			active[source] |= reaches[i]
 		}
 	}
-	safe := active[0]&uses == 0
+	safe = active[0]&uses == 0
 	for i := range n {
 		flags := b[2*i+1]
 		if flags&3 != 0 {
@@ -174,7 +208,10 @@ func selectionModel(b []byte) bool {
 			}
 		}
 	}
-	return safe
+	// Both projections of a have the same header. Keep only uses
+	// reached by exactly one of the two underlying names.
+	a, z := active[1]|active[2], active[3]
+	return safe, uses & a &^ z, uses & z &^ a
 }
 
 // Use a bit matrix to compute all connected borrowers independently
@@ -317,5 +354,53 @@ func TestJoinedCopyAudit(t *testing.T) {
 	delete(plans, z)
 	if valid() {
 		t.Error("accepted untracked copy")
+	}
+}
+
+// A valid loan can still refer to the wrong source for a bounds proof.
+// Reorder bindings without changing their identities or the set of roots.
+func TestJoinedOriginAudit(t *testing.T) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	pkg := types.NewPkg("audit.origin", "origin")
+	typ := types.NewSlice(types.Types[types.TINT])
+	fn := ir.NewFunc(pos, pos, pkg.Lookup("host"), types.NewSignature(nil, nil, nil))
+	slot := func(name string, size int64) (*ir.Name, *ir.AssignStmt) {
+		x := ir.NewNameAt(pos, pkg.Lookup(name), typ)
+		x.Curfn, x.Class = fn, ir.PAUTO
+		as := ir.NewAssignStmt(pos, x, nil)
+		as.SetInit(ir.Nodes{ir.NewDecl(pos, ir.ODCL, x)})
+		if size > 0 {
+			m := ir.NewMakeExpr(pos, ir.OMAKESLICE, ir.NewInt(pos, size), nil)
+			m.SetType(typ)
+			as.Y, as.Def, x.Defn = m, true, as
+		}
+		fn.Dcl = append(fn.Dcl, x)
+		return x, as
+	}
+	a, left := slot("a", 3)
+	b, right := slot("b", 1)
+	x, decl := slot("x", 0)
+	long, short := ir.NewAssignStmt(pos, x, a), ir.NewAssignStmt(pos, x, b)
+	idx := ir.NewIndexExpr(pos, x, ir.NewInt(pos, 2))
+	idx.SetType(typ.Elem())
+	store := ir.NewAssignStmt(pos, idx, ir.NewInt(pos, 42))
+	fn.Body = ir.Nodes{left, right, decl, long, store, short}
+	plans := inferJoinedLoans(fn, nil, nil, frameDefs{a: left, b: right})
+	valid := func() bool { return verifyJoinedLoans(fn, plans, nil) }
+	if plans[x] == nil || plans[x].origins[idx] != a || !valid() {
+		t.Fatal("missing unique source at store")
+	}
+	fn.Body[3], fn.Body[5] = short, long
+	if valid() {
+		t.Error("accepted shorter source")
+	}
+	fn.Body = ir.Nodes{left, right, decl, long, ir.NewIfStmt(pos, ir.NewBool(pos, true), ir.Nodes{short}, nil), store}
+	if valid() {
+		t.Error("accepted ambiguous source at join")
+	}
+	fn.Body = ir.Nodes{left, right, decl, long, ir.NewRangeStmt(pos, nil, nil, ir.NewInt(pos, 2), ir.Nodes{store, short}, false)}
+	if valid() {
+		t.Error("accepted shorter source across backedge")
 	}
 }

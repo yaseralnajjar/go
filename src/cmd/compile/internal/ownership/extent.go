@@ -44,6 +44,33 @@ func (c *checker) extend(p *ir.Name, count int64) {
 	}
 }
 
+func projectionHeader(site ir.Node) *ir.Name {
+	var base ir.Node
+	switch n := site.(type) {
+	case *ir.IndexExpr:
+		base = n.X
+	case *ir.SliceExpr:
+		base = n.X
+	}
+	x, _ := base.(*ir.Name)
+	return x
+}
+
+// A guard on the selector and a bound on its unique reaching source
+// both describe this header. Never publish the stronger bound under
+// the selector's name, since another occurrence may have other sources.
+func (c *checker) projectionExtent(x *ir.Name, site ir.Node) extent {
+	e := c.extents[x]
+	if plan := c.joined[x]; plan != nil {
+		if root := plan.origins[site]; root != nil {
+			r := c.extents[root]
+			e.length = max(e.length, r.length)
+			e.capacity = max(e.capacity, r.capacity)
+		}
+	}
+	return e
+}
+
 // A successful slice operation establishes facts about the new header
 // even when the ordinary dynamic bounds check has to stay in place.
 // The upper limit for a two-index slice is cap, not len.
@@ -64,7 +91,7 @@ func (c *checker) viewExtent(n *ir.SliceExpr) extent {
 			n.SetBounded(true)
 			return extent{}
 		}
-		e = c.extents[x]
+		e = c.projectionExtent(x, n)
 	default:
 		return extent{}
 	}
@@ -543,7 +570,7 @@ func (c *checker) proveIndex(n *ir.IndexExpr) {
 	case c.tables.global(n.X):
 		length = rowCount(c.tables[x][0])
 	case x != nil:
-		length = max(c.extents[x].length, c.tableLengths[x])
+		length = max(c.projectionExtent(x, n).length, c.tableLengths[x])
 		if i := bound(n.Index, -1); i >= length {
 			length = max(length, c.impliedLength(x))
 		}
