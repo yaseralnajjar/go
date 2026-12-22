@@ -224,9 +224,9 @@ func fileOperation(fn *ir.Func, table string) (string, ir.OwnershipSummary) {
 		return "", fact
 	}
 	fact.ErrorResult = true
-	// Schedules means that every return has passed the scheduler.
-	// Openat may reject a path before attempting a system call.
-	fact.Schedules = op != "Open"
+	// Even a local path conversion failure passes through the
+	// descriptor scheduling boundary before returning to the caller.
+	fact.Schedules = true
 	return "ownership" + op + "FD", fact
 }
 

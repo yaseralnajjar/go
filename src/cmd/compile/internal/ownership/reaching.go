@@ -389,7 +389,13 @@ func allProven(proofs []*valueProof) bool {
 // Each edge has its own goal, which can change along a copy or projection.
 func (g *valueGoal) source(n ir.Node, x *ir.Name, at *flowPoint) (*ir.Name, bool) {
 	if g.header != nil && writesIndex(n, g.header, nil) {
-		return nil, false
+		// A self-append preserves every numerical upper bound on
+		// the old length, even when it moves the backing store.
+		// This transports no borrow or proof of forward progress.
+		as, ok := n.(*ir.AssignStmt)
+		if !ok || g.progress || !selfAppend(as, g.header) {
+			return nil, false
+		}
 	}
 	if !writesIndex(n, x, nil) {
 		return x, true

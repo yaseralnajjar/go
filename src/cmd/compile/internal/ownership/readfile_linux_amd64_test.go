@@ -6,6 +6,7 @@ package ownership_test
 
 import (
 	"bytes"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -69,6 +70,50 @@ func main(){data,err:=os.ReadFile("missing");_=data;_=err;if errors.Is(fs.ErrNot
 		}
 		if out, err := build(t, dir, "-ownership"); err == nil || !strings.Contains(out, tc.want) {
 			t.Fatalf("%s: %v %s", tc.body, err, out)
+		}
+	}
+}
+
+// Each worker owns its file contents across the read loop. Exercise
+// successful reads, kernel failures and local conversion errors in the
+// same group. The scheduler must be able to run peers on every retry.
+func TestReadFileWorkers(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "input", strings.Repeat("abcd", 8193))
+	write(t, dir, "main.go", `package main
+import "os"
+func read(done chan<- int, i int){
+ name:="input"
+ switch i%4{
+ case 1:name="missing"
+ case 2:name="."
+ case 3:name="a\x00b"
+ }
+ p,err:=os.ReadFile(name)
+ if err!=nil{
+  if i%4==0||(p==nil)!=(i%4!=2){done<- -1;return}
+  done<-0
+  return
+ }
+ if i%4!=0{done<- -1;return}
+ sum:=0
+ for _,v:=range p{sum+=int(v)}
+ done<-sum
+}
+func main(){
+ done:=make(chan int,64)
+ for i:=range 64{go read(done,i)}
+ sum:=0
+ for range 64{sum+= <-done}
+ println(sum)
+}`)
+	want := descriptorProgram(t, dir)
+	if string(want) != fmt.Sprintln(16*8193*int('a'+'b'+'c'+'d')) {
+		t.Fatalf("ordinary: %q", want)
+	}
+	for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+		if got := descriptorProgram(t, dir, flags...); !bytes.Equal(got, want) {
+			t.Fatalf("%v: %q, want %q", flags, got, want)
 		}
 	}
 }

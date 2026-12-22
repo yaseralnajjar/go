@@ -257,3 +257,39 @@ func main(){
 		parseWorkerMappings(t, mappings.String())
 	}
 }
+
+// Conversion errors do not enter the kernel. An unbounded stream of
+// them must still allow the timer to wake main and the process to exit.
+func TestWorkerFileConversionProgress(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import ("syscall";"time")
+func worker(started chan<- int) {
+ fd,e:=syscall.Open("x\x00",syscall.O_RDONLY,0)
+ if fd!=0||e!=syscall.EINVAL{started<-0;return}
+ started<-1
+ for {
+  fd,e=syscall.Open("x\x00",syscall.O_RDONLY,0)
+  if fd!=0||e!=syscall.EINVAL{println("unexpected open");return}
+ }
+}
+func main(){
+ started:=make(chan int)
+ go worker(started)
+ if <-started!=1{return}
+ time.Sleep(2*time.Millisecond)
+ println("ok")
+}`)
+	for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("%v: %v %s", flags, err, out)
+		}
+		checkLoopPoll(t, dir, false)
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		out, err := testenv.CommandContext(t, ctx, filepath.Join(dir, "app")).CombinedOutput()
+		cancel()
+		if err != nil || string(out) != "ok\n" {
+			t.Fatalf("%v: %v %q", flags, err, out)
+		}
+	}
+}

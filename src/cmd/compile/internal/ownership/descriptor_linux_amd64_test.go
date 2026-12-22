@@ -273,8 +273,8 @@ func TestFileLines(t *testing.T) {
 	}
 }
 
-// Invalid paths can fail before a syscall. An imported wrapper must
-// preserve the scheduler poll even if it always calls Openat.
+// The descriptor boundary also covers invalid paths. Only a caller
+// that can bypass the boundary needs a separate poll on the backedge.
 func TestDescriptorProgress(t *testing.T) {
 	dir := setup(t)
 	write(t, dir, "relay/open.go", `package relay
@@ -287,6 +287,18 @@ func main(){
  c:=make(chan int)
  go work(c)
  for {relay.Open("a\x00b")}
+}`)
+	for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("%v: %v %s", flags, err, out)
+		}
+		checkLoopPoll(t, dir, false)
+	}
+	write(t, dir, "relay/open.go", `package relay
+import ("syscall";"errors")
+func Open(path string)(int,error){
+ for i:=range len(path){if path[i]==0{return 0,errors.New("invalid path")}}
+ return syscall.Open(path,0,0)
 }`)
 	checkPolledHelper(t, dir)
 }

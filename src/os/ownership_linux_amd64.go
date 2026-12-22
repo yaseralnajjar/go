@@ -62,21 +62,29 @@ func ReadFile(name string) ([]byte, error) {
 	}
 	defer syscall.Close(fd)
 
-	// Read through a fixed window even when the file has no reported
-	// size. Keep empty files distinct from failures to open the file.
-	data := make([]byte, 0, 512)
-	buf := make([]byte, 8192)
+	// Read directly into the result. Keep a full sector available
+	// even after short reads, as some files in /proc require. Reserve
+	// room for the final EOF read after a whole number of blocks.
+	const minBuf = 512
+	data := make([]byte, 8192+minBuf)
+	used := 0
 	for {
-		n, err := syscall.Read(fd, buf)
+		if len(data)-used < minBuf {
+			size := min(len(data), 1<<20)
+			data = append(data, make([]byte, size)...)
+		}
+		n, err := syscall.Read(fd, data[used:])
 		if err == syscall.EINTR {
 			continue
 		}
 		if err != nil {
+			data = data[:used]
 			return data, &PathError{Op: "read", Path: name, Err: err}
 		}
 		if n == 0 {
+			data = data[:used]
 			return data, nil
 		}
-		data = append(data, buf[:n]...)
+		used += n
 	}
 }

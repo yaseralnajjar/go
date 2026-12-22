@@ -180,17 +180,25 @@ func ownershipOpenFD(dirfd int, path string, flags int, mode uint32, table strin
 			break
 		}
 	}
-	n := -invalid
+	// Linux inspects at most PATH_MAX bytes. Keep the full prefix
+	// even if it contains no terminator. The kernel checks flags
+	// before copying the name and decides which error to report.
+	size := uintptr(min(len(path), pathMax)) + 1
+	var name unsafe.Pointer
 	if !hasNUL {
-		// Linux inspects at most PATH_MAX bytes. Keep the full prefix
-		// even if it contains no terminator. The kernel checks flags
-		// before copying the name and decides which error to report.
-		size := uintptr(min(len(path), pathMax)) + 1
-		name := ownershipAlloc(size)
+		name = ownershipAlloc(size)
 		memmove(name, unsafe.Pointer(unsafe.StringData(path)), size-1)
-		ownershipWaitFile()
+	}
+
+	// Every descriptor call is a scheduling point, including a local
+	// conversion error. Keep allocation and release on the scheduler M.
+	n := -invalid
+	ownershipWaitFile()
+	if !hasNUL {
 		n = ownershipSysOpen(dirfd, (*byte)(name), flags, mode)
-		ownershipEndFile()
+	}
+	ownershipEndFile()
+	if !hasNUL {
 		ownershipFree(name, size)
 	}
 	fd, text, tag := ownershipFileResult(n, 1<<31-1, table)

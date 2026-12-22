@@ -119,3 +119,49 @@ func main(){for range 2{run()}}`)
 		t.Fatalf("want capacity diagnostic: %v %s", err, out)
 	}
 }
+
+// An incoming cursor can follow its backing array through growth.
+// Writes to the cursor or a shorter header still kill the bound.
+func TestGrowingCursor(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func fill(p []byte) int {
+ if len(p)==0{return 0}
+ p[0]=1
+ return 1
+}
+func count(limit int) int {
+ data:=make([]byte,2)
+ used:=0
+ for range limit {
+  if used==len(data){data=append(data,make([]byte,len(data))...)}
+  n:=fill(data[used:])
+  used+=n
+ }
+ data=data[:used]
+ sum:=0
+ for _,v:=range data{sum+=int(v)}
+ return sum
+}
+func main(){println(count(0),count(2),count(513))}`)
+	checkProfiles(t, dir, "0 2 513\n")
+}
+
+func TestRejectGrowingCursor(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"shortened", "if flag{b=b[:0]};b=append(b,1)"},
+		{"shortened after growth", "b=append(b,1);if flag{b=b[:0]}"},
+		{"changed cursor", "b=append(b,1);if flag{n+=2}"},
+		{"negative cursor", "if flag{n= -1};b=append(b,1)"},
+		{"other source", "q:=make([]byte,0);b=append(q,1)"},
+		{"loop", "for range 2{if flag{b=b[:0]};b=append(b,1)}"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+func run(flag bool){b:=make([]byte,4);n:=len(b);`+tc.body+`;b=b[:n];println(len(b))}
+func main(){run(false)}`)
+			rejectProfiles(t, dir)
+		})
+	}
+}
