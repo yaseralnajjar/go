@@ -390,7 +390,7 @@ func TestWorkerSourceBoundaries(t *testing.T) {
 		{"init spawn", worker + "func init(){c:=make(chan int);go w(c);<-c}\nfunc main(){}", "goroutines are unsupported outside direct worker spawns"},
 		{"call worker twice", worker + "func main(){c:=make(chan int);go w(c);w(c)}", "channel arguments require a direct worker launch"},
 		{"recursive worker", "func w(c chan int){w(c)};func main(){c:=make(chan int);go w(c);<-c}", "channel arguments require a direct worker launch"},
-		{"forward channel", "func h(c chan int){c<-1};func w(c chan int){h(c)};func main(){c:=make(chan int);go w(c);h(c)}", "channel arguments require a direct worker launch"},
+		{"forward competing close", "func h(c chan int){close(c)};func w(c chan int){h(c)};func main(){c:=make(chan int);go w(c);h(c)}", "cannot prove exclusive close"},
 		{"capture worker channel", "func w(c chan int){func(){c<-1}()};func main(){c:=make(chan int);go w(c);<-c}", "private channel cannot be captured"},
 		{"send from receive", "func w(c chan int){c<- <-c};func main(){c:=make(chan int);go w(c);<-c}", "unsupported expression RECV"},
 		{"temporary send operand", factory + "func w(c chan int){c<-1;c<-page(5)[2047]};func main(){c:=make(chan int);go w(c);<-c}", "expected a borrow of live storage"},

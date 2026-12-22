@@ -57,14 +57,12 @@ func (p *packetPlan) sliceUse(x *ir.Name, parent ir.Node) ir.Node {
 	return p.headers[x]
 }
 
-// A worker may park with a fixed-size scratch buffer. Give a large
-// array the same drop slot as a producer, leaving the source header
-// as a borrow. The packet pass has already claimed sent allocations.
-// Keep small buffers on the stack and all other make expressions on
-// their usual paths.
+// An audited slice frame already records scratch storage and releases
+// it on cancellation. Only workers outside that frame protocol (such as
+// pointer channel endpoints) need a separate owner for the array.
 func (views packetViews) workerBuffers(pkg *ir.Package) {
 	for _, fn := range pkg.Funcs {
-		if !handoffWorker(fn) {
+		if !handoffWorker(fn) || fixedHost(fn) {
 			continue
 		}
 		// An array sent through a descriptor channel needs its own

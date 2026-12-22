@@ -64,6 +64,10 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 	if base.Errors() != 0 {
 		return
 	}
+	expandChannelCalls(pkg, readTemplate)
+	if base.Errors() != 0 {
+		return
+	}
 	// Expand only retained callers. A library can invoke a local or
 	// imported callback template even when other callers were omitted.
 	expandCallbacks(pkg, readTemplate)

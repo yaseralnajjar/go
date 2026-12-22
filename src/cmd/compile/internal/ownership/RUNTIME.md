@@ -945,6 +945,16 @@ select, even if another arm wins. The compiler stages operands in
 source order. Cancellation during a later receive releases earlier
 values. An array borrowed from a caller cannot supply a fresh slot.
 
+A [synchronous channel helper](channelcall.go) shares its caller's
+scheduler entry. The compiler expands private, nonrecursive calls in
+the main package before checking channel transfers and close permissions.
+Each call evaluates scalar arguments once, binds distinct stable channel
+handles and gets fresh locals in the caller's frame. Cancellation then
+uses the same cleanup records as an ordinary block. The expansion budget
+is eight times the original scheduler bodies' combined IR node count.
+[Tests](channelcall_linux_amd64_test.go) cover nested calls, early exits,
+panic, cancellation and conflicting access.
+
 The [stream multiplexer](testdata/streammux/main.go) reads standard
 input and descriptor 3 concurrently. The first available chunk can
 reach standard output while the other input is idle. After one input

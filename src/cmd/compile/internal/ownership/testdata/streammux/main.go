@@ -60,37 +60,39 @@ func frame(src byte, b []byte) bool {
 	return write(header) && write(b)
 }
 
+func drain(src byte, in <-chan []byte) {
+	for p := range in {
+		if !frame(src, p) {
+			return
+		}
+	}
+}
+
 func main() {
 	a := make(chan []byte, 2)
 	b := make(chan []byte, 2)
 	go read(0, a)
 	go read(3, b)
 	for {
+		var data []byte
+		var src byte
+		var ok bool
 		select {
-		case p, ok := <-a:
+		case data, ok = <-a:
 			if !ok {
-				for q := range b {
-					if !frame('B', q) {
-						return
-					}
-				}
+				drain('B', b)
 				return
 			}
-			if !frame('A', p) {
-				return
-			}
-		case q, ok := <-b:
+			src = 'A'
+		case data, ok = <-b:
 			if !ok {
-				for p := range a {
-					if !frame('A', p) {
-						return
-					}
-				}
+				drain('A', a)
 				return
 			}
-			if !frame('B', q) {
-				return
-			}
+			src = 'B'
+		}
+		if !frame(src, data) {
+			return
 		}
 	}
 }

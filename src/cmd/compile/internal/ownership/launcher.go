@@ -137,7 +137,7 @@ func moveLauncher(pkg *ir.Package, main, fn *ir.Func, index int, call *ir.CallEx
 		body = append(ir.Nodes{typecheck.Stmt(decl)}, body...)
 	}
 	if len(call.Args) != 0 {
-		body = bindLaunchArguments(main, fn, call, body)
+		body = bindFrameArguments(main, fn, call, body)
 	}
 	if use != nil {
 		body = append(body, main.Body[index])
@@ -146,14 +146,18 @@ func moveLauncher(pkg *ir.Package, main, fn *ir.Func, index int, call *ir.CallEx
 	pkg.Funcs = slices.DeleteFunc(pkg.Funcs, func(f *ir.Func) bool { return f == fn })
 }
 
-// Give each formal a fresh local, preserving assignments to a parameter
-// even when the caller uses the same name after the launch.
-func bindLaunchArguments(main, fn *ir.Func, call *ir.CallExpr, body ir.Nodes) ir.Nodes {
+// Give each value parameter a fresh local. A verified immutable channel
+// parameter denotes the same handle throughout the synchronous call.
+func bindFrameArguments(caller, fn *ir.Func, call *ir.CallExpr, body ir.Nodes) ir.Nodes {
 	var prefix ir.Nodes
 	copies := make(map[*ir.Name]*ir.Name)
 	for i, arg := range call.Args {
+		if arg.Type().IsChan() {
+			copies[fn.Type().Param(i).Nname.(*ir.Name)] = workerChannel(arg)
+			continue
+		}
 		pos := arg.Pos()
-		x := main.NewLocal(pos, typecheck.LookupNum(".launchArg", len(main.Dcl)), arg.Type())
+		x := caller.NewLocal(pos, typecheck.LookupNum(".launchArg", len(caller.Dcl)), arg.Type())
 		as := ir.NewAssignStmt(pos, x, arg)
 		as.Def = true
 		x.Defn = as

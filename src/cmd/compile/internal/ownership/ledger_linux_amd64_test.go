@@ -2401,10 +2401,28 @@ func main(){
 	})
 }
 
+// A window may leave its block by transferring the whole allocation.
+// Its lifetime extends through the send and cleanup uses the original base.
+func TestWorkerScratchWindow(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func run(c chan<- int){
+ var v []byte
+ { b:=make([]byte,65537);b[5]=42;v=b[5:7] }
+ if len(v)==2{c<-int(v[0])}
+}
+func main(){
+ c:=make(chan int)
+ go run(c)
+ if <-c==42{println("ok")}
+}`)
+	checkProjection(t, dir, 65537, 1)
+}
+
 func TestWorkerScratchReject(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
 		{"address", "var p *byte;{b:=make([]byte,65537);p=&b[0]};println(*p)"},
-		{"escaped view", "var v []byte;{b:=make([]byte,65537);v=b[:2]};println(v[0])"},
+		{"alias across transfer", "var v []byte;{b:=make([]byte,65537);q:=b[:];v=b[:2];println(q[0])};println(v[0])"},
 		{"backedge", "var v []byte; for i:=range 2{b:=make([]byte,65537);if i!=0{println(v[0])};v=b}"},
 		{"saved closure", "var f func()byte;{b:=make([]byte,65537);f=func()byte{return b[0]}};println(f())"},
 		{"header address", "b:=make([]byte,65537);p:=&b;*p=nil"},
