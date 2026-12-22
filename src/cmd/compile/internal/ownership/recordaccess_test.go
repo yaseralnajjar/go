@@ -441,3 +441,87 @@ func TestRecordAccessCompositionReject(t *testing.T) {
 		})
 	}
 }
+
+// The first error survives until a consumer takes it. A forced update
+// can clear the saved error. Each inner call sees the argument values
+// that existed before any of its stores.
+func TestRecordAccessBranches(t *testing.T) {
+	const methods = `
+func (s *Status) Update(n int, e error, force bool) {
+	if !force && s.err != nil {
+		s.Total += n
+	} else {
+		if n > 0 || force {
+			s.put(n,e)
+		}
+	}
+}
+func (s *Status) ResetIfFailed() error {
+	if old := s.take(); old != nil {
+		s.Total=0
+		s.err=old
+	}
+	return s.err
+}
+func (s *Status) SwapIfFailed(n int,e error) {
+	if s.err != nil {
+		old,prior:=s.Total,s.err
+		s.Total,s.err=n,e
+		if n<old {
+			s.Total,s.err=old,prior
+		}
+	}
+}
+`
+	const run = `
+	s.Update(0,io.ErrClosedPipe,false)
+	if s.Peek()!=nil{return}
+	s.Update(10,io.EOF,false)
+	s.Update(12,io.ErrClosedPipe,false)
+	if s.Total!=22||s.Peek()!=io.EOF{return}
+	s.SwapIfFailed(7,io.ErrClosedPipe)
+	if s.Total!=22||s.Peek()!=io.EOF{return}
+	s.SwapIfFailed(42,io.ErrClosedPipe)
+	if s.Total!=42||s.Peek()!=io.ErrClosedPipe{return}
+	if e:=s.ResetIfFailed();e!=io.ErrClosedPipe||s.Total!=0{return}
+	s.Update(3,nil,true)
+	if s.Total!=3||s.Peek()!=nil{return}
+	s.ResetIfFailed()
+	if s.Total==3{println("ok")}
+}`
+	for _, pkg := range []string{"local", "imported"} {
+		t.Run(pkg, func(t *testing.T) {
+			dir := setup(t)
+			if pkg == "local" {
+				write(t, dir, "main.go", "package main\nimport \"io\"\n"+transferChain+methods+"func main(){var s Status;"+run)
+			} else {
+				write(t, dir, "leaf/status.go", "package leaf\n"+transferChain+methods)
+				write(t, dir, "main.go", "package main\nimport (\"io\";\"example.org/check/leaf\")\nfunc main(){s:=new(leaf.Status);"+run)
+			}
+			checkProfiles(t, dir, "ok\n")
+		})
+	}
+}
+
+// Conditional updates can invalidate a fact even when the other
+// branch preserves it. A caller must test the error again after a join.
+func TestRecordAccessBranchReject(t *testing.T) {
+	for _, tc := range []struct{ name, method, call string }{
+		{"stale guard", "if clear{s.err=nil}", "if s.err!=nil{s.Update(clear);println(s.err.Error())}"},
+		{"early return", "if clear{return};s.err=nil", "s.Update(clear)"},
+		{"effectful guard", "if change(&s.Total){s.err=nil}", "s.Update(clear)"},
+		{"method value", "if clear{s.err=nil}", "f:=s.Update;f(clear)"},
+		{"deferred", "if clear{defer s.take()}", "s.Update(clear)"},
+		{"mutated receiver", "if clear{s=nil};s.take()", "s.Update(clear)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", "package main\nimport \"io\"\n"+transferChain+`
+func change(n *int) bool { *n=1; return true }
+func(s *Status) Update(clear bool){`+tc.method+`}
+func run(clear bool) {var s Status; s.err=io.EOF;`+tc.call+`}
+func main(){run(true)}`)
+			rejectProfiles(t, dir)
+		})
+	}
+}

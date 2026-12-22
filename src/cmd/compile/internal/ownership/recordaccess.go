@@ -38,101 +38,6 @@ func recordAccessMethod(fn *ir.Func) bool {
 	return slices.ContainsFunc(t.Recv().Type.Elem().Fields(), func(f *types.Field) bool { return f.Type == types.ErrorType })
 }
 
-// Check both the declaration and the private copy with an explicit
-// receiver. Model only straight-line transfers between scalar and
-// error fields. Package errors still need the ordinary sentinel proof.
-// A local declaration takes a snapshot before subsequent field writes.
-func recordAccessBody(fn *ir.Func) bool {
-	if !concreteDeclaration(fn) || len(fn.Type().RecvParams()) == 0 {
-		return false
-	}
-	recv := fn.Type().RecvParams()[0]
-	if recv.Nname == nil || !recordReceiver(recv.Type) {
-		return false
-	}
-	fields := recv.Type.Elem().Fields()
-	used := false
-	field := func(n ir.Node) bool {
-		s, ok := n.(*ir.SelectorExpr)
-		if !ok || s.Op() != ir.ODOTPTR || s.X != recv.Nname || len(s.Init()) != 0 || s.Prealloc != nil ||
-			s.Selection == nil || s.Selection.Type != s.Type() || !slices.Contains(fields, s.Selection) {
-			return false
-		}
-		if s.Type() == types.ErrorType {
-			used = true
-			return true
-		}
-		return scalar(s.Type())
-	}
-	var locals ir.NameSet
-	for _, p := range fn.Type().RecvParams()[1:] {
-		x, ok := p.Nname.(*ir.Name)
-		if !ok || x.Class != ir.PPARAM || x.Curfn != fn || x.Addrtaken() || x.IsClosureVar() ||
-			x.Type() != p.Type || !scalar(p.Type) && p.Type != types.ErrorType {
-			return false
-		}
-		locals.Add(x)
-	}
-	value := func(n ir.Node, t *types.Type) bool {
-		if n == nil || len(n.Init()) != 0 || !types.Identical(n.Type(), t) || !scalar(t) && t != types.ErrorType {
-			return false
-		}
-		if x, ok := n.(*ir.Name); ok {
-			return locals.Has(x) || t == types.ErrorType && x.Class == ir.PEXTERN
-		}
-		return n.Op() == ir.OLITERAL || ir.IsNil(n) || field(n)
-	}
-	for i, stmt := range fn.Body {
-		switch n := stmt.(type) {
-		case *ir.AssignOpStmt:
-			if len(n.Init()) != 0 || !nonTrappingArithmetic(n.AsOp) ||
-				!n.X.Type().IsInteger() || !field(n.X) || !value(n.Y, n.X.Type()) {
-				return false
-			}
-		case *ir.AssignStmt:
-			if !value(n.Y, n.X.Type()) {
-				return false
-			}
-			if n.Def {
-				x := recordLocal(fn, n)
-				if x == nil || x.Defn != n || !recordDecl(n, x) {
-					return false
-				}
-				locals.Add(x)
-			} else if len(n.Init()) != 0 || !field(n.X) {
-				return false
-			}
-		case *ir.AssignListStmt:
-			if n.Op() != ir.OAS2 || len(n.Lhs) != len(n.Rhs) || n.Def && !freshDecls(fn, n) || !n.Def && len(n.Init()) != 0 {
-				return false
-			}
-			for i, v := range n.Rhs {
-				if !value(v, n.Lhs[i].Type()) || !n.Def && !field(n.Lhs[i]) {
-					return false
-				}
-			}
-			if n.Def {
-				for _, x := range n.Lhs {
-					locals.Add(x.(*ir.Name))
-				}
-			}
-		case *ir.ReturnStmt:
-			if i != len(fn.Body)-1 || len(n.Init()) != 0 || len(n.Results) != fn.Type().NumResults() {
-				return false
-			}
-			for i, v := range n.Results {
-				if !value(v, fn.Type().Result(i).Type) {
-					return false
-				}
-			}
-			return used
-		default:
-			return false
-		}
-	}
-	return used && fn.Type().NumResults() == 0
-}
-
 // The front end represents a tuple call with a temporary assignment
 // on its first result. Only unpack the exact verified sequence. A final
 // call after independent scalar results can also be expanded in place.
@@ -260,6 +165,21 @@ func (methods recordMethods) call(fn *ir.Func, stmt ir.Node) (*ir.CallExpr, *ir.
 	return call, target
 }
 
+// A call in an if initializer runs once before the test. Keep the
+// expanded bindings within the original scope, including on the
+// false edge and when composing a method inside another template.
+func rewriteRecordCalls(fn *ir.Func, expand func(ir.Node) ir.Nodes) {
+	rewriteStatements(fn, func(stmt ir.Node) ir.Nodes {
+		if branch, ok := stmt.(*ir.IfStmt); ok && len(branch.Init()) == 1 {
+			if init := expand(branch.Init()[0]); len(init) > 0 {
+				branch.SetInit(nil)
+				return ir.Nodes{typecheck.Stmt(ir.NewBlockStmt(branch.Pos(), append(init, branch)))}
+			}
+		}
+		return expand(stmt)
+	})
+}
+
 // Only substitute direct calls through the original, unchanged receiver.
 // The resulting body must still pass recordAccessBody. No callable
 // implementation or permission to borrow an arbitrary pointer is added.
@@ -269,7 +189,7 @@ func (methods recordMethods) compose(fn *ir.Func, budget *int) bool {
 		return false
 	}
 	composed := false
-	rewriteStatements(fn, func(stmt ir.Node) ir.Nodes {
+	rewriteRecordCalls(fn, func(stmt ir.Node) ir.Nodes {
 		call, target := methods.call(fn, stmt)
 		if call == nil || call.Args[0] != recv {
 			return nil
@@ -310,15 +230,7 @@ func lowerRecordAccesses(pkg *ir.Package) {
 				}
 				return expandRecordAccess(fn, target, stmt, call, x)
 			}
-			rewriteStatements(fn, func(stmt ir.Node) ir.Nodes {
-				if branch, ok := stmt.(*ir.IfStmt); ok && len(branch.Init()) == 1 {
-					if init := expand(branch.Init()[0]); len(init) > 0 {
-						branch.SetInit(nil)
-						return ir.Nodes{typecheck.Stmt(ir.NewBlockStmt(branch.Pos(), append(init, branch)))}
-					}
-				}
-				return expand(stmt)
-			})
+			rewriteRecordCalls(fn, expand)
 			checkRecordAddresses(fn, addressed)
 		})
 	}
@@ -346,12 +258,19 @@ func localRecordReceiver(fn *ir.Func, arg ir.Node, addressed *ir.NameSet) *ir.Na
 func expandRecordAccess(fn, target *ir.Func, stmt ir.Node, call *ir.CallExpr, x *ir.Name) ir.Nodes {
 	pos := call.Pos()
 	fields := target.Type().RecvParams()[0].Type.Elem().Fields()
-	var body ir.Nodes
+	var inputs ir.Nodes
 	locals := make(map[*ir.Name]*ir.Name)
-	if !bindRecordInputs(fn, target, call, locals, &body) {
+	if !bindRecordInputs(fn, target, call, locals, &inputs) {
 		return nil
 	}
-	project := func(n ir.Node) ir.Node {
+	var project func(ir.Node) ir.Node
+	project = func(n ir.Node) ir.Node {
+		switch n.(type) {
+		case *ir.BinaryExpr, *ir.UnaryExpr, *ir.LogicalExpr:
+			expr := ir.Copy(n)
+			ir.EditChildren(expr, project)
+			return expr
+		}
 		if s, ok := n.(*ir.SelectorExpr); ok {
 			return typecheck.DotField(pos, x, slices.Index(fields, s.Selection))
 		}
@@ -360,65 +279,74 @@ func expandRecordAccess(fn, target *ir.Func, stmt ir.Node, call *ir.CallExpr, x 
 		}
 		return n
 	}
-	snapshot := func(src ir.Node) *ir.Name {
-		as := ir.NewAssignStmt(pos, nil, project(src))
-		slot := bindOwnerSlot(fn, as, src.Type())
-		body.Append(typecheck.Stmt(as))
-		return slot
-	}
-	for _, op := range target.Body {
-		switch n := op.(type) {
-		case *ir.AssignOpStmt:
-			body.Append(typecheck.Stmt(ir.NewAssignOpStmt(pos, n.AsOp, project(n.X), project(n.Y))))
-		case *ir.AssignStmt:
-			if n.Def {
-				locals[n.X.(*ir.Name)] = snapshot(n.Y)
-			} else {
-				body.Append(typecheck.Stmt(ir.NewAssignStmt(pos, project(n.X), project(n.Y))))
-			}
-		case *ir.AssignListStmt:
-			// Snapshot the whole right side before changing any
-			// field. Commit repeated destinations from left to right.
-			values := make([]*ir.Name, len(n.Rhs))
-			for i, v := range n.Rhs {
-				values[i] = snapshot(v)
-			}
-			for i, x := range n.Lhs {
-				if n.Def {
-					locals[x.(*ir.Name)] = values[i]
-				} else {
-					body.Append(typecheck.Stmt(ir.NewAssignStmt(pos, project(x), values[i])))
-				}
-			}
-		case *ir.ReturnStmt:
-			// A discarded call still executes every preceding store.
-			// Evaluate its results too, including package sentinels.
-			if len(n.Results) == 0 {
-				continue
-			}
-			replace := func(values ir.Nodes) {
-				for i, v := range n.Results {
-					values[len(values)-len(n.Results)+i] = project(v)
-				}
-			}
-			switch dst := stmt.(type) {
+	var emit func(ir.Nodes) ir.Nodes
+	emit = func(list ir.Nodes) ir.Nodes {
+		var body ir.Nodes
+		snapshot := func(src ir.Node) *ir.Name {
+			as := ir.NewAssignStmt(pos, nil, project(src))
+			slot := bindOwnerSlot(fn, as, src.Type())
+			body.Append(typecheck.Stmt(as))
+			return slot
+		}
+		for _, op := range list {
+			switch n := op.(type) {
+			case *ir.BlockStmt:
+				body.Append(typecheck.Stmt(ir.NewBlockStmt(pos, emit(n.List))))
+			case *ir.IfStmt:
+				body.Append(typecheck.Stmt(ir.NewIfStmt(pos, project(n.Cond), emit(n.Body), emit(n.Else))))
+			case *ir.AssignOpStmt:
+				body.Append(typecheck.Stmt(ir.NewAssignOpStmt(pos, n.AsOp, project(n.X), project(n.Y))))
 			case *ir.AssignStmt:
-				dst.Y = project(n.Results[0])
-				body.Append(dst)
+				if n.Def {
+					locals[n.X.(*ir.Name)] = snapshot(n.Y)
+				} else {
+					body.Append(typecheck.Stmt(ir.NewAssignStmt(pos, project(n.X), project(n.Y))))
+				}
 			case *ir.AssignListStmt:
-				replace(dst.Rhs)
-				body.Append(splitDecls(dst)...)
+				// Snapshot the whole right side before changing any
+				// field. Commit repeated destinations from left to right.
+				values := make([]*ir.Name, len(n.Rhs))
+				for i, v := range n.Rhs {
+					values[i] = snapshot(v)
+				}
+				for i, x := range n.Lhs {
+					if n.Def {
+						locals[x.(*ir.Name)] = values[i]
+					} else {
+						body.Append(typecheck.Stmt(ir.NewAssignStmt(pos, project(x), values[i])))
+					}
+				}
 			case *ir.ReturnStmt:
-				replace(dst.Results)
-				body.Append(dst)
-			case *ir.CallExpr:
-				for _, v := range n.Results {
-					body.Append(typecheck.Stmt(ir.NewAssignStmt(pos, ir.BlankNode, project(v))))
+				// A discarded call still executes every preceding store.
+				// Evaluate its results too, including package sentinels.
+				if len(n.Results) == 0 {
+					continue
+				}
+				replace := func(values ir.Nodes) {
+					for i, v := range n.Results {
+						values[len(values)-len(n.Results)+i] = project(v)
+					}
+				}
+				switch dst := stmt.(type) {
+				case *ir.AssignStmt:
+					dst.Y = project(n.Results[0])
+					body.Append(dst)
+				case *ir.AssignListStmt:
+					replace(dst.Rhs)
+					body.Append(splitDecls(dst)...)
+				case *ir.ReturnStmt:
+					replace(dst.Results)
+					body.Append(dst)
+				case *ir.CallExpr:
+					for _, v := range n.Results {
+						body.Append(typecheck.Stmt(ir.NewAssignStmt(pos, ir.BlankNode, project(v))))
+					}
 				}
 			}
 		}
+		return body
 	}
-	return body
+	return append(inputs, emit(target.Body)...)
 }
 
 // An implicit &x used only by the expanded calls no longer takes the

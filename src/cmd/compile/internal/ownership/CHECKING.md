@@ -2537,6 +2537,23 @@ resulting body again. The importer repeats this process on its
 private copies. Recursive calls cannot justify expansion. A size
 budget bounds duplication when methods share callees.
 
+The [body check](recordcheck.go) also handles nested conditional
+updates with one common exit. Conditions can compare the receiver's
+fields, parameters and local snapshots, including tests against nil
+or a package error. A call in an if initializer runs once, before
+either branch. Each branch has its own local declarations. The
+caller must test the error again if an update can invalidate a guard.
+For example, this method keeps the first failure across several calls.
+
+```go
+func (p *Progress) Update(n int, err error) {
+	p.Total += n
+	if p.Err == nil {
+		p.Err = err
+	}
+}
+```
+
 The [method directory](methodsummary.go) records the arity of a field
 transfer including its receiver. A consumer rechecks the imported body
 before splitting the record into local fields. A method value, deferred
