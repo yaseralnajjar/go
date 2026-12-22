@@ -243,6 +243,10 @@ func TestWorkerCounterGuards(t *testing.T) {
 	write(t, dir, "leaf/leaf.go", `package leaf
 func Count(n uint8) int {
  k:=0
+ s:=make([]byte,7)
+ for i:=0;i<len(s);i+=2{if len(s)>6{s=s[:6]};k++}
+ for i:=13;i>=len(s);i-=3{k++}
+ for i:=0;i<2*min(cap(s),5);i+=3{k++}
  for i:=uint8(0); ;i+=2 {
   if i%4==0 {
    if i>250 {break}
@@ -268,7 +272,7 @@ func Count(n uint8) int {
 import "example.org/check/leaf"
 func work(c chan int,n uint8){c<-leaf.Count(n)}
 func main(){c:=make(chan int);go work(c,19);println(<-c)}`)
-	const want = "199\n"
+	const want = "209\n"
 	compareOutputs(t, dir, want)
 	checkLoopPoll(t, dir, false)
 	if out, err := build(t, dir, "-ownership", "-gcflags=all=-N -l"); err != nil {
@@ -299,6 +303,9 @@ func TestWorkerCounterPoll(t *testing.T) {
 		{"write", "for i:=0;i<10;i++{i=0}"},
 		{"continue", "for i:=0;i<10;i++{i--;continue}"},
 		{"parallel write", "for i:=0;i<10;i++{i,_=0,i}"},
+		{"length overflow", "s:=make([]byte,4);for i:=1;i<len(s);i+=1<<63-1{}"},
+		{"unchecked product", "s:=make([]byte,4);for i:=0;i<len(s)*(1<<40);i+=2{}"},
+		{"negative floor", "for i:=-2;i>=min(-2,int(n));i-=1<<63-1{}"},
 		{"changing limit", "for i:=uint8(0);i<n;i+=2{}"},
 		{"range write", "for i:=0;i<10;i++{for i=range 2{}}"},
 		{"scan reset", "s:=make([]int,4);for i:=int(n);i<len(s);i++{if i>0{i=0}}"},

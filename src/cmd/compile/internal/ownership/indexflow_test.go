@@ -102,3 +102,49 @@ func main(){if run(-1)&&run(1){println("ok")}}`)
 		})
 	}
 }
+
+// No call returns a count here. Each reaching value has to fit the
+// header at the access, including when the branches give different sizes.
+func TestLocalCountFlow(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func check(short bool) {
+	p:=[]byte{1,2,3,4}
+	n:=4
+	if short {n=2; p[1]=7}
+	k:=n
+	n=0
+	println(len(p[1:k:k]),len(p[k:]),p[k-1],n)
+	i:=1
+	if !short {i=3}
+	println(p[i],len(p[1:i+1]))
+}
+func main(){check(true); check(false)}`)
+	checkProfiles(t, dir, "1 2 7 0\n7 1\n3 0 4 0\n4 3\n")
+}
+
+// The fault is observable. Proving the access safe on just the first
+// path would change the result of recover on the second path.
+func TestLocalCountFault(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"short header", "p:=[]byte{1,2};if bad{p=p[:1]};n:=0;if bad{n=1};return int(p[n])"},
+		{"negative", "p:=[]byte{1};n:=1;if bad{n=-1};return len(p[n:])+1"},
+		{"past end", "p:=[]byte{1,2};n:=0;if bad{n=2};return int(p[n])"},
+		{"low", "p:=[]byte{1,2};n:=2;if bad{n=0};return len(p[1:n:n])"},
+		{"narrow sum", "p:=make([]byte,256);n:=uint8(1);if bad{n=255};return len(p[1:n+1])"},
+		{"backedge", "p:=[]byte{1,2};n:=1;for range 2{k:=len(p[:n]);if bad{n=3};if k!=1{return 0}};return 1"},
+		{"alias", "p:=[]byte{1};n:=1;if bad{inc(&n)};return len(p[:n])"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+func inc(p *int){*p++}
+func run(bad bool)(r int){
+	defer func(){if recover()!=nil{r=-1}}()
+	`+tc.body+`
+}
+func main(){println(run(false),run(true))}`)
+			checkProfiles(t, dir, "1 -1\n")
+		})
+	}
+}

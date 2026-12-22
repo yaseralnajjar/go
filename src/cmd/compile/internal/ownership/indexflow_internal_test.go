@@ -360,3 +360,93 @@ func FuzzRangeIndexFlow(f *testing.F) {
 		}
 	})
 }
+
+// Compare local count proofs with every reachable (index, length)
+// pair. The loop can exit immediately, take either arm any number of
+// times or replace the header without changing the saved count.
+func TestLocalCountStates(t *testing.T) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	pkg := types.NewPkg("ownership.countflow", "countflow")
+	word := types.Types[types.TINT]
+	slice := types.NewSlice(word)
+	signature := types.NewSignature(nil, nil, nil)
+	check := func(start, length int64, left, right int) {
+		fn := ir.NewFunc(pos, pos, pkg.Lookup("f"), signature)
+		local := func(name string, typ *types.Type) *ir.Name {
+			v := ir.NewNameAt(pos, pkg.Lookup(name), typ)
+			v.Class, v.Curfn = ir.PAUTO, fn
+			return v
+		}
+		i, buf := local("i", word), local("buf", slice)
+		flag := local("flag", types.Types[types.TBOOL])
+		literal := func(n int64) *ir.CompLitExpr {
+			v := ir.NewCompLitExpr(pos, ir.OSLICELIT, slice, nil)
+			v.Len = n
+			return v
+		}
+		arm := func(k int) ir.Nodes {
+			switch k {
+			case 0, 1, 2, 3, 4:
+				return ir.Nodes{ir.NewAssignStmt(pos, i, indexInt(int64(k)-1))}
+			case 5, 6, 7:
+				return ir.Nodes{ir.NewAssignStmt(pos, buf, literal(int64(k)-5))}
+			default:
+				n := ir.NewUnaryExpr(pos, ir.OLEN, buf)
+				n.SetType(word)
+				return ir.Nodes{ir.NewAssignStmt(pos, i, n)}
+			}
+		}
+		type state struct{ i, n int64 }
+		first := state{start, length}
+		at := ir.NewIndexExpr(pos, buf, i)
+		at.SetType(word)
+		window := ir.NewSliceExpr(pos, ir.OSLICE, buf, nil, i, nil)
+		window.SetType(slice)
+		choose := ir.NewIfStmt(pos, flag, arm(left), arm(right))
+		fn.Body = ir.Nodes{
+			ir.NewAssignStmt(pos, buf, literal(first.n)),
+			ir.NewAssignStmt(pos, i, indexInt(first.i)),
+			ir.NewForStmt(pos, nil, flag, nil, ir.Nodes{choose}, false),
+			ir.NewAssignStmt(pos, local("x", word), at),
+			ir.NewAssignStmt(pos, local("s", slice), window),
+		}
+		c := countProofs{windows: make(lengthWindows)}
+		c.recordUses([]*ir.Func{fn})
+		if window.Bounded() != (c.windows[window] == buf) {
+			t.Fatal("window proof lost its header")
+		}
+		seen := map[state]bool{first: true}
+		queue := []state{first}
+		for j := 0; j < len(queue); j++ {
+			v := queue[j]
+			if at.Bounded() && (v.i < 0 || v.i >= v.n) || window.Bounded() && (v.i < 0 || v.i > v.n) {
+				t.Fatalf("reachable %v: index bounded %t, window bounded %t", v, at.Bounded(), window.Bounded())
+			}
+			for _, k := range []int{left, right} {
+				next := v
+				switch {
+				case k < 5:
+					next.i = int64(k) - 1
+				case k < 8:
+					next.n = int64(k) - 5
+				default:
+					next.i = v.n
+				}
+				if !seen[next] {
+					seen[next] = true
+					queue = append(queue, next)
+				}
+			}
+		}
+	}
+	for i := int64(-1); i <= 3; i++ {
+		for n := range int64(3) {
+			for left := range 9 {
+				for right := 0; right <= left; right++ {
+					check(i, n, left, right)
+				}
+			}
+		}
+	}
+}

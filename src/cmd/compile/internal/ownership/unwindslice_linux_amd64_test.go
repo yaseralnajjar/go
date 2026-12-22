@@ -294,3 +294,96 @@ func one(x N)(r N){
 func main(){println(pair(20),pair(-1),one(42),one(-1))}`)
 	checkProfiles(t, dir, "41 11 42 2\n")
 }
+
+// A worker processes complete records, a partial result with an error
+// and an odd final byte. The loop must terminate in all three cases,
+// but the final read must still unwind on a truncated pair.
+func TestWorkerDecode(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "codec/decode.go", `package codec
+
+import "errors"
+
+// Decode expands (count, value) pairs and returns the input offsets
+// of the expanded bytes. A zero count terminates a partial record.
+func Decode[T ~byte](src []T) ([]T, int, []int, error) {
+	var decoded []T
+	var offsets []int
+	for i := 0; i < len(src); i += 2 {
+		n := int(src[i])
+		if n == 0 {
+			return decoded, i, offsets, errors.New("zero count")
+		}
+		v := src[i+1]
+		for range n {
+			decoded = append(decoded, v)
+			offsets = append(offsets, i)
+		}
+	}
+	return decoded, len(src), offsets, nil
+}`)
+	write(t, dir, "main.go", `package main
+
+import "example.org/check/codec"
+
+type octet byte
+
+func process(src []octet) (result int) {
+	defer func() {
+		if recover() != nil {
+			result = -1
+		}
+	}()
+	out, n, index, e := codec.Decode(src)
+	if len(out) != len(index) {
+		return -2
+	}
+	total := 0
+	for i, v := range out {
+		total += int(v) + index[i]
+	}
+	if e != nil {
+		if e.Error() != "zero count" {
+			return -3
+		}
+		return 1000 + total + n
+	}
+	return total + n
+}
+
+const count = 1 << 6
+
+func work(k int, out chan<- int) {
+	total := 0
+	for i := range count {
+		v := octet((i + k) & 31)
+		src := []octet{3, v, 2, 7, 1, 6}
+		n := 6
+		want := 3*int(v) + 34
+		if i%8 == 0 {
+			n = 5
+			want = -1
+		} else if i%5 == 0 {
+			src[2] = 0
+			want = 1002 + 3*int(v)
+		}
+		x := process(src[:n])
+		if x == want {
+			total++
+		}
+	}
+	out <- total
+}
+func main() {
+	out := make(chan int, 4)
+	for k := range 4 {
+		go work(k, out)
+	}
+	n := 0
+	for range 4 {
+		n += <-out
+	}
+	println(n)
+}`)
+	checkProfiles(t, dir, "256\n")
+}

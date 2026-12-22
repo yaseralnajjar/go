@@ -59,10 +59,17 @@ func countedLoop(fn *ir.Func, loop *ir.ForStmt) bool {
 		if cmp == ir.OXXX {
 			return false
 		}
-		// A changing limit supplies only the range of its type.
+		// The operand can change on every trip. Use the extreme of
+		// its range in the direction of travel, never its initial value.
 		var limit constant.Value
 		if ir.IsConst(operand, constant.Int) {
 			limit = operand.Val()
+		} else if hi := countLimit(operand); hi >= 0 {
+			if op == ir.OSUB {
+				limit = constant.MakeInt64(0)
+			} else {
+				limit = constant.MakeInt64(hi)
+			}
 		}
 		return counterProgress(uint(i.Type().Size()*8), i.Type().IsSigned(), cmp, op, limit, step.Val())
 	}

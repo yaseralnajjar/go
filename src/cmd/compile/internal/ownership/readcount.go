@@ -91,28 +91,8 @@ type countUse struct {
 
 func (c countProofs) recordUses(funcs []*ir.Func) {
 	for _, fn := range funcs {
-		if !ir.Any(fn, func(n ir.Node) bool {
-			switch as := n.(type) {
-			case *ir.BinaryExpr:
-				x, header, _ := lengthComparison(as)
-				return x != nil && header != nil
-			case *ir.AssignListStmt:
-				if as.Op() == ir.OAS2 {
-					return tupleCount(as.Rhs).arg != nil || lengthTuple(fn, as.Rhs) != nil
-				}
-			case *ir.AssignStmt:
-				if as.Y != nil && (as.Y.Op() == ir.OLEN || as.Y.Op() == ir.OCOPY) {
-					return true
-				}
-				if call, ok := as.Y.(*ir.CallExpr); ok {
-					buf, _ := lengthArgument(call, typecheck.Target, 0)
-					return buf != nil
-				}
-			}
-			return false
-		}) {
-			continue
-		}
+		// A local count can be established entirely by assignments
+		// and guards. Start from uses even when no call returns a count.
 		sites := &countSites{countProofs: c, points: make(map[ir.Node]*flowPoint)}
 		ir.Visit(fn, func(n ir.Node) {
 			if x, goal := countOperand(n); x != nil && (x.Class == ir.PAUTO || x.Class == ir.PPARAM && goal.header != nil) {
@@ -174,6 +154,11 @@ func countOperand(n ir.Node) (x *ir.Name, goal valueGoal) {
 			}
 		}
 		if add, ok := end.(*ir.BinaryExpr); ok && add.Op() == ir.OADD && len(add.Init()) == 0 && integerLiteral(add.Y, 1) {
+			// x < len(buf) leaves room for x+1 in an int. For a
+			// narrower type the sum could wrap below the low endpoint.
+			if add.Type().Size() < types.Types[types.TINT].Size() {
+				return
+			}
 			end = add.X
 			goal.strict = true
 		}
@@ -468,6 +453,8 @@ func sizeSource(n ir.Node, x *ir.Name, minimum int64) (*ir.Name, bool) {
 	}
 	if x.Type().IsSlice() {
 		switch a := v.(type) {
+		case *ir.CompLitExpr:
+			return nil, a.Op() == ir.OSLICELIT && a.Len >= minimum
 		case *ir.SliceExpr:
 			src, ok := a.X.(*ir.Name)
 			if ok && a.Op() == ir.OSLICE && a.Low == nil && a.Max == nil && sliceCapacity(a.High, src) {
