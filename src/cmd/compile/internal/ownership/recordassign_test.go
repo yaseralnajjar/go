@@ -128,7 +128,10 @@ func main(){
 		{"repeat retains longer cycle", "p.left,q.left,p.left=r,p,q"},
 		{"repeat with pending loan", "defer add(q.data);p.left,p.left=q,r;add(q.data)"},
 		{"unknown receiver", "var x *node;x.left,p=q,r"},
-		{"inline overlap", "v:=node{data:cell(1)};w:=node{data:cell(2)};v,v.left=w,q"},
+		{"inline stale source", "v:=node{data:cell(1)};w:=node{data:cell(2)};v,v.left=w,q;add(q.data)"},
+		{"inline duplicate", "v:=node{data:cell(1)};w:=node{data:cell(2),left:q};v,v.left=w,w.left;add(w.data)"},
+		{"inline moved child", "v:=node{data:cell(1),left:q};w:=node{data:cell(2)};w,r=v,v.left;add(w.left.data)"},
+		{"inline stale destination", "v:=node{data:cell(1)};w:=node{data:cell(2)};w,v.left=v,q;add(w.left.data)"},
 		{"addressed copy", "v:=node{data:cell(1)};w:=node{data:cell(2)};n:=&v.value;v,q=w,r;add(n)"},
 		{"registered borrow", "defer add(p.left.data);p,p.left=q,r;add(r.data)"},
 	} {
@@ -210,4 +213,75 @@ func TestRecordInitializerMoveReject(t *testing.T) {
 			rejectProfiles(t, dir)
 		})
 	}
+}
+
+func TestInlineTransfers(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"install then project", `v:=node{data:cell(1)}
+w:=node{data:cell(2),left:&node{data:cell(3)}}
+q:=&node{data:cell(4)}
+v,v.left=w,q
+if *v.data==2&&*v.left.data==4{println("pass")}`},
+		{"project then install", `v:=node{data:cell(1)}
+w:=node{data:cell(2),left:&node{data:cell(3)}}
+q:=&node{data:cell(4)}
+v.left,v=q,w
+if *v.data==2&&*v.left.data==3{println("pass")}`},
+		{"extract", `v:=node{data:cell(1),left:&node{data:cell(2)}}
+w:=node{data:cell(3)}
+q:=new(node)
+w,q=v,v.left
+if *w.data==1&&*q.data==2{println("pass")}`},
+		{"restore", `v:=node{data:cell(1),left:&node{data:cell(2)}}
+w:=node{data:cell(3)}
+q:=new(node)
+w,q,w.left=v,v.left,&node{data:cell(4)}
+if *w.data==1&&*q.data==2&&*w.left.data==4{println("pass")}`},
+		{"nested zero", `v:=batch{extra:cell(1)}
+w:=batch{extra:cell(2)}
+q:=&node{data:cell(4)}
+v,v.row[1].left=w,q
+if *v.extra==2&&*v.row[1].left.data==4&&v.row[1].value==0{println("pass")}`},
+		{"snapshot through pointer", `v:=node{left:&node{data:cell(1)}}
+w:=node{left:&node{right:&node{data:cell(2)}}}
+p:=new(node)
+q:=&node{data:cell(3)}
+p,v,v.left.right=v.left,w,q
+if *v.left.right.data==2&&*p.right.data==3{println("pass")}`},
+		{"refill array", `a:=[3]node{{data:cell(1)},{data:cell(2)},{data:cell(3)}}
+v:=a[0]
+a[0],a[1]=a[1],a[2]
+if *v.data==1&&*a[0].data==2&&*a[1].data==3{println("pass")}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", valueTree+"func main(){"+tc.body+"}")
+			checkProfiles(t, dir, "pass\n")
+		})
+	}
+}
+
+// The generic body is instantiated by the importer. A pointer destination
+// captures the original row even when the inline array is replaced before
+// the store. A borrowed leaf of that row must keep its original identity.
+func TestGenericInlineTransfers(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "tree/tree.go", `package tree
+type node[T ~int | ~uint8] struct {value *T;next *node[T]}
+type batch[T ~int | ~uint8] struct{row [2]node[T]}
+func Shift[T ~int | ~uint8](x T)bool{
+ a:=batch[T]{row:[2]node[T]{1:{next:&node[T]{value:new(x)}}}}
+ b:=batch[T]{row:[2]node[T]{1:{next:&node[T]{value:new(x+1)}}}}
+ p:=new(node[T])
+ q:=&node[T]{value:new(x+2)}
+ saved:=a.row[1].next.value
+ p,a,a.row[1].next.next=a.row[1].next,b,q
+ *saved+=3
+ return *p.value==x+3 && *p.next.value==x+2 && *a.row[1].next.value==x+1
+}`)
+	write(t, dir, "main.go", `package main
+import "example.org/check/tree"
+type byteKey uint8
+func main(){if tree.Shift(42)&&tree.Shift(byteKey(254)){println("ok")}}`)
+	checkProfiles(t, dir, "ok\n")
 }

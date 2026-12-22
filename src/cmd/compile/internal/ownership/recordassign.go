@@ -9,11 +9,6 @@ import (
 	"cmd/compile/internal/types"
 )
 
-type recordTransfer struct {
-	from, to recordPlace
-	value    *localRecord
-}
-
 func parallelRecordStore(as *ir.AssignListStmt) bool {
 	return as.Op() == ir.OAS2 && !as.Def && len(as.Init()) == 0 && len(as.Lhs) > 1 && len(as.Lhs) == len(as.Rhs)
 }
@@ -23,7 +18,8 @@ func parallelRecordStore(as *ir.AssignListStmt) bool {
 // group of roots in the same block.
 func (records localRecords) destination(x ir.Node) bool {
 	p := records.place(x)
-	return p.parent != nil || records[p.root] != nil
+	_, known := records[p.root]
+	return p.parent != nil || known
 }
 
 // stageRecords evaluates literals in order, each in a separate tree.
@@ -43,93 +39,122 @@ func stageRecords(fn *ir.Func, as *ir.AssignListStmt, init func(*localRecord, ir
 	return fresh
 }
 
-// assignRecords handles a parallel assignment between direct record
-// paths. Evaluate every destination against the original forest. In
-// p, p.left = q, r the second store must still target the old p.
-//
-// Apart from the staged literals, operands are direct paths with no
-// side effects. Resolve paths and check the final parent links before
-// detaching any owners.
-// Retire displaced subtrees only after all stores have committed.
+// recordStores keeps the original forest readable until the last
+// store has been checked. A pending nil means a moved path. An absent
+// entry still refers to the original value, including an implicit zero.
+type recordStores struct {
+	original localRecords
+	pending  map[recordPlace]*localRecord
+}
+
+func (s recordStores) get(p recordPlace) *localRecord {
+	if r, ok := s.pending[p]; ok {
+		return r
+	}
+	return s.original.get(p)
+}
+
+// In x, x.f = y, z an inline field belongs to the location x and
+// receives z after y has been stored there. A pointer dereference
+// instead captures the original pointee before either store. This
+// distinction applies at every level of a nested field or array path.
+func (s recordStores) target(x ir.Node) recordPlace {
+	if len(x.Init()) != 0 {
+		return recordPlace{}
+	}
+	if name, ok := x.(*ir.Name); ok {
+		if _, known := s.original[name]; known {
+			return recordPlace{root: name}
+		}
+		return recordPlace{}
+	}
+	base, key := recordStep(x)
+	if base == nil {
+		return recordPlace{}
+	}
+	if base.Type().IsPtr() || base.Op() == ir.ODEREF {
+		return recordPlace{parent: s.original.receiver(base), key: key}
+	}
+	if !recordType(base.Type()) {
+		return recordPlace{}
+	}
+	p := s.target(base)
+	if p == (recordPlace{}) {
+		return p
+	}
+	parent, changed := s.pending[p]
+	if !changed {
+		parent = s.original.get(p)
+		if parent == nil && p.parent != nil {
+			// An omitted inline aggregate is born with its enclosing
+			// value. A previously moved child must not be recreated.
+			if _, known := p.parent.children[p.key]; !known {
+				parent = newRecord(p.parent, p.parent.birth)
+				s.pending[p] = parent
+			}
+		}
+	}
+	if parent == nil {
+		return recordPlace{}
+	}
+	return recordPlace{parent: parent, key: key}
+}
+
+// Snapshot every source, then detach them together. Extracting a child
+// alongside its parent leaves a hole in the parent. No live leaf is
+// copied and the hole cannot be read until a later store fills it.
 func (records localRecords) assignRecords(as *ir.AssignListStmt, fresh map[int]*localRecord) ([]*localRecord, bool) {
-	moves := make([]recordTransfer, len(as.Lhs))
-	last := make(map[recordPlace]*localRecord)
-	sources := make(map[*localRecord]bool)
-	inline := make(map[*localRecord]bool)
+	stores := recordStores{records, make(map[recordPlace]*localRecord)}
+	values := make([]*localRecord, len(as.Lhs))
 	parents := make(map[*localRecord]*localRecord)
 	for i, x := range as.Lhs {
 		y := as.Rhs[i]
 		if x.Type() == nil || !types.Identical(x.Type(), y.Type()) {
 			return nil, false
 		}
-		var from recordPlace
 		value := fresh[i]
 		if value == nil {
-			from, value = records.source(y)
-		}
-		if value == nil || sources[value] {
-			return nil, false
-		}
-		to, old := records.source(x)
-		// A missing pointer field can receive its first owner. A
-		// missing root may instead be an unrelated local or global.
-		if old == nil && (to.parent == nil || !x.Type().IsPtr()) {
-			return nil, false
-		}
-		if !x.Type().IsPtr() {
-			if old.addressed() || value.addressed() {
+			from, src := records.source(y)
+			if src == nil {
 				return nil, false
 			}
-			inline[old], inline[value] = true, true
+			value = src
+			stores.pending[from] = nil
 		}
-		if old != nil {
-			parents[old] = nil
+		if _, duplicate := parents[value]; duplicate || !x.Type().IsPtr() && value.addressed() {
+			return nil, false
 		}
-		sources[value] = true
-		last[to] = value
-		moves[i] = recordTransfer{from, to, value}
+		parents[value] = nil
+		values[i] = value
 	}
-	for _, m := range moves {
-		// An inline value assignment changes the contents of a
-		// location. A saved pointer instead retains the old object.
-		// Extracting a child and moving its parent pointer is safe:
-		// detaching the sources leaves a hole in the moved tree.
-		// A subsequent read of that path requires a new store.
-		for a := m.from.parent; a != nil; a = a.parent {
-			if inline[a] {
+
+	// Each intermediate store can displace a previous store. Keep
+	// those subtrees alive through the whole assignment, since a later
+	// destination may have captured a pointer into one of them.
+	var displaced []*localRecord
+	for i, x := range as.Lhs {
+		to := stores.target(x)
+		if to.parent == nil && to.root == nil {
+			return nil, false
+		}
+		if old := stores.get(to); old != nil {
+			if !x.Type().IsPtr() && old.addressed() {
 				return nil, false
 			}
+			parents[old] = nil
+			displaced = append(displaced, old)
 		}
-		for a := m.to.parent; a != nil; a = a.parent {
-			if inline[a] {
-				return nil, false
-			}
-		}
-		// Only the last store at a place survives. Each intermediate
-		// value becomes a detached root when the next store displaces
-		// it. No operation can observe the intermediate links.
-		if last[m.to] == m.value {
-			parents[m.value] = m.to.parent
-		} else {
-			parents[m.value] = nil
-		}
+		stores.pending[to] = values[i]
+		parents[values[i]] = to.parent
 	}
 	if !acyclicRecords(parents) {
 		return nil, false
 	}
-
-	for _, m := range moves {
-		if m.from != (recordPlace{}) {
-			records.put(m.from, nil)
-		}
+	for p, v := range stores.pending {
+		records.put(p, v)
 	}
-	var displaced []*localRecord
-	for _, m := range moves {
-		if old := records.get(m.to); old != nil {
-			old.parent = nil
-			displaced = append(displaced, old)
-		}
-		records.put(m.to, m.value)
+	for _, old := range displaced {
+		old.parent = nil
 	}
 	return displaced, true
 }

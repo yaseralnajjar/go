@@ -28,6 +28,7 @@ func FuzzRecordPermutation(f *testing.F) {
 	for _, b := range [][]byte{{1, 16}, {1, 0}, {1, 2, 3}, {1, 18, 32}, {0, 16}, {1, 18, 35, 52, 69, 86, 103, 112}} {
 		f.Add(b, uint8(0), uint8(0))
 		f.Add(b, uint8(1), uint8(2))
+		f.Add(b, uint8(1), uint8(0))
 	}
 	f.Fuzz(func(t *testing.T, data []byte, moved, addressed uint8) {
 		if len(data) < 2 || len(data) > 8 {
@@ -67,7 +68,9 @@ func FuzzRecordPermutation(f *testing.F) {
 			right |= 1 << j
 			want[i] = paths[j]
 		}
-		valid = valid && (left|right)&(moved|addressed) == 0
+		// A store can refill a hole. Only a read needs a live source.
+		// An existing address prevents relocating either inline value.
+		valid = valid && right&moved == 0 && (left|right)&addressed&^moved == 0
 		if valid {
 			for i := range want {
 				if (right&^left)&(1<<i) != 0 {
@@ -250,4 +253,97 @@ func FuzzRecordForest(f *testing.F) {
 			}
 		}
 	})
+}
+
+// Enumerate all three-store assignments on three inline rows and
+// their pointer fields. The oracle indexes values by their initial
+// position and updates direct slots. It never walks compiler paths.
+func TestInlineStoreOrder(t *testing.T) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	pkg := types.NewPkg("ownership.inlineorder", "inlineorder")
+	payload := types.NewArray(types.NewPtr(types.Types[types.TINT]), 2)
+	field := types.NewField(pos, pkg.Lookup("Child"), types.NewPtr(payload))
+	row := types.NewStruct([]*types.Field{field})
+	types.CalcSize(payload)
+	types.CalcSize(row)
+	key := recordKey{field: field}
+	const rows = 3
+	var slots [2 * rows]ir.Node
+	for i := range rows {
+		x := ir.NewNameAt(pos, pkg.Lookup("r"), row)
+		y := ir.NewSelectorExpr(pos, ir.ODOT, x, field.Sym)
+		y.Selection = field
+		y.SetType(field.Type)
+		slots[i], slots[i+rows] = x, y
+	}
+	// A digit selects one source, one destination and one of
+	// the two types. Both sides of each store have that type.
+	const choices = 2 * rows * rows
+	for code := range choices * choices * choices {
+		var src, dst [3]int
+		var lhs, rhs [3]ir.Node
+		var taken [2 * rows]bool
+		var values [2 * rows]*localRecord
+		records := make(localRecords)
+		for i := range rows {
+			v := newRecord(nil, nil)
+			child := newRecord(v, nil)
+			v.children[key] = child
+			values[i], values[i+rows] = v, child
+			records[slots[i].(*ir.Name)] = v
+		}
+		state := values
+		valid := true
+		digits := code
+		for i := range src {
+			op := digits % choices
+			digits /= choices
+			kind := op / (rows * rows) * rows
+			src[i], dst[i] = kind+op%rows, kind+op/rows%rows
+			lhs[i], rhs[i] = slots[dst[i]], slots[src[i]]
+			if taken[src[i]] {
+				valid = false
+			}
+			taken[src[i]] = true
+			state[src[i]] = nil
+		}
+		var retired []*localRecord
+		for i, j := range dst {
+			if j >= rows {
+				// Select the field of the row currently installed.
+				index := slices.Index(values[:rows], state[j-rows])
+				if index < 0 {
+					valid = false
+					break
+				}
+				j = rows + index
+			}
+			if state[j] != nil {
+				retired = append(retired, state[j])
+			}
+			state[j] = values[src[i]]
+		}
+		if !valid {
+			state = values
+			retired = nil
+		}
+		as := ir.NewAssignListStmt(pos, ir.OAS2, lhs[:], rhs[:])
+		got, ok := records.assignRecords(as, nil)
+		if ok != valid || !slices.Equal(got, retired) {
+			t.Fatalf("%v <- %v: valid %v, want %v, retired %v, want %v", dst, src, ok, valid, got, retired)
+		}
+		for i := range rows {
+			root := records[slots[i].(*ir.Name)]
+			child := values[i].children[key]
+			if root != state[i] || child != state[i+rows] || root != nil && root.parent != nil || child != nil && child.parent != values[i] {
+				t.Fatalf("%v <- %v: incorrect root or child at %d", dst, src, i)
+			}
+		}
+		for _, v := range got {
+			if v.parent != nil {
+				t.Fatalf("%v <- %v: displaced value still attached", dst, src)
+			}
+		}
+	}
 }

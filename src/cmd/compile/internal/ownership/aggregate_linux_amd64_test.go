@@ -272,3 +272,37 @@ func main(){defer func(){if recover()!=nil{println("pass")}}();work()}`)
 		})
 	}
 }
+
+// A later store can displace a child acquired by an earlier operand.
+// Both staged trees are still separate when the second operand fails.
+func TestInlineTransferCleanup(t *testing.T) {
+	for _, tc := range []struct{ name, body, events string }{
+		{"replace child", `v,v.left=node{data:checked(2),left:&node{data:checked(3)}},&node{data:checked(4)}
+ if v.data[0]==2 && v.left.data[0]==4{println("pass")}`, "1 2 3 4 -1 -3 write -4 -2"},
+		{"replace parent", `v.left,v=&node{data:checked(2)},node{data:checked(3),left:&node{data:checked(4)}}
+ if v.data[0]==3 && v.left.data[0]==4{println("pass")}`, "1 2 3 4 -2 -1 write -4 -3"},
+		{"partial initialization", `v,v.left=node{data:checked(2),left:&node{data:checked(9)}},&node{data:checked(4)}`, "1 2 3 -3 -2 -1 write"},
+		{"last operand", `v,v.left=node{data:checked(2),left:&node{data:checked(3)}},&node{data:checked(9)}`, "1 2 3 4 -4 -3 -2 -1 write"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "leaf/leaf.go", relayLibrary)
+			write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+type node struct{data *leaf.Page;left *node}
+func checked(n int)*leaf.Page{
+ p:=leaf.New(n)
+ if p[0]==9{panic(1)}
+ return p
+}
+func work(){
+ v:=node{data:leaf.New(1)}
+ _=v.data[0]
+ `+tc.body+`
+}
+func main(){defer func(){if recover()!=nil{println("pass")}}();work()}`)
+			checkProfiles(t, dir, "pass\n")
+			checkUnwindTrace(t, dir, tc.events)
+		})
+	}
+}
