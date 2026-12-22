@@ -12,13 +12,11 @@ import (
 	"cmd/compile/internal/types"
 )
 
-// countedLoop proves that every reachable counter update is strictly
-// monotone in a finite integer type. Guards can appear on the loop
-// header, on separate branches, or before a continue. This proves no
-// bounds on accesses within the loop.
-func countedLoop(fn *ir.Func, loop *ir.ForStmt) bool {
+// counterStep recognizes a single positive constant step in either
+// direction. Callers separately check for other writes and overflow.
+func counterStep(fn *ir.Func, loop *ir.ForStmt) (*ir.Name, ir.Op, ir.Node) {
 	if loop.Post == nil || len(loop.Post.Init()) != 0 {
-		return false
+		return nil, ir.OXXX, nil
 	}
 	var dst, step ir.Node
 	var op ir.Op
@@ -28,26 +26,43 @@ func countedLoop(fn *ir.Func, loop *ir.ForStmt) bool {
 	case *ir.AssignStmt:
 		add, ok := post.Y.(*ir.BinaryExpr)
 		if !ok || post.X != add.X || len(add.Init()) != 0 {
-			return false
+			return nil, ir.OXXX, nil
 		}
 		dst, op, step = post.X, add.Op(), add.Y
 	default:
-		return false
+		return nil, ir.OXXX, nil
 	}
 	i, ok := dst.(*ir.Name)
 	if !ok || i.Curfn != fn || i.Class != ir.PAUTO && i.Class != ir.PPARAM ||
 		i.Addrtaken() || i.IsClosureVar() || !i.Type().IsInteger() ||
 		op != ir.OADD && op != ir.OSUB || len(step.Init()) != 0 || !ir.IsConst(step, constant.Int) ||
 		!types.Identical(i.Type(), step.Type()) || constant.Sign(step.Val()) <= 0 {
+		return nil, ir.OXXX, nil
+	}
+	return i, op, step
+}
+
+// countedLoop proves that every reachable counter update is strictly
+// monotone in a finite integer type. Guards can appear on the loop
+// header, on separate branches, or before a continue. This proves no
+// bounds on accesses within the loop.
+func countedLoop(fn *ir.Func, loop *ir.ForStmt) bool {
+	i, op, step := counterStep(fn, loop)
+	if i == nil {
 		return false
 	}
 	if writesIndices(loop.Body, i, nil) || ir.Any(loop.Cond, func(n ir.Node) bool { return n.Op() == ir.OCLOSURE || writesIndex(n, i, nil) }) {
 		return false
 	}
 	proves := func(test *ir.BinaryExpr, yes bool) bool {
-		cmp, limit := counterBound(test, yes, i)
+		cmp, operand := counterBound(test, yes, i)
 		if cmp == ir.OXXX {
 			return false
+		}
+		// A changing limit supplies only the range of its type.
+		var limit constant.Value
+		if ir.IsConst(operand, constant.Int) {
+			limit = operand.Val()
 		}
 		return counterProgress(uint(i.Type().Size()*8), i.Type().IsSigned(), cmp, op, limit, step.Val())
 	}
@@ -105,8 +120,8 @@ func countedLoop(fn *ir.Func, loop *ir.ForStmt) bool {
 }
 
 // Normalize a comparison on either branch to put the counter on
-// the left. A changing limit supplies only the range of its type.
-func counterBound(test *ir.BinaryExpr, yes bool, i *ir.Name) (ir.Op, constant.Value) {
+// the left. Keep the operand for callers that prove it invariant.
+func counterBound(test *ir.BinaryExpr, yes bool, i *ir.Name) (ir.Op, ir.Node) {
 	switch test.Op() {
 	case ir.OLT, ir.OLE, ir.OGT, ir.OGE:
 	default:
@@ -125,19 +140,15 @@ func counterBound(test *ir.BinaryExpr, yes bool, i *ir.Name) (ir.Op, constant.Va
 	if x != i || !types.Identical(i.Type(), y.Type()) {
 		return ir.OXXX, nil
 	}
-	var limit constant.Value
-	if ir.IsConst(y, constant.Int) {
-		limit = y.Val()
-	}
 	switch {
 	case less && strict:
-		return ir.OLT, limit
+		return ir.OLT, y
 	case less:
-		return ir.OLE, limit
+		return ir.OLE, y
 	case strict:
-		return ir.OGT, limit
+		return ir.OGT, y
 	default:
-		return ir.OGE, limit
+		return ir.OGE, y
 	}
 }
 

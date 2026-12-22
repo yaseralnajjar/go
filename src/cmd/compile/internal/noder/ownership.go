@@ -45,7 +45,7 @@ func (pw *pkgWriter) checkOwnershipSyntax(noders []*noder) {
 							}
 						}
 					} else if pw.workerParent(n) {
-						allowChildLaunches(n.Body, allowed)
+						pw.allowChildLaunches(n.Body, allowed)
 					}
 				}
 			case *syntax.CallStmt:
@@ -61,7 +61,7 @@ func (pw *pkgWriter) checkOwnershipSyntax(noders []*noder) {
 // Only descend through the structured statements in the launch plan.
 // The IR pass verifies the trip counts, arguments, target and lifetime
 // of the shared capture. A function literal has its own launch scope.
-func allowChildLaunches(stmt syntax.Stmt, allowed map[*syntax.CallStmt]bool) {
+func (pw *pkgWriter) allowChildLaunches(stmt syntax.Stmt, allowed map[*syntax.CallStmt]bool) {
 	switch n := stmt.(type) {
 	case *syntax.CallStmt:
 		if n.Tok == syntax.Go {
@@ -69,14 +69,14 @@ func allowChildLaunches(stmt syntax.Stmt, allowed map[*syntax.CallStmt]bool) {
 		}
 	case *syntax.BlockStmt:
 		for _, s := range n.List {
-			allowChildLaunches(s, allowed)
+			pw.allowChildLaunches(s, allowed)
 		}
 	case *syntax.IfStmt:
-		allowChildLaunches(n.Then, allowed)
-		allowChildLaunches(n.Else, allowed)
+		pw.allowChildLaunches(n.Then, allowed)
+		pw.allowChildLaunches(n.Else, allowed)
 	case *syntax.ForStmt:
-		if _, ok := n.Init.(*syntax.RangeClause); ok {
-			allowChildLaunches(n.Body, allowed)
+		if pw.launchLoop(n) {
+			pw.allowChildLaunches(n.Body, allowed)
 		}
 	case *syntax.SwitchStmt:
 		if _, ok := n.Tag.(*syntax.TypeSwitchGuard); ok {
@@ -84,7 +84,7 @@ func allowChildLaunches(stmt syntax.Stmt, allowed map[*syntax.CallStmt]bool) {
 		}
 		for _, c := range n.Body {
 			for _, s := range c.Body {
-				allowChildLaunches(s, allowed)
+				pw.allowChildLaunches(s, allowed)
 			}
 		}
 	}
@@ -107,6 +107,33 @@ func (pw *pkgWriter) workerParent(decl *syntax.FuncDecl) bool {
 	return false
 }
 
+// Only let a three-clause launch reach the typed pass when its
+// condition tests the loop variable. A constant false condition could
+// otherwise erase the entire body before we check the launch.
+func (pw *pkgWriter) launchLoop(loop *syntax.ForStmt) bool {
+	if _, ok := loop.Init.(*syntax.RangeClause); ok {
+		return true
+	}
+	init, ok := loop.Init.(*syntax.AssignStmt)
+	if !ok || init.Op != syntax.Def || loop.Cond == nil || loop.Post == nil {
+		return false
+	}
+	key, ok := init.Lhs.(*syntax.Name)
+	if !ok || pw.info.Defs[key] == nil {
+		return false
+	}
+	test, ok := syntax.Unparen(loop.Cond).(*syntax.Operation)
+	if !ok || test.Op != syntax.Lss && test.Op != syntax.Gtr {
+		return false
+	}
+	counter := test.X
+	if test.Op == syntax.Gtr {
+		counter = test.Y
+	}
+	x, ok := syntax.Unparen(counter).(*syntax.Name)
+	return ok && pw.info.Uses[x] == pw.info.Defs[key]
+}
+
 // Inspect one launch range and, optionally, an enclosing group that
 // waits on every iteration. The typed pass still has to match the group,
 // registration count, deferred Done and complete drain.
@@ -115,7 +142,7 @@ func (pw *pkgWriter) workerLaunch(stmt syntax.Stmt, allowJoin bool) syntax.Stmt 
 	if !ok {
 		return stmt
 	}
-	if _, ok := loop.Init.(*syntax.RangeClause); !ok {
+	if !pw.launchLoop(loop) {
 		return nil
 	}
 	body := loop.Body.List

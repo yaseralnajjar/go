@@ -82,6 +82,13 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 	}
 	joinSliceTails(pkg)
 	lowerLauncher(pkg)
+	if base.Ctxt.Pkgpath == "main" {
+		for _, fn := range pkg.Funcs {
+			if concreteBody(fn) {
+				normalizeLaunchLoops(fn)
+			}
+		}
+	}
 	lowerTreeConstructors(pkg)
 	lowerBorrowedFactories(pkg)
 	lowerRecordResets(pkg)

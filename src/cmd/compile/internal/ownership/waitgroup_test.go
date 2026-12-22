@@ -21,6 +21,10 @@ func main() {
 
 func TestWaitGroup(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
+		{"counted captures", `var a [7]int;for i:=0;i<len(a);i++{wg.Go(func(){a[i]=2*i})};wg.Wait();for i:=range a{count.Add(int64(a[i]))}`},
+		{"counted explicit", `wg.Add(7);for i:=0;7>i;i=i+1{go func(x int){defer wg.Done();count.Add(2*int64(x))}(i)};wg.Wait()`},
+		{"counted registrations", `for i:=0;i<7;i+=1{wg.Add(1);go func(){defer wg.Done();count.Add(2*int64(i))}()};wg.Wait()`},
+		{"counted owners", `c:=make(chan *int,7);for i:=0;i<7;i++{wg.Go(func(){p:=new(int);*p=2*i;c<-p})};wg.Wait();close(c);for p:=range c{count.Add(int64(*p))}`},
 		{"scalar result", `var n int; wg.Go(func(){n=42});wg.Wait();count.Store(int64(n))`},
 		{"scalar call", `n:=0;wg.Add(1);go func(){defer wg.Done();n=int(count.Load()+42)}();wg.Wait();count.Store(int64(n))`},
 		{"array result", `var a [7]int;for i:=range 7{wg.Go(func(){a[i]=2*i})};wg.Wait();for i:=range 7{count.Add(int64(a[i]))}`},
@@ -98,6 +102,13 @@ func TestWaitGroupReject(t *testing.T) {
 		{"address", `wg.Go(add);p:=&wg;p.Wait();wg.Wait()`},
 		{"method value", `f:=wg.Wait;wg.Go(add);f();wg.Wait()`},
 		{"mutable", `n:=1;wg.Go(func(){n++});wg.Wait();count.Store(int64(n))`},
+		{"mutated counter", `for i:=0;i<4;i++{wg.Go(func(){i++})};wg.Wait()`},
+		{"nested counter write", `for i:=0;i<4;i++{wg.Go(func(){func(){i++}()})};wg.Wait()`},
+		{"counter address", `for i:=0;i<4;i++{wg.Go(func(){p:=&i;*p++})};wg.Wait()`},
+		{"changing limit", `n:=4;for i:=0;i<n;i++{wg.Go(func(){n--})};wg.Wait()`},
+		{"call limit", `for i:=0;i<int(count.Load());i++{wg.Go(add)};wg.Wait()`},
+		{"inclusive counter", `for i:=uint8(0);i<=255;i++{wg.Go(add)};wg.Wait()`},
+		{"reused counter", `i:=0;for i=0;i<7;i++{wg.Go(func(){count.Add(int64(i))})};wg.Wait()`},
 		{"owner alias", `p:=new(int);wg.Go(func(){*p=42});wg.Wait();count.Store(int64(*p))`},
 		{"nil task", `var f func();wg.Go(f);wg.Wait()`},
 	} {

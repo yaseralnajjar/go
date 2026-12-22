@@ -96,6 +96,7 @@ func main(){c:=make(chan int,4);`+tc.code+`;println("ok")}`)
 
 func TestVariableGroup(t *testing.T) {
 	for _, tc := range []struct{ name, code string }{
+		{"counted group", `for i:=0;i<n;i++{wg.Go(func(){count.Add(int64(i+1))})};wg.Wait()`},
 		{"new group task", `for i:=range n{wg.Go(func(){count.Add(int64(i+1))})};wg.Wait()`},
 		{"per iteration", `for i:=range n{wg.Add(1);go func(){defer wg.Done();count.Add(int64(i+1))}()};wg.Wait()`},
 		{"preceding add", `wg.Add(n);for i:=range n{go func(){defer wg.Done();count.Add(int64(i+1))}()};wg.Wait()`},
@@ -307,6 +308,37 @@ func main(){
  close(out)
 }`)
 			rejectProfiles(t, dir)
+		})
+	}
+}
+
+// A launch count must be the same on every execution. In particular,
+// the old language semantics share the index between the post statement
+// and a closure. Rewriting that loop would silently remove a race.
+func TestCountedLaunchBoundaries(t *testing.T) {
+	for _, tc := range []struct{ name, version, loop string }{
+		{"shared index", "1.21", "for i:=0;i<4;i++{go func(){c<-i}()}"},
+		{"erased", "1.27", "for i:=0;false;i++{go send(c,i)}"},
+		{"stride", "1.27", "for i:=0;i<4;i+=2{go send(c,i)}"},
+		{"descending", "1.27", "for i:=0;i<4;i--{go send(c,i)}"},
+		{"nonzero", "1.27", "for i:=1;i<4;i++{go send(c,i)}"},
+		{"counter write", "1.27", "for i:=0;i<4;i++{go send(c,i);i++}"},
+		{"changed limit", "1.27", "n:=4;for i:=0;i<n;i++{go send(c,i);n--}"},
+		{"post call", "1.27", "for i:=0;i<4;i=step(i){go send(c,i)}"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "go.mod", "module example.org/check\ngo "+tc.version+"\n")
+			write(t, dir, "main.go", `package main
+func send(c chan int,i int){c<-i}
+func step(i int)int{return i+1}
+func main(){c:=make(chan int,4);`+tc.loop+`;println(<-c)}`)
+			if out, err := build(t, dir); err != nil {
+				t.Fatalf("ordinary build: %v %s", err, out)
+			}
+			if out, err := build(t, dir, "-ownership"); err == nil || !strings.Contains(out, "ownership:") || strings.Contains(out, "internal compiler error") {
+				t.Fatalf("expected launch rejection: %v %s", err, out)
+			}
 		})
 	}
 }

@@ -380,6 +380,9 @@ func TestChildRanges(t *testing.T) {
 		name, body string
 		count, sum int
 	}{
+		{"counted", "for i:=0;i<5;i++{go child(c,i)}", 5, 10},
+		{"counted nested", "for i:=0;i<3;i++{for j:=0;j<4;j++{go child(c,10*i+j)}}", 12, 138},
+		{"counted continue", "for i:=0;i<8;i++{if i%2==0{continue};go child(c,i)}", 4, 16},
 		{"index free", "for range 2{go child(c,n)}", 2, 18},
 		{"branch", "if n>0{for range 2{go child(c,n)}}", 2, 18},
 		{"key", "for i:=range 5{go child(c,i)}", 5, 10},
