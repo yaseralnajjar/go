@@ -330,6 +330,7 @@ WORKLOADS = (
     ("forwardpipe", 1 << 15),
     ("deadlines", 64 * 64),
     ("guardpair", 3 << 14),
+    ("guardcopy", 12 << 12),
     ("guardtuple", 1 << 18),
     ("retarget", 1 << 19),
     ("catalog", 1 << 16),
@@ -502,7 +503,7 @@ def fresh_stacks(go, directory):
     root = Path(subprocess.check_output([go, "env", "GOROOT"], text=True).strip())
     original = root / "src/runtime/ownership_linux_amd64.go"
     text = original.read_text()
-    marker = "idle.active && idle.n < ownershipBatchSize"
+    marker = "idle.active && idle.n < ownershipInlineThreads"
     if text.count(marker) != 1:
         raise ValueError("missing stack cache admission check")
     replacement = directory / "fresh.go"

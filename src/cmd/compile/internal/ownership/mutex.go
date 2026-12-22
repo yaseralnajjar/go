@@ -365,7 +365,7 @@ func (a *mutexAudit) region(held heldMutex, body ir.Nodes) bool {
 			stack = stack[:len(stack)-1]
 		default:
 			if !a.statement(held.name, stmt, held.read) {
-				a.fail(stmt, "critical section requires nonblocking scalar operations and matching unlock")
+				a.fail(stmt, "critical section requires nonblocking scalar operations or fixed value copies and a matching unlock")
 				return false
 			}
 		}
@@ -377,27 +377,43 @@ func (a *mutexAudit) region(held heldMutex, body ir.Nodes) bool {
 	return true
 }
 
+// A lock covers an entire storage root, even when only part of it
+// is copied. A fixed projection cannot call, trap or hide an access.
+// Copies contain neither pointers into shared storage nor lock state.
+func (a *mutexAudit) place(lock *ir.Name, n ir.Node, write bool) *ir.Name {
+	if n == nil || n.Type() == nil || !packageField(n.Type()) {
+		return nil
+	}
+	x, ok := ir.OuterValue(n).(*ir.Name)
+	if !ok || x.Type() == nil || !packageField(x.Type()) || projectionRange(n, x).root != x.Canonical() {
+		return nil
+	}
+	switch {
+	case x.Class == ir.PEXTERN:
+		if a.access(lock, x) {
+			return x
+		}
+	case a.inputs.Has(x):
+		// A read-only capture becomes a parameter. The fixed audit
+		// must see the actual parameter after lifting.
+		if !write {
+			return x
+		}
+	case x.Class == ir.PAUTO || x.Class == ir.PPARAM || x.Class == ir.PPARAMOUT:
+		if !x.IsClosureVar() && !x.Addrtaken() {
+			return x
+		}
+	}
+	return nil
+}
+
 func (a *mutexAudit) expr(lock *ir.Name, n ir.Node) bool {
 	if n == nil || len(n.Init()) != 0 || n.Type() == nil || !scalar(n.Type()) {
 		return false
 	}
 	switch v := n.(type) {
-	case *ir.Name:
-		if v.Class == ir.PEXTERN {
-			return a.access(lock, v)
-		}
-		// Before lifting, a read-only capture will become a worker
-		// parameter. The fixed audit must see the actual parameter.
-		if a.inputs.Has(v) {
-			return true
-		}
-		return (v.Class == ir.PAUTO || v.Class == ir.PPARAM || v.Class == ir.PPARAMOUT) && !v.IsClosureVar() && !v.Addrtaken()
-	case *ir.SelectorExpr, *ir.IndexExpr:
-		// A fixed path to a scalar in a private record cannot
-		// call, trap or hide another access. Protect the whole
-		// record, including overlapping stores and sibling fields.
-		x, ok := ir.OuterValue(n).(*ir.Name)
-		return ok && x.Type().IsStruct() && projectionRange(n, x).root == x && a.access(lock, x)
+	case *ir.Name, *ir.SelectorExpr, *ir.IndexExpr:
+		return a.place(lock, n, false) != nil
 	case *ir.BasicLit:
 		return true
 	case *ir.BinaryExpr:
@@ -443,16 +459,15 @@ func (a *mutexAudit) statement(lock *ir.Name, n ir.Node, read bool) bool {
 	case *ir.BlockStmt:
 		return a.statements(lock, s.List, read)
 	}
-	// A reader can compute a local result but must never store to
-	// shared state. Check the root even for a field or element store.
 	assign := func(x, y ir.Node) bool {
-		if read {
-			dst, ok := x.(*ir.Name)
-			if !ok || dst.Class == ir.PEXTERN {
-				return false
-			}
+		dst := a.place(lock, x, true)
+		if dst == nil || read && dst.Class == ir.PEXTERN {
+			return false
 		}
-		return a.expr(lock, x) && a.expr(lock, y)
+		if scalar(x.Type()) {
+			return a.expr(lock, y)
+		}
+		return a.place(lock, y, false) != nil && types.Identical(x.Type(), y.Type())
 	}
 	switch s := n.(type) {
 	case *ir.AssignStmt:
@@ -519,8 +534,13 @@ func lowerDeferredUnlock(fn *ir.Func) {
 		if len(tail) > 0 {
 			ret, _ = tail[len(tail)-1].(*ir.ReturnStmt)
 			if ret != nil {
-				if len(ret.Init()) != 0 || len(ret.Results) > 1 || len(ret.Results) == 1 && !scalar(ret.Results[0].Type()) {
+				if len(ret.Init()) != 0 {
 					return
+				}
+				for _, result := range ret.Results {
+					if result.Type() == nil || !packageField(result.Type()) {
+						return
+					}
 				}
 				tail = tail[:len(tail)-1]
 			}
@@ -554,11 +574,14 @@ func lowerDeferredUnlock(fn *ir.Func) {
 				body = append(body, stmt)
 			}
 		}
-		if ret != nil && len(ret.Results) == 1 {
-			v := ret.Results[0]
-			tmp := typecheck.TempAt(v.Pos(), fn, v.Type())
-			body = append(body, typecheck.Stmt(ir.NewAssignStmt(v.Pos(), tmp, v)))
-			ret.Results[0] = tmp
+		// Snapshot every result before releasing any lock. The audit
+		// checks each generated assignment under the original guard.
+		if ret != nil {
+			for i, v := range ret.Results {
+				tmp := typecheck.TempAt(v.Pos(), fn, v.Type())
+				body = append(body, typecheck.Stmt(ir.NewAssignStmt(v.Pos(), tmp, v)))
+				ret.Results[i] = tmp
+			}
 		}
 		for _, call := range slices.Backward(releases) {
 			body = append(body, call)

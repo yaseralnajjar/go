@@ -1852,7 +1852,9 @@ func add(x float64) float64 {
 }
 ```
 
-Use a matched `Lock` and `Unlock`, or `if mu.TryLock() { …; mu.Unlock() }`. A deferred unlock can follow acquisition when every path through the rest of the function reaches the same exit. The compiler evaluates the return value before releasing the lock. A local mutex cannot protect shared package data. A mutex cannot be copied or passed by pointer.
+An assignment can copy a complete record or a fixed part of one, including an embedded array. Every leaf must be a scalar. The compiler checks the storage root on each side of the assignment. A reader can copy from protected storage into its own local result. Only an exclusive lock permits an update to protected storage. The [cross-package example](testdata/bench/guardcopy/leaf/store.go) reads a record, a nested subrecord and its version in one critical section. The caller can use these independent copies after a concurrent replacement. This rule cannot extend a pointer’s lifetime.
+
+Use a matched `Lock` and `Unlock`, or `if mu.TryLock() { …; mu.Unlock() }`. A deferred unlock can follow acquisition when every path through the rest of the function reaches the same exit. The compiler snapshots all return values in source order before releasing the lock. A local mutex cannot protect shared package data. A mutex cannot be copied or passed by pointer.
 
 Inside the section the compiler accepts scalar assignments, simple arithmetic, comparisons and nested conditionals. Both arms must fall through to the same unlock. For example, a [quota check](mutex_test.go) can update several fields together. Reading or changing the fields in the failure arm of `TryLock` would run without the lock. Except for the ordered mutex operations below, calls and blocking operations are excluded. Early returns and operations that might panic are also excluded, even on one arm of a short-circuit expression.
 
@@ -1869,7 +1871,7 @@ outer.RUnlock()
 
 The compiler records each acquisition under the immediately enclosing lock. The resulting graph must be acyclic across the entire package. A second function that takes `outer` under `inner` would conflict with this example. Self-acquisition also forms a cycle. [The checker](mutex.go) assigns increasing ranks along each path and verifies the ranks again after lowering. The ranks require no runtime storage. A waiter can block its thread only on a higher-ranked mutex. No holder may yield to the Go scheduler before releasing its locks.
 
-A function can also defer each unlock immediately after the corresponding acquisition. In a straight-line sequence with one exit, the compiler evaluates a scalar result once under the locks and releases them in reverse order. It rejects an explicit unlock and reacquisition that could let an exit bypass a pending release.
+A function can also defer each unlock immediately after the corresponding acquisition. In a straight-line sequence with one exit, the compiler evaluates each result once under the locks and releases the locks in reverse order. It rejects an explicit unlock and reacquisition that could let an exit bypass a pending release.
 
 The compiler infers the lock for a private variable before ownership lowering. It checks the transformed package and rechecks each [final function](atomic.go) that uses the variable against the original lock. [Generated lock sequences](mutex_internal_test.go) exercise missing and mismatched locks, writes under a read lock and altered method calls.
 

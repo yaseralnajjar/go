@@ -112,7 +112,7 @@ func ownershipCycleStacks(active bool) {
 	if !active {
 		for idle.n != 0 {
 			idle.n--
-			i := idle.n % ownershipBatchSize
+			i := idle.n % ownershipInlineThreads
 			lo := uintptr(unsafe.Pointer(idle.stack[i]))
 			idle.stack[i] = nil
 			ownershipUnmap(lo-ownershipabi.StackSize, 2*ownershipabi.StackSize)
@@ -662,19 +662,23 @@ func ownershipSchedule(envp **byte) bool {
 	var launched, retired uint64
 	var mainDelay uint16
 	var deadlocked, overlap bool
-	// Keep dequeued launches in FIFO order. Only this M may dispatch
-	// a continuation or reclaim an exited worker's stack after joining.
-	var pending [ownershipBatchSize]*g
-	var head, tail uint
-	var finished uint8
+	// Each dispatched G stays in its helper slot until the scheduler
+	// takes it back in FIFO order. At most one dequeued G was not
+	// submitted. Process it after all successful submissions.
+	var pending *ownershipThread
+	var retry *g
+	ownershipPrimary.set(getg().m)
+	for i := 1; i < len(ownershipAux); i++ {
+		ownershipAux[i-1].more = &ownershipAux[i]
+	}
 	ownershipFileState = ownershipFileScheduled
 	ownershipStartMain()
 	ownershipPublish(&ownershipMainG)
 	for {
 		var gp *g
 		completed := false
-		if head == tail {
-			head, tail, finished = 0, 0, 0
+		queued := pending != nil || retry != nil
+		if !queued {
 			gp = ownershipNext()
 			// Drain completed calls before deciding whether main needs a
 			// helper. A pending call on main is itself runnable work and
@@ -716,7 +720,7 @@ func ownershipSchedule(envp **byte) bool {
 					overlap = false
 					ownershipFileState = ownershipFileActive
 					atomic.Store(ownershipStatus(&ownershipMainG), _Grunnable)
-					if !ownershipSubmit(ownershipFileThread, 1, kind) {
+					if !ownershipSubmit(&ownershipAux[ownershipFileThread], 1, kind) {
 						// No helper observed the job. Keep the original
 						// call pending until the scheduler can run it.
 						atomic.Store(ownershipStatus(&ownershipMainG), _Gwaiting)
@@ -734,11 +738,16 @@ func ownershipSchedule(envp **byte) bool {
 					gp = ownershipNext()
 				}
 			}
+		} else if pending != nil {
+			t := pending
+			gp, completed = t.pending.ptr(), t.finished
+			t.pending, t.finished = 0, false
+			pending = t.more
+			if pending != nil && pending.pending == 0 {
+				pending = nil
+			}
 		} else {
-			gp = pending[head%ownershipBatchSize]
-			pending[head%ownershipBatchSize] = nil
-			completed = finished&(1<<head) != 0
-			head++
+			gp, retry = retry, nil
 		}
 		// All helper batches have joined and the run queue is empty.
 		// A pending file call is an external source of progress. It
@@ -770,7 +779,7 @@ func ownershipSchedule(envp **byte) bool {
 		}
 		own := &h.main
 		delay := &mainDelay
-		var first, parallel uint
+		var parallel uint
 		if gp != &ownershipMainG {
 			worker := ownershipWorkerAt(gp.goid - 1)
 			if gp.goid == 0 || gp.goid > launched || gp != &worker.g {
@@ -794,28 +803,29 @@ func ownershipSchedule(envp **byte) bool {
 				ownershipStartWorker(gp)
 				compute = worker.compute
 			}
-			// Finish an existing batch before dequeuing more work. A
-			// failed clone leaves an initialized continuation in pending.
-			if compute && tail == 0 && helpers != 0 {
-				// Publish the batch mode before the first job. No thread
-				// may change it while a helper is running.
+			// A failed submission can leave earlier helpers running.
+			// Do not dequeue more work until the entire batch is consumed.
+			if compute && !queued && helpers != 0 {
 				ownershipBatchActive = true
-				// Keep the same helper interval for submission and
-				// acknowledgment, even if the system call finishes meanwhile.
+				first := &ownershipAux[0]
 				if ownershipFileState == ownershipFileActive {
-					first = ownershipFileThread + 1
+					first = &ownershipAux[ownershipFileThread+1]
 				}
-				for parallel < ownershipHelpers && parallel < helpers {
+				slot := &first
+				for parallel < helpers {
 					next := ownershipNext()
 					if next == nil {
 						break
 					}
-					pending[parallel] = next
-					tail++
-					if !ownershipTryParallel(gp, next, launched, first+parallel) {
+					if !ownershipTryParallel(gp, next, launched, slot) {
+						retry = next
 						break
 					}
+					if parallel == 0 {
+						pending = first
+					}
 					parallel++
+					slot = &(*slot).more
 				}
 				if parallel == 0 {
 					ownershipBatchActive = false
@@ -830,9 +840,8 @@ func ownershipSchedule(envp **byte) bool {
 			if parallel == 0 {
 				break
 			}
-			for i := uint(0); i < parallel; i++ {
-				next := pending[i%ownershipBatchSize]
-				t := &ownershipAux[(first+i)%ownershipThreadSlots]
+			for t := pending; t != nil && t.pending != 0; t = t.more {
+				next := t.pending.ptr()
 				if t.file != 0 || ownershipWaitThread(t, uint32(next.goid)) != 0 {
 					ownershipFatal()
 				}
@@ -840,9 +849,7 @@ func ownershipSchedule(envp **byte) bool {
 				if next.m != nil || status != _Grunnable && status != _Gdead && status != _Gsyscall {
 					ownershipFatal()
 				}
-				if status != _Grunnable {
-					finished |= 1 << i
-				}
+				t.finished = status != _Grunnable
 			}
 			ownershipBatchActive = false
 			// A failed buffer attempt parks before touching a wait
@@ -868,7 +875,7 @@ func ownershipSchedule(envp **byte) bool {
 		// all other Gs are blocked and no timer or helper can wake them.
 		// Include dequeued work and launches awaiting publication. The
 		// run queue always drains its overflow before the ring empties.
-		if status == _Gsyscall && gp != &ownershipMainG && head == tail && h.requested == launched &&
+		if status == _Gsyscall && gp != &ownershipMainG && pending == nil && retry == nil && h.requested == launched &&
 			ownershipFileState == ownershipFileScheduled && h.files.active == 0 && h.timers.root == 0 &&
 			ownershipP.runqhead == ownershipP.runqtail {
 			if own.state != ownershipIdle || own.payload != nil || gp.m != nil {
@@ -917,6 +924,9 @@ func ownershipSchedule(envp **byte) bool {
 			if retired == launched && launched == h.requested {
 				if ownershipIdleStacks.run.queued != 0 || ownershipIdleStacks.run.unused != 0 {
 					ownershipFatal()
+				}
+				if ownershipAux[len(ownershipAux)-1].more != nil {
+					ownershipTrimThreads()
 				}
 				if launched > ownershipabi.InlineWorkers {
 					ownershipReleaseWorkers()
@@ -979,7 +989,7 @@ func ownershipSchedule(envp **byte) bool {
 	for i := range h.files.idle {
 		if t := h.files.idle[i]; t != nil {
 			h.files.idle[i] = nil
-			ownershipReleaseFile(t)
+			ownershipReleaseThread(t)
 		}
 	}
 

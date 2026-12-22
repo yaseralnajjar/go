@@ -638,7 +638,7 @@ func main(){
 	}
 }
 
-// Main must stay parked in read until all four computations finish.
+// Main must stay parked in read until all eight computations finish.
 // The descriptor thread holds no compute permit. It must remain
 // separate from every computation, even when the last clone fails.
 func TestFileDuringBatch(t *testing.T) {
@@ -655,14 +655,14 @@ func work(out chan int,n int){
 func main(){
  stop:=make(chan int)
  go idle(stop)
- c:=make(chan int,4)
- for i:=range 4 {go work(c,i)}
+ c:=make(chan int,8)
+ for i:=range 8 {go work(c,i)}
  b:=make([]byte,1)
  n,err:=syscall.Read(0,b)
  if n!=1||err!=nil||b[0]!=42{return}
  total:=0
- for range 4{v:=<-c;total+=v}
- if total==2*(1<<20)*(1<<20-1)+6{println("ok")}
+ for range 8{v:=<-c;total+=v}
+ if total==4*(1<<20)*(1<<20-1)+28{println("ok")}
 }`)
 	for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
 		if out, err := build(t, dir, flags...); err != nil {
@@ -677,18 +677,19 @@ func main(){
 			{"2", 2, false},
 			{"3", 3, false},
 			{"4", 4, false},
-			{"4", 3, true},
+			{"8", 8, false},
+			{"8", 7, true},
 		} {
 			t.Setenv("GOMAXPROCS", tc.procs)
 			trace := filepath.Join(t.TempDir(), "events")
 			args := []string{"-ff", "-qq", "-o", trace, "-e", "trace=read,write,clone"}
 			if tc.fail {
-				// The first clone takes the read. The next two compute
-				// workers must join before retrying the fourth worker.
-				args = append(args, "-e", "inject=clone:error=EAGAIN:when=4")
+				// The first clone takes the read. The next six compute
+				// workers must join before retrying the eighth worker.
+				args = append(args, "-e", "inject=clone:error=EAGAIN:when=8")
 			}
 			args = append(args, filepath.Join(dir, "app"))
-			out, tail := inputAfter(t, strings.Repeat("job\n", 4), 42, "strace", args...)
+			out, tail := inputAfter(t, strings.Repeat("job\n", 8), 42, "strace", args...)
 			if out != "" || tail != "ok\n" {
 				t.Fatalf("%v %+v: stdout %q stderr %q", flags, tc, out, tail)
 			}

@@ -61,7 +61,7 @@ func main(){
  inner.Unlock()
  if n==10*(iterations/64){println("ok")}
 }`
-	checkMutexProgram(t, []byte(source), func(src []byte) []byte {
+	checkMutexProgram(t, 4, []byte(source), func(src []byte) []byte {
 		probe := bytes.Replace(src, []byte("i&63"), []byte("i&1023"), 1)
 		return bytes.Replace(probe, []byte("iterations/64"), []byte("iterations/1024"), 1)
 	})
@@ -73,12 +73,13 @@ func checkMutexThreads(t *testing.T, name string, thin func([]byte) []byte) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	checkMutexProgram(t, src, thin)
+	checkMutexProgram(t, 4, src, thin)
 }
 
-func checkMutexProgram(t *testing.T, src []byte, thin func([]byte) []byte) {
+func checkMutexProgram(t *testing.T, threads int, src []byte, thin func([]byte) []byte) {
 	t.Helper()
 	requireWorkerTrace(t)
+	t.Setenv("GOMAXPROCS", fmt.Sprint(threads))
 	dir := setup(t)
 	write(t, dir, "main.go", string(src))
 	app := filepath.Join(dir, "app")
@@ -105,7 +106,7 @@ func checkMutexProgram(t *testing.T, src []byte, thin func([]byte) []byte) {
 			t.Fatal(err)
 		}
 		clones := bytes.Count(b, []byte("clone("))
-		if inject == "" && clones != 3 || inject != "" && (clones == 0 || !bytes.Contains(b, []byte("EAGAIN"))) {
+		if inject == "" && clones != threads-1 || inject != "" && (clones == 0 || !bytes.Contains(b, []byte("EAGAIN"))) {
 			t.Fatalf("%q: got %d clone calls", inject, clones)
 		}
 		t.Logf("clones=%d waits=%d wakes=%d", clones, bytes.Count(b, []byte("FUTEX_WAIT_PRIVATE")), bytes.Count(b, []byte("FUTEX_WAKE_PRIVATE")))
@@ -275,7 +276,7 @@ func main() {
 	var mu sync.Mutex
 	var total int
 	done:=make(chan int)
-	for i:=range 4 {
+	for i:=range 12 {
 		go func() {
 			for k:=range 1<<20 {
 				if k&63!=0 {continue}
@@ -286,11 +287,24 @@ func main() {
 			done<-i
 		}()
 	}
-	for range 4 {<-done}
-	if total==10*(1<<20)/64 {println("ok")}
+	for range 12 {<-done}
+	if total==78*(1<<20)/64 {println("ok")}
 }`
-	checkMutexProgram(t, []byte(source), func(src []byte) []byte {
+	checkMutexProgram(t, 12, []byte(source), func(src []byte) []byte {
 		probe := bytes.Replace(src, []byte("k&63"), []byte("k&1023"), 1)
 		return bytes.Replace(probe, []byte("/64"), []byte("/1024"), 1)
 	})
+}
+
+func TestMutexSnapshots(t *testing.T) {
+	t.Setenv("GOMAXPROCS", "12")
+	dir := setup(t)
+	for _, file := range []string{"go.mod", "main.go", "leaf/store.go"} {
+		data, err := os.ReadFile(filepath.Join("testdata/bench/guardcopy", file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		write(t, dir, file, string(data))
+	}
+	checkProfiles(t, dir, "ok\n")
 }

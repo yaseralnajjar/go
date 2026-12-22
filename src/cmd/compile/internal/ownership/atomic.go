@@ -107,7 +107,7 @@ func atomicAddress(call *ir.CallExpr, a ir.Node) *ir.Name {
 
 // UsesPackageState rechecks global scalar and record accesses after lowering.
 // Workers may read published values, use direct atomic operands and
-// access scalar locations protected by a verified mutex. The linker
+// access values protected by a verified mutex. The linker
 // propagates ordinary state access through the entire worker call graph.
 func UsesPackageState(fn *ir.Func) bool {
 	private := false

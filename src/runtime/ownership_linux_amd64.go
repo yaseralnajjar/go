@@ -75,7 +75,7 @@ var ownershipIdleStacks struct {
 	run    ownershipStackRun
 	active bool
 	n      uint
-	stack  [ownershipBatchSize]*notInHeap // first usable byte
+	stack  [ownershipInlineThreads]*notInHeap // first usable byte
 }
 
 // A growing stack keeps a fixed high address throughout its lifetime.
@@ -161,7 +161,7 @@ func ownershipStackAlloc(gp *g) unsafe.Pointer {
 		}
 	} else if gp != &ownershipMainG && size == ownershipabi.StackSize && idle.n != 0 {
 		idle.n--
-		i := idle.n % ownershipBatchSize
+		i := idle.n % ownershipInlineThreads
 		usable = unsafe.Pointer(idle.stack[i])
 		idle.stack[i] = nil
 	} else if usable == nil {
@@ -240,8 +240,8 @@ func ownershipStackFree(gp *g) {
 	gp.stack = stack{}
 	*status = _Gidle
 	idle := &ownershipIdleStacks
-	if gp != &ownershipMainG && slot == nil && size == ownershipabi.StackSize && idle.active && idle.n < ownershipBatchSize {
-		idle.stack[idle.n%ownershipBatchSize] = (*notInHeap)(ownershipClearFixedStack(stk.hi))
+	if gp != &ownershipMainG && slot == nil && size == ownershipabi.StackSize && idle.active && idle.n < ownershipInlineThreads {
+		idle.stack[idle.n%ownershipInlineThreads] = (*notInHeap)(ownershipClearFixedStack(stk.hi))
 		idle.n++
 		return
 	}

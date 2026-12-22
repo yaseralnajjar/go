@@ -484,3 +484,32 @@ var x int
 		})
 	}
 }
+
+func TestMutexSnapshotReject(t *testing.T) {
+	const src = `package main
+import "sync"
+type sample struct { A, B int }
+type state struct { Values [2]sample; Seq int }
+var current state
+var mu, other sync.RWMutex
+func publish(v state) { mu.Lock(); current=v; mu.Unlock() }
+`
+	for _, tc := range []struct{ name, code string }{
+		{"unlocked return", "func load() state {return current}"},
+		{"different guard", "func load() state {other.RLock();defer other.RUnlock();return current}"},
+		{"shared destination", "func change(v state){mu.RLock();current=v;mu.RUnlock()}"},
+		{"projected destination", "func change(){mu.RLock();current.Values[1]=current.Values[0];mu.RUnlock()}"},
+		{"faulting index", "func load(i int)sample{mu.RLock();defer mu.RUnlock();return current.Values[i]}"},
+		{"mixed result", "func load()(state,*sample){mu.RLock();defer mu.RUnlock();return current,&current.Values[0]}"},
+		{"indirect read", "func load(p *sample){mu.Lock();current.Values[0]=*p;mu.Unlock()}"},
+		{"indirect store", "func load(p *state){mu.RLock();*p=current;mu.RUnlock()}"},
+		{"pointer field", "type ref struct{p *int};var saved ref;func save(v ref){mu.Lock();saved=v;mu.Unlock()}"},
+		{"nested lock", "type inner struct{ m sync.Mutex };var s inner;func save(v inner){mu.Lock();s=v;mu.Unlock()}"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", src+tc.code+"\nfunc main(){var s state;publish(s)}")
+			rejectProfiles(t, dir)
+		})
+	}
+}

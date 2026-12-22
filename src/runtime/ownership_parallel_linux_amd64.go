@@ -13,14 +13,14 @@ import (
 )
 
 const (
-	// The scheduler runs the first launch on its own M.
-	ownershipBatchSize = 4
-	ownershipHelpers   = ownershipBatchSize - 1
-	// Main can borrow the first helper for a blocking syscall. One
-	// extra slot keeps all compute permits available in that case.
-	ownershipThreadSlots = ownershipHelpers + 1
-	ownershipThreadFlags = cloneFlags | _CLONE_SETTLS | _CLONE_PARENT_SETTID | _CLONE_CHILD_CLEARTID
-	ownershipSystemStack = ownershipabi.StackSize
+	// Keep a small pool across worker generations. A descriptor call
+	// on main borrows the first slot until its completion is collected.
+	ownershipInlineThreads = 4
+	// Use the initial thread ceiling in schedinit for compute dispatch.
+	// A permitted thread is created only when there is runnable work.
+	ownershipComputeCeiling = 10000
+	ownershipThreadFlags    = cloneFlags | _CLONE_SETTLS | _CLONE_PARENT_SETTID | _CLONE_CHILD_CLEARTID
+	ownershipSystemStack    = ownershipabi.StackSize
 )
 
 // Only g0 uses the fixed system stack. The dispatched G already has
@@ -36,17 +36,26 @@ type ownershipThread struct {
 	file   guintptr // G for a descriptor job, zero for computation
 	next   uint32   // previous head of the completion list
 	// Only the scheduler touches the retry counters, and only
-	// before a successful clone. Compute slots live until shutdown.
+	// before a successful clone.
 	backoff uint8
 	skip    uint8
+
+	// Scheduler-only links. No helper reads or writes these fields.
+	// A batch holds the exact G through acknowledgment and dispatch.
+	more     *ownershipThread
+	pending  guintptr
+	finished bool
 }
 
-var ownershipAux [ownershipThreadSlots]ownershipThread
+var ownershipAux [ownershipInlineThreads]ownershipThread
+
+// Set once on g0 before publishing any job. Threads with dynamic
+// storage have the same dispatch rules as the inline helpers.
+var ownershipPrimary muintptr
 
 //go:nosplit
 func ownershipOnHelper() bool {
-	offset := uintptr(unsafe.Pointer(getg().m)) - uintptr(unsafe.Pointer(&ownershipAux))
-	return offset < unsafe.Sizeof(ownershipAux)
+	return getg().m != ownershipPrimary.ptr()
 }
 
 //go:noescape
@@ -63,7 +72,7 @@ func ownershipJoin(t *ownershipThread)
 //go:nosplit
 //go:noinline
 //go:nowritebarrierrec
-func ownershipTryParallel(current, next *g, launched uint64, index uint) bool {
+func ownershipTryParallel(current, next *g, launched uint64, slot **ownershipThread) bool {
 	if next == nil || next == &ownershipMainG {
 		return false
 	}
@@ -85,7 +94,17 @@ func ownershipTryParallel(current, next *g, launched uint64, index uint) bool {
 	} else if own.state != ownershipComputing {
 		return false
 	}
-	return ownershipSubmit(index, uint32(next.goid), ownershipComputeJob)
+	// Only allocate an overflow slot for an eligible job. The scheduler
+	// keeps its address stable until the kernel has cleared the join word.
+	if *slot == nil {
+		*slot = (*ownershipThread)(ownershipMap(unsafe.Sizeof(ownershipThread{})))
+	}
+	t := *slot
+	if !ownershipSubmit(t, uint32(next.goid), ownershipComputeJob) {
+		return false
+	}
+	t.pending = next.guintptr()
+	return true
 }
 
 // Required jobs must make progress independently of the scheduler M.
@@ -105,12 +124,11 @@ const (
 //go:nosplit
 //go:noinline
 //go:nowritebarrierrec
-func ownershipSubmit(index uint, id uint32, kind ownershipJob) bool {
+func ownershipSubmit(t *ownershipThread, id uint32, kind ownershipJob) bool {
 	file := kind != ownershipComputeJob
-	if kind > ownershipRequiredFileJob || index >= ownershipThreadSlots || file && (index != ownershipFileThread || id != 1) {
+	if kind > ownershipRequiredFileJob || t == nil || t.pending != 0 || file && (t != &ownershipAux[ownershipFileThread] || id != 1) {
 		ownershipFatal()
 	}
-	t := &ownershipAux[index%ownershipThreadSlots]
 	// Even a completed descriptor job owns this slot until the
 	// scheduler has detached its completion link.
 	if t.file != 0 {
@@ -340,12 +358,47 @@ func ownershipWaitThread(t *ownershipThread, old uint32) uint32 {
 //go:noinline
 //go:nowritebarrierrec
 func ownershipStopThreads() {
+	ownershipTrimThreads()
 	for i := range ownershipAux {
 		t := &ownershipAux[i]
 		if t.tid != 0 {
 			ownershipStopThread(t)
 		}
 	}
+}
+
+// All compute jobs have joined. Retain only the inline helpers
+// between generations. An active descriptor job on main always owns
+// an inline slot and is unaffected by releasing the overflow chain.
+//
+//go:nosplit
+//go:noinline
+//go:nowritebarrierrec
+func ownershipTrimThreads() {
+	last := &ownershipAux[len(ownershipAux)-1]
+	t := last.more
+	last.more = nil
+	for t != nil {
+		next := t.more
+		ownershipReleaseThread(t)
+		t = next
+	}
+}
+
+// A mapped thread belongs to either a compute batch or a descriptor
+// job. Neither may retain the mapping when the scheduler releases it.
+// A failed optional start leaves a slot with no thread to join.
+//
+//go:nosplit
+//go:noinline
+func ownershipReleaseThread(t *ownershipThread) {
+	if t.pending != 0 || t.file != 0 {
+		ownershipFatal()
+	}
+	if t.tid != 0 {
+		ownershipStopThread(t)
+	}
+	ownershipUnmap(uintptr(unsafe.Pointer(t)), unsafe.Sizeof(*t))
 }
 
 //go:nosplit

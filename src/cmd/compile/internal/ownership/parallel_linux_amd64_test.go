@@ -238,14 +238,15 @@ func requireWorkerTrace(t *testing.T) {
 // them must complete their jobs before reassignment. Pending launches
 // return to the scheduler in queue order, including the failed one.
 func TestParallelBatch(t *testing.T) {
-	for _, workers := range []int{12, 260} {
-		t.Run(fmt.Sprint(workers), func(t *testing.T) { checkParallelBatch(t, workers) })
+	for _, tc := range []struct{ workers, procs int }{{12, 4}, {24, 12}, {260, 4}} {
+		t.Run(fmt.Sprint(tc.workers), func(t *testing.T) { checkParallelBatch(t, tc.workers, tc.procs) })
 	}
 }
 
-func checkParallelBatch(t *testing.T, workers int) {
+func checkParallelBatch(t *testing.T, workers, procs int) {
 	t.Helper()
 	requireWorkerTrace(t)
+	t.Setenv("GOMAXPROCS", strconv.Itoa(procs))
 	dir := setup(t)
 	write(t, dir, "main.go", fmt.Sprintf(parallelProgram+`type page [2049]int
 func work(c chan *page, i int){
@@ -270,7 +271,7 @@ func main(){
 	for _, tc := range []struct{ name, inject string }{
 		{"all", ""},
 		{"second", "2"},
-		{"third", "3"},
+		{"last", strconv.Itoa(procs - 1)},
 		{"remaining", "2+"},
 		{"every", "1+"},
 	} {
@@ -301,7 +302,7 @@ func main(){
 					continue
 				}
 				jobs := strings.Count(s, "mmap(NULL, 16392,")
-				if jobs == 0 || tc.inject == "" && jobs != workers/4 || strings.Contains(s, "munmap(") || !strings.Contains(s, "exit(0)") {
+				if jobs == 0 || tc.inject == "" && jobs != workers/procs || strings.Contains(s, "munmap(") || !strings.Contains(s, "exit(0)") {
 					t.Fatalf("unexpected helper lifetime: %s", s)
 				}
 				helperJobs += jobs
@@ -313,7 +314,7 @@ func main(){
 			if failed > 9 {
 				t.Fatalf("%d failed starts for %d jobs", failed, workers)
 			}
-			want := 4
+			want := procs
 			switch tc.inject {
 			case "1+":
 				want = 1
@@ -376,6 +377,68 @@ func launchBatch(t *testing.T) string {
 	return dir
 }
 
+// A job acknowledgment returns the worker G. Only a kernel join
+// returns the thread stack. Check the address and size of every
+// mapping at each generation boundary, including failed starts.
+func TestComputeThreadLifetime(t *testing.T) {
+	requireWorkerTrace(t)
+	t.Setenv("GOMAXPROCS", "12")
+	dir := setup(t)
+	const batch = `
+	for i:=range 12{go work(c,i)}
+	sum=0
+	for range 12{v:=<-c;sum+=v}
+	if sum!=12*totalWork+66{return}
+	println("pass")
+`
+	const generations = 3
+	write(t, dir, "main.go", parallelProgram+`
+func work(c chan int,i int){
+	for j:=range iterations{i+=j}
+	c<-i
+}
+func main(){
+	c:=make(chan int,12)
+	var sum int
+`+strings.Repeat(batch, generations)+"}")
+	for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("build %v: %v %s", flags, err, out)
+		}
+		for _, fail := range []bool{false, true} {
+			trace := filepath.Join(t.TempDir(), "events")
+			args := []string{"-qq", "-e", "trace=mmap,munmap,write", "-o", trace}
+			if fail {
+				// Four inline threads start. All subsequent attempts
+				// fail after the scheduler has allocated a new slot.
+				args = append(args, "-e", "inject=clone:error=EAGAIN:when=5+")
+			}
+			out, err := testenv.Command(t, "strace", append(args, filepath.Join(dir, "app"))...).CombinedOutput()
+			if err != nil || string(out) != strings.Repeat("pass\n", generations) {
+				t.Fatalf("%v failure=%t: %v %s", flags, fail, err, out)
+			}
+			events := workerMappingEvents(t, trace)
+			live, checkpoints := 0, 0
+			for _, event := range events {
+				switch {
+				case event == "write":
+					checkpoints++
+					if live != 1 {
+						t.Fatalf("generation %d: want only main stack live, got %d: %v", checkpoints, live, events)
+					}
+				case strings.HasPrefix(event, "-"):
+					live--
+				default:
+					live++
+				}
+			}
+			if checkpoints != generations {
+				t.Fatalf("missing generation markers: %v", events)
+			}
+		}
+	}
+}
+
 func TestComputeLimit(t *testing.T) {
 	requireWorkerTrace(t)
 	dir := launchBatch(t)
@@ -423,7 +486,7 @@ func TestComputeLimitContract(t *testing.T) {
 	const file = "ownership_handoff_linux_amd64.go"
 	const call = "helpers := ownershipComputeLimit(envp)"
 	for _, tc := range []struct{ name, code, want string }{
-		{"missing", "helpers := uint(ownershipHelpers)", "missing process table operation runtime.ownershipComputeLimit"},
+		{"missing", "helpers := uint(ownershipInlineThreads - 1)", "missing process table operation runtime.ownershipComputeLimit"},
 		{"twice", call + "\n ownershipComputeLimit(envp)", "unexpected process table operation runtime.ownershipComputeLimit"},
 		{"storage", "ownershipAffinity[0]=0\n" + call, "references private CPU affinity storage"},
 	} {

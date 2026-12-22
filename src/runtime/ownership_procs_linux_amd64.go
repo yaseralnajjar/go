@@ -20,7 +20,7 @@ var ownershipAffinity [64 * 1024 / 8]byte
 //go:noinline
 func ownershipComputeLimit(envp **byte) uint {
 	if n := ownershipMaxProcs(envp); n != 0 {
-		return min(n, ownershipBatchSize) - 1
+		return min(n, ownershipComputeCeiling) - 1
 	}
 	size := sched_getaffinity(0, unsafe.Sizeof(ownershipAffinity), &ownershipAffinity[0])
 	if size <= 0 {
@@ -33,8 +33,8 @@ func ownershipComputeLimit(envp **byte) uint {
 		}
 		for bits != 0 {
 			count++
-			if count == ownershipBatchSize {
-				return ownershipHelpers
+			if count == ownershipComputeCeiling {
+				return ownershipComputeCeiling - 1
 			}
 			bits &= bits - 1
 		}

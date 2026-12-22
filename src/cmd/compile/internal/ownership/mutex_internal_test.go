@@ -37,6 +37,14 @@ func FuzzMutexGuards(f *testing.F) {
 	locks := [2]*ir.Name{global("mu", mutex), global("other", mutex)}
 	data := [2]*ir.Name{global("x", word), global("y", word)}
 	guards := map[*ir.Name]*ir.Name{data[0]: locks[0], data[1]: locks[1]}
+	record := types.NewStruct([]*types.Field{types.NewField(pos, pkg.Lookup("field"), word)})
+	types.CalcSize(record)
+	records := [2]*ir.Name{global("left", record), global("right", record)}
+	for i, v := range records {
+		guards[v] = locks[i]
+	}
+	snapshot := ir.NewNameAt(pos, pkg.Lookup("snapshot"), record)
+	snapshot.Class = ir.PAUTO
 	local := ir.NewNameAt(pos, pkg.Lookup("local"), word)
 	local.Class = ir.PAUTO
 	lit := ir.NewBasicLit(pos, word, constant.MakeInt64(1))
@@ -53,10 +61,12 @@ func FuzzMutexGuards(f *testing.F) {
 	}
 	// The low bits choose acquire, release, or an access. Bit 3
 	// selects the second variable. Bit 4 corrupts the generated IR.
+	// Bit 5 copies a whole record under the same lock.
 	for _, seed := range [][]byte{
 		{}, {0, 4, 5, 2}, {1, 4, 3}, {8, 13, 10}, {0, 12, 2}, {1, 5, 3}, {4}, {5}, {0, 4}, {4, 2}, {0, 4, 3}, {0, 4, 10},
 		{0, 6, 2}, {1, 7, 3}, {0, 6, 15, 2}, {0, 5, 2, 1, 4, 3}, {0, 4, 2, 4}, {0, 4, 0, 2, 2},
 		{0, 8, 13, 10, 5, 2}, {1, 8, 13, 10, 4, 3}, {0, 9, 13, 11, 2}, {8, 0, 5, 2, 10}, {0, 8, 2, 10}, {0, 8, 5, 10, 2},
+		{0, 37, 36, 2}, {1, 36, 3}, {1, 37, 3}, {0, 44, 2}, {0, 53, 2},
 		{16, 5, 2}, {0, 5, 18}, {0, 20, 2}, {1, 22, 3},
 	} {
 		f.Add(seed)
@@ -98,10 +108,14 @@ func FuzzMutexGuards(f *testing.F) {
 			default:
 				write := op&1 != 0
 				want = want && held[i] && (i == 1 || !held[1]) && (!write || !readers[i])
+				dst, src := local, ir.Node(lit)
+				if op&32 != 0 {
+					v, dst, src = records[i], snapshot, snapshot
+				}
 				if write {
-					n = ir.NewAssignStmt(pos, v, lit)
+					n = ir.NewAssignStmt(pos, v, src)
 				} else {
-					n = ir.NewAssignStmt(pos, local, v)
+					n = ir.NewAssignStmt(pos, dst, v)
 				}
 				if op&2 != 0 {
 					n = ir.NewIfStmt(pos, cond, nil, ir.Nodes{n})
@@ -128,7 +142,8 @@ func FuzzMutexGuards(f *testing.F) {
 		if got := verifyMutexes(fn, guards, ranks); got != want {
 			t.Fatalf("operations %v: valid = %v, want %v", ops, got, want)
 		}
-		if len(guards) != 2 || guards[data[0]] != locks[0] || guards[data[1]] != locks[1] {
+		if len(guards) != 4 || guards[data[0]] != locks[0] || guards[data[1]] != locks[1] ||
+			guards[records[0]] != locks[0] || guards[records[1]] != locks[1] {
 			t.Fatal("changed inferred guards")
 		}
 	})
