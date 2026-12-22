@@ -613,7 +613,7 @@ func (checked capacityProofs) bufferElements(fn *ir.Func, p *ir.Name) bool {
 		switch parent := w.parent.(type) {
 		case *ir.SelectorExpr:
 			if bufferProjection(parent) != p {
-				return parent.Op() != ir.ODOTPTR || !scalar(parent.Type())
+				return parent.Op() != ir.ODOTPTR || !scalar(parent.Type()) && textProjection(parent) != p
 			}
 			as, ok := w.grand.(*ir.AssignStmt)
 			if !ok || !as.Def || as.Y != parent {

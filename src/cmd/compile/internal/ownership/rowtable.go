@@ -15,7 +15,7 @@ import (
 // lifetime. Every checked package must preserve the same contents.
 func packageRows(x *ir.Name) bool {
 	return x != nil && x.Class == ir.PEXTERN && x.Type() != nil && (x.Type().IsSlice() || x.Type().IsArray()) &&
-		recordLayout(x.Type().Elem(), true) && !sharedArray(x)
+		tableLayout(x.Type().Elem()) && !sharedArray(x)
 }
 
 func rowTable(n ir.Node) bool {

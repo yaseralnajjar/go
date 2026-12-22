@@ -15,7 +15,7 @@ import (
 func rowLookupSignature(fn *ir.Func) bool {
 	sig := fn.Type()
 	if sig.Recv() != nil || sig.IsVariadic() || sig.HasShape() || fn.Wrapper() || fn.Sym().Linkname != "" ||
-		sig.NumResults() != 1 || sig.Result(0).Sym != nil || !textRecord(sig.Result(0).Type) {
+		sig.NumResults() != 1 || sig.Result(0).Sym != nil || borrowedHeaders(sig.Result(0).Type) != textHeader {
 		return false
 	}
 	for _, f := range sig.Params() {

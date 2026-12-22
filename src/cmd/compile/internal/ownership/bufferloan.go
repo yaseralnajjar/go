@@ -7,29 +7,7 @@ package ownership
 import (
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/typecheck"
-	"cmd/compile/internal/types"
 )
-
-// A buffer record borrows a single array. The receiver and its backing
-// array are one exclusive loan. The record never owns a second drop.
-func bufferRecord(t *types.Type) bool {
-	if !recordReceiver(t) || t.Sym() != nil || t.Elem().Size() > ir.MaxImplicitStackVarSize {
-		return false
-	}
-	found := false
-	for _, f := range t.Elem().Fields() {
-		if scalar(f.Type) {
-			continue
-		}
-		if found || !view(f.Type) || !scalar(f.Type.Elem()) {
-			return false
-		}
-		found = true
-	}
-	return found
-}
-
-func borrowedRecord(t *types.Type) bool { return textRecord(t) || bufferRecord(t) }
 
 func bufferProjection(n ir.Node) *ir.Name {
 	v, ok := n.(*ir.SelectorExpr)
@@ -98,11 +76,10 @@ func (b *bufferLoans) bind(x *ir.Name, frame frameDefs) bool {
 	if frame[src] == nil && !borrowedSliceParam(src) && stackSliceDef(src) == nil {
 		return false
 	}
-	if b.plans == nil {
-		b.plans = make(map[*ir.Name]*joinedLoan)
+	if b.inputs == nil {
 		b.inputs = make(map[*ir.StructKeyExpr]*ir.Name)
 	}
-	b.plans[x] = &joinedLoan{decl: as, sources: map[*ir.AssignStmt]loan{as: whole(src)}, roots: map[*ir.Name]bool{src: true}}
+	b.borrow(as, whole(src))
 	b.inputs[k] = src
 	if frame[src] != nil {
 		if b.owned == nil {
@@ -113,9 +90,8 @@ func (b *bufferLoans) bind(x *ir.Name, frame frameDefs) bool {
 	return true
 }
 
-// Each receiver may expose its buffer through one private header. Keep
-// the cursor accessible through scalar projections, but prohibit another
-// call through the receiver while its array is exposed.
+// Each projection must introduce a fresh header. The receiver may
+// expose the same array again once this projection is dead.
 func (b *bufferLoans) project(fn *ir.Func, x *ir.Name, n, parent ir.Node) bool {
 	as, ok := parent.(*ir.AssignStmt)
 	if !ok || !as.Def || as.Y != n || x.Class != ir.PPARAM || x.Curfn != fn || x.Addrtaken() || x.IsClosureVar() {
@@ -132,6 +108,38 @@ func (b *bufferLoans) project(fn *ir.Func, x *ir.Name, n, parent ir.Node) bool {
 	return true
 }
 
+func (b *bufferLoans) borrow(as *ir.AssignStmt, source loan) {
+	if b.plans == nil {
+		b.plans = make(map[*ir.Name]*joinedLoan)
+	}
+	b.plans[as.X.(*ir.Name)] = &joinedLoan{
+		decl:    as,
+		sources: map[*ir.AssignStmt]loan{as: source},
+		roots:   map[*ir.Name]bool{source.root: true},
+	}
+}
+
+// A sole projection of an unforwarded receiver has the whole call to
+// itself. Otherwise the same flow proof that protects the original
+// array must protect each subsequent loan of the receiver field.
+func (b *bufferLoans) reborrows(forwarded ir.NameSet) {
+	if len(b.fields) == 0 {
+		return
+	}
+	var seen ir.NameSet
+	for _, receiver := range b.fields {
+		if seen.Has(receiver) {
+			forwarded.Add(receiver)
+		}
+		seen.Add(receiver)
+	}
+	for as, receiver := range b.fields {
+		if forwarded.Has(receiver) {
+			b.borrow(as, whole(receiver).field(as.Y.(*ir.SelectorExpr)))
+		}
+	}
+}
+
 // Account for every use of the original slice. A header alias, retained
 // element address or asynchronous use could survive into the loan. Only
 // leaf operations and synchronous calls without reference results may
@@ -140,6 +148,11 @@ func (b *bufferLoans) sourceUses(fn *ir.Func, lowered bool) bool {
 	roots := make(map[*ir.Name]bool)
 	for _, src := range b.inputs {
 		roots[src] = true
+	}
+	for x := range b.plans {
+		if view(x.Type()) {
+			roots[x] = true
+		}
 	}
 	var invalid func(ir.Node, ir.Node, ir.Node) bool
 	invalid = func(n, parent, grand ir.Node) bool {
@@ -215,9 +228,18 @@ func (b *bufferLoans) check(fn *ir.Func, lowered bool) bool {
 			}
 			continue
 		}
-		v, k, src := bufferBinding(plan.decl)
-		origin := plan.sources[plan.decl]
-		if v != x || src != origin.root || b.inputs[k] != src || !plan.verify(g, entry, x, origin, nil) {
+		as := plan.decl
+		origin := plan.sources[as]
+		if view(x.Type()) {
+			receiver := bufferProjection(as.Y)
+			if receiver == nil || receiver != b.fields[as] || as.X != x || x.Defn != as || !as.Def ||
+				origin != whole(receiver).field(as.Y.(*ir.SelectorExpr)) {
+				return false
+			}
+		} else if v, k, src := bufferBinding(as); v != x || src != origin.root || b.inputs[k] != src {
+			return false
+		}
+		if !plan.verify(g, entry, x, origin, nil) {
 			return false
 		}
 	}

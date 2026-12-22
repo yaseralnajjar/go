@@ -747,3 +747,50 @@ func TestUnwrapDirectory(t *testing.T) {
 		t.Fatal("wrong method or field proof")
 	}
 }
+
+// A mixed receiver has a capacity flag before its effects. The previous
+// format omitted that byte, which could shift the remaining field bits.
+func TestMixedReceiverDirectory(t *testing.T) {
+	initReleaseTestTypes()
+	prev := typecheck.Target
+	defer func() { typecheck.Target = prev }()
+	pos := src.NoXPos
+	pkg := types.NewPkg("mixed.test", "mixed")
+	receiver := types.NewNamed(ir.NewDeclNameAt(pos, ir.OTYPE, pkg.Lookup("Window")))
+	receiver.SetUnderlying(types.NewStruct([]*types.Field{
+		types.NewField(pos, pkg.Lookup("label"), types.Types[types.TSTRING]),
+		types.NewField(pos, pkg.Lookup("data"), types.NewSlice(types.Types[types.TUINT8])),
+	}))
+	types.CalcSize(receiver)
+	recv := types.NewField(pos, pkg.Lookup("w"), receiver.PtrTo())
+	sig := types.NewSignature(recv, nil, nil)
+	fn := ir.NewFunc(pos, pos, pkg.Lookup("Window.Step"), sig)
+	method := types.NewField(pos, pkg.Lookup("Step"), sig)
+	method.Nname = fn.Nname
+	methods := []*types.Field{method}
+	typecheck.Target = ir.NewPackage(true)
+	saveSummary(typecheck.Target, fn, ir.OwnershipSummary{ReadOnly: []byte{0}, ReceiverElementsOnly: true, ReceiverFields: []byte{3}})
+	var buf bytes.Buffer
+	WriteMethodSummaries(&buf, methods)
+	header := methodMagic + string([]byte{objabi.OwnershipVersion, 4}) + "Step"
+	if buf.String() != header+"\x01\x01\x00\x03" {
+		t.Fatalf("unexpected receiver summary %x", buf.Bytes())
+	}
+	for _, data := range []string{
+		methodMagic + string([]byte{objabi.OwnershipVersion - 1}) + buf.String()[len(methodMagic)+1:],
+		header + "\x01\x00\x03", header + "\x01\x02\x00\x03", header + "\x01\x01\x00\x04",
+	} {
+		typecheck.Target = ir.NewPackage(true)
+		if err := ReadMethodSummaries(strings.NewReader(data), methods); err == nil || len(typecheck.Target.OwnershipSummaries) != 0 {
+			t.Fatalf("accepted stale or malformed receiver summary %x", data)
+		}
+	}
+	typecheck.Target = ir.NewPackage(true)
+	if err := ReadMethodSummaries(strings.NewReader(buf.String()), methods); err != nil {
+		t.Fatal(err)
+	}
+	fact := typecheck.Target.OwnershipSummaries[fn]
+	if !fact.ReceiverElementsOnly || !bytes.Equal(fact.ReceiverFields, []byte{3}) {
+		t.Fatalf("lost receiver facts %+v", fact)
+	}
+}

@@ -115,7 +115,11 @@ func TestBufferProjectionReject(t *testing.T) {
 		{"change field", "func act(r *reader){r.b=make([]byte,4)}", "act(r)"},
 		{"address", "func act(r *reader){a:=&r.b;println(len(*a))}", "act(r)"},
 		{"two headers", "func act(r *reader){a:=r.b;t:=r.b;println(len(a),len(t))}", "act(r)"},
-		{"forward before", "func act(r *reader){touch(r);a:=r.b;println(len(a))}", "act(r)"},
+		{"forward in branch", "func act(r *reader){a:=r.b;if len(a)>0{touch(r)};println(len(a))}", "act(r)"},
+		{"loop backedge", "func act(r *reader){a:=r.b;for range 2{println(len(a));touch(r)}}", "act(r)"},
+		{"derived view", "func act(r *reader){a:=r.b;q:=a[:];touch(r);println(len(q))}", "act(r)"},
+		{"element address", "func act(r *reader){a:=r.b;if len(a)>0{x:=&a[0];touch(r);println(*x)}}", "act(r)"},
+		{"overlapping projections", "func act(r *reader){a:=r.b;b:=r.b;clear(a);clear(b)}", "act(r)"},
 		{"forward after", "func act(r *reader){a:=r.b;touch(r);println(len(a))}", "act(r)"},
 		{"return loan", "func act(r *reader)[]byte{a:=r.b;return a}", "a:=act(r);println(len(a))"},
 		{"defer", "func act(r *reader){defer touch(r)}", "act(r)"},
@@ -148,4 +152,33 @@ func main(){
  println(x,f==nil)
 }`)
 	checkProfiles(t, dir, "0 true 0 0\n0 true\n")
+}
+
+// The projection and the next call can share the same lexical scope.
+// On a backedge the declaration starts a new loan.
+func TestBufferReborrow(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+type reader struct{ b []byte; at int }
+func clearBuffer(r *reader){b:=r.b;clear(b)}
+func run(r *reader, flag bool){
+ clearBuffer(r)
+ for range 3 {
+  a:=r.b
+  r.at++
+  if len(a)>0 {a[0]=byte(r.at)}
+  if flag { clearBuffer(r) } else { println(len(a)) }
+  b:=r.b
+  if len(b)>0 {println(b[0])}
+ }
+ clearBuffer(r)
+}
+func main(){
+ data:=make([]byte,4)
+ r:=&reader{b:data}
+ run(r,true)
+ run(r,false)
+ println(data[0])
+}`)
+	checkProfiles(t, dir, "0\n0\n0\n4\n4\n4\n5\n4\n6\n0\n")
 }

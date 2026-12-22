@@ -262,6 +262,14 @@ func FuzzTextRecordLifetimes(f *testing.F) {
 	}
 	record.SetUnderlying(types.NewStruct(fields))
 	types.CalcSize(record)
+	mixed := types.NewNamed(ir.NewDeclNameAt(pos, ir.OTYPE, pkg.Lookup("Mixed")))
+	buffer := types.NewField(pos, pkg.Lookup("buf"), types.NewSlice(types.Types[types.TUINT8]))
+	var mixedFields []*types.Field
+	for _, field := range fields {
+		mixedFields = append(mixedFields, types.NewField(pos, field.Sym, str))
+	}
+	mixed.SetUnderlying(types.NewStruct(append(mixedFields, buffer)))
+	types.CalcSize(mixed)
 	free := ir.NewFunc(pos, pos, ir.Pkgs.Runtime.Lookup("ownershipFreeString"),
 		types.NewSignature(nil, []*types.Field{types.NewField(pos, nil, str)}, nil))
 	for _, seed := range []uint32{0, 0x03020100, 0x04040404, 0x03030303, 0x14233201, 0x29290201} {
@@ -292,9 +300,13 @@ func FuzzTextRecordLifetimes(f *testing.F) {
 			roots = append(roots, x)
 			aliases = append(aliases, y)
 		}
+		typ, headers := record, fields
+		if shape&1 != 0 {
+			typ, headers = mixed, mixedFields
+		}
 		var items ir.Nodes
 		required := 0
-		for _, field := range fields {
+		for _, field := range headers {
 			code := byte(layout)
 			layout >>= 8
 			i := int(code % 5)
@@ -313,10 +325,10 @@ func FuzzTextRecordLifetimes(f *testing.F) {
 			}
 			items = append(items, ir.NewStructKeyExpr(pos, field, value))
 		}
-		lit := ir.NewCompLitExpr(pos, ir.OSTRUCTLIT, record, items)
+		lit := ir.NewCompLitExpr(pos, ir.OSTRUCTLIT, typ, items)
 		lit.SetTypecheck(1)
 		ptr := ir.NewAddrExpr(pos, lit)
-		ptr.SetType(record.PtrTo())
+		ptr.SetType(typ.PtrTo())
 		cursor := declare("cursor", ptr.Type(), ptr)
 		var use ir.Node = ir.NewCallExpr(pos, ir.OPRINT, nil, ir.Nodes{cursor})
 		switch shape % 3 {

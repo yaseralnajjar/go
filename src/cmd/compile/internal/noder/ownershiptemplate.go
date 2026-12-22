@@ -165,7 +165,7 @@ func instantiateOwnershipTemplates(pkg *ir.Package) {
 				return
 			}
 			key := templateKey(name.Func, call.Args, bindings)
-			specialize := !main && !ownership.StandaloneMethodTemplate(name.Func)
+			specialize := !main && !ownership.StandaloneTemplate(name.Func)
 			if specialize && !key.concrete() {
 				return
 			}

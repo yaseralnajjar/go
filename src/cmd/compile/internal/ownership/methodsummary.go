@@ -51,7 +51,8 @@ const projectedErrorMethod = recordAccessTemplate - 1
 // callable method has at least one argument, the receiver. For a
 // method taking an interface or replacing a borrowed record, a count
 // of one requests a typed body. It carries no effect bits and cannot
-// be confused with the two arguments of a checked replacement method.
+// be confused with the arity of a replacement, which includes at least one input
+// in addition to its receiver.
 func WriteMethodSummaries(w *bytes.Buffer, methods []*types.Field) {
 	started := false
 	var tmp [binary.MaxVarintLen64]byte

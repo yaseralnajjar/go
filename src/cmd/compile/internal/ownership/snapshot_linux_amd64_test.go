@@ -737,3 +737,43 @@ func main(){
 		traceResizes(t, dir, trace, "native", "ENOMEM", "EPERM", "ENOSYS", "EINVAL")
 	}
 }
+
+// Both snapshots remain live through the receiver, even if the caller
+// makes no other use of them. The array can be reclaimed independently
+// when the record is replaced. Unwind on either side of that boundary.
+func TestMixedRecordLifetime(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "view/view.go", windowPackage)
+	write(t, dir, "main.go", `package main
+import "example.org/check/view"
+func run(x string, fail int)(v int){
+ defer func(){if recover()!=nil{v= -1}}()
+ a:=x+x
+ b:=x+x+x
+ p:=make([]byte,131073)
+ w:=view.New(a,p,b,0)
+ v=w.Step()
+ if fail==1{panic(1)}
+ w.Reset(nil,a,0,b)
+ if fail==2{panic(2)}
+ return v+w.Step()
+}
+func main(){
+ for range 97{
+ if run("abc",0)!=167||run("abc",1)!= -1||run("abc",2)!= -1{return}
+ }
+ println("ok")
+}`)
+	checkLedgerProfiles(t, dir, func(r io.Reader) error {
+		sizes := make(map[uint64]int)
+		stats, err := readLedger(r, "ok\n", func(g generation, _ uint64) { sizes[g.size]++ })
+		if err != nil {
+			return err
+		}
+		const calls = 97 * 3
+		if len(sizes) != 3 || sizes[6] != calls || sizes[9] != calls || sizes[131073] != calls || stats.acquired != stats.released || stats.peakObjects > 3 {
+			return fmt.Errorf("releases %v, lifetimes %+v", sizes, stats)
+		}
+		return nil
+	})
+}

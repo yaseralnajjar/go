@@ -18,30 +18,29 @@ func resetMethod(fn *ir.Func) bool {
 		return false
 	}
 	t := fn.Type()
-	if t.Recv() == nil || t.NumParams() != 1 || t.NumResults() != 0 || !supportedMethod(fn) ||
+	if t.Recv() == nil || t.NumResults() != 0 || !supportedMethod(fn) ||
 		fn.Sym().Linkname != "" || fn.Pragma&^ir.Noinline != 0 || ir.IsIntrinsicSym(fn.Sym()) {
 		return false
 	}
-	p, r := t.Param(0).Type, t.Recv().Type
-	return p.IsString() && textRecord(r) || view(p) && bufferRecord(r)
+	return recordInputs(t.Recv().Type, t.Params())
 }
 
 // Check the original method and the private copy with its explicit
 // receiver. Neither operand may evaluate another expression.
-func resetBody(fn *ir.Func) *ir.CompLitExpr {
+func resetBody(fn *ir.Func) *recordInit {
 	if !concreteDeclaration(fn) || len(fn.Body) != 1 {
 		return nil
 	}
 	params := fn.Type().RecvParams()
 	as, ok := fn.Body[0].(*ir.AssignStmt)
-	if !ok || as.Def || len(as.Init()) != 0 || len(params) != 2 || params[0].Nname == nil || params[1].Nname == nil {
+	if !ok || as.Def || len(as.Init()) != 0 || len(params) < 2 || params[0].Nname == nil {
 		return nil
 	}
 	x, ok := as.X.(*ir.StarExpr)
 	if !ok || x.Op() != ir.ODEREF || x.X != params[0].Nname || len(x.Init()) != 0 || !borrowedRecord(x.X.Type()) {
 		return nil
 	}
-	return recordInitializer(as.Y, x.X.Type(), params[1].Nname)
+	return recordInitializer(as.Y, x.X.Type(), params[1:])
 }
 
 // Replace a top-level reset with a fresh declaration and redirect all
@@ -49,7 +48,7 @@ func resetBody(fn *ir.Func) *ir.CompLitExpr {
 // The ordinary record checks still reject captures, aliases, deferred
 // uses and every operation that could observe the address change.
 func lowerRecordResets(pkg *ir.Package) {
-	var resets map[*ir.Func]*ir.CompLitExpr
+	var resets map[*ir.Func]*recordInit
 	for fn, original := range pkg.OwnershipMethodOrigins {
 		if !resetMethod(original) {
 			continue
@@ -60,7 +59,7 @@ func lowerRecordResets(pkg *ir.Package) {
 			return
 		}
 		if resets == nil {
-			resets = make(map[*ir.Func]*ir.CompLitExpr)
+			resets = make(map[*ir.Func]*recordInit)
 		}
 		resets[fn] = lit
 		markTemplate(pkg, fn)
@@ -83,7 +82,7 @@ func lowerRecordResets(pkg *ir.Package) {
 	}
 }
 
-func resetBindings(fn *ir.Func, resets map[*ir.Func]*ir.CompLitExpr) {
+func resetBindings(fn *ir.Func, resets map[*ir.Func]*recordInit) {
 	var current map[*ir.Name]*ir.Name
 	var redirect func(ir.Node) ir.Node
 	redirect = func(n ir.Node) ir.Node {
@@ -98,16 +97,15 @@ func resetBindings(fn *ir.Func, resets map[*ir.Func]*ir.CompLitExpr) {
 	}
 	for i, stmt := range fn.Body {
 		target := directTarget(stmt)
-		lit := resets[target]
-		if lit == nil {
+		plan := resets[target]
+		if plan == nil {
 			if len(current) > 0 {
 				fn.Body[i] = redirect(stmt)
 			}
 			continue
 		}
 		c := stmt.(*ir.CallExpr)
-		if len(c.Init()) != 0 || len(c.Args) != 2 || c.GoDefer || c.IsDDD || c.DeferAt != nil || c.RType != nil ||
-			len(c.KeepAlive) != 0 || !constructorInput(fn, c.Args[1]) {
+		if len(c.Args) == 0 || !plan.accepts(fn, c, c.Args[1:]) {
 			reject(c, "record replacement requires a direct call with a stable input")
 			return
 		}
@@ -118,10 +116,10 @@ func resetBindings(fn *ir.Func, resets map[*ir.Func]*ir.CompLitExpr) {
 			return
 		}
 		pos := c.Pos()
-		value := ir.DeepCopy(pos, lit).(*ir.CompLitExpr)
-		// A substring bound may read the current cursor. Evaluate it
-		// with the old bindings before publishing the replacement.
-		bindRecord(value, target.Type().Param(1).Nname, redirect(c.Args[1]))
+		// Substring bounds may read the current cursor. Resolve them
+		// with the old bindings before publishing the new receiver.
+		value := plan.bind(c, c.Args[1:])
+		redirect(value)
 		slot := fn.NewLocal(pos, typecheck.LookupNum(".cursor", len(fn.Dcl)), x.Type())
 		def := ir.NewAssignStmt(pos, slot, ir.NewAddrExpr(pos, value))
 		def.Def = true

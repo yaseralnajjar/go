@@ -96,10 +96,10 @@ func methodTemplateSignature(fn *ir.Func) bool {
 	return len(name) > 1 && types.IsExported(name[1:]) && t.Sym() != nil && !t.IsFullyInstantiated() && (plain(t) || borrowedRecord(r.Type))
 }
 
-// StandaloneMethodTemplate reports whether a caller can validate a
-// method body without information from the final executable.
-func StandaloneMethodTemplate(fn *ir.Func) bool {
-	return fn != nil && (builderMethod(fn) || scalarStringMethod(fn) || resetMethod(fn) || recordAccessMethod(fn))
+// StandaloneTemplate reports whether a caller can validate a
+// body without information from the final executable.
+func StandaloneTemplate(fn *ir.Func) bool {
+	return fn != nil && (recordFactorySignature(fn) || builderMethod(fn) || scalarStringMethod(fn) || resetMethod(fn) || recordAccessMethod(fn))
 }
 
 // MethodTemplateBody identifies local methods whose calls need a
