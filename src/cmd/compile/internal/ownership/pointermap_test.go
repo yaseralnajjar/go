@@ -276,7 +276,7 @@ func main(){
  for i:=range 3{
   v,ok:=m[i]
   n:=len(m)
-  if ok && leaf.Value(v)>0{read(v);add(v);leaf.Add(v,n);println(leaf.Sum(v,v))}
+  if ok && leaf.Value(v)>0{f:=read;f(v);add(v);leaf.Add(v,n);println(leaf.Sum(v,v))}
  }
  sum:=0
  for _,v:=range m{add(v);sum+=leaf.Value(v)}
@@ -404,7 +404,8 @@ func TestPointerTableReject(t *testing.T) {
 		{"address", "m[k]=p;if v,ok:=m[k];ok{read(&*v)}"},
 		{"deferred loan", "m[k]=p;if v,ok:=m[k];ok{defer read(v)}"},
 		{"async loan", "m[k]=p;if v,ok:=m[k];ok{go read(v)}"},
-		{"indirect loan", "m[k]=p;if v,ok:=m[k];ok{f:=read;f(v)}"},
+		{"indirect loan", "m[k]=p;if v,ok:=m[k];ok{f:=read;fp:=&f;(*fp)(v)}"},
+		{"resolved after delete", "m[k]=p;if v,ok:=m[k];ok{f:=read;delete(m,k);f(v)}"},
 		{"invalidating parallel assignment", "m[k]=p;if v,ok:=m[k];ok{*v,m[k]=0,cell(2)}"},
 		{"invalid disjunction", "m[k]=p;if v,ok:=m[2];!ok || *v==0{*v=1}"},
 		{"different guard", "m[k]=p;if v,ok:=m[2];k==0 || !ok || *v==0{}"},

@@ -110,11 +110,12 @@ func main(){
 `
 	write(t, dir, "main.go", prefix+`for k,v:=range m{a:=k;if v+leaf.Size(a)==42{println("ok")}}}`)
 	checkProfiles(t, dir, "ok\n")
+	write(t, dir, "main.go", prefix+`for k:=range m{a:=k;if leaf.Size(a)!=0{println(keep(a))}}}
+func keep(s string)string{a:=s;return a}`)
+	checkProfiles(t, dir, "key\n")
 	for _, body := range []string{
 		`var result string;for k:=range m{result=leaf.Choose(k,"")};clear(m);println(result)}`,
 		`for k:=range m{a:=k;println(leaf.Choose("",a))}}`,
-		`for k:=range m{a:=k;if leaf.Size(a)!=0{println(keep(a))}}}
-		func keep(s string)string{a:=s;return a}`,
 	} {
 		write(t, dir, "main.go", prefix+body)
 		if out, err := build(t, dir); err != nil {

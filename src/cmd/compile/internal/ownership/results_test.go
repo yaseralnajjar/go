@@ -253,6 +253,19 @@ func TestScalarResultLookup(t *testing.T) {
 	}
 }
 
+func TestSliceScalarResult(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func pair(s []int)([]int,int){return s,0}
+func main(){
+	s:=make([]int,1)
+	a,n:=pair(s)
+	if len(a)>0{a[0]=42}
+	println(s[0],n)
+}`)
+	checkProfiles(t, dir, "42 0\n")
+}
+
 func TestScalarCallResultRejections(t *testing.T) {
 	dir := setup(t)
 	write(t, dir, "leaf/leaf.go", resultLeaf)
@@ -275,7 +288,7 @@ func TestScalarCallResultRejections(t *testing.T) {
 		{"interface", "type I interface{ Pair()(int,bool) }; type N int; func(n N) Pair()(int,bool){return int(n),true}", "var i I=N(1);\n_,_=i.Pair()", "main.go:5:4: ownership: multiple results require a direct function call"},
 		{"method owner", "type N int;func(n N) Pair()(*int,bool){return new(int),true}", "_,_=N(1).Pair()", "unsupported function declaration"},
 		{"pointer", "func pair()(*int,bool){return new(int),true}", "", "returning scalars"},
-		{"slice", "func pair(s []int)([]int,int){return s,0}", "", "returning scalars"},
+		{"slice", "func pair(s []int)([]int,int){return s,0}", "s:=make([]int,1);a,_:=pair(s);c:=make(chan []int,1);c<-a", "invalid use of returned slice view"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			write(t, dir, "main.go", "package main\nimport \"example.org/check/leaf\"\n"+tc.decl+"\nfunc main(){_,_,_=leaf.Three(0);"+tc.body+"}")

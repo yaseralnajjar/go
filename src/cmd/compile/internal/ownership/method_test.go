@@ -91,6 +91,17 @@ func main(){
 	checkProfiles(t, dir, "ok\n")
 }
 
+func TestScalarMethodWorkerInitializer(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+type N int
+func(n N) M()N{return n}
+func f()N{return N(42).M()}
+var X=f()
+func main(){c:=make(chan N);go func(){c<-X}();println(<-c)}`)
+	checkProfiles(t, dir, "42\n")
+}
+
 func TestScalarMethodStringSibling(t *testing.T) {
 	dir := setup(t)
 	write(t, dir, "main.go", `package main
@@ -127,7 +138,7 @@ func TestScalarMethodRejections(t *testing.T) {
 		{"embedded pointer", "func(n N) M()N{return n};type S struct{*N};func main(){n:=N(1);s:=S{&n};_=s.M()}"},
 		{"alias of generic", "type G[T ~int] int;type A=G[int];func(n G[T]) M()int{return int(n)};func main(){_=A(1).M()}"},
 		{"unsupported sibling", "func(n N) M()N{return n};func(n N) Address()*N{return &n};func main(){_=N(1).M()}"},
-		{"indirect initializer worker", "func(n N) M()N{return n};func f()N{return N(1).M()};var X=f();func main(){c:=make(chan N);go func(){c<-X}();<-c}"},
+		{"worker writes global", "func(n N) M()N{return n};func f()N{return N(1).M()};var X=f();func main(){c:=make(chan N);go func(){X++;c<-X}();<-c}"},
 		{"suspend in method", "func(n N) M(c chan int)int{c<-int(n);return int(n)};func main(){c:=make(chan int);_=N(1).M(c)}"},
 		{"recursive method", "func(n N) M()N{if n==0{return 0};return (n-1).M()};func main(){_=N(32).M()}"},
 		{"deferred method", "func(n N) M(){};func main(){n:=N(3);defer n.M()}"},

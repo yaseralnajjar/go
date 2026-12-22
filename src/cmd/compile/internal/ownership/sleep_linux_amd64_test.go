@@ -405,7 +405,7 @@ func TestSleepHelperReject(t *testing.T) {
 		{"map tuple", "func f()(int,int){pause();return 1,2}", "m:=make(map[int]int);m[0],_=f()"},
 		{"guarded", "func f()bool{pause();return true}", "if len(c)>0 && f(){println(1)}"},
 		{"scalar alias", "func f(x,y *int)int{*x++;pause();return *y}", "x:=1;n:=f(&x,&x);println(n)"},
-		{"escaping", "func f()int{pause();return 1};var fn=f", "n:=fn();println(n)"},
+		{"escaping", "func f()int{pause();return 1};var fn=f", "fp:=&fn;n:=(*fp)();println(n)"},
 		{"init", "func init(){pause()}", "pause()"},
 		{"indirect", "func f(p func()){p()};func other(){}", "p:=pause;if len(c)>0{p=other};f(p)"},
 		{"method", "type token int;func(n token) Delay(){pause()}", "token(1).Delay()"},
@@ -422,6 +422,18 @@ func main(){c:=make(chan int);go work(c);if <-c==42{println("ok")}}`)
 			rejectProfiles(t, dir)
 		})
 	}
+}
+
+func TestSleepHelperStaticCall(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "time"
+func pause(){time.Sleep(1)}
+func f()int{pause();return 42}
+var fn=f
+func work(c chan int){n:=fn();c<-n}
+func main(){c:=make(chan int);go work(c);println(<-c)}`)
+	checkProfiles(t, dir, "42\n")
 }
 
 func TestSleepHelperReturn(t *testing.T) {

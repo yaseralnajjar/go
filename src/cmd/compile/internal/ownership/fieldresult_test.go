@@ -33,6 +33,7 @@ func run(p *leaf.Row)int {
 func TestFieldResult(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
 		{"immediate", "return *leaf.Tail(p)+2"},
+		{"stored getter", "f:=leaf.First;return *f(p)+2"},
 		{"write", "*leaf.Tail(p)+=2;return p.Values[1].A"},
 		{"nested", "leaf.PairAt(p).A++;return leaf.PairAt(p).A+1"},
 		{"argument", "p.N=2;leaf.Add(leaf.Tail(p),&p.N);return *leaf.Tail(p)"},
@@ -187,7 +188,8 @@ func TestFieldResultLifetime(t *testing.T) {
 		{"record transfer", "type item struct{n *int}", "var x item;x.n=leaf.First(p);c:=make(chan *int,1);c<-x.n"},
 		{"array transfer", "", "var a [1]*int;a[0]=leaf.First(p);c:=make(chan *int,1);c<-a[0]"},
 		{"pinned move", "", "defer leaf.Add(leaf.Tail(p),&p.N);c:=make(chan *leaf.Row,1);c<-p"},
-		{"stored getter", "", "f:=leaf.First;println(*f(p))"},
+		{"stored getter after move", "", "f:=leaf.First;q:=f(p);c:=make(chan *leaf.Row,1);c<-p;println(*q)"},
+		{"indirect getter", "", "f:=leaf.First;fp:=&f;println(*(*fp)(p))"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			d := setup(t)

@@ -184,8 +184,11 @@ func main(){
 	if len(s)>=2 && keep(s)==s && len(keep(s))==4 && local(s) && i.Check(s) && leaf.Same(s[:]) && leaf.First("ok",s[:2])=="ok" && leaf.First("ok",s)=="ok"{println("pass")}
 }`)
 	checkProfiles(t, dir, "pass\n")
-	for _, use := range []string{"relay(s)", "leaf.First(s,x)", "leaf.First(s,s)", "laterCopy(s)", "leaf.First(s[:2],s)", "leaf.First(s[:],s[:])", "laterCopy(s[1:])"} {
-		write(t, dir, "main.go", prefix+"println("+use+")}\nfunc laterCopy(s string)string{a:=s;b:=a[:];return b}")
+	const later = "\nfunc laterCopy(s string)string{a:=s;b:=a[:];return b}"
+	write(t, dir, "main.go", prefix+"println(laterCopy(s))}"+later)
+	checkProfiles(t, dir, "xxxx\n")
+	for _, use := range []string{"relay(s)", "leaf.First(s,x)", "leaf.First(s,s)", "leaf.First(s[:2],s)", "leaf.First(s[:],s[:])", "laterCopy(s[1:])"} {
+		write(t, dir, "main.go", prefix+"println("+use+")}"+later)
 		if out, err := build(t, dir); err != nil {
 			t.Fatalf("%s: %v %s", use, err, out)
 		}
