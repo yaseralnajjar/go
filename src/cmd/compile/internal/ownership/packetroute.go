@@ -168,15 +168,23 @@ func retainSelectHeaders(fn *ir.Func, offers ir.NameSet, destination map[*ir.Nam
 			variable.Add(ch)
 			continue
 		}
-		g.liveOut(x, func(p *flowPoint) {
-			if sel, ok := g.forward.stmt[p].(*ir.SelectStmt); ok {
-				for _, cc := range sel.Cases {
-					if send, ok := cc.Comm.(*ir.SendStmt); ok && send.Value == x {
-						variable.Add(ch)
-						break
-					}
+		// A fresh binding inside a loop introduces a new generation
+		// on each trip. Reusing an outer variable does not.
+		starts := func(stmt ir.Node) bool {
+			return stmt != nil && stmt == x.Defn && x.Class == ir.PAUTO && x.Curfn == fn
+		}
+		g.liveGeneration(x, starts, func(stmt ir.Node) bool {
+			sel, ok := stmt.(*ir.SelectStmt)
+			if !ok {
+				return true
+			}
+			for _, cc := range sel.Cases {
+				if send, ok := cc.Comm.(*ir.SendStmt); ok && send.Value == x {
+					variable.Add(ch)
+					return false
 				}
 			}
+			return true
 		})
 	}
 }

@@ -275,3 +275,53 @@ func FuzzPacketRoutes(f *testing.F) {
 		}
 	})
 }
+
+// A backedge to a fresh receive cannot extend the previous offer.
+// A retry inside that iteration, or a use on the losing arm, can.
+func TestOfferLifetimes(t *testing.T) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	pkg := types.NewPkg("packet.select", "packet")
+	buf := types.NewSlice(types.Types[types.TUINT8])
+	channel := types.NewChan(buf, types.Cboth)
+	for _, tc := range []struct {
+		name                             string
+		fresh, retry, losing, descriptor bool
+	}{
+		{"new element", true, false, false, false},
+		{"losing arm", true, false, true, true},
+		{"retry", true, true, false, true},
+		{"outer slot", false, false, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fn := ir.NewFunc(pos, pos, pkg.Lookup("forward"), types.NewSignature(nil, nil, nil))
+			in := ir.NewNameAt(pos, pkg.Lookup("in"), channel)
+			out := ir.NewNameAt(pos, pkg.Lookup("out"), channel)
+			x := ir.NewNameAt(pos, pkg.Lookup("x"), buf)
+			x.Curfn, x.Class = fn, ir.PAUTO
+			var other ir.Nodes
+			if tc.losing {
+				other = ir.Nodes{ir.NewUnaryExpr(pos, ir.OCLEAR, x)}
+			}
+			offer := ir.NewSelectStmt(pos, []*ir.CommClause{
+				ir.NewCommStmt(pos, ir.NewSendStmt(pos, out, x), nil),
+				ir.NewCommStmt(pos, nil, other),
+			})
+			body := ir.Nodes{offer}
+			if tc.retry {
+				body = ir.Nodes{ir.NewForStmt(pos, nil, ir.NewBool(pos, true), nil, body, false)}
+			}
+			loop := ir.NewRangeStmt(pos, x, nil, in, body, tc.fresh)
+			if tc.fresh {
+				loop.Def = true
+				x.Defn = loop
+			}
+			fn.Body = ir.Nodes{loop}
+			var descriptors ir.NameSet
+			retainSelectHeaders(fn, ir.NameSet{x: {}}, map[*ir.Name]*ir.Name{x: out}, &descriptors)
+			if got := descriptors.Has(out); got != tc.descriptor {
+				t.Fatalf("descriptor = %t, want %t", got, tc.descriptor)
+			}
+		})
+	}
+}

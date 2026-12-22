@@ -933,21 +933,30 @@ func (g *flowGraph) liveTransfer(x *ir.Name, acquisition ir.Node, moves map[ir.N
 		as, ok := stmt.(*ir.AssignStmt)
 		return ok && as.X == x && moves[stmt] != nil && moves[stmt] != x
 	}
+	var conflict ir.Node
+	g.liveGeneration(x, starts, func(stmt ir.Node) bool {
+		if moves[stmt] == x {
+			conflict = stmt
+		}
+		return conflict == nil
+	})
+	return conflict
+}
+
+// liveGeneration stops at every acquisition of a new value. A binding
+// can itself appear in the use list (for example a tuple or range key).
+// It neither reads the old value nor extends a later use past the binding.
+func (g *flowGraph) liveGeneration(x *ir.Name, starts, follow func(ir.Node) bool) {
 	var work []*flowPoint
 	for _, p := range g.uses[x] {
 		if !starts(g.forward.stmt[p]) {
 			work = append(work, p.pred...)
 		}
 	}
-	var conflict ir.Node
 	walkLive(x, work, func(p *flowPoint) bool {
 		stmt := g.forward.stmt[p]
-		if moves[stmt] == x {
-			conflict = stmt
-		}
-		return conflict == nil && !starts(stmt)
+		return follow(stmt) && !starts(stmt)
 	})
-	return conflict
 }
 
 // walkLive consumes a work list, visiting each point and its predecessors
