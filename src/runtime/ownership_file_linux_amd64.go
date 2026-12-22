@@ -29,6 +29,9 @@ func ownershipSysPwrite(fd int, p []byte, offset int64) int
 //go:noescape
 func ownershipSysOpen(dirfd int, name *byte, flags int, mode uint32) int
 
+//go:noescape
+func ownershipSysFstat(fd int, stat unsafe.Pointer) int
+
 func ownershipSysClose(fd int) int
 
 // Only the scheduler and main access the main descriptor state.
@@ -208,6 +211,18 @@ func ownershipOpenFD(dirfd int, path string, flags int, mode uint32, table strin
 		fd = 0
 	}
 	return fd, text, tag
+}
+
+// The compiler checks the stat layout and lends the entire record
+// exclusively until the caller returns from the scheduler.
+//
+//go:nosplit
+func ownershipFstatFD(fd int, stat unsafe.Pointer, table string) (string, string) {
+	ownershipWaitFile()
+	n := ownershipSysFstat(fd, stat)
+	ownershipEndFile()
+	_, text, tag := ownershipFileResult(n, 0, table)
+	return text, tag
 }
 
 // Never retry close after EINTR. The descriptor may already be reused.

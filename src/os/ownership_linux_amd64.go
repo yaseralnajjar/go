@@ -62,11 +62,18 @@ func ReadFile(name string) ([]byte, error) {
 	}
 	defer syscall.Close(fd)
 
-	// Read directly into the result. Keep a full sector available
-	// even after short reads, as some files in /proc require. Reserve
-	// room for the final EOF read after a whole number of blocks.
+	// Treat the size as a hint. Pipes and virtual files often report
+	// zero. Bound the first allocation even for sparse or shrinking files.
+	var st syscall.Stat_t
+	hint := 8192
+	if err := syscall.Fstat(fd, &st); err == nil && st.Size > 0 {
+		hint = int(st.Size)
+	}
+	// Reserve room for EOF even after whole blocks. Some files in /proc
+	// require a full sector of scratch space.
 	const minBuf = 512
-	data := make([]byte, 8192+minBuf)
+	initial := min(max(hint, 0), 8<<20) + minBuf
+	data := make([]byte, initial)
 	used := 0
 	for {
 		if len(data)-used < minBuf {

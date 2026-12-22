@@ -177,6 +177,8 @@ func TestDescriptorReject(t *testing.T) {
 	for name, source := range map[string]string{
 		"alias": `func read(p,q []byte){n,e:=syscall.Pread(-1,p,0);if len(q)>0{println(n,e==nil,q[0])}}
 func main(){p:=make([]byte,4);read(p,p)}`,
+		"status alias": `func update(fd int, p,q *syscall.Stat_t){err:=syscall.Fstat(fd,p);println(err==nil,q.Size)}
+func main(){var st syscall.Stat_t;update(0,&st,&st)}`,
 		"stale count":               `func main(){p:=make([]byte,4);v:=p[:];n,e:=syscall.Pread(0,v,0);if e==nil{v=v[1:];println(string(v[:n]))}}`,
 		"wrong buffer":              `func main(){p:=make([]byte,4);q:=make([]byte,1);n,e:=syscall.Pread(0,p,0);if e==nil{println(string(q[:n]))}}`,
 		"descriptor is not a count": `func main(){p:=make([]byte,1);fd,e:=syscall.Open(".",0,0);if e==nil{println(string(p[:fd]))}}`,
@@ -197,6 +199,7 @@ func TestDescriptorTransitions(t *testing.T) {
 		{"missing release", drop, "", "unexpected file operation runtime.ownershipFileResult"},
 		{"duplicate release", drop, drop + ";" + drop, "unexpected file operation runtime.ownershipFree"},
 		{"wrong syscall", "ownershipSysPread(fd, p, offset)", "ownershipSysPwrite(fd, p, offset)", "unexpected file operation runtime.ownershipSysPwrite"},
+		{"status operation", "n := ownershipSysFstat(fd, stat)", "n := ownershipSysClose(fd)", "unexpected file operation runtime.ownershipSysClose"},
 		{"wrong descriptor", "n := ownershipSysClose(fd)", "n := ownershipSysRead(fd,nil)", "unexpected file operation runtime.ownershipSysRead"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -206,6 +209,8 @@ import "syscall"
 func main(){
  fd,e:=syscall.Open("input",0,0)
  if e!=nil{return}
+ var st syscall.Stat_t
+ syscall.Fstat(fd,&st)
  p:=make([]byte,1)
  n,x:=syscall.Pread(fd,p,0)
  c:=syscall.Close(fd)
@@ -305,6 +310,7 @@ func Open(path string)(int,error){
 
 func TestDescriptorDeclarations(t *testing.T) {
 	for _, tc := range []struct{ name, old, replacement, want string }{
+		{"status", "func Fstat(fd int, stat *Stat_t) error", "func Fstat(fd int, stat *Stat_t) (int, error)", "invalid file buffer or result type"},
 		{"offset", "func Pread(fd int, p []byte, offset int64)", "func Pread(fd int, p []byte, offset uint64)", "invalid file buffer or result type"},
 		{"result", "func Close(fd int) error", "func Close(fd int) (int,error)", "invalid file buffer or result type"},
 		{"body", "//go:noescape\nfunc Close(fd int) error", "func Close(fd int) error { return nil }", "invalid file operation declaration"},
@@ -316,6 +322,8 @@ import "syscall"
 func main(){
  p:=make([]byte,1)
  syscall.Pread(-1,p,0)
+ var st syscall.Stat_t
+ syscall.Fstat(-1,&st)
  syscall.Close(-1)
 }`)
 			overlay := packageSourceOverlay(t, "syscall", "ownership_linux_amd64.go", [2]string{tc.old, tc.replacement})
@@ -323,5 +331,46 @@ func main(){
 				t.Fatalf("want %q: %v %s", tc.want, err, out)
 			}
 		})
+	}
+}
+
+func TestDescriptorStatus(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "input", strings.Repeat("a", 65537))
+	write(t, dir, "main.go", `package main
+import("errors";"syscall")
+func check(fd int,st *syscall.Stat_t)bool{
+ err:=syscall.Fstat(fd,st)
+ return err==nil && st.Mode&syscall.S_IFMT==syscall.S_IFREG && st.Size==65537 && st.Nlink>0
+}
+func main(){
+ fd,e:=syscall.Open("input",syscall.O_RDONLY,0)
+ if e!=nil{return}
+ defer syscall.Close(fd)
+ var s syscall.Stat_t
+ if !check(fd,&s){return}
+ err:=syscall.Fstat(-1,&s)
+ if !errors.Is(err,syscall.EBADF)||s.Size!=65537{return}
+ p:=new(syscall.Stat_t)
+ if !check(fd,p)||s.Ino!=p.Ino||p.Mtim.Nsec!=s.Mtim.Nsec{return}
+ println("ok")
+}`)
+	for _, flags := range [][]string{nil, {"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+		if out := descriptorProgram(t, dir, flags...); string(out) != "ok\n" {
+			t.Fatalf("%v: %q", flags, out)
+		}
+	}
+}
+
+func TestRejectStatLayout(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "syscall"
+func main(){var st syscall.Stat_t;syscall.Fstat(-1,&st)}`)
+	for _, replacement := range []string{"[2]int64", "[3]*int64", "[24]bool"} {
+		overlay := packageSourceOverlay(t, "syscall", "ztypes_linux_amd64.go", [2]string{"X__unused [3]int64", "X__unused " + replacement})
+		if out, err := build(t, dir, "-ownership", overlay); err == nil || !strings.Contains(out, "invalid file status declaration") {
+			t.Fatalf("%s: %v %s", replacement, err, out)
+		}
 	}
 }

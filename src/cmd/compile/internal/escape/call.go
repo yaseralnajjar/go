@@ -401,12 +401,12 @@ func (e *escape) tagHole(ks []hole, fn *ir.Name, param *types.Field) hole {
 	}
 
 	// A parked goroutine retains its frame. The runtime can update
-	// a futex word, slice storage record or cancellation result only
-	// during the call. A receiver or caller may retain the slice,
+	// a futex word, file status, slice storage record or cancellation
+	// result only during the call. A receiver or caller may retain the slice,
 	// but never the address of its allocation record.
 	if base.Flag.Ownership && fn.Sym().Pkg == ir.Pkgs.Runtime && param.Type.IsPtr() {
 		switch fn.Sym().Name {
-		case "ownershipMutexLock", "ownershipMutexUnlock", "ownershipMoveSlice", "ownershipReturnSlice", "ownershipSendSlice", "ownershipReceiveSlice", "ownershipOfferSlice":
+		case "ownershipFstatFD", "ownershipMutexLock", "ownershipMutexUnlock", "ownershipMoveSlice", "ownershipReturnSlice", "ownershipSendSlice", "ownershipReceiveSlice", "ownershipOfferSlice":
 			return e.mutatorHole()
 		}
 	}

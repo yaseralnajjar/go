@@ -43,6 +43,11 @@ func Open(path string, mode int, perm uint32) (int, error) {
 //go:noescape
 func Openat(dirfd int, path string, flags int, mode uint32) (int, error)
 
+// Fstat reports file status for the open descriptor fd.
+//
+//go:noescape
+func Fstat(fd int, stat *Stat_t) error
+
 // Close closes fd.
 //
 //go:noescape

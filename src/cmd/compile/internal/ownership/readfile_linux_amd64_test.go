@@ -7,6 +7,9 @@ package ownership_test
 import (
 	"bytes"
 	"fmt"
+	"internal/testenv"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -134,6 +137,45 @@ func main(){
 	for _, flags := range [][]string{nil, {"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
 		if out := descriptorProgram(t, dir, flags...); string(out) != "true false true true false false\ntrue true false\ntrue true false\ntrue true false\n" {
 			t.Fatalf("%v: %s", flags, out)
+		}
+	}
+}
+
+// A pipe reports a size of zero. Reads can stop at arbitrary offsets,
+// including near the end of the buffer. Keep growing until a real EOF.
+func TestReadFileUnknownSize(t *testing.T) {
+	if _, err := os.Stat("/proc/self/fd"); err != nil {
+		t.Skip(err)
+	}
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "os"
+func main(){
+ data,err:=os.ReadFile("/proc/self/fd/0")
+ if err!=nil||len(data)!=5*65537{return}
+ for i,c:=range data{if c!="hello"[i%5]{return}}
+ println("ok")
+}`)
+	overlay := ledgerOverlay(t)
+	for _, flags := range [][]string{nil, {"-ownership", overlay}, {"-ownership", overlay, "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("%v: %v %s", flags, err, out)
+		}
+		cmd := testenv.Command(t, filepath.Join(dir, "app"))
+		cmd.Stdin = strings.NewReader(strings.Repeat("hello", 65537))
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(flags) == 0 {
+			if string(out) != "ok\n" {
+				t.Fatalf("ordinary: %q", out)
+			}
+			continue
+		}
+		stats, err := readLedger(bytes.NewReader(out), "ok\n", func(generation, uint64) {})
+		if err != nil || stats.acquired != stats.released || stats.acquired == 0 {
+			t.Fatalf("%v: %+v %v", flags, stats, err)
 		}
 	}
 }

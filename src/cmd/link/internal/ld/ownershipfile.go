@@ -95,7 +95,7 @@ func (p ownershipPaths) finish() {
 // result check. Main and workers share these same checked wrappers.
 func (ctxt *Link) ownershipFilePaths() ownershipPaths {
 	p := ctxt.ownershipPaths("file")
-	for _, op := range []string{"Read", "Write", "Pread", "Pwrite", "Open", "Close"} {
+	for _, op := range []string{"Read", "Write", "Pread", "Pwrite", "Open", "Close", "Fstat"} {
 		wrapper := "runtime.ownership" + op + "FD"
 		name := op
 		if op == "Open" {

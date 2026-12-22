@@ -53,6 +53,13 @@ TEXT runtime·ownershipSysPwrite<ABIInternal>(SB),NOSPLIT|NOFRAME,$0
 	SYSCALL
 	RET
 
+TEXT runtime·ownershipSysFstat<ABIInternal>(SB),NOSPLIT|NOFRAME,$0
+ MOVQ AX, DI
+ MOVQ BX, SI
+ MOVL $5, AX // fstat
+ SYSCALL
+ RET
+
 TEXT runtime·ownershipSysOpen<ABIInternal>(SB),NOSPLIT|NOFRAME,$0
 	MOVL DI, R10
 	MOVQ AX, DI

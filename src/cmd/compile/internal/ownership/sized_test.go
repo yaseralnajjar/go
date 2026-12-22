@@ -372,7 +372,7 @@ func TestClampedSliceCount(t *testing.T) {
 	dir := setup(t)
 	write(t, dir, "main.go", `package main
 func check(src []byte)bool{
-	n:=3*min(len(src),8)
+	n:=3*min(len(src),8)+min(len(src),5)
 	b:=make([]byte,0,n)
 	dst:=make([]byte,n)
 	return len(dst)==n&&len(b)==0&&cap(b)==n&&cap(dst)==n
@@ -392,6 +392,8 @@ func TestClampedSliceCountReject(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
 		{"negative", `n:=2*min(len(s),-1)`},
 		{"subtract", `if k<0||k>4{return};n:=3-k`},
+		{"add_before_clamp", `n:=min(max(k,0)+1,8)`},
+		{"clamp_overflow", `n:=min(max(k,0),1<<62)+(1<<62)`},
 		{"sum_overflow", `if k<0{return};n:=k+1`},
 		{"stale", `n:=k+1;k=0;if k<0||k>10{return}`},
 		{"signed", `n:=2*min(len(s),k,16)`},

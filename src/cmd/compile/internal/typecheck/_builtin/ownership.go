@@ -107,3 +107,4 @@ func ownershipSendSlice(channel unsafe.Pointer, s []any, storage *any, width uin
 func ownershipReceiveSlice(channel unsafe.Pointer, storage *any, width uintptr, cancelled, received *bool) []any
 func ownershipOfferSlice(channel unsafe.Pointer, s []any, storage *any, width uintptr) unsafe.Pointer
 func ownershipRunesString(r []int32) string
+func ownershipFstatFD(fd int, stat *any, errors string) (string, string)

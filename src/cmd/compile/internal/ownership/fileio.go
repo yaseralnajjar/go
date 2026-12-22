@@ -126,7 +126,7 @@ func takeErrnos(pkg *ir.Package) string {
 // reserves name for a synchronous descriptor operation.
 func DescriptorOperation(name string) bool {
 	switch name {
-	case "Read", "Write", "Pread", "Pwrite", "Openat", "Close":
+	case "Read", "Write", "Pread", "Pwrite", "Openat", "Close", "Fstat":
 		return true
 	}
 	return false
@@ -197,6 +197,12 @@ func fileOperation(fn *ir.Func, table string) (string, ir.OwnershipSummary) {
 			return "", fact
 		}
 		op = "Open"
+	case "Fstat":
+		if n != 2 || !statPointer(sig.Param(1).Type) {
+			reject(fn, "invalid file status declaration")
+			return "", fact
+		}
+		results = 1
 	case "Close":
 		if n != 1 {
 			reject(fn, "invalid file close declaration")
@@ -230,19 +236,59 @@ func fileOperation(fn *ir.Func, table string) (string, ir.OwnershipSummary) {
 	return "ownership" + op + "FD", fact
 }
 
+// Linux/amd64 fstat writes 144 bytes, including the reserved suffix.
+// Check the target definition before granting a raw kernel write. Even
+// a pointer-free replacement can be unsuitable (for example, a bool).
+func statPointer(t *types.Type) bool {
+	if !t.IsPtr() {
+		return false
+	}
+	s := t.Elem()
+	if !s.IsStruct() || s.Sym() == nil || s.Sym().Pkg != types.LocalPkg || s.Sym().Name != "Stat_t" || s.Size() != 144 || s.HasPointers() {
+		return false
+	}
+	fields := s.Fields()
+	prefix := [...]types.Kind{
+		types.TUINT64, types.TUINT64, types.TUINT64, // Dev, Ino, Nlink
+		types.TUINT32, types.TUINT32, types.TUINT32, types.TINT32, // Mode, Uid, Gid, padding
+		types.TUINT64, types.TINT64, types.TINT64, types.TINT64, // Rdev, Size, Blksize, Blocks
+	}
+	if len(fields) != len(prefix)+4 {
+		return false
+	}
+	for i, k := range prefix {
+		if fields[i].Type.Kind() != k {
+			return false
+		}
+	}
+	for _, f := range fields[len(prefix) : len(fields)-1] {
+		ts := f.Type
+		if !ts.IsStruct() || ts.NumFields() != 2 || ts.Field(0).Type.Kind() != types.TINT64 || ts.Field(1).Type.Kind() != types.TINT64 {
+			return false
+		}
+	}
+	tail := fields[len(fields)-1].Type
+	return tail.IsArray() && tail.NumElem() == 3 && tail.Elem().Kind() == types.TINT64
+}
+
 func installFileOperation(fn *ir.Func, target string, e *effects, table string) {
 	var args ir.Nodes
 	for _, p := range fn.Type().Params() {
 		args = append(args, p.Nname.(*ir.Name))
 	}
-	if fn.Sym().Name == "Read" || fn.Sym().Name == "Pread" {
+	var subst []*types.Type
+	switch fn.Sym().Name {
+	case "Fstat":
+		subst = []*types.Type{args[1].Type().Elem()}
+		fallthrough
+	case "Read", "Pread":
 		e.pass(args[1].(*ir.Name), nil)
 	}
 	ir.WithFunc(fn, func() {
 		fn.Pragma = ir.Nosplit | ir.Noinline
 		pos := fn.Pos()
 		args.Append(ir.NewString(pos, table))
-		call := typecheck.Call(pos, typecheck.LookupRuntime(target), args, false)
+		call := typecheck.Call(pos, typecheck.LookupRuntime(target, subst...), args, false)
 		fn.Body = ir.Nodes{typecheck.Stmt(ir.NewReturnStmt(pos, ir.Nodes{call}))}
 	})
 }

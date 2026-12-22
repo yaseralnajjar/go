@@ -90,7 +90,7 @@ func variableSlice(m *ir.MakeExpr) (length, capacity ir.Node) {
 
 // A clamped allocation hint such as 2*min(len(src), limit) has
 // fixed bounds even if src changes later. Check every operand of min
-// for a negative lower bound and rule out overflow before multiplying.
+// for a negative lower bound and rule out overflow before adding or multiplying.
 func countLimit(n ir.Node) int64 {
 	if n == nil || len(n.Init()) != 0 || n.Type() != types.Types[types.TINT] {
 		return -1
@@ -127,6 +127,13 @@ func countLimit(n ir.Node) int64 {
 			return math.MaxInt64
 		}
 		return limit
+	case ir.OADD:
+		sum := n.(*ir.BinaryExpr)
+		a, b := countLimit(sum.X), countLimit(sum.Y)
+		if a < 0 || b < 0 || a > math.MaxInt64-b {
+			return -1
+		}
+		return a + b
 	case ir.OMUL:
 		mul := n.(*ir.BinaryExpr)
 		a, b := countLimit(mul.X), countLimit(mul.Y)
