@@ -13,7 +13,13 @@ import (
 )
 
 func sliceInstance(fn *ir.Func) bool {
-	return shapeBody(fn) && fn.Pragma&^(ir.Noinline|ir.Nosplit) == 0
+	if !instantiatedBody(fn) || fn.Pragma&^(ir.Noinline|ir.Nosplit) != 0 {
+		return false
+	}
+	// After call verification a fallible shape has a unique local
+	// entry. The frame audit must still see its instantiated body.
+	return fn.Dupok() || fn.Sym().Pkg == types.LocalPkg &&
+		typecheck.Target.OwnershipSummaries[fn].Unwinds && failureBit(fn.Type())
 }
 
 // Unlike a view, a fresh slice has no source parameter. Unlike a
@@ -32,33 +38,15 @@ func validOwnedSliceSignature(fn *ir.Func, fact ir.OwnershipSummary, lowered boo
 		return false
 	}
 	results := sig.Results()
+	// Failure travels outside the source tuple, after any checked
+	// error. Both suffixes are independent of backing storage.
+	if lowered && fact.Unwinds && failureBit(sig) {
+		results = results[:len(results)-1]
+	}
 	if fact.ErrorResult {
-		n := len(results)
-		if lowered {
-			// Error lowering precedes unwind planning. Before the
-			// failure bit is appended, the two strings end the tuple.
-			if fact.Unwinds && failureBit(sig) {
-				n--
-			}
-			if n < 3 || results[n-2].Type != types.Types[types.TSTRING] || results[n-1].Type != types.Types[types.TSTRING] {
-				return false
-			}
-			results = results[:n-2]
-		} else {
-			if n < 2 || results[n-1].Type != types.ErrorType {
-				return false
-			}
-			results = results[:n-1]
-		}
+		results = errorPrefix(results, lowered)
 	}
-	found := false
-	for _, f := range results {
-		if f.Sym != nil || !plainResult(f.Type) && !fixedSlice(f.Type) {
-			return false
-		}
-		found = found || f.Type.IsSlice()
-	}
-	if !found {
+	if !ownedSliceResults(results) {
 		return false
 	}
 	for _, f := range sig.Params()[firstDataParam(fn):] {
@@ -67,6 +55,17 @@ func validOwnedSliceSignature(fn *ir.Func, fact ir.OwnershipSummary, lowered boo
 		}
 	}
 	return true
+}
+
+func ownedSliceResults(results []*types.Field) bool {
+	found := false
+	for _, f := range results {
+		if f.Sym != nil || !plainResult(f.Type) && !fixedSlice(f.Type) {
+			return false
+		}
+		found = found || f.Type.IsSlice()
+	}
+	return found
 }
 
 func returnsOwnedSlice(fn *ir.Func) bool {

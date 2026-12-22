@@ -565,3 +565,51 @@ func main(){a:=make([]byte,1);b:=make([]byte,4);n,v,e:=f(a,b);println(n,len(v),e
 		})
 	}
 }
+
+// An error never ends a returned loan. The hidden dictionary cannot
+// substitute for the source, even through another instantiated body.
+func TestGenericErrorView(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/l.go", `package leaf
+import "errors"
+func Take[T ~int](p []T,n int)(int,[]T,error){
+ if n>=0&&n<=len(p){return n,p[:n],nil}
+ return len(p),p,errors.New("all")
+}
+func Relay[T ~int](p []T,n int)(int,[]T,error){return Take(p,n)}
+`)
+	const src = `package main
+import "example.org/check/leaf"
+type N int
+func main(){
+ p:=[]N{40,30}
+ n,a,e:=leaf.Relay(p,3)
+`
+	write(t, dir, "main.go", src+`
+ if n==2&&len(a)==2&&e!=nil&&e.Error()=="all"{a[0]++}
+ m,b,f:=leaf.Relay(p,1)
+ if m==1&&len(b)==1&&f==nil{b[0]++}
+ println(p[0])
+}`)
+	checkProfiles(t, dir, "42\n")
+	write(t, dir, "main.go", src+`
+ if e!=nil{p=append(p,1);println(n,len(a))}
+}`)
+	rejectProfiles(t, dir)
+}
+
+func TestRejectGenericSliceContracts(t *testing.T) {
+	for _, tc := range []struct{ name, decl, body string }{
+		{"mixed origins", "func Get[T ~int](p []T)([]T,[]T,error){a:=make([]T,1);return a,p,nil}", "p:=[]int{1};a,b,e:=Get(p);println(len(a),len(b),e==nil)"},
+		{"duplicate", "func Get[T ~int](x T)([]T,[]T,error){a:=make([]T,1);return a,a,nil}", "a,b,e:=Get(1);println(len(a),len(b),e==nil)"},
+		{"different sources", "func Get[T ~int](a,b []T)([]T,error){if len(a)>0{return a,nil};return b,nil}", "a:=[]int{1};b:=[]int{2};v,e:=Get(a,b);println(len(v),e==nil)"},
+		{"unprotected", "func Get[T ~int](x T)([]T,error){a:=make([]T,1);if x<0{panic(1)};return a,nil}", "v,e:=Get(-1);println(len(v),e==nil)"},
+		{"function value", "func Get[T ~int](x T)[]T{a:=make([]T,1);if x<0{panic(1)};return a}", "defer func(){recover()}();f:=Get[int];p:=&f;a:=(*p)(-1);println(len(a))"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", "package main\n"+tc.decl+"\nfunc main(){"+tc.body+"}")
+			rejectProfiles(t, dir)
+		})
+	}
+}

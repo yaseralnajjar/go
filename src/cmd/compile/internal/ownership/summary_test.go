@@ -827,6 +827,39 @@ func TestOwnedSliceShapeArchive(t *testing.T) {
 	}
 }
 
+// The same slice-and-error signature can describe an owner or a
+// view. Neither contract is transferable to a generic instantiation,
+// even if its hidden dictionary and source parameter both match.
+func TestErrorSliceShapeArchive(t *testing.T) {
+	initReleaseTestTypes()
+	saved := typecheck.Target
+	defer func() { typecheck.Target = saved }()
+	typecheck.Target = ir.NewPackage(true)
+	pos := src.NoXPos
+	dict := types.NewField(pos, types.LocalPkg.Lookup(typecheck.LocalDictName), types.NewPtr(types.NewArray(types.Types[types.TUINTPTR], 1)))
+	buf := types.NewSlice(types.Types[types.TUINT8])
+	src := types.NewField(pos, types.LocalPkg.Lookup("src"), buf)
+	results := []*types.Field{types.NewField(pos, nil, buf), types.NewField(pos, nil, types.ErrorType)}
+	sig := types.NewSignature(nil, []*types.Field{dict, src}, results)
+	sig.SetHasShape(true)
+	fn := ir.NewFunc(pos, pos, types.LocalPkg.Lookup("Decode"), sig)
+	fn.SetDupok(true)
+	fn.Body = ir.Nodes{ir.NewReturnStmt(pos, ir.Nodes{ir.NewNilExpr(pos, buf), ir.NewNilExpr(pos, types.ErrorType)})}
+	if !errorShape(fn) {
+		t.Fatal("expected eligible instantiated signature")
+	}
+	for _, data := range [][]byte{{errorOwnedSlice, 0}, {errorOwnedSlice | errorUnwinds, 0}, {errorView, 2, 0}, {errorView | errorViewWrite, 2, 0}} {
+		wire := trailer(2, staticErrorResult, data)
+		if fact, err := readSummary(strings.NewReader(wire), 2); fact == nil || err != nil {
+			t.Fatalf("invalid test summary %x: %v", data, err)
+		}
+		err := ReadSummary(strings.NewReader(wire), fn)
+		if _, ok := typecheck.Target.OwnershipSummaries[fn]; ok || err == nil {
+			t.Errorf("imported effect %x for a shape body: %v", data, err)
+		}
+	}
+}
+
 func TestSliceLengthsSummary(t *testing.T) {
 	initReleaseTestTypes()
 	old := typecheck.Target

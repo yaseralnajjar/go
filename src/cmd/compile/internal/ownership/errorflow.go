@@ -277,6 +277,5 @@ func discardError(fn *ir.Func, stmt ir.Node, changed map[*ir.Func]bool, locals m
 // same static error convention in each copy. A dictionary supplies
 // neither the error payload nor the identity of a checked callee.
 func errorShape(fn *ir.Func) bool {
-	return shapeFunction(fn.Type()) && fn.Dupok() && !fn.Wrapper() && fn.OClosure == nil &&
-		!fn.Nname.Addrtaken() && len(fn.Body) != 0 && errorCallSignature(fn.Type())
+	return shapeBody(fn) && !fn.Nname.Addrtaken() && errorCallSignature(fn.Type())
 }

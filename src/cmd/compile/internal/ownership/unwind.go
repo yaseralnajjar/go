@@ -180,18 +180,15 @@ func exportedSignal(fn *ir.Func) bool {
 
 func privateHelper(fn *ir.Func) bool {
 	t := fn.Type()
-	if t.HasShape() {
-		if !recoveryShape(fn) || !scalarResults(t) && !scalarFactory(fn) {
-			return false
-		}
-	} else if !concreteBody(fn) || types.IsExported(fn.Sym().Name) {
-		return false
-	}
 	if t.IsVariadic() || fn.Sym().Linkname != "" || fn.IsPackageInit() || handoffWorker(fn) ||
 		types.LocalPkg.Name == "main" && fn.Sym().Name == "main" {
 		return false
 	}
-	return freshPointerType(t) || plainResults(t) || sliceSignal(fn)
+	if t.HasShape() {
+		return recoveryShape(fn) && (scalarResults(t) || scalarFactory(fn) || sliceSignal(fn))
+	}
+	return concreteBody(fn) && !types.IsExported(fn.Sym().Name) &&
+		(freshPointerType(t) || plainResults(t) || sliceSignal(fn))
 }
 
 // Propagate faults along unprotected return edges until no new frame

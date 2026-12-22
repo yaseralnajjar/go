@@ -15,7 +15,7 @@ import (
 // A slice can be nil on success. Keep failure out of band and require
 // that each successful slice has its own verified allocation record.
 func sliceSignal(fn *ir.Func) bool {
-	return returnsOwnedSlice(fn) && !fn.Type().HasShape() && ownedSliceSignature(fn)
+	return returnsOwnedSlice(fn) && ownedSliceSignature(fn)
 }
 
 func validSignal(fn *ir.Func, fact ir.OwnershipSummary) bool {
@@ -77,12 +77,12 @@ func (signals unwindPlan) bindSliceCalls(fn *ir.Func) {
 			}
 			call.Reshape = false
 			call.SetType(sig.ResultsTuple())
-			failed := typecheck.TempAt(as.Pos(), fn, types.Types[types.TBOOL])
-			failed.Defn = inner
-			inner.PtrInit().Append(typecheck.Stmt(ir.NewDecl(as.Pos(), ir.ODCL, failed)))
-			inner.Lhs.Append(failed)
+			// The original temporaries may have the caller's concrete
+			// types. Materialize the complete checked result tuple with
+			// the callee's exact types, as for a single slice above.
+			// Only the following assignment commits the conversions.
+			as.Rhs = callValues(fn, call)
 			as.Lhs.Append(ir.BlankNode)
-			as.Rhs.Append(failed)
 		}
 		return nil
 	})

@@ -54,7 +54,11 @@ func discardUnusedRecoveryWrappers(pkg *ir.Package) {
 		// to the private shape matters for an unreferenced wrapper.
 		return ir.Any(fn, func(n ir.Node) bool {
 			target := directTarget(n)
-			return target != nil && target.Type().NumResults() == fn.Type().NumResults() && recoveryShape(target) && privateHelper(target)
+			if target == nil || target.Type().NumResults() != fn.Type().NumResults() || !recoveryShape(target) {
+				return false
+			}
+			// Allocation proofs are inferred after wrapper pruning.
+			return privateHelper(target) || ownedSliceSignature(target)
 		})
 	})
 }

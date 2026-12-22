@@ -14,55 +14,55 @@ import (
 	"cmd/compile/internal/types"
 )
 
-// An error may follow pointer-free results. The checked ABI replaces
-// only the final error with static text and a tag. A nonempty tag
-// distinguishes an empty message from nil.
-func errorSignature(sig *types.Type) bool {
-	return !sig.HasShape() && plainErrorResults(sig)
+// Strip the source error or its checked text and identity pair. A nil
+// prefix means that the suffix is absent. A function returning only
+// an error has a non-nil, empty prefix.
+func errorPrefix(fields []*types.Field, lowered bool) []*types.Field {
+	n := len(fields)
+	if lowered {
+		if n < 2 || fields[n-2].Type != types.Types[types.TSTRING] || fields[n-1].Type != types.Types[types.TSTRING] {
+			return nil
+		}
+		return fields[:n-2]
+	}
+	if n == 0 || fields[n-1].Type != types.ErrorType {
+		return nil
+	}
+	return fields[:n-1]
 }
 
-func plainErrorResults(sig *types.Type) bool {
-	n := sig.NumResults()
-	return !sig.IsVariadic() && n > 0 && sig.Result(n-1).Type == types.ErrorType &&
-		plainPrefix(sig.Results()[:n-1])
+func errorViewType(sig *types.Type, lowered bool) *types.Type {
+	if sig.IsVariadic() || sig.Recv() != nil {
+		return nil
+	}
+	return sliceResultType(errorPrefix(sig.Results(), lowered))
+}
+
+func errorSignature(sig *types.Type) bool {
+	return !sig.IsVariadic() && !sig.HasShape() && plainPrefix(errorPrefix(sig.Results(), false))
 }
 
 func checkedErrorSignature(sig *types.Type) bool {
-	n := sig.NumResults()
-	return n >= 2 && sig.Result(n-2).Type == types.Types[types.TSTRING] &&
-		sig.Result(n-1).Type == types.Types[types.TSTRING] && plainPrefix(sig.Results()[:n-2])
-}
-
-// A slice preceding an error needs a separate view proof. Retain the
-// ordinary error convention for the suffix. In particular the presence
-// of an error never shortens the borrow of the leading results.
-func errorViewType(sig *types.Type, lowered bool) *types.Type {
-	if sig.IsVariadic() || sig.HasShape() || sig.Recv() != nil {
-		return nil
-	}
-	fields := sig.Results()
-	n := len(fields)
-	if lowered {
-		if n < 3 || !fields[n-2].Type.IsString() || !fields[n-1].Type.IsString() {
-			return nil
-		}
-		return sliceResultType(fields[:n-2])
-	}
-	if n < 2 || fields[n-1].Type != types.ErrorType {
-		return nil
-	}
-	return sliceResultType(fields[:n-1])
+	return plainPrefix(errorPrefix(sig.Results(), true))
 }
 
 func errorCallSignature(sig *types.Type) bool {
-	if shapeFunction(sig) {
-		return plainErrorResults(sig)
-	}
-	return errorSignature(sig) || errorViewType(sig, false) != nil
+	return !sig.IsVariadic() && (!sig.HasShape() || shapeFunction(sig)) && validErrorResults(sig, false)
 }
 
 func loweredErrorCall(sig *types.Type) bool {
-	return checkedErrorSignature(sig) || errorViewType(sig, true) != nil
+	return validErrorResults(sig, true)
+}
+
+// The error suffix and the ownership of the preceding results are
+// independent. A view still needs a common source. Fresh results need
+// individual allocation proofs and can have different element types.
+func validErrorResults(sig *types.Type, lowered bool) bool {
+	fields := errorPrefix(sig.Results(), lowered)
+	if plainPrefix(fields) {
+		return true
+	}
+	return sig.Recv() == nil && !sig.IsVariadic() && (ownedSliceResults(fields) || sliceResultType(fields) != nil)
 }
 
 func plainPrefix(fields []*types.Field) bool {
@@ -71,14 +71,14 @@ func plainPrefix(fields []*types.Field) bool {
 			return false
 		}
 	}
-	return true
+	return fields != nil
 }
 
 func lowerErrorResults(pkg *ir.Package, matches errorMatches, counts countProofs) {
 	// Direct calls pass the dictionary to the shape. An unused
 	// function-value wrapper has no caller to consume a changed ABI.
 	discardUnusedWrappers(pkg, func(fn *ir.Func) bool {
-		return errorSignature(fn.Type()) && ir.Any(fn, func(n ir.Node) bool {
+		return errorCallSignature(fn.Type()) && ir.Any(fn, func(n ir.Node) bool {
 			target := directTarget(n)
 			return target != nil && errorShape(target)
 		})

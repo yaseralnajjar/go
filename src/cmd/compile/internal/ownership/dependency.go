@@ -187,7 +187,11 @@ func importedInstance(fn *ir.Func) bool {
 // Each package emitting a generic body checks the body it received.
 // A dictionary or function signature alone never establishes its effects.
 func shapeBody(fn *ir.Func) bool {
-	return shapeFunction(fn.Type()) && fn.Dupok() && !fn.Wrapper() && fn.OClosure == nil &&
+	return fn.Dupok() && instantiatedBody(fn)
+}
+
+func instantiatedBody(fn *ir.Func) bool {
+	return shapeFunction(fn.Type()) && !fn.Wrapper() && fn.OClosure == nil &&
 		fn.Sym().Linkname == "" && len(fn.Body) != 0
 }
 

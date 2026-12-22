@@ -201,3 +201,96 @@ import "example.org/check/leaf"
 func main(){b:=leaf.Make(2,-1);println(len(b))}`)
 	rejectProfilesWith(t, dir, "call to panicking helper")
 }
+
+// A normal error can carry two independent buffers of different types.
+// A panic after either allocation must retire every acquired buffer and
+// leave the caller's named result intact. Use a distinct concrete type
+// for the first result to exercise the shape-to-caller conversion.
+func TestGenericSliceErrorUnwind(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/l.go", `package leaf
+import "errors"
+//go:noinline
+func Decode[T ~int](src []T,n int)([]T,int,[]byte,error){
+ a:=make([]T,1,131073)
+ if n==-1{panic(1)}
+ b:=make([]byte,1,131074)
+ if n==-2{panic(2)}
+ if n==0{return nil,0,nil,errors.New("empty")}
+ a[0]=src[n-1]
+ b[0]=2
+ if n==1{return a,1,b,errors.New("partial")}
+ return a,2,b,nil
+}
+func Relay[T ~int](src []T,n int)([]T,int,[]byte,error){return Decode(src,n)}
+`)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+type N int
+func process(n int)(v int){
+ v=99
+ defer func(){if recover()!=nil{v++}}()
+ src:=[]N{40,42}
+ a,v,b,e:=leaf.Relay(src,n)
+ src[0]=1
+ if a==nil&&b==nil&&e!=nil&&e.Error()=="empty"{return 0}
+ if len(a)==1&&len(b)==1{
+  if e!=nil&&e.Error()=="partial"{return int(a[0])+int(b[0])+v}
+  if e==nil{return int(a[0])+int(b[0])+v}
+ }
+ return -1
+}
+func discard(n int)(v int){
+ defer func(){if recover()!=nil{v=7}}()
+ src:=[]N{40,42}
+ _,v,b,e:=leaf.Relay(src,n)
+ if e!=nil&&len(b)>0{return v+int(b[0])}
+ return -1
+}
+func main(){
+ if process(-2)==100&&process(-1)==100&&process(0)==0&&process(1)==43&&process(2)==46&&process(3)==100&&discard(1)==3&&discard(-1)==7{println("ok")}
+}`)
+	compareOutputs(t, dir, "ok\n")
+	checkLedgerProfiles(t, dir, func(input io.Reader) error {
+		counts := make(map[uint64]int)
+		stats, err := readLedger(input, "ok\n", func(g generation, _ uint64) { counts[g.size]++ })
+		if err != nil {
+			return err
+		}
+		if counts[131073*8] != 8 || counts[131074] != 6 {
+			return fmt.Errorf("retired allocations by size %v, stats %+v", counts, stats)
+		}
+		return nil
+	})
+}
+
+func TestGenericSliceUnwind(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/l.go", `package leaf
+func Pair[T ~int](x T)([]T,T,[]byte){
+ p:=make([]T,1,131073)
+ q:=make([]byte,1,131074)
+ if x<0{panic(1)}
+ p[0],q[0]=x,1
+ return p,x,q
+}
+func New[T ~int](x T)[]T{a:=make([]T,1);if x<0{panic(1)};a[0]=x;return a}`)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+type N int
+func pair(x N)(r N){
+ r=10
+ defer func(){if recover()!=nil{r++}}()
+ a,r,b:=leaf.Pair(x)
+ if len(a)==1&&len(b)==1{return a[0]+r+N(b[0])}
+ return -1
+}
+func one(x N)(r N){
+ defer func(){if recover()!=nil{r=2}}()
+ a:=leaf.New(x)
+ if len(a)==1{return a[0]}
+ return -1
+}
+func main(){println(pair(20),pair(-1),one(42),one(-1))}`)
+	checkProfiles(t, dir, "41 11 42 2\n")
+}

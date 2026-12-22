@@ -310,7 +310,7 @@ func WriteSummary(w *bytes.Buffer, fn *ir.Func) {
 	if fact.ErrorResult {
 		valid := fact.Result == 0 && checkedErrorSignature(fn.Type()) && validCountParam(fn.Type(), fact.CountParam, 3)
 		if fact.Result == viewResult {
-			valid = fact.View.Dynamic && !fact.ElementsOnly && fact.CountParam == 0 && errorViewType(fn.Type(), true) != nil
+			valid = !fn.Type().HasShape() && fact.View.Dynamic && !fact.ElementsOnly && fact.CountParam == 0 && errorViewType(fn.Type(), true) != nil
 		}
 		if fact.Result == ownedSliceResult {
 			valid = ownedSliceSignature(fn) && fact.CountParam == 0 && !fact.View.Dynamic
@@ -494,7 +494,7 @@ func ReadSummary(r *strings.Reader, fn *ir.Func) error {
 	if fact.ErrorResult {
 		validResult = errorSignature(sig) && validCountParam(sig, fact.CountParam, 2)
 		if fact.View.Dynamic {
-			validResult = !fn.Wrapper() && viewSignatureFor(fn, fact.View, errorViewType(sig, false)) && !readsParam(fact.ReadOnly, fact.View.Source)
+			validResult = !sig.HasShape() && !fn.Wrapper() && viewSignatureFor(fn, fact.View, errorViewType(sig, false)) && !readsParam(fact.ReadOnly, fact.View.Source)
 		}
 		if fact.Result == ownedSliceResult {
 			validResult = !sig.HasShape() && validOwnedSliceSignature(fn, *fact, false)
