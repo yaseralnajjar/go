@@ -614,3 +614,34 @@ func TestLogstat(t *testing.T) {
 		}
 	}
 }
+
+// The read buffer can grow before the message is edited. Neither the
+// comparison nor the final write can observe its spare capacity.
+func TestEnvelope(t *testing.T) {
+	dir := streamProgram(t, "envelope")
+	for _, flags := range [][]string{nil, {"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("%v: %v %s", flags, err, out)
+		}
+		for _, input := range [][]byte{
+			nil, []byte("From x"), []byte("From \n"), []byte("From: test\nSubject: test\n"),
+			[]byte("From sender\r\nSubject: hi\r\n\r\nFrom other\n"),
+			append([]byte("From sender\n"), bytes.Repeat([]byte{0, '\n', 0xff}, 70001)...),
+		} {
+			want := input
+			if after, ok := bytes.CutPrefix(input, []byte("From ")); ok {
+				if _, rest, found := bytes.Cut(after, []byte{'\n'}); found {
+					want = rest
+				}
+			}
+			cmd := testenv.Command(t, filepath.Join(dir, "app"))
+			cmd.Stdin = bytes.NewReader(input)
+			var stderr bytes.Buffer
+			cmd.Stderr = &stderr
+			out, err := cmd.Output()
+			if err != nil || !bytes.Equal(out, want) || stderr.Len() != 0 {
+				t.Fatalf("%v input length %d: got %d bytes, want %d, %v %s", flags, len(input), len(out), len(want), err, stderr.Bytes())
+			}
+		}
+	}
+}

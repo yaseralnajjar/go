@@ -71,9 +71,11 @@ func (windows lengthWindows) permits(pkg *ir.Package, fn *ir.Func, checked capac
 	case *ir.AssignListStmt:
 		return n.Op() == ir.OAS2FUNC || viewTuple(n) != nil
 	case *ir.UnaryExpr:
-		return n.Op() == ir.OLEN
+		return n.Op() == ir.OLEN || n.Op() == ir.OCLEAR
 	case *ir.SliceExpr:
-		return n.X == v && (windows.withinLength(n) || cappedAtLength(n))
+		// A replayed interval can also cover a saved tail. It can
+		// exceed the current length but never the input length.
+		return n.X == v && (windows.withinLength(n) || cappedAtLength(n) || pkg.OwnershipIntervals[fn][n].Source == v)
 	case *ir.IndexExpr:
 		return n.X == v && n.Op() == ir.OINDEX
 	case *ir.RangeStmt:

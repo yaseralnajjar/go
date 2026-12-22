@@ -53,7 +53,8 @@ func TestLendBytesReject(t *testing.T) {
 		{"forward capacity", "func space(p []byte)int{return cap(p)};func Use(p []byte)int{return space(p)}", "return leaf.Use([]byte(s))"},
 		{"retained", "func Use(p []byte)[]byte{return p}", "x:=leaf.Use([]byte(s));return len(x)"},
 		{"deferred", "func Use(p []byte)int{return len(p)}", "defer leaf.Use([]byte(s));return 0"},
-		{"second argument", "func Use(a,b []byte)int{return len(a)+len(b)}", "return leaf.Use([]byte(s),[]byte(s))"},
+		{"sibling capacity", "func Use(a,b []byte)int{return len(a)+cap(b)}", "return leaf.Use([]byte(s),[]byte(s))"},
+		{"sibling call", "func Use(a,b []byte)int{return len(a)+len(b)}", "return leaf.Use([]byte(s),[]byte(source(s)))"},
 		{"call operand", "func Use(p []byte)int{return len(p)}", "return leaf.Use([]byte(source(s)))"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -102,4 +103,28 @@ func main(){var s string;if read(s)==0 && read("abc")==294{println("ok")}}`)
 			t.Fatalf("%s: %v %q", flags, err, out)
 		}
 	}
+}
+
+// The two conversions must have distinct backing arrays. Writing through
+// either one cannot change the other or the string that supplied both.
+func TestByteArguments(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", `package leaf
+func Use(a,b []byte)int{return len(a)+len(b)}
+func Edit(a,b []byte)int{
+ if len(a)==0||len(b)==0{return 0}
+ a[0]='x'
+ b[0]++
+ return int(a[0])*1000+int(b[0])
+}`)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func read(s string) int{return leaf.Use([]byte(s),[]byte(s))}
+func edit(s string) int{
+ n:=leaf.Edit([]byte(s),[]byte(s))
+ println(s)
+ return n
+}
+func main(){println(read("abc"));println(edit("abc"));println(edit(""))}`)
+	checkProfiles(t, dir, "6\nabc\n120098\n\n0\n")
 }

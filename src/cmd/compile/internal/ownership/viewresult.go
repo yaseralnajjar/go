@@ -805,29 +805,34 @@ func splitViewBindings(fn *ir.Func) {
 	}) {
 		return
 	}
-	splitViewBlock(fn, fn.Body, candidates, captured)
+	splitViewBlock(fn, fn.Body, candidates, captured, nil)
 }
 
 // A new header may live in a branch only if no use crosses the join.
 // Inspect both branches with the same live-out set. An enclosing
 // binding is renamed last, including its uses in the nested blocks.
-func splitViewBlock(fn *ir.Func, body ir.Nodes, candidates map[*ir.AssignStmt]*ir.Name, liveOut ir.NameSet) {
+func splitViewBlock(fn *ir.Func, body ir.Nodes, candidates map[*ir.AssignStmt]*ir.Name, captured, liveOut ir.NameSet) {
 	if len(body) == 0 {
 		return
+	}
+	// There are no enclosing loops, switches or jumps here.
+	// A returning arm cannot carry a new header across its join.
+	if leavesIteration(body) {
+		liveOut = nil
 	}
 	later := maps.Clone(liveOut)
 	var split bool
 	for _, stmt := range slices.Backward(body) {
 		switch n := stmt.(type) {
 		case *ir.AssignStmt:
-			if x := candidates[n]; x != nil && !liveOut.Has(x) {
+			if x := candidates[n]; x != nil && !captured.Has(x) && !liveOut.Has(x) {
 				split = true
 			}
 		case *ir.BlockStmt:
-			splitViewBlock(fn, n.List, candidates, later)
+			splitViewBlock(fn, n.List, candidates, captured, later)
 		case *ir.IfStmt:
-			splitViewBlock(fn, n.Body, candidates, later)
-			splitViewBlock(fn, n.Else, candidates, later)
+			splitViewBlock(fn, n.Body, candidates, captured, later)
+			splitViewBlock(fn, n.Else, candidates, captured, later)
 		}
 		anyWithHidden(stmt, func(n ir.Node) bool {
 			if x, ok := n.(*ir.Name); ok && x.Curfn == fn && x.Type() != nil && x.Type().IsSlice() {
@@ -856,7 +861,7 @@ func splitViewBlock(fn *ir.Func, body ir.Nodes, candidates map[*ir.AssignStmt]*i
 			ir.EditChildrenWithHidden(stmt, edit)
 		}
 		if as, ok := stmt.(*ir.AssignStmt); ok {
-			if x := candidates[as]; x != nil && !liveOut.Has(x) {
+			if x := candidates[as]; x != nil && !captured.Has(x) && !liveOut.Has(x) {
 				next := bindOwnerSlot(fn, as, x.Type())
 				next.DictIndex = x.DictIndex
 				current[x] = next

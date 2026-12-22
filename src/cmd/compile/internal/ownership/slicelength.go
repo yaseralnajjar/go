@@ -22,13 +22,28 @@ type sliceLengths struct {
 func (proof sliceLengths) minimum(f *forwardFlow, entry *flowPoint, s *ir.Name) map[*flowPoint]int64 {
 	cuts, advances := proof.cuts, proof.advances
 	lower := map[*flowPoint]int64{entry: 0}
+	// A checked prefix keeps the original base and capacity. Retain
+	// the largest prefix known to have been visible since that base
+	// was established. Only a reslice may use this second bound.
+	var retained map[*flowPoint]int64
+	if advances != nil {
+		retained = make(map[*flowPoint]int64)
+	}
 	work := []*flowPoint{entry}
 	for len(work) != 0 {
 		p := work[len(work)-1]
 		work = work[:len(work)-1]
 		length := lower[p]
+		span := retained[p]
 		if proof.reads[p] > length {
 			return nil
+		}
+		if advances[p] != 0 {
+			// A suffix can change the base or clip the capacity. Preserve
+			// the earlier extent only for an exact two-index prefix.
+			if as, ok := f.stmt[p].(*ir.AssignStmt); !ok || !selfPrefix(as, s) {
+				span = 0
+			}
 		}
 		if step := advances[p]; step == variableAdvance {
 			length = 0
@@ -64,14 +79,17 @@ func (proof sliceLengths) minimum(f *forwardFlow, entry *flowPoint, s *ir.Name) 
 		case *ir.AssignStmt:
 			if n.X == s {
 				if n == proof.origin {
+					span = 0
 					length = proof.initial
 					if mk, ok := n.Y.(*ir.MakeExpr); ok && mk.Op() == ir.OMAKESLICE {
 						length = max(0, bound(mk.Len, 0))
 					}
 				} else if advances != nil {
-					if advances[p] == 0 && !clampCapacity(n, s) {
+					if clampCapacity(n, s) {
+						span = 0
+					} else if advances[p] == 0 {
 						keep := cursorPrefix(n, s)
-						if keep < 0 || keep > length {
+						if keep < 0 || keep > max(length, span) {
 							return nil
 						}
 						length = keep
@@ -101,8 +119,17 @@ func (proof sliceLengths) minimum(f *forwardFlow, entry *flowPoint, s *ir.Name) 
 			} else {
 				out = max(out, no)
 			}
-			if old, seen := lower[next]; !seen || old > out {
+			old, seen := lower[next]
+			limit := max(out, span)
+			if seen {
+				out = min(old, out)
+				limit = min(retained[next], limit)
+			}
+			if !seen || out < old || retained != nil && limit < retained[next] {
 				lower[next] = out
+				if retained != nil {
+					retained[next] = limit
+				}
 				work = append(work, next)
 			}
 		}

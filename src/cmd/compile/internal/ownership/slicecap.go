@@ -27,14 +27,15 @@ func SourcePragmas(fn *ir.Func) ir.PragmaFlag {
 // This proof concerns observable capacity, independently of which loans
 // the lifetime analysis can establish.
 type capacityFlow struct {
-	pending []*ir.SliceExpr
-	lengths lengthWindows
-	private []*ir.Name
-	results map[*ir.CallExpr][]*ir.Name
-	calls   []capacityCall
-	sources map[*ir.Name][]*ir.Name
-	uses    map[*ir.Name]capacityUse
-	work    []*ir.Name
+	pending   []*ir.SliceExpr
+	lengths   lengthWindows
+	private   []*ir.Name
+	results   map[*ir.CallExpr][]*ir.Name
+	calls     []capacityCall
+	borrowers []capacityCall
+	sources   map[*ir.Name][]*ir.Name
+	uses      map[*ir.Name]capacityUse
+	work      []*ir.Name
 }
 
 // Record the original operands before lowering replaces declarations
@@ -51,6 +52,16 @@ func (f *capacityFlow) resolve() {
 	for _, v := range f.pending {
 		if !f.lengths.withinLength(v) {
 			f.mark(capacitySource(v.X), capacityUse{observed: true})
+		}
+	}
+	if len(f.borrowers) != 0 {
+		// A scalar borrower can itself consume returned views. Revisit
+		// unresolved direct calls once their transitive effects are known.
+		checked := f.lengths.capacityProofs()
+		for _, edge := range f.borrowers {
+			if directTarget(edge.call) != edge.target || edge.index >= len(edge.call.Args) || capacitySource(edge.call.Args[edge.index]) != edge.source || !checked.elementsOnly(edge.target, edge.index) {
+				f.mark(edge.source, capacityUse{observed: true})
+			}
 		}
 	}
 	for _, edge := range f.calls {
@@ -280,8 +291,12 @@ func (lengths lengthWindows) checkAppendCapacity(fn *ir.Func, privateCap map[*ir
 					use := capacityUse{borrower: call}
 					if projects {
 						flow.calls = append(flow.calls, capacityCall{x, target, i, src})
-					} else {
-						use.observed = !clone && !checked.elementsOnly(target, i)
+					} else if !clone && !checked.elementsOnly(target, i) {
+						if privateCap != nil && target != nil && len(target.Body) != 0 && scalarResults(target.Type()) && directTarget(x) == target {
+							flow.borrowers = append(flow.borrowers, capacityCall{x, target, i, src})
+						} else {
+							use.observed = true
+						}
 					}
 					flow.mark(src, use)
 				}
@@ -299,7 +314,7 @@ func (lengths lengthWindows) checkAppendCapacity(fn *ir.Func, privateCap map[*ir
 				flow.private = append(flow.private, p)
 			}
 		}
-		if len(flow.calls) != 0 || len(flow.pending) != 0 {
+		if len(flow.calls) != 0 || len(flow.pending) != 0 || len(flow.borrowers) != 0 {
 			return &flow
 		}
 	}
@@ -372,8 +387,8 @@ func entryFrame(fn *ir.Func) bool {
 }
 
 // One bit covers every slice argument. An unverified argument leaves
-// the whole call conservative. Checked error results cannot transmit a
-// slice header and may also describe readers that fill a caller buffer.
+// the whole call conservative. Scalar and checked error results cannot
+// transmit a header. Their access mode is independent of capacity.
 func validElementsSignature(fn *ir.Func, fact ir.OwnershipSummary) bool {
 	sig := fn.Type()
 	scalarCall := fact.Result == 0 && scalarResults(sig)
@@ -389,7 +404,7 @@ func validElementsSignature(fn *ir.Func, fact ir.OwnershipSummary) bool {
 		if copyResult(f.Type) {
 			continue
 		}
-		if !view(f.Type) && !stringList(f.Type) || !borrowFormal(f) || !errorCall && !readsParam(fact.ReadOnly, i) {
+		if !view(f.Type) && !stringList(f.Type) || !borrowFormal(f) || !scalarCall && !errorCall && !readsParam(fact.ReadOnly, i) {
 			return false
 		}
 		found = true

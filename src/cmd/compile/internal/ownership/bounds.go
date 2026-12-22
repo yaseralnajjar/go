@@ -144,9 +144,8 @@ func eagerAppend(dst ir.Node, call *ir.CallExpr) bool {
 	return t.IsSlice() && !t.HasShape() && (call.RType == nil || staticAddr(call.RType, reflectdata.TypeLinksym(t.Elem())))
 }
 
-// Only standalone calls evaluate the entire argument list here. A
-// deferred call or a goroutine has a separate registration edge.
-func eagerCall(n *ir.CallExpr) bool {
+// A deferred call or a goroutine has a separate registration edge.
+func eagerArguments(n *ir.CallExpr) bool {
 	if len(n.Init()) != 0 || n.GoDefer || n.DeferAt != nil || n.IsDDD || n.Reshape || n.RType != nil || len(n.KeepAlive) != 0 {
 		return false
 	}
@@ -154,9 +153,14 @@ func eagerCall(n *ir.CallExpr) bool {
 	case ir.OPRINT, ir.OPRINTLN:
 		return n.Fun == nil
 	case ir.OCALLFUNC:
-		return n.Type() == nil && directTarget(n) != nil && len(n.Fun.Init()) == 0
+		return directTarget(n) != nil && len(n.Fun.Init()) == 0
 	}
 	return false
+}
+
+// Only standalone calls evaluate the entire argument list here.
+func eagerCall(n *ir.CallExpr) bool {
+	return eagerArguments(n) && (n.Op() != ir.OCALLFUNC || n.Type() == nil)
 }
 
 // Guard the list as a unit. Even a later operand can invalidate an

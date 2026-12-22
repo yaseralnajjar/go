@@ -33,9 +33,9 @@ func cursorHeader(x *ir.Name) bool {
 		(x.Class == ir.PPARAM || x.Class == ir.PAUTO && cursorSource(x) != nil)
 }
 
-// A prefix assignment sets a length, rather than consuming a fixed
-// number of elements. It needs an independent proof against the current
-// length on every path and cannot establish progress by itself.
+// A prefix assignment sets a length. It must fit a previously visible
+// prefix of the same storage on every path. It cannot establish loop
+// progress by itself.
 func cursorPrefix(as *ir.AssignStmt, x *ir.Name) int64 {
 	if !selfPrefix(as, x) || !cursorHeader(x) {
 		return -1

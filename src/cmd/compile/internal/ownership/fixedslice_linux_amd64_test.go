@@ -819,3 +819,32 @@ func main(){
 		}
 	}
 }
+
+// The callee writes both temporary copies. Both mappings must be
+// released before the caller observes the scalar result.
+func TestByteArgumentReleases(t *testing.T) {
+	// Use a size larger than the runtime span pool can supply.
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", `package leaf
+func Edit(p,q []byte)bool{
+ if len(p)==0 || len(q)==0{return false}
+ p[0]='a'
+ q[0]++
+ return p[0]=='a' && q[0]=='y'
+}`)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+//go:noinline
+func check(s string)bool{return leaf.Edit([]byte(s),[]byte(s))}
+func main(){if check("`+strings.Repeat("x", 262147)+`"){println("pass")}}`)
+	for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("build %v: %v\n%s", flags, err, out)
+		}
+		const want = "1 2 -2 -1 write"
+		events := ownershipMappingTrace(t, filepath.Join(dir, "app"), "pass\n", 262147, 262147)
+		if events != want && events != "A "+want+" -A" {
+			t.Fatalf("%v: mapping events %q, want %q with balanced stack", flags, events, want)
+		}
+	}
+}

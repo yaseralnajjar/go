@@ -224,3 +224,37 @@ func appendOperand(fn *ir.Func, dst, src ir.Node) ir.Node {
 	}
 	return src
 }
+
+// A string converted to []byte at a multi-argument call has distinct
+// storage. Siblings may observe aliasing or write the bytes, so give
+// each conversion its own local and use the ordinary clone and release
+// checks. Only the scalar result may leave this temporary scope.
+func bindByteArguments(fn *ir.Func) {
+	temps := temporaryOwners{fn: fn}
+	rewriteStatements(fn, func(stmt ir.Node) ir.Nodes {
+		slot := testOperand(stmt)
+		if slot == nil {
+			return nil
+		}
+		call, ok := entryExpression(stmt, slot).(*ir.CallExpr)
+		if !ok || len(call.Args) < 2 || call.Op() != ir.OCALLFUNC || !eagerArguments(call) {
+			return nil
+		}
+		var steps []operandStep
+		for i, arg := range call.Args {
+			if conv, ok := arg.(*ir.ConvExpr); ok && byteConversion(conv) && (conv.X.Op() == ir.ONAME || conv.X.Op() == ir.OLITERAL) {
+				steps = append(steps, operandStep{slot: &call.Args[i], owner: conv})
+				continue
+			}
+			if len(arg.Init()) != 0 || arg.Op() != ir.ONAME && arg.Op() != ir.OLITERAL {
+				return nil
+			}
+		}
+		if len(steps) == 0 {
+			return nil
+		}
+		body := temps.emit(steps)
+		body.Append(temps.save(slot))
+		return ir.Nodes{typecheck.Stmt(ir.NewBlockStmt(stmt.Pos(), body)), stmt}
+	})
+}

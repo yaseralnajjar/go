@@ -245,6 +245,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 				plan = new(ownerSlotPlan)
 			}
 			factoryCalls = append(factoryCalls, lowerInitializers(fn, captures, plan)...)
+			bindByteArguments(fn)
 			lowerLocalClones(fn, privateCaps)
 			lowerReduction(&reductions, fn)
 			recordSelection(nil).lowerLocalRecords(fn, promoted, plan)

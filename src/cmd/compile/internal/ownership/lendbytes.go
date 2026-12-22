@@ -65,5 +65,5 @@ func validStringBytes(fn *ir.Func, v ir.OwnershipByteView, fact ir.OwnershipSumm
 	}
 	sig := v.Target.Type()
 	return sig.NumParams() == 1 && types.Identical(sig.Param(0).Type, v.Conv.Type()) && scalarResults(sig) &&
-		fact.ElementsOnly && validElementsSignature(v.Target, fact)
+		readsParam(fact.ReadOnly, 0) && fact.ElementsOnly && validElementsSignature(v.Target, fact)
 }

@@ -97,7 +97,14 @@ func (c *checker) intervalGuard(v ir.OwnershipView) ir.Node {
 	}
 	c.fn.Body = c.fn.Body[1:]
 	trap := typecheck.Call(s.Pos(), typecheck.LookupRuntime("ownershipFatal"), nil, false)
-	return typecheck.Stmt(ir.NewIfStmt(s.Pos(), guardCondition(s), ir.Nodes{trap}, nil))
+	// Evaluate the two required comparisons directly. Checking
+	// len(input) <= cap(input) would add a spurious capacity read.
+	pos := s.Pos()
+	unsigned := func(n ir.Node) ir.Node { return typecheck.Conv(n, types.Types[types.TUINT64]) }
+	reversed := ir.NewBinaryExpr(pos, ir.OGT, unsigned(w.low), unsigned(w.high))
+	past := ir.NewBinaryExpr(pos, ir.OGT, unsigned(w.high), unsigned(s.Max))
+	invalid := ir.NewLogicalExpr(pos, ir.OOROR, reversed, past)
+	return typecheck.Stmt(ir.NewIfStmt(pos, invalid, ir.Nodes{trap}, nil))
 }
 
 func (c *checker) checkInterval(call *ir.CallExpr, fn *ir.Func, v ir.OwnershipView, deferred bool) {
@@ -142,7 +149,22 @@ func (c *checker) intervalFits(src, lo, hi ir.Node) bool {
 	if _, ok := endWindow(window, x, c.extents[x]); ok {
 		return true
 	}
-	return !c.resliced[x] && !ir.Reassigned(x) && c.stableIndex(lo) != nil && c.stableIndex(hi) != nil && c.boundedInterval(window, x)
+	if c.resliced[x] || ir.Reassigned(x) {
+		return false
+	}
+	// The explicit endpoints of a call can be the implicit bounds
+	// of the equivalent slice expression.
+	if integerLiteral(lo, 0) {
+		window.Low = nil
+	} else if c.stableIndex(lo) == nil {
+		return false
+	}
+	if currentLength(hi, x) {
+		window.High = nil
+	} else if c.stableIndex(hi) == nil {
+		return false
+	}
+	return c.boundedInterval(window, x)
 }
 
 // lowerCompactions replaces an in-place append with an overlap-safe
@@ -274,7 +296,9 @@ func proveIntervals(fn *ir.Func, v ir.OwnershipView) intervalWindows {
 		if writesIndex(n, w.input, nil) {
 			stores[n] = true
 			as, ok := n.(*ir.AssignStmt)
-			prefixes = prefixes && ok && selfPrefix(as, w.input)
+			// A constant prefix can restore an earlier length. A saved
+			// tail additionally requires monotone shortening.
+			prefixes = prefixes && ok && selfPrefix(as, w.input) && cursorPrefix(as, w.input) <= 0
 		}
 	}
 	if anyWithHidden(fn, func(n ir.Node) bool {

@@ -26,6 +26,7 @@ func TestCapacityWindows(t *testing.T) {
 		{"clipped tail", `if len(p)>=4{return leaf.Space(p[2:4:len(p)])};return -1`, "3"},
 		{"join", `if len(p)<5{return 0};if len(p)==5{p=p[1:]}else{p=p[2:]};return leaf.Sum(p[:3])`, "9"},
 		{"loop", `n:=0;for len(p)>=3{p=p[1:];n+=leaf.Sum(p[:2])};return n`, "21"},
+		{"regrow", `if len(p)<3{return 0};p=p[:1];p=p[:2];return leaf.Sum(p)`, "3"},
 		{"keep", `if len(p)<3{return 0};p=p[:3];p=p[1:];return leaf.Sum(p)`, "5"},
 		{"step", `if len(p)>=5{p=p[1:];return leaf.Sum(p[:4])};return 0`, "14"},
 	} {
@@ -56,7 +57,7 @@ func TestCapacityWindowReject(t *testing.T) {
 		{"stale", `if len(p)>=4{p=p[1:];return leaf.Sum(p[:4])};return 0`},
 		{"short join", `if len(p)<5{return 0};if len(p)==5{p=p[2:]}else{p=p[1:]};return leaf.Sum(p[:4])`},
 		{"branch advance", `if len(p)<3{return 0};if p[0]==0{p=p[1:]};return leaf.Sum(p[:3])`},
-		{"regrow", `if len(p)<3{return 0};p=p[:1];p=p[:2];return leaf.Sum(p)`},
+		{"clipped regrow", `if len(p)<3{return 0};p=p[:1];p=p[:len(p):len(p)];p=p[:2];return leaf.Sum(p)`},
 		{"prefix space", `if len(p)<3{return 0};p=p[:3];return leaf.Space(p)`},
 		{"short loop", `n:=0;for len(p)>0{n+=leaf.Sum(p[:4]);p=p[1:]};return n`},
 	} {

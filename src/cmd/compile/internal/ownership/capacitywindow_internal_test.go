@@ -385,3 +385,78 @@ func FuzzLocalWindowLength(f *testing.F) {
 		}
 	})
 }
+
+// Compare every accepted graph with concrete Go slices. On each path
+// the program takes a prefix, optionally clips capacity, and then
+// restores a prefix at the join. A backedge can revisit either arm.
+func FuzzRestoredPrefix(f *testing.F) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	pkg := types.NewPkg("window.restore", "restore")
+	buf := types.NewSlice(types.Types[types.TUINT8])
+	s := ir.NewNameAt(pos, pkg.Lookup("s"), buf)
+	s.Class = ir.PPARAM
+	for flags := range 8 {
+		f.Add(byte(8), byte(1), byte(4), byte(7), byte(6), byte(flags))
+		f.Add(byte(2), byte(0), byte(2), byte(2), byte(3), byte(flags))
+	}
+	f.Fuzz(func(t *testing.T, size, left, right, restore, read, flags byte) {
+		g := newForwardGraph()
+		entry, fork, join, use := new(flowPoint), new(flowPoint), new(flowPoint), new(flowPoint)
+		proof := sliceLengths{
+			advances: make(map[*flowPoint]int64),
+			after:    map[*flowPoint]int64{entry: int64(size)},
+			reads:    map[*flowPoint]int64{use: int64(read)},
+		}
+		g.edge(entry, fork)
+		prefix := func(p *flowPoint, k byte) {
+			v := ir.NewSliceExpr(pos, ir.OSLICE, s, nil, ir.NewInt(pos, int64(k)), nil)
+			v.SetType(buf)
+			g.forward.stmt[p] = ir.NewAssignStmt(pos, s, v)
+			proof.advances[p] = 0
+		}
+		data := make([]byte, size)
+		safe := true
+		for arm, count := range []byte{left, right} {
+			p := new(flowPoint)
+			g.edge(fork, p)
+			prefix(p, count)
+			clip := flags&(1<<arm) != 0
+			if clip {
+				length := func() ir.Node { return ir.NewUnaryExpr(pos, ir.OLEN, s) }
+				v := ir.NewSliceExpr(pos, ir.OSLICE3, s, nil, length(), length())
+				v.SetType(buf)
+				q := new(flowPoint)
+				g.forward.stmt[q] = ir.NewAssignStmt(pos, s, v)
+				proof.advances[q] = 0
+				g.edge(p, q)
+				p = q
+			}
+			g.edge(p, join)
+			if int(count) > cap(data) {
+				safe = false
+				continue
+			}
+			x := data[:count]
+			if clip {
+				x = x[:len(x):len(x)]
+			}
+			if int(restore) > cap(x) {
+				safe = false
+				continue
+			}
+			x = x[:restore]
+			if int(read) > len(x) || flags&4 != 0 && (int(left) > cap(x) || int(right) > cap(x)) {
+				safe = false
+			}
+		}
+		prefix(join, restore)
+		g.edge(join, use)
+		if flags&4 != 0 {
+			g.edge(use, fork)
+		}
+		if got := proof.minimum(g.forward, entry, s) != nil; got != safe {
+			t.Fatalf("len=%d left=%d right=%d restore=%d read=%d flags=%d: accepted=%t want %t", size, left, right, restore, read, flags, got, safe)
+		}
+	})
+}
