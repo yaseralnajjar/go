@@ -240,6 +240,7 @@ WORKLOADS = (
     ("messages", 100_000),
     ("parallel", 32_000_000),
     ("parallel4", 64_000_000),
+    ("inputwork", 64_000_000),
     ("threadbuf", 8 * ((1 << 14) + 1)),
     ("threadrelay", 8 << 14),
     ("receivework", 64_000_000),

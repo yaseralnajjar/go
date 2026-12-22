@@ -325,9 +325,9 @@ func WriteSummary(w *bytes.Buffer, fn *ir.Func) {
 		}
 		w.Write(binary.AppendUvarint(data, component))
 	}
-	if fact.Work != 0 {
+	if fact.OwnershipWork != (ir.OwnershipWork{}) {
 		w.WriteString(workMagic)
-		w.Write(binary.AppendUvarint(header[:0], uint64(fact.Work)))
+		writeWork(w, fn, fact.OwnershipWork)
 	}
 	w.WriteString(summaryMagic)
 	w.WriteByte(objabi.OwnershipVersion)
@@ -499,6 +499,9 @@ func ReadSummary(r *strings.Reader, fn *ir.Func) error {
 	if err != nil || fact == nil {
 		return err
 	}
+	if !validWork(sig, fact.OwnershipWork) {
+		return errors.New("invalid scheduling input")
+	}
 	if len(fact.SliceResults) != 0 && !validSliceResults(sig, *fact) {
 		return errors.New("invalid slice result contract")
 	}
@@ -590,6 +593,41 @@ func appendView(buf []byte, v ir.OwnershipView) []byte {
 	buf = binary.AppendUvarint(buf, uint64(v.Low))
 	buf = binary.AppendUvarint(buf, uint64(v.High+1))
 	return binary.AppendUvarint(buf, uint64(v.Max+1))
+}
+
+// Work hints use the same parameter numbering in function and method
+// summaries. A malformed hint must invalidate the whole record.
+func writeWork(w *bytes.Buffer, fn *ir.Func, work ir.OwnershipWork) {
+	if !validWork(fn.Type(), work) {
+		base.FatalfAt(fn.Pos(), "invalid work estimate for %v", fn)
+	}
+	var buf [3 * binary.MaxVarintLen64]byte
+	b := binary.AppendUvarint(buf[:0], uint64(work.Work))
+	b = binary.AppendUvarint(b, uint64(work.WorkParam))
+	if work.WorkParam != 0 {
+		b = binary.AppendUvarint(b, uint64(work.WorkScale))
+	}
+	w.Write(b)
+}
+
+func readWork(r *strings.Reader, arity int) (ir.OwnershipWork, bool) {
+	fixed, ok := summaryUint(r)
+	if !ok || fixed > parallelWork {
+		return ir.OwnershipWork{}, false
+	}
+	param, ok := summaryUint(r)
+	if !ok || param > uint64(arity) || param == 0 && fixed == 0 {
+		return ir.OwnershipWork{}, false
+	}
+	work := ir.OwnershipWork{Work: uint32(fixed), WorkParam: int(param)}
+	if param != 0 {
+		scale, ok := summaryUint(r)
+		if !ok || scale == 0 || scale > parallelWork {
+			return ir.OwnershipWork{}, false
+		}
+		work.WorkScale = uint32(scale)
+	}
+	return work, true
 }
 
 func summaryUint(r *strings.Reader) (uint64, bool) {
@@ -738,19 +776,19 @@ func readSummary(r *strings.Reader, arity int) (*ir.OwnershipSummary, error) {
 			return nil, err
 		}
 	}
-	var work uint64
+	var work ir.OwnershipWork
 	if string(magic[:]) == workMagic {
-		n, ok := summaryUint(r)
-		if !ok || n == 0 || n > parallelWork {
+		var ok bool
+		work, ok = readWork(r, arity)
+		if !ok {
 			return nil, errors.New("invalid work estimate")
 		}
-		work = n
 		if _, err := io.ReadFull(r, magic[:]); err != nil {
 			return nil, err
 		}
 	}
 	if string(magic[:]) != summaryMagic {
-		if mode != ir.ErrorFull || bounds != [2]int{} {
+		if mode != ir.ErrorFull || bounds != [2]int{} || work != (ir.OwnershipWork{}) {
 			return nil, errors.New("missing ownership summary")
 		}
 		return nil, nil
@@ -770,7 +808,7 @@ func readSummary(r *strings.Reader, arity int) (*ir.OwnershipSummary, error) {
 	if !ok || result >= firstParamResult && result-firstParamResult >= count {
 		return nil, errors.New("invalid result ordinal")
 	}
-	fact := ir.OwnershipSummary{Result: result, Work: uint32(work), Length: length, SliceResults: results}
+	fact := ir.OwnershipSummary{Result: result, OwnershipWork: work, Length: length, SliceResults: results}
 	if result == fieldResult {
 		offset, ok := summaryUint(r)
 		if !ok || count != 1 || offset >= maxOwnedBytes {

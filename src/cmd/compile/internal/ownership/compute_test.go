@@ -11,15 +11,18 @@ import (
 	"cmd/internal/src"
 )
 
-// Compare dispatch with two transitive closures on every three-point
+// Compare dispatch with transitive closures on every three-point
 // graph. The full graph tells us which communications are reachable.
-// Paths through only neutral vertices connect each such communication
-// to the first job on each outgoing path.
+// A fixed job at the end of a neutral entry path can launch at entry.
+// A guarded job needs a statement request. When its condition fails,
+// the next job can still run on the scheduler and needs a request too.
 func TestComputePaths(t *testing.T) {
 	const (
 		neutral = iota
 		communication
 		job
+		guarded
+		roles
 	)
 	const n = 3
 	type graph [n][n]bool
@@ -52,10 +55,11 @@ func TestComputePaths(t *testing.T) {
 		for k := range n {
 			via(&reach, k)
 		}
-		for code := range 3 * 3 * 3 {
-			role := [n]int{code % 3, code / 3 % 3, code / 9}
+		for code := range roles * roles * roles {
+			role := [n]int{code % roles, code / roles % roles, code / (roles * roles)}
 			jobs := make(map[*flowPoint]ir.Node)
 			comms := make(map[*flowPoint]bool)
+			inputs := make(map[ir.Node]workInput)
 			path := adj
 			for k, p := range points {
 				switch role[k] {
@@ -63,21 +67,33 @@ func TestComputePaths(t *testing.T) {
 					via(&path, k)
 				case communication:
 					comms[p] = true
+				case guarded:
+					inputs[stmts[k]] = workInput{name: new(ir.Name), scale: 1}
+					fallthrough
 				case job:
 					jobs[p] = stmts[k]
 				}
 			}
-			plan := computePhases{launch: make(map[*ir.Func]bool), resume: make(map[ir.Node]bool)}
+			possible := path
+			for k := range n {
+				if role[k] == guarded {
+					via(&possible, k)
+				}
+			}
+			first := func(i int) bool { return i == 0 || role[0] == neutral && path[0][i] }
+			plan := computePhases{inputs: inputs, launch: make(map[*ir.Func]bool), resume: make(map[ir.Node]bool)}
 			plan.dispatch(fn, f, points[0], jobs, comms)
 			launch := false
 			for i, stmt := range stmts {
-				if role[i] != job {
+				if role[i] != job && role[i] != guarded {
 					continue
 				}
-				launch = launch || i == 0 || role[0] == neutral && path[0][i]
-				resume := false
+				launch = launch || role[i] == job && first(i)
+				resume := role[i] == guarded && first(i)
 				for j := range n {
-					if role[j] == communication && (j == 0 || reach[0][j]) && path[j][i] {
+					afterComm := role[j] == communication && (j == 0 || reach[0][j])
+					afterGuard := role[j] == guarded && first(j)
+					if (afterComm || afterGuard) && possible[j][i] {
 						resume = true
 					}
 				}

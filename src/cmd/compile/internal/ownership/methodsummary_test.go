@@ -181,6 +181,39 @@ func TestWordMethodDirectory(t *testing.T) {
 	}
 }
 
+// The directory models enumerate the effect bytes for each method.
+// Remove a canonical scheduling prefix independently of the importer.
+// Each modeled signature has at most one eligible input (zero if none).
+// Leave malformed prefixes in place so the effect model rejects them.
+func withoutWork(data, name string, input uint64) string {
+	marker := name + string(binary.AppendUvarint(nil, workMethod))
+	before, rest, found := strings.Cut(data, marker)
+	if !found {
+		return data
+	}
+	take := func() uint64 {
+		n, k := binary.Uvarint([]byte(rest))
+		if k <= 0 || k != len(binary.AppendUvarint(nil, n)) {
+			return ^uint64(0)
+		}
+		rest = rest[k:]
+		return n
+	}
+	fixed, param := take(), take()
+	if fixed > parallelWork || param != 0 && param != input || fixed == 0 && param == 0 {
+		return data
+	}
+	if param != 0 {
+		if scale := take(); scale == 0 || scale > parallelWork {
+			return data
+		}
+	}
+	if len(rest) == 0 || rest[0] == 0 {
+		return data
+	}
+	return before + name + rest
+}
+
 // Each method can be omitted, mutating, or read-only. Only the second
 // method carries an error result. Enumerate the valid directories
 // independently of the encoder and check atomic publication on failure.
@@ -233,9 +266,11 @@ func FuzzErrorMethodDirectory(f *testing.F) {
 	f.Add(header + "\x01A\x01\x01\x01B\x01\x00")
 	f.Add(header + "\x01A\x00\x01B\x01\x00\x01")
 	f.Add(header + "\x01A\x00\x01B\x81\x00" + string([]byte{staticErrorResult, 1}))
+	f.Add(header + "\x01A" + string(binary.AppendUvarint(nil, workMethod)) + "\x08\x00\x01\x00\x01B\x00")
 	f.Fuzz(func(t *testing.T, data string) {
 		typecheck.Target = ir.NewPackage(true)
-		want, ok := valid[data]
+		plain := withoutWork(data, header+"\x01A", 0)
+		want, ok := valid[withoutWork(plain, "\x01B", 0)]
 		err := ReadMethodSummaries(strings.NewReader(data), methods)
 		got := typecheck.Target.OwnershipSummaries
 		if (err == nil) != ok || !ok && len(got) != 0 {
@@ -294,8 +329,9 @@ func FuzzReadCountDirectory(f *testing.F) {
 		f.Add(header + marker + string([]byte{mode, 2, boundedReadResult, 1}))
 		f.Add(header + marker + string([]byte{mode, 0}))
 	}
+	f.Add(header + string(binary.AppendUvarint(nil, workMethod)) + "\x00\x02\x10" + string([]byte{2, staticErrorResult, 0}))
 	f.Fuzz(func(t *testing.T, data string) {
-		body, ok := strings.CutPrefix(data, header)
+		body, ok := strings.CutPrefix(withoutWork(data, header, 2), header)
 		var mode byte
 		if rest, found := strings.CutPrefix(body, marker); found && len(rest) > 0 {
 			mode, body = rest[0], rest[1:]
@@ -387,9 +423,10 @@ func FuzzSliceMethodDirectory(f *testing.F) {
 	for _, suffix := range []string{"\x00", "\x01\x00\x00", "\x01\x00\x01", "\x01\x01\x00", "\x01\x01\x01", "\x01\x02\x00", "\x01\x00", "\x00\x00"} {
 		f.Add(header + suffix)
 	}
+	f.Add(header + string(binary.AppendUvarint(nil, workMethod)) + "\x01\x01\x40\x01\x01\x01")
 	f.Fuzz(func(t *testing.T, data string) {
 		typecheck.Target = ir.NewPackage(true)
-		suffix, found := strings.CutPrefix(data, header)
+		suffix, found := strings.CutPrefix(withoutWork(data, header, 1), header)
 		omitted := suffix == "\x00"
 		valid := found && (omitted || len(suffix) == 3 && suffix[0] == 1 && suffix[1] <= 1 && suffix[2] <= 1)
 		err := ReadMethodSummaries(strings.NewReader(data), methods)
@@ -444,8 +481,9 @@ func FuzzOptionalMethodDirectory(f *testing.F) {
 	for _, body := range []string{"\x00\x01B\x00", "\x01\x01B\x00", "\x00\x01B\x02\x00", "\x01\x01B\x02\x02", "\x02\x01B\x00", "\x81\x00\x01B\x00", "\x01\x01B\x02\x03"} {
 		f.Add(header + body)
 	}
+	f.Add(header + "\x01\x01B" + string(binary.AppendUvarint(nil, workMethod)) + "\x01\x01\x40\x02\x02")
 	f.Fuzz(func(t *testing.T, data string) {
-		body, ok := strings.CutPrefix(data, header)
+		body, ok := strings.CutPrefix(withoutWork(data, "\x01B", 1), header)
 		valid := ok && len(body) >= 4 && body[0] <= 1 && body[1:3] == "\x01B" && (body[3:] == "\x00" || body[3:] == "\x02\x00" || body[3:] == "\x02\x02")
 		typecheck.Target = ir.NewPackage(true)
 		err := ReadMethodSummaries(strings.NewReader(data), methods)
@@ -792,5 +830,40 @@ func TestMixedReceiverDirectory(t *testing.T) {
 	fact := typecheck.Target.OwnershipSummaries[fn]
 	if !fact.ReceiverElementsOnly || !bytes.Equal(fact.ReceiverFields, []byte{3}) {
 		t.Fatalf("lost receiver facts %+v", fact)
+	}
+}
+
+// An optional work estimate cannot change the parameter numbering of
+// the following method record, even when the receiver is the input.
+func TestMethodWork(t *testing.T) {
+	initReleaseTestTypes()
+	prev := typecheck.Target
+	defer func() { typecheck.Target = prev }()
+	method := sliceTestMethod()
+	methods := []*types.Field{method}
+	fn := method.Nname.(*ir.Name).Func
+	work := ir.OwnershipWork{Work: 1, WorkParam: 1, WorkScale: 64}
+	typecheck.Target = ir.NewPackage(true)
+	saveSummary(typecheck.Target, fn, ir.OwnershipSummary{OwnershipWork: work, ReadOnly: []byte{1}, ElementsOnly: true})
+	var buf bytes.Buffer
+	WriteMethodSummaries(&buf, methods)
+	start := methodMagic + string([]byte{objabi.OwnershipVersion, 5}) + "Touch" + string(binary.AppendUvarint(nil, workMethod))
+	const tail = "\x01\x01\x01"
+	if buf.String() != start+"\x01\x01\x40"+tail {
+		t.Fatalf("work metadata %x", buf.Bytes())
+	}
+	typecheck.Target = ir.NewPackage(true)
+	if err := ReadMethodSummaries(strings.NewReader(buf.String()), methods); err != nil {
+		t.Fatal(err)
+	}
+	fact := typecheck.Target.OwnershipSummaries[fn]
+	if fact.OwnershipWork != work || !fact.ElementsOnly || !bytes.Equal(fact.ReadOnly, []byte{1}) {
+		t.Fatalf("changed method effects %+v", fact)
+	}
+	for _, bad := range []string{"", "\x00\x00" + tail, "\x01\x02\x40" + tail, "\x01\x01\x00" + tail, "\x01\x01\x40\x00", "\x01\x01\x40" + tail + "\x00"} {
+		typecheck.Target = ir.NewPackage(true)
+		if err := ReadMethodSummaries(strings.NewReader(start+bad), methods); err == nil || len(typecheck.Target.OwnershipSummaries) != 0 {
+			t.Fatalf("accepted invalid method metadata %x", bad)
+		}
 	}
 }

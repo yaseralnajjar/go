@@ -259,7 +259,11 @@ func (c *checker) scope(list ir.Nodes) ir.Nodes {
 			// Cancellation precedes argument evaluation and any new
 			// owners introduced by this statement.
 			expanded = append(expanded, list[startList:i]...)
-			expanded = append(expanded, c.computeGuard(n.Pos()))
+			request := c.computeGuard(n.Pos())
+			if input := c.workers.phases.inputs[n]; input.name != nil {
+				request = input.guard(n.Pos(), request)
+			}
+			expanded = append(expanded, request)
 			startList = i
 		}
 		// Check standalone lookups at their original position. They

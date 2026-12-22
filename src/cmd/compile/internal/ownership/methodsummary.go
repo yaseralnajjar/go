@@ -45,6 +45,7 @@ const (
 // corresponding body before binding the inputs.
 const recordAccessTemplate = ^uint64(0)
 const projectedErrorMethod = recordAccessTemplate - 1
+const workMethod = recordAccessTemplate - 2
 
 // WriteMethodSummaries binds every supported method to the checked
 // body. A zero arity is reserved for an omitted declaration. Every
@@ -98,6 +99,10 @@ func WriteMethodSummaries(w *bytes.Buffer, methods []*types.Field) {
 				}
 			}
 			w.Write(binary.AppendUvarint(tmp[:0], uint64(field)))
+		}
+		if !template && count != 0 && fact.OwnershipWork != (ir.OwnershipWork{}) {
+			w.Write(binary.AppendUvarint(tmp[:0], workMethod))
+			writeWork(w, fn, fact.OwnershipWork)
 		}
 		if fact.ErrorMode != ir.ErrorFull {
 			if !fact.ErrorResult || template || count == 0 || fact.ErrorMode > ir.ErrorPresence {
@@ -224,6 +229,13 @@ func ReadMethodSummaries(r *strings.Reader, methods []*types.Field) error {
 			return errors.New("method requires a checked template")
 		}
 		var fact ir.OwnershipSummary
+		if ok && count == workMethod {
+			fact.OwnershipWork, ok = readWork(r, len(params))
+			if !ok || !validWork(fn.Type(), fact.OwnershipWork) {
+				return errors.New("invalid method work estimate")
+			}
+			count, ok = summaryUint(r)
+		}
 		if ok && count == projectedErrorMethod {
 			mode, err := r.ReadByte()
 			if err != nil || !errorSignature(m.Type) || mode == 0 || mode > byte(ir.ErrorPresence) {

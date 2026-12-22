@@ -4,6 +4,22 @@
 
 Measurements refer to the revision identified by each linked result file. Older tables use different workloads and sampling methods. Compare toolchains within a run.
 
+## Work sized after a receive
+
+The [inputwork benchmark](testdata/bench/inputwork/main.go) passes four owned jobs through a channel. Each worker reads its iteration count from the job and calls a helper. The final reduction checks all 64 million additions and the original seeds. On Linux/amd64 with Go 1.27.5 and ownership format 183, the [driver](testdata/bench/measure.py) ran 21 timing and 21 memory samples per mode on an AMD EPYC 9V74. Use CPUs 0 and 1 for the programs and CPU 3 for the memory sampler.
+
+```sh
+GOMAXPROCS=2 CGO_ENABLED=0 taskset -c 0,1 python3 testdata/bench/measure.py "$GOROOT/bin/go" --stock-go "$STOCK/bin/go" --workload inputwork --sampler-cpu 3 --samples 21
+```
+
+| Mode | Compile ms | Compiler peak KiB | Link ms | Process ms | Process p95 ms | CPU ms | Billion additions/s | Process peak KiB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Stock | 10.53 | 18,880 | 66.97 | 19.93 | 24.20 | 27.55 | 3.21 | 1,760 |
+| Ordinary | 8.71 | 19,732 | 63.24 | 19.93 | 22.08 | 23.69 | 3.21 | 1,760 |
+| Ownership | 9.72 | 22,572 | 32.45 | 13.25 | 19.04 | 23.27 | 4.83 | 140 |
+
+Stock and ordinary executables had identical hashes. The 95% intervals for median process time overlap (13.35–20.52 ms for stock and 10.79–18.56 ms for ownership). The lower observed median does not establish a speedup. Peak compiler RSS increased in both fork modes. The median anonymous component was 3,212 KiB for stock, 3,204 KiB for ordinary and 3,424 KiB for ownership. Most of the increase came from other resident pages. Sampling can miss short peaks.
+
 ## Shared storage and guarded paths
 
 Revision 9e13acd8 ran two workloads with GOMAXPROCS set to 3 on Linux/amd64. Each mode used 15 interleaved timing samples and separate memory samples. The ordinary executable matched stock Go byte for byte for each workload.

@@ -16,8 +16,9 @@ const parallelWork = 1 << 20
 
 type computePhases struct {
 	work   workEstimates
-	launch map[*ir.Func]bool // batch at entry
-	resume map[ir.Node]bool  // batch before this statement
+	launch map[*ir.Func]bool     // batch at entry
+	resume map[ir.Node]bool      // batch before this statement
+	inputs map[ir.Node]workInput // request only when the input is large enough
 }
 
 func channelOperand(n ir.Node) bool {
@@ -31,7 +32,11 @@ func schedulingBoundary(n ir.Node) bool {
 	if channelOperand(n) || n.Op() == ir.OGO {
 		return true
 	}
-	callee := directTarget(n)
+	call, ok := n.(*ir.CallExpr)
+	if !ok {
+		return false
+	}
+	callee := staticTarget(call)
 	if callee == nil {
 		return false
 	}
@@ -61,7 +66,11 @@ func (p computePhases) scan(fn *ir.Func) {
 	mixed := make(map[ir.Node]bool)
 	new(lexicalScope).walk(fn.Body, func(stmt ir.Node, _ *lexicalScope) {
 		if p.work.estimate(stmt) < parallelWork {
-			return
+			input := p.work.input(fn, stmt)
+			if input.name == nil {
+				return
+			}
+			p.inputs[stmt] = input
 		}
 		if ir.Any(stmt, boundary) {
 			switch stmt.(type) {
@@ -154,8 +163,8 @@ func uninterruptedLoop(entry, head *flowPoint, cuts map[*flowPoint]bool) bool {
 
 // A launch hint applies before the worker starts. A resume request
 // belongs to a source statement, before any new arguments or owners.
-// Keep walking after a job to discover the next suspension, but
-// never request a second dispatch on a straight-line computation.
+// A fixed request covers the path through the next suspension.
+// A conditional request covers only the path that takes it.
 func (p computePhases) dispatch(fn *ir.Func, f *forwardFlow, entry *flowPoint, jobs map[*flowPoint]ir.Node, cuts map[*flowPoint]bool) {
 	const (
 		launch = iota
@@ -164,13 +173,22 @@ func (p computePhases) dispatch(fn *ir.Func, f *forwardFlow, entry *flowPoint, j
 	)
 	checkFlowStates(f, entry, launch, func(at *flowPoint, phase int) (int, bool) {
 		if job := jobs[at]; job != nil {
-			switch phase {
-			case launch:
-				p.launch[fn] = true
-			case resume:
-				p.resume[job] = true
+			if p.inputs[job].name != nil {
+				// The guard can fail. A later job on the same path
+				// must still get its own scheduling opportunity.
+				if phase != running {
+					p.resume[job] = true
+					phase = resume
+				}
+			} else {
+				switch phase {
+				case launch:
+					p.launch[fn] = true
+				case resume:
+					p.resume[job] = true
+				}
+				phase = running
 			}
-			phase = running
 		}
 		if cuts[at] {
 			phase = resume
@@ -193,15 +211,16 @@ func planCompute(funcs []*ir.Func, local map[*ir.Func]bool) computePhases {
 			if !local[fn] {
 				continue
 			}
-			var work int64
+			var work ir.OwnershipWork
 			for _, stmt := range fn.Body {
 				if ir.Any(stmt, schedulingBoundary) {
 					break
 				}
-				work = max(work, phases.work.estimate(stmt))
+				work.Work = max(work.Work, uint32(phases.work.estimate(stmt)))
+				phases.work.input(fn, stmt).record(fn, &work)
 			}
-			if work > 1 {
-				phases.work[fn] = uint32(work)
+			if work.Work > 1 || work.WorkParam != 0 {
+				phases.work[fn] = work
 			}
 		}
 	})
@@ -210,6 +229,7 @@ func planCompute(funcs []*ir.Func, local map[*ir.Func]bool) computePhases {
 			if phases.launch == nil {
 				phases.launch = make(map[*ir.Func]bool)
 				phases.resume = make(map[ir.Node]bool)
+				phases.inputs = make(map[ir.Node]workInput)
 			}
 			phases.scan(fn)
 		}
@@ -217,14 +237,14 @@ func planCompute(funcs []*ir.Func, local map[*ir.Func]bool) computePhases {
 	return phases
 }
 
-type workEstimates map[*ir.Func]uint32
+type workEstimates map[*ir.Func]ir.OwnershipWork
 
 // Attach scheduling information only to independently checked functions.
 // Computing a cost must never manufacture a missing borrow summary.
 func (cost workEstimates) publish(pkg *ir.Package) {
 	for fn, work := range cost {
 		if fact, ok := pkg.OwnershipSummaries[fn]; ok {
-			fact.Work = work
+			fact.OwnershipWork = work
 			saveSummary(pkg, fn, fact)
 		}
 	}
@@ -256,8 +276,13 @@ func (cost workEstimates) estimate(n ir.Node) int64 {
 	case *ir.ForStmt:
 		return repeatedWork(counterTrips(x), cost.estimate(x.Cond)+cost.body(x.Body))
 	case *ir.CallExpr:
-		fn := directTarget(x)
-		work = int64(max(cost[fn], typecheck.Target.OwnershipSummaries[fn].Work))
+		model := cost.target(x)
+		work = int64(model.Work)
+		if i := model.WorkParam; i > 0 && i <= len(x.Args) && x.Args[i-1].Type().IsInteger() {
+			if count := bound(x.Args[i-1], -1); count >= 0 {
+				work = max(work, repeatedWork(count, int64(model.WorkScale)))
+			}
+		}
 	case *ir.AssignOpStmt, *ir.BinaryExpr:
 		work = 1
 	}

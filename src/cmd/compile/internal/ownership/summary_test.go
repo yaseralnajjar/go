@@ -221,8 +221,8 @@ func FuzzReadSummary(f *testing.F) {
 	f.Add(uint16(0), summaryMagic)
 	f.Add(uint16(2), sliceResultsMagic+"\x02\x02\x01"+trailer(2, ownedSliceResult, []byte{1}))
 	f.Add(uint16(1), lengthMagic+"\x01\x00"+trailer(1, 0, []byte{1}))
-	f.Add(uint16(2), lengthMagic+"\x02\x03"+workMagic+"\x40"+trailer(2, elementsResult, []byte{3}))
-	f.Add(uint16(1), workMagic+"\x40"+trailer(1, 0, []byte{1}))
+	f.Add(uint16(2), lengthMagic+"\x02\x03"+workMagic+"\x40\x00"+trailer(2, elementsResult, []byte{3}))
+	f.Add(uint16(1), workMagic+"\x40\x00"+trailer(1, 0, []byte{1}))
 	for flags := byte(0); flags <= errorElements|errorSchedules; flags++ {
 		f.Add(uint16(1), trailer(1, staticErrorResult, []byte{flags, 0}))
 		f.Add(uint16(2), trailer(2, staticErrorResult, []byte{flags | errorCount, 2, 0}))
@@ -340,8 +340,13 @@ func FuzzReadSummary(f *testing.F) {
 		}
 		tail = appendKeySummary(tail, fact.RetainedKeys)
 		want := trailer(int(count), tag, tail)
-		if fact.Work != 0 {
-			want = workMagic + string(binary.AppendUvarint(nil, uint64(fact.Work))) + want
+		if fact.Work != 0 || fact.WorkParam != 0 {
+			n := binary.AppendUvarint(nil, uint64(fact.Work))
+			n = binary.AppendUvarint(n, uint64(fact.WorkParam))
+			if fact.WorkParam != 0 {
+				n = binary.AppendUvarint(n, uint64(fact.WorkScale))
+			}
+			want = workMagic + string(n) + want
 		}
 		if b := fact.Length; b != nil {
 			flags := uint64(b.Result) * 8
@@ -682,7 +687,7 @@ func TestWorkEstimate(t *testing.T) {
 	}
 	pkg := ir.NewPackage(true)
 	fn := new(ir.Func)
-	workEstimates{fn: parallelWork}.publish(pkg)
+	workEstimates{fn: {Work: parallelWork}}.publish(pkg)
 	if _, ok := pkg.OwnershipSummaries[fn]; ok {
 		t.Fatal("work estimate created a borrow summary")
 	}
@@ -960,4 +965,57 @@ func TestErrorPresenceSummary(t *testing.T) {
 			t.Fatalf("accepted %x", s)
 		}
 	}
+}
+
+// Only the scalar and length-bearing inputs in this signature can
+// provide a scheduling hint. Test the full importer, including failures
+// after decoding the estimate, against the unencoded parameter numbers.
+func FuzzWorkInputs(f *testing.F) {
+	initReleaseTestTypes()
+	prev := typecheck.Target
+	defer func() { typecheck.Target = prev }()
+	pos := src.NoXPos
+	pkg := types.NewPkg("work.test", "work")
+	var args []*types.Field
+	for i, typ := range []*types.Type{types.Types[types.TINT], types.Types[types.TSTRING], types.NewSlice(types.Types[types.TUINT8]), types.Types[types.TBOOL]} {
+		args = append(args, types.NewField(pos, pkg.Lookup(string(rune('a'+i))), typ))
+	}
+	fn := ir.NewFunc(pos, pos, pkg.Lookup("Run"), types.NewSignature(nil, args, nil))
+	for _, n := range []uint32{0, 1, parallelWork, parallelWork + 1, ^uint32(0)} {
+		f.Add(n, uint8(0), uint32(0), false)
+		f.Add(uint32(1), uint8(1), n, false)
+		f.Add(uint32(0), uint8(3), n, false)
+		f.Add(uint32(1), uint8(4), n, false)
+		f.Add(uint32(1), uint8(2), n, true)
+	}
+	f.Fuzz(func(t *testing.T, fixed uint32, param uint8, scale uint32, corrupt bool) {
+		typecheck.Target = ir.NewPackage(true)
+		data := binary.AppendUvarint([]byte(workMagic), uint64(fixed))
+		data = binary.AppendUvarint(data, uint64(param))
+		if param != 0 {
+			data = binary.AppendUvarint(data, uint64(scale))
+		}
+		mask := byte(0)
+		if corrupt {
+			mask = 1 << 4
+		}
+		wire := string(data) + trailer(4, 0, []byte{mask})
+		err := ReadSummary(strings.NewReader(wire), fn)
+		fact, installed := typecheck.Target.OwnershipSummaries[fn]
+		want := !corrupt && fixed <= parallelWork && (param == 0 && fixed != 0 || param >= 1 && param <= 3 && scale >= 1 && scale <= parallelWork)
+		if (err == nil) != want || installed != want {
+			t.Fatalf("work %x: want valid=%t, got installed=%t err=%v", data, want, installed, err)
+		}
+		if !want {
+			return
+		}
+		if fact.Work != fixed || fact.WorkParam != int(param) || param != 0 && fact.WorkScale != scale {
+			t.Fatalf("changed scheduling input %+v", fact)
+		}
+		var buf bytes.Buffer
+		WriteSummary(&buf, fn)
+		if buf.String() != wire {
+			t.Fatalf("rewrote %x as %x", wire, buf.Bytes())
+		}
+	})
 }

@@ -292,12 +292,20 @@ type OwnershipSliceResult struct {
 	ExplicitCap bool // capacity independent of any private growth policy
 }
 
+// OwnershipWork estimates the size of a computation for dispatch only.
+// Neither estimate is a progress, bounds or ownership proof.
+type OwnershipWork struct {
+	Work      uint32 // fixed work
+	WorkParam int    // one plus the input index including the receiver, or zero
+	WorkScale uint32 // work per iteration, byte or element of that input
+}
+
 // OwnershipSummary describes a direct call. Result identifies the storage
 // returned by the callee. The ownership package defines its encoding.
 // Each ReadOnly bit certifies a call-duration borrow that is neither
 // written through nor returned.
 type OwnershipSummary struct {
-	Work                          uint32 // scheduling estimate only, never a progress or safety proof
+	OwnershipWork
 	FieldOffset                   uint64 // validated byte offset of a returned field in the first parameter
 	Frozen                        bool   // specialized to package-local immutable data
 	FrozenRow                     bool   // private lookup returning a row or nil
