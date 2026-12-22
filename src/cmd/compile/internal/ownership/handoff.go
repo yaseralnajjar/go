@@ -282,7 +282,13 @@ func (c *checker) initHandoff(tasks *taskChecks) {
 			site.batch.split(c.fn, loop)
 		}
 		if cyclic {
-			if done != cycle.done || site.count != min(cycle.count, ownershipabi.InlineWorkers) || len(site.slots) != 1 {
+			// A full drain accounts for every activation. Only roots
+			// consume capture slots. A split batch drains at each reuse.
+			expected := cycle.count
+			if site.batch != nil {
+				expected = ownershipabi.InlineWorkers
+			}
+			if done != cycle.done || site.count*(1+w.children[target].count) != expected || len(site.slots) != 1 {
 				reject(s, "repeated WaitGroup requires a private completion channel")
 				return
 			}

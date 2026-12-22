@@ -42,7 +42,7 @@ type workerRoots map[*ir.Func]workerOrigin
 
 // Visit each registered parent before its children. The guard audit and
 // the publication analysis must agree on which launches share a join.
-func (tasks *taskChecks) walkWorkers(main *ir.Func, visit func(*ir.Func, *ir.RangeStmt, workerOrigin)) bool {
+func (tasks *taskChecks) walkWorkers(main *ir.Func, visit func(*ir.Func, *ir.RangeStmt, *ir.RangeStmt, workerOrigin)) bool {
 	type scope struct {
 		parent *ir.Func
 		origin workerOrigin
@@ -52,7 +52,7 @@ func (tasks *taskChecks) walkWorkers(main *ir.Func, visit func(*ir.Func, *ir.Ran
 		cur := work[0]
 		work = work[1:]
 		for _, stmt := range cur.parent.Body {
-			site, loop := workerLaunch(stmt)
+			site, loop, outer := tasks.workerRoot(stmt)
 			if site == nil {
 				continue
 			}
@@ -71,7 +71,7 @@ func (tasks *taskChecks) walkWorkers(main *ir.Func, visit func(*ir.Func, *ir.Ran
 				}
 				origin = workerOrigin{cur.origin.root, n * cur.origin.repeat}
 			}
-			visit(fn, loop, origin)
+			visit(fn, loop, outer, origin)
 			if tasks.trees[origin.root] != 0 {
 				work = append(work, scope{fn, origin})
 			}
@@ -99,7 +99,7 @@ func (roots workerRoots) captures(fn *ir.Func, v *ir.Name) bool {
 
 func (tasks *taskChecks) shareWorkers(pkg *ir.Package, main *ir.Func) []*sharedCapture {
 	workers := make(workerRoots)
-	ok := tasks.walkWorkers(main, func(fn *ir.Func, _ *ir.RangeStmt, origin workerOrigin) {
+	ok := tasks.walkWorkers(main, func(fn *ir.Func, _, _ *ir.RangeStmt, origin workerOrigin) {
 		workers[fn] = origin
 	})
 	if !ok || len(workers) == 0 || functionReferences(pkg)[main] != 0 {
@@ -498,13 +498,13 @@ func (tasks *taskChecks) workerInputs(main *ir.Func) ir.NameSet {
 	var inputs ir.NameSet
 	var parent *ir.Func
 	var writes ir.ReassignOracle
-	ok := tasks.walkWorkers(main, func(task *ir.Func, loop *ir.RangeStmt, _ workerOrigin) {
+	ok := tasks.walkWorkers(main, func(task *ir.Func, loop, outer *ir.RangeStmt, _ workerOrigin) {
 		for _, v := range task.ClosureVars {
 			if tasks.forwardedInput(task, v) && inputs.Has(v.Outer) {
 				inputs.Add(v)
 				continue
 			}
-			x := workerSource(task, v, loop, nil)
+			x := workerSource(task, v, loop, outer)
 			if x == nil {
 				continue
 			}

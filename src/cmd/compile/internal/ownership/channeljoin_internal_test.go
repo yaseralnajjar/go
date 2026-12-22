@@ -410,8 +410,23 @@ func TestTaskTreeAudit(t *testing.T) {
 			case "short wait":
 				main.Body[2].(*ir.RangeStmt).X = ir.NewInt(pos, 8)
 			}
-			if got := c.verifyTrees(c.channelJoins(main), map[*ir.Func]childLaunch{parent: plan}); got != (change == "valid") {
-				t.Fatalf("accepted = %v", got)
+			check := func() {
+				t.Helper()
+				if got := c.verifyTrees(c.channelJoins(main), map[*ir.Func]childLaunch{parent: plan}); got != (change == "valid") {
+					t.Fatalf("accepted = %v", got)
+				}
+			}
+			check()
+
+			// The same corruptions must fail inside a reusable phase.
+			cycle := taskCycle{launch: main.Body[1], wait: main.Body[2].(*ir.RangeStmt), done: c.launches[site], count: 9}
+			outer := ir.NewRangeStmt(pos, nil, nil, ir.NewInt(pos, 4), main.Body[1:], false)
+			c.cycles = map[*ir.RangeStmt]taskCycle{outer: cycle}
+			main.Body = ir.Nodes{main.Body[0], outer}
+			check()
+			outer.Body = outer.Body[:1]
+			if c.verifyTrees(c.channelJoins(main), map[*ir.Func]childLaunch{parent: plan}) {
+				t.Fatal("accepted cycle with missing drain")
 			}
 		})
 	}

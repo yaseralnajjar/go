@@ -28,13 +28,7 @@ func lowerWorkerLiterals(pkg *ir.Package, tasks *taskChecks) {
 		var writes *ir.ReassignOracle
 		var forwarders []workerForwarder
 		for _, stmt := range fn.Body {
-			var outer *ir.RangeStmt
-			if r, ok := stmt.(*ir.RangeStmt); ok {
-				if phase, ok := tasks.cycles[r]; ok {
-					outer, stmt = r, phase.launch
-				}
-			}
-			goStmt, loop := workerLaunch(stmt)
+			goStmt, loop, outer := tasks.workerRoot(stmt)
 			if goStmt == nil {
 				continue
 			}

@@ -59,3 +59,32 @@ if a[0]==1023{println("pass")}}`)
 		}
 	}
 }
+
+// Each generation passes three independently changing words to each
+// leaf. The private channel fits inline, so no argument storage should
+// remain live after the final join, even if the outer loop exits early.
+func TestTreeSnapshotLifetime(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", waitGroupSource+`
+var total atomic.Int64
+for r:=range 256 {
+ for i:=range 8 {
+  wg.Go(func(){
+   for j:=range 4 {
+    wg.Go(func(){total.Add(int64(100*r+10*i+j))})
+   }
+  })
+ }
+ wg.Wait()
+ if total.Load()!=int64((r+1)*(1600*r+1168)){return}
+ if r==127{break}
+}
+println("pass")}`)
+	compareOutputs(t, dir, "pass\n")
+	for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("build %v: %v %s", flags, err, out)
+		}
+		checkWorkerPools(t, filepath.Join(dir, "app"), 0, 0)
+	}
+}

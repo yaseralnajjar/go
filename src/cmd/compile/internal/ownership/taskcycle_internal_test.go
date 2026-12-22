@@ -137,3 +137,32 @@ func FuzzCycleAccounting(f *testing.F) {
 		}
 	})
 }
+
+// Compare the product used by lowering with the roots recovered from
+// the drain. An overflowing product cannot certify a smaller generation.
+func FuzzTreeCycleAccounting(f *testing.F) {
+	initReleaseTestTypes()
+	for _, roots := range []int64{1, 2, 64, 65, maxTasks / 3, maxTasks/3 + 1, 1 << 62} {
+		total := roots * 3
+		f.Add(roots, int64(3), total, total, total)
+		f.Add(roots, int64(3), total, total, total-1)
+		f.Add(roots, int64(2), total, total, total)
+	}
+	f.Add(int64(1<<62+1), int64(4), int64(4), int64(4), int64(4))
+	pkg := types.NewPkg("task.cycle.tree.fuzz", "treefuzz")
+	sym := pkg.Lookup("done")
+	typ := types.NewChan(types.Types[types.TINT], types.Cboth)
+	f.Fuzz(func(t *testing.T, roots, size, plan, capacity, drain int64) {
+		if size == 0 {
+			return // Flat launches are covered by FuzzCycleAccounting.
+		}
+		c, outer, checks := testCycle(sym, typ, plan, roots, capacity, drain)
+		site, _ := workerLaunch(c.launch)
+		checks.trees = map[*ir.GoDeferStmt]int64{site: size}
+		want := plan > 0 && plan <= maxTasks && roots > 0 && size > 1 &&
+			plan%roots == 0 && plan/roots == size && capacity == plan && drain == plan
+		if got := c.valid(outer, &checks, &checker{}); got != want {
+			t.Fatalf("roots=%d size=%d plan=%d capacity=%d drain=%d: got %t", roots, size, plan, capacity, drain, got)
+		}
+	})
+}

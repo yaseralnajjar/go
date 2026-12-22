@@ -479,7 +479,7 @@ func (c *taskChecks) lowerTasks(pkg *ir.Package, fn *ir.Func) {
 				c.completion[task] = ir.NewClosureVar(task.Pos(), task, g.done)
 				if op == ".Go" {
 					size := c.expandTree(pkg, task, x, c.completion[task])
-					if size == 0 || size > 1 && (repeat != nil || phase != nil || g.batch != nil || !g.launch((size-1)*count, false)) {
+					if size == 0 || size > 1 && (repeat != nil || g.batch != nil || !g.launch((size-1)*count, false)) {
 						reject(n, "nested WaitGroup requires unconditional bounded launches on the same group")
 						return
 					}

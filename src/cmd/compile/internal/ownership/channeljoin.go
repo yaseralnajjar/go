@@ -101,6 +101,21 @@ func (tasks *taskChecks) channelJoins(main *ir.Func) channelJoins {
 			continue
 		}
 		loop, ranged := n.(*ir.RangeStmt)
+		if cycle, ok := tasks.cycles[loop]; ok {
+			// A cycle is one top-level statement. Its drain proves
+			// retirement before the backedge, but cannot shorten a
+			// channel lifetime within that same statement.
+			site, roots := workerLaunch(cycle.launch)
+			if site == nil || tasks.trees[site] == 0 {
+				continue
+			}
+			p := phases[cycle.done]
+			if p == nil || !cycle.valid(loop, tasks, &bounds) || !p.add(tasks, cycle.done, site, roots, &bounds) {
+				return nil
+			}
+			p.wait, p.receiver, p.end = cycle.wait, cycle.done, joinPoint{at: i}
+			continue
+		}
 		if ranged {
 			if len(loop.Body) != 1 {
 				continue

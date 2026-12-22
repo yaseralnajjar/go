@@ -11,6 +11,9 @@ import (
 
 func TestWaitGroupCycle(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
+		{"tree single", `for r:=range 7{wg.Go(func(){wg.Go(func(){count.Add(int64(r))});wg.Go(add)});wg.Wait();if count.Load()!=int64((r+1)*42+r*(r+1)/2){return}};println("pass")`},
+		{"tree range", `for r:=range 3{for i:=range 33{wg.Go(func(){for j:=range 3{wg.Go(func(){count.Add(int64(1000*r+100*i+j))})}})};wg.Wait();if count.Load()!=int64(99*(r+1)*(500*r+1601)){return}};println("pass")`},
+		{"tree deep", `for r:=range 4{for i:=range 2{wg.Go(func(){for j:=range 4{wg.Go(func(){wg.Go(func(){count.Add(int64(r+i+j))})})}})};wg.Wait()};if count.Load()==112{println("pass")}`},
 		{"batch zero", `n:=int(count.Load());if n>65{return};for range 4{for range n{wg.Go(add)};wg.Wait()};if count.Load()==0{println("pass")}`},
 		{"batch single tail", `for range 4{for range 65{wg.Go(add)};wg.Wait()};if count.Load()==4*65*42{println("pass")}`},
 		{"batch exact", `var a [128]int32;for r:=range 7{for i:=range a{wg.Go(func(){a[i]=int32(i+r)})};wg.Wait();for i,v:=range a{if v!=int32(i+r){return}}};println("pass")`},
@@ -63,6 +66,10 @@ func TestWaitGroupCycle(t *testing.T) {
 
 func TestWaitGroupCycleReject(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
+		{"tree conditional", `for r:=range 4{wg.Go(func(){if r>0{wg.Go(add)}});wg.Wait()}`},
+		{"tree overflow", `for range 4{for range 65536{wg.Go(func(){for range 65536{wg.Go(add)}})};wg.Wait()}`},
+		{"tree wrong group", `var other sync.WaitGroup;for range 4{wg.Go(func(){other.Go(add)});wg.Wait()};other.Wait()`},
+		{"tree mutable capture", `for r:=range 4{for range 3{wg.Go(func(){wg.Go(func(){r++})})};wg.Wait()}`},
 		{"local escape", `wg.Wait();for range 4{var jobs sync.WaitGroup;ptr:=&jobs;jobs.Go(add);ptr.Wait()}`},
 		{"wrong local group", `for range 4{var jobs sync.WaitGroup;jobs.Go(add);wg.Wait()}`},
 		{"negative registration", `n:=int(count.Load())-1;if n>8{return};for range 4{wg.Add(n);for range n{go func(){defer wg.Done();add()}()};wg.Wait()}`},

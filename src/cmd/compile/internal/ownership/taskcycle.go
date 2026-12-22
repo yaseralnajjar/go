@@ -22,6 +22,19 @@ type taskCycle struct {
 	after  ir.Nodes // original parent statements following the join
 }
 
+// workerRoot identifies the same launch and its two possible range
+// bindings during capture analysis and literal lifting. The outer loop
+// never multiplies the number of simultaneously live workers.
+func (c *taskChecks) workerRoot(stmt ir.Node) (site *ir.GoDeferStmt, loop, outer *ir.RangeStmt) {
+	if r, ok := stmt.(*ir.RangeStmt); ok {
+		if cycle, ok := c.cycles[r]; ok {
+			outer, stmt = r, cycle.launch
+		}
+	}
+	site, loop = workerLaunch(stmt)
+	return
+}
+
 // The enclosing loop runs sequentially. Its trip count does not
 // consume worker slots. Restrict it to ranges checked by the ordinary
 // loop path, which also brackets the stack pool.
@@ -125,6 +138,7 @@ func (p taskCycle) valid(r *ir.RangeStmt, checks *taskChecks, bounds *checker) b
 	stmt := p.launch
 	loop, ranged := stmt.(*ir.RangeStmt)
 	var trips *ir.Name
+	roots := int64(1)
 	if ranged {
 		if len(loop.Body) != 1 || loop.Label != nil || loop.X == nil {
 			return false
@@ -136,27 +150,38 @@ func (p taskCycle) valid(r *ir.RangeStmt, checks *taskChecks, bounds *checker) b
 				return false
 			}
 		}
-		if n != p.count {
-			return false
-		}
+		roots = n
 		stmt = loop.Body[0]
-	} else if p.count != 1 {
+	}
+	spawn, ok := stmt.(*ir.GoDeferStmt)
+	if !ok || spawn.Op() != ir.OGO || len(spawn.Init()) != 0 || checks.launches[spawn] != p.done {
 		return false
 	}
-	if b := checks.batches[loop]; b != nil {
+	// Only roots use the reusable capture array. Every descendant
+	// contributes a completion to the same private drain. The tree
+	// audit checks that multiplicity against the lifted worker bodies.
+	size := checks.trees[spawn]
+	b := checks.batches[loop]
+	if size != 0 {
+		if size < 2 || b != nil || trips != nil || roots < 1 || roots > maxTasks/size || roots*size != p.count {
+			return false
+		}
+	} else if roots != p.count {
+		return false
+	}
+	if b != nil {
 		if !ranged || b.done != p.done || b.tail != p.wait || !b.validDrains(loop, p.count, trips != nil, checks) {
 			return false
 		}
 	} else {
-		if p.count > ownershipabi.InlineWorkers || !p.validDrain(checks) {
+		if size == 0 && p.count > ownershipabi.InlineWorkers || !p.validDrain(checks) {
 			return false
 		}
 		if trips != nil && p.wait.X != trips || trips == nil && bound(p.wait.X, -1) != p.count {
 			return false
 		}
 	}
-	spawn, ok := stmt.(*ir.GoDeferStmt)
-	return ok && spawn.Op() == ir.OGO && len(spawn.Init()) == 0 && checks.launches[spawn] == p.done
+	return true
 }
 
 // The completion buffer holds exactly one message per worker. Each
