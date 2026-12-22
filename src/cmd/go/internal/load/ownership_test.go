@@ -5,6 +5,9 @@
 package load
 
 import (
+	"go/parser"
+	"go/token"
+	"maps"
 	"os"
 	"path/filepath"
 	"testing"
@@ -373,4 +376,73 @@ func main(){println(bridge.Target().Use(origin.Get()))}`, bridge, origin)
 			t.Errorf("%s roots = %q, want %q", p.Name, got, want)
 		}
 	}
+}
+
+// A dependency imported by one file supplies a receiver used by a
+// different file. Preserve both direct calls and indirect selections.
+func TestOwnershipImplicitMethods(t *testing.T) {
+	dir := t.TempDir()
+	app := &Package{}
+	app.Dir, app.Name, app.GoFiles = dir, "main", []string{"main.go"}
+	rt := &Package{}
+	rt.Dir, rt.Name, rt.GoFiles = dir, "rt", []string{"bridge.go", "calls.go"}
+	lib := &Package{}
+	lib.Name = "lib"
+	app.Internal.RawImports = []string{"lib"}
+	app.Internal.Imports = []*Package{lib, rt}
+	rt.Internal.RawImports = []string{"lib"}
+	rt.Internal.Imports = []*Package{lib}
+	for name, src := range map[string]string{
+		"main.go":   `package main; import "lib"; func main(){lib.Start()}`,
+		"bridge.go": `package rt; import l "lib"; var obj=l.New()`,
+		"calls.go":  `package rt; func g(){obj./*gap*/Read().Close();_ = obj.Write;_ = ".Ignored"}`,
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(src), 0666); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ownershipRoots([]*Package{app}, map[*Package]bool{app: true, lib: true})
+	if got, want := lib.Internal.OwnershipRoots, "ownershiproots .Close .Read .Write New Start\n"; got != want {
+		t.Fatalf("roots = %q, want %q", got, want)
+	}
+	for _, src := range []string{
+		`package rt; import "lib"; func f(){lib.New()}`,
+		`package rt; import x "lib"; func f(x T){x.Read()}`,
+		`package rt; import . "lib"; func f(){New()}`,
+		"package rt; import \"l\\x69b\"; var x=lib.X",
+		"package rt; var x=\x00",
+	} {
+		if ownershipMethodUses("file.go", []byte(src), map[string]*Package{"lib": lib}, make(map[string]bool)) {
+			t.Errorf("expected full parse of %q", src)
+		}
+	}
+}
+
+// Compare the token scan with the full syntax walk. A checked import
+// requires the full walk even when its only mention is a type.
+func FuzzOwnershipMethodUses(f *testing.F) {
+	for _, src := range []string{
+		`package p; func f(){x./**/Read().Close();_=(*T).Write}`,
+		`package p; import "other"; type T = other.Collection[other.Pair]; var f=T.Map`,
+		`package p; func f(){_=x.(T).Δ;_=x.y;_=".String";g(v...)}`,
+		"package p; func f(){_=x.//comment\nName; _=0.03e2}",
+		`package p; import . "other"; func f(){_=a[3].X}`,
+	} {
+		f.Add(src)
+	}
+	f.Fuzz(func(t *testing.T, src string) {
+		fset := token.NewFileSet()
+		tree, err := parser.ParseFile(fset, "file.go", src, parser.SkipObjectResolution)
+		if err != nil {
+			return
+		}
+		got, want := make(map[string]bool), make(map[string]bool)
+		if !ownershipMethodUses("file.go", []byte(src), nil, got) {
+			t.Fatal("valid source required a full parse")
+		}
+		ownershipUses(&Package{}, tree, nil, nil, want, nil, nil)
+		if !maps.Equal(got, want) {
+			t.Fatalf("scanned %v, parsed %v", got, want)
+		}
+	})
 }

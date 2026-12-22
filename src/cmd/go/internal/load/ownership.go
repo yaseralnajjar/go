@@ -9,6 +9,7 @@ import (
 	"go/ast"
 	"go/build"
 	"go/parser"
+	"go/scanner"
 	"go/token"
 	"internal/lazytemplate"
 	"io/fs"
@@ -102,7 +103,9 @@ func ownershipRoots(pkgs []*Package, checked map[*Package]bool) {
 			}
 			// Record the template graph once. It includes unused declarations.
 			var record templateGraph
-			if first {
+			// Template edges stay within the checked graph. An
+			// implicit importer only contributes direct roots.
+			if first && checked[p] {
 				record = templates
 			}
 			direct := make(map[*Package]map[string]bool)
@@ -207,6 +210,9 @@ func ownershipPackageUses(p *Package, explicit bool, checked map[*Package]bool, 
 				return nil, false
 			}
 		}
+		if !checked[p] && ownershipMethodUses(file, src, deps, methods) {
+			continue
+		}
 		f, err := parser.ParseFile(token.NewFileSet(), file, src, parser.SkipObjectResolution)
 		if err != nil {
 			return nil, false
@@ -259,6 +265,40 @@ func ownershipPackageUses(p *Package, explicit bool, checked map[*Package]bool, 
 		maps.Copy(uses[dep], methods)
 	}
 	return pending, true
+}
+
+// An implicit importer (often runtime) shares the archive of any
+// checked dependency. In files without such an import, the only
+// possible references are method selections on values from other
+// files. Every selector ends in a period and an identifier. Scan
+// those tokens without building syntax trees for unrelated bodies.
+// Leave import aliases, dot imports and shadowing to ownershipUses.
+func ownershipMethodUses(file string, src []byte, deps map[string]*Package, methods map[string]bool) bool {
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, file, src, parser.ImportsOnly|parser.SkipObjectResolution)
+	if err != nil {
+		return false
+	}
+	for _, spec := range f.Imports {
+		path, err := strconv.Unquote(spec.Path.Value)
+		if err != nil || deps[path] != nil {
+			return false
+		}
+	}
+
+	var s scanner.Scanner
+	s.Init(fset.AddFile(file, -1, len(src)), src, func(token.Position, string) {}, 0)
+	var prev token.Token
+	for {
+		_, tok, lit := s.Scan()
+		if tok == token.EOF {
+			return s.ErrorCount == 0
+		}
+		if prev == token.PERIOD && tok == token.IDENT && token.IsExported(lit) {
+			methods["."+lit] = true
+		}
+		prev = tok
+	}
 }
 
 // A reference to an exported function is a selector on a file-local import
