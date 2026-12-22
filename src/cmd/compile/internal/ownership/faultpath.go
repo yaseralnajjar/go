@@ -8,21 +8,23 @@ import (
 	"go/constant"
 
 	"cmd/compile/internal/ir"
+	"cmd/compile/internal/types"
 )
 
 // An inputOffset is k + x or k - x for an unchanged integer input.
 // A nil parameter denotes a constant. Arithmetic wraps at the parameter
 // width. The low bits of a uint64 suffice for every integer type.
 type inputOffset struct {
-	x   *ir.Name
-	k   uint64
-	neg bool
+	x        *ir.Name
+	k        uint64
+	neg      bool
+	capacity bool // x denotes cap rather than len of a slice parameter
 }
 
 type faultPath struct {
 	fn     *ir.Func
 	oracle func() *ir.ReassignOracle
-	checks map[*ir.Name]map[ir.Node][]inputCheck
+	checks map[ir.Node][]inputCheck
 	locals map[*ir.Name]*inputOffset
 }
 
@@ -73,6 +75,9 @@ func (p *faultPath) offset(v ir.Node) (inputOffset, bool) {
 			return a, ok
 		}
 	case *ir.UnaryExpr:
+		if n.Op() == ir.OLEN || n.Op() == ir.OCAP {
+			return p.extent(n.X, n.Op() == ir.OCAP)
+		}
 		if n.Op() == ir.ONEG || n.Op() == ir.OBITNOT {
 			a, ok := p.offset(n.X)
 			a.neg = !a.neg
@@ -103,6 +108,21 @@ func (p *faultPath) offset(v ir.Node) (inputOffset, bool) {
 		}
 		a.k += b.k
 		return a, true
+	}
+	return inputOffset{}, false
+}
+
+// Use the same input for a length read in a branch and the implicit
+// limit of a later access. Slicing may use capacity instead.
+func (p *faultPath) extent(v ir.Node, capacity bool) (inputOffset, bool) {
+	if ir.IsConst(v, constant.String) {
+		return inputOffset{k: uint64(len(ir.StringVal(v)))}, true
+	}
+	if v.Type().IsArray() {
+		return inputOffset{k: uint64(v.Type().NumElem())}, true
+	}
+	if x, ok := v.(*ir.Name); ok && x.Class == ir.PPARAM && x.Curfn == p.fn && !x.IsClosureVar() && !x.Addrtaken() && (view(x.Type()) || x.Type().IsString()) {
+		return inputOffset{x: x, capacity: capacity && x.Type().IsSlice()}, true
 	}
 	return inputOffset{}, false
 }
@@ -168,31 +188,161 @@ func (w *inputWindow) compare(a, b inputOffset, sign uint64, op ir.Op) bool {
 	panic("invalid comparison")
 }
 
-func (p *faultPath) condition(n ir.Node, x *ir.Name, w *inputWindow) (bool, bool) {
+// inputSearch keeps the current concrete arguments in order of
+// first use on the path. A dormant argument costs no additional walks.
+type inputSearch struct {
+	changed map[*ir.Name]bool
+	args    map[*ir.Name]*inputDomain
+	caps    map[*ir.Name]*inputDomain
+	order   []*inputDomain
+	depth   int  // maximum number of advances along one axis
+	cut     bool // a deeper pass may reach another input
+}
+
+type inputDomain struct {
+	inputWindow
+	limit  uint64
+	steps  int
+	length *inputDomain // lower bound on capacity
+}
+
+// Length precedes capacity in the search order. A capacity always
+// starts at the current length, even after an outer argument advances.
+func (s *inputSearch) domain(a inputOffset) *inputDomain {
+	d := s.argument(a.x)
+	if !a.capacity {
+		return d
+	}
+	if c := s.caps[a.x]; c != nil {
+		return c
+	}
+	if s.caps == nil {
+		s.caps = make(map[*ir.Name]*inputDomain)
+	}
+	c := &inputDomain{inputWindow: inputWindow{d.first, d.limit, d.mask}, limit: d.limit, length: d}
+	s.caps[a.x] = c
+	s.order = append(s.order, c)
+	return c
+}
+
+func (s *inputSearch) argument(x *ir.Name) *inputDomain {
+	if d := s.args[x]; d != nil {
+		return d
+	}
+	t := x.Type()
+	var limit uint64
+	switch {
+	case t.IsBoolean():
+		limit = 1
+	case t.IsInteger():
+		limit = ^uint64(0)
+	default:
+		limit = maxOwnedBytes
+		if t.IsSlice() && t.Elem().Size() > 0 {
+			limit /= uint64(t.Elem().Size())
+		}
+		t = types.Types[types.TINT]
+	}
+	mask := ^uint64(0) >> (64 - t.Size()*8)
+	limit = min(limit, mask)
+	d := &inputDomain{inputWindow: inputWindow{0, limit, mask}, limit: limit}
+	s.args[x] = d
+	s.order = append(s.order, d)
+	return d
+}
+
+// Explore shallow combinations first. In a comparison such as
+// high <= len(data), each new length can expose another value of high.
+// Exhausting that diagonal first could starve an unrelated argument.
+// Iterative deepening keeps only the current vector in memory.
+func (s *inputSearch) next() bool {
+	if s.depth == 0 {
+		s.depth = 1
+	}
+	for i := len(s.order) - 1; i >= 0; i-- {
+		d := s.order[i]
+		if d.last == d.limit {
+			continue
+		}
+		if len(s.order) > 1 && d.steps >= s.depth {
+			s.cut = true
+			continue
+		}
+		d.first, d.last = d.last+1, d.limit
+		d.steps++
+		s.reset(i + 1)
+		return true
+	}
+	if !s.cut {
+		return false
+	}
+	s.depth *= 2
+	s.cut = false
+	s.reset(0)
+	return true
+}
+
+// Restore lengths before capacities. An outer length may have advanced
+// even when other arguments separate it from its capacity.
+func (s *inputSearch) reset(start int) {
+	for _, d := range s.order[start:] {
+		d.first, d.last, d.steps = 0, d.limit, 0
+		if d.length != nil {
+			d.first = d.length.first
+		}
+	}
+}
+
+func (s *inputSearch) compare(a, b inputOffset, sign uint64, op ir.Op) bool {
+	if a.x == nil {
+		return s.domain(b).compare(a, b, sign, op)
+	}
+	x := s.domain(a)
+	if b.x == nil || b.x == a.x && b.capacity == a.capacity {
+		return x.compare(a, b, sign, op)
+	}
+	// With two inputs the result applies only to this concrete pair.
+	// Find the next change along each axis with the other held fixed.
+	y := s.domain(b)
+	left, _ := x.value(a, sign)
+	right, _ := y.value(b, sign)
+	y.compare(inputOffset{k: left}, b, sign, op)
+	return x.compare(a, inputOffset{k: right}, sign, op)
+}
+
+func (p *faultPath) condition(n ir.Node, s *inputSearch) (bool, bool) {
+	if result, known := headerOrder(n); known {
+		return result, true
+	}
+	if x, ok := n.(*ir.Name); ok && x.Class == ir.PPARAM && x.Curfn == p.fn &&
+		x.Type().IsBoolean() && !x.IsClosureVar() && !x.Addrtaken() && !s.changed[x] {
+		return s.compare(inputOffset{x: x}, inputOffset{}, 0, ir.ONE), true
+	}
 	test, ok := n.(*ir.BinaryExpr)
 	if !ok || !test.Op().IsCmp() || len(test.Init()) != 0 {
 		return false, false
 	}
-	var sign uint64
-	if x.Type().IsSigned() {
-		sign = 1 + (w.mask >> 1)
-	}
-	operand := func(v ir.Node) (inputOffset, bool) {
-		a, ok := p.offset(v)
-		if a.x == nil {
-			a.k = (a.k ^ sign) & w.mask
-		}
-		return a, ok && (a.x == nil || a.x == x)
-	}
-	a, ok := operand(test.X)
+	a, ok := p.offset(test.X)
 	if !ok {
 		return false, false
 	}
-	b, ok := operand(test.Y)
-	if !ok || a.x == nil && b.x == nil {
+	b, ok := p.offset(test.Y)
+	if !ok || a.x == nil && b.x == nil || s.changed[a.x] || s.changed[b.x] {
 		return false, false
 	}
-	return w.compare(a, b, sign, test.Op()), true
+	t := test.X.Type()
+	mask := ^uint64(0) >> (64 - t.Size()*8)
+	var sign uint64
+	if t.IsSigned() {
+		sign = 1 + (mask >> 1)
+	}
+	if a.x == nil {
+		a.k = (a.k ^ sign) & mask
+	}
+	if b.x == nil {
+		b.k = (b.k ^ sign) & mask
+	}
+	return s.compare(a, b, sign, test.Op()), true
 }
 
 // inputCheck models an unsigned failure comparison. Keep constants
@@ -205,22 +355,13 @@ type inputCheck struct {
 
 func (p *faultPath) collect(stmt, site ir.Node) {
 	check := func(a inputOffset, op ir.Op, b inputOffset) {
-		x := a.x
-		if x == nil {
-			x = b.x
-		}
-		if x == nil || b.x != nil && x != b.x {
+		if a.x == nil && b.x == nil {
 			return
 		}
 		if p.checks == nil {
-			p.checks = make(map[*ir.Name]map[ir.Node][]inputCheck)
+			p.checks = make(map[ir.Node][]inputCheck)
 		}
-		m := p.checks[x]
-		if m == nil {
-			m = make(map[ir.Node][]inputCheck)
-			p.checks[x] = m
-		}
-		m[stmt] = append(m[stmt], inputCheck{site, a, b, op})
+		p.checks[stmt] = append(p.checks[stmt], inputCheck{site, a, b, op})
 	}
 	// Every count must be nonnegative. If the upper bound is
 	// dynamic, a negative count still gives a definite failure.
@@ -262,10 +403,8 @@ func (p *faultPath) collect(stmt, site ir.Node) {
 		if !ok {
 			return
 		}
-		if n.X.Type().IsArray() {
-			check(a, ir.OGE, inputOffset{k: uint64(n.X.Type().NumElem())})
-		} else if ir.IsConst(n.X, constant.String) {
-			check(a, ir.OGE, inputOffset{k: uint64(len(ir.StringVal(n.X)))})
+		if limit, ok := p.extent(n.X, false); ok {
+			check(a, ir.OGE, limit)
 		}
 	case *ir.SliceExpr:
 		if n.Bounded() {
@@ -274,10 +413,10 @@ func (p *faultPath) collect(stmt, site ir.Node) {
 		order(n.Low, n.High)
 		order(n.High, n.Max)
 		count(n.Max)
-		if ir.IsConst(n.X, constant.String) {
-			for _, v := range []ir.Node{n.Low, n.High} {
+		if limit, ok := p.extent(n.X, n.High != nil); ok {
+			for _, v := range []ir.Node{n.Low, n.High, n.Max} {
 				if a, ok := p.offset(v); ok {
-					check(a, ir.OGT, inputOffset{k: uint64(len(ir.StringVal(n.X)))})
+					check(a, ir.OGT, limit)
 				}
 			}
 		}
@@ -309,39 +448,47 @@ func conditionalFault(fn *ir.Func) ir.Node {
 		return nil
 	}
 	g := newForwardGraph()
+	for _, x := range fn.Dcl {
+		if x.Class == ir.PPARAM && x.Type().IsBoolean() {
+			g.uses[x] = nil
+		}
+	}
 	entry := g.list(fn.Body, new(flowPoint), flowTargets{})
 	if !g.valid {
 		return nil
 	}
-	for _, x := range fn.Dcl {
-		if p.checks[x] != nil {
-			if site := p.search(g.forward, entry, x); site != nil {
-				return site
-			}
-		}
-	}
-	return nil
+	return p.search(g.forward, entry)
 }
 
-// Each walk checks every site using this parameter, in evaluation
-// order. Check a statement before invalidating its destination.
-func (p *faultPath) search(f *forwardFlow, entry *flowPoint, x *ir.Name) ir.Node {
+// Follow only concrete paths. A comparison of independent arguments
+// can produce a new boundary for every word value. Bound the number of
+// walks by the size of the graph rather than the size of the domains.
+func (p *faultPath) search(f *forwardFlow, entry *flowPoint) ir.Node {
+	s := inputSearch{args: make(map[*ir.Name]*inputDomain), changed: make(map[*ir.Name]bool)}
 	seen := make(map[*flowPoint]bool)
-	checks := p.checks[x]
-	mask := ^uint64(0) >> (64 - x.Type().Size()*8)
-	for first := uint64(0); ; {
-		w := inputWindow{first, mask, mask}
+	for range 8 * (1 + len(f.next)) {
 		clear(seen)
+		clear(s.changed)
 		for point := entry; point != nil && !seen[point]; {
 			seen[point] = true
 			n := f.stmt[point]
-			for _, c := range checks[n] {
-				if w.compare(c.a, c.b, 0, c.op) {
+			for _, c := range p.checks[n] {
+				if !s.changed[c.a.x] && !s.changed[c.b.x] && s.compare(c.a, c.b, 0, c.op) {
 					return c.site
 				}
 			}
-			if n != nil && (n.Op() == ir.ODEFER || writesIndex(n, x, nil)) {
-				break
+			if n != nil {
+				if n.Op() == ir.ODEFER {
+					break
+				}
+				// Stores take effect after right hand side evaluation.
+				// Invalidate only the inputs written by this statement.
+				writesTarget(n, func(v ir.Node) bool {
+					if x, ok := v.(*ir.Name); ok && x.Class == ir.PPARAM {
+						s.changed[x] = true
+					}
+					return false
+				})
 			}
 			next := f.next[point]
 			if len(next) == 1 {
@@ -351,7 +498,7 @@ func (p *faultPath) search(f *forwardFlow, entry *flowPoint, x *ir.Name) ir.Node
 			if len(next) != 2 {
 				break
 			}
-			yes, ok := p.condition(f.predicate[point], x, &w)
+			yes, ok := p.condition(f.predicate[point], &s)
 			if !ok {
 				break
 			}
@@ -360,9 +507,9 @@ func (p *faultPath) search(f *forwardFlow, entry *flowPoint, x *ir.Name) ir.Node
 				point = next[1]
 			}
 		}
-		if w.last == mask {
-			return nil
+		if !s.next() {
+			break
 		}
-		first = w.last + 1
 	}
+	return nil
 }

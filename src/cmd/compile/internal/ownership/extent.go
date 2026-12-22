@@ -860,3 +860,34 @@ func (c *checker) survivingLength(x *ir.Name, length int64, arm ir.Nodes) {
 	}
 	c.requireLength(x, length)
 }
+
+// headerOrder knows the invariant 0 <= len(s) <= cap(s) for a single
+// slice. Require two pure reads of the very same header. A comparison
+// of two calls, even calls of the same function, has no such guarantee.
+func headerOrder(cond ir.Node) (bool, bool) {
+	n, ok := cond.(*ir.BinaryExpr)
+	if !ok || len(n.Init()) != 0 {
+		return false, false
+	}
+	a, ok := n.X.(*ir.UnaryExpr)
+	if !ok || len(a.Init()) != 0 || a.Op() != ir.OLEN && a.Op() != ir.OCAP {
+		return false, false
+	}
+	b, ok := n.Y.(*ir.UnaryExpr)
+	if !ok || len(b.Init()) != 0 || b.Op() != ir.OLEN && b.Op() != ir.OCAP || a.X != b.X {
+		return false, false
+	}
+	x, ok := a.X.(*ir.Name)
+	if !ok || !x.Type().IsSlice() || len(x.Init()) != 0 {
+		return false, false
+	}
+	switch n.Op() {
+	case ir.OGT, ir.OLE:
+		return n.Op() == ir.OLE, a.Op() == ir.OLEN || b.Op() == ir.OCAP
+	case ir.OLT, ir.OGE:
+		return n.Op() == ir.OGE, a.Op() == ir.OCAP || b.Op() == ir.OLEN
+	case ir.OEQ, ir.ONE:
+		return n.Op() == ir.OEQ, a.Op() == b.Op()
+	}
+	return false, false
+}

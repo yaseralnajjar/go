@@ -958,6 +958,10 @@ func (c *checker) lowerStmt(n ir.Node, allowOwner bool) ir.Node {
 	case *ir.IfStmt:
 		c.checkCondition(n)
 		c.branches(n)
+		// Check both arms before simplifying a provable header test.
+		if result, known := headerOrder(n.Cond); known {
+			n.Cond = typecheck.Conv(ir.NewBool(n.Cond.Pos(), result), n.Cond.Type())
+		}
 	case *ir.SelectStmt:
 		return c.selectStmt(n)
 	case *ir.SwitchStmt:

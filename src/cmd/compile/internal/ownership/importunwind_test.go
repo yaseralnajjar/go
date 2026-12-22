@@ -5,6 +5,7 @@
 package ownership_test
 
 import (
+	"os"
 	"strings"
 	"testing"
 )
@@ -455,4 +456,190 @@ func main(){
 		{"late", "leaf.Span(3);defer func(){recover()}()"},
 		{"unprotected", "println(leaf.Buffer(4))"},
 	})
+}
+
+// The predicate and the checked operation can depend on different
+// parameters. A write kills only the facts for its own destination.
+func TestImportedInputFaults(t *testing.T) {
+	const source = `package leaf
+func Scale(enabled bool, divisor int) int {
+	if enabled {return 12/divisor}
+	return 12
+}
+func Read(data []byte, i int) int {
+	if i>=0 && i<=len(data) {return int(data[i])}
+	return 0
+}
+func Prefix(s string, n int) int {
+	if n>0 {return len(s[:n])}
+	return 0
+}
+func Size(n,k int) int {
+	if n>=0 && k>=0 && n<7 && k<8 {
+		c:=7-k
+		b:=make([]byte,n,c)
+		return len(b)
+	}
+	return 0
+}
+func Span(i,j int) int {
+	if i>=0 && i<4 && j>0 && j<5 {return len("abcd"[i:j])}
+	return 0
+}
+func Offset(i,j,k int) int {
+	i,j=j,i
+	if k>2 {return (i+j)/(k-4)}
+	return 0
+}
+func Peek(s string) int {
+	if len(s)>0 {return int(s[1])}
+	return 0
+}`
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", source)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func run(i int)(r int){
+	data:=make([]byte,4)
+	data[0]=7
+	defer func(){if recover()!=nil{r=42}}()
+	if i==0{return leaf.Scale(true,0)}
+	if i==1{return leaf.Read(data,4)}
+	if i==2{return leaf.Prefix("ab",3)}
+	if i==3{return leaf.Size(4,5)}
+	if i==4{return leaf.Span(3,2)}
+	if i==5{return leaf.Offset(1,2,4)}
+	if i==6{return leaf.Peek("a")}
+	if leaf.Scale(false,0)!=12||leaf.Scale(true,4)!=3||leaf.Read(data,0)!=7{return -1}
+	if leaf.Prefix("ab",2)!=2||leaf.Size(2,2)!=2||leaf.Span(1,3)!=2{return -1}
+	if leaf.Offset(1,2,5)!=3||leaf.Peek("ab")!='b'{return -1}
+	return 23
+}
+func main(){
+	for range 32{
+		for i:=range 7{if run(i)!=42{return}}
+		if run(7)!=23{return}
+	}
+	println("ok")
+}`)
+	checkProfiles(t, dir, "ok\n")
+	rejectImportedCalls(t, source, []invalidImportCall{
+		{"unprotected", "leaf.Scale(true,0)"},
+		{"discard", "leaf.Prefix(\"x\",2)"},
+		{"late", "leaf.Size(4,5);defer func(){recover()}()"},
+	})
+}
+
+// Strict index and size guards exclude every failure. Keep the
+// ordinary ABI so a caller without a recovery handler can link.
+func TestImportedInputGuards(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", `package leaf
+func Read(s []byte, i int)int{
+	if i>=0&&i<len(s){return int(s[i])}
+	return 0
+}
+func Size(n,k int)int{
+	if n>=0&&k>=0&&k<7&&n<=k {
+		b:=make([]byte,n,k)
+		return len(b)
+	}
+	return 0
+}
+func Pick(s string)int{
+	if len(s)>0{return int(s[0])}
+	return 0
+}`)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func main(){
+	b:=make([]byte,3)
+	b[2]=7
+	if leaf.Read(b,2)==7&&leaf.Read(b,3)==0&&leaf.Size(2,4)==2&&leaf.Size(4,3)==0&&leaf.Pick("a")=='a'&&leaf.Pick("")==0{println("ok")}
+}`)
+	checkProfiles(t, dir, "ok\n")
+}
+
+// A header can have spare capacity. The same endpoint is then valid
+// for reslicing but out of bounds for indexing. Both operations read
+// the incoming header, including when the slice has a zero length.
+func TestImportedHeaderFaults(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", `package leaf
+func Spare(s []byte)int{
+	if len(s)<cap(s){return int(s[len(s)])}
+	return 11
+}
+func Extend(s []byte,i int)int{
+	if len(s)<cap(s)&&i>=cap(s){return len(s[:i])}
+	return 11
+}
+func Within(s []byte,i int)int{
+	if i>=len(s)&&i<cap(s){return int(s[i])}
+	return 11
+}
+func Tail(s []byte)int{
+	if len(s)<cap(s){return int(s[cap(s)-1])}
+	return 11
+}`)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func run(i int)(r int){
+	b:=make([]byte,4)
+	defer func(){if recover()!=nil{r=42}}()
+	if i==0{return leaf.Spare(b[:0])}
+	if i==1{return leaf.Extend(b[:2],5)}
+	if i==2{return leaf.Within(b[:1],2)}
+	if i==3{return leaf.Tail(b[:3])}
+	if leaf.Spare(b)!=11||leaf.Tail(b[:2:2])!=11{return -1}
+	if leaf.Within(b[:2],1)!=11||leaf.Extend(b[:2],4)!=4{return -1}
+	return 23
+}
+func main(){
+	for i:=range 4{if run(i)!=42{return}}
+	if run(4)==23{println("ok")}
+}`)
+	checkProfiles(t, dir, "ok\n")
+}
+
+// Only two reads of the same header can use the built-in ordering.
+// Strict inequalities in the other direction depend on spare capacity.
+func TestHeaderOrder(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", `package leaf
+func Size(s []byte)int{
+	if len(s)>cap(s){return int(s[len(s)])}
+	if cap(s)<len(s){return int(s[cap(s)])}
+	if len(s)<cap(s){return 1}
+	if len(s)==cap(s){return 2}
+	return 3
+}
+func Larger(a,b []byte)bool{
+	if len(a)>cap(b){return true}
+	return false
+}`)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func main(){
+	a:=make([]byte,4)
+	b:=make([]byte,2)
+	if leaf.Size(a[:2])==1&&leaf.Size(a)==2&&leaf.Larger(a,b)&&!leaf.Larger(b,a){println("ok")}
+}`)
+	checkProfiles(t, dir, "ok\n")
+}
+
+// Both high and the data length can advance through the whole index
+// domain. The search must still reach a reversed pair of endpoints.
+// Each worker must resume reading after recovering in its own frame.
+func TestImportedFrameInputs(t *testing.T) {
+	dir := setup(t)
+	for _, file := range []string{"main.go", "report/report.go"} {
+		data, err := os.ReadFile("testdata/frames/" + file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		write(t, dir, file, string(data))
+	}
+	// Each scan adds the bytes in "abc" and "123456" (603).
+	checkProfiles(t, dir, "19759104\n")
 }

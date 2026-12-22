@@ -170,7 +170,12 @@ func writesIndices(body ir.Nodes, i, j ir.Node) bool {
 }
 
 func writesIndex(n, i, j ir.Node) bool {
-	target := func(x ir.Node) bool { return x != nil && (x == i || x == j) }
+	return writesTarget(n, func(x ir.Node) bool { return x != nil && (x == i || x == j) })
+}
+
+// writesTarget visits direct destinations in evaluation order until
+// target reports a match. Aliases require a separate address check.
+func writesTarget(n ir.Node, target func(ir.Node) bool) bool {
 	switch n := n.(type) {
 	case *ir.AssignStmt:
 		return target(n.X)

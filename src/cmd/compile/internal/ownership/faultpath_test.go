@@ -183,3 +183,89 @@ func FuzzInputWindow(f *testing.F) {
 		}
 	})
 }
+
+// Exhaust the 256 pairs of four-bit arguments. The independent guards
+// select a rectangle, then moving endpoints decide whether it contains
+// an invalid interval. Replay every reported witness with plain arithmetic.
+func FuzzInputPairs(f *testing.F) {
+	for _, k := range []byte{0, 1, 7, 8, 15} {
+		for flags := range byte(4) {
+			f.Add(k, byte(15-k), byte(11), byte(3), flags)
+		}
+	}
+	f.Fuzz(func(t *testing.T, k, l, cut, limit, flags byte) {
+		k, l, cut, limit = k&15, l&15, cut&15, limit&15
+		x, y := new(ir.Name), new(ir.Name)
+		a, b := inputOffset{x: x, k: uint64(k), neg: flags&1 != 0}, inputOffset{x: y, k: uint64(l), neg: flags&2 != 0}
+		bad := func(i, j byte) bool {
+			left, right := k+i, l+j
+			if a.neg {
+				left = k - i
+			}
+			if b.neg {
+				right = l - j
+			}
+			return i <= cut && j >= limit && left&15 > right&15
+		}
+		want := false
+		for i := range byte(16) {
+			for j := range byte(16) {
+				if bad(i, j) {
+					want = true
+				}
+			}
+		}
+		domain := func() *inputDomain { return &inputDomain{inputWindow: inputWindow{0, 15, 15}, limit: 15} }
+		d, e := domain(), domain()
+		s := inputSearch{args: map[*ir.Name]*inputDomain{x: d, y: e}, order: []*inputDomain{d, e}}
+		for rounds := 0; ; rounds++ {
+			// Successive depth limits allow 2, 3, 5, 9 and 16 values per axis.
+			if rounds >= 2*2+3*3+5*5+9*9+16*16 {
+				t.Fatal("input search did not advance")
+			}
+			found := s.compare(inputOffset{x: x}, inputOffset{k: uint64(cut)}, 0, ir.OLE) &&
+				s.compare(inputOffset{x: y}, inputOffset{k: uint64(limit)}, 0, ir.OGE) && s.compare(a, b, 0, ir.OGT)
+			if found != bad(byte(d.first), byte(e.first)) {
+				t.Fatalf("invalid result at (%d,%d)", d.first, e.first)
+			}
+			if found {
+				return
+			}
+			if !s.next() {
+				break
+			}
+		}
+		if want {
+			t.Fatal("missed a failing pair")
+		}
+	})
+}
+
+// A decision on an unrelated input can occur between reads of len and
+// cap. Every restart must preserve the header invariant, even when it
+// advances that middle input and leaves the length alone.
+func TestInputDomainReset(t *testing.T) {
+	length := &inputDomain{limit: 4}
+	tag := &inputDomain{limit: 2}
+	capacity := &inputDomain{limit: 4, length: length}
+	s := inputSearch{order: []*inputDomain{length, tag, capacity}}
+	s.reset(0)
+	seen := make(map[[3]uint64]bool)
+	for {
+		key := [3]uint64{length.first, tag.first, capacity.first}
+		if length.first > capacity.first || capacity.first > 4 || tag.first > 2 {
+			t.Fatalf("invalid (length, tag, capacity) %v", key)
+		}
+		seen[key] = true
+		for _, d := range s.order {
+			d.last = d.first
+		}
+		if !s.next() {
+			break
+		}
+	}
+	// Five lengths with 5, 4, 3, 2 and 1 legal capacities.
+	if len(seen) != 3*(5+4+3+2+1) {
+		t.Fatalf("visited %d header combinations, want 45", len(seen))
+	}
+}
