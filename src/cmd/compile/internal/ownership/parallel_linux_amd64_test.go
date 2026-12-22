@@ -797,3 +797,127 @@ func main(){
 		})
 	}
 }
+
+// A worker may resume on the scheduler M after a poll in its own loop
+// or in a callee. The computation following the poll should run as a
+// batch again. A failed thread start must preserve all of the results.
+func TestParallelAfterPoll(t *testing.T) {
+	requireWorkerTrace(t)
+	for _, tc := range []struct{ name, prelude, body string }{
+		{"loop", "", `left:=2; for left>0 {n=pass(n);left-=step}`},
+		{"callee", `func wait(n,step int){for n>0{n-=step}}`, `wait(1,step);n=pass(n);wait(1,step);n=pass(n)`},
+		{"imported", `import "example.org/check/delay"`, `delay.Wait(1,step);n=pass(n);delay.Wait(1,step);n=pass(n)`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "delay/delay.go", `package delay
+func Wait(n,step int){for n>0{n-=step}}`)
+			write(t, dir, "main.go", "package main\n"+tc.prelude+`
+const iterations=1<<20
+func pass(n int)int{
+ for i:=range iterations{n+=i}
+ println("worker")
+ return n
+}
+func run(out chan<- int,n,step int){
+ `+tc.body+`
+ out<-n
+}
+func main(){
+ out:=make(chan int,4)
+ for i:=range 4{go run(out,i,1)}
+ total:=0
+ for range 4{v:=<-out;total+=v}
+ if total==4*iterations*(iterations-1)+6{println("pass")}
+}`)
+			for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+				if out, err := build(t, dir, flags...); err != nil {
+					t.Fatalf("%v: %v %s", flags, err, out)
+				}
+				checkLoopPoll(t, dir, true)
+				app := filepath.Join(dir, "app")
+				if got := traceWorkerBatch(t, app, "", 8); got != 6 {
+					t.Fatalf("got %d helper jobs, want 6", got)
+				}
+				if got := traceWorkerBatch(t, app, "clone:error=EAGAIN", 8); got != 0 {
+					t.Fatalf("got %d helper jobs with no available threads", got)
+				}
+			}
+		})
+	}
+}
+
+// The worker wakes main and yields. Main yields once in turn, letting
+// the worker enqueue its next computation. Process shutdown must retire
+// the incoming block without entering that computation.
+func TestCancelPostPollCompute(t *testing.T) {
+	requireWorkerTrace(t)
+	dir := setup(t)
+	write(t, dir, "main.go", parallelProgram+`
+type block [2048]int
+func pause(left,step int){for left>0{left-=step}}
+func run(in <-chan *block, ready chan<- int,step int){
+ p:=<-in
+ ready<-p[0]
+ left:=1
+ for left>0 {
+  n:=p[0]
+  for i:=range iterations{n+=i}
+  println("unexpected",n)
+  left-=step
+ }
+}
+func main(){
+ in:=make(chan *block,1)
+ ready:=make(chan int)
+ p:=new(block)
+ p[0]=3
+ in<-p
+ go run(in,ready,1)
+ x:=<-ready
+ pause(1,1)
+ if x==3{println("pass")}
+}`)
+	for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("%v: %v %s", flags, err, out)
+		}
+		checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), "A 1 B write -1 -B -A", 16384)
+	}
+}
+
+// Observe the request itself. The timer and descriptor may finish
+// before another worker is ready, so thread counts would be flaky.
+func TestComputeAfterBlockingCall(t *testing.T) {
+	for _, tc := range []struct{ name, pkg, call string }{
+		{"timer", "time", "time.Sleep(1)"},
+		{"file", "syscall", `b:=make([]byte,1);n,e:=syscall.Write(1,b[:0]);if n!=0||e!=nil{return}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", fmt.Sprintf(`package main
+import %q
+func worker(out chan<- int){
+ %s
+ v:=0
+ for i:=range 1<<20{v+=i}
+ out<-v
+}
+func main(){
+ out:=make(chan int)
+ go worker(out)
+ v:=<-out
+ if v==(1<<20)*((1<<20)-1)/2{println("pass")}
+}`, tc.pkg, tc.call))
+			const marker = "own.state = ownershipComputing"
+			overlay := runtimeSourceOverlay(t, "ownership_parallel_linux_amd64.go", [2]string{marker, `ownershipWrite("queued ");` + marker})
+			if out, err := build(t, dir, "-ownership", overlay); err != nil {
+				t.Fatalf("%v %s", err, out)
+			}
+			out, err := testenv.Command(t, filepath.Join(dir, "app")).CombinedOutput()
+			if err != nil || string(out) != "queued pass\n" {
+				t.Fatalf("dispatch: %v %q", err, out)
+			}
+		})
+	}
+}

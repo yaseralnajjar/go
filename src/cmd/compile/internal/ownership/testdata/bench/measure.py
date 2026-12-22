@@ -295,6 +295,7 @@ WORKLOADS = (
     ("taskmatrix", 4097),
     ("batchjoin", 192 * 65536),
     ("helperbatch", 96 * (1 << 20)),
+    ("fit", (21 + 22 + 22 + 23) * (1 << 20)),
     ("wideselect", 6 * 16384),
     ("discard", 200_000),
     ("channel", 1_000_000),

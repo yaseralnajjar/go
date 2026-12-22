@@ -24,33 +24,58 @@ func channelOperand(n ir.Node) bool {
 	return n.Type() != nil && n.Type().IsChan()
 }
 
-func usesChannel(stmt ir.Node) bool { return ir.Any(stmt, channelOperand) }
+// A worker can leave a helper thread whenever the scheduler takes
+// control. These are scheduling hints only. In particular a call that
+// may suspend is not a proof of progress on every return.
+func schedulingBoundary(n ir.Node) bool {
+	if channelOperand(n) || n.Op() == ir.OGO {
+		return true
+	}
+	callee := directTarget(n)
+	if callee == nil {
+		return false
+	}
+	pkg := typecheck.Target
+	return pkg.OwnershipCancel[callee] || pkg.OwnershipSummaries[callee].Schedules ||
+		sleepFunction(callee) || descriptorOperation(callee)
+}
 
-// A communication can bring a worker back to the scheduler thread.
-// Find the first large computation on each path from entry or from a
-// communication. Use the same control flow as the lifetime checker so
-// a continue, break or early return cannot spill into a sibling arm.
+// Find the first large computation from entry or after each possible
+// suspension. Estimate an enclosing statement as a single job only if
+// it cannot straddle a boundary. Otherwise consider its parts separately.
 func (p computePhases) scan(fn *ir.Func) {
 	g := newForwardGraph()
 	f := g.forward
 	f.entries = make(map[ir.Node]*flowPoint)
+	polls := make(map[*ir.ForStmt]bool)
+	boundary := func(n ir.Node) bool {
+		loop, ok := n.(*ir.ForStmt)
+		if !ok {
+			return schedulingBoundary(n)
+		}
+		if _, seen := polls[loop]; !seen {
+			polls[loop] = !LoopProgress(fn, loop)
+		}
+		return polls[loop]
+	}
 	new(lexicalScope).walk(fn.Body, func(stmt ir.Node, _ *lexicalScope) {
-		if p.work.estimate(stmt) >= parallelWork && !usesChannel(stmt) {
+		if p.work.estimate(stmt) >= parallelWork && !ir.Any(stmt, boundary) {
 			f.entries[stmt] = nil
 		}
 	})
 	if len(f.entries) == 0 {
 		return
 	}
-	// Queries and calls using a channel can also end a helper batch.
-	// Track occurrences instead of names. Two uses of the same channel
-	// can belong to different paths or phases.
-	comms := make(map[*flowPoint]bool)
+
+	// Track occurrences, not names. The same helper or channel may be
+	// used on different paths or in different phases of the same loop.
+	cuts := make(map[*flowPoint]bool)
 	f.operand = func(n ir.Node, at *flowPoint) {
-		if channelOperand(n) {
-			comms[at] = true
+		if schedulingBoundary(n) {
+			cuts[at] = true
 		}
 	}
+	f.headers = make(map[*flowPoint]ir.Node)
 	entry := g.list(fn.Body, nil, flowTargets{})
 	if !g.valid {
 		return
@@ -59,21 +84,29 @@ func (p computePhases) scan(fn *ir.Func) {
 	for stmt, at := range f.entries {
 		jobs[at] = stmt
 	}
-	// The range expression is evaluated once. Each step is a new
-	// communication, even when the receive does not block.
-	for at, stmt := range f.stmt {
-		if loop, ok := stmt.(*ir.RangeStmt); ok && loop.X.Type().IsChan() {
-			comms[at] = true
+	// A channel range receives at each step. A polling loop may yield
+	// on any trip, including after a labeled continue. Mark its header
+	// conservatively even when the next condition could exit the loop.
+	for at, n := range f.headers {
+		switch loop := n.(type) {
+		case *ir.ForStmt:
+			if boundary(loop) {
+				cuts[at] = true
+			}
+		case *ir.RangeStmt:
+			if loop.X.Type().IsChan() {
+				cuts[at] = true
+			}
 		}
 	}
-	p.dispatch(fn, f, entry, jobs, comms)
+	p.dispatch(fn, f, entry, jobs, cuts)
 }
 
 // A launch hint applies before the worker starts. A resume request
 // belongs to a source statement, before any new arguments or owners.
-// Keep walking after a job to discover the next communication, but
+// Keep walking after a job to discover the next suspension, but
 // never request a second dispatch on a straight-line computation.
-func (p computePhases) dispatch(fn *ir.Func, f *forwardFlow, entry *flowPoint, jobs map[*flowPoint]ir.Node, comms map[*flowPoint]bool) {
+func (p computePhases) dispatch(fn *ir.Func, f *forwardFlow, entry *flowPoint, jobs map[*flowPoint]ir.Node, cuts map[*flowPoint]bool) {
 	const (
 		launch = iota
 		resume
@@ -89,15 +122,15 @@ func (p computePhases) dispatch(fn *ir.Func, f *forwardFlow, entry *flowPoint, j
 			}
 			phase = running
 		}
-		if comms[at] {
+		if cuts[at] {
 			phase = resume
 		}
 		return phase, true
 	})
 }
 
-// Estimate the largest computation before a helper's first channel
-// operation. Work propagates through direct calls in the same order
+// Estimate the largest computation before a helper's first known
+// scheduling boundary. Work propagates through direct calls in the same order
 // as other package summaries. A cycle cannot amplify its own cost.
 func planCompute(funcs []*ir.Func, local map[*ir.Func]bool) computePhases {
 	var phases computePhases
@@ -112,7 +145,7 @@ func planCompute(funcs []*ir.Func, local map[*ir.Func]bool) computePhases {
 			}
 			var work int64
 			for _, stmt := range fn.Body {
-				if usesChannel(stmt) {
+				if ir.Any(stmt, schedulingBoundary) {
 					break
 				}
 				work = max(work, phases.work.estimate(stmt))
