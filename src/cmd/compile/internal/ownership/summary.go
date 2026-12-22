@@ -23,7 +23,7 @@ const (
 	causeMagic            = "GoOC" // matching against the verified cause
 	presenceMagic         = "GoOP" // only error nilness is observable
 	intervalMagic         = "GoOI" // input endpoints of a checked slice interval
-	sliceLengthsMagic     = "GoOE" // input lengths preserved by fresh slice results
+	sliceResultsMagic     = "GoOE" // length and capacity facts for fresh slice results
 	lengthMagic           = "GoOL" // optional input length bound on a scalar result
 	workMagic             = "GoOW" // optional scheduling estimate before an ordinary summary
 	freshResult           = 1
@@ -296,14 +296,18 @@ func WriteSummary(w *bytes.Buffer, fn *ir.Func) {
 		data := binary.AppendUvarint(header[:0], uint64(bounds[0]))
 		w.Write(binary.AppendUvarint(data, uint64(bounds[1])))
 	}
-	if len(fact.SliceLengths) != 0 {
-		if !validSliceLengths(fn.Type(), fact) {
-			base.FatalfAt(fn.Pos(), "invalid slice length contract for %v", fn)
+	if len(fact.SliceResults) != 0 {
+		if !validSliceResults(fn.Type(), fact) {
+			base.FatalfAt(fn.Pos(), "invalid slice result contract for %v", fn)
 		}
-		w.WriteString(sliceLengthsMagic)
-		w.Write(binary.AppendUvarint(header[:0], uint64(len(fact.SliceLengths))))
-		for _, source := range fact.SliceLengths {
-			w.Write(binary.AppendUvarint(header[:0], uint64(source)))
+		w.WriteString(sliceResultsMagic)
+		w.Write(binary.AppendUvarint(header[:0], uint64(len(fact.SliceResults))))
+		for _, result := range fact.SliceResults {
+			bits := uint64(result.LengthParam) << 1
+			if result.ExplicitCap {
+				bits |= 1
+			}
+			w.Write(binary.AppendUvarint(header[:0], bits))
 		}
 	}
 	if b := fact.Length; b != nil && !fact.Unwinds && !fact.ErrorResult && !fact.AppendWriter && fact.Result == 0 && lengthSignature(fn.Type(), b) {
@@ -495,8 +499,8 @@ func ReadSummary(r *strings.Reader, fn *ir.Func) error {
 	if err != nil || fact == nil {
 		return err
 	}
-	if len(fact.SliceLengths) != 0 && !validSliceLengths(sig, *fact) {
-		return errors.New("invalid slice length contract")
+	if len(fact.SliceResults) != 0 && !validSliceResults(sig, *fact) {
+		return errors.New("invalid slice result contract")
 	}
 	if fact.Length != nil && (fact.Unwinds || fact.ErrorResult || fact.Result != 0 || fact.AppendWriter || !lengthSignature(sig, fact.Length)) {
 		return errors.New("invalid integer length bound")
@@ -688,24 +692,24 @@ func readSummary(r *strings.Reader, arity int) (*ir.OwnershipSummary, error) {
 			return nil, err
 		}
 	}
-	var sources []int
-	if string(magic[:]) == sliceLengthsMagic {
+	var results []ir.OwnershipSliceResult
+	if string(magic[:]) == sliceResultsMagic {
 		n, ok := summaryUint(r)
 		if !ok || n == 0 || n > uint64(r.Len()) {
-			return nil, errors.New("invalid slice length result count")
+			return nil, errors.New("invalid slice result count")
 		}
-		sources = make([]int, n)
+		results = make([]ir.OwnershipSliceResult, n)
 		found := false
-		for i := range sources {
+		for i := range results {
 			source, ok := summaryUint(r)
-			if !ok || source > uint64(arity) {
+			if !ok || source>>1 > uint64(arity) {
 				return nil, errors.New("invalid slice length parameter")
 			}
-			sources[i] = int(source)
+			results[i] = ir.OwnershipSliceResult{LengthParam: int(source >> 1), ExplicitCap: source&1 != 0}
 			found = found || source != 0
 		}
 		if !found {
-			return nil, errors.New("empty slice length contract")
+			return nil, errors.New("empty slice result contract")
 		}
 		if _, err := io.ReadFull(r, magic[:]); err != nil {
 			return nil, err
@@ -766,7 +770,7 @@ func readSummary(r *strings.Reader, arity int) (*ir.OwnershipSummary, error) {
 	if !ok || result >= firstParamResult && result-firstParamResult >= count {
 		return nil, errors.New("invalid result ordinal")
 	}
-	fact := ir.OwnershipSummary{Result: result, Work: uint32(work), Length: length, SliceLengths: sources}
+	fact := ir.OwnershipSummary{Result: result, Work: uint32(work), Length: length, SliceResults: results}
 	if result == fieldResult {
 		offset, ok := summaryUint(r)
 		if !ok || count != 1 || offset >= maxOwnedBytes {

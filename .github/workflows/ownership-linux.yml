@@ -9,7 +9,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: ownership-linux-${{ github.ref }}
+  # A newer push must not replace a queued checkpoint on the same branch.
+  group: ownership-linux-${{ github.sha }}
   cancel-in-progress: false
 
 jobs:
@@ -48,3 +49,27 @@ jobs:
           # The ownership integration suite builds and executes many small programs.
           export GO_TEST_OWNERSHIP_STOCK_LINK="$(go env GOTOOLDIR)/link"
           GO_TEST_TIMEOUT_SCALE=4 bin/go tool dist test -k
+
+  arm64-proofs:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.27.5'
+          cache: false
+      - name: Bootstrap the arm64 host toolchain
+        working-directory: src
+        run: GOROOT_BOOTSTRAP="$(go env GOROOT)" ./make.bash
+      - name: Check compiler proofs and allocation trace verification
+        shell: bash
+        run: |
+          test "$(bin/go env GOHOSTARCH)" = arm64
+          bin/go test -v -count=1 -run '^(Test(ReleaseVerification|FrameViewAudit|ResultLengthAudit|ResultCapacityAudit|SliceResultsSummary|NodeWalkFlow|FunctionFlowModel|RecordJoinPaths|ChannelJoinAudit|LedgerReject|ChannelMoveReject)|Fuzz(SharedTransfers|ChannelJoins|ReadSummary|ProjectionLiveness|TransferGroups|LogicalUnwind|BorrowStorePaths|CapacityFlow))$' cmd/compile/internal/ownership \
+            | tee "$RUNNER_TEMP/ownership-proofs.log"
+          grep -q '^--- PASS: TestLedgerReject ' "$RUNNER_TEMP/ownership-proofs.log"
+          grep -q '^--- PASS: TestChannelMoveReject ' "$RUNNER_TEMP/ownership-proofs.log"
+          if grep -q -- '--- SKIP:' "$RUNNER_TEMP/ownership-proofs.log"; then exit 1; fi

@@ -1029,6 +1029,17 @@ func directWrites(n ir.Node, visit func(*ir.Name)) {
 	}
 }
 
+// binds reports whether this point introduces a fresh local. A tuple
+// commits all its new names together, after evaluating the operands.
+// A reused destination in a short declaration keeps its old binding.
+func (f *forwardFlow) binds(p *flowPoint, x *ir.Name) bool {
+	if p.def == x {
+		return true
+	}
+	as, ok := f.stmt[p].(*ir.AssignListStmt)
+	return ok && as.Def && x.Defn == as && slices.Contains(as.Lhs, ir.Node(x))
+}
+
 // boundViews checks initialization separately from the lifetime of the
 // backing storage. On every path to a read, the binding must have run
 // since the latest acquisition of each owner. An acquisition in a loop

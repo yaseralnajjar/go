@@ -219,7 +219,7 @@ func FuzzReadSummary(f *testing.F) {
 	f.Add(uint16(1), trailer(1, messageResult, []byte{0}))
 	f.Add(uint16(2), trailer(2, comparisonResult, []byte{0}))
 	f.Add(uint16(0), summaryMagic)
-	f.Add(uint16(2), sliceLengthsMagic+"\x02\x02\x01"+trailer(2, ownedSliceResult, []byte{1}))
+	f.Add(uint16(2), sliceResultsMagic+"\x02\x02\x01"+trailer(2, ownedSliceResult, []byte{1}))
 	f.Add(uint16(1), lengthMagic+"\x01\x00"+trailer(1, 0, []byte{1}))
 	f.Add(uint16(2), lengthMagic+"\x02\x03"+workMagic+"\x40"+trailer(2, elementsResult, []byte{3}))
 	f.Add(uint16(1), workMagic+"\x40"+trailer(1, 0, []byte{1}))
@@ -357,12 +357,16 @@ func FuzzReadSummary(f *testing.F) {
 			n := binary.AppendUvarint(nil, uint64(b.Param+1))
 			want = lengthMagic + string(binary.AppendUvarint(n, flags)) + want
 		}
-		if len(fact.SliceLengths) != 0 {
-			data := binary.AppendUvarint(nil, uint64(len(fact.SliceLengths)))
-			for _, source := range fact.SliceLengths {
-				data = binary.AppendUvarint(data, uint64(source))
+		if len(fact.SliceResults) != 0 {
+			data := binary.AppendUvarint(nil, uint64(len(fact.SliceResults)))
+			for _, result := range fact.SliceResults {
+				bits := uint64(result.LengthParam) * 2
+				if result.ExplicitCap {
+					bits++
+				}
+				data = binary.AppendUvarint(data, bits)
 			}
-			want = sliceLengthsMagic + string(data) + want
+			want = sliceResultsMagic + string(data) + want
 		}
 		if w := fact.View.Window; w != [2]int{} {
 			data := binary.AppendUvarint(nil, uint64(w[0]))
@@ -872,7 +876,7 @@ func TestErrorSliceShapeArchive(t *testing.T) {
 	}
 }
 
-func TestSliceLengthsSummary(t *testing.T) {
+func TestSliceResultsSummary(t *testing.T) {
 	initReleaseTestTypes()
 	old := typecheck.Target
 	typecheck.Target = ir.NewPackage(true)
@@ -888,16 +892,19 @@ func TestSliceLengthsSummary(t *testing.T) {
 		data     string
 		want     bool
 	}{
-		{"bytes", buf, buf, "\x01\x01" + wire, true},
-		{"string", types.Types[types.TSTRING], buf, "\x01\x01" + wire, true},
-		{"scalar input", word, buf, "\x01\x01" + wire, false},
-		{"scalar result", buf, word, "\x01\x01" + trailer(1, 0, []byte{0}), false},
-		{"fallible", buf, buf, "\x01\x01" + trailer(1, fallibleSliceResult, []byte{0}), false},
+		{"capacity", word, buf, "\x01\x01" + wire, true},
+		{"both", buf, buf, "\x01\x03" + wire, true},
+		{"capacity of scalar", word, word, "\x01\x01" + trailer(1, 0, []byte{0}), false},
+		{"bytes", buf, buf, "\x01\x02" + wire, true},
+		{"string", types.Types[types.TSTRING], buf, "\x01\x02" + wire, true},
+		{"scalar input", word, buf, "\x01\x02" + wire, false},
+		{"scalar result", buf, word, "\x01\x02" + trailer(1, 0, []byte{0}), false},
+		{"fallible", buf, buf, "\x01\x02" + trailer(1, fallibleSliceResult, []byte{0}), false},
 		{"missing", buf, buf, "", false},
 		{"no results", buf, buf, "\x00" + wire, false},
 		{"no bounds", buf, buf, "\x01\x00" + wire, false},
-		{"unknown source", buf, buf, "\x01\x02" + wire, false},
-		{"wrong arity", buf, buf, "\x02\x01\x01" + wire, false},
+		{"unknown source", buf, buf, "\x01\x04" + wire, false},
+		{"wrong arity", buf, buf, "\x02\x01\x02" + wire, false},
 		{"noncanonical", buf, buf, "\x01\x81\x00" + wire, false},
 		{"truncated", buf, buf, "\xff\xff\xff\xff\x0f" + wire, false},
 	} {
@@ -905,10 +912,10 @@ func TestSliceLengthsSummary(t *testing.T) {
 			param := types.NewField(pos, pkg.Lookup("p"), tc.arg)
 			sig := types.NewSignature(nil, []*types.Field{param}, []*types.Field{types.NewField(pos, nil, tc.out)})
 			fn := ir.NewFunc(pos, pos, pkg.Lookup("Build"), sig)
-			data := sliceLengthsMagic + tc.data
+			data := sliceResultsMagic + tc.data
 			err := ReadSummary(strings.NewReader(data), fn)
 			fact, ok := typecheck.Target.OwnershipSummaries[fn]
-			if (err == nil) != tc.want || ok != tc.want || ok && (len(fact.SliceLengths) != 1 || fact.SliceLengths[0] != 1) {
+			if (err == nil) != tc.want || ok != tc.want || ok && (len(fact.SliceResults) != 1 || fact.SliceResults[0].LengthParam != int(tc.data[1]>>1) || fact.SliceResults[0].ExplicitCap != (tc.data[1]&1 != 0)) {
 				t.Fatalf("want accepted=%t, got %+v, %v", tc.want, fact, err)
 			}
 			if ok {

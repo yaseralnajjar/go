@@ -1463,17 +1463,58 @@ func TestResultLengthAudit(t *testing.T) {
 	second, y := allocate("y", b)
 	ret := ir.NewReturnStmt(pos, ir.Nodes{x, y})
 	fn.Body.Append(ret)
-	fact := ir.OwnershipSummary{Result: ownedSliceResult, SliceLengths: []int{1, 2}}
-	if !verifyResultLengths(pkg, fn, fact) {
+	fact := ir.OwnershipSummary{Result: ownedSliceResult, SliceResults: []ir.OwnershipSliceResult{{LengthParam: 1}, {LengthParam: 2}}}
+	if !verifySliceResults(pkg, fn, fact) {
 		t.Fatal("rejected matching pair")
 	}
 	ret.Results = ir.Nodes{y, x}
-	if verifyResultLengths(pkg, fn, fact) {
+	if verifySliceResults(pkg, fn, fact) {
 		t.Fatal("accepted swapped results")
 	}
 	ret.Results = ir.Nodes{x, y}
 	first.Args[0] = second.Args[0]
-	if verifyResultLengths(pkg, fn, fact) {
+	if verifySliceResults(pkg, fn, fact) {
 		t.Fatal("accepted changed count")
+	}
+}
+
+// The exported capacity fact must still describe the header passed to
+// the runtime after lowering. A surviving expression elsewhere in the
+// body cannot justify a different transfer.
+func TestResultCapacityAudit(t *testing.T) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	syms := types.NewPkg("result.capacity", "capacity")
+	typ := types.NewSlice(types.Types[types.TUINT8])
+	sig := types.NewSignature(nil, nil, []*types.Field{types.NewField(pos, nil, typ)})
+	fn := ir.NewFunc(pos, pos, syms.Lookup("prefix"), sig)
+	x := ir.NewNameAt(pos, syms.Lookup("x"), typ)
+	v := ir.NewNameAt(pos, syms.Lookup("v"), typ)
+	for _, n := range []*ir.Name{x, v} {
+		n.Class, n.Curfn = ir.PAUTO, fn
+		fn.Dcl = append(fn.Dcl, n)
+	}
+	view := ir.NewSliceExpr(pos, ir.OSLICE3, x, nil, ir.NewInt(pos, 1), ir.NewInt(pos, 2))
+	view.SetType(typ)
+	as := ir.NewAssignStmt(pos, v, view)
+	as.Def, v.Defn = true, as
+	helper := ir.NewFunc(pos, pos, ir.Pkgs.Runtime.Lookup("ownershipReturnSlice"), types.NewSignature(nil, nil, nil))
+	transfer := ir.NewCallExpr(pos, ir.OCALLFUNC, helper.Nname, ir.Nodes{v, ir.NewInt(pos, 0), ir.NewUintptr(pos, 1)})
+	transfer.SetType(typ)
+	fn.Body = ir.Nodes{as, ir.NewReturnStmt(pos, ir.Nodes{transfer})}
+	fact := ir.OwnershipSummary{Result: ownedSliceResult, SliceResults: []ir.OwnershipSliceResult{{ExplicitCap: true}}}
+	pkg := ir.NewPackage(true)
+	if !verifySliceResults(pkg, fn, fact) {
+		t.Fatal("rejected full slice")
+	}
+	transfer.Args[0] = x
+	if verifySliceResults(pkg, fn, fact) {
+		t.Fatal("accepted transfer of original header")
+	}
+	transfer.Args[0] = v
+	view.SetOp(ir.OSLICE)
+	view.Max = nil
+	if verifySliceResults(pkg, fn, fact) {
+		t.Fatal("accepted two-index slice")
 	}
 }

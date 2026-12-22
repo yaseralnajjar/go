@@ -389,17 +389,7 @@ func (a *fixedAudit) validViewFlow(f *forwardFlow, entry *flowPoint, v *ir.Name,
 	save := a.saves[b.first]
 	startsDynamic := a.owners[b.owner].def != nil
 	return checkFlowStates(f, entry, state{dynamic: startsDynamic}, func(p *flowPoint, s state) (state, bool) {
-		// A tuple has several defining names at the same statement.
-		// Its only RHS is the checked call, evaluated in an initializer
-		// before any result becomes live.
-		binds := func(x *ir.Name) bool {
-			if p.def == x {
-				return true
-			}
-			as, ok := f.stmt[p].(*ir.AssignListStmt)
-			return ok && as == x.Defn && as.Def
-		}
-		if !s.live && !binds(v) {
+		if !s.live && !f.binds(p, v) {
 			for _, use := range p.uses {
 				if use.root == v {
 					return s, false
@@ -411,17 +401,17 @@ func (a *fixedAudit) validViewFlow(f *forwardFlow, entry *flowPoint, v *ir.Name,
 		switch {
 		case as != nil && as.X == b.owner && sliceMoveCall(as) != nil:
 			s = state{dynamic: true}
-		case p.def == b.owner || as != nil && as.X == b.owner && as.Y == nil:
+		case f.binds(p, b.owner) || as != nil && as.X == b.owner && as.Y == nil:
 			s = state{dynamic: startsDynamic}
 		case a.transfers[f.stmt[p]] == b.owner || a.free(f.stmt[p], b.owner):
 			s.live, s.released = false, true
-		case s.released && (binds(v) || binds(b.first)):
+		case s.released && (f.binds(p, v) || f.binds(p, b.first)):
 			return s, false
 		case p.grow == b.owner:
 			s.dynamic = true
 			s.grew = save.Slot != nil
 			s.live = s.live && s.stable
-		case binds(b.first):
+		case f.binds(p, b.first):
 			s.grew = false
 			retained := save.Owner == b.owner && save.Record != nil && save.Record == a.storage[b.owner]
 			s.stable, s.live = !s.dynamic || retained, v == b.first
@@ -430,7 +420,7 @@ func (a *fixedAudit) validViewFlow(f *forwardFlow, entry *flowPoint, v *ir.Name,
 			// previous reader (including a derived view) must be dead.
 			// Without growth both headers still share the same array.
 			s.live = false
-		case binds(v):
+		case f.binds(p, v):
 			s.live = true
 		}
 		return s, true

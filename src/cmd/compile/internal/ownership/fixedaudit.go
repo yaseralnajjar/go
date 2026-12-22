@@ -61,8 +61,8 @@ type fixedAudit struct {
 func checkFixedConsumers(pkg *ir.Package, optimize bool, report func(ir.Node, string)) {
 	for _, fn := range pkg.Funcs {
 		fact := pkg.OwnershipSummaries[fn]
-		if len(fact.SliceLengths) != 0 && !verifyResultLengths(pkg, fn, fact) {
-			report(fn, "frame audit: invalid slice result length")
+		if len(fact.SliceResults) != 0 && !verifySliceResults(pkg, fn, fact) {
+			report(fn, "frame audit: invalid slice result contract")
 			continue
 		}
 		if fact.Result == stringViewResult && (!stringViewSignature(fn.Type(), fact.View.Source) || !validViewReturns(fn, fact.View)) {

@@ -12,8 +12,11 @@ import (
 // A complete drain orders the waiter after the producers. If another
 // goroutine waits, only that goroutine can use the ordering.
 type joinPoint struct {
-	at     int
-	waiter *ir.GoDeferStmt // nil for a synchronous wait in main
+	at int
+	// A drain split over several statements also needs every earlier
+	// receive to establish the last event as a lifetime boundary.
+	earlier []int
+	waiter  *ir.GoDeferStmt // nil for a synchronous wait in main
 }
 
 type channelJoins map[*ir.GoDeferStmt]joinPoint

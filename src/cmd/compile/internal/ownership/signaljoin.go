@@ -10,10 +10,9 @@ import "cmd/compile/internal/ir"
 // receiver. It does not prove the sender has exited or run its defers.
 // Each consumer must specify which operations precede the signal.
 type signalGroup struct {
-	first, last        int
 	receives, launches int64
 	sites              []*ir.GoDeferStmt
-	waits              int
+	waits              []int
 	declared           bool
 }
 
@@ -127,12 +126,11 @@ func (flows channelFlows) signalJoins(main *ir.Func, joins channelJoins, shared 
 		}
 		p := groups[done]
 		if p == nil {
-			p = &signalGroup{first: i}
+			p = new(signalGroup)
 			groups[done] = p
 		}
 		p.receives += n
-		p.last = i
-		p.waits++
+		p.waits = append(p.waits, i)
 	}
 	if len(groups) == 0 {
 		return joins
@@ -142,7 +140,7 @@ func (flows channelFlows) signalJoins(main *ir.Func, joins channelJoins, shared 
 	for i, stmt := range main.Body {
 		if as, ok := stmt.(*ir.AssignStmt); ok {
 			x, _ := as.X.(*ir.Name)
-			if p := groups[x]; p != nil && x.Defn == as && len(as.Init()) == 1 && i < p.first {
+			if p := groups[x]; p != nil && x.Defn == as && len(as.Init()) == 1 && i < p.waits[0] {
 				p.declared = true
 			}
 			continue
@@ -162,7 +160,7 @@ func (flows channelFlows) signalJoins(main *ir.Func, joins channelJoins, shared 
 		}
 		for j, arg := range args {
 			p := groups[workerChannel(arg)]
-			if p == nil || i >= p.first || n > maxTasks-p.launches {
+			if p == nil || i >= p.waits[0] || n > maxTasks-p.launches {
 				continue
 			}
 			set, seen := terminal[fn]
@@ -180,15 +178,16 @@ func (flows channelFlows) signalJoins(main *ir.Func, joins channelJoins, shared 
 	for done, p := range groups {
 		// Count syntactic uses separately from dynamic executions. Each
 		// loop contributes one reference but can send or receive many times.
-		if !p.declared || refs[done] != 2+len(p.sites)+p.waits || p.launches != p.receives {
+		if !p.declared || refs[done] != 2+len(p.sites)+len(p.waits) || p.launches != p.receives {
 			continue
 		}
 		if joins == nil {
 			joins = make(channelJoins)
 		}
+		end := joinPoint{at: p.waits[len(p.waits)-1], earlier: p.waits[:len(p.waits)-1]}
 		for _, site := range p.sites {
-			if old, ok := joins[site]; !ok || old.waiter == nil && p.last < old.at {
-				joins[site] = joinPoint{at: p.last}
+			if old, ok := joins[site]; !ok || old.waiter == nil && end.at < old.at {
+				joins[site] = end
 			}
 		}
 	}

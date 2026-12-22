@@ -119,3 +119,78 @@ func main(){run([]byte{1,2},[]byte{3})}`)
 		})
 	}
 }
+
+// The position carrying an explicit bound changes at both call boundaries.
+// Reading the last element of the visible capacity also checks the runtime
+// transfer of bytes beyond len, including through a shifted view.
+func TestExplicitResultCapacity(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", `package leaf
+func Pair(which int)([]byte,[]byte){
+ a:=make([]byte,9000)
+ b:=make([]byte,100)
+ for i:=range a{a[i]=byte(i)}
+ if which<0{return nil,b}
+ if which==0{return a[:1:8193],b}
+ h:=a[1:2:6]
+ return h,b
+}
+func Prefix[T ~byte|~int](p []T) []T {
+ a:=make([]T,len(p))
+ copy(a,p)
+ return a[:0:len(a)]
+}`)
+	write(t, dir, "mid/mid.go", `package mid
+import "example.org/check/leaf"
+func Swap(which int)([]byte,[]byte){
+ a,b:=leaf.Pair(which)
+ return b,a
+}`)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+import "example.org/check/mid"
+func main(){
+ for i:=-1;i<=1;i++{
+  b,a:=mid.Swap(i)
+  if len(b)!=100{return}
+  if i<0{if a!=nil || cap(a)!=0{return};continue}
+  if i==0&&cap(a)!=8193||i==1&&cap(a)!=5{return}
+  v:=a[:cap(a)]
+  for j,x:=range v{if x!=byte(i+j){return}}
+ }
+ p:=make([]int,3)
+ p[2]=42
+ s:=leaf.Prefix(p)
+ if len(s)!=0 || cap(s)!=3{return}
+ for i,n:=range s[:cap(s)]{if i==2 && n==42{println("ok")}}
+}`)
+	checkProfiles(t, dir, "ok\n")
+}
+
+func TestStaleResultCapacity(t *testing.T) {
+	const start = "func Prefix()[]byte{a:=make([]byte,16);return a[:1"
+	checkStaleEffect(t, start+":8]}", start+"]}", "p:=leaf.Prefix();if cap(p)==8", "cannot observe a capacity")
+}
+
+func TestRejectResultCapacity(t *testing.T) {
+	for _, tc := range []struct{ name, ret, body string }{
+		{"mixed", "if b{return a[:1:3]};return a[:1]", "println(cap(p))"},
+		{"private bound", "return a[:1:cap(a)]", "println(cap(p))"},
+		{"new growth", "return a[:1:1]", "p=append(p,1);println(cap(p))"},
+		{"other slot", "return a[:1:3]", "x,y:=pair();println(len(p),len(x),cap(y))"},
+		{"reassigned header", "v:=a[:1:3];v=a[:1];return v", "println(cap(p))"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+func prefix(b bool)[]byte{a:=make([]byte,16);`+tc.ret+`}
+func pair()([]byte,[]byte){
+ x:=prefix(true)
+ y:=make([]byte,8)
+ return x,y
+}
+func main(){p:=prefix(true);`+tc.body+`}`)
+			rejectProfilesWith(t, dir, "cannot observe a capacity")
+		})
+	}
+}

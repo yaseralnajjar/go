@@ -180,6 +180,7 @@ func (tasks *taskChecks) transferShares(pkg *ir.Package, shares []*sharedCapture
 			first := start[sites[0]]
 			last := first
 			s := &ir.OwnershipShare{Local: c.local, Cell: c.cell}
+			groups := make(map[int]int)
 			for len(sites) > 0 && start[sites[0]] <= last {
 				site := sites[0]
 				sites = sites[1:]
@@ -189,22 +190,22 @@ func (tasks *taskChecks) transferShares(pkg *ir.Package, shares []*sharedCapture
 					reject(site, "shared capture requires a common mutex and a complete join in main")
 					return
 				}
-				worker := ir.OwnershipJoin{Launch: site}
+				j, exists := groups[end.at]
+				if !exists {
+					group, ok := sharedJoin(main, end)
+					if !ok {
+						reject(site, "missing shared worker completion receive")
+						return
+					}
+					j = len(s.Joins)
+					groups[end.at] = j
+					s.Joins = append(s.Joins, group)
+				}
+				launch := ir.OwnershipEvent{Op: site}
 				if loop, ok := main.Body[at].(*ir.RangeStmt); ok {
-					worker.LaunchTrips = loop.X
+					launch.Trips = loop.X
 				}
-				wait := main.Body[end.at]
-				if loop, ok := wait.(*ir.RangeStmt); ok && len(loop.Body) == 1 {
-					worker.DrainTrips = loop.X
-					wait = loop.Body[0]
-				}
-				recv, ok := wait.(*ir.UnaryExpr)
-				if !ok || recv.Op() != ir.ORECV || recv.X.Op() != ir.ONAME {
-					reject(site, "missing shared worker completion receive")
-					return
-				}
-				worker.Drain, worker.Channel = recv, recv.X.(*ir.Name)
-				s.Workers = append(s.Workers, worker)
+				s.Joins[j].Launches = append(s.Joins[j].Launches, launch)
 				last = max(last, end.at)
 			}
 			if !isolateShare(main, s, first, last, edges) {
@@ -239,17 +240,40 @@ func isolateShare(main *ir.Func, s *ir.OwnershipShare, first, last int, edges []
 	return true
 }
 
+// Preserve each distinct receive. Observing only the last one cannot
+// exclude a missing wait when several workers share a signal channel.
+func sharedJoin(fn *ir.Func, end joinPoint) (ir.OwnershipJoin, bool) {
+	var group ir.OwnershipJoin
+	for i := 0; i <= len(end.earlier); i++ {
+		at := end.at
+		if i < len(end.earlier) {
+			at = end.earlier[i]
+		}
+		wait := ir.OwnershipEvent{Op: fn.Body[at]}
+		if loop, ok := wait.Op.(*ir.RangeStmt); ok && len(loop.Body) == 1 {
+			wait.Trips, wait.Op = loop.X, loop.Body[0]
+		}
+		recv, ok := wait.Op.(*ir.UnaryExpr)
+		if !ok || recv.Op() != ir.ORECV || recv.X.Op() != ir.ONAME || group.Channel != nil && recv.X != group.Channel {
+			return ir.OwnershipJoin{}, false
+		}
+		group.Channel = recv.X.(*ir.Name)
+		group.Receives = append(group.Receives, wait)
+	}
+	return group, true
+}
+
 // Keep the identity of every ordering event, even when a loop or
 // receive expands to blocks with cancellation and cleanup edges.
 func bindShareEvent(source, call ir.Node) {
 	for _, s := range typecheck.Target.OwnershipShares {
-		for i := range s.Workers {
-			w := &s.Workers[i]
-			if w.Launch == source {
-				w.Launch = call
-			}
-			if w.Drain == source {
-				w.Drain = call
+		for _, group := range s.Joins {
+			for _, set := range [][]ir.OwnershipEvent{group.Launches, group.Receives} {
+				for i, e := range set {
+					if e.Op == source {
+						set[i].Op = call
+					}
+				}
 			}
 		}
 	}
@@ -258,7 +282,7 @@ func bindShareEvent(source, call ir.Node) {
 // Verify the actual calls and their order on the successful path.
 // Cancellation exits before a receive can restore a local value.
 func shareOrder(fn *ir.Func, s *ir.OwnershipShare, first, last int) bool {
-	if len(s.Workers) == 0 {
+	if len(s.Joins) == 0 {
 		return false
 	}
 	type event struct {
@@ -266,18 +290,25 @@ func shareOrder(fn *ir.Func, s *ir.OwnershipShare, first, last int) bool {
 		trips ir.Node
 	}
 	events := make(map[ir.Node]event)
-	for _, w := range s.Workers {
-		launch, ok := w.Launch.(*ir.CallExpr)
-		if !ok || !plainRuntimeCall(launch, "ownershipSpawn", 3) {
+	for _, group := range s.Joins {
+		if group.Channel == nil || len(group.Launches) == 0 || len(group.Receives) == 0 {
 			return false
 		}
-		drain, ok := w.Drain.(*ir.CallExpr)
-		if !ok || !plainRuntimeCall(drain, "ownershipExchange", 3) ||
-			!ir.IsConst(drain.Args[2], constant.Bool) || ir.BoolVal(drain.Args[2]) ||
-			w.Channel == nil || frameChannel(fn, drain.Args[0]) != w.Channel {
-			return false
+		for _, launch := range group.Launches {
+			call, ok := launch.Op.(*ir.CallExpr)
+			if !ok || !plainRuntimeCall(call, "ownershipSpawn", 3) || events[call].at != 0 {
+				return false
+			}
+			events[call] = event{-1, launch.Trips}
 		}
-		events[launch], events[drain] = event{-1, w.LaunchTrips}, event{-1, w.DrainTrips}
+		for _, recv := range group.Receives {
+			call, ok := recv.Op.(*ir.CallExpr)
+			if !ok || !plainRuntimeCall(call, "ownershipExchange", 3) || !ir.IsConst(call.Args[2], constant.Bool) || ir.BoolVal(call.Args[2]) ||
+				frameChannel(fn, call.Args[0]) != group.Channel || events[call].at != 0 {
+				return false
+			}
+			events[call] = event{-1, recv.Trips}
+		}
 	}
 	for i, stmt := range fn.Body {
 		// A conditional receive or a changed range would no longer
@@ -319,10 +350,23 @@ func shareOrder(fn *ir.Func, s *ir.OwnershipShare, first, last int) bool {
 			return false
 		}
 	}
-	for _, w := range s.Workers {
-		start, end := events[w.Launch].at, events[w.Drain].at
-		if start <= first || end <= start || end >= last {
-			return false
+	for _, group := range s.Joins {
+		// All participants must start before the first drain. A receive
+		// from another participant cannot stand in for a missing signal.
+		latest := first
+		for _, launch := range group.Launches {
+			at := events[launch.Op].at
+			if at <= first {
+				return false
+			}
+			latest = max(latest, at)
+		}
+		for _, recv := range group.Receives {
+			at := events[recv.Op].at
+			if at <= latest || at >= last {
+				return false
+			}
+			latest = at
 		}
 	}
 	return true

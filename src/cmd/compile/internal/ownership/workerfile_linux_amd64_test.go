@@ -10,6 +10,7 @@ import (
 	"context"
 	"internal/testenv"
 	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -291,5 +292,141 @@ func main(){
 		if err != nil || string(out) != "ok\n" {
 			t.Fatalf("%v: %v %q", flags, err, out)
 		}
+	}
+}
+
+// The host owns the listener. The checked child receives connected TCP
+// descriptors and must keep each buffer live while its worker is off
+// the run queue. Do not send any bytes until the main timer has fired.
+// A half-close must deliver EOF without losing the preceding reply.
+func TestWorkerTCP(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import ("syscall";"time")
+func echo(fd int,done chan int){
+ p:=make([]byte,131073)
+ total:=0
+ for {
+  n,e:=syscall.Read(fd,p)
+  if e!=nil{done <- -1;return}
+  if n==0{break}
+  total+=n
+  sent,err:=syscall.Write(fd,p[:n])
+  if err!=nil || sent!=n{done <- -2;return}
+ }
+ if err:=syscall.Close(fd);err!=nil{done <- -3;return}
+ done<-total
+}
+func main(){
+ done:=make(chan int,8)
+ for i:=range 8 {go echo(3+i,done)}
+ time.Sleep(2*time.Millisecond)
+ println("ready")
+ n:=0
+ for range 8 {x:=<-done;n+=x}
+ println(n)
+}
+`)
+	for _, tc := range []struct {
+		name  string
+		flags []string
+	}{
+		{"ordinary", nil},
+		{"ownership", []string{"-ownership"}},
+		{"debug", []string{"-ownership", "-gcflags=all=-N -l"}},
+	} {
+		flags := tc.flags
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("%v: %v %s", flags, err, out)
+		}
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+			defer cancel()
+			deadline, _ := ctx.Deadline()
+			listener, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer listener.Close()
+			if err := listener.SetDeadline(deadline); err != nil {
+				t.Fatal(err)
+			}
+			cmd := testenv.CommandContext(t, ctx, filepath.Join(dir, "app"))
+			var clients [8]*net.TCPConn
+			for i := range clients {
+				c, err := net.DialTCP("tcp4", nil, listener.Addr().(*net.TCPAddr))
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer c.Close()
+				if err := c.SetDeadline(deadline); err != nil {
+					t.Fatal(err)
+				}
+				clients[i] = c
+				peer, err := listener.AcceptTCP()
+				if err != nil {
+					t.Fatal(err)
+				}
+				file, err := peer.File()
+				peer.Close()
+				if err != nil {
+					t.Fatal(err)
+				}
+				// Release our copies even if a later connection fails.
+				t.Cleanup(func() { file.Close() })
+				cmd.ExtraFiles = append(cmd.ExtraFiles, file)
+			}
+			stderr, err := cmd.StderrPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			defer func() {
+				if cmd.ProcessState == nil {
+					cancel()
+					cmd.Wait()
+				}
+			}()
+			for _, file := range cmd.ExtraFiles {
+				file.Close()
+			}
+			trace := bufio.NewReader(stderr)
+			if s, err := trace.ReadString('\n'); err != nil || s != "ready\n" {
+				t.Fatalf("timer: %q %v", s, err)
+			}
+			// Let every socket become ready before collecting the replies.
+			var requests [len(clients)][]byte
+			reply := make([]byte, 1024)
+			for round := range 16 {
+				for i, c := range clients {
+					requests[i] = bytes.Repeat([]byte{byte(i), byte(round)}, len(reply)/2)
+					if _, err := c.Write(requests[i]); err != nil {
+						t.Fatal(err)
+					}
+				}
+				for i, c := range clients {
+					if _, err := io.ReadFull(c, reply); err != nil || !bytes.Equal(reply, requests[i]) {
+						t.Fatalf("worker %d round %d: reply mismatch, %v", i, round, err)
+					}
+				}
+			}
+			for i, c := range clients {
+				if err := c.CloseWrite(); err != nil {
+					t.Fatal(err)
+				}
+				if n, err := c.Read(make([]byte, 1)); n != 0 || err != io.EOF {
+					t.Fatalf("worker %d: expected EOF, got %d %v", i, n, err)
+				}
+			}
+			rest, err := io.ReadAll(trace)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := cmd.Wait(); err != nil || string(rest) != "131072\n" {
+				t.Fatalf("completion: %q %v", rest, err)
+			}
+		})
 	}
 }

@@ -73,6 +73,32 @@ func TestFrameViewAudit(t *testing.T) {
 			}
 		})
 	}
+	// Re-entering a tuple declaration creates a new backing generation.
+	// A borrowed header from an earlier iteration cannot follow it.
+	other := local("other")
+	pair := ir.NewAssignListStmt(pos, ir.OAS2, ir.Nodes{other, s}, ir.Nodes{ir.NewNilExpr(pos, slice), ir.NewNilExpr(pos, slice)})
+	pair.Def, s.Defn, other.Defn = true, pair, pair
+	for _, tc := range []struct {
+		name  string
+		body  ir.Nodes
+		valid bool
+	}{
+		{"tuple backedge", ir.Nodes{loop(pair, bind, read, drop)}, true},
+		{"previous generation", ir.Nodes{loop(pair, arm(bind), read, drop)}, false},
+		{"tuple after release", ir.Nodes{loop(pair, bind, drop, read)}, false},
+		{"tuple after growth", ir.Nodes{loop(pair, bind, grow, read)}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fn.Body = tc.body
+			a := fixedAudit{owners: map[*ir.Name]frameOwner{s: {def: pair, bytes: 256}}, statements: map[ir.Node]ir.Node{bind: fn}}
+			a.findViews(fn)
+			a.verifyViews(fn)
+			if len(a.views) != 1 || (a.problem == "") != tc.valid {
+				t.Fatalf("unexpected tuple verdict: %q", a.problem)
+			}
+		})
+	}
+	s.Defn = nil
 	// A reader carries a borrowed header inside a stack record. Give
 	// the audit a fresh binding and no information from source inference.
 	record := types.NewNamed(ir.NewDeclNameAt(pos, ir.OTYPE, pkg.Lookup("reader")))

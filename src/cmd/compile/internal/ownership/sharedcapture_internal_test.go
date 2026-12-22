@@ -15,8 +15,9 @@ import (
 )
 
 // Construct a lowered scheduler trace independently of the source
-// analysis. The only valid trace contains one ordered pair, on the
-// original completion channel, between the two plain accesses.
+// analysis. Each launch and receive must appear once on the original
+// channel, between the two plain accesses. In a two-worker group the
+// first receive is required even when the final receive is intact.
 func FuzzSharedTransfers(f *testing.F) {
 	initReleaseTestTypes()
 	old := base.Ctxt.Pkgpath
@@ -30,6 +31,9 @@ func FuzzSharedTransfers(f *testing.F) {
 	exchange := ir.NewFunc(pos, pos, ir.Pkgs.Runtime.Lookup("ownershipExchange"), sig)
 	typ := types.NewChan(types.Types[types.TINT], types.Cboth)
 	f.Add("psra", byte(0))
+	for _, seq := range []string{"2pstqra", "2ptsqra", "2pstra", "2pstqa", "2pstqqra", "2pstcra", "2psqtra", "2pstxqra", "2psqrta"} {
+		f.Add(seq, byte(0))
+	}
 	for _, s := range []string{"", "psca", "psla", "psxra", "spra", "prsa", "prra", "psar", "pssra", "psrra", "pasr", "pra", "psa", "ppsr", "psraa"} {
 		f.Add(s, byte(0))
 	}
@@ -56,7 +60,7 @@ func FuzzSharedTransfers(f *testing.F) {
 		start := ir.NewCallExpr(pos, ir.OCALLFUNC, spawn.Nname, ir.Nodes{ir.NewBool(pos, true), ir.NewInt(pos, 1), ir.NewInt(pos, 1)})
 		conv := ir.NewConvExpr(pos, ir.OCONVNOP, types.Types[types.TUNSAFEPTR], channel)
 		receive := ir.NewCallExpr(pos, ir.OCALLFUNC, exchange.Nname, ir.Nodes{conv, ir.NewUintptr(pos, 0), ir.NewBool(pos, edit&1 != 0)})
-		join := ir.OwnershipJoin{Launch: start, Drain: receive, Channel: channel}
+		join := ir.OwnershipJoin{Launches: []ir.OwnershipEvent{{Op: start}}, Receives: []ir.OwnershipEvent{{Op: receive}}, Channel: channel}
 		if edit&2 != 0 {
 			join.Channel = x
 		}
@@ -78,12 +82,22 @@ func FuzzSharedTransfers(f *testing.F) {
 		if edit&128 != 0 {
 			x.SetAddrtaken(true)
 		}
-		s := &ir.OwnershipShare{Local: x, Cell: cell, Publish: publish, Acquire: acquire, Workers: []ir.OwnershipJoin{join}}
+		s := &ir.OwnershipShare{Local: x, Cell: cell, Publish: publish, Acquire: acquire, Joins: []ir.OwnershipJoin{join}}
 		trace := ""
 		nodes := map[rune]ir.Node{
 			's': start, 'r': receive, 'p': publish, 'a': acquire, 'x': x,
 			'c': ir.NewIfStmt(pos, ir.NewBool(pos, false), ir.Nodes{receive}, nil),
 			'l': ir.NewRangeStmt(pos, nil, nil, ir.NewInt(pos, 2), ir.Nodes{receive}, false),
+		}
+		two := strings.HasPrefix(seq, "2")
+		if two {
+			launch := ir.NewCallExpr(pos, ir.OCALLFUNC, spawn.Nname, start.Args)
+			drain := ir.NewCallExpr(pos, ir.OCALLFUNC, exchange.Nname, ir.Nodes{conv, ir.NewUintptr(pos, 0), ir.NewBool(pos, false)})
+			group := &s.Joins[0]
+			group.Launches = append(group.Launches, ir.OwnershipEvent{Op: launch})
+			group.Receives = []ir.OwnershipEvent{{Op: drain}, {Op: receive}}
+			nodes['t'], nodes['q'] = launch, drain
+			nodes['c'] = ir.NewIfStmt(pos, ir.NewBool(pos, false), ir.Nodes{drain}, nil)
 		}
 		for _, ch := range seq {
 			n := nodes[ch]
@@ -99,7 +113,12 @@ func FuzzSharedTransfers(f *testing.F) {
 				a.uses[cell]++
 			}
 		}
-		if got, want := a.valid(), strings.Trim(trace, "x") == "psra" && edit == 0; got != want {
+		ordered := strings.Trim(trace, "x")
+		valid := ordered == "psra"
+		if two {
+			valid = ordered == "pstqra" || ordered == "ptsqra"
+		}
+		if got, want := a.valid(), valid && edit == 0; got != want {
 			t.Fatalf("trace %q edit %08b: got %v want %v", trace, edit, got, want)
 		}
 	})

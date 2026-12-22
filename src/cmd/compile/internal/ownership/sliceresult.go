@@ -296,6 +296,7 @@ func sliceResultCaps(fn *ir.Func, private map[*ir.Name]bool, transferred *ir.Nam
 		transferred.Add(p)
 	}
 	found, stores := len(parallel) != 0, false
+	writes := indexOracle(fn)
 	transfer := func(p *ir.Name) {
 		if p != nil {
 			transferred.Add(p)
@@ -321,11 +322,15 @@ func sliceResultCaps(fn *ir.Func, private map[*ir.Name]bool, transferred *ir.Nam
 			if as, ok := n.(*ir.AssignStmt); ok && sliceStoreSource(as) != nil {
 				stores = true
 			}
-			for _, src := range frameSources(v) {
+			for i, src := range frameSources(v) {
 				rhs := src.value
 				call, _ := rhs.(*ir.CallExpr)
 				if rhs != nil && rhs.Op() == ir.ORECV && fixedSlice(rhs.Type()) || call != nil && ownedSliceCall(call) {
-					private[src.owner] = true
+					// A reassignment can introduce a new growth policy even when
+					// the initial result has an explicit capacity.
+					if !explicitResultCap(call, i) || src.owner.Defn != n || writes().Reassigned(src.owner) {
+						private[src.owner] = true
+					}
 					found = true
 				}
 			}

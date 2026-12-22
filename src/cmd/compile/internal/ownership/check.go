@@ -368,6 +368,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 		return
 	}
 	receives := make(sliceReceives)
+	parallelStores := make(map[*ir.Func]ir.NameSet)
 	for _, fn := range checked {
 		var parallel ir.NameSet
 		ir.WithFunc(fn, func() {
@@ -375,11 +376,8 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 			parallel = stageSliceStores(fn, ownerSlots[fn], promoted)
 			factoryCalls = append(factoryCalls, lowerTemporaryOwners(fn, receives)...)
 		})
-		// Include owners introduced for immediate arguments and discarded results.
-		if sliceResultCaps(fn, privateCaps, &resultSlices, parallel) {
-			if flow := windows.checkAppendCapacity(fn, privateCaps); flow != nil {
-				capacityChecks = append(capacityChecks, flow)
-			}
+		if len(parallel) != 0 {
+			parallelStores[fn] = parallel
 		}
 	}
 	tables.recordLookups(pkg, checked)
@@ -396,11 +394,24 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 			return
 		}
 	}
+	inferSliceResults(pkg, checked, signals)
+	for _, fn := range checked {
+		// Include owners introduced for immediate arguments and discarded results.
+		if sliceResultCaps(fn, privateCaps, &resultSlices, parallelStores[fn]) {
+			if flow := windows.checkAppendCapacity(fn, privateCaps); flow != nil {
+				capacityChecks = append(capacityChecks, flow)
+			}
+		}
+	}
+
+	if base.Errors() != before {
+		return
+	}
 	signals.declare(pkg, checked)
 	if base.Errors() != before {
 		return
 	}
-	inferSliceLengths(pkg, checked)
+
 	writers.declare(pkg)
 	phases := planCompute(checked, functions)
 	children := planChildren(checked, functions, &tasks)

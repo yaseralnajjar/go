@@ -10,24 +10,28 @@ import (
 	"cmd/compile/internal/types"
 )
 
-// A zero entry makes no promise. A positive entry means len(result)
-// equals len(parameter) on every return. The storage is independent.
-func validSliceLengths(sig *types.Type, fact ir.OwnershipSummary) bool {
+// Each nonzero entry describes one independent result on every return.
+func validSliceResults(sig *types.Type, fact ir.OwnershipSummary) bool {
 	if fact.Result != ownedSliceResult || fact.Unwinds || fact.ErrorResult || fact.Length != nil ||
-		len(fact.SliceLengths) != sig.NumResults() {
+		len(fact.SliceResults) != sig.NumResults() {
 		return false
 	}
 	found := false
-	for j, source := range fact.SliceLengths {
-		if source == 0 {
+	for j, result := range fact.SliceResults {
+		if result == (ir.OwnershipSliceResult{}) {
 			continue
 		}
-		if source < 1 || source > sig.NumParams() || !fixedSlice(sig.Result(j).Type) {
+		if !fixedSlice(sig.Result(j).Type) {
 			return false
 		}
-		t := sig.Param(source - 1).Type
-		if !view(t) && !t.IsString() {
-			return false
+		if source := result.LengthParam; source != 0 {
+			if source < 1 || source > sig.NumParams() {
+				return false
+			}
+			t := sig.Param(source - 1).Type
+			if !view(t) && !t.IsString() {
+				return false
+			}
 		}
 		found = true
 	}
@@ -39,11 +43,11 @@ func resultLengthSource(pkg *ir.Package, call *ir.CallExpr, result int) *ir.Name
 	if fn == nil || call.IsDDD || call.GoDefer || len(call.Init()) != 0 || len(call.Args) != fn.Type().NumParams() {
 		return nil
 	}
-	sources := pkg.OwnershipSummaries[fn].SliceLengths
-	if result < 0 || result >= len(sources) || sources[result] <= 0 || sources[result] > len(call.Args) {
+	sources := pkg.OwnershipSummaries[fn].SliceResults
+	if result < 0 || result >= len(sources) || sources[result].LengthParam <= 0 || sources[result].LengthParam > len(call.Args) {
 		return nil
 	}
-	x, _ := call.Args[sources[result]-1].(*ir.Name)
+	x, _ := call.Args[sources[result].LengthParam-1].(*ir.Name)
 	return x
 }
 
@@ -81,66 +85,121 @@ func (r *reachingValues) indexAllocations() {
 	})
 }
 
-// Follow one path to nominate a parameter, then check every
-// reaching definition of every return. Forwarding calls can rely only
-// on previously checked groups, never on a recursive assumption.
-func inferSliceLengths(pkg *ir.Package, checked []*ir.Func) {
+// Every forwarding edge must refer to an already proved group.
+// Failure propagation changes the shape of the result tuple.
+func inferSliceResults(pkg *ir.Package, checked []*ir.Func, signals unwindPlan) {
 	ir.VisitFuncsBottomUp(checked, func(group []*ir.Func, recursive bool) {
 		if recursive {
 			return
 		}
 		for _, fn := range group {
 			fact := pkg.OwnershipSummaries[fn]
-			if fact.Result != ownedSliceResult || fact.Unwinds || fact.ErrorResult || fn.Type().NumParams() == 0 {
+			if fact.Result != ownedSliceResult || fact.Unwinds || fact.ErrorResult || signals[fn] != nil {
 				continue
 			}
-			if sources := sliceResultLengths(fn); sources != nil {
-				fact.SliceLengths = sources
+			if results := sliceResultFacts(fn); results != nil {
+				fact.SliceResults = results
 				saveSummary(pkg, fn, fact)
 			}
 		}
 	})
 }
 
-func sliceResultLengths(fn *ir.Func) []int {
+func sliceResultFacts(fn *ir.Func) []ir.OwnershipSliceResult {
 	returns, r := lengthReturns(fn)
 	if r == nil || len(returns[0].Results) == 0 {
 		return nil
 	}
-	r.indexAllocations()
-	r.parent = r.flow.predecessorTree(r.entry)
+	if fn.Type().NumParams() != 0 {
+		r.indexAllocations()
+		r.parent = r.flow.predecessorTree(r.entry)
+	}
 	writes := indexOracle(fn)
-	var sources []int
-	for j, result := range fn.Type().Results() {
-		x, ok := returns[0].Results[j].(*ir.Name)
-		if !result.Type.IsSlice() || !ok {
+	var results []ir.OwnershipSliceResult
+	for j, field := range fn.Type().Results() {
+		if !field.Type.IsSlice() {
 			continue
 		}
-		p := r.candidate(r.flow.events[returns[0]], x, sliceCountSource)
-		if p == nil || p.Curfn != fn || p.Class != ir.PPARAM || p.Addrtaken() || p.IsClosureVar() ||
-			!view(p.Type()) && !p.Type().IsString() || r.blocked[p] || writes().Reassigned(p) {
-			continue
-		}
-		if !r.provesResult(returns, j, valueGoal{allocation: p}) {
-			continue
-		}
-		for i, param := range fn.Type().Params() {
-			if param.Nname == p {
-				if sources == nil {
-					sources = make([]int, fn.Type().NumResults())
-				}
-				sources[j] = i + 1
+		result := ir.OwnershipSliceResult{ExplicitCap: true}
+		for _, ret := range returns {
+			if len(ret.Results) == 0 || !explicitCapacity(fn, ret.Results[j], writes) {
+				result.ExplicitCap = false
 				break
 			}
 		}
+		if fn.Type().NumParams() != 0 {
+			result.LengthParam = r.resultLengthParam(fn, returns, j, writes)
+		}
+		if result != (ir.OwnershipSliceResult{}) {
+			if results == nil {
+				results = make([]ir.OwnershipSliceResult, fn.Type().NumResults())
+			}
+			results[j] = result
+		}
 	}
-	return sources
+	return results
+}
+
+// Follow one path to nominate a parameter, then check every
+// reaching definition of every return.
+func (r *reachingValues) resultLengthParam(fn *ir.Func, returns []*ir.ReturnStmt, j int, writes func() *ir.ReassignOracle) int {
+	x, ok := returns[0].Results[j].(*ir.Name)
+	if !ok {
+		return 0
+	}
+	p := r.candidate(r.flow.events[returns[0]], x, sliceCountSource)
+	if p == nil || p.Curfn != fn || p.Class != ir.PPARAM || p.Addrtaken() || p.IsClosureVar() ||
+		!view(p.Type()) && !p.Type().IsString() || r.blocked[p] || writes().Reassigned(p) ||
+		!r.provesResult(returns, j, valueGoal{allocation: p}) {
+		return 0
+	}
+	for i, param := range fn.Type().Params() {
+		if param.Nname == p {
+			return i + 1
+		}
+	}
+	return 0
+}
+
+// Full slice bounds fix capacity to max-low. The existing capacity
+// analysis checks the bounds themselves, including any cap reads and
+// the possibility of reaching into spare storage. Follow only stable
+// headers to that boundary or an independently verified result.
+func explicitCapacity(fn *ir.Func, v ir.Node, writes func() *ir.ReassignOracle) bool {
+	if nilSlice(v) {
+		return true
+	}
+	x, _ := v.(*ir.Name)
+	var seen ir.NameSet
+	for x != nil && x.Curfn == fn && x.Class == ir.PAUTO && !x.Addrtaken() && !x.IsClosureVar() && !writes().Reassigned(x) && !seen.Has(x) {
+		seen.Add(x)
+		if as, ok := x.Defn.(*ir.AssignStmt); ok && as.X == x && as.Def {
+			if s, ok := as.Y.(*ir.SliceExpr); ok && s.Op() == ir.OSLICE3 && s.Max != nil && sliceProjection(s) != nil {
+				return true
+			}
+		}
+		if parent := sliceHeaderSource(x); parent != nil {
+			x = parent
+			continue
+		}
+		result := frameResult(x.Defn, x)
+		return explicitResultCap(result.Call, result.Index)
+	}
+	return false
+}
+
+func explicitResultCap(call *ir.CallExpr, i int) bool {
+	if call == nil || !ownedSliceCall(call) {
+		return false
+	}
+	results := typecheck.Target.OwnershipSummaries[directTarget(call)].SliceResults
+	return i >= 0 && i < len(results) && results[i].ExplicitCap
 }
 
 // Rebuild each published relationship after lowering, including the
 // actual header passed to the runtime on each successful transfer.
-func verifyResultLengths(pkg *ir.Package, fn *ir.Func, fact ir.OwnershipSummary) bool {
-	if !validSliceLengths(fn.Type(), fact) {
+func verifySliceResults(pkg *ir.Package, fn *ir.Func, fact ir.OwnershipSummary) bool {
+	if !validSliceResults(fn.Type(), fact) {
 		return false
 	}
 	returns, r := lengthReturns(fn)
@@ -149,27 +208,39 @@ func verifyResultLengths(pkg *ir.Package, fn *ir.Func, fact ir.OwnershipSummary)
 	}
 	writes := indexOracle(fn)
 	var work []allocationDemand
-	for j, source := range fact.SliceLengths {
-		if source == 0 {
+	for j, result := range fact.SliceResults {
+		if result == (ir.OwnershipSliceResult{}) {
 			continue
 		}
-		p, _ := fn.Type().Param(source - 1).Nname.(*ir.Name)
-		if p == nil || p.Curfn != fn || p.Class != ir.PPARAM || p.Addrtaken() || writes().Reassigned(p) {
-			return false
+		var p *ir.Name
+		if source := result.LengthParam; source != 0 {
+			p, _ = fn.Type().Param(source - 1).Nname.(*ir.Name)
+			if p == nil || p.Curfn != fn || p.Class != ir.PPARAM || p.Addrtaken() || writes().Reassigned(p) {
+				return false
+			}
 		}
 		for _, ret := range returns {
 			at := r.flow.events[ret]
 			if at == nil || len(ret.Results) == 0 {
 				return false
 			}
-			x, call := sliceTransfer(ret.Results[j])
-			if x == nil || call.Args[0] != x {
+			v := ret.Results[j]
+			if nilSlice(v) && p == nil {
+				continue
+			}
+			x, call := sliceTransfer(v)
+			if x == nil || result.ExplicitCap && !explicitCapacity(fn, call.Args[0], writes) {
 				return false
 			}
-			work = append(work, allocationDemand{at, x, p})
+			if p != nil {
+				if call.Args[0] != x {
+					return false
+				}
+				work = append(work, allocationDemand{at, x, p})
+			}
 		}
 	}
-	return r.verifyAllocations(pkg, work)
+	return len(work) == 0 || r.verifyAllocations(pkg, work)
 }
 
 // A call cannot change a stable input header. The fresh owner has at

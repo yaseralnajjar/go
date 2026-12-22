@@ -143,6 +143,21 @@ func (c *checker) checkWindow(n *ir.SliceExpr) extent {
 		return extent{}
 	}
 	if x != nil && (t.IsString() || t.IsSlice()) {
+		// The same stable header supplies both the upper index and
+		// the capacity checked by slicing. This proves the operation
+		// is in bounds even without SSA. It does not prove the view
+		// stays within len or authorize observing a private capacity.
+		if t.IsSlice() && !x.Addrtaken() && !x.IsClosureVar() && len(n.Init()) == 0 &&
+			sliceCapacity(n.High, x) && (n.Max == nil || sliceCapacity(n.Max, x)) {
+			if n.Low == nil || integerLiteral(n.Low, 0) {
+				n.SetBounded(true)
+				return extent{e.capacity, e.capacity}
+			}
+			if currentLength(n.Low, x) || sliceCapacity(n.Low, x) {
+				n.SetBounded(true)
+				return extent{}
+			}
+		}
 		if window, ok := endWindow(n, x, e); ok {
 			n.SetBounded(true)
 			return window

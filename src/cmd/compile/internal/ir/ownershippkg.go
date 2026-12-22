@@ -278,6 +278,13 @@ const (
 	ErrorPresence                           // nilness alone
 )
 
+// OwnershipSliceResult records independent properties of a fresh slice.
+// A full slice expression fixes capacity without fixing length.
+type OwnershipSliceResult struct {
+	LengthParam int  // one plus the parameter supplying the length, or zero
+	ExplicitCap bool // capacity independent of any private growth policy
+}
+
 // OwnershipSummary describes a direct call. Result identifies the storage
 // returned by the callee. The ownership package defines its encoding.
 // Each ReadOnly bit certifies a call-duration borrow that is neither
@@ -295,12 +302,12 @@ type OwnershipSummary struct {
 	ErrorResult                   bool   // error text and identity tag
 	ErrorMode                     OwnershipErrorMode
 	Length                        *OwnershipLength
-	SliceLengths                  []int // per fresh result, one plus the parameter supplying its length, or zero
-	CountParam                    int   // one-based slice parameter bounding an int result, nonnegative on success
-	CountAllLengths               bool  // first result in [0,len(p)] even for empty strings or slices
-	BoundedRead                   bool  // first result in [0,len(p)] for a nonempty slice argument
-	FiniteRead                    bool  // repeated calls on an exclusive receiver eventually return a non-nil error
-	ProgressRead                  bool  // a nonempty buffer receives a positive count or a non-nil error
+	SliceResults                  []OwnershipSliceResult // indexed by result position
+	CountParam                    int                    // one-based slice parameter bounding an int result, nonnegative on success
+	CountAllLengths               bool                   // first result in [0,len(p)] even for empty strings or slices
+	BoundedRead                   bool                   // first result in [0,len(p)] for a nonempty slice argument
+	FiniteRead                    bool                   // repeated calls on an exclusive receiver eventually return a non-nil error
+	ProgressRead                  bool                   // a nonempty buffer receives a positive count or a non-nil error
 	Result                        uint64
 	WordOrder                     uint8           // byte order of a checked fixed-width decoder, or zero
 	IntRange                      *OwnershipRange // required interval for one integer parameter
@@ -431,14 +438,18 @@ type OwnershipSliceSave struct {
 type OwnershipShare struct {
 	Local, Cell      *Name
 	Publish, Acquire *AssignStmt
-	// Each worker site and its last required receive are rebound to
-	// their runtime calls during scheduler lowering.
-	Workers []OwnershipJoin
+	Joins            []OwnershipJoin
 }
 
-// OwnershipJoin links a launch to the receive that completes its group.
+// OwnershipJoin orders access to a shared cell using a complete set of
+// receives. Several launches may signal the same completion channel.
 type OwnershipJoin struct {
-	Launch, Drain           Node
-	LaunchTrips, DrainTrips Node // range operands, nil for a single execution
-	Channel                 *Name
+	Channel            *Name
+	Launches, Receives []OwnershipEvent
+}
+
+// OwnershipEvent follows one operation through scheduler lowering.
+// Trips is nil for a single operation or the original range operand.
+type OwnershipEvent struct {
+	Op, Trips Node
 }
