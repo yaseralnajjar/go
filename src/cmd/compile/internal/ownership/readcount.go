@@ -40,9 +40,30 @@ func tupleCount(rhs ir.Nodes) countInput {
 	return countInput{arg: call.Args[1], length: ir.OwnershipLength{Nonnegative: true}, needsElement: !fact.CountAllLengths}
 }
 
+// copy returns min(len(dst), len(src)), even on overlap. Either
+// header can bound the count. Prefer the destination when there is
+// no requested header. The caller still checks the reaching writes.
+func copyBound(v ir.Node, header *ir.Name) *ir.Name {
+	cp, ok := v.(*ir.BinaryExpr)
+	if !ok || cp.Op() != ir.OCOPY {
+		return nil
+	}
+	for _, arg := range []ir.Node{cp.X, cp.Y} {
+		if buf, ok := arg.(*ir.Name); ok && (header == nil || header == buf) {
+			return buf
+		}
+	}
+	return nil
+}
+
 // Keep the count, its error and its input together until the error ABI
-// is lowered. Only a checked call can introduce an origin.
-func assignedCount(stmt ir.Node, x *ir.Name) countInput {
+// is lowered. A builtin copy has no negative sentinel or status.
+func assignedCount(stmt ir.Node, x, header *ir.Name) countInput {
+	if as, ok := stmt.(*ir.AssignStmt); ok && as.X == x {
+		if buf := copyBound(as.Y, header); buf != nil {
+			return countInput{arg: buf, length: ir.OwnershipLength{Nonnegative: true}}
+		}
+	}
 	if arg, fact := lengthAssignment(stmt, x, typecheck.Target); fact != nil {
 		return countInput{arg: arg, length: *fact}
 	}
@@ -75,7 +96,7 @@ func (c countProofs) recordUses(funcs []*ir.Func) {
 					return tupleCount(as.Rhs).arg != nil || lengthTuple(fn, as.Rhs) != nil
 				}
 			case *ir.AssignStmt:
-				if as.Y != nil && as.Y.Op() == ir.OLEN {
+				if as.Y != nil && (as.Y.Op() == ir.OLEN || as.Y.Op() == ir.OCOPY) {
 					return true
 				}
 				if call, ok := as.Y.(*ir.CallExpr); ok {
@@ -158,7 +179,7 @@ func countOperand(n ir.Node) (x *ir.Name, goal valueGoal) {
 }
 
 func countOrigin(n ir.Node, x *ir.Name) *ir.Name {
-	buf, _ := assignedCount(n, x).arg.(*ir.Name)
+	buf, _ := assignedCount(n, x, nil).arg.(*ir.Name)
 	return buf
 }
 
@@ -178,7 +199,14 @@ func (sites *countSites) resolve(r *reachingValues) {
 		if buf == nil {
 			buf = r.candidate(p, x, countOrigin)
 		}
-		if buf == nil || buf.Curfn != fn || buf.IsClosureVar() || buf.Class != ir.PPARAM && buf.Class != ir.PAUTO || buf.Addrtaken() || oracle().Reassigned(buf) {
+		if buf == nil || buf.Curfn != fn || buf.IsClosureVar() || buf.Class != ir.PPARAM && buf.Class != ir.PAUTO || buf.Addrtaken() {
+			continue
+		}
+		// A comparison publishes a fact for subsequent uses, so it still
+		// needs a stable header. For a direct access, the reaching proof
+		// stops at every intervening header write. Exclude hidden writes
+		// that lack their own point in the graph.
+		if r.blocked[buf] || goal.header == nil && oracle().Reassigned(buf) {
 			continue
 		}
 		goal.header = buf
@@ -270,7 +298,7 @@ func (g *valueGoal) countSource(n ir.Node, x *ir.Name) (*ir.Name, bool) {
 	}
 	// Recognize a call tuple before considering the temporary holding
 	// its second or subsequent result as a local copy.
-	input := assignedCount(n, x)
+	input := assignedCount(n, x, g.header)
 	if input.arg == nil {
 		if g.endpoint == nil {
 			if v := assignmentValue(n, x); v != nil && integerLiteral(v, 0) {

@@ -172,6 +172,9 @@ func (g valueGoal) lengthOperand(v ir.Node, at *flowPoint) (*ir.Name, bool) {
 	if v == nil || len(v.Init()) != 0 || v.Type() != types.Types[types.TINT] {
 		return nil, false
 	}
+	if copyBound(v, b.input) != nil {
+		return nil, b.stable && !g.strict && !g.progress
+	}
 	minLen := b.minimum[at]
 	if ir.IsConst(v, constant.Int) {
 		n := ir.Int64Val(v)

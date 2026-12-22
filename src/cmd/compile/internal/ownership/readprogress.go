@@ -300,7 +300,7 @@ func resultCountBound(v ir.Node, p *ir.Name) countBound {
 	if integerLiteral(v, 1) {
 		return countNonempty
 	}
-	if b, ok := v.(*ir.BinaryExpr); ok && b.Op() == ir.OCOPY && (b.X == p || b.Y == p) {
+	if copyBound(v, p) != nil {
 		return countAnyLength
 	}
 	return countUnknown

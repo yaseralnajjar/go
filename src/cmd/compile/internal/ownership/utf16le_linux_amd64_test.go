@@ -7,16 +7,16 @@ package ownership_test
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"internal/testenv"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
+	"unicode/utf16"
 )
 
 func TestUTF16Stream(t *testing.T) {
-	dir := streamProgram(t, "utf16le")
-	overlay := ledgerOverlay(t)
 	// At byte 32767 the reader has a high surrogate and half of
 	// the low surrogate. Further reads split the pattern repeatedly.
 	prefix := bytes.Repeat([]byte{'a', 0}, 16382)
@@ -26,6 +26,31 @@ func TestUTF16Stream(t *testing.T) {
 	want := bytes.Repeat([]byte("a"), 16382)
 	want = append(want, bytes.Repeat([]byte("😀��b\x00"), 1<<17)...)
 	want = append(want, "��"...)
+	// One input, four blocks (two queued, producer, consumer),
+	// growth, decoded runes, UTF-8 and the output byte copy.
+	checkUTFStream(t, "utf16le", input, want, 512<<10)
+}
+
+func TestUTF8To16Stream(t *testing.T) {
+	// Complete a four-byte rune on the second read. Check malformed
+	// prefixes, embedded NULs and a final incomplete rune against
+	// whole-input conversion, independently of the chunk boundaries.
+	input := bytes.Repeat([]byte{'x'}, 32764)
+	input = append(input, bytes.Repeat([]byte("😀水π\x00\xc0\xaf\xed\xa0\x80"), 1<<17)...)
+	input = append(input, 0xf0, 0x9f, 0x98)
+	var want []byte
+	for _, word := range utf16.Encode([]rune(string(input))) {
+		want = binary.LittleEndian.AppendUint16(want, word)
+	}
+	// The queue now holds runes. Include the reusable input and
+	// the simultaneous word and packed byte arrays.
+	checkUTFStream(t, "utf8to16", input, want, 1280<<10)
+}
+
+func checkUTFStream(t *testing.T, name string, input, want []byte, limit uint64) {
+	t.Helper()
+	dir := streamProgram(t, name)
+	overlay := ledgerOverlay(t)
 	path := filepath.Join(dir, "stream")
 	if err := os.WriteFile(path, input, 0600); err != nil {
 		t.Fatal(err)
@@ -48,7 +73,7 @@ func TestUTF16Stream(t *testing.T) {
 				// A read-only descriptor makes the first write fail.
 				// The worker must still drain and release the entire queue.
 				cmd.Stdout = src
-				marker = "utf16le: write failed\n"
+				marker = name + ": write failed\n"
 			}
 			err = cmd.Run()
 			cancel()
@@ -67,9 +92,7 @@ func TestUTF16Stream(t *testing.T) {
 				log.WriteString(marker)
 			}
 			stats, err := readLedger(&log, marker, func(generation, uint64) {})
-			// One input, four blocks (two queued, producer, consumer),
-			// growth, decoded runes, UTF-8 and the output byte copy.
-			if err != nil || stats.peakBytes > 512<<10 {
+			if err != nil || stats.peakBytes > limit {
 				t.Fatalf("%v write failure %v: %+v, %v", flags, fail, stats, err)
 			}
 			t.Logf("%v write failure %v: %+v", flags, fail, stats)

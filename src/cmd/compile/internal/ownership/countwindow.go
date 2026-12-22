@@ -207,20 +207,30 @@ func windowCount(fn *ir.Func, s *ir.SliceExpr) (countBinding, bool) {
 	} else if countWindowMinimum(s) < 0 {
 		return b, false
 	}
-	b, ok := boundCountResult(fn, end)
+	buf, ok := s.X.(*ir.Name)
+	if !ok {
+		return b, false
+	}
+	b, ok = boundCountResult(fn, end, buf)
 	return b, ok && b.buf == s.X
 }
 
 // A copy of the count can outlive the input header. Keep the identity
 // of the original call and its status together. Only uses that access
 // the input again need to check the current header.
-func boundCountResult(fn *ir.Func, end ir.Node) (countBinding, bool) {
+func boundCountResult(fn *ir.Func, end ir.Node, header *ir.Name) (countBinding, bool) {
 	var b countBinding
 	n, ok := end.(*ir.Name)
 	if !ok || n.Type() != types.Types[types.TINT] {
 		return b, false
 	}
 	if as, ok := n.Defn.(*ir.AssignStmt); ok && as.Def && as.Op() == ir.OAS && as.X == n && stableCountLocal(fn, n) {
+		if buf := copyBound(as.Y, header); buf != nil {
+			if buf.Curfn != fn || buf.Addrtaken() || buf.IsClosureVar() || buf.Class != ir.PPARAM && buf.Class != ir.PAUTO || !view(buf.Type()) {
+				return b, false
+			}
+			return countBinding{def: as, n: n, buf: buf, alwaysNonnegative: true}, true
+		}
 		call, ok := as.Y.(*ir.CallExpr)
 		if !ok {
 			return b, false
@@ -366,7 +376,7 @@ func allocationCount(fn *ir.Func, m *ir.MakeExpr) (countBinding, bool) {
 	if n == nil || n != k && !integerLiteral(n, 0) {
 		return countBinding{}, false
 	}
-	b, ok := boundCountResult(fn, k)
+	b, ok := boundCountResult(fn, k, nil)
 	return b, ok && b.buf.Type().Elem().Size() >= m.Type().Elem().Size()
 }
 
