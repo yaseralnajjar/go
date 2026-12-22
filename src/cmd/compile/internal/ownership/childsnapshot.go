@@ -6,6 +6,7 @@ package ownership
 
 import (
 	"cmd/compile/internal/ir"
+	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/types"
 	"go/constant"
 	"go/token"
@@ -18,22 +19,34 @@ func (c *checker) spawnChild(edge childSite, index childIndex) ir.Node {
 	pos := edge.stmt.Pos()
 	word := types.Types[types.TUINT64]
 	values := [2]ir.Node{ir.NewZero(pos, word), ir.NewZero(pos, word)}
+	var extra ir.Nodes
 	count := 0
 	if edge.snapshot {
 		for _, arg := range edge.stmt.Call.(*ir.CallExpr).Args {
 			if arg.Type().IsChan() {
 				continue
 			}
-			if count == len(values) || !scalar(arg.Type()) {
-				reject(arg, "child snapshot requires at most two scalars")
+			if !scalar(arg.Type()) {
+				reject(arg, "child snapshot requires scalar arguments")
 				return edge.stmt
 			}
 			c.value(arg)
-			values[count] = PackScalar(arg)
+			if count < len(values) {
+				values[count] = PackScalar(arg)
+			} else {
+				extra.Append(PackScalar(arg))
+			}
 			count++
 		}
 	}
-	return c.workerGuard(pos, "ownershipSpawnChild", ir.NewInt(pos, edge.tag), index.ordinal(pos), ir.NewInt(pos, int64(count)), values[0], values[1], ir.NewBool(pos, false))
+	// Pass the remaining words as one nonescaping literal. The
+	// runtime copies them before the parent can be suspended.
+	typ := types.NewSlice(word)
+	var tail ir.Node = ir.NewNilExpr(pos, typ)
+	if len(extra) != 0 {
+		tail = typecheck.Expr(ir.NewCompLitExpr(pos, ir.OCOMPLIT, typ, extra))
+	}
+	return c.workerGuard(pos, "ownershipSpawnChild", ir.NewInt(pos, edge.tag), index.ordinal(pos), ir.NewInt(pos, int64(count)), values[0], values[1], ir.NewBool(pos, false), tail)
 }
 
 // After auditing every guard, follow only paths that end at the
@@ -66,10 +79,35 @@ func markTerminalChildren(body ir.Nodes) {
 	}
 }
 
+// Only a nil slice or a fresh, dense literal can supply extra words.
+// A slice variable could retain an alias into an unrelated allocation.
+func childTail(tail ir.Node) (ir.Nodes, bool) {
+	if tail == nil || len(tail.Init()) != 0 || !types.IdenticalStrict(tail.Type(), types.NewSlice(types.Types[types.TUINT64])) {
+		return nil, false
+	}
+	if ir.IsNil(tail) {
+		return nil, true
+	}
+	lit, ok := tail.(*ir.CompLitExpr)
+	if !ok || lit.Op() != ir.OSLICELIT || lit.Prealloc != nil || lit.RType != nil || len(lit.List) == 0 || lit.Len != int64(len(lit.List)) {
+		return nil, false
+	}
+	for _, arg := range lit.List {
+		if arg == nil || len(arg.Init()) != 0 || arg.Type() != types.Types[types.TUINT64] {
+			return nil, false
+		}
+	}
+	return lit.List, true
+}
+
 // Check the actual data operands against the original go statement.
 // Constants may have been folded while converting to the ABI word.
 func validChildWords(args ir.Nodes, edge childSite) bool {
-	if len(args) != 3 {
+	if len(args) != 5 {
+		return false
+	}
+	tail, ok := childTail(args[4])
+	if !ok {
 		return false
 	}
 	count := 0
@@ -85,8 +123,17 @@ func validChildWords(args ir.Nodes, edge childSite) bool {
 			if v.Type().IsChan() {
 				continue
 			}
+			if count >= 2+len(tail) || !scalar(v.Type()) {
+				return false
+			}
+			var word ir.Node
+			if count < 2 {
+				word = args[1+count]
+			} else {
+				word = tail[count-2]
+			}
 			count++
-			if count > 2 || !scalar(v.Type()) || !childWord(args[count], v) {
+			if !childWord(word, v) {
 				return false
 			}
 		}
@@ -97,7 +144,10 @@ func validChildWords(args ir.Nodes, edge childSite) bool {
 	if len(args[0].Init()) != 0 || args[0].Type() != types.Types[types.TINT] || bound(args[0], -1) != int64(count) {
 		return false
 	}
-	for _, v := range args[1+count:] {
+	if len(tail) != max(0, count-2) {
+		return false
+	}
+	for _, v := range args[1+min(count, 2) : 3] {
 		if len(v.Init()) != 0 || v.Type() != types.Types[types.TUINT64] || bound(v, -1) != 0 {
 			return false
 		}
@@ -167,8 +217,8 @@ func childOperand(v ir.Node, name string) ir.Node {
 
 // Check the inverse conversion at the exact argument position. The
 // adapter can only obtain values from its own slot, once per parameter.
-func validChildArg(v ir.Node, typ *types.Type, index int) bool {
-	if !scalar(typ) || index < 0 || index >= 2 || !types.IdenticalStrict(v.Type(), typ) || len(v.Init()) != 0 {
+func validChildArg(v ir.Node, typ *types.Type, index, count int) bool {
+	if !scalar(typ) || index < 0 || index >= count || !types.IdenticalStrict(v.Type(), typ) || len(v.Init()) != 0 {
 		return false
 	}
 	switch typ.Kind() {
@@ -204,6 +254,10 @@ func validChildArg(v ir.Node, typ *types.Type, index int) bool {
 	if v == nil || v.Type() != types.Types[types.TUINT64] {
 		return false
 	}
-	i := childOperand(v, "ownershipChildArg")
-	return i != nil && i.Type() == types.Types[types.TINT] && bound(i, -1) == int64(index)
+	call, ok := v.(*ir.CallExpr)
+	if !ok || !frameOperation(call) || borrowRuntimeCall(call) != "ownershipChildArg" || len(call.Args) != 2 {
+		return false
+	}
+	i, n := call.Args[0], call.Args[1]
+	return i.Type() == types.Types[types.TINT] && n.Type() == types.Types[types.TINT] && integerLiteral(i, int64(index)) && integerLiteral(n, int64(count))
 }

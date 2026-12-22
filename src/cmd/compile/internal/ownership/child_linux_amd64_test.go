@@ -98,3 +98,30 @@ func main(){
 		})
 	}
 }
+
+// The sender blocks after publishing its result. Observe one private
+// capture at main's write and an empty allocator on process exit.
+func TestChildArgumentLifetime(t *testing.T) {
+	for _, tc := range []struct {
+		name, params, args string
+		cells, pages       int
+	}{
+		{"inline", "a,b int", "n,n+1", 0, 0},
+		{"cell", "a,b,d int", "n,n+1,n+2", 1, 0},
+		{"page", "a,b,d,e,f,g,h,i,j,k,l int", "n,n+1,n+2,n+3,n+4,n+5,n+6,n+7,n+8,n+9,n+10", 0, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+func child(c chan int,`+tc.params+`){c<-a+b;<-c}
+func parent(c chan int,n int){go child(c,`+tc.args+`)}
+func main(){c:=make(chan int);go parent(c,21);x:=<-c;if x==43{println("pass")}}`)
+			for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+				if out, err := build(t, dir, flags...); err != nil {
+					t.Fatalf("%v: %v %s", flags, err, out)
+				}
+				checkWorkerPools(t, filepath.Join(dir, "app"), tc.cells, tc.pages)
+			}
+		})
+	}
+}

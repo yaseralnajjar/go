@@ -310,7 +310,10 @@ func ownershipSpawn(compute bool, entry, mask int) {
 				ownershipGrowWorkers(slot)
 			}
 			w := ownershipWorkerAt(slot)
-			w.entry, w.compute, w.lastChild, w.argc = entry, compute, 0, 0
+			if w.argc != 0 || w.extra != nil {
+				ownershipFatal()
+			}
+			w.entry, w.compute, w.lastChild = entry, compute, 0
 			ownershipHandoff.requested++
 			slot++
 		}
@@ -903,6 +906,7 @@ func ownershipSchedule(envp **byte) bool {
 			// its last dispatch. The scheduler has joined every auxiliary
 			// thread in this batch before it can count the worker dead.
 			worker := ownershipWorkerAt(gp.goid - 1)
+			ownershipDropArgs(worker)
 			worker.trimDelay = 0
 			node := &worker.wait.link
 			if !ownershipWaitNodeOK(node, nil) || node.next != nil || node.prev != nil {
@@ -1092,6 +1096,11 @@ func ownershipSchedule(envp **byte) bool {
 //go:nowritebarrierrec
 func ownershipShutdown(deadlocked bool) {
 	ownershipReleaseChannels()
+	// All entry adapters have either finished reading their scalar
+	// arguments or can no longer start, even for blocked file calls.
+	for i := uint64(0); i < ownershipHandoff.requested; i++ {
+		ownershipDropArgs(ownershipWorkerAt(i))
+	}
 	// A descriptor M may still be using its embedded G.
 	if ownershipHandoff.files.active == 0 {
 		ownershipReleaseWorkers()

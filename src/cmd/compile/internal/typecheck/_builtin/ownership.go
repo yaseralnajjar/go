@@ -90,8 +90,8 @@ func ownershipCompute() bool
 func ownershipYield() bool
 func ownershipDelay(ns int64)
 func ownershipSleep(ns int64) bool
-func ownershipSpawnChild(tag, ordinal, count int, first, second uint64, terminal bool) bool
-func ownershipChildArg(i int) uint64
+func ownershipSpawnChild(tag, ordinal, count int, first, second uint64, terminal bool, tail []uint64) bool
+func ownershipChildArg(i, count int) uint64
 func ownershipTakeString(b []byte, storage *any) string
 func ownershipTakePointer(src []any) any
 func ownershipSwapPointers(dst []any, i, j int)

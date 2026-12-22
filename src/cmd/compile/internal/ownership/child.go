@@ -237,7 +237,6 @@ func childTarget(parent *ir.Func, stmt *ir.GoDeferStmt) (*ir.Name, bool) {
 	}
 	handles := workerHandles(parent)
 	snapshot := !types.IdenticalStrict(parent.Type(), target.Type())
-	words := 0
 	for i, arg := range call.Args {
 		typ := target.Type().Param(i).Type
 		if len(arg.Init()) != 0 || !types.IdenticalStrict(typ, arg.Type()) {
@@ -256,10 +255,6 @@ func childTarget(parent *ir.Func, stmt *ir.GoDeferStmt) (*ir.Name, bool) {
 			return nil, false
 		}
 		snapshot = snapshot || !immutable || parent.Type().Param(i).Nname != x
-		words++
-	}
-	if snapshot && words > 2 {
-		return nil, false
 	}
 	return target, snapshot
 }

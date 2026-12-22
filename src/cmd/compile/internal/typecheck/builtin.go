@@ -502,42 +502,42 @@ var ownershipDecls = [...]builtinDecl{
 	{"ownershipYield", funcTag, 33},
 	{"ownershipDelay", funcTag, 72},
 	{"ownershipSleep", funcTag, 73},
-	{"ownershipSpawnChild", funcTag, 74},
-	{"ownershipChildArg", funcTag, 75},
-	{"ownershipTakeString", funcTag, 76},
-	{"ownershipTakePointer", funcTag, 77},
-	{"ownershipSwapPointers", funcTag, 78},
-	{"ownershipStoreString", funcTag, 79},
-	{"ownershipFreeList", funcTag, 80},
-	{"ownershipIntPointerMapPin", funcTag, 81},
-	{"ownershipStringPointerMapPin", funcTag, 82},
-	{"ownershipGrowSlice", funcTag, 83},
-	{"ownershipMoveSlice", funcTag, 84},
-	{"ownershipReturnSlice", funcTag, 85},
-	{"ownershipSendSlice", funcTag, 86},
-	{"ownershipReceiveSlice", funcTag, 88},
-	{"ownershipOfferSlice", funcTag, 89},
-	{"ownershipRunesString", funcTag, 92},
-	{"ownershipFstatFD", funcTag, 93},
-	{"ownershipDupFD", funcTag, 94},
-	{"ownershipDup2FD", funcTag, 95},
-	{"ownershipDup3FD", funcTag, 96},
-	{"ownershipSocketFD", funcTag, 97},
-	{"ownershipSocketpairFD", funcTag, 99},
-	{"ownershipListenFD", funcTag, 95},
-	{"ownershipShutdownFD", funcTag, 95},
-	{"ownershipGetsockoptIntFD", funcTag, 97},
-	{"ownershipSetsockoptIntFD", funcTag, 100},
-	{"ownershipSelectFD", funcTag, 101},
-	{"ownershipSetsockoptTimevalFD", funcTag, 102},
-	{"ownershipBindInet4FD", funcTag, 93},
-	{"ownershipConnectInet4FD", funcTag, 93},
-	{"ownershipBindInet6FD", funcTag, 93},
-	{"ownershipConnectInet6FD", funcTag, 93},
+	{"ownershipSpawnChild", funcTag, 75},
+	{"ownershipChildArg", funcTag, 76},
+	{"ownershipTakeString", funcTag, 77},
+	{"ownershipTakePointer", funcTag, 78},
+	{"ownershipSwapPointers", funcTag, 79},
+	{"ownershipStoreString", funcTag, 80},
+	{"ownershipFreeList", funcTag, 81},
+	{"ownershipIntPointerMapPin", funcTag, 82},
+	{"ownershipStringPointerMapPin", funcTag, 83},
+	{"ownershipGrowSlice", funcTag, 84},
+	{"ownershipMoveSlice", funcTag, 85},
+	{"ownershipReturnSlice", funcTag, 86},
+	{"ownershipSendSlice", funcTag, 87},
+	{"ownershipReceiveSlice", funcTag, 89},
+	{"ownershipOfferSlice", funcTag, 90},
+	{"ownershipRunesString", funcTag, 93},
+	{"ownershipFstatFD", funcTag, 94},
+	{"ownershipDupFD", funcTag, 95},
+	{"ownershipDup2FD", funcTag, 96},
+	{"ownershipDup3FD", funcTag, 97},
+	{"ownershipSocketFD", funcTag, 98},
+	{"ownershipSocketpairFD", funcTag, 100},
+	{"ownershipListenFD", funcTag, 96},
+	{"ownershipShutdownFD", funcTag, 96},
+	{"ownershipGetsockoptIntFD", funcTag, 98},
+	{"ownershipSetsockoptIntFD", funcTag, 101},
+	{"ownershipSelectFD", funcTag, 102},
+	{"ownershipSetsockoptTimevalFD", funcTag, 103},
+	{"ownershipBindInet4FD", funcTag, 94},
+	{"ownershipConnectInet4FD", funcTag, 94},
+	{"ownershipBindInet6FD", funcTag, 94},
+	{"ownershipConnectInet6FD", funcTag, 94},
 }
 
 func ownershipTypes() []*types.Type {
-	var typs [103]*types.Type
+	var typs [104]*types.Type
 	typs[0] = types.Types[types.TUINTPTR]
 	typs[1] = types.Types[types.TANY]
 	typs[2] = types.NewPtr(typs[1])
@@ -612,35 +612,36 @@ func ownershipTypes() []*types.Type {
 	typs[71] = newSig(params(typs[69], typs[11]), params(typs[11]))
 	typs[72] = newSig(params(typs[66]), nil)
 	typs[73] = newSig(params(typs[66]), params(typs[11]))
-	typs[74] = newSig(params(typs[36], typs[36], typs[36], typs[5], typs[5], typs[11]), params(typs[11]))
-	typs[75] = newSig(params(typs[36]), params(typs[5]))
-	typs[76] = newSig(params(typs[28], typs[2]), params(typs[9]))
-	typs[77] = newSig(params(typs[56]), params(typs[1]))
-	typs[78] = newSig(params(typs[56], typs[36], typs[36]), nil)
-	typs[79] = newSig(params(typs[25], typs[36], typs[9]), nil)
-	typs[80] = newSig(params(typs[25]), nil)
-	typs[81] = newSig(params(typs[2], typs[5], typs[0]), params(typs[2]))
-	typs[82] = newSig(params(typs[2], typs[9], typs[0]), params(typs[2]))
-	typs[83] = newSig(params(typs[2], typs[36], typs[36], typs[36], typs[0], typs[2], typs[11], typs[36]), params(typs[56]))
-	typs[84] = newSig(params(typs[56], typs[2], typs[2], typs[0]), params(typs[56]))
-	typs[85] = newSig(params(typs[56], typs[2], typs[0]), params(typs[56]))
-	typs[86] = newSig(params(typs[34], typs[56], typs[2], typs[0]), params(typs[11]))
-	typs[87] = types.NewPtr(typs[11])
-	typs[88] = newSig(params(typs[34], typs[2], typs[0], typs[87], typs[87]), params(typs[56]))
-	typs[89] = newSig(params(typs[34], typs[56], typs[2], typs[0]), params(typs[34]))
-	typs[90] = types.Types[types.TINT32]
-	typs[91] = types.NewSlice(typs[90])
-	typs[92] = newSig(params(typs[91]), params(typs[9]))
-	typs[93] = newSig(params(typs[36], typs[2], typs[9]), params(typs[9], typs[9]))
-	typs[94] = newSig(params(typs[36], typs[9]), params(typs[36], typs[9], typs[9]))
-	typs[95] = newSig(params(typs[36], typs[36], typs[9]), params(typs[9], typs[9]))
-	typs[96] = newSig(params(typs[36], typs[36], typs[36], typs[9]), params(typs[9], typs[9]))
-	typs[97] = newSig(params(typs[36], typs[36], typs[36], typs[9]), params(typs[36], typs[9], typs[9]))
-	typs[98] = types.NewArray(typs[36], 2)
-	typs[99] = newSig(params(typs[36], typs[36], typs[36], typs[9]), params(typs[98], typs[9], typs[9]))
-	typs[100] = newSig(params(typs[36], typs[36], typs[36], typs[36], typs[9]), params(typs[9], typs[9]))
-	typs[101] = newSig(params(typs[36], typs[2], typs[2], typs[2], typs[2], typs[9]), params(typs[36], typs[9], typs[9]))
-	typs[102] = newSig(params(typs[36], typs[36], typs[36], typs[2], typs[9]), params(typs[9], typs[9]))
+	typs[74] = types.NewSlice(typs[5])
+	typs[75] = newSig(params(typs[36], typs[36], typs[36], typs[5], typs[5], typs[11], typs[74]), params(typs[11]))
+	typs[76] = newSig(params(typs[36], typs[36]), params(typs[5]))
+	typs[77] = newSig(params(typs[28], typs[2]), params(typs[9]))
+	typs[78] = newSig(params(typs[56]), params(typs[1]))
+	typs[79] = newSig(params(typs[56], typs[36], typs[36]), nil)
+	typs[80] = newSig(params(typs[25], typs[36], typs[9]), nil)
+	typs[81] = newSig(params(typs[25]), nil)
+	typs[82] = newSig(params(typs[2], typs[5], typs[0]), params(typs[2]))
+	typs[83] = newSig(params(typs[2], typs[9], typs[0]), params(typs[2]))
+	typs[84] = newSig(params(typs[2], typs[36], typs[36], typs[36], typs[0], typs[2], typs[11], typs[36]), params(typs[56]))
+	typs[85] = newSig(params(typs[56], typs[2], typs[2], typs[0]), params(typs[56]))
+	typs[86] = newSig(params(typs[56], typs[2], typs[0]), params(typs[56]))
+	typs[87] = newSig(params(typs[34], typs[56], typs[2], typs[0]), params(typs[11]))
+	typs[88] = types.NewPtr(typs[11])
+	typs[89] = newSig(params(typs[34], typs[2], typs[0], typs[88], typs[88]), params(typs[56]))
+	typs[90] = newSig(params(typs[34], typs[56], typs[2], typs[0]), params(typs[34]))
+	typs[91] = types.Types[types.TINT32]
+	typs[92] = types.NewSlice(typs[91])
+	typs[93] = newSig(params(typs[92]), params(typs[9]))
+	typs[94] = newSig(params(typs[36], typs[2], typs[9]), params(typs[9], typs[9]))
+	typs[95] = newSig(params(typs[36], typs[9]), params(typs[36], typs[9], typs[9]))
+	typs[96] = newSig(params(typs[36], typs[36], typs[9]), params(typs[9], typs[9]))
+	typs[97] = newSig(params(typs[36], typs[36], typs[36], typs[9]), params(typs[9], typs[9]))
+	typs[98] = newSig(params(typs[36], typs[36], typs[36], typs[9]), params(typs[36], typs[9], typs[9]))
+	typs[99] = types.NewArray(typs[36], 2)
+	typs[100] = newSig(params(typs[36], typs[36], typs[36], typs[9]), params(typs[99], typs[9], typs[9]))
+	typs[101] = newSig(params(typs[36], typs[36], typs[36], typs[36], typs[9]), params(typs[9], typs[9]))
+	typs[102] = newSig(params(typs[36], typs[2], typs[2], typs[2], typs[2], typs[9]), params(typs[36], typs[9], typs[9]))
+	typs[103] = newSig(params(typs[36], typs[36], typs[36], typs[2], typs[9]), params(typs[9], typs[9]))
 	return typs[:]
 }
 

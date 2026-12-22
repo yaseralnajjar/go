@@ -509,7 +509,7 @@ func (c *checker) finishWorkers() {
 				continue
 			}
 			if site.snapshot {
-				word := typecheck.Call(pos, typecheck.LookupRuntime("ownershipChildArg"), ir.Nodes{ir.NewInt(pos, int64(field-site.field))}, false)
+				word := typecheck.Call(pos, typecheck.LookupRuntime("ownershipChildArg"), ir.Nodes{ir.NewInt(pos, int64(field-site.field)), ir.NewInt(pos, int64(len(params)-len(site.slots)))}, false)
 				args = append(args, UnpackScalar(word, param.Type))
 				field++
 				continue

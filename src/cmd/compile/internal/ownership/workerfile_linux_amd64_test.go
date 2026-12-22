@@ -353,8 +353,10 @@ func Echo(fd int) int {
   timeout.Sec=10
   timeout.Usec=0
   ready,wait:=syscall.Select(64,&set,nil,nil,&timeout)
+  if wait==syscall.EINTR{continue}
   if wait!=nil||ready!=1{return -9}
   n,e:=syscall.Read(fd,p)
+  if e==syscall.EINTR{continue}
   if e!=nil{return -1}
   if n==0{break}
   total+=n

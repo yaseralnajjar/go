@@ -288,7 +288,7 @@ func (ctxt *Link) checkOwnershipText() {
 			finishFile: {serve}, collectFiles: {fileReady},
 			startThread: {submit, startFile}, stopThread: {stop, releaseThread},
 			trimThreads: {schedule, stop}, trimFiles: {schedule, stop},
-			growWorkers: {spawn}, releaseWorkers: {schedule, shutdown},
+			growWorkers: {spawn}, releaseWorkers: {schedule, shutdown}, lookup("DropArgs"): {schedule, shutdown},
 			releaseChannels: {shutdown},
 		} {
 			callers[callee] = users
@@ -326,7 +326,7 @@ func (ctxt *Link) checkOwnershipText() {
 		callers[next] = []loader.Sym{schedule}
 		callers[waitOwner] = []loader.Sym{waitMatch}
 		callers[links] = []loader.Sym{lookup("SelectPut"), lookup("Unselect"), selectPeer}
-		callers[workerAt] = []loader.Sym{stackLimit, selection, selectPeer, links, schedule, parallel, serve, compute, spawnChild, workerExchange, ptrWorker, waitMatch, waitCancel, caller, spawn, workerID, childArg, timerSlot, timerCell, yield, collectFiles}
+		callers[workerAt] = []loader.Sym{shutdown, stackLimit, selection, selectPeer, links, schedule, parallel, serve, compute, spawnChild, workerExchange, ptrWorker, waitMatch, waitCancel, caller, spawn, workerID, childArg, timerSlot, timerCell, yield, collectFiles}
 		callers[put], callers[get] = []loader.Sym{publish}, []loader.Sym{take}
 		ctxt.checkOwnershipQueueLeaf(get, "run", "67e45102cb6231610ca12a909a05bae313c774fa79728fc735ac4d891e3c91c3")
 		ctxt.checkOwnershipQueueLeaf(put, "run", "fef719527d52d8706283a255be7b641b3570b31ac9376dea22f4f9b336954941")
@@ -982,7 +982,7 @@ func (ctxt *Link) ownershipWorkerTargets(adapter, main, shared, record, workerID
 				continue
 			case childArg:
 				words++
-				if words > 2 || ids != 1 {
+				if ids != 1 {
 					Exitf("ownership: invalid child snapshot")
 				}
 				continue
@@ -1003,6 +1003,12 @@ func (ctxt *Link) ownershipWorkerTargets(adapter, main, shared, record, workerID
 			if !fi.Valid() || handles == 0 || handles > ownershipabi.MaxWorkerChannels ||
 				int((fi.FuncFlag()&ownershipabi.WorkerChannelMask)/ownershipabi.WorkerChannelUnit) != handles {
 				Exitf("ownership: inconsistent shared channel arguments for %s", ldr.SymName(target))
+			}
+			// A scalar consumes at least one byte in the target ABI.
+			// The adapter proof binds each read to its precise parameter,
+			// and the runtime also checks the full arity at every read.
+			if words != 0 && words > fi.Args()-handles*ctxt.Arch.PtrSize {
+				Exitf("ownership: oversized child snapshot for %s", ldr.SymName(target))
 			}
 			handles, words, floats = 0, 0, 0
 			workers = append(workers, target)
@@ -1276,7 +1282,7 @@ func (ctxt *Link) ownershipTextOK(s loader.Sym) bool {
 	case "runtime.(*ownershipSelection).clearOffers", "runtime.ownershipSelectPut", "runtime.ownershipUnselect", "runtime.ownershipIndexSelect", "runtime.ownershipSelectionSlot", "runtime.ownershipSelectionAt", "runtime.ownershipSelectPeer", "runtime.ownershipWaitMatch", "runtime.ownershipWaitCancel", "runtime.ownershipWaitPut", "runtime.ownershipWaitTake", "runtime.ownershipWaitRemove":
 		return *flagEntrySymbol == ownershipHandoffEntry && !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
 	case "runtime.ownershipComputeLimit", "runtime.ownershipMaxProcs",
-		"runtime.ownershipShrinkStack", "runtime.ownershipStackRetain", "runtime.ownershipNext", "runtime.ownershipSelectorLinks", "runtime.ownershipGrowWorkers", "runtime.ownershipWaitOwner", "runtime.ownershipReleaseWorkers":
+		"runtime.ownershipShrinkStack", "runtime.ownershipStackRetain", "runtime.ownershipNext", "runtime.ownershipSelectorLinks", "runtime.ownershipGrowWorkers", "runtime.ownershipWaitOwner", "runtime.ownershipDropArgs", "runtime.ownershipReleaseWorkers":
 		return *flagEntrySymbol == ownershipHandoffEntry && !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
 	case "runtime.ownershipTake":
 		return *flagEntrySymbol == ownershipHandoffEntry && ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal

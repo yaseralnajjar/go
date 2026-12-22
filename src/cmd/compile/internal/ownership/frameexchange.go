@@ -171,7 +171,20 @@ func (a *fixedAudit) frameWordCall(call *ir.CallExpr, name string, parent ir.Nod
 		case "ownershipCompute":
 			return handoffWorker(a.viewCaller) && len(call.Args) == 0
 		case "ownershipSpawnChild":
-			return handoffWorker(a.viewCaller) && len(call.Args) == 6 && scalarArguments(call, call.Fun.Type())
+			if !handoffWorker(a.viewCaller) || len(call.Args) != 7 || call.Fun.Type().NumParams() != 7 {
+				return false
+			}
+			for i, arg := range call.Args[:6] {
+				t := call.Fun.Type().Param(i).Type
+				if !scalar(t) || !types.Identical(t, arg.Type()) {
+					return false
+				}
+			}
+			tail, ok := childTail(call.Args[6])
+			count := bound(call.Args[2], -1)
+			return ok && count >= 0 && integerLiteral(call.Args[2], count) &&
+				types.Identical(call.Args[6].Type(), call.Fun.Type().Param(6).Type) &&
+				max(int64(0), count-2) == int64(len(tail))
 		default:
 			return (cancelEdge{call: call, target: directTarget(call)}).suspension()
 		}

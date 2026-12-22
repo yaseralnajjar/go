@@ -86,7 +86,8 @@ func TestWorkerAdapterAudit(t *testing.T) {
 				switch change {
 				case "snapshot", "snapshot wrong slot", "snapshot hidden", "snapshot missing", "snapshot conflict":
 					plan.children[target].sites[0].snapshot = true
-					read := runtimeCall("ownershipChildArg", ir.NewInt(pos, 0))
+					read := runtimeCall("ownershipChildArg", ir.NewInt(pos, 0), ir.NewInt(pos, 1))
+					read.Args[1].SetType(word)
 					read.SetType(types.Types[types.TUINT64])
 					op.Args[1] = ir.NewConvExpr(pos, ir.OCONVNOP, word, read)
 					switch change {

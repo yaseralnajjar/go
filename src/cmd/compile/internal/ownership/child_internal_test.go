@@ -209,13 +209,13 @@ func childGuardFactory() func(int64, int64) *ir.IfStmt {
 	integer := types.Types[types.TINT]
 	param := func() *types.Field { return types.NewField(pos, nil, integer) }
 	word := types.Types[types.TUINT64]
-	sig := types.NewSignature(nil, []*types.Field{param(), param(), param(), types.NewField(pos, nil, word), types.NewField(pos, nil, word), types.NewField(pos, nil, types.Types[types.TBOOL])}, []*types.Field{types.NewField(pos, nil, types.Types[types.TBOOL])})
+	sig := types.NewSignature(nil, []*types.Field{param(), param(), param(), types.NewField(pos, nil, word), types.NewField(pos, nil, word), types.NewField(pos, nil, types.Types[types.TBOOL]), types.NewField(pos, nil, types.NewSlice(word))}, []*types.Field{types.NewField(pos, nil, types.Types[types.TBOOL])})
 	fn := ir.NewFunc(pos, pos, ir.Pkgs.Runtime.Lookup("ownershipSpawnChild"), sig)
 	return func(tag, ordinal int64) *ir.IfStmt {
 		a, b := ir.NewInt(pos, tag), ir.NewInt(pos, ordinal)
 		a.SetType(integer)
 		b.SetType(integer)
-		call := ir.NewCallExpr(pos, ir.OCALLFUNC, fn.Nname, ir.Nodes{a, b, ir.NewZero(pos, integer), ir.NewZero(pos, word), ir.NewZero(pos, word), ir.NewZero(pos, types.Types[types.TBOOL])})
+		call := ir.NewCallExpr(pos, ir.OCALLFUNC, fn.Nname, ir.Nodes{a, b, ir.NewZero(pos, integer), ir.NewZero(pos, word), ir.NewZero(pos, word), ir.NewZero(pos, types.Types[types.TBOOL]), ir.NewNilExpr(pos, types.NewSlice(word))})
 		call.SetType(types.Types[types.TBOOL])
 		return ir.NewIfStmt(pos, call, ir.Nodes{ir.NewReturnStmt(pos, nil)}, nil)
 	}

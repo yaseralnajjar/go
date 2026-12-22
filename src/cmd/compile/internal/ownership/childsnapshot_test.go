@@ -42,6 +42,23 @@ func main(){
 
 func TestChildSnapshotDispatch(t *testing.T) {
 	for _, tc := range []struct{ name, src string }{
+		{"wide", `
+func leaf(c chan int,a,b int,z int8,u uint64,ok bool,f float64){if z==-3 && u==1<<64-1 && ok && f==1.25 {c<-a+b}else{c<-0}}
+func parent(c chan int,n int){go leaf(c,n,n+2,-3,1<<64-1,true,1.25)}
+func main(){c:=make(chan int);go parent(c,20);if <-c==42{println("ok")}}
+`},
+		{"nested", `
+func leaf(c chan int,i,j,x,y int){c<-1000*i+100*j+10*x+y}
+func branch(c chan int,i,j,x,y int){go leaf(c,i,j,x,y)}
+func parent(c chan int,i int){for j:=range 3{go branch(c,i,j,j+1,i+1)}}
+func main(){
+ c:=make(chan int,9)
+ for i:=range 99{go parent(c,i)}
+ total:=0
+ for range 297{x:=<-c;total+=x}
+ if total==297*(49*1001+121){println("ok")}
+}
+`},
 		{"flags", `
 type Flag bool
 func leaf(c chan int,x Flag, y bool){if bool(x) && !y {c<-42}else{c<-0}}

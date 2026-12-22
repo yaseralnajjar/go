@@ -369,7 +369,7 @@ func TestNativeHandoffQueueFailures(t *testing.T) {
 	const compute = "own.state = ownershipComputing"
 	const dispatch = "ownershipPollBudget = 0\n\t\t\townershipDispatch(gp)"
 	const computePark = compute + "\n\townershipPark(_Grunnable)"
-	const startChild = "if uint(count) > 2"
+	const startChild = "if count < 0 || len(tail)"
 	const readChild = "if gp != &w.g || uint(i)"
 	const reuse = "incomplete or duplicate worker stack reuse"
 	const nested = "incomplete or duplicate nested worker transitions"
@@ -390,11 +390,14 @@ func TestNativeHandoffQueueFailures(t *testing.T) {
 		{"wrong sibling capture", handoff, slot, slot + ";if entry>ownershipabi.ChildOffset {entry++}", "", ""},
 		{"negative snapshot count", child, startChild, "count=-1;" + startChild, "", ""},
 		{"excess snapshot count", child, startChild, "count=3;" + startChild, "", ""},
-		{"missing snapshot", child, "child.argc = uint8(count)", "child.argc=0", "", ""},
+		{"missing snapshot", child, "child.argc = count", "child.argc=0", "", ""},
 		{"stale snapshot", child, startChild, "count=0;" + startChild, "", ""},
 		{"nonzero snapshot padding", child, startChild, "second=1;" + startChild, "", ""},
 		{"negative snapshot index", child, readChild, "i=-1;" + readChild, "", ""},
 		{"past snapshot end", child, readChild, "i=1;" + readChild, "", ""},
+		{"wrong snapshot arity", child, readChild, "count++;" + readChild, "", ""},
+		{"missing argument retirement", handoff, "ownershipDropArgs(worker)", "", "missing scheduler call from runtime.ownershipSchedule to runtime.ownershipDropArgs", ""},
+		{"missing argument shutdown", handoff, "ownershipDropArgs(ownershipWorkerAt(i))", "", "missing scheduler call from runtime.ownershipShutdown to runtime.ownershipDropArgs", ""},
 		{"missing child park", child, "ownershipPark(_Grunnable)", "", nested, ""},
 		{"missing child spawn", child, spawn, "", nested, ""},
 		{"duplicate child spawn", child, spawn, spawn + ";" + spawn, nested, ""},

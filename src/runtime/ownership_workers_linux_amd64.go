@@ -24,13 +24,21 @@ type ownershipWorker struct {
 	limit     uintptr
 	entry     int
 	compute   bool
-	argc      uint8
-	trimDelay uint16    // scheduler only, reset before reuse
-	lastChild uint32    // last source ordinal launched by this worker
-	timer     uint32    // one cell in the scheduler's timer heap, independent of this worker
-	args      [2]uint64 // private scalar snapshots, immutable after launch
+	argc      int
+	extra     *ownershipArg // private overflow words, released by the scheduler
+	trimDelay uint16        // scheduler only, reset before reuse
+	lastChild uint32        // last source ordinal launched by this worker
+	timer     uint32        // one cell in the scheduler's timer heap, independent of this worker
+	args      [2]uint64     // private scalar snapshots, immutable after launch
 }
 
+// The allocation is outside the Go heap and contains only packed words.
+type ownershipArg struct {
+	_    notInHeap
+	word uint64
+}
+
+const ownershipArgBytes = unsafe.Sizeof(ownershipArg{})
 const ownershipWorkerBytes = unsafe.Sizeof(ownershipWorker{})
 
 // Each block holds a dense array of workers followed by an equally
@@ -139,13 +147,38 @@ func ownershipReleaseWorkers() {
 //
 //go:nosplit
 //go:noinline
-func ownershipChildArg(i int) uint64 {
+func ownershipChildArg(i, count int) uint64 {
 	gp := getg()
 	w := ownershipWorkerAt(gp.goid - 1)
-	if gp != &w.g || uint(i) >= uint(w.argc) || uint(i) >= uint(len(w.args)) {
+	if gp != &w.g || uint(i) >= uint(w.argc) || count != w.argc {
 		ownershipFatal()
 	}
-	return w.args[i&1]
+	if i < len(w.args) {
+		return w.args[i&1]
+	}
+	if w.extra == nil {
+		ownershipFatal()
+	}
+	return (*ownershipArg)(add(unsafe.Pointer(w.extra), uintptr(i-len(w.args))*ownershipArgBytes)).word
+}
+
+// Reclaim the private tail at worker retirement or before releasing a
+// directory containing cancelled or never dispatched children.
+//
+//go:nosplit
+//go:noinline
+//go:nowritebarrierrec
+func ownershipDropArgs(w *ownershipWorker) {
+	if w.argc > len(w.args) {
+		if w.extra == nil {
+			ownershipFatal()
+		}
+		ownershipFree(unsafe.Pointer(w.extra), uintptr(w.argc-len(w.args))*ownershipArgBytes)
+		w.extra = nil
+	} else if w.extra != nil {
+		ownershipFatal()
+	}
+	w.argc = 0
 }
 
 // A child can reuse the original immutable record or take a private
@@ -157,9 +190,18 @@ func ownershipChildArg(i int) uint64 {
 //go:nosplit
 //go:noinline
 //go:nowritebarrierrec
-func ownershipSpawnChild(tag, ordinal, count int, first, second uint64, terminal bool) bool {
-	if uint(count) > 2 || count < 2 && second != 0 || count == 0 && first != 0 {
+func ownershipSpawnChild(tag, ordinal, count int, first, second uint64, terminal bool, tail []uint64) bool {
+	if count < 0 || len(tail) != max(0, count-2) || cap(tail) != len(tail) ||
+		uintptr(len(tail)) > 1<<48/ownershipArgBytes || count < 2 && second != 0 || count == 0 && first != 0 {
 		ownershipFatal()
+	}
+	// The parent can park during the batch join. Finish the copy before
+	// that point so the child never holds a pointer into a movable stack.
+	var extra unsafe.Pointer
+	if len(tail) != 0 {
+		size := uintptr(len(tail)) * ownershipArgBytes
+		extra = ownershipAlloc(size)
+		memmove(extra, unsafe.Pointer(unsafe.SliceData(tail)), size)
 	}
 	if ownershipBatchActive {
 		ownershipPark(_Grunnable)
@@ -188,7 +230,8 @@ func ownershipSpawnChild(tag, ordinal, count int, first, second uint64, terminal
 	if count != 0 {
 		child := ownershipWorkerAt(slot)
 		child.args[0], child.args[1] = first, second
-		child.argc = uint8(count)
+		child.extra = (*ownershipArg)(extra)
+		child.argc = count
 	}
 	if terminal {
 		return false

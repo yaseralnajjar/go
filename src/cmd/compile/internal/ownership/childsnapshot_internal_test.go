@@ -114,3 +114,49 @@ func FuzzChildSnapshots(f *testing.F) {
 		}
 	})
 }
+
+func TestChildTailAudit(t *testing.T) {
+	guard := childGuardFactory()
+	pos := src.NoXPos
+	word := types.Types[types.TUINT64]
+	pkg := types.NewPkg("snapshot.tail", "tail")
+	fn := ir.NewFunc(pos, pos, pkg.Lookup("child"), types.NewSignature(nil, nil, nil))
+	var args ir.Nodes
+	for _, name := range []string{"first", "second", "third", "fourth"} {
+		args.Append(ir.NewNameAt(pos, pkg.Lookup(name), word))
+	}
+	source := ir.NewCallExpr(pos, ir.OCALLFUNC, fn.Nname, args)
+	edge := childSite{stmt: ir.NewGoDeferStmt(pos, ir.OGO, source), target: fn.Nname, tag: 3, snapshot: true}
+	for _, change := range []string{"valid", "short", "long", "order", "reuse", "init", "address", "missing", "width"} {
+		t.Run(change, func(t *testing.T) {
+			branch := guard(3, 1)
+			call := branch.Cond.(*ir.CallExpr)
+			tail := ir.NewCompLitExpr(pos, ir.OSLICELIT, types.NewSlice(word), ir.Nodes{args[2], args[3]})
+			tail.Len = 2
+			call.Args[2] = ir.NewInt(pos, 4)
+			call.Args[2].SetType(types.Types[types.TINT])
+			call.Args[3], call.Args[4], call.Args[6] = args[0], args[1], tail
+			switch change {
+			case "short":
+				tail.Len--
+			case "long":
+				tail.Len++
+			case "order":
+				tail.List[0], tail.List[1] = tail.List[1], tail.List[0]
+			case "reuse":
+				tail.List[1] = args[2]
+			case "init":
+				tail.PtrInit().Append(ir.NewBlockStmt(pos, nil))
+			case "address":
+				tail.Prealloc = args[0].(*ir.Name)
+			case "missing":
+				call.Args[6] = ir.NewNilExpr(pos, tail.Type())
+			case "width":
+				tail.SetType(types.NewSlice(types.Types[types.TUINT32]))
+			}
+			if validChildGuards(ir.Nodes{branch}, childLaunch{sites: []childSite{edge}}) != (change == "valid") {
+				t.Fatal("incorrect snapshot verdict")
+			}
+		})
+	}
+}

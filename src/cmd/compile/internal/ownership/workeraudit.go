@@ -256,7 +256,7 @@ func (w *workerPlan) validWorkerArgs(args ir.Nodes, site *workerSite, id *ir.Nam
 			continue
 		}
 		if site.snapshot {
-			if !validChildArg(arg, params[i].Type, i-channels) {
+			if !validChildArg(arg, params[i].Type, i-channels, len(params)-len(site.slots)) {
 				return false
 			}
 			continue
@@ -362,7 +362,7 @@ func validChildGuard(branch *ir.IfStmt, edge childSite, index childIndex) bool {
 		return false
 	}
 	call, ok := branch.Cond.(*ir.CallExpr)
-	if !ok || len(call.Init()) != 0 || call.GoDefer || call.IsDDD || call.RType != nil || call.DeferAt != nil || len(call.KeepAlive) != 0 || len(call.Args) != 6 || !validChildWords(call.Args[2:5], edge) {
+	if !ok || len(call.Init()) != 0 || call.GoDefer || call.IsDDD || call.RType != nil || call.DeferAt != nil || len(call.KeepAlive) != 0 || len(call.Args) != 7 || !validChildWords(call.Args[2:], edge) {
 		return false
 	}
 	terminal := call.Args[5]
