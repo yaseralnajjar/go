@@ -1935,13 +1935,13 @@ wg.Wait()
 println(sum) // 33
 ```
 
-For a scalar, record or array with scalar leaves, the compiler infers one guard from the worker accesses. It copies the value to private shared storage before the first launch and back after the last join. Overlapping groups share one interval. Main can update the local between completed groups. During the shared interval, a parent access uses the same cell as a worker access. Both require the same mutex, including reads and accesses to sibling fields. The fixed audit exempts exactly the two copies at the boundaries. A parent holding a read lock may copy a value but cannot replace it. Exposing an address, retaining a closure or jumping across an interval prevents this transformation.
+For a scalar, record or array with scalar leaves, the compiler infers guards from worker accesses. It copies the value to private shared storage before the first launch and back after the last join. Overlapping groups share one interval. Main can update the local between completed groups. During the shared interval, a parent access uses the same cell as a worker access. Each access requires a mutex. Two accesses that can touch any of the same bytes must use the same mutex, including reads. The fixed audit exempts exactly the two copies at the boundaries. A parent holding a read lock may copy a value but cannot replace it. Exposing an address, retaining a closure or jumping across an interval prevents this transformation.
 
 In a [repeated group](taskcycle.go), each iteration owns a separate interval. The parent publishes its current values before launching any root. The complete drain covers the roots and their registered descendants. Only then can the parent read or reset the values for the next iteration. An empty inner range leaves the values unchanged. A skipped outer loop executes neither copy. The [transfer audit](sharedcapture_internal_test.go) locates the original loop after lowering and checks that the scheduler calls occur inside it with the original trip counts. It rejects a missing or conditional drain, a duplicate event outside the loop and a backedge before acquisition.
 
 The same guard and join proofs apply to [fresh local storage](sharedowner.go). For example, `p := new(Stats)`, `row := &p.rows[1]` and `count := &row.count` refer to one owner. A worker can increment `*count` under the guard and main can read `p.rows[1].count` after the join. Unconditional pointer copies keep their original paths. Every path must select the same location on every access without repeating effects or a bounds check. The compiler checks all uses before rewriting any of them. It evaluates the initializer once and retains a single capture per owner in each worker. The [tests](sharedcapture_test.go) include dependent initializers, nested arrays, overlapping workers and conflicting guards.
 
-A [runtime selection](cellindex.go) can use a different index on each axis. For example, after checking both bounds, the parent can select `slot := &p.rows[i][j]`, change `i` and `j` and launch a writer using `slot`. The [reaching-value analysis](indexflow.go) must prove the bounds at address selection. A check after that point comes too late. The compiler saves the indices once, in source order. Each worker receives the saved integers by value. The lock covers the original root even when two selections can coincide. A pointer comparison, a new assignment to the pointer or an unaccounted use invalidates the transformation. [Examples and rejection tests](cellindex_test.go) · [Branch model](sharedowner_internal_test.go)
+A [runtime selection](cellindex.go) can use a different index on each axis. For example, after checking both bounds, the parent can select `slot := &p.rows[i][j]`, change `i` and `j` and launch a writer using `slot`. The [reaching-value analysis](indexflow.go) must prove the bounds at address selection. A check after that point comes too late. The compiler saves the indices once, in source order. Each worker receives the saved integers by value. Two selections that can coincide must agree on the lock protecting the selected bytes. A pointer comparison, a new assignment to the pointer or an unaccounted use invalidates the transformation. [Examples and rejection tests](cellindex_test.go) · [Branch model](sharedowner_internal_test.go)
 
 A shared root can exceed the size allowed for an ordinary argument. It must fit the explicit local limit, and all its leaves must be scalars. Only the two transfers identified by the [publication and join audit](sharedcapture.go) can copy the complete large object under this rule. The current ownership stack ceiling is 8 MiB. The linker checks the complete call chain, so a local that fits the size limit alone can still be rejected. Each interval copies the whole root twice, even when the workers only touch a few elements.
 
@@ -1949,9 +1949,30 @@ Each link through an intermediate closure must belong to the same registered tre
 
 A complete [WaitGroup drain](channeljoin.go) in main establishes the join. A [completion channel](signaljoin.go) can also establish it if the compiler accounts for every sender and receive and proves that no sender can reach another critical section after signaling. This orders the protected accesses even if a worker has yet to exit. A delegated waiter gives main no such guarantee. The compiler groups launches by their completion channel. After lowering it rechecks each required receive, its channel and range operand, and the order of publication, launches, receives and acquisition. Removing an earlier receive invalidates the join even when the final receive remains. [Examples and rejections](sharedcapture_test.go) · [Transfer audit](sharedcapture_internal_test.go) · [Parallel traces](mutex_linux_amd64_test.go)
 
-An array shared with workers retains the same guard across all indices. The [projection check](flow.go) uses [integer intervals](indexspan.go) to prove each subscript stays within the array. For instance, `a[i&3]` is safe for an array of four elements. A signed remainder `a[i%4]` can be negative. Each operand must also be safe to evaluate while holding the lock. Even `a[k&0]` reads `k`, so a different lock protecting `k` invalidates the access. The audit repeats both checks after rewriting. A subscript evaluated under the lock can change between accesses. A previously selected address instead uses its immutable snapshot. [Private package tables](CHECKING.md#private-package-storage) retain their read-only restrictions.
+An access to a shared array covers all possible values of its subscript. The [projection check](flow.go) uses [integer intervals](indexspan.go) to prove each subscript stays within the array. For instance, `a[i&3]` is safe for an array of four elements. A signed remainder `a[i%4]` can be negative. Each operand must also be safe to evaluate while holding the lock. Even `a[k&0]` reads `k`, so a different lock protecting `k` invalidates the access. The audit repeats both checks after rewriting. A subscript evaluated under the lock can change between accesses. A previously selected address instead uses its immutable snapshot.
 
-A private package [mutex](mutex.go) can guard several scalars and small records with scalar leaves. After package initialization every access to a protected variable must use the same lock, including accesses in helpers and in main. The lock covers the entire record. For example, if a worker changes `stats.bytes[1]` under a lock, reading `stats.count` without that lock is invalid. Nested field paths and array indices are allowed when every access is provably in bounds. Direct initializers run before any worker starts. Helpers called by an initializer still need the same access checks as other functions.
+### Protecting disjoint fields
+
+A private package [mutex](mutex.go) can guard several scalars and small records with scalar leaves. After initialization, every access to a protected variable must be guarded, including accesses in helpers and main. Direct initializers run before any worker starts. Helpers called by an initializer still need the same checks as other functions.
+
+The compiler uses the same [overlap test](expr.go) for borrows and mutexes. A field selects a byte range. For a dynamic row index, the field may occupy a regularly spaced set of ranges. For example, these two updates can proceed under different locks even if the indices coincide.
+
+```go
+volume.Lock()
+data[i&3].bytes += n
+volume.Unlock()
+
+events.Lock()
+data[j&3].completed++
+events.Unlock()
+```
+
+Copying an entire row reads both fields and requires a common lock. An unlocked access to either field fails. Changes to the index expression must still pass the subscript checks. When a projection cannot be narrowed, the compiler checks the enclosing region. The second audit after lowering requires each access to fit a region previously proved for that lock. Publication of a [sequence](sequenceaudit.go) still requires one guard for both the length and the entire payload array.
+
+An uninitialized, private package array with pointer-free elements and no address uses can become guarded storage. The audit counts uses even in functions visited before the first critical section. Only after all uses pass does it exclude that array from [read-only table handling](dependency.go). An explicit initializer, a pointer alias or a borrowed table cannot qualify through this rule. [Integration tests](guardregion_test.go) exercise package state and nested workers. A [byte model](mutex_internal_test.go) enumerates overlapping intervals and interleaved fields in both orders.
+
+A single mutex remains appropriate for snapshots of a complete record.
+
 
 ```go
 var mu sync.Mutex

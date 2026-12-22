@@ -417,9 +417,8 @@ type projectionPath struct {
 	local    *ir.Name
 	step     *arrayStep
 	fromCall func(*ir.CallExpr) loan
-	// For a whole-root access the caller can prove a dynamic
-	// selector safe, including its effects and its numeric bounds.
-	// Such a selection retains the entire array footprint.
+	// The caller proves both effects and bounds for a dynamic
+	// selector. Only then use its interval to project the access.
 	checkIndex func(*ir.IndexExpr) bool
 }
 
@@ -479,7 +478,14 @@ func (path projectionPath) resolve(n ir.Node) loan {
 				break
 			}
 			if l := path.resolve(x.X); l.root != nil && path.checkIndex(x) {
-				return l.indexedRange(0, uint64(x.X.Type().NumElem()-1), x.Type().Size())
+				last := uint64(x.X.Type().NumElem() - 1)
+				r := indexIntervals(nil).interval(x.Index)
+				if r.hi > last {
+					// A caller may know more about an immutable input.
+					// All we know here is that it lies in the array.
+					r = interval(0, last)
+				}
+				return r.access(l, x)
 			}
 			break
 		}

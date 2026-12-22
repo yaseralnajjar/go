@@ -115,7 +115,11 @@ func (a *mutexAudit) checkSequenceWrites(fn *ir.Func) {
 			return false
 		})
 		if a.fixed && frameMain(fn) && seq.Snapshot != nil {
-			if !seqSnapshot(fn, seq, pkg.OwnershipShares) || a.guards[seq.Count] == nil || a.guards[seq.Count] != a.guards[seq.Cell] {
+			// The length and every payload slot form one publication.
+			// Independent locks on disjoint fields cannot protect this pair.
+			count := a.guards[seq.Count]
+			if !seqSnapshot(fn, seq, pkg.OwnershipShares) || len(count) != 1 ||
+				!guardedRegion(a.guards[seq.Cell], count[0].Lock, whole(seq.Cell)) {
 				a.fail(fn, "cannot verify shared sequence length acquisition")
 				return
 			}

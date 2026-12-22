@@ -188,7 +188,10 @@ func (facts *indexIntervals) recordDefinition(fn *ir.Func, n ir.Node, oracle fun
 }
 
 func (facts indexIntervals) access(base loan, n *ir.IndexExpr) loan {
-	r := facts.interval(n.Index)
+	return facts.interval(n.Index).access(base, n)
+}
+
+func (r indexInterval) access(base loan, n *ir.IndexExpr) loan {
 	width := n.Type().Size()
 	l := base.indexedRange(r.lo, r.hi, width)
 	// A second dynamic dimension needs more than one stride.

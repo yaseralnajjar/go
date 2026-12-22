@@ -12,8 +12,8 @@ type PackageOwnership struct {
 	// OwnershipErrnos holds the target messages consumed from package syscall.
 	OwnershipErrnos map[int]string
 
-	// OwnershipGuards associates each synchronized package value with its unique mutex.
-	OwnershipGuards map[*Name]*Name
+	// OwnershipGuards records the mutex protecting each accessed region.
+	OwnershipGuards map[*Name][]OwnershipGuard
 	// OwnershipCellLimits bounds immutable array selectors and their worker inputs.
 	OwnershipCellLimits map[*Name]int64
 	// OwnershipSharedStorage distinguishes mutable worker storage from static lookup tables.
@@ -486,4 +486,14 @@ type OwnershipWriter struct {
 	Trips   int64
 	PerCall int64         // maximum number of publications per completing path
 	Stores  []*AssignStmt // all physical sites, including mutually exclusive arms
+}
+
+// OwnershipGuard protects bytes [Lo, Hi) of a pointer-free shared value.
+// With a nonzero Stride, only Width bytes starting at Lo + k*Stride
+// belong to the access. Overlapping regions must name the same lock.
+type OwnershipGuard struct {
+	Lock   *Name
+	Lo, Hi int64
+	Width  uint16
+	Stride uint32
 }

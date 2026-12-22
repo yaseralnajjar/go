@@ -309,7 +309,7 @@ var state row
 		{"launch in init", "func worker(c chan int){c<-state.n};func init(){c:=make(chan int);go worker(c);state.n= <-c}", ""},
 		{"read outside", "", "println(state.n)"},
 		{"sibling", "", "state.buckets[0]++"},
-		{"other lock", "", "other.Lock();state.buckets[0]++;other.Unlock()"},
+		{"overlapping replacement", "", "other.Lock();state=row{};other.Unlock()"},
 		{"replace", "", "state=row{}"},
 		{"copy", "", "q:=state;println(q.n)"},
 		{"method", "func(r row) load()int{return r.n}", "println(state.load())"},

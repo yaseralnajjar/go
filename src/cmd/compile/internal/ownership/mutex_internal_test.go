@@ -35,12 +35,13 @@ func FuzzMutexGuards(f *testing.F) {
 	}
 	locks := [2]*ir.Name{global("mu", mutex), global("other", mutex)}
 	data := [2]*ir.Name{global("x", word), global("y", word)}
-	guards := map[*ir.Name]*ir.Name{data[0]: locks[0], data[1]: locks[1]}
+	guards := make(map[*ir.Name][]ir.OwnershipGuard)
 	record := types.NewStruct([]*types.Field{types.NewField(pos, pkg.Lookup("field"), word)})
 	types.CalcSize(record)
 	records := [2]*ir.Name{global("left", record), global("right", record)}
 	for i, v := range records {
-		guards[v] = locks[i]
+		guards[data[i]] = []ir.OwnershipGuard{whole(data[i]).guard(locks[i])}
+		guards[v] = []ir.OwnershipGuard{whole(v).guard(locks[i])}
 	}
 	snapshot := ir.NewNameAt(pos, pkg.Lookup("snapshot"), record)
 	snapshot.Class = ir.PAUTO
@@ -132,9 +133,15 @@ func FuzzMutexGuards(f *testing.F) {
 		if got := verifyMutexes(fn, guards, ranks); got != want {
 			t.Fatalf("operations %v: valid = %v, want %v", ops, got, want)
 		}
-		if len(guards) != 4 || guards[data[0]] != locks[0] || guards[data[1]] != locks[1] ||
-			guards[records[0]] != locks[0] || guards[records[1]] != locks[1] {
-			t.Fatal("changed inferred guards")
+		if len(guards) != 4 {
+			t.Fatal("changed guard count")
+		}
+		for i, v := range records {
+			for _, x := range []*ir.Name{v, data[i]} {
+				if len(guards[x]) != 1 || guards[x][0] != whole(x).guard(locks[i]) {
+					t.Fatal("changed inferred guards")
+				}
+			}
 		}
 	})
 }
@@ -237,7 +244,7 @@ func TestGuardedIndices(t *testing.T) {
 			at.SetType(keyType)
 			at.SetBounded(true)
 			for _, guard := range []*ir.Name{mu, other} {
-				a := newMutexAudit(map[*ir.Name]*ir.Name{key: guard})
+				a := newMutexAudit(map[*ir.Name][]ir.OwnershipGuard{key: {whole(key).guard(guard)}})
 				got := a.place(mu, at, true) == table
 				if got != (fits && guard == mu) || got && a.uses[key] != -1 {
 					t.Fatalf("length %d, mask %d, guard %v: admitted %t, key reads %d", length, mask, guard, got, -a.uses[key])
@@ -258,4 +265,53 @@ func testMutexCall(lock *ir.Name, op string) *ir.CallExpr {
 	addr := ir.NewAddrExpr(pos, lock)
 	addr.SetType(ptr)
 	return ir.NewCallExpr(pos, ir.OCALLFUNC, sel, ir.Nodes{addr})
+}
+
+// Enumerate individual bytes independently of the interval intersection
+// algorithm. Columns of four two-byte records model indexed field loads.
+// A fixed audit must never grant access to a gap or extend its input.
+func TestGuardBytes(t *testing.T) {
+	initReleaseTestTypes()
+	old := types.LocalPkg
+	defer func() { types.LocalPkg = old }()
+	types.LocalPkg = types.NewPkg("ownership.regions", "regions")
+	global := func(name string) *ir.Name {
+		v := ir.NewNameAt(src.NoXPos, types.LocalPkg.Lookup(name), types.Types[types.TUINT64])
+		v.Class = ir.PEXTERN
+		return v
+	}
+	x, left, right := global("data"), global("left"), global("right")
+	var regions []loan
+	for lo := int64(0); lo < 8; lo++ {
+		for hi := lo + 1; hi <= 8; hi++ {
+			regions = append(regions, loan{root: x, lo: lo, hi: hi})
+		}
+	}
+	for col := int64(0); col < 2; col++ {
+		regions = append(regions, loan{root: x, lo: col, hi: col + 7, width: 1, stride: 2, ranged: true})
+	}
+	bytes := func(l loan) byte {
+		var mask byte
+		for i := l.lo; i < l.hi; i++ {
+			if l.stride == 0 || (i-l.lo)%int64(l.stride) < int64(l.width) {
+				mask |= 1 << i
+			}
+		}
+		return mask
+	}
+	for _, p := range regions {
+		for _, q := range regions {
+			a := newMutexAudit(nil)
+			if !a.access(left, p) {
+				t.Fatal("first guard rejected")
+			}
+			fixed := newMutexAudit(a.guards)
+			if !fixed.access(left, p) || fixed.access(right, q) || fixed.access(left, q) && bytes(q)&^bytes(p) != 0 || len(a.guards[x]) != 1 {
+				t.Fatalf("changed fixed guard %08b for %08b", bytes(p), bytes(q))
+			}
+			if got, want := a.access(right, q), bytes(p)&bytes(q) == 0; got != want {
+				t.Fatalf("guards %08b and %08b: got %t, want %t", bytes(p), bytes(q), got, want)
+			}
+		}
+	}
 }

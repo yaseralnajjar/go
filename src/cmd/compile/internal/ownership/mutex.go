@@ -114,7 +114,7 @@ type mutexAudit struct {
 	stores  map[*ir.IndexExpr]*ir.OwnershipSequence
 	limits  map[*ir.Name]int64 // immutable subscript snapshots
 	inputs  ir.NameSet         // immutable captures before worker lifting
-	guards  map[*ir.Name]*ir.Name
+	guards  map[*ir.Name][]ir.OwnershipGuard
 	calls   map[*ir.CallExpr]bool
 	order   []lockEdge
 	ranks   map[*ir.Name]int
@@ -127,7 +127,16 @@ func guardableValue(x *ir.Name) bool {
 		!types.IsExported(x.Sym().Name) && packageValue(x)
 }
 
-func newMutexAudit(guards map[*ir.Name]*ir.Name) *mutexAudit {
+// Before assigning a guard, a private zero-initialized array may also
+// qualify as an immutable lookup table. Count every use, even those in
+// functions visited before the first critical section. Only a successful
+// package audit can choose mutable storage and exclude table lookups.
+func (a *mutexAudit) candidate(x *ir.Name) bool {
+	return guardableValue(x) || !a.fixed && x.Defn == nil && x.Embed == nil &&
+		packageStorage(x) && privateTable(x) && sharedField(x.Type())
+}
+
+func newMutexAudit(guards map[*ir.Name][]ir.OwnershipGuard) *mutexAudit {
 	a := &mutexAudit{
 		uses:   make(map[*ir.Name]int),
 		calls:  make(map[*ir.CallExpr]bool),
@@ -135,7 +144,7 @@ func newMutexAudit(guards map[*ir.Name]*ir.Name) *mutexAudit {
 		fixed:  guards != nil,
 	}
 	if !a.fixed {
-		a.guards = make(map[*ir.Name]*ir.Name)
+		a.guards = make(map[*ir.Name][]ir.OwnershipGuard)
 	}
 	return a
 }
@@ -174,13 +183,18 @@ func (tasks *taskChecks) auditMutexes(pkg *ir.Package) {
 			return
 		}
 		pkg.OwnershipLockRanks = ranks
+		for x := range a.guards {
+			if privateTable(x) {
+				pkg.OwnershipSharedStorage.Add(x)
+			}
+		}
 		pkg.OwnershipGuards = a.guards
 	}
 }
 
 // Recheck every access against the original lock identity. This includes
 // hidden operands and code introduced after the package audit.
-func verifyMutexes(fn *ir.Func, guards map[*ir.Name]*ir.Name, ranks map[*ir.Name]int) bool {
+func verifyMutexes(fn *ir.Func, guards map[*ir.Name][]ir.OwnershipGuard, ranks map[*ir.Name]int) bool {
 	a := newMutexAudit(guards)
 	a.fixed = true
 	a.ranks = ranks
@@ -215,11 +229,11 @@ func (a *mutexAudit) inspect(fn *ir.Func) {
 			if v.Op() != ir.ONAME {
 				return false
 			}
-			if a.guards[v] != nil && !guardableValue(v) {
+			if a.guards[v] != nil && !a.candidate(v) {
 				a.fail(v, "protected variable no longer has private storage")
 				return false
 			}
-			if mutexType(v.Type()) || !a.startup && guardableValue(v) {
+			if mutexType(v.Type()) || !a.startup && a.candidate(v) {
 				if decl, ok := parent.(*ir.Decl); ok && decl.X == v {
 					return false
 				}
@@ -392,9 +406,8 @@ func (a *mutexAudit) region(held heldMutex, body ir.Nodes) bool {
 	return true
 }
 
-// A lock covers an entire storage root, even when only part of it
-// is copied. Copies contain neither pointers into shared storage nor
-// lock state.
+// Check the bytes actually read or written, including the full extent
+// of any aggregate copy. Copies cannot contain pointers or lock state.
 func (a *mutexAudit) place(lock *ir.Name, n ir.Node, write bool) *ir.Name {
 	if n == nil || n.Type() == nil || !packageField(n.Type()) {
 		return nil
@@ -405,7 +418,7 @@ func (a *mutexAudit) place(lock *ir.Name, n ir.Node, write bool) *ir.Name {
 	}
 	if at, ok := n.(*ir.IndexExpr); ok {
 		if seq := a.stores[at]; seq != nil {
-			if write && a.access(lock, seq.Count) && a.access(lock, seq.Cell) {
+			if write && a.access(lock, whole(seq.Count)) && a.access(lock, whole(seq.Cell)) {
 				delete(a.stores, at)
 				if !a.fixed {
 					at.SetBounded(true)
@@ -415,8 +428,8 @@ func (a *mutexAudit) place(lock *ir.Name, n ir.Node, write bool) *ir.Name {
 			return nil
 		}
 	}
-	// Protect the entire root. Every subscript must also be a
-	// nonblocking, fault-free computation under this same lock.
+	// Each subscript is itself a nonblocking, fault-free computation
+	// whose reads must be protected by this same lock.
 	path := projectionPath{local: x, checkIndex: func(at *ir.IndexExpr) bool {
 		n := at.X.Type().NumElem()
 		if !indexFits(at.Index, n) {
@@ -431,12 +444,13 @@ func (a *mutexAudit) place(lock *ir.Name, n ir.Node, write bool) *ir.Name {
 		}
 		return a.expr(lock, at.Index)
 	}}
-	if path.resolve(n).root != x.Canonical() {
+	region := path.resolve(n)
+	if region.root != x.Canonical() {
 		return nil
 	}
 	switch {
 	case x.Class == ir.PEXTERN:
-		if a.access(lock, x) {
+		if a.access(lock, region) {
 			return x
 		}
 	case a.inputs.Has(x):
@@ -554,21 +568,44 @@ func (a *mutexAudit) statement(lock *ir.Name, n ir.Node, read bool) bool {
 	return false
 }
 
-func (a *mutexAudit) access(lock, x *ir.Name) bool {
-	if lock.Class != ir.PEXTERN || !guardableValue(x) {
+func (a *mutexAudit) access(lock *ir.Name, region loan) bool {
+	x := region.root
+	if lock.Class != ir.PEXTERN || !a.candidate(x) {
 		return false
 	}
 	if a.startup {
 		return true
 	}
-	if a.guards[x] == nil && !a.fixed {
-		a.guards[x] = lock
-	}
-	if a.guards[x] != lock {
-		return false
+	guards := a.guards[x]
+	if !guardedRegion(guards, lock, region) {
+		if a.fixed {
+			return false
+		}
+		for _, g := range guards {
+			if g.Lock != lock && region.overlaps(loan{lo: g.Lo, hi: g.Hi, width: g.Width, stride: g.Stride}) {
+				return false
+			}
+		}
+		a.guards[x] = append(guards, region.guard(lock))
 	}
 	a.uses[x]--
 	return true
+}
+
+func (l loan) guard(lock *ir.Name) ir.OwnershipGuard {
+	return ir.OwnershipGuard{Lock: lock, Lo: l.lo, Hi: l.hi, Width: l.width, Stride: l.stride}
+}
+
+// A later pass may narrow a dense access. A strided access must
+// reproduce the original pattern, including the gaps between fields.
+func guardedRegion(guards []ir.OwnershipGuard, lock *ir.Name, region loan) bool {
+	want := region.guard(lock)
+	for _, g := range guards {
+		if g == want || g.Lock == lock && g.Stride == 0 && region.hi >= 0 && g.Lo <= region.lo && region.hi <= g.Hi {
+			return true
+		}
+	}
+	return false
 }
 
 // The expression and compound assignment forms must agree. Neither

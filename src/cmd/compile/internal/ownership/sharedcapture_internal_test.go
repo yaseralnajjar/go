@@ -113,7 +113,7 @@ func FuzzSharedTransfers(f *testing.F) {
 		}
 		check := func(scope string, want bool) {
 			t.Helper()
-			a := newMutexAudit(map[*ir.Name]*ir.Name{cell: cell})
+			a := newMutexAudit(map[*ir.Name][]ir.OwnershipGuard{cell: {whole(cell).guard(cell)}})
 			a.transfers(main, []*ir.OwnershipShare{s})
 			ir.Visit(main, func(n ir.Node) {
 				if n == cell {
