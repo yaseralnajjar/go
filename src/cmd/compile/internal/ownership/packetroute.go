@@ -27,6 +27,9 @@ func packetRoutes(pkg *ir.Package, main *ir.Func, kind types.Kind) packetPlan {
 		}
 		writes := indexOracle(fn)
 		ir.VisitList(fn.Body, func(n ir.Node) {
+			if kind == types.TSLICE {
+				sliceReceiveStores(n, &variable)
+			}
 			send, ok := n.(*ir.SendStmt)
 			if !ok {
 				return
@@ -121,6 +124,31 @@ func packetRoutes(pkg *ir.Package, main *ir.Func, kind types.Kind) packetPlan {
 		}
 	}
 	return plan
+}
+
+// Fixed packets expose a view of a statically sized array. Replacing
+// a local instead needs the full header and the backing record, even
+// if every sender happens to use the same dimensions.
+func sliceReceiveStores(n ir.Node, variable *ir.NameSet) {
+	mark := func(v ir.Node) {
+		if recv, ok := v.(*ir.UnaryExpr); ok && recv.Op() == ir.ORECV && recv.Type().IsSlice() {
+			if ch, ok := recv.X.(*ir.Name); ok {
+				variable.Add(ch)
+			}
+		}
+	}
+	switch as := n.(type) {
+	case *ir.AssignStmt:
+		if !as.Def {
+			mark(as.Y)
+		}
+	case *ir.AssignListStmt:
+		if !as.Def && as.Op() == ir.OAS2 {
+			for _, rhs := range as.Rhs {
+				mark(rhs)
+			}
+		}
+	}
 }
 
 // A worker parameter and all its callers must agree on one channel

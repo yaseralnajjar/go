@@ -294,6 +294,21 @@ func TestParallelSliceStore(t *testing.T) {
 		name, body  string
 		allocations int
 	}{
+		{"acquire and move", `a:=make([]byte,9000)
+b:=make([]byte,9000)
+c:=make([]byte,9000)
+b[0]=42
+a,b,c=b,make([]byte,9000),nil
+if len(a)!=9000||a[0]!=42||len(b)!=9000||b[0]!=0||c!=nil{return}`, 4},
+		{"loop refill", `var a []byte
+b:=make([]byte,9000)
+for i:=range 6{
+ if len(b)!=9000||b[0]!=0{return}
+ b[0]=byte(i)
+ a,b=b,make([]byte,9000)
+ if len(a)!=9000||a[0]!=byte(i){return}
+}
+if len(b)!=9000||b[0]!=0{return}`, 7},
 		{"path and cycle", `a:=make([]byte,9000)
 b:=make([]byte,9000)
 c:=make([]byte,9000)
@@ -352,6 +367,10 @@ func TestParallelSliceStoreReject(t *testing.T) {
 		{"path old view", "c:=make([]byte,9);v:=a[:];a,b=b,c;use(v)"},
 		{"short path", "c:=make([]byte,1);a,b=b,c;println(a[7])"},
 		{"nested capacity", "{var x,y []byte;x,y=a,b;println(cap(x),len(y))};a=nil;b=nil"},
+		{"old view on refill", "v:=a[:];a,b=b,make([]byte,9);use(v)"},
+		{"old element on reset", "v:=&b[0];a,b=make([]byte,9),nil;println(*v)"},
+		{"duplicate fresh destination", "a,a=make([]byte,4),nil"},
+		{"stale length on refill", "a,b=make([]byte,1),a;println(a[7])"},
 		{"duplicate source", "a,b=b,b"},
 		{"duplicate destination", "a,a=b,a"},
 		{"stale length", "a,b=b,a;println(a[7])"},
@@ -417,4 +436,111 @@ func main(){
  }
 }`)
 	checkProjection(t, dir, 9000, 1)
+}
+
+// Only the first call succeeds. All old owners and its result must
+// still be live when make fails. The last call must never run.
+func TestParallelSliceStoreUnwind(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func fresh(x byte) []byte {
+ b:=make([]byte,9000)
+ b[0]=x
+ return b
+}
+func main(){
+ defer func(){if recover()!=nil{println("ok")}}()
+ a:=fresh(1)
+ b:=fresh(2)
+ c:=fresh(3)
+ d:=fresh(4)
+ n:=-1
+ a,b,c,d=fresh(5),make([]byte,n),a,fresh(6)
+ println(len(a),len(b),len(c),len(d))
+}`)
+	checkReplacementLedger(t, dir, 9000, []uint64{1, 2, 3, 4, 5}, 5)
+}
+
+// Equal-sized sends still need distinct records when a receive replaces
+// a local. Preserve FIFO order and distinguish closure from cancellation.
+func TestParallelSliceStoreReceive(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func send(c chan<- []byte){
+ x:=make([]byte,9000)
+ y:=make([]byte,9000)
+ x[0]=41
+ y[0]=42
+ c<-x
+ c<-y
+ close(c)
+}
+func main(){c:=make(chan []byte,2);go send(c)
+ a:=make([]byte,9000)
+ b:=make([]byte,9000)
+ a,b= <-c, <-c
+ if len(a)!=9000||len(b)!=9000||a[0]!=41||b[0]!=42{return}
+ a,b=b,<-c
+ if len(a)!=9000||a[0]!=42||b!=nil{return}
+ a=<-c
+ if a==nil{println("ok")}
+}`)
+	checkProjection(t, dir, 9000, 4)
+}
+
+// Main exits after the first handoff. The parked worker owns both old
+// destinations and the first message until the second wait is cancelled.
+func TestParallelSliceStoreCancellation(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func consume(in <-chan []byte) {
+ a:=make([]byte,9000)
+ b:=make([]byte,9000)
+ a,b=<-in,<-in
+ println(len(a),len(b))
+}
+func main(){
+ in:=make(chan []byte)
+ go consume(in)
+ p:=make([]byte,9000)
+ in<-p
+ println("ok")
+}`)
+	checkProjection(t, dir, 9000, 3)
+}
+
+func TestSliceReceiveStoreReject(t *testing.T) {
+	for _, body := range []string{
+		"v:=a[:];a=<-c;println(len(v))",
+		"p:=&a[0];a,b=b,<-c;println(*p)",
+		"a,b=<-c,a;println(a[8])",
+		"a,a=<-c,b",
+	} {
+		t.Run(body, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+func send(c chan<- []byte){p:=make([]byte,1);c<-p}
+func main(){
+ c:=make(chan []byte)
+ go send(c)
+ a:=make([]byte,9)
+ b:=make([]byte,9)
+ `+body+`
+ println(len(a),len(b))
+}`)
+			rejectProfiles(t, dir)
+		})
+	}
+}
+
+func TestSliceResetAfterGrowth(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func main(){
+ var s []int
+ s=append(s,1)
+ s=nil
+ if s==nil{println("ok")}
+}`)
+	compareOutputs(t, dir, "ok\n")
 }

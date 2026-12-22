@@ -2133,7 +2133,9 @@ earlier borrow of the same variable.
 
 ### Parallel slice assignments
 
-Each side must consist of distinct, independent local owners. For
+Each destination must be a distinct local owner. A source can be a
+local owner used once, nil, a checked allocation, a call returning a
+fresh slice or a receive from a shared slice channel. For
 `a, b = b, c`, the compiler moves the old `b` into `a` before moving
 `c` into `b`. It frees the displaced array of `a` and leaves the cleanup
 record of `c` empty. A cycle needs one temporary record. For example,
@@ -2149,8 +2151,18 @@ line = line[:0]
 The swap moves the headers and their allocation records together. It
 does not copy the line contents. [Allocation tests](slicestore_linux_amd64_test.go)
 cover separate cycles in one statement, interior windows, nil and
-non-nil empty slices, early exits and stale views. Indexed destinations,
-calls on the right and duplicate sources need different proofs.
+non-nil empty slices, early exits and stale views. Indexed destinations
+and duplicate sources need different proofs.
+
+In `prev, cur = cur, <-in` both variables keep their original storage
+until the receive completes. A closed channel provides a nil slice.
+In `a, b = <-in, <-in` the first result lives in its own temporary
+while the second receive waits. If shutdown interrupts that wait,
+the worker releases the first result and both original allocations.
+The [channel analysis](packetroute.go) preserves full slice headers
+throughout a pipeline that needs these replacements. The same
+[staging pass](slicestore.go) handles a failed allocation after a
+successful call. No destination changes until evaluation succeeds.
 
 ## Returning a growing slice
 

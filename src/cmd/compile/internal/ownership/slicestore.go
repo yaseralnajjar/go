@@ -30,29 +30,15 @@ func stageSliceStores(fn *ir.Func, plan *ownerSlotPlan) ir.NameSet {
 			return stageParallelSlices(fn, as, &parallel)
 		}
 		as, ok := n.(*ir.AssignStmt)
-		if !ok || as.Def || as.Y == nil || len(as.Init()) != 0 || len(as.Y.Init()) != 0 {
+		if !ok || as.Def || as.Y == nil || len(as.Init()) != 0 {
 			return nil
 		}
 		x, ok := as.X.(*ir.Name)
 		if !ok || x.Class != ir.PAUTO || x.Curfn != fn || x.AutoTemp() || x.Addrtaken() || x.IsClosureVar() || !fixedSlice(x.Type()) {
 			return nil
 		}
-		switch y := as.Y.(type) {
-		case *ir.NilExpr:
-			// A synthetic retirement has the same shape as a nil
-			// store, but ends the slot itself and cannot be rewritten.
-			if plan != nil && plan.drops[as] != nil {
-				return nil
-			}
-		case *ir.MakeExpr:
-			if !frameMake(y, true) {
-				return nil
-			}
-		case *ir.CallExpr:
-			if _, fixed := fixedCallee(y); !fixed && !cloneCallee(y) && !ownedSliceCall(y) {
-				return nil
-			}
-		default:
+		// A synthetic retirement ends the slot itself.
+		if (plan != nil && plan.drops[as] != nil) || !acquiresSlice(as.Y) {
 			return nil
 		}
 		return stageSliceStore(fn, as)
@@ -60,16 +46,44 @@ func stageSliceStores(fn *ir.Func, plan *ownerSlotPlan) ir.NameSet {
 	return parallel
 }
 
-func stageSliceStore(fn *ir.Func, as *ir.AssignStmt) ir.Nodes {
-	x := as.X.(*ir.Name)
-	temp := ir.NewAssignStmt(as.Pos(), nil, as.Y)
-	if plainNil(as.Y) {
-		temp.Y = nil
-		as.Y = emptySliceSlot(fn, temp, x.Type())
-	} else {
-		as.Y = bindOwnerSlot(fn, temp, x.Type())
+// A fresh operand needs an independent record until the assignment
+// commits. A call that only returns a view cannot supply that record.
+func acquiresSlice(rhs ir.Node) bool {
+	if len(rhs.Init()) != 0 {
+		return false
 	}
-	return ir.Nodes{ir.NewBlockStmt(as.Pos(), ir.Nodes{typecheck.Stmt(temp), as})}
+	switch y := rhs.(type) {
+	case *ir.NilExpr:
+		return true
+	case *ir.UnaryExpr:
+		return y.Op() == ir.ORECV && y.X.Op() == ir.ONAME
+	case *ir.MakeExpr:
+		return frameMake(y, true)
+	case *ir.CallExpr:
+		_, fixed := fixedCallee(y)
+		return fixed || cloneCallee(y) || ownedSliceCall(y)
+	}
+	return false
+}
+
+func stageSliceOperand(fn *ir.Func, body *ir.Nodes, dst *ir.Name, rhs ir.Node) *ir.Name {
+	temp := ir.NewAssignStmt(rhs.Pos(), nil, rhs)
+	var slot *ir.Name
+	if plainNil(rhs) {
+		temp.Y = nil
+		slot = emptySliceSlot(fn, temp, dst.Type())
+	} else {
+		slot = bindOwnerSlot(fn, temp, dst.Type())
+	}
+	body.Append(typecheck.Stmt(temp))
+	return slot
+}
+
+func stageSliceStore(fn *ir.Func, as *ir.AssignStmt) ir.Nodes {
+	var body ir.Nodes
+	as.Y = stageSliceOperand(fn, &body, as.X.(*ir.Name), as.Y)
+	body.Append(as)
+	return ir.Nodes{ir.NewBlockStmt(as.Pos(), body)}
 }
 
 // An outer slot cannot borrow an allocation from a nested scope.
@@ -257,10 +271,9 @@ func sliceMoveCall(as *ir.AssignStmt) *ir.CallExpr {
 	return nil
 }
 
-// Distinct local sources and destinations form disjoint paths and
-// cycles. All operands are names, so no user expression can observe
-// the order in which the transfers commit. The ordinary move checks
-// still require independent storage and reject outstanding loans.
+// Distinct sources and destinations form disjoint paths and cycles.
+// Stage acquisitions in Go evaluation order before committing any
+// transfer. Only unaliased local names remain at the commit point.
 func stageParallelSlices(fn *ir.Func, as *ir.AssignListStmt, owners *ir.NameSet) ir.Nodes {
 	if as.Op() != ir.OAS2 || as.Def || len(as.Init()) != 0 || len(as.Lhs) < 2 || len(as.Lhs) != len(as.Rhs) {
 		return nil
@@ -275,16 +288,35 @@ func stageParallelSlices(fn *ir.Func, as *ir.AssignListStmt, owners *ir.NameSet)
 	next := make(map[*ir.Name]*ir.Name)
 	var sources ir.NameSet
 	for i, lhs := range as.Lhs {
-		dst, src := local(lhs), local(as.Rhs[i])
-		if dst == nil || src == nil || !types.Identical(dst.Type(), src.Type()) || next[dst] != nil || sources.Has(src) {
+		dst, rhs := local(lhs), as.Rhs[i]
+		if dst == nil || !types.Identical(dst.Type(), rhs.Type()) {
 			return nil
 		}
+		if _, seen := next[dst]; seen {
+			return nil
+		}
+		src := local(rhs)
+		if src == nil {
+			if !acquiresSlice(rhs) {
+				return nil
+			}
+		} else {
+			if sources.Has(src) {
+				return nil
+			}
+			sources.Add(src)
+		}
 		next[dst] = src
-		sources.Add(src)
 	}
 
 	pos := as.Pos()
 	var body ir.Nodes
+	for i, lhs := range as.Lhs {
+		dst := lhs.(*ir.Name)
+		if next[dst] == nil {
+			next[dst] = stageSliceOperand(fn, &body, dst, as.Rhs[i])
+		}
+	}
 	move := func(dst, src *ir.Name) {
 		owners.Add(dst)
 		owners.Add(src)

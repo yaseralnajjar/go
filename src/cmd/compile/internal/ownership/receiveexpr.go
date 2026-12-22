@@ -113,7 +113,9 @@ func (p *receivePlan) collect(stmt ir.Node) bool {
 			return false
 		}
 		for _, x := range n.Lhs {
-			if x.Op() != ir.ONAME {
+			// Keep slice replacements intact until packet layout
+			// selection and the common slice acquisition pass.
+			if x.Op() != ir.ONAME || !n.Def && x.Type() != nil && x.Type().IsSlice() {
 				return false
 			}
 		}

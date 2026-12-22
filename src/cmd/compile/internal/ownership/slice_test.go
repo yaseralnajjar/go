@@ -113,7 +113,7 @@ func TestOwnedAppendRejections(t *testing.T) {
 		{"lower_capacity", "s:=make([]byte,8); s=s[:4:4]; s=append(s,1)", "fresh"},
 		{"repeated alias", "var s []int; s=append(s,1); for range 2{t:=s; s=append(s,1); read(t)}", "slice capacity depends on inlining"},
 		{"inline alias", "var s []int; s=append(s,1); t:=s; s=append(s,1); read(t)", "slice capacity depends on inlining"},
-		{"reset", "var s []int; s=append(s,1); s=nil", "fresh"},
+		{"reset with live view", "var s []int; s=append(s,1); v:=s[:]; s=nil; read(v)", "ownership:"},
 		{"shift base", "var s []int; s=append(s,1); s=s[1:]", "fresh"},
 		{"other", "var a,b []int; b=append(a,1); read(b)", "local owner"},
 		{"overlarge_element", "var s [][129]byte; var a [129]byte; s=append(s,a)", "scalar elements"},
