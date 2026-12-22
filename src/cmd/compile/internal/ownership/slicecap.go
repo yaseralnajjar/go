@@ -386,7 +386,7 @@ func validElementsSignature(fn *ir.Func, fact ir.OwnershipSummary) bool {
 	}
 	found := false
 	for i, f := range sig.Params() {
-		if scalar(f.Type) || f.Type.IsString() {
+		if copyResult(f.Type) {
 			continue
 		}
 		if !view(f.Type) && !stringList(f.Type) || !borrowFormal(f) || !errorCall && !readsParam(fact.ReadOnly, i) {

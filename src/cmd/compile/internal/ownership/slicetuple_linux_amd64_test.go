@@ -212,3 +212,57 @@ func main(){
 }`)
 	checkProfiles(t, dir, "decode\nlength\npass\n")
 }
+
+// A recovered panic before return zeros every copy and drops the
+// allocation. A panic in a defer after return preserves all results.
+func TestSliceTupleRecordRecovery(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/pair.go", `package leaf
+type State struct{Total int; Last [3]byte}
+func fail(){panic("stop")}
+func Block(s State,src []byte,mode int)([3]byte,[]byte,State){
+ defer func(){if recover()!=nil{}}()
+ b:=make([]byte,8001)
+ s.Total+=copy(b,src)
+ if mode==1{panic("before return")}
+ if mode==2{defer fail()}
+ prev:=s.Last
+ s.Last[1]=b[0]
+ return prev,b,s
+}
+`)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func main(){
+ var s leaf.State
+ s.Last[1]=3
+ a:=[]byte{5,6,7}
+ for mode:=range 3{
+  old,b,next:=leaf.Block(s,a,mode)
+  if mode==1{
+   if b!=nil||next.Total!=0||old[1]!=0||next.Last[1]!=0{return}
+  }else{
+   if b==nil||len(b)!=8001||b[0]!=5||old[1]!=3||next.Total!=3||next.Last[1]!=5{return}
+  }
+  if s.Total!=0||s.Last[1]!=3{return}
+ }
+ println("ok")
+}
+`)
+	checkProjection(t, dir, 8001, 3)
+}
+
+func TestSliceTupleRecordReject(t *testing.T) {
+	dir := setup(t)
+	for _, field := range []string{"*int", "[2][]byte", "[129]byte"} {
+		write(t, dir, "main.go", `package main
+type State struct{ Slot `+field+` }
+func block()([]byte,State){
+ var s State
+ b:=make([]byte,42)
+ return b,s
+}
+func main(){b,_:=block();println(len(b))}`)
+		rejectProfiles(t, dir)
+	}
+}
