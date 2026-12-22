@@ -1,0 +1,96 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package ownership_test
+
+import (
+	"internal/testenv"
+	"strings"
+	"testing"
+)
+
+func TestOwnershipTypeOnly(t *testing.T) {
+	dir := setup(t)
+	const leaf = `package leaf
+import "unsafe"
+type Header struct{ Data unsafe.Pointer }
+func Read(p *int) int {return *p}
+`
+	write(t, dir, "leaf/leaf.go", leaf)
+	write(t, dir, "via/via.go", `package via
+import "example.org/check/leaf"
+func Value(p *int) int{return leaf.Read(p)}`)
+	const bridge = `package bridge
+import x "example.org/check/via"
+func Size(p *int) int {return x.Value(p)}
+func Read[T ~int](p *T) T {return *p}
+`
+	write(t, dir, "bridge/bridge.go", bridge)
+	// The signature of Size is still required for checking unused code.
+	write(t, dir, "api/api.go", `package api
+import "example.org/check/bridge"
+func Read(p *int)int{return bridge.Read(p)}
+func Size(p *int)int{return bridge.Size(p)}`)
+	const main = `package main
+import "example.org/check/api"
+func main(){v:=42;println(api.Read(&v))}`
+	write(t, dir, "main.go", main)
+	checkProfiles(t, dir, "42\n")
+	// Reuse the cache across changes to the live set and the init graph.
+	write(t, dir, "main.go", strings.Replace(main, "api.Read", "api.Size", 1))
+	rejectSelectedImport(t, dir)
+	write(t, dir, "main.go", main)
+	write(t, dir, "leaf/leaf.go", leaf+"func init(){println(7)}")
+	rejectSelectedImport(t, dir)
+	write(t, dir, "leaf/leaf.go", `package leaf
+func Read(p *int)int{return *p}
+func start() int {println(7);return 7}
+var N=start()`)
+	checkProfiles(t, dir, "7\n42\n")
+	write(t, dir, "leaf/leaf.go", leaf)
+	write(t, dir, "bridge/bridge.go", bridge+"func init(){v:=1;println(x.Value(&v))}")
+	rejectSelectedImport(t, dir)
+	write(t, dir, "bridge/bridge.go", bridge)
+	checkProfiles(t, dir, "42\n")
+}
+
+// Supply an incorrect driver classification deliberately. Even a folded
+// reference or an indirect init task must prevent removal.
+func TestTypeOnlyImportProof(t *testing.T) {
+	dir := setup(t)
+	run, must := archiveCommands(t, dir)
+	tool := testenv.GoToolPath(t)
+	write(t, dir, "leaf.go", `package leaf
+const Size = 8
+type T int
+func Read()int{return 42}`)
+	must(tool, "tool", "compile", "-p", "leaf", "-pack", "-o", "leaf.a", "leaf.go")
+	write(t, dir, "cfg", "packagefile leaf=leaf.a\nownershiproots F\nownershiptypeonly leaf\n")
+	check := func(src, want string) {
+		t.Helper()
+		write(t, dir, "use.go", "package use\n"+src)
+		out, err := run(tool, "tool", "compile", "-complete", "-p", "use", "-ownership", "-importcfg", "cfg", "-o", "use.a", "use.go")
+		if err == nil || !strings.Contains(out, "ownership: type-only import") || !strings.Contains(out, want) || strings.Contains(out, "internal compiler error") {
+			t.Fatalf("%s: want %q, got %v %s", src, want, err, out)
+		}
+	}
+	for _, src := range []string{
+		`import "leaf";func F()int{return leaf.Read()}`,
+		`import "leaf";func F()int{return leaf.Size}`,
+		`import "leaf";func F(p leaf.T){}`,
+		`import "leaf";func F(){if false{leaf.Read()}}`,
+		`import "leaf";type M int;func (M) Read()leaf.T{return 0}`,
+		`import "leaf";func F[T ~int]()int{return leaf.Read()}`,
+		`import _ "leaf"`,
+		`import . "leaf";func F()int{return Size}`,
+	} {
+		check(src, "retained declaration")
+	}
+	write(t, dir, "init.go", `package start;func init(){println(7)}`)
+	must(tool, "tool", "compile", "-p", "start", "-pack", "-o", "start.a", "init.go")
+	write(t, dir, "start.cfg", "packagefile start=start.a\n")
+	write(t, dir, "leaf.go", `package leaf;import _ "start";func Read()int{return 42}`)
+	must(tool, "tool", "compile", "-p", "leaf", "-pack", "-importcfg", "start.cfg", "-o", "leaf.a", "leaf.go")
+	check(`import "leaf";func Unused()int{return leaf.Read()}`, "requires initialization")
+}

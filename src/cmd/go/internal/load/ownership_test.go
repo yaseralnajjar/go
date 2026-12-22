@@ -440,7 +440,7 @@ func FuzzOwnershipMethodUses(f *testing.F) {
 		if !ownershipMethodUses("file.go", []byte(src), nil, got) {
 			t.Fatal("valid source required a full parse")
 		}
-		ownershipUses(&Package{}, tree, nil, nil, want, nil, nil)
+		ownershipUses(&Package{}, tree, nil, nil, want, nil, nil, nil)
 		if !maps.Equal(got, want) {
 			t.Fatalf("scanned %v, parsed %v", got, want)
 		}

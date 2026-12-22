@@ -3319,10 +3319,6 @@ func setToolFlags(ld *modload.Loader, pkgs ...*Package) {
 				return
 			}
 			seen[p] = true
-			if !p.Internal.Ownership {
-				p.Internal.Ownership = true
-				p.Internal.Gcflags = append(slices.Clip(p.Internal.Gcflags), "-ownership")
-			}
 			// Internal.Imports also contains implicit toolchain dependencies.
 			for _, dep := range p.Internal.Imports {
 				if dep.Standard && dep.ImportPath == "internal/race" {
@@ -3346,6 +3342,12 @@ func setToolFlags(ld *modload.Loader, pkgs ...*Package) {
 		}
 		ownershipProcessTables(all)
 		ownershipRoots(pkgs, seen)
+		for p := range seen {
+			if !p.Internal.Ownership {
+				p.Internal.Ownership = true
+				p.Internal.Gcflags = append(slices.Clip(p.Internal.Gcflags), "-ownership")
+			}
+		}
 	}
 }
 

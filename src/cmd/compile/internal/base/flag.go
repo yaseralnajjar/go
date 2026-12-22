@@ -137,6 +137,7 @@ type CmdFlags struct {
 			Files    map[string]string
 		}
 		OwnershipRoots      map[string]bool          // nil for complete packages
+		OwnershipTypeOnly   map[string]bool          // imports used only to check omitted bodies
 		OwnershipSignatures map[string]bool          // names required only for type checking
 		ImportDirs          []string                 // appended to by -I
 		ImportMap           map[string]string        // set by -importcfg
@@ -518,6 +519,7 @@ func readImportCfg(file string) {
 	}
 	Flag.Cfg.PackageFile = map[string]string{}
 	Flag.Cfg.OwnershipRoots = nil
+	Flag.Cfg.OwnershipTypeOnly = nil
 	Flag.Cfg.OwnershipSignatures = nil
 	data, err := os.ReadFile(file)
 	if err != nil {
@@ -540,6 +542,14 @@ func readImportCfg(file string) {
 		switch verb {
 		default:
 			log.Fatalf("%s:%d: unknown directive %q", file, lineNum, verb)
+		case "ownershiptypeonly":
+			if args == "" || Flag.Cfg.OwnershipRoots == nil || Flag.Cfg.OwnershipTypeOnly[args] {
+				log.Fatalf("%s:%d: invalid ownershiptypeonly directive", file, lineNum)
+			}
+			if Flag.Cfg.OwnershipTypeOnly == nil {
+				Flag.Cfg.OwnershipTypeOnly = make(map[string]bool)
+			}
+			Flag.Cfg.OwnershipTypeOnly[args] = true
 		case "ownershiproots":
 			if Flag.Cfg.OwnershipRoots != nil {
 				log.Fatalf("%s:%d: duplicate ownershiproots directive", file, lineNum)

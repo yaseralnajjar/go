@@ -1,0 +1,86 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package load
+
+import (
+	"maps"
+	"testing"
+)
+
+// Compare the two ordered passes with a path specification. Follow every
+// executable use from each target, plus every path leading to an initializer.
+// A detached importer must not force its own callees back into the graph.
+func FuzzOwnershipImportGraph(f *testing.F) {
+	// An initializer keeps its live callees even on an otherwise unused path.
+	f.Add([]byte{0, 0, 1, 0, 0, 2}, byte(4), byte(8))
+	f.Add([]byte{0, 0, 0, 0, 1, 0, 2, 1, 0, 2}, byte(0), byte(8))
+	f.Add([]byte{0, 0, 0, 0, 1, 0, 2, 1, 0, 2}, byte(1), byte(8))
+	f.Add([]byte{0, 0, 0, 0, 1, 0, 2, 1, 0, 2}, byte(0), byte(12))
+	f.Fuzz(func(t *testing.T, data []byte, initializers, targets byte) {
+		const n = 8
+		var pkgs [n]Package
+		var all []*Package
+		imports := make(map[*Package]*ownershipImports)
+		checked := make(map[*Package]bool)
+		roots := make(map[*Package]bool)
+		for i := range pkgs {
+			p := &pkgs[i]
+			p.GoFiles = []string{"p.go"}
+			all = append(all, p)
+			checked[p] = true
+			if targets&(1<<i) != 0 || i == n-1 {
+				roots[p] = true
+			}
+			e := &ownershipImports{dead: make(map[*Package]bool), init: initializers&(1<<i) != 0}
+			imports[p] = e
+			for j := range i {
+				if len(data) == 0 {
+					break
+				}
+				kind := data[0] % 3
+				data = data[1:]
+				if kind != 0 {
+					dep := &pkgs[j]
+					p.Internal.Imports = append(p.Internal.Imports, dep)
+					e.dead[dep] = kind == 2
+				}
+			}
+		}
+		// Enumerate paths without sharing computed results across paths.
+		want := make(map[*Package]bool)
+		var hasInit func(*Package) bool
+		hasInit = func(p *Package) bool {
+			if imports[p].init {
+				return true
+			}
+			for _, dep := range p.Internal.Imports {
+				if hasInit(dep) {
+					return true
+				}
+			}
+			return false
+		}
+		var walk func(*Package)
+		walk = func(p *Package) {
+			want[p] = true
+			for _, dep := range p.Internal.Imports {
+				if !imports[p].dead[dep] || hasInit(dep) {
+					walk(dep)
+				}
+			}
+		}
+		for p := range roots {
+			walk(p)
+		}
+		ownershipTypeOnly(all, checked, roots, imports)
+		if !maps.Equal(checked, want) {
+			for i, p := range all {
+				if checked[p] != want[p] {
+					t.Errorf("package %d: checked=%v want %v", i, checked[p], want[p])
+				}
+			}
+		}
+	})
+}

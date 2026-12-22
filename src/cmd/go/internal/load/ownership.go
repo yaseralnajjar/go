@@ -86,6 +86,7 @@ func ownershipProcessTables(all []*Package) {
 // On incomplete input, leave every package complete.
 func ownershipRoots(pkgs []*Package, checked map[*Package]bool) {
 	uses := make(map[*Package]map[string]bool)
+	imports := make(map[*Package]*ownershipImports)
 	templates := make(templateGraph)
 	// A standard package can be shared by the application and the
 	// implicit runtime dependency tree. Those importers need the same
@@ -121,7 +122,9 @@ func ownershipRoots(pkgs []*Package, checked map[*Package]bool) {
 				record = templates
 			}
 			direct := make(map[*Package]map[string]bool)
-			names, ok := ownershipPackageUses(p, explicit[p], checked, uses[p], direct, record)
+			edges := new(ownershipImports)
+			imports[p] = edges
+			names, ok := ownershipPackageUses(p, explicit[p], checked, uses[p], direct, record, edges)
 			if !ok {
 				return
 			}
@@ -147,28 +150,40 @@ func ownershipRoots(pkgs []*Package, checked map[*Package]bool) {
 			}
 		}
 	}
+	ownershipTypeOnly(all, checked, explicit, imports)
 	// A library can be both an explicit target and a dependency.
 	// Keep its full archive even when another target imports it.
 	for _, p := range pkgs {
 		delete(uses, p)
 	}
 	for p, names := range uses {
-		// A body request already includes its signature. Keep the
-		// action ID independent of redundant type-only references.
+		if !checked[p] {
+			continue
+		}
+		var typeOnly []string
+		for _, dep := range p.Internal.Imports {
+			if imports[p].dead[dep] && !checked[dep] {
+				typeOnly = append(typeOnly, "ownershiptypeonly "+dep.ImportPath)
+			}
+		}
+		// Only packages that can drop declarations need signature
+		// requests. A request for a body includes its signature.
+		omit := len(typeOnly) != 0 || ownershipMayOmitDecls(p)
 		for name := range names {
-			if id, sig := strings.CutPrefix(name, "@"); sig && names[id] {
+			if id, sig := strings.CutPrefix(name, "@"); sig && (!omit || names[id]) {
 				delete(names, name)
 			}
 		}
 		fields := append([]string{"ownershiproots"}, slices.Sorted(maps.Keys(names))...)
-		p.Internal.OwnershipRoots = strings.Join(fields, " ") + "\n"
+		lines := append([]string{strings.Join(fields, " ")}, typeOnly...)
+		p.Internal.OwnershipRoots = strings.Join(lines, "\n") + "\n"
 	}
 }
 
 // ownershipPackageUses adds selectors from the current roots and
 // returns the exported declarations that could become live later.
 // Keep syntax for at most one package and discard it before returning.
-func ownershipPackageUses(p *Package, explicit bool, checked map[*Package]bool, roots map[string]bool, uses map[*Package]map[string]bool, templates templateGraph) ([]string, bool) {
+func ownershipPackageUses(p *Package, explicit bool, checked map[*Package]bool, roots map[string]bool, uses map[*Package]map[string]bool, templates templateGraph, edges *ownershipImports) ([]string, bool) {
 	if len(p.CgoFiles)+len(p.SwigFiles)+len(p.SwigCXXFiles) != 0 {
 		return nil, false
 	}
@@ -229,8 +244,11 @@ func ownershipPackageUses(p *Package, explicit bool, checked map[*Package]bool, 
 		if err != nil {
 			return nil, false
 		}
+		if checked[p] && !edges.init {
+			edges.init = ownershipHasInit(f)
+		}
 		if !prune && len(files) == 0 {
-			ownershipUses(p, f, deps, uses, methods, templates, nil)
+			ownershipUses(p, f, deps, uses, methods, templates, nil, nil)
 			continue
 		}
 		files = append(files, f)
@@ -254,10 +272,16 @@ func ownershipPackageUses(p *Package, explicit bool, checked map[*Package]bool, 
 			maps.Copy(roots, linked)
 		}
 		unused = unusedOwnershipBodies(files, directives, roots)
+		if len(unused) != 0 {
+			edges.dead = make(map[*Package]bool)
+			for _, dep := range deps {
+				edges.dead[dep] = true
+			}
+		}
 	}
 	var pending []string
 	for _, f := range files {
-		ownershipUses(p, f, deps, uses, methods, templates, unused)
+		ownershipUses(p, f, deps, uses, methods, templates, unused, edges.dead)
 		if len(unused) == 0 {
 			continue
 		}
@@ -316,21 +340,14 @@ func ownershipMethodUses(file string, src []byte, deps map[string]*Package, meth
 // A reference to an exported function is a selector on a file-local import
 // name or an identifier supplied by a dot import. Overestimate shadowed
 // references. Only the compiler can decide which bodies may be omitted.
-func ownershipUses(p *Package, f *ast.File, deps map[string]*Package, uses map[*Package]map[string]bool, methods map[string]bool, templates templateGraph, unused map[*ast.BlockStmt]bool) {
+func ownershipUses(p *Package, f *ast.File, deps map[string]*Package, uses map[*Package]map[string]bool, methods map[string]bool, templates templateGraph, unused map[*ast.BlockStmt]bool, dead map[*Package]bool) {
 	names := make(map[string]*Package)
 	var dots []*Package
-	var signatures map[*Package]bool
 	for _, spec := range f.Imports {
 		path, _ := strconv.Unquote(spec.Path.Value)
 		dep := deps[path]
 		if dep == nil {
 			continue
-		}
-		if len(unused) != 0 && ownershipMayOmitDecls(dep) {
-			if signatures == nil {
-				signatures = make(map[*Package]bool)
-			}
-			signatures[dep] = true
 		}
 		name := dep.Name
 		if spec.Name != nil {
@@ -338,7 +355,9 @@ func ownershipUses(p *Package, f *ast.File, deps map[string]*Package, uses map[*
 		}
 		switch name {
 		case "_":
+			delete(dead, dep)
 		case ".":
+			delete(dead, dep)
 			dots = append(dots, dep)
 		default:
 			names[name] = dep
@@ -367,12 +386,12 @@ func ownershipUses(p *Package, f *ast.File, deps map[string]*Package, uses map[*
 	})
 
 	// Only the compiler can prune declarations. Collect references
-	// from dead bodies separately, without requesting method bodies or
-	// adding roots to dependencies that keep all signatures.
+	// from dead bodies separately until the final import graph is known.
 	request := func(dep *Package, name string, live bool) {
 		if live {
+			delete(dead, dep)
 			uses[dep][name] = true
-		} else if signatures[dep] {
+		} else {
 			// @ requests the declaration for type checking only. A live
 			// reference from any importer still requests the implementation.
 			uses[dep]["@"+name] = true
@@ -401,7 +420,7 @@ func ownershipUses(p *Package, f *ast.File, deps map[string]*Package, uses map[*
 	}
 	ast.Inspect(f, func(n ast.Node) bool {
 		if body, ok := n.(*ast.BlockStmt); ok && unused[body] {
-			if len(signatures) != 0 {
+			if len(names)+len(dots) != 0 {
 				for node := range ast.Preorder(body) {
 					record(node, false)
 				}

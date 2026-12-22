@@ -42,6 +42,15 @@ func (pw *pkgWriter) selectOwnershipDecls(noders []*noder, roots map[string]bool
 			}
 		}
 	}
+	// The driver predicts which imports occur only in dead bodies.
+	// Recheck both parts here. An imported init task also represents
+	// initializers of its transitive dependencies (see pkginit.MakeTask).
+	typeOnly := base.Flag.Cfg.OwnershipTypeOnly
+	for _, imp := range typecheck.Target.Imports {
+		if typeOnly[imp.Path] {
+			remove[imp.Path] = true
+		}
+	}
 	if len(remove) == 0 {
 		return nil
 	}
@@ -95,7 +104,7 @@ func (pw *pkgWriter) selectOwnershipDecls(noders []*noder, roots map[string]bool
 			switch d := decl.(type) {
 			case *syntax.ImportDecl:
 				if id := d.LocalPkgName; id != nil && (id.Value == "_" || id.Value == ".") {
-					path, _ := strconv.Unquote(d.Path.Value)
+					path := ownershipImportPath(d)
 					// A blank unsafe import in the standard library
 					// may exist only to declare external functions.
 					// Check all their references below, including
@@ -153,6 +162,17 @@ func (pw *pkgWriter) selectOwnershipDecls(noders []*noder, roots map[string]bool
 			break
 		}
 	}
+	for _, imp := range typecheck.Target.Imports {
+		if !typeOnly[imp.Path] {
+			continue
+		}
+		if !remove[imp.Path] {
+			base.Errorf("ownership: type-only import %q is required by a retained declaration", imp.Path)
+		} else if imp.Lookup(".inittask").Def != nil {
+			base.Errorf("ownership: type-only import %q requires initialization", imp.Path)
+			delete(remove, imp.Path)
+		}
+	}
 	if len(remove) == 0 {
 		return nil
 	}
@@ -175,7 +195,7 @@ func (pw *pkgWriter) selectOwnershipDecls(noders []*noder, roots map[string]bool
 		p.file.DeclList = slices.DeleteFunc(p.file.DeclList, func(decl syntax.Decl) bool {
 			switch d := decl.(type) {
 			case *syntax.ImportDecl:
-				path, _ := strconv.Unquote(d.Path.Value)
+				path := ownershipImportPath(d)
 				return remove[path]
 			case *syntax.FuncDecl:
 				return d.Recv == nil && omitted[d.Name.Value]
@@ -185,10 +205,19 @@ func (pw *pkgWriter) selectOwnershipDecls(noders []*noder, roots map[string]bool
 	}
 	// unsafe has no initializer. runtime and internal/race are already
 	// dependencies of the bootstrap runtime. They must supply neither
-	// data nor calls to the checked package. Preserve all other imports,
-	// including those used only in omitted declarations, for their init.
+	// data nor calls to the checked package. All other removed imports
+	// have no init task and no use in a retained declaration.
 	pw.curpkg.SetImports(slices.DeleteFunc(pw.curpkg.Imports(), func(p *types2.Package) bool { return remove[p.Path()] }))
 	typecheck.Target.Imports = slices.DeleteFunc(typecheck.Target.Imports, func(p *types.Pkg) bool { return remove[p.Path] })
 	base.Ctxt.Imports = slices.DeleteFunc(base.Ctxt.Imports, func(p goobj.ImportedPkg) bool { return remove[p.Pkg] })
 	return omitted
+}
+
+// The import configuration and export data use canonical package paths.
+func ownershipImportPath(d *syntax.ImportDecl) string {
+	path, _ := strconv.Unquote(d.Path.Value)
+	if mapped, ok := base.Flag.Cfg.ImportMap[path]; ok {
+		return mapped
+	}
+	return path
 }

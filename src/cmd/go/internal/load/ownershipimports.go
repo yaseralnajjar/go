@@ -1,0 +1,76 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package load
+
+import (
+	"go/ast"
+	"go/token"
+	"maps"
+	"slices"
+)
+
+// Recompute the edge classification whenever a new root makes a body live.
+type ownershipImports struct {
+	dead map[*Package]bool // named imports seen only in unused bodies
+	init bool              // a possible initialization effect
+}
+
+// Prefer keeping the checked dependency to guessing about init order or
+// static evaluation. The compiler independently checks the actual init task.
+func ownershipHasInit(f *ast.File) bool {
+	for _, decl := range f.Decls {
+		switch d := decl.(type) {
+		case *ast.FuncDecl:
+			if d.Recv == nil && d.Name.Name == "init" {
+				return true
+			}
+		case *ast.GenDecl:
+			if d.Tok == token.VAR {
+				for _, spec := range d.Specs {
+					if len(spec.(*ast.ValueSpec).Values) != 0 {
+						return true
+					}
+				}
+			}
+		}
+	}
+	return false
+}
+
+// ownershipTypeOnly separates the packages needed to type-check source from
+// those required by executable code. Keep a single checked archive whenever
+// any live importer needs it. Do this after template dispatch converges.
+func ownershipTypeOnly(all []*Package, checked, explicit map[*Package]bool, imports map[*Package]*ownershipImports) {
+	// PackageList visits dependencies first. Unknown or implicit dependencies
+	// may have effects even when none of their names are used.
+	for _, p := range all {
+		e := imports[p]
+		if !checked[p] || p.Internal.InheritFlags || len(p.GoFiles) == 0 || p.Error != nil {
+			e.init = true
+		}
+		for _, dep := range p.Internal.Imports {
+			if dep.ImportPath != "unsafe" && imports[dep].init {
+				e.init = true
+			}
+		}
+	}
+	// Visit importers first. A package reachable only through a deleted
+	// edge still needs its dependencies to type-check the original source.
+	live := maps.Clone(explicit)
+	for _, p := range slices.Backward(all) {
+		if !checked[p] {
+			continue
+		}
+		if !live[p] {
+			delete(checked, p)
+			continue
+		}
+		for _, dep := range p.Internal.Imports {
+			if !imports[p].dead[dep] || imports[dep].init {
+				live[dep] = true
+			}
+		}
+	}
+}
