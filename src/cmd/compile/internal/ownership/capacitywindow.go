@@ -82,7 +82,8 @@ func (w *capacityWindows) borrow(checked capacityProofs, p *ir.Name, v *ir.Slice
 			return false
 		}
 		if use.X == p {
-			return advanceStep(use, p) != 0 || clampCapacity(use, p)
+			_, ok := cursorUpdate(use, p)
+			return ok
 		}
 		x, ok := use.X.(*ir.Name)
 		if !ok || x.Class != ir.PAUTO || x.Curfn != p.Curfn || x.Addrtaken() || x.IsClosureVar() || w.copies[x] != nil {

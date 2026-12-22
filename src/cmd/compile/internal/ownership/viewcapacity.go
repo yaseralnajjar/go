@@ -54,6 +54,11 @@ func (windows lengthWindows) visibleOnly(fn *ir.Func, checked capacityProofs, pk
 	return true
 }
 
+func (windows lengthWindows) withinLengthUpdate(as *ir.AssignStmt, x *ir.Name) bool {
+	s, ok := as.Y.(*ir.SliceExpr)
+	return ok && s.X == x && windows[s] == x && s.Bounded()
+}
+
 // Account for every use of a slice, including intermediate aliases.
 // A bound justified only by capacity cannot authorize a projection.
 func (windows lengthWindows) permits(pkg *ir.Package, fn *ir.Func, checked capacityProofs, parent, v ir.Node) bool {
@@ -62,7 +67,7 @@ func (windows lengthWindows) permits(pkg *ir.Package, fn *ir.Func, checked capac
 		return true
 	case *ir.AssignStmt:
 		x, ok := n.X.(*ir.Name)
-		return ok && (ir.IsBlank(x) || x.Curfn == fn && x.Class == ir.PAUTO)
+		return ok && (ir.IsBlank(x) || x.Curfn == fn && (x.Class == ir.PAUTO || x.Class == ir.PPARAM && windows.withinLengthUpdate(n, x)))
 	case *ir.AssignListStmt:
 		return n.Op() == ir.OAS2FUNC || viewTuple(n) != nil
 	case *ir.UnaryExpr:

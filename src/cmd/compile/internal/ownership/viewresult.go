@@ -253,10 +253,29 @@ func (o viewOrigins) parameter(fn *ir.Func) (int, *ir.Name) {
 // The post-escape audit also requires the resulting bounds certificate.
 func viewCursorStep(n ir.Node, x *ir.Name) *ir.SliceExpr {
 	as, ok := n.(*ir.AssignStmt)
-	if !ok || !view(x.Type()) || !clampCapacity(as, x) && advanceStep(as, x) == 0 {
+	if !ok || !view(x.Type()) {
+		return nil
+	}
+	if _, valid := cursorUpdate(as, x); !valid {
 		return nil
 	}
 	return as.Y.(*ir.SliceExpr)
+}
+
+// A cursor keeps its initial storage even though no particular offset
+// survives. Reject every other write, including a tuple or range target.
+// After escape analysis the cursor audit also checks the exact steps.
+func preservesStorage(x *ir.Name, lowered bool) bool {
+	if !cursorHeader(x) || x.Curfn == nil {
+		return false
+	}
+	return !anyWithHidden(x.Curfn, func(n ir.Node) bool {
+		if n == x.Defn && x.Class == ir.PAUTO || !writesIndex(n, x, nil) {
+			return false
+		}
+		step := viewCursorStep(n, x)
+		return step == nil || lowered && !step.Bounded()
+	})
 }
 
 // Infer one source parameter across all non-nil results, including
@@ -271,7 +290,7 @@ func recordDynamicView(pkg *ir.Package, fn *ir.Func) {
 	seen := false
 	v := ir.OwnershipView{Dynamic: true, BoundedTrim: sig.NumResults() == 1}
 	for _, stmt := range fn.Body {
-		if ir.Any(stmt, func(n ir.Node) bool {
+		if anyWithHidden(stmt, func(n ir.Node) bool {
 			switch n := n.(type) {
 			case *ir.ReturnStmt:
 				x, ok := viewResults(fn, n, nil)
@@ -303,9 +322,7 @@ func recordDynamicView(pkg *ir.Package, fn *ir.Func) {
 		return
 	}
 	if ir.Reassigned(source) {
-		if ir.Any(fn, func(n ir.Node) bool {
-			return writesIndex(n, source, nil) && viewCursorStep(n, source) == nil
-		}) {
+		if !preservesStorage(source, false) {
 			return
 		}
 		// A loop may consume the entire input. Even a direct return
@@ -327,11 +344,12 @@ func viewTrim(v ir.Node, source *ir.Name) (int64, bool) {
 	// viewResults has established a single, stable path. Sum the
 	// losses along that path. A tuple has no per-result length proof.
 	var total int64
+	writes := indexOracle(source.Curfn)
 	for v != source {
 		switch n := v.(type) {
 		case *ir.Name:
 			def, ok := n.Defn.(*ir.AssignStmt)
-			if !ok {
+			if !ok || writes().Reassigned(n) {
 				return 0, false
 			}
 			v = def.Y
@@ -400,6 +418,66 @@ func viewParameter(fn *ir.Func) *ir.Name {
 	return x
 }
 
+func returnsBorrowedViews(fn *ir.Func) bool {
+	fact := typecheck.Target.OwnershipSummaries[fn]
+	return fact.Result == viewResult && fact.View.Dynamic
+}
+
+// Only the header itself can be read after the frame releases its
+// owners. validViewReturns independently follows every definition
+// to the inferred input, including any computed return operands.
+func borrowedResultHeader(fn *ir.Func, v ir.Node) bool {
+	if !v.Type().IsSlice() || len(v.Init()) != 0 || !returnsBorrowedViews(fn) {
+		return false
+	}
+	if ir.IsNil(v) {
+		return true
+	}
+	x, ok := v.(*ir.Name)
+	return ok && x.Curfn == fn && !x.Addrtaken() && !x.IsClosureVar() && returnedView(x)
+}
+
+// Give computed views a lexical definition before checking loans.
+// Stage calls in Go evaluation order, leaving ordinary scalar reads
+// together in the parallel assignment before cleanup. A forwarded
+// call already has a single evaluation point for all its results.
+func bindReturnViews(fn *ir.Func) {
+	rewriteStatements(fn, func(stmt ir.Node) ir.Nodes {
+		ret, ok := stmt.(*ir.ReturnStmt)
+		if !ok || len(ret.Init()) != 0 {
+			return nil
+		}
+		if call, _ := forwardTuple(fn, ret); call != nil {
+			as := ir.NewAssignListStmt(ret.Pos(), ir.OAS2, nil, ret.Results)
+			as.Def = true
+			for _, r := range fn.Type().Results() {
+				as.Lhs.Append(declareOwnerSlot(fn, as, r.Type))
+			}
+			ret.Results = slices.Clone(as.Lhs)
+			return ir.Nodes{typecheck.Stmt(as), ret}
+		}
+		var order operandOrder
+		last := 0
+		for i, v := range ret.Results {
+			if !v.Type().IsSlice() {
+				if !order.collect(&ret.Results[i]) {
+					break
+				}
+				continue
+			}
+			if ir.IsNil(v) || v.Op() == ir.ONAME {
+				continue
+			}
+			order.early = append(order.early, &ret.Results[i])
+			last = len(order.early)
+		}
+		if last == 0 {
+			return nil
+		}
+		return append(stageSlots(fn, order.early[:last], nil), ret)
+	})
+}
+
 // A returned header can extend a loan only into storage borrowed
 // from this caller. Check the immediate use independently of liveness.
 func returnedView(n ir.Node) bool {
@@ -411,9 +489,7 @@ func returnedView(n ir.Node) bool {
 		return false
 	}
 	fn := x.Curfn
-	fact := typecheck.Target.OwnershipSummaries[fn]
-	return fact.Result == viewResult && fact.View.Dynamic &&
-		stableViewSource(fn, x) == viewParameter(fn)
+	return returnsBorrowedViews(fn) && stableViewSource(fn, x) == viewParameter(fn)
 }
 
 func (c *checker) returnView(ret *ir.ReturnStmt, v ir.Node) {
@@ -595,7 +671,7 @@ func validViewReturns(fn *ir.Func, v ir.OwnershipView) bool {
 	defs := make(viewDefinitions)
 	seen := false
 	for _, stmt := range fn.Body {
-		if ir.Any(stmt, func(n ir.Node) bool {
+		if anyWithHidden(stmt, func(n ir.Node) bool {
 			switch n := n.(type) {
 			case *ir.AssignStmt:
 				if n.Def {

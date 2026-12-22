@@ -77,6 +77,9 @@ func validCursorStep(x *ir.Name, as *ir.AssignStmt, old *ir.SliceExpr) bool {
 	if clampCapacity(as, x) {
 		return clipsToLength(old, x)
 	}
+	if keep := cursorPrefix(as, x); keep >= 0 {
+		return slicePrefix(old) && bound(old.High, -1) == keep
+	}
 	if suffixWindow(v, x) && suffixWindow(old, x) {
 		return (v.High == nil) == (old.High == nil) && ir.SameSafeExpr(v.Low, old.Low)
 	}
@@ -101,7 +104,7 @@ func verifyCursors(fn *ir.Func, cursors map[*ir.Name]ir.OwnershipCursor) bool {
 		}
 	}
 	seen := make(map[*ir.AssignStmt]bool, want)
-	bad := ir.Any(fn, func(n ir.Node) bool {
+	bad := anyWithHidden(fn, func(n ir.Node) bool {
 		if cl, ok := n.(*ir.ClosureExpr); ok {
 			for _, v := range cl.Func.ClosureVars {
 				if _, ok := cursors[v.Canonical()]; ok {

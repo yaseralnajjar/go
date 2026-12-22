@@ -70,7 +70,11 @@ func (proof sliceLengths) minimum(f *forwardFlow, entry *flowPoint, s *ir.Name) 
 					}
 				} else if advances != nil {
 					if advances[p] == 0 && !clampCapacity(n, s) {
-						return nil
+						keep := cursorPrefix(n, s)
+						if keep < 0 || keep > length {
+							return nil
+						}
+						length = keep
 					}
 				} else if emptyPointerSlice(n, s) {
 					length = 0

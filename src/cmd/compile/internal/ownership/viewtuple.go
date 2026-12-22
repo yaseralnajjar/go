@@ -181,7 +181,7 @@ func (c *checker) bindViewTuple(as *ir.AssignListStmt, call *ir.CallExpr) bool {
 	if root == nil {
 		root = x
 	}
-	if root == nil || c.live[root] == 0 || !stableViewRoot(root, c.frame[root] != nil) {
+	if root == nil || c.live[root] == 0 || !stableViewRoot(root, c.frame[root] != nil, false) {
 		reject(as, "returned slice views require a stable source buffer")
 		return false
 	}
@@ -232,7 +232,7 @@ func stableViewSource(fn *ir.Func, x *ir.Name) *ir.Name {
 	return viewDefinitions(nil).source(fn, x)
 }
 
-// source follows immutable headers back to their storage.
+// source follows header copies and checked cursors back to storage.
 // Callers decide which roots may outlive the use. Each short declaration
 // must lead to an earlier binding, so a cycle has no valid source.
 func (defs viewDefinitions) source(fn *ir.Func, x *ir.Name) *ir.Name {
@@ -249,7 +249,7 @@ func (defs viewDefinitions) source(fn *ir.Func, x *ir.Name) *ir.Name {
 			writes = new(ir.ReassignOracle)
 			writes.Init(fn)
 		}
-		if x.Esc() == ir.EscHeap || writes.Reassigned(x) {
+		if x.Esc() == ir.EscHeap || writes.Reassigned(x) && !preservesStorage(x, defs != nil) {
 			return nil
 		}
 		x = parent
@@ -257,11 +257,11 @@ func (defs viewDefinitions) source(fn *ir.Func, x *ir.Name) *ir.Name {
 	return nil
 }
 
-func stableViewRoot(x *ir.Name, owned bool) bool {
+func stableViewRoot(x *ir.Name, owned, lowered bool) bool {
 	if owned {
 		return !x.Addrtaken() && !ir.Reassigned(x)
 	}
-	return borrowedSliceParam(x) || stackSliceDef(x) != nil
+	return borrowedStorage(x, lowered) || stackSliceDef(x) != nil
 }
 
 func (a *fixedAudit) validViewTuple(proof ir.OwnershipViewCall, call *ir.CallExpr, parent ir.Node) bool {
@@ -271,7 +271,7 @@ func (a *fixedAudit) validViewTuple(proof ir.OwnershipViewCall, call *ir.CallExp
 		return false
 	}
 	root := stableViewSource(proof.Caller, x)
-	if root == nil || !stableViewRoot(root, a.owners[root].def != nil && a.defined[root]) {
+	if root == nil || !stableViewRoot(root, a.owners[root].def != nil && a.defined[root], true) {
 		return false
 	}
 	inner := resultCallInit(as.Rhs[0])

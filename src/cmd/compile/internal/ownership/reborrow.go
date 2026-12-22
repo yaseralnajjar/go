@@ -317,7 +317,7 @@ func (ck *checker) inferReborrows() map[*ir.Name]loan {
 				c.place = viewInterval(c.place, as.Y)
 				// An advancing header can point anywhere in its original
 				// interval. Projections through any copy must reserve it all.
-				c.place.ranged = c.place.ranged || ck.resliced[x]
+				c.place = ck.savedInterval(c.place, x)
 			} else {
 				c.place = c.place.unknown()
 			}
@@ -510,6 +510,18 @@ func (c *checker) saveAcrossGrowth(def *ir.AssignStmt, x, root *ir.Name, repeate
 	return true
 }
 
+// Retain the storage identity when a header moves. A projection of a
+// parameter can predate or follow an advance, including on a backedge.
+// Comparing its saved offset to a later offset would be unsound. Local
+// cursors already have a fixed parent interval to reserve instead.
+func (c *checker) savedInterval(l loan, dst *ir.Name) loan {
+	if l.root != nil && l.root.Class == ir.PPARAM && c.resliced[l.root] {
+		l = l.unknown()
+	}
+	l.ranged = l.ranged || c.resliced[dst]
+	return l
+}
+
 // A slice grants access up to its capacity. Only a full slice
 // expression can narrow the upper bound. The forward checker will
 // independently compute the interval as it checks each operand.
@@ -635,7 +647,7 @@ func (w *nodeWalk) reborrowUse(q *ir.Name) bool {
 			// and comparisons the byte-view proof checks retention.
 			return ir.StringSnapshotSource(n) && frameViewUse(q, n)
 		case *ir.AssignStmt:
-			if n.X == q && advanceStep(n, q) != 0 {
+			if n.X == q && viewCursorStep(n, q) != nil {
 				return true
 			}
 			if n.Y == q && sliceStoreSource(n) != nil && sliceTransferOwner(q) != q {

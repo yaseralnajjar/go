@@ -759,3 +759,39 @@ func main(){if run(true)==41 && run(false)==42{println("pass")}}`)
 		checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), "1 -1 2 -2 write", 70000, 70000)
 	}
 }
+
+func TestViewStorageReleases(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+//go:noinline
+func scratch() []byte{return make([]byte,70001)}
+//go:noinline
+func input() []byte{return make([]byte,70003)}
+//go:noinline
+func scan(s []byte) ([]byte,[]byte,int){
+ tmp:=scratch()
+ tmp[0]=byte(len(s))
+ if len(s)<2{return s,nil,int(tmp[0])}
+ saved:=s
+ s=s[1:]
+ return saved[:1],s,int(tmp[0])
+}
+func main(){
+ data:=input()
+ a,b,n:=scan(data[:1])
+ c,d,k:=scan(data[:3])
+ if len(d)>0{d[0]=7}
+ if n==1 && k==3 && len(a)==1 && b==nil && len(c)==1 && data[1]==7{println("pass")}
+}`)
+	for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("build %v: %v\n%s", flags, err, out)
+		}
+		// The linker can supply a separate stack for the entry frame.
+		const want = "1 2 -2 3 -3 write -1"
+		events := ownershipMappingTrace(t, filepath.Join(dir, "app"), "pass\n", 70003, 70001, 70001)
+		if events != want && events != "A "+want+" -A" {
+			t.Fatalf("%v: mapping events %q, want %q with balanced stack", flags, events, want)
+		}
+	}
+}

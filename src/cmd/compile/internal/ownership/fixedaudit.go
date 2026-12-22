@@ -267,7 +267,7 @@ func checkFixedConsumers(pkg *ir.Package, optimize bool, report func(ir.Node, st
 		}
 		a.findViews(fn)
 		for v, b := range pkg.OwnershipLocalBorrows[fn] {
-			if v.Type().IsSlice() && b.View == nil && (a.views[v].owner != b.Root || a.localSlices[b.Root] == nil && !borrowedSliceParam(b.Root)) {
+			if v.Type().IsSlice() && b.View == nil && (a.views[v].owner != b.Root || a.localSlices[b.Root] == nil && !borrowedStorage(b.Root, true)) {
 				report(v, "frame audit: missing local slice source")
 			}
 		}
@@ -1320,7 +1320,7 @@ func (a *fixedAudit) flow(body ir.Nodes, live []*ir.Name, top bool) bool {
 				for i, v := range s.Results {
 					// A failure edge returns zero values and a failure
 					// bit. Literal scalars cannot read released storage.
-					if v.Op() == ir.OLITERAL && scalar(v.Type()) && len(v.Init()) == 0 {
+					if v.Op() == ir.OLITERAL && scalar(v.Type()) && len(v.Init()) == 0 || borrowedResultHeader(a.viewCaller, v) {
 						continue
 					}
 					p, ok := v.(*ir.Name)

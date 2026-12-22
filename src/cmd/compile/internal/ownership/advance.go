@@ -15,7 +15,7 @@ func currentLength(n ir.Node, x *ir.Name) bool {
 // length. The offset and length stay unchanged. The owner still holds
 // the entire allocation, including any unused suffix.
 func clampCapacity(as *ir.AssignStmt, x *ir.Name) bool {
-	if x.Class != ir.PPARAM || x.IsClosureVar() || x.Addrtaken() || as.X != x || as.Def || len(as.Init()) != 0 || !view(x.Type()) {
+	if !cursorHeader(x) || as.X != x || as.Def || len(as.Init()) != 0 {
 		return false
 	}
 	return clipsToLength(as.Y, x)
@@ -24,6 +24,23 @@ func clampCapacity(as *ir.AssignStmt, x *ir.Name) bool {
 func clipsToLength(v ir.Node, x *ir.Name) bool {
 	s, ok := v.(*ir.SliceExpr)
 	return ok && s.Op() == ir.OSLICE3 && s.X == x && s.Low == nil && len(s.Init()) == 0 && currentLength(s.High, x) && currentLength(s.Max, x)
+}
+
+// A local cursor must start from a different header. The actual loan
+// and its lifetime are checked separately. An owner is never a cursor.
+func cursorHeader(x *ir.Name) bool {
+	return view(x.Type()) && !x.IsClosureVar() && !x.Addrtaken() &&
+		(x.Class == ir.PPARAM || x.Class == ir.PAUTO && cursorSource(x) != nil)
+}
+
+// A prefix assignment sets a length, rather than consuming a fixed
+// number of elements. It needs an independent proof against the current
+// length on every path and cannot establish progress by itself.
+func cursorPrefix(as *ir.AssignStmt, x *ir.Name) int64 {
+	if !selfPrefix(as, x) || !cursorHeader(x) {
+		return -1
+	}
+	return bound(as.Y.(*ir.SliceExpr).High, -1)
 }
 
 // A string cursor may only discard a prefix of its current value.
@@ -106,7 +123,7 @@ func advanceStep(as *ir.AssignStmt, x *ir.Name) int64 {
 // the same length budget. Use the sum only for a plain slice of the
 // current header. No extension into spare capacity is permitted.
 func trimStep(s *ir.SliceExpr, x *ir.Name) int64 {
-	if x.Class != ir.PPARAM || s.Op() != ir.OSLICE || s.X != x || len(s.Init()) != 0 || s.High == nil ||
+	if s.Op() != ir.OSLICE || s.X != x || len(s.Init()) != 0 || s.High == nil ||
 		s.Max != nil || s.Low != nil && len(s.Low.Init()) != 0 {
 		return 0
 	}
@@ -117,9 +134,16 @@ func trimStep(s *ir.SliceExpr, x *ir.Name) int64 {
 	return front + back
 }
 
+// cursorUpdate recognizes writes that keep the same storage. A zero
+// decrement means a clamp or a prefix. Neither proves loop progress.
+func cursorUpdate(as *ir.AssignStmt, x *ir.Name) (int64, bool) {
+	step := advanceStep(as, x)
+	return step, step != 0 || clampCapacity(as, x) || cursorPrefix(as, x) >= 0
+}
+
 func (c *checker) advance(as *ir.AssignStmt, p *ir.Name) bool {
-	step := advanceStep(as, p)
-	if step == 0 || p.Curfn != c.fn {
+	step, ok := cursorUpdate(as, p)
+	if p.Curfn != c.fn || !ok {
 		return false
 	}
 	if p.Class == ir.PAUTO {
@@ -133,10 +157,35 @@ func (c *checker) advance(as *ir.AssignStmt, p *ir.Name) bool {
 	} else if !p.Type().IsString() && c.live[p] != -1 {
 		return false
 	}
-	// Offsets for stored loans refer to the original header. Do not
-	// compare them with offsets relative to an advanced base.
-	for _, l := range c.reborrows {
-		if l.root == p {
+	// Clipping capacity changes neither the origin nor the length.
+	// A pointer into the old window still has the same offset.
+	if !clampCapacity(as, p) && !c.canAdvance(p) {
+		return false
+	}
+	c.recordAdvance(as, step)
+	// A constant step preserves the remaining prefix for subsequent
+	// calls. Even a clipped window retains this much capacity. A
+	// variable step can consume the entire input.
+	var remaining int64
+	switch {
+	case step > 0:
+		remaining = max(0, c.extents[p].length-step)
+	case step == 0:
+		remaining = c.extents[p].length
+		if keep := cursorPrefix(as, p); keep >= 0 {
+			remaining = keep
+		}
+	}
+	c.setExtent(p, extent{remaining, remaining})
+	return true
+}
+
+func (c *checker) canAdvance(p *ir.Name) bool {
+	// A saved slice with an unknown interval reserves the entire
+	// allocation, including every position of the moving header.
+	// A pointer or a fixed interval still requires the original base.
+	for q, l := range c.reborrows {
+		if l.root == p && (!view(q.Type()) || l.hi >= 0) {
 			return false
 		}
 	}
@@ -150,20 +199,11 @@ func (c *checker) advance(as *ir.AssignStmt, p *ir.Name) bool {
 			return false
 		}
 	}
-	c.recordAdvance(as, step)
-	// A constant step preserves the remaining prefix for subsequent
-	// calls. Even a clipped window retains this much capacity. A
-	// variable step can consume the entire input.
-	var remaining int64
-	if step > 0 {
-		remaining = max(0, c.extents[p].length-step)
-	}
-	c.setExtent(p, extent{remaining, remaining})
 	return true
 }
 
-// A capacity clamp also changes the header. Record its zero length
-// loss so the audit can distinguish it from an unverified assignment.
+// Zero records a prefix or a clamp. Its length follows from the
+// actual assignment instead of a constant decrement.
 func (c *checker) recordAdvance(as *ir.AssignStmt, step int64) {
 	if c.advances == nil {
 		c.advances = make(map[*ir.AssignStmt]int64)
@@ -189,7 +229,10 @@ func (c *checker) verifyAdvances() bool {
 			continue
 		}
 		x, ok := as.X.(*ir.Name)
-		if !ok || seen[as] || advanceStep(as, x) != step || step == 0 && !clampCapacity(as, x) {
+		if !ok || seen[as] {
+			return false
+		}
+		if actual, valid := cursorUpdate(as, x); !valid || actual != step {
 			return false
 		}
 		if step == variableAdvance {
@@ -228,7 +271,11 @@ func (c *checker) verifyAdvances() bool {
 		}
 	}
 	for as := range seen {
-		as.Y.(*ir.SliceExpr).SetBounded(true)
+		window := as.Y.(*ir.SliceExpr)
+		window.SetBounded(true)
+		if c.lengthWindows != nil && window.Type().IsSlice() {
+			c.lengthWindows[window] = as.X.(*ir.Name)
+		}
 	}
 	return true
 }

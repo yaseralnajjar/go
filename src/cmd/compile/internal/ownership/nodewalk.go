@@ -33,3 +33,11 @@ func (w *nodeWalk) subscript(idx *ir.IndexExpr, context ir.Node) bool {
 	w.parent, w.grand, w.outer = parent, grand, outer
 	return stop
 }
+
+// anyWithHidden is like ir.Any for proofs that must account for
+// compiler-generated operands as well as source expressions.
+func anyWithHidden(n ir.Node, cond func(ir.Node) bool) bool {
+	var visit func(ir.Node) bool
+	visit = func(v ir.Node) bool { return cond(v) || ir.DoChildrenWithHidden(v, visit) }
+	return n != nil && visit(n)
+}

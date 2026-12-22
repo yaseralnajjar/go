@@ -84,6 +84,22 @@ func borrowedSliceParam(x *ir.Name) bool {
 	return x.Class == ir.PPARAM && view(x.Type()) && !x.Addrtaken() && !x.IsClosureVar() && !ir.Reassigned(x)
 }
 
+// Unlike an immutable header, an advancing input can lend its storage
+// but no fixed offset relative to the original start. After lowering
+// require the cursor whose complete write set the cursor audit checks.
+func borrowedStorage(x *ir.Name, lowered bool) bool {
+	if x.Class != ir.PPARAM || !cursorHeader(x) {
+		return false
+	}
+	if !ir.Reassigned(x) {
+		return true
+	}
+	if lowered {
+		return typecheck.Target.OwnershipCursors[x.Curfn][x].Source == x
+	}
+	return preservesStorage(x, false)
+}
+
 // A zero-declared slice has no defining expression. Its first append
 // can acquire storage. The frame must also prove the initial empty
 // record and follow each generation through the last use of the view.
@@ -208,7 +224,7 @@ func (a *fixedAudit) addView(dst, src *ir.Name) {
 		if a.defined == nil || !view(dst.Type()) {
 			return
 		}
-		if borrowedSliceParam(src) {
+		if borrowedStorage(src, true) {
 			a.defined[src] = true
 		} else {
 			def := stackSliceDef(src)

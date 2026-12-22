@@ -548,7 +548,8 @@ func (windows *capacityWindows) checkUses(checked capacityProofs, fn *ir.Func, p
 				if n == projection {
 					return false
 				}
-				return n.X != p || advanceStep(n, p) == 0 && !clampCapacity(n, p)
+				_, ok := cursorUpdate(n, p)
+				return !ok
 			case *ir.SliceExpr:
 				return n.X != p || !windows.borrow(checked, p, n, parent)
 			case *ir.CallExpr:

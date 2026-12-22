@@ -469,7 +469,7 @@ func CheckLocalBorrows(pkg *ir.Package) {
 				def := stackSliceDef(root)
 				if p.Curfn != fn || root.Curfn != fn || p.Defn != b.Def || b.Def.X != p ||
 					p.Esc() == ir.EscHeap || root.Esc() == ir.EscHeap || oracle.Reassigned(p) && pkg.OwnershipCursors[fn][p].Def != b.Def ||
-					!borrowedSliceParam(root) && !zeroSliceLocal(root) && (def == nil || def.Y.Esc() != ir.EscNone) {
+					!borrowedStorage(root, true) && !zeroSliceLocal(root) && (def == nil || def.Y.Esc() != ir.EscNone) {
 					reject(b.Def, "local slice view requires a stable source")
 				}
 				continue

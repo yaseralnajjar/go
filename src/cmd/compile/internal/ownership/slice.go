@@ -36,13 +36,6 @@ func growingSlices(fn *ir.Func) map[*ir.Name]*ir.Name {
 
 func (c *checker) sliceAssign(n *ir.AssignStmt, allowOwner bool) ir.Node {
 	p, ok := n.X.(*ir.Name)
-	if ok && p.Curfn == c.fn && c.live[p] == -1 && clampCapacity(n, p) {
-		c.recordAdvance(n, 0)
-		n.Y.(*ir.SliceExpr).SetBounded(true)
-		length := c.extents[p].length
-		c.setExtent(p, extent{length, length})
-		return n
-	}
 	if ok && (p.Class == ir.PPARAM || c.borrowRoots[p] != nil) && c.advance(n, p) {
 		return n
 	}
@@ -92,7 +85,7 @@ func (c *checker) sliceAssign(n *ir.AssignStmt, allowOwner bool) ir.Node {
 				e = c.viewExtent(slice)
 			}
 		}
-		l.ranged = l.ranged || c.resliced[p]
+		l = c.savedInterval(l, p)
 		if l != source || !l.root.Type().IsArray() && c.live[l.root] == 0 {
 			reject(n, "slice view requires a live backing owner")
 			return n

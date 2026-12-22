@@ -473,12 +473,18 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 		c.privateCaps = privateCaps
 		c.lengthWindows = windows
 		c.contractCalls = contracts
+		c.frame = frameBindings(fn, stable, resultSlices)
+		if c.frame != nil && returnsBorrowedViews(fn) {
+			ir.WithFunc(fn, func() {
+				bindReturnViews(fn)
+				bindViewWindows(fn)
+			})
+		}
 		c.indexFacts(fn)
 		c.late = late
 		c.protocol = protocol
 		c.ownerSlots = ownerSlots[fn]
 		c.resultSlices = resultSlices
-		c.frame = frameBindings(fn, stable, resultSlices)
 		c.moveLengths = c.inferMoveLengths()
 		for _, x := range fn.Dcl {
 			if x.Class == ir.PAUTO && x.Curfn == fn && bufferRecord(x.Type()) {
@@ -502,7 +508,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 			// can reconstruct independently after escape analysis.
 			for v, l := range c.reborrows {
 				frameLoan := view(l.root.Type()) && c.frame[l.root] != nil
-				localView := view(v.Type()) && (l.root.Type().IsArray() || borrowedSliceParam(l.root) || stackSliceDef(l.root) != nil)
+				localView := view(v.Type()) && (l.root.Type().IsArray() || borrowedStorage(l.root, false) || stackSliceDef(l.root) != nil)
 				_, grows := c.growing[l.root]
 				growingView := grows && view(v.Type()) && c.promoted[l.root] == localSlice && zeroSliceLocal(l.root)
 				if !frameLoan && !localView && !growingView {

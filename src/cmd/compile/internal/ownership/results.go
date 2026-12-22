@@ -306,21 +306,28 @@ func (c *checker) tupleReturn(ret *ir.ReturnStmt) ir.Node {
 	}
 	body := ir.TakeInit(ret)
 	if len(ret.Results) > 0 {
-		dst := make(ir.Nodes, len(ret.Results))
-		for i := range dst {
+		// A checked header refers only to caller storage. Stage all
+		// other results together before dropping the frame.
+		dst := make(ir.Nodes, 0, len(ret.Results))
+		src := make(ir.Nodes, 0, len(ret.Results))
+		for i, v := range ret.Results {
+			if len(c.defers) == 0 && borrowedResultHeader(c.fn, v) {
+				continue
+			}
 			result := c.fn.Type().Result(i)
 			if len(c.defers) != 0 {
-				dst[i] = result.Nname.(*ir.Name)
+				ret.Results[i] = result.Nname.(*ir.Name)
 			} else {
-				dst[i] = typecheck.TempAt(pos, c.fn, result.Type)
+				ret.Results[i] = typecheck.TempAt(pos, c.fn, result.Type)
 			}
+			dst.Append(ret.Results[i])
+			src.Append(v)
 		}
 		if len(dst) == 1 {
-			body.Append(typecheck.Stmt(ir.NewAssignStmt(pos, dst[0], ret.Results[0])))
-		} else {
-			body.Append(typecheck.Stmt(ir.NewAssignListStmt(pos, ir.OAS2, dst, ret.Results)))
+			body.Append(typecheck.Stmt(ir.NewAssignStmt(pos, dst[0], src[0])))
+		} else if len(dst) > 1 {
+			body.Append(typecheck.Stmt(ir.NewAssignListStmt(pos, ir.OAS2, dst, src)))
 		}
-		ret.Results = slices.Clone(dst)
 	}
 	if cancel {
 		ret.Results.Append(ir.NewBool(pos, false))
