@@ -6,6 +6,7 @@ package ownership
 
 import (
 	"bytes"
+	"encoding/binary"
 	"strings"
 	"testing"
 
@@ -590,18 +591,22 @@ func TestRecordAccessDirectory(t *testing.T) {
 	typ := types.NewNamed(ir.NewDeclNameAt(pos, ir.OTYPE, p.Lookup("R")))
 	typ.SetUnderlying(types.NewStruct([]*types.Field{types.NewField(pos, p.Lookup("err"), types.ErrorType)}))
 	types.CalcSize(typ)
-	method := func(name string) *types.Field {
+	method := func(name string, params ...*types.Field) *types.Field {
 		recv := types.NewField(pos, p.Lookup("r"), types.NewPtr(typ))
-		sig := types.NewSignature(recv, nil, []*types.Field{types.NewField(pos, nil, types.ErrorType)})
+		sig := types.NewSignature(recv, params, []*types.Field{types.NewField(pos, nil, types.ErrorType)})
 		fn := ir.NewFunc(pos, pos, p.Lookup("R."+name), sig)
 		m := types.NewField(pos, p.Lookup(name), sig)
 		m.Nname = fn.Nname
 		return m
 	}
-	methods := []*types.Field{method("Take"), method("Other")}
+	methods := []*types.Field{method("Take"), method("Other"), method("Replace",
+		types.NewField(pos, p.Lookup("n"), types.Types[types.TINT]),
+		types.NewField(pos, p.Lookup("e"), types.ErrorType))}
 	take, other := methods[0].Nname.(*ir.Name).Func, methods[1].Nname.(*ir.Name).Func
 	typecheck.Target = ir.NewPackage(true)
+	replace := methods[2].Nname.(*ir.Name).Func
 	markTemplate(typecheck.Target, take)
+	markTemplate(typecheck.Target, replace)
 	saveSummary(typecheck.Target, other, ir.OwnershipSummary{ErrorResult: true, ReadOnly: []byte{0}, ReceiverFields: []byte{1}})
 	var buf bytes.Buffer
 	WriteMethodSummaries(&buf, methods)
@@ -616,8 +621,24 @@ func TestRecordAccessDirectory(t *testing.T) {
 	if err := ReadMethodSummaries(strings.NewReader(data), methods); err != nil {
 		t.Fatal(err)
 	}
-	if !typecheck.Target.OwnershipTemplates[take] || typecheck.Target.OwnershipTemplates[other] || typecheck.Target.OwnershipSummaries[take].ErrorResult || !typecheck.Target.OwnershipSummaries[other].ErrorResult {
+	if !typecheck.Target.OwnershipTemplates[take] || !typecheck.Target.OwnershipTemplates[replace] || typecheck.Target.OwnershipTemplates[other] || typecheck.Target.OwnershipSummaries[take].ErrorResult || !typecheck.Target.OwnershipSummaries[other].ErrorResult {
 		t.Fatal("confused template and callable method")
+	}
+
+	// Even a well-formed callable entry cannot certify a method
+	// taking an error. Only the checked body may consume that input.
+	marker := string(binary.AppendUvarint(nil, recordAccessTemplate))
+	header, ok := strings.CutSuffix(data, marker+"\x03")
+	if !ok {
+		t.Fatal("missing record template marker")
+	}
+	for _, code := range []string{marker + "\x01", marker + "\x02", marker + "\x04", string([]byte{3, staticErrorResult, 0, 1})} {
+		typecheck.Target = ir.NewPackage(true)
+		forged := header + code
+		if err := ReadMethodSummaries(strings.NewReader(forged), methods); err == nil ||
+			len(typecheck.Target.OwnershipTemplates) != 0 || len(typecheck.Target.OwnershipSummaries) != 0 {
+			t.Fatalf("published invalid record input %x: %v", code, err)
+		}
 	}
 }
 

@@ -85,6 +85,7 @@ func lowerErrorResults(pkg *ir.Package, matches errorMatches, counts countProofs
 	})
 	for _, fn := range pkg.Funcs {
 		explicitErrorZeros(fn)
+		rewriteStatements(fn, func(stmt ir.Node) ir.Nodes { return splitErrorDecls(fn, stmt) })
 	}
 	changed := errorFunctions(pkg)
 	inferCountParams(pkg, changed)
@@ -249,7 +250,7 @@ func lowerErrorBindings(fn *ir.Func, changed map[*ir.Func]bool, output *ir.Name,
 	})
 	if len(locals) != 0 || changed[fn] || len(typecheck.Target.OwnershipSentinels) != 0 {
 		g := errorGuards{fn: fn, matches: matches, changed: changed, calls: calls, locals: locals}
-		g.proveReceivers()
+		g.proveUses()
 		for i, stmt := range fn.Body {
 			fn.Body[i] = g.edit(stmt)
 		}

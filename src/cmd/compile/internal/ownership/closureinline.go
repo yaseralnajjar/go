@@ -87,7 +87,7 @@ func inlineClosureCall(caller *ir.Func, call *ir.CallExpr, fn *ir.Func) ir.Node 
 	var init ir.Nodes
 	for _, stmt := range fn.Body[:len(fn.Body)-1] {
 		as, ok := stmt.(*ir.AssignOpStmt)
-		if !ok || len(as.Init()) != 0 || !receiveArithmetic(as.AsOp) || as.X.Op() != ir.ODEREF || !as.X.Type().IsInteger() {
+		if !ok || len(as.Init()) != 0 || !nonTrappingArithmetic(as.AsOp) || as.X.Op() != ir.ODEREF || !as.X.Type().IsInteger() {
 			return nil
 		}
 		dst, src := args.value(as.X), args.value(as.Y)
@@ -141,7 +141,7 @@ func (args closureOperands) value(n ir.Node) ir.Node {
 		length.X = args[p]
 		return length
 	case *ir.BinaryExpr:
-		if !receiveArithmetic(v.Op()) || v.RType != nil {
+		if !nonTrappingArithmetic(v.Op()) || v.RType != nil {
 			return nil
 		}
 		x, y := args.value(v.X), args.value(v.Y)

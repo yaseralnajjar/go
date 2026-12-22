@@ -390,3 +390,46 @@ func main(){
 }`)
 	checkProfiles(t, dir, "ok\n")
 }
+
+func TestCounterIntervals(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func bits() int {
+	n:=0
+	for i:=0;i<6;i+=2 {n|=1<<i}
+	for i:=int8(5);i>=0;i-=2 {n|=1<<i}
+	return n
+}
+func scan() int {
+	b:=[]int{1,2,3,4,5}
+	sum:=0
+	for i:=4;0<=i;i-=2 {sum+=b[i]}
+	return sum
+}
+func main(){println(bits(),scan())}`)
+	checkProfiles(t, dir, "63 9\n")
+}
+
+func TestCounterIntervalFault(t *testing.T) {
+	for _, tc := range []struct{ name, loop string }{
+		{"wrapped step", "for i:=int8(126);i<=127;i+=2 {r+=1<<i;if i<0{return 0}}"},
+		{"body write", "for i:=0;i<3;i++ {i=-1;r+=1<<i;return 0}"},
+		{"alias", "for i:=0;i<3;i++ {reset(&i);r+=1<<i;return 0}"},
+		{"past last", "for i:=3;i>=-1;i-- {r+=1<<i}"},
+		{"after loop", "i:=1;for ;i>=0;i-- {r+=1<<i};r+=1<<i"},
+		{"narrow product", "for i:=int8(7);i<10;i++ {r+=1<<(i*16)}"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+func reset(p *int){*p=-1}
+func run()(r int){
+	defer func(){if recover()!=nil{r=-1}}()
+	`+tc.loop+`
+	return 0
+}
+func main(){println(run())}`)
+			checkProfiles(t, dir, "-1\n")
+		})
+	}
+}

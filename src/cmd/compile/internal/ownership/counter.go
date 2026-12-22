@@ -59,18 +59,7 @@ func countedLoop(fn *ir.Func, loop *ir.ForStmt) bool {
 		if cmp == ir.OXXX {
 			return false
 		}
-		// The operand can change on every trip. Use the extreme of
-		// its range in the direction of travel, never its initial value.
-		var limit constant.Value
-		if ir.IsConst(operand, constant.Int) {
-			limit = operand.Val()
-		} else if hi := countLimit(operand); hi >= 0 {
-			if op == ir.OSUB {
-				limit = constant.MakeInt64(0)
-			} else {
-				limit = constant.MakeInt64(hi)
-			}
-		}
+		limit := counterLimit(operand, op)
 		return counterProgress(uint(i.Type().Size()*8), i.Type().IsSigned(), cmp, op, limit, step.Val())
 	}
 	// A simple header guard dominates every body path. Avoid building
@@ -159,6 +148,23 @@ func counterBound(test *ir.BinaryExpr, yes bool, i *ir.Name) (ir.Op, ir.Node) {
 	}
 }
 
+// The operand can change on every trip. Use the extreme of its range
+// in the direction of travel, never its initial value. A nil bound
+// leaves only the range of the counter type.
+func counterLimit(operand ir.Node, op ir.Op) constant.Value {
+	if ir.IsConst(operand, constant.Int) {
+		return operand.Val()
+	}
+	hi := countLimit(operand)
+	if hi < 0 {
+		return nil
+	}
+	if op == ir.OSUB {
+		return constant.MakeInt64(0)
+	}
+	return constant.MakeInt64(hi)
+}
+
 // Check the last possible step in mathematical integers, before
 // narrowing to the counter type. A strict comparison leaves one
 // extra unit of headroom even when the bound changes on every trip.
@@ -186,4 +192,53 @@ func counterProgress(width uint, signed bool, test, op ir.Op, limit, step consta
 		low = constant.UnaryOp(token.SUB, edge, 0)
 	}
 	return constant.Compare(constant.BinaryOp(limit, token.SUB, step), token.GEQ, low)
+}
+
+// counterInterval bounds a counter only inside its loop body. The
+// initializer establishes one end of the interval and the current
+// comparison establishes the other. No update may wrap across it.
+func counterInterval(fn *ir.Func, loop *ir.ForStmt) (*ir.Name, indexInterval) {
+	if len(loop.Init()) != 1 {
+		return nil, indexInterval{}
+	}
+	i, op, step := counterStep(fn, loop)
+	init, ok := loop.Init()[0].(*ir.AssignStmt)
+	if i == nil || !ok || !init.Def || init.X != i || i.Defn != init || !recordDecl(init, i) ||
+		init.Y == nil || len(init.Y.Init()) != 0 {
+		return nil, indexInterval{}
+	}
+	start := bound(init.Y, -1)
+	test, ok := loop.Cond.(*ir.BinaryExpr)
+	if !ok || start < 0 {
+		return nil, indexInterval{}
+	}
+	cmp, operand := counterBound(test, true, i)
+	if cmp == ir.OXXX {
+		return nil, indexInterval{}
+	}
+	limit := counterLimit(operand, op)
+	if limit == nil || !counterProgress(uint(i.Type().Size()*8), i.Type().IsSigned(), cmp, op, limit, step.Val()) {
+		return nil, indexInterval{}
+	}
+	end, ok := constant.Int64Val(limit)
+	if !ok || end < 0 || writesIndices(loop.Body, i, nil) || writesIndices(ir.Nodes{test}, i, nil) {
+		return nil, indexInterval{}
+	}
+	lo, hi := start, end
+	if op == ir.OSUB {
+		lo, hi = end, start
+	}
+	if cmp == ir.OLT {
+		hi--
+	}
+	if cmp == ir.OGT {
+		if lo >= hi {
+			return nil, indexInterval{}
+		}
+		lo++
+	}
+	if lo > hi {
+		return nil, indexInterval{}
+	}
+	return i, interval(uint64(lo), uint64(hi))
 }

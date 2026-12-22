@@ -164,3 +164,50 @@ func TestRejectImportedErrorResult(t *testing.T) {
 		{"copied address", "id,e:=leaf.Parse(\"\");_=id;f:=e;_=&f"},
 	})
 }
+
+// A source error and an escaping panic are independent outcomes. The
+// caller must observe all successful values, including a non-nil error,
+// and none of a failed tuple. Check both edges through a forwarder.
+func TestErrorUnwind(t *testing.T) {
+	const read = `
+func Read(n int)(int,error){
+	if n<0{panic("bad length")}
+	if n==0{return 0,io.EOF}
+	return n,nil
+}
+`
+	for _, tc := range []struct{ name, decl, call string }{
+		{"imported", "import \"example.org/check/leaf\"\n", "leaf.Read"},
+		{"forwarded", "import \"example.org/check/leaf\"\nfunc next(n int)(int,error){return leaf.Read(n)}\n", "next"},
+		{"generic", "func next[T ~int](n T)(T,error){if n<0{panic(1)};if n==0{return 0,io.EOF};return n,nil}\n", "next[int]"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "leaf/read.go", "package leaf\nimport \"io\"\n"+read)
+			write(t, dir, "main.go", `package main
+import "io"
+`+tc.decl+`
+func main(){
+	defer func(){if recover()!=nil{println("recovered")}}()
+	n,e:=`+tc.call+`(4)
+	if n!=4||e!=nil{return}
+	n,e=`+tc.call+`(0)
+	if n!=0||e!=io.EOF{return}
+	println("before")
+	n,e=`+tc.call+`(-1)
+	println("bad",n,e==nil)
+}`)
+			checkProfiles(t, dir, "before\nrecovered\n")
+		})
+	}
+	for _, body := range []string{
+		"n,e:=leaf.Read(-1);println(n,e==nil)",
+		"f:=leaf.Read;defer func(){recover()}();n,e:=f(-1);println(n,e==nil)",
+		"if false{defer func(){recover()}()};n,e:=leaf.Read(-1);println(n,e==nil)",
+	} {
+		dir := setup(t)
+		write(t, dir, "leaf/read.go", "package leaf\nimport \"io\"\n"+read)
+		write(t, dir, "main.go", "package main\nimport \"example.org/check/leaf\"\nfunc main(){"+body+"}")
+		rejectProfiles(t, dir)
+	}
+}

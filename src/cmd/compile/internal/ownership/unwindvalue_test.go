@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"cmd/compile/internal/ir"
+	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/types"
 	"cmd/internal/src"
 )
@@ -127,4 +128,56 @@ func FuzzResultGuard(f *testing.F) {
 			t.Fatalf("accepted=%v, want %v for %d slots, test %d, change %d at %d,%d", got, want, n, cond, mutation%9, a, b)
 		}
 	})
+}
+
+// Two strings and a bool have the right representation but do not
+// establish the checked error contract. Require the producer's effects
+// and an immediate exit that cannot read any staged slot.
+func TestErrorGuardAudit(t *testing.T) {
+	initReleaseTestTypes()
+	old := typecheck.Target
+	typecheck.Target = ir.NewPackage(true)
+	defer func() { typecheck.Target = old }()
+	pos := src.NoXPos
+	pkg := types.NewPkg("guard.error", "guard")
+	var results []*types.Field
+	var slots ir.Nodes
+	for i, kind := range []types.Kind{types.TBOOL, types.TSTRING, types.TSTRING, types.TBOOL} {
+		typ := types.Types[kind]
+		results = append(results, types.NewField(pos, nil, typ))
+		x := ir.NewNameAt(pos, pkg.LookupNum("slot", i), typ)
+		x.SetAutoTemp(true)
+		x.Class = ir.PAUTO
+		slots.Append(x)
+	}
+	sig := types.NewSignature(nil, nil, results)
+	fn := ir.NewFunc(pos, pos, pkg.Lookup("Read"), sig)
+	call := ir.NewCallExpr(pos, ir.OCALLFUNC, fn.Nname, nil)
+	call.SetType(sig.ResultsTuple())
+	assign := ir.NewAssignListStmt(pos, ir.OAS2FUNC, slots, ir.Nodes{call})
+	exit := ir.NewReturnStmt(pos, nil)
+	guard := ir.NewIfStmt(pos, slots[3], ir.Nodes{exit}, nil)
+	block := ir.NewBlockStmt(pos, ir.Nodes{assign, guard})
+	signals := unwindPlan{fn: call}
+	accept := func(want bool) {
+		t.Helper()
+		if got := signals.checkedValue(block) == assign; got != want {
+			t.Fatalf("error guard accepted = %t, want %t", got, want)
+		}
+	}
+	accept(false)
+	saveSummary(typecheck.Target, fn, ir.OwnershipSummary{ErrorResult: true})
+	accept(false)
+	saveSummary(typecheck.Target, fn, ir.OwnershipSummary{ErrorResult: true, Unwinds: true})
+	accept(true)
+	guard.Cond = slots[0]
+	accept(false)
+	guard.Cond = slots[3]
+	for _, slot := range slots {
+		guard.Body = ir.Nodes{ir.NewAssignStmt(pos, ir.BlankNode, slot), exit}
+		accept(false)
+	}
+	guard.Body = ir.Nodes{exit}
+	assign.Lhs[1] = slots[2]
+	accept(false)
 }

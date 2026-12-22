@@ -14,6 +14,16 @@ import (
 	"slices"
 )
 
+// Only these binary arithmetic operations are total for every
+// pair of integers. A divisor or a shift count needs a separate proof.
+func nonTrappingArithmetic(op ir.Op) bool {
+	switch op {
+	case ir.OADD, ir.OSUB, ir.OMUL, ir.OAND, ir.OANDNOT, ir.OOR, ir.OXOR:
+		return true
+	}
+	return false
+}
+
 func arithmetic(op ir.Op) bool {
 	switch op {
 	case ir.OADD, ir.OSUB, ir.OMUL, ir.ODIV, ir.OMOD, ir.OLSH, ir.ORSH, ir.OAND, ir.OOR, ir.OXOR, ir.OANDNOT:
@@ -520,10 +530,18 @@ func (c *checker) checkedCall(n *ir.CallExpr, deferred bool) (result loan) {
 	}
 	if summary.ErrorResult {
 		valid := loweredErrorCall(fn.Type())
+		tuple := n.Type() == n.Fun.Type().ResultsTuple()
 		if summary.Unwinds {
-			valid = sliceSignal(fn) && failureBit(fn.Type())
+			if staticErrorSignal(fn, summary) {
+				// The value guard appends its failure slot only after
+				// checking all arguments and result temporaries.
+				valid = failureBit(fn.Type())
+				tuple = pendingSignalTuple(n, fn.Type())
+			} else {
+				valid = sliceSignal(fn) && failureBit(fn.Type())
+			}
 		}
-		if !valid || n.Type() != n.Fun.Type().ResultsTuple() || !slices.Equal(n.Fun.Type().Results(), fn.Type().Results()) {
+		if !valid || !tuple || !slices.Equal(n.Fun.Type().Results(), fn.Type().Results()) {
 			reject(n, "missing error result conversion for "+fn.Sym().Name)
 			return
 		}

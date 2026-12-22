@@ -8,6 +8,7 @@ import (
 	"slices"
 
 	"cmd/compile/internal/ir"
+	"cmd/compile/internal/staticinit"
 	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/types"
 )
@@ -17,11 +18,16 @@ import (
 // so a method sees exactly the same bindings as its caller.
 func recordAccessMethod(fn *ir.Func) bool {
 	t := fn.Type()
-	if t.Recv() == nil || !recordReceiver(t.Recv().Type) || t.NumParams() != 0 || !supportedMethod(fn) ||
+	if t.Recv() == nil || !recordReceiver(t.Recv().Type) || t.HasShape() || t.IsVariadic() || fn.Wrapper() || fn.ABIWrapper() ||
 		fn.Sym().Linkname != "" || fn.Pragma&^ir.Noinline != 0 || ir.IsIntrinsicSym(fn.Sym()) {
 		return false
 	}
-	if t.NumResults() != 0 && !errorSignature(t) {
+	for _, p := range t.Params() {
+		if !scalar(p.Type) && p.Type != types.ErrorType {
+			return false
+		}
+	}
+	if !scalarResults(t) && !errorSignature(t) {
 		return false
 	}
 	for _, r := range t.Results() {
@@ -37,7 +43,7 @@ func recordAccessMethod(fn *ir.Func) bool {
 // error fields. Package errors still need the ordinary sentinel proof.
 // A local declaration takes a snapshot before subsequent field writes.
 func recordAccessBody(fn *ir.Func) bool {
-	if !concreteDeclaration(fn) || len(fn.Type().RecvParams()) != 1 {
+	if !concreteDeclaration(fn) || len(fn.Type().RecvParams()) == 0 {
 		return false
 	}
 	recv := fn.Type().RecvParams()[0]
@@ -59,6 +65,14 @@ func recordAccessBody(fn *ir.Func) bool {
 		return scalar(s.Type())
 	}
 	var locals ir.NameSet
+	for _, p := range fn.Type().RecvParams()[1:] {
+		x, ok := p.Nname.(*ir.Name)
+		if !ok || x.Class != ir.PPARAM || x.Curfn != fn || x.Addrtaken() || x.IsClosureVar() ||
+			x.Type() != p.Type || !scalar(p.Type) && p.Type != types.ErrorType {
+			return false
+		}
+		locals.Add(x)
+	}
 	value := func(n ir.Node, t *types.Type) bool {
 		if n == nil || len(n.Init()) != 0 || !types.Identical(n.Type(), t) || !scalar(t) && t != types.ErrorType {
 			return false
@@ -70,6 +84,11 @@ func recordAccessBody(fn *ir.Func) bool {
 	}
 	for i, stmt := range fn.Body {
 		switch n := stmt.(type) {
+		case *ir.AssignOpStmt:
+			if len(n.Init()) != 0 || !nonTrappingArithmetic(n.AsOp) ||
+				!n.X.Type().IsInteger() || !field(n.X) || !value(n.Y, n.X.Type()) {
+				return false
+			}
 		case *ir.AssignStmt:
 			if !value(n.Y, n.X.Type()) {
 				return false
@@ -129,7 +148,7 @@ func recordAccessCall(fn *ir.Func, stmt ir.Node) *ir.CallExpr {
 		}
 		values = ir.Nodes{n.Y}
 	case *ir.AssignListStmt:
-		if !freshDecls(fn, n) {
+		if !freshBindings(fn, n) {
 			return nil
 		}
 		values = n.Rhs
@@ -228,7 +247,7 @@ func lowerRecordAccesses(pkg *ir.Package) {
 }
 
 func expandRecordAccess(fn, target *ir.Func, stmt ir.Node, call *ir.CallExpr, addressed *ir.NameSet) ir.Nodes {
-	if len(call.Init()) != 0 || len(call.Args) != 1 || call.GoDefer || call.IsDDD || call.DeferAt != nil || call.RType != nil || len(call.KeepAlive) != 0 {
+	if len(call.Init()) != 0 || len(call.Args) != len(target.Type().RecvParams()) || call.GoDefer || call.IsDDD || call.DeferAt != nil || call.RType != nil || len(call.KeepAlive) != 0 {
 		return nil
 	}
 	recv := target.Type().RecvParams()[0].Type
@@ -253,7 +272,11 @@ func expandRecordAccess(fn, target *ir.Func, stmt ir.Node, call *ir.CallExpr, ad
 	}
 	pos := call.Pos()
 	fields := recv.Elem().Fields()
+	var body ir.Nodes
 	locals := make(map[*ir.Name]*ir.Name)
+	if !bindRecordInputs(fn, target, call, locals, &body) {
+		return nil
+	}
 	project := func(n ir.Node) ir.Node {
 		if s, ok := n.(*ir.SelectorExpr); ok {
 			return typecheck.DotField(pos, x, slices.Index(fields, s.Selection))
@@ -263,7 +286,6 @@ func expandRecordAccess(fn, target *ir.Func, stmt ir.Node, call *ir.CallExpr, ad
 		}
 		return n
 	}
-	var body ir.Nodes
 	snapshot := func(src ir.Node) *ir.Name {
 		as := ir.NewAssignStmt(pos, nil, project(src))
 		slot := bindOwnerSlot(fn, as, src.Type())
@@ -272,6 +294,8 @@ func expandRecordAccess(fn, target *ir.Func, stmt ir.Node, call *ir.CallExpr, ad
 	}
 	for _, op := range target.Body {
 		switch n := op.(type) {
+		case *ir.AssignOpStmt:
+			body.Append(typecheck.Stmt(ir.NewAssignOpStmt(pos, n.AsOp, project(n.X), project(n.Y))))
 		case *ir.AssignStmt:
 			if n.Def {
 				locals[n.X.(*ir.Name)] = snapshot(n.Y)
@@ -332,19 +356,92 @@ func checkRecordAddresses(fn *ir.Func, candidates ir.NameSet) {
 	}
 	var check func(ir.Node) bool
 	check = func(n ir.Node) bool {
-		if n.Op() == ir.OCLOSURE {
-			return true
+		// A capture can retain the address in a different body.
+		// An unrelated closure need not disqualify the whole frame.
+		if lit, ok := n.(*ir.ClosureExpr); ok {
+			for _, v := range lit.Func.ClosureVars {
+				delete(candidates, v.Canonical())
+			}
 		}
 		if a, ok := n.(*ir.AddrExpr); ok && a.Op() == ir.OADDR {
 			if x, ok := ir.OuterValue(a.X).(*ir.Name); ok {
 				delete(candidates, x)
 			}
 		}
-		return ir.DoChildrenWithHidden(n, check)
+		return len(candidates) == 0 || ir.DoChildrenWithHidden(n, check)
 	}
-	if !check(fn) {
-		for x := range candidates {
-			x.SetAddrtaken(false)
+	check(fn)
+	for x := range candidates {
+		x.SetAddrtaken(false)
+	}
+}
+
+// Snapshot every input before committing any field write. A tuple
+// producer must remain one call, with the original result temporaries.
+func bindRecordInputs(fn, target *ir.Func, call *ir.CallExpr, locals map[*ir.Name]*ir.Name, body *ir.Nodes) bool {
+	params, args := target.Type().RecvParams()[1:], call.Args[1:]
+	if len(args) == 0 {
+		return true
+	}
+	for i, arg := range args {
+		if !types.Identical(arg.Type(), params[i].Type) {
+			return false
 		}
 	}
+	if inner := resultCallInit(args[0]); inner != nil {
+		if !inner.Def || len(inner.Rhs) != 1 {
+			return false
+		}
+		producer, _ := inner.Rhs[0].(*ir.CallExpr)
+		if !directErrorCall(producer) || !verifiedResultTemps(fn, producer.Fun.Type(), inner, args) {
+			return false
+		}
+		as := ir.NewAssignListStmt(call.Pos(), ir.OAS2, nil, args)
+		as.Def = true
+		for _, param := range params {
+			slot := declareOwnerSlot(fn, as, param.Type)
+			locals[param.Nname.(*ir.Name)] = slot
+			as.Lhs.Append(slot)
+		}
+		body.Append(typecheck.Stmt(as))
+		return true
+	}
+	// Go may evaluate an earlier ordinary read after a later call.
+	// Split only when that read cannot observe the distinction.
+	effect := false
+	for i := len(args) - 1; i >= 0; i-- {
+		arg := args[i]
+		if len(arg.Init()) != 0 {
+			return false
+		}
+		if effect && !stableRecordInput(arg) {
+			reject(arg, "cannot snapshot a record argument before later effects, evaluate the arguments into locals first")
+			return false
+		}
+		// The caller has already proved a pointer receiver is a
+		// stable fresh allocation. Reading its field cannot fault.
+		if field, ok := arg.(*ir.SelectorExpr); ok && field.Op() == ir.ODOTPTR &&
+			field.X == call.Args[0] && field.Prealloc == nil {
+			continue
+		}
+		effect = effect || staticinit.AnySideEffects(arg)
+	}
+	for i, arg := range args {
+		as := ir.NewAssignStmt(arg.Pos(), nil, arg)
+		locals[params[i].Nname.(*ir.Name)] = bindOwnerSlot(fn, as, arg.Type())
+		body.Append(typecheck.Stmt(as))
+	}
+	return true
+}
+
+// Non-trapping integer arithmetic on stable inputs does not move any
+// reads across a later call. Preserve evaluation order within the tree.
+func stableRecordInput(n ir.Node) bool {
+	if len(n.Init()) != 0 {
+		return false
+	}
+	if b, ok := n.(*ir.BinaryExpr); ok && b.Type().IsInteger() && b.RType == nil && nonTrappingArithmetic(b.Op()) {
+		return stableRecordInput(b.X) && stableRecordInput(b.Y)
+	}
+	return stableInput(n) || ir.IsNil(n)
 }

@@ -795,6 +795,15 @@ Here `k` is between 0 and 3, so the first address can touch elements 0, 2, 4 and
 
 The [arithmetic checks](indexspan.go) test the endpoints before adding, subtracting, multiplying or shifting. A positive divisor and a nonnegative dividend permit a quotient or remainder bound. A conversion keeps the interval only if every value fits. When a proof fails, an unsigned result still has the full bound of its type. For example, `uint8(255+j)` can select element zero when `j` is one.
 
+A [counted loop](counter.go) can establish a range for the body
+from a constant initializer, a comparison and a constant positive
+step up or down. The compiler checks the last possible update in
+mathematical integers before assuming the counter cannot wrap. For
+example, `for i := 4; i >= 0; i -= 2` visits only indices in [0, 4].
+This proof does not apply to the post statement or outside the loop.
+An alias, a body write or a step that could wrap invalidates the proof.
+[Tests](induction_test.go) include recovery from negative shifts.
+
 The same intervals can prove a [signed shift count](bounds_test.go) nonnegative. For example, when `i` ranges over an eight-byte array, `8*i` lies between zero and 56. The compiler can then use an unsigned count of the same width. Counts at or above the operand width keep their usual Go meaning. A narrower calculation such as `int8(i)*8` can overflow at `i == 16`, so it needs a separate proof or a checked panic path.
 
 A bound describes a successfully evaluated expression. It does not suppress failures in operands. The [recovery tests](unwind_linux_amd64_test.go) cover negative shifts, zero divisors, overflow and invalid subscripts.
@@ -2465,30 +2474,47 @@ A nil test applies only to the binding it checks. In a [comparison](erroroperand
 such as `done || next() == io.EOF`, the result is bound on the edge
 that evaluates the call.
 
-A private record can use [methods](recordaccess.go) to copy, clear and
-return its error fields. For example, a reader can return its pending
-error and clear the slot in the same method.
+For `x == y` and `x != y` between local errors, the [reaching value
+analysis](reaching.go) must prove that at least one operand always holds
+nil or a package error at that comparison. The proof follows copies,
+parallel assignments and loop backedges. A swap reads both incoming
+identities. Fresh errors share a tag that distinguishes them from nil
+and package errors. It cannot distinguish two fresh objects, so the
+compiler rejects comparisons that might require that distinction.
+This equality rule does not authorize a dynamic target for `errors.Is`.
+
+A private record can use [methods](recordaccess.go) to save, replace
+and return its error and scalar fields. For example, a worker can pass
+a single read directly to `p.Record(io.ReadFull(r, buf))`.
 
 ```go
-func (r *Reader) takeError() error {
-	err := r.err
-	r.err = nil
-	return err
+func (p *Progress) Record(n int, err error) {
+	p.Total += n
+	p.Last, p.Err = n, err
+}
+
+func (p *Progress) Take() (int, error) {
+	n, err := p.Last, p.Err
+	p.Last, p.Err = 0, nil
+	return n, err
 }
 ```
 
-This applies to direct calls on a local value or a fresh local pointer.
-The method takes no arguments and consists of field assignments,
-snapshots and an optional return. Scalar fields can accompany the error.
-For example, `n, err := r.n, r.err` saves both values before
-`r.n, r.err = 0, nil`. All right-hand values are saved before the first
-field changes. A caller can bind a tuple of fresh locals or forward the
-results. [Tests](recordaccess_test.go) cover both forms across packages.
-Imported bodies are checked again
-before the caller's record is split into local fields. A method value,
-deferred invocation or retained receiver address cannot use this proof.
-Rebuild checked
-archives made before v170.
+The receiver must be a local value or a fresh local pointer. The caller
+evaluates a tuple producer once. All inputs are saved before the first
+field change. If an earlier read could observe a later argument's side
+effects, evaluate the arguments into locals first. The method may use
+field assignments, snapshots, integer updates that cannot trap and an
+optional return. A parallel store saves every incoming value before
+committing the writes from left to right. Callers can bind fresh names,
+discard results or forward them. [Tests](recordaccess_test.go) cover
+local and imported methods.
+
+The [method directory](methodsummary.go) records the arity of a field
+transfer including its receiver. A consumer rechecks the imported body
+before splitting the record into local fields. A method value, deferred
+invocation or retained receiver address cannot use this proof. Rebuild
+ownership archives made before v178.
 
 The [checked io declarations](../../../../io/ownership.go) include the package errors and interface definitions. Each interface use must pass the receiver, argument and result checks. The [method tests](errormethod_test.go) exercise calls like these with a local or imported concrete reader.
 
@@ -2637,6 +2663,20 @@ A package can start its initializer list with a [stateless interface](singleton.
 A function with no results or only integer, Boolean and static string results can recover an explicit panic. An unconditional handler at the top level protects subsequent operations. A [conditional handler](recoverybranch_test.go) in a block, if or switch runs only if execution registered it. The compiler saves explicit arguments at registration, including [borrows from the enclosing function](#borrowing-in-a-recovery-handler). It reads captured slots at exit. Conditional registrations cannot repeat across loop backedges.
 
 On a panic, an active handler consumes the pending failure. An inactive handler leaves it for earlier registrations or a protected caller. The [exit verifier](unwinddefer.go) checks the failure bit and the separate failure return. A failed call cannot commit any of its result values. If a panic could escape every checked handler, compilation fails.
+
+For a [checked error result](errorresult.go), a non-nil error is
+a successful return from the call. The message and identity refer
+to immutable data. A separate failure bit follows both strings if a
+panic can propagate to the caller. For example, in `p.Record(read(n))`,
+a returned `io.EOF` reaches the method, while a panic in `read` bypasses
+every field write. The [guard audit](unwindvalue.go) requires the
+producer's checked result convention, distinct temporary slots and a
+failure path that exits without using them. The rule applies to plain
+results followed by an error, including direct calls across packages
+and checked generic instantiations. It excludes borrowed views and
+additional count or capacity contracts. Owned slices have their own
+guard and cleanup rules. [Allocation traces](errorflow_linux_amd64_test.go)
+check the lifetime of a sibling owner through replacement and recovery.
 
 A [generic helper](recoveryshape.go) can report failure to a protected caller in the package that instantiates it. The compiler checks every call to the concrete body, including calls through other instantiated functions. An exported ordinary function can forward that failure to its own caller under its checked package contract. The compiler removes an unused wrapper only after checking all references, including hidden operands. A function value, a worker launch or an unprotected caller cannot bypass the failure check. A handler may drop an unused implicit dictionary capture. It cannot read the dictionary.
 

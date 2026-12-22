@@ -44,13 +44,17 @@ func (a *presenceFlow) record(n ir.Node, p *flowPoint) bool {
 // Keep every evaluation point, including short-circuit operands.
 func (reads presenceReads) graph(fn *ir.Func) (*flowGraph, *flowPoint) {
 	g := newForwardGraph()
+	reads.attach(g)
+	entry := g.list(fn.Body, new(flowPoint), flowTargets{})
+	return g, entry
+}
+
+func (reads presenceReads) attach(g *flowGraph) {
 	a := &presenceFlow{sites: make(map[ir.Node][]*flowPoint, len(reads))}
 	for _, r := range reads {
 		a.sites[r.site] = nil
 	}
 	g.forward.presence = a
-	entry := g.list(fn.Body, new(flowPoint), flowTargets{})
-	return g, entry
 }
 
 // Check every occurrence of a field, including hidden operands, before

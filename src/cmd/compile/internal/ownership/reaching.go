@@ -199,6 +199,7 @@ func (at writePositions) before(p *flowPoint, x *ir.Name, owners ...*ir.Name) *f
 type valueGoal struct {
 	length      int64
 	literal     *ir.BasicLit
+	staticError bool // a nil error or package sentinel on every path
 	header      *ir.Name
 	endpoint    *ir.Name // other endpoint of an ordered window
 	offset      *ir.Name // count measured on header[offset:]
@@ -392,6 +393,17 @@ func (g *valueGoal) source(n ir.Node, x *ir.Name, at *flowPoint) (*ir.Name, bool
 	}
 	if !writesIndex(n, x, nil) {
 		return x, true
+	}
+	if g.staticError {
+		v := assignmentValue(n, x)
+		if v == nil || len(v.Init()) != 0 {
+			return nil, false
+		}
+		if _, ok := sentinelName(v); ok || ir.IsNil(v) {
+			return nil, true
+		}
+		y, ok := v.(*ir.Name)
+		return y, ok && errorLocal(y)
 	}
 	if g.allocation != nil {
 		if source := sliceCountSource(n, x); source != nil {

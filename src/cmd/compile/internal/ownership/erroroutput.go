@@ -81,3 +81,28 @@ func (g *errorGuards) assignError(stmt ir.Node, dst errorBinding, values ir.Node
 	as.SetTypecheck(0)
 	return typecheck.Stmt(as)
 }
+
+// Expand parallel error copies as one assignment. A swap must read
+// both old pairs before writing either destination. Leave calls with
+// multiple results to the checked result convention.
+func (g *errorGuards) parallelCopies(as *ir.AssignListStmt) bool {
+	if as.Op() != ir.OAS2 || as.Def || len(as.Init()) != 0 || len(as.Lhs) != len(as.Rhs) {
+		return false
+	}
+	var lhs, rhs ir.Nodes
+	for i, dst := range as.Lhs {
+		x, ok := dst.(*ir.Name)
+		if !ok || g.locals[x].text == nil || len(as.Rhs[i].Init()) != 0 {
+			return false
+		}
+		text, tag := g.errorPair(as, as.Rhs[i])
+		if text == nil {
+			return false
+		}
+		lhs.Append(g.locals[x].text, g.locals[x].tag)
+		rhs.Append(text, tag)
+	}
+	as.Lhs, as.Rhs = lhs, rhs
+	as.SetTypecheck(0)
+	return true
+}

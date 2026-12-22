@@ -229,7 +229,7 @@ func (c *checker) compoundReceive(n *ir.AssignOpStmt, recv *ir.UnaryExpr, direct
 		reject(n, "compound receive requires a named local integer of the channel element type")
 		return n
 	}
-	if !receiveArithmetic(n.AsOp) {
+	if !nonTrappingArithmetic(n.AsOp) {
 		reject(n, "unsupported compound receive operator; receive into a local first")
 		return n
 	}

@@ -39,8 +39,9 @@ const (
 	methodAllLengths   = 1
 )
 
-// A zero-argument method already has arity one including its receiver.
-// Reserve a distinct marker for a body that must be checked at each use.
+// A field transfer has no callable effect bits. Its marker precedes
+// the actual arity, including the receiver. The consumer checks the
+// corresponding body before binding the inputs.
 const recordAccessTemplate = ^uint64(0)
 
 // WriteMethodSummaries binds every supported method to the checked
@@ -55,7 +56,7 @@ func WriteMethodSummaries(w *bytes.Buffer, methods []*types.Field) {
 	for _, m := range methods {
 		fn := m.Nname.(*ir.Name).Func
 		template := methodTemplateSignature(fn) || typecheck.Target.OwnershipTemplates[fn] && (resetMethod(fn) || recordAccessMethod(fn))
-		if !template && !supportedMethod(fn) && !appendSignature(fn, false) {
+		if !template && !supportedMethod(fn) && !appendSignature(fn, false) && !recordAccessMethod(fn) {
 			continue
 		}
 		fact, ok := typecheck.Target.OwnershipSummaries[fn]
@@ -83,11 +84,11 @@ func WriteMethodSummaries(w *bytes.Buffer, methods []*types.Field) {
 		}
 		w.Write(binary.AppendUvarint(tmp[:0], uint64(len(m.Sym.Name))))
 		w.WriteString(m.Sym.Name)
-		code := uint64(count)
 		if template && count != 0 && recordAccessMethod(fn) {
-			code = recordAccessTemplate
+			w.Write(binary.AppendUvarint(tmp[:0], recordAccessTemplate))
+			count = len(fn.Type().RecvParams())
 		}
-		w.Write(binary.AppendUvarint(tmp[:0], code))
+		w.Write(binary.AppendUvarint(tmp[:0], uint64(count)))
 		if template {
 			continue
 		}
@@ -153,7 +154,7 @@ func ReadMethodSummaries(r *strings.Reader, methods []*types.Field) error {
 	seen := false
 	for _, m := range methods {
 		fn := m.Nname.(*ir.Name).Func
-		if !supportedMethod(fn) && !methodTemplateSignature(fn) && !appendSignature(fn, false) {
+		if !supportedMethod(fn) && !methodTemplateSignature(fn) && !appendSignature(fn, false) && !recordAccessMethod(fn) {
 			continue
 		}
 		size, ok := summaryUint(r)
@@ -171,6 +172,9 @@ func ReadMethodSummaries(r *strings.Reader, methods []*types.Field) error {
 			continue
 		}
 		if ok && count == recordAccessTemplate && recordAccessMethod(fn) {
+			if arity, ok := summaryUint(r); !ok || arity != uint64(len(params)) {
+				return errors.New("invalid field transfer arity")
+			}
 			templates = append(templates, fn)
 			continue
 		}
@@ -180,6 +184,11 @@ func ReadMethodSummaries(r *strings.Reader, methods []*types.Field) error {
 			}
 			templates = append(templates, fn)
 			continue
+		}
+		// An error input has no callable ABI. Only a body checked in
+		// the consumer can bind its text and identity to local names.
+		if !supportedMethod(fn) && !appendSignature(fn, false) {
+			return errors.New("method requires a checked template")
 		}
 		if !ok || count != uint64(len(params)) {
 			return errors.New("invalid method arity")

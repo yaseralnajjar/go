@@ -72,9 +72,9 @@ func lowerComparisons(fn *ir.Func, matches errorMatches) {
 		test.SetType(n.Type())
 		test.SetTypecheck(1)
 		if target.Sym().Pkg.Path == "errors" && target.Sym().Name == "Is" {
-			if tags := errnoMatches(test); len(tags) != 0 {
-				matches[test] = tags
-			}
+			// Preserve the distinction even for a dynamic target.
+			// Its matching rules need not be ordinary equality.
+			matches[test] = errnoMatches(test)
 		}
 		return test
 	}

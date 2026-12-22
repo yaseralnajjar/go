@@ -20,7 +20,7 @@ func sliceSignal(fn *ir.Func) bool {
 
 func validSignal(fn *ir.Func, fact ir.OwnershipSummary) bool {
 	if fact.Result != ownedSliceResult {
-		return exportedSignal(fn)
+		return exportedSignal(fn, fact)
 	}
 	return types.IsExported(fn.Sym().Name) && !fn.Type().HasShape() &&
 		(validOwnedSliceSignature(fn, fact, false) || validOwnedSliceSignature(fn, fact, true))

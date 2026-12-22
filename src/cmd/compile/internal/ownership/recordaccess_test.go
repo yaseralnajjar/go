@@ -223,3 +223,129 @@ func TestRecordAccessTupleReject(t *testing.T) {
 		})
 	}
 }
+
+const progressRecord = `
+type Progress struct {
+	Total, Last int
+	Err error
+}
+func (p *Progress) Record(n int, err error) {
+	p.Total += n
+	p.Last, p.Err = n, err
+}
+func (p *Progress) Replace(n int, err error) (int, error) {
+	k, prior := p.Last, p.Err
+	p.Last, p.Err = 0, nil
+	p.Last, p.Err = n, err
+	return k, prior
+}
+func (p *Progress) Clear(err error) error {
+	old := p.Err
+	p.Err = err
+	return old
+}
+`
+
+// A method's inputs are values, even when supplied by the receiver.
+// Check that the body cannot read its own partially committed stores.
+func TestRecordInputs(t *testing.T) {
+	for _, tc := range []struct{ name, decl string }{
+		{"local", "var p Progress"},
+		{"imported", "var p leaf.Progress"},
+		{"allocated", "p:=new(leaf.Progress)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			src := "package main\nimport \"io\"\n"
+			if tc.name == "local" {
+				src += progressRecord
+			} else {
+				write(t, dir, "leaf/state.go", "package leaf\n"+progressRecord)
+				src += "import \"example.org/check/leaf\"\n"
+			}
+			write(t, dir, "main.go", src+`
+func emit(n int)int{print(n);return n}
+func eof()error{println("eof");return io.EOF}
+func main(){
+	`+tc.decl+`
+	p.Record(emit(1)+emit(2),eof())
+	if p.Total!=3||p.Err!=io.EOF{return}
+	n,old:=p.Replace(p.Last,p.Err)
+	if n!=3||old!=io.EOF||p.Err!=io.EOF||p.Last!=3{return}
+	if p.Clear(nil)!=io.EOF||p.Clear(io.ErrClosedPipe)!=nil{return}
+	_,kept:=p.Replace(2,p.Err)
+	if kept!=io.ErrClosedPipe||p.Last!=2{return}
+	count,_:=p.Replace(3,p.Err)
+	if count!=2||p.Err!=io.ErrClosedPipe{return}
+	if p.Err==io.ErrClosedPipe||p.Clear(eof())==nil{println(p.Err==io.ErrClosedPipe)}
+}`)
+			checkProfiles(t, dir, "12eof\ntrue\n")
+		})
+	}
+}
+
+// The single tuple producer runs once before any field update. Each
+// worker owns a separate reader and preserves the final partial count.
+func TestWorkerReadRecord(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "report/report.go", "package report\n"+progressRecord)
+	write(t, dir, "main.go", `package main
+import("example.org/check/report";"io";"strings")
+func scan() bool {
+	r:=strings.NewReader("abcdEFGH123")
+	buf:=make([]byte,4)
+	var p report.Progress
+	for i:=range 3 {
+		p.Record(io.ReadFull(r,buf))
+		if i<2&&(p.Err!=nil||p.Last!=4){return false}
+	}
+	n,e:=p.Replace(0,nil)
+	if n!=3||e!=io.ErrUnexpectedEOF||p.Total!=11||p.Err!=nil{return false}
+	p.Record(io.ReadFull(r,buf))
+	return p.Err==io.EOF&&p.Last==0&&p.Total==11
+}
+func worker(done chan<- int) {
+	n:=0
+	for range 64{if scan(){n++}}
+	done<-n
+}
+func main(){
+	c:=make(chan int,4)
+	for range 4{go worker(c)}
+	n:=0
+	for range 4{n+=<-c}
+	println(n)
+}`)
+	checkProfiles(t, dir, "256\n")
+}
+
+func TestRecordInputReject(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"address", "q:=&p;p.Record(1,io.EOF);q.Err=nil"},
+		{"captured receiver", "defer func(){p.Err=nil}();p.Record(1,io.EOF)"},
+		{"nested capture", "f:=func(){g:=func(){p.Err=nil};g()};p.Record(1,io.EOF);f()"},
+		{"stale guard", "if p.Err!=nil{p.Record(1,nil);println(p.Err.Error())}"},
+		{"defer", "defer p.Record(1,io.EOF)"},
+		{"method value", "f:=p.Record;f(1,io.EOF)"},
+		{"mutable input", "n:=1;p.Record(n,reset(&n))"},
+		{"fresh identities", "p.Record(1,fresh());_,e:=p.Replace(2,fresh());println(e==p.Err)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+import("errors";"io")
+`+progressRecord+`
+func reset(p *int)error{*p=0;return io.EOF}
+func fresh()error{return errors.New("EOF")}
+func main(){var p Progress;p.Err=io.EOF;`+tc.body+`}`)
+			switch tc.name {
+			case "mutable input":
+				rejectProfilesWith(t, dir, "cannot snapshot a record argument")
+			case "fresh identities":
+				rejectProfilesWith(t, dir, "cannot compare error identities")
+			default:
+				rejectProfiles(t, dir)
+			}
+		})
+	}
+}

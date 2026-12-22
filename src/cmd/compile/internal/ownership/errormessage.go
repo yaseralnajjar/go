@@ -167,14 +167,23 @@ func immediateMessage(call *ir.CallExpr, recv ir.Node) *ir.CallExpr {
 	return messageCall(as.Y)
 }
 
+// A local constructor evaluates its argument at the declaration.
+// Keep that evaluation even when the only use is an identity test.
+func messageLocal(x *ir.Name) *ir.AssignStmt {
+	if errorLocal(x) {
+		as, ok := x.Defn.(*ir.AssignStmt)
+		if ok && as.Def && as.X == x && messageCall(as.Y) != nil {
+			return as
+		}
+	}
+	return nil
+}
+
 func lowerMessageUses(fn *ir.Func) {
 	var locals map[*ir.Name]*ir.Name
 	for i, x := range fn.Dcl {
-		if x.Type() != types.ErrorType || x.Class != ir.PAUTO || x.Addrtaken() || x.AutoTemp() || x.IsClosureVar() {
-			continue
-		}
-		as, ok := x.Defn.(*ir.AssignStmt)
-		if !ok || !as.Def || as.X != x || messageCall(as.Y) == nil {
+		as := messageLocal(x)
+		if as == nil {
 			continue
 		}
 		if locals == nil {

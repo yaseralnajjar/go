@@ -188,7 +188,7 @@ func (c *checker) checkResultTemps(inner *ir.AssignListStmt, values ir.Nodes, fi
 		// declare appended a bit to the function signature. The call
 		// still carries the tuple of the original result fields.
 		matches = inner.Def && !call.GoDefer && sig.NumResults() == count+1 &&
-			call.Type() != nil && call.Type().IsFuncArgStruct() && slices.Equal(call.Type().Fields(), sig.Results()[:count])
+			pendingSignalTuple(call, sig)
 	}
 	if !direct || !matches || !copyResults(sig) && call != tuple || !inner.Def && !sig.HasShape() {
 		reject(call, "multiple results require a direct function with copyable results")
@@ -386,4 +386,11 @@ func verifiedTemps(fn *ir.Func, fields []*types.Field, inner *ir.AssignListStmt,
 		}
 	}
 	return true
+}
+
+// A fallible value call retains its original tuple until the guard
+// consumes the private failure bit. Every preceding slot must match.
+func pendingSignalTuple(call *ir.CallExpr, sig *types.Type) bool {
+	return failureBit(sig) && call.Type() != nil && call.Type().IsFuncArgStruct() &&
+		slices.Equal(call.Type().Fields(), sig.Results()[:sig.NumResults()-1])
 }

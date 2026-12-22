@@ -60,3 +60,99 @@ import("errors";"io";"example.org/check/problem")
 func main(){e:=problem.New("test");println(errors.Is(e,io.EOF))}`)
 	}
 }
+
+// Equality is symmetric. The static side can be a snapshot of a
+// mutable slot whose current value no longer has a unique tag.
+func TestErrorIdentityFlow(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import("errors";"io")
+func outcome(i int)error{
+	if i==0{return nil}
+	if i==1{return io.EOF}
+	return errors.New("EOF")
+}
+func check(i int)bool{
+	e:=outcome(i)
+	want:=io.EOF
+	if i==0{want=nil}
+	old:=want
+	want=outcome(2)
+	if (e==old)!=(i!=2)||(old!=e)!=(i==2){return false}
+	if old==want{return false}
+	return e==nil||e.Error()=="EOF"
+}
+func main(){if check(0)&&check(1)&&check(2){println("ok")}}`)
+	checkProfiles(t, dir, "ok\n")
+}
+
+func TestRejectErrorIdentityFlow(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"join", "x:=io.EOF;if b{x=fresh()};println(x==y)"},
+		{"loop", "x:=io.EOF;for range 2{println(x!=y);x=fresh()}"},
+		{"stale copy", "x:=io.EOF;x=fresh();z:=x;x=io.EOF;println(z==y)"},
+		{"dynamic match", "x:=io.EOF;println(errors.Is(y,x))"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+import("errors";"io")
+func fresh()error{return errors.New("EOF")}
+func check(b bool){y:=fresh();`+tc.body+`}
+func main(){check(true)}`)
+			if tc.name == "dynamic match" {
+				rejectProfiles(t, dir)
+			} else {
+				rejectProfilesWith(t, dir, "cannot compare error identities")
+			}
+		})
+	}
+}
+
+func TestErrorIdentitySwap(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import("errors";"io")
+func check(mask int)bool{
+	x,y:=io.EOF,io.ErrClosedPipe
+	z:=errors.New("EOF")
+	a,b:=1,2
+	for i:=0;i<6;i++{
+		if x==z||y==z||(x==y)!=(a==b)||(x==io.EOF)!=(a==1){return false}
+		if mask&(1<<i)!=0{
+			x,y=y,x
+			a,b=b,a
+		}else{
+			x,y=io.EOF,x
+			a,b=1,a
+		}
+	}
+	return true
+}
+func main(){for mask:=range 64{if !check(mask){return}};println("ok")}`)
+	checkProfiles(t, dir, "ok\n")
+}
+
+func TestErrorConstructorIdentity(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import("errors";"io")
+func text()string{println("make");return "EOF"}
+func main(){
+	x:=io.EOF
+	y:=errors.New(text())
+	if x==y||y==x{return}
+	x=nil
+	println(y!=x)
+}`)
+	checkProfiles(t, dir, "make\ntrue\n")
+	write(t, dir, "main.go", `package main
+import("errors";"io")
+func main(){
+	x:=io.EOF
+	y:=errors.New("EOF")
+	y=x
+	println(y==x)
+}`)
+	rejectProfiles(t, dir)
+}

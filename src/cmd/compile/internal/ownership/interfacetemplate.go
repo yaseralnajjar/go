@@ -153,7 +153,7 @@ func exportInterfaceTemplates(pkg *ir.Package) {
 		}
 		plan := interfacePlan{templates: pkg.OwnershipTemplates, formals: make(map[*ir.Name]*interfaceParam)}
 		for _, f := range fn.Type().Params() {
-			if f.Type.IsInterface() {
+			if interfaceParameterType(f.Type) {
 				name := f.Nname.(*ir.Name)
 				plan.formals[name] = &interfaceParam{name: name}
 			}

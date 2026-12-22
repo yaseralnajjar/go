@@ -10,41 +10,70 @@ import (
 
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/typecheck"
+	"cmd/compile/internal/types"
 )
 
 type errorGuards struct {
-	matches errorMatches
-	fn      *ir.Func
-	changed map[*ir.Func]bool
-	calls   map[*ir.CallExpr]bool
-	locals  map[*ir.Name]errorBinding
-	present map[ir.Node]bool
+	matches  errorMatches
+	fn       *ir.Func
+	changed  map[*ir.Func]bool
+	calls    map[*ir.CallExpr]bool
+	locals   map[*ir.Name]errorBinding
+	present  map[ir.Node]bool
+	identity map[*ir.BinaryExpr]errorIdentityProof
 }
 
-// Prove the receiver is non-nil before splitting errors into message
-// and tag slots. A nil comparison or a match against a non-nil error
-// can establish presence. Any assignment on a path to the call kills
-// that proof, including a tuple store on a loop backedge.
-func (g *errorGuards) proveReceivers() {
+type errorIdentityProof struct{ left, right *valueProof }
+
+// Prove receiver presence and comparison safety on the same graph
+// before splitting errors into message and tag slots. A nil test or a
+// match against a non-nil error can establish presence. A later store
+// kills the proof, including a tuple store on a loop backedge.
+func (g *errorGuards) proveUses() {
 	if len(g.locals) == 0 {
 		return
 	}
 	var reads presenceReads
+	var equal map[ir.Node]*flowPoint
 	ir.VisitList(g.fn.Body, func(n ir.Node) {
-		if call, ok := n.(*ir.CallExpr); ok {
-			if x := errorReceiver(call); g.locals[x].tag != nil {
-				reads = append(reads, presenceRead{call, x})
+		switch v := n.(type) {
+		case *ir.CallExpr:
+			if x := errorReceiver(v); g.locals[x].tag != nil {
+				reads = append(reads, presenceRead{v, x})
+			}
+		case *ir.BinaryExpr:
+			if _, match := g.matches[v]; match || len(v.Init()) != 0 || v.Op() != ir.OEQ && v.Op() != ir.ONE {
+				return
+			}
+			x, _ := v.X.(*ir.Name)
+			y, _ := v.Y.(*ir.Name)
+			// Two direct constructors retain their distinct local
+			// identities in lowerMessageUses. A comparison involving a
+			// mutable slot needs a reaching-value proof instead.
+			xt, yt := g.locals[x].tag, g.locals[y].tag
+			if xt != nil && (yt != nil || messageLocal(y) != nil) || yt != nil && messageLocal(x) != nil {
+				if equal == nil {
+					equal = make(map[ir.Node]*flowPoint)
+				}
+				equal[v] = nil
 			}
 		}
 	})
-	if len(reads) == 0 {
+	if len(reads) == 0 && len(equal) == 0 {
 		return
 	}
-	graph, entry := reads.graph(g.fn)
-	if !graph.valid {
+	var values valueFlow
+	r := values.region(g.fn, equal, func(graph *flowGraph) *flowPoint {
+		reads.attach(graph)
+		return graph.list(g.fn.Body, new(flowPoint), flowTargets{})
+	})
+	if r == nil {
 		return
 	}
-	f := graph.forward
+	if len(equal) != 0 {
+		g.proveIdentities(r, equal)
+	}
+	f, entry := r.flow, r.entry
 	g.present = make(map[ir.Node]bool, len(reads))
 	for _, r := range reads {
 		points := f.presence.sites[r.site]
@@ -62,6 +91,25 @@ func (g *errorGuards) proveReceivers() {
 			}
 		}
 	}
+}
+
+// Fresh errors share a category tag, never an identity. Equality of
+// tags is conclusive if either operand is always nil or a sentinel.
+// Trace copies to the value read at the copy, including loop backedges.
+func (g *errorGuards) proveIdentities(r *reachingValues, equal map[ir.Node]*flowPoint) {
+	r.positions = r.flow.writePositions(r.entry, func(x *ir.Name) bool { return x.Type() == types.ErrorType })
+	g.identity = make(map[*ir.BinaryExpr]errorIdentityProof, len(equal))
+	for n, p := range equal {
+		if p == nil {
+			continue
+		}
+		v := n.(*ir.BinaryExpr)
+		prove := func(x ir.Node) *valueProof {
+			return r.require(r.need(p, x.(*ir.Name), valueGoal{staticError: true}))
+		}
+		g.identity[v] = errorIdentityProof{prove(v.X), prove(v.Y)}
+	}
+	r.solve()
 }
 
 func (g *errorGuards) edit(n ir.Node) ir.Node {
@@ -88,6 +136,20 @@ func (g *errorGuards) edit(n ir.Node) ir.Node {
 			return ir.NewBasicLit(v.Pos(), v.Type(), constant.MakeString(fact.Text))
 		}
 	case *ir.BinaryExpr:
+		if proof, ok := g.identity[v]; ok {
+			if proof.left.failed && proof.right.failed {
+				reject(v, "cannot compare error identities when both values may be freshly created")
+				return v
+			}
+			tag := func(n ir.Node) ir.Node {
+				if t := g.locals[n.(*ir.Name)].tag; t != nil {
+					return t
+				}
+				// A direct constructor has no separate tag slot.
+				return ir.NewString(n.Pos(), freshErrorTag)
+			}
+			return typecheck.Conv(typecheck.Expr(ir.NewBinaryExpr(v.Pos(), v.Op(), tag(v.X), tag(v.Y))), v.Type())
+		}
 		if x, tag, _ := errorTest(v); x != nil {
 			if local := g.locals[x].tag; local != nil {
 				test := typecheck.Expr(ir.NewBinaryExpr(v.Pos(), v.Op(), local, ir.NewString(v.Pos(), tag)))
@@ -109,6 +171,8 @@ func (g *errorGuards) edit(n ir.Node) ir.Node {
 	case *ir.AssignStmt, *ir.AssignListStmt:
 		if dst, values := errorWrite(n); g.locals[dst].text != nil {
 			n = g.assignError(n, g.locals[dst], values)
+		} else if as, ok := n.(*ir.AssignListStmt); ok && g.parallelCopies(as) {
+			n = typecheck.Stmt(as)
 		} else if x, call := errorAssignment(n); g.locals[x].text != nil {
 			b := g.locals[x]
 			n = g.bindError(n, x, b, call)
@@ -118,9 +182,9 @@ func (g *errorGuards) edit(n ir.Node) ir.Node {
 	return n
 }
 
-func (g *errorGuards) expand(at ir.Node, values ir.Nodes) ir.Nodes {
-	n := len(values) - 1
-	last := values[n]
+// A local error and a static message can be read without running
+// user code. Keep their message and identity together at every store.
+func (g *errorGuards) errorPair(at, last ir.Node) (ir.Node, ir.Node) {
 	if staticMessage(last) {
 		var text ir.Node = ir.NewString(at.Pos(), "")
 		tag := ""
@@ -131,13 +195,22 @@ func (g *errorGuards) expand(at ir.Node, values ir.Nodes) ir.Nodes {
 			text = msg.Args[0]
 			tag = freshErrorTag
 		}
-		return append(values[:n], text, ir.NewString(at.Pos(), tag))
+		return text, ir.NewString(at.Pos(), tag)
 	}
 	if x, ok := last.(*ir.Name); ok {
 		b := g.locals[x]
 		if b.text != nil {
-			return append(values[:n], b.text, b.tag)
+			return b.text, b.tag
 		}
+	}
+	return nil, nil
+}
+
+func (g *errorGuards) expand(at ir.Node, values ir.Nodes) ir.Nodes {
+	n := len(values) - 1
+	last := values[n]
+	if text, tag := g.errorPair(at, last); text != nil {
+		return append(values[:n], text, tag)
 	}
 	call := forwardedCall(values)
 	if !directErrorCall(call) || !g.changed[errorTarget(call)] || len(values)+1 != errorTarget(call).Type().NumResults() {

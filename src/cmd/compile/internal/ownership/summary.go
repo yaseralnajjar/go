@@ -315,7 +315,10 @@ func WriteSummary(w *bytes.Buffer, fn *ir.Func) {
 		if fact.Result == ownedSliceResult {
 			valid = ownedSliceSignature(fn) && fact.CountParam == 0 && !fact.View.Dynamic
 		}
-		if !valid || fact.Unwinds && (fact.Result != ownedSliceResult || !failureBit(fn.Type())) || fact.MinLength != 0 {
+		if fact.Unwinds && fact.Result == 0 {
+			valid = staticErrorSignal(fn, fact)
+		}
+		if !valid || fact.Unwinds && !failureBit(fn.Type()) || fact.MinLength != 0 {
 			base.FatalfAt(fn.Pos(), "invalid checked error signature for %v", fn)
 		}
 		if fact.ElementsOnly && !validElementsSignature(fn, fact) {
@@ -733,7 +736,7 @@ func readSummary(r *strings.Reader, arity int) (*ir.OwnershipSummary, error) {
 		fact.ElementsOnly = flags&errorElements != 0
 		fact.Schedules = flags&errorSchedules != 0
 		if flags&errorUnwinds != 0 {
-			if flags&errorOwnedSlice == 0 || flags&errorElements != 0 {
+			if flags&^(errorSchedules|errorUnwinds|errorOwnedSlice) != 0 {
 				return nil, errors.New("invalid error failure convention")
 			}
 			fact.Unwinds = true

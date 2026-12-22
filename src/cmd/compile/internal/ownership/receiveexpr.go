@@ -124,7 +124,7 @@ func (p *receivePlan) collect(stmt ir.Node) bool {
 		}
 		return p.list(n.Rhs)
 	case *ir.AssignOpStmt:
-		return n.X.Op() == ir.ONAME && stableInput(n.X) && receiveArithmetic(n.AsOp) && n.Y.Op() != ir.ORECV && p.value(&n.Y)
+		return n.X.Op() == ir.ONAME && stableInput(n.X) && nonTrappingArithmetic(n.AsOp) && n.Y.Op() != ir.ORECV && p.value(&n.Y)
 	case *ir.SendStmt:
 		if n.Chan.Op() != ir.ONAME {
 			return false
@@ -224,20 +224,12 @@ func (p *receivePlan) list(values ir.Nodes) bool {
 	return true
 }
 
-func receiveArithmetic(op ir.Op) bool {
-	switch op {
-	case ir.OADD, ir.OSUB, ir.OMUL, ir.OAND, ir.OANDNOT, ir.OOR, ir.OXOR:
-		return true
-	}
-	return false
-}
-
 func receiveBinary(op ir.Op) bool {
 	switch op {
 	case ir.OEQ, ir.ONE, ir.OLT, ir.OLE, ir.OGE, ir.OGT:
 		return true
 	}
-	return receiveArithmetic(op)
+	return nonTrappingArithmetic(op)
 }
 
 func (p *receivePlan) operand(slot *ir.Node) bool {

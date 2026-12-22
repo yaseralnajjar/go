@@ -69,3 +69,32 @@ func main(){
 	checkProfiles(t, dir, "pass\n")
 	checkUnwindTrace(t, dir, "1 2 -1 write -2")
 }
+
+// Updating a record through an imported method leaves its sibling
+// owner intact. Replacing the record retires the old allocation.
+// A fault in a later argument must still retire the replacement.
+func TestRecordInputRetirement(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", relayLibrary+`
+type State struct{ Page *Page; Count int; Err error }
+func(s *State) Record(n int, e error){s.Count,s.Err=n,e}
+`)
+	write(t, dir, "main.go", `package main
+import("example.org/check/leaf";"io")
+func read(n int)(int,error){
+	if n<0{println("pass");panic("bad length")}
+	return n,io.EOF
+}
+func main(){
+	defer func(){if recover()!=nil{println("pass")}}()
+	s:=leaf.State{Page:leaf.New(1)}
+	s.Record(read(1))
+	if s.Err!=io.EOF||s.Count!=s.Page[0]{return}
+	s=leaf.State{Page:leaf.New(2)}
+	if s.Err!=nil||s.Count!=0||s.Page[0]!=2{return}
+	s.Record(read(-1))
+	println("bad",s.Page[0])
+}`)
+	compareOutputs(t, dir, "pass\npass\n")
+	checkUnwindTrace(t, dir, "1 2 -1 write write -2")
+}

@@ -435,7 +435,14 @@ func (c *checker) loop(n ir.Node, defers *rangeDefers, root *ir.Name) {
 		} else {
 			c.loopIndices(n)
 		}
+		counter, span := counterInterval(c.fn, n)
+		if _, known := c.arrayIndices[counter]; counter != nil && !known {
+			c.arrayIndices.set(counter, span)
+		} else {
+			counter = nil
+		}
 		n.Body = c.guardedBlock(n.Body, n.Cond, true)
+		delete(c.arrayIndices, counter)
 		c.indices = c.indices[:mark]
 		c.loopPost(n)
 		if base.Errors() == 0 && c.canSuspend() && !LoopProgress(c.fn, n) {

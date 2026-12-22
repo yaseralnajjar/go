@@ -125,7 +125,7 @@ func errorTarget(call *ir.CallExpr) *ir.Func {
 		return nil
 	}
 	name := ir.MethodExprName(sel)
-	if name == nil || name.Func == nil || !supportedMethod(name.Func) ||
+	if name == nil || name.Func == nil || !supportedMethod(name.Func) && !recordAccessMethod(name.Func) ||
 		!types.Identical(sel.X.Type(), name.Func.Type().Recv().Type) || len(call.Args) != 1+name.Func.Type().NumParams() {
 		return nil
 	}
@@ -197,6 +197,28 @@ func staticErrorLocal(x *ir.Name) bool {
 	}
 	_, sentinel := sentinelName(as.Y)
 	return sentinel || ir.IsNil(as.Y) && len(as.Y.Init()) == 0
+}
+
+// Normalize independent error declarations before computing their
+// origins. No initializer may call user code or refer to a new name.
+// Keep simultaneous assignments to existing names intact.
+func splitErrorDecls(fn *ir.Func, stmt ir.Node) ir.Nodes {
+	as, ok := stmt.(*ir.AssignListStmt)
+	if !ok || !freshDecls(fn, as) {
+		return nil
+	}
+	for i, v := range as.Rhs {
+		if as.Lhs[i].Type() != types.ErrorType || v.Type() != types.ErrorType || len(v.Init()) != 0 {
+			return nil
+		}
+		if !staticMessage(v) {
+			x, _ := v.(*ir.Name)
+			if !errorLocal(x) || x.Curfn != fn || x.Defn == as {
+				return nil
+			}
+		}
+	}
+	return splitDecls(as)
 }
 
 // For var err error the reader emits a declaration and an implicit zero

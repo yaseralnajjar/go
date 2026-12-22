@@ -59,20 +59,31 @@ func assignmentDecls(fn *ir.Func, n *ir.AssignListStmt) (map[*ir.Name]*ir.Decl, 
 // declarations where every destination is new and each initializer
 // is just the corresponding declaration, in source order.
 func freshDecls(fn *ir.Func, as *ir.AssignListStmt) bool {
-	if as.Op() != ir.OAS2 || !as.Def || len(as.Lhs) < 2 || len(as.Lhs) != len(as.Rhs) || len(as.Init()) != len(as.Lhs) {
+	return len(as.Init()) == len(as.Lhs) && freshBindings(fn, as)
+}
+
+// Blanks consume results but introduce no declarations. Callers that
+// retain every right-hand side can still split the non-blank names.
+func freshBindings(fn *ir.Func, as *ir.AssignListStmt) bool {
+	if as.Op() != ir.OAS2 || !as.Def || len(as.Lhs) < 2 || len(as.Lhs) != len(as.Rhs) || len(as.Init()) == 0 {
 		return false
 	}
-	for i, lhs := range as.Lhs {
+	init := as.Init()
+	for _, lhs := range as.Lhs {
+		if ir.IsBlank(lhs) {
+			continue
+		}
 		x, ok := lhs.(*ir.Name)
-		if !ok || x.Class != ir.PAUTO || x.Defn != as || x.Addrtaken() || !sourceName(fn, x) {
+		if !ok || x.Class != ir.PAUTO || x.Defn != as || x.Addrtaken() || !sourceName(fn, x) || len(init) == 0 {
 			return false
 		}
-		d, ok := as.Init()[i].(*ir.Decl)
+		d, ok := init[0].(*ir.Decl)
 		if !ok || d.Op() != ir.ODCL || d.X != x || len(d.Init()) != 0 {
 			return false
 		}
+		init = init[1:]
 	}
-	return true
+	return len(init) == 0
 }
 
 // New names are out of scope on the right. Keep evaluation in source
@@ -178,11 +189,15 @@ func arrayBorrowDecl(fn *ir.Func, as *ir.AssignListStmt, v *ir.AddrExpr) bool {
 // work without overwriting another binding's declaration.
 func splitDecls(as *ir.AssignListStmt) ir.Nodes {
 	out := make(ir.Nodes, len(as.Lhs))
+	decls := as.Init()
 	for i, lhs := range as.Lhs {
 		x := lhs.(*ir.Name)
 		init := ir.NewAssignStmt(x.Pos(), x, as.Rhs[i])
-		init.Def, x.Defn = true, init
-		init.SetInit(as.Init()[i : i+1 : i+1])
+		if !ir.IsBlank(x) {
+			init.Def, x.Defn = true, init
+			init.SetInit(decls[:1:1])
+			decls = decls[1:]
+		}
 		init.SetTypecheck(1)
 		out[i] = init
 	}

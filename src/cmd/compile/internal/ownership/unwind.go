@@ -9,6 +9,7 @@ import (
 
 	"cmd/compile/internal/base"
 	"cmd/compile/internal/ir"
+	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/types"
 )
 
@@ -157,16 +158,46 @@ func resultSite(fn *ir.Func, parent ir.Node, call *ir.CallExpr) bool {
 	return false
 }
 
+// The text and identity of a checked static error both refer to
+// immutable program data. Neither has a drop obligation on failure.
+// Verify the source interface before lowering and the exact pair
+// afterwards, independently of the trailing failure bit.
+func staticErrorSignal(fn *ir.Func, fact ir.OwnershipSummary) bool {
+	sig := fn.Type()
+	if !fact.ErrorResult || fact.Result != 0 || fact.CountParam != 0 || fact.ElementsOnly ||
+		sig.Recv() != nil || sig.IsVariadic() || fn.Wrapper() || fn.OClosure != nil {
+		return false
+	}
+	if errorSignature(sig) {
+		return true
+	}
+	fields := sig.Results()
+	if fact.Unwinds {
+		if !failureBit(sig) {
+			return false
+		}
+		fields = fields[:len(fields)-1]
+	}
+	return plainPrefix(errorPrefix(fields, true))
+}
+
+func errorSignal(fn *ir.Func) bool {
+	return staticErrorSignal(fn, typecheck.Target.OwnershipSummaries[fn])
+}
+
 // An exported failure edge can cross package boundaries only through
 // direct calls with checked summaries. Pointer-free results carry no aliases,
 // so normal argument loans can end on either return edge. Require
 // owner factories to take only pointer-free arguments.
-func exportedSignal(fn *ir.Func) bool {
+func exportedSignal(fn *ir.Func, fact ir.OwnershipSummary) bool {
 	sig := fn.Type()
 	if !types.IsExported(fn.Sym().Name) || fn.Sym().Linkname != "" || sig.Recv() != nil || sig.IsVariadic() || sig.HasShape() {
 		return false
 	}
 	values := plainResults(sig)
+	if fact.ErrorResult {
+		values = staticErrorSignal(fn, fact)
+	}
 	if !values && (!freshPointerType(sig) || sig.Result(0).Sym != nil) {
 		return false
 	}
@@ -185,10 +216,10 @@ func privateHelper(fn *ir.Func) bool {
 		return false
 	}
 	if t.HasShape() {
-		return recoveryShape(fn) && (scalarResults(t) || scalarFactory(fn) || sliceSignal(fn))
+		return recoveryShape(fn) && (scalarResults(t) || scalarFactory(fn) || sliceSignal(fn) || errorSignal(fn))
 	}
 	return concreteBody(fn) && !types.IsExported(fn.Sym().Name) &&
-		(freshPointerType(t) || plainResults(t) || sliceSignal(fn))
+		(freshPointerType(t) || plainResults(t) || sliceSignal(fn) || errorSignal(fn))
 }
 
 // Propagate faults along unprotected return edges until no new frame
@@ -305,7 +336,7 @@ func (signals unwindPlan) declare(pkg *ir.Package, checked []*ir.Func) {
 			continue
 		}
 		fact := pkg.OwnershipSummaries[fn]
-		if (fact.Result != 0 || fact.ErrorResult) && !sliceSignal(fn) || fact.MinLength != 0 || fact.Stride != 0 || fact.Frozen {
+		if (fact.Result != 0 || fact.ErrorResult) && !sliceSignal(fn) && !staticErrorSignal(fn, fact) || fact.MinLength != 0 || fact.Stride != 0 || fact.Frozen {
 			reject(fn, "failure propagation conflicts with the function ownership contract")
 			continue
 		}

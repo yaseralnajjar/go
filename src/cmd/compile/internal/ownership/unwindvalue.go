@@ -233,10 +233,16 @@ func (c *checker) signalGuard(assign *ir.AssignListStmt, call *ir.CallExpr, fn *
 // value slot. Verify the final IR separately from construction.
 func (signals unwindPlan) checkedValue(block *ir.BlockStmt) *ir.AssignListStmt {
 	as := checkedResultBlock(block)
-	if as == nil || !signals.value(directTarget(as.Rhs[0])) || !plainSignal(as) && !ownedSignal(as) {
+	if as == nil || !signals.value(directTarget(as.Rhs[0])) || !plainSignal(as) && !ownedSignal(as) && !checkedErrorSignal(as) {
 		return nil
 	}
 	return as
+}
+
+func checkedErrorSignal(as *ir.AssignListStmt) bool {
+	fn := directTarget(as.Rhs[0])
+	fact := typecheck.Target.OwnershipSummaries[fn]
+	return len(as.Init()) == 0 && fact.Unwinds && staticErrorSignal(fn, fact)
 }
 
 func checkedSignal(block *ir.BlockStmt) *ir.AssignListStmt {

@@ -159,7 +159,7 @@ func TestErrorEffectsSummary(t *testing.T) {
 		}
 		wire := trailer(1, staticErrorResult, data)
 		fact, err := readSummary(strings.NewReader(wire), 1)
-		badSignal := flags&errorUnwinds != 0 && flags&^errorSchedules != errorUnwinds|errorOwnedSlice
+		badSignal := flags&errorUnwinds != 0 && flags&^(errorSchedules|errorOwnedSlice) != errorUnwinds
 		if badSignal || flags&(errorView|errorViewWrite) != 0 || flags&errorOwnedSlice != 0 && param != 0 || flags&errorNonnegative != 0 && param == 0 {
 			if err == nil || fact != nil {
 				t.Fatalf("accepted unknown effects %#x", flags)
@@ -848,7 +848,7 @@ func TestErrorSliceShapeArchive(t *testing.T) {
 	if !errorShape(fn) {
 		t.Fatal("expected eligible instantiated signature")
 	}
-	for _, data := range [][]byte{{errorOwnedSlice, 0}, {errorOwnedSlice | errorUnwinds, 0}, {errorView, 2, 0}, {errorView | errorViewWrite, 2, 0}} {
+	for _, data := range [][]byte{{errorUnwinds, 0}, {errorOwnedSlice, 0}, {errorOwnedSlice | errorUnwinds, 0}, {errorView, 2, 0}, {errorView | errorViewWrite, 2, 0}} {
 		wire := trailer(2, staticErrorResult, data)
 		if fact, err := readSummary(strings.NewReader(wire), 2); fact == nil || err != nil {
 			t.Fatalf("invalid test summary %x: %v", data, err)
