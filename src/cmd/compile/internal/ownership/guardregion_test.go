@@ -141,3 +141,29 @@ func main(){store(1,1);println("ok")}`
 	write(t, dir, "main.go", source+"a"+end)
 	rejectProfiles(t, dir)
 }
+
+// A dynamic subscript inside a selected record cannot access a field
+// between the end of one array and the beginning of the next one.
+func TestGuardRowGaps(t *testing.T) {
+	const source = `package main
+import "sync"
+type row struct{count int; data [8]int; total int}
+var rows [4]row
+var meta, values sync.Mutex
+func set(i,j int){
+ meta.Lock()
+ rows[i&3].count++
+ rows[i&3].total++
+ meta.Unlock()
+ values.Lock()
+ rows[i&3].`
+	const end = `++
+ values.Unlock()
+}
+func main(){for i:=range 16{set(i,i>>1)};println("ok")}`
+	dir := setup(t)
+	write(t, dir, "main.go", source+"data[j&7]"+end)
+	checkProfiles(t, dir, "ok\n")
+	write(t, dir, "main.go", source+"total"+end)
+	rejectProfiles(t, dir)
+}

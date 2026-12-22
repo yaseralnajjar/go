@@ -209,22 +209,28 @@ func (r indexInterval) access(base loan, n *ir.IndexExpr) loan {
 
 // The address of a selected element is the first address plus a
 // multiple of the row stride and a multiple of the column stride.
-// Their gcd describes a superset of those starts, including possible
-// gaps between rows. A constant column retains the row stride.
+// For adjacent rows their gcd describes a superset of those starts.
+// For separated rows keep each column interval inside its row. Filling
+// a gap can mix fields protected by different locks. A constant column
+// always retains the row stride.
 // If an earlier projection lost the layout, keep the enclosing loan.
 func (r indexInterval) projectArray(base loan, row, width int64) loan {
 	if base.stride == 0 || row != int64(base.width) || width <= 0 || r.lo > r.hi ||
 		r.hi >= uint64(row/width) || r.step > r.hi-r.lo || r.step == 0 && r.hi != r.lo {
 		return base
 	}
-	stride := gcd(uint64(base.stride), r.step*uint64(width))
-	if stride < uint64(width) {
-		return base
+	start, end := int64(r.lo)*width, (int64(r.hi)+1)*width
+	if int64(base.stride) == row {
+		stride := gcd(uint64(base.stride), r.step*uint64(width))
+		if stride < uint64(width) {
+			return base
+		}
+		base.width, base.stride = uint16(width), uint32(stride)
+	} else {
+		base.width = uint16(end - start)
 	}
-	base.lo += int64(r.lo) * width
-	base.hi -= row - (int64(r.hi)+1)*width
-	base.width = uint16(width)
-	base.stride = uint32(stride)
+	base.lo += start
+	base.hi -= row - end
 	return base
 }
 

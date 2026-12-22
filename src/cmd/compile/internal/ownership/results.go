@@ -90,13 +90,8 @@ func (c *checker) assignCallResults(n, inner *ir.AssignListStmt) {
 		reject(n, "invalid multiple-result assignment")
 		return
 	}
-	holder, ok := n.Rhs[0].(*ir.ConvExpr)
-	if !ok || holder.Op() != ir.OCONVNOP || holder.Type() != holder.X.Type() {
-		reject(n, "unsupported multiple-result conversion")
-		return
-	}
 	tuple := viewTuple(n)
-	if !c.checkResultTemps(inner, n.Rhs, holder.X, tuple) {
+	if !c.checkResultTemps(inner, n.Rhs, 0, tuple) {
 		return
 	}
 	if tuple != nil && !c.bindViewTuple(n, tuple) {
@@ -139,11 +134,11 @@ func (c *checker) resultWrapper(ret *ir.ReturnStmt) bool {
 		reject(ret, "invalid multiple-result instantiation wrapper")
 		return true
 	}
-	c.forwardResults(ret, inner, ret.Results[0])
+	c.forwardResults(ret, inner, -1)
 	return true
 }
 
-func (c *checker) forwardResults(ret *ir.ReturnStmt, inner *ir.AssignListStmt, first ir.Node) {
+func (c *checker) forwardResults(ret *ir.ReturnStmt, inner *ir.AssignListStmt, holder int) {
 	var tuple *ir.CallExpr
 	if typecheck.Target.OwnershipSummaries[c.fn].View.Dynamic {
 		tuple, _ = forwardTuple(c.fn, ret)
@@ -152,14 +147,15 @@ func (c *checker) forwardResults(ret *ir.ReturnStmt, inner *ir.AssignListStmt, f
 			return
 		}
 	}
-	if c.checkResultTemps(inner, ret.Results, first, tuple) && tuple != nil {
+	if c.checkResultTemps(inner, ret.Results, holder, tuple) && tuple != nil {
 		c.recordViewCall(tuple, ir.OwnershipViewCall{Source: viewSource(tuple), Return: ret})
 	}
 }
 
-// first is the first temporary without the InitExpr holder. Both frontend
-// forms preserve the call and the simultaneous assignment in the original IR.
-func (c *checker) checkResultTemps(inner *ir.AssignListStmt, values ir.Nodes, first ir.Node, tuple *ir.CallExpr) bool {
+// holder is the result carrying the call initializer. It is normally
+// the first result, but a projection carries it on the selected result.
+// A shape wrapper puts the initializer on the return itself (holder -1).
+func (c *checker) checkResultTemps(inner *ir.AssignListStmt, values ir.Nodes, holder int, tuple *ir.CallExpr) bool {
 	count := len(values)
 	if count < 2 || len(inner.Lhs) != count || len(inner.Init()) != count || len(inner.Rhs) != 1 {
 		reject(inner, "invalid multiple-result assignment")
@@ -194,10 +190,25 @@ func (c *checker) checkResultTemps(inner *ir.AssignListStmt, values ir.Nodes, fi
 		reject(call, "multiple results require a direct function with copyable results")
 		return false
 	}
+	var init *ir.ConvExpr
+	if holder != -1 {
+		if holder < 0 || holder >= len(values) {
+			reject(inner, "invalid multiple-result index")
+			return false
+		}
+		init, _ = values[holder].(*ir.ConvExpr)
+		if init == nil || init.Op() != ir.OCONVNOP || init.Type() != init.X.Type() || resultCallInit(init) != inner {
+			reject(inner, "unsupported multiple-result conversion")
+			return false
+		}
+	} else if inner.Def || fallible {
+		reject(inner, "missing multiple-result initializer")
+		return false
+	}
 	seen := make(map[*ir.Name]bool, count)
 	for i, src := range values {
-		if i == 0 {
-			src = first
+		if i == holder {
+			src = init.X
 		}
 		tmp, ok := src.(*ir.Name)
 		decl, declared := inner.Init()[i].(*ir.Decl)
@@ -215,7 +226,6 @@ func (c *checker) checkResultTemps(inner *ir.AssignListStmt, values ir.Nodes, fi
 		// Keep the declarations outside the guard block. The values are
 		// read only after the failure edge has returned.
 		decls := ir.TakeInit(inner)
-		holder := values[0].(*ir.ConvExpr)
 		// The reader may have used the caller's concrete types for
 		// the temporaries of a shape call. The guarded tuple must
 		// match the callee's signature exactly, including its final
@@ -238,7 +248,7 @@ func (c *checker) checkResultTemps(inner *ir.AssignListStmt, values ir.Nodes, fi
 			copies.Append(typecheck.Stmt(as))
 		}
 		decls.Append(c.resultGuard(inner, call, fn, nil))
-		holder.SetInit(append(decls, copies...))
+		init.SetInit(append(decls, copies...))
 	}
 	return true
 }
@@ -274,7 +284,7 @@ func (c *checker) tupleReturn(ret *ir.ReturnStmt) ir.Node {
 			reject(ret, "invalid forwarded call results")
 			return ret
 		}
-		c.forwardResults(ret, inner, first.X)
+		c.forwardResults(ret, inner, 0)
 	} else {
 		for _, v := range ret.Results {
 			if typecheck.Target.OwnershipSummaries[c.fn].View.Dynamic && v.Type().IsSlice() {
@@ -370,11 +380,15 @@ func verifiedResultTemps(fn *ir.Func, sig *types.Type, inner *ir.AssignListStmt,
 // changed the callee's result convention. Verify the temporaries
 // against the fields that were used when the tuple was formed.
 func verifiedTemps(fn *ir.Func, fields []*types.Field, inner *ir.AssignListStmt, values ir.Nodes) bool {
+	return verifiedTempsAt(fn, fields, inner, values, 0)
+}
+
+func verifiedTempsAt(fn *ir.Func, fields []*types.Field, inner *ir.AssignListStmt, values ir.Nodes, holder int) bool {
 	if len(inner.Lhs) != len(values) || len(inner.Init()) != len(values) || len(fields) != len(values) {
 		return false
 	}
 	for i, v := range values {
-		if i == 0 && inner.Def {
+		if i == holder && inner.Def {
 			conv, ok := v.(*ir.ConvExpr)
 			if !ok || conv.Op() != ir.OCONVNOP || conv.Type() != conv.X.Type() || sliceCallInit(conv) != inner {
 				return false

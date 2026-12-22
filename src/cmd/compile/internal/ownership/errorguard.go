@@ -145,6 +145,9 @@ func (g *errorGuards) edit(n ir.Node) ir.Node {
 			return ir.NewBasicLit(v.Pos(), v.Type(), constant.MakeString(fact.Text))
 		}
 	case *ir.BinaryExpr:
+		if test := g.compareCall(v); test != nil {
+			return test
+		}
 		if proof, ok := g.identity[v]; ok {
 			if g.limited[v.X] == ir.ErrorPresence || g.limited[v.Y] == ir.ErrorPresence {
 				reject(v, "presence-only error can only be compared to nil")

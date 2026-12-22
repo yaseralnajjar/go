@@ -412,7 +412,7 @@ func (a *fixedAudit) fail(n ir.Node, msg string) {
 // A hidden result temporary may hold a slice only for the exact
 // initializer of a checked view tuple. The call audit validates each
 // temporary and its destination while visiting the initializer.
-func (a *fixedAudit) frameInitializer(n ir.Node) bool {
+func (a *fixedAudit) frameInitializer(n, holder, parent ir.Node) bool {
 	switch n.Op() {
 	case ir.OBLOCK:
 		return sliceGuardBlock(a.tuple) == n && checkedSliceSignal(n.(*ir.BlockStmt)) != nil
@@ -434,6 +434,9 @@ func (a *fixedAudit) frameInitializer(n ir.Node) bool {
 		if as.Op() == ir.OAS2FUNC && len(as.Rhs) == 1 {
 			call, _ := as.Rhs[0].(*ir.CallExpr)
 			if directErrorCall(call) && frameErrorResults(errorTarget(call)) {
+				if resultCallInit(holder) == as && verifiedErrorTest(a.viewCaller, call, as, holder, parent) {
+					return true
+				}
 				return verifiedAssignmentTemps(a.viewCaller, call.Fun.Type(), as, a.tuple)
 			}
 		}
@@ -673,7 +676,7 @@ func (a *fixedAudit) uses(n, parent ir.Node) bool {
 	}
 	if len(a.owners) != 0 {
 		for _, init := range n.Init() {
-			if !a.frameInitializer(init) {
+			if !a.frameInitializer(init, n, parent) {
 				a.fail(init, "unsupported allocation frame initializer")
 				return false
 			}

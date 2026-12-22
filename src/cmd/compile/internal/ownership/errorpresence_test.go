@@ -76,6 +76,7 @@ func TestRejectErrorPresence(t *testing.T) {
 		{"swap", `e:=mid.Check("x");var y error;y,e=e,y;if y!=nil{println(y.Error())}`},
 		{"loop", `var e error;for range 3{if e!=nil{println(e.Error())};e=mid.Check("x")}`},
 		{"sentinel", `e:=mid.Copy("x");println(errors.ErrUnsupported==e)`},
+		{"direct sentinel", `println(errors.ErrUnsupported==mid.Copy("x"))`},
 		{"identity", `e:=mid.Check("x");var f error;println(e==f)`},
 		{"unwrap", `e:=mid.Copy("x");println(errors.Is(e,errors.ErrUnsupported))`},
 	} {

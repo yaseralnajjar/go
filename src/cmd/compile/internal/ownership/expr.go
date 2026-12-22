@@ -111,7 +111,7 @@ func (c *checker) value(v ir.Node) {
 			return
 		}
 		if n.Op() == ir.OEQ || n.Op() == ir.ONE {
-			if c.testLookup(n) {
+			if c.testLookup(n) || c.errorProjection(n) {
 				return
 			}
 			if p := nilTest(n); p != nil {

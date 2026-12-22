@@ -292,6 +292,13 @@ func TestMatrixProjection(t *testing.T) {
 							if got.lo < base.lo || got.hi > base.hi || got.stride == 0 {
 								t.Fatalf("invalid projection %+v of %+v", got, base)
 							}
+							// Every byte in the projection must still belong to
+							// the enclosing rows, even where there is padding.
+							for b := got.lo; b < got.hi; b++ {
+								if (b-got.lo)%int64(got.stride) < int64(got.width) && (b-base.lo)%pitch >= row {
+									t.Fatalf("projection %+v includes a gap at byte %d in %+v", got, b, base)
+								}
+							}
 							for i := range 4 {
 								for j := first; j <= last; j += step {
 									for k := range width {

@@ -261,7 +261,7 @@ func (p errorPlan) lowerErrorBindings(fn *ir.Func, output *ir.Name, matches erro
 			}
 		})
 	})
-	if len(locals) != 0 || changed[fn] || len(typecheck.Target.OwnershipSentinels) != 0 {
+	if len(changed) != 0 || len(locals) != 0 || len(typecheck.Target.OwnershipSentinels) != 0 {
 		g := errorGuards{fn: fn, errorPlan: p, matches: matches, calls: calls, locals: locals}
 		g.proveUses()
 		for i, stmt := range fn.Body {
@@ -311,6 +311,19 @@ func (p errorPlan) lowerErrorBindings(fn *ir.Func, output *ir.Name, matches erro
 	fn.Dcl = slices.DeleteFunc(fn.Dcl, func(x *ir.Name) bool { return locals[x].text != nil })
 }
 
+func errorTestTag(v ir.Node) (string, bool) {
+	if len(v.Init()) != 0 {
+		return "", false
+	}
+	if ir.IsNil(v) {
+		return "", true
+	}
+	if x, ok := sentinelName(v); ok {
+		return sentinelTag(x), true
+	}
+	return errnoConstant(v)
+}
+
 // Return the binding, the constant tag it is being compared with
 // and the truth value on which the binding is known to be non-nil.
 func errorTest(n ir.Node) (*ir.Name, string, bool) {
@@ -321,14 +334,13 @@ func errorTest(n ir.Node) (*ir.Name, string, bool) {
 	x, y := v.X, v.Y
 	for range 2 {
 		if name, ok := x.(*ir.Name); ok {
-			if ir.IsNil(y) && len(y.Init()) == 0 {
-				return name, "", v.Op() == ir.ONE
-			}
-			if tag, ok := errnoConstant(y); ok && name.Type() == types.ErrorType {
-				return name, tag, v.Op() == ir.OEQ
-			}
-			if other, ok := sentinelName(y); ok {
-				return name, sentinelTag(other), v.Op() == ir.OEQ
+			if tag, ok := errorTestTag(y); ok {
+				if tag == "" {
+					return name, tag, v.Op() == ir.ONE
+				}
+				if name.Type() == types.ErrorType {
+					return name, tag, v.Op() == ir.OEQ
+				}
 			}
 		}
 		x, y = y, x

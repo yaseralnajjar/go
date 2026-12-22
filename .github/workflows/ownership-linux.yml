@@ -71,7 +71,7 @@ jobs:
           bin/go test -v -count=1 -run '^TestOwnershipDescriptorABI$' cmd/link/internal/ld \
             | tee "$RUNNER_TEMP/ownership-descriptors.log"
           grep -q '^--- PASS: TestOwnershipDescriptorABI ' "$RUNNER_TEMP/ownership-descriptors.log"
-          bin/go test -v -count=1 -run '^(Test(MethodWork|WorkEstimate|OfferLifetimes|MixedReceiverDirectory|VersionComparisons|IndexGuardFlow|SequenceStoreProof|GuardedIndices|GuardBytes|MatrixProjection|ComputePaths|UninterruptedLoop|ReleaseVerification|FrameViewAudit|ResultLengthAudit|ResultCapacityAudit|SliceResultsSummary|NodeWalkFlow|FunctionFlowModel|RecordJoinPaths|ChannelJoinAudit|TaskTreeAudit|LedgerReject|ChannelMoveReject)|Fuzz(WorkInputs|BufferLoans|TextRecordLifetimes|LiveTransfer|PacketRoutes|VersionRanges|VersionSlots|FrameWait|FrameExchange|ArrayIndexFlow|WriterOrigins|SequenceLaunches|CellBindings|CellSelection|MutexGuards|SharedTransfers|TreeDrain|TreeCycleAccounting|ChannelJoins|ReadSummary|ProjectionLiveness|TransferGroups|LogicalUnwind|BorrowStorePaths|CapacityFlow))$' cmd/compile/internal/ownership \
+          bin/go test -v -count=1 -run '^(Test(MethodWork|WorkEstimate|OfferLifetimes|MixedReceiverDirectory|VersionComparisons|IndexGuardFlow|SequenceStoreProof|GuardedIndices|GuardBytes|MatrixProjection|ErrorProjectionAudit|ComputePaths|UninterruptedLoop|ReleaseVerification|FrameViewAudit|ResultLengthAudit|ResultCapacityAudit|SliceResultsSummary|NodeWalkFlow|FunctionFlowModel|RecordJoinPaths|ChannelJoinAudit|TaskTreeAudit|LedgerReject|ChannelMoveReject)|Fuzz(WorkInputs|BufferLoans|TextRecordLifetimes|LiveTransfer|PacketRoutes|VersionRanges|VersionSlots|FrameWait|FrameExchange|ArrayIndexFlow|WriterOrigins|SequenceLaunches|CellBindings|CellSelection|MutexGuards|SharedTransfers|TreeDrain|TreeCycleAccounting|ChannelJoins|ReadSummary|ProjectionLiveness|TransferGroups|LogicalUnwind|BorrowStorePaths|CapacityFlow))$' cmd/compile/internal/ownership \
             | tee "$RUNNER_TEMP/ownership-proofs.log"
           for proof in FuzzCellSelection TestMethodWork TestWorkEstimate FuzzWorkInputs TestOfferLifetimes TestMixedReceiverDirectory FuzzBufferLoans FuzzTextRecordLifetimes FuzzLiveTransfer FuzzPacketRoutes; do
             grep -q "^--- PASS: $proof " "$RUNNER_TEMP/ownership-proofs.log"
@@ -82,6 +82,7 @@ jobs:
           grep -q '^--- PASS: TestGuardedIndices ' "$RUNNER_TEMP/ownership-proofs.log"
           grep -q '^--- PASS: TestGuardBytes ' "$RUNNER_TEMP/ownership-proofs.log"
           grep -q '^--- PASS: TestMatrixProjection ' "$RUNNER_TEMP/ownership-proofs.log"
+          grep -q '^--- PASS: TestErrorProjectionAudit ' "$RUNNER_TEMP/ownership-proofs.log"
           grep -q '^--- PASS: TestIndexGuardFlow ' "$RUNNER_TEMP/ownership-proofs.log"
           grep -q '^--- PASS: FuzzArrayIndexFlow ' "$RUNNER_TEMP/ownership-proofs.log"
           grep -q '^--- PASS: TestSequenceStoreProof ' "$RUNNER_TEMP/ownership-proofs.log"

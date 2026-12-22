@@ -116,7 +116,7 @@ func (c *checker) adoptSliceTuple(as, inner *ir.AssignListStmt, call *ir.CallExp
 		reject(as, "owned slice tuple requires new locals and a direct call")
 		return
 	}
-	if !c.checkResultTemps(inner, as.Rhs, inner.Lhs[0], call) {
+	if !c.checkResultTemps(inner, as.Rhs, 0, call) {
 		return
 	}
 	if c.signals.value(directTarget(call)) {

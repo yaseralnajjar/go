@@ -97,11 +97,6 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 	lowerTreeConstructors(pkg)
 	lowerBorrowedFactories(pkg)
 	lowerRecordResets(pkg)
-	for _, fn := range pkg.Funcs {
-		if concreteDeclaration(fn) {
-			ir.WithFunc(fn, func() { bindErrorOperands(fn) })
-		}
-	}
 	lowerRecordAccesses(pkg)
 	exportCallbacks(pkg)
 	exportInterfaceTemplates(pkg)

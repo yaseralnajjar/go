@@ -320,3 +320,56 @@ func TestDiscardedErrorTemps(t *testing.T) {
 		})
 	}
 }
+
+// Both error slots are strings. Type equality alone cannot distinguish
+// a message from an identity or detect a substituted temporary.
+func TestErrorProjectionAudit(t *testing.T) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	pkg := types.NewPkg("error.flow.projection", "projection")
+	str := types.Types[types.TSTRING]
+	for _, change := range []string{"valid", "message", "slot", "hidden", "local", "declaration", "conversion", "effect", "operation"} {
+		t.Run(change, func(t *testing.T) {
+			sig := types.NewSignature(nil, nil, []*types.Field{types.NewField(pos, nil, str), types.NewField(pos, nil, str)})
+			fn := ir.NewFunc(pos, pos, pkg.Lookup("check"), sig)
+			call := ir.NewCallExpr(pos, ir.OCALLFUNC, fn.Nname, nil)
+			call.SetType(sig.ResultsTuple())
+			inner := ir.NewAssignListStmt(pos, ir.OAS2FUNC, nil, ir.Nodes{call})
+			inner.Def = true
+			for i := range 2 {
+				x := ir.NewNameAt(pos, pkg.LookupNum("tmp", i), str)
+				x.SetAutoTemp(true)
+				x.Class = ir.PAUTO
+				x.Curfn = fn
+				x.Defn = inner
+				inner.PtrInit().Append(ir.NewDecl(pos, ir.ODCL, x))
+				inner.Lhs.Append(x)
+			}
+			msg, tag := inner.Lhs[0].(*ir.Name), inner.Lhs[1].(*ir.Name)
+			v := ir.InitExpr(ir.Nodes{inner}, tag).(*ir.ConvExpr)
+			cmp := ir.NewBinaryExpr(pos, ir.OEQ, v, ir.NewString(pos, ""))
+			effect := ir.NewAssignStmt(pos, msg, tag)
+			switch change {
+			case "message":
+				v.X = msg
+			case "slot":
+				inner.Lhs[0] = tag
+			case "hidden":
+				v.PtrInit().Append(effect)
+			case "local":
+				tag.SetAddrtaken(true)
+			case "declaration":
+				inner.SetInit(inner.Init()[:1])
+			case "conversion":
+				v.SetType(types.Types[types.TINT])
+			case "effect":
+				cmp.Y = ir.InitExpr(ir.Nodes{effect}, cmp.Y)
+			case "operation":
+				cmp.SetOp(ir.OLT)
+			}
+			if verifiedErrorTest(fn, call, inner, v, cmp) != (change == "valid") {
+				t.Fatal("wrong projection audit result")
+			}
+		})
+	}
+}

@@ -128,6 +128,7 @@ func recordTransfers(pkg *ir.Package) recordMethods {
 			composed := false
 			if !recursive && len(methods) != 0 {
 				ir.WithFunc(fn, func() {
+					methods.bindErrorOperands(fn)
 					composed = methods.compose(fn, &budget)
 				})
 			}
@@ -218,6 +219,7 @@ func lowerRecordAccesses(pkg *ir.Package) {
 			continue
 		}
 		ir.WithFunc(fn, func() {
+			methods.bindErrorOperands(fn)
 			var addressed ir.NameSet
 			expand := func(stmt ir.Node) ir.Nodes {
 				call, target := methods.call(fn, stmt)

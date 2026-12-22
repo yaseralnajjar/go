@@ -889,7 +889,7 @@ The [index analysis](indexspan.go) records an inclusive lower and upper bound an
 
 The [borrow check](expr.go) converts the step to a byte stride. A field selection changes the start and width of each access, preserving its stride. This lets `&p[i&3].X` and `&p[j&3].Y` coexist for distinct integer fields, even if the indices select the same record. The [rustc place conflict check](https://github.com/rust-lang/rust/blob/26ea3e3a208cb505e3e070165ac6ce744dbd37b5/compiler/rustc_borrowck/src/places_conflict.rs) also continues past a potentially equal array index to compare later projections.
 
-Every difference between two starts has the same remainder modulo the greatest common divisor of their strides. Checking the nearest possible start in each direction can prove separation without enumerating an array. This can retain a conflict beyond the ends of two finite progressions. For a [nested array](indexname.go), each possible start is the first start plus a multiple of the row stride and a multiple of the column stride. The greatest common divisor gives a conservative progression for all those starts. A fixed column preserves the row stride. This rule composes across dimensions, including when the innermost element is a record. The compiler keeps the enclosing region when a stride exceeds 32 bits, a row width exceeds 16 bits or an earlier projection has lost the row boundaries. No proof changes how often the index runs or permits transferring the array while a loan is live.
+Every difference between two starts has the same remainder modulo the greatest common divisor of their strides. Checking the nearest possible start in each direction can prove separation without enumerating an array. This can retain a conflict beyond the ends of two finite progressions. For a [nested array](indexname.go), each possible start is the first start plus a multiple of the row stride and a multiple of the column stride. For adjacent rows the greatest common divisor gives a conservative progression for all those starts. When the rows are separated, the projection retains the stride and narrows each row to the interval between the first and last selected columns. The gaps can hold fields protected by different locks. A fixed column preserves the row stride. This rule composes across dimensions, including when the innermost element is a record. The compiler keeps the enclosing region when a stride exceeds 32 bits, a row width exceeds 16 bits or an earlier projection has lost the row boundaries. No proof changes how often the index runs or permits transferring the array while a loan is live.
 
 The [generated comparisons](testdata/guards/projection_test.go) vary both indices and the order of accesses. They also transpose two selectors, checking conflicting field writes and unrelated column parities. A [byte model](arrayloan_internal_test.go) enumerates the selected addresses in padded rows. The [mutex audit](mutex.go) uses the same calculation for a shared matrix. The rejection cases enumerate the actual index pairs to find conflicts independently. [Traced tests](unwind_linux_amd64_test.go) exercise a fault between writes and [the handoff test](unwind_linux_amd64_test.go) transfers a page after the last access.
 
@@ -2665,8 +2665,15 @@ A checked local can start with `var err error`, an explicit nil, a package error
 A [local copy](errorflow.go) such as `saved := err` takes a snapshot of
 the message and identity tag. Clearing `err` leaves the snapshot intact.
 A nil test applies only to the binding it checks. In a [comparison](erroroperand.go)
-such as `done || next() == io.EOF`, the result is bound on the edge
-that evaluates the call.
+such as `done || next() == io.EOF`, the call runs only on the edge
+that evaluates its operand. Testing a direct result against nil, a
+certified sentinel or a constant Errno puts the checked assignment on
+the identity slot. Both result slots are verified, including the unused
+message. The normal failure guard runs before the comparison. A [frame
+audit](fixedaudit.go) checks the identity slot independently in the
+presence of live allocations. Record methods that expand to field
+transfers need a binding before expansion. Their short-circuit edges
+are preserved by the statement pass.
 
 For `x == y` and `x != y` between local errors, the [reaching value
 analysis](reaching.go) must prove that at least one operand always holds
