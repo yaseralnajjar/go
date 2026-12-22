@@ -1516,6 +1516,16 @@ The [prefix analysis](prefixcontract.go) visits callees before callers. A scalar
 
 The original `utf8.AppendRune` returns a slice. When every return appends a bounded number of scalar values to the first parameter and no other operation reads that parameter, the [compiler](appendwriter.go) passes a small private output array to the helper. The helper writes into that array and returns the count. The caller appends exactly that many elements and remains responsible for the backing allocation. For a maximum of four elements or fewer, the compiler generates ordinary fixed-count appends with inline capacity checks. Wider outputs use a single spread append. The scratch array may occupy up to 128 bytes. Every call must either assign back to its first argument or forward through another certified helper. An indirect call or a use that observes the resulting capacity is rejected. [Archive tests](appendwriter_test.go) check the size and write permission of the exported contract.
 
+Direct value methods can use the same convention. The receiver must be pointer-free. It stays in the first argument position and the scratch buffer takes the place of the first explicit parameter. Only the caller appends the initialized prefix to the owner. For example, this preserves the leading byte even when the second append grows the array.
+
+```go
+buf := []byte{42}
+buf = binary.BigEndian.AppendUint16(buf, 0x1234)
+buf = binary.LittleEndian.AppendUint64(buf, 0x5678)
+```
+
+[Method records](methodsummary.go) in ownership archives starting at version 172 distinguish an output bound from a minimum input length. A reader checks the slice result, element size, maximum write count and write permission before changing the call convention. The [return verifier](appendwriter.go) checks forwarded writers against the same parameter position. Stored method values, indirect calls and calls through wrappers cannot supply this proof.
+
 A helper can also append a constant string or a slice of a local array with a fixed capacity and an immutable header. A copy into caller-provided scratch space yields the initialized count, including zero. The [writer check](appendwriter.go) recomputes the source bound before accepting the return. An integer encoder can require a second proof that the base is between 2 and 36. The [call check](prefixcontract.go) verifies both arguments after lowering. The [archive](summary.go) carries the base parameter position and interval as well as the maximum output width.
 
 ```go

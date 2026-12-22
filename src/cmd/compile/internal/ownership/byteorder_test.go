@@ -127,3 +127,44 @@ func main(){
 	want = binary.AppendUvarint(want, 1<<64-1)
 	checkProfiles(t, dir, hex.EncodeToString(want)+"\n")
 }
+
+// Exercise the short inline writes and the wider bulk copy, including
+// growth with a nonempty prefix and a promoted native byte order.
+func TestBinaryAppendMethods(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import("encoding/binary";"encoding/hex")
+func main(){
+	b:=[]byte{42}
+	for i:=range 64{
+		bit:=uint64(1)<<uint(i)
+		for j:=range 3{
+			v:=bit-1+uint64(j)
+			b=binary.LittleEndian.AppendUint16(b,uint16(v))
+			b=binary.BigEndian.AppendUint16(b,uint16(v))
+			b=binary.LittleEndian.AppendUint32(b,uint32(v))
+			b=binary.BigEndian.AppendUint32(b,uint32(v))
+			b=binary.LittleEndian.AppendUint64(b,v)
+			b=binary.BigEndian.AppendUint64(b,v)
+			b=binary.NativeEndian.AppendUint64(b,v)
+		}
+	}
+	println(hex.EncodeToString(b))
+}`)
+	want := []byte{42}
+	for i := range 64 {
+		bit := uint64(1) << i
+		for _, v := range []uint64{bit - 1, bit, bit + 1} {
+			for _, width := range []int{2, 4, 8} {
+				for j := range width {
+					want = append(want, byte(v>>(8*j)))
+				}
+				for j := range width {
+					want = append(want, byte(v>>(8*(width-1-j))))
+				}
+			}
+			want = binary.NativeEndian.AppendUint64(want, v)
+		}
+	}
+	checkProfiles(t, dir, hex.EncodeToString(want)+"\n")
+}

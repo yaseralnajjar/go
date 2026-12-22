@@ -620,3 +620,54 @@ func TestRecordAccessDirectory(t *testing.T) {
 		t.Fatal("confused template and callable method")
 	}
 }
+
+func TestAppendMethodDirectory(t *testing.T) {
+	initReleaseTestTypes()
+	prev := typecheck.Target
+	defer func() { typecheck.Target = prev }()
+	pos := src.NoXPos
+	pkg := types.NewPkg("append.test", "append")
+	order := types.NewNamed(ir.NewDeclNameAt(pos, ir.OTYPE, pkg.Lookup("Order")))
+	order.SetUnderlying(types.NewStruct(nil))
+	receiver := types.NewField(pos, pkg.Lookup("o"), order)
+	buf := types.NewSlice(types.Types[types.TUINT32])
+	arg := types.NewField(pos, pkg.Lookup("b"), buf)
+	signature := func(result *types.Type) *types.Type {
+		return types.NewSignature(receiver, []*types.Field{arg}, []*types.Field{types.NewField(pos, nil, result)})
+	}
+	// The directory describes the checked implementation. The importer
+	// initially has only the original slice-returning signature.
+	source := signature(buf)
+	lowered := signature(types.Types[types.TINT])
+	fn := ir.NewFunc(pos, pos, pkg.Lookup("Order.Put"), lowered)
+	method := types.NewField(pos, pkg.Lookup("Put"), source)
+	method.Nname = fn.Nname
+	methods := []*types.Field{method}
+	typecheck.Target = ir.NewPackage(true)
+	saveSummary(typecheck.Target, fn, ir.OwnershipSummary{AppendWriter: true, MinLength: 4, ReadOnly: []byte{0}})
+	var data bytes.Buffer
+	WriteMethodSummaries(&data, methods)
+	fn.Nname.SetType(source)
+	header, ok := strings.CutSuffix(data.String(), "\x04\xff\x00")
+	if !ok {
+		t.Fatalf("unexpected writer encoding %x", data.Bytes())
+	}
+	for _, tail := range []string{"", "\x04", "\x04\xff", "\x00\xff\x00", "\x21\xff\x00", "\x04\x01\x00", "\x04\xff\x02", "\x04\xff\x01", "\x04\xff\x00\x00"} {
+		typecheck.Target = ir.NewPackage(true)
+		if err := ReadMethodSummaries(strings.NewReader(header+tail), methods); err == nil || len(typecheck.Target.OwnershipSummaries) != 0 {
+			t.Errorf("accepted malformed append writer %x", tail)
+		}
+	}
+	typecheck.Target = ir.NewPackage(true)
+	if err := ReadMethodSummaries(strings.NewReader(data.String()), methods); err != nil {
+		t.Fatal(err)
+	}
+	if fact := typecheck.Target.OwnershipSummaries[fn]; !fact.AppendWriter || fact.MinLength != 4 || !bytes.Equal(fact.ReadOnly, []byte{0}) {
+		t.Fatalf("imported %+v", fact)
+	}
+	fn.Nname.SetType(lowered)
+	typecheck.Target = ir.NewPackage(true)
+	if err := ReadMethodSummaries(strings.NewReader(data.String()), methods); err == nil {
+		t.Fatal("accepted append contract as an input prefix")
+	}
+}

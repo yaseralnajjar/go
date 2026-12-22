@@ -17,7 +17,12 @@ const maxAppendWidth = 128
 
 func appendSignature(fn *ir.Func, lowered bool) bool {
 	sig := fn.Type()
-	if fn.Sym().Linkname != "" || sig.Recv() != nil || sig.HasShape() || sig.IsVariadic() || sig.NumParams() == 0 || sig.NumResults() != 1 || sig.Result(0).Sym != nil {
+	if fn.Sym().Linkname != "" || sig.HasShape() || sig.IsVariadic() || sig.NumParams() == 0 || sig.NumResults() != 1 || sig.Result(0).Sym != nil {
+		return false
+	}
+	// A value receiver cannot alias the destination or the scratch
+	// buffer. Check its argument at the call like any other method.
+	if r := sig.Recv(); r != nil && (!plain(r.Type) || r.Type.Sym() == nil || r.Type.IsFullyInstantiated() || fn.Wrapper() || fn.ABIWrapper()) {
 		return false
 	}
 	first := sig.Param(0)
@@ -68,7 +73,7 @@ func lowerAppendWriters(pkg *ir.Package, encoded map[*ir.Name]bool) {
 			return
 		}
 		for _, fn := range group {
-			if !concreteBody(fn) || fn.Pragma&^ir.Noinline != 0 || !appendSignature(fn, false) {
+			if !concreteDeclaration(fn) || fn.Pragma&^ir.Noinline != 0 || !appendSignature(fn, false) {
 				continue
 			}
 			width, returns := appendWidth(fn, writers)
@@ -82,7 +87,6 @@ func lowerAppendWriters(pkg *ir.Package, encoded map[*ir.Name]bool) {
 					call := ret.Results[0].(*ir.CallExpr)
 					if call.Op() != ir.OAPPEND {
 						tails[call] = true
-						call.SetType(types.Types[types.TINT])
 						continue
 					}
 					if call.IsDDD {
@@ -109,12 +113,15 @@ func lowerAppendWriters(pkg *ir.Package, encoded map[*ir.Name]bool) {
 	for fn := range writers {
 		replaceResults(fn, 1, types.TINT)
 	}
+	for call := range tails {
+		setWriterResult(call)
+	}
 	for _, fn := range pkg.Funcs {
 		ir.WithFunc(fn, func() {
 			var edit func(ir.Node) ir.Node
 			edit = func(n ir.Node) ir.Node {
 				if dst, call := appendAssignment(fn, n); call != nil {
-					if width := writers[directTarget(call)]; width != 0 {
+					if width := writers[writerTarget(call.Fun)]; width != 0 {
 						encoded[dst] = true
 						tails[call] = true
 						return appendOutput(fn, dst, call, width)
@@ -132,9 +139,9 @@ func lowerAppendWriters(pkg *ir.Package, encoded map[*ir.Name]bool) {
 	// a reference expecting the original slice result convention.
 	var visit func(ir.Node, ir.Node) bool
 	visit = func(n, parent ir.Node) bool {
-		if x, ok := n.(*ir.Name); ok && x.Class == ir.PFUNC && writers[x.Func] != 0 {
+		if writers[writerTarget(n)] != 0 {
 			call, ok := parent.(*ir.CallExpr)
-			if !ok || !tails[call] || call.Fun != x {
+			if !ok || !tails[call] || call.Fun != n {
 				reject(parent, "append helper requires a direct assignment to its first argument")
 			}
 		}
@@ -147,6 +154,51 @@ func lowerAppendWriters(pkg *ir.Package, encoded map[*ir.Name]bool) {
 	}
 }
 
+// writerTarget recognizes both a function and a direct method. Include
+// stored method values in the final use audit, even though they cannot
+// be lowered to verified calls.
+func writerTarget(n ir.Node) *ir.Func {
+	switch x := n.(type) {
+	case *ir.Name:
+		if x.Class == ir.PFUNC {
+			return x.Func
+		}
+	case *ir.SelectorExpr:
+		if x.Selection != nil && (x.Op() == ir.OMETHEXPR || x.Op() == ir.OMETHVALUE || x.Op() == ir.ODOTMETH) {
+			if name := ir.MethodExprName(x); name != nil {
+				return name.Func
+			}
+		}
+	}
+	return nil
+}
+
+// A method expression includes the receiver before its first
+// parameter. The receiver must still evaluate in its original position.
+func writerBuffer(call *ir.CallExpr) int {
+	if call.Op() == ir.OAPPEND {
+		return 0
+	}
+	target := writerTarget(call.Fun)
+	if target == nil || call.Op() != ir.OCALLFUNC || len(call.Args) != len(target.Type().RecvParams()) {
+		return -1
+	}
+	if r := target.Type().Recv(); r != nil {
+		sel, ok := call.Fun.(*ir.SelectorExpr)
+		if !ok || sel.Op() != ir.OMETHEXPR || len(sel.Init()) != 0 || !types.IdenticalStrict(sel.X.Type(), r.Type) {
+			return -1
+		}
+	}
+	return target.Type().NumRecvs()
+}
+
+func setWriterResult(call *ir.CallExpr) {
+	if sel, ok := call.Fun.(*ir.SelectorExpr); ok {
+		sel.SetType(types.NewSignature(nil, sel.Type().Params(), writerTarget(sel).Type().Results()))
+	}
+	call.SetType(types.Types[types.TINT])
+}
+
 func appendAssignment(fn *ir.Func, n ir.Node) (*ir.Name, *ir.CallExpr) {
 	as, ok := n.(*ir.AssignStmt)
 	if !ok || as.Def || len(as.Init()) != 0 {
@@ -156,8 +208,9 @@ func appendAssignment(fn *ir.Func, n ir.Node) (*ir.Name, *ir.CallExpr) {
 	if !ok || call.Op() != ir.OCALLFUNC || call.GoDefer || len(call.Init()) != 0 || len(call.Args) == 0 {
 		return nil, nil
 	}
+	i := writerBuffer(call)
 	dst, ok := as.X.(*ir.Name)
-	if !ok || dst.Class != ir.PAUTO || dst.Curfn != fn || dst.IsClosureVar() || call.Args[0] != dst {
+	if !ok || dst.Class != ir.PAUTO || dst.Curfn != fn || dst.IsClosureVar() || i < 0 || i >= len(call.Args) || call.Args[i] != dst {
 		return nil, nil
 	}
 	return dst, call
@@ -185,7 +238,11 @@ func appendWidth(fn *ir.Func, writers map[*ir.Func]uint64) (uint64, []*ir.Return
 			return true
 		}
 		call, ok := ret.Results[0].(*ir.CallExpr)
-		if !ok || len(call.Args) == 0 || call.Args[0] != p || call.GoDefer ||
+		if !ok {
+			return true
+		}
+		i := writerBuffer(call)
+		if i < 0 || i >= len(call.Args) || call.Args[i] != p || call.GoDefer ||
 			len(call.Init()) != 0 || len(call.KeepAlive) != 0 {
 			return true
 		}
@@ -199,7 +256,7 @@ func appendWidth(fn *ir.Func, writers map[*ir.Func]uint64) (uint64, []*ir.Return
 				return true
 			}
 		}
-		count := writers[directTarget(call)]
+		count := writers[writerTarget(call.Fun)]
 		if call.IsDDD {
 			if call.Op() != ir.OAPPEND || len(call.Args) != 2 {
 				return true
@@ -211,7 +268,10 @@ func appendWidth(fn *ir.Func, writers map[*ir.Func]uint64) (uint64, []*ir.Return
 		if count == 0 || count > maxAppendWidth/uint64(p.Type().Elem().Size()) {
 			return true
 		}
-		for _, v := range call.Args[1:] {
+		for j, v := range call.Args {
+			if i == j {
+				continue
+			}
 			// Splitting the append into stores must not move a read
 			// past a call or a channel receive in a later operand.
 			if invalid(v) || call.Op() == ir.OAPPEND && ir.Any(v, func(x ir.Node) bool {
@@ -268,8 +328,8 @@ func appendOutput(fn *ir.Func, dst *ir.Name, call *ir.CallExpr, width uint64) ir
 	pos := call.Pos()
 	init := ir.NewAssignStmt(pos, nil, nil)
 	buf := bindOwnerSlot(fn, init, types.NewArray(dst.Type().Elem(), int64(width)))
-	call.Args[0] = typecheck.Expr(ir.NewSliceExpr(pos, ir.OSLICE, buf, nil, nil, nil))
-	call.SetType(types.Types[types.TINT])
+	call.Args[writerBuffer(call)] = typecheck.Expr(ir.NewSliceExpr(pos, ir.OSLICE, buf, nil, nil, nil))
+	setWriterResult(call)
 	as := ir.NewAssignStmt(pos, nil, call)
 	n := bindOwnerSlot(fn, as, types.Types[types.TINT])
 	// For short outputs, keep ordinary append's inline capacity check
@@ -321,12 +381,15 @@ func validAppendReturn(pkg *ir.Package, p *ir.Name, width uint64, ret *ir.Return
 		return false
 	}
 	result := ret.Results[0]
-	if fn := directTarget(result); fn != nil {
+	if call, ok := result.(*ir.CallExpr); ok && call.Op() == ir.OCALLFUNC {
+		i := writerBuffer(call)
+		if i < 0 || i >= len(call.Args) {
+			return false
+		}
+		fn := writerTarget(call.Fun)
 		fact := pkg.OwnershipSummaries[fn]
-		call := result.(*ir.CallExpr)
 		return fact.AppendWriter && validAppendWriter(fn, fact, true) && fact.MinLength <= width &&
-			call.Type() == types.Types[types.TINT] && len(call.Args) == fn.Type().NumParams() &&
-			call.Args[0] == p && types.Identical(p.Type(), fn.Type().Param(0).Type) &&
+			call.Type() == types.Types[types.TINT] && call.Args[i] == p && types.Identical(p.Type(), fn.Type().Param(0).Type) &&
 			!call.IsDDD && !call.GoDefer && call.RType == nil && len(call.KeepAlive) == 0 &&
 			len(ret.Init()) == 0 && len(call.Init()) == 0
 	}

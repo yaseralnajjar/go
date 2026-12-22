@@ -22,6 +22,10 @@ import (
 // the names and arities so a reordering cannot silently rebind effects.
 const methodMagic = "GoM2"
 
+// A writer has a slice result in source and an integer result after
+// lowering. Distinguish its output bound from ordinary input prefixes.
+const methodAppendWriter = 0xff
+
 // Only the method directory carries these independent refinements.
 // A nonempty buffer can bound a read count even if the method observes
 // capacity. A capacity-independent method need not return a count.
@@ -51,7 +55,7 @@ func WriteMethodSummaries(w *bytes.Buffer, methods []*types.Field) {
 	for _, m := range methods {
 		fn := m.Nname.(*ir.Name).Func
 		template := methodTemplateSignature(fn) || typecheck.Target.OwnershipTemplates[fn] && (resetMethod(fn) || recordAccessMethod(fn))
-		if !template && !supportedMethod(fn) {
+		if !template && !supportedMethod(fn) && !appendSignature(fn, false) {
 			continue
 		}
 		fact, ok := typecheck.Target.OwnershipSummaries[fn]
@@ -63,7 +67,7 @@ func WriteMethodSummaries(w *bytes.Buffer, methods []*types.Field) {
 			}
 		} else if !ok && len(fn.Body) == 0 {
 			count = 0
-		} else if !ok || fact.ErrorResult != errorSignature(m.Type) || (fact.FiniteRead || fact.ProgressRead) && !fact.BoundedRead || fact.BoundedRead && !readCountSignature(m.Type) ||
+		} else if !ok || fact.AppendWriter && !validAppendWriter(fn, fact, true) || fact.ErrorResult != errorSignature(m.Type) || (fact.FiniteRead || fact.ProgressRead) && !fact.BoundedRead || fact.BoundedRead && !readCountSignature(m.Type) ||
 			fact.CountAllLengths && (!countSignature(m.Type) || !fact.BoundedRead && !m.Type.Param(0).Type.IsString()) ||
 			fact.ElementsOnly && !sliceReceiverOnly(fn) && !(fact.ErrorResult && errorBufferMethod(m.Type)) ||
 			fact.ReceiverElementsOnly && !bufferRecord(fn.Type().Recv().Type) ||
@@ -109,7 +113,10 @@ func WriteMethodSummaries(w *bytes.Buffer, methods []*types.Field) {
 			}
 			w.WriteByte(kind)
 		}
-		if count != 0 && prefixCandidate(fn) {
+		if count != 0 && fact.AppendWriter {
+			w.Write(binary.AppendUvarint(tmp[:0], fact.MinLength))
+			w.WriteByte(methodAppendWriter)
+		} else if count != 0 && prefixCandidate(fn) {
 			w.Write(binary.AppendUvarint(tmp[:0], fact.MinLength))
 			if fact.MinLength != 0 {
 				w.WriteByte(fact.WordOrder)
@@ -146,7 +153,7 @@ func ReadMethodSummaries(r *strings.Reader, methods []*types.Field) error {
 	seen := false
 	for _, m := range methods {
 		fn := m.Nname.(*ir.Name).Func
-		if !supportedMethod(fn) && !methodTemplateSignature(fn) {
+		if !supportedMethod(fn) && !methodTemplateSignature(fn) && !appendSignature(fn, false) {
 			continue
 		}
 		size, ok := summaryUint(r)
@@ -199,7 +206,14 @@ func ReadMethodSummaries(r *strings.Reader, methods []*types.Field) error {
 			}
 			fact.ErrorResult = true
 		}
-		if prefixCandidate(fn) {
+		if appendSignature(fn, false) {
+			fact.MinLength, ok = summaryUint(r)
+			tag, err := r.ReadByte()
+			if !ok || err != nil || tag != methodAppendWriter {
+				return errors.New("invalid append method contract")
+			}
+			fact.AppendWriter = true
+		} else if prefixCandidate(fn) {
 			fact.MinLength, ok = summaryUint(r)
 			if !ok {
 				return errors.New("invalid method slice length")
@@ -243,7 +257,11 @@ func ReadMethodSummaries(r *strings.Reader, methods []*types.Field) error {
 			return errors.New("empty receiver access set")
 		}
 		fact.ReadOnly, fact.ReceiverFields = bits, fields
-		if fact.MinLength != 0 && !validPrefix(fn, fact) {
+		if fact.AppendWriter {
+			if !validAppendWriter(fn, fact, false) {
+				return errors.New("invalid append method bound or access")
+			}
+		} else if fact.MinLength != 0 && !validPrefix(fn, fact) {
 			return errors.New("invalid method slice length or word order")
 		}
 		facts[fn] = fact

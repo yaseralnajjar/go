@@ -327,3 +327,51 @@ func main(){var b []byte;b=utf8.AppendRune(b,'π');`+tc.code+`}`)
 		})
 	}
 }
+
+const appendMethodLeaf = `package leaf
+type Mask byte
+func (m Mask) Put(dst []byte, v byte) []byte {
+ if v==0{return append(dst,byte(m))}
+ return append(dst,byte(m)^v,v)
+}
+func Pair(dst []byte, v byte) []byte {return Mask(10).Put(dst,v)}
+`
+
+func TestAppendMethod(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", appendMethodLeaf)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func mask()leaf.Mask{println("receiver");return 4}
+func value()byte{println("value");return 10}
+func main(){
+ var b []byte
+ b=leaf.Mask(4).Put(b,0)
+ b=mask().Put(b,value())
+ b=leaf.Pair(b,3)
+ for _,v:=range b{println(v)}
+}`)
+	checkProfiles(t, dir, "receiver\nvalue\n4\n14\n10\n9\n3\n")
+}
+
+func TestRejectAppendMethod(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"saved", "f:=m.Put;b=f(b,2)"},
+		{"address", "p:=&m;b=p.Put(b,2)"},
+		{"defer", "defer m.Put(b,1)"},
+		{"goroutine", "go m.Put(b,1)"},
+		{"alias", "b=m.Put(b,0);v:=b[:];b=m.Put(b,2);println(v[0])"},
+		{"different", "var a []byte;a=m.Put(b,0);println(len(a))"},
+		{"discard", "m.Put(b,1)"},
+		{"capacity", "b=m.Put(b,1);println(cap(b))"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "leaf/leaf.go", appendMethodLeaf)
+			write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func main(){var b []byte;m:=leaf.Mask(7);`+tc.body+`}`)
+			rejectProfiles(t, dir)
+		})
+	}
+}

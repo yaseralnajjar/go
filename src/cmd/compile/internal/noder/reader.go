@@ -4205,13 +4205,14 @@ func methodWrapper(derefs int, tbase *types.Type, method *types.Field, target *i
 	}
 
 	// Ownership rejects indirect and promoted method calls. Do not
-	// synthesize a callable entry for an omitted implementation.
+	// synthesize a callable entry for an omitted implementation or
+	// for a writer that requires a caller-provided scratch buffer.
 	if base.Flag.Ownership {
 		name, _ := method.Nname.(*ir.Name)
 		if name == nil || name.Func == nil {
 			return
 		}
-		if _, ok := target.OwnershipSummaries[name.Func]; !ok {
+		if fact, ok := target.OwnershipSummaries[name.Func]; !ok || fact.AppendWriter {
 			return
 		}
 	}
