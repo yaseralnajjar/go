@@ -136,3 +136,90 @@ func main(){
 }`)
 	checkProfiles(t, dir, "ok\n")
 }
+
+const batchState = `
+type Batch struct {
+	N, Saved int
+	err, saved error
+}
+func (s *Batch) Fill() {
+	s.N,s.err=42,io.EOF
+	s.Saved,s.saved=19,io.ErrClosedPipe
+}
+func (s *Batch) Swap() {
+	s.N,s.Saved,s.err,s.saved=s.Saved,s.N,s.saved,s.err
+}
+func (s *Batch) Take() (int,error) {
+	n,e:=s.N,s.err
+	s.N,s.err=0,nil
+	return n,e
+}
+func (s *Batch) Peek() (int,int,error) {return s.N,s.Saved,s.err}
+func (s *Batch) Last() error {e:=s.err;s.err=nil;return e}
+func Forward() (int,error) {
+	var s Batch
+	s.Fill()
+	return s.Take()
+}
+func WithCount(n int) (int,error) {
+	s:=new(Batch)
+	s.Fill()
+	return n,s.Last()
+}
+`
+
+func TestRecordAccessTuple(t *testing.T) {
+	for _, tc := range []struct{ name, prefix, decl string }{
+		{"value", "", "var s Batch"},
+		{"pointer", "", "s:=new(Batch)"},
+		{"import", "leaf.", "var s leaf.Batch"},
+		{"import pointer", "leaf.", "s:=new(leaf.Batch)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			src := "package main\nimport \"io\"\n"
+			if tc.prefix != "" {
+				write(t, dir, "leaf/leaf.go", "package leaf\nimport \"io\"\n"+batchState)
+				src += "import \"example.org/check/leaf\"\n"
+			} else {
+				src += batchState
+			}
+			write(t, dir, "main.go", src+"func main(){"+tc.decl+`
+ s.Fill()
+ s.Swap()
+ a,b,e:=s.Peek()
+ if a!=19||b!=42||e!=io.ErrClosedPipe{return}
+ s.Swap()
+ n,err:=s.Take()
+ if n!=42||err!=io.EOF{return}
+ i,j,after:=s.Peek()
+ if i!=0||j!=19||after!=nil{return}
+ s.Swap()
+ s.Take()
+ if s.Last()!=nil{return}
+ m,f:=`+tc.prefix+`Forward()
+ if m!=42||f!=io.EOF{return}
+ x,y:=`+tc.prefix+`WithCount(23)
+ if x==23&&y==io.EOF{println("ok")}
+}`)
+			checkProfiles(t, dir, "ok\n")
+		})
+	}
+}
+
+func TestRecordAccessTupleReject(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"retained", "p:=&s;n,e:=s.Take();println(p.N,n,e==nil)"},
+		{"capture", "f:=func(){s.Fill()};f();n,e:=s.Take();println(n,e==nil)"},
+		{"deferred", "defer s.Take()"},
+		{"method value", "take:=s.Take;n,e:=take();println(n,e==nil)"},
+		{"stale field", "if s.err!=nil{s.Take();println(s.err.Error())}"},
+		{"stale result", "n,e:=s.Take();if e!=nil{println(n,s.err.Error())}"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", "package main\nimport \"io\"\n"+batchState+"func main(){var s Batch;s.Fill();"+tc.body+"}")
+			rejectProfiles(t, dir)
+		})
+	}
+}

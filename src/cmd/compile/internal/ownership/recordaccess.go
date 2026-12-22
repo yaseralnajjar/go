@@ -21,15 +21,21 @@ func recordAccessMethod(fn *ir.Func) bool {
 		fn.Sym().Linkname != "" || fn.Pragma&^ir.Noinline != 0 || ir.IsIntrinsicSym(fn.Sym()) {
 		return false
 	}
-	if t.NumResults() != 0 && (t.NumResults() != 1 || t.Result(0).Sym != nil || t.Result(0).Type != types.ErrorType) {
+	if t.NumResults() != 0 && !errorSignature(t) {
 		return false
+	}
+	for _, r := range t.Results() {
+		if r.Sym != nil || !scalar(r.Type) && r.Type != types.ErrorType {
+			return false
+		}
 	}
 	return slices.ContainsFunc(t.Recv().Type.Elem().Fields(), func(f *types.Field) bool { return f.Type == types.ErrorType })
 }
 
 // Check both the declaration and the private copy with an explicit
-// receiver. Every input is a field, a local snapshot, nil or a package
-// error (subject to the ordinary sentinel checks after expansion).
+// receiver. Model only straight-line transfers between scalar and
+// error fields. Package errors still need the ordinary sentinel proof.
+// A local declaration takes a snapshot before subsequent field writes.
 func recordAccessBody(fn *ir.Func) bool {
 	if !concreteDeclaration(fn) || len(fn.Type().RecvParams()) != 1 {
 		return false
@@ -39,53 +45,129 @@ func recordAccessBody(fn *ir.Func) bool {
 		return false
 	}
 	fields := recv.Type.Elem().Fields()
+	used := false
 	field := func(n ir.Node) bool {
 		s, ok := n.(*ir.SelectorExpr)
-		return ok && s.Op() == ir.ODOTPTR && s.X == recv.Nname && len(s.Init()) == 0 && s.Prealloc == nil && s.Type() == types.ErrorType &&
-			s.Selection != nil && s.Selection.Type == s.Type() && slices.Contains(fields, s.Selection)
+		if !ok || s.Op() != ir.ODOTPTR || s.X != recv.Nname || len(s.Init()) != 0 || s.Prealloc != nil ||
+			s.Selection == nil || s.Selection.Type != s.Type() || !slices.Contains(fields, s.Selection) {
+			return false
+		}
+		if s.Type() == types.ErrorType {
+			used = true
+			return true
+		}
+		return scalar(s.Type())
 	}
 	var locals ir.NameSet
-	value := func(n ir.Node) bool {
-		if n == nil || n.Type() != types.ErrorType || len(n.Init()) != 0 {
+	value := func(n ir.Node, t *types.Type) bool {
+		if n == nil || len(n.Init()) != 0 || !types.Identical(n.Type(), t) || !scalar(t) && t != types.ErrorType {
 			return false
 		}
 		if x, ok := n.(*ir.Name); ok {
-			return x.Class == ir.PEXTERN || locals.Has(x)
+			return locals.Has(x) || t == types.ErrorType && x.Class == ir.PEXTERN
 		}
-		return ir.IsNil(n) || field(n)
+		return n.Op() == ir.OLITERAL || ir.IsNil(n) || field(n)
 	}
-	used := false
 	for i, stmt := range fn.Body {
 		switch n := stmt.(type) {
 		case *ir.AssignStmt:
-			if !value(n.Y) {
+			if !value(n.Y, n.X.Type()) {
 				return false
 			}
-			used = used || field(n.Y)
 			if n.Def {
 				x := recordLocal(fn, n)
-				if x == nil || x.Defn != n || !recordDecl(n, x) || x.Type() != types.ErrorType {
+				if x == nil || x.Defn != n || !recordDecl(n, x) {
 					return false
 				}
 				locals.Add(x)
-			} else if len(n.Init()) == 0 && field(n.X) {
-				used = true
-			} else {
+			} else if len(n.Init()) != 0 || !field(n.X) {
 				return false
+			}
+		case *ir.AssignListStmt:
+			if n.Op() != ir.OAS2 || len(n.Lhs) != len(n.Rhs) || n.Def && !freshDecls(fn, n) || !n.Def && len(n.Init()) != 0 {
+				return false
+			}
+			for i, v := range n.Rhs {
+				if !value(v, n.Lhs[i].Type()) || !n.Def && !field(n.Lhs[i]) {
+					return false
+				}
+			}
+			if n.Def {
+				for _, x := range n.Lhs {
+					locals.Add(x.(*ir.Name))
+				}
 			}
 		case *ir.ReturnStmt:
 			if i != len(fn.Body)-1 || len(n.Init()) != 0 || len(n.Results) != fn.Type().NumResults() {
 				return false
 			}
-			if len(n.Results) == 0 {
-				return used
+			for i, v := range n.Results {
+				if !value(v, fn.Type().Result(i).Type) {
+					return false
+				}
 			}
-			return value(n.Results[0]) && (used || field(n.Results[0]))
+			return used
 		default:
 			return false
 		}
 	}
 	return used && fn.Type().NumResults() == 0
+}
+
+// The front end represents a tuple call with a temporary assignment
+// on its first result. Only unpack the exact verified sequence. A final
+// call after independent scalar results can also be expanded in place.
+func recordAccessCall(fn *ir.Func, stmt ir.Node) *ir.CallExpr {
+	var values ir.Nodes
+	switch n := stmt.(type) {
+	case *ir.CallExpr:
+		return n
+	case *ir.AssignStmt:
+		dst, ok := n.X.(*ir.Name)
+		if !ok || len(n.Init()) != 0 && !recordDecl(n, dst) {
+			return nil
+		}
+		values = ir.Nodes{n.Y}
+	case *ir.AssignListStmt:
+		if !freshDecls(fn, n) {
+			return nil
+		}
+		values = n.Rhs
+	case *ir.ReturnStmt:
+		if len(n.Init()) != 0 {
+			return nil
+		}
+		values = n.Results
+	}
+	if len(values) == 0 || values[0] == nil {
+		return nil
+	}
+	if inner := resultCallInit(values[0]); inner != nil {
+		if !inner.Def || len(inner.Rhs) != 1 {
+			return nil
+		}
+		call, _ := inner.Rhs[0].(*ir.CallExpr)
+		if !directErrorCall(call) || !verifiedResultTemps(fn, call.Fun.Type(), inner, values) {
+			return nil
+		}
+		return call
+	}
+	for _, v := range values[:len(values)-1] {
+		if !scalar(v.Type()) || len(v.Init()) != 0 {
+			return nil
+		}
+		if v.Op() != ir.OLITERAL {
+			x, ok := v.(*ir.Name)
+			if !ok || x.Curfn != fn || x.Addrtaken() || x.IsClosureVar() || x.Class != ir.PAUTO && x.Class != ir.PPARAM {
+				return nil
+			}
+		}
+	}
+	call, _ := values[len(values)-1].(*ir.CallExpr)
+	if !directErrorCall(call) || call.Fun.Type().NumResults() != 1 {
+		return nil
+	}
+	return call
 }
 
 func lowerRecordAccesses(pkg *ir.Package) {
@@ -121,22 +203,8 @@ func lowerRecordAccesses(pkg *ir.Package) {
 		ir.WithFunc(fn, func() {
 			var addressed ir.NameSet
 			expand := func(stmt ir.Node) ir.Nodes {
-				expr := stmt
-				switch n := stmt.(type) {
-				case *ir.AssignStmt:
-					dst, ok := n.X.(*ir.Name)
-					if !ok || len(n.Init()) != 0 && !recordDecl(n, dst) {
-						return nil
-					}
-					expr = n.Y
-				case *ir.ReturnStmt:
-					if len(n.Results) != 1 || len(n.Init()) != 0 {
-						return nil
-					}
-					expr = n.Results[0]
-				}
-				call, ok := expr.(*ir.CallExpr)
-				if !ok {
+				call := recordAccessCall(fn, stmt)
+				if call == nil {
 					return nil
 				}
 				target := errorTarget(call)
@@ -196,28 +264,59 @@ func expandRecordAccess(fn, target *ir.Func, stmt ir.Node, call *ir.CallExpr, ad
 		return n
 	}
 	var body ir.Nodes
+	snapshot := func(src ir.Node) *ir.Name {
+		as := ir.NewAssignStmt(pos, nil, project(src))
+		slot := bindOwnerSlot(fn, as, src.Type())
+		body.Append(typecheck.Stmt(as))
+		return slot
+	}
 	for _, op := range target.Body {
 		switch n := op.(type) {
 		case *ir.AssignStmt:
 			if n.Def {
-				as := ir.NewAssignStmt(pos, nil, project(n.Y))
-				locals[n.X.(*ir.Name)] = bindOwnerSlot(fn, as, types.ErrorType)
-				body.Append(typecheck.Stmt(as))
+				locals[n.X.(*ir.Name)] = snapshot(n.Y)
 			} else {
 				body.Append(typecheck.Stmt(ir.NewAssignStmt(pos, project(n.X), project(n.Y))))
 			}
-		case *ir.ReturnStmt:
-			if len(n.Results) != 0 {
-				v := project(n.Results[0])
-				switch dst := stmt.(type) {
-				case *ir.AssignStmt:
-					dst.Y = v
-				case *ir.ReturnStmt:
-					dst.Results[0] = v
-				case *ir.CallExpr:
-					stmt = typecheck.Stmt(ir.NewAssignStmt(pos, ir.BlankNode, v))
+		case *ir.AssignListStmt:
+			// Snapshot the whole right side before changing any
+			// field. Commit repeated destinations from left to right.
+			values := make([]*ir.Name, len(n.Rhs))
+			for i, v := range n.Rhs {
+				values[i] = snapshot(v)
+			}
+			for i, x := range n.Lhs {
+				if n.Def {
+					locals[x.(*ir.Name)] = values[i]
+				} else {
+					body.Append(typecheck.Stmt(ir.NewAssignStmt(pos, project(x), values[i])))
 				}
-				body.Append(stmt)
+			}
+		case *ir.ReturnStmt:
+			// A discarded call still executes every preceding store.
+			// Evaluate its results too, including package sentinels.
+			if len(n.Results) == 0 {
+				continue
+			}
+			replace := func(values ir.Nodes) {
+				for i, v := range n.Results {
+					values[len(values)-len(n.Results)+i] = project(v)
+				}
+			}
+			switch dst := stmt.(type) {
+			case *ir.AssignStmt:
+				dst.Y = project(n.Results[0])
+				body.Append(dst)
+			case *ir.AssignListStmt:
+				replace(dst.Rhs)
+				body.Append(splitDecls(dst)...)
+			case *ir.ReturnStmt:
+				replace(dst.Results)
+				body.Append(dst)
+			case *ir.CallExpr:
+				for _, v := range n.Results {
+					body.Append(typecheck.Stmt(ir.NewAssignStmt(pos, ir.BlankNode, project(v))))
+				}
 			}
 		}
 	}
