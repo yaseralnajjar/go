@@ -12,6 +12,7 @@ import (
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/types"
+	"maps"
 	"slices"
 )
 
@@ -397,9 +398,10 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 		}
 	}
 	inferSliceResults(pkg, checked, signals)
+	channelCaps := messageCaps{local: functions, private: maps.Clone(privateCaps), known: make(map[*ir.Name]bool)}
 	for _, fn := range checked {
 		// Include owners introduced for immediate arguments and discarded results.
-		if sliceResultCaps(fn, privateCaps, &resultSlices, parallelStores[fn]) {
+		if sliceResultCaps(fn, privateCaps, &resultSlices, parallelStores[fn], &channelCaps) {
 			if flow := windows.checkAppendCapacity(fn, privateCaps); flow != nil {
 				capacityChecks = append(capacityChecks, flow)
 			}

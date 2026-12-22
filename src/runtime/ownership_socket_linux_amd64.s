@@ -132,3 +132,31 @@ TEXT runtime·ownershipSysConnectInet6<ABIInternal>(SB),NOSPLIT|NOFRAME,$0
 	MOVL $42, AX // connect
 	SYSCALL
 	RET
+
+TEXT runtime·ownershipSysEpollCreate1<ABIInternal>(SB),NOSPLIT|NOFRAME,$0
+	MOVQ AX, DI
+	MOVL $291, AX // epoll_create1
+	SYSCALL
+	RET
+
+TEXT runtime·ownershipSysEpollCtl<ABIInternal>(SB),NOSPLIT|NOFRAME,$0
+	MOVQ DI, R10
+	MOVQ AX, DI
+	MOVQ BX, SI
+	MOVQ CX, DX
+	MOVL $233, AX // epoll_ctl
+	SYSCALL
+	RET
+
+// As in pread, SI holds the final argument and CX is the slice length.
+// The kernel counts complete events, never bytes or spare capacity.
+TEXT runtime·ownershipSysEpollWait<ABIInternal>(SB),NOSPLIT|NOFRAME,$0
+	MOVQ SI, R10
+	MOVQ AX, DI
+	MOVQ BX, SI
+	MOVQ CX, DX // maxevents
+	TESTQ DX, DX
+	CMOVQEQ SP, SI
+	MOVL $232, AX // epoll_wait
+	SYSCALL
+	RET

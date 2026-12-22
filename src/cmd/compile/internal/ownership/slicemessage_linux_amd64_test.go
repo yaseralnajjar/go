@@ -708,3 +708,44 @@ func main(){
 		})
 	}
 }
+
+func TestSliceMessageCapacity(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func send(c chan<- []int,n int){
+ p:=make([]int,8,13)
+ if n>0{c<-p[1:4]}else{c<-p[:0]}
+}
+func main(){
+ c:=make(chan []int)
+ go send(c,1)
+ go send(c,0)
+ a:=<-c
+ b:=<-c
+ println(len(a)+len(b),cap(a)+cap(b))
+}`)
+	checkProfiles(t, dir, "3 25\n")
+}
+
+func TestSliceMessagePrivateCapacity(t *testing.T) {
+	for _, tc := range []struct{ name, extra string }{
+		{"mixed", "go grow(c)"},
+		{"forwarded", "go relay(c)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+func exact(c chan []int){p:=make([]int,8,13);c<-p[:1]}
+func grow(c chan []int){p:=make([]int,0);p=append(p,7);c<-p}
+func relay(c chan []int){go grow(c)}
+func main(){
+ c:=make(chan []int)
+ go exact(c)
+ `+tc.extra+`
+ a:=<-c
+ println(cap(a))
+}`)
+			rejectProfilesWith(t, dir, "cannot observe a capacity")
+		})
+	}
+}

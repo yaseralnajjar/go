@@ -50,6 +50,8 @@ Socket, Socketpair, Listen, Shutdown, GetsockoptInt and SetsockoptInt use the sa
 
 `syscall.Bind` and `syscall.Connect` specialize the sealed `Sockaddr` interface at a concrete IPv4 or IPv6 pointer. The private method performs the operation while the receiver is borrowed. It checks the port, updates the receiver's raw address including the network byte order port and IPv6 scope, and lends that record to the kernel for one call. No raw pointer returns through the interface. The compiler verifies the target record and the linker checks the 16-byte or 28-byte kernel argument. The [descriptor table](../../../internal/objabi/ownershipfd.go) supplies one read or write contract to ownership and escape analysis.
 
+A worker can multiplex a set of descriptors with `syscall.EpollCreate`, `EpollCreate1`, `EpollCtl` and `EpollWait`. Linux copies the event mask and both data words during registration. Delivery borrows a writable slice until the wait returns. The compiler verifies the three fields and twelve-byte stride on Linux/amd64. The [runtime](../../../../runtime/ownership_epoll_linux_amd64.go) uses the target event type from Go's network poller. The linker checks that the wait passes the element count from the slice length. The [transfer test](socket_linux_amd64_test.go) sends a short result through a channel and verifies release of the original allocation. Each blocking wait still uses the descriptor scheduling path. These operations do not register Go's ordinary `net.Conn` values with the scheduler.
+
 `syscall.Select` borrows up to three distinct descriptor sets and a timeout for the duration of one kernel wait. A nil pointer omits a record. The checker verifies the Linux/amd64 field layouts and requires the descriptor count to fit the 1,024-bit sets. A ready descriptor can contribute once per set. The kernel can update all four records, including the remaining timeout. The worker keeps the exclusive loans until it returns to the scheduler.
 
 `syscall.SetsockoptTimeval` borrows a timeout for reading. Its checked controls permit only `SOL_SOCKET` with `SO_RCVTIMEO` or `SO_SNDTIMEO`. Other option layouts could interpret stored integers as addresses. The [contract audit](prefixcontract.go) checks the original operation and control operands after lowering. Both runtime wrappers repeat the numerical limits before entering the kernel.
@@ -1063,6 +1065,15 @@ this buffer on every incoming path. The prefix keeps the base and full
 capacity, so sending it transfers the whole allocation. An intervening
 truncation invalidates the count proof. The same count can supply
 both bounds in `b[:n:n]`.
+
+A receiver may inspect the capacity of an unchanged slice header when
+the [channel analysis](messagecap.go) accounts for every use of a fresh
+handle and proves that every producer preserves capacity. It follows
+the handle into local workers and checks ordinary makes, full slices
+and checked results through immutable header copies. A producer that
+can change the growth policy invalidates this proof for the whole
+channel. The [tests](slicemessage_linux_amd64_test.go) include several
+senders and a forwarded handle.
 
 For a [slice window](sliceprojection.go) such as `b[1:4:4]`, each
 operand saves its own header before the select probes readiness.

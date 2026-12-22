@@ -185,6 +185,12 @@ func ownershipFileLeafAMD64(op string, code []byte) bool {
 		args, number = positioned, 17
 	case "Pwrite":
 		args, number = positioned, 18
+	case "EpollCreate1":
+		args, number = one, 291
+	case "EpollCtl":
+		args, number = four, 233
+	case "EpollWait":
+		args, number = positioned, 232
 	case "Select":
 		args, number = "\x49\x89\xf0"+four, 23 // MOVQ SI, R8
 	case "SetsockoptTimeval":

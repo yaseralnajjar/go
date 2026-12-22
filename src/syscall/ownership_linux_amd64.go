@@ -87,6 +87,29 @@ func socket(domain, typ, proto int) (int, error)
 //go:noescape
 func Socketpair(domain, typ, proto int) ([2]int, error)
 
+// EpollCreate creates an epoll instance. Linux ignores a positive size.
+func EpollCreate(size int) (fd int, err error) {
+	if size <= 0 {
+		return -1, EINVAL
+	}
+	return EpollCreate1(0)
+}
+
+// EpollCreate1 creates an epoll instance with the supplied flags.
+//
+//go:noescape
+func EpollCreate1(flag int) (int, error)
+
+// EpollCtl changes the interest list. The kernel copies the event data.
+//
+//go:noescape
+func EpollCtl(epfd, op, fd int, event *EpollEvent) error
+
+// EpollWait stores at most len(events) ready events.
+//
+//go:noescape
+func EpollWait(epfd int, events []EpollEvent, msec int) (int, error)
+
 // Select reports ready descriptors and updates the supplied sets and timeout.
 //
 //go:noescape

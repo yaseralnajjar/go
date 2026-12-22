@@ -213,7 +213,7 @@ func fileOperation(fn *ir.Func, table string) (string, ir.OwnershipSummary) {
 		return "", fact
 	}
 	switch name {
-	case "Read", "Write", "Pread", "Pwrite":
+	case "Read", "Write", "Pread", "Pwrite", "EpollWait":
 		fact.ElementsOnly = true
 		fact.CountParam = 2
 	}
@@ -263,6 +263,13 @@ func validDescriptorSignature(op *objabi.OwnershipFD, sig *types.Type) bool {
 			} else if i == 3 {
 				want = types.Types[types.TUINT32]
 			}
+		case "EpollCtl", "EpollWait":
+			if op.Name == "EpollCtl" && i == 3 || op.Name == "EpollWait" && i == 1 {
+				if !epollBuffer(p.Type, op.Name == "EpollWait") {
+					return false
+				}
+				continue
+			}
 		case "Select":
 			if i != 0 {
 				if !descriptorRecord(p.Type, i < 4) {
@@ -289,6 +296,31 @@ func validDescriptorSignature(op *objabi.OwnershipFD, sig *types.Type) bool {
 			}
 		}
 		if !types.IdenticalStrict(p.Type, want) {
+			return false
+		}
+	}
+	return true
+}
+
+// Linux/amd64 packs each event into twelve bytes. The eight-byte
+// user data is opaque to the kernel. Require the exact pointer-free
+// syscall layout for both registration and delivery.
+func epollBuffer(t *types.Type, vector bool) bool {
+	if t.Sym() != nil || vector && !t.IsSlice() || !vector && !t.IsPtr() {
+		return false
+	}
+	s := t.Elem()
+	if !s.IsStruct() || s.Sym() == nil || s.Sym().Pkg != types.LocalPkg || s.Sym().Name != "EpollEvent" ||
+		s.Size() != 12 || s.HasPointers() || s.NumFields() != 3 {
+		return false
+	}
+	for i, name := range [...]string{"Events", "Fd", "Pad"} {
+		f := s.Field(i)
+		want := types.Types[types.TINT32]
+		if i == 0 {
+			want = types.Types[types.TUINT32]
+		}
+		if f.Sym == nil || f.Sym.Name != name || f.Type != want || f.Offset != int64(4*i) {
 			return false
 		}
 	}
@@ -429,16 +461,15 @@ func installFileOperation(fn *ir.Func, target string, e *effects, table string) 
 	for _, p := range fn.Type().Params() {
 		args = append(args, p.Nname.(*ir.Name))
 	}
-	// Specialize each *any to the checked target layout. Escape
+	// Specialize each *any or []any to the checked target layout. Escape
 	// analysis uses the same borrow contract for the runtime call.
 	var subst []*types.Type
 	op := objabi.OwnershipFDWrapper(target)
 	for _, a := range args {
-		if a.Type().IsPtr() {
-			subst = append(subst, a.Type().Elem())
-		} else if !a.Type().IsSlice() {
+		if !a.Type().IsPtr() && !a.Type().IsSlice() {
 			continue
 		}
+		subst = append(subst, a.Type().Elem())
 		if op == nil || op.Borrow == objabi.FDNoBorrow {
 			reject(fn, "missing descriptor borrow contract")
 			return

@@ -288,7 +288,7 @@ func ownedSliceCandidate(fn *ir.Func, handlers recoverySites) bool {
 // An escaping result can change the stack growth strategy in ordinary
 // Go. Keep capacity unobservable on both sides of the call, including
 // through copies and projected views.
-func sliceResultCaps(fn *ir.Func, private map[*ir.Name]bool, transferred *ir.NameSet, parallel ir.NameSet) bool {
+func sliceResultCaps(fn *ir.Func, private map[*ir.Name]bool, transferred *ir.NameSet, parallel ir.NameSet, messages *messageCaps) bool {
 	// Include both ends even when an outer owner moves into a nested
 	// scope. Classify the entire assignment before inferring loans.
 	for p := range parallel {
@@ -328,7 +328,7 @@ func sliceResultCaps(fn *ir.Func, private map[*ir.Name]bool, transferred *ir.Nam
 				if rhs != nil && rhs.Op() == ir.ORECV && fixedSlice(rhs.Type()) || call != nil && ownedSliceCall(call) {
 					// A reassignment can introduce a new growth policy even when
 					// the initial result has an explicit capacity.
-					if !explicitResultCap(call, i) || src.owner.Defn != n || writes().Reassigned(src.owner) {
+					if src.owner.Defn != n || writes().Reassigned(src.owner) || !explicitResultCap(call, i) && !messages.exact(rhs) {
 						private[src.owner] = true
 					}
 					found = true

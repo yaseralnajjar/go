@@ -87,6 +87,18 @@ func (c *checker) loopIndices(loop *ir.ForStmt) {
 		switch {
 		case post.AsOp == ir.OADD && test.Op() == ir.OLT && bound(init.Y, -1) >= 0:
 			admit(c.inductionHeader(test.Y, loop.Body), init.X)
+			// A stable upper bound can describe a prefix of more
+			// than one slice. The test implies i < n even when n
+			// can be negative on an error path. Do not use this
+			// rule for a reverse scan starting at n-1, which can
+			// overflow for a negative n.
+			if n, ok := test.Y.(*ir.Name); ok && n.Type() == types.Types[types.TINT] && stableCountLocal(c.fn, n) {
+				for _, limit := range c.limits {
+					if limit.low == n && limit.header != nil {
+						admit(limit.header, init.X)
+					}
+				}
+			}
 		case post.AsOp == ir.OSUB && (test.Op() == ir.OGE && (integerLiteral(test.Y, 0) || integerLiteral(test.Y, 1)) || test.Op() == ir.OGT && integerLiteral(test.Y, 0)):
 			admit(last(init.Y), init.X)
 		}

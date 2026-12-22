@@ -166,6 +166,14 @@ func (r *reachingValues) resultLengthParam(fn *ir.Func, returns []*ir.ReturnStmt
 // the possibility of reaching into spare storage. Follow only stable
 // headers to that boundary or an independently verified result.
 func explicitCapacity(fn *ir.Func, v ir.Node, writes func() *ir.ReassignOracle) bool {
+	return knownCapacity(fn, v, writes, nil)
+}
+
+// A message can also preserve the exact capacity of a local make.
+// Follow all intermediate copies and projections, including temporary
+// operands. The return audit runs after make lowering and relies only
+// on full slices and checked result summaries.
+func knownCapacity(fn *ir.Func, v ir.Node, writes func() *ir.ReassignOracle, messages *messageCaps) bool {
 	if nilSlice(v) {
 		return true
 	}
@@ -174,6 +182,9 @@ func explicitCapacity(fn *ir.Func, v ir.Node, writes func() *ir.ReassignOracle) 
 	for x != nil && x.Curfn == fn && x.Class == ir.PAUTO && !x.Addrtaken() && !x.IsClosureVar() && !writes().Reassigned(x) && !seen.Has(x) {
 		seen.Add(x)
 		if as, ok := x.Defn.(*ir.AssignStmt); ok && as.X == x && as.Def {
+			if messages != nil && !messages.private[x] && as.Y != nil && as.Y.Op() == ir.OMAKESLICE {
+				return true
+			}
 			if s, ok := as.Y.(*ir.SliceExpr); ok && s.Op() == ir.OSLICE3 && s.Max != nil && sliceProjection(s) != nil {
 				return true
 			}

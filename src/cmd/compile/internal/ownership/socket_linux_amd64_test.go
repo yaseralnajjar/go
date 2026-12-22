@@ -98,6 +98,9 @@ func main(){
 
 func TestSocketContract(t *testing.T) {
 	for _, tc := range []struct{ name, pkg, file, from, to, want string }{
+		{"event layout", "syscall", "ztypes_linux_amd64.go", "Events uint32\n\tFd     int32\n\tPad    int32", "Events uint32\n\tFd     int32\n\tPad    uint32", "invalid file buffer or result type for syscall.Epoll"},
+		{"event capacity", "runtime", "ownership_socket_linux_amd64.s", "MOVQ CX, DX // maxevents", "MOVQ DI, DX", "runtime.ownershipSysEpollWait"},
+		{"event operation", "runtime", "ownership_socket_linux_amd64.s", "$233, AX // epoll_ctl", "$232, AX", "runtime.ownershipSysEpollCtl"},
 		{"mask size", "syscall", "ztypes_linux_amd64.go", "Bits [16]int64", "Bits [15]int64", "invalid file buffer or result type for syscall.Select"},
 		{"timeout layout", "syscall", "ztypes_linux_amd64.go", "Sec  int64\n\tUsec int64", "Sec  int64\n\tUsec uint64", "invalid file buffer or result type"},
 		{"timeout address", "runtime", "ownership_socket_linux_amd64.s", "MOVQ SI, R8 // select timeout", "MOVQ DI, R8", "runtime.ownershipSysSelect"},
@@ -125,6 +128,11 @@ func main(){
  syscall.Connect(-1,&b)
  var tv syscall.Timeval
  var r syscall.FdSet
+ var event syscall.EpollEvent
+ syscall.EpollCreate1(0)
+ syscall.EpollCtl(-1,syscall.EPOLL_CTL_ADD,0,&event)
+ events:=make([]syscall.EpollEvent,1)
+ syscall.EpollWait(-1,events,0)
  syscall.Select(1,&r,nil,nil,&tv)
  syscall.SetsockoptTimeval(0,syscall.SOL_SOCKET,syscall.SO_RCVTIMEO,&tv)
  syscall.Socketpair(1,1,0)
@@ -294,4 +302,99 @@ func main(){
 }
 `)
 	checkProfiles(t, dir, "ok\n")
+}
+
+// A registration copies both data words. Changing the source must not
+// change subsequent deliveries. Supply a short view with a spare slot.
+func TestEpollDelivery(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "syscall"
+func main(){
+ p,err:=syscall.EpollCreate1(syscall.EPOLL_CLOEXEC)
+ if err!=nil{return}
+ defer syscall.Close(p)
+ f,x:=syscall.Socketpair(syscall.AF_UNIX,syscall.SOCK_STREAM,0)
+ if x!=nil{return}
+ defer syscall.Close(f[0])
+ defer syscall.Close(f[1])
+ var e syscall.EpollEvent
+ e.Events=syscall.EPOLLIN
+ e.Fd=-7
+ e.Pad=42
+ if err:=syscall.EpollCtl(p,syscall.EPOLL_CTL_ADD,f[0],&e);err!=nil{return}
+ e.Fd=9
+ events:=make([]syscall.EpollEvent,2)
+ events[1].Pad=98
+ data:=make([]byte,2)
+ if _,err:=syscall.Write(f[1],data);err!=nil{return}
+ n,w:=syscall.EpollWait(p,events[:1],1000)
+ println(n,w==nil,events[0].Fd,events[0].Pad,events[1].Pad)
+ if err:=syscall.EpollCtl(p,syscall.EPOLL_CTL_MOD,f[0],&e);err!=nil{return}
+ k,y:=syscall.EpollWait(p,events,1000)
+ println(k,y==nil,events[0].Fd,events[0].Pad)
+ if err:=syscall.EpollCtl(p,syscall.EPOLL_CTL_DEL,f[0],nil);err!=nil{return}
+ j,z:=syscall.EpollWait(p,events,0)
+ println(j,z==nil)
+}`)
+	checkProfiles(t, dir, "1 true -7 42 98\n1 true 9 42\n0 true\n")
+}
+
+func TestEpollErrors(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "syscall"
+func main(){
+ a,e:=syscall.EpollCreate(0)
+ b,f:=syscall.EpollCreate1(-1)
+ println(a,e==syscall.EINVAL,b,f==syscall.EINVAL)
+ p,x:=syscall.EpollCreate(1)
+ if x!=nil{return}
+ defer syscall.Close(p)
+ events:=make([]syscall.EpollEvent,1)
+ n,y:=syscall.EpollWait(p,events[:0],0)
+ m,z:=syscall.EpollWait(-1,events,0)
+ println(n,y==syscall.EINVAL,m,z==syscall.EBADF)
+}`)
+	checkProfiles(t, dir, "-1 true -1 true\n-1 true -1 true\n")
+}
+
+// The worker owns the output vector while blocked in the kernel. Only
+// the initialized prefix is published, but the receiver must release
+// the entire backing allocation, including unreported slots.
+func TestEpollTransfer(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import ("syscall";"time")
+func ready(ep int, done chan []syscall.EpollEvent){
+ events:=make([]syscall.EpollEvent,513)
+ for {
+  n,err:=syscall.EpollWait(ep,events,5000)
+  if err==syscall.EINTR{continue}
+  if err!=nil||n<0{done<-events[:0];return}
+  done<-events[:n]
+  return
+ }
+}
+func main(){
+ pair,err:=syscall.Socketpair(syscall.AF_UNIX,syscall.SOCK_STREAM,0)
+ if err!=nil{return}
+ ep,x:=syscall.EpollCreate(1)
+ if x!=nil{return}
+ var event syscall.EpollEvent
+ event.Events=syscall.EPOLLIN
+ event.Fd=-123
+ event.Pad=314
+ if e:=syscall.EpollCtl(ep,syscall.EPOLL_CTL_ADD,pair[0],&event);e!=nil{return}
+ c:=make(chan []syscall.EpollEvent)
+ go ready(ep,c)
+ time.Sleep(time.Millisecond)
+ syscall.Write(pair[1],[]byte{42})
+ v:=<-c
+ syscall.Close(pair[0])
+ syscall.Close(pair[1])
+ syscall.Close(ep)
+ if len(v)==1&&cap(v)==513&&v[0].Fd==-123&&v[0].Pad==314&&v[0].Events==syscall.EPOLLIN{println("ok")}
+}`)
+	checkProjection(t, dir, 513*12, 1)
 }

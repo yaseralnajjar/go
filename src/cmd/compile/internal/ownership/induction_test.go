@@ -42,6 +42,11 @@ func main(){
 // so SSA cannot discharge a check independently.
 func TestInvalidInduction(t *testing.T) {
 	for _, tc := range []struct{ name, loop string }{
+		{"prefix changed", "n:=len(t);if n>len(s){return};n++;for i:=0;i<n;i++{_=s[i]}"},
+		{"prefix wrong slice", "n:=len(t);if n>len(t){return};for i:=0;i<n;i++{_=s[i]}"},
+		{"prefix shortened", "n:=len(t);if n>len(s){return};s=s[:0];for i:=0;i<n;i++{_=s[i]}"},
+		{"prefix reset", "n:=len(t);if n>len(s){return};for i:=0;i<n;i++{i=n;_=s[i]}"},
+		{"prefix nonstrict", "n:=len(t);if n>len(s){return};for i:=0;i<=n;i++{_=s[i]}"},
 		{"adjacent zero", "for i:=len(s)-1;i>=0;i--{_=s[i-1]}"},
 		{"adjacent offset", "for i:=len(s)-1;i>0;i--{_=s[i-2]}"},
 		{"adjacent sibling", "for i:=len(t)-1;i>0;i--{_=s[i-1]}"},
@@ -432,4 +437,22 @@ func main(){println(run())}`)
 			checkProfiles(t, dir, "-1\n")
 		})
 	}
+}
+
+func TestInductionPrefix(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func sum(a,b []int,limit int)int{
+ n:=limit
+ if n>len(a)||n>len(b){return -1}
+ total:=0
+ for i:=0;i<n;i++{total+=a[i]+b[i]}
+ return total
+}
+func main(){
+ a:=[]int{1,2,3}
+ b:=[]int{8,7}
+ println(sum(a,b,2),sum(a,b,3),sum(a,b,-1<<63))
+}`)
+	checkProfiles(t, dir, "18 -1 0\n")
 }

@@ -528,8 +528,11 @@ var ownershipDecls = [...]builtinDecl{
 	{"ownershipShutdownFD", funcTag, 96},
 	{"ownershipGetsockoptIntFD", funcTag, 98},
 	{"ownershipSetsockoptIntFD", funcTag, 101},
-	{"ownershipSelectFD", funcTag, 102},
-	{"ownershipSetsockoptTimevalFD", funcTag, 103},
+	{"ownershipEpollCreate1FD", funcTag, 95},
+	{"ownershipEpollCtlFD", funcTag, 102},
+	{"ownershipEpollWaitFD", funcTag, 103},
+	{"ownershipSelectFD", funcTag, 104},
+	{"ownershipSetsockoptTimevalFD", funcTag, 102},
 	{"ownershipBindInet4FD", funcTag, 94},
 	{"ownershipConnectInet4FD", funcTag, 94},
 	{"ownershipBindInet6FD", funcTag, 94},
@@ -537,7 +540,7 @@ var ownershipDecls = [...]builtinDecl{
 }
 
 func ownershipTypes() []*types.Type {
-	var typs [104]*types.Type
+	var typs [105]*types.Type
 	typs[0] = types.Types[types.TUINTPTR]
 	typs[1] = types.Types[types.TANY]
 	typs[2] = types.NewPtr(typs[1])
@@ -605,8 +608,8 @@ func ownershipTypes() []*types.Type {
 	typs[64] = newSig(params(typs[36], typs[9], typs[36], typs[63], typs[9]), params(typs[36], typs[9], typs[9]))
 	typs[65] = newSig(params(typs[36], typs[9]), params(typs[9], typs[9]))
 	typs[66] = types.Types[types.TINT64]
-	typs[67] = newSig(params(typs[36], typs[28], typs[66], typs[9]), params(typs[36], typs[9], typs[9]))
-	typs[68] = newSig(params(typs[36], typs[28], typs[9]), params(typs[36], typs[9], typs[9]))
+	typs[67] = newSig(params(typs[36], typs[56], typs[66], typs[9]), params(typs[36], typs[9], typs[9]))
+	typs[68] = newSig(params(typs[36], typs[56], typs[9]), params(typs[36], typs[9], typs[9]))
 	typs[69] = types.NewPtr(typs[63])
 	typs[70] = newSig(params(typs[69]), nil)
 	typs[71] = newSig(params(typs[69], typs[11]), params(typs[11]))
@@ -640,8 +643,9 @@ func ownershipTypes() []*types.Type {
 	typs[99] = types.NewArray(typs[36], 2)
 	typs[100] = newSig(params(typs[36], typs[36], typs[36], typs[9]), params(typs[99], typs[9], typs[9]))
 	typs[101] = newSig(params(typs[36], typs[36], typs[36], typs[36], typs[9]), params(typs[9], typs[9]))
-	typs[102] = newSig(params(typs[36], typs[2], typs[2], typs[2], typs[2], typs[9]), params(typs[36], typs[9], typs[9]))
-	typs[103] = newSig(params(typs[36], typs[36], typs[36], typs[2], typs[9]), params(typs[9], typs[9]))
+	typs[102] = newSig(params(typs[36], typs[36], typs[36], typs[2], typs[9]), params(typs[9], typs[9]))
+	typs[103] = newSig(params(typs[36], typs[56], typs[36], typs[9]), params(typs[36], typs[9], typs[9]))
+	typs[104] = newSig(params(typs[36], typs[2], typs[2], typs[2], typs[2], typs[9]), params(typs[36], typs[9], typs[9]))
 	return typs[:]
 }
 
