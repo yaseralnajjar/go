@@ -26,7 +26,7 @@ func clipsToLength(v ir.Node, x *ir.Name) bool {
 	return ok && s.Op() == ir.OSLICE3 && s.X == x && s.Low == nil && len(s.Init()) == 0 && currentLength(s.High, x) && currentLength(s.Max, x)
 }
 
-// For a string cursor every write must consume a constant prefix.
+// A string cursor may only discard a prefix of its current value.
 // A mix of cursor movement and arbitrary replacement cannot preserve
 // the length facts that dominate reads in a later iteration.
 func stringCursor(x *ir.Name) bool {
@@ -45,54 +45,46 @@ func stringCursor(x *ir.Name) bool {
 			return false
 		}
 		as, ok := n.(*ir.AssignStmt)
-		return !ok || advanceBy(as, x) == 0
+		return !ok || advanceStep(as, x) == 0
 	})
 }
+
+// A suffix ends at the current length. It may also discard spare
+// capacity. The only remaining bounds obligation is 0 <= low <= len(x).
+func suffixWindow(s *ir.SliceExpr, x *ir.Name) bool {
+	if s.X != x || len(s.Init()) != 0 || s.Low == nil || len(s.Low.Init()) != 0 {
+		return false
+	}
+	switch s.Op() {
+	case ir.OSLICE, ir.OSLICESTR:
+		return s.Max == nil && (s.High == nil || currentLength(s.High, x))
+	case ir.OSLICE3:
+		return currentLength(s.High, x) && currentLength(s.Max, x)
+	}
+	return false
+}
+
+// A variable step discards the known minimum length. The bounds
+// proof permits zero, so loop progress needs a separate check.
+const variableAdvance = -1
 
 // An advancing parameter changes a copy of the caller's header. The
 // caller keeps the allocation base, including for a capacity-limited
 // suffix. No such transformation is valid on a local drop slot.
-func advanceBy(as *ir.AssignStmt, x *ir.Name) int64 {
+func advanceStep(as *ir.AssignStmt, x *ir.Name) int64 {
 	if x.Class != ir.PPARAM || x.Addrtaken() || x.IsClosureVar() || as.X != x || as.Def || len(as.Init()) != 0 || !view(x.Type()) && !x.Type().IsString() {
 		return 0
 	}
 	s, ok := as.Y.(*ir.SliceExpr)
-	if !ok || s.X != x || len(s.Init()) != 0 || s.Low == nil || len(s.Low.Init()) != 0 {
+	if !ok || !suffixWindow(s, x) {
 		return 0
 	}
-	switch s.Op() {
-	case ir.OSLICE, ir.OSLICESTR:
-		if s.Max != nil || s.High != nil && !currentLength(s.High, x) {
-			return 0
+	if s.Bounded() {
+		if n, _ := countOperand(s); n != nil {
+			return variableAdvance
 		}
-	case ir.OSLICE3:
-		if !currentLength(s.High, x) || !currentLength(s.Max, x) {
-			return 0
-		}
-	default:
-		return 0
 	}
 	return max(0, bound(s.Low, -1))
-}
-
-// A variable step discards all known minimum length. It cannot
-// prove termination since a successful call may return zero.
-const variableAdvance = -1
-
-func advanceStep(as *ir.AssignStmt, x *ir.Name) int64 {
-	if step := advanceBy(as, x); step != 0 {
-		return step
-	}
-	s, ok := as.Y.(*ir.SliceExpr)
-	if !ok || !s.Bounded() || s.Op() != ir.OSLICE || s.X != x || s.High != nil || s.Max != nil ||
-		as.X != x || as.Def || x.Class != ir.PPARAM || x.Addrtaken() || x.IsClosureVar() ||
-		!view(x.Type()) || len(as.Init()) != 0 || len(s.Init()) != 0 {
-		return 0
-	}
-	if _, ok := s.Low.(*ir.Name); ok {
-		return variableAdvance
-	}
-	return 0
 }
 
 func (c *checker) advance(as *ir.AssignStmt, p *ir.Name) bool {

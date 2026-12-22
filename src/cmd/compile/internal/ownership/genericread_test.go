@@ -75,6 +75,11 @@ func TestStringCursorReject(t *testing.T) {
 		"if len(s)>0{if s[0]==1{s=s[1:]};_=s[0]}",
 		"if len(s)>0{for len(s)>0{s=s[1:]};_=s[0]}",
 		"for i:=range s{s=s[1:];_=s[i]}",
+		"if len(s)>0{n:=len(s);s=s[n:];_=s[0]}",
+		"if len(s)>0{n:=len(s);s=s[n:];s=s[n:]}",
+		"n:=len(s);if len(s)>0{s=s[1:];s=s[n:len(s)]}",
+		"n:=len(s);n++;s=s[n:]",
+		"if len(s)>0{n:=int(s[0]);if n<=len(s){n--;s=s[n:]}}",
 	} {
 		t.Run(body, func(t *testing.T) {
 			dir := setup(t)

@@ -13,6 +13,8 @@ func TestLengthResult(t *testing.T) {
 	for _, tc := range []struct{ name, decl, body string }{
 		{"length", "func Find(b []byte)int{return len(b)}", "n:=leaf.Find(p);if n>=0{v:=p[:n];if len(v)==5{println(\"ok\")}}"},
 		{"failure", "func Find(b []byte)int{if len(b)==5{return -1};return len(b)}", "n:=leaf.Find(p);if n>=0{v:=p[n:];println(len(v))}else{println(\"ok\")}"},
+		{"strict offset", "func Find(b []byte)int{n:=len(b);for len(b)>0{if b[0]=='c'{return n-len(b)};b=b[1:]};return -1}", "i:=leaf.Find(p);if i>=0 && p[i]=='c' && len(p[i+1:])==2{println(\"ok\")}"},
+		{"consumed suffix", "func Find(b []byte)int{n:=len(b);if len(b)>0{b=b[1:]};return n-len(b)}", "n:=leaf.Find(p);if len(p[n:])==4{println(\"ok\")}"},
 		{"entry length", "func Find(b []byte)int{n:=len(b);for len(b)>0{if b[0]=='c'{return n-len(b)};b=b[1:]};return -1}", "if n:=leaf.Find(p);n>=0{v:=p[:n];if len(v)==2{println(\"ok\")}}"},
 		{"forward conversion", "func find(s string)int{return len(s)-len(\"de\")};func Find(p []byte)int{return find(string(p))}", "n:=leaf.Find(p);if n<0{return};v:=p[n:];if len(v)==2&&v[0]=='d'{println(\"ok\")}"},
 		{"second parameter", "func Find(x,p []byte)int{return len(p)-len(x)}", "q:=make([]byte,2);n:=leaf.Find(q,p);if n>=0{v:=p[:n];if len(v)==3{println(\"ok\")}}"},
@@ -42,6 +44,9 @@ func TestRejectLengthResult(t *testing.T) {
 		{"capacity", "return cap(p)", use},
 		{"negative offset", "return len(p)-(-1)", use},
 		{"guard on other", "if len(p)==2{return -1};return len(p)", "n:=leaf.Find(p,q);if len(q)>=0{v:=p[:n];println(len(v))}"},
+		{"exhausted", "n:=len(p);for len(p)>0{p=p[1:]};return n-len(p)", "n:=leaf.Find(p,q);if n>=0{println(p[n])}"},
+		{"stale minimum", "n:=len(p);if len(p)>0{p=p[1:];return n-len(p)};return -1", "n:=leaf.Find(p,q);if n>=0{println(len(p[n+1:]))}"},
+		{"unrelated suffix", "n:=len(p);if len(p)>0{p=p[1:]};return n-len(q)", "n:=leaf.Find(p,q);println(len(p[n:]))"},
 		{"header changed", size, "n:=leaf.Find(p,q);p=p[:1];if n>=0{v:=p[:n];println(len(v))}"},
 		{"value changed", size, "n:=leaf.Find(p,q);n++;if n>=0{v:=p[:n];println(len(v))}"},
 	} {

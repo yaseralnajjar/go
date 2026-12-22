@@ -8,6 +8,8 @@ The checked [encoding/json](../../../../encoding/json/ownership_scan.go) package
 
 [jsonvalid](testdata/jsonvalid/main.go) reads one document from standard input. The [differential test](descent_linux_amd64_test.go) compares the scanner and a [recursive parser](testdata/jsoncheck/main.go) with the ordinary library. It checks the allocation ledger after success and early returns, including errors at the nesting limit.
 
+[jsonlines](testdata/jsonlines/main.go) reads standard input into a worker-owned buffer and counts valid and invalid newline-delimited records. It includes empty lines and a final record without a newline. The worker uses `bytes.IndexByte` to locate each delimiter, lends the record to `json.Valid` and sends the totals back to main. The command buffers the full input.
+
 Run the [record benchmark](testdata/bench/jsonvalid/main.go) from this directory with a bootstrapped fork and the Go 1.27.5 reference toolchain.
 
 ```sh

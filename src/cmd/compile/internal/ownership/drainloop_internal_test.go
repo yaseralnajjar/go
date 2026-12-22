@@ -85,3 +85,72 @@ func FuzzWorkerTruncation(f *testing.F) {
 		}
 	})
 }
+
+// Model availability of a positive width forward. A guard must follow
+// the last write on both arms of each branch before the common cut.
+// The bounds proof is independent and can admit zero.
+func FuzzSuffixProgress(f *testing.F) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	pkg := types.NewPkg("suffix.test", "suffix")
+	f.Add(false, []byte{9})
+	f.Add(true, []byte{9, 2})
+	f.Add(true, []byte{18, 17})
+	f.Fuzz(func(t *testing.T, post bool, branches []byte) {
+		if len(branches) > 12 {
+			return
+		}
+		fn := ir.NewFunc(pos, pos, pkg.Lookup("scan"), types.NewSignature(nil, nil, nil))
+		param := func(name string, typ *types.Type) *ir.Name {
+			v := ir.NewNameAt(pos, pkg.Lookup(name), typ)
+			v.Curfn, v.Class = fn, ir.PPARAM
+			return v
+		}
+		s := param("s", types.Types[types.TSTRING])
+		n := param("n", types.Types[types.TINT])
+		cond := ir.NewBinaryExpr(pos, ir.OGT, ir.NewUnaryExpr(pos, ir.OLEN, s), ir.NewInt(pos, 0))
+		loop := ir.NewForStmt(pos, nil, cond, nil, nil, false)
+		positive := false
+		arm := func(k byte) (ir.Nodes, bool) {
+			stop := ir.Nodes{ir.NewBranchStmt(pos, ir.OBREAK, nil)}
+			switch k & 7 {
+			case 0:
+				return nil, positive
+			case 1:
+				test := ir.NewBinaryExpr(pos, ir.OLE, n, ir.NewInt(pos, 0))
+				return ir.Nodes{ir.NewIfStmt(pos, test, stop, nil)}, true
+			case 2:
+				test := ir.NewBinaryExpr(pos, ir.OLE, ir.NewInt(pos, 1), n)
+				return ir.Nodes{ir.NewIfStmt(pos, test, nil, stop)}, true
+			case 3:
+				return ir.Nodes{ir.NewAssignOpStmt(pos, ir.OSUB, n, ir.NewInt(pos, 1))}, false
+			case 4:
+				return ir.Nodes{ir.NewAssignStmt(pos, n, ir.NewInt(pos, 0))}, false
+			case 5:
+				return ir.Nodes{ir.NewAssignListStmt(pos, ir.OAS2, ir.Nodes{n}, ir.Nodes{ir.NewInt(pos, 0)})}, false
+			case 6:
+				test := ir.NewBinaryExpr(pos, ir.OLT, n, ir.NewInt(pos, 0))
+				return ir.Nodes{ir.NewIfStmt(pos, test, stop, nil)}, positive
+			default:
+				return stop, true
+			}
+		}
+		for _, b := range branches {
+			left, l := arm(b)
+			right, r := arm(b >> 3)
+			loop.Body.Append(ir.NewIfStmt(pos, ir.NewBool(pos, true), left, right))
+			positive = l && r
+		}
+		suffix := ir.NewSliceExpr(pos, ir.OSLICESTR, s, n, nil, nil)
+		suffix.SetBounded(true)
+		cut := ir.NewAssignStmt(pos, s, suffix)
+		if post {
+			loop.Post = cut
+		} else {
+			loop.Body.Append(cut)
+		}
+		if got := boundedTruncation(fn, loop); got != positive {
+			t.Fatalf("post %v branches %v: progress = %t, want %t", post, branches, got, positive)
+		}
+	})
+}

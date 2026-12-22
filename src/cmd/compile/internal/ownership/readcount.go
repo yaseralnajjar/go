@@ -136,16 +136,15 @@ func countOperand(n ir.Node) (x *ir.Name, goal valueGoal) {
 		x, _ = v.Index.(*ir.Name)
 		goal.nonnegative, goal.strict = true, true
 	case *ir.SliceExpr:
-		if !countWindowShape(v) {
-			return
-		}
 		goal.header, _ = v.X.(*ir.Name)
 		if goal.header == nil {
 			return
 		}
 		end := v.High
-		if end == nil {
+		if suffixWindow(v, goal.header) {
 			end = v.Low
+		} else if end == nil || !countWindowShape(v) {
+			return
 		} else if low := countWindowMinimum(v); low >= 0 {
 			goal.minimum = low
 		} else {
@@ -174,10 +173,16 @@ func countOrigin(n ir.Node, x *ir.Name) *ir.Name {
 	return buf
 }
 
-func (sites *countSites) resolve(r *reachingValues) {
+// Reaching a count through a block must account for writes to the
+// corresponding header and error, even when the count is unchanged.
+func (r *reachingValues) indexCountWrites() {
 	r.positions = r.flow.writePositions(r.entry, func(x *ir.Name) bool {
 		return x.Type() != nil && (x.Type() == types.ErrorType || x.Type().IsInteger() || x.Type().IsSlice() || x.Type().IsString())
 	})
+}
+
+func (sites *countSites) resolve(r *reachingValues) {
+	r.indexCountWrites()
 	r.parent = r.flow.predecessorTree(r.entry)
 	fn := r.fn
 	oracle := indexOracle(fn)

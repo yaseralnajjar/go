@@ -327,7 +327,7 @@ func (c *checker) snapshotUse(owners snapshotDefs, x *ir.Name, parent, grand ir.
 	case *ir.AssignListStmt:
 		return owners[x] == n && slices.Contains(n.Lhs, ir.Node(x))
 	case *ir.AssignStmt:
-		return n == owners[x] && n.X == x || listStore(n, x) || copyToLocal(n, x) || c.cursors[x] && advanceBy(n, x) > 0
+		return n == owners[x] && n.X == x || listStore(n, x) || copyToLocal(n, x) || c.cursors[x] && advanceStep(n, x) != 0
 	case *ir.SliceExpr:
 		if n.Op() == ir.OSLICESTR && n.X == x && grand != nil {
 			if k, ok := grand.(*ir.StructKeyExpr); ok && k.Value == n && c.textInputs[k] {
@@ -339,7 +339,7 @@ func (c *checker) snapshotUse(owners snapshotDefs, x *ir.Name, parent, grand ir.
 			if stringViewReturn(x, n, grand) {
 				return true
 			}
-			if as, ok := grand.(*ir.AssignStmt); ok && as.Y == n && c.cursors[x] && advanceBy(as, x) > 0 {
+			if as, ok := grand.(*ir.AssignStmt); ok && as.Y == n && c.cursors[x] && advanceStep(as, x) != 0 {
 				return true
 			}
 			if immediateStringArgument(grand, n) {

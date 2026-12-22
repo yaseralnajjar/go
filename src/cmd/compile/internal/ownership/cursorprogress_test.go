@@ -116,3 +116,102 @@ func Consume(p []byte)(int,error){
 		})
 	}
 }
+
+// The helper returns an error so the worker needs a progress proof
+// for its loop. Each iteration must shorten the current header.
+func TestWorkerSuffixProgress(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+		ok         bool
+	}{
+		{"decoder", "_,n:=utf8.DecodeRune(p);p=p[n:]", true},
+		{"clipped", "n:=int(p[0])+1;if n<=0||n>len(p){return 4,nil};p=p[n:len(p):len(p)]", true},
+		{"branches", "if len(p)==2{p=p[1:];continue};n:=int(p[0])+1;if n<=0||n>len(p){return 4,nil};p=p[n:len(p)]", true},
+		{"copy", "n:=decode(p);m:=n;p=p[m:]", true},
+		{"zero", "n:=int(p[0]);if n<0||n>len(p){return 4,nil};p=p[n:]", false},
+		{"empty", "n:=empty(p);p=p[n:]", false},
+		{"continue", "if p[0]==0{continue};n:=decode(p);p=p[n:]", false},
+		{"replace", "n:=decode(p);if len(p)>1{n=0};p=p[n:]", false},
+		{"changed guard", "n:=int(p[0]);if n<=0{return 4,nil};n--;if n<0||n>len(p){return 4,nil};p=p[n:]", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "leaf/leaf.go", `package leaf
+import "unicode/utf8"
+func decode(p []byte)int{_,width:=utf8.DecodeRune(p);return width}
+func empty(p []byte)int{if len(p)<2{return 0};return 1}
+func Consume(p []byte)(int,error){
+ size:=len(p)
+ for len(p)>0{`+tc.body+`}
+ return size-len(p),nil
+}`)
+			write(t, dir, "main.go", cursorWorker)
+			if tc.ok {
+				checkProfiles(t, dir, "4\n")
+			} else {
+				rejectProfilesWith(t, dir, "potentially unbounded function")
+			}
+		})
+	}
+}
+
+func TestStringSuffixWorker(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "scan/scan.go", `package scan
+import "unicode/utf8"
+func Count(s string)(int,error){
+ total:=0
+ for len(s)>0{
+  _,width:=utf8.DecodeRuneInString(s)
+  s=s[width:]
+  total++
+ }
+ return total,nil
+}
+func Trim(p []byte,n int)int{
+ if n<0||n>len(p){return -1}
+ p=p[n:len(p):len(p)]
+ return cap(p)
+}`)
+	write(t, dir, "main.go", `package main
+import "example.org/check/scan"
+func worker(out chan int){
+ p:=make([]byte,10,32)
+ count,err:=scan.Count("πa🙂\xff")
+ if err!=nil{count=-1}
+ out<-count+scan.Trim(p,2)
+}
+func main(){
+ c:=make(chan int)
+ go worker(c)
+ println(<-c)
+}`)
+	checkProfiles(t, dir, "12\n")
+}
+
+func TestGenericSuffixWorker(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "frames/frames.go", `package frames
+func Count[T ~string | ~[]byte](s T)(int,error){
+ total:=0
+ for len(s)>0 {
+  n:=int(s[0])
+  if n<=0 || n>len(s){return -1,nil}
+  s=s[n:]
+  total++
+ }
+ return total,nil
+}`)
+	write(t, dir, "main.go", `package main
+import "example.org/check/frames"
+func worker(out chan int){
+ p:=[]byte{3,0,0,2,0}
+ a,e:=frames.Count(p)
+ if e!=nil{a=0}
+ b,f:=frames.Count("\x02x\x02y\x01")
+ if f!=nil{b=0}
+ out<-a+b
+}
+func main(){out:=make(chan int);go worker(out);println(<-out)}`)
+	checkProfiles(t, dir, "5\n")
+}

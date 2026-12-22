@@ -393,16 +393,6 @@ func main(){c:=make(chan int);go worker(c);if <-c==42{println("ok")}}`)
 // Exercise early exits after ReadAll has grown and while unwinding
 // deeply nested arrays and objects.
 func TestJSONCheck(t *testing.T) {
-	// Exercise both recursive descent in application code and the
-	// standard library scanner, which uses an explicit delimiter stack.
-	for _, program := range []string{"jsoncheck", "jsonvalid"} {
-		t.Run(program, func(t *testing.T) {
-			checkJSON(t, streamProgram(t, program))
-		})
-	}
-}
-
-func checkJSON(t *testing.T, dir string) {
 	deep := strings.Repeat(`{"x":[`, 5000) + "0" + strings.Repeat("]}", 5000)
 	cases := []string{
 		"", "   \n", "null", "nullfalse", "true", "false", "tru", "NaN", "01", "-0", "-", "0.", "+2", "1E-", "2e+3", "-1.2e-3",
@@ -416,6 +406,41 @@ func checkJSON(t *testing.T, dir string) {
 		`{"a":[1,]}`, `{"a":[1}}`, `{"":true,"b":null]`, `"\\u"`, `"\u123"`, `"\u12g4"`,
 		"\ufeff{}", "\v[]", "[]\x00",
 	}
+	for _, program := range []string{"jsoncheck", "jsonvalid"} {
+		t.Run(program, func(t *testing.T) {
+			checkJSON(t, streamProgram(t, program), cases, func(input string) string {
+				if json.Valid([]byte(input)) {
+					return "valid\n"
+				}
+				return "invalid\n"
+			})
+		})
+	}
+}
+
+// Check a worker reading framed JSON. The host splits the input
+// independently, including empty lines and a final unterminated record.
+func TestJSONLines(t *testing.T) {
+	dir := streamProgram(t, "jsonlines")
+	deep := strings.Repeat("[", 1024) + "0" + strings.Repeat("]", 1024)
+	cases := []string{"", "\n", "\n\n", "false", "[]\n", "{}\r\n[1,]\ntrue",
+		strings.Repeat("\n\"π\"\n{\"a\":1}\nnot json\n", 2048) + deep,
+		strings.Repeat(deep+"\n"+deep[:len(deep)-1]+"\n", 32)}
+	checkJSON(t, dir, cases, func(input string) string {
+		valid, invalid := 0, 0
+		for line := range strings.Lines(input) {
+			if json.Valid([]byte(line)) {
+				valid++
+			} else {
+				invalid++
+			}
+		}
+		return fmt.Sprintf("%d %d\n", valid, invalid)
+	})
+}
+
+func checkJSON(t *testing.T, dir string, cases []string, oracle func(string) string) {
+	t.Helper()
 	overlay := ledgerOverlay(t)
 	for _, flags := range [][]string{{"-ownership", overlay}, {"-ownership", overlay, "-gcflags=all=-N -l"}} {
 		if out, err := build(t, dir, flags...); err != nil {
@@ -428,10 +453,7 @@ func checkJSON(t *testing.T, dir string) {
 			if err != nil {
 				t.Fatalf("case %d: %v", i, err)
 			}
-			want := "invalid\n"
-			if json.Valid([]byte(input)) {
-				want = "valid\n"
-			}
+			want := oracle(input)
 			stats, err := readLedger(bytes.NewReader(out), want, func(generation, uint64) {})
 			if err != nil || stats.acquired == 0 {
 				t.Fatalf("case %d, want %q: %+v, %v", i, want, stats, err)

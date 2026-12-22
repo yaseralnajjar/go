@@ -4,11 +4,7 @@
 
 package ownership
 
-import (
-	"slices"
-
-	"cmd/compile/internal/ir"
-)
+import "cmd/compile/internal/ir"
 
 // A table borrow is immutable. A zero-initialized owner qualifies only
 // after nullableSlots excludes transfers, aliases and captures. Either
@@ -116,19 +112,8 @@ func (f *forwardFlow) checkGuard(entry, read *flowPoint, x *ir.Name, cache bool,
 		if p == entry || p.def == x || x.Defn != nil && f.stmt[p] == x.Defn {
 			return false
 		}
-		switch as := f.stmt[p].(type) {
-		case *ir.AssignStmt:
-			if as.X == x {
-				return false
-			}
-		case *ir.AssignListStmt:
-			if slices.Contains(as.Lhs, ir.Node(x)) {
-				return false
-			}
-		case *ir.RangeStmt:
-			if as.Key == x || as.Value == x {
-				return false
-			}
+		if writesIndex(f.stmt[p], x, nil) {
+			return false
 		}
 		for _, pred := range p.pred {
 			test, _ := f.predicate[pred].(*ir.BinaryExpr)

@@ -110,6 +110,32 @@ type lengthLimitProof struct {
 	nonempty        map[*flowPoint]bool
 }
 
+// A suffix can only shrink the parameter on a normal return. Keep a
+// lower bound on its current length, which also bounds the original
+// length from below. Forget the entire minimum at each write. Whether
+// the cut itself is in bounds is checked separately at its use.
+func (r *reachingValues) suffixLengths(p *ir.Name) map[*flowPoint]int64 {
+	if r.blocked[p] {
+		return nil
+	}
+	cuts := make(map[*flowPoint]int64)
+	for point, stmt := range r.flow.stmt {
+		if !writesIndex(stmt, p, nil) {
+			continue
+		}
+		as, ok := stmt.(*ir.AssignStmt)
+		if !ok || as.Def || len(as.Init()) != 0 {
+			return nil
+		}
+		v, ok := as.Y.(*ir.SliceExpr)
+		if !ok || !suffixWindow(v, p) {
+			return nil
+		}
+		cuts[point] = variableAdvance
+	}
+	return (sliceLengths{advances: cuts}).minimum(r.flow, r.entry, p)
+}
+
 // The original index still needs its own bounds proof. On the normal
 // edge after the load, a stable input contains at least index+1 elements.
 // The range step is present only on the edge entering the loop body.
@@ -192,6 +218,10 @@ func (g valueGoal) lengthOperand(v ir.Node, at *flowPoint) (*ir.Name, bool) {
 			if g.strict && k == 0 || g.nonnegative && k > minLen || g.progress && k > 0 && k >= minLen {
 				return nil, false
 			}
+		} else if sub.X == b.snapshot && currentLength(sub.Y, b.input) && b.minimum != nil {
+			// The consumed count cannot exceed the initial length.
+			// It is a valid index only while a suffix remains.
+			return nil, !g.progress && (!g.strict || minLen > 0)
 		} else if sub.Y.Op() != ir.OLEN || g.strict || g.nonnegative {
 			return nil, false
 		}
@@ -306,6 +336,8 @@ func inferLengthResult(pkg *ir.Package, fn *ir.Func) {
 			proof.minimum = graph.inputLengths(p)
 		} else if proof.snapshot == nil {
 			continue
+		} else {
+			proof.minimum = graph.suffixLengths(p)
 		}
 		for _, j := range results {
 			if !graph.provesResult(returns, j, valueGoal{limit: proof}) {

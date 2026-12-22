@@ -753,7 +753,7 @@ func (c *checker) lowerStmt(n ir.Node, allowOwner bool) ir.Node {
 			c.bindLookup(x, n)
 			return n
 		}
-		if x, ok := n.X.(*ir.Name); ok && c.cursors[x] && advanceBy(n, x) > 0 {
+		if x, ok := n.X.(*ir.Name); ok && c.cursors[x] && advanceStep(n, x) != 0 {
 			if !c.advance(n, x) {
 				reject(n, "cannot prove string cursor movement")
 			}

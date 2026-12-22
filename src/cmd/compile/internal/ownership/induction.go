@@ -15,7 +15,7 @@ import (
 func LoopProgress(fn *ir.Func, loop *ir.ForStmt) bool {
 	c := checker{fn: fn}
 	c.loopIndices(loop)
-	if len(c.indices) != 0 || c.scanCounter(loop) != nil || boundedAdvance(fn, loop) || countedLoop(fn, loop) || boundedTruncation(fn, loop) {
+	if len(c.indices) != 0 || c.scanCounter(loop) != nil || countedLoop(fn, loop) || boundedTruncation(fn, loop) {
 		return true
 	}
 	lo, _, _ := c.bisection(loop)
@@ -24,50 +24,6 @@ func LoopProgress(fn *ir.Func, loop *ir.ForStmt) bool {
 	}
 	lo, _, _ = c.parameterBisection(loop)
 	return lo != nil || boundedCursorLoop(fn, loop) || boundedReadLoop(fn, loop) || c.forwardProgress(loop) || scheduledLoop(loop)
-}
-
-// Every backedge must consume a nonempty prefix of the same
-// parameter. A post statement runs even on continue. A cut at the
-// end of the body is equivalent only if nothing can jump past it.
-// verifyAdvances has already checked the slice bounds. Recheck the
-// step and guard and rule out any other write to the header.
-func boundedAdvance(fn *ir.Func, loop *ir.ForStmt) bool {
-	if len(loop.Init()) != 0 {
-		return false
-	}
-	body, step := loop.Body, loop.Post
-	if step == nil && len(body) > 0 {
-		last := len(body) - 1
-		body, step = body[:last], body[last]
-	}
-	cut, ok := step.(*ir.AssignStmt)
-	if !ok {
-		return false
-	}
-	x, ok := cut.X.(*ir.Name)
-	if !ok || x.Curfn != fn {
-		return false
-	}
-	width := advanceBy(cut, x)
-	if width <= 0 || !cut.Y.(*ir.SliceExpr).Bounded() {
-		return false
-	}
-	test, ok := loop.Cond.(*ir.BinaryExpr)
-	if !ok || len(test.Init()) != 0 || !currentLength(test.X, x) || len(test.Y.Init()) != 0 {
-		return false
-	}
-	n := bound(test.Y, -1)
-	if !(test.Op() == ir.OGE && n >= width || test.Op() == ir.OGT && n >= width-1) {
-		return false
-	}
-	if loop.Post == nil {
-		for _, stmt := range body {
-			if ir.Any(stmt, func(n ir.Node) bool { return n.Op() == ir.OCONTINUE || n.Op() == ir.OGOTO }) {
-				return false
-			}
-		}
-	}
-	return !writesIndices(body, x, nil)
 }
 
 // A private slice may grow before or after traversal. A direct

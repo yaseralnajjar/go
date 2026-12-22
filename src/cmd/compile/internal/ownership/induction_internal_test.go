@@ -70,7 +70,7 @@ func TestAdvanceProgress(t *testing.T) {
 				}
 				loop.Body.Append(post)
 			}
-			if got := boundedAdvance(fn, loop); got != tc.valid {
+			if got := boundedTruncation(fn, loop); got != tc.valid {
 				t.Fatalf("progress = %t, want %t", got, tc.valid)
 			}
 		})

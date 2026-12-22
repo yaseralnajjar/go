@@ -6,14 +6,17 @@ package ownership
 
 import "cmd/compile/internal/ir"
 
-// A checked local slice (including a lowered chain) can serve as the
-// loop counter. The slice checker proved the cuts are in bounds. Here
+// A borrowed cursor or a local slice (including a lowered chain) can
+// serve as the loop counter. The checker proves cuts are in bounds. Here
 // we must also prove the header never grows and that no backedge can
 // bypass every cut. Returning or breaking needs no progress.
 func boundedTruncation(fn *ir.Func, loop *ir.ForStmt) bool {
 	x, minimum, _ := lengthBounds(loop.Cond)
-	if minimum <= 0 || !x.Type().IsSlice() || x.Curfn != fn || x.Class != ir.PAUTO || x.Addrtaken() || x.IsClosureVar() ||
-		len(loop.Init()) != 0 || ir.Any(loop.Cond, func(n ir.Node) bool { return len(n.Init()) != 0 }) {
+	if minimum <= 0 || x.Curfn != fn || x.Addrtaken() || x.IsClosureVar() || len(loop.Init()) != 0 ||
+		ir.Any(loop.Cond, func(n ir.Node) bool { return len(n.Init()) != 0 }) {
+		return false
+	}
+	if x.Class != ir.PPARAM && (x.Class != ir.PAUTO || !x.Type().IsSlice()) {
 		return false
 	}
 
@@ -34,23 +37,60 @@ func boundedTruncation(fn *ir.Func, loop *ir.ForStmt) bool {
 		return false
 	}
 
-	g := newForwardGraph()
 	back := new(flowPoint)
-	entry := g.iteration(loop, back)
-	if !g.valid {
+	r := new(valueFlow).region(fn, nil, func(g *flowGraph) *flowPoint { return g.iteration(loop, back) })
+	if r == nil || r.blocked[x] || !r.flow.mustWrite(r.entry, back, x) {
 		return false
 	}
-	for p, n := range g.forward.stmt {
+	var steps []*valueProof
+	for p, n := range r.flow.stmt {
 		as, ok := n.(*ir.AssignStmt)
 		if !ok || as.X != x {
 			continue
 		}
-		if !shortensSlice(fn, g.forward, p, as, x, minimum) {
+		writes--
+		if x.Class == ir.PAUTO {
+			if !shortensSlice(fn, r.flow, p, as, x, minimum) {
+				return false
+			}
+			continue
+		}
+		step := advanceStep(as, x)
+		if step == 0 || step > minimum || !as.Y.(*ir.SliceExpr).Bounded() {
 			return false
 		}
-		writes--
+		if step != variableAdvance {
+			continue
+		}
+		width, goal := countOperand(as.Y)
+		// For s[i+1:] the strict bound 0 <= i < len(s) proves a
+		// positive, non-wrapping step. For s[i:] require either a
+		// direct guard or a decoder that advances on nonempty input.
+		// Later calls may return zero after reaching the end.
+		if !goal.strict {
+			if r.positiveStep(p, width) {
+				continue
+			}
+			goal.progress = true
+		}
+		if len(steps) == 0 {
+			r.indexCountWrites()
+		}
+		steps = append(steps, r.require(r.need(p, width, goal)))
 	}
-	return writes == 0 && g.forward.mustWrite(entry, back, x)
+	r.solve()
+	return writes == 0 && allProven(steps)
+}
+
+// A successful bounds proof permits an empty step. A direct guard
+// must exclude zero on every path inside this iteration.
+func (r *reachingValues) positiveStep(p *flowPoint, n *ir.Name) bool {
+	if n.Curfn != r.fn || n.Class != ir.PAUTO && n.Class != ir.PPARAM || n.Addrtaken() || n.IsClosureVar() || r.blocked[n] {
+		return false
+	}
+	return r.flow.checkGuard(r.entry, p, n, false, func(test *ir.BinaryExpr, yes bool) bool {
+		return countLowerBound(test, yes, n, 1)
+	})
 }
 
 // Stop at the last write on each path to the next condition.
