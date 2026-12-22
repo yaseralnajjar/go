@@ -4,7 +4,10 @@
 
 package ownership_test
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestSavedLength(t *testing.T) {
 	dir := setup(t)
@@ -93,4 +96,26 @@ func main(){
 	run(0);run(8192);run(-1);run(1<<62)
 }`)
 	checkProfiles(t, dir, "true\nfalse 0\ncount 0\n1\n2\n3\ncount 8192\n1\n2\n3\ncount -1\ncaught\ncount 4611686018427387904\ncaught\n")
+}
+
+// Restoring a saved length says nothing about an independent observation
+// of capacity, even if both operations use the same header.
+func TestSavedLengthCapacity(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func run(){
+	var b []byte
+	b=append(b,1)
+	n:=len(b)
+	b=append(b,2)
+	b=b[:n]
+	println(cap(b))
+}
+func main(){for range 2{run()}}`)
+	if out, err := build(t, dir); err != nil {
+		t.Fatalf("ordinary: %v %s", err, out)
+	}
+	if out, err := build(t, dir, "-ownership"); err == nil || !strings.Contains(out, "slice capacity may change") {
+		t.Fatalf("want capacity diagnostic: %v %s", err, out)
+	}
 }

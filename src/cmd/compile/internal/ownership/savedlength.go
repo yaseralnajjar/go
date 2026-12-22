@@ -81,5 +81,8 @@ func (c *checker) verifySavedLengths() {
 			reject(as, "slice truncation requires a stable length and a prefix on every path")
 			return
 		}
+		// Publish only after replaying the proof on the lowered graph.
+		// A restored length cannot observe spare backing storage.
+		c.lengthWindows[as.Y.(*ir.SliceExpr)] = prefixTarget(as)
 	}
 }

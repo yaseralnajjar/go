@@ -105,7 +105,9 @@ func (c *checker) sliceAssign(n *ir.AssignStmt, allowOwner bool) ir.Node {
 	}
 	// A prefix keeps both the allocation base and the original capacity.
 	// Do not change the drop record, even when the new length is zero.
-	if selfPrefix(n, p) && c.live[p] > 0 && c.borrowRoots[p] == nil {
+	// stmt has checked the initializer and may have appended a fault
+	// guard. The guard stays attached until the frame exposes its exits.
+	if prefixStore(n, p) && c.live[p] > 0 && c.borrowRoots[p] == nil {
 		v := n.Y.(*ir.SliceExpr)
 		e := c.extents[p]
 		hi := bound(v.High, -1)

@@ -243,8 +243,14 @@ func slicePrefix(v *ir.SliceExpr) bool {
 }
 
 func selfPrefix(as *ir.AssignStmt, p *ir.Name) bool {
+	return len(as.Init()) == 0 && prefixStore(as, p)
+}
+
+// prefixStore describes the store alone. Callers that have not yet
+// checked the initializer must use selfPrefix.
+func prefixStore(as *ir.AssignStmt, p *ir.Name) bool {
 	v, ok := as.Y.(*ir.SliceExpr)
-	return ok && as.X == p && v.X == p && !as.Def && len(as.Init()) == 0 && slicePrefix(v)
+	return ok && as.X == p && v.X == p && !as.Def && slicePrefix(v)
 }
 
 // A reset changes only the length. The existing allocation record
