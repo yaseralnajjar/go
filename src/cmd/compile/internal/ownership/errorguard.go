@@ -14,10 +14,10 @@ import (
 )
 
 type errorGuards struct {
-	limited  map[ir.Node]bool
-	matches  errorMatches
-	fn       *ir.Func
-	changed  map[*ir.Func]bool
+	errorPlan
+	matches errorMatches
+	fn      *ir.Func
+
 	calls    map[*ir.CallExpr]bool
 	locals   map[*ir.Name]errorBinding
 	present  map[ir.Node]bool
@@ -130,7 +130,11 @@ func (g *errorGuards) edit(n ir.Node) ir.Node {
 		}
 	case *ir.CallExpr:
 		x := errorReceiver(v)
-		if g.limited[x] {
+		switch g.limited[x] {
+		case ir.ErrorMatch:
+			reject(v, "cannot read the message of a projected error")
+			return v
+		case ir.ErrorPresence:
 			reject(v, "cannot read the message of a presence-only error")
 			return v
 		}
@@ -142,7 +146,7 @@ func (g *errorGuards) edit(n ir.Node) ir.Node {
 		}
 	case *ir.BinaryExpr:
 		if proof, ok := g.identity[v]; ok {
-			if g.limited[v.X] || g.limited[v.Y] {
+			if g.limited[v.X] == ir.ErrorPresence || g.limited[v.Y] == ir.ErrorPresence {
 				reject(v, "presence-only error can only be compared to nil")
 				return v
 			}
@@ -160,17 +164,12 @@ func (g *errorGuards) edit(n ir.Node) ir.Node {
 			return typecheck.Conv(typecheck.Expr(ir.NewBinaryExpr(v.Pos(), v.Op(), tag(v.X), tag(v.Y))), v.Type())
 		}
 		if x, tag, _ := errorTest(v); x != nil {
-			if g.limited[x] && (tag != "" || len(g.matches[v]) != 0) {
+			if g.limited[x] == ir.ErrorPresence && (tag != "" || len(g.matches[v]) != 0) {
 				reject(v, "presence-only error can only be compared to nil")
 				return v
 			}
-			if local := g.locals[x].tag; local != nil {
-				test := typecheck.Expr(ir.NewBinaryExpr(v.Pos(), v.Op(), local, ir.NewString(v.Pos(), tag)))
-				for _, extra := range g.matches[v] {
-					also := ir.NewBinaryExpr(v.Pos(), ir.OEQ, local, ir.NewString(v.Pos(), extra))
-					test = typecheck.Expr(ir.NewLogicalExpr(v.Pos(), ir.OOROR, test, also))
-				}
-				return typecheck.Conv(test, v.Type())
+			if g.locals[x].tag != nil {
+				return g.matchError(v, x, tag)
 			}
 			if _, ok := sentinelName(x); ok {
 				match := sentinelTag(x) == tag || slices.Contains(g.matches[v], sentinelTag(x))
@@ -179,6 +178,12 @@ func (g *errorGuards) edit(n ir.Node) ir.Node {
 		}
 	case *ir.ReturnStmt:
 		if g.changed[g.fn] && len(v.Results) > 0 {
+			if g.limited[g.fn] == ir.ErrorMatch {
+				last := v.Results[len(v.Results)-1]
+				if cause, ok := g.records[last]; ok {
+					return g.wrapError(v, cause)
+				}
+			}
 			v.Results = g.expand(v, v.Results)
 		}
 	case *ir.AssignStmt, *ir.AssignListStmt:
@@ -198,7 +203,7 @@ func (g *errorGuards) edit(n ir.Node) ir.Node {
 // A local error and a static message can be read without running
 // user code. Keep their message and identity together at every store.
 func (g *errorGuards) errorPair(at, last ir.Node) (ir.Node, ir.Node) {
-	if at.Op() == ir.ORETURN && g.limited[g.fn] && errorRecord(g.fn, last) {
+	if _, ok := g.records[last]; ok && at.Op() == ir.ORETURN && g.limited[g.fn] == ir.ErrorPresence {
 		// The text slot is dead. Only the nonempty tag is observable.
 		return ir.NewString(at.Pos(), ""), ir.NewString(at.Pos(), freshErrorTag)
 	}

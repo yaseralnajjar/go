@@ -20,6 +20,7 @@ import (
 
 const (
 	summaryMagic          = "GoOB"
+	causeMagic            = "GoOC" // matching against the verified cause
 	presenceMagic         = "GoOP" // only error nilness is observable
 	intervalMagic         = "GoOI" // input endpoints of a checked slice interval
 	sliceLengthsMagic     = "GoOE" // input lengths preserved by fresh slice results
@@ -277,11 +278,15 @@ func WriteSummary(w *bytes.Buffer, fn *ir.Func) {
 		base.ErrorExit()
 	}
 	var header [2 * binary.MaxVarintLen64]byte
-	if fact.PresenceOnly {
-		if !fact.ErrorResult || fn.Type().Recv() != nil {
+	if fact.ErrorMode != ir.ErrorFull {
+		if !fact.ErrorResult || fact.ErrorMode > ir.ErrorPresence || fn.Type().Recv() != nil {
 			base.FatalfAt(fn.Pos(), "invalid presence-only error result for %v", fn)
 		}
-		w.WriteString(presenceMagic)
+		if fact.ErrorMode == ir.ErrorMatch {
+			w.WriteString(causeMagic)
+		} else {
+			w.WriteString(presenceMagic)
+		}
 	}
 	if bounds := fact.View.Window; bounds != [2]int{} {
 		if fact.Result != viewResult || !validInterval(fn, fact.View) || fact.ErrorResult {
@@ -518,7 +523,7 @@ func ReadSummary(r *strings.Reader, fn *ir.Func) error {
 		if fact.Result == ownedSliceResult {
 			validResult = !sig.HasShape() && validOwnedSliceSignature(fn, *fact, false)
 		}
-		validResult = validResult && (!fact.PresenceOnly || sig.Recv() == nil) && types.IsExported(fn.Sym().Name) && fn.Sym().Linkname == ""
+		validResult = validResult && (fact.ErrorMode == ir.ErrorFull || sig.Recv() == nil) && types.IsExported(fn.Sym().Name) && fn.Sym().Linkname == ""
 	} else if fact.Result == rowResult {
 		validResult = rowLookupSignature(fn)
 	} else if fact.Result == fieldResult {
@@ -659,8 +664,14 @@ func readSummary(r *strings.Reader, arity int) (*ir.OwnershipSummary, error) {
 	if _, err := io.ReadFull(r, magic[:]); err != nil {
 		return nil, nil
 	}
-	presence := string(magic[:]) == presenceMagic
-	if presence {
+	mode := ir.ErrorFull
+	switch string(magic[:]) {
+	case presenceMagic:
+		mode = ir.ErrorPresence
+	case causeMagic:
+		mode = ir.ErrorMatch
+	}
+	if mode != ir.ErrorFull {
 		if _, err := io.ReadFull(r, magic[:]); err != nil {
 			return nil, err
 		}
@@ -735,7 +746,7 @@ func readSummary(r *strings.Reader, arity int) (*ir.OwnershipSummary, error) {
 		}
 	}
 	if string(magic[:]) != summaryMagic {
-		if presence || bounds != [2]int{} {
+		if mode != ir.ErrorFull || bounds != [2]int{} {
 			return nil, errors.New("missing ownership summary")
 		}
 		return nil, nil
@@ -953,10 +964,10 @@ func readSummary(r *strings.Reader, arity int) (*ir.OwnershipSummary, error) {
 		}
 		fact.View.Window = bounds
 	}
-	if presence && !fact.ErrorResult {
+	if mode != ir.ErrorFull && !fact.ErrorResult {
 		return nil, errors.New("missing error result")
 	}
-	fact.PresenceOnly = presence
+	fact.ErrorMode = mode
 	fact.ReadOnly = bits
 	fact.RetainedKeys, err = readKeySummary(r, arity)
 	if err != nil {

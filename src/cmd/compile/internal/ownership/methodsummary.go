@@ -14,6 +14,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"io"
+	"slices"
 	"strings"
 )
 
@@ -43,6 +44,7 @@ const (
 // the actual arity, including the receiver. The consumer checks the
 // corresponding body before binding the inputs.
 const recordAccessTemplate = ^uint64(0)
+const projectedErrorMethod = recordAccessTemplate - 1
 
 // WriteMethodSummaries binds every supported method to the checked
 // body. A zero arity is reserved for an omitted declaration. Every
@@ -56,7 +58,7 @@ func WriteMethodSummaries(w *bytes.Buffer, methods []*types.Field) {
 	for _, m := range methods {
 		fn := m.Nname.(*ir.Name).Func
 		template := methodTemplateSignature(fn) || typecheck.Target.OwnershipTemplates[fn] && (resetMethod(fn) || recordAccessMethod(fn))
-		if !template && !supportedMethod(fn) && !appendSignature(fn, false) && !recordAccessMethod(fn) {
+		if !template && !supportedMethod(fn) && !appendSignature(fn, false) && !recordAccessMethod(fn) && !unwrapSignature(m) {
 			continue
 		}
 		fact, ok := typecheck.Target.OwnershipSummaries[fn]
@@ -84,6 +86,25 @@ func WriteMethodSummaries(w *bytes.Buffer, methods []*types.Field) {
 		}
 		w.Write(binary.AppendUvarint(tmp[:0], uint64(len(m.Sym.Name))))
 		w.WriteString(m.Sym.Name)
+		if unwrapSignature(m) {
+			// A field projection is independent of a callable body.
+			// Zero means the body did not establish a projection.
+			var field int
+			if f := typecheck.Target.OwnershipUnwrap[fn]; f != nil {
+				field = slices.Index(m.Type.Recv().Type.Elem().Fields(), f) + 1
+				if field == 0 || f.Type != types.ErrorType {
+					base.FatalfAt(fn.Pos(), "invalid Unwrap projection for %v", fn)
+				}
+			}
+			w.Write(binary.AppendUvarint(tmp[:0], uint64(field)))
+		}
+		if fact.ErrorMode != ir.ErrorFull {
+			if !fact.ErrorResult || template || count == 0 || fact.ErrorMode > ir.ErrorPresence {
+				base.FatalfAt(fn.Pos(), "invalid method error mode for %v", fn)
+			}
+			w.Write(binary.AppendUvarint(tmp[:0], projectedErrorMethod))
+			w.WriteByte(byte(fact.ErrorMode))
+		}
 		if template && count != 0 && recordAccessMethod(fn) {
 			w.Write(binary.AppendUvarint(tmp[:0], recordAccessTemplate))
 			count = len(fn.Type().RecvParams())
@@ -150,11 +171,12 @@ func ReadMethodSummaries(r *strings.Reader, methods []*types.Field) error {
 		return errors.New("invalid method summary header")
 	}
 	facts := make(map[*ir.Func]ir.OwnershipSummary)
+	unwrap := make(map[*ir.Func]*types.Field)
 	var templates []*ir.Func
 	seen := false
 	for _, m := range methods {
 		fn := m.Nname.(*ir.Name).Func
-		if !supportedMethod(fn) && !methodTemplateSignature(fn) && !appendSignature(fn, false) && !recordAccessMethod(fn) {
+		if !supportedMethod(fn) && !methodTemplateSignature(fn) && !appendSignature(fn, false) && !recordAccessMethod(fn) && !unwrapSignature(m) {
 			continue
 		}
 		size, ok := summaryUint(r)
@@ -164,6 +186,16 @@ func ReadMethodSummaries(r *strings.Reader, methods []*types.Field) error {
 		name := make([]byte, len(m.Sym.Name))
 		if _, err := io.ReadFull(r, name); err != nil || string(name) != m.Sym.Name {
 			return errors.New("method name mismatch")
+		}
+		if unwrapSignature(m) {
+			fields := m.Type.Recv().Type.Elem().Fields()
+			field, ok := summaryUint(r)
+			if !ok || field > uint64(len(fields)) || field != 0 && fields[field-1].Type != types.ErrorType {
+				return errors.New("invalid Unwrap field")
+			}
+			if field != 0 {
+				unwrap[fn] = fields[field-1]
+			}
 		}
 		params := fn.Type().RecvParams()
 		count, ok := summaryUint(r)
@@ -190,10 +222,18 @@ func ReadMethodSummaries(r *strings.Reader, methods []*types.Field) error {
 		if !supportedMethod(fn) && !appendSignature(fn, false) {
 			return errors.New("method requires a checked template")
 		}
+		var fact ir.OwnershipSummary
+		if ok && count == projectedErrorMethod {
+			mode, err := r.ReadByte()
+			if err != nil || !errorSignature(m.Type) || mode == 0 || mode > byte(ir.ErrorPresence) {
+				return errors.New("invalid projected error method")
+			}
+			fact.ErrorMode = ir.OwnershipErrorMode(mode)
+			count, ok = summaryUint(r)
+		}
 		if !ok || count != uint64(len(params)) {
 			return errors.New("invalid method arity")
 		}
-		var fact ir.OwnershipSummary
 		if errorSignature(fn.Type()) {
 			kind, err := r.ReadByte()
 			fact.Schedules = kind&methodSchedules != 0
@@ -277,6 +317,9 @@ func ReadMethodSummaries(r *strings.Reader, methods []*types.Field) error {
 	}
 	if r.Len() != 0 || !seen {
 		return errors.New("invalid method directory length")
+	}
+	for fn, field := range unwrap {
+		saveUnwrap(typecheck.Target, fn, field)
 	}
 	for _, fn := range templates {
 		markTemplate(typecheck.Target, fn)

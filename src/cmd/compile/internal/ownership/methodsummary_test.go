@@ -203,7 +203,9 @@ func FuzzErrorMethodDirectory(f *testing.F) {
 	header := methodMagic + string([]byte{objabi.OwnershipVersion})
 	valid := make(map[string][2]int)
 	for a := -1; a <= 1; a++ {
-		for b := -1; b <= 3; b++ {
+		// B has three observation modes, two scheduling effects
+		// and two possible receiver access sets.
+		for b := -1; b < 12; b++ {
 			data := header + "\x01A"
 			if a < 0 {
 				data += "\x00"
@@ -215,7 +217,10 @@ func FuzzErrorMethodDirectory(f *testing.F) {
 				data += "\x00"
 			} else {
 				kind := byte(staticErrorResult)
-				if b >= 2 {
+				if b >= 4 {
+					data += string(binary.AppendUvarint(nil, ^uint64(0)-1)) + string([]byte{byte(b >> 2)})
+				}
+				if b&2 != 0 {
 					kind |= methodSchedules
 				}
 				data += string([]byte{1, kind, byte(b & 1)})
@@ -241,7 +246,7 @@ func FuzzErrorMethodDirectory(f *testing.F) {
 		}
 		for i, m := range methods {
 			fact, installed := got[m.Nname.(*ir.Name).Func]
-			if installed != (want[i] >= 0) || installed && (fact.ErrorResult != (i == 1) || fact.Schedules != (want[i] >= 2) || !bytes.Equal(fact.ReadOnly, []byte{byte(want[i] & 1)})) {
+			if installed != (want[i] >= 0) || installed && (fact.ErrorResult != (i == 1) || fact.Schedules != (want[i]&2 != 0) || fact.ErrorMode != ir.OwnershipErrorMode(want[i]>>2) || !bytes.Equal(fact.ReadOnly, []byte{byte(want[i] & 1)})) {
 				t.Fatalf("method %d, wrong facts for %x", i, data)
 			}
 		}
@@ -284,11 +289,21 @@ func FuzzReadCountDirectory(f *testing.F) {
 	f.Add(header + "\x00")
 	f.Add(header + "\x01")
 	f.Add(header + "\x82\x00" + string([]byte{boundedReadResult, 0}))
+	marker := string(binary.AppendUvarint(nil, ^uint64(0)-1))
+	for mode := range byte(4) {
+		f.Add(header + marker + string([]byte{mode, 2, boundedReadResult, 1}))
+		f.Add(header + marker + string([]byte{mode, 0}))
+	}
 	f.Fuzz(func(t *testing.T, data string) {
 		body, ok := strings.CutPrefix(data, header)
+		var mode byte
+		if rest, found := strings.CutPrefix(body, marker); found && len(rest) > 0 {
+			mode, body = rest[0], rest[1:]
+			ok = ok && (mode == 1 || mode == 2)
+		}
 		for _, m := range []*types.Field{word, wide, text} {
 			typecheck.Target = ir.NewPackage(true)
-			omitted := body == "\x00"
+			omitted := mode == 0 && body == "\x00"
 			want := ok && (omitted || len(body) == 3 && body[0] == 2 && (m == text && body[1]&^(1|methodSchedules) == staticErrorResult || m != text && body[1]&^(64|methodSchedules) == staticErrorResult || m == word && body[1]&^(113|methodSchedules) == boundedReadResult) && body[2] < 4)
 			methods := []*types.Field{m}
 			err := ReadMethodSummaries(strings.NewReader(data), methods)
@@ -299,7 +314,7 @@ func FuzzReadCountDirectory(f *testing.F) {
 			if !want {
 				continue
 			}
-			if found && (!fact.ErrorResult || fact.Schedules != (body[1]&methodSchedules != 0) || fact.CountAllLengths != (body[1]&1 != 0) || fact.BoundedRead != (body[1]&128 != 0) || fact.FiniteRead != (body[1]&32 != 0) || fact.ProgressRead != (body[1]&16 != 0) || fact.ElementsOnly != (body[1]&64 != 0) || !bytes.Equal(fact.ReadOnly, []byte{body[2]})) {
+			if found && (!fact.ErrorResult || byte(fact.ErrorMode) != mode || fact.Schedules != (body[1]&methodSchedules != 0) || fact.CountAllLengths != (body[1]&1 != 0) || fact.BoundedRead != (body[1]&128 != 0) || fact.FiniteRead != (body[1]&32 != 0) || fact.ProgressRead != (body[1]&16 != 0) || fact.ElementsOnly != (body[1]&64 != 0) || !bytes.Equal(fact.ReadOnly, []byte{body[2]})) {
 				t.Fatalf("wrong facts for %x", data)
 			}
 			var encoded bytes.Buffer
@@ -690,5 +705,45 @@ func TestAppendMethodDirectory(t *testing.T) {
 	typecheck.Target = ir.NewPackage(true)
 	if err := ReadMethodSummaries(strings.NewReader(data.String()), methods); err == nil {
 		t.Fatal("accepted append contract as an input prefix")
+	}
+}
+
+// A pure field projection does not imply the method can be called.
+// Read an omitted body, checking the type and the canonical field index
+// before making the projection available to other packages.
+func TestUnwrapDirectory(t *testing.T) {
+	initReleaseTestTypes()
+	prev := typecheck.Target
+	defer func() { typecheck.Target = prev }()
+	pos := src.NoXPos
+	pkg := types.NewPkg("unwrap.test", "unwrap")
+	cause := types.NewField(pos, pkg.Lookup("Cause"), types.ErrorType)
+	record := types.NewStruct([]*types.Field{types.NewField(pos, pkg.Lookup("Code"), types.Types[types.TINT]), cause})
+	recv := types.NewField(pos, pkg.Lookup("self"), types.NewPtr(record))
+	sig := types.NewSignature(recv, nil, []*types.Field{types.NewField(pos, nil, types.ErrorType)})
+	fn := ir.NewFunc(pos, pos, pkg.Lookup("(*Fault).Unwrap"), sig)
+	m := types.NewField(pos, pkg.Lookup("Unwrap"), sig)
+	m.Nname = fn.Nname
+	methods := []*types.Field{m}
+	typecheck.Target = ir.NewPackage(true)
+	saveUnwrap(typecheck.Target, fn, cause)
+	var data bytes.Buffer
+	WriteMethodSummaries(&data, methods)
+	header, ok := strings.CutSuffix(data.String(), "\x02\x00")
+	if !ok {
+		t.Fatalf("unexpected projection %x", data.Bytes())
+	}
+	for _, tail := range []string{"", "\x01\x00", "\x02", "\x03\x00", "\x82\x00\x00", "\x02\x00\x00"} {
+		typecheck.Target = ir.NewPackage(true)
+		if err := ReadMethodSummaries(strings.NewReader(header+tail), methods); err == nil || len(typecheck.Target.OwnershipUnwrap) != 0 {
+			t.Errorf("accepted invalid projection %x", tail)
+		}
+	}
+	typecheck.Target = ir.NewPackage(true)
+	if err := ReadMethodSummaries(strings.NewReader(data.String()), methods); err != nil {
+		t.Fatal(err)
+	}
+	if typecheck.Target.OwnershipUnwrap[fn] != cause || len(typecheck.Target.OwnershipSummaries) != 0 {
+		t.Fatal("wrong method or field proof")
 	}
 }

@@ -82,6 +82,10 @@ type PackageOwnership struct {
 	// checking local calls, before computing read-only effects.
 	OwnershipSummaries map[*Func]OwnershipSummary
 
+	// OwnershipUnwrap binds a pure Unwrap method to its exact receiver field.
+	// It conveys no permission to call the method.
+	OwnershipUnwrap map[*Func]*types.Field
+
 	// OwnershipStringSnapshots binds a checked snapshot conversion to the
 	// source slice that must supply its elements after escape analysis.
 	OwnershipStringSnapshots map[*ConvExpr]OwnershipStringSnapshot
@@ -264,6 +268,16 @@ type OwnershipLength struct {
 	Progress      bool // positive on every normal return for a nonempty input
 }
 
+// OwnershipErrorMode describes what a caller may observe. A larger
+// value permits fewer observations, so joins take the maximum.
+type OwnershipErrorMode uint8
+
+const (
+	ErrorFull     OwnershipErrorMode = iota // static message and identity
+	ErrorMatch                              // nilness and matching against known errors
+	ErrorPresence                           // nilness alone
+)
+
 // OwnershipSummary describes a direct call. Result identifies the storage
 // returned by the callee. The ownership package defines its encoding.
 // Each ReadOnly bit certifies a call-duration borrow that is neither
@@ -279,7 +293,7 @@ type OwnershipSummary struct {
 	AppendWriter                  bool   // writes the suffix into caller scratch and returns its length
 	Schedules                     bool   // every normal return passes through the scheduler in a worker executable
 	ErrorResult                   bool   // error text and identity tag
-	PresenceOnly                  bool   // only nilness of the error result can be observed
+	ErrorMode                     OwnershipErrorMode
 	Length                        *OwnershipLength
 	SliceLengths                  []int // per fresh result, one plus the parameter supplying its length, or zero
 	CountParam                    int   // one-based slice parameter bounding an int result, nonnegative on success

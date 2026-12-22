@@ -207,6 +207,7 @@ func FuzzReadSummary(f *testing.F) {
 	f.Add(uint16(9), trailer(9, fixedSliceResult, []byte{4, 8, 0, 0, 0}))
 	f.Add(uint16(1), trailer(1, lengthViewResult, []byte{0, 0, 0}))
 	f.Add(uint16(1), trailer(1, writeLengthViewResult, []byte{0, 2, 0}))
+	f.Add(uint16(0), causeMagic+trailer(0, staticErrorResult, []byte{0}))
 	f.Add(uint16(0), presenceMagic+trailer(0, staticErrorResult, []byte{0}))
 	f.Add(uint16(3), intervalMagic+"\x02\x03"+trailer(3, writeViewResult, []byte{0, 0}))
 	f.Add(uint16(2), trailer(2, writeViewResult, []byte{0, 2}))
@@ -367,7 +368,9 @@ func FuzzReadSummary(f *testing.F) {
 			data := binary.AppendUvarint(nil, uint64(w[0]))
 			want = intervalMagic + string(binary.AppendUvarint(data, uint64(w[1]))) + want
 		}
-		if fact.PresenceOnly {
+		if fact.ErrorMode == ir.ErrorMatch {
+			want = causeMagic + want
+		} else if fact.ErrorMode == ir.ErrorPresence {
 			want = presenceMagic + want
 		}
 		if err != nil || len(fact.ReadOnly) != (int(count)+7)/8 || want != data {
@@ -942,7 +945,7 @@ func TestIntervalSummary(t *testing.T) {
 func TestErrorPresenceSummary(t *testing.T) {
 	body := trailer(0, staticErrorResult, []byte{0})
 	fact, err := readSummary(strings.NewReader(presenceMagic+body), 0)
-	if err != nil || fact == nil || !fact.PresenceOnly || !fact.ErrorResult {
+	if err != nil || fact == nil || fact.ErrorMode != ir.ErrorPresence || !fact.ErrorResult {
 		t.Fatalf("read: %+v, %v", fact, err)
 	}
 	for _, s := range []string{"", presenceMagic + body, body[:len(body)-1], trailer(0, 0, nil)} {

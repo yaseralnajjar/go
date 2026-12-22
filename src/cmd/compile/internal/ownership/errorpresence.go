@@ -13,47 +13,54 @@ import (
 // it has no effects, the caller need only receive that bit, provided no
 // user observes the payload. In particular, never elide a field initializer
 // that calls user code, can panic or dereferences a borrow.
-func errorRecord(fn *ir.Func, n ir.Node) bool {
+func errorRecord(fn *ir.Func, n ir.Node) *ir.CompLitExpr {
 	conv, ok := n.(*ir.ConvExpr)
 	if !ok || conv.Op() != ir.OCONVIFACE || conv.Type() != types.ErrorType {
-		return false
+		return nil
 	}
 	addr, ok := conv.X.(*ir.AddrExpr)
 	if !ok || addr.Op() != ir.OPTRLIT || addr.X.Op() != ir.OSTRUCTLIT {
-		return false
+		return nil
 	}
 	s := initializerScope{fn: fn}
 	for _, field := range addr.X.(*ir.CompLitExpr).List {
 		key, ok := field.(*ir.StructKeyExpr)
 		if !ok {
-			return false
+			return nil
 		}
 		t := key.Field.Type
 		if t != types.ErrorType && !scalar(t) && !t.IsString() {
-			return false
+			return nil
 		}
 		x, ok := key.Value.(*ir.Name)
-		if !ok || x.Class != ir.PAUTO {
+		_, sentinel := sentinelName(key.Value)
+		if !ok || x.Class != ir.PAUTO && !sentinel {
 			continue
 		}
-		if x.Curfn != fn || x.Addrtaken() || x.IsClosureVar() {
-			return false
+		if !sentinel && x.Curfn != fn || x.Addrtaken() || x.IsClosureVar() {
+			return nil
 		}
 		if s.locals == nil {
 			s.locals = make(map[*ir.Name]bool)
 		}
 		s.locals[x] = true
 	}
-	return s.value(n)
+	if !s.value(n) {
+		return nil
+	}
+	return addr.X.(*ir.CompLitExpr)
 }
+
+type errorModes map[ir.Node]ir.OwnershipErrorMode
 
 // Infer the weakest available representation of each error slot before
 // changing any signatures. An edge means a value can be copied, including
 // across a backedge or a package boundary. A function denotes its trailing
 // result. Assignments union the possible sources even for parallel copies.
-func errorPresence(pkg *ir.Package, changed map[*ir.Func]bool, queue []ir.Node) map[ir.Node]bool {
-	if len(queue) == 0 {
-		return nil
+func (p errorPlan) inferErrorModes(pkg *ir.Package) {
+	changed, limited := p.changed, p.limited
+	if len(limited) == 0 {
+		return
 	}
 	users := make(map[ir.Node][]ir.Node)
 	flow := func(dst, src ir.Node) {
@@ -100,19 +107,27 @@ func errorPresence(pkg *ir.Package, changed map[*ir.Func]bool, queue []ir.Node) 
 			case *ir.ReturnStmt:
 				if changed[fn] && len(v.Results) != 0 {
 					last := v.Results[len(v.Results)-1]
-					flow(fn, last)
+					if cause, ok := p.records[last]; ok {
+						flow(fn, cause)
+					} else {
+						flow(fn, last)
+					}
 				}
 			}
 		})
 	}
-	limited := make(map[ir.Node]bool)
+	queue := make([]ir.Node, 0, len(limited))
+	for n := range limited {
+		queue = append(queue, n)
+	}
 	for len(queue) > 0 {
 		n := queue[0]
 		queue = queue[1:]
-		if !limited[n] {
-			limited[n] = true
-			queue = append(queue, users[n]...)
+		for _, dst := range users[n] {
+			if limited[dst] < limited[n] {
+				limited[dst] = limited[n]
+				queue = append(queue, dst)
+			}
 		}
 	}
-	return limited
 }

@@ -57,9 +57,8 @@ func main(){
 func TestRejectReadFileObservations(t *testing.T) {
 	dir := setup(t)
 	for _, tc := range []struct{ body, want string }{
-		{`if err!=nil{println(err.Error())}`, "presence-only error"},
-		{`println(err==fs.ErrNotExist)`, "presence-only error"},
-		{`println(errors.Is(err,fs.ErrNotExist))`, "presence-only error"},
+		{`if err!=nil{println(err.Error())}`, "projected error"},
+		{`_,other:=os.ReadFile(".");println(other==err)`, "both values may be freshly created"},
 		{`println(cap(data))`, "cannot observe a capacity"},
 	} {
 		write(t, dir, "main.go", `package main
@@ -114,6 +113,27 @@ func main(){
 	for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
 		if got := descriptorProgram(t, dir, flags...); !bytes.Equal(got, want) {
 			t.Fatalf("%v: %q, want %q", flags, got, want)
+		}
+	}
+}
+
+func TestReadFileErrorMatch(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import("io/fs";"errors";"syscall";"os")
+func main(){
+ _,e:=os.ReadFile("missing")
+ println(e!=nil,e==fs.ErrNotExist,errors.Is(e,fs.ErrNotExist),errors.Is(e,syscall.ENOENT),errors.Is(e,fs.ErrExist),errors.Is(fs.ErrNotExist,e))
+ _,x:=os.ReadFile(".")
+ println(x!=nil,errors.Is(x,syscall.EISDIR),errors.Is(x,fs.ErrNotExist))
+ _,y:=os.ReadFile("go.mod")
+ println(y==nil,errors.Is(y,nil),errors.Is(y,fs.ErrNotExist))
+ _,z:=os.ReadFile("go.mod\x00")
+ println(z!=nil,errors.Is(z,syscall.EINVAL),errors.Is(z,fs.ErrInvalid))
+}`)
+	for _, flags := range [][]string{nil, {"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+		if out := descriptorProgram(t, dir, flags...); string(out) != "true false true true false false\ntrue true false\ntrue true false\ntrue true false\n" {
+			t.Fatalf("%v: %s", flags, out)
 		}
 	}
 }

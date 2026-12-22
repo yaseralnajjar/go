@@ -94,7 +94,8 @@ func lowerErrorResults(pkg *ir.Package, matches errorMatches, counts countProofs
 			return splitErrorDecls(fn, stmt)
 		})
 	}
-	changed, limited := errorFunctions(pkg)
+	plan := errorFunctions(pkg)
+	changed := plan.changed
 	inferCountParams(pkg, changed)
 	named := make(map[*ir.Func]*ir.Name)
 	for fn := range changed {
@@ -102,11 +103,7 @@ func lowerErrorResults(pkg *ir.Package, matches errorMatches, counts countProofs
 			named[fn] = errorOutput(fn)
 			fact := pkg.OwnershipSummaries[fn]
 			fact.ErrorResult = true
-			fact.PresenceOnly = limited[fn]
-			if fact.PresenceOnly && fn.Type().Recv() != nil {
-				reject(fn, "cannot export a presence-only error from a method")
-				return
-			}
+			fact.ErrorMode = plan.limited[fn]
 			bound := methodCountBound(fn)
 			if fn.Type().Recv() != nil {
 				fact.CountAllLengths = bound == countAnyLength
@@ -132,7 +129,7 @@ func lowerErrorResults(pkg *ir.Package, matches errorMatches, counts countProofs
 		}
 	}
 	for _, fn := range pkg.Funcs {
-		ir.WithFunc(fn, func() { lowerErrorBindings(fn, changed, named[fn], matches, limited) })
+		ir.WithFunc(fn, func() { plan.lowerErrorBindings(fn, named[fn], matches) })
 		if base.Errors() != 0 {
 			return
 		}
@@ -224,7 +221,8 @@ func trailingErrorCall(values ir.Nodes) *ir.CallExpr {
 	return call
 }
 
-func lowerErrorBindings(fn *ir.Func, changed map[*ir.Func]bool, output *ir.Name, matches errorMatches, limited map[ir.Node]bool) {
+func (p errorPlan) lowerErrorBindings(fn *ir.Func, output *ir.Name, matches errorMatches) {
+	changed := p.changed
 	locals := make(map[*ir.Name]errorBinding)
 	calls := make(map[*ir.CallExpr]bool)
 	if output != nil {
@@ -261,7 +259,7 @@ func lowerErrorBindings(fn *ir.Func, changed map[*ir.Func]bool, output *ir.Name,
 		})
 	})
 	if len(locals) != 0 || changed[fn] || len(typecheck.Target.OwnershipSentinels) != 0 {
-		g := errorGuards{fn: fn, limited: limited, matches: matches, changed: changed, calls: calls, locals: locals}
+		g := errorGuards{fn: fn, errorPlan: p, matches: matches, calls: calls, locals: locals}
 		g.proveUses()
 		for i, stmt := range fn.Body {
 			fn.Body[i] = g.edit(stmt)

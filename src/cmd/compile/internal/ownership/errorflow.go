@@ -10,19 +10,28 @@ import (
 	"cmd/compile/internal/types"
 )
 
+// Keep the proof on the original literal. Rechecking after a signature
+// or a local declaration has changed can lose its source.
+type errorPlan struct {
+	changed map[*ir.Func]bool
+	limited errorModes
+	records map[ir.Node]ir.Node // inert record -> verified cause, if any
+}
+
 // Infer the checked error convention before changing any signature.
 // Each return must supply a literal, nil, an inert record or another
 // certified result. Count edges, including distinct returns of the same
 // binding. A cycle or an unknown source never proves itself.
-func errorFunctions(pkg *ir.Package) (map[*ir.Func]bool, map[ir.Node]bool) {
-	var projected []ir.Node
+func errorFunctions(pkg *ir.Package) errorPlan {
+	records := make(map[ir.Node]ir.Node)
+	projected := make(errorModes)
 	users := make(map[*ir.Func][]*ir.Func)
 	pending := make(map[*ir.Func]int)
 	var ready []*ir.Func
 	for fn, fact := range pkg.OwnershipSummaries {
 		if fact.ErrorResult {
-			if fact.PresenceOnly {
-				projected = append(projected, fn)
+			if fact.ErrorMode != ir.ErrorFull {
+				projected[fn] = fact.ErrorMode
 			}
 			ready = append(ready, fn)
 		}
@@ -68,8 +77,14 @@ func errorFunctions(pkg *ir.Package) (map[*ir.Func]bool, map[ir.Node]bool) {
 			last := values[len(values)-1]
 			x, _ := last.(*ir.Name)
 			x = origins.source(x)
-			if v.Op() == ir.ORETURN && errorRecord(fn, last) {
-				projected = append(projected, fn)
+			if lit := errorRecord(fn, last); v.Op() == ir.ORETURN && lit != nil {
+				mode := ir.ErrorPresence
+				cause, ok := recordCause(lit)
+				records[last] = cause
+				if ok {
+					mode = ir.ErrorMatch
+				}
+				projected[fn] = max(projected[fn], mode)
 				return false
 			}
 			if last == out || staticMessage(last) || staticErrorLocal(x) {
@@ -116,7 +131,9 @@ func errorFunctions(pkg *ir.Package) (map[*ir.Func]bool, map[ir.Node]bool) {
 			}
 		}
 	}
-	return changed, errorPresence(pkg, changed, projected)
+	plan := errorPlan{changed: changed, limited: projected, records: records}
+	plan.inferErrorModes(pkg)
+	return plan
 }
 
 // The receiver is argument zero of a direct method expression. Leave

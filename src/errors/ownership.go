@@ -7,8 +7,9 @@
 package errors
 
 // Is reports whether err matches target. The ownership compiler permits
-// nil, comparable messages and system errors. It checks both arguments
-// and includes the target-specific Errno matches at the call site.
+// nil, comparable messages, system errors and verified wrappers. It
+// checks both arguments and resolves causes and target-specific Errno
+// matches at the call site.
 func Is(err, target error) bool {
 	return err == target
 }

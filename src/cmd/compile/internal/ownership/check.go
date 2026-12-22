@@ -52,6 +52,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 	}
 	lowerStaticCells(pkg)
 	pkg.OwnershipPublished = publishedValues(pkg)
+	recordUnwrapMethods(pkg)
 	messages := messageFactories(pkg)
 	// The checked system calls read the target table implicitly.
 	// Consume it before pruning unreferenced package initializers.

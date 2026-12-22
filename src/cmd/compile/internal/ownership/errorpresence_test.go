@@ -9,16 +9,18 @@ import (
 	"testing"
 )
 
+const pureUnwrap = `func(e *Fault) Unwrap() error {return e.Err}`
+
 // The payload contains both a borrowed input and another error. Neither
 // may escape if the only observable result is success or failure.
-func errorRecordPackage(t *testing.T) string {
+func errorRecordPackage(t *testing.T, methods string) string {
 	t.Helper()
 	dir := setup(t)
 	write(t, dir, "leaf/leaf.go", `package leaf
 import "errors"
 type Fault struct { Op, Path string; Err error }
 func(e *Fault) Error() string {return e.Op+" "+e.Path+": "+e.Err.Error()}
-func(e *Fault) Unwrap() error {return e.Err}
+`+methods+`
 func Parse(s string)(int,error){
  if len(s)>0{
   err:=errors.ErrUnsupported
@@ -43,7 +45,7 @@ func Copy(s string)error{
 }
 
 func TestErrorPresence(t *testing.T) {
-	dir := errorRecordPackage(t)
+	dir := errorRecordPackage(t, pureUnwrap)
 	write(t, dir, "main.go", `package main
 import ("example.org/check/mid";"errors")
 func main(){
@@ -65,7 +67,7 @@ func main(){
 }
 
 func TestRejectErrorPresence(t *testing.T) {
-	dir := errorRecordPackage(t)
+	dir := errorRecordPackage(t, `func(e *Fault)Unwrap()error{println("visit");return e.Err}`)
 	for _, tc := range []struct{ name, body string }{
 		{"message", `_,e:=mid.Try("x");if e!=nil{println(e.Error())}`},
 		{"named", `e:=mid.Check("x");if e!=nil{println(e.Error())}`},
@@ -117,4 +119,112 @@ func(e *Fault)Error()string{return e.Text}
 func New(s string)error{return &Fault{Text:s}}
 func Check(x byte)error{if x==0{return nil};`
 	checkStaleEffect(t, header+"return nil}", header+"return &Fault{Text:\"fault\"}}", `e:=leaf.Check(0);if e==nil||e.Error()=="fault"`, "presence-only error")
+}
+
+func TestMatchErrorCause(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", `package leaf
+import "errors"
+type Fault struct { Other, Err error }
+func(e *Fault) Error()string{return "fault"}
+`+pureUnwrap+`
+type Decoder byte
+func (d Decoder) Decode(x int)error{
+ if x<0{return errors.ErrUnsupported}
+ if x==0{return nil}
+ if x==1{return &Fault{Err:errors.ErrUnsupported}}
+ if x==2{return &Fault{Other:errors.ErrUnsupported}}
+ e:=errors.New("unsupported operation")
+ return &Fault{Err:e}
+}`)
+	write(t, dir, "relay/relay.go", `package relay
+import "example.org/check/leaf"
+func Read(x int)error{
+ e:=leaf.Decoder(0).Decode(x)
+ return &leaf.Fault{Err:e}
+}`)
+	write(t, dir, "main.go", `package main
+import ("example.org/check/leaf";"example.org/check/relay";"errors")
+func main(){
+ for x:=-1;x<=3;x++{
+  e:=leaf.Decoder(0).Decode(x)
+  f:=relay.Read(x)
+  var h error
+  for range 3{h,f=f,h}
+  if f!=nil || h==nil || h==errors.ErrUnsupported{return}
+  if (e==nil)!=(x==0)||(e==errors.ErrUnsupported)!=(x<0){return}
+  if errors.Is(e,errors.ErrUnsupported)!=(x==1||x<0){return}
+  if errors.Is(h,errors.ErrUnsupported)!=(x==1||x<0){return}
+  if errors.Is(errors.ErrUnsupported,h){return}
+ }
+ println("ok")
+}`)
+	checkProfiles(t, dir, "ok\n")
+}
+
+func TestRejectErrorCause(t *testing.T) {
+	for _, tc := range []struct{ name, methods, body, want string }{
+		{"custom", pureUnwrap + `
+func(e *Fault)Is(target error)bool{return true}`, `println(errors.Is(e,errors.ErrUnsupported))`, "presence-only error"},
+		{"message", pureUnwrap, `if e!=nil{println(e.Error())}`, "projected error"},
+		{"identity", pureUnwrap, `f:=mid.Check("b");println(e==f)`, "both values may be freshly created"},
+		{"backedge", pureUnwrap, `var f error;for range 3{if f!=nil{println(f.Error())};f=e}`, "projected error"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := errorRecordPackage(t, tc.methods)
+			write(t, dir, "main.go", `package main
+import("example.org/check/mid";"errors")
+func main(){e:=mid.Check("x");if errors.Is(e,nil){return};`+tc.body+`}`)
+			if out, err := build(t, dir); err != nil {
+				t.Fatal(err, out)
+			}
+			if out, err := build(t, dir, "-ownership"); err == nil || !strings.Contains(out, tc.want) {
+				t.Fatalf("%v: %s", err, out)
+			}
+		})
+	}
+}
+
+func TestOpaqueCausePropagation(t *testing.T) {
+	dir := errorRecordPackage(t, `func(e *Fault)Unwrap()error{println("hook");return e.Err}`)
+	write(t, dir, "outer/wrap.go", `package outer
+import "example.org/check/mid"
+type Fault struct{Err error}
+func(e *Fault)Error()string{return "opaque"}
+`+pureUnwrap+`
+type Parser byte
+func (p Parser) Parse(x string)error{
+ e:=mid.Check(x)
+ return &Fault{Err:e}
+}`)
+	const prefix = `package main
+import("example.org/check/outer";"errors")
+func main(){e:=outer.Parser(0).Parse("bad");`
+	write(t, dir, "main.go", prefix+`if !errors.Is(e,nil){println("ok")}}`)
+	checkProfiles(t, dir, "ok\n")
+	write(t, dir, "main.go", prefix+`println(errors.Is(e,errors.ErrUnsupported))}`)
+	if out, err := build(t, dir); err != nil {
+		t.Fatal(err, out)
+	}
+	if out, err := build(t, dir, "-ownership"); err == nil || !strings.Contains(out, "presence-only error") {
+		t.Fatalf("%v: %s", err, out)
+	}
+}
+
+func TestStaleErrorCause(t *testing.T) {
+	const header = `type Fault struct{Err error}
+func(e *Fault)Error()string{return "fault"}
+` + pureUnwrap + `
+func Check(x byte)error{if x==0{return nil};`
+	checkStaleSelection(t, "Check", header+"return nil}", header+"return &Fault{}}", `e:=leaf.Check(0);if e==nil||e.Error()=="fault"`, "projected error")
+}
+
+// The signature and fields are identical in both versions. Only the
+// method body changes. The old proof must not authorize the new method.
+func TestStaleUnwrapProjection(t *testing.T) {
+	const header = `type Fault struct{Err error}
+func(e *Fault)Error()string{return "fault"}
+func Check()error{return &Fault{}}
+`
+	checkStaleSelection(t, "Check", header+pureUnwrap, header+`func(e *Fault)Unwrap()error{println("visit");return e.Err}`, `e:=leaf.Check();var x error;if e!=x`, "presence-only error")
 }

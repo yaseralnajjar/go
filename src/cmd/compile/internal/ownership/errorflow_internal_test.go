@@ -28,6 +28,8 @@ func FuzzErrorFlow(f *testing.F) {
 	sig := types.NewSignature(nil, nil, []*types.Field{types.NewField(pos, nil, types.ErrorType)})
 	trusted := ir.NewFunc(pos, pos, leaf.Lookup("Known"), sig)
 	unknown := ir.NewFunc(pos, pos, leaf.Lookup("Unknown"), sig)
+	wrapped := ir.NewFunc(pos, pos, leaf.Lookup("Wrapped"), sig)
+	f.Add([]byte{1, 2, 4, 3, 6, 3})
 	f.Add([]byte{1, 1, 2, 3, 3, 3})
 	f.Add([]byte{1, 2, 2, 2, 3, 4})
 	f.Add([]byte{1, 2, 0, 3, 4, 5})
@@ -39,7 +41,10 @@ func FuzzErrorFlow(f *testing.F) {
 			return
 		}
 		pkg := ir.NewPackage(true)
-		pkg.OwnershipSummaries = map[*ir.Func]ir.OwnershipSummary{trusted: {ErrorResult: true, PresenceOnly: true}}
+		pkg.OwnershipSummaries = map[*ir.Func]ir.OwnershipSummary{
+			trusted: {ErrorResult: true, ErrorMode: ir.ErrorPresence},
+			wrapped: {ErrorResult: true, ErrorMode: ir.ErrorMatch},
+		}
 		typecheck.Target = pkg
 		for i := range n {
 			// Mix explicit returns and successive assignments before
@@ -56,7 +61,7 @@ func FuzzErrorFlow(f *testing.F) {
 			pkg.Funcs = append(pkg.Funcs, fn)
 		}
 		sources := append([]*ir.Func(nil), pkg.Funcs...)
-		sources = append(sources, nil, trusted, unknown)
+		sources = append(sources, nil, trusted, unknown, wrapped)
 		for i, fn := range pkg.Funcs {
 			for _, v := range data[2*i : 2*i+2] {
 				var result ir.Node = ir.NewNilExpr(pos, types.ErrorType)
@@ -75,32 +80,40 @@ func FuzzErrorFlow(f *testing.F) {
 				fn.Body.Append(ir.NewReturnStmt(pos, nil))
 			}
 		}
-		got, limited := errorFunctions(pkg)
+		plan := errorFunctions(pkg)
+		got, limited := plan.changed, plan.limited
 		var valid func(int, uint16) bool
-		var reachesImport bool
+		var presence, match bool
 		valid = func(i int, path uint16) bool {
 			if i >= n {
-				reachesImport = reachesImport || i == n+1
-				return i <= n+1
+				presence = presence || i == n+1
+				match = match || i == n+3
+				return i != n+2
 			}
 			if path&(1<<i) != 0 {
 				return false
 			}
 			path |= 1 << i
 			for _, v := range data[2*i : 2*i+2] {
-				if !valid(int(v)%(n+3), path) {
+				if !valid(int(v)%len(sources), path) {
 					return false
 				}
 			}
 			return true
 		}
 		for i, fn := range pkg.Funcs {
-			reachesImport = false
+			presence, match = false, false
 			if got[fn] != valid(i, 0) {
 				t.Fatalf("edges=%v function=%d accepted=%v", data[:2*n], i, got[fn])
 			}
-			if got[fn] && limited[fn] != reachesImport {
-				t.Fatalf("edges=%v function=%d presence-only=%v", data[:2*n], i, limited[fn])
+			want := ir.ErrorFull
+			if presence {
+				want = ir.ErrorPresence
+			} else if match {
+				want = ir.ErrorMatch
+			}
+			if got[fn] && limited[fn] != want {
+				t.Fatalf("edges=%v function=%d mode=%v want=%v", data[:2*n], i, limited[fn], want)
 			}
 		}
 	})

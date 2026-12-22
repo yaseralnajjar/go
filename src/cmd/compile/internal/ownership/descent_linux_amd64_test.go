@@ -531,3 +531,57 @@ func worker(c chan int){x:=0;c<-walk(&x,1600)}
 func main(){c:=make(chan int);go worker(c);if <-c==2561600{println("pass")}}`)
 	checkProfiles(t, dir, "pass\n")
 }
+
+// A failed open returns no buffer. A failed read can return an owned
+// buffer. Neither may leave state behind for the next command argument.
+func TestJSONFiles(t *testing.T) {
+	dir := streamProgram(t, "jsonvalid")
+	write(t, dir, "good", strings.Repeat(" ", 65536)+`{"ok":true}`)
+	write(t, dir, "bad", "[1,]")
+	cases := []struct{ path, want string }{
+		{"missing", "not found"},
+		{".", "is a directory"},
+		{"good", "valid"},
+		{"good/child", "read failed"},
+		{"bad", "invalid"},
+	}
+	var args []string
+	var want strings.Builder
+	for range 8 {
+		for _, tc := range cases {
+			args = append(args, tc.path)
+			fmt.Fprintln(&want, tc.path, tc.want)
+		}
+	}
+	run := func(args ...string) []byte {
+		t.Helper()
+		cmd := testenv.Command(t, filepath.Join(dir, "app"), args...)
+		cmd.Dir = dir
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	overlay := ledgerOverlay(t)
+	for _, flags := range [][]string{nil, {"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("%v: %v %s", flags, err, out)
+		}
+		if out := run(args...); string(out) != want.String() {
+			t.Fatalf("%v: %q", flags, out)
+		}
+		if len(flags) == 0 {
+			continue
+		}
+		if out, err := build(t, dir, append(flags, overlay)...); err != nil {
+			t.Fatalf("%v: %v %s", flags, err, out)
+		}
+		for _, tc := range cases {
+			stats, err := readLedger(bytes.NewReader(run(tc.path)), tc.path+" "+tc.want+"\n", func(generation, uint64) {})
+			if err != nil || stats.acquired != stats.released {
+				t.Fatalf("%v %q: %+v %v", flags, tc.path, stats, err)
+			}
+		}
+	}
+}

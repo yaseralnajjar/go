@@ -7,7 +7,9 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
+	"io/fs"
 	"os"
 	"syscall"
 )
@@ -30,6 +32,12 @@ func main() {
 		for _, path := range os.Args[1:] {
 			src, err := os.ReadFile(path)
 			switch {
+			case errors.Is(err, fs.ErrNotExist):
+				println(path, "not found")
+			case errors.Is(err, fs.ErrPermission):
+				println(path, "permission denied")
+			case errors.Is(err, syscall.EISDIR):
+				println(path, "is a directory")
 			case err != nil:
 				println(path, "read failed")
 			case json.Valid(src):

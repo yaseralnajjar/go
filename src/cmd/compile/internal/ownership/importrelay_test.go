@@ -240,13 +240,23 @@ func TestStaleStringBorrow(t *testing.T) {
 
 func checkStaleEffect(t *testing.T, before, after, use, diagnostic string) {
 	t.Helper()
+	checkStaleSelection(t, "", before, after, use, diagnostic)
+}
+
+func checkStaleSelection(t *testing.T, roots, before, after, use, diagnostic string) {
+	t.Helper()
 	dir := setup(t)
 	run, must := archiveCommands(t, dir)
 	goTool := testenv.GoToolPath(t)
 	cfg := must(goTool, "list", "-export", "-deps", "-tags=goownership", "-f", "{{if .Export}}packagefile {{.ImportPath}}={{.Export}}{{end}}", "runtime")
 	write(t, dir, "cfg", cfg+"packagefile example/leaf=leaf.a\n")
 	args := func(pkg, file string) []string {
-		return []string{"tool", "compile", "-d=syncframes=0", "-l", "-ownership", "-complete", "-pack", "-p", pkg, "-importcfg", "cfg", "-o", file + ".a", file + ".go"}
+		config := "cfg"
+		if pkg == "example/leaf" && roots != "" {
+			config = "roots"
+			write(t, dir, config, cfg+"ownershiproots "+roots+"\n")
+		}
+		return []string{"tool", "compile", "-d=syncframes=0", "-l", "-ownership", "-complete", "-pack", "-p", pkg, "-importcfg", config, "-o", file + ".a", file + ".go"}
 	}
 	leaf := func(body string) {
 		write(t, dir, "leaf.go", "package leaf\n"+body)
