@@ -23,10 +23,16 @@ type versionSlot struct {
 	stores                        map[*ir.AssignStmt]ir.Node
 	shared, replaced, initialized bool
 	storage                       ir.Node // private package cell or snapshot expression
-	invalid, seen, lower          bool
+	invalid, seen                 bool
+	group                         *versionGroup // non-nil only after proving the entire component
 }
 
 type versionSlots map[ir.Node]*versionSlot
+
+func (s *versionSlot) connect(other *versionSlot) {
+	s.copies = append(s.copies, other)
+	other.copies = append(other.copies, s)
+}
 
 func (slots versionSlots) lookup(n ir.Node) *versionSlot {
 	if x, ok := n.(*ir.Name); ok {
@@ -60,8 +66,9 @@ func (slots versionSlots) selectComponents() bool {
 			}
 		}
 		if valid {
+			group := new(versionGroup)
 			for _, s := range component {
-				s.lower = true
+				s.group = group
 			}
 			changed = true
 		}
@@ -96,8 +103,7 @@ func (slots versionSlots) store(fn *ir.Func, as *ir.AssignStmt, s *versionSlot) 
 		s.replaced = true
 	}
 	if from := slots.lookup(src); from != nil {
-		s.copies = append(s.copies, from)
-		from.copies = append(from.copies, s)
+		s.connect(from)
 		return true
 	}
 	fresh := localCell(fn, x, src)
@@ -194,7 +200,7 @@ func normalizeStaticVersions(pkg *ir.Package, cells cellBindings) {
 	}
 	// Allocate in declaration order to preserve deterministic names.
 	for _, x := range pkg.Externs {
-		if s := slots[x]; s != nil && s.lower {
+		if s := slots[x]; s != nil && s.group != nil {
 			cell := staticinit.StaticName(x.Type().Elem())
 			cell.SetPos(x.Pos())
 			cell.Defn = x.Defn
@@ -202,7 +208,7 @@ func normalizeStaticVersions(pkg *ir.Package, cells cellBindings) {
 			delete(cells, x)
 		}
 	}
-	pkg.Externs = slices.DeleteFunc(pkg.Externs, func(x *ir.Name) bool { return slots[x] != nil && slots[x].lower })
+	pkg.Externs = slices.DeleteFunc(pkg.Externs, func(x *ir.Name) bool { return slots[x] != nil && slots[x].group != nil })
 	slots.apply(pkg, nil)
 }
 
@@ -238,7 +244,7 @@ func (slots versionSlots) plan(pkg *ir.Package, main *ir.Func, workers workerRoo
 func (slots versionSlots) apply(pkg *ir.Package, written map[*ir.Name]bool) {
 	// Fix all names, including closure operands, before changing projections.
 	for key, s := range slots {
-		if !s.lower || s.storage != nil {
+		if s.group == nil || s.storage != nil {
 			continue
 		}
 		x := key.(*ir.Name)
@@ -249,12 +255,13 @@ func (slots versionSlots) apply(pkg *ir.Package, written map[*ir.Name]bool) {
 	}
 	for _, fn := range pkg.Funcs {
 		for _, v := range fn.ClosureVars {
-			if s := slots.lookup(v); s != nil && s.lower {
+			if s := slots.lookup(v); s != nil && s.group != nil {
 				v.SetType(v.Canonical().Type())
 			}
 		}
 		ir.WithFunc(fn, func() { slots.rewrite(fn) })
 	}
+	slots.proveVersions(pkg)
 }
 
 func (slots versionSlots) rewrite(fn *ir.Func) {
@@ -264,7 +271,7 @@ func (slots versionSlots) rewrite(fn *ir.Func) {
 			return edit(s.storage)
 		}
 		if as, ok := n.(*ir.AssignStmt); ok {
-			if s := slots.lookup(as.X); s != nil && s.lower {
+			if s := slots.lookup(as.X); s != nil && s.group != nil {
 				if init, fresh := s.stores[as]; fresh {
 					if init == nil {
 						t := as.X.Type()
@@ -278,7 +285,7 @@ func (slots versionSlots) rewrite(fn *ir.Func) {
 			}
 		}
 		if x := projectionBase(n); x != nil {
-			if s := slots.lookup(x); s != nil && s.lower {
+			if s := slots.lookup(x); s != nil && s.group != nil {
 				if s.storage != nil {
 					x = edit(s.storage)
 				}

@@ -831,9 +831,9 @@ func (c *checker) literalElements(lit *ir.CompLitExpr) {
 			reject(v, reason)
 			continue
 		}
-		if !c.plainLiteral(v) {
-			c.value(v)
-		}
+		// A field can copy an entire array or record, including the
+		// result of a call. Apply the same checks as an assignment.
+		c.copyOperand(v)
 	}
 }
 

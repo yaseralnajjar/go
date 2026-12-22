@@ -143,6 +143,23 @@ The generated helpers use the same [lock and unlock protocol](mutex.go) as check
 
 The [parallel workload](testdata/bench/publication/main.go) checks consistency of correlated fields and accounts for old and final values across exchanges. [Compiler tests](publication_test.go) also cover nested exchanges, retained aliases, concurrent readers, invalid initialization order and allocation accounting.
 
+### Invariants across versions
+
+A reader may keep a snapshot across many replacements. A comparison can rule out a control-flow edge only if it holds for every value the reader could have selected. The [range analysis](versionrange.go) joins the initial value, fresh assignments, stores and exchanges in each proven copy component. Different loads can observe different generations, even in the same condition.
+
+For example, suppose the first configuration sets `Window` to 4096. The following writer carries the window forward while changing the request count.
+
+```go
+old := config.Load()
+config.Store(&Config{Count: old.Count + 1, Window: old.Window})
+```
+
+If every writer preserves the window or sets it to a value in range, the reader can prove a bound on `Window` independently of any uncertainty about `Count`. A field can also come from another cell, a retained alias or a constant array index. The compiler follows these copies back to their sources. Revisiting a field closes a cycle. It cannot supply a bound on its own. Omitted fields contribute zero, including gaps in keyed arrays. A dynamic projection, an unknown signed input or an operation that might wrap can prevent a proof.
+
+The analysis uses [integer intervals](indexspan.go) and the [reassignment checks](indexname.go) for induction variables and local values. It keeps the original condition, including synchronization, argument evaluation and short-circuit order. Only an impossible arm is removed. Reachable failures still need the ordinary cleanup and recovery checks.
+
+[Execution tests](versionrange_test.go) exercise guarded replacements, nested record copies, exchanges between cells and invalid bounds. The [independent checks](sharedversion_internal_test.go) enumerate concrete comparisons and use transitive closure to verify the range of each reader in generated copy graphs.
+
 ## Package string tables
 
 A [string table](texttable.go) is a package array or slice of strings with a zero value or constant literal initializer. Its elements refer to program-lifetime storage. Code in the defining package, its importers and workers can read individual strings or range over them. A fresh iteration variable holds a copy of the string header. Indexing a slice requires a proof from the actual header. In particular, the initializer's element count cannot justify an access before initialization.

@@ -5,6 +5,7 @@
 package ownership
 
 import (
+	"go/constant"
 	"testing"
 
 	"cmd/compile/internal/ir"
@@ -75,8 +76,112 @@ func FuzzVersionSlots(f *testing.F) {
 		slots.selectComponents()
 		for i, x := range names {
 			want := reach[i]&invalid == 0 && reach[i]&shared&replaced != 0
-			if slots[x].lower != want {
+			if (slots[x].group != nil) != want {
 				t.Fatalf("ops %x shared %08b slot %d: want selection %v", ops, shared, i, want)
+			}
+		}
+	})
+}
+
+// Enumerate all concrete pairs in small intervals. No interval theorem
+// is used by the oracle, and an unknown signed value can be negative.
+func TestVersionComparisons(t *testing.T) {
+	for _, tc := range []struct {
+		op      ir.Op
+		compare func(uint64, uint64) bool
+	}{
+		{ir.OEQ, func(x, y uint64) bool { return x == y }},
+		{ir.ONE, func(x, y uint64) bool { return x != y }},
+		{ir.OLT, func(x, y uint64) bool { return x < y }},
+		{ir.OLE, func(x, y uint64) bool { return x <= y }},
+		{ir.OGT, func(x, y uint64) bool { return x > y }},
+		{ir.OGE, func(x, y uint64) bool { return x >= y }},
+	} {
+		var small []indexInterval
+		for hi := uint64(0); hi < 10; hi++ {
+			for lo := uint64(0); lo <= hi; lo++ {
+				small = append(small, interval(lo, hi))
+			}
+		}
+		for _, x := range small {
+			for _, y := range small {
+				yes, no := false, false
+				for i := x.lo; i <= x.hi; i++ {
+					for j := y.lo; j <= y.hi; j++ {
+						if tc.compare(i, j) {
+							yes = true
+						} else {
+							no = true
+						}
+					}
+				}
+				if v, known := compareIntervals(tc.op, x, y); known != (yes != no) || known && v != yes {
+					t.Fatalf("%v %v %v: got %v, known %v, possibilities true=%v false=%v", x, tc.op, y, v, known, yes, no)
+				}
+			}
+			unknown := interval(0, ^uint64(0))
+			_, left := compareIntervals(tc.op, unknown, x)
+			_, right := compareIntervals(tc.op, x, unknown)
+			if left || right {
+				t.Fatalf("%v proved a result with unknown sign", tc.op)
+			}
+		}
+	}
+}
+
+// Seed each cell with an integer and add directed copies. An unknown
+// signed value can reach exactly the readers that depend on its cell.
+// Compute their domains by transitive closure, independently of the
+// recursive field semantics used by the compiler.
+func FuzzVersionRanges(f *testing.F) {
+	initReleaseTestTypes()
+	f.Add([]byte{1, 2, 3, 4, 5, 6, 7, 8}, []byte{1, 2, 0, 7, 6, 5, 4, 3})
+	f.Add([]byte{0, 19, 129}, []byte{1, 2, 0})
+	f.Add([]byte{1, 130, 5}, []byte{0, 0, 0})
+	pkg := types.NewPkg("ownership.domains", "domains")
+	pos := src.NoXPos
+	f.Fuzz(func(t *testing.T, seeds, copies []byte) {
+		n := len(seeds)
+		if n == 0 || n > 8 || len(copies) > 96 {
+			return
+		}
+		r := versionRanges{roots: make(map[ir.Node]*versionGroup), spans: make(map[versionField]indexInterval)}
+		var x [8]*ir.Name
+		var reach [8]byte
+		for i, seed := range seeds {
+			x[i] = ir.NewNameAt(pos, pkg.Lookup(string(rune('a'+i))), types.Types[types.TINT])
+			x[i].Class = ir.PAUTO
+			r.roots[x[i]] = &versionGroup{inputs: []ir.Node{ir.NewBasicLit(pos, x[i].Type(), constant.MakeInt64(int64(int8(seed))))}}
+			reach[i] = 1 << i
+		}
+		for i, op := range copies {
+			dst, src := i%n, int(op)%n
+			g := r.roots[x[dst]]
+			g.inputs = append(g.inputs, x[src])
+			reach[dst] |= 1 << src
+		}
+		for k := range n {
+			for i := range n {
+				if reach[i]&(1<<k) != 0 {
+					reach[i] |= reach[k]
+				}
+			}
+		}
+		for i := range n {
+			lo, hi := ^uint64(0), uint64(0)
+			for j, v := range seeds {
+				if reach[i]&(1<<j) == 0 {
+					continue
+				}
+				if int8(v) < 0 {
+					lo, hi = 0, ^uint64(0)
+					break
+				}
+				lo, hi = min(lo, uint64(v)), max(hi, uint64(v))
+			}
+			got, ok := r.operand(x[i])
+			if !ok || got.lo != lo || got.hi != hi {
+				t.Fatalf("seeds %x copies %x slot %d: got %v, %v, want [%d,%d]", seeds, copies, i, got, ok, lo, hi)
 			}
 		}
 	})

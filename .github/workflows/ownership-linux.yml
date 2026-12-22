@@ -71,7 +71,7 @@ jobs:
           bin/go test -v -count=1 -run '^TestOwnershipDescriptorABI$' cmd/link/internal/ld \
             | tee "$RUNNER_TEMP/ownership-descriptors.log"
           grep -q '^--- PASS: TestOwnershipDescriptorABI ' "$RUNNER_TEMP/ownership-descriptors.log"
-          bin/go test -v -count=1 -run '^(Test(IndexGuardFlow|SequenceStoreProof|GuardedIndices|ComputePaths|UninterruptedLoop|ReleaseVerification|FrameViewAudit|ResultLengthAudit|ResultCapacityAudit|SliceResultsSummary|NodeWalkFlow|FunctionFlowModel|RecordJoinPaths|ChannelJoinAudit|TaskTreeAudit|LedgerReject|ChannelMoveReject)|Fuzz(VersionSlots|FrameWait|FrameExchange|ArrayIndexFlow|WriterOrigins|SequenceLaunches|CellBindings|MutexGuards|SharedTransfers|TreeDrain|TreeCycleAccounting|ChannelJoins|ReadSummary|ProjectionLiveness|TransferGroups|LogicalUnwind|BorrowStorePaths|CapacityFlow))$' cmd/compile/internal/ownership \
+          bin/go test -v -count=1 -run '^(Test(VersionComparisons|IndexGuardFlow|SequenceStoreProof|GuardedIndices|ComputePaths|UninterruptedLoop|ReleaseVerification|FrameViewAudit|ResultLengthAudit|ResultCapacityAudit|SliceResultsSummary|NodeWalkFlow|FunctionFlowModel|RecordJoinPaths|ChannelJoinAudit|TaskTreeAudit|LedgerReject|ChannelMoveReject)|Fuzz(VersionRanges|VersionSlots|FrameWait|FrameExchange|ArrayIndexFlow|WriterOrigins|SequenceLaunches|CellBindings|MutexGuards|SharedTransfers|TreeDrain|TreeCycleAccounting|ChannelJoins|ReadSummary|ProjectionLiveness|TransferGroups|LogicalUnwind|BorrowStorePaths|CapacityFlow))$' cmd/compile/internal/ownership \
             | tee "$RUNNER_TEMP/ownership-proofs.log"
           grep -q '^--- PASS: TestLedgerReject ' "$RUNNER_TEMP/ownership-proofs.log"
           grep -q '^--- PASS: TestChannelMoveReject ' "$RUNNER_TEMP/ownership-proofs.log"
@@ -88,6 +88,8 @@ jobs:
           grep -q '^--- PASS: FuzzMutexGuards ' "$RUNNER_TEMP/ownership-proofs.log"
           grep -q '^--- PASS: FuzzCellBindings ' "$RUNNER_TEMP/ownership-proofs.log"
           grep -q '^--- PASS: FuzzVersionSlots ' "$RUNNER_TEMP/ownership-proofs.log"
+          grep -q '^--- PASS: TestVersionComparisons ' "$RUNNER_TEMP/ownership-proofs.log"
+          grep -q '^--- PASS: FuzzVersionRanges ' "$RUNNER_TEMP/ownership-proofs.log"
           grep -q '^--- PASS: FuzzSequenceLaunches ' "$RUNNER_TEMP/ownership-proofs.log"
           grep -q '^--- PASS: FuzzWriterOrigins ' "$RUNNER_TEMP/ownership-proofs.log"
           if grep -q -- '--- SKIP:' "$RUNNER_TEMP/ownership-proofs.log"; then exit 1; fi

@@ -18,6 +18,8 @@ import (
 // never escapes the guard. Each Load makes a private copy at the point
 // of the call, even if another worker replaces the value immediately.
 type publication struct {
+	reader            *versionSlot
+	writes            []*ir.CallExpr
 	load, store, swap *ir.Func
 	first             *ir.CallExpr
 	index             int
@@ -142,9 +144,17 @@ func (tasks *taskChecks) lowerPublications(pkg *ir.Package) bool {
 	pkg.Externs = slices.DeleteFunc(pkg.Externs, func(x *ir.Name) bool { return cells[x] != nil })
 	plan.slots.plan(pkg, nil, nil)
 	for _, call := range plan.loads {
-		if !plan.slots[call].lower {
+		if plan.slots[call].group == nil {
 			reject(call, "atomic pointer snapshot must be read-only and cannot expose pointer identity")
 			return true
+		}
+	}
+	// Store and Swap contribute the same set of possible values to
+	// every observation. Different cells can meet through a local.
+	for _, c := range cells {
+		if c.reader != nil {
+			g := c.reader.group
+			g.writes = append(g.writes, c.writes...)
 		}
 	}
 	plan.slots.apply(pkg, nil)
@@ -209,14 +219,26 @@ func (p *publicationPlan) operation(fn *ir.Func, index int, call *ir.CallExpr, x
 			value = edit(value)
 		}
 		args = ir.Nodes{value}
-		if op == "Store" {
-			return typecheck.Call(call.Pos(), c.store.Nname, args, false)
+		target = c.store
+		if op == "Swap" {
+			target = c.swap
 		}
-		target = c.swap
+	}
+	helper := typecheck.Call(call.Pos(), target.Nname, args, false).(*ir.CallExpr)
+	if op != "Load" {
+		c.writes = append(c.writes, helper)
+	}
+	if op == "Store" {
+		return helper
+	}
+	s := &versionSlot{shared: true, replaced: true, initialized: true, storage: helper}
+	if c.reader == nil {
+		c.reader = s
+	} else {
+		s.connect(c.reader)
 	}
 	p.loads = append(p.loads, call)
-	p.slots[call] = &versionSlot{shared: true, replaced: true, initialized: true,
-		storage: typecheck.Call(call.Pos(), target.Nname, args, false)}
+	p.slots[call] = s
 	return call
 }
 
