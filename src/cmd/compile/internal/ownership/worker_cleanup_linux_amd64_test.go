@@ -56,7 +56,7 @@ func testWorkerHeapCleanup(t *testing.T, trace bool) {
 		{"matched compound receive", pinned + "x:=a[2047]+b[2047];c<-x;x*=<-c;if x==0{println(\"late\")}", "<-c;c<-0;println(\"pass\")", "pass\n", 2, 1},
 		{"normal", pinned + "c<-a[2047]+b[2047]", "x:=<-c;if x==41{println(\"pass\")}", "deferred\npass\n", 2, 0},
 		{"move", acquire + "if flag {q:=a;c<-q[2047]+b[2047];<-c;return};c<-b[2047];<-c", "<-c;println(\"pass\")", "pass\n", 2, 2},
-		{"unmoved", acquire + "if !flag {q:=a;c<-q[2047];<-c;return};c<-b[2047];<-c", "<-c;println(\"pass\")", "pass\n", 2, 1},
+		{"unmoved", acquire + "if !flag {q:=a;c<-q[2047];<-c;return};c<-b[2047];<-c", "<-c;println(\"pass\")", "pass\n", 2, 0},
 		{"loop", "for i:=range 8 {p:=page(i);if i==0{continue};c<-p[2047];c<-p[2047]}", "x:=<-c;y:=<-c;z:=<-c;if x+y+z==4{println(\"pass\")}", "pass\n", 3, 1},
 		{"branch initializer", pinned + "if v:=<-c;v==1 {c<-a[2047]+b[2047];<-c}", "c<-1;x:=<-c;if x==41{println(\"pass\")}", "pass\n", 2, 2},
 		{"conditional receive", pinned + `c<-a[2047]+b[2047];if flag && <-c==0 {println("late")}`, `x:=<-c;if x==41{println("pass")}`, "pass\n", 2, 1},
@@ -66,7 +66,8 @@ func testWorkerHeapCleanup(t *testing.T, trace bool) {
 		{"loop defer", "a:=page(17);for range 3 {defer report(a[2047])};c<-a[2047];<-c", "<-c;println(\"pass\")", "pass\n", 1, 1},
 		{"normal loop defer", "a:=page(17);for range 3 {defer report(a[2047])};c<-a[2047]", "<-c;println(\"pass\")", "deferred\ndeferred\ndeferred\npass\n", 1, 0},
 		{"join moved", acquire + "if flag {q:=a;_=q[0]};c<-b[2047];<-c", "<-c;println(\"pass\")", "pass\n", 2, 0},
-		{"join retained", acquire + "if !flag {q:=a;_=q[0]};c<-b[2047];<-c", "<-c;println(\"pass\")", "pass\n", 2, 1},
+		{"join dead", acquire + "if !flag {q:=a;_=q[0]};c<-b[2047];<-c", "<-c;println(\"pass\")", "pass\n", 2, 0},
+		{"join retained", acquire + "if !flag {q:=a;_=q[0]};c<-b[2047];<-c;note(a)", "<-c;println(\"pass\")", "pass\n", 2, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := setup(t)

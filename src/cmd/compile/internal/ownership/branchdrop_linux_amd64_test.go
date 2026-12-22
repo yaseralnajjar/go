@@ -114,3 +114,27 @@ func main(){if work(true)==7 && work(false)==2{println("ok")}}`)
 		return nil
 	})
 }
+
+// A nonconsuming copy of a factory result can borrow the array.
+// The deferred view still needs the original allocation at replay.
+func TestDeferredViewBorrow(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+//go:noinline
+func page()*[2048]int{return new([2048]int)}
+func use(s []int){if len(s)>0{s[0]++;println(s[0])}}
+func main(){
+	p:=page()
+	defer use((*p)[:])
+	q:=p
+	q[0]=41
+}`)
+	checkProfiles(t, dir, "42\n")
+	checkLedgerProfiles(t, dir, func(r io.Reader) error {
+		stats, err := readLedger(r, "42\n", func(generation, uint64) {})
+		if err != nil || stats.acquired != 1 {
+			return fmt.Errorf("deferred view lifetime %+v: %v", stats, err)
+		}
+		return nil
+	})
+}

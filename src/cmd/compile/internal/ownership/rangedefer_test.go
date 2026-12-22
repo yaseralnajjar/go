@@ -231,3 +231,14 @@ func main(){`+tc.body+`}`)
 		})
 	}
 }
+
+func TestRangeDeferRecursion(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func again(n int){
+	if n>0 {again(n-1); return}
+	println("done")
+}
+func main(){for range 2 {defer again(20)}}`)
+	checkProfiles(t, dir, "done\ndone\n")
+}
