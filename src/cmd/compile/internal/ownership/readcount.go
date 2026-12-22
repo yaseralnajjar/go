@@ -5,6 +5,8 @@
 package ownership
 
 import (
+	"math"
+
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/types"
@@ -185,7 +187,7 @@ func countOrigin(n ir.Node, x *ir.Name) *ir.Name {
 
 func (sites *countSites) resolve(r *reachingValues) {
 	r.positions = r.flow.writePositions(r.entry, func(x *ir.Name) bool {
-		return x.Type() != nil && (x.Type().IsInteger() || x.Type().IsSlice() || x.Type().IsString())
+		return x.Type() != nil && (x.Type() == types.ErrorType || x.Type().IsInteger() || x.Type().IsSlice() || x.Type().IsString())
 	})
 	r.parent = r.flow.predecessorTree(r.entry)
 	fn := r.fn
@@ -269,7 +271,44 @@ func beforeCursor(v ir.Node) *ir.Name {
 	return x
 }
 
+// Follow a successful status check back to the call that produced it.
+// Only the count paired with that status gains a lower bound. Any other
+// write, including a new iteration of the same call, kills the fact.
+func (r *reachingValues) countStatus(g *valueGoal, from, to *flowPoint, stmt ir.Node, x *ir.Name) {
+	if edges := r.flow.next[from]; len(edges) == 2 && edges[0] != edges[1] {
+		err, tag, nonnil := errorTest(r.flow.predicate[from])
+		if err != nil && tag == "" && nonnil == (edges[1] == to) && err.Type() == types.ErrorType &&
+			err.Curfn == r.fn && err.Class == ir.PAUTO && !err.Addrtaken() && !err.IsClosureVar() && !r.blocked[err] {
+			g.success = err
+		}
+	}
+	if g.success == nil || !writesIndex(stmt, g.success, nil) {
+		return
+	}
+	if as, ok := stmt.(*ir.AssignListStmt); ok && as.Op() == ir.OAS2 && len(as.Lhs) == 2 && as.Lhs[0] == x && as.Lhs[1] == g.success && tupleCount(as.Rhs).arg != nil {
+		g.nonnegative = false
+	}
+	g.success = nil
+}
+
 func (g *valueGoal) countSource(n ir.Node, x *ir.Name) (*ir.Name, bool) {
+	// A literal still needs a proof for the header on this path.
+	// An index consumes one more element than a slice endpoint.
+	if g.endpoint == nil && !g.progress {
+		v := assignmentValue(n, x)
+		if k := bound(v, -1); k >= 0 && k >= g.minimum && len(v.Init()) == 0 {
+			if g.offset != nil {
+				return nil, k == 0 && !g.strict
+			}
+			if g.strict {
+				if k == math.MaxInt64 {
+					return nil, false
+				}
+				k++
+			}
+			return g.requireLength(k)
+		}
+	}
 	if g.minimum > 0 {
 		// The lower bound must apply to the same count or cursor.
 		// A previous iteration cannot establish it for a new value.
@@ -285,7 +324,7 @@ func (g *valueGoal) countSource(n ir.Node, x *ir.Name) (*ir.Name, bool) {
 		if from != nil {
 			// 0 < from <= len(header) implies both that subtraction
 			// cannot wrap and that from-1 is a valid index.
-			g.strict, g.nonnegative, g.minimum = false, false, 1
+			g.strict, g.nonnegative, g.minimum, g.success = false, false, 1, nil
 			return from, true
 		}
 		if g.descending {
@@ -300,14 +339,6 @@ func (g *valueGoal) countSource(n ir.Node, x *ir.Name) (*ir.Name, bool) {
 	// its second or subsequent result as a local copy.
 	input := assignedCount(n, x, g.header)
 	if input.arg == nil {
-		if g.endpoint == nil {
-			if v := assignmentValue(n, x); v != nil && integerLiteral(v, 0) {
-				if g.strict && g.offset == nil && !g.progress {
-					return g.requireElement()
-				}
-				return nil, !g.strict && !g.progress
-			}
-		}
 		name := copiedName(n, x)
 		return name, name != nil
 	}
@@ -320,7 +351,7 @@ func (g *valueGoal) countSource(n ir.Node, x *ir.Name) (*ir.Name, bool) {
 			return nil, false
 		}
 		if input.needsElement {
-			return g.requireElement()
+			return g.requireLength(1)
 		}
 		return nil, true
 	}
@@ -366,16 +397,33 @@ func (f *forwardFlow) belowLength(from, to *flowPoint, x, p *ir.Name) bool {
 	return test.Op() == ir.OGE || test.Op() == ir.OEQ
 }
 
-func (g *valueGoal) requireElement() (*ir.Name, bool) {
+func (g *valueGoal) requireLength(minimum int64) (*ir.Name, bool) {
+	if minimum == 0 {
+		return nil, true
+	}
 	header := g.header
-	*g = valueGoal{nonempty: true}
+	*g = valueGoal{sizeAtLeast: minimum}
 	return header, true
 }
 
-// Follow a nonempty requirement back to the allocation. Expanding
-// to the full capacity preserves a positive length. Appending a
-// nonempty slice establishes it even if the old slice was empty.
-func nonemptySource(n ir.Node, x *ir.Name) (*ir.Name, bool) {
+// A guard may establish the bound directly on a header or on the
+// integer used to allocate it. A write before this use forces a new
+// proof, even when the guard and use are in the same loop.
+func (f *forwardFlow) sizeEdge(from, to *flowPoint, x *ir.Name, minimum int64) bool {
+	if x.Type().IsInteger() {
+		return f.countEdge(from, to, x, minimum)
+	}
+	edges := f.next[from]
+	if len(edges) != 2 || edges[0] == edges[1] {
+		return false
+	}
+	header, yes, no := lengthBounds(f.predicate[from])
+	return header == x && (edges[0] == to && yes >= minimum || edges[1] == to && no >= minimum)
+}
+
+// Trace a minimum length to the allocation, following header copies
+// and length operands. Reslicing to capacity preserves the lower bound.
+func sizeSource(n ir.Node, x *ir.Name, minimum int64) (*ir.Name, bool) {
 	v := assignmentValue(n, x)
 	if v == nil || len(v.Init()) != 0 {
 		return nil, false
@@ -392,7 +440,7 @@ func nonemptySource(n ir.Node, x *ir.Name) (*ir.Name, bool) {
 				return nil, false
 			}
 			if !a.IsDDD {
-				return nil, true
+				return nil, int64(len(a.Args)-1) >= minimum
 			}
 			v = a.Args[1]
 		}
@@ -403,23 +451,23 @@ func nonemptySource(n ir.Node, x *ir.Name) (*ir.Name, bool) {
 	if y, ok := v.(*ir.Name); ok && (y.Type().IsSlice() || y.Type() == types.Types[types.TINT]) {
 		return y, true
 	}
-	return nil, positiveSize(v)
+	return nil, sizeAtLeast(v, minimum)
 }
 
-// min needs every operand to be positive. max needs only one.
+// min needs every operand to meet the bound. max needs only one.
 // Do not propagate through arithmetic that could wrap.
-func positiveSize(n ir.Node) bool {
+func sizeAtLeast(n ir.Node, minimum int64) bool {
 	if n == nil || len(n.Init()) != 0 || n.Type() != types.Types[types.TINT] {
 		return false
 	}
 	if n.Op() == ir.OMIN || n.Op() == ir.OMAX {
 		all := n.Op() == ir.OMIN
 		for _, arg := range n.(*ir.CallExpr).Args {
-			if positiveSize(arg) != all {
+			if sizeAtLeast(arg, minimum) != all {
 				return !all
 			}
 		}
 		return all
 	}
-	return bound(n, -1) > 0
+	return bound(n, -1) >= minimum
 }

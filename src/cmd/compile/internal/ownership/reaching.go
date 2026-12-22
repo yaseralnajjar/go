@@ -202,8 +202,9 @@ type valueGoal struct {
 	header      *ir.Name
 	endpoint    *ir.Name // other endpoint of an ordered window
 	offset      *ir.Name // count measured on header[offset:]
+	success     *ir.Name // this path tested a local error for nil
 	descending  bool     // the cursor must not exceed endpoint
-	nonempty    bool     // a slice has an element or its allocation count is positive
+	sizeAtLeast int64    // required minimum slice length or allocation count
 	minimum     int64    // lower endpoint or the operand required for a decrement
 	nonnegative bool
 	strict      bool
@@ -245,7 +246,7 @@ func (r *reachingValues) need(p *flowPoint, x *ir.Name, goal valueGoal) valueNee
 		if r.positions == nil {
 			r.positions = r.flow.indexPositions(r.entry)
 		}
-		p = r.positions.before(p, x, goal.header, goal.endpoint, goal.offset)
+		p = r.positions.before(p, x, goal.header, goal.endpoint, goal.offset, goal.success)
 	}
 	return valueNeed{p, x, goal}
 }
@@ -298,20 +299,27 @@ func (r *reachingValues) solve() {
 		r.work = r.work[:len(r.work)-1]
 		proof := r.proofs[q]
 		p, x := q.before, q.x
-		if p == r.entry || len(p.pred) == 0 || x.Curfn != r.fn || x.Class != ir.PAUTO && !(q.goal.limit != nil && x.Class == ir.PPARAMOUT) ||
+		local := x.Class == ir.PAUTO || q.goal.limit != nil && x.Class == ir.PPARAMOUT || q.goal.sizeAtLeast > 0 && x.Class == ir.PPARAM
+		if p == r.entry || len(p.pred) == 0 || x.Curfn != r.fn || !local ||
 			x.IsClosureVar() || x.Addrtaken() || x.AutoTemp() || r.blocked[x] {
 			fail(proof)
 			continue
 		}
 		for _, prev := range p.pred {
 			goal := q.goal
+			if goal.sizeAtLeast > 0 && r.flow.sizeEdge(prev, p, x, goal.sizeAtLeast) {
+				continue
+			}
 			if (goal.nonnegative || goal.minimum > 0) && !goal.progress && r.flow.countEdge(prev, p, x, goal.minimum) {
-				goal.nonnegative, goal.minimum = false, 0
+				goal.nonnegative, goal.minimum, goal.success = false, 0, nil
 			}
 			if goal.strict && goal.header != nil && goal.offset == nil && r.flow.belowLength(prev, p, x, goal.header) {
 				goal.strict = false
 			}
 			stmt := r.flow.stmt[prev]
+			if goal.header != nil && goal.nonnegative && !goal.progress {
+				r.countStatus(&goal, prev, p, stmt, x)
+			}
 			// A scan may save the other endpoint before moving x.
 			// Both copies must describe the same generation. A tuple
 			// store might change x at the same time.
@@ -364,8 +372,8 @@ func (g *valueGoal) source(n ir.Node, x *ir.Name, at *flowPoint) (*ir.Name, bool
 	if !writesIndex(n, x, nil) {
 		return x, true
 	}
-	if g.nonempty {
-		return nonemptySource(n, x)
+	if g.sizeAtLeast > 0 {
+		return sizeSource(n, x, g.sizeAtLeast)
 	}
 	if g.limit != nil {
 		return g.lengthSource(n, x, at)

@@ -113,8 +113,63 @@ func main(){p:=make([]byte,17);if parts(p)==6&&len(p)==17&&parts(p[:0])==0{print
 	checkProfiles(t, dir, "pass\n")
 }
 
+// The input may supply a successful count or the caller may replace it.
+// The header and status on each incoming path must justify that path's value.
+func TestCountWindowJoin(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"partial read", "n,e:=read(p);if e!=nil{n=2};println(len(p[:n]))"},
+		{"two calls", "n,e:=read(p);if e!=nil{n,e=read(p);if e!=nil{n=2}};println(len(p[:n]))"},
+		{"copied result", "n,e:=read(p);k:=n;if nil!=e{k=2};println(len(p[:k:k]))"},
+		{"alternative guard", "n,e:=read(p);if recoverCount{if n<0{n=2}}else if e!=nil{n=2};println(len(p[:n]))"},
+		{"increment", "n,e:=read(p);if e!=nil{n=1}else if n==len(p){n=1};println(len(p[:n+1]))"},
+		{"index", "p[1]=2;n,e:=read(p);if e!=nil{n=1}else if n==len(p){n=1};println(p[n])"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+import "syscall"
+func read(p []byte)(int,error){return syscall.Read(-1,p)}
+func run(recoverCount bool){
+ p:=make([]byte,2)
+ `+tc.body+`
+}
+func main(){run(false);run(true)}`)
+			checkProfiles(t, dir, "2\n2\n")
+		})
+	}
+}
+
+func TestCountWindowMinimum(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "syscall"
+func run(p []byte)int{
+ if len(p)<3{return 0}
+ n,e:=syscall.Read(-1,p)
+ if e!=nil{n=3}
+ return len(p[:n])
+}
+func main(){
+ p:=make([]byte,4)
+ println(run(p),run(p[:3]),run(p[:2]))
+}`)
+	checkProfiles(t, dir, "3 3 0\n")
+}
+
 func TestCountWindowReject(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
+		{"weaker guard", "if len(p)<2{return 0};n,e:=read(p);if e!=nil{n=3};return len(p[:n])"},
+		{"changed after guard", "if len(p)<2{return 0};p=p[:1];n,e:=read(p);if e!=nil{n=2};return len(p[:n])"},
+		{"skipped guard", "n,e:=read(p);if e!=nil{if len(p)>0&&len(p)<3{return 0};n=3};return len(p[:n])"},
+		{"wrong guard", "q:=make([]byte,4);if len(q)<2{return 0};n,e:=read(p);if e!=nil{n=2};return len(p[:n])"},
+		{"unproved minimum", "n,e:=read(p);if e!=nil{n=1};return len(p[:n])"},
+		{"stale pair", "n,e:=read(p);k:=n;_,e=read(p);if e!=nil{k=0};return len(p[:k])"},
+		{"wrong call", "n,e:=read(p);if e!=nil{n,_=read(p)};return len(p[:n])"},
+		{"stale header", "n,e:=read(p);if e!=nil{n=0}else{p=p[:0]};return len(p[:n])"},
+		{"short branch", "q:=make([]byte,4);n,e:=read(q);if e!=nil{q=q[:1];n=2};return len(q[:n])"},
+		{"one past index", "q:=make([]byte,4);n,e:=read(q);if e!=nil{n=4}else if n==len(q){return 0};return int(q[n])"},
+		{"overflow", "q:=make([]byte,4);n,e:=read(q);if e!=nil{n=1<<63-1}else if n==len(q){return 0};return len(q[:n+1])"},
+		{"replacement below low", "q:=make([]byte,4);n,_:=read(q);if n<2{n=1};return len(q[2:n])"},
 		{"unchecked", "n,_:=read(p);return len(p[:n])"},
 		{"short suffix", "n,e:=read(p);if e==nil&&n>0{return len(p[n-2:n])};return 0"},
 		{"larger low", "n,_:=read(p);if n>=1{return len(p[n-(-1):n])};return 0"},

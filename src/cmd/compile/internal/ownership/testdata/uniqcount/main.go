@@ -52,10 +52,7 @@ func main() {
 			buf[0] = '\n'
 			n = 1
 		}
-		for i, b := range buf {
-			if i == n {
-				break
-			}
+		for _, b := range buf[:n] {
 			cur.text = append(cur.text, b)
 			if b != '\n' {
 				continue
