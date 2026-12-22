@@ -329,6 +329,7 @@ WORKLOADS = (
     ("workerpipe", 1 << 14),
     ("forwardpipe", 1 << 15),
     ("deadlines", 64 * 64),
+    ("deadlinechoice", 1 << 16),
     ("guardpair", 3 << 14),
     ("guardcopy", 12 << 12),
     ("guardindex", 12 << 12),

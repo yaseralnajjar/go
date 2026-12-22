@@ -157,6 +157,10 @@ func exchangeTemp(fn *ir.Func, v ir.Node, kind types.Kind) bool {
 // The caller visits every operand, including packing initializers.
 func (a *fixedAudit) frameWordCall(call *ir.CallExpr, name string, parent ir.Node) bool {
 	switch name {
+	case "ownershipDeadline":
+		return plainRuntimeCall(call, name, 1) && call.Args[0].Type() == types.Types[types.TINT64] && call.Type() == types.Types[types.TUINT64]
+	case "ownershipDelay":
+		return !handoffWorker(a.viewCaller) && plainRuntimeCall(call, name, 1) && call.Args[0].Type() == types.Types[types.TINT64]
 	case "ownershipSharedChan":
 		return frameMain(a.viewCaller) && frameHandle(parent)
 	case "ownershipSpawn":

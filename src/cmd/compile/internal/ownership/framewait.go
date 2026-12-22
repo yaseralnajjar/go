@@ -29,8 +29,16 @@ func frameWait(fn *ir.Func, parent ir.Node, list ir.Nodes) *ir.AssignListStmt {
 		}
 		call := n.(*ir.CallExpr)
 		args := call.Args
-		if !frameOperation(call) || len(args) != 5 || !frameSelectDirection(fn, args[0], args[2]) || bound(args[1], -1) != int64(i) ||
-			args[3].Type() != types.Types[types.TUINT64] || !ir.BoolVal(args[2]) && !integerLiteral(args[3], 0) ||
+		if !frameOperation(call) || len(args) != 5 || bound(args[1], -1) != int64(i) {
+			return nil
+		}
+		if ir.IsNil(args[0]) {
+			if !deadlineRegistration(fn, call, i) {
+				return nil
+			}
+			continue
+		}
+		if !frameSelectDirection(fn, args[0], args[2]) || args[3].Type() != types.Types[types.TUINT64] || !ir.BoolVal(args[2]) && !integerLiteral(args[3], 0) ||
 			args[4].Type() != types.Types[types.TUNSAFEPTR] {
 			return nil
 		}
@@ -113,6 +121,9 @@ func (a *fixedAudit) frameSelection(registrations ir.Nodes, tag ir.Node, rest ir
 			return false
 		}
 		reg := op.(*ir.CallExpr)
+		if ir.IsNil(reg.Args[0]) {
+			continue // verified deadline registration, no transfer
+		}
 		ch := frameChannel(a.viewCaller, reg.Args[0])
 		if !fixedSlice(ch.Type().Elem()) {
 			continue

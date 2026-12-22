@@ -4,7 +4,7 @@
 
 //go:build goownership.std
 
-// Package time provides durations and sleep for checked programs.
+// Package time provides times, durations and waits for checked programs.
 package time
 
 // A Duration is elapsed time in nanoseconds.
@@ -120,3 +120,41 @@ func (d Duration) Abs() Duration {
 //
 //go:noescape
 func Sleep(d Duration)
+
+// Time represents an instant with nanosecond precision. A zero Time
+// denotes January 1, year 1 UTC. Unix constructs a local instant.
+type Time struct {
+	sec   int64
+	nsec  int32
+	local bool
+}
+
+const unixToInternal int64 = 62135596800
+
+// Unix returns the local time corresponding to sec seconds and nsec
+// nanoseconds since January 1, 1970 UTC. nsec need not be normalized.
+func Unix(sec, nsec int64) Time {
+	sec += nsec / 1e9
+	nsec %= 1e9
+	if nsec < 0 {
+		sec--
+		nsec += 1e9
+	}
+	return Time{sec + unixToInternal, int32(nsec), true}
+}
+
+// Unix returns the number of seconds since January 1, 1970 UTC.
+func (t Time) Unix() int64 { return t.sec - unixToInternal }
+
+// Nanosecond returns the nanosecond offset within the second.
+func (t Time) Nanosecond() int { return int(t.nsec) }
+
+// IsZero reports whether t represents the zero time instant.
+func (t Time) IsZero() bool { return t.sec == 0 && t.nsec == 0 }
+
+// After waits for the duration to elapse and then sends the current
+// time on the returned channel. Ownership mode requires a fresh timer
+// whose receive discards the timestamp, including in a select.
+//
+//go:noescape
+func After(d Duration) <-chan Time

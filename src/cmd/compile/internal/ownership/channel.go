@@ -243,6 +243,18 @@ func (c *checker) compoundReceive(n *ir.AssignOpStmt, recv *ir.UnaryExpr, direct
 }
 
 func (c *checker) receiveLocal(n ir.Node, recv *ir.UnaryExpr, dst ir.Nodes, direct bool) ir.Node {
+	if call := afterReceive(recv); call != nil {
+		if n != recv && !discardedReceive(recv, n) {
+			reject(n, "time.After requires a discarded timestamp")
+			return n
+		}
+		c.value(call.Args[0])
+		ns := typecheck.Conv(call.Args[0], types.Types[types.TINT64])
+		if c.canSuspend() {
+			return c.cancelGuard(typecheck.Call(call.Pos(), typecheck.LookupRuntime("ownershipSleep"), ir.Nodes{ns}, false))
+		}
+		return typecheck.Call(call.Pos(), typecheck.LookupRuntime("ownershipDelay"), ir.Nodes{ns}, false)
+	}
 	if as, ok := n.(*ir.AssignStmt); ok && direct && receiveIndex(as) != nil {
 		return c.receiveStore(as, recv)
 	}

@@ -4,7 +4,16 @@
 
 package ownership
 
-import "cmd/compile/internal/ir"
+import (
+	"cmd/compile/internal/ir"
+	"cmd/compile/internal/typecheck"
+	"cmd/compile/internal/types"
+)
+
+// When a select needs temporary owners, capture deadlines in the same
+// operand sequence. Keep the original duration type until checking, then
+// replace its private slot with the absolute monotonic deadline.
+type selectDeadlines map[*ir.Name]*ir.Name
 
 // Give each fresh payload a stable slot until the select commits.
 // The caller encloses the slots and select in a single scope, so losing
@@ -41,7 +50,10 @@ func (t *temporaryOwners) selectSends(sel *ir.SelectStmt) ir.Nodes {
 	// stay in their chosen arm.
 	var body ir.Nodes
 	for _, cc := range sel.Cases {
-		if send, ok := cc.Comm.(*ir.SendStmt); ok {
+		if call := selectTimer(cc); call != nil {
+			body.Append(t.save(&call.Args[0]))
+			t.deadlines[call.Args[0].(*ir.Name)] = typecheck.TempAt(call.Pos(), t.fn, types.Types[types.TUINT64])
+		} else if send, ok := cc.Comm.(*ir.SendStmt); ok {
 			if wordValue(send.Value.Type()) {
 				body.Append(t.save(&send.Value))
 			} else if send.Value.Op() != ir.ONAME {

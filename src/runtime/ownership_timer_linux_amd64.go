@@ -47,9 +47,21 @@ func ownershipDelay(ns int64) {
 	}
 }
 
-// At most one sleep is outstanding per G. Use one cell per worker and
+// Evaluate a timer operand once, before the remaining select operands.
+// A nonpositive duration is ready at the next probe.
+//
+//go:nosplit
+//go:noinline
+func ownershipDeadline(ns int64) uint64 {
+	return ownershipNow() + uint64(max(ns, 0))
+}
+
+// At most one timer is outstanding per G. Use one cell per worker and
 // one for main to store a binary min-heap of sleeping IDs, with the
-// deadline in the sleeper's idle mailbox. No stack pointer escapes.
+// deadline in the sleeper's idle mailbox. While parked in this heap the
+// mailbox has no channel, so its channel field holds the heap position.
+// A channel match can then withdraw a competing deadline in O(log n).
+// No stack pointer escapes.
 // Heap positions and IDs are both one-based. Position 1 is the root,
 // ID 1 is main, and worker IDs start at 2. A cell need not hold its
 // own worker's ID. The scheduler retains all cells until the last
@@ -92,7 +104,12 @@ func ownershipSetTimer(id uint32, box *ownershipMailbox) {
 	}
 	box.state = ownershipSleeping
 	q.size++
-	i := q.size
+	ownershipTimerUp(q.size, id, box)
+}
+
+//go:nosplit
+//go:noinline
+func ownershipTimerUp(i, id uint32, box *ownershipMailbox) {
 	cell := ownershipTimerCell(i)
 	for i > 1 {
 		parent := ownershipTimerCell(i / 2)
@@ -100,31 +117,42 @@ func ownershipSetTimer(id uint32, box *ownershipMailbox) {
 		if p.word <= box.word {
 			break
 		}
-		*cell = *parent
+		*cell, p.channel = *parent, i
 		i, cell = i/2, parent
 	}
-	*cell = id
+	*cell, box.channel = id, i
 }
 
-// Restore the heap after detaching its earliest sleeper. MaxWorkerID
-// leaves a bit for computing the child index without overflow.
+// Move the tail into the vacated position. A channel can win against
+// any timer, so the replacement may have to move in either direction.
 //
 //go:nosplit
 //go:noinline
-func ownershipPopTimer() {
+func ownershipPopTimer(box *ownershipMailbox) {
 	q := &ownershipHandoff.timers
-	if q.size == 0 {
+	i := box.channel
+	if i == 0 || i > q.size {
 		ownershipFatal()
 	}
+	cell := ownershipTimerCell(i)
+	_, current := ownershipTimerSlot(*cell)
+	if current != box {
+		ownershipFatal()
+	}
+	box.channel = 0
 	last := *ownershipTimerCell(q.size)
 	q.size--
-	if q.size == 0 {
-		q.root = 0
+	if i > q.size {
+		*cell = 0
 		return
 	}
 	_, tail := ownershipTimerSlot(last)
-	cell := &q.root
-	for child := uint32(2); child <= q.size; child *= 2 {
+	if tail.word < box.word {
+		ownershipTimerUp(i, last, tail)
+		return
+	}
+	// MaxWorkerID leaves a bit for computing the child index.
+	for child := 2 * i; child <= q.size; child *= 2 {
 		next := ownershipTimerCell(child)
 		_, first := ownershipTimerSlot(*next)
 		if child < q.size {
@@ -138,10 +166,10 @@ func ownershipPopTimer() {
 		if tail.word <= first.word {
 			break
 		}
-		*cell = *next
-		cell = next
+		*cell, first.channel = *next, i
+		cell, i = next, child
 	}
-	*cell = last
+	*cell, tail.channel = last, i
 }
 
 //go:nosplit
@@ -198,13 +226,29 @@ func ownershipWakeTimers(idle bool) {
 	now := ownershipNow()
 	for q.root != 0 {
 		gp, box := ownershipTimerSlot(q.root)
-		if box.state != ownershipSleeping || box.payload != nil {
+		if box.state != ownershipSleeping && box.state != ownershipSelecting || box.payload != nil {
 			ownershipFatal()
 		}
 		if box.word > now {
 			break
 		}
-		ownershipPopTimer()
+		id := q.root
+		ownershipPopTimer(box)
+		if box.state == ownershipSelecting {
+			s := &ownershipHandoff.mainSelect
+			selector := uint32(ownershipMainSelector)
+			if id != 1 {
+				selector = id - 1
+				s = ownershipWorkerAt(uint64(id) - 2).selection
+			}
+			if s == nil || !s.queued || s.timed == 0 {
+				ownershipFatal()
+			}
+			// Withdraw every offer before publishing the winning arm.
+			ownershipUnselect(selector, s)
+			s.clearOffers()
+			s.winner = ownershipChoose(s.timed)
+		}
 		box.state = ownershipMatched
 		ownershipReady(gp)
 	}

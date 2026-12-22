@@ -25,6 +25,7 @@ type ownershipSelection struct {
 	// selection are independent of the number of program channels.
 	channels   [ownershipabi.MaxSelectCases]uint32
 	send, recv uint64
+	timed      uint64 // cases tied for the earliest deadline
 	values     [ownershipabi.MaxSelectCases]uint64
 	// Offers borrow from suspended frames. Exactly one can move,
 	// and only after the scheduler removes the entire selection.
@@ -143,14 +144,30 @@ func ownershipSelectionSlot() (*ownershipSelection, *ownershipMailbox) {
 //go:nosplit
 //go:noinline
 func ownershipRegister(channel unsafe.Pointer, index int, sending bool, value uint64, payload *notInHeap) {
-	i, slot := ownershipLookupChannel(channel)
 	s, own := ownershipSelectionSlot()
-	if own.state != ownershipIdle || s.queued || uint(index) >= ownershipabi.MaxSelectCases ||
-		(sending && slot.state.elemBytes != 0) != (payload != nil) {
+	if own.state != ownershipIdle || s.queued || uint(index) >= ownershipabi.MaxSelectCases {
 		ownershipFatal()
 	}
 	bit := uint64(1) << uint(index)
-	if (s.send|s.recv)&bit != 0 {
+	if (s.send|s.recv|s.timed)&bit != 0 {
+		ownershipFatal()
+	}
+	if channel == nil {
+		// A fresh timer has no other observers. Once parked, only
+		// the earliest deadline can win. Equal deadlines keep their
+		// individual ordinals, just like duplicate channel cases.
+		if sending || payload != nil || value == 0 {
+			ownershipFatal()
+		}
+		if s.timed == 0 || value < own.word {
+			own.word, s.timed = value, bit
+		} else if value == own.word {
+			s.timed |= bit
+		}
+		return
+	}
+	i, slot := ownershipLookupChannel(channel)
+	if (sending && slot.state.elemBytes != 0) != (payload != nil) {
 		ownershipFatal()
 	}
 	s.channels[index&ownershipCaseMask] = i
@@ -184,6 +201,13 @@ func ownershipAwait() (int, bool) {
 	if own.state != ownershipIdle || s.queued {
 		ownershipFatal()
 	}
+	if s.timed != 0 {
+		timer := id + 1
+		if id == ownershipMainSelector {
+			timer = 1
+		}
+		ownershipSetTimer(timer, own)
+	}
 	ownershipSelectPut(id, s)
 	own.state = ownershipSelecting
 	ownershipPark(_Grunnable)
@@ -199,6 +223,19 @@ func ownershipAwait() (int, bool) {
 		ownershipFree(unsafe.Pointer(s.offers[i]), unsafe.Sizeof(ownershipSliceMessage{}))
 		s.offers[i] = nil
 		s.messages &= s.messages - 1
+	}
+	if s.timed != 0 {
+		// Expiry unlinked the selector without transferring a value.
+		// Shutdown discards the heap before cancelling queued waiters.
+		if own.state == ownershipCancelled {
+			return 0, true
+		}
+		if own.state != ownershipMatched || s.queued || s.timed&(1<<uint(s.winner)) == 0 {
+			ownershipFatal()
+		}
+		own.ownershipWait = ownershipWait{}
+		s.timed, s.send, s.recv = 0, 0, 0
+		return s.winner, false
 	}
 	if own.state == ownershipCancelled {
 		if withdraw || ownershipChannelAt(own.channel).state.elemBytes == 0 {
@@ -229,17 +266,24 @@ func (s *ownershipSelection) clearOffers() {
 	}
 }
 
-// Find the oldest parked select offering an opposite operation. A
-// readiness query only observes the registration. A match first withdraws
-// every losing arm by unlinking one record, then hands the mailbox to the
-// normal FIFO exchange or close path. The caller publishes the wakeup.
+// A match is valid only on the scheduler thread, until the next queue
+// change. Keep the search frame off the timer withdrawal path.
+type ownershipMatch struct {
+	selection *ownershipSelection
+	peer      *ownershipMailbox
+	waiter    *g
+	cases     uint64
+	id        uint32
+}
+
+// Find the oldest parked select offering an opposite operation.
 //
 //go:nosplit
 //go:noinline
 //go:nowritebarrierrec
-func ownershipSelectPeer(channel uint32, sending, claim bool) (*ownershipMailbox, *g) {
+func ownershipFindSelector(channel uint32, sending bool) (match ownershipMatch) {
 	if ownershipChannelAt(channel).state.selectArms == 0 {
-		return nil, nil
+		return
 	}
 	h := &ownershipHandoff
 	q := &h.selectors
@@ -266,32 +310,61 @@ func ownershipSelectPeer(channel uint32, sending, claim bool) (*ownershipMailbox
 			}
 			candidates &= candidates - 1
 		}
-		if cases == 0 {
-			continue
+		if cases != 0 {
+			match.selection, match.peer, match.waiter = s, peer, waiter
+			match.cases, match.id = cases, id
+			return
 		}
-		if claim {
-			ownershipUnselect(id, s)
-			s.sending = !sending
-			s.winner = ownershipChoose(cases)
-			peer.channel = channel
-			if !sending {
-				winner := s.winner & ownershipCaseMask
-				if ownershipChannelAt(channel).state.elemBytes != 0 {
-					peer.payload = s.offers[winner]
-					s.offers[winner] = nil
-					s.messages &^= 1 << winner
-					if peer.payload == nil {
-						ownershipFatal()
-					}
-				} else {
-					peer.word = s.values[winner]
-				}
-			}
-			// No dangling pointer offers may remain after a peer
-			// takes ownership, including duplicates of the winner.
-			s.clearOffers()
-		}
-		return peer, waiter
 	}
-	return nil, nil
+	return
+}
+
+// A probe only observes the registration. A claim withdraws all
+// competing offers before the exchange can publish the wakeup.
+//
+//go:nosplit
+//go:noinline
+//go:nowritebarrierrec
+func ownershipSelectPeer(channel uint32, sending, claim bool) (*ownershipMailbox, *g) {
+	match := ownershipFindSelector(channel, sending)
+	if !claim || match.peer == nil {
+		return match.peer, match.waiter
+	}
+	peer := match.peer
+	ownershipUnselect(match.id, match.selection)
+	if match.selection.timed != 0 {
+		ownershipPopTimer(peer)
+		match.selection.timed, peer.word = 0, 0
+	}
+	ownershipClaimSelection(&match, channel, sending)
+	return peer, match.waiter
+}
+
+// All other arms have been withdrawn. Publish only the winner and
+// leave losing slice descriptors for their original frame to release.
+//
+//go:nosplit
+//go:noinline
+//go:nowritebarrierrec
+func ownershipClaimSelection(match *ownershipMatch, channel uint32, sending bool) {
+	s, peer := match.selection, match.peer
+	s.sending = !sending
+	s.winner = ownershipChoose(match.cases)
+	peer.channel = channel
+	if !sending {
+		winner := s.winner & ownershipCaseMask
+		if ownershipChannelAt(channel).state.elemBytes != 0 {
+			peer.payload = s.offers[winner]
+			s.offers[winner] = nil
+			s.messages &^= 1 << winner
+			if peer.payload == nil {
+				ownershipFatal()
+			}
+		} else {
+			peer.word = s.values[winner]
+		}
+	}
+	// No dangling pointer offers may remain after a peer
+	// takes ownership, including duplicates of the winner.
+	s.clearOffers()
 }

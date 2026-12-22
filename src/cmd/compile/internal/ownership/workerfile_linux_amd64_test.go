@@ -393,10 +393,12 @@ func echo(fd int,done chan int){
 func main(){
  done:=make(chan int,8)
  for i:=range 8 {go echo(3+i,done)}
- time.Sleep(2*time.Millisecond)
+ select {case <-done:return;case <-time.After(2*time.Millisecond):}
  println("ready")
  n:=0
- for range 8 {x:=<-done;n+=x}
+ for range 8 {
+  select {case x:= <-done:n+=x;case <-time.After(time.Minute):return}
+ }
  even,a:=stats.Snapshot(0)
  odd,b:=stats.Snapshot(1)
  if even+odd!=n || a!=4 || b!=4{return}

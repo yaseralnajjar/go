@@ -749,6 +749,9 @@ func (c *checker) lowerStmt(n ir.Node, allowOwner bool) ir.Node {
 		}
 		return c.sendLocal(n, allowOwner)
 	case *ir.AssignStmt:
+		if x, ok := n.X.(*ir.Name); ok && c.deadlines[x] != nil {
+			return c.startDeadline(c.deadlines[x], n.Y)
+		}
 		if x, ok := n.X.(*ir.Name); ok && rowBinding(x) == n {
 			c.bindLookup(x, n)
 			return n

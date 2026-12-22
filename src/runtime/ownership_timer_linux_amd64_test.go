@@ -12,20 +12,23 @@ import (
 	"testing"
 )
 
-func checkTimerOrder(t *testing.T, deadlines []uint64) {
+func checkTimerOrder(t *testing.T, deadlines []uint64, withdraw ...uint32) {
 	t.Helper()
 	var order [65]uint32
-	if !runtime.OwnershipTimerOrder(deadlines, order[:len(deadlines)]) {
+	if !runtime.OwnershipTimerOrder(deadlines, order[:len(deadlines)], withdraw) {
 		t.Fatalf("inconsistent heap for %v", deadlines)
 	}
 	var seen [65]bool
 	var last uint64
-	for _, id := range order[:len(deadlines)] {
+	for pos, id := range order[:len(deadlines)] {
 		i := id - 1
-		if seen[i] || deadlines[i] < last {
-			t.Fatalf("deadlines %v: got %v", deadlines, order[:len(deadlines)])
+		if seen[i] || pos < len(withdraw) && id != withdraw[pos] || pos >= len(withdraw) && deadlines[i] < last {
+			t.Fatalf("deadlines %v, withdrawals %v: got %v", deadlines, withdraw, order[:len(deadlines)])
 		}
-		seen[i], last = true, deadlines[i]
+		seen[i] = true
+		if pos >= len(withdraw) {
+			last = deadlines[i]
+		}
 	}
 }
 
@@ -49,6 +52,13 @@ func TestOwnershipTimerOrder(t *testing.T) {
 				d[i] = 1 | r.Uint64()
 			}
 			checkTimerOrder(t, d)
+			// Match arbitrary channel peers, then expire all remaining
+			// timers. The survivors must still form a min-heap.
+			ids := make([]uint32, n)
+			for i, v := range r.Perm(n) {
+				ids[i] = uint32(v + 1)
+			}
+			checkTimerOrder(t, d, ids[:r.IntN(n+1)]...)
 		}
 	}
 }
@@ -62,5 +72,20 @@ func FuzzOwnershipTimerOrder(f *testing.F) {
 			d[i] = uint64(v) + 1
 		}
 		checkTimerOrder(t, d[:n])
+		// Use a second view of the input to choose unique withdrawal
+		// IDs. Each step swaps one ID out of the remaining suffix.
+		if n == 0 {
+			return
+		}
+		var ids [65]uint32
+		for i := range n {
+			ids[i] = uint32(i + 1)
+		}
+		count := int(b[0]) % (n + 1)
+		for i := range count {
+			j := i + int(b[n-1-i])%(n-i)
+			ids[i], ids[j] = ids[j], ids[i]
+		}
+		checkTimerOrder(t, d[:n], ids[:count]...)
 	})
 }

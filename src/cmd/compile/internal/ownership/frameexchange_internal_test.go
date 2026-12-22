@@ -135,7 +135,7 @@ func FuzzFrameWait(f *testing.F) {
 		return ir.NewFunc(pos, pos, ir.Pkgs.Runtime.Lookup(name), types.NewSignature(nil, nil, nil)).Nname
 	}
 	register, await, choose := target("ownershipRegister"), target("ownershipAwait"), target("ownershipChoose")
-	for mode := range 22 {
+	for mode := range 28 {
 		f.Add(byte(2), byte(1), byte(mode))
 	}
 	f.Add(byte(1), byte(0), byte(0))
@@ -160,7 +160,7 @@ func FuzzFrameWait(f *testing.F) {
 		pick := ir.NewAssignStmt(pos, tag, fast)
 		branch := ir.NewIfStmt(pos, test, append(ops, as, guard), ir.Nodes{pick})
 		other := temp("other", word)
-		switch mode % 22 {
+		switch mode % 28 {
 		case 1:
 			call.Args[0] = ir.NewConvExpr(pos, ir.OCONVNOP, ptr, other)
 		case 2:
@@ -204,10 +204,26 @@ func FuzzFrameWait(f *testing.F) {
 			branch.Body = append(branch.Body, pick)
 		case 21:
 			cancel.SetAutoTemp(false)
+		case 22, 23, 24, 25, 26, 27:
+			call.Args[0] = ir.NewNilExpr(pos, ptr)
+			call.Args[2] = ir.NewBool(pos, false)
+			call.Args[3] = other
+			switch mode % 28 {
+			case 23:
+				call.Args[2] = ir.NewBool(pos, true)
+			case 24:
+				call.Args[4] = ir.NewConvExpr(pos, ir.OCONVNOP, ptr, ch)
+			case 25:
+				other.SetAddrtaken(true)
+			case 26:
+				call.Args[1] = ir.NewInt(pos, int64(selected+1))
+			case 27:
+				call.Args[3] = cancel
+			}
 		}
-		want := mode%22 == 0 && count >= 2 && count <= 64
+		want := (mode%28 == 0 || mode%28 == 22) && count >= 2 && count <= 64
 		if (frameWait(fn, branch, branch.Body) == as) != want {
-			t.Fatalf("registrations %d, changed %d, mode %d: want %v", count, selected, mode%22, want)
+			t.Fatalf("registrations %d, changed %d, mode %d: want %v", count, selected, mode%28, want)
 		}
 	})
 }

@@ -134,7 +134,12 @@ func (ctxt *Link) ownershipFilePaths() ownershipPaths {
 // wrapper must never run while another goroutine can make progress.
 func (ctxt *Link) ownershipTimerPaths() ownershipPaths {
 	p := ctxt.ownershipPaths("timer")
-	p.add("time.Sleep", "runtime.ownershipDelay")
+	// A discarded one-shot receive also lowers to a direct delay in
+	// serial programs. Scheduled binaries reject Delay altogether.
+	p.share("time.Sleep", "runtime.ownershipDelay")
+	p.add("runtime.ownershipDeadline", "runtime.ownershipNow")
+	p.add("runtime.ownershipSelectPeer", "runtime.ownershipFindSelector", "runtime.ownershipPopTimer", "runtime.ownershipClaimSelection")
+	p.add("runtime.ownershipAwait", "runtime.ownershipSetTimer")
 	p.add("runtime.ownershipDelay", "runtime.ownershipNow", "runtime.ownershipWaitUntil")
 	p.add("runtime.ownershipNow", "runtime.ownershipClock")
 	p.add("runtime.ownershipFileReady", "runtime.ownershipNow")

@@ -13,8 +13,8 @@ import (
 // temporaries through the end of their last consuming expression.
 // Give them a private scope so normal binding, unwind and drop checks
 // apply on every exit.
-func lowerTemporaryOwners(fn *ir.Func, receives sliceReceives) []*ir.CallExpr {
-	temps := temporaryOwners{fn: fn}
+func lowerTemporaryOwners(fn *ir.Func, receives sliceReceives, deadlines selectDeadlines) []*ir.CallExpr {
+	temps := temporaryOwners{fn: fn, deadlines: deadlines}
 	scheduler := frameScheduler(fn)
 	rewriteStatements(fn, func(stmt ir.Node) ir.Nodes {
 		if scheduler {
@@ -30,6 +30,7 @@ func lowerTemporaryOwners(fn *ir.Func, receives sliceReceives) []*ir.CallExpr {
 type temporaryOwners struct {
 	fn        *ir.Func
 	factories []*ir.CallExpr
+	deadlines selectDeadlines
 }
 
 func (t *temporaryOwners) bind(v ir.Node) *ir.AssignStmt {

@@ -371,13 +371,14 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 		return
 	}
 	receives := make(sliceReceives)
+	deadlines := make(selectDeadlines)
 	parallelStores := make(map[*ir.Func]ir.NameSet)
 	for _, fn := range checked {
 		var parallel ir.NameSet
 		ir.WithFunc(fn, func() {
 			lowerPrivateSends(fn)
 			parallel = stageSliceStores(fn, ownerSlots[fn], promoted)
-			factoryCalls = append(factoryCalls, lowerTemporaryOwners(fn, receives)...)
+			factoryCalls = append(factoryCalls, lowerTemporaryOwners(fn, receives, deadlines)...)
 		})
 		if len(parallel) != 0 {
 			parallelStores[fn] = parallel
@@ -429,8 +430,8 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 			installTestOperation(fn)
 			continue
 		}
-		if base.Ctxt.Pkgpath == "time" && !fn.IsPackageInit() && (len(fn.Body) == 0 || sleepFunction(fn)) {
-			installSleep(fn)
+		if base.Ctxt.Pkgpath == "time" && !fn.IsPackageInit() && (len(fn.Body) == 0 || sleepFunction(fn) || afterFunction(fn)) {
+			installTimer(fn)
 			continue
 		}
 		if target := files[fn]; target != "" {
@@ -486,6 +487,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 		c.readGuards = counts.guards
 		c.packetSlices = packets
 		c.receives = receives
+		c.deadlines = deadlines
 		c.promoted = promoted
 		c.privateCaps = privateCaps
 		c.lengthWindows = windows
@@ -875,6 +877,7 @@ type checker struct {
 	takes        pointerTakes
 	packetSlices map[*ir.AssignStmt]packetView
 	receives     sliceReceives
+	deadlines    selectDeadlines
 	promoted     promotedSlices
 	tables       frozenTables
 	tableLengths tableLengths

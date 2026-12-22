@@ -16,19 +16,29 @@ func sleepFunction(fn *ir.Func) bool {
 }
 
 func sleepSignature(fn *ir.Func) bool {
+	return durationParameter(fn) && fn.Type().NumResults() == 0
+}
+
+func durationParameter(fn *ir.Func) bool {
 	sig := fn.Type()
-	if sig.Recv() != nil || sig.HasShape() || sig.IsVariadic() || sig.NumParams() != 1 || sig.NumResults() != 0 {
+	if sig.Recv() != nil || sig.HasShape() || sig.IsVariadic() || sig.NumParams() != 1 {
 		return false
 	}
 	t := sig.Param(0).Type
 	return t.IsKind(types.TINT64) && t.Sym() != nil && t.Sym().Pkg == fn.Sym().Pkg && t.Sym().Name == "Duration"
 }
 
-// A direct-entry program has no other goroutines to dispatch. The
-// linker excludes this blocking wrapper from scheduled programs.
-func installSleep(fn *ir.Func) {
-	if !base.Flag.Std || !sleepFunction(fn) || fn.Sym().Pkg != types.LocalPkg || fn.Sym().Linkname != "" || len(fn.Body) != 0 || fn.Pragma != ir.Noescape || !sleepSignature(fn) {
-		reject(fn, "invalid time.Sleep declaration")
+// A fresh timer has no callable entry. Direct-entry programs use a
+// blocking Sleep wrapper that the linker excludes from scheduled code.
+// Reject bodies as well as wrong signatures before substituting either.
+func installTimer(fn *ir.Func) {
+	if !base.Flag.Std || fn.Sym().Pkg != types.LocalPkg || fn.Sym().Linkname != "" ||
+		len(fn.Body) != 0 || fn.Pragma != ir.Noescape || !RequiresScheduler(fn) {
+		reject(fn, "invalid time."+fn.Sym().Name+" declaration")
+		return
+	}
+	if afterFunction(fn) {
+		markIntrinsic(typecheck.Target, fn)
 		return
 	}
 	d, _ := fn.Type().Param(0).Nname.(*ir.Name)
@@ -55,4 +65,39 @@ func (c *checker) sleep(call *ir.CallExpr, fn *ir.Func) ir.Node {
 	}
 	ns := typecheck.Conv(call.Args[0], types.Types[types.TINT64])
 	return c.cancelGuard(typecheck.Call(call.Pos(), typecheck.LookupRuntime("ownershipSleep"), ir.Nodes{ns}, false))
+}
+
+func afterFunction(fn *ir.Func) bool {
+	return fn != nil && fn.Sym().Pkg.Path == "time" && fn.Sym().Name == "After"
+}
+
+func afterSignature(fn *ir.Func) bool {
+	sig := fn.Type()
+	if !durationParameter(fn) || sig.NumResults() != 1 {
+		return false
+	}
+	ch := sig.Result(0).Type
+	return ch.IsChan() && ch.ChanDir() == types.Crecv && ch.Elem().IsStruct() &&
+		ch.Elem().Sym() != nil && ch.Elem().Sym().Pkg == fn.Sym().Pkg && ch.Elem().Sym().Name == "Time"
+}
+
+// A fresh timer consumed by one receive has no observable channel
+// identity or losing readers. Its deadline can stay in the receiving
+// frame. Never materialize an unchecked channel or an invented timestamp.
+func afterReceive(n ir.Node) *ir.CallExpr {
+	recv, ok := n.(*ir.UnaryExpr)
+	if !ok || recv.Op() != ir.ORECV || len(recv.Init()) != 0 {
+		return nil
+	}
+	call, ok := recv.X.(*ir.CallExpr)
+	if !ok {
+		return nil
+	}
+	fn := directTarget(call)
+	if !afterFunction(fn) || !afterSignature(fn) || fn.Sym().Linkname != "" ||
+		len(call.Args) != 1 || len(call.Init()) != 0 || call.GoDefer || call.IsDDD ||
+		!types.Identical(call.Args[0].Type(), fn.Type().Param(0).Type) {
+		return nil
+	}
+	return call
 }

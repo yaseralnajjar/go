@@ -21,6 +21,21 @@ import (
 // clock to demonstrate that an absolute wait did not return early.
 func TestSleepDuration(t *testing.T) {
 	for _, tc := range []struct{ name, src string }{
+		{"resolved timer", `func main(){f:=time.After; <-f(12*time.Millisecond);println("ok")}`},
+		{"one shot", `
+func main(){
+ <-time.After(-1<<63)
+ _= <-time.After(0)
+ for range 3{<-time.After(4*time.Millisecond)}
+ println("ok")
+}`},
+		{"worker deadline", `
+func worker(c chan int){select{case <-time.After(12*time.Millisecond):c<-42;case <-c:}}
+func main(){c:=make(chan int);go worker(c);if <-c==42{println("ok")}}`},
+		{"nested deadline", `
+func wait(d time.Duration){<-time.After(d)}
+func worker(c chan int){wait(12*time.Millisecond);c<-42}
+func main(){c:=make(chan int);go worker(c);if <-c==42{println("ok")}}`},
 		{"direct", `
 func delay(d time.Duration){time.Sleep(d)}
 func main(){
@@ -159,6 +174,19 @@ func checkSuspendedOwners(t *testing.T, dir string) {
 
 func TestSleepReject(t *testing.T) {
 	for _, tc := range []struct{ name, want, src string }{
+		{"retained channel", "ownership:", `func main(){c:=time.After(1);<-c}`},
+		{"used timestamp", "ownership:", `func main(){t:= <-time.After(1);println(t.Unix())}`},
+		{"timestamp select", "ownership:", `func main(){select{case t:= <-time.After(1):println(t.Unix())}}`},
+		{"winning send", "ownership:", `
+func worker(c chan []byte){b:=make([]byte,32);select{case c<-b:println(b[0]);case <-time.After(time.Hour):println(len(b))}}
+func main(){c:=make(chan []byte);go worker(c);b:= <-c;println(len(b))}`},
+		{"joined send", "ownership:", `
+func worker(c chan []byte){b:=make([]byte,32);select{case c<-b:case <-time.After(time.Hour):};println(len(b))}
+func main(){c:=make(chan []byte);go worker(c);b:= <-c;println(len(b))}`},
+		{"deadline in critical section", "ownership:", `
+import "sync"
+var mu sync.Mutex
+func main(){mu.Lock();<-time.After(1);mu.Unlock()}`},
 		{"owner result", "scheduled time.Sleep", `
 //go:noinline
 func delay()*int{time.Sleep(time.Second);return new(1)}
@@ -225,7 +253,7 @@ func TestSleepTransitions(t *testing.T) {
 		{"missing park", park, "ownershipSetTimer(id,box)", "incomplete timer suspension or wakeup"},
 		{"extra park", park, park + ";ownershipPark(_Grunnable)", "incomplete timer suspension or wakeup"},
 		{"missing wake", "ownershipReady(gp)", "_=gp", "incomplete timer suspension or wakeup"},
-		{"missing pop", "\t\townershipPopTimer()", "", "missing timer operation runtime.ownershipPopTimer"},
+		{"missing pop", "\t\townershipPopTimer(box)", "", "missing timer operation runtime.ownershipPopTimer"},
 		{"extra clock", "now := ownershipNow()", "now:=ownershipNow();ownershipNow()", "unexpected timer operation runtime.ownershipNow"},
 		{"missing wait", "ownershipWaitUntil(first.word)", "_=first.word", "unexpected timer operation runtime.ownershipNow"},
 	} {
@@ -270,7 +298,7 @@ func main(){c:=make(chan int);go wait(c);x:= <-c;println(x)}`)
 }
 
 func TestSleepWorkloads(t *testing.T) {
-	for _, file := range []string{"testdata/bench/deadlines/main.go", "testdata/compat/sleep.go"} {
+	for _, file := range []string{"testdata/bench/deadlines/main.go", "testdata/bench/deadlinechoice/main.go", "testdata/compat/sleep.go"} {
 		t.Run(filepath.Base(filepath.Dir(file)), func(t *testing.T) {
 			src, err := os.ReadFile(file)
 			if err != nil {
@@ -651,4 +679,142 @@ func work(c chan int){
 }
 func main(){c:=make(chan int,1);go work(c);<-c;println("ok")}`)
 	checkSuspendedFrames(t, dir, 3, func(id uint64) uint64 { return id })
+}
+
+func TestDeadlineSelect(t *testing.T) {
+	for _, tc := range []struct{ name, src, want string }{
+		{"single", `
+func main(){
+ select{case <-time.After(time.Hour):return;default:}
+ select{case <-time.After(0):default:return}
+ select{case <-time.After(1):println("ok")}
+}`, "ok\n"},
+		{"source order", `
+func delay()time.Duration{println(1);return 0}
+func value()int{println(2);return 2}
+func worker(c chan *int, q,done chan int){select{case <-time.After(delay()):println(3);case q<-value():case c<-new(int):};done<-42}
+func main(){
+ c:=make(chan *int);q:=make(chan int)
+ done:=make(chan int)
+ go worker(c,q,done)
+ x:= <-done
+ println(x)
+}`, "1\n2\n3\n42\n"},
+		{"evaluated once", `
+func delay(p *int)time.Duration{*p++;return time.Hour}
+func worker(c chan int){c<-42}
+func main(){
+ c:=make(chan int);go worker(c)
+ n:=0
+ select{case <-time.After(delay(&n)):return;case x:= <-c:println(x,n);case <-time.After(delay(&n)):return}
+}`, "42 2\n"},
+		{"repeated", `
+func worker(c chan int){for i:=range 1024{c<-i}}
+func main(){
+ c:=make(chan int);go worker(c)
+ for i:=range 1024{
+  select{case <-time.After(time.Hour):return;case x:= <-c:if x!=i{return}}
+ }
+ println("ok")
+}`, "ok\n"},
+		{"parallel expiry", `
+func worker(c,out chan int,i int){
+ select{case <-time.After(time.Hour):out<-0;case <-c:out<-0;case <-time.After(time.Duration(1+i%3)*time.Millisecond):out<-1}
+}
+func main(){
+ c:=make(chan int);out:=make(chan int)
+ for i:=range 129{go worker(c,out,i)}
+ sum:=0
+ for range 129{sum+= <-out}
+ println(sum)
+}`, "129\n"},
+		{"withdraw", `
+func worker(c,out chan int,i int){
+ select{case <-time.After(time.Duration(60+i%7)*time.Second):out<-0;case v:= <-c:out<-v}
+}
+func main(){
+ c:=make(chan int);out:=make(chan int,129)
+ for i:=range 129{go worker(c,out,i)}
+ for range 129{c<-1}
+ sum:=0
+ for range 129{sum+= <-out}
+ println(sum)
+}`, "129\n"},
+		{"instant", `
+func main(){
+ var zero time.Time
+ a:=time.Unix(42,-1)
+ b:=time.Unix(-2,2000000001)
+ println(zero.IsZero(),a.Unix(),a.Nanosecond(),b.Unix(),b.Nanosecond())
+}`, "true 41 999999999 0 1\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", "package main\nimport \"time\"\n"+tc.src)
+			checkProfiles(t, dir, tc.want)
+		})
+	}
+}
+
+func TestDeadlineOwnership(t *testing.T) {
+	for _, tc := range []struct{ name, run, wait string }{
+		{"expired", `select{case c<-b:return;case <-time.After(time.Millisecond):ack<-len(b)}`, `if <-ack!=8193{return}`},
+		{"sent", `select{case c<-b:case <-time.After(time.Hour):return}`, `b:= <-c;if len(b)!=8193{return}`},
+		{"shutdown", `select{case c<-b:case <-time.After(time.Hour):println("expired")}`, ``},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+import "time"
+func worker(c chan []byte,ack chan int) {
+ b:=make([]byte,8193)
+ ack<-0
+ `+tc.run+`
+}
+func main(){
+ c:=make(chan []byte);ack:=make(chan int)
+ go worker(c,ack)
+ <-ack
+ `+tc.wait+`
+ println("ok")
+}`)
+			checkProjection(t, dir, 8193, 1)
+		})
+	}
+}
+
+func TestDeadlineTransitions(t *testing.T) {
+	for _, tc := range []struct{ name, old, replacement, want string }{
+		{"registration", "ownershipSetTimer(timer, own)", "_ = timer", "missing timer operation runtime.ownershipSetTimer"},
+		{"withdrawal", "ownershipPopTimer(peer)", "", "unexpected timer operation runtime.ownershipClaimSelection"},
+		{"claim", "ownershipClaimSelection(&match, channel, sending)", "", "missing timer operation runtime.ownershipClaimSelection"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+import "time"
+func worker(c chan int){c<-42}
+func main(){c:=make(chan int);go worker(c);select{case x:= <-c:println(x);case <-time.After(time.Hour):return}}`)
+			overlay := runtimeSourceOverlay(t, "ownership_select_linux_amd64.go", [2]string{tc.old, tc.replacement})
+			want := "ownership: " + tc.want
+			if out, err := build(t, dir, "-ownership", overlay); err == nil || !strings.Contains(out, want) {
+				t.Fatalf("want %q: %v %s", want, err, out)
+			}
+		})
+	}
+}
+
+// Substitution is valid only for declarations controlled by the toolchain.
+// A replacement body could have arbitrary observable effects.
+func TestDeadlineDeclaration(t *testing.T) {
+	const decl = "func After(d Duration) <-chan Time"
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "time"
+func main(){<-time.After(1)}`)
+	overlay := packageSourceOverlay(t, "time", "ownership_linux_amd64.go",
+		[2]string{"//go:noescape\n" + decl, decl + " { println(d); return nil }"})
+	if out, err := build(t, dir, "-ownership", overlay); err == nil || !strings.Contains(out, "invalid time.After declaration") {
+		t.Fatalf("want timer declaration rejection: %v %s", err, out)
+	}
 }

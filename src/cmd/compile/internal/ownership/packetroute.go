@@ -26,6 +26,7 @@ func packetRoutes(pkg *ir.Package, main *ir.Func, kind types.Kind) packetPlan {
 			continue
 		}
 		writes := indexOracle(fn)
+		var offers ir.NameSet
 		var bindings packetBindings
 		var fixed map[*ir.UnaryExpr]bool
 		if kind == types.TSLICE {
@@ -34,6 +35,15 @@ func packetRoutes(pkg *ir.Package, main *ir.Func, kind types.Kind) packetPlan {
 		ir.Visit(fn, func(n ir.Node) {
 			if kind == types.TSLICE {
 				bindings.visit(n)
+				if sel, ok := n.(*ir.SelectStmt); ok {
+					for _, cc := range sel.Cases {
+						if send, ok := cc.Comm.(*ir.SendStmt); ok && fixedSlice(send.Value.Type()) {
+							if x, ok := send.Value.(*ir.Name); ok {
+								offers.Add(x)
+							}
+						}
+					}
+				}
 				if recv, ok := n.(*ir.UnaryExpr); ok && recv.Op() == ir.ORECV && !fixed[recv] {
 					if ch, ok := recv.X.(*ir.Name); ok && ch.Type().Elem().IsSlice() {
 						variable.Add(ch)
@@ -90,6 +100,9 @@ func packetRoutes(pkg *ir.Package, main *ir.Func, kind types.Kind) packetPlan {
 				variable.Add(ch)
 			}
 		})
+		if len(offers) != 0 {
+			retainSelectHeaders(fn, offers, destination, &variable)
+		}
 	}
 	if len(work) == 0 {
 		return packetPlan{}
@@ -134,6 +147,38 @@ func packetRoutes(pkg *ir.Package, main *ir.Func, kind types.Kind) packetPlan {
 		}
 	}
 	return plan
+}
+
+// A fixed packet replaces a header with a borrow that ends at the
+// offer. Only the winning send consumes its array. If a continuation
+// still uses this generation, keep the descriptor so the ordinary move
+// proof can check each arm separately, including loop backedges.
+func retainSelectHeaders(fn *ir.Func, offers ir.NameSet, destination map[*ir.Name]*ir.Name, variable *ir.NameSet) {
+	g := newForwardGraph()
+	for x := range offers {
+		g.uses[x] = nil
+	}
+	g.list(fn.Body, new(flowPoint), flowTargets{})
+	for x := range offers {
+		ch := destination[x]
+		if ch == nil || variable.Has(ch) {
+			continue
+		}
+		if !g.valid {
+			variable.Add(ch)
+			continue
+		}
+		g.liveOut(x, func(p *flowPoint) {
+			if sel, ok := g.forward.stmt[p].(*ir.SelectStmt); ok {
+				for _, cc := range sel.Cases {
+					if send, ok := cc.Comm.(*ir.SendStmt); ok && send.Value == x {
+						variable.Add(ch)
+						break
+					}
+				}
+			}
+		})
+	}
 }
 
 // A receive outside a recognized binding needs a complete descriptor.

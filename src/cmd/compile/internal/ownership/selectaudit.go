@@ -20,6 +20,12 @@ func (c *checker) auditSelect(sel *ir.SelectStmt, register ir.Nodes, sw *ir.Swit
 		return
 	}
 	for i, cc := range sel.Cases {
+		if selectTimer(cc) != nil {
+			if !deadlineRegistration(c.fn, register[i], i) {
+				reject(cc, "cannot verify select deadline")
+			}
+			continue
+		}
 		var channel ir.Node
 		var owner, status *ir.Name
 		var target *ir.IndexExpr
@@ -189,4 +195,16 @@ func guardedDrop(stmt ir.Node, slot *ir.Name) bool {
 	test, ok := guard.Cond.(*ir.BinaryExpr)
 	return ok && test.X == slot && len(test.Init()) == 0 && test.Op() == ir.ONE && plainNil(test.Y) &&
 		len(guard.Body) == 1 && staticFree(guard.Body[0], slot, slot.Type().Elem().Size())
+}
+
+// A deadline has no channel handle, transfer direction or borrowed
+// payload. Only a saved scalar may survive across the registration.
+func deadlineRegistration(fn *ir.Func, n ir.Node, index int) bool {
+	call, ok := n.(*ir.CallExpr)
+	if !ok || !plainRuntimeCall(call, "ownershipRegister", 5) {
+		return false
+	}
+	a := call.Args
+	return plainNil(a[0]) && integerLiteral(a[1], int64(index)) && ir.IsConst(a[2], constant.Bool) &&
+		!ir.BoolVal(a[2]) && exchangeTemp(fn, a[3], types.TUINT64) && plainNil(a[4])
 }

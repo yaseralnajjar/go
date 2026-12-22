@@ -14,6 +14,25 @@ import (
 	"cmd/compile/internal/types"
 )
 
+func selectTimer(cc *ir.CommClause) *ir.CallExpr {
+	as, ok := cc.Comm.(*ir.AssignListStmt)
+	if !ok || as.Op() != ir.OSELRECV2 || len(as.Rhs) != 1 || as.Def {
+		return nil
+	}
+	recv, ok := as.Rhs[0].(*ir.UnaryExpr)
+	if !ok || !discardedReceive(recv, as) {
+		return nil
+	}
+	return afterReceive(recv)
+}
+
+func (c *checker) startDeadline(dst *ir.Name, duration ir.Node) ir.Node {
+	c.value(duration)
+	ns := typecheck.Conv(duration, types.Types[types.TINT64])
+	start := typecheck.Call(dst.Pos(), typecheck.LookupRuntime("ownershipDeadline"), ir.Nodes{ns}, false)
+	return typecheck.Stmt(ir.NewAssignStmt(dst.Pos(), dst, start))
+}
+
 // A default case lets us choose without parking or registering a waiter.
 // Evaluate all send values in source order before probing any queue. A
 // channel expression must be a stable handle, with no evaluation effects.
@@ -25,6 +44,7 @@ func (c *checker) selectStmt(sel *ir.SelectStmt) ir.Node {
 		return sel
 	}
 	var fallback *ir.CommClause
+	var timers int
 	for _, cc := range sel.Cases {
 		if len(cc.Init()) != 0 {
 			reject(cc, "unsupported select initializer")
@@ -32,13 +52,19 @@ func (c *checker) selectStmt(sel *ir.SelectStmt) ir.Node {
 		}
 		if cc.Comm == nil {
 			fallback = cc
+		} else if selectTimer(cc) != nil {
+			timers++
 		}
 	}
 	count := len(sel.Cases)
 	if fallback != nil {
 		count--
 	}
-	if count > 0 && c.shared == nil {
+	if timers > 1 && timers == count {
+		reject(sel, "multiple deadlines require a shared channel case")
+		return sel
+	}
+	if count > timers && c.shared == nil {
 		reject(sel, "unsupported statement SELECT: expected shared communications")
 		return sel
 	}
@@ -48,7 +74,8 @@ func (c *checker) selectStmt(sel *ir.SelectStmt) ir.Node {
 	}
 	pos := sel.Pos()
 	body := ir.TakeInit(sel)
-	var probes, register ir.Nodes
+	var probes, deadlines, register ir.Nodes
+	var now *ir.Name
 	var cases []*ir.CaseClause
 	var ready *ir.Name
 	if count > 1 {
@@ -60,20 +87,55 @@ func (c *checker) selectStmt(sel *ir.SelectStmt) ir.Node {
 		if cc == fallback {
 			continue
 		}
-		transfer, channel, value := c.selectCase(cc, &body)
-		if transfer == nil {
-			return sel
+		var transfer, channel, value ir.Node
+		var deadline *ir.Name
+		if call := selectTimer(cc); call != nil {
+			if count == 1 && fallback == nil {
+				transfer = cc.Comm.(*ir.AssignListStmt).Rhs[0]
+			} else {
+				// Start the clock at operand evaluation. Probe all
+				// deadlines together after the channel probes have
+				// returned a parallel worker to the scheduler.
+				arg, _ := call.Args[0].(*ir.Name)
+				deadline = c.deadlines[arg]
+				if deadline == nil {
+					deadline = typecheck.TempAt(cc.Pos(), c.fn, types.Types[types.TUINT64])
+					body.Append(c.startDeadline(deadline, call.Args[0]))
+				}
+				if now == nil {
+					now = typecheck.TempAt(pos, c.fn, deadline.Type())
+					read := typecheck.Call(pos, typecheck.LookupRuntime("ownershipDeadline"), ir.Nodes{ir.NewInt(pos, 0)}, false)
+					deadlines.Append(typecheck.Stmt(ir.NewAssignStmt(pos, now, read)))
+				}
+			}
+		} else {
+			transfer, channel, value = c.selectCase(cc, &body)
+			if transfer == nil {
+				return sel
+			}
 		}
 		if count == 1 && fallback == nil {
 			cases = append(cases, ir.NewCaseStmt(cc.Pos(), nil, append(ir.Nodes{transfer}, cc.Body...)))
 			continue
 		}
-		handle := func() ir.Node { return typecheck.ConvNop(channel, types.Types[types.TUNSAFEPTR]) }
-		test := typecheck.Call(cc.Pos(), typecheck.LookupRuntime("ownershipChanReady"), ir.Nodes{handle(), ir.NewBool(cc.Pos(), value != nil)}, false)
+		handle := func() ir.Node {
+			if deadline != nil {
+				return ir.NewNilExpr(cc.Pos(), types.Types[types.TUNSAFEPTR])
+			}
+			return typecheck.ConvNop(channel, types.Types[types.TUNSAFEPTR])
+		}
+		var test ir.Node
+		checks := &probes
+		if deadline != nil {
+			test = ir.NewBinaryExpr(cc.Pos(), ir.OLE, deadline, now)
+			checks = &deadlines
+		} else {
+			test = typecheck.Call(cc.Pos(), typecheck.LookupRuntime("ownershipChanReady"), ir.Nodes{handle(), ir.NewBool(cc.Pos(), value != nil)}, false)
+		}
 		var label ir.Node
 		if ready == nil {
 			tag = typecheck.TempAt(pos, c.fn, types.Types[types.TBOOL])
-			probes.Append(typecheck.Stmt(ir.NewAssignStmt(pos, tag, test)))
+			checks.Append(typecheck.Stmt(ir.NewAssignStmt(pos, tag, test)))
 			label = ir.NewBool(pos, true)
 		} else {
 			// The same channel can occur multiple times. Number the
@@ -81,7 +143,7 @@ func (c *checker) selectStmt(sel *ir.SelectStmt) ir.Node {
 			i := len(cases)
 			bit := ir.NewBasicLit(cc.Pos(), ready.Type(), constant.MakeUint64(1<<i))
 			set := ir.NewAssignStmt(cc.Pos(), ready, ir.NewBinaryExpr(cc.Pos(), ir.OOR, ready, bit))
-			probes.Append(typecheck.Stmt(ir.NewIfStmt(cc.Pos(), test, ir.Nodes{set}, nil)))
+			checks.Append(typecheck.Stmt(ir.NewIfStmt(cc.Pos(), test, ir.Nodes{set}, nil)))
 			label = ir.NewInt(cc.Pos(), int64(i))
 			if fallback == nil {
 				// Until a winner is claimed a pointer remains owned by
@@ -95,13 +157,23 @@ func (c *checker) selectStmt(sel *ir.SelectStmt) ir.Node {
 					payload = typecheck.ConvNop(value, types.Types[types.TUNSAFEPTR])
 					word = nil
 				}
-				args := ir.Nodes{handle(), ir.NewInt(cc.Pos(), int64(i)), ir.NewBool(cc.Pos(), value != nil), c.exchangeWord(cc.Pos(), word), payload}
+				if deadline != nil {
+					word = deadline
+				} else {
+					word = c.exchangeWord(cc.Pos(), word)
+				}
+				args := ir.Nodes{handle(), ir.NewInt(cc.Pos(), int64(i)), ir.NewBool(cc.Pos(), value != nil), word, payload}
 				register.Append(typecheck.Call(cc.Pos(), typecheck.LookupRuntime("ownershipRegister"), args, false))
 			}
 		}
-		cases = append(cases, ir.NewCaseStmt(cc.Pos(), ir.Nodes{label}, append(ir.Nodes{transfer}, cc.Body...)))
+		arm := cc.Body
+		if transfer != nil {
+			arm = append(ir.Nodes{transfer}, arm...)
+		}
+		cases = append(cases, ir.NewCaseStmt(cc.Pos(), ir.Nodes{label}, arm))
 	}
 	body = append(body, probes...)
+	body = append(body, deadlines...)
 	if ready != nil {
 		tag = typecheck.TempAt(pos, c.fn, types.Types[types.TINT])
 		choose := typecheck.Call(pos, typecheck.LookupRuntime("ownershipChoose"), ir.Nodes{ready}, false)

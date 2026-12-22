@@ -48,7 +48,7 @@ func cancellationSources(pkg *ir.Package, main *ir.Func) (map[*ir.Func][]*ir.Fun
 		}
 		var visit func(ir.Node, ir.Node)
 		visit = func(n, parent ir.Node) {
-			if target := directTarget(n); sleepFunction(target) {
+			if target := directTarget(n); RequiresScheduler(target) {
 				roots = append(roots, fn)
 			} else if target != nil && target.Sym().Pkg == types.LocalPkg {
 				callers[target] = append(callers[target], fn)
@@ -115,5 +115,5 @@ func PollBody(pkg *ir.Package, fn *ir.Func) bool {
 // the scheduler thread. Both the direct and scheduled conventions are
 // checked by the linker.
 func RequiresScheduler(fn *ir.Func) bool {
-	return sleepFunction(fn) && sleepSignature(fn)
+	return sleepFunction(fn) && sleepSignature(fn) || afterFunction(fn) && afterSignature(fn)
 }

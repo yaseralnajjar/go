@@ -47,7 +47,7 @@ func traceChannelMoves(patch func(string, func(string) string), replace func(str
 	})
 	patch("ownership_select_linux_amd64.go", func(src string) string {
 		const win = "peer.payload = s.offers[winner]"
-		return replace(src, win, win+"\n var event [5]uintptr\n"+event(ledgerPut, "peer.payload", "peer", "nil", "waiter"))
+		return replace(src, win, win+"\n var event [5]uintptr\n"+event(ledgerPut, "peer.payload", "peer", "nil", "match.waiter"))
 	})
 	patch("ownership_buffer_linux_amd64.go", func(src string) string {
 		const push = "m.word, m.payload = word, payload"

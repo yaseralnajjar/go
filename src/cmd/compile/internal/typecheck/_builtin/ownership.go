@@ -127,3 +127,4 @@ func ownershipBindInet4FD(fd int, addr *any, errors string) (string, string)
 func ownershipConnectInet4FD(fd int, addr *any, errors string) (string, string)
 func ownershipBindInet6FD(fd int, addr *any, errors string) (string, string)
 func ownershipConnectInet6FD(fd int, addr *any, errors string) (string, string)
+func ownershipDeadline(ns int64) uint64
