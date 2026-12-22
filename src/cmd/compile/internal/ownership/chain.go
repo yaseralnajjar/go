@@ -22,31 +22,31 @@ type chain struct {
 	fields       map[*types.Field]*types.Field
 }
 
-func chainRoot(x *ir.Name) *chain {
+func chainLayout(x *ir.Name) (*chain, *types.Type) {
 	t := x.Type()
 	if t == nil || !t.IsPtr() || t.IsShape() || t.Elem().IsShape() || !t.Elem().IsStruct() || t.Elem().NumFields() < 2 ||
 		x.Class != ir.PAUTO || x.IsClosureVar() || x.AutoTemp() || x.Addrtaken() || x.Curfn != ir.CurFunc {
-		return nil
+		return nil, nil
 	}
 	c := &chain{head: x}
 	var fields []*types.Field
 	for _, f := range t.Elem().Fields() {
 		switch {
 		case f.Sym == nil || f.Sym.IsBlank():
-			return nil
+			return nil, nil
 		case plain(f.Type), pointer(f.Type) && t.Elem().NumFields() == 2:
 			if f.Type.HasShape() && !recordShape(f.Type) {
-				return nil
+				return nil, nil
 			}
 			fields = append(fields, f)
 		case c.link == nil && types.Identical(f.Type, t):
 			c.link = f
 		default:
-			return nil
+			return nil, nil
 		}
 	}
 	if c.link == nil {
-		return nil
+		return nil, nil
 	}
 	var elem *types.Type
 	if len(fields) == 1 {
@@ -57,8 +57,17 @@ func chainRoot(x *ir.Name) *chain {
 	}
 	storage := types.NewSlice(elem)
 	if !appendElement(elem) && !pointerSlice(storage) {
+		return nil, nil
+	}
+	return c, elem
+}
+
+func chainRoot(x *ir.Name) *chain {
+	c, elem := chainLayout(x)
+	if c == nil {
 		return nil
 	}
+	storage := types.NewSlice(elem)
 	sym := typecheck.LookupNum(".ownershipChain", len(x.Curfn.Dcl))
 	c.values = x.Curfn.NewLocal(x.Pos(), sym, storage)
 	return c
@@ -86,6 +95,9 @@ func (c *chain) length(pos src.XPos) ir.Node {
 }
 
 func (c *chain) last(pos src.XPos) ir.Node {
+	if t := c.values.Type(); t.IsArray() {
+		return ir.NewInt(pos, t.NumElem()-1)
+	}
 	return typecheck.Expr(ir.NewBinaryExpr(pos, ir.OSUB, c.length(pos), ir.NewInt(pos, 1)))
 }
 
@@ -106,7 +118,7 @@ func (c *chain) literal(v ir.Node) *ir.CompLitExpr {
 
 // Return the push operand only when the literal transfers the entire old
 // head. The link expression is just a name, with no intervening effects.
-func (c *chain) push(rhs ir.Node) ir.Node {
+func (c *chain) push(rhs ir.Node, elem *types.Type) ir.Node {
 	lit := c.literal(rhs)
 	if lit == nil {
 		return nil
@@ -142,7 +154,7 @@ func (c *chain) push(rhs ir.Node) ir.Node {
 		return nil
 	}
 	if c.fields != nil {
-		return typecheck.Expr(ir.NewCompLitExpr(rhs.Pos(), ir.OCOMPLIT, c.values.Type().Elem(), members))
+		return typecheck.Expr(ir.NewCompLitExpr(rhs.Pos(), ir.OCOMPLIT, elem, members))
 	}
 	if value == nil {
 		return ir.NewZero(rhs.Pos(), c.data.Type)
@@ -467,7 +479,7 @@ func lowerChains(fn *ir.Func) {
 					rhs = ir.NewSliceExpr(pos, ir.OSLICE, c.values, nil, c.last(pos), nil)
 				}
 			case *ir.AddrExpr:
-				if value := c.push(v); value != nil {
+				if value := c.push(v, c.values.Type().Elem()); value != nil {
 					rhs = ir.NewCallExpr(pos, ir.OAPPEND, nil, ir.Nodes{c.values, edit(value)})
 				}
 			}

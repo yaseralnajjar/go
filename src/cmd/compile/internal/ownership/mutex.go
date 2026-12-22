@@ -106,6 +106,7 @@ type mutexAudit struct {
 	bad     ir.Node
 	reason  string
 	uses    map[*ir.Name]int
+	stores  map[*ir.IndexExpr]*ir.OwnershipSequence
 	inputs  ir.NameSet // immutable captures before worker lifting
 	guards  map[*ir.Name]*ir.Name
 	calls   map[*ir.CallExpr]bool
@@ -192,6 +193,7 @@ func (a *mutexAudit) valid() bool {
 }
 
 func (a *mutexAudit) inspect(fn *ir.Func) {
+	a.checkSequenceWrites(fn)
 	a.list(fn.Body)
 	if a.fixed && frameMain(fn) {
 		a.transfers(fn, typecheck.Target.OwnershipShares)
@@ -255,6 +257,9 @@ func (a *mutexAudit) inspect(fn *ir.Func) {
 	}
 	for _, n := range fn.Body {
 		visit(n, nil)
+	}
+	if len(a.stores) != 0 {
+		a.fail(fn, "unguarded shared sequence store")
 	}
 }
 
@@ -388,6 +393,18 @@ func (a *mutexAudit) place(lock *ir.Name, n ir.Node, write bool) *ir.Name {
 	if !ok || x.Type() == nil || !packageField(x.Type()) {
 		return nil
 	}
+	if at, ok := n.(*ir.IndexExpr); ok {
+		if seq := a.stores[at]; seq != nil {
+			if write && a.access(lock, seq.Count) && a.access(lock, seq.Cell) {
+				delete(a.stores, at)
+				if !a.fixed {
+					at.SetBounded(true)
+				}
+				return seq.Cell
+			}
+			return nil
+		}
+	}
 	// Protect the entire root. Every subscript must also be a
 	// nonblocking, fault-free computation under this same lock.
 	path := projectionPath{local: x, checkIndex: func(i ir.Node) bool { return a.expr(lock, i) }}
@@ -450,6 +467,29 @@ func (a *mutexAudit) expr(lock *ir.Name, n ir.Node) bool {
 	return false
 }
 
+// A composite literal is safe under the guard only when computing
+// each field is safe. Its keys cannot introduce any extra evaluation.
+func (a *mutexAudit) value(lock *ir.Name, v ir.Node) bool {
+	if scalar(v.Type()) {
+		return a.expr(lock, v)
+	}
+	lit, ok := v.(*ir.CompLitExpr)
+	if !ok {
+		return a.place(lock, v, false) != nil
+	}
+	if lit.Op() != ir.OARRAYLIT && lit.Op() != ir.OSTRUCTLIT || lit.Prealloc != nil || lit.RType != nil ||
+		len(lit.Init()) != 0 || !packageField(lit.Type()) {
+		return false
+	}
+	for _, entry := range lit.List {
+		x, reason := literalOperand(entry)
+		if reason != "" || !a.value(lock, x) {
+			return false
+		}
+	}
+	return true
+}
+
 func (a *mutexAudit) statements(lock *ir.Name, body ir.Nodes, read bool) bool {
 	return a.region(heldMutex{name: lock, read: read}, body)
 }
@@ -481,7 +521,7 @@ func (a *mutexAudit) statement(lock *ir.Name, n ir.Node, read bool) bool {
 		if scalar(x.Type()) {
 			return a.expr(lock, y)
 		}
-		return a.place(lock, y, false) != nil && types.Identical(x.Type(), y.Type())
+		return y != nil && types.Identical(x.Type(), y.Type()) && a.value(lock, y)
 	}
 	switch s := n.(type) {
 	case *ir.AssignStmt:

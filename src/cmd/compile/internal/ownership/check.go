@@ -30,10 +30,12 @@ func plain(t *types.Type) bool {
 	return scalar(t) || ((t.IsArray() || t.IsStruct()) && !t.HasPointers())
 }
 
+const maxAggregateSize = 128
+
 // A small pointer-free aggregate is copied in full across the call.
 // The caller and callee have distinct storage, with no alias to track.
 func smallAggregate(t *types.Type) bool {
-	return t != nil && (t.IsStruct() || t.IsArray()) && !t.HasPointers() && t.Size() > 0 && t.Size() <= 128
+	return t != nil && (t.IsStruct() || t.IsArray()) && !t.HasPointers() && t.Size() > 0 && t.Size() <= maxAggregateSize
 }
 
 func view(t *types.Type) bool { return t.IsSlice() && plain(t.Elem()) }
@@ -181,7 +183,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 	}
 	var shares []*sharedCapture
 	if checkLocks || checkAtomics {
-		shares = sharedCaptures(pkg)
+		shares = tasks.sharedCaptures(pkg)
 	}
 	if checkAtomics {
 		auditAtomics(pkg)

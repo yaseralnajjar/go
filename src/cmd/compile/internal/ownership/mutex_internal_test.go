@@ -27,7 +27,6 @@ func FuzzMutexGuards(f *testing.F) {
 	mutex := types.NewNamed(ir.NewDeclNameAt(pos, ir.OTYPE, syncPkg.Lookup("RWMutex")))
 	word := types.Types[types.TINT]
 	mutex.SetUnderlying(types.NewStruct([]*types.Field{types.NewField(pos, syncPkg.Lookup("state"), word)}))
-	ptr := types.NewPtr(mutex)
 	global := func(name string, typ *types.Type) *ir.Name {
 		v := ir.NewNameAt(pos, pkg.Lookup(name), typ)
 		v.Class = ir.PEXTERN
@@ -50,15 +49,6 @@ func FuzzMutexGuards(f *testing.F) {
 	lit := ir.NewBasicLit(pos, word, constant.MakeInt64(1))
 	cond := ir.NewBasicLit(pos, types.Types[types.TBOOL], constant.MakeBool(true))
 	sig := types.NewSignature(nil, nil, nil)
-	call := func(lock *ir.Name, op string) *ir.CallExpr {
-		method := types.NewField(pos, pkg.Lookup(op), types.NewSignature(types.NewField(pos, nil, ptr), nil, nil))
-		method.Nname = ir.NewFunc(pos, pos, syncPkg.Lookup("(*RWMutex)."+op), method.Type).Nname
-		sel := ir.NewSelectorExpr(pos, ir.OMETHEXPR, ir.TypeNode(ptr), method.Sym)
-		sel.Selection = method
-		addr := ir.NewAddrExpr(pos, lock)
-		addr.SetType(ptr)
-		return ir.NewCallExpr(pos, ir.OCALLFUNC, sel, ir.Nodes{addr})
-	}
 	// The low bits choose acquire, release, or an access. Bit 3
 	// selects the second variable. Bit 4 corrupts the generated IR.
 	// Bit 5 copies a whole record under the same lock.
@@ -95,7 +85,7 @@ func FuzzMutexGuards(f *testing.F) {
 				if read {
 					name = "RLock"
 				}
-				n = call(locks[i], name)
+				n = testMutexCall(locks[i], name)
 			case 2, 3:
 				reader := op&1 != 0
 				want = want && held[i] && (i == 1 || !held[1]) && readers[i] == reader
@@ -104,7 +94,7 @@ func FuzzMutexGuards(f *testing.F) {
 				if reader {
 					name = "RUnlock"
 				}
-				n = call(locks[i], name)
+				n = testMutexCall(locks[i], name)
 			default:
 				write := op&1 != 0
 				want = want && held[i] && (i == 1 || !held[1]) && (!write || !readers[i])
@@ -126,10 +116,10 @@ func FuzzMutexGuards(f *testing.F) {
 				if c, ok := n.(*ir.CallExpr); ok {
 					// Keep the apparent operation but replace the selected method.
 					sel := c.Fun.(*ir.SelectorExpr)
-					sel.Selection.Nname = call(locks[i], "Other").Fun.(*ir.SelectorExpr).Selection.Nname
+					sel.Selection.Nname = testMutexCall(locks[i], "Other").Fun.(*ir.SelectorExpr).Selection.Nname
 				} else {
 					// An extra statement before the access can change lock state.
-					n.(ir.InitNode).SetInit(ir.Nodes{call(locks[i], "Unlock")})
+					n.(ir.InitNode).SetInit(ir.Nodes{testMutexCall(locks[i], "Unlock")})
 				}
 			}
 			fn.Body = append(fn.Body, n)
@@ -255,4 +245,17 @@ func TestGuardedIndices(t *testing.T) {
 			}
 		}
 	}
+}
+
+func testMutexCall(lock *ir.Name, op string) *ir.CallExpr {
+	pos := src.NoXPos
+	ptr := types.NewPtr(lock.Type())
+	syncPkg := lock.Type().Sym().Pkg
+	method := types.NewField(pos, types.LocalPkg.Lookup(op), types.NewSignature(types.NewField(pos, nil, ptr), nil, nil))
+	method.Nname = ir.NewFunc(pos, pos, syncPkg.Lookup("(*RWMutex)."+op), method.Type).Nname
+	sel := ir.NewSelectorExpr(pos, ir.OMETHEXPR, ir.TypeNode(ptr), method.Sym)
+	sel.Selection = method
+	addr := ir.NewAddrExpr(pos, lock)
+	addr.SetType(ptr)
+	return ir.NewCallExpr(pos, ir.OCALLFUNC, sel, ir.Nodes{addr})
 }

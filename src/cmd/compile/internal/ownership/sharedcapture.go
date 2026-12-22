@@ -21,16 +21,16 @@ type sharedCapture struct {
 	sites       []*ir.GoDeferStmt
 }
 
-func sharedCaptures(pkg *ir.Package) []*sharedCapture {
+func (tasks *taskChecks) sharedCaptures(pkg *ir.Package) []*sharedCapture {
 	for _, main := range pkg.Funcs {
 		if frameMain(main) && concreteBody(main) && entryFrame(main) {
-			return shareWorkers(pkg, main)
+			return tasks.shareWorkers(pkg, main)
 		}
 	}
 	return nil
 }
 
-func shareWorkers(pkg *ir.Package, main *ir.Func) []*sharedCapture {
+func (tasks *taskChecks) shareWorkers(pkg *ir.Package, main *ir.Func) []*sharedCapture {
 	workers := make(map[*ir.Func]*ir.GoDeferStmt)
 	written := make(map[*ir.Name]bool)
 	var indirect ir.NameSet
@@ -69,6 +69,7 @@ func shareWorkers(pkg *ir.Package, main *ir.Func) []*sharedCapture {
 	if len(workers) == 0 || functionReferences(pkg)[main] != 0 {
 		return nil
 	}
+	ir.WithFunc(main, func() { tasks.lowerSharedSequences(pkg, main, workers, written) })
 	if len(indirect) != 0 {
 		normalizeSharedOwners(pkg, main, workers, indirect, written)
 	}
@@ -126,6 +127,11 @@ func shareWorkers(pkg *ir.Package, main *ir.Func) []*sharedCapture {
 		} else {
 			if x.Type().IsArray() {
 				pkg.OwnershipSharedArrays.Add(cell)
+				for _, seq := range pkg.OwnershipSequences {
+					if seq.Local == x {
+						seq.Cell = cell
+					}
+				}
 			}
 			shared = append(shared, c)
 		}

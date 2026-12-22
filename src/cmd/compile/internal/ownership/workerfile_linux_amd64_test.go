@@ -299,7 +299,8 @@ func main(){
 // descriptors and must keep each buffer live while its worker is off
 // the run queue. Do not send any bytes until the main timer has fired.
 // A half-close must deliver EOF without losing the preceding reply.
-func TestWorkerTCP(t *testing.T) {
+func workerTCPDir(t *testing.T) string {
+	t.Helper()
 	dir := setup(t)
 	write(t, dir, "stats/counter.go", `package stats
 import "sync"
@@ -323,6 +324,11 @@ func Snapshot(group int)(int,int) {
  return r.bytes,r.completed
 }
 `)
+	return dir
+}
+
+func TestWorkerTCP(t *testing.T) {
+	dir := workerTCPDir(t)
 	write(t, dir, "main.go", `package main
 import ("syscall";"time";"example.org/check/stats")
 func echo(fd int,done chan int){
@@ -353,6 +359,65 @@ func main(){
  println(n)
 }
 `)
+	runWorkerTCP(t, dir)
+}
+
+// The helper can block and owns its buffer. On return only the byte
+// count and descriptor number enter the joined sequence.
+func TestWorkerTCPSequence(t *testing.T) {
+	dir := workerTCPDir(t)
+	write(t, dir, "main.go", `package main
+import ("sync";"time";"example.org/check/stats";"example.org/check/stream")
+type result struct{fd,n int; next *result}
+func main(){
+ var mu sync.Mutex
+ var wg sync.WaitGroup
+ var head *result
+ for i:=range 8 {
+  wg.Go(func(){
+   n:=stream.Echo(3+i)
+   mu.Lock()
+   head=&result{3+i,n,head}
+   mu.Unlock()
+  })
+ }
+ time.Sleep(2*time.Millisecond)
+ println("ready")
+ wg.Wait()
+ total:=0
+ mask:=0
+ for p:=head;p!=nil;p=p.next{
+  if p.n!=16384{return}
+  total+=p.n
+  mask|=1<<uint(p.fd)
+ }
+ even,a:=stats.Snapshot(0)
+ odd,b:=stats.Snapshot(1)
+ if mask!=2040 || even+odd!=total || a!=4 || b!=4{return}
+ println(total)
+}`)
+	write(t, dir, "stream/echo.go", `package stream
+import ("syscall";"example.org/check/stats")
+func Echo(fd int) int {
+ p:=make([]byte,131073)
+ total:=0
+ for {
+  n,e:=syscall.Read(fd,p)
+  if e!=nil{return -1}
+  if n==0{break}
+  total+=n
+  sent,err:=syscall.Write(fd,p[:n])
+  if err!=nil || sent!=n{return -2}
+ }
+ if err:=syscall.Close(fd);err!=nil{return -3}
+ stats.Add(fd,total)
+ return total
+}`)
+	runWorkerTCP(t, dir)
+}
+
+func runWorkerTCP(t *testing.T, dir string) {
+	t.Helper()
 	for _, tc := range []struct {
 		name  string
 		flags []string

@@ -470,6 +470,10 @@ func (c *checker) finishWorkers() {
 		}
 		return
 	}
+	if !w.validSequenceLaunches(typecheck.Target.OwnershipSequences) {
+		reject(c.fn, "cannot verify shared sequence capacity against worker launches")
+		return
+	}
 	if w.next != len(w.sites) || !w.validChannels() {
 		reject(c.fn, "incomplete worker launch plan")
 		return

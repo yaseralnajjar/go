@@ -4,6 +4,26 @@
 
 Measurements refer to the revision identified by each linked result file. Older tables use different workloads and sampling methods. Compare toolchains within a run.
 
+## Indexed shared storage
+
+The [histogram](testdata/bench/guardindex/main.go) in 25567708 checks both fields of every bucket after 12 workers complete 49,152 updates. Each update increments the number of observations and adds a worker-specific weight under a mutex. The [Linux amd64 run](testdata/bench/results/linux-amd64-25567708-guardindex.json) used 15 samples per mode and separate resident memory sampling. The process timings include startup.
+
+| Mode | Compile ms | Compiler peak KiB | Process ms | Process p95 ms | CPU ms | Updates/s | Process peak KiB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Go 1.27.5 | 9.38 | 19,652 | 7.35 | 13.92 | 19.12 | 6,691,898 | 2,124 |
+| Ordinary fork | 9.01 | 20,144 | 7.61 | 18.08 | 20.06 | 6,462,306 | 2,056 |
+| Ownership | 9.08 | 23,360 | 6.11 | 9.94 | 16.48 | 8,049,392 | 236 |
+
+The ordinary executable matched stock Go byte for byte. Their p95 estimates differ even with identical code, so these short runs give weak evidence about tail latency. The 95% intervals for median process time overlap at 6.64–9.54 ms for stock Go and 5.49–7.76 ms for ownership. The checked compiler used about 19% more peak memory than stock Go. Attribution and sustained contention measurements remain open.
+
+Reproduce from this directory on a host with CPUs 0–4 available. CPU 4 is reserved for the sampler.
+
+```sh
+GOMAXPROCS=12 GOAMD64=v1 GOFLAGS=-buildvcs=false taskset -c 0-3 \
+  python3 testdata/bench/measure.py "$FORK/bin/go" --stock-go "$STOCK/bin/go" \
+  --workload guardindex --samples 15 --sampler-cpu 4
+```
+
 ## Repeated recursion on a runnable worker
 
 At `b3d5e4d5`, the [stackburst workload](testdata/bench/stackburst/main.go) runs 1,024 descents of 400 recursive calls each. A worker lends a pointer into each frame to its child, yields with a shallow stack between descents and sends the sum to main. The [trace test](shrink_linux_amd64_test.go) checks that the scheduler discards pages during this workload and bounds repeated attempts even when Linux refuses to protect the pages.

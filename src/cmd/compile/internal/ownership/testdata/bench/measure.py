@@ -332,6 +332,7 @@ WORKLOADS = (
     ("guardpair", 3 << 14),
     ("guardcopy", 12 << 12),
     ("guardindex", 12 << 12),
+    ("sequence", 16),
     ("guardtuple", 1 << 18),
     ("retarget", 1 << 19),
     ("catalog", 1 << 16),

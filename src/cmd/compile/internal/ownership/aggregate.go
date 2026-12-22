@@ -826,22 +826,31 @@ func (c *checker) plainLiteral(n ir.Node) bool {
 // still run in source order, even for a sparse or reordered literal.
 func (c *checker) literalElements(lit *ir.CompLitExpr) {
 	for _, v := range lit.List {
-		switch kv := v.(type) {
-		case *ir.KeyExpr:
-			if len(kv.Init()) != 0 || kv.Key.Op() != ir.OLITERAL || len(kv.Key.Init()) != 0 {
-				reject(kv, "expected a constant array index")
-				continue
-			}
-			v = kv.Value
-		case *ir.StructKeyExpr:
-			if len(kv.Init()) != 0 {
-				reject(kv, "unsupported field initializer")
-				continue
-			}
-			v = kv.Value
+		v, reason := literalOperand(v)
+		if reason != "" {
+			reject(v, reason)
+			continue
 		}
 		if !c.plainLiteral(v) {
 			c.value(v)
 		}
 	}
+}
+
+// Peel an initializer key without skipping any executable operand.
+// Both ordinary value checking and the lock audit use this order.
+func literalOperand(v ir.Node) (ir.Node, string) {
+	switch kv := v.(type) {
+	case *ir.KeyExpr:
+		if len(kv.Init()) != 0 || kv.Key.Op() != ir.OLITERAL || len(kv.Key.Init()) != 0 {
+			return kv, "expected a constant array index"
+		}
+		return kv.Value, ""
+	case *ir.StructKeyExpr:
+		if len(kv.Init()) != 0 {
+			return kv, "unsupported field initializer"
+		}
+		return kv.Value, ""
+	}
+	return v, ""
 }

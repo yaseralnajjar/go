@@ -1476,6 +1476,36 @@ A function can start with a [nested list literal](chain_test.go) such as `head :
 
 A replacement can end in the previous head or in nil. For example, `h = &node{new(3), &node{new(2), h}}` transfers the old list into the suffix. Ending the initializer in nil instead releases the displaced list after the new fields have been evaluated. A field expression can still read the old head. A head declared inside a loop gets a fresh lifetime each iteration. [Tests](chain_test.go) compare the values after mixed operations and [release checks](ledger_linux_amd64_test.go) track each discarded payload. Sharing another list's tail, making a cycle or combining address-of composite literals with other pointer constructors in one initializer is unsupported.
 
+### Publishing sequences from workers
+
+For a local nil slice or linked list, workers can build one sequence under a mutex and transfer it back to main at a complete `WaitGroup` drain. This [example](testdata/bench/sequence/main.go) records each update in both directions.
+
+```go
+var log []int
+var newest *node
+var count int
+var mu sync.Mutex
+var wg sync.WaitGroup
+for range 16 {
+	wg.Go(func() {
+		mu.Lock()
+		count++
+		log = append(log, count)
+		newest = &node{count, newest}
+		mu.Unlock()
+	})
+}
+wg.Wait()
+```
+
+The [compiler](sharedsequence.go) checks a single publication phase in the entry frame. It requires straight-line guarded updates, a fixed number of launches at each site and an unconditional number of writes per worker. All launches contributing to a sequence must use the same private completion channel. Reusing worker slots in batches or allowing a conditional push would invalidate this calculation. The compiler rejects those cases.
+
+A worker can also call a helper outside the lock and publish its scalar result. A [network workload](workerfile_linux_amd64_test.go) uses a helper in a separate package to read and echo a stream. The helper owns the buffer. Only the descriptor number and byte count enter the shared list. Inside the lock the compiler checks each initializer of an aggregate in source order, including nested record fields and keyed array elements. A call or an unguarded read in any element prevents publication.
+
+Each sequence has a private initially zero counter and one fixed array of pointer-free payloads. The array must fit the shared aggregate limit of 128 bytes. The counter determines the order of publication under the lock. The scheduler can run workers in any order. A store fills the next slot and immediately advances the counter. For each producer the [audit](sequenceaudit.go) checks the emitted store and increment, accounts for every counter access, and compares the number of writes with the actual dispatch table. The [guard check](mutex.go) requires exclusive access and excludes operations that could panic or suspend within the critical section.
+
+The existing [transfer proof](sharedcapture.go) excludes parent access until all writers have completed. Cancellation must exit before the parent can acquire a partial value. After the drain every slot is initialized. Main may inspect the length, index or range over the slice, or walk the linked list in reverse publication order. Observing slice capacity, exposing the slice header or retaining a node address prevents this representation. [Source tests](sharedsequence_test.go) include several producers, imported records, skipped writes and escaping cursors. [Independent checks](sequenceaudit_internal_test.go) change the scheduler and store operands after inference.
+
 ### Borrowing and consuming a chain
 
 ```go

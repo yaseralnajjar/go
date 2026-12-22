@@ -13,6 +13,8 @@ type PackageOwnership struct {
 	OwnershipGuards map[*Name]*Name
 	// OwnershipSharedArrays distinguishes mutable worker storage from static lookup tables.
 	OwnershipSharedArrays NameSet
+	// OwnershipSequences records the complete write budget for each joined sequence.
+	OwnershipSequences []*OwnershipSequence
 	// OwnershipShares records transfers between entry locals and guarded worker cells.
 	OwnershipShares []*OwnershipShare
 	// OwnershipIntrinsics identifies declarations that can only occur
@@ -454,4 +456,18 @@ type OwnershipJoin struct {
 // Trips is nil for a single operation or the original range operand.
 type OwnershipEvent struct {
 	Op, Trips Node
+}
+
+// An OwnershipSequence is filled in lock acquisition order. Each launch
+// contributes a fixed number of stores before its private completion.
+type OwnershipSequence struct {
+	Local, Cell, Count *Name
+	Writers            []OwnershipWriter
+}
+
+type OwnershipWriter struct {
+	Func   *Func
+	Launch *GoDeferStmt
+	Trips  int64
+	Stores []*AssignStmt
 }
