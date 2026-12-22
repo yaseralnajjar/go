@@ -27,6 +27,7 @@ type taskGroup struct {
 	done, output *ir.Name
 	reserved     *ir.Name // immutable argument of a dynamic Add
 	repeat       *ir.Name // exact range operand to replay at Wait
+	treeSize     int64    // completions per variable root, zero for a flat group
 }
 
 type taskChecks struct {
@@ -187,8 +188,8 @@ func (g *taskGroup) wait(call ir.Node, checks *taskChecks) ir.Node {
 	if g.repeat != nil {
 		// The buffer is sized for the maximum. Wait only for the
 		// actual launches, including none if the range was empty.
-		n = g.repeat
-		g.repeat = nil
+		n = completionTrips(g.repeat, g.treeSize)
+		g.repeat, g.treeSize = nil, 0
 	}
 	var wait ir.Node
 	if g.batch != nil {
@@ -479,11 +480,14 @@ func (c *taskChecks) lowerTasks(pkg *ir.Package, fn *ir.Func) {
 				c.completion[task] = ir.NewClosureVar(task.Pos(), task, g.done)
 				if op == ".Go" {
 					size := c.expandTree(pkg, task, x, c.completion[task])
-					if size == 0 || size > 1 && (repeat != nil || g.batch != nil || !g.launch((size-1)*count, false)) {
+					if size == 0 || size > maxTasks/count || size > 1 && (g.batch != nil || !g.launch((size-1)*count, false)) {
 						reject(n, "nested WaitGroup requires unconditional bounded launches on the same group")
 						return
 					}
 					if size > 1 {
+						if repeat != nil {
+							g.treeSize = size
+						}
 						if c.trees == nil {
 							c.trees = make(map[*ir.GoDeferStmt]int64)
 						}
@@ -604,7 +608,7 @@ func (c *taskChecks) delegateWaits(fn *ir.Func, n ir.Node, groups, delegated tas
 // Pass the private completion channel by value. Never pass a pointer
 // to the WaitGroup in the launching frame.
 func (g *taskGroup) workerWait(c *taskChecks, task *ir.Func, stmt ir.Node, v *ir.Name) *ir.RangeStmt {
-	done, repeat := g.done, g.repeat
+	done, repeat, size := g.done, g.repeat, g.treeSize
 	wait, ok := g.wait(stmt, c).(*ir.RangeStmt)
 	if !ok {
 		return nil
@@ -625,7 +629,7 @@ func (g *taskGroup) workerWait(c *taskChecks, task *ir.Func, stmt ir.Node, v *ir
 		if count == nil {
 			count = ir.NewClosureVar(wait.Pos(), task, repeat)
 		}
-		wait.X = count
+		wait.X = completionTrips(count, size)
 	}
 	return wait
 }

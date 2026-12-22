@@ -166,3 +166,55 @@ func FuzzTreeCycleAccounting(f *testing.F) {
 		}
 	})
 }
+
+// Construct the dynamic drain independently of completionTrips. A
+// root bound and the number of live roots are not interchangeable.
+func FuzzTreeDrain(f *testing.F) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	pkg := types.NewPkg("task.tree.drain", "drain")
+	word, narrow := types.Types[types.TINT], types.Types[types.TINT8]
+	roots := ir.NewNameAt(pos, pkg.Lookup("roots"), narrow)
+	other := ir.NewNameAt(pos, pkg.Lookup("other"), narrow)
+	f.Add(int64(3), int64(3), int64(0), byte(0))
+	for i := range 8 {
+		f.Add(int64(3), int64(3), int64(0), byte(1<<i))
+	}
+	f.Add(int64(3), int64(2), int64(0), byte(0))
+	f.Add(int64(3), int64(3), int64(1), byte(0))
+	f.Fuzz(func(t *testing.T, size, factor, low int64, edit byte) {
+		clamp := ir.NewCallExpr(pos, ir.OMAX, nil, ir.Nodes{roots, ir.NewInt(pos, low)})
+		clamp.SetType(narrow)
+		widen := ir.NewConvExpr(pos, ir.OCONV, word, clamp)
+		drain := ir.NewBinaryExpr(pos, ir.OMUL, widen, ir.NewInt(pos, factor))
+		drain.SetType(word)
+		if edit&1 != 0 {
+			clamp.Args[0] = other
+		}
+		if edit&2 != 0 {
+			clamp.SetOp(ir.OMIN)
+		}
+		if edit&4 != 0 {
+			clamp.KeepAlive = []*ir.Name{other}
+		}
+		if edit&8 != 0 {
+			widen.SetType(narrow)
+		}
+		if edit&16 != 0 {
+			widen.TypeWord = other
+		}
+		if edit&32 != 0 {
+			drain.SetOp(ir.OADD)
+		}
+		if edit&64 != 0 {
+			drain.SetInit(ir.Nodes{other})
+		}
+		if edit&128 != 0 {
+			drain.X = roots
+		}
+		want := size >= 2 && size <= maxTasks && factor == size && low == 0 && edit == 0
+		if got := validCompletionTrips(drain, roots, size); got != want {
+			t.Fatalf("size=%d factor=%d low=%d edit=%08b: got %t", size, factor, low, edit, got)
+		}
+	})
+}

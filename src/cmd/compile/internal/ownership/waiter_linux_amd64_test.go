@@ -251,6 +251,7 @@ func main(){
 
 func TestChannelWaiterCount(t *testing.T) {
 	for _, test := range []struct{ name, launch string }{
+		{"tree", `for i:=range n{wg.Go(func(){wg.Go(func(){out<-i+1})})}`},
 		{"go", `for i:=range n{wg.Go(func(){out<-i+1})}`},
 		{"add", `wg.Add(n);for i:=range n{go func(){defer wg.Done();out<-i+1}()}`},
 		{"individual", `for i:=range n{wg.Add(1);go func(){defer wg.Done();out<-i+1}()}`},

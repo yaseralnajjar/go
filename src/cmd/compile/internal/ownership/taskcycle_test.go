@@ -11,6 +11,8 @@ import (
 
 func TestWaitGroupCycle(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
+		{"narrow roots", `n:=uint8(count.Load())+65;for range 3{for range n{wg.Go(func(){for range 4{wg.Go(add)}})};wg.Wait()};if count.Load()==3*65*4*42{println("pass")}`},
+		{"named roots", `type tasks int8;n:=tasks(count.Load())+7;for r:=range 4{for i:=range n{wg.Go(func(){wg.Go(func(){count.Add(int64(i)+int64(r))})})};wg.Wait()};if count.Load()==126{println("pass")}`},
 		{"tree single", `for r:=range 7{wg.Go(func(){wg.Go(func(){count.Add(int64(r))});wg.Go(add)});wg.Wait();if count.Load()!=int64((r+1)*42+r*(r+1)/2){return}};println("pass")`},
 		{"tree range", `for r:=range 3{for i:=range 33{wg.Go(func(){for j:=range 3{wg.Go(func(){count.Add(int64(1000*r+100*i+j))})}})};wg.Wait();if count.Load()!=int64(99*(r+1)*(500*r+1601)){return}};println("pass")`},
 		{"tree deep", `for r:=range 4{for i:=range 2{wg.Go(func(){for j:=range 4{wg.Go(func(){wg.Go(func(){count.Add(int64(r+i+j))})})}})};wg.Wait()};if count.Load()==112{println("pass")}`},

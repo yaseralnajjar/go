@@ -178,7 +178,7 @@ func (p taskCycle) valid(r *ir.RangeStmt, checks *taskChecks, bounds *checker) b
 	size := checks.trees[spawn]
 	b := checks.batches[loop]
 	if size != 0 {
-		if size < 2 || b != nil || trips != nil || roots < 1 || roots > maxTasks/size || roots*size != p.count {
+		if size < 2 || b != nil || roots < 1 || roots > maxTasks/size || roots*size != p.count {
 			return false
 		}
 	} else if roots != p.count {
@@ -192,9 +192,10 @@ func (p taskCycle) valid(r *ir.RangeStmt, checks *taskChecks, bounds *checker) b
 		if size == 0 && p.count > ownershipabi.InlineWorkers || !p.validDrain(checks) {
 			return false
 		}
-		if trips != nil && p.wait.X != trips || trips == nil && bound(p.wait.X, -1) != p.count {
-			return false
+		if trips != nil {
+			return validCompletionTrips(p.wait.X, trips, size)
 		}
+		return bound(p.wait.X, -1) == p.count
 	}
 	return true
 }

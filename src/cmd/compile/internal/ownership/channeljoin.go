@@ -269,12 +269,14 @@ func (p *joinPhase) complete(tasks *taskChecks, done *ir.Name) bool {
 		return false
 	}
 	if p.repeat != nil {
-		if p.end.waiter != nil {
-			// The receive loop must use the original count, not the capacity
-			// bound or a different scalar passed to the same worker.
-			return p.wait.X == launchParam(p.end.waiter, p.repeat)
+		if len(p.sites) != 1 {
+			return false
 		}
-		return p.wait.X == p.repeat
+		roots := p.repeat
+		if p.end.waiter != nil {
+			roots = launchParam(p.end.waiter, roots)
+		}
+		return validCompletionTrips(p.wait.X, roots, tasks.trees[p.sites[0]])
 	}
 	return bound(p.wait.X, -1) == p.count
 }

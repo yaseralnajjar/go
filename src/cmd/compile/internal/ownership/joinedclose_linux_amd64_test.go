@@ -46,23 +46,33 @@ func main(){
 }
 
 func TestTreeQueueLifetime(t *testing.T) {
-	for _, tc := range []struct{ name, drain string }{
-		{"unread", ""},
-		{"received", `var mask uint64
+	const receive = `var mask uint64
   for b:=range out{
    if len(b)!=1{return}
    mask|=uint64(1)<<b[0]
   }
-  if mask!=^uint64(0){return}`},
+  if mask!=^uint64(0)>>uint(64-8*roots){return}`
+	for _, tc := range []struct {
+		name, count, drain string
+		want               int
+	}{
+		{"unread", "const roots = 8", "", 64},
+		{"received", "const roots = 8", receive, 64},
+		{"variable unread", "roots:=size()", "", 40},
+		{"variable received", "roots:=size()", receive, 40},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := setup(t)
 			write(t, dir, "main.go", `package main
 import "sync"
+//go:noinline
+func size() int { return 5 }
 func main(){
  var wg sync.WaitGroup
  out:=make(chan []byte,64)
- for i:=range 8 {
+ `+tc.count+`
+ if roots<0||roots>8{return}
+ for i:=range roots {
   wg.Go(func(){
    for j:=range 8{
     wg.Go(func(){
@@ -78,7 +88,7 @@ func main(){
  `+tc.drain+`
  println("ok")
 }`)
-			checkProjection(t, dir, 4101, 64)
+			checkProjection(t, dir, 4101, tc.want)
 		})
 	}
 }

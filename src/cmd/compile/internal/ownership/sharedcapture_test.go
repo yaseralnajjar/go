@@ -55,6 +55,21 @@ func TestSharedCaptures(t *testing.T) {
 	wg.Go(func(){mu.Lock();x/=2;mu.Unlock()})
 	wg.Wait()
 	println(x)`, "21\n"},
+		{"dynamic repeated tree", `
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	var count atomic.Int64
+	roots:=int(count.Load())+2
+	if roots<0||roots>8{return}
+	x:=2
+	for r:=range 5{
+		for i:=range roots{
+			wg.Go(func(){for j:=range 3{wg.Go(func(){mu.Lock();x+=i+j+r;mu.Unlock()})}})
+		}
+		wg.Wait()
+		if x!=2+(r+1)*(9+3*r){return}
+	}
+	println(x)`, "107\n"},
 		{"dynamic repeated workers", `
 	var mu sync.Mutex
 	var wg sync.WaitGroup
