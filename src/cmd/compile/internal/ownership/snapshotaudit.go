@@ -9,6 +9,7 @@ import (
 	"slices"
 
 	"cmd/compile/internal/ir"
+	"cmd/compile/internal/types"
 )
 
 // origins resolves each header to the acquisition that keeps its bytes
@@ -74,6 +75,7 @@ func (defs snapshotDefs) origins() (map[*ir.Name]*ir.Name, string) {
 func verifySnapshots(fn *ir.Func, defs snapshotDefs, early map[ir.Node]*ir.Name, returns bool) string {
 	g := newForwardGraph()
 	f := g.forward
+	f.rangeInputs = make(map[*flowPoint]*flowPoint)
 	// Views share storage for reads. A transfer still requires a chain
 	// of full header copies, checked by stringOwner at the store.
 	roots, problem := defs.origins()
@@ -94,7 +96,7 @@ func verifySnapshots(fn *ir.Func, defs snapshotDefs, early map[ir.Node]*ir.Name,
 		return "unknown control flow"
 	}
 	if !g.boundViews(entry, roots, lists) {
-		return "snapshot view may be read before initialization"
+		return "snapshot view may be uninitialized or cross a change of owner"
 	}
 	// No reference to the checker's declaration order is needed. Recover
 	// it from the order in which the generated program acquires storage.
@@ -114,7 +116,10 @@ func verifySnapshots(fn *ir.Func, defs snapshotDefs, early map[ir.Node]*ir.Name,
 			}
 		}
 		if overwritesHeader(f.stmt[p], roots, s.result) {
-			return "overwritten snapshot or result"
+			as, ok := f.stmt[p].(*ir.AssignListStmt)
+			if !ok || !s.snapshotRotation(as, order, roots) {
+				return "overwritten snapshot or result"
+			}
 		}
 		switch n := f.stmt[p].(type) {
 		case *ir.AssignStmt:
@@ -173,4 +178,35 @@ func releasedString(n ir.Node) *ir.Name {
 		return nil
 	}
 	return x
+}
+
+// Reconstruct the two sets from the final IR. Each tracked operand
+// must be a live owner and must receive another owner. The drop order
+// belongs to the slots, so a bijection requires no change to the set
+// of live obligations. A saved result is already spoken for.
+func (s dropState) snapshotRotation(as *ir.AssignListStmt, order dropOrder, roots map[*ir.Name]*ir.Name) bool {
+	if s.moved != nil || s.result != nil || as.Op() != ir.OAS2 || as.Def || len(as.Init()) != 0 || len(as.Lhs) < 2 || len(as.Lhs) != len(as.Rhs) {
+		return false
+	}
+	var dst, src ir.NameSet
+	for i, lhs := range as.Lhs {
+		x, xok := lhs.(*ir.Name)
+		y, yok := as.Rhs[i].(*ir.Name)
+		if !xok || !yok || x.Class != ir.PAUTO || x.IsClosureVar() || x.Addrtaken() || dst.Has(x) || src.Has(y) ||
+			x.Type() == nil || !x.Type().IsString() || !types.IdenticalStrict(x.Type(), y.Type()) {
+			return false
+		}
+		// Every source is checked as a destination by set equality.
+		if (roots[x] == nil) != (roots[y] == nil) || roots[x] != nil && (roots[x] != x || !s.contains(order, x)) {
+			return false
+		}
+		dst.Add(x)
+		src.Add(y)
+	}
+	for x := range dst {
+		if !src.Has(x) {
+			return false
+		}
+	}
+	return true
 }

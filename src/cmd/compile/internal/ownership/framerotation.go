@@ -16,20 +16,27 @@ import (
 // Keep the assignment intact through escape analysis so the frame audit
 // can check it independently.
 func pointerRotation(as *ir.AssignListStmt) bool {
+	return ownerRotation(as, func(dst, src *ir.Name) bool { return pointer(dst.Type()) })
+}
+
+// All transfers are simultaneous. In particular, remove a source from
+// the destination set as soon as it is consumed, even on a self edge.
+func ownerRotation(as *ir.AssignListStmt, eligible func(dst, src *ir.Name) bool) bool {
 	if as.Op() != ir.OAS2 || as.Def || len(as.Init()) != 0 || len(as.Lhs) < 2 || len(as.Lhs) != len(as.Rhs) {
 		return false
 	}
 	var names ir.NameSet
 	for _, v := range as.Lhs {
 		p, ok := v.(*ir.Name)
-		if !ok || p.Class != ir.PAUTO || p.Type() == nil || !pointer(p.Type()) || names.Has(p) {
+		if !ok || p.Class != ir.PAUTO || p.Type() == nil || names.Has(p) {
 			return false
 		}
 		names.Add(p)
 	}
 	for i, v := range as.Rhs {
 		p, ok := v.(*ir.Name)
-		if !ok || !names.Has(p) || !types.Identical(as.Lhs[i].Type(), p.Type()) {
+		dst := as.Lhs[i].(*ir.Name)
+		if !ok || !names.Has(p) || !types.Identical(dst.Type(), p.Type()) || !eligible(dst, p) {
 			return false
 		}
 		delete(names, p)

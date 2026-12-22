@@ -189,12 +189,14 @@ func (s *recordStore) permutation(objects []recordEdge) bool {
 
 // Each source is now a slot or an implicit zero. Fresh literals can
 // commit field by field because every input is private. Otherwise, reading
-// and writing scalar slots cannot affect pointer or slice slots. Keep
-// each class of owner in one assignment so the replacement and slice
-// transfer passes see complete rotations across record boundaries.
+// and writing leaf slots cannot affect the slots of any other class.
+// Preserve each parallel assignment until its own analysis sees the
+// whole rotation, including both components of each error. A string
+// header is copyable only if the snapshot checks permit all its uses.
 func (j *recordStore) commit() {
 	pos := j.block.Pos()
-	var scalarDst, scalarSrc, ownerDst, ownerSrc, sliceDst, sliceSrc ir.Nodes
+	var scalarDst, scalarSrc, textDst, textSrc, errorDst, errorSrc ir.Nodes
+	var ownerDst, ownerSrc, sliceDst, sliceSrc ir.Nodes
 	var objects []recordEdge
 	var visit func(*localRecord, *localRecord, *types.Type, bool)
 	visit = func(dst, src *localRecord, t *types.Type, relocated bool) {
@@ -233,9 +235,15 @@ func (j *recordStore) commit() {
 			switch {
 			case j.staged:
 				j.block.List.Append(typecheck.Stmt(ir.NewAssignStmt(pos, x, y)))
+			case elem == types.ErrorType:
+				errorDst = append(errorDst, x)
+				errorSrc = append(errorSrc, y)
 			case scalar(elem):
 				scalarDst = append(scalarDst, x)
 				scalarSrc = append(scalarSrc, y)
+			case elem.IsString():
+				textDst = append(textDst, x)
+				textSrc = append(textSrc, y)
 			case pointer(elem):
 				ownerDst = append(ownerDst, x)
 				ownerSrc = append(ownerSrc, y)
@@ -243,7 +251,7 @@ func (j *recordStore) commit() {
 				sliceDst = append(sliceDst, x)
 				sliceSrc = append(sliceSrc, y)
 			default:
-				reject(j.block, "conditional record transfer requires scalar, pointer or slice fields")
+				reject(j.block, "unsupported field in conditional record transfer")
 			}
 		})
 	}
@@ -268,6 +276,8 @@ func (j *recordStore) commit() {
 		}
 	}
 	emit(scalarDst, scalarSrc)
+	emit(textDst, textSrc)
+	emit(errorDst, errorSrc)
 	emit(ownerDst, ownerSrc)
 	emit(sliceDst, sliceSrc)
 }

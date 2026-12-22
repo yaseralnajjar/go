@@ -93,3 +93,50 @@ func main(){
 		return nil
 	})
 }
+
+// The three snapshots have different sizes. A change in the branch
+// changes which slot releases which allocation, including on unwind.
+func TestSnapshotRecordDrops(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+type Row struct{Label string;ID int}
+func fail(at,step int){if at==step{panic(step)}}
+func run(x,y,z []byte,at int)(n int){
+ defer func(){if recover()!=nil{n= -1}}()
+ a:=Row{string(x),1}
+ fail(at,1)
+ b:=Row{string(y),2}
+ fail(at,2)
+ c:=Row{string(z),3}
+ for i:=range 5{
+  if i==1{continue}
+  a,b,c=b,c,a
+  fail(at,3+i)
+ }
+ if a.Label!="second"||b.Label!="third00000"||c.Label!="one"{return 0}
+ return 100*a.ID+10*b.ID+c.ID
+}
+func main(){
+ x:=[]byte("one")
+ y:=[]byte("second")
+ z:=[]byte("third00000")
+ for range 97{
+ for at:=range 8{
+ n:=run(x,y,z,at)
+ if at==0||at==4{if n!=231{return}}else if n!= -1{return}
+ }
+ }
+ println("ok")
+}`)
+	checkLedgerProfiles(t, dir, func(r io.Reader) error {
+		sizes := map[uint64]int{}
+		stats, err := readLedger(r, "ok\n", func(g generation, _ uint64) { sizes[g.size]++ })
+		if err != nil {
+			return err
+		}
+		if len(sizes) != 3 || sizes[3] != 8*97 || sizes[6] != 7*97 || sizes[10] != 6*97 || stats.acquired != stats.released || stats.peakObjects > 3 {
+			return fmt.Errorf("unexpected releases %v, %+v", sizes, stats)
+		}
+		return nil
+	})
+}

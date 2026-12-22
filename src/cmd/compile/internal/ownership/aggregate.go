@@ -728,10 +728,10 @@ func (sel recordSelection) lowerRecordScope(fn *ir.Func, list *ir.Nodes, roots l
 	}
 }
 
-// A split string field is an ordinary string slot. Each assignment
-// remains visible to the string analysis, including the initial
-// store emitted here. A header with a shorter lifetime cannot
-// become a freely copyable field.
+// Give each initialized string its own declaration, like other
+// potentially owning leaves. The ordinary string analysis distinguishes
+// static headers, borrows and snapshots and follows copies through the
+// same declaration, even if the enclosing record moves.
 func (p *localRecord) initialize(fn *ir.Func, v ir.Node, body *ir.Nodes, edit func(ir.Node) ir.Node, promoted promotedSlices) {
 	if v == nil || v.Op() == ir.ONEW {
 		return
@@ -787,7 +787,7 @@ func (p *localRecord) initialize(fn *ir.Func, v ir.Node, body *ir.Nodes, edit fu
 			body.Append(edit(typecheck.Stmt(ir.NewAssignStmt(elt.Pos(), slot, elt))))
 		case pointer(elt.Type()), view(elt.Type()), copyValue(elt.Type()):
 			as := ir.NewAssignStmt(elt.Pos(), nil, elt)
-			if pointer(elt.Type()) || view(elt.Type()) {
+			if !scalar(elt.Type()) {
 				p.fields[key] = promoted.bind(fn, as, elt.Type())
 			} else {
 				as.X = typecheck.TempAt(elt.Pos(), fn, elt.Type())

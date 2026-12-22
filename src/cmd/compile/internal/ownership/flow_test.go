@@ -489,6 +489,8 @@ func FuzzViewBindings(f *testing.F) {
 	f.Add([]byte{1, 2, 4, 3}, false)
 	f.Add([]byte{1, 2, 3, 17}, true)
 	f.Add([]byte{17, 2, 3}, false)
+	f.Add([]byte{1, 2, 5, 3}, false)
+	f.Add([]byte{1, 2, 3, 21}, true)
 	f.Fuzz(func(t *testing.T, data []byte, pair bool) {
 		n := min(len(data), 32)
 		if n == 0 {
@@ -524,6 +526,8 @@ func FuzzViewBindings(f *testing.F) {
 			case 4:
 				p.def = &second
 				g.forward.stmt[p] = ir.NewAssignStmt(src.NoXPos, &second, nil)
+			case 5:
+				g.forward.stmt[p] = ir.NewAssignListStmt(src.NoXPos, ir.OAS2, ir.Nodes{&first, &second}, ir.Nodes{&second, &first})
 			}
 			if i+1 < n {
 				g.edge(p, &points[i+1])
@@ -541,7 +545,7 @@ func FuzzViewBindings(f *testing.F) {
 			}
 			visited[i][bound] = true
 			switch data[i] & 7 {
-			case 1:
+			case 1, 5:
 				bound = 0
 			case 2:
 				bound = 1

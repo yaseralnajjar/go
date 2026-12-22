@@ -59,6 +59,7 @@ type forwardFlow struct {
 	operand      func(ir.Node, *flowPoint) // observe each occurrence, including shared names
 	entries      map[ir.Node]*flowPoint    // before a selected lexical statement, outside its initializers and backedges
 	events       map[ir.Node]*flowPoint    // selected operations, including select communications
+	rangeInputs  map[*flowPoint]*flowPoint // range step to its one-time header evaluation
 	headers      map[*flowPoint]ir.Node    // loop entries before the condition or range step
 	presence     *presenceFlow             // optional, for nullable operands
 	values       *valueFlow                // optional, for facts at operand evaluation points
@@ -796,6 +797,16 @@ func (g *flowGraph) stmt(stmt ir.Node, next *flowPoint, targets flowTargets) *fl
 		// The range expression runs only once, before the first test.
 		init := new(flowPoint)
 		g.record(init, n.X)
+		// A saved range header is an implicit view. Its loan extends
+		// along edges that reach another step, including continue,
+		// but ends before an unconditional break or return.
+		if g.forward != nil && g.forward.rangeInputs != nil && len(init.uses) != 0 &&
+			(n.X.Type().IsString() || stringList(n.X.Type())) {
+			g.forward.rangeInputs[head] = init
+			for _, use := range init.uses {
+				g.access(head, use)
+			}
+		}
 		g.edge(init, head)
 		p = init
 	case *ir.SwitchStmt:
@@ -1021,7 +1032,8 @@ func directWrites(n ir.Node, visit func(*ir.Name)) {
 // boundViews checks initialization separately from the lifetime of the
 // backing storage. On every path to a read, the binding must have run
 // since the latest acquisition of each owner. An acquisition in a loop
-// reuses a name but starts a new generation.
+// reuses a name but starts a new generation. A parallel transfer
+// likewise ends the generation in every destination slot.
 //
 // Walk backwards from all reads of one view together. Stop at the exact
 // declaration, including a tuple assignment whose destinations share a
@@ -1029,31 +1041,34 @@ func directWrites(n ir.Node, visit func(*ir.Name)) {
 func (g *flowGraph) boundViews(entry *flowPoint, roots map[*ir.Name]*ir.Name, containers map[*ir.Name][]*ir.Name) bool {
 	var at writePositions
 	var work []*flowPoint
-	for x, uses := range g.uses {
-		root, backing := roots[x], containers[x]
-		if root == x || root == nil && len(backing) == 0 {
-			continue
-		}
-		if root != nil {
-			backing = []*ir.Name{root}
+	seen := make(map[*flowPoint]int)
+	id := 0
+	check := func(x *ir.Name, init *flowPoint, uses []*flowPoint, backing []*ir.Name) bool {
+		id++
+		bound := func(p *flowPoint) bool {
+			return p == init || x != nil && x.Defn != nil && g.forward.stmt[p] == x.Defn
 		}
 		work = append(work, uses...)
 		for len(work) != 0 {
 			p := work[len(work)-1]
 			work = work[:len(work)-1]
-			if p.seen == x {
+			if seen[p] == id || bound(p) {
 				continue
 			}
-			p.seen = x
-			if x.Defn != nil && g.forward.stmt[p] == x.Defn {
-				continue
-			}
+			seen[p] = id
 			if p == entry || p.def != nil && slices.Contains(backing, p.def) {
 				return false
 			}
+			if as, ok := g.forward.stmt[p].(*ir.AssignListStmt); ok {
+				for _, lhs := range as.Lhs {
+					if dst, ok := lhs.(*ir.Name); ok && slices.Contains(backing, dst) {
+						return false
+					}
+				}
+			}
 			// Many views may span the same straight-line code. Skip to
 			// the most recent write to the view or one of its owners.
-			if len(p.pred) == 1 && g.forward.stmt[p.pred[0]] != x.Defn {
+			if len(p.pred) == 1 && !bound(p.pred[0]) {
 				if at == nil {
 					at = g.forward.writePositions(entry, func(name *ir.Name) bool {
 						_, tracked := g.uses[name]
@@ -1067,12 +1082,38 @@ func (g *flowGraph) boundViews(entry *flowPoint, roots map[*ir.Name]*ir.Name, co
 			}
 			work = append(work, p.pred...)
 		}
+		return true
+	}
+	for x, uses := range g.uses {
+		root, backing := roots[x], containers[x]
+		if root == x || root == nil && len(backing) == 0 {
+			continue
+		}
+		if root != nil {
+			backing = []*ir.Name{root}
+		}
+		if !check(x, nil, uses, backing) {
+			return false
+		}
+	}
+	for step, init := range g.forward.rangeInputs {
+		var backing []*ir.Name
+		for _, use := range init.uses {
+			if root := roots[use.root]; root != nil {
+				backing = append(backing, root)
+			} else {
+				backing = append(backing, containers[use.root]...)
+			}
+		}
+		if len(backing) != 0 && !check(nil, init, []*flowPoint{step}, backing) {
+			return false
+		}
 	}
 	return true
 }
 
-// A snapshot or string list and its views retain their original headers.
-// Once a result has been saved for transfer, its slot is also immutable.
+// Detect changes to tracked headers, including a parallel transfer.
+// Once a result has been saved for transfer, its slot is immutable.
 // Select communications share the dispatch point in the forward graph,
 // so check every possible receive destination there.
 func overwritesHeader(stmt ir.Node, roots map[*ir.Name]*ir.Name, result *ir.Name) bool {

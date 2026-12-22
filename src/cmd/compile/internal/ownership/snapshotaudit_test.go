@@ -144,6 +144,14 @@ func TestSnapshotAudit(t *testing.T) {
 		}
 		return stmt
 	}
+	rotate := func(x, y *ir.Name) ir.Node {
+		return ir.NewAssignListStmt(pos, ir.OAS2, ir.Nodes{x, y}, ir.Nodes{y, x})
+	}
+	over := func(input ir.Node, body ...ir.Node) ir.Node {
+		return ir.NewRangeStmt(pos, nil, nil, input, body, false)
+	}
+	stop := ir.NewBranchStmt(pos, ir.OBREAK, nil)
+	next := ir.NewBranchStmt(pos, ir.OCONTINUE, nil)
 	early := drop(b)
 	mismatch := drop(a)
 	drops := map[ir.Node]*ir.Name{early: b, mismatch: b}
@@ -152,6 +160,23 @@ func TestSnapshotAudit(t *testing.T) {
 		body           ir.Nodes
 		returns, valid bool
 	}{
+		{"rotate", ir.Nodes{defs[a], defs[b], rotate(a, b), drop(b), drop(a)}, false, true},
+		{"rotate after loan", ir.Nodes{defs[a], defs[b], defs[alias], readAlias, rotate(a, b), drop(b), drop(a)}, false, true},
+		{"rotate before loan", ir.Nodes{defs[a], defs[b], rotate(a, b), defs[alias], readAlias, drop(b), drop(a)}, false, true},
+		{"rotate across loan", ir.Nodes{defs[a], defs[b], defs[alias], rotate(a, b), readAlias, drop(b), drop(a)}, false, false},
+		{"rotate in branch", ir.Nodes{defs[a], defs[b], defs[alias], branch(ir.Nodes{rotate(a, b)}, nil), readAlias, drop(b), drop(a)}, false, false},
+		{"rotate in loop", ir.Nodes{defs[a], defs[b], defs[alias], loop(readAlias, rotate(a, b)), drop(b), drop(a)}, false, false},
+		{"rotate past list", ir.Nodes{defs[a], defs[b], defs[sub], pack, rotate(a, b), readList, drop(b), drop(a)}, false, false},
+		{"range exit", ir.Nodes{defs[a], defs[b], over(a, rotate(a, b), stop), drop(b), drop(a)}, false, true},
+		{"range next", ir.Nodes{defs[a], defs[b], over(a, rotate(a, b), next), drop(b), drop(a)}, false, false},
+		{"range continue before swap", ir.Nodes{defs[a], defs[b], over(a, branch(ir.Nodes{next}, nil), rotate(a, b), stop), drop(b), drop(a)}, false, true},
+		{"range nested", ir.Nodes{defs[a], defs[b], over(a, loop(rotate(a, b), stop)), drop(b), drop(a)}, false, false},
+		{"range list", ir.Nodes{defs[a], defs[b], defs[sub], pack, over(list, rotate(a, b)), drop(b), drop(a)}, false, false},
+		{"range alias", ir.Nodes{defs[a], defs[b], defs[sub], over(sub, rotate(a, b)), drop(b), drop(a)}, false, false},
+		{"range independent", ir.Nodes{defs[a], defs[b], defs[c], over(c, rotate(a, b)), drop(c), drop(b), drop(a)}, false, true},
+		{"rotate a view", ir.Nodes{defs[a], defs[b], defs[sub], rotate(a, sub), drop(b), drop(a)}, false, false},
+		{"rotate after drop", ir.Nodes{defs[a], defs[b], drop(b), rotate(a, b), drop(a)}, false, false},
+		{"rotate after transfer", ir.Nodes{defs[a], defs[b], defs[alias], save, rotate(a, b), drop(a), ret}, true, false},
 		{"static list after release", ir.Nodes{static.Defn, defs[a], drop(a), readStatic}, false, true},
 		{"released list element", ir.Nodes{defs[a], defs[b], defs[sub], pack, drop(b), readList, drop(a)}, false, false},
 		{"missing binding", ir.Nodes{defs[b], readAlias, drop(b)}, false, false},
@@ -376,6 +401,70 @@ func FuzzSnapshotOrigins(f *testing.F) {
 		}
 		if problem != "" {
 			t.Fatalf("rejected valid chains %v: %s", data, problem)
+		}
+	})
+}
+
+// Model a simultaneous store on numbered allocations. All live slots
+// must still own distinct storage after applying the original inputs.
+func FuzzSnapshotRotation(f *testing.F) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	str := types.Types[types.TSTRING]
+	pkg := types.NewPkg("rotate.snapshot", "rotation")
+	var names [8]*ir.Name
+	for i := range names {
+		x := ir.NewNameAt(pos, pkg.LookupNum("s", i), str)
+		x.Class = ir.PAUTO
+		names[i] = x
+	}
+	f.Add([]byte{1, 16}, byte(3), byte(0))
+	f.Add([]byte{1, 18, 32}, byte(7), byte(0))
+	f.Add([]byte{1, 17}, byte(3), byte(0))
+	f.Add([]byte{1, 16}, byte(1), byte(0))
+	f.Add([]byte{1, 16, 35, 50}, byte(3), byte(12))
+	f.Add([]byte{2, 16, 35, 49}, byte(3), byte(12))
+	f.Fuzz(func(t *testing.T, ops []byte, live, static byte) {
+		if len(ops) < 2 || len(ops) > len(names) {
+			return
+		}
+		roots := make(map[*ir.Name]*ir.Name)
+		var state dropState
+		order := make(dropOrder)
+		var slots [8]int
+		for i, x := range names {
+			slots[i] = i
+			if static&(1<<i) != 0 {
+				continue
+			}
+			roots[x] = x
+			if live&(1<<i) != 0 {
+				state.push(order, x)
+			}
+		}
+		var lhs, rhs ir.Nodes
+		var written [8]bool
+		want := true
+		for _, op := range ops {
+			i, j := (op>>4)&7, op&7
+			lhs.Append(names[i])
+			rhs.Append(names[j])
+			if written[i] || (live|static)&(1<<i) == 0 {
+				want = false
+			}
+			slots[i] = int(j)
+			written[i] = true
+		}
+		var seen [8]bool
+		for i, id := range slots {
+			if seen[id] || (static>>id)&1 != (static>>i)&1 {
+				want = false
+			}
+			seen[id] = true
+		}
+		as := ir.NewAssignListStmt(pos, ir.OAS2, lhs, rhs)
+		if got := state.snapshotRotation(as, order, roots); got != want {
+			t.Fatalf("live=%08b ops=%x valid=%t, want %t", live, ops, got, want)
 		}
 	})
 }

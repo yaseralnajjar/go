@@ -114,6 +114,23 @@ func (c *checker) localStrings() snapshotDefs {
 	var visit func(ir.Node, ir.Node, ir.Node) bool
 	visit = func(n, parent, grand ir.Node) bool {
 		switch x := n.(type) {
+		case *ir.AssignListStmt:
+			// An exchange of complete, unaliased headers moves each drop
+			// obligation to another live slot. No header leaves the set.
+			// The flow audit below checks for outstanding views.
+			// A record can also have static headers. They may exchange
+			// places only with one another, never with an owner.
+			if ownerRotation(x, func(dst, src *ir.Name) bool {
+				if !dst.Type().IsString() || dst.Addrtaken() || dst.IsClosureVar() {
+					return false
+				}
+				if source[dst] == nil {
+					return source[src] == nil
+				}
+				return source[dst] == dst && defs[dst] != nil && !borrowed[dst] && source[src] != nil
+			}) {
+				return false
+			}
 		case *ir.Name:
 			if root := source[x]; root != nil && (borrowed[root] && parent.Op() == ir.ORETURN || !c.snapshotUse(defs, x, parent, grand)) {
 				c.effects.stringUse(root, nil)
@@ -499,7 +516,7 @@ func (c *checker) bindString(p *ir.Name, n *ir.AssignStmt) {
 		}
 		// A rune can take one to four UTF-8 bytes. Only a byte
 		// snapshot preserves the input length exactly.
-		if src.Op() == ir.OBYTES2STR {
+		if src.Op() == ir.OBYTES2STR && c.stableString(p) {
 			size := c.extents[b].length
 			c.setExtent(p, extent{size, size})
 		}
