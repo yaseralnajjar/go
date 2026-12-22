@@ -150,3 +150,60 @@ func FuzzLocalCursorLength(f *testing.F) {
 		}
 	})
 }
+
+// Each update has two offsets. Moving an element from one side to
+// the other preserves length but changes the loan's location.
+func TestParameterCursorAudit(t *testing.T) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	pkg := types.NewPkg("cursor.parameter", "cursor")
+	buf := types.NewSlice(types.Types[types.TUINT8])
+	for _, change := range []string{"front", "back", "same length", "wrong header", "lost bounds", "removed", "extra"} {
+		t.Run(change, func(t *testing.T) {
+			arg := types.NewField(pos, pkg.Lookup("s"), buf)
+			fn := ir.NewFunc(pos, pos, pkg.Lookup("trim"), types.NewSignature(nil, []*types.Field{arg}, []*types.Field{types.NewField(pos, nil, buf)}))
+			s := ir.NewNameAt(pos, arg.Sym, buf)
+			s.Class, s.Curfn, arg.Nname = ir.PPARAM, fn, s
+			length := ir.NewUnaryExpr(pos, ir.OLEN, s)
+			length.SetType(types.Types[types.TINT])
+			end := ir.NewBinaryExpr(pos, ir.OSUB, length, ir.NewInt(pos, 2))
+			end.SetType(length.Type())
+			v := ir.NewSliceExpr(pos, ir.OSLICE, s, ir.NewInt(pos, 1), end, nil)
+			v.SetType(buf)
+			v.SetBounded(true)
+			as := ir.NewAssignStmt(pos, s, v)
+			ret := ir.NewReturnStmt(pos, ir.Nodes{s})
+			fn.Body = ir.Nodes{as, ret}
+			data := ir.NewPackage(true)
+			c := checker{fn: fn, advances: map[*ir.AssignStmt]int64{as: 3}}
+			c.recordCursors(data)
+			cursors := data.OwnershipCursors[fn]
+			if len(cursors) != 1 || !verifyCursors(fn, cursors) || !validDynamicView(fn, ir.OwnershipView{Dynamic: true}) {
+				t.Fatal("lost verified parameter cursor")
+			}
+			if validDynamicView(fn, ir.OwnershipView{Dynamic: true, BoundedTrim: true}) {
+				t.Fatal("accepted a stale length promise")
+			}
+			switch change {
+			case "front":
+				v.Low = ir.NewInt(pos, 2)
+			case "back":
+				end.Y = ir.NewInt(pos, 3)
+			case "same length":
+				v.Low = ir.NewInt(pos, 2)
+				end.Y = ir.NewInt(pos, 1)
+			case "wrong header":
+				length.X = ir.NewNameAt(pos, pkg.Lookup("t"), buf)
+			case "lost bounds":
+				v.SetBounded(false)
+			case "removed":
+				fn.Body = ir.Nodes{ret}
+			case "extra":
+				fn.Body = ir.Nodes{as, ir.Copy(as), ret}
+			}
+			if verifyCursors(fn, cursors) {
+				t.Fatal("accepted changed parameter cursor")
+			}
+		})
+	}
+}

@@ -172,7 +172,7 @@ func stringViewSource(fn *ir.Func) int {
 		}
 	}
 	if sliced {
-		if i := origins.parameter(fn); stringViewSignature(sig, i) {
+		if i, x := origins.parameter(fn); x != nil && !ir.Reassigned(x) && stringViewSignature(sig, i) {
 			return i
 		}
 	}

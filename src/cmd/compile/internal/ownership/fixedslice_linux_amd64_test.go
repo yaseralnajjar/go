@@ -729,3 +729,33 @@ func main(){
 			"1 2 -1 3 -3 -2 write", 1<<18, 131073, 1<<18)
 	}
 }
+
+// Returning a cursor extends the loan, without moving the mapping's
+// release address to the first visible byte. Both exits release it.
+func TestCursorViewRelease(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "scan/scan.go", cursorLibrary+`
+//go:noinline
+func Buffer() []byte {return make([]byte,70000)}`)
+	write(t, dir, "main.go", `package main
+import "example.org/check/scan"
+func run(stop bool) byte {
+ p:=scan.Buffer()
+ if len(p)<6{return 0}
+ p[0]=' '
+ p[1]=41
+ p[5]=' '
+ field:=scan.Trim(p[:6])
+ if len(field)!=4{return 0}
+ if stop{return field[0]}
+ field[0]++
+ return p[1]
+}
+func main(){if run(true)==41 && run(false)==42{println("pass")}}`)
+	for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("build %v: %v %s", flags, err, out)
+		}
+		checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), "1 -1 2 -2 write", 70000, 70000)
+	}
+}

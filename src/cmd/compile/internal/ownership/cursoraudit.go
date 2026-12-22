@@ -16,30 +16,29 @@ func (c *checker) recordCursors(pkg *ir.Package) {
 	var cursors map[*ir.Name]ir.OwnershipCursor
 	for as := range c.advances {
 		x := as.X.(*ir.Name)
-		if x.Class != ir.PAUTO {
+		if x.Class == ir.PPARAM && !view(x.Type()) {
 			continue
 		}
 		if cursors == nil {
 			cursors = make(map[*ir.Name]ir.OwnershipCursor)
 		}
 		cursor := cursors[x]
-		if cursor.Def == nil {
-			def := x.Defn.(*ir.AssignStmt)
-			cursor = ir.OwnershipCursor{
-				Def:     def,
-				Source:  cursorSource(x),
-				Initial: def.Y,
-				Length:  cursorLength(def.Y),
-				Steps:   make(map[*ir.AssignStmt]*ir.SliceExpr),
-			}
-			if _, ok := def.Y.(*ir.SliceExpr); ok {
-				cursor.Initial = ir.Copy(def.Y)
+		if cursor.Steps == nil {
+			cursor.Steps = make(map[*ir.AssignStmt]*ir.SliceExpr)
+			cursor.Source = x
+			if x.Class == ir.PAUTO {
+				def := x.Defn.(*ir.AssignStmt)
+				cursor.Def = def
+				cursor.Source = cursorSource(x)
+				cursor.Initial = def.Y
+				cursor.Length = cursorLength(def.Y)
+				if _, ok := def.Y.(*ir.SliceExpr); ok {
+					cursor.Initial = ir.Copy(def.Y)
+				}
 			}
 			cursors[x] = cursor
 		}
-		step := ir.Copy(as.Y).(*ir.SliceExpr)
-		step.Low = ir.DeepCopy(src.NoXPos, step.Low)
-		cursor.Steps[as] = step
+		cursor.Steps[as] = ir.DeepCopy(src.NoXPos, as.Y).(*ir.SliceExpr)
 	}
 	if cursors != nil {
 		if pkg.OwnershipCursors == nil {
@@ -58,7 +57,10 @@ func sameProjection(v ir.Node, old *ir.SliceExpr) bool {
 }
 
 func validCursorOrigin(x *ir.Name, c ir.OwnershipCursor) bool {
-	if c.Def == nil || x.Defn != c.Def || c.Source == nil || cursorSource(x) != c.Source || cursorLength(c.Def.Y) != c.Length {
+	if x.Class == ir.PPARAM {
+		return c.Source == x && c.Def == nil && view(x.Type())
+	}
+	if x.Class != ir.PAUTO || c.Def == nil || x.Defn != c.Def || c.Source == nil || cursorSource(x) != c.Source || cursorLength(c.Def.Y) != c.Length {
 		return false
 	}
 	if old, ok := c.Initial.(*ir.SliceExpr); ok {
@@ -69,9 +71,19 @@ func validCursorOrigin(x *ir.Name, c ir.OwnershipCursor) bool {
 
 func validCursorStep(x *ir.Name, as *ir.AssignStmt, old *ir.SliceExpr) bool {
 	v, ok := as.Y.(*ir.SliceExpr)
-	return ok && old != nil && !as.Def && as.X == x && len(as.Init()) == 0 && v.Bounded() &&
-		v.Op() == old.Op() && v.High == old.High && v.Max == old.Max && suffixWindow(v, x) &&
-		ir.SameSafeExpr(v.Low, old.Low)
+	if !ok || old == nil || as.Def || as.X != x || len(as.Init()) != 0 || !v.Bounded() || v.Op() != old.Op() || old.X != x {
+		return false
+	}
+	if clampCapacity(as, x) {
+		return clipsToLength(old, x)
+	}
+	if suffixWindow(v, x) && suffixWindow(old, x) {
+		return (v.High == nil) == (old.High == nil) && ir.SameSafeExpr(v.Low, old.Low)
+	}
+	// Preserve the individual offsets. Equal total losses can point
+	// at different elements of the same allocation.
+	return trimStep(v, x) > 0 && trimStep(old, x) > 0 &&
+		bound(v.Low, 0) == bound(old.Low, 0) && endOffset(v.High, x) == endOffset(old.High, x)
 }
 
 // Check writes, including range variables, tuple assignments and
@@ -79,17 +91,20 @@ func validCursorStep(x *ir.Name, as *ir.AssignStmt, old *ir.SliceExpr) bool {
 func verifyCursors(fn *ir.Func, cursors map[*ir.Name]ir.OwnershipCursor) bool {
 	want := 0
 	for x, c := range cursors {
-		if x.Curfn != fn || x.Class != ir.PAUTO || x.IsClosureVar() || x.Addrtaken() || x.Esc() == ir.EscHeap ||
+		if x.Curfn != fn || x.IsClosureVar() || x.Addrtaken() || x.Esc() == ir.EscHeap ||
 			!validCursorOrigin(x, c) || len(c.Steps) == 0 {
 			return false
 		}
-		want += 1 + len(c.Steps)
+		want += len(c.Steps)
+		if c.Def != nil {
+			want++
+		}
 	}
 	seen := make(map[*ir.AssignStmt]bool, want)
 	bad := ir.Any(fn, func(n ir.Node) bool {
 		if cl, ok := n.(*ir.ClosureExpr); ok {
 			for _, v := range cl.Func.ClosureVars {
-				if cursors[v.Canonical()].Def != nil {
+				if _, ok := cursors[v.Canonical()]; ok {
 					return true
 				}
 			}

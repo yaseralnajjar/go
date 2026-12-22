@@ -23,6 +23,7 @@ func recordViews(pkg *ir.Package, funcs []*ir.Func) {
 			if fn.Sym().Linkname != "" {
 				continue
 			}
+			ir.WithFunc(fn, func() { bindViewWindows(fn) })
 			// Instantiated bodies run the full checker in this package.
 			// A shared body never relies on a particular caller's bounds.
 			shape := shapeFunction(fn.Type()) && !fn.Wrapper() && fn.OClosure == nil && fn.Pragma&^ir.Noinline == 0
@@ -45,6 +46,59 @@ func recordViews(pkg *ir.Package, funcs []*ir.Func) {
 				recordDynamicView(pkg, fn)
 			}
 		}
+	})
+}
+
+// Name a temporary window passed to a function that lends its result.
+// This gives the lifetime and post-escape checks the same chain of
+// definitions as an explicit local. Only declarations and a verified
+// dictionary can precede the slice, so evaluation stays in source order.
+func bindViewWindows(fn *ir.Func) {
+	rewriteStatements(fn, func(stmt ir.Node) ir.Nodes {
+		var call *ir.CallExpr
+		var tuple *ir.AssignListStmt
+		switch as := stmt.(type) {
+		case *ir.AssignStmt:
+			dst, ok := as.X.(*ir.Name)
+			if !ok || !as.Def || dst.Curfn != fn || dst.Defn != as || !recordDecl(as, dst) {
+				return nil
+			}
+			call, _ = as.Y.(*ir.CallExpr)
+		case *ir.AssignListStmt:
+			if !as.Def || len(as.Rhs) < 2 {
+				return nil
+			}
+			inner := resultCallInit(as.Rhs[0])
+			if inner == nil || len(inner.Rhs) != 1 {
+				return nil
+			}
+			tuple = as
+			call, _ = inner.Rhs[0].(*ir.CallExpr)
+		}
+		if call == nil || call.GoDefer || call.IsDDD || call.Op() != ir.OCALLFUNC || len(call.Fun.Init()) != 0 {
+			return nil
+		}
+		window, ok := viewInput(call, viewResult).(*ir.SliceExpr)
+		if !ok || len(window.Init()) != 0 || window.Op() != ir.OSLICE && window.Op() != ir.OSLICE3 {
+			return nil
+		}
+		src, ok := window.X.(*ir.Name)
+		if !ok || src.Curfn != fn || !view(src.Type()) {
+			return nil
+		}
+		target := directTarget(call)
+		i := firstDataParam(target)
+		if call.Fun != target.Nname || call.Args[i] != window || i != 0 && !(&checker{fn: fn}).dictionaryArg(call, target, call.Args[0]) {
+			return nil
+		}
+		if tuple != nil {
+			if _, ok := assignmentDecls(fn, tuple); !ok || !verifiedAssignmentTemps(fn, target.Type(), resultCallInit(tuple.Rhs[0]), tuple) {
+				return nil
+			}
+		}
+		def := ir.NewAssignStmt(window.Pos(), nil, window)
+		call.Args[i] = bindOwnerSlot(fn, def, window.Type())
+		return ir.Nodes{typecheck.Stmt(def), stmt}
 	})
 }
 
@@ -178,23 +232,34 @@ func (o *viewOrigins) add(x *ir.Name) bool {
 	return x == nil || x == o.root
 }
 
-// Only a stable incoming header can supply storage to the caller.
+// Identify the incoming storage before checking how the header changes.
 // For an all-nil result retain the conservative first-input contract.
-func (o viewOrigins) parameter(fn *ir.Func) int {
+func (o viewOrigins) parameter(fn *ir.Func) (int, *ir.Name) {
 	for i := firstDataParam(fn); i < fn.Type().NumParams(); i++ {
 		x, _ := fn.Type().Param(i).Nname.(*ir.Name)
 		if o.root != nil && o.root != x {
 			continue
 		}
-		if x != nil && x.Class == ir.PPARAM && x.Curfn == fn && !x.Addrtaken() && !ir.Reassigned(x) {
-			return i
+		if x != nil && x.Class == ir.PPARAM && x.Curfn == fn && !x.Addrtaken() {
+			return i, x
 		}
 		break
 	}
-	return -1
+	return -1, nil
 }
 
-// Infer one unchanged parameter across all non-nil results, including
+// A borrowed header can change without changing its backing storage.
+// The ordinary cursor checker proves each step on every incoming edge.
+// The post-escape audit also requires the resulting bounds certificate.
+func viewCursorStep(n ir.Node, x *ir.Name) *ir.SliceExpr {
+	as, ok := n.(*ir.AssignStmt)
+	if !ok || !view(x.Type()) || !clampCapacity(as, x) && advanceStep(as, x) == 0 {
+		return nil
+	}
+	return as.Y.(*ir.SliceExpr)
+}
+
+// Infer one source parameter across all non-nil results, including
 // forwarded tuples. A nil result contributes no origin and erases any
 // lower bound on length. No call site can choose among multiple roots.
 func recordDynamicView(pkg *ir.Package, fn *ir.Func) {
@@ -232,9 +297,20 @@ func recordDynamicView(pkg *ir.Package, fn *ir.Func) {
 	if !seen {
 		return
 	}
-	v.Source = origins.parameter(fn)
+	i, source := origins.parameter(fn)
+	v.Source = i
 	if !viewSignature(fn, v) {
 		return
+	}
+	if ir.Reassigned(source) {
+		if ir.Any(fn, func(n ir.Node) bool {
+			return writesIndex(n, source, nil) && viewCursorStep(n, source) == nil
+		}) {
+			return
+		}
+		// A loop may consume the entire input. Even a direct return
+		// of the parameter no longer promises its original length.
+		v.BoundedTrim, v.MaxTrim = false, 0
 	}
 	fact := pkg.OwnershipSummaries[fn]
 	fact.Result, fact.View = viewResult, v
@@ -501,7 +577,7 @@ func (a *fixedAudit) validViewCall(proof ir.OwnershipViewCall, fn *ir.Func, call
 
 // Re-establish the source on the final IR after escape analysis.
 // No call-site proof can rescue a projection of a different allocation
-// or a header that was replaced after entry.
+// or an unchecked change of the source header.
 func validDynamicView(fn *ir.Func, v ir.OwnershipView) bool {
 	if !v.Dynamic || !validView(v) || !viewSignature(fn, v) || !explicitViewResults(fn) || v.BoundedTrim && fn.Type().NumResults() != 1 {
 		return false
@@ -546,7 +622,11 @@ func validViewReturns(fn *ir.Func, v ir.OwnershipView) bool {
 			case *ir.ClosureExpr, *ir.GoDeferStmt:
 				return true
 			}
-			return writesIndex(n, source, nil)
+			if !writesIndex(n, source, nil) {
+				return false
+			}
+			step := viewCursorStep(n, source)
+			return v.BoundedTrim || step == nil || !step.Bounded()
 		}) {
 			return false
 		}

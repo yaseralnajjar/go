@@ -88,8 +88,11 @@ func advanceStep(as *ir.AssignStmt, x *ir.Name) int64 {
 		return 0
 	}
 	s, ok := as.Y.(*ir.SliceExpr)
-	if !ok || !suffixWindow(s, x) {
+	if !ok {
 		return 0
+	}
+	if !suffixWindow(s, x) {
+		return trimStep(s, x)
 	}
 	if s.Bounded() {
 		if n, _ := countOperand(s); n != nil {
@@ -97,6 +100,21 @@ func advanceStep(as *ir.AssignStmt, x *ir.Name) int64 {
 		}
 	}
 	return max(0, bound(s.Low, -1))
+}
+
+// Removing a constant number of elements from either end consumes
+// the same length budget. Use the sum only for a plain slice of the
+// current header. No extension into spare capacity is permitted.
+func trimStep(s *ir.SliceExpr, x *ir.Name) int64 {
+	if x.Class != ir.PPARAM || s.Op() != ir.OSLICE || s.X != x || len(s.Init()) != 0 || s.High == nil ||
+		s.Max != nil || s.Low != nil && len(s.Low.Init()) != 0 {
+		return 0
+	}
+	front, back := bound(s.Low, 0), endOffset(s.High, x)
+	if front < 0 || back <= 0 || front > maxOwnedBytes-back {
+		return 0
+	}
+	return front + back
 }
 
 func (c *checker) advance(as *ir.AssignStmt, p *ir.Name) bool {
@@ -132,12 +150,9 @@ func (c *checker) advance(as *ir.AssignStmt, p *ir.Name) bool {
 			return false
 		}
 	}
-	if c.advances == nil {
-		c.advances = make(map[*ir.AssignStmt]int64)
-	}
-	c.advances[as] = step
+	c.recordAdvance(as, step)
 	// A constant step preserves the remaining prefix for subsequent
-	// calls. Even a clipped suffix retains this much capacity. A
+	// calls. Even a clipped window retains this much capacity. A
 	// variable step can consume the entire input.
 	var remaining int64
 	if step > 0 {
@@ -145,6 +160,15 @@ func (c *checker) advance(as *ir.AssignStmt, p *ir.Name) bool {
 	}
 	c.setExtent(p, extent{remaining, remaining})
 	return true
+}
+
+// A capacity clamp also changes the header. Record its zero length
+// loss so the audit can distinguish it from an unverified assignment.
+func (c *checker) recordAdvance(as *ir.AssignStmt, step int64) {
+	if c.advances == nil {
+		c.advances = make(map[*ir.AssignStmt]int64)
+	}
+	c.advances[as] = step
 }
 
 // Replay the length proof on the lowered graph. In particular, a post
@@ -160,14 +184,15 @@ func (c *checker) verifyAdvances() bool {
 	var windows countSites
 	for point, n := range g.forward.stmt {
 		as, ok := n.(*ir.AssignStmt)
-		if !ok || c.advances[as] == 0 {
+		step, tracked := c.advances[as]
+		if !ok || !tracked {
 			continue
 		}
 		x, ok := as.X.(*ir.Name)
-		if !ok || seen[as] || advanceStep(as, x) != c.advances[as] {
+		if !ok || seen[as] || advanceStep(as, x) != step || step == 0 && !clampCapacity(as, x) {
 			return false
 		}
-		if c.advances[as] == variableAdvance {
+		if step == variableAdvance {
 			if windows.points == nil {
 				windows.points = make(map[ir.Node]*flowPoint)
 			}
@@ -177,7 +202,7 @@ func (c *checker) verifyAdvances() bool {
 		if steps[x] == nil {
 			steps[x] = make(map[*flowPoint]int64)
 		}
-		steps[x][point] = c.advances[as]
+		steps[x][point] = step
 	}
 	if len(seen) != len(c.advances) || !windows.verifyAdvances(c.fn) {
 		return false

@@ -37,6 +37,7 @@ func growingSlices(fn *ir.Func) map[*ir.Name]*ir.Name {
 func (c *checker) sliceAssign(n *ir.AssignStmt, allowOwner bool) ir.Node {
 	p, ok := n.X.(*ir.Name)
 	if ok && p.Curfn == c.fn && c.live[p] == -1 && clampCapacity(n, p) {
+		c.recordAdvance(n, 0)
 		n.Y.(*ir.SliceExpr).SetBounded(true)
 		length := c.extents[p].length
 		c.setExtent(p, extent{length, length})

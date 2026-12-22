@@ -193,8 +193,8 @@ type OwnershipLocalBorrow struct {
 	Slots  map[*AssignStmt]OwnershipSlotBorrow
 }
 
-// OwnershipCursor records the source and checked changes to a local
-// borrowed slice header. Its backing allocation is owned elsewhere.
+// OwnershipCursor records the source and checked changes to a borrowed
+// header. A parameter is its own source and has no local definition.
 type OwnershipCursor struct {
 	Def     *AssignStmt
 	Source  *Name
