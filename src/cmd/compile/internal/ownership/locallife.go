@@ -14,12 +14,20 @@ import (
 // loan inference has proved its origin. An actual move, replacement or
 // publication keeps the transfer's own cleanup protocol.
 type localLifetimes struct {
-	defs  map[*ir.Name]*ir.AssignStmt
-	roots map[*ir.Name]*ir.Name
-	drops map[ir.Node]*ir.Name
+	defs     map[*ir.Name]*ir.AssignStmt
+	roots    map[*ir.Name]*ir.Name
+	drops    map[ir.Node]*ir.Name
+	branches map[ir.Node]*ir.IfStmt // original join for each candidate release
 	// Source clear calls leave a reusable table. Only compiler-generated
 	// clears discharge the allocation, including on exceptional exits.
 	tables map[ir.Node]*ir.Name
+}
+
+// A local factory returns storage with no caller-visible alias. A relay
+// or a field projection instead returns part of an existing obligation.
+func (c *checker) localFactory(as *ir.AssignStmt) bool {
+	call, ok := as.Y.(*ir.CallExpr)
+	return ok && freshPointerCall(call, true) && !c.signals.owner(directTarget(call)) && relaySource(call) == nil && fieldGetter(call) == nil
 }
 
 func (c *checker) planLocalLifetimes() localLifetimes {
@@ -34,8 +42,7 @@ func (c *checker) planLocalLifetimes() localLifetimes {
 		}
 		switch t := x.Type(); {
 		case pointer(t):
-			call, ok := as.Y.(*ir.CallExpr)
-			if !ok || !freshPointerCall(call, true) || c.signals.owner(directTarget(call)) || relaySource(call) != nil || fieldGetter(call) != nil {
+			if !c.localFactory(as) {
 				continue
 			}
 		case localMapType(t):
@@ -164,9 +171,12 @@ func (life localLifetimes) verify(body ir.Nodes) string {
 				scopes[x] = scope
 			}
 		}
-		if x := life.drops[n]; x != nil && scopes[x] == scope {
-			delete(scopes, x)
-			matched++
+		if x := life.drops[n]; x != nil {
+			// An edge release may enter an if arm. It cannot enter
+			// a loop, initializer, or unrelated lexical scope.
+			if decl := scopes[x]; decl != nil && (decl == scope || scope.arm != nil && life.branches[n] == scope.arm && scope.parent == decl) {
+				matched++
+			}
 		}
 	})
 	if matched != len(life.drops) {

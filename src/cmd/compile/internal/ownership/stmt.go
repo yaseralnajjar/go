@@ -357,6 +357,12 @@ func (c *checker) scope(list ir.Nodes) ir.Nodes {
 						c.localLife.drops = make(map[ir.Node]*ir.Name)
 					}
 					c.localLife.drops[expanded[first]] = p
+					if branch, ok := n.(*ir.IfStmt); ok {
+						if c.localLife.branches == nil {
+							c.localLife.branches = make(map[ir.Node]*ir.IfStmt)
+						}
+						c.localLife.branches[expanded[first]] = branch
+					}
 				}
 			}
 			startList = i + 1

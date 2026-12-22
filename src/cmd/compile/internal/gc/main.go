@@ -234,12 +234,13 @@ func Main(archInit func(*ssagen.ArchInfo)) {
 	}
 
 	var optimizeOwnership bool
+	var drops ownership.DropPlan
 	if base.Flag.Ownership {
 		optimizeOwnership = base.Flag.N == 0 && base.Flag.LowerL != 0
 		// The general inliner reloads bodies from unified IR, before
 		// ownership drops. Only substitute independently checked copies.
 		base.Timer.Start("fe", "ownership-check")
-		ownership.Check(typecheck.Target, noder.ReadOwnershipTemplate)
+		drops = ownership.Check(typecheck.Target, noder.ReadOwnershipTemplate)
 		base.Timer.Stop()
 		base.ExitIfErrors()
 		if optimizeOwnership {
@@ -321,6 +322,8 @@ func Main(archInit func(*ssagen.ArchInfo)) {
 		ownership.CheckFixedSlices(typecheck.Target, optimizeOwnership)
 		base.Timer.Stop()
 		ownership.CheckLocalBorrows(typecheck.Target)
+		base.ExitIfErrors()
+		drops.Place()
 		base.ExitIfErrors()
 		if optimizeOwnership {
 			ownership.InlinePredicates(typecheck.Target)

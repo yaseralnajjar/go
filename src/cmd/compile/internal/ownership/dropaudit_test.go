@@ -189,3 +189,43 @@ func TestMapLifetimeAudit(t *testing.T) {
 		}
 	}
 }
+
+// Rebuild the branch directly so the audit must catch a misplaced
+// release without relying on the placement pass to describe its edits.
+func TestBranchLifetimeAudit(t *testing.T) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	pkg := types.NewPkg("test.branchlife", "branchlife")
+	ptr := types.NewPtr(types.Types[types.TINT64])
+	x := ir.NewNameAt(pos, pkg.Lookup("x"), ptr)
+	x.Class = ir.PAUTO
+	alias := ir.NewNameAt(pos, pkg.Lookup("view"), ptr)
+	def := ir.NewAssignStmt(pos, x, ir.NewNameAt(pos, pkg.Lookup("input"), ptr))
+	cond := ir.NewNameAt(pos, pkg.Lookup("cond"), types.Types[types.TBOOL])
+	read := ir.NewAssignStmt(pos, ir.BlankNode, alias)
+	free := func() ir.Node { return auditRuntimeCall("ownershipFree", x, ir.NewUintptr(pos, 8)) }
+	l, r := free(), free()
+	for _, tc := range []struct {
+		name        string
+		left, right ir.Nodes
+		valid       bool
+	}{
+		{"both", ir.Nodes{read, l}, ir.Nodes{r}, true},
+		{"missing", ir.Nodes{read, l}, nil, false},
+		{"misplaced", ir.Nodes{l, r}, ir.Nodes{read}, false},
+		{"read after", ir.Nodes{l, read}, ir.Nodes{r}, false},
+		{"repeat", ir.Nodes{ir.NewForStmt(pos, nil, cond, nil, ir.Nodes{l}, false)}, ir.Nodes{r}, false},
+		{"duplicate", ir.Nodes{read, l}, ir.Nodes{r, free()}, false},
+	} {
+		branch := ir.NewIfStmt(pos, cond, tc.left, tc.right)
+		life := localLifetimes{
+			defs:     map[*ir.Name]*ir.AssignStmt{x: def},
+			roots:    map[*ir.Name]*ir.Name{x: x, alias: x},
+			drops:    map[ir.Node]*ir.Name{l: x, r: x},
+			branches: map[ir.Node]*ir.IfStmt{l: branch, r: branch},
+		}
+		if problem := life.verify(ir.Nodes{def, branch}); (problem == "") != tc.valid {
+			t.Errorf("%s: got %q, want valid=%v", tc.name, problem, tc.valid)
+		}
+	}
+}

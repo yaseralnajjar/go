@@ -150,7 +150,7 @@ func (ck *checker) inferReborrows() map[*ir.Name]loan {
 			copies = make(map[*ir.Name]*reborrow)
 		}
 		// A projection or parameter never supplies an independent
-		// owner. For an ordinary copy, prefer a move at last use.
+		// owner. Decide on ordinary copies after checking all uses.
 		projection := def.Y.Op() == ir.OADDR || place.viaRelay
 		copies[q] = &reborrow{
 			place:      place,
@@ -422,6 +422,21 @@ func (ck *checker) inferReborrows() map[*ir.Name]loan {
 	}
 
 	shared.resolve()
+
+	// If every use of a copy is a borrow, keep an immutable factory
+	// result in its original slot even at the last direct use. This
+	// gives all copies the same cleanup obligation. A consuming use
+	// has already removed the copy and its ancestors from the graph.
+	writes := indexOracle(fn)
+	for q, copy := range copies {
+		if copy.needed || copy.overlap || !copy.direct {
+			continue
+		}
+		p := copy.place.root
+		if as, ok := p.Defn.(*ir.AssignStmt); ok && ck.frame[p] == nil && ck.independentSlot(p) && ck.localFactory(as) && !writes().Reassigned(p) && !writes().Reassigned(q) {
+			copy.needed = true
+		}
+	}
 
 	// Decide each source before its copies. A child of a borrow cannot
 	// move the allocation. It inherits the source interval.

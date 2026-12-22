@@ -38,7 +38,8 @@ func statementLists(n ir.Node, visit func(*ir.Nodes)) {
 // the declaration of the borrower, even if both are in a loop.
 type lexicalScope struct {
 	parent   *lexicalScope
-	repeated bool // a loop can re-enter this block
+	arm      *ir.IfStmt // branch entering this scope, if any
+	repeated bool       // a loop can re-enter this block
 }
 
 func (s *lexicalScope) contains(inner *lexicalScope) bool {
@@ -65,7 +66,8 @@ func (s *lexicalScope) walkBindings(body ir.Nodes, receives bool, visit func(ir.
 		visit(n, s)
 		nested := func(list *ir.Nodes) {
 			if len(*list) != 0 {
-				child := lexicalScope{parent: s, repeated: s.repeated || n.Op() == ir.OFOR || n.Op() == ir.ORANGE}
+				arm, _ := n.(*ir.IfStmt)
+				child := lexicalScope{parent: s, arm: arm, repeated: s.repeated || n.Op() == ir.OFOR || n.Op() == ir.ORANGE}
 				child.walkBindings(*list, receives, visit)
 			}
 		}

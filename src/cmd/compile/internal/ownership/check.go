@@ -41,7 +41,7 @@ func view(t *types.Type) bool { return t.IsSlice() && plain(t.Elem()) }
 func pointer(t *types.Type) bool { return t.IsPtr() && plain(t.Elem()) }
 
 // Check runs before inlining so ownership rules hold at source call boundaries.
-func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
+func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (drops DropPlan) {
 	checkInputs(pkg)
 	if base.Errors() != 0 {
 		return
@@ -691,6 +691,8 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 			if len(c.localLife.drops) != 0 && base.Errors() == 0 {
 				if problem := c.localLife.verify(fn.Body); problem != "" {
 					reject(fn, "local lifetime verification failed: "+problem)
+				} else if len(c.localLife.branches) != 0 {
+					drops = append(drops, branchLifetimes{fn, c.localLife})
 				}
 			}
 			if plan != nil && base.Errors() == 0 {
@@ -806,6 +808,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 	if base.Errors() == 0 && base.Flag.N == 0 && base.Flag.LowerL != 0 {
 		contracts.expandWords(pkg)
 	}
+	return drops
 }
 
 type checker struct {
