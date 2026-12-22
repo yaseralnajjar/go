@@ -5,6 +5,7 @@
 package ownership_test
 
 import (
+	"internal/testenv"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -697,4 +698,45 @@ func main(){
  println(result[0]+result[2047],result[1023]+result[1024])
 }`)
 	checkProfiles(t, dir, "42 42\n")
+}
+
+// A copy instantiated by the exporting package propagates to its
+// public caller. A second copy instantiated by main uses a local
+// handler. Each releases its private page before recovery.
+func TestImportedShapeCleanup(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/l.go", relayLibrary)
+	write(t, dir, "bridge/b.go", `package bridge
+import "example.org/check/leaf"
+//go:noinline
+func Read[T ~int](x T)int{
+ p:=leaf.New(int(x))
+ if x<0{panic(1)}
+ return p[0]
+}
+func Call(x int)int{return Read(x)}`)
+	write(t, dir, "main.go", `package main
+import "example.org/check/bridge"
+func run(x int,direct bool)(r int){
+ defer func(){if recover()!=nil{r=42}}()
+ if direct{return bridge.Read(x)}
+ return bridge.Call(x)
+}
+func main(){
+ if run(40,true)==40 && run(-1,true)==42 && run(41,false)==41 && run(-1,false)==42{println("pass")}
+}`)
+	compareOutputs(t, dir, "pass\n")
+	const trace = "1 -1 2 -2 3 -3 4 -4 write"
+	checkUnwindTrace(t, dir, trace)
+	if out, err := build(t, dir, "-ownership", "-gcflags=example.org/check/bridge=-N -l"); err != nil {
+		t.Fatalf("mixed build: %v %s", err, out)
+	}
+	checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), trace)
+	_, must := archiveCommands(t, dir)
+	syms := must(testenv.GoToolPath(t), "tool", "nm", "app")
+	for _, pkg := range []string{"main", "example.org/check/bridge"} {
+		if !strings.Contains(syms, " T "+pkg+"..ownershipUnwind") {
+			t.Errorf("missing private failure entry for %s", pkg)
+		}
+	}
 }

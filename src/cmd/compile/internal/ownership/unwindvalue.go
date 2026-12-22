@@ -183,7 +183,7 @@ func (c *checker) guardValue(stmt ir.Node, direct bool) {
 
 func (c *checker) stagedValue(stmt ir.Node, call *ir.CallExpr, fn *ir.Func) ir.Node {
 	want, result := call.Type(), fn.Type().Result(0).Type
-	reshape := result.IsShape() && scalar(result) && localShape(fn) && types.Identical(want, result)
+	reshape := result.IsShape() && scalar(result) && recoveryShape(fn) && types.Identical(want, result)
 	if len(call.Init()) != 0 || call.GoDefer || want != result && !reshape {
 		reject(call, "panicking call needs an immediate result check")
 		return call

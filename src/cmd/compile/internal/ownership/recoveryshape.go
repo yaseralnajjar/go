@@ -7,39 +7,54 @@ package ownership
 import (
 	"slices"
 
-	"cmd/compile/internal/base"
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/types"
 )
 
-// A shape body can normally be emitted by multiple importers. Only
-// package main has no importer, so its own instantiations have one
-// producer for both the handler signature and private failure result.
-func localShape(fn *ir.Func) bool {
-	return base.Ctxt.Pkgpath == "main" && fn.Sym().Pkg == types.LocalPkg && shapeBody(fn) &&
-		fn.Type().Param(0).Nname != nil
+// Each package can emit its own copy of an instantiated function.
+// Direct calls and a materialized dictionary parameter are required
+// before giving that copy a private recovery convention.
+func recoveryShape(fn *ir.Func) bool {
+	return shapeBody(fn) && !fn.Nname.Addrtaken() && fn.Type().Param(0).Nname != nil
+}
+
+// Only the checked callers of a shape know whether it has a failure
+// result. A lifted handler also has a frame-specific signature. Neither
+// entry may coalesce with the same instantiation in another package.
+// Bind the verified names after analysis, so checking still sees each
+// original declaration and its dependencies.
+func (signals unwindPlan) bindRecoveryShapes(funcs []*ir.Func, handlers recoverySites) {
+	for i, fn := range funcs {
+		parent := fn.ClosureParent
+		handler := handlers.entries[fn] && parent != nil && parent.Type().HasShape()
+		if !handler && (signals[fn] == nil || !fn.Type().HasShape()) {
+			continue
+		}
+		if fn.LSym != nil || fn.Sym().Linkname != "" || fn.Nname.Addrtaken() || !fn.Dupok() {
+			reject(fn, "generic recovery requires a private checked entry")
+			continue
+		}
+		sym := types.LocalPkg.LookupNum(".ownershipUnwind", i)
+		sym.SetFunc(true)
+		fn.Nname.SetSym(sym)
+		fn.SetDupok(false)
+	}
 }
 
 // Direct generic calls invoke the shape with a dictionary. The reader
 // also emits a concrete wrapper for uses as a function value, even if
 // none exist. An unused wrapper must not introduce an unprotected
-// caller. The handler can live several calls above the shape. Omit it
+// caller. The handler can live in an importing package. Omit it
 // before planning failure edges only when the entire package has no
 // reference, including hidden operands. Keep every addressable wrapper.
-func discardUnusedRecoveryWrappers(pkg *ir.Package, handlers recoverySites) {
-	if base.Ctxt.Pkgpath != "main" || len(handlers.entries) == 0 {
-		return
-	}
+func discardUnusedRecoveryWrappers(pkg *ir.Package) {
 	discardUnusedWrappers(pkg, func(fn *ir.Func) bool {
-		if fn.Sym().Pkg != types.LocalPkg || types.IsExported(fn.Sym().Name) {
-			return false
-		}
 		// The reader emits a bare call, a return or a sequence of
 		// assignments depending on the result count. Only the edge
 		// to the private shape matters for an unreferenced wrapper.
 		return ir.Any(fn, func(n ir.Node) bool {
 			target := directTarget(n)
-			return target != nil && target.Type().NumResults() == fn.Type().NumResults() && localShape(target) && privateHelper(target)
+			return target != nil && target.Type().NumResults() == fn.Type().NumResults() && recoveryShape(target) && privateHelper(target)
 		})
 	})
 }

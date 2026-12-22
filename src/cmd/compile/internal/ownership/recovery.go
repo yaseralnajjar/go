@@ -164,7 +164,7 @@ func recoveryArguments(host *ir.Func, sig *types.Type, args ir.Nodes) bool {
 // implicit dictionary before binding the handler's ordinary captures.
 func checkRecoveryFrame(host *ir.Func, lit *ir.ClosureExpr) bool {
 	fn := lit.Func
-	if fn.ClosureParent != host || host.Type().HasShape() && !localShape(host) {
+	if fn.ClosureParent != host || host.Type().HasShape() && !recoveryShape(host) {
 		reject(lit, "recovery captures require a unique enclosing frame")
 		return false
 	}

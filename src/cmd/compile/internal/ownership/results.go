@@ -226,7 +226,7 @@ func (c *checker) checkResultTemps(inner *ir.AssignListStmt, values ir.Nodes, fi
 			if dst.Type() == result {
 				continue
 			}
-			if !localShape(fn) || !result.IsShape() || !scalar(result) {
+			if !recoveryShape(fn) || !result.IsShape() || !scalar(result) {
 				reject(call, "panicking call requires exact result types")
 				return false
 			}

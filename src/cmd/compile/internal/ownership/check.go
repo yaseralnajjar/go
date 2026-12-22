@@ -222,7 +222,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 	captures := assignmentCaptures(pkg.Funcs)
 	late := make(map[*ir.CallExpr]int)
 	handlers := deferredLiterals(pkg.Funcs, late)
-	discardUnusedRecoveryWrappers(pkg, handlers)
+	discardUnusedRecoveryWrappers(pkg)
 	if base.Errors() != before {
 		return
 	}
@@ -823,6 +823,9 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 	}
 	if base.Errors() == 0 && base.Flag.N == 0 && base.Flag.LowerL != 0 {
 		contracts.expandWords(pkg)
+	}
+	if base.Errors() == 0 && (len(handlers.entries) > 0 || len(signals) > 0) {
+		signals.bindRecoveryShapes(pkg.Funcs, handlers)
 	}
 	return drops
 }

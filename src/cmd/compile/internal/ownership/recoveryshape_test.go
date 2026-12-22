@@ -93,16 +93,89 @@ func main(){println(protected());println(run(1))}`},
 	}
 }
 
-func TestImportedShapeRecoveryReject(t *testing.T) {
+func TestImportedShapeRecovery(t *testing.T) {
 	dir := setup(t)
 	write(t, dir, "leaf/leaf.go", `package leaf
 func Inc[T ~int](v T)(x T){
 	defer func(){if recover()!=nil{x++}}()
 	x=v
 	panic(1)
-}`)
+}
+func Call(x int)int{return Inc(x)}
+func Forward[T ~int](x T)T{return Inc(x)}`)
 	write(t, dir, "main.go", `package main
 import "example.org/check/leaf"
-func main(){println(leaf.Inc(41))}`)
-	rejectProfiles(t, dir)
+func main(){println(leaf.Inc(41),leaf.Call(12),leaf.Forward(99))}`)
+	checkProfiles(t, dir, "42 13 100\n")
+}
+
+// The instantiating packages have separate recovery scopes. Propagating
+// a fault must test the signal before the caller commits any results.
+func TestImportedShapeUnwind(t *testing.T) {
+	const leaf = `package leaf
+//go:noinline
+func Split[T ~int](n T)(T,T){
+	if n<0 {panic(1)}
+	return n/10,n%10
+}
+func Next[T ~int](v T,i int)T{a:=[1]T{v};return a[i]}
+func Relay[T ~int](n T)(T,T){return Split(n)}
+`
+	for _, tc := range []struct{ name, body, want string }{
+		{"two packages", `
+func run(n int)(a,b int){
+ a,b=8,9
+ defer func(){recover()}()
+ a,b=leaf.Split(n)
+ return
+}
+func main(){
+ a,b:=run(42);println(a,b)
+ c,d:=bridge.Run(53);println(c,d)
+ e,f:=run(-1);println(e,f)
+ g,h:=bridge.Run(-1);println(g,h)
+}`, "4 2\n5 3\n8 9\n6 7\n"},
+		{"nested", `
+func run(n int)(a,b int){
+ defer func(){if recover()!=nil{a,b=1,2}}()
+ return leaf.Relay(n)
+}
+func main(){a,b:=run(42);c,d:=run(-1);println(a,b);println(c,d)}`, "4 2\n1 2\n"},
+		{"bounds", `
+func run(i int)(r int){
+ defer func(){if recover()!=nil{r++}}()
+ r=11
+ return leaf.Next(42,i)
+}
+func main(){println(run(-1),run(0),run(1))}`, "12 42 12\n"},
+		{"unprotected", "func main(){_,_=leaf.Split(-1)}", ""},
+		{"mixed", `
+func protected()(a,b int){defer func(){recover()}();return leaf.Split(-1)}
+func main(){_,_=protected();_,_=leaf.Split(-1)}`, ""},
+		{"indirect", "func main(){defer func(){recover()}();f:=leaf.Split[int];_,_=f(-1)}", ""},
+		{"before handler", "func main(){_,_=leaf.Split(-1);defer func(){recover()}()}", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "leaf/l.go", leaf)
+			imports := `import "example.org/check/leaf"`
+			if tc.name == "two packages" {
+				write(t, dir, "bridge/b.go", `package bridge
+import "example.org/check/leaf"
+func Run(n int)(a,b int){
+ a,b=6,7
+ defer func(){recover()}()
+ a,b=leaf.Split(n)
+ return
+}`)
+				imports += "\n" + `import "example.org/check/bridge"`
+			}
+			write(t, dir, "main.go", "package main\n"+imports+"\n"+tc.body)
+			if tc.want == "" {
+				rejectProfiles(t, dir)
+			} else {
+				checkProfiles(t, dir, tc.want)
+			}
+		})
+	}
 }
