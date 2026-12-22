@@ -1,0 +1,39 @@
+[!compiler:gc] skip
+env CGO_ENABLED=0
+env GOFLAGS=-buildvcs=false
+
+# Diagnose a missing checked runtime before selecting dependencies.
+env GOOS=linux
+env GOARCH=386
+! go build -ownership .
+stderr '^go: -ownership requires linux/amd64, got linux/386$'
+! stderr 'missing function body'
+! go test -ownership .
+stderr '^go: -ownership requires linux/amd64, got linux/386$'
+! go list -ownership .
+stderr '^go: -ownership requires linux/amd64, got linux/386$'
+! go install -ownership .
+stderr '^go: -ownership requires linux/amd64, got linux/386$'
+! go run -ownership .
+stderr '^go: -ownership requires linux/amd64, got linux/386$'
+
+env GOARCH=arm64
+! go build -ownership .
+stderr '^go: -ownership requires linux/amd64, got linux/arm64$'
+env GOOS=darwin
+env GOARCH=amd64
+! go build -ownership .
+stderr '^go: -ownership requires linux/amd64, got darwin/amd64$'
+
+# Ordinary cross-target package selection is unchanged.
+go list .
+stdout '^example.org/target$'
+
+-- go.mod --
+module example.org/target
+
+go 1.27
+-- main.go --
+package main
+import "sync"
+func main() { var g sync.WaitGroup; g.Wait() }

@@ -9,7 +9,6 @@ import (
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/types"
 	"cmd/internal/src"
-	"internal/buildcfg"
 )
 
 // checkInputs also runs for direct compiler invocations. Package-wide
@@ -23,10 +22,6 @@ func checkInputs(pkg *ir.Package) {
 		base.ErrorfAt(src.NoXPos, 0, "ownership: requires the default stack-buffer policy")
 	case base.Flag.B != 0:
 		base.ErrorfAt(src.NoXPos, 0, "ownership: bounds checks must be enabled (remove -B)")
-	case buildcfg.GOOS != "linux" || buildcfg.GOARCH != "amd64":
-		base.ErrorfAt(src.NoXPos, 0, "ownership: requires linux/amd64, got %s/%s", buildcfg.GOOS, buildcfg.GOARCH)
-	case buildcfg.GOAMD64 < 1 || buildcfg.GOAMD64 > 4:
-		base.ErrorfAt(src.NoXPos, 0, "ownership: requires GOAMD64 v1 through v4, got v%d", buildcfg.GOAMD64)
 	case !base.Flag.Complete:
 		base.ErrorfAt(src.NoXPos, 0, "ownership: requires complete Go sources (-complete) without external assembly or C code")
 	case len(pkg.Embeds) != 0:

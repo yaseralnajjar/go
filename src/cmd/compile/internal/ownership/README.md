@@ -47,6 +47,8 @@ The linker also enforces the input boundary for direct tool invocations. It reje
 
 ### Diagnosing a rejected build
 
+The [target check](../../../internal/objabi/util.go) runs before the driver selects runtime and standard library sources. It uses the requested GOOS and GOARCH, including when cross-compiling. The compiler and linker repeat the check independently. For example, `GOOS=linux GOARCH=arm64 go build -ownership` reports the unsupported target before attempting to compile dependencies. Ordinary builds keep the upstream target selection.
+
 The driver identifies incompatible options such as `-race`, `-cover` and `-buildmode=pie`. For a compiler error under a dependency’s package heading, check the selected implementation on the target platform. A package that needs assembly, C code or externally supplied definitions cannot provide complete Go sources. The driver determines whether to pass `-complete`. Forcing it on a mixed package would invalidate that check.
 
 The [package checks](package.go) identify embedded variables and package storage whose lifetime cannot be established. A retained `//go:linkname` declaration names both the local declaration and the linker symbol. For example, a checked build can use `math/bits.OnesCount64`, while `math/bits.Div64` needs the runtime’s division and overflow errors. Use `go list -ownership -deps` to inspect the selected graph. Package initialization and other reachable callers may keep a declaration live.

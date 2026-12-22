@@ -46,8 +46,10 @@ func (ctxt *Link) selectOwnershipEntry() {
 		}
 		return
 	}
-	if buildcfg.GOOS != "linux" || buildcfg.GOARCH != "amd64" || buildcfg.GOAMD64 < 1 || buildcfg.GOAMD64 > 4 ||
-		ctxt.LinkMode != LinkInternal || ctxt.BuildMode != BuildModeExe ||
+	if err := objabi.CheckOwnershipTarget(buildcfg.GOOS, buildcfg.GOARCH); err != nil {
+		Exitf("ownership: %v", err)
+	}
+	if ctxt.LinkMode != LinkInternal || ctxt.BuildMode != BuildModeExe ||
 		ctxt.linkShared || *flagRace || *flagMsan || *flagAsan || *flagEntrySymbol != "_rt0_amd64_linux" {
 		Exitf("ownership requires an uninstrumented, internally linked linux/amd64 executable with the default entry")
 	}

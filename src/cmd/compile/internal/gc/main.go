@@ -86,6 +86,12 @@ func Main(archInit func(*ssagen.ArchInfo)) {
 
 	base.DebugSSA = ssa.PhaseOption
 	base.ParseFlags()
+	if base.Flag.Ownership {
+		if err := objabi.CheckOwnershipTarget(buildcfg.GOOS, buildcfg.GOARCH); err != nil {
+			base.ErrorfAt(src.NoXPos, 0, "ownership: %v", err)
+			base.ExitIfErrors()
+		}
+	}
 
 	if flagGCStart := base.Debug.GCStart; flagGCStart > 0 || // explicit flags overrides environment variable disable of GC boost
 		os.Getenv("GOGC") == "" && os.Getenv("GOMEMLIMIT") == "" && base.Flag.LowerC != 1 { // explicit GC knobs or no concurrency implies default heap

@@ -32,6 +32,19 @@ func HeaderString() string {
 		strings.Join(buildcfg.Experiment.Enabled(), ","))
 }
 
+// CheckOwnershipTarget checks the target of the executable, which may
+// differ from the host running the tools. The driver must check before
+// selecting runtime sources. Direct tool invocations check independently.
+func CheckOwnershipTarget(goos, goarch string) error {
+	if goos != "linux" || goarch != "amd64" {
+		return fmt.Errorf("requires linux/amd64, got %s/%s", goos, goarch)
+	}
+	if buildcfg.GOAMD64 < 1 || buildcfg.GOAMD64 > 4 {
+		return fmt.Errorf("requires GOAMD64 v1 through v4, got v%d", buildcfg.GOAMD64)
+	}
+	return nil
+}
+
 // OwnershipVersion identifies the checked calling and reclamation contract.
 // A change to the meaning of an export summary also requires a new link header.
 const OwnershipVersion = 177

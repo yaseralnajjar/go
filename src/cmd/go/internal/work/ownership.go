@@ -38,6 +38,9 @@ func checkOwnershipFlags() {
 	case cfg.BuildBuildmode != "default" && cfg.BuildBuildmode != "exe":
 		base.Fatalf("go: -ownership requires an executable build, got -buildmode=%s", cfg.BuildBuildmode)
 	}
+	if err := objabi.CheckOwnershipTarget(cfg.Goos, cfg.Goarch); err != nil {
+		base.Fatalf("go: -ownership %v", err)
+	}
 }
 
 // Consult the compiler only for raw options mixed with an ownership flag.
