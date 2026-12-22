@@ -20,7 +20,9 @@ TEXT _rt0_amd64_linux_ownership_handoff(SB),NOSPLIT|NOFRAME|TOPFRAME,$0
 	// envp follows the argc argument pointers and their nil terminator.
 	MOVQ runtime·ownershipProcess+ownershipProcessState_argc(SB), AX
 	LEAQ 16(SP)(AX*8), AX
+	// Pass the deadlock result in AL directly to shutdown.
 	CALL runtime·ownershipSchedule<ABIInternal>(SB)
+	CALL runtime·ownershipShutdown<ABIInternal>(SB)
 #ifdef GOOWNERSHIP_OS
 	CALL runtime·ownershipReleaseArgs<ABIInternal>(SB)
 #endif

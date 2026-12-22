@@ -156,9 +156,9 @@ func TestProcessArgsContract(t *testing.T) {
 	for _, tc := range []struct{ name, pkg, file, old, new, want string }{
 		{"wrong type", "os", decl, "var Args []string", "var Args []byte", "os.Args must be an uninitialized []string"},
 		{"initializer", "os", decl, "var Args []string", `var Args = []string{"fake"}`, "os.Args must be an uninitialized []string"},
-		{"early", "runtime", entry, sequence, release + "\n\t" + main, "invalid argument lifetime transition"},
-		{"missing", "runtime", entry, sequence, main, "incomplete argument lifetime"},
-		{"duplicate", "runtime", entry, sequence, sequence + "\n\t" + release, "invalid argument lifetime transition"},
+		{"early", "runtime", entry, sequence, release + "\n\t" + main, "invalid entry call sequence"},
+		{"missing", "runtime", entry, sequence, main, "incomplete entry call sequence"},
+		{"duplicate", "runtime", entry, sequence, sequence + "\n\t" + release, "invalid entry call sequence"},
 		{"address", "runtime", entry, sequence, "LEAQ runtime·ownershipArgTarget(SB), BX\n\t" + sequence, "references private argument storage"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

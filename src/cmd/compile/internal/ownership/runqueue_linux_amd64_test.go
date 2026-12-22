@@ -360,6 +360,9 @@ func checkNativeWaitSnapshot(t *testing.T, f *elf.File, syms []elf.Symbol, pid i
 }
 
 func TestNativeHandoffQueueFailures(t *testing.T) {
+	const entry = "ownership_handoff_linux_amd64.s"
+	const schedule = "CALL runtime·ownershipSchedule<ABIInternal>(SB)"
+	const shutdown = "CALL runtime·ownershipShutdown<ABIInternal>(SB)"
 	const handoff = "ownership_handoff_linux_amd64.go"
 	const child = "ownership_workers_linux_amd64.go"
 	const spawn = "ownershipSpawn(false, tag*ownershipabi.ChildOffset+record, 1)"
@@ -375,6 +378,9 @@ func TestNativeHandoffQueueFailures(t *testing.T) {
 	const put = "runqputbatch(&ownershipP, &q)"
 	const get = "func runqget(pp *p) (gp *g, inheritTime bool) {"
 	for _, tc := range []struct{ name, file, old, replacement, diagnostic, output string }{
+		{"missing shutdown", entry, shutdown, "", "incomplete entry call sequence", ""},
+		{"duplicate shutdown", entry, shutdown, shutdown + "\n\t" + shutdown, "invalid entry call sequence", ""},
+		{"early shutdown", entry, schedule + "\n\t" + shutdown, shutdown + "\n\t" + schedule, "invalid entry call sequence", ""},
 		{"zero launch mask", handoff, slot, slot + ";if entry==1 {mask=0}", "", ""},
 		{"negative launch mask", handoff, slot, slot + ";if entry==1 {mask=-1}", "", ""},
 		{"compute launch mask", handoff, slot, slot + ";if entry==1 {mask=2;compute=true}", "", ""},
@@ -395,7 +401,7 @@ func TestNativeHandoffQueueFailures(t *testing.T) {
 		{"missing child yield", child, "return ownershipCompute()", "return false", nested, ""},
 		{"missing join", "ownership_parallel_linux_amd64.go", "ownershipJoin(t)", "", "incomplete or duplicate parallel worker transitions", ""},
 		{"missing completion signal", "ownership_parallel_linux_amd64.go", "ownershipFinishFile(t, id)", "", "incomplete helper submission or file completion", ""},
-		{"duplicate file submission", handoff, "ownershipStartFile(ownershipWorkerAt(gp.goid - 1))", "ownershipStartFile(ownershipWorkerAt(gp.goid - 1)); ownershipStartFile(ownershipWorkerAt(gp.goid - 1))", "duplicate file handoff", ""},
+		{"duplicate file submission", handoff, "ownershipStartFile(ownershipWorkerAt(gp.goid - 1))", "ownershipStartFile(ownershipWorkerAt(gp.goid - 1)); ownershipStartFile(ownershipWorkerAt(gp.goid - 1))", "duplicate scheduler call", ""},
 		{"foreign file completion", handoff, "ownershipHandoff.requested++", "ownershipFileDone = 1; ownershipHandoff.requested++", "references private worker state runtime.ownershipFileDone", ""},
 		{"missing file publication", "ownership_filewait_linux_amd64.go", "ownershipPublish(&w.g)", "", "incomplete helper submission or file completion", ""},
 		{"missing file submission", handoff, "!ownershipSubmit(ownershipFileThread, 1, kind)", "false", "incomplete helper submission or file completion", ""},
@@ -420,12 +426,14 @@ func TestNativeHandoffQueueFailures(t *testing.T) {
 		{"missing stack shutdown", handoff, "ownershipFlushStacks(&ownershipIdleStacks.run, true)", "", "incomplete or duplicate worker stack management", ""},
 		{"missing stack retirement", "ownership_linux_amd64.go", "ownershipRetireFixedStack(&idle.run, stk.hi-total)", "", "incomplete or duplicate worker stack management", ""},
 		{"duplicate stack release", "ownership_stackrun_linux_amd64.go", "r.retired = ownershipStackRange{base, ownershipStackStride}", "ownershipFlushStacks(r, false); r.retired = ownershipStackRange{base, ownershipStackStride}", "incomplete or duplicate worker stack management", ""},
-		{"missing overflow release", handoff, "if h.files.active == 0 {\n\t\townershipReleaseWorkers()\n\t}", "", "incomplete worker storage lifecycle", ""},
+		{"missing main stack release", handoff, "ownershipStackFree(&ownershipMainG)", "", "missing scheduler call from runtime.ownershipShutdown to runtime.ownershipStackFree", ""},
+		{"missing stack cycle end", handoff, "ownershipCycleStacks(false)", "", "missing scheduler call from runtime.ownershipShutdown to runtime.ownershipCycleStacks", ""},
+		{"missing overflow release", handoff, "if ownershipHandoff.files.active == 0 {\n\t\townershipReleaseWorkers()\n\t}", "", "missing scheduler call from runtime.ownershipShutdown to runtime.ownershipReleaseWorkers", ""},
 		{"missing refill", handoff, "ownershipPublish(next)", "", "incomplete or duplicate runnable publication", ""},
-		{"duplicate worker growth", handoff, "ownershipGrowWorkers(slot)", "ownershipGrowWorkers(slot);ownershipGrowWorkers(slot)", "incomplete worker storage lifecycle", ""},
+		{"duplicate worker growth", handoff, "ownershipGrowWorkers(slot)", "ownershipGrowWorkers(slot);ownershipGrowWorkers(slot)", "duplicate scheduler call from runtime.ownershipSpawn to runtime.ownershipGrowWorkers", ""},
 		{"spawn reads ready queue", handoff, "ownershipHandoff.requested++", "if ownershipOverflow.size != 0 {ownershipFatal()};ownershipHandoff.requested++", "references private worker state runtime.ownershipOverflow", ""},
-		{"missing table release", handoff, "ownershipReleaseChannels()", "", "scheduler must release shared channel storage exactly once", ""},
-		{"duplicate table release", handoff, "ownershipReleaseChannels()", "ownershipReleaseChannels(); ownershipReleaseChannels()", "scheduler must release shared channel storage exactly once", ""},
+		{"missing table release", handoff, "ownershipReleaseChannels()", "", "missing scheduler call from runtime.ownershipShutdown to runtime.ownershipReleaseChannels", ""},
+		{"duplicate table release", handoff, "ownershipReleaseChannels()", "ownershipReleaseChannels(); ownershipReleaseChannels()", "duplicate scheduler call from runtime.ownershipShutdown to runtime.ownershipReleaseChannels", ""},
 		{"caller rereads channel table", handoff, "index, ch := ownershipLookupChannel(channel)", "if ownershipChannels.count == 0 { ownershipFatal() }; index, ch := ownershipLookupChannel(channel)", "references private worker state runtime.ownershipChannels", ""},
 		{"spawn reads channel table", handoff, "ownershipHandoff.requested++", "if ownershipChannels.count == 0 { ownershipFatal() }; ownershipHandoff.requested++", "references private worker state runtime.ownershipChannels", ""},
 		{"cancellation reads main mailbox", handoff, "w := &n.main", "if ownershipHandoff.main.word != 0 { ownershipFatal() }; w := &n.main", "references private worker state runtime.ownershipHandoff", ""},

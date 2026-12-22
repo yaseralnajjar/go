@@ -656,7 +656,7 @@ func ownershipNext() *g {
 
 //go:nosplit
 //go:nowritebarrierrec
-func ownershipSchedule(envp **byte) {
+func ownershipSchedule(envp **byte) bool {
 	helpers := ownershipComputeLimit(envp)
 	h := &ownershipHandoff
 	var launched, retired uint64
@@ -1074,9 +1074,19 @@ func ownershipSchedule(envp **byte) {
 		worker.box.ownershipWait = ownershipWait{}
 	}
 	ownershipFlushStacks(&ownershipIdleStacks.run, true)
+	return deadlocked
+}
+
+// Run after the scheduler has joined the compute helpers and detached
+// all workers except those still in file calls. Returning to the entry
+// stub first keeps the dispatch frame off the buffer destruction path.
+//
+//go:nosplit
+//go:nowritebarrierrec
+func ownershipShutdown(deadlocked bool) {
 	ownershipReleaseChannels()
 	// A descriptor M may still be using its embedded G.
-	if h.files.active == 0 {
+	if ownershipHandoff.files.active == 0 {
 		ownershipReleaseWorkers()
 	}
 	if ownershipIdleStacks.active {
