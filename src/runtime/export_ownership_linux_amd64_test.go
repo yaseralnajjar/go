@@ -16,6 +16,13 @@ func OwnershipMakeBytes(n uintptr) unsafe.Pointer {
 	return ownershipMakeSlice(0, int(n), 1).array
 }
 
+func OwnershipGrowBytes(b []byte, size uintptr, n int) ([]byte, uintptr) {
+	base := unsafe.SliceData(b)
+	storage := ownershipSliceStorage{(*notInHeap)(unsafe.Pointer(base)), size}
+	s := ownershipGrowSlice(unsafe.Pointer(base), n, cap(b), n-len(b), 1, &storage, false, 0)
+	return unsafe.Slice((*byte)(s.array), s.cap)[:s.len], storage.bytes
+}
+
 var OwnershipSliceBytes = ownershipSliceBytes
 var OwnershipSliceCount = ownershipSliceCount
 

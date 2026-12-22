@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -283,28 +284,51 @@ func F(n int)int{var s []int;v:=0;for i:=range n{s=append(s,i);v+=cap(s)};for _,
 	}
 }
 
-// The first mapping must survive the overlapping copy. Cancellation at
+// The first array must survive the overlapping copy. Cancellation at
 // the second send must retire only the replacement, before either stack.
 func TestSpreadCancel(t *testing.T) {
-	dir := setup(t)
 	const size = 1 << 17
-	write(t, dir, "main.go", `package main
-func worker(c chan int){
-	var b []byte
-	b=append(b,"`+strings.Repeat("z", size)+`"...)
-	b=append(b,b...)
-	if len(b)==262144&&b[262143]=='z'{c<-len(b)}
-	c<-0
-	println("late",len(b))
-}
-func main(){c:=make(chan int);go worker(c);n:=<-c;if n==262144{println("pass")}}`)
 	b := make([]byte, size)
 	grown := cap(append(b, b...))
-	for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
-		if out, err := build(t, dir, flags...); err != nil {
-			t.Fatalf("build %v: %v\n%s", flags, err, out)
-		}
-		checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), "A B 1 2 -1 write -2 -B -A", size, grown)
+	for _, tc := range []struct {
+		name, build, trace string
+		releases           []uint64
+		mappings           []int
+	}{
+		{"fresh", "b=append(b,input...)", "A B 1 2 -1 write -2 -B -A", []uint64{size, uint64(grown)}, []int{size, grown}},
+		{"pooled", "b=append(b,input[:16384]...);b=append(b,input[16384:]...)", "A B 1 write -1 -B -A", []uint64{65536, size, uint64(grown)}, []int{grown}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", fmt.Sprintf(`package main
+const input=%q
+func worker(c chan int){
+ var b []byte
+ %s
+ b=append(b,b...)
+ if len(b)==2*len(input)&&b[len(b)-1]=='z'{c<-len(b)}
+ c<-0
+ println("late",len(b))
+}
+func main(){c:=make(chan int);go worker(c);n:=<-c;if n==2*len(input){println("pass")}}`, strings.Repeat("z", size), tc.build))
+			checkLedgerProfiles(t, dir, func(r io.Reader) error {
+				var sizes []uint64
+				stats, err := readLedger(r, "pass\n", func(g generation, _ uint64) { sizes = append(sizes, g.size) })
+				if err != nil {
+					return err
+				}
+				if !slices.Equal(sizes, tc.releases) || stats.peakObjects != 2 {
+					return fmt.Errorf("release sizes %v, want %v with overlapping lifetimes: %+v", sizes, tc.releases, stats)
+				}
+				return nil
+			})
+			for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+				if out, err := build(t, dir, flags...); err != nil {
+					t.Fatalf("build %v: %v\n%s", flags, err, out)
+				}
+				checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), tc.trace, tc.mappings...)
+			}
+		})
 	}
 }
 

@@ -756,14 +756,18 @@ func ownershipGrowSlice(old unsafe.Pointer, newLen, oldCap, num int, width uintp
 		}
 	}
 
+	// A fresh append can claim at most one growth reserve. An
+	// existing pooled slice can grow to the same limit as a sized
+	// make. Above the reserve, claim only the rounded size.
 	reserve := size
 	var p unsafe.Pointer
-	if (pooled || storage.bytes <= pageBytes) && size > pageBytes && size <= ownershipGrowSpan {
-		p = ownershipClaimSpan(ownershipGrowSpan)
+	if size > pageBytes && (pooled || storage.bytes <= pageBytes && size <= ownershipGrowSpan) {
+		span := max(size, ownershipGrowSpan)
+		if p = ownershipClaimSpan(span); p != nil {
+			reserve = span
+		}
 	}
-	if p != nil {
-		reserve = ownershipGrowSpan
-	} else {
+	if p == nil {
 		p = ownershipAlloc(size)
 	}
 	if oldLen := newLen - num; oldLen != 0 {

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"internal/testenv"
 	"math"
+	"math/bits"
 	"os"
 	"os/exec"
 	"runtime"
@@ -583,6 +584,61 @@ func TestOwnershipReturnSlice(t *testing.T) {
 		runtime.OwnershipFree(q, size)
 		if after, rest := runtime.OwnershipPoolBits(); after != before || rest != pages {
 			t.Fatalf("%+v: leaked storage", tc)
+		}
+	}
+}
+
+// Grow past the small append reserve. The next array must preserve
+// the live prefix, clear the spare capacity and retain its release
+// size whether or not there is space in the page pool.
+func TestOwnershipSpanGrowth(t *testing.T) {
+	const span = runtime.OwnershipSpanBytes
+	const page = runtime.OwnershipPageBytes
+	for _, full := range []bool{false, true} {
+		var held []unsafe.Pointer
+		if full {
+			for {
+				p := runtime.OwnershipClaimSpan(span)
+				if p == nil {
+					break
+				}
+				held = append(held, p)
+			}
+		}
+		_, before := runtime.OwnershipPoolBits()
+		for range 2 {
+			b, size := runtime.OwnershipGrowBytes(nil, 0, 1024)
+			for i := range b {
+				b[i] = 123
+			}
+			for n := int(span/2) + 1; size <= span; n = cap(b) + 1 {
+				old := len(b)
+				b, size = runtime.OwnershipGrowBytes(b, size, n)
+				_, used := runtime.OwnershipPoolBits()
+				wantPages := 0
+				if !full && size <= span {
+					wantPages = int(size / page)
+				}
+				if size != uintptr(cap(b)) || size%page != 0 || bits.OnesCount64(used^before) != wantPages {
+					t.Fatalf("full=%v, len=%d cap=%d, storage=%d, pool=%x before=%x", full, len(b), cap(b), size, used, before)
+				}
+				// The caller writes all new elements in [old:n).
+				// Growth preserves [0:old) and clears [n:cap).
+				data := b[:cap(b)]
+				for i, v := range data {
+					if i < old && v != 123 || i >= n && v != 0 {
+						t.Fatalf("full=%v, len=%d, b[%d]=%d", full, n, i, v)
+					}
+					data[i] = 123
+				}
+			}
+			runtime.OwnershipFree(unsafe.Pointer(unsafe.SliceData(b)), size)
+			if _, used := runtime.OwnershipPoolBits(); used != before {
+				t.Fatalf("leaked pages: %x, before %x", used, before)
+			}
+		}
+		for _, p := range held {
+			runtime.OwnershipFree(p, span)
 		}
 	}
 }
