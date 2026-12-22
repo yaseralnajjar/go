@@ -189,6 +189,17 @@ func (c *checker) allocationBounds(length, capacity ir.Node, width int64) (exten
 	return extent{lo, max(lo, minCap)}, true
 }
 
+// On the successful edge of make, its int length is nonnegative.
+// Adding two nonnegative ints can overflow only to a negative int,
+// so a successful allocation establishes the mathematical sum.
+func (c *checker) allocationLength(n ir.Node) (*ir.Name, int64) {
+	base, extra := splitOffset(c.boundExpr(n, ir.OADD))
+	if base == nil {
+		return nil, 0
+	}
+	return c.stableHeader(base), extra
+}
+
 func ownedMake(m *ir.MakeExpr) bool {
 	_, large := largeSlice(m)
 	length, _ := variableSlice(m)

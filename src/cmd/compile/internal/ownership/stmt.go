@@ -281,10 +281,10 @@ func (c *checker) scope(list ir.Nodes) ir.Nodes {
 					continue
 				}
 			}
-			if loop, ok := n.(*ir.ForStmt); ok && i > 0 {
-				list[i] = c.scanStatement(list[i-1], loop)
+			if _, ok := n.(*ir.ForStmt); ok && i > 0 {
+				c.scanStatement(list[i-1], &list[i])
 			} else {
-				list[i] = c.stmt(n, true)
+				c.stmt(&list[i], true)
 			}
 		}
 		// Expose generated failure edges in the same statement list
@@ -602,7 +602,7 @@ func (c *checker) scalarAssignment(n *ir.AssignListStmt, direct bool) {
 		first, ok := n.Rhs[0].(*ir.ConvExpr)
 		if ok && (first.Op() == ir.OCONVNOP || first.Op() == ir.OCONV) && wordValue(first.Type()) {
 			if init := first.Init(); len(init) == 1 && (init[0].Op() == ir.OAS2MAPR || init[0].Op() == ir.OAS2RECV) {
-				init[0] = c.stmt(init[0], direct)
+				c.stmt(&init[0], direct)
 				c.copyOperand(first.X)
 				c.value(n.Rhs[1])
 				return
@@ -640,22 +640,32 @@ func loopOwnerInit(n ir.Node) bool {
 	return false
 }
 
-func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
+func (c *checker) stmt(slot *ir.Node, allowOwner bool) {
+	n := *slot
 	if cond, ok := n.(*ir.IfStmt); ok && (c.borrowEntry(cond) || c.borrowLookup(cond)) {
-		return cond
+		return
 	}
-	// Initializer bindings live through the join, including all exits
-	// from a switch or loop. They are acquired once before the body.
+	// Initializer bindings live through the join. Publish the enclosing
+	// block before checking any of its statements. Reassignment queries
+	// walk the function body and must still see every initializer write
+	// while checking the condition, the arms and nested control flow.
 	if len(n.Init()) != 0 && (n.Op() == ir.OIF || n.Op() == ir.OSWITCH || loopOwnerInit(n)) {
-		body := append(ir.TakeInit(n), n)
-		return typecheck.Stmt(ir.NewBlockStmt(n.Pos(), c.block(body)))
+		block := ir.NewBlockStmt(n.Pos(), append(ir.TakeInit(n), n))
+		*slot = block
+		block.List = c.block(block.List)
+		*slot = typecheck.Stmt(block)
+		return
 	}
+	*slot = c.lowerStmt(n, allowOwner)
+}
+
+func (c *checker) lowerStmt(n ir.Node, allowOwner bool) ir.Node {
 	if ret, ok := n.(*ir.ReturnStmt); ok && c.resultWrapper(ret) {
 		c.dead = true
 		return n
 	}
-	for i, init := range n.Init() {
-		n.Init()[i] = c.stmt(init, false)
+	for i := range n.Init() {
+		c.stmt(&n.Init()[i], false)
 	}
 	if call, ok := n.(*ir.CallExpr); ok {
 		if c.canGuard(allowOwner) && eagerCall(call) {

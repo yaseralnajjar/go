@@ -210,17 +210,18 @@ func (c *checker) scanCounter(loop *ir.ForStmt) *ir.Name {
 // Only the immediately preceding store can seed this proof. Its
 // value dominates the test but need not be less than len until the
 // true edge. Discard the fact on exit, including a break edge.
-func (c *checker) scanStatement(prev ir.Node, loop *ir.ForStmt) ir.Node {
+func (c *checker) scanStatement(prev ir.Node, slot *ir.Node) {
+	loop := (*slot).(*ir.ForStmt)
 	if as, ok := prev.(*ir.AssignStmt); ok && as.Op() == ir.OAS && (as.Y == nil || bound(as.Y, -1) >= 0) {
 		if i := c.scanCounter(loop); i != nil && as.X == i {
 			mark := len(c.indices)
 			c.indices = append(c.indices, indexFact{i, nil})
-			n := c.stmt(loop, true)
+			c.stmt(slot, true)
 			c.indices = c.indices[:mark]
-			return n
+			return
 		}
 	}
-	return c.stmt(loop, true)
+	c.stmt(slot, true)
 }
 
 // An increasing scan may start at a computed offset. Progress does

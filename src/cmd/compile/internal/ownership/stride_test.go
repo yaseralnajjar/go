@@ -217,3 +217,76 @@ func main(){a:=make([]byte,4);println(check(a,[]byte{1,2},nil))}`)
 		})
 	}
 }
+
+// The count is checked at allocation. Its relationship to src holds
+// only while the saved count and both headers are unchanged.
+func TestAllocationOffset(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func expand(src []byte) int {
+	n:=2+len(src)
+	if n<2||n>8192{return -1}
+	dst:=make([]int,n)
+	for i,v:=range src{dst[2+i]=int(v)}
+	dst[len(src)]++
+	return dst[len(src)+1]+dst[0]
+}
+func main(){println(expand(nil),expand([]byte{4,5,6}))}`)
+	checkProfiles(t, dir, "1 6\n")
+}
+
+func TestAllocationOffsetReject(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"range one past", "for i:=range src{dst[i+2]++}"},
+		{"length one past", "dst[len(src)+1]++"},
+		{"different source", "for i:=range other{dst[i+1]++}"},
+		{"count reassigned", "n=1;d:=make([]int,n);d[len(src)]++"},
+		{"truncation", "dst=dst[:1];dst[len(src)]++"},
+		{"loop", "for range 2{dst[len(src)]++;dst=dst[:1]}"},
+		{"short alternative", "short:=make([]int,1);s:=dst;if flag{s=short};s[len(src)]++"},
+		{"capacity only", "d:=make([]int,0,n);d[len(src)]++"},
+		{"narrow count", "k:=int(uint8(len(src)+1));d:=make([]int,k);d[len(src)]++"},
+		{"different offset", "m:=len(src);if m>4096{return};d:=make([]int,m);d[len(src)]++"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+func check(src,other []byte,flag bool){
+	n:=len(src)+1
+	if n<1||n>4096{return}
+	dst:=make([]int,n)
+	clear(dst)
+	`+tc.body+`
+}
+func main(){check([]byte{1,2},[]byte{3,4,5},true)}`)
+			rejectProfiles(t, dir)
+		})
+	}
+}
+
+// An initializer moves into a block during statement checking. The
+// reassignment oracle must still see its writes inside the block.
+func TestInitializerBoundsReject(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"if", "if n=1;n>0&&n<4096{ @ }"},
+		{"nested", "if n=1;flag{if n>0&&n<4096{ @ }}"},
+		{"switch", "switch n=1;flag{case true:if n>0&&n<4096{ @ }}"},
+		{"tuple", "if n,flag=1,true;flag{if n>0&&n<4096{ @ }}"},
+		{"increment", "if n--;n>0&&n<4096{ @ }"},
+		{"saved length", "m:=len(other);if m=3;m>2{other[2]++}"},
+		{"index", "k:=0;if k=3;k>=0&&k<len(src){other[k]++}"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			body := strings.ReplaceAll(tc.body, "@", "dst:=make([]int,n);dst[len(src)]=42;println(dst[0])")
+			write(t, dir, "main.go", `package main
+func check(src,other []byte,flag bool){
+	n:=len(src)+1
+	println(n)
+	`+body+`
+}
+func main(){check([]byte{1,2,3,4},[]byte{0},true)}`)
+			rejectProfiles(t, dir)
+		})
+	}
+}

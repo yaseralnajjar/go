@@ -895,7 +895,7 @@ type checker struct {
 	limits          []sliceLimit
 	intLimits       []intLimit
 	windows         []windowBound
-	lengthOrder     []lengthPair          // stable rate*len(short) <= len(long) in the current scope
+	lengthOrder     []lengthPair          // stable rate*len(short)+extra <= len(long) in the current scope
 	rangeBounds     map[*ir.Name]ir.Node  // fresh range index to its header or stable trip count
 	growing         map[*ir.Name]*ir.Name // slice owners and their allocation records
 	escaping        map[ir.Node]bool

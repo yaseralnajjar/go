@@ -337,20 +337,42 @@ func (c *checker) requireLength(x *ir.Name, limit int64) {
 	}
 }
 
-// rate*len(short) <= len(long). All rates are positive, so a
-// larger rate implies every smaller one on the same two headers.
+// rate*len(short) + extra <= len(long). Rates are positive and
+// offsets are nonnegative. Compare coefficients separately to avoid
+// evaluating either the product or the sum in machine arithmetic.
 type lengthPair struct {
 	short, long *ir.Name
-	rate        int64
+	rate, extra int64
 }
 
 func (c *checker) covers(short, long *ir.Name, rate int64) bool {
-	for _, p := range c.lengthOrder {
-		if p.short == short && p.long == long && p.rate >= rate {
-			return true
+	return c.coversOffset(short, long, rate, 0)
+}
+
+func (c *checker) coversOffset(short, long *ir.Name, rate, extra int64) bool {
+	known := func(dst *ir.Name) bool {
+		for _, p := range c.lengthOrder {
+			if p.short == short && p.long == dst && p.rate >= rate && p.extra >= extra {
+				return true
+			}
+		}
+		return false
+	}
+	if known(long) {
+		return true
+	}
+	// A direct selection copies a whole header. A saved window can
+	// be shorter, even when it has the same set of backing owners.
+	plan := c.joined[long]
+	if plan == nil || !plan.fixedHeaders || plan.parent != nil || len(plan.roots) == 0 {
+		return false
+	}
+	for root := range plan.roots {
+		if !known(root) {
+			return false
 		}
 	}
-	return false
+	return true
 }
 
 // An index fact proves either 0 <= i (nil header) or i < len(header).
@@ -480,7 +502,7 @@ func (c *checker) ordered(left, right ir.Node, strict bool) {
 		x, rate = c.scaledLength(left, ir.OMUL)
 	}
 	if x != nil && y != nil && x != y {
-		c.lengthOrder = append(c.lengthOrder, lengthPair{x, y, rate})
+		c.lengthOrder = append(c.lengthOrder, lengthPair{short: x, long: y, rate: rate})
 	}
 }
 

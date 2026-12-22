@@ -270,6 +270,11 @@ func (c *checker) adoptFixed(as *ir.AssignStmt, p *ir.Name, call *ir.CallExpr, d
 	if size, fixed := constantMake(sized); fixed {
 		c.setExtent(p, size)
 	} else if n != nil {
+		if src, extra := c.allocationLength(n); src != nil && !c.resliced[p] && !ir.Reassigned(p) {
+			c.lengthOrder = append(c.lengthOrder, lengthPair{short: src, long: p, rate: 1, extra: extra})
+			initial.length = max(initial.length, extra)
+			initial.capacity = max(initial.capacity, extra)
+		}
 		c.setExtent(p, initial)
 	} else if fresh {
 		c.setExtent(p, extent{})
@@ -284,11 +289,11 @@ func (c *checker) adoptFixed(as *ir.AssignStmt, p *ir.Name, call *ir.CallExpr, d
 		e := extent{length: count, capacity: count}
 		if empty {
 			e.length = 0
-		} else if x, ok := source.(*ir.Name); ok && c.rangeBounds != nil && !x.IsClosureVar() && !ir.Reassigned(x) {
+		} else if x, ok := source.(*ir.Name); ok && c.rangeBounds != nil && !c.resliced[p] && !x.IsClosureVar() && !ir.Reassigned(x) {
 			// The new owner can grow, but cannot shorten in this frame.
-			c.lengthOrder = append(c.lengthOrder, lengthPair{x, p, 1})
+			c.lengthOrder = append(c.lengthOrder, lengthPair{short: x, long: p, rate: 1})
 			if !ir.Reassigned(p) {
-				c.lengthOrder = append(c.lengthOrder, lengthPair{p, x, 1})
+				c.lengthOrder = append(c.lengthOrder, lengthPair{short: p, long: x, rate: 1})
 			}
 		}
 		c.setExtent(p, e)

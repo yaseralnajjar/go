@@ -45,7 +45,7 @@ func (c *checker) loopPost(loop ir.Node) {
 	case *ir.AssignListStmt:
 		replace = pointerAssignment(post)
 	}
-	n.Post = c.stmt(n.Post, replace)
+	c.stmt(&n.Post, replace)
 }
 
 // The entry facts must be inductive. An empty slot may become occupied

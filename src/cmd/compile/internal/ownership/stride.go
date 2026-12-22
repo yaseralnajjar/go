@@ -30,17 +30,7 @@ func validStride(fn *ir.Func, fact ir.OwnershipSummary) bool {
 // Match either order of multiplication and an optional constant
 // offset within the output block. The range proof supplies the key.
 func strideIndex(n ir.Node) (key *ir.Name, width int64) {
-	if len(n.Init()) != 0 || n.Type() != types.Types[types.TINT] {
-		return nil, 0
-	}
-	offset := int64(0)
-	if add, ok := n.(*ir.BinaryExpr); ok && add.Op() == ir.OADD {
-		if len(add.Y.Init()) != 0 {
-			return nil, 0
-		}
-		offset = bound(add.Y, -1)
-		n = add.X
-	}
+	n, offset := splitOffset(n)
 	mul, ok := n.(*ir.BinaryExpr)
 	if !ok || mul.Op() != ir.OMUL || len(mul.Init()) != 0 || len(mul.X.Init()) != 0 || len(mul.Y.Init()) != 0 {
 		return nil, 0
@@ -51,7 +41,7 @@ func strideIndex(n ir.Node) (key *ir.Name, width int64) {
 	}
 	width = bound(k, -1)
 	key, _ = idx.(*ir.Name)
-	if key == nil || width < 2 || width > maxStride || offset < 0 || offset >= width {
+	if key == nil || width < 2 || width > maxStride || offset >= width {
 		return nil, 0
 	}
 	return key, width
@@ -123,9 +113,45 @@ func (c *checker) scaledLength(v ir.Node, op ir.Op) (*ir.Name, int64) {
 	return x, k
 }
 
+// Split a nonnegative constant offset from an int expression. A
+// narrowing conversion or an effectful operand needs its own proof.
+func splitOffset(n ir.Node) (ir.Node, int64) {
+	if n.Type() != types.Types[types.TINT] || len(n.Init()) != 0 {
+		return nil, 0
+	}
+	if n.Op() != ir.OADD {
+		return n, 0
+	}
+	add := n.(*ir.BinaryExpr)
+	x, k := add.X, add.Y
+	if x.Op() == ir.OLITERAL {
+		x, k = k, x
+	}
+	offset := bound(k, -1)
+	if offset < 0 || len(k.Init()) != 0 || len(x.Init()) != 0 {
+		return nil, 0
+	}
+	return x, offset
+}
+
 func (c *checker) strideBounded(x *ir.Name, index ir.Node) bool {
 	if len(c.lengthOrder) == 0 {
 		return false
+	}
+	base, extra := splitOffset(index)
+	if base == nil {
+		return false
+	}
+	// A range key is strictly below the source length. The length
+	// itself needs one more element. In both cases the comparison
+	// proves the addition fits in int before the index is evaluated.
+	if key, ok := base.(*ir.Name); ok {
+		if src, ok := c.rangeBounds[key].(*ir.Name); ok && c.coversOffset(src, x, 1, extra) {
+			return true
+		}
+	}
+	if src := c.stableHeader(base); src != nil && extra < math.MaxInt64 {
+		return c.coversOffset(src, x, 1, extra+1)
 	}
 	key, k := strideIndex(index)
 	if key == nil {
