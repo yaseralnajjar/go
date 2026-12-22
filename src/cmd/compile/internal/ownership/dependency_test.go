@@ -390,3 +390,81 @@ func main(){println(bridge.Solve(41),leaf.Size(1))}`)
 	write(t, dir, "bridge/bridge.go", bridge)
 	checkProfiles(t, dir, "init\n42\n")
 }
+
+// A write-only callback registration needs no run-time storage. A
+// reference from any other package must still see the same restriction
+// when the registration package is served from the build cache.
+func TestDependencyRegistration(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "hook/hook.go", `package hook
+var Apply func(int)int
+var Make func()any
+func Local()int{return Apply(2)}
+func init(){println("hook")}
+`)
+	write(t, dir, "register/register.go", `package register
+import "example.org/check/hook"
+func next(n int)int{return n+1}
+func init(){
+	println("before")
+	hook.Apply=next
+	hook.Make=func()any{return make(map[int]any)}
+	println("after")
+}
+`)
+	const main = `package main
+import _ "example.org/check/register"
+func main(){println("main")}`
+	write(t, dir, "main.go", main)
+	const want = "hook\nbefore\nafter\nmain\n"
+	checkProfiles(t, dir, want)
+	write(t, dir, "main.go", `package main
+import _ "example.org/check/register"
+import "example.org/check/client"
+func main(){client.Use()}`)
+	for _, tc := range []struct{ name, code string }{
+		{"call", `println(hook.Apply(1))`},
+		{"receiver package", `println(hook.Local())`},
+		{"nil test", `println(hook.Make==nil)`},
+		{"address", `p:=&hook.Apply;println(p==nil)`},
+		{"copy", `f:=hook.Apply;println(f(3))`},
+		{"closure", `defer func(){println(hook.Apply(1))}()`},
+		{"non-init", `hook.Apply=func(n int)int{return n}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			write(t, dir, "client/client.go", `package client
+import "example.org/check/hook"
+func Use(){`+tc.code+`}`)
+			rejectProfiles(t, dir)
+		})
+	}
+	write(t, dir, "main.go", main)
+	checkProfiles(t, dir, want)
+}
+
+func TestDependencyRegistrationEffects(t *testing.T) {
+	for _, tc := range []struct{ name, code string }{
+		{"call", `hook.Apply=factory()`},
+		{"capture", `x:=7;hook.Apply=func(n int)int{return n+x}`},
+		{"tuple", `hook.Apply,hook.Other=next,next`},
+		{"branch", `if enabled(){hook.Apply=next}`},
+		{"read", `hook.Apply=next;println(hook.Apply(1))`},
+		{"alias", `p:=&hook.Apply;*p=next`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "hook/hook.go", `package hook
+var Apply,Other func(int)int`)
+			write(t, dir, "register/register.go", `package register
+import "example.org/check/hook"
+func enabled()bool{println("guard");return true}
+func next(n int)int{return n+1}
+func factory()func(int)int{println("effect");return next}
+func init(){`+tc.code+`}`)
+			write(t, dir, "main.go", `package main
+import _ "example.org/check/register"
+func main(){}`)
+			rejectProfiles(t, dir)
+		})
+	}
+}

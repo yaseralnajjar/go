@@ -131,6 +131,10 @@ type PackageOwnership struct {
 	// checked, same-package function declarations.
 	OwnershipStaticFuncs map[*Name]*Name
 
+	// OwnershipUnusedFuncs contains zero-initialized function variables
+	// with no storage in this build. Importers must verify all uses.
+	OwnershipUnusedFuncs NameSet
+
 	// OwnershipSingletons maps immutable interfaces to named empty structs.
 	OwnershipSingletons map[*Name]*types.Type
 

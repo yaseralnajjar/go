@@ -32,7 +32,13 @@ func unusedInitializers(pkg *ir.Package, roots map[string]bool) pendingInitializ
 	constructors := initializerScope{proof: make(initializerProof)}
 	for _, x := range pkg.Externs {
 		if x.Class != ir.PEXTERN || x.Sym().Pkg != types.LocalPkg || x.Sym().Linkname != "" ||
-			x.Embed != nil || x.Addrtaken() || ir.IsBlank(x) || roots[x.Sym().Name] || scalar(x.Type()) || privateTable(x) {
+			x.Embed != nil || x.Addrtaken() || ir.IsBlank(x) || scalar(x.Type()) || privateTable(x) {
+			continue
+		}
+		// A selected callback declaration may only be a registration
+		// target. If no retained local code uses it, the export carries
+		// a no-storage obligation checked independently by each importer.
+		if roots[x.Sym().Name] && (x.Defn != nil || x.Type().Kind() != types.TFUNC || !types.IsExported(x.Sym().Name)) {
 			continue
 		}
 		var def *ir.AssignStmt

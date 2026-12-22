@@ -59,6 +59,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 	if base.Ctxt.Pkgpath == "syscall" && base.Flag.Std {
 		errnoTable = takeErrnos(pkg)
 	}
+	omitRegistrations(pkg)
 	droppedAliases := selectFunctions(pkg, base.Flag.Cfg.OwnershipRoots)
 	intrinsic := takeIntrinsicStub(pkg)
 	if base.Errors() != 0 {
@@ -151,6 +152,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 	lowerMessages(pkg, messages, counts)
 	verifySentinels(pkg)
 	tables, lengths := collectTables(pkg, base.Flag.Cfg.OwnershipRoots)
+	checkRegistrations(pkg)
 	checkPackageVariables(pkg, tables)
 	runtimePkg := checkPackageImports(pkg, droppedAliases)
 	if base.Errors() != 0 {

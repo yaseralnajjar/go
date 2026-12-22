@@ -148,6 +148,11 @@ func selectFunctions(pkg *ir.Package, roots map[string]bool) bool {
 		return true
 	})
 	if len(pending) != 0 {
+		for x, def := range pending {
+			if def == nil && x.Type().Kind() == types.TFUNC && types.IsExported(x.Sym().Name) {
+				pkg.OwnershipUnusedFuncs.Add(x)
+			}
+		}
 		for _, fn := range pkg.Inits {
 			if fn.IsPackageInit() {
 				fn.Body = slices.DeleteFunc(fn.Body, pending.contains)
@@ -232,4 +237,53 @@ func (c *checker) readTable(v ir.Node) bool {
 		}
 	}
 	return false
+}
+
+// An imported zero-valued callback with no storage can have no readers
+// anywhere in the checked program. Remove only direct stores in init
+// whose sole evaluation forms a static function value. Keep every
+// other statement, in particular calls that construct a callback.
+func omitRegistrations(pkg *ir.Package) {
+	if len(pkg.OwnershipUnusedFuncs) == 0 {
+		return
+	}
+	for _, fn := range pkg.Inits {
+		if fn.IsPackageInit() {
+			continue
+		}
+		fn.Body = slices.DeleteFunc(fn.Body, func(n ir.Node) bool {
+			as, ok := n.(*ir.AssignStmt)
+			if !ok || as.Def || as.Y == nil || len(as.Init()) != 0 {
+				return false
+			}
+			x, _ := as.X.(*ir.Name)
+			return pkg.OwnershipUnusedFuncs.Has(x) && x.Sym().Pkg != types.LocalPkg &&
+				types.Identical(x.Type(), as.Y.Type()) && staticFunction(as.Y)
+		})
+	}
+}
+
+// A registration proof is a restriction on all importers. Check live
+// references after selection and template expansion, including hidden
+// operands. A read in a sibling package must fail even if that package
+// never writes the variable itself.
+func checkRegistrations(pkg *ir.Package) {
+	if len(pkg.OwnershipUnusedFuncs) == 0 {
+		return
+	}
+	var check func(ir.Node) bool
+	check = func(n ir.Node) bool {
+		if x, ok := n.(*ir.Name); ok && pkg.OwnershipUnusedFuncs.Has(x) {
+			reject(x, "cannot use omitted package variable "+x.Sym().Name+" of type "+x.Type().String()+" outside a static initializer registration")
+			return true
+		}
+		return ir.DoChildrenWithHidden(n, check)
+	}
+	for _, fn := range pkg.Funcs {
+		for _, stmt := range fn.Body {
+			if check(stmt) {
+				return
+			}
+		}
+	}
 }
