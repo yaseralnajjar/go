@@ -2215,6 +2215,8 @@ func scan(p []byte, ready bool) int {
 }
 ```
 
+A variable step can come from an ordinary computation. After lowering, the [cursor check](advance.go) replays the [same analysis](readcount.go) used for slice expressions. Every incoming path must establish `0 <= n && n <= len(p)` for the current values of both operands. For example, `if n <= 0 || n > len(p) { return false }` allows `p = p[n:]`. The new header has no known minimum length. The next iteration must check again. A zero step is safe for slicing but supplies no evidence of loop progress. [Advance tests](advance_test.go) cover joins, backedges, changing headers and changing counts.
+
 The comparison belongs to the [operand that actually branches](flow.go). Short circuits may skip a later comparison. Negation swaps the two destinations. If both destinations are the same, neither outcome supplies a bound. An empty `if len(p) >= 4 {}` cannot justify advancing four positions. The [edge tests](capacitywindow_internal_test.go) enumerate the two length intervals and the possible values of an independent flag.
 
 The [source test](testdata/guards/guards_test.go) generates conditions on two headers and an independent flag. It checks each program against every distinct input class. Run it from the repository root with `bin/go test -count=1 -v cmd/compile/internal/ownership/testdata/guards`. The test invokes this toolchain's compiler separately for each example so one prior diagnostic cannot suppress a later audit.

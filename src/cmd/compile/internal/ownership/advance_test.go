@@ -282,3 +282,59 @@ func main(){b:=make([]byte,3);println(scan("abcd",b))}`)
 		})
 	}
 }
+
+// A step may come from an arbitrary function. Its bounds must still
+// hold for the remaining input every time the loop consumes a prefix.
+func TestGuardedAdvance(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "scan/scan.go", `package scan
+func step(b byte) int { return int(b)-1 }
+func Count(p []byte) int {
+	n := 0
+	for len(p) > 0 {
+		width := step(p[0])
+		if width <= 0 || len(p) < width { return -1 }
+		p = p[width:]
+		n++
+	}
+	return n
+}
+func Remaining(p []byte, n int, first bool) int {
+	if first {
+		if n < 0 || n > len(p) { return -1 }
+	} else if !(len(p) >= n && 0 <= n) { return -1 }
+	p = p[n:]
+	return len(p)
+}`)
+	write(t, dir, "main.go", `package main
+import "example.org/check/scan"
+func main() {
+	p := []byte{3,0,2}
+	println(scan.Count(p),scan.Count(p[:1]),scan.Count(p[1:]))
+	println(scan.Remaining(p,0,true),scan.Remaining(p,3,false),
+		scan.Remaining(p,-1,false),scan.Remaining(p,4,true))
+}`)
+	checkProfiles(t, dir, "2 -1 -1\n3 0 -1 -1\n")
+}
+
+func TestRejectGuardedAdvance(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"negative", "if n<=len(p){p=p[n:]}"},
+		{"capacity", "if n>=0 && n<=cap(p){p=p[n:]}"},
+		{"wrong header", "if n>=0 && n<=len(q){p=p[n:]}"},
+		{"changed step", "if n>=0 && n<=len(p){n++;p=p[n:]}"},
+		{"changed length", "if n>0 && n<=len(p) && len(p)>0{p=p[1:];p=p[n:]}"},
+		{"backedge", "if n>0 && n<=len(p){for range 2{p=p[n:]}}"},
+		{"missing edge", "if n<0 || n>len(p) && len(q)>0{return 0};p=p[n:]"},
+		{"narrowing", "if n>=0 && int8(n)<=int8(len(p)){p=p[n:]}"},
+		{"post", "for ;len(p)>0;p=p[n:]{if len(q)>0{continue};if n<=0 || n>len(p){break}}"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+func rest(p,q []byte,n int)int{`+tc.body+`;return len(p)}
+func main(){p:=make([]byte,2,8);q:=make([]byte,8);println(rest(p,q,3))}`)
+			rejectProfiles(t, dir)
+		})
+	}
+}

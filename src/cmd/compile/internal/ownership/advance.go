@@ -135,7 +135,7 @@ func (c *checker) verifyAdvances() bool {
 	}
 	steps := make(map[*ir.Name]map[*flowPoint]int64)
 	seen := make(map[*ir.AssignStmt]bool)
-	var windows map[*ir.SliceExpr]bool
+	var windows countSites
 	for point, n := range g.forward.stmt {
 		as, ok := n.(*ir.AssignStmt)
 		if !ok || c.advances[as] == 0 {
@@ -146,12 +146,10 @@ func (c *checker) verifyAdvances() bool {
 			return false
 		}
 		if c.advances[as] == variableAdvance {
-			if windows == nil {
-				windows = countWindows(c.fn)
+			if windows.points == nil {
+				windows.points = make(map[ir.Node]*flowPoint)
 			}
-			if !windows[as.Y.(*ir.SliceExpr)] {
-				return false
-			}
+			windows.points[as.Y] = nil
 		}
 		seen[as] = true
 		if steps[x] == nil {
@@ -159,7 +157,7 @@ func (c *checker) verifyAdvances() bool {
 		}
 		steps[x][point] = c.advances[as]
 	}
-	if len(seen) != len(c.advances) {
+	if len(seen) != len(c.advances) || !windows.verifyAdvances(c.fn) {
 		return false
 	}
 	for x, moves := range steps {
@@ -179,6 +177,35 @@ func (c *checker) verifyAdvances() bool {
 	}
 	for as := range seen {
 		as.Y.(*ir.SliceExpr).SetBounded(true)
+	}
+	return true
+}
+
+// Replay the same reaching-value proof used for an ordinary slice
+// expression. A guard must cover the step and the current header on
+// every incoming edge, including backedges. Lowered error tuples need
+// a separate proof that recovers the count and status from their ABI.
+func (sites *countSites) verifyAdvances(fn *ir.Func) bool {
+	if len(sites.points) == 0 {
+		return true
+	}
+	want := len(sites.points)
+	values := valueFlow{counts: sites}
+	values.analyze(fn)
+	if len(sites.uses) != want {
+		return false
+	}
+	var tuples map[*ir.SliceExpr]bool
+	for _, use := range sites.uses {
+		if use.proven() {
+			continue
+		}
+		if tuples == nil {
+			tuples = countWindows(fn)
+		}
+		if !tuples[use.site.(*ir.SliceExpr)] {
+			return false
+		}
 	}
 	return true
 }

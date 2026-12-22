@@ -102,6 +102,7 @@ func (c countProofs) recordUses(funcs []*ir.Func) {
 		if len(sites.points) != 0 {
 			values := valueFlow{counts: sites}
 			values.analyze(fn)
+			sites.mark()
 		}
 	}
 }
@@ -210,8 +211,15 @@ func (sites *countSites) resolve(r *reachingValues) {
 		sites.uses = append(sites.uses, use)
 	}
 	r.solve()
+}
+
+func (u countUse) proven() bool {
+	return !u.proof.failed || u.reverse != nil && !u.reverse.failed
+}
+
+func (sites *countSites) mark() {
 	for _, use := range sites.uses {
-		if use.proof.failed && (use.reverse == nil || use.reverse.failed) {
+		if !use.proven() {
 			continue
 		}
 		switch s := use.site.(type) {
