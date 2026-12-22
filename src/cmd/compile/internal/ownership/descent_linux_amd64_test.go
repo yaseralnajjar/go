@@ -5,10 +5,12 @@
 package ownership_test
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"internal/abi/ownershipabi"
 	"internal/testenv"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -288,5 +290,138 @@ func b(x,n int)int{if n<=0{return x};return x+a(n-1)}`
 				rejectProfilesWith(t, dir, "unbounded call chain")
 			}
 		})
+	}
+}
+
+func TestRecursiveBorrow(t *testing.T) {
+	for _, tc := range []struct{ name, code, check string }{
+		{"suffix", `func sum(p []byte)int{if len(p)==0{return 0};return int(p[0])+sum(p[1:])}`, `sum([]byte("AB"))==131`},
+		{"prefix", `func size(s string)int{if len(s)==0{return 0};return 1+size(s[:len(s)-1])}`, `size("abcdef")==6`},
+		{"halves", `func sum(p []byte)int{
+			if len(p)<=1{if len(p)==0{return 0};return int(p[0])}
+			mid:=len(p)/2
+			return sum(p[:mid])+sum(p[mid:])
+		}`, `sum([]byte{1,2,3,4,5})==15`},
+		{"integer relay", `func a(n int)int{if n<=0{return 0};return b(n-1)+1}
+			func b(n int)int{if n<=0{return 0};return a(n)+1}`, `a(4)==7`},
+		{"suffix relay", `func walk(p []byte)int{if len(p)==0{return 0};return step(1,p)}
+			func step(k int,p []byte)int{if len(p)==0{return 0};q:=p[1:];return k+walk(q)}`, `walk([]byte("abcd"))==4`},
+		{"nested", `func parse(p []byte)int{
+			if len(p)==0{return 0}
+			if p[0]=='x'{return 1}
+			if p[0]!='('{return 0}
+			q:=p[1:]
+			size:=parse(q)
+			if size<1||len(q)<=size||q[size]!=')'{return 0}
+			return size+2
+		}`, `parse([]byte("(((x)))"))==7`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", "package main\n"+tc.code+"\nfunc main(){if "+tc.check+`{println("ok")}}`)
+			checkProfiles(t, dir, "ok\n")
+		})
+	}
+}
+
+func TestRejectRecursiveBorrow(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"unchanged", `return walk(p[:])`},
+		{"full", `return walk(p[:len(p):len(p)])`},
+		{"zero", `return walk(p[0:])`},
+		{"rounding", `return walk(p[len(p)/2:])`},
+		{"capacity", `return walk(p[1:cap(p)])`},
+		{"regrowth", `q:=p[1:];return walk(q[:len(p)])`},
+		{"replaced", `q:=p[1:];if p[0]==0{q=p};return walk(q)`},
+		{"narrowed", `i:=uint8(len(p));return walk(p[i:])`},
+		{"second path", `if p[0]==1{return walk(p)};return walk(p[1:])`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+func walk(p []byte)int{if len(p)==0{return 0};`+tc.body+`}
+func main(){p:=make([]byte,4,12);println(walk(p))}`)
+			// Capacity expansion, a narrowed endpoint or a mutable
+			// loan may also fail the independent bounds or alias check.
+			rejectProfiles(t, dir)
+		})
+	}
+}
+
+func TestRecursiveCapacity(t *testing.T) {
+	// A second call around the cycle can examine the header, even
+	// when the first use of the parameter only forwards it.
+	for _, observation := range []string{"cap(q)", "inspect(q)"} {
+		dir := setup(t)
+		write(t, dir, "main.go", `package main
+func inspect(p []byte)int{return cap(p)}
+func first(p []byte)int{if len(p)==0{return 0};return second(p)}
+func second(p []byte)int{
+	if len(p)==0{return 0}
+	q:=p[1:]
+	n:=first(q)
+	return n+`+observation+`
+}
+func main(){p:=[]byte("abcd");println(first(p),second(p))}`)
+		rejectProfilesWith(t, dir, "cannot observe a capacity")
+	}
+}
+
+func TestRecursiveBorrowStack(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func sum(p []byte)int{
+	if len(p)==0{return 0}
+	n:=sum(p[1:])
+	return n+int(p[0])
+}
+func worker(c chan int){
+	p:=make([]byte,1<<17)
+	p[0]=17
+	p[len(p)-1]=25
+	c<-sum(p)
+}
+func main(){c:=make(chan int);go worker(c);if <-c==42{println("ok")}}`)
+	checkProfiles(t, dir, "ok\n")
+	checkLedgerProfiles(t, dir, func(r io.Reader) error {
+		_, err := readLedger(r, "ok\n", func(generation, uint64) {})
+		return err
+	})
+}
+
+// Use the stock library as an oracle outside the checked program.
+// Exercise early exits after ReadAll has grown and while unwinding
+// deeply nested arrays and objects.
+func TestJSONCheck(t *testing.T) {
+	dir := streamProgram(t, "jsoncheck")
+	deep := strings.Repeat(`{"x":[`, 5000) + "0" + strings.Repeat("]}", 5000)
+	cases := []string{
+		"", "   \n", "null", "nullfalse", "true", "false", "tru", "NaN", "01", "-0", "-", "0.", "+2", "1E-", "2e+3", "-1.2e-3",
+		`""`, `"\u0000\uD800"`, `"\u00gg"`, `"\n\t\/\\\""`, `"\x00"`, "\"\xff\"", "\"\x00\"",
+		`[]`, `{}`, `[1,]`, `[1 2]`, `[,] `, `{"k":}`, `{"k" : 0,}`, `{1:2}`, `{"a":1,"a":false}`,
+		" \r\n" + `{"records": [true, false, null, {"": 1.0e9}], "a":{}}` + "\t",
+		"[" + strings.Repeat("0,", 65536) + "2]", deep, "[" + deep + "]", deep[:len(deep)-1],
+	}
+	overlay := ledgerOverlay(t)
+	for _, flags := range [][]string{{"-ownership", overlay}, {"-ownership", overlay, "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("build %v: %v %s", flags, err, out)
+		}
+		for i, input := range cases {
+			cmd := testenv.Command(t, filepath.Join(dir, "app"))
+			cmd.Stdin = strings.NewReader(input)
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("case %d: %v", i, err)
+			}
+			want := "invalid\n"
+			if json.Valid([]byte(input)) {
+				want = "valid\n"
+			}
+			stats, err := readLedger(bytes.NewReader(out), want, func(generation, uint64) {})
+			if err != nil || stats.acquired == 0 {
+				t.Fatalf("case %d, want %q: %+v, %v", i, want, stats, err)
+			}
+		}
 	}
 }

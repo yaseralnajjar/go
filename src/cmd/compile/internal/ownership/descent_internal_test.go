@@ -258,7 +258,105 @@ func TestRecursionStepCycle(t *testing.T) {
 	as.Def, x.Defn = true, as
 	fn.Body.Append(as)
 	var idx recursionIndex
-	if idx.decreases(fn, recursionMeasure{param: param, least: math.MaxUint64}, x) {
+	if idx.change(fn, recursionMeasure{param: param, least: math.MaxUint64}, x) != unknownChange {
 		t.Fatal("accepted cyclic definition")
+	}
+}
+
+// Enumerate every directed graph on three functions, including self
+// calls. The reference finds cycles by transitive closure.
+func TestLevelCalls(t *testing.T) {
+	var nodes [3]ir.Func
+	for mask := range 1 << 9 {
+		level := make(map[*ir.Func][]*ir.Func)
+		var reach [3][3]bool
+		for i := range nodes {
+			for j := range nodes {
+				if mask&(1<<(3*i+j)) != 0 {
+					reach[i][j] = true
+					level[&nodes[i]] = append(level[&nodes[i]], &nodes[j])
+				}
+			}
+		}
+		for k := range nodes {
+			for i := range nodes {
+				for j := range nodes {
+					reach[i][j] = reach[i][j] || reach[i][k] && reach[k][j]
+				}
+			}
+		}
+		want := !reach[0][0] && !reach[1][1] && !reach[2][2]
+		if acyclicCalls(level) != want {
+			t.Fatalf("level edges %09b: want acyclic=%t", mask, want)
+		}
+	}
+}
+
+// Evaluate both endpoints independently of the compiler's backward
+// arithmetic. A successful reslice can use capacity beyond the length.
+func TestRecursionProjection(t *testing.T) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	pkg := types.NewPkg("descent.views", "views")
+	fn := ir.NewFunc(pos, pos, pkg.Lookup("walk"), types.NewSignature(nil, nil, nil))
+	p := ir.NewNameAt(pos, pkg.Lookup("p"), types.NewSlice(types.Types[types.TUINT8]))
+	p.Class, p.Curfn = ir.PPARAM, fn
+	fn.Dcl = append(fn.Dcl, p)
+	length := ir.NewUnaryExpr(pos, ir.OLEN, p)
+	length.SetType(types.Types[types.TINT])
+	capacity := ir.NewUnaryExpr(pos, ir.OCAP, p)
+	capacity.SetType(length.Type())
+	var idx recursionIndex
+	for floor := 1; floor <= 8; floor++ {
+		m := recursionMeasure{param: p, least: uint64(floor)}
+		for n := floor; n <= 16; n++ {
+			for c := n; c <= 20; c++ {
+				check := func(v ir.Node, value int) {
+					t.Helper()
+					for _, low := range []bool{false, true} {
+						var lo, hi ir.Node
+						size := value
+						if low {
+							lo = v
+							size = n - value
+						} else {
+							hi = v
+						}
+						arg := ir.NewSliceExpr(pos, ir.OSLICE, p, lo, hi, nil)
+						got := idx.change(fn, m, arg)
+						if value < 0 || value > c || size < 0 {
+							continue
+						}
+						if got == decreasing && size >= n || got == nonincreasing && size > n {
+							t.Fatalf("floor %d, len %d, cap %d, low %t, bound %v=%d, size %d: change %d", floor, n, c, low, v, value, size, got)
+						}
+						if v == capacity && !low && got != unknownChange {
+							t.Fatal("capacity used as length")
+						}
+					}
+				}
+				check(length, n)
+				check(capacity, c)
+				for k := 0; k <= 9; k++ {
+					lit := ir.NewInt(pos, int64(k))
+					check(lit, k)
+					for _, op := range []ir.Op{ir.OSUB, ir.ODIV, ir.ORSH} {
+						result := n - k
+						switch op {
+						case ir.ODIV:
+							if k == 0 {
+								continue
+							}
+							result = n / k
+						case ir.ORSH:
+							result = n >> k
+						}
+						v := ir.NewBinaryExpr(pos, op, length, lit)
+						v.SetType(length.Type())
+						check(v, result)
+					}
+				}
+			}
+		}
 	}
 }

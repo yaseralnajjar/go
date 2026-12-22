@@ -93,6 +93,9 @@ func (c countProofs) recordUses(funcs []*ir.Func) {
 	for _, fn := range funcs {
 		if !ir.Any(fn, func(n ir.Node) bool {
 			switch as := n.(type) {
+			case *ir.BinaryExpr:
+				x, header, _ := lengthComparison(as)
+				return x != nil && header != nil
 			case *ir.AssignListStmt:
 				if as.Op() == ir.OAS2 {
 					return tupleCount(as.Rhs).arg != nil || lengthTuple(fn, as.Rhs) != nil
@@ -112,7 +115,7 @@ func (c countProofs) recordUses(funcs []*ir.Func) {
 		}
 		sites := &countSites{countProofs: c, points: make(map[ir.Node]*flowPoint)}
 		ir.Visit(fn, func(n ir.Node) {
-			if x, _ := countOperand(n); x != nil && x.Class == ir.PAUTO {
+			if x, goal := countOperand(n); x != nil && (x.Class == ir.PAUTO || x.Class == ir.PPARAM && goal.header != nil) {
 				sites.points[n] = nil
 			}
 		})
@@ -382,19 +385,54 @@ func (g *valueGoal) countSource(n ir.Node, x *ir.Name) (*ir.Name, bool) {
 	return cursor, true
 }
 
-// Once the count is known to be at most len(p), excluding equality
-// suffices to prove the next read sees at least one element. The
-// independent closed bound must still hold on every incoming path.
-func (f *forwardFlow) belowLength(from, to *flowPoint, x, p *ir.Name) bool {
+// Normalize either order of comparison to x op len(p). Both operands
+// must denote current values, without any attached evaluation.
+func lengthComparison(test *ir.BinaryExpr) (x, p *ir.Name, op ir.Op) {
+	if len(test.Init()) != 0 {
+		return nil, nil, 0
+	}
+	op = test.Op()
+	switch op {
+	case ir.OEQ, ir.ONE, ir.OLT, ir.OLE, ir.OGT, ir.OGE:
+	default:
+		return nil, nil, 0
+	}
+	left, right := test.X, test.Y
+	if left.Op() == ir.OLEN {
+		left, right = right, left
+		op = commuteComparison(op)
+	}
+	if right.Op() != ir.OLEN || len(right.Init()) != 0 {
+		return nil, nil, 0
+	}
+	x, _ = left.(*ir.Name)
+	p, _ = right.(*ir.UnaryExpr).X.(*ir.Name)
+	return x, p, op
+}
+
+// A strict comparison proves an upper bound outright. Excluding
+// equality only reduces a strict obligation to a closed one. In that
+// case the caller still needs an independent proof of x <= len(p).
+func (f *forwardFlow) countUpper(from, to *flowPoint, x *ir.Name, g *valueGoal) {
 	test, ok := f.predicate[from].(*ir.BinaryExpr)
 	next := f.next[from]
-	if !ok || len(next) != 2 || next[0] == next[1] || test.X != x || !currentLength(test.Y, p) {
-		return false
+	if !ok || len(next) != 2 || next[0] == next[1] {
+		return
 	}
-	if next[0] == to {
-		return test.Op() == ir.OLT || test.Op() == ir.ONE
+	index, header, op := lengthComparison(test)
+	if index != x || header != g.header {
+		return
 	}
-	return test.Op() == ir.OGE || test.Op() == ir.OEQ
+	yes := next[0] == to
+	switch {
+	case yes && op == ir.OLT || !yes && op == ir.OGE:
+		g.upper = true
+		g.strict = false
+	case yes && op == ir.ONE || !yes && op == ir.OEQ:
+		g.strict = false
+	case !g.strict && (yes && (op == ir.OLE || op == ir.OEQ) || !yes && (op == ir.OGT || op == ir.ONE)):
+		g.upper = true
+	}
 }
 
 func (g *valueGoal) requireLength(minimum int64) (*ir.Name, bool) {

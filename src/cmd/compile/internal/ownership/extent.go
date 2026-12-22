@@ -232,20 +232,24 @@ func limitOperands(cmp *ir.BinaryExpr) (ir.Node, ir.Op, int64) {
 // evaluation order in the program. A negative limit gives no fact.
 func (facts indexIntervals) limitOperands(cmp *ir.BinaryExpr) (ir.Node, ir.Op, int64) {
 	if k := facts.exactLimit(cmp.X); k >= 0 {
-		op := cmp.Op()
-		switch op {
-		case ir.OLT:
-			op = ir.OGT
-		case ir.OLE:
-			op = ir.OGE
-		case ir.OGT:
-			op = ir.OLT
-		case ir.OGE:
-			op = ir.OLE
-		}
-		return cmp.Y, op, k
+		return cmp.Y, commuteComparison(cmp.Op()), k
 	}
 	return cmp.X, cmp.Op(), facts.exactLimit(cmp.Y)
+}
+
+// commuteComparison returns the comparison with its operands exchanged.
+func commuteComparison(op ir.Op) ir.Op {
+	switch op {
+	case ir.OLT:
+		return ir.OGT
+	case ir.OLE:
+		return ir.OGE
+	case ir.OGT:
+		return ir.OLT
+	case ir.OGE:
+		return ir.OLE
+	}
+	return op
 }
 
 // lengthBounds returns lower bounds on the true and false edges of a

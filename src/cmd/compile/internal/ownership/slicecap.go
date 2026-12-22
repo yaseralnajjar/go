@@ -425,6 +425,7 @@ func errorBufferMethod(sig *types.Type) bool {
 
 type capacityProofs struct {
 	memo    map[*ir.Name]bool
+	trial   map[*ir.Name]bool
 	lengths lengthWindows
 }
 
@@ -460,20 +461,77 @@ func (checked capacityProofs) elementsOnly(fn *ir.Func, i int) bool {
 	if yes, seen := checked.memo[p]; seen {
 		return yes
 	}
-	checked.memo[p] = false // cycles cannot prove their own preconditions
-	if bufferRecord(p.Type()) {
-		checked.memo[p] = checked.bufferElements(fn, p)
-	} else {
-		checked.memo[p] = checked.sliceElements(fn, p, nil)
+	if checked.trial != nil {
+		return checked.tryElements(p)
 	}
-	return checked.memo[p]
+
+	// A cycle of calls forwarding headers cannot reveal capacity
+	// on its own. Start with every reached parameter provisionally
+	// safe. If an observation disproves one, recheck the successes
+	// that may have relied on it before publishing any of them.
+	// Each retry permanently rules out at least one parameter.
+	checked.trial = make(map[*ir.Name]bool)
+	for {
+		before := len(checked.memo)
+		if !checked.tryElements(p) {
+			return false
+		}
+		if len(checked.memo) == before {
+			for x := range checked.trial {
+				checked.memo[x] = true
+			}
+			return true
+		}
+		clear(checked.trial)
+	}
+}
+
+func (checked capacityProofs) tryElements(p *ir.Name) bool {
+	if checked.trial[p] {
+		return true
+	}
+	checked.trial[p] = true
+	var ok bool
+	if bufferRecord(p.Type()) {
+		ok = checked.bufferElements(p.Curfn, p)
+	} else {
+		ok = checked.sliceElements(p.Curfn, p, nil)
+	}
+	if !ok {
+		checked.memo[p] = false
+	}
+	return ok
 }
 
 // The header is either a parameter or the unique projection of a
 // borrowed record. Check this header in isolation so an unrelated
 // argument can still observe its own capacity.
 func (checked capacityProofs) sliceElements(fn *ir.Func, p *ir.Name, projection *ir.AssignStmt) bool {
-	var windows capacityWindows
+	// A projection copies the capacity dependency to a new header.
+	// Follow each copy independently, including its calls and guards.
+	work := []*ir.Name{p}
+	origins := map[*ir.Name]*ir.AssignStmt{p: projection}
+	for len(work) != 0 {
+		x := work[len(work)-1]
+		work = work[:len(work)-1]
+		var windows capacityWindows
+		if !windows.checkUses(checked, fn, x, origins[x]) {
+			// With no slice result, a proof for all slice operations
+			// in the body also covers aliases with multiple origins.
+			return scalarResults(fn.Type()) && checked.lengths.visibleOnly(fn, checked, typecheck.Target)
+		}
+		for y, as := range windows.copies {
+			if _, seen := origins[y]; seen {
+				return false
+			}
+			origins[y] = as
+			work = append(work, y)
+		}
+	}
+	return true
+}
+
+func (windows *capacityWindows) checkUses(checked capacityProofs, fn *ir.Func, p *ir.Name, projection *ir.AssignStmt) bool {
 	var observes func(ir.Node, ir.Node) bool
 	observes = func(n, parent ir.Node) bool {
 		if n.Op() == ir.OCLOSURE {
@@ -516,13 +574,14 @@ func (checked capacityProofs) sliceElements(fn *ir.Func, p *ir.Name, projection 
 	}
 	for _, stmt := range fn.Body {
 		if observes(stmt, nil) {
-			// A projection may carry spare capacity back into this body.
-			// When no header can leave in a result, checking every slice
-			// use, including uses of those projections, also suffices.
-			return scalarResults(fn.Type()) && checked.lengths.visibleOnly(fn, checked, typecheck.Target)
+			return false
 		}
 	}
-	return windows.valid(fn, p)
+	if len(windows.reads) == 0 {
+		return true
+	}
+	g, entry := joinedGraph(fn, nil, nil)
+	return g.valid && windows.prove(g.forward, entry, p, projection)
 }
 
 // The receiver and an explicit slice argument are separate loans.

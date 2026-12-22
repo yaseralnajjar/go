@@ -246,7 +246,7 @@ func a(n int)int{if n<=0{return 0};return b(n-1)+1}
 func b(n int)int{if n<=0{return 0};return a(n-1)+1}
 func main(){if a(4)==4{println("pass")}}`
 	for _, tc := range []struct{ name, from, to string }{
-		{"same", "a(n-1)", "a(n)"},
+		{"increase", "a(n-1)", "a(n+1)"},
 		{"reset", "return a(n-1)", "n=3;return a(n-1)"},
 		{"base", "return 0", "return b(n-1)"},
 		{"signed", "n<=0", "n==-1"},

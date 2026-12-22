@@ -27,7 +27,7 @@ type recursionMeasure struct {
 	signedZero bool // requires nonnegative inputs on entry to the component
 }
 
-// Prove strict descent on every edge, using the same integer type
+// Prove strict descent on every cycle, using the same parameter type
 // throughout the component so a conversion cannot wrap on a cycle.
 func recursiveEntries(funcs []*ir.Func) recursionPlan {
 	var guarded recursionPlan
@@ -52,8 +52,9 @@ func recursiveEntries(funcs []*ir.Func) recursionPlan {
 			typ = m.param.Type()
 			measures[fn] = m
 		}
+		level := make(map[*ir.Func][]*ir.Func)
 		for _, fn := range group {
-			if !entries.descendingRecursion(fn, measures) {
+			if !entries.checkEdges(fn, measures, level) {
 				return
 			}
 			m := measures[fn]
@@ -63,6 +64,9 @@ func recursiveEntries(funcs []*ir.Func) recursionPlan {
 			}) {
 				return
 			}
+		}
+		if !acyclicCalls(level) {
+			return
 		}
 		for _, fn := range group {
 			guarded[fn] = true
@@ -199,7 +203,7 @@ func measureOf(fn *ir.Func) recursionMeasure {
 		return recursionMeasure{}
 	}
 	// The base case may do work before returning. It cannot jump
-	// past the exit, and descendingRecursion checks the entire arm
+	// past the exit, and checkEdges checks the entire arm
 	// for calls back into the recursive component.
 	if len(first.Body) > 1 && ir.Any(first, func(n ir.Node) bool { return n.Op() == ir.OGOTO }) {
 		return recursionMeasure{}
@@ -211,21 +215,29 @@ func measureOf(fn *ir.Func) recursionMeasure {
 	if !ok || len(test.Init()) != 0 {
 		return recursionMeasure{}
 	}
-	p, ok := test.X.(*ir.Name)
-	if !ok || p.Class != ir.PPARAM || !p.Type().IsInteger() || ir.Reassigned(p) {
-		return recursionMeasure{}
+	p, _, length := lengthBounds(test)
+	var signedZero bool
+	least := uint64(length)
+	if p == nil {
+		p, ok = test.X.(*ir.Name)
+		if !ok || !p.Type().IsInteger() {
+			return recursionMeasure{}
+		}
+		k, ok := recursionConstant(test.Y)
+		if !ok {
+			return recursionMeasure{}
+		}
+		// Signed equality is provisional. A strict decrease from a
+		// positive input never goes below zero. Check the initial inputs
+		// only after all parameter positions in the component are known.
+		signedZero = test.Op() == ir.OEQ && k == 0 && p.Type().IsSigned()
+		least = recursionFloor(test.Op(), p.Type().IsSigned(), k)
+		if signedZero {
+			least = 1 // conditional on the entry proof
+		}
 	}
-	k, ok := recursionConstant(test.Y)
-	if !ok {
+	if p.Class != ir.PPARAM || ir.Reassigned(p) {
 		return recursionMeasure{}
-	}
-	// Signed equality is provisional. A strict decrease from a
-	// positive input never goes below zero. Check the initial inputs
-	// only after all parameter positions in the component are known.
-	signedZero := test.Op() == ir.OEQ && k == 0 && p.Type().IsSigned()
-	least := recursionFloor(test.Op(), p.Type().IsSigned(), k)
-	if signedZero {
-		least = 1 // conditional on the entry proof
 	}
 	if least != 0 {
 		for i, f := range fn.Type().Params() {
@@ -278,17 +290,80 @@ func stepInput(op ir.Op, k, need, least uint64) (uint64, bool) {
 	return 0, false
 }
 
+type measureChange uint8
+
+const (
+	unknownChange measureChange = iota
+	nonincreasing
+	decreasing
+)
+
+// Compare the argument with the caller's measure on a successful
+// call. Bounds, loans and exceptional exits are checked separately.
+func (idx *recursionIndex) change(fn *ir.Func, m recursionMeasure, arg ir.Node) measureChange {
+	arg = idx.operand(fn, arg)
+	if arg == m.param {
+		return nonincreasing
+	}
+	if m.param.Type().IsInteger() {
+		if idx.smaller(fn, m, arg, 0) {
+			return decreasing
+		}
+		return unknownChange
+	}
+
+	// Walk backwards through projections. A suffix cannot grow, even
+	// when its low endpoint is dynamic. An explicit high endpoint can
+	// expose spare capacity, so require a proof against length.
+	result := nonincreasing
+	seen := make(map[*ir.SliceExpr]bool)
+	for arg != m.param {
+		s, ok := arg.(*ir.SliceExpr)
+		if !ok || seen[s] || len(s.Init()) != 0 || s.Op() != ir.OSLICE && s.Op() != ir.OSLICE3 && s.Op() != ir.OSLICESTR {
+			return unknownChange
+		}
+		seen[s] = true
+		arg = idx.operand(fn, s.X)
+		if s.High != nil {
+			hi := idx.operand(fn, s.High)
+			src, _ := s.X.(*ir.Name)
+			if src == nil || !currentLength(hi, src) {
+				if arg != m.param {
+					return unknownChange
+				}
+				if k, ok := recursionConstant(hi); ok && k < m.least || idx.smaller(fn, m, hi, 0) {
+					return decreasing
+				}
+				return unknownChange
+			}
+		}
+		if s.Low != nil {
+			lo := idx.operand(fn, s.Low)
+			if k, ok := recursionConstant(lo); ok && k > 0 || currentLength(lo, m.param) || idx.smaller(fn, m, lo, 1) {
+				result = decreasing
+			}
+		}
+	}
+	return result
+}
+
 // Every accepted operation strictly decreases a positive input and
 // cannot increase zero. Starting at the measured parameter, the first
 // operation therefore makes progress even if a later one receives zero.
-func (idx *recursionIndex) decreases(fn *ir.Func, m recursionMeasure, arg ir.Node) bool {
-	var need uint64
+// For a sequence the starting value is len(param). A lower endpoint
+// must also leave a positive amount to remove.
+func (idx *recursionIndex) smaller(fn *ir.Func, m recursionMeasure, arg ir.Node, need uint64) bool {
+	typ := m.param.Type()
+	integer := typ.IsInteger()
+	if !integer {
+		typ = types.Types[types.TINT]
+	}
 	x := idx.operand(fn, arg)
 	// Only a jump to a local definition can leave the expression tree.
 	// Bound these jumps even for malformed cyclic definitions.
 	for jumps := 0; jumps <= len(fn.Dcl); {
 		step, ok := x.(*ir.BinaryExpr)
-		if !ok || len(step.Init()) != 0 || step.Type() != m.param.Type() {
+		if !ok || len(step.Init()) != 0 || step.Type() != typ {
 			return false
 		}
 		k, ok := recursionConstant(idx.operand(fn, step.Y))
@@ -300,7 +375,7 @@ func (idx *recursionIndex) decreases(fn *ir.Func, m recursionMeasure, arg ir.Nod
 			return false
 		}
 		x = idx.operand(fn, step.X)
-		if x == m.param {
+		if integer && x == m.param || !integer && currentLength(x, m.param) {
 			return true
 		}
 		if x != step.X {
@@ -310,12 +385,13 @@ func (idx *recursionIndex) decreases(fn *ir.Func, m recursionMeasure, arg ir.Nod
 	return false
 }
 
-func (idx *recursionIndex) descendingRecursion(fn *ir.Func, measures map[*ir.Func]recursionMeasure) bool {
+func (idx *recursionIndex) checkEdges(fn *ir.Func, measures map[*ir.Func]recursionMeasure, level map[*ir.Func][]*ir.Func) bool {
 	m := measures[fn]
 	seen := false
 	for i, stmt := range fn.Body {
 		if ir.Any(stmt, func(n ir.Node) bool {
-			callee, ok := measures[directTarget(n)]
+			target := directTarget(n)
+			callee, ok := measures[target]
 			if !ok {
 				return false
 			}
@@ -325,12 +401,47 @@ func (idx *recursionIndex) descendingRecursion(fn *ir.Func, measures map[*ir.Fun
 				return true
 			}
 			seen = true
-			return !idx.decreases(fn, m, call.Args[callee.index])
+			switch idx.change(fn, m, call.Args[callee.index]) {
+			case unknownChange:
+				return true
+			case nonincreasing:
+				level[fn] = append(level[fn], target)
+			}
+			return false
 		}) {
 			return false
 		}
 	}
 	return seen
+}
+
+// All edges are nonincreasing. Removing the strictly decreasing
+// edges must leave a DAG, or an entire cycle could make no progress.
+func acyclicCalls(level map[*ir.Func][]*ir.Func) bool {
+	incoming := make(map[*ir.Func]int)
+	for _, calls := range level {
+		for _, fn := range calls {
+			incoming[fn]++
+		}
+	}
+	var ready []*ir.Func
+	for fn := range level {
+		if incoming[fn] == 0 {
+			ready = append(ready, fn)
+		}
+	}
+	for len(ready) > 0 {
+		fn := ready[len(ready)-1]
+		ready = ready[:len(ready)-1]
+		for _, target := range level[fn] {
+			incoming[target]--
+			if incoming[target] == 0 {
+				delete(incoming, target)
+				ready = append(ready, target)
+			}
+		}
+	}
+	return len(incoming) == 0
 }
 
 // The caller already reserved room for the current activation. A base
@@ -339,7 +450,7 @@ func (idx *recursionIndex) descendingRecursion(fn *ir.Func, measures map[*ir.Fun
 // run ahead of the first stack check. Keep the entry check for every
 // form other than returning constants and unmodified scalar arguments.
 func skipLeafCheck(fn *ir.Func) bool {
-	if measureOf(fn).param == nil {
+	if p := measureOf(fn).param; p == nil || !p.Type().IsInteger() {
 		return false
 	}
 	first := fn.Body[0].(*ir.IfStmt)

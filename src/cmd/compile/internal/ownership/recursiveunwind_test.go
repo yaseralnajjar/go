@@ -13,6 +13,20 @@ func TestRecursiveUnwind(t *testing.T) {
 	for _, tc := range []struct{ name, src string }{
 		{"void", `func walk(n int){if n<=0{panic(1)};walk(n-1);println("bad")}
 func main(){defer func(){if recover()!=nil{println("ok")}}();walk(2000)}`},
+		{"forwarding cycle", `func first(n int){if n<=0{panic(1)};second(n)}
+func second(n int){if n<=0{return};first(n-1)}
+func main(){defer func(){if recover()!=nil{println("ok")}}();first(501)}`},
+		{"borrow", `func walk(p []byte){if len(p)==0{panic(1)};walk(p[1:])}
+func run(p []byte)(caught bool){
+	defer func(){if recover()!=nil{caught=true}}()
+	walk(p)
+	return false
+}
+func main(){
+	p:=make([]byte,4096)
+	p[0]=42
+	if run(p)&&p[0]==42{println("ok")}
+}`},
 		{"mutual", `func first(n int){if n<=0{return};second(n-1)}
 func second(n int){if n<=0{panic(1)};first(n-1)}
 func main(){defer func(){if recover()!=nil{println("ok")}}();second(301);first(301)}`},
@@ -103,7 +117,7 @@ func TestRecursiveUnwindReject(t *testing.T) {
 		{"mixed protection", walk + "func call(){walk(3)};func main(){call();" + guard + "walk(1)}"},
 		{"no descent", "func walk(n int){if n<=0{panic(1)};walk(n)};func main(){" + guard + "walk(2)}"},
 		{"mutation", "func walk(n int){if n<=0{panic(1)};n++;walk(n-1)};func main(){" + guard + "walk(2)}"},
-		{"cycle", "func a(n int){if n<=0{panic(1)};b(n-1)};func b(n int){if n<=0{return};a(n)};func main(){" + guard + "a(1)}"},
+		{"cycle", "func a(n int){if n<=0{panic(1)};b(n)};func b(n int){if n<=0{return};a(n)};func main(){" + guard + "a(1)}"},
 		{"exposed", "func Walk(n int){if n<=0{panic(1)};Walk(n-1)};func main(){" + guard + "Walk(1)}"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

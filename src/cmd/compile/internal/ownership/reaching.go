@@ -208,6 +208,7 @@ type valueGoal struct {
 	minimum     int64    // lower endpoint or the operand required for a decrement
 	nonnegative bool
 	strict      bool
+	upper       bool // an edge has established the required upper bound
 	progress    bool
 	target      *ir.Name
 	limit       *lengthLimitProof
@@ -299,7 +300,7 @@ func (r *reachingValues) solve() {
 		r.work = r.work[:len(r.work)-1]
 		proof := r.proofs[q]
 		p, x := q.before, q.x
-		local := x.Class == ir.PAUTO || q.goal.limit != nil && x.Class == ir.PPARAMOUT || q.goal.sizeAtLeast > 0 && x.Class == ir.PPARAM
+		local := x.Class == ir.PAUTO || q.goal.limit != nil && x.Class == ir.PPARAMOUT || (q.goal.sizeAtLeast > 0 || q.goal.header != nil) && x.Class == ir.PPARAM
 		if p == r.entry || len(p.pred) == 0 || x.Curfn != r.fn || !local ||
 			x.IsClosureVar() || x.Addrtaken() || x.AutoTemp() || r.blocked[x] {
 			fail(proof)
@@ -313,10 +314,17 @@ func (r *reachingValues) solve() {
 			if (goal.nonnegative || goal.minimum > 0) && !goal.progress && r.flow.countEdge(prev, p, x, goal.minimum) {
 				goal.nonnegative, goal.minimum, goal.success = false, 0, nil
 			}
-			if goal.strict && goal.header != nil && goal.offset == nil && r.flow.belowLength(prev, p, x, goal.header) {
-				goal.strict = false
-			}
 			stmt := r.flow.stmt[prev]
+			if goal.header != nil && goal.offset == nil && goal.endpoint == nil && !goal.progress {
+				r.flow.countUpper(prev, p, x, &goal)
+				if goal.upper && !goal.nonnegative && goal.minimum == 0 {
+					continue
+				}
+				if goal.upper && writesIndex(stmt, x, nil) {
+					// The guard was about the result, not its operands.
+					goal.upper = false
+				}
+			}
 			if goal.header != nil && goal.nonnegative && !goal.progress {
 				r.countStatus(&goal, prev, p, stmt, x)
 			}

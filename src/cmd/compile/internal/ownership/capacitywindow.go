@@ -131,47 +131,6 @@ func (w *capacityWindows) record(v *ir.SliceExpr) bool {
 	return true
 }
 
-// bindString evaluates a window into a local before copying it.
-// Check every use of that header, including uses on other paths.
-// Captures have already been excluded by elementsOnly.
-func (w capacityWindows) copiesOnly(fn *ir.Func) bool {
-	var exposes func(ir.Node) bool
-	exposes = func(n ir.Node) bool {
-		return ir.DoChildrenWithHidden(n, func(child ir.Node) bool {
-			x, ok := child.(*ir.Name)
-			if !ok || w.copies[x] == nil {
-				return exposes(child)
-			}
-			switch use := n.(type) {
-			case *ir.Decl:
-				return use.X != x
-			case *ir.AssignStmt:
-				return use != w.copies[x] || use.X != x
-			case *ir.ConvExpr:
-				return !readsBytes(use, x)
-			}
-			return true
-		})
-	}
-	for _, stmt := range fn.Body {
-		if exposes(stmt) {
-			return false
-		}
-	}
-	return true
-}
-
-func (w capacityWindows) valid(fn *ir.Func, p *ir.Name) bool {
-	if len(w.copies) != 0 && !w.copiesOnly(fn) {
-		return false
-	}
-	if len(w.reads) == 0 {
-		return true
-	}
-	g, entry := joinedGraph(fn, nil, nil)
-	return g.valid && w.prove(g.forward, entry, p, nil)
-}
-
 // Local conversions can share the graph and the reassignment check.
 // A guard on a copied header says nothing about its source. Check the
 // exact header at the use and leave capacity propagation to the caller.
@@ -200,6 +159,19 @@ func (f *capacityFlow) checkWindows(fn *ir.Func, windows map[*ir.Name]*capacityW
 func (w capacityWindows) prove(f *forwardFlow, entry *flowPoint, p *ir.Name, origin *ir.AssignStmt) bool {
 	proof := sliceLengths{origin: origin, reads: make(map[*flowPoint]int64), advances: make(map[*flowPoint]int64)}
 	seen := make(map[*ir.SliceExpr]bool)
+	record := func(point *flowPoint, stmt ir.Node) {
+		ir.Visit(stmt, func(n ir.Node) {
+			if v, ok := n.(*ir.SliceExpr); ok {
+				if high, tracked := w.reads[v]; tracked {
+					seen[v] = true
+					proof.reads[point] = max(proof.reads[point], high)
+				}
+			}
+		})
+	}
+	for point, pred := range f.predicate {
+		record(point, pred)
+	}
 	for point, stmt := range f.stmt {
 		switch s := stmt.(type) {
 		case *ir.AssignStmt:
@@ -214,14 +186,7 @@ func (w capacityWindows) prove(f *forwardFlow, entry *flowPoint, p *ir.Name, ori
 		default:
 			continue
 		}
-		ir.Visit(stmt, func(n ir.Node) {
-			if v, ok := n.(*ir.SliceExpr); ok {
-				if high, tracked := w.reads[v]; tracked {
-					seen[v] = true
-					proof.reads[point] = max(proof.reads[point], high)
-				}
-			}
-		})
+		record(point, stmt)
 	}
 	return len(seen) == len(w.reads) && proof.minimum(f, entry, p) != nil
 }
