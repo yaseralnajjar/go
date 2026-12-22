@@ -368,7 +368,11 @@ func (a *fixedAudit) findMoves(fn *ir.Func, oracle *ir.ReassignOracle) {
 func fixedAcquisition(fn *ir.Func, as ir.Node, p *ir.Name, call *ir.CallExpr) bool {
 	t := call.Type()
 	if tuple, ok := as.(*ir.AssignListStmt); ok {
-		if ownedSliceTuple(tuple) != call || !verifiedAssignmentTemps(fn, call.Fun.Type(), resultCallInit(tuple.Rhs[0]), tuple) {
+		if ownedSliceTuple(tuple) != call || !verifiedAssignmentTemps(fn, call.Fun.Type(), sliceCallInit(tuple.Rhs[0]), tuple) ||
+			typecheck.Target.OwnershipSummaries[directTarget(call)].Unwinds != (sliceGuardBlock(tuple) != nil) {
+			return false
+		}
+		if sliceGuardBlock(tuple) != nil && !ir.IsBlank(tuple.Lhs[len(tuple.Lhs)-1]) {
 			return false
 		}
 		i := slices.Index(tuple.Lhs, ir.Node(p))
@@ -393,6 +397,8 @@ func (a *fixedAudit) fail(n ir.Node, msg string) {
 // temporary and its destination while visiting the initializer.
 func (a *fixedAudit) frameInitializer(n ir.Node) bool {
 	switch n.Op() {
+	case ir.OBLOCK:
+		return sliceGuardBlock(a.tuple) == n && checkedSliceSignal(n.(*ir.BlockStmt)) != nil
 	case ir.ODCL, ir.OAS, ir.OAS2:
 		return true
 	case ir.OAS2MAPR, ir.OAS2FUNC:
@@ -846,7 +852,7 @@ func (a *fixedAudit) uses(n, parent ir.Node) bool {
 			}
 		}
 		if call, ok := n.(*ir.CallExpr); ok && n.Type().IsFuncArgStruct() && returnsOwnedSlice(directTarget(call)) {
-			if ownedSliceTuple(a.tuple) != call || resultCallInit(a.tuple.Rhs[0]) != parent {
+			if ownedSliceTuple(a.tuple) != call || sliceCallInit(a.tuple.Rhs[0]) != parent {
 				a.fail(n, "unbound tuple allocation")
 				return false
 			}
@@ -917,6 +923,9 @@ func (a *fixedAudit) uses(n, parent ir.Node) bool {
 			}
 			// Only the declaration names the new owner. Evaluate the
 			// call and verify all temporary bindings before publication.
+			if block := sliceGuardBlock(as); block != nil && !a.registerStatements(as.Rhs[0], as.Rhs[0].Init()) {
+				return false
+			}
 			prev := a.tuple
 			a.tuple = as
 			defer func() { a.tuple = prev }()
@@ -1203,6 +1212,13 @@ func (a *fixedAudit) flow(body ir.Nodes, live []*ir.Name, top bool) bool {
 		case *ir.RangeStmt:
 			a.loop(s.Label, s.Body, live)
 		case *ir.AssignListStmt:
+			if block := sliceGuardBlock(s); block != nil && ownedSliceTuple(s) != nil {
+				guard := block.List[1].(*ir.IfStmt)
+				if a.flow(guard.Body, live, false) {
+					a.fail(guard, "failed slice call rejoins normal control flow")
+					return false
+				}
+			}
 			for _, src := range frameSources(s) {
 				if a.owners[src.owner].def == s {
 					live = append(live, src.owner)

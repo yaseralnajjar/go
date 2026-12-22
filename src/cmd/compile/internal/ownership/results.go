@@ -177,7 +177,7 @@ func (c *checker) checkResultTemps(inner *ir.AssignListStmt, values ir.Nodes, fi
 		direct = fn.Op() == ir.OMETHEXPR && inner.Def
 	}
 	fn := directTarget(call)
-	fallible := c.signals.value(fn)
+	fallible := c.signals.value(fn) && !returnsOwnedSlice(fn)
 	matches := call.Type() == sig.ResultsTuple() && sig.NumResults() == count
 	if fallible {
 		// declare appended a bit to the function signature. The call
@@ -364,7 +364,7 @@ func verifiedTemps(fn *ir.Func, fields []*types.Field, inner *ir.AssignListStmt,
 	for i, v := range values {
 		if i == 0 && inner.Def {
 			conv, ok := v.(*ir.ConvExpr)
-			if !ok || conv.Op() != ir.OCONVNOP || conv.Type() != conv.X.Type() || resultCallInit(conv) != inner {
+			if !ok || conv.Op() != ir.OCONVNOP || conv.Type() != conv.X.Type() || sliceCallInit(conv) != inner {
 				return false
 			}
 			v = conv.X

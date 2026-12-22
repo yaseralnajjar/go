@@ -237,19 +237,33 @@ func (c *checker) signalGuard(assign *ir.AssignListStmt, call *ir.CallExpr, fn *
 // The failure bit must control an immediate exit before any use of the
 // value slot. Verify the final IR separately from construction.
 func (signals unwindPlan) checkedValue(block *ir.BlockStmt) *ir.AssignListStmt {
-	as := checkedSignal(block)
-	if as == nil || !signals.value(directTarget(as.Rhs[0])) {
+	as := checkedResultBlock(block)
+	if as == nil || !signals.value(directTarget(as.Rhs[0])) || !plainSignal(as) && !ownedSignal(as) {
 		return nil
 	}
 	return as
 }
 
 func checkedSignal(block *ir.BlockStmt) *ir.AssignListStmt {
+	as := checkedResultBlock(block)
+	if as == nil || !plainSignal(as) {
+		return nil
+	}
+	return as
+}
+
+func plainSignal(as *ir.AssignListStmt) bool {
+	return len(as.Init()) == 0 && plainResults(directTarget(as.Rhs[0]).Type())
+}
+
+// Validate the common call, result slots and failure edge before
+// checking the calling convention specific to the result types.
+func checkedResultBlock(block *ir.BlockStmt) *ir.AssignListStmt {
 	if len(block.Init()) != 0 || len(block.List) != 2 {
 		return nil
 	}
 	as, ok := block.List[0].(*ir.AssignListStmt)
-	if !ok || as.Op() != ir.OAS2FUNC || len(as.Lhs) < 2 || len(as.Rhs) != 1 || len(as.Init()) != 0 {
+	if !ok || as.Op() != ir.OAS2FUNC || len(as.Lhs) < 2 || len(as.Rhs) != 1 {
 		return nil
 	}
 	call, ok := as.Rhs[0].(*ir.CallExpr)
@@ -258,7 +272,7 @@ func checkedSignal(block *ir.BlockStmt) *ir.AssignListStmt {
 		return nil
 	}
 	last := len(as.Lhs) - 1
-	if fn.Type().NumResults() != len(as.Lhs) || fn.Type().Result(last).Type != types.Types[types.TBOOL] || !plainResults(fn.Type()) {
+	if fn.Type().NumResults() != len(as.Lhs) || !failureBit(fn.Type()) {
 		return nil
 	}
 	slots := make(map[ir.Node]bool, len(as.Lhs))

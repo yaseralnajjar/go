@@ -66,7 +66,7 @@ func TestImportedResultRecord(t *testing.T) {
 	// Pin the archive format independently of the compiler. Pick has
 	// three parameters. Its result aliases parameter 1.
 	formal := func(index, readOnly byte) string {
-		const firstFormal = 28
+		const firstFormal = 29
 		return summaryPrefix + string([]byte{3, firstFormal + index, readOnly})
 	}
 	proof := formal(1, 0)

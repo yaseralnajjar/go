@@ -376,7 +376,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 			return
 		}
 	}
-	signals.declare(pkg)
+	signals.declare(pkg, checked)
 	if base.Errors() != before {
 		return
 	}

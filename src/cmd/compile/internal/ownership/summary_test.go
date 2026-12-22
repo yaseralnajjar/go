@@ -736,6 +736,10 @@ func TestOwnedSliceSummary(t *testing.T) {
 		valid   bool
 	}{
 		{"scalar input", word, buf, ownedSliceResult, 0, true},
+		{"fallible", word, buf, fallibleSliceResult, 0, true},
+		{"fallible scalar", word, word, fallibleSliceResult, 0, false},
+		{"fallible pointers", word, ptrs, fallibleSliceResult, 0, false},
+		{"wrong signal", word, buf, fallibleValuesResult, 0, false},
 		{"read only", buf, buf, elementsSliceResult, 1, true},
 		{"capacity dependent", buf, buf, ownedSliceResult, 1, true},
 		{"mutable elements proof", buf, buf, elementsSliceResult, 0, false},
@@ -752,7 +756,7 @@ func TestOwnedSliceSummary(t *testing.T) {
 			fn := ir.NewFunc(pos, pos, types.LocalPkg.Lookup("Build"), sig)
 			err := ReadSummary(strings.NewReader(trailer(1, tc.tag, []byte{tc.mask})), fn)
 			fact, ok := typecheck.Target.OwnershipSummaries[fn]
-			if (err == nil) != tc.valid || ok != tc.valid || ok && (fact.Result != ownedSliceResult || fact.ElementsOnly != (tc.tag == elementsSliceResult)) {
+			if (err == nil) != tc.valid || ok != tc.valid || ok && (fact.Result != ownedSliceResult || fact.ElementsOnly != (tc.tag == elementsSliceResult) || fact.Unwinds != (tc.tag == fallibleSliceResult)) {
 				t.Fatalf("got %+v, %v, want valid=%v", fact, err, tc.valid)
 			}
 		})

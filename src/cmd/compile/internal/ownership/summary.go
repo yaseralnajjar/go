@@ -49,7 +49,8 @@ const (
 	rowResult             = 25 // immutable package row or nil
 	ownedSliceResult      = 26 // fresh array with a dynamic length and capacity
 	elementsSliceResult   = 27 // fresh array from capacity-independent reads
-	firstParamResult      = 28
+	fallibleSliceResult   = 28 // owned slices and copies followed by a failure bit
+	firstParamResult      = 29
 	// The maximum allocation size on the checked linux/amd64 runtime.
 	maxOwnedBytes = 1 << 48
 )
@@ -243,7 +244,7 @@ func WriteSummary(w *bytes.Buffer, fn *ir.Func) {
 		base.ErrorfAt(fn.Pos(), 0, "ownership: private error result %v cannot appear in package export data", fn.Sym())
 		base.ErrorExit()
 	}
-	if fact.Unwinds && !exportedSignal(fn) {
+	if fact.Unwinds && !validSignal(fn, fact) {
 		base.ErrorfAt(fn.Pos(), 0, "ownership: panicking helper %v cannot appear in package export data", fn.Sym())
 		base.ErrorExit()
 	}
@@ -326,6 +327,8 @@ func WriteSummary(w *bytes.Buffer, fn *ir.Func) {
 		data = binary.AppendUvarint(data, fact.SliceField)
 	} else if fact.Unwinds {
 		switch {
+		case fact.Result == ownedSliceResult && failureBit(fn.Type()):
+			data = binary.AppendUvarint(data, fallibleSliceResult)
 		case fact.Result == freshResult && freshPointerType(fn.Type()):
 			data = binary.AppendUvarint(data, fallibleOwnerResult)
 		case fact.Result == 0 && fn.Type().NumResults() != 0 && fn.Type().Result(fn.Type().NumResults()-1).Type == types.Types[types.TBOOL]:
@@ -508,7 +511,7 @@ func ReadSummary(r *strings.Reader, fn *ir.Func) error {
 	} else if fact.Result != 0 {
 		validResult = sig.NumResults() == 1 && (pointer(sig.Result(0).Type) || stringRelayType(sig))
 	}
-	if !validResult || fact.Unwinds && !exportedSignal(fn) || fact.IntRange != nil && !validRange(fn, *fact) || fact.MinLength != 0 && !validPrefix(fn, *fact) {
+	if !validResult || fact.Unwinds && !validSignal(fn, *fact) || fact.IntRange != nil && !validRange(fn, *fact) || fact.MinLength != 0 && !validPrefix(fn, *fact) {
 		return errors.New("result kind does not match signature")
 	}
 	if fact.Result >= firstParamResult {
@@ -718,6 +721,10 @@ func readSummary(r *strings.Reader, arity int) (*ir.OwnershipSummary, error) {
 	}
 	if result == fallibleValuesResult {
 		fact.Result = 0
+		fact.Unwinds = true
+	}
+	if result == fallibleSliceResult {
+		fact.Result = ownedSliceResult
 		fact.Unwinds = true
 	}
 	if result == fallibleOwnerResult {

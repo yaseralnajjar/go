@@ -1214,7 +1214,13 @@ func TestTupleTransferAudit(t *testing.T) {
 		call.SetType(typ)
 		return call
 	}
-	for _, mutation := range []string{"valid", "reverse", "duplicate", "crossed", "shared", "missing", "extra", "width", "hidden"} {
+	// A successful call may transfer both owners. The same transfer
+	// with the failure bit set would abandon them in the caller.
+	bit := types.Types[types.TBOOL]
+	sig := types.NewSignature(nil, nil, []*types.Field{types.NewField(pos, nil, typ), types.NewField(pos, nil, typ), types.NewField(pos, nil, bit)})
+	fallible := ir.NewFunc(pos, pos, pkg.Lookup("fallible"), sig)
+	saveSummary(typecheck.Target, fallible, ir.OwnershipSummary{Result: ownedSliceResult, Unwinds: true})
+	for _, mutation := range []string{"valid", "reverse", "duplicate", "crossed", "shared", "missing", "extra", "width", "hidden", "success", "failure with owners", "hidden flag"} {
 		t.Run(mutation, func(t *testing.T) {
 			a := fixedAudit{viewCaller: fn, owners: map[*ir.Name]frameOwner{
 				p: {def: ir.NewAssignStmt(pos, p, nil)},
@@ -1223,6 +1229,14 @@ func TestTupleTransferAudit(t *testing.T) {
 			values := ir.Nodes{transfer(p, x), transfer(q, y)}
 			live := []*ir.Name{p, q}
 			switch mutation {
+			case "success", "failure with owners", "hidden flag":
+				a.viewCaller = fallible
+				flag := ir.NewBool(pos, mutation == "failure with owners")
+				flag.SetType(bit)
+				if mutation == "hidden flag" {
+					flag.(ir.InitNode).SetInit(ir.Nodes{ir.NewReturnStmt(pos, nil)})
+				}
+				values.Append(flag)
 			case "reverse":
 				values[0], values[1] = values[1], values[0]
 			case "duplicate":
@@ -1242,9 +1256,58 @@ func TestTupleTransferAudit(t *testing.T) {
 				values[1].(*ir.CallExpr).SetInit(ir.Nodes{ir.NewReturnStmt(pos, nil)})
 			}
 			a.flow(ir.Nodes{ir.NewReturnStmt(pos, values)}, live, true)
-			if (a.problem == "") != (mutation == "valid" || mutation == "reverse") {
+			if (a.problem == "") != (mutation == "valid" || mutation == "reverse" || mutation == "success") {
 				t.Fatalf("audit result %q", a.problem)
 			}
 		})
 	}
+}
+
+// Both booleans have the same type. Only the last one controls
+// publication, and no failed result is readable on the unwind edge.
+func TestSliceGuardAudit(t *testing.T) {
+	initReleaseTestTypes()
+	saved := typecheck.Target
+	defer func() { typecheck.Target = saved }()
+	typecheck.Target = ir.NewPackage(true)
+	pos := src.NoXPos
+	pkg := types.NewPkg("guarded.slice", "stream")
+	b := types.Types[types.TBOOL]
+	buf := types.NewSlice(types.Types[types.TUINT8])
+	sig := types.NewSignature(nil, nil, []*types.Field{types.NewField(pos, nil, buf), types.NewField(pos, nil, b), types.NewField(pos, nil, b)})
+	fn := ir.NewFunc(pos, pos, pkg.Lookup("Build"), sig)
+	saveSummary(typecheck.Target, fn, ir.OwnershipSummary{Result: ownedSliceResult, Unwinds: true})
+	call := ir.NewCallExpr(pos, ir.OCALLFUNC, fn.Nname, nil)
+	call.SetType(sig.ResultsTuple())
+	as := ir.NewAssignListStmt(pos, ir.OAS2FUNC, nil, ir.Nodes{call})
+	as.Def = true
+	for i, name := range []string{"buf", "ok", "failed"} {
+		tmp := ir.NewNameAt(pos, pkg.Lookup(name), sig.Result(i).Type)
+		tmp.SetAutoTemp(true)
+		tmp.Class, tmp.Defn = ir.PAUTO, as
+		as.PtrInit().Append(ir.NewDecl(pos, ir.ODCL, tmp))
+		as.Lhs.Append(tmp)
+	}
+	exit := ir.NewReturnStmt(pos, nil)
+	guard := ir.NewIfStmt(pos, as.Lhs[2], ir.Nodes{exit}, nil)
+	block := ir.NewBlockStmt(pos, ir.Nodes{as, guard})
+	accept := func(want bool) {
+		t.Helper()
+		if got := checkedSliceSignal(block) != nil; got != want || checkedSignal(block) != nil {
+			t.Fatalf("slice guard accepted %t, want %t", got, want)
+		}
+	}
+	accept(true)
+	guard.Cond = as.Lhs[1]
+	accept(false)
+	guard.Cond = as.Lhs[2]
+	guard.Body = ir.Nodes{ir.NewAssignStmt(pos, ir.BlankNode, as.Lhs[0]), exit}
+	accept(false)
+	guard.Body = ir.Nodes{exit}
+	as.Init()[0], as.Init()[1] = as.Init()[1], as.Init()[0]
+	accept(false)
+	as.Init()[0], as.Init()[1] = as.Init()[1], as.Init()[0]
+	accept(true)
+	saveSummary(typecheck.Target, fn, ir.OwnershipSummary{Result: ownedSliceResult})
+	accept(false)
 }

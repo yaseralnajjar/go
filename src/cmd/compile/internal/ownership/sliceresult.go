@@ -90,7 +90,7 @@ func ownedSliceTuple(as *ir.AssignListStmt) *ir.CallExpr {
 	if as == nil || as.Op() != ir.OAS2 || !as.Def || len(as.Lhs) < 2 || len(as.Lhs) != len(as.Rhs) {
 		return nil
 	}
-	inner := resultCallInit(as.Rhs[0])
+	inner := sliceCallInit(as.Rhs[0])
 	if inner == nil || !inner.Def || len(inner.Rhs) != 1 {
 		return nil
 	}
@@ -117,6 +117,9 @@ func (c *checker) adoptSliceTuple(as, inner *ir.AssignListStmt, call *ir.CallExp
 	}
 	if !c.checkResultTemps(inner, as.Rhs, inner.Lhs[0], call) {
 		return
+	}
+	if c.signals.value(directTarget(call)) {
+		c.guardSliceResults(as, inner)
 	}
 	calls := recordFrame(c.fn)
 	call.NoInline = true
@@ -335,13 +338,19 @@ func sliceResultCaps(fn *ir.Func, private map[*ir.Name]bool, transferred *ir.Nam
 
 func (c *checker) transferSlice(ret *ir.ReturnStmt) ir.Node {
 	sig := c.fn.Type()
-	if len(ret.Results) != sig.NumResults() || len(ret.Init()) != 0 {
+	count := sig.NumResults()
+	if c.signals.value(c.fn) {
+		count--
+	}
+	if len(ret.Results) != count {
 		reject(ret, "slice transfer requires a direct return")
 		return ret
 	}
 	pos := ret.Pos()
 	exit := frameExit(nil)
-	var body ir.Nodes
+	// Fault guards on result expressions must run before any
+	// backing storage is removed from the frame.
+	body := ir.TakeInit(ret)
 	// Evaluate all ordinary results while inputs are live. The slice
 	// operands are stable local headers or nil. Only pack them after
 	// evaluating the other operands and running deferred calls.
@@ -372,6 +381,9 @@ func (c *checker) transferSlice(ret *ir.ReturnStmt) ir.Node {
 		elem := p.Type().Elem()
 		fn := typecheck.LookupRuntime("ownershipReturnSlice", elem, record.Type(), elem)
 		ret.Results[i] = typecheck.Call(pos, fn, ir.Nodes{v, typecheck.NodAddr(record), ir.NewUintptr(pos, elem.Size())}, false)
+	}
+	if c.signals.value(c.fn) {
+		ret.Results.Append(ir.NewZero(pos, types.Types[types.TBOOL]))
 	}
 	body = append(body, c.deferredCalls()...)
 	body = append(body, c.cleanup(pos, exit)...)
@@ -412,7 +424,20 @@ func (a *fixedAudit) returnedSlices(ret *ir.ReturnStmt) (ir.NameSet, bool) {
 	}
 	var moved, records ir.NameSet
 	zero := false
-	for i, v := range ret.Results {
+	results := ret.Results
+	failed := false
+	if typecheck.Target.OwnershipSummaries[a.viewCaller].Unwinds {
+		if !failureBit(a.viewCaller.Type()) {
+			return nil, false
+		}
+		flag := results[len(results)-1]
+		if flag.Op() != ir.OLITERAL || flag.Type() != types.Types[types.TBOOL] || len(flag.Init()) != 0 {
+			return nil, false
+		}
+		failed = ir.BoolVal(flag)
+		results = results[:len(results)-1]
+	}
+	for i, v := range results {
 		t := a.viewCaller.Type().Result(i).Type
 		if !types.Identical(v.Type(), t) || len(v.Init()) != 0 {
 			return nil, false
@@ -424,7 +449,7 @@ func (a *fixedAudit) returnedSlices(ret *ir.ReturnStmt) (ir.NameSet, bool) {
 				continue
 			}
 			tmp, ok := v.(*ir.Name)
-			if !ok || !tmp.AutoTemp() || tmp.Curfn != a.viewCaller || tmp.Class != ir.PAUTO || tmp.Addrtaken() {
+			if failed || !ok || !tmp.AutoTemp() || tmp.Curfn != a.viewCaller || tmp.Class != ir.PAUTO || tmp.Addrtaken() {
 				return nil, false
 			}
 			continue
@@ -446,5 +471,5 @@ func (a *fixedAudit) returnedSlices(ret *ir.ReturnStmt) (ir.NameSet, bool) {
 		moved.Add(p)
 		records.Add(a.storage[p])
 	}
-	return moved, !zero || len(moved) == 0
+	return moved, len(moved) == 0 || !failed && !zero
 }

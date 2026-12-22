@@ -7,6 +7,7 @@ package ownership
 import (
 	"slices"
 
+	"cmd/compile/internal/base"
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/types"
 )
@@ -44,7 +45,7 @@ func protectedHelpers(pkg *ir.Package, handlers recoverySites, local map[*ir.Fun
 		if guarded, cyclic := recursive[fn]; cyclic && !guarded {
 			continue
 		}
-		if local[fn] && privateHelper(fn) && pkg.OwnershipSummaries[fn].Result == 0 {
+		if local[fn] && privateHelper(fn) && (pkg.OwnershipSummaries[fn].Result == 0 || sliceSignal(fn)) {
 			allowed[fn] = true
 		}
 	}
@@ -187,7 +188,7 @@ func privateHelper(fn *ir.Func) bool {
 		types.LocalPkg.Name == "main" && fn.Sym().Name == "main" {
 		return false
 	}
-	return freshPointerType(t) || plainResults(t)
+	return freshPointerType(t) || plainResults(t) || sliceSignal(fn)
 }
 
 // Propagate faults along unprotected return edges until no new frame
@@ -203,7 +204,7 @@ func planUnwind(pkg *ir.Package, handlers recoverySites, local map[*ir.Func]bool
 		}
 	}
 	boundary := func(fn *ir.Func) bool {
-		return types.LocalPkg.Name != "main" && concreteBody(fn) && exportedSignal(fn)
+		return types.LocalPkg.Name != "main" && concreteBody(fn) && validSignal(fn, pkg.OwnershipSummaries[fn])
 	}
 	if len(handlers.entries) == 0 && len(signals) == 0 && !slices.ContainsFunc(pkg.Funcs, boundary) {
 		return nil
@@ -229,7 +230,7 @@ func planUnwind(pkg *ir.Package, handlers recoverySites, local map[*ir.Func]bool
 		if !local[fn] {
 			continue
 		}
-		if boundary(fn) && pkg.OwnershipSummaries[fn].MinLength == 0 && pkg.OwnershipSummaries[fn].Stride == 0 {
+		if boundary(fn) && !returnsOwnedSlice(fn) && pkg.OwnershipSummaries[fn].MinLength == 0 && pkg.OwnershipSummaries[fn].Stride == 0 {
 			if site := entryFault(fn); site != nil {
 				mark(fn, site)
 			}
@@ -287,7 +288,7 @@ func planUnwind(pkg *ir.Package, handlers recoverySites, local map[*ir.Func]bool
 	return signals
 }
 
-func (signals unwindPlan) declare(pkg *ir.Package) {
+func (signals unwindPlan) declare(pkg *ir.Package, checked []*ir.Func) {
 	if len(signals) == 0 {
 		return
 	}
@@ -303,14 +304,25 @@ func (signals unwindPlan) declare(pkg *ir.Package) {
 		if signals[fn] == nil {
 			continue
 		}
-		if fact := pkg.OwnershipSummaries[fn]; fact.Result != 0 || fact.MinLength != 0 || fact.Stride != 0 || fact.ErrorResult || fact.Frozen {
+		fact := pkg.OwnershipSummaries[fn]
+		if fact.Result != 0 && !sliceSignal(fn) || fact.MinLength != 0 || fact.Stride != 0 || fact.ErrorResult || fact.Frozen {
 			reject(fn, "failure propagation conflicts with the function ownership contract")
 			continue
 		}
 		if !signals.owner(fn) {
 			replaceResults(fn, 0, types.TBOOL)
 		}
-		saveSummary(pkg, fn, ir.OwnershipSummary{Unwinds: true})
+		fact.Unwinds = true
+		saveSummary(pkg, fn, fact)
+	}
+	// Adapt call sites only after all callee signatures are final.
+	for callee := range signals {
+		if returnsOwnedSlice(callee) && base.Errors() == 0 {
+			for _, fn := range checked {
+				ir.WithFunc(fn, func() { signals.bindSliceCalls(fn) })
+			}
+			break
+		}
 	}
 }
 
