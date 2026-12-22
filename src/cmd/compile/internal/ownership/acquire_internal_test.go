@@ -17,7 +17,7 @@ import (
 // independently of the guard so hidden references are checked too.
 func FuzzAcquisitionGuard(f *testing.F) {
 	initReleaseTestTypes()
-	for i := range 12 {
+	for i := range 14 {
 		f.Add(uint8(i), uint8(i), uint8(0))
 	}
 	f.Add(uint8(0), uint8(2), uint8(1))
@@ -58,7 +58,7 @@ func FuzzAcquisitionGuard(f *testing.F) {
 		exit := ir.NewReturnStmt(pos, nil)
 		guard := ir.NewIfStmt(pos, cond, ir.Nodes{drop, exit}, nil)
 		block := ir.NewBlockStmt(pos, ir.Nodes{as, guard})
-		switch mutation % 12 {
+		switch mutation % 14 {
 		case 1:
 			cond.X = prev
 		case 2:
@@ -81,8 +81,12 @@ func FuzzAcquisitionGuard(f *testing.F) {
 			slot.SetAutoTemp(false)
 		case 11:
 			block.List = append(block.List, exit)
+		case 12:
+			block.PtrInit().Append(drop)
+		case 13:
+			cond.Y.(*ir.NilExpr).PtrInit().Append(drop)
 		}
-		want := mutation%12 == 0 && which&1 == 0
+		want := mutation%14 == 0 && which&1 == 0
 		if got := checkedAcquisition(block); got != want {
 			t.Fatalf("mutation %d path %d slot %d: accepted=%v, want %v", mutation, path, which, got, want)
 		}

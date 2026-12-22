@@ -17,6 +17,7 @@ import (
 // Each binding has a single definition in its block. A loop reuses a slot
 // only after the previous iteration has discharged all its local owners.
 type frameOwner struct {
+	fallible  bool
 	sizeGuard *ir.IfStmt
 	def       ir.Node
 	bytes     int64
@@ -39,6 +40,7 @@ type fixedAudit struct {
 	savedSlots   map[*ir.Name]*ir.Name              // slot to original backing record
 	records      map[*ir.Name]*ir.AssignStmt        // allocation record to initializer
 	statements   map[ir.Node]ir.Node
+	acquisitions map[ir.Node]*ir.AssignStmt // checked failure block to successful binding
 	views        map[*ir.Name]viewBinding
 	selections   map[*ir.Name]*joinedLoan // rebinding among stable frame allocations
 	bufferFields map[*ir.StructKeyExpr]*ir.Name
@@ -219,7 +221,8 @@ func checkFixedConsumers(pkg *ir.Package, optimize bool, report func(ir.Node, st
 					report(as, "frame audit: unsupported allocation kind")
 					return
 				}
-				a.owners[p] = frameOwner{def: as, bytes: bytes, length: length, sizeGuard: guard}
+				fallible := p.Type().IsPtr() && pkg.OwnershipSummaries[directTarget(call)].Unwinds
+				a.owners[p] = frameOwner{def: as, bytes: bytes, length: length, sizeGuard: guard, fallible: fallible}
 				if base.Flag.LowerM > 1 && bytes != 0 {
 					base.WarnfAt(as.Pos(), "ownership: verified allocation of %d bytes for %v", bytes, p)
 				}
@@ -424,6 +427,18 @@ func (a *fixedAudit) frameInitializer(n ir.Node) bool {
 // Visit each branch in its own lexical scope. Check non-body operands,
 // including hidden operands, with only the incoming owners in scope.
 func (a *fixedAudit) children(n ir.Node, lists ...ir.Nodes) bool {
+	if !a.registerStatements(n, lists...) {
+		return false
+	}
+	if ir.DoChildrenWithHidden(n, func(child ir.Node) bool {
+		return a.statements[child] != n && !a.uses(child, n)
+	}) {
+		return false
+	}
+	return a.statementUses(n, lists...)
+}
+
+func (a *fixedAudit) registerStatements(n ir.Node, lists ...ir.Nodes) bool {
 	if a.statements == nil {
 		a.statements = make(map[ir.Node]ir.Node)
 	}
@@ -436,11 +451,35 @@ func (a *fixedAudit) children(n ir.Node, lists ...ir.Nodes) bool {
 			a.statements[stmt] = n
 		}
 	}
-	if ir.DoChildrenWithHidden(n, func(child ir.Node) bool {
-		return a.statements[child] != n && !a.uses(child, n)
-	}) {
+	return true
+}
+
+// A guarded acquisition is a single declaration in its enclosing scope.
+// Its nil edge can use only the preceding bindings. The declaration
+// becomes visible to later statements on the success edge.
+func (a *fixedAudit) acquisition(b *ir.BlockStmt, parent ir.Node) bool {
+	if a.statements[b] != parent {
+		a.fail(b, "invalid guarded pointer acquisition")
 		return false
 	}
+	as := b.List[0].(*ir.AssignStmt)
+	guard := b.List[1].(*ir.IfStmt)
+	if !a.registerStatements(parent, b.List) || !a.registerStatements(guard, guard.Body) {
+		return false
+	}
+	// checkedAcquisition has verified the whole test and excluded
+	// references to the pending slot, including hidden operands.
+	if !a.statementUses(guard, guard.Body) || !a.uses(as, parent) {
+		return false
+	}
+	if a.acquisitions == nil {
+		a.acquisitions = make(map[ir.Node]*ir.AssignStmt)
+	}
+	a.acquisitions[b] = as
+	return true
+}
+
+func (a *fixedAudit) statementUses(n ir.Node, lists ...ir.Nodes) bool {
 	for _, list := range lists {
 		// A verified adoption consumes the statement after its binding.
 		for i := 0; i < len(list); i++ {
@@ -503,6 +542,9 @@ func (a *fixedAudit) children(n ir.Node, lists ...ir.Nodes) bool {
 			}
 		}
 		for _, stmt := range list {
+			if as := a.acquisitions[stmt]; as != nil {
+				stmt = as
+			}
 			if as, ok := stmt.(*ir.AssignListStmt); ok {
 				for _, dst := range as.Lhs {
 					if p, ok := dst.(*ir.Name); ok && p.Defn == as && (a.views[p].source != nil || a.owners[p].def == as) {
@@ -619,6 +661,13 @@ func (a *fixedAudit) uses(n, parent ir.Node) bool {
 		case *ir.Func:
 			return a.children(n, s.Body)
 		case *ir.BlockStmt:
+			if checkedAcquisition(s) {
+				as := s.List[0].(*ir.AssignStmt)
+				owner := a.owners[as.X.(*ir.Name)]
+				if owner.def == as && owner.fallible {
+					return a.acquisition(s, parent)
+				}
+			}
 			return a.children(n, s.List)
 		case *ir.IfStmt:
 			if refreshSlot(n, a.savedSlots) != nil {
@@ -1092,11 +1141,26 @@ func (a *fixedAudit) flow(body ir.Nodes, live []*ir.Name, top bool) bool {
 			a.fail(n, "allocation released before exit")
 			return false
 		}
+		// A failed acquisition returns before the pending slot owns
+		// anything. Audit that exit against the incoming live prefix.
+		acquisition := a.acquisitions[n]
+		if acquisition != nil {
+			guard := n.(*ir.BlockStmt).List[1].(*ir.IfStmt)
+			if a.flow(guard.Body, live, false) {
+				a.fail(guard, "failed acquisition rejoins normal control flow")
+				return false
+			}
+			n = acquisition
+		}
 		switch s := n.(type) {
 		case *ir.AssignStmt:
 			if container := a.containers[s]; container != nil {
 				live = append(live, container)
 			} else if p, ok := s.X.(*ir.Name); ok && a.owners[p].def == s {
+				if a.owners[p].fallible && acquisition != s {
+					a.fail(s, "missing pointer acquisition guard")
+					return false
+				}
 				if guard := a.owners[p].sizeGuard; guard != nil && (i == 0 || body[i-1] != guard ||
 					len(s.Init()) != 1 || s.Init()[0] != a.records[a.storage[p]]) {
 					a.fail(s, "slice size guard separated from allocation")

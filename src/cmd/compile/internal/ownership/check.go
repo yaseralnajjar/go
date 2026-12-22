@@ -1142,10 +1142,6 @@ func (c *checker) bind(n *ir.AssignStmt, allowOwner bool) ir.Node {
 	var result ir.Node = n
 	if n.Y.Op() == ir.OCALLFUNC {
 		if c.signals.owner(directTarget(n.Y)) {
-			if c.frame != nil {
-				reject(n, "cannot unwind into a fixed allocation frame")
-				return n
-			}
 			result = c.guardAcquisition(n, nil)
 		}
 		if c.frame != nil {

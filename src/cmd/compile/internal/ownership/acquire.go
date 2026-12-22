@@ -21,7 +21,7 @@ func (c *checker) guardAcquisition(as *ir.AssignStmt, rollback ir.Nodes) ir.Node
 }
 
 func checkedAcquisition(b *ir.BlockStmt) bool {
-	if len(b.List) != 2 {
+	if len(b.List) != 2 || len(b.Init()) != 0 {
 		return false
 	}
 	as, ok := b.List[0].(*ir.AssignStmt)
@@ -42,7 +42,8 @@ func checkedAcquisition(b *ir.BlockStmt) bool {
 		return false
 	}
 	test, ok := guard.Cond.(*ir.BinaryExpr)
-	return ok && test.Op() == ir.OEQ && len(test.Init()) == 0 && test.X == slot && ir.IsNil(test.Y) &&
+	return ok && test.Op() == ir.OEQ && len(test.Init()) == 0 && test.X == slot &&
+		ir.IsNil(test.Y) && len(test.Y.Init()) == 0 &&
 		failureExit(guard, func(n ir.Node) bool { return n == slot })
 }
 

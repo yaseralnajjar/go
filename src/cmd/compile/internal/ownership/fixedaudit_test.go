@@ -385,6 +385,11 @@ func TestFrameReconstruction(t *testing.T) {
 	field := func(typ *types.Type) *types.Field { return types.NewField(pos, nil, typ) }
 
 	for _, tc := range []struct{ name, want string }{
+		{"fallible", ""},
+		{"missingGuard", "missing pointer acquisition guard"},
+		{"missingRollback", "incorrect release count"},
+		{"duplicateRollback", "incorrect release count"},
+		{"swappedRollback", "incorrect release address"},
 		{"valid", ""},
 		{"missingSummary", "invalid fresh pointer acquisition"},
 		{"returnedFormal", "invalid fresh pointer acquisition"},
@@ -428,7 +433,7 @@ func TestFrameReconstruction(t *testing.T) {
 			}
 			p, call := acquire("p", pType, ir.OwnershipSummary{Result: freshResult})
 			s, sliceCall := acquire("s", slice, ir.OwnershipSummary{Result: fixedSliceResult, SliceCap: 1, ElemBytes: 8})
-			q, _ := acquire("q", ptr, ir.OwnershipSummary{Result: freshResult})
+			q, next := acquire("q", ptr, ir.OwnershipSummary{Result: freshResult})
 			factory := call.Fun.(*ir.Name).Func
 			free := ir.NewFunc(pos, pos, ir.Pkgs.Runtime.Lookup("ownershipFree"), types.NewSignature(nil, []*types.Field{field(ptr), field(types.Types[types.TUINTPTR])}, nil))
 			drop := func(v ir.Node) *ir.CallExpr {
@@ -438,6 +443,23 @@ func TestFrameReconstruction(t *testing.T) {
 			addr.SetType(ptr)
 			first, last := drop(q), drop(p)
 			switch tc.name {
+			case "fallible", "missingGuard", "missingRollback", "duplicateRollback", "swappedRollback":
+				saveSummary(pkg, directTarget(next), ir.OwnershipSummary{Result: freshResult, Unwinds: true})
+				if tc.name == "missingGuard" {
+					break
+				}
+				exit := ir.Nodes{drop(addr), drop(p)}
+				switch tc.name {
+				case "missingRollback":
+					exit = exit[1:]
+				case "duplicateRollback":
+					exit = append(ir.Nodes{drop(addr)}, exit...)
+				case "swappedRollback":
+					exit[0], exit[1] = exit[1], exit[0]
+				}
+				test := ir.NewBinaryExpr(pos, ir.OEQ, q, ir.NewNilExpr(pos, ptr))
+				guard := ir.NewIfStmt(pos, test, append(exit, ir.NewReturnStmt(pos, nil)), nil)
+				fn.Body[2] = ir.NewBlockStmt(pos, ir.Nodes{q.Defn, guard})
 			case "missingSummary":
 				delete(pkg.OwnershipSummaries, factory)
 			case "returnedFormal":

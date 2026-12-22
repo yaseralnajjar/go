@@ -6,6 +6,8 @@ package ownership_test
 
 import (
 	"fmt"
+	"io"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -150,4 +152,54 @@ func main(){
 }`)
 	compareOutputs(t, dir, "pass\n")
 	checkUnwindTrace(t, dir, "1 2 3 -3 -2 write -1")
+}
+
+// The failed factory drops its own page. The caller then drops the
+// earlier page under its new name and finally the outer slice. No
+// iteration may retain ownership from the preceding one.
+func TestFrameAcquisition(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/page.go", `package leaf
+type Page [8193]byte
+func New(n int)*Page{
+ q:=new(Page)
+ q[0]=byte(n)
+ if n<0{panic(1)}
+ return q
+}`)
+	for _, size := range []int{9135, 131073} {
+		write(t, dir, "main.go", fmt.Sprintf(`package main
+import "example.org/check/leaf"
+func run(stop int)(out int){
+ defer func(){if recover()!=nil{out=-1}}()
+ b:=make([]byte,%d)
+ for i:=range 4{
+  p:=leaf.New(i+1)
+  moved:=p
+  q:=leaf.New(stop-i)
+  b[0]+=moved[0]+q[0]
+ }
+ return int(b[0])
+}
+func main(){if run(3)==16&&run(1)==-1{println("ok")}}`, size))
+		if size == 9135 {
+			checkProfiles(t, dir, "ok\n")
+			continue
+		}
+		compareOutputs(t, dir, "ok\n")
+		checkLedgerProfiles(t, dir, func(r io.Reader) error {
+			var order []uint64
+			stats, err := readLedger(r, "ok\n", func(g generation, _ uint64) { order = append(order, g.id) })
+			if err != nil {
+				return err
+			}
+			// The first call completes four iterations. The second
+			// fails at the second acquisition in iteration three.
+			want := []uint64{3, 2, 5, 4, 7, 6, 9, 8, 1, 12, 11, 14, 13, 16, 15, 10}
+			if !slices.Equal(order, want) || stats.peakObjects != 3 {
+				return fmt.Errorf("release order %v, want %v with three live objects, got %+v", order, want, stats)
+			}
+			return nil
+		})
+	}
 }
