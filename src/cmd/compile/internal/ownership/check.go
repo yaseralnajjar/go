@@ -306,6 +306,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 	functions := make(map[*ir.Func]bool)
 	for _, fn := range checked {
 		functions[fn] = true
+		windows.rangeWrites(fn)
 		if offset, ok := fields[fn]; ok {
 			saveSummary(pkg, fn, ir.OwnershipSummary{Result: fieldResult, FieldOffset: offset})
 		} else {

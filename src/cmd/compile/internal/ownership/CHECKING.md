@@ -2453,6 +2453,10 @@ A count may be negative on failure. The [checked archive](summary.go) distinguis
 
 A [range counting pass](rangecount.go) can also establish an allocation size. Start from the last unconditional reset and charge each pass for its maximum number of iterations times the largest increment along any one path. Branches merge by maximum, sequential increments add, and a break or continue ends the current path. A cycle within an iteration, a negative increment or an unaccounted write invalidates the proof. Check the budget in elements of the destination type before multiplying. The [reservation tests](rangecount_linux_amd64_test.go) distinguish a safe capacity from a lower bound on the length after appends.
 
+A [paired writer](rangewrite.go) must also fit each store and the final cursor inside that reservation. For consecutive passes over the same integer slice, compare the reserved and consumed widths on every [interval of input values](partition.go). Start at the smallest signed integer. Each comparison trims the interval to keep the ordering constant. The next interval starts at the first value left out. Short-circuited tests, ordered switch cases and direct classifiers returning constants use the same intervals. Stop without removing any bounds checks if a path is unknown or the partition budget runs out.
+
+The counting and writing loops must leave the source unchanged. The destination is fresh, the cursor is reset to zero and each store must precede the corresponding increment and fit within it. Consequently, after every prefix of input elements, the cursor is at most the sum reserved for that prefix. The [encoder tests](rangewrite_linux_amd64_test.go) include variable-width code, changing the input through a helper and a complete Unicode round trip using the standard UTF-16 package. Invalid values can leave unused capacity. The shorter returned prefix still owns the full allocation.
+
 ## Optional methods and stream copies
 
 A synchronous helper can use a sequence of [leading type assertions](interfaceguard.go) of this form.
