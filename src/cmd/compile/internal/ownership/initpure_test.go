@@ -59,6 +59,7 @@ func TestNestedInitializerReject(t *testing.T) {
 		{"sibling effect", "var A=box(func()int{return 2},mark(2))"},
 		{"called through slot", "var A=func()int{return mark(2)};var B=pair(A())"},
 		{"local call", "func f(n int)Reader{v:=mark(n);return wrap(v)};var A=f(2)"},
+		{"resolved local call", "func f(n int)Reader{g:=mark;v:=g(n);return wrap(v)};var A=f(2)"},
 		{"ignored local", "func ignore(n int)Reader{return wrap(1)};func f()Reader{x:=mark(2);return ignore(x)};var A=f()"},
 		{"cached local", "func f(n int)Reader{x:=n+2;return wrap(x)};var A=f(1);var B=f(mark(2))"},
 		{"local panic", "func f(n int)Reader{x:=1/n;return wrap(x)};var A=f(0)"},

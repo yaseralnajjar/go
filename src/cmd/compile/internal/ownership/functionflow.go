@@ -177,11 +177,17 @@ func (s *functionSites) resolve(r *reachingValues) {
 		if s.writes[n] {
 			return typecheck.Stmt(ir.NewBlockStmt(n.Pos(), nil))
 		}
+		// Delete resolved bindings from statement lists. Retaining an
+		// empty block there hides straight-line definitions from later
+		// analyses, including the proof of inert package initializers.
+		// A single statement slot (such as a loop post) still needs
+		// the empty statement above.
+		statementLists(n, func(body *ir.Nodes) {
+			*body = slices.DeleteFunc(*body, func(stmt ir.Node) bool { return s.writes[stmt] })
+		})
 		ir.EditChildrenWithHidden(n, edit)
 		return n
 	}
-	for i, n := range s.fn.Body {
-		s.fn.Body[i] = edit(n)
-	}
+	edit(s.fn)
 	s.fn.Dcl = slices.DeleteFunc(s.fn.Dcl, func(x *ir.Name) bool { return localFunction(x, s.fn) })
 }
