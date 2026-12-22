@@ -255,7 +255,11 @@ func inferJoinedLoans(fn *ir.Func, packets map[*ir.AssignStmt]packetView, slots 
 		}
 		// Even a single map lookup needs a proof. No subsequent access
 		// through the map is necessary to establish that it owns the slot.
-		if len(plan.sources) < 2 && !selected[plan.sources[plan.decl].root] && !plan.borrowsEntry(slots) {
+		// A single store into a zero-declared slice also needs this
+		// path proof: it has no defining expression for an ordinary
+		// reborrow, and not every path need have executed the store.
+		single := len(plan.sources) == 1 && zeroSliceLocal(x)
+		if len(plan.sources) < 2 && !single && !selected[plan.sources[plan.decl].root] && !plan.borrowsEntry(slots) {
 			delete(candidates, x)
 			continue
 		}

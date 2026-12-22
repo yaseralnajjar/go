@@ -903,9 +903,20 @@ func (g *flowGraph) liveOut(x *ir.Name, visit func(*flowPoint)) {
 // Zero declarations and tuple bindings need an explicit boundary since
 // they do not set flowPoint.def.
 func (g *flowGraph) liveTransfer(x *ir.Name, acquisition ir.Node, moves map[ir.Node]*ir.Name) ir.Node {
+	// An audited move assignment consumes its source and initializes
+	// its destination at the same point. Its verified operands never
+	// read the old destination, even on a partially initialized path.
+	// A plain assignment or a self-append cannot supply this proof.
+	starts := func(stmt ir.Node) bool {
+		if stmt == acquisition {
+			return true
+		}
+		as, ok := stmt.(*ir.AssignStmt)
+		return ok && as.X == x && moves[stmt] != nil && moves[stmt] != x
+	}
 	var work []*flowPoint
 	for _, p := range g.uses[x] {
-		if g.forward.stmt[p] != acquisition {
+		if !starts(g.forward.stmt[p]) {
 			work = append(work, p.pred...)
 		}
 	}
@@ -915,7 +926,7 @@ func (g *flowGraph) liveTransfer(x *ir.Name, acquisition ir.Node, moves map[ir.N
 		if moves[stmt] == x {
 			conflict = stmt
 		}
-		return conflict == nil && stmt != acquisition
+		return conflict == nil && !starts(stmt)
 	})
 	return conflict
 }

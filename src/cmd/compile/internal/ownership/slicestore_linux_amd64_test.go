@@ -25,6 +25,31 @@ for i:=range 6{
  if out[0]!=byte(i){return}
 }
 if len(out)!=9000{return}`, 6},
+		{"conditional transfer", `out:=make([]byte,9000)
+b:=make([]byte,9000)
+for i:=range 5{
+ if len(b)==0{return}
+ b[0]=byte(i)
+ if i!=3{out=b}
+ b=make([]byte,9000)
+ expected:=i
+ if i==3{expected=2}
+ if len(out)!=9000||out[0]!=byte(expected){return}
+}
+if len(b)!=9000||b[0]!=0{return}`, 7},
+		{"refill", `out:=make([]byte,9000)
+b:=make([]byte,9000)
+for i:=range 4{
+ if len(b)<2{return}
+ b[1]=byte(i)
+ out=b[1:]
+ if i%2==0{
+  b=make([]byte,9000)
+  continue
+ }
+ b=make([]byte,9000)
+}
+if len(out)!=8999||out[0]!=3||len(b)!=9000{return}`, 6},
 		{"clear", `b:=make([]byte,9000)
 for range 4{
  b=nil
@@ -106,6 +131,11 @@ for i,v:=range out{if v!=byte(i+5){return}}`, 4},
 
 func TestSliceStoreReject(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
+		{"missing refill", "out:=make([]byte,9);b:=make([]byte,9);for i:=range 4{out=b;if i==2{continue};b=make([]byte,9)};use(out)"},
+		{"partial refill", "out:=make([]byte,9);b:=make([]byte,9);out=b;if len(out)>3{b=make([]byte,9)};use(b)"},
+		{"self refill", "out:=make([]byte,9);b:=make([]byte,9);out=b;b=append(b,1);use(out);use(b)"},
+		{"stale generation", "out:=make([]byte,9);b:=make([]byte,9);v:=b[:];out=b;b=make([]byte,9);use(out);use(v)"},
+		{"stale bound", "out:=make([]byte,9);b:=make([]byte,9);out=b;b=make([]byte,2);use(out);println(b[8])"},
 		{"source", "var out []byte;for range 3{b:=make([]byte,9);out=b;println(b[0])};println(len(out))"},
 		{"parent after move", "var out []byte;for range 2{b:=make([]byte,9);v:=b[2:];w:=v;out=w[2:];use(v)};use(out)"},
 		{"leaf after move", "var out []byte;for range 2{b:=make([]byte,9);v:=b[2:];out=v;use(v)};use(out)"},
@@ -201,5 +231,57 @@ func TestTailCommand(t *testing.T) {
 				t.Fatalf("%v on %d input bytes: got %d bytes, want %d, %v", flags, n, len(out), len(want), err)
 			}
 		}
+	}
+}
+
+func TestSliceRefillChannel(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func worker(c chan<- []byte){
+ b:=make([]byte,9000)
+ for i:=range 5{
+  if len(b)==0{return}
+  b[0]=byte(i)
+  c<-b
+  b=make([]byte,9000)
+ }
+ c<-b
+ close(c)
+}
+func main(){
+ c:=make(chan []byte,1)
+ go worker(c)
+ i:=0
+ for b:=range c{
+  if len(b)!=9000||b[0]!=byte(i%5){return}
+  i++
+ }
+ if i==6{println("ok")}
+}`)
+	checkProjection(t, dir, 9000, 6)
+}
+
+// The default slice can borrow a stable source through the last use.
+// Replacing the source while the destination remains observable instead
+// requires a transfer with an independent cleanup record.
+func TestSliceStoreInference(t *testing.T) {
+	for _, tc := range []struct {
+		name, body  string
+		allocations int
+	}{
+		{"borrow", "dst=src;dst[0]=42;if src[0]!=42{return}", 0},
+		{"transfer", "src[0]=42;dst=src;src=nil;if len(dst)!=9000||dst[0]!=42||src!=nil{return}", 1},
+		{"projected transfer", "src[1]=42;dst=src[1:];src=nil;if len(dst)!=8999||dst[0]!=42{return}", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", "package main\nfunc main(){var dst []byte;src:=make([]byte,9000);"+tc.body+";println(\"ok\")}")
+			if tc.allocations == 0 {
+				compareOutputs(t, dir, "ok\n")
+				checkNoAllocations(t, dir, []byte("ok\n"))
+				return
+			}
+			checkProjection(t, dir, 9000, tc.allocations)
+		})
 	}
 }

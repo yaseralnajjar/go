@@ -569,6 +569,8 @@ func FuzzLiveTransfer(f *testing.F) {
 	f.Add([]byte{0, 1, 2}, false)
 	f.Add([]byte{0, 1, 4}, true)
 	f.Add([]byte{0, 1, 0}, true)
+	f.Add([]byte{0, 1, 3, 2}, false)
+	f.Add([]byte{0, 13, 3, 2}, true)
 	f.Fuzz(func(t *testing.T, code []byte, tuple bool) {
 		n := min(len(code), 64)
 		if n == 0 {
@@ -583,6 +585,7 @@ func FuzzLiveTransfer(f *testing.F) {
 		g.uses[x] = nil
 		moves := make(map[ir.Node]*ir.Name)
 		points := make([]flowPoint, n)
+		fresh := make(map[*flowPoint]bool)
 		var work []*flowPoint
 		for i, b := range code[:n] {
 			p := &points[i]
@@ -590,12 +593,22 @@ func FuzzLiveTransfer(f *testing.F) {
 			switch b & 3 {
 			case 0:
 				stmt = def
+				fresh[p] = true
 				g.access(p, flowAccess{loan: loan{root: x}})
 			case 1:
 				moves[stmt] = x
 				work = append(work, p)
 				fallthrough
 			case 2:
+				g.access(p, flowAccess{loan: loan{root: x}})
+			case 3:
+				if b&4 != 0 {
+					break // no use or change of generation
+				}
+				srcName := new(ir.Name)
+				stmt = ir.NewAssignStmt(src.NoXPos, x, srcName)
+				moves[stmt] = srcName
+				fresh[p] = true
 				g.access(p, flowAccess{loan: loan{root: x}})
 			}
 			g.forward.stmt[p] = stmt
@@ -612,7 +625,7 @@ func FuzzLiveTransfer(f *testing.F) {
 			at := work[0]
 			work = work[1:]
 			for _, p := range g.forward.next[at] {
-				if seen[p] || g.forward.stmt[p] == def {
+				if seen[p] || fresh[p] {
 					continue
 				}
 				seen[p] = true

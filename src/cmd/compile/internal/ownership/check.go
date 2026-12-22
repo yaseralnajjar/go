@@ -1180,8 +1180,14 @@ func (c *checker) move(at ir.Node, p *ir.Name) (depth, slot int, ok bool) {
 	}
 	// Keep the declaration depth for a later store. Only a live
 	// cleanup obligation with an empty-slot guard allows reuse.
-	if _, replaceable := c.deferredSlots[p]; replaceable && slot >= 0 && c.frame == nil && c.independentSlot(p) {
-		c.trackSlot(p, depth)
+	if slot >= 0 && c.independentSlot(p) {
+		_, deferred := c.deferredSlots[p]
+		// A transferred slice leaves its allocation record empty.
+		// Cleanup already tests the record independently of the
+		// stale header, including on cancellation and early return.
+		if deferred && c.frame == nil || c.frame[p] != nil && c.growing[p] != nil && c.resultSlices.Has(p) {
+			c.trackSlot(p, depth)
+		}
 	}
 	if c.effects != nil && len(typecheck.Target.OwnershipMaps[c.fn]) != 0 && p.Type().IsPtr() {
 		c.effects.keyMoves.Add(p)

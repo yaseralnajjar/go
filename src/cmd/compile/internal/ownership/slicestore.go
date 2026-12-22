@@ -74,6 +74,8 @@ func planSliceStores(fn *ir.Func, private map[*ir.Name]bool, transferred *ir.Nam
 	var outer lexicalScope
 	decl := make(map[*ir.Name]*lexicalScope)
 	var projected map[ir.Node]bool
+	var loans map[*ir.Name]*joinedLoan
+	planned := false
 	found := false
 	outer.walk(fn.Body, func(n ir.Node, scope *lexicalScope) {
 		x, rhs := frameBinding(n)
@@ -94,8 +96,20 @@ func planSliceStores(fn *ir.Func, private map[*ir.Name]bool, transferred *ir.Nam
 		}
 		// A selector can start empty or with a borrowed header. Keep
 		// its bindings intact when the source outlives the selector.
-		if sliceHeaderSource(x) != nil || decl[x] == decl[y] && x.Defn == nil {
+		if sliceHeaderSource(x) != nil {
 			return
+		}
+		if decl[x] == decl[y] && zeroSliceLocal(x) && !transferred.Has(x) {
+			// A zero declaration is ambiguous until we see its uses.
+			// Prefer a loan when every selected origin remains valid.
+			// Check it again against the final frame after lowering.
+			if !planned {
+				loans = inferJoinedLoans(fn, nil, nil, frameBindings(fn, nil, *transferred))
+				planned = true
+			}
+			if loans[x] != nil {
+				return
+			}
 		}
 		if _, ok := as.Y.(*ir.SliceExpr); ok {
 			if projected == nil {
@@ -145,8 +159,19 @@ func (c *checker) moveSlice(as *ir.AssignStmt, dst, src *ir.Name) ir.Node {
 		return as
 	}
 	header := as.Y.(*ir.Name)
+	// The source must be initialized on every incoming edge. The
+	// destination only needs a reserved record, since committing the
+	// move drops its old allocation precisely on paths that kept it.
+	depth := c.live[dst]
+	if depth == 0 {
+		depth = c.slotDepth[dst]
+	}
+	if depth <= 0 || c.live[src] <= 0 {
+		reject(as, "slice transfer requires an initialized source and a reserved destination")
+		return as
+	}
 	for _, x := range []*ir.Name{src, dst} {
-		if !c.independentSlot(x) || !c.resultSlices.Has(x) || c.frame[x] == nil || c.live[x] <= 0 ||
+		if !c.independentSlot(x) || !c.resultSlices.Has(x) || c.frame[x] == nil ||
 			c.growing[x] == nil || c.retainedSlices[x] || c.pinned[x] || c.observed[x] || !slices.Contains(c.heap, x) {
 			reject(as, "slice replacement requires independent live allocations")
 			return as
@@ -168,6 +193,7 @@ func (c *checker) moveSlice(as *ir.AssignStmt, dst, src *ir.Name) ir.Node {
 	call := typecheck.Call(pos, fn, ir.Nodes{header, typecheck.NodAddr(from), typecheck.NodAddr(to), ir.NewUintptr(pos, elem.Size())}, false).(*ir.CallExpr)
 	recordSliceStorage(call, to)
 	as.Y = call
+	c.live[dst] = depth
 	c.setExtent(dst, extent{})
 	c.scopedLength(dst, c.extents[header].length)
 	return as
