@@ -393,7 +393,16 @@ func main(){c:=make(chan int);go worker(c);if <-c==42{println("ok")}}`)
 // Exercise early exits after ReadAll has grown and while unwinding
 // deeply nested arrays and objects.
 func TestJSONCheck(t *testing.T) {
-	dir := streamProgram(t, "jsoncheck")
+	// Exercise both recursive descent in application code and the
+	// standard library scanner, which uses an explicit delimiter stack.
+	for _, program := range []string{"jsoncheck", "jsonvalid"} {
+		t.Run(program, func(t *testing.T) {
+			checkJSON(t, streamProgram(t, program))
+		})
+	}
+}
+
+func checkJSON(t *testing.T, dir string) {
 	deep := strings.Repeat(`{"x":[`, 5000) + "0" + strings.Repeat("]}", 5000)
 	cases := []string{
 		"", "   \n", "null", "nullfalse", "true", "false", "tru", "NaN", "01", "-0", "-", "0.", "+2", "1E-", "2e+3", "-1.2e-3",
@@ -401,6 +410,11 @@ func TestJSONCheck(t *testing.T) {
 		`[]`, `{}`, `[1,]`, `[1 2]`, `[,] `, `{"k":}`, `{"k" : 0,}`, `{1:2}`, `{"a":1,"a":false}`,
 		" \r\n" + `{"records": [true, false, null, {"": 1.0e9}], "a":{}}` + "\t",
 		"[" + strings.Repeat("0,", 65536) + "2]", deep, "[" + deep + "]", deep[:len(deep)-1],
+		strings.Repeat("[", 10000) + strings.Repeat("]", 10000),
+		strings.Repeat("[", 10001) + strings.Repeat("]", 10001),
+		"[" + strings.Repeat(" ", 8192) + "0.1234E-56]", "1e+3.0", "00", "-.1", "1.e4",
+		`{"a":[1,]}`, `{"a":[1}}`, `{"":true,"b":null]`, `"\\u"`, `"\u123"`, `"\u12g4"`,
+		"\ufeff{}", "\v[]", "[]\x00",
 	}
 	overlay := ledgerOverlay(t)
 	for _, flags := range [][]string{{"-ownership", overlay}, {"-ownership", overlay, "-gcflags=all=-N -l"}} {

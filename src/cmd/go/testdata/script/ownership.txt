@@ -30,7 +30,12 @@ stdout '^example.com/demo$'
 
 # Build the entire requested library and the declarations it needs.
 # Selecting a dependency explicitly must not reuse its reduced archive.
-go build -ownership strings bytes encoding/hex
+go build -ownership strings bytes encoding/hex encoding/json
+go list -ownership -f '{{.Standard}} {{.GoFiles}} {{.Imports}}' encoding/json
+stdout '^true \[ownership_scan.go\] \[\]$'
+go list -f '{{.GoFiles}}' encoding/json
+stdout 'scanner.go'
+! stdout 'ownership_scan.go'
 go build -ownership -o reader.a ./reader
 exists reader.a
 ! go build -ownership ./reader ./extra

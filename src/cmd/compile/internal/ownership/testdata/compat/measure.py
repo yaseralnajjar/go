@@ -1311,6 +1311,14 @@ cases = {
         }""",
         "decode()",
     ),
+    "encoding/json.Valid": (
+        "encoding/json",
+        """func valid() bool {
+            p := []byte(`{"a":[-2.3e4,true,null,"go"]}`)
+            return json.Valid(p) && !json.Valid(p[:len(p)-1]) && !json.Valid([]byte(`[{},]`))
+        }""",
+        "valid()",
+    ),
     "utf8.Valid": (
         "unicode/utf8",
         """func valid() bool {

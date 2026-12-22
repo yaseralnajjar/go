@@ -312,6 +312,7 @@ WORKLOADS = (
     ("pipeline", 200_000),
     ("stringmap", 1_000_000),
     ("fields", 65536),
+    ("jsonvalid", 65536),
     ("entryupdate", 65536),
     ("textsink", 65536),
     ("copyio", 16777216),

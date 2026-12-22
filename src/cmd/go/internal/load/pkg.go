@@ -935,8 +935,8 @@ func loadPackageData(ld *modload.Loader, ctx context.Context, path, parentPath, 
 			p   *build.Package
 			err error
 		}
-		if cfg.BuildOwnership && r.path == "os" && r.err == nil && (r.dir == "" || filepath.Clean(r.dir) == filepath.Join(cfg.GOROOTsrc, "os")) {
-			data.p, data.err = ownershipOS()
+		if cfg.BuildOwnership && ownershipSource(r.path) != "" && r.err == nil && (r.dir == "" || filepath.Clean(r.dir) == filepath.Join(cfg.GOROOTsrc, r.path)) {
+			data.p, data.err = ownershipStd(r.path)
 		} else if r.dir != "" {
 			var buildMode build.ImportMode
 			buildContext := cfg.BuildContext

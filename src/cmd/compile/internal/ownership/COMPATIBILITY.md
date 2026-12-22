@@ -2,6 +2,18 @@
 
 [Ownership mode](README.md) · [Checks](CHECKING.md) · [Measurements](MEASUREMENTS.md)
 
+## Validating JSON
+
+The checked [encoding/json](../../../../encoding/json/ownership_scan.go) package provides `Valid`. The caller keeps the input. The scanner keeps only a stack of closing delimiters, including for nested objects and arrays. It limits nesting to 10,000 containers and accepts duplicate member names, unpaired escaped surrogates and invalid UTF-8 in quoted strings, as ordinary `encoding/json.Valid` does. The checked package does not yet provide marshaling, unmarshaling or streaming decoders.
+
+[jsonvalid](testdata/jsonvalid/main.go) reads one document from standard input. The [differential test](descent_linux_amd64_test.go) compares the scanner and a [recursive parser](testdata/jsoncheck/main.go) with the ordinary library. It checks the allocation ledger after success and early returns, including errors at the nesting limit.
+
+Run the [record benchmark](testdata/bench/jsonvalid/main.go) from this directory with a bootstrapped fork and the Go 1.27.5 reference toolchain.
+
+```sh
+python3 testdata/bench/measure.py "$GOROOT/bin/go" --stock-go "$STOCK_GOROOT/bin/go" --workload jsonvalid
+```
+
 ## Counting consecutive lines
 
 [uniqcount](testdata/uniqcount/main.go) counts adjacent equal lines on standard input. Two records exchange variable-length byte buffers. The next read can reuse the previous buffer. The program preserves arbitrary bytes and completes a final unterminated line with a newline. From the root of a built fork on linux/amd64, run

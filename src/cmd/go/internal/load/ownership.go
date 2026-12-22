@@ -24,18 +24,30 @@ import (
 	"cmd/go/internal/modload"
 )
 
-// The ordinary os package initializes process-wide state using the GC
-// runtime. Select the checked source before following its imports. Keep
-// go/build's platform, tag and overlay handling, without changing the
-// build constraints (or line numbers) in the ordinary package.
-func ownershipOS() (*build.Package, error) {
-	dir := filepath.Join(cfg.GOROOTsrc, "os")
+// These packages use process-wide runtime state or pooled reflection
+// machinery in their ordinary implementations. Select the checked source
+// before traversing imports. Only apply this selection to the
+// corresponding GOROOT directory, never an external package of the same
+// name. go/build still evaluates platform constraints and overlays.
+func ownershipSource(path string) string {
+	switch path {
+	case "os":
+		return "ownership_linux_amd64.go"
+	case "encoding/json":
+		return "ownership_scan.go"
+	}
+	return ""
+}
+
+func ownershipStd(path string) (*build.Package, error) {
+	dir := filepath.Join(cfg.GOROOTsrc, path)
+	source := ownershipSource(path)
 	ctxt := cfg.BuildContext
 	ctxt.ReadDir = func(path string) ([]fs.FileInfo, error) {
 		files, err := cfg.BuildContext.ReadDir(path)
 		if err == nil && filepath.Clean(path) == dir {
 			files = slices.DeleteFunc(files, func(f fs.FileInfo) bool {
-				return f.Name() != "ownership_linux_amd64.go"
+				return f.Name() != source
 			})
 		}
 		return files, err
