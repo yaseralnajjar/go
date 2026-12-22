@@ -289,7 +289,7 @@ func discardError(fn *ir.Func, stmt ir.Node, changed map[*ir.Func]bool, locals m
 	switch n := stmt.(type) {
 	case *ir.GoDeferStmt:
 		// Leave the call at its registration site. The defer pass
-		// snapshots its operands now and discards the returned scalars
+		// snapshots operands now and discards pointer-free results
 		// and static error strings only when it replays the call.
 		call, _ = n.Call.(*ir.CallExpr)
 		if n.Op() != ir.ODEFER || n.DeferAt != nil || call == nil || len(call.Init()) != 0 ||

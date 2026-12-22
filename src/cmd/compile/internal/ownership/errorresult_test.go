@@ -157,7 +157,6 @@ func TestRejectImportedErrorResult(t *testing.T) {
 		{"unguarded", "e:=leaf.Validate(1);println(e.Error())"},
 		{"escape", "e:=leaf.Validate(1);_= &e"},
 		{"wrong branch", "e:=leaf.Validate(1);if e==nil{println(e.Error())}"},
-		{"deferred discard", "defer leaf.Parse(\"\")"},
 		{"indirect", "f:=leaf.Validate;fp:=&f;e:=(*fp)(0);if e!=nil{return}"},
 		{"indirect defer", "f:=leaf.Validate;fp:=&f;defer (*fp)(-1)"},
 		{"deferred overlap", "a:=1;defer leaf.Change(&a,&a)"},
@@ -214,13 +213,19 @@ func main(){
 }
 
 // Only the operands are evaluated at registration. On each exit the
-// static error slots and scalar results can be discarded without a drop.
+// static error slots and pointer-free results can be discarded without a drop.
 func TestDeferredErrorResults(t *testing.T) {
 	dir := setup(t)
 	write(t, dir, "leaf/leaf.go", exportedErrors+`
 func Note(i int)(int,error){
  println(i)
  return i,Validate(i)
+}
+func NoteID(i int)(ID,error){
+ println("id",i)
+ var id ID
+ id[0]=byte(i)
+ return id,Validate(i)
 }`)
 	write(t, dir, "main.go", `package main
 import "example.org/check/leaf"
@@ -229,10 +234,12 @@ func run(fail bool){
  i:=-1
  defer leaf.Validate(i)
  defer leaf.Note(i)
+ defer leaf.Parse("")
+ defer leaf.NoteID(i)
  i=2
  if fail {defer leaf.Note(i);panic(3)}
  for j:=range 3{defer leaf.Note(j)}
 }
 func main(){run(false);run(true)}`)
-	checkProfiles(t, dir, "2\n1\n0\n-1\n2\n-1\nrecovered\n")
+	checkProfiles(t, dir, "2\n1\n0\nid -1\n-1\n2\nid -1\n-1\nrecovered\n")
 }
