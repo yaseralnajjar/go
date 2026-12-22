@@ -641,3 +641,70 @@ func main(){
 		})
 	}
 }
+
+// The first channel closes after one message. The relay forwards the
+// zero value once before closing its own channel. Only the final receive
+// may report a failed delivery, even though the last two slices are nil.
+func TestSliceForwardClosed(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func relay(in <-chan []byte,out chan<- []byte) {
+ defer close(out)
+ for {
+  b,ok:=<-in
+  out<-b
+  if !ok{return}
+ }
+}
+func main(){
+ in:=make(chan []byte,1)
+ out:=make(chan []byte,1)
+ go relay(in,out)
+ x:=make([]byte,9000)
+ x[0]=42
+ in<-x
+ close(in)
+ a,first:=<-out
+ b,second:=<-out
+ c,third:=<-out
+ if first&&len(a)==9000&&a[0]==42&&second&&b==nil&&!third&&c==nil{println("ok")}
+}`)
+	checkProjection(t, dir, 9000, 1)
+}
+
+// Changing a status variable cannot turn a zero value into a nonempty
+// buffer. Forwarding the zero value is safe even on a select arm.
+func TestSliceForwardStatus(t *testing.T) {
+	for _, tc := range []struct{ name, forward string }{
+		{"closed", "s,ok:=<-in;if !ok{out<-s}"},
+		{"overwritten", "s,ok:=<-in;ok=true;if ok{out<-s}"},
+		{"selected", "select{case s,ok:=<-in:if !ok{out<-s};default:}"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+func relay(in <-chan []byte,out chan<- []byte,ready <-chan int){
+ defer close(out)
+ n:=<-ready
+ b:=<-in
+ if n!=9000||len(b)!=9000||b[0]!=42{return}
+ `+tc.forward+`
+}
+func main(){
+ in:=make(chan []byte,1)
+ out:=make(chan []byte,1)
+ ready:=make(chan int)
+ go relay(in,out,ready)
+ p:=make([]byte,9000)
+ p[0]=42
+ in<-p
+ close(in)
+ ready<-9000
+ a,first:=<-out
+ b,second:=<-out
+ if first&&a==nil&&!second&&b==nil{println("ok")}
+}`)
+			checkProjection(t, dir, 9000, 1)
+		})
+	}
+}

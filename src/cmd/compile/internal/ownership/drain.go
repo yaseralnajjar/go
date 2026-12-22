@@ -227,16 +227,13 @@ func (c *checker) receivePair(at, channel ir.Node) (ir.Nodes, ir.Node, *ir.Name)
 // The final stores must have no address computations to run before
 // the wait. Preserve the parallel assignment even when both results
 // name the same destination.
-func frameReceive(as *ir.AssignListStmt) *ir.UnaryExpr {
-	if as.Op() != ir.OAS2 || len(as.Lhs) != 2 || len(as.Rhs) != 2 {
-		return nil
-	}
+func frameReceive(fn *ir.Func, as *ir.AssignListStmt) *ir.UnaryExpr {
 	recv := receiveTemporaries(as, nil)
 	if recv == nil || !wordValue(recv.Type()) {
 		return nil
 	}
 	if as.Def {
-		if !receiveBindings(as, recv, false) {
+		if !receiveBindings(as, recv, false) && !receiveLocals(fn, as, recv) {
 			return nil
 		}
 		return recv

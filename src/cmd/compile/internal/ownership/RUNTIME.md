@@ -908,8 +908,10 @@ For `buf, ok = <-in`, the receiver holds the incoming allocation and
 status privately until the cancellation check succeeds. It then replaces
 the old buffer and publishes the status. On a closed, drained channel
 the new buffer is nil and the status is false. A losing select arm
-changes neither local. Both destinations must be independent locals
-or the status can be discarded.
+changes neither local. In a [short declaration](optionalreceive.go)
+either result can reuse an independent local in the same block. A new
+name shadows an outer variable. Only the declarations actually present
+in the statement start a new lifetime. The status may also be discarded.
 
 A [select](sliceselect_linux_amd64_test.go) can send a named owner or
 a fresh value and receive into a new or existing local, with an optional
@@ -927,9 +929,14 @@ descriptor on linux/amd64. It carries the visible header and the original
 allocation base and size, including any private growth reserve.
 A nil slice has a descriptor too. A closed, empty channel has none.
 The fixed-layout packet path avoids this extra allocation when every
-sender agrees on both dimensions. A mismatch or a reassigned header
-requires descriptors for the entire connected pipeline. This includes
-other callers of a shared worker and every forwarding edge.
+sender agrees on both dimensions and each receiver has a verified
+[binding site](packetreceive.go) for the array view. A mismatch, a
+reassigned header or a receive outside those sites requires descriptors
+for the entire connected pipeline. This includes other callers of a
+shared worker and every forwarding edge. Forwarding a nil result after
+closure is a [successful send](slicemessage_linux_amd64_test.go). The
+downstream receiver can distinguish that message from closure of its
+own channel.
 
 The [operand pass](sendoperand.go) gives each fresh array, checked
 factory result, nil slice or received message a private owner slot.

@@ -254,3 +254,20 @@ func main(){a:=make(chan int,2);b:=make(chan int,2);go send(a,b);`+tc.main+"}")
 		})
 	}
 }
+
+func TestReceiveWordDeclarations(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func send(c chan<- int){c<-42;close(c)}
+func main(){
+ c:=make(chan int)
+ go send(c)
+ var x int
+ p:=make([]byte,9000)
+ x,ok:=<-c
+ if x!=42||!ok{return}
+ y,ok:=<-c
+ if y==0&&!ok&&len(p)==9000{println("ok")}
+}`)
+	checkProfiles(t, dir, "ok\n")
+}

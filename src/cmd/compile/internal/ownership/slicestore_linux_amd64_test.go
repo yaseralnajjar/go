@@ -516,6 +516,8 @@ func TestSliceReceiveStoreReject(t *testing.T) {
 		"a,b=<-c,a;println(a[8])",
 		"a,a=<-c,b",
 		"v:=a[:];ok:=false;a,ok=<-c;println(len(v),ok)",
+		"v:=a[:];a,ok:=<-c;println(len(v),ok)",
+		"p:=&a[0];a,ok:=<-c;println(*p,ok)",
 		"p:=&a[0];select{case a=<-c:println(*p)}",
 		"v:=a[:];ok:=false;select{case a,ok=<-c:};println(len(v),ok)",
 		"ok:=false;a,ok=<-c;if ok{println(a[8])}",
@@ -587,6 +589,54 @@ func main(){
  println("ok")
 }`)
 			checkProjection(t, dir, 9000, 2)
+		})
+	}
+}
+
+// Only the names introduced by := acquire a new lexical binding.
+// Existing owners are replaced and shadowed owners are untouched.
+func TestReceiveDeclarations(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+		count      int
+	}{
+		{"new status", `a:=make([]byte,9000)
+ a,ok:=<-c
+ if !ok||len(a)!=9000||a[0]!=42{return}
+ a,ok=<-c
+ if ok||a!=nil{return}`, 2},
+		{"new buffer", `ok:=false
+ a,ok:=<-c
+ if !ok||len(a)!=9000||a[0]!=42{return}
+ b,ok:=<-c
+ if ok||b!=nil||a[0]!=42{return}`, 1},
+		// The outer array stays on the stack. Only the message allocates.
+		{"shadow", `a:=make([]byte,9000)
+ a[0]=99
+ ok:=false
+ if a,ok:=<-c;!ok||len(a)!=9000||a[0]!=42{return}
+ if ok||len(a)!=9000||a[0]!=99{return}`, 1},
+		{"new status on close", `a:=<-c
+ if len(a)!=9000||a[0]!=42{return}
+ a,ok:=<-c
+ if ok||a!=nil{return}`, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+func send(c chan<- []byte){
+ b:=make([]byte,9000)
+ b[0]=42
+ c<-b
+ close(c)
+}
+func main(){
+ c:=make(chan []byte)
+ go send(c)
+ `+tc.body+`
+ println("ok")
+}`)
+			checkProjection(t, dir, 9000, tc.count)
 		})
 	}
 }

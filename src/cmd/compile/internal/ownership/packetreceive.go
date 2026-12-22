@@ -24,37 +24,50 @@ type packetInput struct {
 	pair    *ir.ConvExpr  // temporary pointer in a two-result assignment
 }
 
-func (p *packetPlan) receivers(fn *ir.Func) {
-	ir.Visit(fn, func(n ir.Node) {
-		switch stmt := n.(type) {
-		case *ir.RangeStmt:
-			if ch, ok := stmt.X.(*ir.Name); ok && p.channels[ch] != nil {
-				p.receive(fn, ch, stmt, stmt.Def, stmt.Key, &packetInput{body: &stmt.Body})
-			}
-		case *ir.CommClause:
-			as, ok := stmt.Comm.(*ir.AssignListStmt)
-			if !ok || as.Op() != ir.OSELRECV2 || len(as.Rhs) != 1 || len(as.Lhs) != 2 || !ir.IsBlank(as.Lhs[1]) {
-				break
-			}
-			if recv, ok := as.Rhs[0].(*ir.UnaryExpr); ok && recv.Op() == ir.ORECV {
-				ch, _ := recv.X.(*ir.Name)
-				p.receive(fn, ch, as, as.Def, as.Lhs[0], &packetInput{body: &stmt.Body, recv: recv})
-			}
-		}
-		statementLists(n, func(body *ir.Nodes) { p.receiveList(fn, n, body) })
-	})
+// Use the same binding sites for layout selection and packet lowering.
+// A fixed array can replace a slice header only when the receiver has
+// a declaration and a point at which to construct its view.
+type packetBindings struct {
+	producers map[*ir.Name]*ir.Nodes
+	receive   func(ch *ir.Name, def ir.Node, fresh bool, dst ir.Node, in *packetInput)
 }
 
-func (p *packetPlan) receiveList(fn *ir.Func, parent ir.Node, body *ir.Nodes) {
+func (p *packetPlan) receivers(fn *ir.Func) {
+	b := packetBindings{producers: p.producers, receive: func(ch *ir.Name, def ir.Node, fresh bool, dst ir.Node, in *packetInput) {
+		p.receive(fn, ch, def, fresh, dst, in)
+	}}
+	ir.Visit(fn, b.visit)
+}
+
+func (b packetBindings) visit(n ir.Node) {
+	switch stmt := n.(type) {
+	case *ir.RangeStmt:
+		if ch, ok := stmt.X.(*ir.Name); ok && ch.Type().IsChan() {
+			b.receive(ch, stmt, stmt.Def, stmt.Key, &packetInput{body: &stmt.Body})
+		}
+	case *ir.CommClause:
+		as, ok := stmt.Comm.(*ir.AssignListStmt)
+		if !ok || as.Op() != ir.OSELRECV2 || len(as.Rhs) != 1 || len(as.Lhs) != 2 || !ir.IsBlank(as.Lhs[1]) {
+			break
+		}
+		if recv, ok := as.Rhs[0].(*ir.UnaryExpr); ok && recv.Op() == ir.ORECV {
+			ch, _ := recv.X.(*ir.Name)
+			b.receive(ch, as, as.Def, as.Lhs[0], &packetInput{body: &stmt.Body, recv: recv})
+		}
+	}
+	statementLists(n, func(body *ir.Nodes) { b.receiveList(n, body) })
+}
+
+func (b packetBindings) receiveList(parent ir.Node, body *ir.Nodes) {
 	for i, node := range *body {
 		switch as := node.(type) {
 		case *ir.AssignStmt:
-			if x, ok := as.X.(*ir.Name); ok && x.Defn == as && as.Y != nil && as.Y.Op() == ir.OMAKESLICE {
-				p.producers[x] = body
+			if x, ok := as.X.(*ir.Name); ok && b.producers != nil && x.Defn == as && as.Y != nil && as.Y.Op() == ir.OMAKESLICE {
+				b.producers[x] = body
 			}
 			if recv, ok := as.Y.(*ir.UnaryExpr); ok && recv.Op() == ir.ORECV {
 				ch, _ := recv.X.(*ir.Name)
-				p.receive(fn, ch, as, as.Def, as.X, &packetInput{body: body, after: as, recv: recv})
+				b.receive(ch, as, as.Def, as.X, &packetInput{body: body, after: as, recv: recv})
 			}
 		case *ir.AssignListStmt:
 			if i+1 >= len(*body) {
@@ -73,9 +86,6 @@ func (p *packetPlan) receiveList(fn *ir.Func, parent ir.Node, body *ir.Nodes) {
 				continue
 			}
 			ch, _ := recv.X.(*ir.Name)
-			if p.channels[ch] == nil {
-				continue
-			}
 			in := &packetInput{recv: recv, pair: as.Rhs[0].(*ir.ConvExpr)}
 			if cond.Cond == as.Lhs[1] {
 				in.body = &cond.Body
@@ -84,7 +94,7 @@ func (p *packetPlan) receiveList(fn *ir.Func, parent ir.Node, body *ir.Nodes) {
 			} else {
 				continue
 			}
-			p.receive(fn, ch, as, as.Def, as.Lhs[0], in)
+			b.receive(ch, as, as.Def, as.Lhs[0], in)
 		}
 	}
 }

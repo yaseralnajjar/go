@@ -26,9 +26,19 @@ func packetRoutes(pkg *ir.Package, main *ir.Func, kind types.Kind) packetPlan {
 			continue
 		}
 		writes := indexOracle(fn)
-		ir.VisitList(fn.Body, func(n ir.Node) {
+		var bindings packetBindings
+		var fixed map[*ir.UnaryExpr]bool
+		if kind == types.TSLICE {
+			bindings, fixed = slicePacketBindings()
+		}
+		ir.Visit(fn, func(n ir.Node) {
 			if kind == types.TSLICE {
-				sliceReceiveStores(n, &variable)
+				bindings.visit(n)
+				if recv, ok := n.(*ir.UnaryExpr); ok && recv.Op() == ir.ORECV && !fixed[recv] {
+					if ch, ok := recv.X.(*ir.Name); ok && ch.Type().Elem().IsSlice() {
+						variable.Add(ch)
+					}
+				}
 			}
 			send, ok := n.(*ir.SendStmt)
 			if !ok {
@@ -126,39 +136,21 @@ func packetRoutes(pkg *ir.Package, main *ir.Func, kind types.Kind) packetPlan {
 	return plan
 }
 
-// Fixed packets expose a view of a statically sized array. Replacing
-// a local instead needs the full header and the backing record, even
-// if every sender happens to use the same dimensions.
-func sliceReceiveStores(n ir.Node, variable *ir.NameSet) {
-	mark := func(v ir.Node) {
-		if recv, ok := v.(*ir.UnaryExpr); ok && recv.Op() == ir.ORECV && recv.Type().IsSlice() {
-			if ch, ok := recv.X.(*ir.Name); ok {
-				variable.Add(ch)
-			}
+// A receive outside a recognized binding needs a complete descriptor.
+// Record eligible sites before visiting their children, including the
+// communication of a select and the private temporaries of a comma-ok.
+func slicePacketBindings() (packetBindings, map[*ir.UnaryExpr]bool) {
+	fixed := make(map[*ir.UnaryExpr]bool)
+	b := packetBindings{receive: func(ch *ir.Name, def ir.Node, fresh bool, dst ir.Node, in *packetInput) {
+		if in.recv == nil || !fresh || ch == nil || !ch.Type().Elem().IsSlice() {
+			return
 		}
-	}
-	switch as := n.(type) {
-	case *ir.AssignStmt:
-		if !as.Def {
-			mark(as.Y)
+		if x, ok := dst.(*ir.Name); ok && !ir.IsBlank(x) && !x.AutoTemp() {
+			in.def = def
+			fixed[in.recv] = in.defines(x)
 		}
-	case *ir.CommClause:
-		if len(as.Body) != 0 && as.Comm != nil {
-			pair, _ := as.Body[0].(*ir.AssignListStmt)
-			if recv := sliceReceivePair(pair, as.Comm); recv != nil && !pair.Def {
-				mark(recv)
-			}
-		}
-	case *ir.AssignListStmt:
-		if !as.Def && (as.Op() == ir.OAS2 || as.Op() == ir.OSELRECV2) {
-			if recv := sliceReceivePair(as, nil); recv != nil {
-				mark(recv)
-			}
-			for _, rhs := range as.Rhs {
-				mark(rhs)
-			}
-		}
-	}
+	}}
+	return b, fixed
 }
 
 // A worker parameter and all its callers must agree on one channel

@@ -427,15 +427,15 @@ func main(){
 
 func TestGuardedForwardReject(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
-		{"closed", "s,ok:= <-in;if !ok{out<-s}"},
+		{"closed read", "s,ok:= <-in;if !ok{println(s[0]);out<-s}"},
 		{"false path", "s,ok:= <-in;if ok{_=s[0]}else{out<-s}"},
-		{"status", "s,ok:= <-in;ok=true;if ok{out<-s}"},
+		{"changed status after move", "s,ok:= <-in;ok=true;if ok{out<-s;clear(s)}"},
 		{"unguarded", "s,ok:= <-in;if ok{_=len(s)};out<-s"},
 		{"late", "s,ok:= <-in;if ok{out<-s;_=s[0]}"},
 		{"late negative", "s,ok:= <-in;if !ok{return};out<-s;s[0]++"},
 		{"second", "s,ok:= <-in;if ok{out<-s;out<-s}"},
 		{"selected late", "select{case s,ok:= <-in:if ok{out<-s;clear(s)};default:}"},
-		{"selected closed", "select{case s,ok:= <-in:if !ok{out<-s};default:}"},
+		{"selected closed read", "select{case s,ok:= <-in:if !ok{println(s[0]);out<-s};default:}"},
 		{"reuse after selected growth", "select{case s,ok:= <-in:if ok{s=append(s,1);out<-s;clear(s)};default:}"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

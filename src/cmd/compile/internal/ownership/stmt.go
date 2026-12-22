@@ -837,7 +837,7 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 		// of burying it in the first result's conversion. Only remove
 		// temporaries proved to have no other evaluation effects.
 		if len(c.frame) != 0 {
-			if recv := frameReceive(n); recv != nil && c.shared[recv.X] {
+			if recv := frameReceive(c.fn, n); recv != nil && c.shared[recv.X] {
 				return c.commaReceive(n, recv.X)
 			}
 		}

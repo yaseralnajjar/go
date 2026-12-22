@@ -80,29 +80,7 @@ func sliceBinding(fn *ir.Func, recv *ir.UnaryExpr, dst *ir.Name) ir.Node {
 	return typecheck.Stmt(as)
 }
 
-// A receive can replace two existing locals. Validate both destinations
-// before making a temporary owner. No store can then fault or expose the
-// boolean before the corresponding slice has been installed.
-func sliceReceiveReplacement(fn *ir.Func, as *ir.AssignListStmt, recv *ir.UnaryExpr) bool {
-	if as.Def || len(as.Init()) != 0 || len(as.Lhs) != 2 || ir.IsBlank(as.Lhs[0]) {
-		return false
-	}
-	for i, typ := range []*types.Type{recv.Type(), types.Types[types.TBOOL]} {
-		x, ok := as.Lhs[i].(*ir.Name)
-		if i == 1 && ir.IsBlank(as.Lhs[i]) {
-			continue
-		}
-		if !ok || x.Class != ir.PAUTO || !sourceName(fn, x) || x.Addrtaken() || !types.Identical(x.Type(), typ) {
-			return false
-		}
-	}
-	return true
-}
-
 func sliceReceivePair(as *ir.AssignListStmt, selected ir.Node) *ir.UnaryExpr {
-	if as == nil || as.Op() != ir.OAS2 || len(as.Lhs) != 2 || len(as.Rhs) != 2 {
-		return nil
-	}
 	recv := receiveTemporaries(as, selected)
 	if recv == nil || !fixedSlice(recv.Type()) {
 		return nil
@@ -113,26 +91,20 @@ func sliceReceivePair(as *ir.AssignListStmt, selected ir.Node) *ir.UnaryExpr {
 func (r sliceReceives) pair(fn *ir.Func, stmt ir.Node) ir.Nodes {
 	as, _ := stmt.(*ir.AssignListStmt)
 	recv := sliceReceivePair(as, nil)
-	if recv == nil {
+	if recv == nil || !receiveLocals(fn, as, recv) {
 		return nil
 	}
-	if sliceReceiveReplacement(fn, as, recv) {
-		return ir.Nodes{typecheck.Stmt(ir.NewBlockStmt(as.Pos(), r.bindPair(fn, as, recv)))}
-	}
-	if ir.IsBlank(as.Lhs[1]) && !ir.IsBlank(as.Lhs[0]) {
-		dst, ok := as.Lhs[0].(*ir.Name)
-		if !ok || !as.Def || dst.Defn != as || !recordDecl(as, dst) || !types.Identical(dst.Type(), recv.Type()) {
-			return nil
-		}
-		return ir.Nodes{sliceBinding(fn, recv, dst)}
-	}
-	if !receiveBindings(as, recv, false) {
-		return nil
-	}
+	fresh := as.Lhs[0].(*ir.Name).Defn == as
 	bindings := r.bindPair(fn, as, recv)
-	if ir.IsBlank(as.Lhs[0]) {
-		// End the temporary lifetime before publishing the status.
-		bindings[0] = typecheck.Stmt(ir.NewBlockStmt(stmt.Pos(), ir.Nodes{bindings[0]}))
+	if !fresh {
+		// Give the incoming allocation its own scope. A newly declared
+		// status remains visible after that temporary has been retired.
+		end := len(bindings)
+		if !ir.IsBlank(as.Lhs[1]) {
+			end--
+		}
+		block := ir.NewBlockStmt(stmt.Pos(), bindings[:end:end])
+		bindings = append(ir.Nodes{typecheck.Stmt(block)}, bindings[end:]...)
 	}
 	return bindings
 }
@@ -140,7 +112,7 @@ func (r sliceReceives) pair(fn *ir.Func, stmt ir.Node) ir.Nodes {
 func (r sliceReceives) bindPair(fn *ir.Func, as *ir.AssignListStmt, recv *ir.UnaryExpr) ir.Nodes {
 	dst := as.Lhs[0].(*ir.Name)
 	var body ir.Nodes
-	if !as.Def && !ir.IsBlank(dst) {
+	if dst.Defn != as && !ir.IsBlank(dst) {
 		tmp := stageSliceOperand(fn, &body, dst, recv)
 		body.Append(typecheck.Stmt(ir.NewAssignStmt(as.Pos(), dst, tmp)))
 	} else {
@@ -153,7 +125,7 @@ func (r sliceReceives) bindPair(fn *ir.Func, as *ir.AssignListStmt, recv *ir.Una
 	ready := typecheck.TempAt(as.Pos(), fn, types.Types[types.TBOOL])
 	r[recv] = ready
 	set := ir.NewAssignStmt(as.Pos(), status, ready)
-	if as.Def {
+	if status.Defn == as {
 		set.Def, status.Defn = true, set
 		set.PtrInit().Append(ir.NewDecl(as.Pos(), ir.ODCL, status))
 	}
@@ -173,8 +145,7 @@ func (r sliceReceives) selectReceive(fn *ir.Func, cc *ir.CommClause) {
 		return
 	}
 	if len(cc.Body) != 0 {
-		if pair, ok := cc.Body[0].(*ir.AssignListStmt); ok && sliceReceivePair(pair, as) == recv &&
-			(receiveBindings(pair, recv, false) || sliceReceiveReplacement(fn, pair, recv)) {
+		if pair, ok := cc.Body[0].(*ir.AssignListStmt); ok && sliceReceivePair(pair, as) == recv && receiveLocals(fn, pair, recv) {
 			bindings := r.bindPair(fn, pair, recv)
 			cc.Comm = bindings[0]
 			cc.Body = append(bindings[1:], cc.Body[1:]...)
@@ -190,7 +161,7 @@ func (r sliceReceives) selectReceive(fn *ir.Func, cc *ir.CommClause) {
 			return
 		}
 		cc.Comm = sliceBinding(fn, recv, nil)
-	} else if sliceReceiveReplacement(fn, as, recv) {
+	} else if !as.Def && receiveLocals(fn, as, recv) {
 		bindings := r.bindPair(fn, as, recv)
 		cc.Comm = bindings[0]
 		cc.Body = append(bindings[1:], cc.Body...)

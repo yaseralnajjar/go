@@ -41,7 +41,7 @@ func receivePairSource(n, selected ir.Node) *ir.UnaryExpr {
 // Packet lowering uses this shape before the payload is pointer-free.
 func typedReceivePair(n, selected ir.Node) *ir.UnaryExpr {
 	as, ok := n.(*ir.AssignListStmt)
-	if !ok || as.Op() != ir.OAS2 || len(as.Lhs) != 2 || len(as.Rhs) != 2 {
+	if !ok {
 		return nil
 	}
 	recv := receiveTemporaries(as, selected)
@@ -55,6 +55,9 @@ func typedReceivePair(n, selected ir.Node) *ir.UnaryExpr {
 // temporaries. Check the complete definition and both uses before
 // replacing them with a single worker operation.
 func receiveTemporaries(as *ir.AssignListStmt, selected ir.Node) *ir.UnaryExpr {
+	if as == nil || as.Op() != ir.OAS2 || len(as.Lhs) != 2 || len(as.Rhs) != 2 {
+		return nil
+	}
 	first, ok := as.Rhs[0].(*ir.ConvExpr)
 	if !ok || first.Op() != ir.OCONVNOP {
 		return nil
@@ -82,6 +85,40 @@ func receiveTemporaries(as *ir.AssignListStmt, selected ir.Node) *ir.UnaryExpr {
 		return nil
 	}
 	return recv
+}
+
+// A short declaration may introduce either result or both. Match the
+// declarations in order, leaving no initializer to move across the
+// receive. An existing destination must be a direct, unaliased local.
+func receiveLocals(fn *ir.Func, as *ir.AssignListStmt, recv *ir.UnaryExpr) bool {
+	if len(as.Lhs) != 2 {
+		return false
+	}
+	decls := as.Init()
+	for i, typ := range []*types.Type{recv.Type(), types.Types[types.TBOOL]} {
+		x, ok := as.Lhs[i].(*ir.Name)
+		if !ok {
+			return false
+		}
+		if ir.IsBlank(x) {
+			continue
+		}
+		if x.Class != ir.PAUTO || !sourceName(fn, x) || x.Addrtaken() || !types.Identical(x.Type(), typ) {
+			return false
+		}
+		if x.Defn != as {
+			continue
+		}
+		if len(decls) == 0 {
+			return false
+		}
+		d, ok := decls[0].(*ir.Decl)
+		if !ok || d.Op() != ir.ODCL || d.X != x || len(d.Init()) != 0 {
+			return false
+		}
+		decls = decls[1:]
+	}
+	return len(decls) == 0 && as.Def == (len(as.Init()) != 0)
 }
 
 func receiveBindings(as *ir.AssignListStmt, recv *ir.UnaryExpr, temporary bool) bool {
