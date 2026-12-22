@@ -8,7 +8,7 @@ import "cmd/compile/internal/ir"
 
 // A completion message orders earlier channel operations before its
 // receiver. It does not prove the sender has exited or run its defers.
-// Only the close analysis may use this fact.
+// Each consumer must specify which operations precede the signal.
 type signalGroup struct {
 	first, last        int
 	receives, launches int64
@@ -21,7 +21,7 @@ type signalGroup struct {
 // Walk back from all operations requiring an open channel. A send
 // reached by that walk cannot signal completion, including when a
 // backedge can execute the same send twice.
-func (flows channelFlows) terminalSignals(fn *ir.Func) ir.NameSet {
+func (flows channelFlows) terminalSignals(fn *ir.Func, shared bool) ir.NameSet {
 	if !concreteBody(fn) {
 		return nil
 	}
@@ -35,6 +35,17 @@ func (flows channelFlows) terminalSignals(fn *ir.Func) ir.NameSet {
 		for _, op := range u.open {
 			events[op] = nil
 		}
+	}
+	// Every protected access lies before a matching unlock. For a
+	// shared borrow, include those releases in the backward walk.
+	// A completion before a later section cannot restore exclusivity.
+	if shared && ir.Any(fn, func(n ir.Node) bool {
+		if _, op := mutexCall(n); op == "Unlock" || op == "RUnlock" {
+			events[n] = nil
+		}
+		return n.Op() == ir.ODEFER
+	}) {
+		return nil
 	}
 	g := newForwardGraph()
 	g.forward.events = events
@@ -98,7 +109,7 @@ func signalOperation(stmt ir.Node) (ir.Node, int64) {
 // to it. Each can send at most once. Receiving one message per launch
 // proves every sender passed its last operation requiring an open channel.
 // A path that never sends cannot satisfy the wait.
-func (flows channelFlows) signalJoins(main *ir.Func, joins channelJoins) channelJoins {
+func (flows channelFlows) signalJoins(main *ir.Func, joins channelJoins, shared bool, excluded ir.NameSet) channelJoins {
 	groups := make(map[*ir.Name]*signalGroup)
 	for i, stmt := range main.Body {
 		op, n := signalOperation(stmt)
@@ -107,7 +118,7 @@ func (flows channelFlows) signalJoins(main *ir.Func, joins channelJoins) channel
 			continue
 		}
 		done, ok := recv.X.(*ir.Name)
-		if !ok || done.Class != ir.PAUTO || done.Curfn != main || done.Addrtaken() || done.IsClosureVar() || !wordValue(done.Type().Elem()) {
+		if !ok || excluded.Has(done) || done.Class != ir.PAUTO || done.Curfn != main || done.Addrtaken() || done.IsClosureVar() || !wordValue(done.Type().Elem()) {
 			continue
 		}
 		as, ok := done.Defn.(*ir.AssignStmt)
@@ -156,7 +167,7 @@ func (flows channelFlows) signalJoins(main *ir.Func, joins channelJoins) channel
 			}
 			set, seen := terminal[fn]
 			if !seen {
-				set = flows.terminalSignals(fn)
+				set = flows.terminalSignals(fn, shared)
 				terminal[fn] = set
 			}
 			param, _ := fn.Type().Param(j).Nname.(*ir.Name)

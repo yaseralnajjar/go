@@ -13,7 +13,6 @@ import (
 )
 
 func TestAtomicWorkers(t *testing.T) {
-	requireWorkerTrace(t)
 	for _, workload := range []string{"atomic", "typedatomic"} {
 		t.Run(workload, func(t *testing.T) {
 			src, err := os.ReadFile(filepath.Join("testdata", "bench", workload, "main.go"))
@@ -27,6 +26,7 @@ func TestAtomicWorkers(t *testing.T) {
 
 func traceAtomicWorkers(t *testing.T, source string) {
 	t.Helper()
+	requireWorkerTrace(t)
 	dir := setup(t)
 	write(t, dir, "main.go", source)
 	app := filepath.Join(dir, "app")
@@ -54,4 +54,21 @@ func traceAtomicWorkers(t *testing.T, source string) {
 			}
 		}
 	}
+}
+
+func TestParallelAtomicCapture(t *testing.T) {
+	traceAtomicWorkers(t, `package main
+import "sync/atomic"
+func main() {
+	var total atomic.Int64
+	done:=make(chan int)
+	for i:=range 4 {
+		go func() {
+			for range 1<<20 {total.Add(int64(i+1))}
+			done<-i
+		}()
+	}
+	for range 4 {<-done}
+	if total.Load()==10*(1<<20) {println("ok")}
+}`)
 }

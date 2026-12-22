@@ -168,9 +168,6 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 	// A type alias can name sync.Mutex without a direct import of sync.
 	checkLocks := types.PkgMap()["sync"] != nil && base.Ctxt.Pkgpath != "sync"
 	checkAtomics := types.PkgMap()["sync/atomic"] != nil && base.Ctxt.Pkgpath != "sync/atomic"
-	if checkAtomics {
-		auditAtomics(pkg)
-	}
 	var tasks taskChecks
 	if checkLocks {
 		tasks.lowerWaitGroups(pkg)
@@ -179,6 +176,15 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 		if base.Errors() != 0 {
 			return
 		}
+	}
+	var shares []*sharedCapture
+	if checkLocks || checkAtomics {
+		shares = sharedCaptures(pkg)
+	}
+	if checkAtomics {
+		auditAtomics(pkg)
+	}
+	if checkLocks {
 		for _, fn := range pkg.Funcs {
 			ir.WithFunc(fn, func() { lowerDeferredUnlock(fn) })
 		}
@@ -209,6 +215,9 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 	}
 	lowerClosureResults(pkg)
 	lowerWorkerLiterals(pkg, &tasks)
+	if len(shares) != 0 && base.Errors() == before {
+		tasks.transferShares(pkg, shares)
+	}
 	lowerLaunchOwners(pkg)
 	captures := assignmentCaptures(pkg.Funcs)
 	late := make(map[*ir.CallExpr]int)

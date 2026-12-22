@@ -104,12 +104,8 @@ func liftWorker(call *ir.CallExpr, fn *ir.Func, loop, outer *ir.RangeStmt, write
 	var handles, values workerParams
 	params := make(map[ir.Node]*ir.Name)
 	for _, v := range fn.ClosureVars {
-		x := v.Outer
-		if x == nil || x.Curfn != fn.ClosureParent || x.Class != ir.PAUTO || x.AutoTemp() || x.IsClosureVar() || v.Canonical() != x || x.Addrtaken() || v.Addrtaken() || writes.Reassigned(x) && !tasks.snapshots[v] {
-			return false
-		}
-		// Prior to Go 1.22 all iterations could refer to one variable.
-		if r, ok := x.Defn.(*ir.RangeStmt); ok && (loop != r && outer != r || !r.Def || !r.DistinctVars || r.Key != x && r.Value != x) {
+		x := workerSource(fn, v, loop, outer)
+		if x == nil || writes.Reassigned(x) && !tasks.snapshots[v] {
 			return false
 		}
 		index := len(handles.fields) + len(values.fields)
@@ -158,4 +154,17 @@ func liftWorker(call *ir.CallExpr, fn *ir.Func, loop, outer *ir.RangeStmt, write
 	call.Fun = fn.Nname
 	call.Args = slices.Concat(handles.args, call.Args, values.args)
 	return true
+}
+
+// Both the lock audit and worker lifting must use the same source and
+// iteration identity. Prior to Go 1.22 a loop could reuse one variable.
+func workerSource(fn *ir.Func, v *ir.Name, loop, outer *ir.RangeStmt) *ir.Name {
+	x := v.Outer
+	if x == nil || x.Curfn != fn.ClosureParent || x.Class != ir.PAUTO || x.AutoTemp() || x.IsClosureVar() || v.Canonical() != x || x.Addrtaken() || v.Addrtaken() {
+		return nil
+	}
+	if r, ok := x.Defn.(*ir.RangeStmt); ok && (loop != r && outer != r || !r.Def || !r.DistinctVars || r.Key != x && r.Value != x) {
+		return nil
+	}
+	return x
 }

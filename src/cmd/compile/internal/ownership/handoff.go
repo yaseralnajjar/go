@@ -415,7 +415,9 @@ func (c *checker) spawn(n *ir.GoDeferStmt) ir.Node {
 		if index != nil {
 			entry = typecheck.Expr(ir.NewBinaryExpr(pos, ir.OADD, entry, typecheck.Conv(index, types.Types[types.TINT])))
 		}
-		init = append(init, typecheck.Call(pos, typecheck.LookupRuntime("ownershipSpawn"), ir.Nodes{ir.NewBool(pos, compute), entry, mask}, false))
+		call := typecheck.Call(pos, typecheck.LookupRuntime("ownershipSpawn"), ir.Nodes{ir.NewBool(pos, compute), entry, mask}, false)
+		bindShareEvent(n, call)
+		init = append(init, call)
 	}
 	if plan := w.children[target.Func]; site.group && plan.guards != nil {
 		before := len(init)
@@ -559,6 +561,9 @@ func (c *checker) exchange(n, channel, value ir.Node, dst *ir.AssignStmt) ir.Nod
 		name = "ownershipWorkerExchange"
 	}
 	call := typecheck.Call(pos, typecheck.LookupRuntime(name), args, false)
+	if !send && frameMain(c.fn) {
+		bindShareEvent(n, call)
+	}
 	stmts = append(stmts, c.checkedExchange(pos, result, call)...)
 	if dst != nil {
 		dst.Y = UnpackWord(result, dst.Y.Type())

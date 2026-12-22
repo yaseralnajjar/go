@@ -265,3 +265,32 @@ func main(){mu.Lock();v++;mu.Unlock();mu.RLock();n:=v;mu.RUnlock();println(n)}`)
 		})
 	}
 }
+
+// The local lock and its protected storage must retain their identity
+// across real parallel launches and when Linux denies every clone.
+func TestParallelSharedCaptures(t *testing.T) {
+	const source = `package main
+import "sync"
+func main() {
+	var mu sync.Mutex
+	var total int
+	done:=make(chan int)
+	for i:=range 4 {
+		go func() {
+			for k:=range 1<<20 {
+				if k&63!=0 {continue}
+				mu.Lock()
+				total+=i+1
+				mu.Unlock()
+			}
+			done<-i
+		}()
+	}
+	for range 4 {<-done}
+	if total==10*(1<<20)/64 {println("ok")}
+}`
+	checkMutexProgram(t, []byte(source), func(src []byte) []byte {
+		probe := bytes.Replace(src, []byte("k&63"), []byte("k&1023"), 1)
+		return bytes.Replace(probe, []byte("/64"), []byte("/1024"), 1)
+	})
+}

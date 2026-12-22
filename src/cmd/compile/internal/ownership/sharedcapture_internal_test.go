@@ -1,0 +1,106 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package ownership
+
+import (
+	"strings"
+	"testing"
+
+	"cmd/compile/internal/base"
+	"cmd/compile/internal/ir"
+	"cmd/compile/internal/types"
+	"cmd/internal/src"
+)
+
+// Construct a lowered scheduler trace independently of the source
+// analysis. The only valid trace contains one ordered pair, on the
+// original completion channel, between the two plain accesses.
+func FuzzSharedTransfers(f *testing.F) {
+	initReleaseTestTypes()
+	old := base.Ctxt.Pkgpath
+	base.Ctxt.Pkgpath = "main"
+	defer func() { base.Ctxt.Pkgpath = old }()
+	pos := src.NoXPos
+	pkg := types.NewPkg("ownership.share", "main")
+	sig := types.NewSignature(nil, nil, nil)
+	makeChan := ir.NewFunc(pos, pos, ir.Pkgs.Runtime.Lookup("ownershipSharedChan"), sig)
+	spawn := ir.NewFunc(pos, pos, ir.Pkgs.Runtime.Lookup("ownershipSpawn"), sig)
+	exchange := ir.NewFunc(pos, pos, ir.Pkgs.Runtime.Lookup("ownershipExchange"), sig)
+	typ := types.NewChan(types.Types[types.TINT], types.Cboth)
+	f.Add("psra", byte(0))
+	for _, s := range []string{"", "psca", "psla", "psxra", "spra", "prsa", "prra", "psar", "pssra", "psrra", "pasr", "pra", "psa", "ppsr", "psraa"} {
+		f.Add(s, byte(0))
+	}
+	for i := range 8 {
+		f.Add("psra", byte(1<<i))
+	}
+	f.Fuzz(func(t *testing.T, seq string, edit byte) {
+		if len(seq) > 32 {
+			return
+		}
+		main := ir.NewFunc(pos, pos, pkg.Lookup("main"), sig)
+		channel := ir.NewNameAt(pos, pkg.Lookup("done"), typ)
+		channel.Class, channel.Curfn = ir.PAUTO, main
+		args := ir.Nodes{ir.NewUintptr(pos, 0), ir.NewUintptr(pos, 1), ir.NewUintptr(pos, 2), ir.NewUintptr(pos, 0)}
+		makeCall := ir.NewCallExpr(pos, ir.OCALLFUNC, makeChan.Nname, args)
+		decl := ir.NewAssignStmt(pos, channel, ir.NewConvExpr(pos, ir.OCONVNOP, typ, makeCall))
+		decl.Def, channel.Defn = true, decl
+		main.Body = ir.Nodes{decl}
+		x := ir.NewNameAt(pos, pkg.Lookup("x"), types.Types[types.TINT])
+		x.Class, x.Curfn = ir.PAUTO, main
+		cell := ir.NewNameAt(pos, pkg.Lookup("cell"), x.Type())
+		cell.Class = ir.PEXTERN
+		publish, acquire := ir.NewAssignStmt(pos, cell, x), ir.NewAssignStmt(pos, x, cell)
+		start := ir.NewCallExpr(pos, ir.OCALLFUNC, spawn.Nname, ir.Nodes{ir.NewBool(pos, true), ir.NewInt(pos, 1), ir.NewInt(pos, 1)})
+		conv := ir.NewConvExpr(pos, ir.OCONVNOP, types.Types[types.TUNSAFEPTR], channel)
+		receive := ir.NewCallExpr(pos, ir.OCALLFUNC, exchange.Nname, ir.Nodes{conv, ir.NewUintptr(pos, 0), ir.NewBool(pos, edit&1 != 0)})
+		join := ir.OwnershipJoin{Launch: start, Drain: receive, Channel: channel}
+		if edit&2 != 0 {
+			join.Channel = x
+		}
+		if edit&4 != 0 {
+			start.GoDefer = true
+		}
+		if edit&8 != 0 {
+			receive.Args = receive.Args[:2]
+		}
+		if edit&16 != 0 {
+			publish.Y = cell
+		}
+		if edit&32 != 0 {
+			acquire.X = cell
+		}
+		if edit&64 != 0 {
+			channel.SetAddrtaken(true)
+		}
+		if edit&128 != 0 {
+			x.SetAddrtaken(true)
+		}
+		s := &ir.OwnershipShare{Local: x, Cell: cell, Publish: publish, Acquire: acquire, Workers: []ir.OwnershipJoin{join}}
+		trace := ""
+		nodes := map[rune]ir.Node{
+			's': start, 'r': receive, 'p': publish, 'a': acquire, 'x': x,
+			'c': ir.NewIfStmt(pos, ir.NewBool(pos, false), ir.Nodes{receive}, nil),
+			'l': ir.NewRangeStmt(pos, nil, nil, ir.NewInt(pos, 2), ir.Nodes{receive}, false),
+		}
+		for _, ch := range seq {
+			n := nodes[ch]
+			if n != nil {
+				main.Body = append(main.Body, n)
+				trace += string(ch)
+			}
+		}
+		a := newMutexAudit(map[*ir.Name]*ir.Name{cell: cell})
+		a.transfers(main, []*ir.OwnershipShare{s})
+		for _, c := range trace {
+			if c == 'p' || c == 'a' {
+				a.uses[cell]++
+			}
+		}
+		if got, want := a.valid(), strings.Trim(trace, "x") == "psra" && edit == 0; got != want {
+			t.Fatalf("trace %q edit %08b: got %v want %v", trace, edit, got, want)
+		}
+	})
+}

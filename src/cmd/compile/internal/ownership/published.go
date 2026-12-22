@@ -54,11 +54,19 @@ func publishedValues(pkg *ir.Package) map[*ir.Name]bool {
 // assignments (including range and receive targets) and check for new
 // aliases as well. Repeat on the final IR before setting the symbol flags.
 func packageWrites(n ir.Node, write func(*ir.Name)) {
+	storageWrites(n, func(x *ir.Name) {
+		if x.Class == ir.PEXTERN {
+			write(x)
+		}
+	})
+}
+
+func storageWrites(n ir.Node, write func(*ir.Name)) {
 	target := func(v ir.Node) {
 		if v == nil {
 			return
 		}
-		if x, ok := ir.OuterValue(v).(*ir.Name); ok && x.Class == ir.PEXTERN {
+		if x, ok := ir.OuterValue(v).(*ir.Name); ok {
 			write(x)
 		}
 	}

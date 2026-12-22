@@ -106,6 +106,7 @@ type mutexAudit struct {
 	bad     ir.Node
 	reason  string
 	uses    map[*ir.Name]int
+	inputs  ir.NameSet // immutable captures before worker lifting
 	guards  map[*ir.Name]*ir.Name
 	calls   map[*ir.CallExpr]bool
 	order   []lockEdge
@@ -141,6 +142,14 @@ func (a *mutexAudit) fail(n ir.Node, reason string) {
 func auditMutexes(pkg *ir.Package) {
 	a := newMutexAudit(pkg.OwnershipGuards)
 	a.ranks = pkg.OwnershipLockRanks
+	if !a.fixed {
+		for _, main := range pkg.Funcs {
+			if frameMain(main) {
+				a.inputs = workerInputs(main)
+				break
+			}
+		}
+	}
 	for _, fn := range pkg.Funcs {
 		// Initializers run before any launch. Still audit lock pairing.
 		a.startup = slices.Contains(pkg.Inits, fn)
@@ -184,6 +193,9 @@ func (a *mutexAudit) valid() bool {
 
 func (a *mutexAudit) inspect(fn *ir.Func) {
 	a.list(fn.Body)
+	if a.fixed && frameMain(fn) {
+		a.transfers(fn, typecheck.Target.OwnershipShares)
+	}
 	var visit func(ir.Node, ir.Node) bool
 	visit = func(n, parent ir.Node) bool {
 		switch v := n.(type) {
@@ -373,6 +385,11 @@ func (a *mutexAudit) expr(lock *ir.Name, n ir.Node) bool {
 	case *ir.Name:
 		if v.Class == ir.PEXTERN {
 			return a.access(lock, v)
+		}
+		// Before lifting, a read-only capture will become a worker
+		// parameter. The fixed audit must see the actual parameter.
+		if a.inputs.Has(v) {
+			return true
 		}
 		return (v.Class == ir.PAUTO || v.Class == ir.PPARAM || v.Class == ir.PPARAMOUT) && !v.IsClosureVar() && !v.Addrtaken()
 	case *ir.SelectorExpr, *ir.IndexExpr:

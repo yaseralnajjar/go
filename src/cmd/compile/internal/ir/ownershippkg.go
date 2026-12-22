@@ -11,6 +11,8 @@ import "cmd/compile/internal/types"
 type PackageOwnership struct {
 	// OwnershipGuards associates each synchronized package value with its unique mutex.
 	OwnershipGuards map[*Name]*Name
+	// OwnershipShares records transfers between entry locals and guarded worker cells.
+	OwnershipShares []*OwnershipShare
 	// OwnershipIntrinsics identifies declarations that can only occur
 	// as direct calls. The back end must not emit addressable copies.
 	OwnershipIntrinsics map[*Func]bool
@@ -384,4 +386,21 @@ type OwnershipByteView struct {
 // Registration transfers the current release obligation from Record to Slot.
 type OwnershipSliceSave struct {
 	Owner, Record, Slot *Name
+}
+
+// OwnershipShare identifies the two unguarded accesses to a shared cell
+// in one phase, before the first launch and after the final join.
+type OwnershipShare struct {
+	Local, Cell      *Name
+	Publish, Acquire *AssignStmt
+	// Each worker site and its last required receive are rebound to
+	// their runtime calls during scheduler lowering.
+	Workers []OwnershipJoin
+}
+
+// OwnershipJoin links a launch to the receive that completes its group.
+type OwnershipJoin struct {
+	Launch, Drain           Node
+	LaunchTrips, DrainTrips Node // range operands, nil for a single execution
+	Channel                 *Name
 }

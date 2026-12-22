@@ -1770,6 +1770,27 @@ A private package counter can be shared by workers when every access is a direct
 
 A local or private package variable can also use `atomic.Bool`, `Int32`, `Int64`, `Uint32`, `Uint64` or `Uintptr`. For example, declare `var hits atomic.Uint64` and call `hits.Add(1)` or `hits.Load()`. The [receiver check](typedatomic.go) requires a stable variable, zero initialization and direct calls. It rejects copies even before first use. The [generator](../../../../sync/atomic/genownership.go) derives the integer and Boolean methods from the standard library. [Method tests](atomic_test.go) · [Worker traces](atomic_linux_amd64_test.go)
 
+A direct worker literal can [share a local](sharedcapture.go) declared at the top level of an entry function that runs once. A captured zero-initialized mutex, reader-writer mutex or typed atomic gets a private static address. The worker never retains the address of a stack slot.
+
+```go
+var mu sync.Mutex
+var wg sync.WaitGroup
+sum := 5
+for i := range 8 {
+	wg.Go(func() {
+		mu.Lock()
+		sum += i
+		mu.Unlock()
+	})
+}
+wg.Wait()
+println(sum) // 33
+```
+
+For a scalar or small record with scalar leaves, the compiler infers one guard from the worker accesses. It copies the value to private shared storage before the first launch and back after the last join. Overlapping groups share one interval. Main can update the local between completed groups. While workers use the cell, main cannot access the original variable. Every worker access must hold the same mutex, including reads and accesses to sibling fields. Addresses, escaping closures and jumps across intervals are rejected.
+
+A complete [WaitGroup drain](channeljoin.go) in main establishes the join. A [completion channel](signaljoin.go) can also establish it if the compiler accounts for every sender and receive and proves that no sender can reach another critical section after signaling. This orders the protected accesses even if a worker has yet to exit. A delegated waiter gives main no such guarantee. The compiler rechecks the scheduler calls, channel identities, range operands and transfer order after lowering. [Examples and rejections](sharedcapture_test.go) · [Transfer audit](sharedcapture_internal_test.go) · [Parallel traces](mutex_linux_amd64_test.go)
+
 A private package [mutex](mutex.go) can guard several scalars and small records with scalar leaves. After package initialization every access to a protected variable must use the same lock, including accesses in helpers and in main. The lock covers the entire record. For example, if a worker changes `stats.bytes[1]` under a lock, reading `stats.count` without that lock is invalid. Constant indices and nested field paths are allowed. A dynamic index could panic while the lock is held. Direct initializers run before any worker starts. Helpers called by an initializer still need the same access checks as other functions.
 
 ```go

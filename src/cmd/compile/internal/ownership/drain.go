@@ -102,7 +102,7 @@ func (flows channelFlows) workerEndpoint(fn *ir.Func, param *types.Field) (chann
 func mainProtocol(main *ir.Func, tasks *taskChecks, children map[*ir.Func]childLaunch) channelProtocol {
 	joins := tasks.channelJoins(main)
 	flows := make(channelFlows)
-	joins = flows.signalJoins(main, joins)
+	joins = flows.signalJoins(main, joins, false, nil)
 	plan := channelProtocol{drains: make(map[ir.Node]bool)}
 	required, ok := flows.childRequirements(children, plan.drains)
 	if !ok {
