@@ -30,13 +30,13 @@ type recordStore struct {
 // paths and constant indices have no side effects. A literal will get
 // its own slots, independent of the old destination.
 func (roots localRecords) store(stmt ir.Node, lhs, rhs ir.Nodes) *recordStore {
-	if len(lhs) == 0 || len(lhs) != len(rhs) || !recordType(lhs[0].Type()) {
+	if len(lhs) == 0 || len(lhs) != len(rhs) || !recordOperand(lhs[0].Type()) {
 		return nil
 	}
 	s := &recordStore{staged: true}
 	for i, x := range lhs {
 		y := rhs[i]
-		if y == nil || !recordType(x.Type()) || x.Type() != y.Type() {
+		if y == nil || !recordOperand(x.Type()) || x.Type() != y.Type() {
 			return nil
 		}
 		e := recordEdge{dst: roots.receiver(x), typ: x.Type()}
@@ -99,6 +99,9 @@ func (joins recordJoins) lower(fn *ir.Func, promoted promotedSlices) {
 	next := make(map[*localRecord][]link)
 	connect := func(l link, src *localRecord, t *types.Type) {
 		next[src] = append(next[src], l)
+		if t.IsPtr() {
+			t = t.Elem()
+		}
 		src.paths(t, func(k recordKey, elem *types.Type) {
 			pending = append(pending, projection{l, src, k, elem})
 		})
@@ -113,12 +116,16 @@ func (joins recordJoins) lower(fn *ir.Func, promoted promotedSlices) {
 		pending = pending[1:]
 		dst, k := p.dst, p.key
 		if child, ok := p.src.children[k]; ok {
-			if child == nil || !recordType(p.typ) {
-				reject(p.at, "conditional record transfer requires intact inline paths")
+			if child == nil || !recordOperand(p.typ) {
+				reject(p.at, "conditional record transfer requires intact paths")
 				return
 			}
 			d, known := dst.children[k]
 			if !known {
+				if p.typ.IsPtr() {
+					reject(p.at, "conditional record transfer needs matching pointer paths")
+					return
+				}
 				d = newRecord(dst, dst.birth)
 				dst.children[k] = d
 			} else if d == nil {
@@ -144,6 +151,42 @@ func (joins recordJoins) lower(fn *ir.Func, promoted promotedSlices) {
 	}
 }
 
+// Permuting pointers by moving the contents of their private objects
+// is valid only when every old object has exactly one new position.
+// In particular, p = q would leave q as an alias. Disallow overlapping
+// destinations too: a store through p in the same assignment as a
+// change to p would need to follow the captured, outgoing pointer.
+func (s *recordStore) permutation(objects []recordEdge) bool {
+	sources := make(map[*localRecord]bool, len(objects))
+	targets := make(map[*localRecord]bool, len(objects))
+	for _, e := range objects {
+		if sources[e.src] || targets[e.dst] {
+			return false
+		}
+		sources[e.src], targets[e.dst] = true, true
+	}
+	for src := range sources {
+		if !targets[src] {
+			return false
+		}
+	}
+	roots := make(map[*localRecord]bool, len(s.edges))
+	for _, e := range s.edges {
+		if roots[e.dst] {
+			return false
+		}
+		roots[e.dst] = true
+	}
+	for dst := range roots {
+		for p := dst.parent; p != nil; p = p.parent {
+			if roots[p] {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // Each source is now a slot or an implicit zero. Fresh literals can
 // commit field by field because every input is private. Otherwise, reading
 // and writing the scalar slots cannot affect the owner slots. Keep the
@@ -152,22 +195,35 @@ func (joins recordJoins) lower(fn *ir.Func, promoted promotedSlices) {
 func (j *recordStore) commit() {
 	pos := j.block.Pos()
 	var scalarDst, scalarSrc, ownerDst, ownerSrc ir.Nodes
-	var visit func(*localRecord, *localRecord, *types.Type)
-	visit = func(dst, src *localRecord, t *types.Type) {
+	var objects []recordEdge
+	var visit func(*localRecord, *localRecord, *types.Type, bool)
+	visit = func(dst, src *localRecord, t *types.Type, relocated bool) {
+		if t.IsPtr() {
+			if src == nil {
+				reject(j.block, "conditional record transfer needs matching pointer paths")
+				return
+			}
+			objects = append(objects, recordEdge{dst, src, t})
+			return
+		}
 		dst.paths(t, func(k recordKey, elem *types.Type) {
 			if child, ok := dst.children[k]; ok {
-				if child == nil || !recordType(elem) {
-					reject(j.block, "conditional record transfer requires intact inline paths")
+				if child == nil || !recordOperand(elem) {
+					reject(j.block, "conditional record transfer requires intact paths")
 					return
 				}
 				var source *localRecord
 				if src != nil {
 					source = src.children[k]
 				}
-				visit(child, source, elem)
+				visit(child, source, elem, relocated)
 				return
 			}
 			x := dst.fields[k]
+			if relocated && x.Addrtaken() {
+				reject(j.block, "cannot relocate an addressed record field")
+				return
+			}
 			var y ir.Node
 			if src != nil && src.fields[k] != nil {
 				y = src.fields[k]
@@ -189,7 +245,17 @@ func (j *recordStore) commit() {
 		})
 	}
 	for _, e := range j.edges {
-		visit(e.dst, e.src, e.typ)
+		visit(e.dst, e.src, e.typ, false)
+	}
+	// Unlike an inline type, a finite value of a recursive type can
+	// have arbitrary depth. Follow pointer edges iteratively.
+	for i := 0; i < len(objects); i++ {
+		e := objects[i]
+		visit(e.dst, e.src, e.typ.Elem(), e.dst != e.src)
+	}
+	if len(objects) > 0 && !j.permutation(objects) {
+		reject(j.block, "conditional pointer transfer requires a permutation of disjoint record paths")
+		return
 	}
 	emit := func(lhs, rhs ir.Nodes) {
 		if len(lhs) == 1 {

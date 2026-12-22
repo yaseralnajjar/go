@@ -113,3 +113,66 @@ func main(){c:=make(chan int,4);for i:=range 4{go run(c,i)};n:=0;for range 4{v:=
 `)
 	checkProfiles(t, dir, "38 7\n")
 }
+
+func TestRecordPermutationJoin(t *testing.T) {
+	for _, tc := range []struct{ name, body, want string }{
+		{"roots", `p,q:=&node{value:1,data:cell(2)},&node{value:3,data:cell(4)}
+ if take{p,q=q,p}
+ *p.data+=q.value
+ return *p.data*10+*q.data`, "52 54"},
+		{"descendants", `p,q:=&node{left:&node{left:&node{data:cell(1)}}},&node{left:&node{left:&node{data:cell(2)}}}
+ for range 3{
+  if take{p,q=q,p}
+  *p.left.left.data+=2
+ }
+ return *p.left.left.data*10+*q.left.left.data`, "63 72"},
+		{"children", `a:=node{left:&node{data:cell(1)},right:&node{data:cell(2)}}
+ if take{a.left,a.right=a.right,a.left}
+ return *a.left.data*10+*a.right.data`, "21 12"},
+		{"array", `a,b:=batch{row:[3]node{2:{left:&node{value:7}}}},batch{row:[3]node{2:{left:&node{value:3}}}}
+ if take{a.row[2].left,b.row[2].left=b.row[2].left,a.row[2].left}
+ return a.row[2].left.value*10+b.row[2].left.value`, "37 73"},
+		{"late projection", `a,b:=batch{row:[3]node{2:{left:&node{value:7}}}},batch{row:[3]node{2:{left:&node{}}}}
+ for i:=range 3{
+  if take{a,b=b,a}
+  a.row[2].left.value+=i
+ }
+ return a.row[2].left.value*10+b.row[2].left.value`, "28 100"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", valueTree+`
+func run(take bool)int{`+tc.body+`}
+func main(){println(run(true),run(false))}`)
+			checkProfiles(t, dir, tc.want+"\n")
+		})
+	}
+}
+
+func TestRecordPermutationJoinReject(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"alias", "if take{p=q};add(q.data)"},
+		{"duplicate", "if take{p,q=q,q}"},
+		{"repeated target", "if take{p,p=p,q}"},
+		{"unmatched branch", "r:=&node{data:cell(3)};if take{p,r=r,p};add(r.data)"},
+		{"captured root", "x:=&p.value;if take{p,q=q,p};add(x)"},
+		{"captured child", "x:=&q.left.value;if take{p,q=q,p};add(x)"},
+		{"later iteration", "for range 2{p,q=q,p;add(&p.left.value)}"},
+		{"held loan", "x:=q.data;if take{p,q=q,p};add(x);add(q.data)"},
+		{"hidden owner", "defer add(p.left.data);if take{p,q=q,p}"},
+		{"overlap", "if take{p,q,*p=q,p,*q}"},
+		{"overlap child", "if take{p,q,p.left,q.left=q,p,q.left,p.left}"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", valueTree+`
+func run(take bool){
+ p,q:=&node{data:cell(1),left:&node{data:cell(3)}},&node{data:cell(2),left:&node{data:cell(4)}}
+ _=*p.data+*q.data
+ `+tc.body+`
+}
+func main(){run(true)}`)
+			rejectProfiles(t, dir)
+		})
+	}
+}

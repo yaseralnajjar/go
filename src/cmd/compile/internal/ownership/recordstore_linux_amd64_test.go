@@ -51,6 +51,14 @@ func TestRecordJoinRelease(t *testing.T) {
 		{"move and refill", `if take{a,b=b,Row{checked(3)}}
  if a.data[0]==2 && b.data[0]==3{println("pass")}`, "1 2 3 -1 write -3 -2"},
 		{"partial", `if take{a,b=Row{checked(3)},Row{checked(9)}}`, "1 2 3 4 -4 -3 -2 -1 write"},
+		{"nested pointers", `type Node struct{ next *Node; page *leaf.Page }
+ p,q:=&Node{next:&Node{page:checked(3)}},&Node{next:&Node{page:checked(4)}}
+ if take {p,q=q,p}
+ if p.next.page[0]==4 && q.next.page[0]==3{println("pass")}`, "1 2 3 4 write -3 -4 -2 -1"},
+		{"panic after pointer swap", `type Node struct{ next *Node; page *leaf.Page }
+ p,q:=&Node{next:&Node{page:checked(3)}},&Node{next:&Node{page:checked(4)}}
+ if take {p.next,q.next=q.next,p.next}
+ if p.next.page[0]==4 && q.next.page[0]==3{panic(1)}`, "1 2 3 4 -3 -4 -2 -1 write"},
 		{"after rotation", `for i:=range 2{a,b=b,Row{checked(3+6*i)}}`, "1 2 3 -1 4 -4 -3 -2 write"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
