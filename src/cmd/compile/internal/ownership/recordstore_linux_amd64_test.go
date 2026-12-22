@@ -43,3 +43,35 @@ func main(){
 		})
 	}
 }
+
+func TestRecordJoinRelease(t *testing.T) {
+	for _, tc := range []struct{ name, body, events string }{
+		{"survivors", `for range 3{a,b=b,a}
+ if a.data[0]==2 && b.data[0]==1{println("pass")}`, "1 2 write -1 -2"},
+		{"move and refill", `if take{a,b=b,Row{checked(3)}}
+ if a.data[0]==2 && b.data[0]==3{println("pass")}`, "1 2 3 -1 write -3 -2"},
+		{"partial", `if take{a,b=Row{checked(3)},Row{checked(9)}}`, "1 2 3 4 -4 -3 -2 -1 write"},
+		{"after rotation", `for i:=range 2{a,b=b,Row{checked(3+6*i)}}`, "1 2 3 -1 4 -4 -3 -2 write"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "leaf/leaf.go", relayLibrary)
+			write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+type Row struct{data *leaf.Page}
+func checked(n int)*leaf.Page{
+ p:=leaf.New(n)
+ if p[0]==9{panic(1)}
+ return p
+}
+func work(take bool){
+ a,b:=Row{checked(1)},Row{checked(2)}
+ _=a.data[0]+b.data[0]
+ `+tc.body+`
+}
+func main(){defer func(){if recover()!=nil{println("pass")}}();work(true)}`)
+			checkProfiles(t, dir, "pass\n")
+			checkUnwindTrace(t, dir, tc.events)
+		})
+	}
+}

@@ -536,26 +536,35 @@ func (sel recordSelection) lowerRecordScope(fn *ir.Func, list *ir.Nodes, roots l
 			p.zeroField(fn, key, x.Type(), promoted)
 		}
 	}
-	var stores []*recordStore
+	var joins recordJoins
 	var edit func(ir.Node) ir.Node
+	store := func(stmt ir.Node, lhs, rhs ir.Nodes) *ir.BlockStmt {
+		s := roots.store(stmt, lhs, rhs)
+		if s == nil {
+			return nil
+		}
+		s.stage(fn, rhs, edit, promoted)
+		joins = append(joins, s)
+		return s.block
+	}
 	edit = func(node ir.Node) ir.Node {
 		switch n := node.(type) {
 		case *ir.AssignStmt:
 			if !n.Def && len(n.Init()) == 0 {
-				if recordLiteralValue(n.Y) && n.X.Type() == n.Y.Type() {
-					if dst := roots.receiver(n.X); dst != nil {
-						store := &recordStore{dst: dst, typ: n.X.Type(), block: ir.NewBlockStmt(n.Pos(), nil)}
-						store.stage(fn, n.Y, edit, promoted)
-						stores = append(stores, store)
-						return store.block
-					}
+				if b := store(n, ir.Nodes{n.X}, ir.Nodes{n.Y}); b != nil {
+					return b
 				}
 				reserve(n.X)
 			}
 		case *ir.AssignListStmt:
-			if !n.Def && len(n.Init()) == 0 && pointerAssignment(n) {
-				for _, x := range n.Lhs {
-					reserve(x)
+			if !n.Def && len(n.Init()) == 0 && n.Op() == ir.OAS2 {
+				if b := store(n, n.Lhs, n.Rhs); b != nil {
+					return b
+				}
+				if pointerAssignment(n) {
+					for _, x := range n.Lhs {
+						reserve(x)
+					}
 				}
 			}
 		case *ir.Decl:
@@ -582,6 +591,11 @@ func (sel recordSelection) lowerRecordScope(fn *ir.Func, list *ir.Nodes, roots l
 				}
 				if slot := p.fields[f]; slot != nil {
 					return slot
+				}
+				// A pending transfer may supply this leaf. Reserving a slot
+				// grants no read until the flow analysis proves it initialized.
+				if len(joins) != 0 && pointer(n.Type()) {
+					return p.zeroField(fn, f, n.Type(), promoted)
 				}
 				reject(n, "record field requires a dominating owner initialization")
 				return n
@@ -699,10 +713,8 @@ func (sel recordSelection) lowerRecordScope(fn *ir.Func, list *ir.Nodes, roots l
 			}
 		}
 		body.Append(edit(stmt))
-		for _, store := range stores {
-			store.commit(store.dst, store.typ)
-		}
-		stores = stores[:0]
+		joins.lower(fn, promoted)
+		joins = joins[:0]
 	}
 	// Declarations created on demand have the lifetime of the record.
 	// Only flatten our own birth blocks, never a source lexical scope.
