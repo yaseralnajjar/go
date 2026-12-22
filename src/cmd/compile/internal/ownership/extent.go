@@ -79,6 +79,10 @@ func (c *checker) viewExtent(n *ir.SliceExpr) extent {
 	t := n.X.Type()
 	var e extent
 	switch {
+	case ir.IsConst(n.X, constant.String):
+		// Both endpoints of a string slice are limited by its byte length.
+		size := int64(len(ir.StringVal(n.X)))
+		e = extent{size, size}
 	case t.IsArray():
 		e = extent{t.NumElem(), t.NumElem()}
 	case t.IsPtr() && t.Elem().IsArray():

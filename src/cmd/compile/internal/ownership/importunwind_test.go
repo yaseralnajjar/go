@@ -110,6 +110,14 @@ func TestStaleValuesEffect(t *testing.T) {
 	checkStaleEffect(t, start+end, start+"if n==0{panic(1)};"+end, "v:=leaf.Next(0); if v==1", "recovery handler")
 }
 
+// Changing only the branch limit can introduce a new exceptional edge.
+// A caller compiled against the earlier contract cannot handle it.
+func TestStaleIntervalEffect(t *testing.T) {
+	const start = "//go:noinline\nfunc Size(i int)int{if i>=0&&i<"
+	const end = `{return len("abc"[:i])};return 0}`
+	checkStaleEffect(t, start+"4"+end, start+"5"+end, "n:=leaf.Size(2);if n==2", "recovery handler")
+}
+
 const exportingValues = `package leaf
 func Check(n int){if n==0{panic("zero")}}
 func Next(n int) (x int){Check(n);x=n+1;return}
@@ -361,6 +369,10 @@ func Shift(i int)int{
 	if i<0{return 0}
 	return 4>>i
 }
+func Prefix(i int)int{
+	if i>=0&&i<=3{return len("aé"[:i])}
+	return 0
+}
 func Reflected(n int)int{
 	d:=5-n
 	if d!=0{return 8/d}
@@ -369,7 +381,78 @@ func Reflected(n int)int{
 	write(t, dir, "main.go", `package main
 import "example.org/check/leaf"
 func main(){
-	if leaf.Div(-1)==0&&leaf.Div(2)==2&&leaf.Mod(2)==1&&leaf.Shift(1)==2&&leaf.Reflected(3)==4{println("ok")}
+	if leaf.Prefix(3)==3&&leaf.Prefix(4)==0&&leaf.Div(-1)==0&&leaf.Div(2)==2&&leaf.Mod(2)==1&&leaf.Shift(1)==2&&leaf.Reflected(3)==4{println("ok")}
 }`)
 	checkProfiles(t, dir, "ok\n")
+}
+
+// The failing inputs are intervals. Some exclude both zero and -1,
+// and some depend on the order of two moving endpoints.
+func TestImportedFaultIntervals(t *testing.T) {
+	const source = `package leaf
+func Shift(n int8)int{
+	if n>120{return 7>>(n+12)}
+	return 7
+}
+func Byte(i uint64)int{
+	if i>=3&&i<9{return int("abc"[i])}
+	return 3
+}
+func At(i int)int{
+	a:=[4]int{1,2,3,4}
+	if i>0&&i<6{return a[i]}
+	return 0
+}
+func Span(i int)int{
+	if i>=0&&i<4{return len("abcdef"[i:5-i])}
+	return 0
+}
+func Trim(i int)int{
+	b:=make([]byte,5)
+	if i>=0&&i<4{return len(b[:2:i])}
+	return 0
+}
+func Buffer(i int)int{
+	if i>=0&&i<7{
+		k:=6-i
+		b:=make([]byte,i,k)
+		return len(b)
+	}
+	return 0
+}
+func Reserve(i int)int{
+	if i<0{return 0}
+	b:=make([]uint64,i)
+	return len(b)
+}`
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", source)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func run(i int)(r int){
+	defer func(){if recover()!=nil{r=42}}()
+	if i==0{return leaf.Shift(123)}
+	if i==1{return leaf.Byte(7)}
+	if i==2{return leaf.At(4)}
+	if i==3{return leaf.Span(3)}
+	if i==4{return leaf.Trim(1)}
+	if i==5{return leaf.Buffer(4)}
+	if i==6{return leaf.Reserve(1<<47)}
+	if leaf.Shift(120)!=7||leaf.Byte(9)!=3||leaf.At(3)!=4{return -1}
+	if leaf.Span(2)!=1||leaf.Trim(2)!=2||leaf.Buffer(3)!=3||leaf.Reserve(1)!=1{return -1}
+	return 23
+}
+func main(){
+	for range 32{
+		for i:=range 7{if run(i)!=42{return}}
+		if run(7)!=23{return}
+	}
+	println("ok")
+}`)
+	checkProfiles(t, dir, "ok\n")
+	rejectImportedCalls(t, source, []invalidImportCall{
+		{"discard", "leaf.Byte(7)"},
+		{"late", "leaf.Span(3);defer func(){recover()}()"},
+		{"unprotected", "println(leaf.Buffer(4))"},
+	})
 }

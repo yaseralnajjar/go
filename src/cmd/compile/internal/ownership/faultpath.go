@@ -10,7 +10,7 @@ import (
 	"cmd/compile/internal/ir"
 )
 
-// An inputOffset is k + x or k - x for an unmodified integer parameter.
+// An inputOffset is k + x or k - x for an unchanged integer input.
 // A nil parameter denotes a constant. Arithmetic wraps at the parameter
 // width. The low bits of a uint64 suffice for every integer type.
 type inputOffset struct {
@@ -19,26 +19,10 @@ type inputOffset struct {
 	neg bool
 }
 
-func (a inputOffset) apply(x uint64) uint64 {
-	if a.neg {
-		return a.k - x
-	}
-	return a.k + x
-}
-
-// input returns the argument that produces y, modulo the same width.
-func (a inputOffset) input(y uint64) uint64 {
-	if a.neg {
-		return a.k - y
-	}
-	return y - a.k
-}
-
 type faultPath struct {
 	fn     *ir.Func
 	oracle func() *ir.ReassignOracle
-	flow   *forwardFlow
-	entry  *flowPoint
+	checks map[*ir.Name]map[ir.Node][]inputCheck
 	locals map[*ir.Name]*inputOffset
 }
 
@@ -61,7 +45,7 @@ func (p *faultPath) offset(v ir.Node) (inputOffset, bool) {
 			break
 		}
 		if n.Class == ir.PPARAM {
-			// reaches checks stores before this specific use. A store
+			// The path walk checks stores before this specific use. A store
 			// after evaluation (as in x %= d) is harmless.
 			return inputOffset{x: n}, true
 		}
@@ -123,139 +107,262 @@ func (p *faultPath) offset(v ir.Node) (inputOffset, bool) {
 	return inputOffset{}, false
 }
 
-// Shift the sign bit to the top and reverse its ordering for signed
-// comparisons. This also discards the unused high bits of narrow values.
-func orderedWord(v uint64, width uint, signed bool) uint64 {
-	v <<= 64 - width
-	if signed {
-		v ^= 1 << 63
-	}
-	return v
+// An inputWindow represents consecutive bit patterns of one argument.
+// Evaluate the first pattern and shorten the window at each comparison
+// so every remaining pattern follows the same edges. The next walk
+// starts just past last. Cost depends on comparisons, not word size.
+type inputWindow struct {
+	first, last uint64
+	mask        uint64
 }
 
-func (p *faultPath) condition(n ir.Node, x *ir.Name, value uint64) (bool, bool) {
+// value returns the ordered value at first and its slope. Flipping
+// the sign bit rotates signed order into unsigned order. Stop before
+// wraparound so the expression stays linear throughout the window.
+func (w *inputWindow) value(a inputOffset, sign uint64) (uint64, int) {
+	if a.x == nil {
+		return a.k, 0
+	}
+	if a.neg {
+		v := ((a.k - w.first) ^ sign) & w.mask
+		w.last = w.first + min(w.last-w.first, v)
+		return v, -1
+	}
+	v := ((a.k + w.first) ^ sign) & w.mask
+	w.last = w.first + min(w.last-w.first, w.mask-v)
+	return v, 1
+}
+
+// Keep the ordering unchanged up to (but excluding) equality or a
+// crossing. Only the distance and relative slope matter. In particular
+// x and k-x can cross between two values without ever being equal.
+func (w *inputWindow) compare(a, b inputOffset, sign uint64, op ir.Op) bool {
+	left, dl := w.value(a, sign)
+	right, dr := w.value(b, sign)
+	var distance, rate uint64
+	switch {
+	case left == right && dl != dr:
+		w.last = w.first
+	case left < right && dl > dr:
+		distance, rate = right-left, uint64(dl-dr)
+	case left > right && dr > dl:
+		distance, rate = left-right, uint64(dr-dl)
+	}
+	if rate != 0 {
+		w.last = w.first + min(w.last-w.first, (distance-1)/rate)
+	}
+	switch op {
+	case ir.OEQ:
+		return left == right
+	case ir.ONE:
+		return left != right
+	case ir.OLT:
+		return left < right
+	case ir.OLE:
+		return left <= right
+	case ir.OGT:
+		return left > right
+	case ir.OGE:
+		return left >= right
+	}
+	panic("invalid comparison")
+}
+
+func (p *faultPath) condition(n ir.Node, x *ir.Name, w *inputWindow) (bool, bool) {
 	test, ok := n.(*ir.BinaryExpr)
 	if !ok || !test.Op().IsCmp() || len(test.Init()) != 0 {
 		return false, false
 	}
-	key := func(v ir.Node) (uint64, bool) {
+	var sign uint64
+	if x.Type().IsSigned() {
+		sign = 1 + (w.mask >> 1)
+	}
+	operand := func(v ir.Node) (inputOffset, bool) {
 		a, ok := p.offset(v)
-		if !ok || a.x != nil && a.x != x {
-			return 0, false
+		if a.x == nil {
+			a.k = (a.k ^ sign) & w.mask
 		}
-		t := v.Type()
-		k := a.k
-		if a.x != nil {
-			k = a.apply(value)
-		}
-		return orderedWord(k, uint(t.Size()*8), t.IsSigned()), true
+		return a, ok && (a.x == nil || a.x == x)
 	}
-	a, ok := key(test.X)
+	a, ok := operand(test.X)
 	if !ok {
 		return false, false
 	}
-	b, ok := key(test.Y)
-	if !ok {
+	b, ok := operand(test.Y)
+	if !ok || a.x == nil && b.x == nil {
 		return false, false
 	}
-	switch test.Op() {
-	case ir.OEQ:
-		return a == b, true
-	case ir.ONE:
-		return a != b, true
-	case ir.OLT:
-		return a < b, true
-	case ir.OLE:
-		return a <= b, true
-	case ir.OGT:
-		return a > b, true
-	case ir.OGE:
-		return a >= b, true
-	}
-	return false, false
+	return w.compare(a, b, sign, test.Op()), true
 }
 
-// Walk the actual short-circuit edges for one input. An unknown
-// branch, a loop backedge or a possible handler ends the search.
-// A witness requests a checked failure return. It never discharges
-// a run-time check or certifies that a different input is safe.
-func (p *faultPath) reaches(stmt, operand ir.Node, bad uint64) bool {
-	a, ok := p.offset(operand)
-	if !ok || a.x == nil {
-		return false
+// inputCheck models an unsigned failure comparison. Keep constants
+// at full width: an int8 index can address an array of length 256.
+type inputCheck struct {
+	site ir.Node
+	a, b inputOffset
+	op   ir.Op
+}
+
+func (p *faultPath) collect(stmt, site ir.Node) {
+	check := func(a inputOffset, op ir.Op, b inputOffset) {
+		x := a.x
+		if x == nil {
+			x = b.x
+		}
+		if x == nil || b.x != nil && x != b.x {
+			return
+		}
+		if p.checks == nil {
+			p.checks = make(map[*ir.Name]map[ir.Node][]inputCheck)
+		}
+		m := p.checks[x]
+		if m == nil {
+			m = make(map[ir.Node][]inputCheck)
+			p.checks[x] = m
+		}
+		m[stmt] = append(m[stmt], inputCheck{site, a, b, op})
 	}
-	if p.flow == nil {
-		g := newForwardGraph()
-		p.flow = g.forward
-		entry := g.list(p.fn.Body, new(flowPoint), flowTargets{})
-		if g.valid {
-			p.entry = entry
+	// Every count must be nonnegative. If the upper bound is
+	// dynamic, a negative count still gives a definite failure.
+	count := func(v ir.Node) (inputOffset, bool) {
+		a, ok := p.offset(v)
+		if ok && a.x != nil && v.Type().IsSigned() {
+			check(a, ir.OGT, inputOffset{k: indexTypeMax(v.Type())})
+		}
+		return a, ok
+	}
+	order := func(low, high ir.Node) {
+		a, ok := count(low)
+		if !ok {
+			return
+		}
+		if b, ok := p.offset(high); ok {
+			check(a, ir.OGT, b)
 		}
 	}
-	value := a.input(bad)
+	arithmetic := func(op ir.Op, v ir.Node) {
+		if op == ir.ODIV || op == ir.OMOD {
+			if a, ok := p.offset(v); ok {
+				check(a, ir.OEQ, inputOffset{})
+			}
+		} else {
+			count(v)
+		}
+	}
+	switch n := site.(type) {
+	case *ir.BinaryExpr:
+		arithmetic(n.Op(), n.Y)
+	case *ir.AssignOpStmt:
+		arithmetic(n.AsOp, n.Y)
+	case *ir.IndexExpr:
+		if n.Bounded() {
+			return
+		}
+		a, ok := count(n.Index)
+		if !ok {
+			return
+		}
+		if n.X.Type().IsArray() {
+			check(a, ir.OGE, inputOffset{k: uint64(n.X.Type().NumElem())})
+		} else if ir.IsConst(n.X, constant.String) {
+			check(a, ir.OGE, inputOffset{k: uint64(len(ir.StringVal(n.X)))})
+		}
+	case *ir.SliceExpr:
+		if n.Bounded() {
+			return
+		}
+		order(n.Low, n.High)
+		order(n.High, n.Max)
+		count(n.Max)
+		if ir.IsConst(n.X, constant.String) {
+			for _, v := range []ir.Node{n.Low, n.High} {
+				if a, ok := p.offset(v); ok {
+					check(a, ir.OGT, inputOffset{k: uint64(len(ir.StringVal(n.X)))})
+				}
+			}
+		}
+	case *ir.MakeExpr:
+		length, capacity := variableSlice(n)
+		if length != capacity {
+			order(length, capacity)
+		}
+		if a, ok := count(capacity); ok && n.Type().Elem().Size() > 0 {
+			check(a, ir.OGT, inputOffset{k: uint64(maxOwnedBytes / n.Type().Elem().Size())})
+		}
+	}
+}
+
+// A witness requests a checked failure return. Unknown predicates,
+// cycles and writes stop the walk. Exhausting the search never
+// discharges a run-time check or certifies that an input is safe.
+func conditionalFault(fn *ir.Func) ir.Node {
+	p := faultPath{fn: fn, oracle: indexOracle(fn)}
+	ir.Visit(fn, func(stmt ir.Node) {
+		if m := sizeFault(stmt); m != nil {
+			p.collect(stmt, m)
+		}
+		for _, site := range faultSites(stmt) {
+			p.collect(stmt, site)
+		}
+	})
+	if len(p.checks) == 0 {
+		return nil
+	}
+	g := newForwardGraph()
+	entry := g.list(fn.Body, new(flowPoint), flowTargets{})
+	if !g.valid {
+		return nil
+	}
+	for _, x := range fn.Dcl {
+		if p.checks[x] != nil {
+			if site := p.search(g.forward, entry, x); site != nil {
+				return site
+			}
+		}
+	}
+	return nil
+}
+
+// Each walk checks every site using this parameter, in evaluation
+// order. Check a statement before invalidating its destination.
+func (p *faultPath) search(f *forwardFlow, entry *flowPoint, x *ir.Name) ir.Node {
 	seen := make(map[*flowPoint]bool)
-	for point := p.entry; point != nil && !seen[point]; {
-		seen[point] = true
-		n := p.flow.stmt[point]
-		if n == stmt {
-			return true
-		}
-		if n != nil && (n.Op() == ir.ODEFER || writesIndex(n, a.x, nil)) {
-			return false
-		}
-		next := p.flow.next[point]
-		switch len(next) {
-		case 1:
-			point = next[0]
-		case 2:
-			yes, ok := p.condition(p.flow.predicate[point], a.x, value)
+	checks := p.checks[x]
+	mask := ^uint64(0) >> (64 - x.Type().Size()*8)
+	for first := uint64(0); ; {
+		w := inputWindow{first, mask, mask}
+		clear(seen)
+		for point := entry; point != nil && !seen[point]; {
+			seen[point] = true
+			n := f.stmt[point]
+			for _, c := range checks[n] {
+				if w.compare(c.a, c.b, 0, c.op) {
+					return c.site
+				}
+			}
+			if n != nil && (n.Op() == ir.ODEFER || writesIndex(n, x, nil)) {
+				break
+			}
+			next := f.next[point]
+			if len(next) == 1 {
+				point = next[0]
+				continue
+			}
+			if len(next) != 2 {
+				break
+			}
+			yes, ok := p.condition(f.predicate[point], x, &w)
 			if !ok {
-				return false
+				break
 			}
 			point = next[0]
 			if !yes {
 				point = next[1]
 			}
-		default:
-			return false
 		}
+		if w.last == mask {
+			return nil
+		}
+		first = w.last + 1
 	}
-	return false
-}
-
-// Find an input that can expose a fault behind a branch or through
-// a derived local. Use the same sites as guardFault. Zero is invalid
-// for division and remainder, and -1 for shifts and signed indices.
-func conditionalFault(fn *ir.Func) ir.Node {
-	p := faultPath{fn: fn, oracle: indexOracle(fn)}
-	var fault ir.Node
-	ir.Any(fn, func(stmt ir.Node) bool {
-		for _, site := range faultSites(stmt) {
-			var v ir.Node
-			op := site.Op()
-			switch n := site.(type) {
-			case *ir.BinaryExpr:
-				v = n.Y
-			case *ir.AssignOpStmt:
-				op, v = n.AsOp, n.Y
-			case *ir.IndexExpr:
-				if n.Bounded() || !n.Index.Type().IsSigned() {
-					continue
-				}
-				v = n.Index
-			default:
-				continue
-			}
-			bad := ^uint64(0)
-			if op == ir.ODIV || op == ir.OMOD {
-				bad = 0
-			}
-			if p.reaches(stmt, v, bad) {
-				fault = site
-				return true
-			}
-		}
-		return false
-	})
-	return fault
 }

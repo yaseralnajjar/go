@@ -2764,7 +2764,9 @@ func Read(i int) (int, error) {
 }
 ```
 
-The analysis inverts addition or subtraction of a constant, negation and complement at the original integer width. It follows single definitions and checks the resulting input against short-circuit control flow. An unknown branch, a repeated program point, a write to the input or an intervening defer stops this search. Finding a failing input requests propagation. Failure to find one cannot establish safety. A separate range proof can establish that a signed shift count is nonnegative without restricting it to the width of the shifted value.
+The analysis follows single definitions through addition or subtraction of a constant, negation and complement at the original integer width. It walks short-circuit control flow for a range of consecutive input bit patterns at a time. Each comparison ends the range before an operand wraps or the ordering changes. For example, `make([]byte, i, 6-i)` with `0 <= i && i < 7` succeeds through `i == 3` and fails from `i == 4` onwards. The same walk checks zero divisors, negative shifts, fixed array and literal string bounds, slice endpoint order and allocation limits. A change to a branch limit can change the exported failure contract and invalidate existing callers. [Arithmetic tests](faultpath_test.go) · [Allocation traces](sizeguard_linux_amd64_test.go)
+
+Each walk tracks one unchanged input. An unknown branch, a repeated program point, a write to the input or an intervening defer stops that walk. Finding a failing input requests propagation. Failure to find one cannot establish safety. Separate range proofs can establish that a signed shift count is nonnegative or that a prefix fits in the byte length of a string literal.
 
 A [deferred literal](recovery.go) may start with a direct comparison to nil or name the result of `recover` in a short declaration. The comparison must be its only use. The handler can use either comparison order, a normal branch and statements following the guard.
 
