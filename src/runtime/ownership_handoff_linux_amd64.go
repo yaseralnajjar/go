@@ -675,6 +675,25 @@ func ownershipSchedule() {
 		if head == tail {
 			head, tail, finished = 0, 0, 0
 			gp = ownershipNext()
+			// Drain completed calls before deciding whether main needs a
+			// helper. A pending call on main is itself runnable work and
+			// may be needed to unblock a worker, so never wait for it.
+			if ownershipFileState == ownershipFileActive || h.files.active != 0 {
+				if ownershipFileReady(gp == nil && ownershipFileState != ownershipFileWaiting) {
+					if ownershipMainG.m != nil || atomic.Load(ownershipStatus(&ownershipMainG)) != _Grunnable {
+						ownershipFatal()
+					}
+					ownershipFileState = ownershipFileScheduled
+					if gp == nil {
+						gp = &ownershipMainG
+					} else {
+						ownershipPublish(&ownershipMainG)
+					}
+				}
+				if gp == nil {
+					gp = ownershipNext() // worker descriptor completions
+				}
+			}
 			// A timer or yielding worker requires progress while main
 			// sleeps in the kernel. For a compute batch, overlap the
 			// call when possible. Decide before submitting any worker
@@ -701,23 +720,11 @@ func ownershipSchedule() {
 						// call pending until the scheduler can run it.
 						atomic.Store(ownershipStatus(&ownershipMainG), _Gwaiting)
 						ownershipFileState = ownershipFileWaiting
+					} else if gp == nil {
+						// The next poll can now sleep until a completion
+						// or the earliest timer.
+						continue
 					}
-				}
-			}
-			if ownershipFileState == ownershipFileActive || h.files.active != 0 {
-				if ownershipFileReady(gp == nil) {
-					if ownershipMainG.m != nil || atomic.Load(ownershipStatus(&ownershipMainG)) != _Grunnable {
-						ownershipFatal()
-					}
-					ownershipFileState = ownershipFileScheduled
-					if gp == nil {
-						gp = &ownershipMainG
-					} else {
-						ownershipPublish(&ownershipMainG)
-					}
-				}
-				if gp == nil {
-					gp = ownershipNext() // worker descriptor completions
 				}
 			}
 			if h.timers.root != 0 {
@@ -933,6 +940,11 @@ func ownershipSchedule() {
 				atomic.Store(ownershipStatus(gp), _Gwaiting)
 			} else {
 				atomic.Store(ownershipStatus(gp), _Grunnable)
+				// A stream of immediate completions must not postpone
+				// main indefinitely, even if the next poll drains them all.
+				if ownershipFileState == ownershipFileWaiting {
+					overlap = true
+				}
 				ownershipStartFile(ownershipWorkerAt(gp.goid - 1))
 			}
 		} else if runnable {
