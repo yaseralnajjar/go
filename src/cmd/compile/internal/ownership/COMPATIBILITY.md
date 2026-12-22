@@ -4,7 +4,7 @@
 
 ## Validating JSON
 
-The checked [encoding/json](../../../../encoding/json/ownership_scan.go) package provides `Valid`. The caller keeps the input. The scanner keeps only a stack of closing delimiters, including for nested objects and arrays. It limits nesting to 10,000 containers and accepts duplicate member names, unpaired escaped surrogates and invalid UTF-8 in quoted strings, as ordinary `encoding/json.Valid` does. The checked package does not yet provide marshaling, unmarshaling or streaming decoders.
+The checked [encoding/json](../../../../encoding/json/ownership_scan.go) package provides `Valid`. It uses `encoding/binary` to scan ordinary quoted bytes a word at a time. The caller keeps the input. The scanner keeps only a stack of closing delimiters, including for nested objects and arrays. It limits nesting to 10,000 containers and accepts duplicate member names, unpaired escaped surrogates and invalid UTF-8 in quoted strings, as ordinary `encoding/json.Valid` does. The checked package does not yet provide marshaling, unmarshaling or streaming decoders.
 
 [jsonvalid](testdata/jsonvalid/main.go) reads one document from standard input. The [differential test](descent_linux_amd64_test.go) compares the scanner and a [recursive parser](testdata/jsoncheck/main.go) with the ordinary library. It checks the allocation ledger after success and early returns, including errors at the nesting limit.
 
@@ -56,6 +56,8 @@ Two [nested borrow examples](testdata/compat/measure.py) select an array element
 The [string table examples](testdata/compat/measure.py) join a sparse package slice with strings.Join and search a fixed array with strings.EqualFold. The search includes the final sigma and Kelvin sign.
 
 The [bytespan command](testdata/bytespan/main.go) uses `slices.Min` and `slices.Max` on each nonempty block read from standard input. The length requirement follows from the checked read count on the continuing path. The compiler keeps the original endpoint check unless it independently proves that the window fits. A potentially empty input requires a supported recovery path or a separate guard in the caller.
+
+The [mail envelope command](testdata/envelope/main.go) reads a single message with `io.ReadAll` and removes a leading mbox envelope line with `slices.Delete`. The original buffer owns the storage throughout the edit and the final write. The compiler needs proof of both endpoints and their order. The [comparison tests](progress_linux_amd64_test.go) cover an absent or incomplete envelope, binary bodies and a read buffer that grows before the edit.
 
 The [slice selection examples](testdata/compat/measure.py) pass successive borrowers to slices.Reverse and use xxhash.Sum64 with a different slice length on each iteration.
 
