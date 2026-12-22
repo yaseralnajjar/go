@@ -5,6 +5,8 @@
 package ownership
 
 import (
+	"slices"
+
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/types"
@@ -15,7 +17,11 @@ import (
 // second reference to the same scalar parameter never aliases the
 // storage created by the first new expression.
 func treeConstructor(fn *ir.Func) *ir.AddrExpr {
-	lit := recordLiteral(fn)
+	link, ok := constructorParams(fn)
+	if !ok || link >= 0 || !fn.Type().HasShape() && !concreteBody(fn) {
+		return nil
+	}
+	lit := returnedLiteral(fn)
 	if lit == nil || !recordType(lit.Type()) || ir.IsIntrinsicSym(fn.Sym()) {
 		return nil
 	}
@@ -54,7 +60,7 @@ func treeConstructor(fn *ir.Func) *ir.AddrExpr {
 			_, _, ok := fixedDimensions(m)
 			return ok
 		case ir.ONEW:
-			if n.(*ir.UnaryExpr).X.Op() != ir.OTYPE {
+			if !recordDescriptor(fn, n.(*ir.UnaryExpr).X, n.Type().Elem()) {
 				return false
 			}
 			if pointer(n.Type()) && plainResult(n.Type().Elem()) {
@@ -95,7 +101,7 @@ func treeConstructor(fn *ir.Func) *ir.AddrExpr {
 	// Leave a single buffer to the record factory pass, which can
 	// also transfer the whole record over a channel. Separate owners
 	// need the field-by-field proof even without a scalar pointer.
-	if !valid(addr) || pointers == 0 && buffers < 2 {
+	if !valid(addr) || pointers+buffers == 0 || pointers == 0 && buffers == 1 && !fn.Type().HasShape() {
 		return nil
 	}
 	return addr
@@ -141,19 +147,14 @@ func lowerTreeConstructors(pkg *ir.Package) {
 					return nil
 				}
 				link := chainParam(target)
-				var call *ir.CallExpr
-				if link >= 0 {
-					call = chainCall(fn, as, target, link)
-				} else if as.Def {
-					call = recordCall(fn, as, target)
-				}
+				call := constructorCall(fn, as, target, link)
 				if call == nil {
 					return nil
 				}
-				args, init := bindFactory(fn, call, link)
+				args, init := bindFactory(fn, call, link, target.Type().HasShape())
 				result := bindTree(fn, target, addr, call, args)
-				if target.Type().HasShape() && !specializeChain(result.(*ir.AddrExpr), call.Type()) {
-					reject(call, "cannot verify generic chain field types")
+				if result == nil {
+					reject(call, "cannot verify record constructor field types")
 					return nil
 				}
 				as.Y = result
@@ -163,40 +164,130 @@ func lowerTreeConstructors(pkg *ir.Package) {
 	}
 }
 
-// DeepCopy shares names. Allocate a new temporary for every new(value)
-// so two calls cannot share an initialization statement or a stack slot.
+type treeBinder struct {
+	fn, target *ir.Func
+	call       *ir.CallExpr
+	values     map[*ir.Name]ir.Node
+}
+
 func bindTree(fn, target *ir.Func, addr *ir.AddrExpr, call *ir.CallExpr, args ir.Nodes) ir.Node {
-	pos := call.Pos()
 	values := make(map[*ir.Name]ir.Node)
 	for i, p := range target.Type().Params() {
 		if x, ok := p.Nname.(*ir.Name); ok {
 			values[x] = args[i]
 		}
 	}
-	var bind func(ir.Node) ir.Node
-	bind = func(n ir.Node) ir.Node {
-		switch n.Op() {
-		case ir.OLITERAL, ir.OTYPE:
-			return n
-		case ir.ONAME:
-			return values[n.(*ir.Name)]
-		case ir.OMAKESLICE:
-			return ir.DeepCopy(pos, n)
-		}
-		if source := newInitializer(target, n); source != nil {
-			tmp := typecheck.TempAt(pos, fn, source.Y.Type())
-			decl := typecheck.Stmt(ir.NewDecl(pos, ir.ODCL, tmp))
-			as := ir.NewAssignStmt(pos, tmp, bind(source.Y))
-			as.Def = true
-			tmp.Defn = as
-			result := ir.NewAddrExpr(pos, tmp)
-			result.SetInit(ir.Nodes{decl, typecheck.Stmt(as)})
-			return typecheck.Expr(result)
-		}
-		dst := ir.Copy(n)
-		dst.SetPos(pos)
-		ir.EditChildren(dst, bind)
-		return dst
+	b := treeBinder{fn, target, call, values}
+	return b.bind(addr, call.Type())
+}
+
+// Follow the caller's type down the tree. The dictionary is private
+// to the constructor. Never copy a lookup into the caller.
+func (b *treeBinder) bind(n ir.Node, t *types.Type) ir.Node {
+	pos := b.call.Pos()
+	if !types.Identical(n.Type(), t) || t.IsShape() && !scalar(t) {
+		return nil
 	}
-	return bind(addr)
+	switch n.Op() {
+	case ir.OLITERAL:
+		return ir.NewBasicLit(pos, t, n.Val())
+	case ir.ONAME:
+		v := b.values[n.(*ir.Name)]
+		if v == nil || !types.IdenticalStrict(v.Type(), t) {
+			return nil
+		}
+		return v
+	case ir.OMAKESLICE:
+		if !fixedSlice(t) {
+			return nil
+		}
+		m := ir.DeepCopy(pos, n).(*ir.MakeExpr)
+		m.SetType(t)
+		m.RType = nil
+		return m
+	case ir.ONEW:
+		if !pointer(t) && !recordType(t.Elem()) {
+			return nil
+		}
+		u := ir.Copy(n).(*ir.UnaryExpr)
+		u.SetPos(pos)
+		u.SetType(t)
+		u.X = ir.TypeNode(t.Elem())
+		return u
+	case ir.OPTRLIT:
+		child := b.bind(n.(*ir.AddrExpr).X, t.Elem())
+		if child == nil {
+			return nil
+		}
+		return typecheck.Expr(ir.NewAddrExpr(pos, child))
+	case ir.OSTRUCTLIT, ir.OARRAYLIT:
+		return b.literal(n.(*ir.CompLitExpr), t)
+	case ir.OADDR:
+		return b.initializer(n, t)
+	}
+	return nil
+}
+
+// Struct keys refer to fields of the original instantiation. Rebind
+// them by position, checking the name and each value's exact type.
+func (b *treeBinder) literal(n *ir.CompLitExpr, t *types.Type) ir.Node {
+	pos := b.call.Pos()
+	if !recordType(t) {
+		return nil
+	}
+	lit := ir.Copy(n).(*ir.CompLitExpr)
+	lit.SetPos(pos)
+	lit.SetType(t)
+	lit.RType = nil
+	for i, elem := range lit.List {
+		switch key := elem.(type) {
+		case *ir.StructKeyExpr:
+			j := slices.Index(n.Type().Fields(), key.Field)
+			if j < 0 || j >= t.NumFields() || t.Field(j).Sym != key.Field.Sym {
+				return nil
+			}
+			f := t.Field(j)
+			v := b.bind(key.Value, f.Type)
+			if v == nil {
+				return nil
+			}
+			lit.List[i] = ir.NewStructKeyExpr(pos, f, v)
+		case *ir.KeyExpr:
+			v := b.bind(key.Value, t.Elem())
+			if v == nil {
+				return nil
+			}
+			lit.List[i] = ir.NewKeyExpr(pos, key.Key, v)
+		default:
+			lit.List[i] = b.bind(elem, t.Elem())
+			if lit.List[i] == nil {
+				return nil
+			}
+		}
+	}
+	return lit
+}
+
+// DeepCopy shares names. Allocate a new temporary for every new(value)
+// so two calls cannot share an initialization statement or a stack slot.
+func (b *treeBinder) initializer(n ir.Node, t *types.Type) ir.Node {
+	pos := b.call.Pos()
+	source := newInitializer(b.target, n)
+	if source == nil || !scalar(t.Elem()) {
+		return nil
+	}
+	value := b.bind(source.Y, t.Elem())
+	if value == nil {
+		return nil
+	}
+	// Keep the exact type node used by the initializer. Predeclared
+	// aliases can be identical while retaining distinct IR type nodes.
+	tmp := typecheck.TempAt(pos, b.fn, value.Type())
+	decl := typecheck.Stmt(ir.NewDecl(pos, ir.ODCL, tmp))
+	as := ir.NewAssignStmt(pos, tmp, value)
+	as.Def = true
+	tmp.Defn = as
+	result := ir.NewAddrExpr(pos, tmp)
+	result.SetInit(ir.Nodes{decl, typecheck.Stmt(as)})
+	return typecheck.Expr(result)
 }

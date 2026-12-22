@@ -142,15 +142,81 @@ func recordArguments(fn *ir.Func, call *ir.CallExpr) bool {
 	return true
 }
 
-// Only the declaration of a fresh local can acquire a split record.
-// A replacement needs a separate proof that evaluation and retirement
-// of the old value occur in order.
-func recordCall(fn *ir.Func, as *ir.AssignStmt, target *ir.Func) *ir.CallExpr {
-	x := recordLocal(fn, as)
-	if x == nil || x.Defn != as || !recordDecl(as, x) {
+// A constructor can move the old head into the sole recursive field.
+// All other inputs are copied by value. The body is rechecked at each
+// package boundary, so a signature alone never authorizes the transfer.
+func constructorParams(fn *ir.Func) (link int, ok bool) {
+	sig := fn.Type()
+	if sig.Recv() != nil || sig.IsVariadic() || sig.NumResults() != 1 || sig.Result(0).Sym != nil ||
+		fn.Wrapper() || fn.OClosure != nil || fn.Inl != nil {
+		return -1, false
+	}
+	// Generic bodies can have multiple producers, but the literal is
+	// checked and reconstructed separately in each one.
+	if sig.HasShape() {
+		if !fn.Dupok() || !shapeFunction(sig) {
+			return -1, false
+		}
+	} else if fn.Dupok() {
+		return -1, false
+	}
+	t := sig.Result(0).Type
+	if !t.IsPtr() || t.Sym() != nil || !t.Elem().IsStruct() || !recordType(t.Elem()) {
+		return -1, false
+	}
+	link = -1
+	for i, p := range sig.Params() {
+		if i == 0 && sig.HasShape() || scalar(p.Type) {
+			continue
+		}
+		if link >= 0 || !types.IdenticalStrict(p.Type, t) {
+			return -1, false
+		}
+		link = i
+	}
+	return link, true
+}
+
+// A constructor initializes a fresh local. Only a chain push may
+// replace an existing head, whose identity is checked below.
+func constructorCall(fn *ir.Func, as *ir.AssignStmt, target *ir.Func, link int) *ir.CallExpr {
+	if link < 0 && !as.Def {
 		return nil
 	}
-	return directRecordCall(as, target)
+	x := recordLocal(fn, as)
+	if x == nil || !types.Identical(x.Type(), target.Type().Result(0).Type) {
+		return nil
+	}
+	if as.Def {
+		if x.Defn != as || !recordDecl(as, x) {
+			return nil
+		}
+	} else if len(as.Init()) != 0 {
+		return nil
+	}
+	call := directRecordCall(as, target)
+	if call == nil {
+		return nil
+	}
+	if target.Type().HasShape() {
+		c := checker{fn: fn}
+		if !c.dictionaryArg(call, target, call.Args[0]) || !types.IdenticalStrict(call.Type(), x.Type()) {
+			return nil
+		}
+		for i, v := range call.Args[1:] {
+			if !types.Identical(v.Type(), target.Type().Param(i+1).Type) {
+				return nil
+			}
+		}
+	}
+	if link < 0 {
+		return call
+	}
+	arg := call.Args[link]
+	if len(arg.Init()) != 0 || !types.IdenticalStrict(arg.Type(), x.Type()) || !ir.IsNil(arg) && (as.Def || arg != x) {
+		return nil
+	}
+	return call
 }
 
 func directRecordCall(as *ir.AssignStmt, target *ir.Func) *ir.CallExpr {
@@ -188,7 +254,7 @@ func lowerRecordFields(pkg *ir.Package) {
 						continue
 					}
 					target := directTarget(as.Y)
-					if plans[target] == nil || recordCall(fn, as, target) == nil {
+					if plans[target] == nil || constructorCall(fn, as, target, -1) == nil {
 						continue
 					}
 					sites[as] = target

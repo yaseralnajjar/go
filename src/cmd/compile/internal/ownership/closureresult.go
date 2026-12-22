@@ -236,23 +236,23 @@ func lowerClosureBindings(fn *ir.Func, factories map[*ir.Func]*closureFactory) {
 // constant strings or local addresses. Give each its own declaration
 // so ordinary move, reborrow and snapshot analysis see every use.
 func bindFactoryArguments(fn *ir.Func, call *ir.CallExpr) (slots, init ir.Nodes) {
-	return bindFactory(fn, call, -1)
+	return bindFactory(fn, call, -1, false)
 }
 
 // link, when present, is the destination's unchanged head or nil. Keep
 // its identity so the ordinary push check sees the original owner.
-func bindFactory(fn *ir.Func, call *ir.CallExpr, link int) (slots, init ir.Nodes) {
+func bindFactory(fn *ir.Func, call *ir.CallExpr, link int, shape bool) (slots, init ir.Nodes) {
 	pos := call.Pos()
 	values := ir.NewAssignListStmt(pos, ir.OAS2, nil, nil)
 	values.Def = true
 	for i, p := range call.Fun.Type().Params() {
 		arg := call.Args[i]
-		if i == link || link >= 0 && i == 0 && call.Fun.Type().HasShape() {
+		if i == link || shape && i == 0 {
 			slots.Append(arg)
 			continue
 		}
 		typ := p.Type
-		if link >= 0 && typ.HasShape() {
+		if shape && typ.HasShape() {
 			typ = arg.Type()
 		}
 		slot := fn.NewLocal(pos, typecheck.LookupNum(".environment", len(fn.Dcl)), typ)
