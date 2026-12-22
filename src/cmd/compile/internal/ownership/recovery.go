@@ -18,6 +18,8 @@ import (
 // must end at an unconditional handler or a checked failure return.
 // A non-nil group value identifies the function forwarding the panic.
 type recoverySites struct {
+	lifted  map[*ir.Func]*ir.CallExpr // direct defer literals, including recovery
+	lengths map[*ir.Name]int64        // minimum lengths of saved arguments
 	source  map[ir.Node]bool
 	entries map[*ir.Func]bool
 	groups  map[*ir.BlockStmt]*ir.Func
@@ -27,72 +29,95 @@ type recoverySites struct {
 // A conditional handler may recover first. Its registration bit
 // determines whether the earlier handler or caller observes the panic.
 // Never treat a conditional registration as proof of protection.
-func recoveryHandlers(funcs []*ir.Func, late map[*ir.CallExpr]int) recoverySites {
+func deferredLiterals(funcs []*ir.Func, late map[*ir.CallExpr]int) recoverySites {
 	handlers := recoverySites{
+		lifted:  make(map[*ir.Func]*ir.CallExpr),
+		lengths: make(map[*ir.Name]int64),
 		source:  make(map[ir.Node]bool),
 		entries: make(map[*ir.Func]bool),
 		groups:  make(map[*ir.BlockStmt]*ir.Func),
 	}
 	for _, fn := range funcs {
-		for _, stmt := range fn.Body {
-			if !handlers.register(fn, stmt, late) {
-				handlers.conditional(fn, stmt, late)
-			}
-		}
+		handlers.discover(fn, fn.Body, late)
 	}
 	return handlers
 }
 
 // A conditional site runs at most once. Range and ordinary loops need
 // independent registration storage for each iteration.
-func (handlers recoverySites) conditional(fn *ir.Func, stmt ir.Node, late map[*ir.CallExpr]int) {
-	scan := func(body ir.Nodes) {
-		for _, n := range body {
-			if !handlers.register(fn, n, late) {
-				handlers.conditional(fn, n, late)
+func (handlers recoverySites) discover(fn *ir.Func, body ir.Nodes, late map[*ir.CallExpr]int) {
+	for _, stmt := range body {
+		switch n := stmt.(type) {
+		case *ir.GoDeferStmt:
+			handlers.register(fn, n, late)
+		case *ir.IfStmt:
+			handlers.discover(fn, n.Body, late)
+			handlers.discover(fn, n.Else, late)
+		case *ir.SwitchStmt:
+			for _, c := range n.Cases {
+				handlers.discover(fn, c.Body, late)
 			}
+		case *ir.BlockStmt:
+			handlers.discover(fn, n.List, late)
 		}
-	}
-	switch n := stmt.(type) {
-	case *ir.IfStmt:
-		scan(n.Body)
-		scan(n.Else)
-	case *ir.SwitchStmt:
-		for _, c := range n.Cases {
-			scan(c.Body)
-		}
-	case *ir.BlockStmt:
-		scan(n.List)
 	}
 }
 
 // Simplify the recovery test before checking any function. The handler
 // body gets the same call-graph and ownership checks as any other body.
-func (handlers recoverySites) register(fn *ir.Func, stmt ir.Node, late map[*ir.CallExpr]int) bool {
-	d, ok := stmt.(*ir.GoDeferStmt)
-	if !ok || d.Op() != ir.ODEFER || d.DeferAt != nil || len(d.Init()) != 0 {
-		return false
+func (handlers recoverySites) register(fn *ir.Func, d *ir.GoDeferStmt, late map[*ir.CallExpr]int) {
+	if d.Op() != ir.ODEFER || d.DeferAt != nil || len(d.Init()) != 0 {
+		return
 	}
 	call, ok := d.Call.(*ir.CallExpr)
 	if !ok || call.Op() != ir.OCALLFUNC || call.IsDDD || len(call.Init()) != 0 {
-		return false
+		return
 	}
 	lit, ok := call.Fun.(*ir.ClosureExpr)
-	if !ok || len(lit.Init()) != 0 || len(lit.Func.Body) == 0 ||
-		!recoveryArguments(fn, lit.Func.Type(), call.Args) {
-		return false
+	if !ok || len(lit.Init()) != 0 || len(lit.Func.Body) == 0 {
+		return
 	}
-	cond, report := recoveryCondition(lit.Func)
+	// recoveryCondition can remove the recover expression. Check
+	// the arguments before committing that rewrite.
+	var cond *ir.Node
+	var report bool
+	if recoveryArguments(fn, lit.Func.Type(), call.Args) {
+		cond, report = recoveryCondition(lit.Func)
+	}
 	if cond == nil && !report {
-		return false
+		// Ordinary literals share the environment and registration
+		// rules, but do not establish a recovery boundary.
+		body := lit.Func
+		if !concreteBody(fn) || body.ClosureParent != fn || len(body.ClosureVars) == 0 ||
+			body.Type().NumResults() != 0 || body.Type().IsVariadic() || body.Type().HasShape() {
+			return
+		}
+		n := len(body.ClosureVars)
+		saved, invalid := bindDeferredCaptures(fn, call, lit, false)
+		if invalid != nil {
+			return
+		}
+		handlers.lifted[body] = call
+		late[call] = n - saved
+		call.Fun = body.Nname
+		return
 	}
 	snapshots := len(call.Args)
 	ir.WithFunc(fn, func() { snapshots += lowerTerminalStore(fn, d, lit.Func, cond) })
-	if !bindRecoveryCaptures(fn, call, lit) {
-		return false
+	if lit.Func.IsClosure() {
+		if !checkRecoveryFrame(fn, lit) {
+			return
+		}
+		saved, invalid := bindDeferredCaptures(fn, call, lit, true)
+		if invalid != nil {
+			reject(invalid, "recovery handler may capture only scalar slots, small pointer-free aggregates, read-only local owners or stable slice and map bindings")
+			return
+		}
+		snapshots += saved
 	}
 	handlers.source[d], handlers.source[lit] = true, true
 	handlers.entries[lit.Func] = true
+	handlers.lifted[lit.Func] = call
 	if report {
 		addRecoveryStatus(lit, call, cond)
 	} else {
@@ -100,7 +125,6 @@ func (handlers recoverySites) register(fn *ir.Func, stmt ir.Node, late map[*ir.C
 		*cond = ir.NewBasicLit((*cond).Pos(), types.Types[types.TBOOL], constant.MakeBool(true))
 	}
 	late[call] = len(call.Args) - snapshots
-	return true
 }
 
 // The handler is not registered until evaluation of every explicit
@@ -136,15 +160,10 @@ func recoveryArguments(host *ir.Func, sig *types.Type, args ir.Nodes) bool {
 	return true
 }
 
-// bindRecoveryCaptures turns each pointer-free capture into a borrow of the
-// enclosing slot. A handler can run at several different exits. Passing
-// addresses at those exits preserves writes by intervening defers without
-// creating a closure object or cloning a closure body.
-func bindRecoveryCaptures(host *ir.Func, call *ir.CallExpr, lit *ir.ClosureExpr) bool {
+// checkRecoveryFrame validates the enclosing frame and drops an unused
+// implicit dictionary before binding the handler's ordinary captures.
+func checkRecoveryFrame(host *ir.Func, lit *ir.ClosureExpr) bool {
 	fn := lit.Func
-	if !fn.IsClosure() {
-		return true
-	}
 	if fn.ClosureParent != host || host.Type().HasShape() && !localShape(host) {
 		reject(lit, "recovery captures require a unique enclosing frame")
 		return false
@@ -174,47 +193,7 @@ func bindRecoveryCaptures(host *ir.Func, call *ir.CallExpr, lit *ir.ClosureExpr)
 			break
 		}
 	}
-	var owners map[*ir.Name]bool
-	const invalid = "recovery handler may capture only scalar slots, small pointer-free aggregates or read-only local owners"
-	for _, v := range fn.ClosureVars {
-		x := v.Outer
-		if x != nil && x.Curfn == host && x.Class == ir.PAUTO && !x.AutoTemp() && !x.Addrtaken() && pointer(x.Type()) {
-			if owners == nil {
-				owners = make(map[*ir.Name]bool)
-			}
-			owners[v] = true
-			continue
-		}
-		if x == nil || x.Curfn != host || !plainResult(x.Type()) || x.AutoTemp() ||
-			x.Class != ir.PAUTO && x.Class != ir.PPARAM && x.Class != ir.PPARAMOUT {
-			reject(v, invalid)
-			return false
-		}
-	}
-
-	if owners != nil && !readOnlyCaptures(fn, owners) {
-		reject(lit, invalid)
-		return false
-	}
-	args := make(ir.Nodes, 0, len(fn.ClosureVars)+len(call.Args))
-	for _, v := range fn.ClosureVars {
-		if owners[v] {
-			args.Append(v.Outer)
-		} else {
-			args.Append(ir.NewAddrExpr(call.Pos(), v.Outer))
-		}
-	}
-	call.Args = append(args, call.Args...)
-	liftCaptures(fn)
-	lit.SetType(fn.Type())
 	return true
-}
-
-// liftCaptures turns the closure environment into leading pointer
-// arguments. A pointer-free value is borrowed by address. A pointer capture
-// borrows the current pointee when the call executes.
-func liftCaptures(fn *ir.Func) {
-	liftEnvironment(fn, func(v *ir.Name) bool { return !v.Type().IsPtr() })
 }
 
 // liftEnvironment rewrites each captured variable to a parameter. Slots

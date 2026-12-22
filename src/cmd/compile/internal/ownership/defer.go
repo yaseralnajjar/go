@@ -101,6 +101,7 @@ func (c *checker) deferCall(n *ir.GoDeferStmt) ir.Node {
 			reject(call, "discarded owner in deferred call")
 			return n
 		}
+		c.deferredLengths(call)
 		args = call.Args[c.late[call]:]
 	default:
 		reject(n, "unsupported deferred call")

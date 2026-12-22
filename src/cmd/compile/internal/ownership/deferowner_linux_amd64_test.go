@@ -5,6 +5,7 @@
 package ownership_test
 
 import (
+	"io"
 	"strings"
 	"testing"
 )
@@ -318,4 +319,49 @@ func run(n int){
 }
 func main(){run(0);run(1);println("ok")}`)
 	checkReplacementLedger(t, dir, 8, []uint64{21, 2, 3, 11, 3}, 2)
+}
+
+// Save an explicit argument at registration, read the current owner
+// at exit and observe writes through two stable container bindings.
+// The first use of the slice precedes the first use of a late capture.
+func TestDeferredBindings(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func cell(n int)*int{p:=new(int);*p=n;return p}
+func run(fail bool)(n int){
+	p:=make([]int,4)
+	m:=make(map[int]int)
+	x:=cell(1)
+	k:=3
+	defer func(saved int){
+		if recover()!=nil{n=100}
+		n+=p[0]+*x+m[1]+saved+k
+	}(k)
+	defer func(){p[0]++;m[1]+=10}()
+	p[0]=7
+	m[1]=8
+	x=cell(2)
+	k=4
+	if fail{panic(1)}
+	return 0
+}
+func walk(p []byte){
+	if len(p)==0{panic(1)}
+	walk(p[1:])
+}
+func deep(){
+	p:=make([]byte,4096)
+	defer func(){if recover()!=nil&&p[0]==42{println("ok")}}()
+	p[0]=42
+	walk(p)
+}
+func main(){if run(false)==35&&run(true)==135{deep()}}`)
+	checkProfiles(t, dir, "ok\n")
+	checkLedgerProfiles(t, dir, func(r io.Reader) error {
+		stats, err := readLedger(r, "ok\n", func(generation, uint64) {})
+		if err == nil && stats.acquired == 0 {
+			t.Error("missing allocation events")
+		}
+		return err
+	})
 }

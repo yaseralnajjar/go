@@ -1860,7 +1860,7 @@ The [index analysis](indexflow.go) treats the assignment of a range key as a wri
 
 ### Deferred captures
 
-An explicit argument is evaluated at registration. A top-level deferred literal can also read and update captured integer or Boolean locals, parameters and named results in its enclosing function. It observes those slots when it runs. It can read the current value of a local owner through a read-only capture. [Tests with both kinds of capture](implicit_test.go)
+An explicit argument is evaluated at registration. A deferred literal registered once, including inside a conditional branch, can also read and update captured integer or Boolean locals, parameters and named results in its enclosing function. It observes those slots when it runs. It can read the current value of a local owner through a read-only capture. [Tests with both kinds of capture](implicit_test.go)
 
 ```go
 p := cell(1)
@@ -1871,6 +1871,19 @@ defer func(saved *int) {
 }(p)
 p = cell(2)
 ```
+
+A [deferred literal](deferowner.go) can capture a local slice or supported map, including a parameter, if the binding stays fixed. The compiler saves the header at registration and checks its lifetime and aliases in the same way as an explicit argument. The literal sees later writes to the contents. For example, this function returns 42.
+
+```go
+func observe() (result int) {
+	buf := make([]int, 1)
+	defer func() { result = buf[0] }()
+	buf[0] = 42
+	return
+}
+```
+
+A length established when the literal registers can justify indexing its saved slice on replay. A later change to the enclosing header would invalidate this reasoning for a capture. Rebinding, reslicing and appending into a captured variable remain unsupported. A saved explicit argument can have a different lifetime from the current binding. [Mixed capture tests](deferowner_linux_amd64_test.go) exercise both paths through recovery and check release after a recursive call.
 
 ### Retaining a deferred argument
 

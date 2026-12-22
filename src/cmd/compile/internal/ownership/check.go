@@ -203,9 +203,8 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 	lowerLaunchOwners(pkg)
 	captures := assignmentCaptures(pkg.Funcs)
 	late := make(map[*ir.CallExpr]int)
-	handlers := recoveryHandlers(pkg.Funcs, late)
+	handlers := deferredLiterals(pkg.Funcs, late)
 	discardUnusedRecoveryWrappers(pkg, handlers)
-	deferredOwners(pkg.Funcs, handlers, late)
 	if base.Errors() != before {
 		return
 	}
@@ -562,6 +561,9 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 		for _, n := range fn.Dcl {
 			if n.Class == ir.PPARAM && (pointer(n.Type()) || view(n.Type()) || stringList(n.Type())) {
 				c.live[n] = -1 // borrowed from caller
+				if k := handlers.lengths[n]; k > 0 {
+					c.requireLength(n, k)
+				}
 			}
 		}
 		for _, captured := range fn.ClosureVars {
