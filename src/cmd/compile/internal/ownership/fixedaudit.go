@@ -25,6 +25,8 @@ type frameOwner struct {
 }
 
 type fixedAudit struct {
+	rotations    map[*ir.AssignListStmt]bool // true after lexical verification, removed by flow
+	rotated      ir.NameSet                  // fresh pointer slots requiring a permutation proof
 	oracle       *ir.ReassignOracle
 	useWalk      nodeWalk
 	early        map[ir.Node]*ir.Name // candidate releases before the end of the block
@@ -212,7 +214,10 @@ func checkFixedConsumers(pkg *ir.Package, optimize bool, report func(ir.Node, st
 					// Imports carry the same verified length in their summary.
 					length = int64(fact.SliceLen)
 				case p.Type().IsPtr():
-					if !framePointer(call, false) || a.reassigned(p) {
+					if a.reassigned(p) {
+						a.rotated.Add(p)
+					}
+					if !framePointer(call, false) {
 						report(as, "frame audit: invalid fresh pointer acquisition")
 						return
 					}
@@ -319,6 +324,10 @@ func checkFixedConsumers(pkg *ir.Package, optimize bool, report func(ir.Node, st
 // outstanding allocations. Every recorded early release must be found
 // in both traversals before views and optimizations can rely on it.
 func (a *fixedAudit) verifyLifetimes(fn *ir.Func) {
+	if len(a.rotated) != 0 && !a.rotationUses(fn) {
+		a.fail(fn, "invalid fresh pointer acquisition: a reassigned frame owner requires a rotation without retained aliases")
+		return
+	}
 	if !a.uses(fn, nil) {
 		return
 	}
@@ -329,6 +338,10 @@ func (a *fixedAudit) verifyLifetimes(fn *ir.Func) {
 		}
 	}
 	a.flow(fn.Body, nil, true)
+	if len(a.rotations) != 0 {
+		a.fail(fn, "unverified frame rotation")
+		return
+	}
 	if len(a.early) != 0 {
 		a.fail(fn, "missing early release")
 	}
@@ -577,6 +590,16 @@ func (a *fixedAudit) usesChildren(n ir.Node) bool {
 }
 
 func (a *fixedAudit) uses(n, parent ir.Node) bool {
+	if as, ok := n.(*ir.AssignListStmt); ok {
+		if verified, rotation := a.rotations[as]; rotation {
+			if verified || !a.rotation(as, parent) {
+				a.fail(as, "invalid frame rotation")
+				return false
+			}
+			a.rotations[as] = true
+			return true
+		}
+	}
 	if as, ok := n.(*ir.AssignStmt); ok {
 		if call := sliceMoveCall(as); call != nil {
 			if !a.moveSlice(as, parent, call) {
@@ -1212,6 +1235,16 @@ func (a *fixedAudit) flow(body ir.Nodes, live []*ir.Name, top bool) bool {
 		case *ir.RangeStmt:
 			a.loop(s.Label, s.Body, live)
 		case *ir.AssignListStmt:
+			if a.rotations[s] {
+				for _, x := range s.Lhs {
+					if !slices.Contains(live, x.(*ir.Name)) {
+						a.fail(s, "rotation without a live allocation")
+						return false
+					}
+				}
+				delete(a.rotations, s)
+				continue
+			}
 			if block := sliceGuardBlock(s); block != nil && ownedSliceTuple(s) != nil {
 				guard := block.List[1].(*ir.IfStmt)
 				if a.flow(guard.Body, live, false) {

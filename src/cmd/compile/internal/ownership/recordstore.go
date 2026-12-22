@@ -189,12 +189,12 @@ func (s *recordStore) permutation(objects []recordEdge) bool {
 
 // Each source is now a slot or an implicit zero. Fresh literals can
 // commit field by field because every input is private. Otherwise, reading
-// and writing the scalar slots cannot affect the owner slots. Keep the
-// owners in one assignment so replacement checks see the full rotation,
-// including repeated destinations and transfers across record boundaries.
+// and writing scalar slots cannot affect pointer or slice slots. Keep
+// each class of owner in one assignment so the replacement and slice
+// transfer passes see complete rotations across record boundaries.
 func (j *recordStore) commit() {
 	pos := j.block.Pos()
-	var scalarDst, scalarSrc, ownerDst, ownerSrc ir.Nodes
+	var scalarDst, scalarSrc, ownerDst, ownerSrc, sliceDst, sliceSrc ir.Nodes
 	var objects []recordEdge
 	var visit func(*localRecord, *localRecord, *types.Type, bool)
 	visit = func(dst, src *localRecord, t *types.Type, relocated bool) {
@@ -239,8 +239,11 @@ func (j *recordStore) commit() {
 			case pointer(elem):
 				ownerDst = append(ownerDst, x)
 				ownerSrc = append(ownerSrc, y)
+			case fixedSlice(elem):
+				sliceDst = append(sliceDst, x)
+				sliceSrc = append(sliceSrc, y)
 			default:
-				reject(j.block, "conditional record transfer requires scalar or pointer fields")
+				reject(j.block, "conditional record transfer requires scalar, pointer or slice fields")
 			}
 		})
 	}
@@ -266,6 +269,7 @@ func (j *recordStore) commit() {
 	}
 	emit(scalarDst, scalarSrc)
 	emit(ownerDst, ownerSrc)
+	emit(sliceDst, sliceSrc)
 }
 
 // Visit materialized paths in declaration order, independently of map

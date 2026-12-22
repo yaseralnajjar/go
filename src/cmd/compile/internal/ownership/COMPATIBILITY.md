@@ -2,6 +2,19 @@
 
 [Ownership mode](README.md) · [Checks](CHECKING.md) · [Measurements](MEASUREMENTS.md)
 
+## Counting consecutive lines
+
+[uniqcount](testdata/uniqcount/main.go) counts adjacent equal lines on standard input. Two records exchange variable-length byte buffers. The next read can reuse the previous buffer. The program preserves arbitrary bytes and completes a final unterminated line with a newline. From the root of a built fork on linux/amd64, run
+
+```sh
+go=$PWD/bin/go
+cd src/cmd/compile/internal/ownership/testdata/uniqcount
+"$go" build -ownership -o /tmp/uniqcount .
+printf 'a\na\nb' | /tmp/uniqcount
+```
+
+[Tests](recordbuffer_linux_amd64_test.go) compare output in ordinary, optimized ownership and unoptimized ownership builds. They exercise read and write errors and track live allocation sizes while processing repeated long lines. The program prints a diagnostic and returns normally on I/O errors.
+
 ## Dependency compatibility
 
 At `d168db8e`, the v157 dependency comparison reproduced the [v156 report](testdata/compat/linux-amd64-v156-results.json) byte for byte. The ordinary builds of all 185 executables matched Go 1.27.5. The checked builds ran 184 examples and rejected `uuid.MustParse`.

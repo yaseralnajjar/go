@@ -149,7 +149,15 @@ func initializedNew(fn *ir.Func, stmt ir.Node) ir.Nodes {
 		store := ir.NewAssignStmt(pos, ir.NewStarExpr(pos, lhs[i]), def.X)
 		stores = append(stores, typecheck.Stmt(store))
 	}
-	out := append(eval, stmt)
+	// Each initializer is now a private value. Give fresh owners
+	// individual acquisition sites, as for a list of new(T) calls.
+	// Reassignments still require a single simultaneous commit.
+	out := eval
+	if as, ok := stmt.(*ir.AssignListStmt); ok && freshDecls(fn, as) {
+		out.Append(splitDecls(as)...)
+	} else {
+		out.Append(stmt)
+	}
 	out = append(out, stores...)
 	if ret != nil {
 		out = append(out, ret)

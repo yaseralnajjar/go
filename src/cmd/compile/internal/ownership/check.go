@@ -353,7 +353,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 		var parallel ir.NameSet
 		ir.WithFunc(fn, func() {
 			lowerPrivateSends(fn)
-			parallel = stageSliceStores(fn, ownerSlots[fn])
+			parallel = stageSliceStores(fn, ownerSlots[fn], promoted)
 			factoryCalls = append(factoryCalls, lowerTemporaryOwners(fn, receives)...)
 		})
 		// Include owners introduced for immediate arguments and discarded results.

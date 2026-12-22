@@ -422,6 +422,9 @@ func checkFrameUses(fn *ir.Func, defs frameDefs, inputs map[*ir.StructKeyExpr]*i
 	bindSnapshotWindows(fn, defs)
 	var visit func(ir.Node, ir.Node)
 	visit = func(n, parent ir.Node) {
+		if as, ok := n.(*ir.AssignListStmt); ok && pointerRotation(as) {
+			return
+		}
 		if as, ok := n.(*ir.AssignStmt); ok {
 			if p, ok := as.X.(*ir.Name); ok && p.Defn == as && p.Type().IsPtr() &&
 				(defs[movedPointer(as)] != nil || as.Y != nil && as.Y.Op() == ir.ORECV) {

@@ -23,11 +23,11 @@ func emptySliceSlot(fn *ir.Func, as *ir.AssignStmt, t *types.Type) *ir.Name {
 
 // Keep acquisition separate from the commit. The previous header
 // stays valid through argument evaluation and all exceptional exits.
-func stageSliceStores(fn *ir.Func, plan *ownerSlotPlan) ir.NameSet {
+func stageSliceStores(fn *ir.Func, plan *ownerSlotPlan, promoted promotedSlices) ir.NameSet {
 	var parallel ir.NameSet
 	rewriteStatements(fn, func(n ir.Node) ir.Nodes {
 		if as, ok := n.(*ir.AssignListStmt); ok {
-			return stageParallelSlices(fn, as, &parallel)
+			return stageParallelSlices(fn, as, &parallel, promoted)
 		}
 		as, ok := n.(*ir.AssignStmt)
 		if !ok || as.Def || as.Y == nil || len(as.Init()) != 0 {
@@ -284,13 +284,18 @@ func sliceMoveCall(as *ir.AssignStmt) *ir.CallExpr {
 // Distinct sources and destinations form disjoint paths and cycles.
 // Stage acquisitions in Go evaluation order before committing any
 // transfer. Only unaliased local names remain at the commit point.
-func stageParallelSlices(fn *ir.Func, as *ir.AssignListStmt, owners *ir.NameSet) ir.Nodes {
+func stageParallelSlices(fn *ir.Func, as *ir.AssignListStmt, owners *ir.NameSet, promoted promotedSlices) ir.Nodes {
 	if as.Op() != ir.OAS2 || as.Def || len(as.Init()) != 0 || len(as.Lhs) < 2 || len(as.Lhs) != len(as.Rhs) {
 		return nil
 	}
 	local := func(n ir.Node) *ir.Name {
 		x, ok := n.(*ir.Name)
-		if !ok || x.Class != ir.PAUTO || !sourceName(fn, x) || x.Addrtaken() || !fixedSlice(x.Type()) {
+		if !ok || x.Class != ir.PAUTO || !assignmentName(fn, x) || x.Addrtaken() || !fixedSlice(x.Type()) {
+			return nil
+		}
+		// A promoted field is a stable local slot. Other synthetic
+		// operands can be temporary owners of receives or call results.
+		if ir.IsSynthetic(x) && promoted[x] != recordFieldSlice {
 			return nil
 		}
 		return x

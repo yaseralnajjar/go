@@ -51,6 +51,14 @@ func stableAddresses(pkg *ir.Package, funcs []*ir.Func, local map[*ir.Func]bool)
 	for _, fn := range funcs {
 		ir.VisitList(fn.Body, func(n ir.Node) {
 			switch n := n.(type) {
+			case *ir.AssignListStmt:
+				// Every slot in a rotation needs an interchangeable allocation.
+				// planPointerStorage also recognizes these simultaneous stores.
+				if pointerRotation(n) {
+					for _, x := range n.Lhs {
+						require(x)
+					}
+				}
 			case *ir.IndexExpr:
 				if n.Op() == ir.OINDEXMAP && identityMap(n.X.Type()) {
 					if p, ok := n.Index.(*ir.Name); ok && (n.Assigned || p.Class == ir.PAUTO) {

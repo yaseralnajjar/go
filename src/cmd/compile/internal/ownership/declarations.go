@@ -9,11 +9,17 @@ import (
 	"cmd/compile/internal/types"
 )
 
+// assignmentName identifies a binding in this function, excluding
+// references to enclosing frames and compiler scratch temporaries.
+func assignmentName(fn *ir.Func, x *ir.Name) bool {
+	return x.Curfn == fn && !x.IsClosureVar() && !x.AutoTemp() && !ir.IsBlank(x)
+}
+
 // A staged receive or call already owns its result. Its compiler-generated
 // slot looks like an ordinary local but does not carry the AutoTemp flag.
 // Keep the whole assignment on the transfer path if any binding is synthetic.
 func sourceName(fn *ir.Func, x *ir.Name) bool {
-	return x.Curfn == fn && !x.IsClosureVar() && !x.AutoTemp() && !ir.IsSynthetic(x) && !ir.IsBlank(x)
+	return assignmentName(fn, x) && !ir.IsSynthetic(x)
 }
 
 // A short declaration can also replace existing variables. Check the
@@ -133,9 +139,9 @@ func independentDecls(fn *ir.Func, as *ir.AssignListStmt) bool {
 				return false
 			}
 			switch v.Op() {
-			case ir.OSLICELIT, ir.OMAPLIT:
+			case ir.ONEW, ir.OSLICELIT, ir.OMAPLIT:
 				split = true
-			case ir.ONEW, ir.OLITERAL, ir.OARRAYLIT, ir.OSTRUCTLIT:
+			case ir.OLITERAL, ir.OARRAYLIT, ir.OSTRUCTLIT:
 			default:
 				if !scalar(v.Type()) {
 					return false

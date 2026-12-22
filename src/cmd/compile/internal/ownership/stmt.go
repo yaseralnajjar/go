@@ -881,6 +881,9 @@ func (c *checker) stmt(n ir.Node, allowOwner bool) ir.Node {
 			}
 		}
 		if allowOwner && pointerAssignment(n) {
+			if c.rotateFrame(n) {
+				return n
+			}
 			return c.replace(n, n.Lhs, n.Rhs)
 		}
 		c.scalarAssignment(n, allowOwner)

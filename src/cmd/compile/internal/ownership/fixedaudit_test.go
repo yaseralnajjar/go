@@ -396,6 +396,14 @@ func TestFrameReconstruction(t *testing.T) {
 		{"zeroSize", "invalid fresh pointer acquisition"},
 		{"inline", "invalid allocation binding"},
 		{"addressTaken", "invalid allocation binding"},
+		{"rotate", ""},
+		{"rotateBefore", "invalid frame rotation"},
+		{"rotateAfter", "allocation released before exit"},
+		{"rotateDuplicate", "invalid frame rotation"},
+		{"rotateRepeat", "invalid frame rotation"},
+		{"rotateInit", "invalid frame rotation"},
+		{"rotateExtraStore", "invalid fresh pointer acquisition"},
+		{"rotateAlias", "invalid fresh pointer acquisition"},
 		{"reassigned", "invalid fresh pointer acquisition"},
 		{"unclaimed", "unverified allocation definition"},
 		{"changedSize", "incorrect release address"},
@@ -468,6 +476,25 @@ func TestFrameReconstruction(t *testing.T) {
 				call.NoInline = false
 			case "addressTaken":
 				p.SetAddrtaken(true)
+			case "rotate", "rotateBefore", "rotateAfter", "rotateDuplicate", "rotateRepeat", "rotateInit", "rotateExtraStore", "rotateAlias":
+				swap := ir.NewAssignListStmt(pos, ir.OAS2, ir.Nodes{p, q}, ir.Nodes{q, p})
+				switch tc.name {
+				case "rotateDuplicate":
+					swap.Rhs[1] = q
+				case "rotateRepeat":
+					swap.Lhs[1] = p
+				case "rotateInit":
+					swap.PtrInit().Append(ir.NewAssignStmt(pos, p, q))
+				case "rotateExtraStore":
+					fn.Body.Append(ir.NewAssignStmt(pos, p, q))
+				case "rotateAlias":
+					fn.Body.Append(ir.NewAssignStmt(pos, ir.NewNameAt(pos, types.LocalPkg.Lookup("alias"), ptr), p))
+				}
+				if tc.name == "rotateBefore" {
+					fn.Body = append(ir.Nodes{swap}, fn.Body...)
+				} else {
+					fn.Body.Append(swap)
+				}
 			case "reassigned":
 				fn.Body = append(fn.Body, ir.NewAssignStmt(pos, p, q))
 			case "unclaimed":
@@ -501,6 +528,9 @@ func TestFrameReconstruction(t *testing.T) {
 				first.SetInit(ir.Nodes{ir.NewAssignStmt(pos, ir.BlankNode, drop(p))})
 			}
 			fn.Body = append(fn.Body, first, drop(addr), last)
+			if tc.name == "rotateAfter" {
+				fn.Body[3], fn.Body[4] = fn.Body[4], fn.Body[3]
+			}
 			var msg string
 			checkFixedConsumers(pkg, false, func(at ir.Node, problem string) {
 				if at == nil {
