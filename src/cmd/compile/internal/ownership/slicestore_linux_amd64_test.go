@@ -515,6 +515,11 @@ func TestSliceReceiveStoreReject(t *testing.T) {
 		"p:=&a[0];a,b=b,<-c;println(*p)",
 		"a,b=<-c,a;println(a[8])",
 		"a,a=<-c,b",
+		"v:=a[:];ok:=false;a,ok=<-c;println(len(v),ok)",
+		"p:=&a[0];select{case a=<-c:println(*p)}",
+		"v:=a[:];ok:=false;select{case a,ok=<-c:};println(len(v),ok)",
+		"ok:=false;a,ok=<-c;if ok{println(a[8])}",
+		"var flags [1]bool;a,flags[0]=<-c;println(flags[0])",
 	} {
 		t.Run(body, func(t *testing.T) {
 			dir := setup(t)
@@ -543,4 +548,45 @@ func main(){
  if s==nil{println("ok")}
 }`)
 	compareOutputs(t, dir, "ok\n")
+}
+
+// Hold back the producer until the default arm has observed the old
+// value. A winning receive then replaces it, including on closure.
+func TestSliceReceiveStore(t *testing.T) {
+	for _, tc := range []struct{ name, read, closed, want string }{
+		{"pair", "a,ok=<-c", "a,ok=<-c", "false"},
+		{"selected", "select{case a,ok=<-c:}", "select{case a,ok=<-c:}", "false"},
+		{"single", "a,ok=<-c", "select{case a=<-c:}", "true"},
+		{"discard", "a,ok=<-c", "a,_=<-c", "true"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+func send(c chan<- []byte,start <-chan int){
+ n:=<-start
+ x:=make([]byte,9000)
+ x[0]=byte(n)
+ c<-x
+ close(c)
+}
+func main(){
+ c:=make(chan []byte)
+ start:=make(chan int)
+ go send(c,start)
+ a:=make([]byte,9000)
+ a[0]=41
+ ok:=false
+ select{case a,ok=<-c:return;default:}
+ if ok||len(a)!=9000||a[0]!=41{return}
+ start<-42
+ `+tc.read+`
+ if !ok||len(a)!=9000||a[0]!=42{return}
+ `+tc.closed+`
+ if a!=nil{return}
+ if ok!=`+tc.want+`{return}
+ println("ok")
+}`)
+			checkProjection(t, dir, 9000, 2)
+		})
+	}
 }

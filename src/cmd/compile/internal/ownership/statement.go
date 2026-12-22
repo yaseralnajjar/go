@@ -54,12 +54,19 @@ func (s *lexicalScope) contains(inner *lexicalScope) bool {
 // selector. In particular a loop initializer and a select receive have
 // different lifetimes from declarations in their bodies.
 func (s *lexicalScope) walk(body ir.Nodes, visit func(ir.Node, *lexicalScope)) {
+	s.walkBindings(body, false, visit)
+}
+
+// After receive lowering the winning arm owns its incoming value from
+// entry until the arm ends. Analyses of ordinary statement lists must
+// still skip the communication itself.
+func (s *lexicalScope) walkBindings(body ir.Nodes, receives bool, visit func(ir.Node, *lexicalScope)) {
 	for _, n := range body {
 		visit(n, s)
 		nested := func(list *ir.Nodes) {
 			if len(*list) != 0 {
 				child := lexicalScope{parent: s, repeated: s.repeated || n.Op() == ir.OFOR || n.Op() == ir.ORANGE}
-				child.walk(*list, visit)
+				child.walkBindings(*list, receives, visit)
 			}
 		}
 		switch n := n.(type) {
@@ -69,7 +76,13 @@ func (s *lexicalScope) walk(body ir.Nodes, visit func(ir.Node, *lexicalScope)) {
 			}
 		case *ir.SelectStmt:
 			for _, c := range n.Cases {
-				nested(&c.Body)
+				arm := lexicalScope{parent: s, repeated: s.repeated}
+				if receives {
+					if as, ok := c.Comm.(*ir.AssignStmt); ok && as.Def && as.Y != nil && as.Y.Op() == ir.ORECV {
+						visit(as, &arm)
+					}
+				}
+				arm.walkBindings(c.Body, receives, visit)
 			}
 		default:
 			statementLists(n, nested)

@@ -80,14 +80,44 @@ func sliceBinding(fn *ir.Func, recv *ir.UnaryExpr, dst *ir.Name) ir.Node {
 	return typecheck.Stmt(as)
 }
 
-func (r sliceReceives) pair(fn *ir.Func, stmt ir.Node) ir.Nodes {
-	as, ok := stmt.(*ir.AssignListStmt)
-	if !ok || as.Op() != ir.OAS2 || len(as.Lhs) != 2 || len(as.Rhs) != 2 {
+// A receive can replace two existing locals. Validate both destinations
+// before making a temporary owner. No store can then fault or expose the
+// boolean before the corresponding slice has been installed.
+func sliceReceiveReplacement(fn *ir.Func, as *ir.AssignListStmt, recv *ir.UnaryExpr) bool {
+	if as.Def || len(as.Init()) != 0 || len(as.Lhs) != 2 || ir.IsBlank(as.Lhs[0]) {
+		return false
+	}
+	for i, typ := range []*types.Type{recv.Type(), types.Types[types.TBOOL]} {
+		x, ok := as.Lhs[i].(*ir.Name)
+		if i == 1 && ir.IsBlank(as.Lhs[i]) {
+			continue
+		}
+		if !ok || x.Class != ir.PAUTO || !sourceName(fn, x) || x.Addrtaken() || !types.Identical(x.Type(), typ) {
+			return false
+		}
+	}
+	return true
+}
+
+func sliceReceivePair(as *ir.AssignListStmt, selected ir.Node) *ir.UnaryExpr {
+	if as == nil || as.Op() != ir.OAS2 || len(as.Lhs) != 2 || len(as.Rhs) != 2 {
 		return nil
 	}
-	recv := receiveTemporaries(as, nil)
+	recv := receiveTemporaries(as, selected)
 	if recv == nil || !fixedSlice(recv.Type()) {
 		return nil
+	}
+	return recv
+}
+
+func (r sliceReceives) pair(fn *ir.Func, stmt ir.Node) ir.Nodes {
+	as, _ := stmt.(*ir.AssignListStmt)
+	recv := sliceReceivePair(as, nil)
+	if recv == nil {
+		return nil
+	}
+	if sliceReceiveReplacement(fn, as, recv) {
+		return ir.Nodes{typecheck.Stmt(ir.NewBlockStmt(as.Pos(), r.bindPair(fn, as, recv)))}
 	}
 	if ir.IsBlank(as.Lhs[1]) && !ir.IsBlank(as.Lhs[0]) {
 		dst, ok := as.Lhs[0].(*ir.Name)
@@ -108,10 +138,17 @@ func (r sliceReceives) pair(fn *ir.Func, stmt ir.Node) ir.Nodes {
 }
 
 func (r sliceReceives) bindPair(fn *ir.Func, as *ir.AssignListStmt, recv *ir.UnaryExpr) ir.Nodes {
-	bind := sliceBinding(fn, recv, as.Lhs[0].(*ir.Name))
+	dst := as.Lhs[0].(*ir.Name)
+	var body ir.Nodes
+	if !as.Def && !ir.IsBlank(dst) {
+		tmp := stageSliceOperand(fn, &body, dst, recv)
+		body.Append(typecheck.Stmt(ir.NewAssignStmt(as.Pos(), dst, tmp)))
+	} else {
+		body.Append(sliceBinding(fn, recv, dst))
+	}
 	status := as.Lhs[1].(*ir.Name)
 	if ir.IsBlank(status) {
-		return ir.Nodes{bind}
+		return body
 	}
 	ready := typecheck.TempAt(as.Pos(), fn, types.Types[types.TBOOL])
 	r[recv] = ready
@@ -120,7 +157,7 @@ func (r sliceReceives) bindPair(fn *ir.Func, as *ir.AssignListStmt, recv *ir.Una
 		set.Def, status.Defn = true, set
 		set.PtrInit().Append(ir.NewDecl(as.Pos(), ir.ODCL, status))
 	}
-	return ir.Nodes{bind, typecheck.Stmt(set)}
+	return append(body, typecheck.Stmt(set))
 }
 
 // Restore the declaration on the communication itself. The select
@@ -135,11 +172,14 @@ func (r sliceReceives) selectReceive(fn *ir.Func, cc *ir.CommClause) {
 	if !ok || recv.Op() != ir.ORECV || recv.X.Op() != ir.ONAME || !fixedSlice(recv.X.Type().Elem()) || len(recv.Init()) != 0 {
 		return
 	}
-	if len(cc.Body) != 0 && typedReceivePair(cc.Body[0], as) == recv {
-		bindings := r.bindPair(fn, cc.Body[0].(*ir.AssignListStmt), recv)
-		cc.Comm = bindings[0]
-		cc.Body = append(bindings[1:], cc.Body[1:]...)
-		return
+	if len(cc.Body) != 0 {
+		if pair, ok := cc.Body[0].(*ir.AssignListStmt); ok && sliceReceivePair(pair, as) == recv &&
+			(receiveBindings(pair, recv, false) || sliceReceiveReplacement(fn, pair, recv)) {
+			bindings := r.bindPair(fn, pair, recv)
+			cc.Comm = bindings[0]
+			cc.Body = append(bindings[1:], cc.Body[1:]...)
+			return
+		}
 	}
 	dst, ok := as.Lhs[0].(*ir.Name)
 	if !ok || !ir.IsBlank(as.Lhs[1]) {
@@ -150,6 +190,10 @@ func (r sliceReceives) selectReceive(fn *ir.Func, cc *ir.CommClause) {
 			return
 		}
 		cc.Comm = sliceBinding(fn, recv, nil)
+	} else if sliceReceiveReplacement(fn, as, recv) {
+		bindings := r.bindPair(fn, as, recv)
+		cc.Comm = bindings[0]
+		cc.Body = append(bindings[1:], cc.Body...)
 	} else if as.Def && types.Identical(dst.Type(), recv.X.Type().Elem()) {
 		if decl := selectDefinition(dst, as, recv); decl != nil {
 			cc.Comm = decl

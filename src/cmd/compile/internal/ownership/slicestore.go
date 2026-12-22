@@ -96,7 +96,7 @@ func planSliceStores(fn *ir.Func, private map[*ir.Name]bool, transferred *ir.Nam
 	var loans map[*ir.Name]*joinedLoan
 	planned := false
 	found := false
-	outer.walk(fn.Body, func(n ir.Node, scope *lexicalScope) {
+	outer.walkBindings(fn.Body, true, func(n ir.Node, scope *lexicalScope) {
 		x, rhs := frameBinding(n)
 		if x == nil || x.Class != ir.PAUTO || x.Curfn != fn || x.Addrtaken() || x.IsClosureVar() || !fixedSlice(x.Type()) {
 			return

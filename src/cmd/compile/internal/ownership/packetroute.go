@@ -142,8 +142,18 @@ func sliceReceiveStores(n ir.Node, variable *ir.NameSet) {
 		if !as.Def {
 			mark(as.Y)
 		}
+	case *ir.CommClause:
+		if len(as.Body) != 0 && as.Comm != nil {
+			pair, _ := as.Body[0].(*ir.AssignListStmt)
+			if recv := sliceReceivePair(pair, as.Comm); recv != nil && !pair.Def {
+				mark(recv)
+			}
+		}
 	case *ir.AssignListStmt:
-		if !as.Def && as.Op() == ir.OAS2 {
+		if !as.Def && (as.Op() == ir.OAS2 || as.Op() == ir.OSELRECV2) {
+			if recv := sliceReceivePair(as, nil); recv != nil {
+				mark(recv)
+			}
 			for _, rhs := range as.Rhs {
 				mark(rhs)
 			}

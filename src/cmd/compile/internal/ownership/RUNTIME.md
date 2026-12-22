@@ -903,8 +903,17 @@ channel range acquires a fresh owner. [Receive lowering](slicereceive.go)
 makes each iteration a separate scope. Breaking or continuing releases
 the current message. A discarded message is released at the receive.
 
+A receive can also [replace a local](slicestore_linux_amd64_test.go).
+For `buf, ok = <-in`, the receiver holds the incoming allocation and
+status privately until the cancellation check succeeds. It then replaces
+the old buffer and publishes the status. On a closed, drained channel
+the new buffer is nil and the status is false. A losing select arm
+changes neither local. Both destinations must be independent locals
+or the status can be discarded.
+
 A [select](sliceselect_linux_amd64_test.go) can send a named owner or
-a fresh value and receive into a new local, with an optional status. The same owner may
+a fresh value and receive into a new or existing local, with an optional
+status. The same owner may
 appear in several cases. Only the winning send consumes it. A default
 case never parks. If a blocking select must wait, each slice send
 borrows its array through a separate 40-byte descriptor. A match moves
