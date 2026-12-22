@@ -155,7 +155,7 @@ func TestFixedSliceRejections(t *testing.T) {
 		{"closure", "", "s:=leaf.New();func(){_=len(s)}()", "local declaration"},
 		{"global", "var s=leaf.New()", "_=len(s)", "package variable s of type []leaf.Word"},
 		{"worker interior send", "func worker(ch chan *leaf.Word){s:=leaf.New();ch<-&s[0]}", "c:=make(chan *leaf.Word);go worker(c);_= <-c", "local declaration"},
-		{"genericFactory", "func F[T ~int]()[]T{return make([]T,2)}", "s:=F[int]();_=len(s)", "cannot return a slice borrow"},
+		{"genericFactory", "func F[T ~int]()[]T{return make([]T,2)}", "s:=F[int]();_=cap(s)", "cannot observe a capacity"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			write(t, dir, "main.go", "package main\nimport \"example.org/check/leaf\"\ntype word = leaf.Word\n"+tc.decl+"\nfunc main(){"+tc.body+"}")

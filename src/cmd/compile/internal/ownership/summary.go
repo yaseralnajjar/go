@@ -480,7 +480,7 @@ func ReadSummary(r *strings.Reader, fn *ir.Func) error {
 			validResult = !fn.Wrapper() && viewSignatureFor(fn, fact.View, errorViewType(sig, false)) && !readsParam(fact.ReadOnly, fact.View.Source)
 		}
 		if fact.Result == ownedSliceResult {
-			validResult = validOwnedSliceSignature(fn, true, false)
+			validResult = !sig.HasShape() && validOwnedSliceSignature(fn, true, false)
 		}
 		validResult = validResult && types.IsExported(fn.Sym().Name) && fn.Sym().Linkname == ""
 	} else if fact.Result == rowResult {
@@ -500,7 +500,7 @@ func ReadSummary(r *strings.Reader, fn *ir.Func) error {
 		validResult = f != nil && types.IsExported(fn.Sym().Name) && fn.Sym().Linkname == "" &&
 			uint64(f.Type.Elem().Size()) == fact.ElemBytes
 	} else if fact.Result == ownedSliceResult {
-		validResult = ownedSliceSignature(fn)
+		validResult = !sig.HasShape() && ownedSliceSignature(fn)
 	} else if fact.Result == fixedSliceResult {
 		validResult = validFixedSummary(fn, *fact)
 	} else if fact.Result == freshResult {

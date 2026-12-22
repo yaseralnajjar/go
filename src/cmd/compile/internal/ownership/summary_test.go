@@ -758,3 +758,31 @@ func TestOwnedSliceSummary(t *testing.T) {
 		})
 	}
 }
+
+// A dictionary and a matching signature cannot stand in for the
+// per-instantiation body proof. Even when this package has materialized
+// the body, its transfer facts must come from checking that copy.
+func TestOwnedSliceShapeArchive(t *testing.T) {
+	initReleaseTestTypes()
+	saved := typecheck.Target
+	defer func() { typecheck.Target = saved }()
+	typecheck.Target = ir.NewPackage(true)
+	pos := src.NoXPos
+	dict := types.NewField(pos, types.LocalPkg.Lookup(typecheck.LocalDictName), types.NewPtr(types.NewArray(types.Types[types.TUINTPTR], 1)))
+	buf := types.NewSlice(types.Types[types.TUINT8])
+	out := []*types.Field{types.NewField(pos, nil, buf), types.NewField(pos, nil, buf)}
+	sig := types.NewSignature(nil, []*types.Field{dict}, out)
+	sig.SetHasShape(true)
+	fn := ir.NewFunc(pos, pos, types.LocalPkg.Lookup("Produce"), sig)
+	fn.SetDupok(true)
+	if ownedSliceSignature(fn) {
+		t.Fatal("shape without a body")
+	}
+	fn.Body = ir.Nodes{ir.NewReturnStmt(pos, ir.Nodes{ir.NewNilExpr(pos, buf), ir.NewNilExpr(pos, buf)})}
+	if !ownedSliceSignature(fn) {
+		t.Fatal("expected eligible instantiated signature")
+	}
+	if err := ReadSummary(strings.NewReader(trailer(1, ownedSliceResult, []byte{0})), fn); err == nil || err.Error() != "result kind does not match signature" || returnsOwnedSlice(fn) {
+		t.Fatalf("imported transfer for instantiated body: %v", err)
+	}
+}

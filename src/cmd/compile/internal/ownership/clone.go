@@ -104,26 +104,6 @@ func cloneCallee(call *ir.CallExpr) bool {
 	return view(t) && types.Identical(src.Type(), t) && types.Identical(t.Elem(), fn.Type().Result(0).Type.Elem())
 }
 
-// A compiler-generated instantiation wrapper forwards the entire
-// result of the shape function. It has no local storage to release.
-func cloneWrapper(fn *ir.Func) *ir.CallExpr {
-	if !fn.Wrapper() || !fn.Dupok() || len(fn.Body) != 1 || !cloneSignature(fn.Type()) || fn.Type().NumParams() != 1 {
-		return nil
-	}
-	call, ok := singleReturn(fn.Body[0]).(*ir.CallExpr)
-	if !ok || call.Op() != ir.OCALLFUNC || len(call.Args) != 2 || call.GoDefer || call.IsDDD ||
-		call.Args[1] != fn.Type().Param(0).Nname {
-		return nil
-	}
-	target := directTarget(call)
-	if !cloneResult(target) || !target.Type().HasShape() || !view(call.Type()) ||
-		!types.Identical(call.Type().Elem(), fn.Type().Result(0).Type.Elem()) ||
-		!(&checker{fn: fn}).dictionaryArg(call, target, call.Args[0]) {
-		return nil
-	}
-	return call
-}
-
 // cloneBase accepts only a nil slice or a fresh empty slice literal.
 // Appending zero elements preserves the distinction between the two.
 func cloneBase(x ir.Node) bool {

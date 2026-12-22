@@ -60,30 +60,6 @@ func handoffWorker(fn *ir.Func) bool {
 	return channels >= 1 && channels <= ownershipabi.MaxWorkerChannels
 }
 
-// A concrete instantiation wrapper can only prepend its own static
-// dictionary and forward every application parameter exactly once.
-// The shape body must itself be in this package's checked call graph.
-func workerWrapper(fn *ir.Func, functions map[*ir.Func]bool) *ir.CallExpr {
-	if !fn.Wrapper() || !fn.Dupok() || fn.Type().HasShape() || !handoffWorker(fn) || len(fn.Body) != 1 {
-		return nil
-	}
-	call, ok := fn.Body[0].(*ir.CallExpr)
-	if !ok || call.Op() != ir.OCALLFUNC || call.GoDefer || call.IsDDD || call.DeferAt != nil || len(call.KeepAlive) != 0 || len(call.Init()) != 0 || len(call.Args) != 1+fn.Type().NumParams() {
-		return nil
-	}
-	target := directTarget(call)
-	if !functions[target] || !handoffWorker(target) || target.Type().NumParams() != len(call.Args) || len(WorkerParams(target)) != fn.Type().NumParams() ||
-		!(&checker{fn: fn}).dictionaryArg(call, target, call.Args[0]) {
-		return nil
-	}
-	for i, p := range fn.Type().Params() {
-		if p.Nname != call.Args[i+1] || !types.Identical(p.Type, target.Type().Param(i+1).Type) {
-			return nil
-		}
-	}
-	return call
-}
-
 // Each direct launch in main reserves a disjoint interval of logical
 // IDs and argument snapshots. A range may use only a prefix of its
 // interval. No worker retains a reference to the caller's stack.

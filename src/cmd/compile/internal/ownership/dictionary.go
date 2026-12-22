@@ -64,3 +64,52 @@ func (c *checker) dictionaryBase(word ir.Node, slot int64) *ir.Name {
 	}
 	return nil
 }
+
+// instanceWrapper recognizes a compiler-generated adapter with no
+// lifetime of its own. It can only prepend the static dictionary, pass
+// each parameter unchanged and return every result in order. Recheck
+// that correspondence after escape analysis before trusting a transfer.
+func instanceWrapper(fn *ir.Func) *ir.CallExpr {
+	sig := fn.Type()
+	if !fn.Wrapper() || !fn.Dupok() || fn.OClosure != nil || sig.Recv() != nil || sig.HasShape() || sig.IsVariadic() || len(fn.Body) != 1 {
+		return nil
+	}
+	var call *ir.CallExpr
+	switch sig.NumResults() {
+	case 0:
+		call, _ = fn.Body[0].(*ir.CallExpr)
+	case 1:
+		call, _ = singleReturn(fn.Body[0]).(*ir.CallExpr)
+	default:
+		if ret, ok := fn.Body[0].(*ir.ReturnStmt); ok {
+			call, _ = returnedCall(fn, ret)
+		}
+	}
+	if call == nil || call.Op() != ir.OCALLFUNC || call.GoDefer || call.IsDDD || call.Reshape || call.RType != nil ||
+		call.DeferAt != nil || len(call.KeepAlive) != 0 || len(call.Init()) != 0 || len(call.Fun.Init()) != 0 || len(call.Args) != sig.NumParams()+1 {
+		return nil
+	}
+	target := directTarget(call)
+	if target == nil || target.Nname != call.Fun || !shapeFunction(target.Type()) || target.Type().NumParams() != len(call.Args) ||
+		target.Type().NumResults() != sig.NumResults() || !(&checker{fn: fn}).dictionaryArg(call, target, call.Args[0]) {
+		return nil
+	}
+	for i, p := range sig.Params() {
+		if p.Nname != call.Args[i+1] || !types.Identical(p.Type, target.Type().Param(i+1).Type) {
+			return nil
+		}
+	}
+	if sig.NumResults() == 0 {
+		if !handoffWorker(fn) || !handoffWorker(target) {
+			return nil
+		}
+		return call
+	}
+	if sig.NumResults() == 1 && (!types.Identical(sig.Result(0).Type, target.Type().Result(0).Type) || !types.Identical(sig.Result(0).Type, call.Type())) {
+		return nil
+	}
+	if cloneResult(target) && cloneSignature(sig) || ownedSliceCall(call) && sliceInstance(target) {
+		return call
+	}
+	return nil
+}

@@ -79,7 +79,7 @@ func checkFixedConsumers(pkg *ir.Package, optimize bool, report func(ir.Node, st
 			continue
 		}
 		calls := pkg.OwnershipFrameCalls[fn]
-		if call := cloneWrapper(fn); call != nil && call.NoInline {
+		if call := instanceWrapper(fn); call != nil && call.NoInline && calls == nil && fn.Type().NumResults() > 0 {
 			continue
 		}
 		if cloneResult(fn) {

@@ -421,18 +421,13 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
 			reject(fn, "unsupported function declaration or initializer")
 			continue
 		}
+		if call := instanceWrapper(fn); call != nil && functions[directTarget(call)] {
+			call.NoInline = true
+			fn.Pragma |= ir.Nosplit
+			continue
+		}
 		if fn.Type().NumResults() > 1 && (fn.OClosure != nil || !copyResults(fn.Type()) && !pkg.OwnershipSummaries[fn].View.Dynamic && !returnsOwnedSlice(fn)) {
 			reject(fn, "multiple results require a named function returning scalars, static strings or small pointer-free aggregates")
-			continue
-		}
-		if call := workerWrapper(fn, functions); call != nil {
-			call.NoInline = true
-			fn.Pragma |= ir.Nosplit
-			continue
-		}
-		if call := cloneWrapper(fn); call != nil {
-			call.NoInline = true
-			fn.Pragma |= ir.Nosplit
 			continue
 		}
 		summary := pkg.OwnershipSummaries[fn]

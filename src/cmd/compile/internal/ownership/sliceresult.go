@@ -12,6 +12,13 @@ import (
 	"cmd/compile/internal/types"
 )
 
+// Every package that emits an instantiated body must check it locally.
+// Never infer a transfer from a shape signature or its dictionary alone.
+func sliceInstance(fn *ir.Func) bool {
+	return shapeFunction(fn.Type()) && fn.Dupok() && !fn.Wrapper() && fn.OClosure == nil &&
+		fn.Sym().Linkname == "" && len(fn.Body) != 0 && fn.Pragma&^(ir.Noinline|ir.Nosplit) == 0
+}
+
 // Unlike a view, a fresh slice has no source parameter. Unlike a
 // clone, it promises no relationship between input and output lengths.
 func ownedSliceSignature(fn *ir.Func) bool {
@@ -23,7 +30,7 @@ func ownedSliceSignature(fn *ir.Func) bool {
 // strings before checking.
 func validOwnedSliceSignature(fn *ir.Func, withError, lowered bool) bool {
 	sig := fn.Type()
-	if fn.Wrapper() || fn.OClosure != nil || fn.Sym().Linkname != "" || sig.HasShape() || sig.IsVariadic() || sig.Recv() != nil ||
+	if fn.Wrapper() || fn.OClosure != nil || fn.Sym().Linkname != "" || sig.HasShape() && !sliceInstance(fn) || sig.IsVariadic() || sig.Recv() != nil ||
 		sig.NumResults() == 0 {
 		return false
 	}
@@ -52,7 +59,7 @@ func validOwnedSliceSignature(fn *ir.Func, withError, lowered bool) bool {
 	if !found {
 		return false
 	}
-	for _, f := range sig.Params() {
+	for _, f := range sig.Params()[firstDataParam(fn):] {
 		if !copyValue(f.Type) && !view(f.Type) && !pointer(f.Type) && !borrowedRecord(f.Type) {
 			return false
 		}
@@ -151,7 +158,7 @@ func recordSliceResults(pkg *ir.Package, checked []*ir.Func, handlers recoverySi
 	ir.VisitFuncsBottomUp(checked, func(group []*ir.Func, recursive bool) {
 		for _, fn := range group {
 			fact := pkg.OwnershipSummaries[fn]
-			if fact.Result != 0 || requiresContract(fact) || !concreteBody(fn) || !ownedSliceSignature(fn) {
+			if fact.Result != 0 || requiresContract(fact) || !concreteBody(fn) && !sliceInstance(fn) || !ownedSliceSignature(fn) {
 				continue
 			}
 			if !recursive {
