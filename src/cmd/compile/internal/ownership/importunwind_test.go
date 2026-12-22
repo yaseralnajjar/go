@@ -266,3 +266,110 @@ func TestUnprotectedImportedFault(t *testing.T) {
 		{"arithmetic", "v:=leaf.Div(1);_=v"},
 	})
 }
+
+// Reaching a fault depends on both the incoming value and the path
+// through the callee. Use the same arithmetic on success and failure
+// and exercise both outcomes through a second package.
+func TestImportedFaultPaths(t *testing.T) {
+	const source = `package leaf
+import "io"
+func Read(i int) (int,error) {
+	if i<0 {
+		q:=i+1
+		return 48/q,io.EOF
+	}
+	return i,nil
+}
+func Rem(i int8) int8 {
+	k:=i+1
+	if i>=0 && k<0 {
+		d:=k-(-128)
+		i%=d
+	}
+	return i
+}
+func Shift(i int) int {
+	if i>=0||i< -2 {return 3}
+	return 7>>(1+i)
+}
+func Byte(i int) byte{
+	if i<=0||i>3{return 0}
+	n:=2-i
+	return "ab"[n]
+}
+func Distance(i uint64) uint64{
+	if i!=0&&i-1>i{return 0}
+	if i>1{return 42/(^i)}
+	return i
+}
+func Slot(i int) int {
+	if i<1{return i}
+	j,k:=2-i,12
+	return k/j
+}
+`
+	dir := setup(t)
+	write(t, dir, "leaf/read.go", source)
+	write(t, dir, "mid/forward.go", `package mid
+import "example.org/check/leaf"
+func Forward(i int)(int,error){return leaf.Read(i)}`)
+	write(t, dir, "main.go", `package main
+import("example.org/check/leaf";"example.org/check/mid";"io")
+func run(i int) (r int){
+	defer func(){if recover()!=nil{r=42}}()
+	if i==0{n,e:=mid.Forward(-1);if e==io.EOF{return n}}
+	if i==1{return int(leaf.Rem(127))}
+	if i==2{return leaf.Shift(-2)}
+	if i==3{return int(leaf.Byte(3))}
+	if i==4{return int(leaf.Distance(^uint64(0)))}
+	if i==5{return leaf.Slot(2)}
+	n,e:=mid.Forward(-3)
+	if e!=io.EOF||n!= -24{return -1}
+	if leaf.Rem(1)!=1||leaf.Shift(-1)!=7||leaf.Byte(1)!='b'||leaf.Distance(0)!=0||leaf.Slot(1)!=12{return -1}
+	return 23
+}
+func main(){
+	for range 64{
+		for i:=range 6{if run(i)!=42{return}}
+		if run(6)!=23{return}
+	}
+	println("ok")
+}`)
+	checkProfiles(t, dir, "ok\n")
+	rejectImportedCalls(t, source, []invalidImportCall{
+		{"unprotected", "n,e:=leaf.Read(2);println(n,e==nil)"},
+		{"discard", "leaf.Shift(1)"},
+		{"late handler", "leaf.Slot(0);defer func(){recover()}()"},
+	})
+}
+
+// Excluding the exceptional input should keep the original calling
+// convention. A caller without a handler must still be able to link.
+func TestImportedExcludedFault(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/check.go", `package leaf
+func Div(n int)int{
+	d:=n+1
+	if d==0{return 0}
+	return 6/d
+}
+func Mod(n int)int{
+	if n==0||n>10 {return 0}
+	return 9%n
+}
+func Shift(i int)int{
+	if i<0{return 0}
+	return 4>>i
+}
+func Reflected(n int)int{
+	d:=5-n
+	if d!=0{return 8/d}
+	return 0
+}`)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func main(){
+	if leaf.Div(-1)==0&&leaf.Div(2)==2&&leaf.Mod(2)==1&&leaf.Shift(1)==2&&leaf.Reflected(3)==4{println("ok")}
+}`)
+	checkProfiles(t, dir, "ok\n")
+}

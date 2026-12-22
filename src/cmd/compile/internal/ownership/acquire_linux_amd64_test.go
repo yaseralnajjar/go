@@ -203,3 +203,35 @@ func main(){if run(3)==16&&run(1)==-1{println("ok")}}`, size))
 		})
 	}
 }
+
+// The derived divisor fails after the callee acquires its page. A
+// forwarding frame must propagate that failure without committing the
+// tuple, and the caller must retain the page borrowed by its handler.
+func TestImportedFaultCleanup(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/page.go", relayLibrary)
+	write(t, dir, "leaf/read.go", `package leaf
+import "io"
+func Read(i int)(int,error){
+	p:=New(i)
+	if i<0{
+		d:=i+1
+		n:=6/d
+		return n+p[0],io.EOF
+	}
+	return p[0],nil
+}`)
+	write(t, dir, "mid/next.go", `package mid
+import "example.org/check/leaf"
+func Next(i int)(int,error){return leaf.Read(i)}`)
+	write(t, dir, "main.go", `package main
+import("example.org/check/leaf";"example.org/check/mid")
+func main(){
+	p:=leaf.New(7)
+	defer func(){if recover()!=nil&&p[0]==7{println("pass")}}()
+	n,e:=mid.Next(-1)
+	println("bad",n,e==nil)
+}`)
+	compareOutputs(t, dir, "pass\n")
+	checkUnwindTrace(t, dir, "1 2 -2 write -1")
+}

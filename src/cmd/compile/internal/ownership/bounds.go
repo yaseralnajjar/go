@@ -330,9 +330,15 @@ func logicalFaults(stmt ir.Node) (*ir.LogicalExpr, []termGuard) {
 
 // An imported caller can supply any integer or slice length. Look for
 // checks on unmodified inputs before the first branch or defer. Beyond
-// that point, control flow may already exclude the fault. Leave such
-// operations to the ordinary SSA proofs and final linker check.
+// that point, require a path through the actual branch predicates.
 func entryFault(fn *ir.Func) ir.Node {
+	if site := prefixFault(fn); site != nil {
+		return site
+	}
+	return conditionalFault(fn)
+}
+
+func prefixFault(fn *ir.Func) ir.Node {
 	input := func(x ir.Node) bool {
 		p, ok := x.(*ir.Name)
 		return ok && p.Class == ir.PPARAM && p.Curfn == fn && !ir.Reassigned(p)
@@ -533,6 +539,11 @@ func (c *checker) nonnegativeShift(count ir.Node) bool {
 		if x, ok := sub.X.(*ir.Name); ok && c.rangeBounds[x] != nil && c.nonzeroDivisor(x) {
 			return true
 		}
+	}
+	// A comparison on a continuing branch can establish the sign
+	// without proving an upper bound on the shift count.
+	if low, high := c.integerBounds(count); low >= 0 && low <= high {
+		return true
 	}
 	// Derived counts such as 8*i need a bound on the result in its
 	// own type. A nonnegative input alone does not rule out overflow.

@@ -2750,7 +2750,21 @@ For `p, result = cell(*p+1), adjust(i)`, the [replacement plan](replace.go) stag
 
 In functions that hold slices from checked factories, a [guard](bounds.go) can send a failing operation directly to cleanup. The [frame verifier](fixedaudit.go) checks the releases on this branch independently of the normal exit. A deferred call can borrow a scalar stack slot, including a named result. A pointer to a slice element still requires a separate lifetime proof. The audit needs a complete statement for each guard. The [operand planner](operandorder.go) can expose a check on a short-circuit path by putting it inside a branch.
 
-The [fault checks](bounds.go) also handle selected array, slice and string bounds failures, division or remainder by zero and negative shift counts. A guard requires stable operands and can include pure integer arithmetic. For a [guarded indexed store](#checking-indexed-writes), the compiler first separates calls from the checks that depend on their results. An implicit fault can cross private call boundaries if every caller provides a proven path to an active handler. An exported function can also propagate selected faults on unchanged input parameters before its first branch or defer. An explicit zero test can establish that a divisor is nonzero, even when negative. Reassignment, passing the variable by address and narrowing conversions prevent that inference. If a guard cannot be emitted, the build still fails when a reachable panic operation remains after optimization. [Failure and success cases](implicit_test.go) · [Rollback and release traces](implicit_linux_amd64_test.go) · [Old-value liveness](guardinit_test.go)
+The [fault checks](bounds.go) also handle selected array, slice and string bounds failures, division or remainder by zero and negative shift counts. A guard requires stable operands and can include pure integer arithmetic. For a [guarded indexed store](#checking-indexed-writes), the compiler first separates calls from the checks that depend on their results. An implicit fault can cross private call boundaries if every caller provides a proven path to an active handler. An exported function can also propagate selected faults on unchanged input parameters. An explicit zero test can establish that a divisor is nonzero, even when negative. Reassignment, passing the variable by address and narrowing conversions prevent that inference. If a guard cannot be emitted, the build still fails when a reachable panic operation remains after optimization. [Failure and success cases](implicit_test.go) · [Rollback and release traces](implicit_linux_amd64_test.go) · [Old-value liveness](guardinit_test.go)
+
+For example, the [input analysis](faultpath.go) finds that passing `-1` to `Read` reaches a division by zero. The caller checks a separate failure bit before committing either result. The callee releases its own allocations on the failure path. The caller's live values remain available to its recovery handler. [Cross-package examples](importunwind_test.go) · [Release order](acquire_linux_amd64_test.go)
+
+```go
+func Read(i int) (int, error) {
+	if i < 0 {
+		d := i + 1
+		return 48 / d, io.EOF
+	}
+	return i, nil
+}
+```
+
+The analysis inverts addition or subtraction of a constant, negation and complement at the original integer width. It follows single definitions and checks the resulting input against short-circuit control flow. An unknown branch, a repeated program point, a write to the input or an intervening defer stops this search. Finding a failing input requests propagation. Failure to find one cannot establish safety. A separate range proof can establish that a signed shift count is nonnegative without restricting it to the width of the shifted value.
 
 A [deferred literal](recovery.go) may start with a direct comparison to nil or name the result of `recover` in a short declaration. The comparison must be its only use. The handler can use either comparison order, a normal branch and statements following the guard.
 
