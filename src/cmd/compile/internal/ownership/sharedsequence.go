@@ -142,7 +142,7 @@ func sequenceInput(fn *ir.Func, stmt ir.Node) bool {
 func (p *sequencePlan) writer(fn *ir.Func, site *ir.GoDeferStmt, trips int64) bool {
 	w := ir.OwnershipWriter{Func: fn, Launch: site, Trips: trips}
 	w.PerCall = p.publications(&w, fn.Body, 0)
-	if w.PerCall <= 0 || trips > (maxAggregateSize/p.elem.Size()-p.size)/w.PerCall {
+	if w.PerCall <= 0 || trips > (ir.MaxStackVarSize/p.elem.Size()-p.size)/w.PerCall {
 		return false
 	}
 	p.size += trips * w.PerCall

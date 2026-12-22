@@ -30,6 +30,15 @@ func main(){
 
 func TestSequenceWriters(t *testing.T) {
 	for _, tc := range []struct{ name, body, want string }{
+		{"worker tree", `
+ var data []int
+ for range 3{
+  wg.Go(func(){for range 6{
+   wg.Go(func(){mu.Lock();data=append(data,1);mu.Unlock()})
+  }})
+ }
+ wg.Wait()
+ println(len(data))`, "18\n"},
 		{"branch order", `
  var log []int
  var head *node
@@ -319,7 +328,7 @@ func TestSequenceReject(t *testing.T) {
 		{"branch read", start + "wg.Go(func(){mu.Lock();if len(data)==0{" + push + "}else{" + push + "};mu.Unlock()});" + done + read},
 		{"branch escape", start + "for i:=range 2{wg.Go(func(){mu.Lock();if i==0{mu.Unlock();return}else{" + push + "};mu.Unlock()})};" + done + read},
 		{"branch fault", start + "for i:=range 2{wg.Go(func(){mu.Lock();if 8/i==0{" + push + "}else{" + push + "};mu.Unlock()})};" + done + read},
-		{"tree over capacity", start + "for range 3{wg.Go(func(){for range 6{" + launch + "}})};" + done + read},
+		{"tree over capacity", start + "for range 1025{wg.Go(func(){for range 1024{" + launch + "}})};" + done + read},
 		{"tree alias", start + "wg.Go(func(){" + launch + "wg.Go(func(){mu.Lock();println(len(data));mu.Unlock()})});" + done + read},
 		{"tree before wait", start + "wg.Go(func(){" + launch + "});" + read + ";" + done},
 		{"tree mixed lock", start + "var m sync.Mutex;wg.Go(func(){" + launch + "wg.Go(func(){m.Lock();" + push + "m.Unlock()})});" + done + read},

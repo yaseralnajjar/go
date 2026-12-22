@@ -336,6 +336,7 @@ WORKLOADS = (
     ("versions", 12 << 12),
     ("publication", 12 << 12),
     ("guardindex", 12 << 12),
+    ("shards", 4 * 8 * 1024),
     ("sequence", 16),
     ("guardtuple", 1 << 18),
     ("retarget", 1 << 19),

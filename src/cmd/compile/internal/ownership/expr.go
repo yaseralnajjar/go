@@ -318,17 +318,20 @@ func packageValue(x *ir.Name) bool {
 	return packageStorage(x) && (scalar(x.Type()) || packageAggregate(x))
 }
 
-// An array captured by joined workers is mutable, unlike a private
-// package table. Only the capture pass can establish this identity.
-func sharedArray(x *ir.Name) bool {
+// Joined worker storage is mutable, unlike a private package table.
+// Only a compiler-generated publication can establish this identity.
+func sharedStorage(x *ir.Name) bool {
 	pkg := typecheck.Target
-	return pkg != nil && pkg.PackageOwnership != nil && pkg.OwnershipSharedArrays.Has(x)
+	return pkg != nil && pkg.PackageOwnership != nil && pkg.OwnershipSharedStorage.Has(x)
 }
 
 // Exported arrays and records need a link-time check for importer writes.
 func packageAggregate(x *ir.Name) bool {
 	t := x.Type()
-	return (t.IsStruct() || t.IsArray() && (types.IsExported(x.Sym().Name) || sharedArray(x))) && packageField(t)
+	if sharedStorage(x) {
+		return sharedField(t)
+	}
+	return (t.IsStruct() || t.IsArray() && types.IsExported(x.Sym().Name)) && packageField(t)
 }
 
 // Require scalar leaves throughout, excluding nested synchronization
@@ -337,17 +340,27 @@ func packageField(t *types.Type) bool {
 	if scalar(t) {
 		return true
 	}
-	if !smallAggregate(t) {
+	return smallAggregate(t) && sharedField(t)
+}
+
+// A joined value is copied between the entry frame and one guarded
+// cell. It never traverses a call ABI. Limit its size like an explicit
+// local and leave aggregate frame accounting to escape and the linker.
+func sharedField(t *types.Type) bool {
+	if scalar(t) {
+		return true
+	}
+	if !t.IsArray() && !t.IsStruct() || t.HasPointers() || t.Size() <= 0 || t.Size() > ir.MaxStackVarSize {
 		return false
 	}
 	if t.IsArray() {
-		return packageField(t.Elem())
+		return sharedField(t.Elem())
 	}
 	if mutexType(t) || waitGroupType(t) || atomicType(t) {
 		return false
 	}
 	for _, f := range t.Fields() {
-		if !packageField(f.Type) {
+		if !sharedField(f.Type) {
 			return false
 		}
 	}

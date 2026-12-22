@@ -14,8 +14,10 @@ type PackageOwnership struct {
 
 	// OwnershipGuards associates each synchronized package value with its unique mutex.
 	OwnershipGuards map[*Name]*Name
-	// OwnershipSharedArrays distinguishes mutable worker storage from static lookup tables.
-	OwnershipSharedArrays NameSet
+	// OwnershipCellLimits bounds immutable array selectors and their worker inputs.
+	OwnershipCellLimits map[*Name]int64
+	// OwnershipSharedStorage distinguishes mutable worker storage from static lookup tables.
+	OwnershipSharedStorage NameSet
 	// OwnershipSequences records the complete write budget for each joined sequence.
 	OwnershipSequences []*OwnershipSequence
 	// OwnershipShares records transfers between entry locals and guarded worker cells.

@@ -256,7 +256,7 @@ func newPublication(pkg *ir.Package, x *ir.Name, first *ir.CallExpr, index int) 
 	guard.SetAddrtaken(true)
 	pkg.Externs = append(pkg.Externs, value, guard)
 	if t.IsArray() {
-		pkg.OwnershipSharedArrays.Add(value)
+		pkg.OwnershipSharedStorage.Add(value)
 	}
 	helper := func(op string) *ir.Func {
 		var params, results []*types.Field

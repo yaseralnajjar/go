@@ -112,7 +112,8 @@ type mutexAudit struct {
 	reason  string
 	uses    map[*ir.Name]int
 	stores  map[*ir.IndexExpr]*ir.OwnershipSequence
-	inputs  ir.NameSet // immutable captures before worker lifting
+	limits  map[*ir.Name]int64 // immutable subscript snapshots
+	inputs  ir.NameSet         // immutable captures before worker lifting
 	guards  map[*ir.Name]*ir.Name
 	calls   map[*ir.CallExpr]bool
 	order   []lockEdge
@@ -148,6 +149,7 @@ func (a *mutexAudit) fail(n ir.Node, reason string) {
 func (tasks *taskChecks) auditMutexes(pkg *ir.Package) {
 	a := newMutexAudit(pkg.OwnershipGuards)
 	a.ranks = pkg.OwnershipLockRanks
+	a.limits = pkg.OwnershipCellLimits
 	if !a.fixed {
 		for _, main := range pkg.Funcs {
 			if frameMain(main) {
@@ -182,6 +184,9 @@ func verifyMutexes(fn *ir.Func, guards map[*ir.Name]*ir.Name, ranks map[*ir.Name
 	a := newMutexAudit(guards)
 	a.fixed = true
 	a.ranks = ranks
+	if typecheck.Target != nil {
+		a.limits = typecheck.Target.OwnershipCellLimits
+	}
 	a.inspect(fn)
 	return a.valid()
 }
@@ -395,7 +400,7 @@ func (a *mutexAudit) place(lock *ir.Name, n ir.Node, write bool) *ir.Name {
 		return nil
 	}
 	x, ok := ir.OuterValue(n).(*ir.Name)
-	if !ok || x.Type() == nil || !packageField(x.Type()) {
+	if !ok || x.Type() == nil || !sharedField(x.Type()) {
 		return nil
 	}
 	if at, ok := n.(*ir.IndexExpr); ok {
@@ -412,7 +417,20 @@ func (a *mutexAudit) place(lock *ir.Name, n ir.Node, write bool) *ir.Name {
 	}
 	// Protect the entire root. Every subscript must also be a
 	// nonblocking, fault-free computation under this same lock.
-	path := projectionPath{local: x, checkIndex: func(i ir.Node) bool { return a.expr(lock, i) }}
+	path := projectionPath{local: x, checkIndex: func(at *ir.IndexExpr) bool {
+		n := at.X.Type().NumElem()
+		if !indexFits(at.Index, n) {
+			i, ok := at.Index.(*ir.Name)
+			if !ok || !at.Bounded() {
+				return false
+			}
+			source := i.Canonical()
+			if limit := a.limits[source]; limit <= 0 || limit > n || ir.Reassigned(source) {
+				return false
+			}
+		}
+		return a.expr(lock, at.Index)
+	}}
 	if path.resolve(n).root != x.Canonical() {
 		return nil
 	}

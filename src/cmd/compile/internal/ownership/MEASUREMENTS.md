@@ -4,6 +4,24 @@
 
 Measurements refer to the revision identified by each linked result file. Older tables use different workloads and sampling methods. Compare toolchains within a run.
 
+## Shared counter groups
+
+The [shards workload](testdata/bench/shards/main.go) selects a group from a 32 KiB record and updates it under a mutex. Each of four phases publishes the record, launches eight workers, joins them and checks the counts. The workers perform a total of 32,768 locked updates. The compiler copies the entire record at both boundaries of each phase. This benchmark includes that cost.
+
+On Linux/amd64 with Go 1.27.5 and an AMD EPYC 9V74, the [driver](testdata/bench/measure.py) ran 21 timing samples and separate memory samples per mode. Set STOCK to an unmodified Go installation and GOROOT to the fork.
+
+```sh
+GOMAXPROCS=2 CGO_ENABLED=0 taskset -c 0,1 python3 testdata/bench/measure.py "$GOROOT/bin/go" --stock-go "$STOCK/bin/go" --workload shards --sampler-cpu 3 --samples 21
+```
+
+| Mode | Compile ms | Compiler peak KiB | Link ms | Process ms | Process p95 ms | CPU ms | Updates/s | Process peak KiB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Stock | 10.75 | 19,920 | 61.19 | 17.14 | 26.78 | 23.31 | 1,911,909 | 1,840 |
+| Ordinary | 10.09 | 20,784 | 62.26 | 17.56 | 24.14 | 23.68 | 1,866,447 | 1,844 |
+| Ownership | 9.90 | 23,372 | 28.57 | 11.87 | 23.77 | 21.63 | 2,760,718 | 200 |
+
+Stock and ordinary executable hashes matched. The 95% intervals for median process time overlapped across stock (13.31–21.29 ms), ordinary (13.17–21.91 ms) and ownership (11.32–19.80 ms). The timing differences remain uncertain. Peak compiler RSS increased in both fork modes. The median anonymous portion at peak was 3,744 KiB for stock, 3,760 KiB for ordinary and 3,788 KiB for ownership. Other resident pages accounted for most of the difference. RSS sampling can miss peaks. These results do not establish a general performance improvement.
+
 ## Work sized after a receive
 
 The [inputwork benchmark](testdata/bench/inputwork/main.go) passes four owned jobs through a channel. Each worker reads its iteration count from the job and calls a helper. The final reduction checks all 64 million additions and the original seeds. On Linux/amd64 with Go 1.27.5 and ownership format 183, the [driver](testdata/bench/measure.py) ran 21 timing and 21 memory samples per mode on an AMD EPYC 9V74. Use CPUs 0 and 1 for the programs and CPU 3 for the memory sampler.

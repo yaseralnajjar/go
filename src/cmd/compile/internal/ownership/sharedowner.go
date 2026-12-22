@@ -24,15 +24,17 @@ type cellOwner struct {
 
 type cellBinding struct {
 	owner *cellOwner
-	path  ir.Node // fixed projection through an earlier binding, nil for the whole object
+	path  ir.Node // projection through an earlier binding, nil for the whole object
 }
 
 type cellBindings map[*ir.Name]cellBinding
 
 // Only unconditional declarations can introduce aliases. Resolve them
 // in execution order. A pointer copy keeps its original path. Taking
-// the address of a field or element extends that path by a fixed suffix.
+// the address of a field or element extends that path by a checked suffix.
 func (bindings cellBindings) collect(fn *ir.Func, indirect ir.NameSet) {
+	var indices cellIndices
+	checkIndex := func(at *ir.IndexExpr) bool { return indices.check(fn, at) }
 	for _, stmt := range fn.Body {
 		as, ok := stmt.(*ir.AssignStmt)
 		if !ok || !as.Def || as.Y == nil {
@@ -40,10 +42,10 @@ func (bindings cellBindings) collect(fn *ir.Func, indirect ir.NameSet) {
 		}
 		x := recordLocal(fn, as)
 		if x == nil || x.Defn != as || !recordDecl(as, x) || !pointer(x.Type()) ||
-			as.Y.Type() != x.Type() || x.Type().HasShape() || !packageField(x.Type().Elem()) {
+			as.Y.Type() != x.Type() || x.Type().HasShape() || !sharedField(x.Type().Elem()) {
 			continue
 		}
-		b := bindings.source(as.Y)
+		b := bindings.source(as.Y, checkIndex)
 		// Only the unique entry frame may introduce new local roots.
 		// For package storage, the initializer pass supplied every root.
 		if b.owner == nil && indirect != nil {
@@ -56,7 +58,7 @@ func (bindings cellBindings) collect(fn *ir.Func, indirect ir.NameSet) {
 	}
 }
 
-func (bindings cellBindings) source(rhs ir.Node) cellBinding {
+func (bindings cellBindings) source(rhs ir.Node, checkIndex func(*ir.IndexExpr) bool) cellBinding {
 	if len(rhs.Init()) != 0 {
 		return cellBinding{}
 	}
@@ -74,12 +76,12 @@ func (bindings cellBindings) source(rhs ir.Node) cellBinding {
 		if b.owner == nil {
 			break
 		}
-		part := stackRegion(v.X, nil)
-		if part.Root != base || part.Index != nil {
+		path := projectionPath{checkIndex: checkIndex}
+		if !sharedField(v.X.Type()) || path.resolve(v.X).root != base {
 			break
 		}
 		if v.X.Op() != ir.ODEREF {
-			b.path = v.X
+			b.path = ir.DeepCopy(v.Pos(), v.X)
 		}
 		return b
 	}
@@ -178,6 +180,7 @@ func normalizeSharedOwners(pkg *ir.Package, main *ir.Func, workers workerRoots, 
 		as.Init()[0].(*ir.Decl).X = b.storage
 		written[b.storage] = true
 	}
+	bindings.saveIndices(pkg, main)
 	for _, fn := range pkg.Funcs {
 		if fn == main || workers[fn].root != nil {
 			bindings.rewrite(fn)
@@ -198,6 +201,9 @@ func (bindings cellBindings) rewrite(fn *ir.Func) {
 	captures := make(map[*cellOwner]*ir.Name)
 	var edit func(ir.Node) ir.Node
 	edit = func(n ir.Node) ir.Node {
+		if i, ok := n.(*ir.Name); ok && i.Curfn != fn && !i.IsClosureVar() && i.Class == ir.PAUTO && typecheck.Target.OwnershipCellLimits[i] != 0 {
+			return captureIndex(fn, i)
+		}
 		// All root declarations now initialize their backing storage.
 		// Only the proved, side-effect-free alias declarations remain.
 		if as, ok := n.(*ir.AssignStmt); ok {

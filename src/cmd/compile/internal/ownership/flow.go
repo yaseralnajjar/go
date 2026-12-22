@@ -417,9 +417,10 @@ type projectionPath struct {
 	local    *ir.Name
 	step     *arrayStep
 	fromCall func(*ir.CallExpr) loan
-	// checkIndex accounts for the effects of evaluating a variable
-	// subscript. The path must independently prove its numeric bounds.
-	checkIndex func(ir.Node) bool
+	// For a whole-root access the caller can prove a dynamic
+	// selector safe, including its effects and its numeric bounds.
+	// Such a selection retains the entire array footprint.
+	checkIndex func(*ir.IndexExpr) bool
 }
 
 func (path projectionPath) deref(base ir.Node) loan {
@@ -474,12 +475,11 @@ func (path projectionPath) resolve(n ir.Node) loan {
 			break
 		}
 		if x.Index.Op() != ir.OLITERAL {
-			var facts indexIntervals
-			if path.checkIndex == nil || !x.X.Type().IsArray() || !facts.fits(x.Index, x.X.Type().NumElem()) || !path.checkIndex(x.Index) {
+			if path.checkIndex == nil || !x.X.Type().IsArray() || x.X.Type().NumElem() == 0 {
 				break
 			}
-			if l := path.resolve(x.X); l.root != nil {
-				return facts.access(l, x)
+			if l := path.resolve(x.X); l.root != nil && path.checkIndex(x) {
+				return l.indexedRange(0, uint64(x.X.Type().NumElem()-1), x.Type().Size())
 			}
 			break
 		}

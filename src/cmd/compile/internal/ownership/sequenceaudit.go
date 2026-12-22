@@ -102,7 +102,7 @@ func (a *mutexAudit) checkSequenceWrites(fn *ir.Func) {
 		return
 	}
 	for _, seq := range pkg.OwnershipSequences {
-		if seq.Cell == nil || !sharedArray(seq.Cell) || seq.Cell.Type() != seq.Local.Type() ||
+		if seq.Cell == nil || !sharedStorage(seq.Cell) || seq.Cell.Type() != seq.Local.Type() ||
 			seq.Count.Defn != nil || seq.Count.Type() != types.Types[types.TINT] || !guardableValue(seq.Count) {
 			a.fail(seq.Count, "invalid shared sequence storage")
 			return

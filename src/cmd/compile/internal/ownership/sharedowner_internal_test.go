@@ -59,7 +59,7 @@ func FuzzCellBindings(f *testing.F) {
 			at.SetType(v.Type().Elem())
 			at.SetTypecheck(1)
 			addr := ir.NewAddrExpr(pos, at)
-			b := bindings.source(addr)
+			b := bindings.source(addr, nil)
 			valid := !dynamic && index >= 0 && int64(index) < v.Type().NumElem()
 			if !valid {
 				if b.owner != nil {
@@ -75,7 +75,7 @@ func FuzzCellBindings(f *testing.F) {
 			names = append(names, q)
 			if mode&4 != 0 {
 				r := local("r", q.Type())
-				bindings[r] = bindings.source(q)
+				bindings[r] = bindings.source(q, nil)
 				names = append(names, r)
 			}
 		}
@@ -104,6 +104,55 @@ func FuzzCellBindings(f *testing.F) {
 		}
 		if x != slot {
 			t.Fatal("wrong backing storage")
+		}
+	})
+}
+
+// A bound must hold for both possible selections, independently of
+// a stale bounded bit, and of any writes after the address was taken.
+func FuzzCellSelection(f *testing.F) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	pkg := types.NewPkg("ownership.selectors", "selectors")
+	word := types.Types[types.TINT]
+	array := types.NewArray(word, 3)
+	types.CalcSize(array)
+	sig := types.NewSignature(nil, nil, nil)
+	for a := int8(-1); a <= 3; a++ {
+		for b := int8(-1); b <= 3; b++ {
+			f.Add(a, b, int8(-1), true)
+		}
+	}
+	f.Fuzz(func(t *testing.T, left, right, later int8, marked bool) {
+		fn := ir.NewFunc(pos, pos, pkg.Lookup("take"), sig)
+		local := func(name string, typ *types.Type) *ir.Name {
+			x := ir.NewNameAt(pos, pkg.Lookup(name), typ)
+			x.Curfn, x.Class = fn, ir.PAUTO
+			return x
+		}
+		i := local("i", word)
+		branch := local("branch", types.Types[types.TBOOL])
+		p := local("p", types.NewPtr(array))
+		q := local("q", types.NewPtr(word))
+		x := ir.NewStarExpr(pos, p)
+		x.SetType(array)
+		x.SetTypecheck(1)
+		at := ir.NewIndexExpr(pos, x, i)
+		at.SetType(word)
+		at.SetTypecheck(1)
+		at.SetBounded(marked)
+		addr := ir.NewAddrExpr(pos, at)
+		def := ir.NewAssignStmt(pos, q, addr)
+		def.Def, q.Defn = true, def
+		set := func(n int8) ir.Node { return ir.NewAssignStmt(pos, i, indexInt(int64(n))) }
+		fn.Body = ir.Nodes{ir.NewIfStmt(pos, branch, ir.Nodes{set(left)}, ir.Nodes{set(right)}), def, set(later)}
+		root := &cellOwner{root: p}
+		names := cellBindings{p: {owner: root}}
+		var indices cellIndices
+		b := names.source(addr, func(at *ir.IndexExpr) bool { return indices.check(fn, at) })
+		want := left >= 0 && left < 3 && right >= 0 && right < 3
+		if (b.owner == root) != want || at.Bounded() != marked {
+			t.Fatalf("branches %d and %d, later %d, marked %t: got owner %t, want %t", left, right, later, marked, b.owner == root, want)
 		}
 	})
 }

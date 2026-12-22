@@ -173,7 +173,7 @@ func (tasks *taskChecks) shareWorkers(pkg *ir.Package, main *ir.Func) []*sharedC
 			if as.Y != nil {
 				continue
 			}
-		} else if !written[x] || x.Addrtaken() || !packageField(x.Type()) {
+		} else if !written[x] || x.Addrtaken() || !sharedField(x.Type()) {
 			continue
 		}
 		c := &sharedCapture{local: x, sites: sites[x]}
@@ -187,8 +187,10 @@ func (tasks *taskChecks) shareWorkers(pkg *ir.Package, main *ir.Func) []*sharedC
 			// The BSS cell is already zero and main runs exactly once.
 			main.Body[i] = typecheck.Stmt(ir.NewBlockStmt(as.Pos(), nil))
 		} else {
+			if !scalar(x.Type()) {
+				pkg.OwnershipSharedStorage.Add(cell)
+			}
 			if x.Type().IsArray() {
-				pkg.OwnershipSharedArrays.Add(cell)
 				for _, seq := range pkg.OwnershipSequences {
 					if seq.Local == x {
 						seq.Cell = cell
@@ -537,6 +539,23 @@ func shareOrder(fn *ir.Func, s *ir.OwnershipShare, body ir.Nodes, first, last in
 		}
 	}
 	return true
+}
+
+// The publication protocol needs two whole-object copies even when
+// the value is too large to pass as an argument. Only the original
+// transfer statements receive this treatment. The fixed audit also
+// verifies the source, destination, mutex, and order of each pair.
+func sharedTransfer(as *ir.AssignStmt) bool {
+	t := as.Y.Type()
+	if t == nil || !t.IsArray() && !t.IsStruct() || t.Size() <= maxAggregateSize {
+		return false
+	}
+	for _, s := range typecheck.Target.OwnershipShares {
+		if as == s.Publish && as.X == s.Cell && as.Y == s.Local || as == s.Acquire && as.X == s.Local && as.Y == s.Cell {
+			return true
+		}
+	}
+	return false
 }
 
 // Account for exactly two plain accesses in main. A changed operand,

@@ -141,6 +141,11 @@ func liftWorker(call *ir.CallExpr, fn *ir.Func, loop, outer *ir.RangeStmt, write
 			params[v] = values.add(fn, index, x)
 		case ValueCapture(x.Type()):
 			params[v] = values.add(fn, index, x)
+			// The snapshot is immutable at every link of a worker tree.
+			// Carry its bound to the actual parameter audited after lifting.
+			if limits := typecheck.Target.OwnershipCellLimits; limits[x.Canonical()] != 0 {
+				limits[params[v]] = limits[x.Canonical()]
+			}
 		default:
 			return false
 		}

@@ -16,6 +16,7 @@ func main(){add(2);if *count==42{println("ok")}}`},
 		{"field borrow", `type R struct{X int};var p=&R{42};func main(){q:=&p.X;if *q==42{println("ok")}}`},
 		{"nested field", `type V struct{X int};type R struct{v V};var p=new(R)
 func main(){q:=&p.v.X;*q+=42;if p.v.X==42{println("ok")}}`},
+		{"variable index", `var p=new([2]int{1,2});func main(){i:=1;q:=&p[i];if *q==2{println("ok")}}`},
 		{"table element", `var p=new([2]int{1,2});func main(){q:=&p[0];if *q==1{println("ok")}}`},
 		{"literal", `var count=new(41)
 var after=*count+1
@@ -72,7 +73,7 @@ func TestStaticCellReject(t *testing.T) {
 		{"table write", `var p=&[2]int{1,2};func main(){p[1]=4;println(p[1])}`},
 		{"table slice", `var p=&[2]int{1,2};func main(){q:=p[:];println(q[1])}`},
 		{"table update", `var p=new([2]int{1,2});func main(){q:=&p[0];*q=1;println(*q)}`},
-		{"variable index", `var p=new([2]int{1,2});func main(){i:=1;q:=&p[i];println(*q)}`},
+		{"unproved index", `var p=new([2]int{1,2});func get(i int)int{q:=&p[i];return *q};func main(){println(get(2))}`},
 		{"alias replacement", `var p=new(42);func main(){q:=p;q=new(1);println(*q)}`},
 		{"pointer argument", `var p=new(42);func use(q *int){println(*q)};func main(){q:=p;use(q)}`},
 		{"field return", `type R struct{x int};var p=new(R)

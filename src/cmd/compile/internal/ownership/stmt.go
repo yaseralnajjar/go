@@ -867,7 +867,11 @@ func (c *checker) lowerStmt(n ir.Node, allowOwner bool) ir.Node {
 				return n
 			}
 			if n.Y != nil {
-				c.copyOperand(n.Y)
+				if sharedTransfer(n) {
+					c.place(n.Y)
+				} else {
+					c.copyOperand(n.Y)
+				}
 			}
 		}
 	case *ir.AssignListStmt:
