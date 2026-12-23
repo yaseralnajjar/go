@@ -1416,6 +1416,10 @@ wg.Wait()
 println(*service.Reader.Total)
 ```
 
+Private and joined records use the same graph when multiple paths can reach one node. For example, after `a := &Node{count: new(int)}`, `b := &Node{next: a, count: new(int)}` and `a.next = b`, both `b.next.count` and `a.count` identify one allocation. The graph records bindings between nodes. Each allocation has its own cleanup obligation, independent of the number of paths reaching it. A traversal follows the finite path written in the program. Cleanup never walks the cycle.
+
+The private analysis recognizes named links in literals and direct stores whose source is used again. It checks the connected declarations in the function body, including parallel declarations. It requires local roots and leaves captured records to the worker analysis. General dynamic traversal, cross-scope graphs and arbitrary simultaneous moves remain open.
+
 The [compiler](sharedrecord.go) finds the records connected to worker captures, then follows initializations and replacements in source order. It evaluates each replacement with the old bindings before installing the new ones. A pointer copy shares the original field table. Copying a struct or array preserves the current field values. An update to an inline child copies just the path to the change.
 
 [Parallel stores](sharedstore.go) follow Go's assignment order. The [address calculation](recordassign.go) used by both exclusive and shared records separates the nearest pointer dereference from inline fields and array indices. In `p, p.Next = q, r` the second destination belongs to the original pointee of `p`. In `v, v.Next = x, r` with a struct variable `v`, the second store modifies the new copy of `x`. The compiler stages all sources with the old bindings before applying stores from left to right. It checks the outstanding loans at every destination, even when two syntactically different destinations identify the same object.
@@ -1470,7 +1474,22 @@ func (n *Node) Counter() *int   { return n.count }
 
 The caller checks the typed body and follows each field or constant array index from the original record. Following a pointer preserves its identity even on a cycle. For an instantiated function the compiler checks the dictionary and rebuilds the path using the caller’s concrete fields. The resulting read borrows exactly the same storage as a direct access. The same checks apply to private records.
 
-A projection has one pointer input and returns an existing pointer or slice. The compiler visits the call graph bottom up. A finite sequence of field reads can follow a cycle in the data. Recursive calls cannot establish a path. Each short declaration must supply the next step of the returned path. Every nested call needs a checked target, including its dictionary when present. This keeps intermediate aliases and all their loans visible without expanding an arbitrary function body. Calls must start from a local record or a captured local and stay at their original evaluation site. A competing call or receive could change when Go reads a link, so the compiler rejects those expressions. Bind the projection to a local first to make the evaluation order explicit.
+A projection can return several existing pointers or slices. For example, a decoder can obtain a borrowed input, an output buffer and a counter from a generic record.
+
+```go
+type Batch[T any] struct {
+	Input, Output []T
+	Count         *int
+}
+
+func Parts[T any](b *Batch[T]) ([]T, []T, *int) {
+	return b.Input, b.Output, b.Count
+}
+```
+
+In `src, dst, n := Parts(b)` each result borrows its own path. The call transfers no ownership. The compiler verifies the entire set of result temporaries before replacing the declaration. A helper can forward the tuple and reorder the record arguments. Every argument must contribute to a result. Each record argument of a tuple call must be a simple name, so repeating the name cannot repeat a call, a fault or an initializer. If two paths identify the same location, the ordinary rules for overlapping borrows apply. Two reads can coexist. Overlapping writes through distinct live loans fail.
+
+The compiler visits the call graph bottom up. A finite sequence of field reads can follow a cycle in the data. Recursive calls cannot establish a path. Every short declaration in the helper must contribute to a returned path. Every nested call needs a checked target, including its dictionary when present. This keeps intermediate aliases and all their loans visible without expanding an arbitrary function body. Calls must start from a local record or a captured local and stay at their original evaluation site. A competing call or receive could change when Go reads a link, so the compiler rejects those expressions. Bind the projection to a local first to make the evaluation order explicit.
 
 In `n := copy(dst.Data(), src.Data())` both operands are read before the copy. The same ordering applies to the arguments of an enclosing direct function call, including a call producing several results. A destination may use fields, constant array indices and pointer loads, just as in a shared record store. A competing call or receive in the destination or either argument prevents this transformation. [Composition tests](linkpath_test.go)
 
@@ -1481,6 +1500,8 @@ Every worker borrows the bindings from its captured name through each selected f
 Each [view](cellwindow.go) has an absolute starting position and its own length and capacity. For example, given `s := make([]int, 2, 12)`, the view `v := s[1:5:6]` exposes four elements and has capacity five. Element `v[3]` aliases `s[:5][4]`. Neither `v[4]` nor `s[4]` is valid. Every slice operation must fit the preceding view, including omitted bounds and explicit capacity limits. The checker proves each shifted subscript against the visible length before widening it to `int` and adding the offset. It uses the same [control-flow analysis](cellindex.go) as an array selection. A remaining dynamic bounds check requires a zero offset and a backing array with exactly the original length. This prevents a reslice exposing spare capacity from widening another view's check.
 
 A stable pointer can extend the path through a slice element and on through fields and array elements. In `p := &v[i]`, both the incoming bounds and the selected value belong to the declaration. A later assignment to `i` cannot redirect `p`. A later bounds check cannot prevent a panic at the declaration. The [guard audit](mutex.go) checks each saved selector and computes the region again in backing-array coordinates.
+
+A worker may bind a pointer or slice field selected through a conditional link. The compiler follows every possible path at launch and retains the saved decision with the local. Each alternative must resolve to an actual captured leaf. A later use of the local selects the same leaf. Replacing either possible header, pointer or intervening link before the join is forbidden. The element operations still need a proof of synchronization and valid bounds.
 
 A worker can also select a path through a [conditional link](sharedchoice.go). Each decision is saved before launch. The compiler follows that same decision at every use of the pointer and its copies. It checks each possible address at the declaration and requires every pointer to disappear during storage analysis. Only pure, nontrapping index computations can run on an unselected path. The actual loads and stores stay on the selected path. The guard and join proofs cover all alternatives.
 

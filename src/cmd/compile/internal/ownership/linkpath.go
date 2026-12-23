@@ -20,110 +20,161 @@ import (
 // This signature only requests a body. It never certifies a borrow.
 func linkSignature(fn *ir.Func) bool {
 	t := fn.Type()
-	args := t.RecvParams()
-	return len(args) == 1 && !t.HasShape() && !t.IsVariadic() &&
-		args[0].Type.IsPtr() && args[0].Type.Elem().IsStruct() && !builderType(args[0].Type.Elem()) &&
-		t.NumResults() == 1 && linkResult(t.Result(0).Type)
+	return !t.HasShape() && linkTypes(t, t.RecvParams())
 }
 
 // Keep the dictionary out of the data path. Check only the signature
 // here so diagnostics can still identify a projection after its
 // template body has been removed.
 func linkShape(t *types.Type) bool {
-	return shapeFunction(t) && !t.IsVariadic() && t.NumParams() == 2 &&
-		t.Param(1).Type.IsPtr() && recordType(t.Param(1).Type.Elem()) &&
-		t.NumResults() == 1 && linkResult(t.Result(0).Type)
+	return shapeFunction(t) && linkTypes(t, t.Params()[1:])
+}
+
+func linkTypes(t *types.Type, args []*types.Field) bool {
+	// Every record must supply at least one result. Dropping even
+	// an unused argument could erase a fault or an ownership check.
+	if t.IsVariadic() || len(args) == 0 || len(args) > t.NumResults() {
+		return false
+	}
+	for _, arg := range args {
+		p := arg.Type
+		if !p.IsPtr() || builderType(p.Elem()) || !(p.Elem().IsStruct() || t.HasShape() && recordType(p.Elem())) {
+			return false
+		}
+	}
+	for _, r := range t.Results() {
+		if !linkResult(r.Type) {
+			return false
+		}
+	}
+	return true
 }
 
 func linkResult(t *types.Type) bool { return t.IsPtr() || view(t) }
 
-type linkPaths map[*ir.Func][]recordKey
+// Each result keeps its own origin. The index includes any explicit
+// receiver or dictionary in the call's argument list.
+type linkProjection struct {
+	param int
+	path  []recordKey
+}
 
-func linkParam(fn *ir.Func) *ir.Name {
+type linkPaths map[*ir.Func][]linkProjection
+
+func linkCandidate(fn *ir.Func) bool {
 	if len(fn.Body) == 0 || fn.Sym().Linkname != "" || fn.Pragma&^ir.Noinline != 0 || ir.IsIntrinsicSym(fn.Sym()) {
-		return nil
+		return false
 	}
 	sig := fn.Type()
-	if shapeBody(fn) {
-		if !linkShape(sig) {
-			return nil
+	if !(shapeBody(fn) && linkShape(sig) || concreteDeclaration(fn) && linkSignature(fn)) {
+		return false
+	}
+	for _, arg := range sig.RecvParams()[firstDataParam(fn):] {
+		x, ok := arg.Nname.(*ir.Name)
+		if !ok || x.Curfn != fn || x.Class != ir.PPARAM || x.IsClosureVar() || x.Addrtaken() || !recordType(arg.Type.Elem()) {
+			return false
 		}
-	} else if !concreteDeclaration(fn) || !linkSignature(fn) {
-		return nil
 	}
-	arg := sig.RecvParams()[firstDataParam(fn)]
-	if !arg.Type.IsPtr() || !recordType(arg.Type.Elem()) {
-		return nil
-	}
-	x, ok := arg.Nname.(*ir.Name)
-	if !ok || x.Curfn != fn || x.Class != ir.PPARAM || x.IsClosureVar() || x.Addrtaken() {
-		return nil
-	}
-	return x
+	return true
 }
 
-// Follow the return expression back to the exact parameter. Read each
-// callee's path in the caller's types, without editing either body. A
-// caller can select fields on both sides of a call, so a summary must
-// retain every intermediate link, not just the final pointee.
-func (paths linkPaths) resolve(fn *ir.Func, x *ir.Name, budget *int) []recordKey {
-	i := len(fn.Body) - 1
-	n := singleReturn(fn.Body[i])
-	if n == nil || !types.IdenticalStrict(n.Type(), fn.Type().Result(0).Type) {
+// Trace each result back to the parameter it borrows. Only simple
+// declarations may precede the return. Account for all of them, even
+// if two results traverse the same local or arrive in reverse order.
+func (paths linkPaths) resolve(fn *ir.Func, budget *int) []linkProjection {
+	last := len(fn.Body) - 1
+	ret, ok := fn.Body[last].(*ir.ReturnStmt)
+	if !ok || len(ret.Init()) != 0 || len(ret.Results) != fn.Type().NumResults() {
 		return nil
 	}
-	var path []recordKey
-	for n != x || i != 0 {
-		// Account for every statement, including a declaration that
-		// would otherwise be skipped when the result bypasses it.
-		if name, ok := n.(*ir.Name); ok {
-			if i == 0 {
-				return nil
-			}
-			i--
-			local, value := shortDefinition(fn, fn.Body[i])
-			if local != name || !linkResult(name.Type()) || !types.IdenticalStrict(name.Type(), value.Type()) {
-				return nil
-			}
-			n = value
-			continue
-		}
-		if call, ok := n.(*ir.CallExpr); ok {
-			cost := len(paths[staticTarget(call)])
-			if cost > *budget {
-				reject(call, "record projection graph exceeds the checked expansion budget")
-				return nil
-			}
-			n = paths.project(fn, call)
-			if n == nil {
-				return nil
-			}
-			*budget -= cost
-			continue
-		}
-		base, key := recordStep(n)
-		if base == nil || !recordOperand(base.Type()) {
+	values := ret.Results
+	if call := linkTupleCall(fn, values); call != nil {
+		values = paths.project(fn, call, values, budget)
+		if values == nil {
 			return nil
 		}
-		path = append(path, key)
-		n = base
 	}
-	slices.Reverse(path)
-	return path
+	var defs map[*ir.Name]ir.Node
+	if last != 0 {
+		defs = make(map[*ir.Name]ir.Node, last)
+		for _, stmt := range fn.Body[:last] {
+			x, v := shortDefinition(fn, stmt)
+			if x == nil || !linkResult(x.Type()) || !types.IdenticalStrict(x.Type(), v.Type()) {
+				return nil
+			}
+			defs[x] = v
+		}
+	}
+	params := fn.Type().RecvParams()
+	first := firstDataParam(fn)
+	origins := make(map[*ir.Name]int, len(params)-first)
+	for i, p := range params[first:] {
+		origins[p.Nname.(*ir.Name)] = i + first
+	}
+	var used ir.NameSet
+	results := make([]linkProjection, len(values))
+	for i, n := range values {
+		if !types.IdenticalStrict(n.Type(), fn.Type().Result(i).Type) {
+			return nil
+		}
+		var path []recordKey
+		for {
+			if len(n.Init()) != 0 {
+				return nil
+			}
+			if x, ok := n.(*ir.Name); ok {
+				used.Add(x)
+				if v := defs[x]; v != nil {
+					*budget--
+					if *budget < 0 {
+						reject(x, "record projection graph exceeds the checked expansion budget")
+						return nil
+					}
+					n = v
+					continue
+				}
+				index, ok := origins[x]
+				if !ok || len(path) == 0 {
+					return nil
+				}
+				slices.Reverse(path)
+				results[i] = linkProjection{index, path}
+				break
+			}
+			if call, ok := n.(*ir.CallExpr); ok {
+				v := paths.project(fn, call, ir.Nodes{call}, budget)
+				if v == nil {
+					return nil
+				}
+				n = v[0]
+				continue
+			}
+			base, key := recordStep(n)
+			if base == nil || !recordOperand(base.Type()) {
+				return nil
+			}
+			path = append(path, key)
+			n = base
+		}
+	}
+	if len(used) != len(defs)+len(origins) {
+		return nil
+	}
+	return results
 }
 
-// Rebuild each step using the caller's fields. A generic shape can
-// have different field objects even when its layout is identical.
-func (paths linkPaths) project(fn *ir.Func, call *ir.CallExpr) ir.Node {
+// Verify the whole call before exposing any result. Several paths can
+// use the same argument only when reading it again is unobservable.
+func (paths linkPaths) project(fn *ir.Func, call *ir.CallExpr, values ir.Nodes, budget *int) ir.Nodes {
 	target := staticTarget(call)
-	path := paths[target]
-	if len(path) == 0 || call.GoDefer || call.DeferAt != nil || call.RType != nil || len(call.KeepAlive) != 0 ||
+	links := paths[target]
+	if len(links) == 0 || len(links) != len(values) || call.GoDefer || call.DeferAt != nil || call.RType != nil || len(call.KeepAlive) != 0 ||
 		call.IsDDD || len(call.Init()) != 0 || len(call.Fun.Init()) != 0 {
 		return nil
 	}
 	sig := target.Type()
-	i := firstDataParam(target)
-	if len(call.Args) != i+1 || i != 0 && !(&checker{fn: fn}).dictionaryArg(call, target, call.Args[0]) {
+	params := sig.RecvParams()
+	if len(call.Args) != len(params) || firstDataParam(target) != 0 && !(&checker{fn: fn}).dictionaryArg(call, target, call.Args[0]) {
 		return nil
 	}
 	if sel, ok := call.Fun.(*ir.SelectorExpr); ok {
@@ -134,12 +185,35 @@ func (paths linkPaths) project(fn *ir.Func, call *ir.CallExpr) ir.Node {
 	} else if call.Fun != target.Nname {
 		return nil
 	}
-	t := sig.RecvParams()[i].Type
-	arg := call.Args[i]
+	out := make(ir.Nodes, len(links))
+	for i, link := range links {
+		arg := call.Args[link.param]
+		if len(links) > 1 && (arg.Op() != ir.ONAME || len(arg.Init()) != 0) {
+			return nil
+		}
+		if budget != nil {
+			*budget -= len(link.path)
+			if *budget < 0 {
+				reject(call, "record projection graph exceeds the checked expansion budget")
+				return nil
+			}
+		}
+		x := link.project(call, params[link.param].Type, arg)
+		if x == nil || !types.IdenticalStrict(x.Type(), values[i].Type()) {
+			return nil
+		}
+		out[i] = x
+	}
+	return out
+}
+
+// Rebuild each step using the caller's fields. A generic shape can
+// have different field objects even when its layout is identical.
+func (link linkProjection) project(call *ir.CallExpr, t *types.Type, arg ir.Node) ir.Node {
 	if !types.Identical(t, arg.Type()) {
 		return nil
 	}
-	for _, key := range path {
+	for _, key := range link.path {
 		u := arg.Type()
 		if t.IsPtr() && u.IsPtr() {
 			t, u = t.Elem(), u.Elem()
@@ -165,10 +239,49 @@ func (paths linkPaths) project(fn *ir.Func, call *ir.CallExpr) ir.Node {
 			return nil
 		}
 	}
-	if !types.IdenticalStrict(arg.Type(), call.Type()) {
+	return arg
+}
+
+// The front end binds a tuple once. Require its original temporaries
+// in order, both for forwarding returns and short declarations.
+func linkTupleCall(fn *ir.Func, values ir.Nodes) *ir.CallExpr {
+	if len(values) < 2 {
 		return nil
 	}
-	return arg
+	inner := resultCallInit(values[0])
+	if inner == nil || !inner.Def || len(inner.Rhs) != 1 {
+		return nil
+	}
+	call, ok := inner.Rhs[0].(*ir.CallExpr)
+	if !ok || staticTarget(call) == nil || !verifiedResultTemps(fn, call.Fun.Type(), inner, values) {
+		return nil
+	}
+	return call
+}
+
+// A tuple is evaluated once, before any of the new names come into
+// scope. Keep all paths at this statement so each resulting borrow is
+// checked against the same graph state and gets its own last use.
+func (paths linkPaths) tuple(fn *ir.Func, stmt ir.Node) ir.Nodes {
+	as, ok := stmt.(*ir.AssignListStmt)
+	if !ok || !freshBindings(fn, as) {
+		return nil
+	}
+	call := linkTupleCall(fn, as.Rhs)
+	if call == nil {
+		return nil
+	}
+	values := paths.project(fn, call, as.Rhs, nil)
+	if values == nil {
+		return nil
+	}
+	for _, v := range values {
+		if x := recordBase(v); x == nil || x.Canonical().Class != ir.PAUTO {
+			return nil
+		}
+	}
+	as.Rhs = values
+	return splitDecls(as)
 }
 
 // An enclosing operation consumes all operands before it can change
@@ -254,7 +367,8 @@ func (paths linkPaths) expand(fn *ir.Func, stmt ir.Node) {
 	edit = func(n ir.Node) ir.Node {
 		ir.EditChildren(n, edit)
 		if call, ok := n.(*ir.CallExpr); ok {
-			if x := paths.project(fn, call); x != nil {
+			if values := paths.project(fn, call, ir.Nodes{call}, nil); values != nil {
+				x := values[0]
 				if root := recordBase(x); root != nil && root.Canonical().Class == ir.PAUTO {
 					return x
 				}
@@ -268,12 +382,12 @@ func (paths linkPaths) expand(fn *ir.Func, stmt ir.Node) {
 
 func lowerLinkPaths(pkg *ir.Package) {
 	var candidates []*ir.Func
-	params := make(map[*ir.Func]*ir.Name)
+	candidate := make(map[*ir.Func]bool)
 	var size int
 	for _, fn := range pkg.Funcs {
-		if x := linkParam(fn); x != nil {
+		if linkCandidate(fn) {
 			candidates = append(candidates, fn)
-			params[fn] = x
+			candidate[fn] = true
 			size += recordCost(fn)
 		}
 	}
@@ -285,18 +399,19 @@ func lowerLinkPaths(pkg *ir.Package) {
 	// A cycle in the data is fine. A recursive call has no finite path.
 	budget := 8 * size
 	paths := make(linkPaths)
+	var tuples bool
 	ir.VisitFuncsBottomUp(candidates, func(group []*ir.Func, recursive bool) {
 		if recursive {
 			return
 		}
 		for _, fn := range group {
-			param := params[fn]
-			if param == nil {
+			if !candidate[fn] {
 				continue
 			}
 			ir.WithFunc(fn, func() {
-				if path := paths.resolve(fn, param, &budget); path != nil {
+				if path := paths.resolve(fn, &budget); path != nil {
 					paths[fn] = path
+					tuples = tuples || len(path) > 1
 					markTemplate(pkg, fn)
 				}
 			})
@@ -315,6 +430,9 @@ func lowerLinkPaths(pkg *ir.Package) {
 			continue
 		}
 		ir.WithFunc(fn, func() {
+			if tuples {
+				rewriteRecordCalls(fn, func(stmt ir.Node) ir.Nodes { return paths.tuple(fn, stmt) })
+			}
 			new(lexicalScope).walk(fn.Body, func(stmt ir.Node, _ *lexicalScope) {
 				paths.expand(fn, stmt)
 			})

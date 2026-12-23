@@ -312,3 +312,38 @@ func main(){defer func(){if recover()!=nil{println("pass")}}();work()}`)
 		})
 	}
 }
+
+// Two paths may borrow the same allocation without adding a second
+// cleanup obligation. Check the kernel trace as well as the values.
+func TestPrivateGraphRelease(t *testing.T) {
+	for _, tc := range []struct{ name, second, exit, events string }{
+		{"return", "page(false)", "return", "1 2 -1 -2 write"},
+		{"unwind", "page(false)", "panic(1)", "1 2 -1 -2 write"},
+		{"partial", "page(true)", "return", "1 -1 write"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "leaf/leaf.go", relayLibrary)
+			write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+type node struct{ page *leaf.Page; next *node }
+func pages(n *node)(*leaf.Page,*leaf.Page){return n.next.page,n.page}
+func page(fail bool)*leaf.Page{ if fail {panic(1)};return leaf.New(7) }
+func use(){
+ a:=&node{page:leaf.New(3)}
+ b:=&node{next:a,page:`+tc.second+`}
+ a.next=b
+ first,second:=pages(b)
+ if first[0]+second[0]!=10||a.next.next.page[0]!=3{println("bad")}
+ `+tc.exit+`
+}
+func main(){
+ defer func(){if recover()!=nil{println("pass")}}()
+ use()
+ println("pass")
+}`)
+			compareOutputs(t, dir, "pass\n")
+			checkUnwindTrace(t, dir, tc.events)
+		})
+	}
+}

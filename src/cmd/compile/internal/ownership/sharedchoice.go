@@ -311,22 +311,26 @@ func (g *recordGraph) join(stmt ir.Node, needed ir.NameSet, body *ir.Nodes, decl
 // assignments are conditional. The ordinary checker sees a zero value
 // followed by a complete tuple store on every path. Existing locals
 // in a mixed declaration keep their values until the store.
-func (g *recordGraph) declaration(fn *ir.Func, site *ir.GoDeferStmt, view recordProjection, n ir.Node) ir.Node {
+func (g *recordGraph) declaration(fn *ir.Func, site *ir.GoDeferStmt, projection recordProjection, n ir.Node) ir.Node {
 	switch as := n.(type) {
 	case *ir.AssignStmt:
 		x := recordLocal(fn, as)
 		if !as.Def || x == nil || x.Defn != as || !recordDecl(as, x) {
 			return nil
 		}
-		if site != nil && pointer(x.Type()) && as.Y != nil && as.Y.Type() == x.Type() {
+		if site != nil && (pointer(x.Type()) || view(x.Type())) && as.Y != nil && as.Y.Type() == x.Type() {
 			switch rhs := as.Y.(type) {
+			case *ir.SelectorExpr, *ir.IndexExpr:
+				if test := projection.choiceOperand(rhs); test != nil && !ir.Reassigned(x) {
+					return g.borrowChoice(fn, site, projection, as, test)
+				}
 			case *ir.AddrExpr:
-				if test := view.choiceOperand(rhs); rhs.Op() == ir.OADDR && test != nil && !ir.Reassigned(x) {
-					return g.borrowChoice(fn, site, view, as, test)
+				if test := projection.choiceOperand(rhs); pointer(x.Type()) && rhs.Op() == ir.OADDR && test != nil && !ir.Reassigned(x) {
+					return g.borrowChoice(fn, site, projection, as, test)
 				}
 			case *ir.Name:
-				if b := view.borrows[rhs]; b != nil && !ir.Reassigned(x) {
-					view.borrows[x] = b
+				if b := projection.borrows[rhs]; b != nil && !ir.Reassigned(x) {
+					projection.borrows[x] = b
 					g.tasks.virtual.Add(x)
 					return typecheck.Stmt(ir.NewBlockStmt(as.Pos(), nil))
 				}
@@ -359,7 +363,7 @@ func (g *recordGraph) declaration(fn *ir.Func, site *ir.GoDeferStmt, view record
 		as.Def = false
 		as.SetInit(nil)
 	}
-	test := view.choiceTest(store)
+	test := projection.choiceTest(store)
 	if test == nil {
 		return nil
 	}
@@ -371,7 +375,7 @@ func (g *recordGraph) declaration(fn *ir.Func, site *ir.GoDeferStmt, view record
 		zero.SetInit(ir.Nodes{init})
 		body.Append(typecheck.Stmt(zero))
 	}
-	body.Append(g.dispatch(fn, site, view, store, test))
+	body.Append(g.dispatch(fn, site, projection, store, test))
 	return typecheck.Stmt(ir.NewBlockStmt(n.Pos(), body))
 }
 
@@ -535,14 +539,23 @@ func (v recordProjection) borrow(x *ir.Name) *recordBorrow {
 	return b
 }
 
-// Every alternative has to disappear under cell normalization. That
-// proof checks each subscript at the declaration, permits only pure
-// nontrapping snapshots and forbids observing an address. No speculative
-// read, pointer or bounds check may reach executable code.
+// Keep an already captured leaf in its original storage. Every path
+// has been borrowed through the join, so the worker sees a stable
+// pointer or slice header. A derived address must instead disappear
+// under cell normalization. No speculative read or bounds check may
+// reach executable code.
 func (g *recordGraph) borrowChoice(fn *ir.Func, site *ir.GoDeferStmt, view recordProjection, as *ir.AssignStmt, test *recordTest) ir.Node {
 	pos := as.Pos()
 	var body ir.Nodes
 	leaf := func(rhs ir.Node) *recordBorrow {
+		if as.Y.Op() != ir.OADDR {
+			x, ok := rhs.(*ir.Name)
+			if !ok || !x.IsClosureVar() || x.Curfn != fn || len(x.Init()) != 0 {
+				reject(as, "conditional record borrow requires a captured field on every path")
+				return nil
+			}
+			return &recordBorrow{local: x}
+		}
 		local := fn.NewLocal(pos, typecheck.LookupNum(".ownershipBorrow", len(fn.Dcl)), rhs.Type())
 		def := ir.NewAssignStmt(pos, local, rhs)
 		local.Defn, def.Def = def, true

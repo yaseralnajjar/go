@@ -32,13 +32,6 @@ type recordGraph struct {
 // component of each captured name before projecting any of the uses.
 func sharedRecordNames(main *ir.Func, workers workerRoots) ir.NameSet {
 	var seen ir.NameSet
-	var work []*ir.Name
-	add := func(x *ir.Name) {
-		if !seen.Has(x) {
-			seen.Add(x)
-			work = append(work, x)
-		}
-	}
 	// A worker may capture a saved leaf without capturing the parent.
 	// Follow declaration copies and slices to discover its record. The
 	// alias check later verifies that these bindings remain stable.
@@ -48,15 +41,23 @@ func sharedRecordNames(main *ir.Func, workers workerRoots) ir.NameSet {
 			for x := v.Canonical(); x != nil && x.Curfn == main && !traced.Has(x); x = leafSource(x) {
 				traced.Add(x)
 				if recordOperand(x.Type()) {
-					add(x)
+					seen.Add(x)
 					break
 				}
 			}
 		}
 	}
-	if len(work) == 0 {
+	return connectedRecords(main, seen)
+}
+
+// Include every binding that can reach a selected record, even through
+// a store that follows its declaration. Parallel destinations form one
+// component because all their addresses precede every store.
+func connectedRecords(main *ir.Func, seen ir.NameSet) ir.NameSet {
+	if len(seen) == 0 {
 		return nil
 	}
+	work := slices.Collect(maps.Keys(seen))
 	edges := make(map[*ir.Name][]*ir.Name)
 	connect := func(x, y *ir.Name) {
 		if y != nil && y != x && y.Curfn == main && recordOperand(y.Type()) {
@@ -103,7 +104,10 @@ func sharedRecordNames(main *ir.Func, workers workerRoots) ir.NameSet {
 		x := work[0]
 		work = work[1:]
 		for _, y := range edges[x] {
-			add(y)
+			if !seen.Has(y) {
+				seen.Add(y)
+				work = append(work, y)
+			}
 		}
 	}
 	return seen
@@ -193,9 +197,7 @@ func (tasks *taskChecks) splitSharedRecords(pkg *ir.Package, main *ir.Func, work
 			starts[i] = append(starts[i], w)
 		}
 	}
-	var body ir.Nodes
-	edit := g.editor(main, nil)
-	for i, stmt := range main.Body {
+	return g.lower(needed, func(i int, stmt ir.Node) {
 		for _, w := range starts[i] {
 			for _, fn := range uses[w.site] {
 				for _, v := range fn.ClosureVars {
@@ -211,6 +213,105 @@ func (tasks *taskChecks) splitSharedRecords(pkg *ir.Package, main *ir.Func, work
 		}
 		if ch := tasks.waits[stmt]; ch != nil {
 			g.waits[ch] = stmt
+		}
+	})
+}
+
+// A literal can link independently declared records. A later store can
+// do the same when the source is still used after the store. Both need
+// the binding graph: a move tree loses the second incoming path.
+// This pass only selects candidates. Every edge and use must still be
+// proved in statement order by the same lowering as a joined graph.
+func privateGraphRoots(fn *ir.Func) ir.NameSet {
+	var seeds, linked ir.NameSet
+	for _, stmt := range fn.Body {
+		if len(linked) != 0 {
+			ir.Visit(stmt, func(n ir.Node) {
+				if x, ok := n.(*ir.Name); ok && linked.Has(x) {
+					seeds.Add(x)
+					delete(linked, x)
+				}
+			})
+		}
+		lhs, rhs := recordBindings(stmt)
+		for i, v := range rhs {
+			if v == nil || v.Type() == nil || !v.Type().IsPtr() || !recordOperand(v.Type()) {
+				continue
+			}
+			if x, ok := v.(*ir.Name); ok {
+				// A single direct store has no competing destinations.
+				// Parallel moves still need the full transfer proof.
+				if len(lhs) == 1 && x.Curfn == fn && x.Class == ir.PAUTO {
+					if base, _ := recordStep(lhs[i]); base != nil && base.Op() == ir.ONAME && base != x {
+						linked.Add(x)
+					}
+				}
+				continue
+			}
+			if v.Op() != ir.OPTRLIT || !recordAllocation(fn, v) {
+				continue
+			}
+			x, ok := lhs[i].(*ir.Name)
+			if !ok || x.Curfn != fn || x.Class != ir.PAUTO {
+				continue
+			}
+			if ir.Any(v, func(n ir.Node) bool {
+				field, ok := n.(*ir.StructKeyExpr)
+				if !ok {
+					return false
+				}
+				y, ok := field.Value.(*ir.Name)
+				return ok && y.Curfn == fn && y.Type().IsPtr() && recordOperand(y.Type())
+			}) {
+				seeds.Add(x)
+			}
+		}
+	}
+	return seeds
+}
+
+func (tasks *taskChecks) splitPrivateGraphs(fn *ir.Func, captures map[*ir.Name]bool) {
+	seeds := privateGraphRoots(fn)
+	if len(seeds) == 0 || ir.Any(fn, func(n ir.Node) bool { return n.Op() == ir.OGOTO }) {
+		return
+	}
+	needed := connectedRecords(fn, seeds)
+	// Every root must have a declaration in this statement list.
+	// Nested scopes and captures need their own lifetime boundaries.
+	var declared ir.NameSet
+	for _, stmt := range fn.Body {
+		switch as := stmt.(type) {
+		case *ir.AssignStmt:
+			x := recordLocal(fn, as)
+			if x != nil && needed.Has(x) && as.Def && x.Defn == as && recordDecl(as, x) && !captures[x] {
+				declared.Add(x)
+			}
+		case *ir.AssignListStmt:
+			if !freshDecls(fn, as) {
+				continue
+			}
+			for _, dst := range as.Lhs {
+				x := dst.(*ir.Name)
+				if needed.Has(x) && !captures[x] {
+					declared.Add(x)
+				}
+			}
+		}
+	}
+	if len(declared) != len(needed) {
+		return
+	}
+	g := recordGraph{main: fn, tasks: tasks, budget: 8 * recordCost(fn), roots: make(localRecords)}
+	g.lower(needed, nil)
+}
+
+func (g *recordGraph) lower(needed ir.NameSet, before func(int, ir.Node)) bool {
+	main, roots := g.main, g.roots
+	var body ir.Nodes
+	edit := g.editor(main, nil)
+	for i, stmt := range main.Body {
+		if before != nil {
+			before(i, stmt)
 		}
 		if !g.update(stmt, needed, &body) {
 			body.Append(edit(stmt))

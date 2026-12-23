@@ -316,3 +316,182 @@ func main(){
 		})
 	}
 }
+
+const tupleLeaf = projectionLeaf + `
+func (a *Link) Ends()(*int,*int) {return a.Value,a.Next.Value}
+func PairOf(a,b *Link)(*int,*int) {return b.Value,a.Value}
+func HeadTail(b *Buffer)([]int,[]int) {
+ n:=b.Next
+ return b.Data,n.Data
+}
+type Batch[T any] struct{ Input []T; Count *int }
+func Parts[T any](b *Batch[T]) ([]T, *int){return b.Input,b.Count}
+type Route[T any] struct{ Active *Batch[T] }
+func Current[T any](r *Route[T])([]T,*int){return r.Active.Input,r.Active.Count}
+`
+
+const tupleBridge = projectionBridge + `
+func Pair(a,b *leaf.Link)(*int,*int) {return leaf.PairOf(b,a)}
+func Buffers(p *leaf.Buffer)([]int,[]int){return leaf.HeadTail(p)}
+func Split[T any](b *leaf.Batch[T])([]T,*int){return leaf.Parts(b)}
+func Selected[T any](r *leaf.Route[T])([]T,*int){return leaf.Current(r)}
+`
+
+func projectionTupleProgram(t *testing.T, src string) string {
+	t.Helper()
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", tupleLeaf)
+	write(t, dir, "bridge/access.go", tupleBridge)
+	write(t, dir, "main.go", src)
+	return dir
+}
+
+func TestProjectionTuples(t *testing.T) {
+	const private = `package main
+import ("example.org/check/leaf";"example.org/check/bridge")
+func main(){
+`
+	const links = `
+ a:=&leaf.Link{Value:new(3)}
+ b:=&leaf.Link{Value:new(7),Next:a}
+ a.Next=b
+`
+	for _, tc := range []struct{ name, src, want string }{
+		{"linked after declaration", private + `
+ a,b:=&leaf.Link{Value:new(3)},&leaf.Link{Value:new(7)}
+ a.Next=b
+ b.Next=a
+ p,q:=bridge.Pair(a,b)
+ *p+=2
+ *q+=3
+ println(*b.Next.Value,*a.Next.Value)
+}`, "5 10\n"},
+		{"fixed target", private + links + `
+ f:=bridge.Pair
+ p,q:=f(a,b)
+ println(*p,*q)
+}`, "3 7\n"},
+		{"reorder", private + links + `
+ p,q:=bridge.Pair(a,b)
+ *p+=5
+ *q+=9
+ println(*a.Value,*b.Value)
+}`, "8 16\n"},
+		{"repeat", private + links + `
+ p,q:=bridge.Pair(a,a)
+ println(*p,*q,*a.Value,*b.Value)
+}`, "3 3 3 7\n"},
+		{"saved", workerMain + links + `
+ x,y:=bridge.Pair(a,b)
+ wg.Go(func(){mu.Lock();*x+=4;*y+=1;mu.Unlock()})
+ wg.Wait()
+ a.Value=new(11)
+ println(*x,*y,*a.Value,*b.Value)
+}`, "7 8 11 8\n"},
+		{"cycle", workerMain + links + `
+ wg.Go(func(){p,q:=a.Ends();mu.Lock();*p+=2;*q+=3;mu.Unlock()})
+ wg.Wait()
+ x,y:=bridge.Pair(a,b)
+ println(*x,*y)
+}`, "5 10\n"},
+		{"views", private + `
+ b:=&leaf.Buffer{Data:make([]int,4,6)}
+ a:=&leaf.Buffer{Data:make([]int,2),Next:b}
+ x,y:=bridge.Buffers(a)
+ y[3]=13
+ x[1]=y[3]
+ println(x[1],y[3],len(x),cap(y))
+}`, "13 13 2 6\n"},
+		{"generic", workerMain + `
+ b:=&leaf.Batch[int]{Input:make([]int,4,9),Count:new(1)}
+ xs,n:=bridge.Split(b)
+ for i:=range 4{
+  wg.Go(func(){mu.Lock();xs[i&3]+=3;*n++;mu.Unlock()})
+ }
+ wg.Wait()
+ println(b.Input[3],*b.Count,cap(xs))
+}`, "3 5 9\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) { checkProfiles(t, projectionTupleProgram(t, tc.src), tc.want) })
+	}
+}
+
+func TestProjectionTupleReject(t *testing.T) {
+	const setupLinks = `
+ a:=&leaf.Link{Value:new(3)}
+ b:=&leaf.Link{Value:new(7),Next:a}
+ a.Next=b
+`
+	const launch = `
+ wg.Go(func(){
+  x,y:=bridge.Pair(a,b)
+  mu.Lock()
+  *x+=1
+  *y+=2
+  mu.Unlock()
+ })
+`
+	// The launch is valid on its own. Each case adds a conflicting
+	// use, a missing link or a call whose inputs cannot be projected.
+	checkProfiles(t, projectionTupleProgram(t, workerMain+setupLinks+launch+"wg.Wait();println(*a.Value,*b.Value)}"), "4 9\n")
+	const private = `package main
+import ("example.org/check/leaf";"example.org/check/bridge")
+func main(){
+`
+	rejectProfiles(t, projectionTupleProgram(t, private+setupLinks+"p,q:=bridge.Pair(a,a);*p+=5;*q+=9;println(*a.Value,*b.Value)}"))
+	for _, tc := range []struct{ name, body string }{
+		{"first loan", launch + "a.Value=new(9);wg.Wait()"},
+		{"second loan", launch + "b.Value=new(8);wg.Wait()"},
+		{"unguarded", launch + "println(*a.Value);wg.Wait()"},
+		{"early alias", "p,q:=bridge.Pair(a,a);wg.Go(func(){mu.Lock();*q++;mu.Unlock()});println(*p);wg.Wait()"},
+		{"missing link", "c:=&leaf.Link{Value:new(4)};x,y:=c.Ends();println(*x,*y);" + launch + "wg.Wait()"},
+		{"mutating argument", "x,y:=bridge.Pair(change(a),b);println(*x,*y);" + launch + "wg.Wait()"},
+		{"dynamic target", "f:=bridge.Pair;if *a.Value>0{f=leaf.PairOf};x,y:=f(a,b);println(*x,*y);" + launch + "wg.Wait()"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			src := workerMain + setupLinks + tc.body + "}"
+			if tc.name == "mutating argument" {
+				src += "\nfunc change(a *leaf.Link)*leaf.Link{*a.Value++;return a}"
+			}
+			rejectProfiles(t, projectionTupleProgram(t, src))
+		})
+	}
+}
+
+// The decision belongs to the publication, not to the later worker.
+// Keep both possible headers and pointer targets borrowed until Wait.
+func TestSelectedProjectionTuple(t *testing.T) {
+	const before = workerMain + `
+ a:=&leaf.Batch[int]{Input:make([]int,4),Count:new(1)}
+ b:=&leaf.Batch[int]{Input:make([]int,4),Count:new(4)}
+ r:=&leaf.Route[int]{Active:a}
+ if *b.Count>2 {r.Active=b}
+ wg.Go(func(){
+  values,count:=bridge.Selected(r)
+  cell:=&values[2]
+  mu.Lock()
+  *cell+=3
+  *count++
+  mu.Unlock()
+ })
+`
+	for _, tc := range []struct{ name, body string }{
+		{"selected", ""},
+		{"old header", "a.Input=make([]int,4)"},
+		{"new pointer", "b.Count=new(6)"},
+		{"link", "r.Active=a"},
+		{"read", "println(a.Input[2])"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := projectionTupleProgram(t, before+tc.body+`
+ wg.Wait()
+ println(a.Input[2],*a.Count,b.Input[2],*b.Count)
+}`)
+			if tc.body == "" {
+				checkProfiles(t, dir, "0 1 3 5\n")
+			} else {
+				rejectProfiles(t, dir)
+			}
+		})
+	}
+}

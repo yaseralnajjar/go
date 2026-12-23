@@ -263,6 +263,12 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 			if plan == nil {
 				plan = new(ownerSlotPlan)
 			}
+			// Expose graph leaves before lowering new(value) and
+			// staging operands that can fail during initialization.
+			tasks.splitPrivateGraphs(fn, captures)
+			if base.Errors() != 0 {
+				return
+			}
 			factoryCalls = append(factoryCalls, lowerInitializers(fn, captures, plan)...)
 			bindByteArguments(fn)
 			lowerLocalClones(fn, privateCaps)
