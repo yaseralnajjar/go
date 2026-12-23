@@ -240,7 +240,7 @@ func TestRejections(t *testing.T) {
 		{"go", "func f(){}; func main(){go f()}", "ownership:"},
 		{"blocking_channel", "func main(){c:=make(chan int,1); c<-1;c<-2}", "channel send may block"},
 		{"map", "func main(){m:=make(map[string][]int); m[\"a\"]=nil}", "ownership:"},
-		{"interface", "func f(x any){}; func main(){f(1)}", "ownership:"},
+		{"interface_escape", "func f(x any)any{return x}; func main(){_ = f(1)}", "ownership:"},
 		{"escaping_closure", "func counter()func(){x:=1; return func(){x++}}; func main(){counter()()}", "ownership:"},
 		{"panic", "func main(){panic(1)}", "ownership:"},
 		{"loop_defer", "func f(){}; func main(){for i:=0;i<2;i++ {defer f()}}", "outside a loop"},

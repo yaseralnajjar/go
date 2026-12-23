@@ -3066,6 +3066,27 @@ A [paired writer](rangewrite.go) must also fit each store and the final cursor i
 
 The counting and writing loops must leave the source unchanged. The destination is fresh, the cursor is reset to zero and each store must precede the corresponding increment and fit within it. Consequently, after every prefix of input elements, the cursor is at most the sum reserved for that prefix. The [encoder tests](rangewrite_linux_amd64_test.go) include variable-width code, changing the input through a helper and a complete Unicode round trip using the standard UTF-16 package. Invalid values can leave unused capacity. The shorter returned prefix still owns the full allocation.
 
+## Type tests on interface arguments
+
+A synchronous helper can take `any` when each specialization has one proven concrete argument type. The compiler follows direct forwarding calls across packages. It keeps the original expression, including any side effects, even when the callee ignores its parameter. An untyped nil supplies no concrete type. A typed nil slice still has a dynamic type.
+
+```go
+func width(x any) int {
+    switch v := x.(type) {
+    case []byte:
+        return len(v)
+    case string:
+        return len(v)
+    default:
+        return -1
+    }
+}
+```
+
+The [type test pass](interfaceswitch.go) selects the first matching case in source order, including interface cases. It keeps the switch initializer and branch target even when no case matches. A concrete case variable gets an ordinary assignment. A binding that still has interface type may only receive immediate checked method calls. A comma-ok declaration such as `v, ok := x.(Port)` uses the concrete argument on an exact match and the zero value of `Port` on failure. A distinct named integer with the same representation fails the assertion.
+
+Specialization exposes the pointer or slice to the same alias, mutation and cleanup checks as a direct call. It gives no permission to store the box, capture the case binding or delay a call. The [tests](interfaceswitch_test.go) cover forwarding, method sets, typed nil, side effects, overlapping borrows and cleanup across breaks. General runtime type tests, panicking assertions and arbitrary interface storage remain open.
+
 ## Optional methods and stream copies
 
 A synchronous helper can use a sequence of [leading type assertions](interfaceguard.go) of this form.

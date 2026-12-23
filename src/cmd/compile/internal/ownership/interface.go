@@ -358,6 +358,9 @@ func interfaceSource(n ir.Node, iface *types.Type) ir.Node {
 // Discard only the frontend's static conversion metadata for this exact pair
 // of types. In particular, no dictionary load or initializer disappears.
 func concreteArgument(n ir.Node, iface *types.Type, immediate bool) ir.Node {
+	if iface.IsEmptyInterface() && !immediate {
+		return nil
+	}
 	if v := singletonValue(n); v != nil && types.Identical(n.Type(), iface) {
 		return v
 	}
@@ -397,7 +400,7 @@ func concreteArgument(n ir.Node, iface *types.Type, immediate bool) ir.Node {
 		default:
 			return nil
 		}
-	} else if view(t) || t.IsString() {
+	} else if view(t) || t.IsString() && !(iface.IsEmptyInterface() && conv.X.Op() == ir.OLITERAL) {
 		// Specialization removes the box before loan analysis. Keep the
 		// original header visible to that analysis. Saving it in a local
 		// interface would require tracking the backing owner per slot.
@@ -405,8 +408,20 @@ func concreteArgument(n ir.Node, iface *types.Type, immediate bool) ir.Node {
 		if !immediate || !ok || len(x.Init()) != 0 || x.Addrtaken() || x.AutoTemp() || x.IsClosureVar() || x.Class != ir.PAUTO && x.Class != ir.PPARAM {
 			return nil
 		}
-	} else if !wordValue(t) && !smallAggregate(t) {
+	} else if !wordValue(t) && !smallAggregate(t) && !t.IsString() {
 		return nil
+	}
+	if iface.IsEmptyInterface() {
+		// A direct conversion to any carries a type descriptor in both
+		// metadata fields. The original operand must survive specialization.
+		if base.HasShape() || base.IsFullyInstantiated() {
+			return nil
+		}
+		sym := reflectdata.TypeLinksym(t)
+		if !staticAddr(conv.TypeWord, sym) || !staticAddr(conv.SrcRType, sym) {
+			return nil
+		}
+		return conv.X
 	}
 	if base.Sym() == nil || base.HasShape() || base.IsFullyInstantiated() {
 		return nil

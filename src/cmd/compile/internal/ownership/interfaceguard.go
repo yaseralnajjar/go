@@ -5,8 +5,6 @@
 package ownership
 
 import (
-	"slices"
-
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/types"
@@ -149,14 +147,8 @@ func (plan *interfacePlan) selectGuards(fn *ir.Func) bool {
 	if len(guards) == 0 {
 		return true
 	}
-	dead := make(map[*ir.Name]bool)
-	drop := func(stmts ir.Nodes) {
-		ir.VisitList(stmts, func(n ir.Node) {
-			if d, ok := n.(*ir.Decl); ok {
-				dead[d.X] = true
-			}
-		})
-	}
+	var dead discardedLocals
+	drop := func(stmts ir.Nodes) { ir.VisitList(stmts, dead.collect) }
 	for _, g := range guards {
 		branch := fn.Body[0].(*ir.IfStmt)
 		drop(branch.Init())
@@ -185,7 +177,7 @@ func (plan *interfacePlan) selectGuards(fn *ir.Func) bool {
 		fn.Body = branch.Body
 		break
 	}
-	fn.Dcl = slices.DeleteFunc(fn.Dcl, func(x *ir.Name) bool { return x.Class == ir.PAUTO && dead[x] })
+	dead.remove(fn)
 	return true
 }
 

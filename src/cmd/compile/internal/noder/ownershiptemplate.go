@@ -26,7 +26,16 @@ type templateReceiver struct {
 	typ   *types.Type
 }
 
-func templateKey(fn *ir.Func, args ir.Nodes, bindings map[*ir.Name]*types.Type, origins *ownership.TemplateOrigins) templateInstance {
+// Reading a body again can construct a fresh unnamed type for the same
+// argument. Intern these types within the worklist so recursive calls
+// reuse the original key. The ownership pass verifies type identity
+// independently before changing a signature.
+type templateTypes struct {
+	origins ownership.TemplateOrigins
+	unnamed map[string]*types.Type
+}
+
+func (m *templateTypes) key(fn *ir.Func, args ir.Nodes, bindings map[*ir.Name]*types.Type) templateInstance {
 	key := templateInstance{fn: fn}
 	n := 0
 	for i, p := range fn.Type().RecvParams() {
@@ -36,7 +45,19 @@ func templateKey(fn *ir.Func, args ir.Nodes, bindings map[*ir.Name]*types.Type, 
 		if n == len(key.receivers) || i >= len(args) {
 			return templateInstance{fn: fn}
 		}
-		key.receivers[n] = templateReceiver{i, receiverType(origins.Lookup(args[i]), bindings)}
+		t := receiverType(m.origins.Lookup(args[i]), bindings)
+		if t != nil && t.Sym() == nil {
+			if m.unnamed == nil {
+				m.unnamed = make(map[string]*types.Type)
+			}
+			id := t.LinkString()
+			if prev := m.unnamed[id]; prev != nil {
+				t = prev
+			} else {
+				m.unnamed[id] = t
+			}
+		}
+		key.receivers[n] = templateReceiver{i, t}
 		n++
 	}
 	return key
@@ -96,7 +117,7 @@ func instantiateOwnershipTemplates(pkg *ir.Package) {
 	if len(local) == 0 && len(pkg.OwnershipTemplates) == 0 {
 		return
 	}
-	var origins ownership.TemplateOrigins
+	var receivers templateTypes
 	copies := make(map[templateInstance]*ir.Func)
 	bindings := make(map[*ir.Name]*types.Type)
 	instance := func(key templateInstance, site ir.Node) *ir.Func {
@@ -165,7 +186,7 @@ func instantiateOwnershipTemplates(pkg *ir.Package) {
 			if !private && !pkg.OwnershipTemplates[name.Func] || ownership.CallbackIndex(name.Func) >= 0 || ownership.LaunchTemplate(pkg, name.Func) {
 				return
 			}
-			key := templateKey(name.Func, call.Args, bindings, &origins)
+			key := receivers.key(name.Func, call.Args, bindings)
 			specialize := !main && !ownership.StandaloneTemplate(name.Func)
 			if specialize && !key.concrete() {
 				return
@@ -239,7 +260,7 @@ func receiverType(a ir.Node, bindings map[*ir.Name]*types.Type) *types.Type {
 	if t.IsPtr() {
 		base = t.Elem()
 	}
-	if base.Sym() == nil || base.IsInterface() || base.HasShape() || base.IsFullyInstantiated() {
+	if (base.Sym() == nil && !conv.Type().IsEmptyInterface()) || base.IsInterface() || base.HasShape() || base.IsFullyInstantiated() {
 		return nil
 	}
 	return t

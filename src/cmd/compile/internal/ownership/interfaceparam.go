@@ -59,7 +59,7 @@ func lowerInterfaceParams(pkg *ir.Package) map[*ir.Name]bool {
 		}
 		for i, f := range sig.Params() {
 			t := f.Type
-			if !interfaceParameterType(t) {
+			if !templateParameter(t) {
 				continue
 			}
 			x, ok := f.Nname.(*ir.Name)
@@ -109,7 +109,10 @@ func lowerInterfaceParams(pkg *ir.Package) map[*ir.Name]bool {
 	}
 	for _, fn := range pkg.Funcs {
 		if e := plan.entries[fn]; e != nil {
-			ir.WithFunc(fn, func() { e.apply(fn) })
+			ir.WithFunc(fn, func() {
+				e.apply(fn)
+				plan.selectTypeTests(fn)
+			})
 		}
 	}
 	return plan.bufferParams(pkg)
@@ -119,6 +122,12 @@ func lowerInterfaceParams(pkg *ir.Package) map[*ir.Name]bool {
 // signature. No alias of a function or a receiver can retain its old type.
 func (plan *interfacePlan) invalid(n, parent, grand ir.Node) bool {
 	switch x := n.(type) {
+	case *ir.AssignListStmt:
+		// A checked assertion declaration contains only four declarations,
+		// the parameter read, and copies of the two internal temporaries.
+		if plan.assertion(x) != nil {
+			return false
+		}
 	case *ir.Name:
 		if x.Class == ir.PFUNC && (plan.entries[x.Func] != nil || plan.templates[x.Func]) {
 			if directTarget(parent) != x.Func || x.Func.Nname != x || parent.(*ir.CallExpr).Fun != x {
@@ -127,6 +136,11 @@ func (plan *interfacePlan) invalid(n, parent, grand ir.Node) bool {
 			}
 		}
 		if p := plan.formals[x]; p != nil {
+			if guard, ok := parent.(*ir.TypeSwitchGuard); ok && guard.X == x {
+				if sw, ok := grand.(*ir.SwitchStmt); ok && sw.Tag == guard && len(sw.Compiled) == 0 {
+					return false
+				}
+			}
 			for _, g := range plan.guards[x.Curfn] {
 				if parent == g.test || parent == g.call && x == g.forward {
 					return false
@@ -136,9 +150,8 @@ func (plan *interfacePlan) invalid(n, parent, grand ir.Node) bool {
 			if fn := directTarget(parent); plan.entries[fn] != nil || plan.templates[fn] {
 				return false
 			}
-			sel, ok := parent.(*ir.SelectorExpr)
-			call, direct := grand.(*ir.CallExpr)
-			if !ok || sel.Op() != ir.ODOTINTER || sel.X != x || sel.Selection == nil || len(sel.Init()) != 0 || !direct || call.Op() != ir.OCALLINTER || call.Fun != sel || call.GoDefer || call.DeferAt != nil || len(call.KeepAlive) != 0 {
+			call := receiverCall(x, parent, grand)
+			if call == nil {
 				reject(x, "interface parameter requires an immediate method call or forwarding argument")
 				return true
 			}
@@ -146,7 +159,14 @@ func (plan *interfacePlan) invalid(n, parent, grand ir.Node) bool {
 		}
 	case *ir.ClosureExpr:
 		for _, v := range x.Func.ClosureVars {
-			if plan.formals[v.Canonical()] != nil {
+			name := v.Canonical()
+			if guard, ok := name.Defn.(*ir.TypeSwitchGuard); ok {
+				if src, ok := guard.X.(*ir.Name); ok && plan.formals[src] != nil {
+					reject(x, "cannot capture a type switch binding")
+					return true
+				}
+			}
+			if plan.formals[name] != nil {
 				reject(x, "cannot capture an interface parameter")
 				return true
 			}
@@ -162,6 +182,15 @@ func (plan *interfacePlan) invalid(n, parent, grand ir.Node) bool {
 		}
 	}
 	return ir.DoChildrenWithHidden(n, func(child ir.Node) bool { return plan.invalid(child, n, parent) })
+}
+
+func receiverCall(x *ir.Name, parent, grand ir.Node) *ir.CallExpr {
+	sel, ok := parent.(*ir.SelectorExpr)
+	call, direct := grand.(*ir.CallExpr)
+	if !ok || sel.Op() != ir.ODOTINTER || sel.X != x || sel.Selection == nil || len(sel.Init()) != 0 || !direct || call.Op() != ir.OCALLINTER || call.Fun != sel || call.GoDefer || call.DeferAt != nil || len(call.KeepAlive) != 0 {
+		return nil
+	}
+	return call
 }
 
 func interfaceCall(call *ir.CallExpr, parent ir.Node, arity int) bool {
@@ -268,4 +297,10 @@ func (e *interfaceEntry) apply(fn *ir.Func) {
 
 func interfaceParameterType(t *types.Type) bool {
 	return t.IsInterface() && t != types.ErrorType && (localInterfaceType(t, false) || localInterfaceType(t, true))
+}
+
+// Empty interfaces may be specialized at synchronous call sites. They
+// do not provide a receiver set for local dispatch or stored fields.
+func templateParameter(t *types.Type) bool {
+	return t.IsEmptyInterface() || interfaceParameterType(t)
 }

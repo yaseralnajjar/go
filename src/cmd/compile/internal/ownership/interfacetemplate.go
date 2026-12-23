@@ -44,7 +44,7 @@ func templateSignature(fn *ir.Func) bool {
 	found := false
 	for _, f := range sig.Params() {
 		if f.Type.IsInterface() {
-			if f.Sym == nil || f.Sym.IsBlank() || !interfaceParameterType(f.Type) {
+			if f.Sym == nil || f.Sym.IsBlank() || !templateParameter(f.Type) {
 				return false
 			}
 			found = true
@@ -153,7 +153,7 @@ func exportInterfaceTemplates(pkg *ir.Package) {
 		}
 		plan := interfacePlan{templates: pkg.OwnershipTemplates, formals: make(map[*ir.Name]*interfaceParam)}
 		for _, f := range fn.Type().Params() {
-			if interfaceParameterType(f.Type) {
+			if templateParameter(f.Type) {
 				name := f.Nname.(*ir.Name)
 				plan.formals[name] = &interfaceParam{name: name}
 			}
