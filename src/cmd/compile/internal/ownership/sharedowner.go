@@ -34,9 +34,15 @@ type cellBindings map[*ir.Name]cellBinding
 // A reborrow can be local to any block. Its declaration dominates its
 // uses by Go scope rules, and inspect rejects reassignment or escape.
 // Visit parents before children and resolve each name by identity.
-func (bindings cellBindings) collect(fn *ir.Func, allowRoots bool) {
+func (bindings cellBindings) collect(fn *ir.Func, workers workerRoots, allowRoots bool) {
 	var indices cellIndices
-	checkIndex := func(at *ir.IndexExpr) (indexInterval, bool) { return indices.check(fn, at) }
+	checkIndex := func(at *ir.IndexExpr) (indexInterval, bool) {
+		if indices == nil {
+			indices = proveCellIndices(fn, workers, nil)
+		}
+		r, ok := indices[at]
+		return r, ok
+	}
 	for _, stmt := range fn.Body {
 		ir.Visit(stmt, func(n ir.Node) {
 			as, ok := n.(*ir.AssignStmt)
@@ -164,14 +170,14 @@ func (bindings cellBindings) inspect(n ir.Node) bool {
 
 func normalizeSharedOwners(pkg *ir.Package, main *ir.Func, workers workerRoots, order []*ir.Func, indirect ir.NameSet, written map[*ir.Name]bool) {
 	bindings := make(cellBindings)
-	bindings.collect(main, true)
+	bindings.collect(main, workers, true)
 	if len(bindings) == 0 {
 		return
 	}
 	// Resolve aliases from parents to children. A worker can extend a
 	// path, but it cannot introduce storage that outlives its frame.
 	for _, fn := range order {
-		bindings.collect(fn, false)
+		bindings.collect(fn, workers, false)
 	}
 	for x := range indirect {
 		if b := bindings[x].owner; b != nil {

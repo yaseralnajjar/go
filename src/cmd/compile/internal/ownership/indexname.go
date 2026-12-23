@@ -199,39 +199,23 @@ func (r indexInterval) access(base loan, n *ir.IndexExpr) loan {
 	l := base.indexedRange(r.lo, r.hi, width)
 	// Retain element boundaries for later projections, even if
 	// adjacent rows have no gap between them.
-	if l.ranged && l.hi >= 0 && width > 0 && width <= math.MaxUint16 &&
+	if l.ranged && l.hi >= 0 && width > 0 && width <= math.MaxUint32 &&
 		r.step <= math.MaxUint32/uint64(width) && (r.step > 1 || n.Type().IsStruct() || n.Type().IsArray()) {
-		l.width = uint16(width)
-		l.stride = uint32(r.step * uint64(width))
+		l.Width = uint32(width)
+		l.Stride = uint32(r.step * uint64(width))
 	}
 	return l
 }
 
-// The address of a selected element is the first address plus a
-// multiple of the row stride and a multiple of the column stride.
-// For adjacent rows their gcd describes a superset of those starts.
-// For separated rows keep each column interval inside its row. Filling
-// a gap can mix fields protected by different locks. A constant column
-// always retains the row stride.
-// If an earlier projection lost the layout, keep the enclosing loan.
+// Project the selected columns inside each row. Keep the parent
+// unchanged when the row does not have a known layout.
 func (r indexInterval) projectArray(base loan, row, width int64) loan {
-	if base.stride == 0 || row != int64(base.width) || width <= 0 || r.lo > r.hi ||
-		r.hi >= uint64(row/width) || r.step > r.hi-r.lo || r.step == 0 && r.hi != r.lo {
+	if row <= 0 || width <= 0 || r.lo > r.hi || r.hi >= uint64(row/width) ||
+		r.step > r.hi-r.lo || r.step == 0 && r.hi != r.lo {
 		return base
 	}
 	start, end := int64(r.lo)*width, (int64(r.hi)+1)*width
-	if int64(base.stride) == row {
-		stride := gcd(uint64(base.stride), r.step*uint64(width))
-		if stride < uint64(width) {
-			return base
-		}
-		base.width, base.stride = uint16(width), uint32(stride)
-	} else {
-		base.width = uint16(end - start)
-	}
-	base.lo += start
-	base.hi -= row - end
-	return base
+	return base.project(row, start, end, width, int64(r.step)*width)
 }
 
 // Peel fixed field selections without looking through a dereference

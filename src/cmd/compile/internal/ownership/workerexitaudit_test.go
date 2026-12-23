@@ -294,6 +294,41 @@ func TestQuantumProof(t *testing.T) {
 	if proof.verify([]*ir.Func{fn}, nil) || (cancellationProof{}).verify([]*ir.Func{fn}, nil) {
 		t.Fatal("accepted a scheduling call without its cleanup guard")
 	}
+
+	// Matching the budget can expose a loop's structural proof, but
+	// cannot establish progress when the remaining body has none.
+	budget := ir.NewNameAt(pos, fn.Sym().Pkg.Lookup("budget"), types.Types[types.TUINT32])
+	budget.Class, budget.Curfn = ir.PAUTO, fn
+	budget.SetAutoTemp(true)
+	reset := func() *ir.AssignStmt { return ir.NewAssignStmt(pos, budget, ir.NewInt(pos, parallelWork)) }
+	test := ir.NewBinaryExpr(pos, ir.OEQ, budget, ir.NewInt(pos, 0))
+	charge := ir.NewIfStmt(pos, test, ir.Nodes{guard, reset()}, nil)
+	step := ir.NewAssignOpStmt(pos, ir.OSUB, budget, ir.NewInt(pos, 1))
+	loop.Body = ir.Nodes{charge, step}
+	fn.Body = ir.Nodes{reset(), loop}
+	if entry, body := progressCode(fn, loop); len(entry) != 1 || entry[0] != loop || len(body) != 0 || LoopProgress(fn, loop) {
+		t.Fatal("invalid progress proof for charged empty loop")
+	}
+	check := func(name string) {
+		t.Helper()
+		if entry, body := progressCode(fn, loop); len(entry) != len(fn.Body) || len(body) != len(loop.Body) {
+			t.Fatalf("ignored invalid quantum prologue: %s", name)
+		}
+	}
+	budget.SetAutoTemp(false)
+	check("user counter")
+	budget.SetAutoTemp(true)
+	step.AsOp = ir.OADD
+	check("changed step")
+	step.AsOp = ir.OSUB
+	guard.Else = ir.Nodes{step}
+	check("effect on continuation")
+	guard.Else = nil
+	guard.Body = nil
+	check("missing cancellation return")
+	guard.Body = ir.Nodes{ret}
+	call.PtrInit().Append(step)
+	check("hidden operand")
 }
 
 // A named result can already contain an observable value at a poll.

@@ -389,7 +389,7 @@ func (c *checker) fieldBorrow(call *ir.CallExpr, def *ir.AssignStmt) loan {
 		base, ok := c.reborrows[l.root]
 		binding := def != nil && def.Def && def.Y == call
 		if (!binding && !returnsField(c.fn)) || !ok || base.root != root ||
-			!pointer(root.Type()) || base.ranged || base.stride != 0 || base.hi-base.lo != l.root.Type().Elem().Size() {
+			!pointer(root.Type()) || base.ranged || base.Stride != 0 || base.hi-base.lo != l.root.Type().Elem().Size() {
 			reject(call, "projecting a borrowed field requires a fixed pointer source and a short declaration")
 			return loan{}
 		}

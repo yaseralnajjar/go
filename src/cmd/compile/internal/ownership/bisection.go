@@ -45,7 +45,7 @@ func (c *checker) bisection(loop *ir.ForStmt) (lo, mid, x *ir.Name) {
 // is inconsistent. The lower endpoint can be a named result. In that
 // case its declaration alone cannot establish its initial value.
 func (c *checker) parameterBisection(loop *ir.ForStmt) (lo, mid, n *ir.Name) {
-	body := c.fn.Body
+	body, _ := progressCode(c.fn, loop)
 	for len(body) > 0 && body[0].Op() == ir.ODCL {
 		body = body[1:]
 	}
@@ -89,7 +89,7 @@ func (c *checker) bisectionStep(loop *ir.ForStmt, lo, hi *ir.Name, start ir.Node
 		}
 	}
 	// Declarations may be attached to their assignment or stand alone.
-	body := loop.Body
+	_, body := progressCode(c.fn, loop)
 	for len(body) > 0 && body[0].Op() == ir.ODCL {
 		body = body[1:]
 	}

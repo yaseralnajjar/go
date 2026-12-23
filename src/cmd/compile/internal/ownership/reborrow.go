@@ -551,7 +551,7 @@ func (l loan) relativeTo(base loan) loan {
 	}
 	r := base.elements(l.lo, l.hi, 1)
 	if !base.ranged && r.hi >= 0 {
-		r.width, r.stride = l.width, l.stride
+		r.OwnershipPattern = l.OwnershipPattern
 	}
 	r.ranged = r.ranged || l.ranged
 	r.viaRelay = r.viaRelay || l.viaRelay

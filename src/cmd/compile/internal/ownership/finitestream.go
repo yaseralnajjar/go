@@ -208,10 +208,11 @@ func boundedReadLoop(fn *ir.Func, loop *ir.ForStmt) bool {
 	if loop.Cond != nil {
 		return boundedFillLoop(fn, loop)
 	}
-	if loop.Post != nil || len(loop.Init()) != 0 || len(loop.Body) < 2 {
+	_, body := progressCode(fn, loop)
+	if loop.Post != nil || len(loop.Init()) != 0 || len(body) < 2 {
 		return false
 	}
-	as, ok := loop.Body[0].(*ir.AssignListStmt)
+	as, ok := body[0].(*ir.AssignListStmt)
 	if !ok || !as.Def {
 		return false
 	}
@@ -223,7 +224,7 @@ func boundedReadLoop(fn *ir.Func, loop *ir.ForStmt) bool {
 	if !ok || tag.Curfn != fn || tag.Class != ir.PAUTO || tag.Addrtaken() || tag.IsClosureVar() {
 		return false
 	}
-	guard, ok := loop.Body[len(loop.Body)-1].(*ir.IfStmt)
+	guard, ok := body[len(body)-1].(*ir.IfStmt)
 	if !ok || len(guard.Init()) != 0 || len(guard.Else) != 0 || len(guard.Body) == 0 || guard.Body[len(guard.Body)-1].Op() != ir.ORETURN {
 		return false
 	}
@@ -265,18 +266,19 @@ func exclusiveReader(fn *ir.Func, call *ir.CallExpr, as *ir.AssignListStmt, tag 
 // wrap because Read receives only the nonempty suffix. A successful
 // call must advance n or consume one step of a finite reader.
 func boundedFillLoop(fn *ir.Func, loop *ir.ForStmt) bool {
-	if len(loop.Body) != 3 || loop.Cond == nil || len(loop.Cond.Init()) != 0 {
+	entry, body := progressCode(fn, loop)
+	if len(body) != 3 || loop.Cond == nil || len(loop.Cond.Init()) != 0 {
 		return false
 	}
 	cond, ok := loop.Cond.(*ir.LogicalExpr)
 	if !ok || cond.Op() != ir.OANDAND {
 		return false
 	}
-	window, n, buf := readWindow(fn)
+	window, n, buf := readWindow(fn, entry)
 	if window != loop {
 		return false
 	}
-	zero, ok := loop.Body[0].(*ir.AssignStmt)
+	zero, ok := body[0].(*ir.AssignStmt)
 	if !ok || zero.Y != nil || len(zero.Init()) != 1 {
 		return false
 	}
@@ -284,7 +286,7 @@ func boundedFillLoop(fn *ir.Func, loop *ir.ForStmt) bool {
 	if !ok || decl.X != zero.X || len(decl.Init()) != 0 {
 		return false
 	}
-	as, ok := loop.Body[1].(*ir.AssignListStmt)
+	as, ok := body[1].(*ir.AssignListStmt)
 	if !ok || len(as.Init()) != 0 {
 		return false
 	}
@@ -300,7 +302,7 @@ func boundedFillLoop(fn *ir.Func, loop *ir.ForStmt) bool {
 	if !ok || tag.Curfn != fn || tag.Class != ir.PPARAMOUT || tag.Addrtaken() || !readTagTest(cond.Y, tag, ir.OEQ) {
 		return false
 	}
-	add, ok := loop.Body[2].(*ir.AssignOpStmt)
+	add, ok := body[2].(*ir.AssignOpStmt)
 	if !ok || add.X != n || add.AsOp != ir.OADD || add.Y != count || len(add.Init()) != 0 {
 		return false
 	}

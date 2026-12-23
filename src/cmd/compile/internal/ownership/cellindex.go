@@ -16,14 +16,6 @@ import (
 // A later guard at a dereference cannot justify deleting a fault here.
 type cellIndices map[ir.Node]indexInterval
 
-func (indices *cellIndices) check(fn *ir.Func, at *ir.IndexExpr) (indexInterval, bool) {
-	if *indices == nil {
-		*indices = proveCellIndices(fn, nil)
-	}
-	r, ok := (*indices)[at]
-	return r, ok
-}
-
 // Resolve the original subscript before rewriting, and the assignment
 // that replaced it on each subsequent audit. Never take the bounded bit
 // or a previous assignment's interval as evidence for the current IR.
@@ -43,7 +35,7 @@ func cellSubscript(n ir.Node, saved map[*ir.Name]ir.OwnershipCellIndex) (ir.Node
 // Keep the exact progression for immutable indices, including range
 // keys and strides. A proof from reaching values covers all incoming
 // branches and backedges but allows any element of the array.
-func proveCellIndices(fn *ir.Func, saved map[*ir.Name]ir.OwnershipCellIndex) cellIndices {
+func proveCellIndices(fn *ir.Func, workers workerRoots, saved map[*ir.Name]ir.OwnershipCellIndex) cellIndices {
 	proved := make(cellIndices)
 	var facts indexIntervals
 	oracle := indexOracle(fn)
@@ -57,7 +49,19 @@ func proveCellIndices(fn *ir.Func, saved map[*ir.Name]ir.OwnershipCellIndex) cel
 		index, size := cellSubscript(n, saved)
 		if size <= 0 || !stableOffset(index) || ir.Any(index, func(n ir.Node) bool {
 			x, ok := n.(*ir.Name)
-			return ok && (x.Curfn != fn || x.Class != ir.PAUTO && x.Class != ir.PPARAM || x.Addrtaken() || x.IsClosureVar() || x.AutoTemp() || !x.Type().IsInteger())
+			if !ok {
+				return false
+			}
+			if x.Curfn != fn || x.Addrtaken() || x.AutoTemp() || !x.Type().IsInteger() {
+				return true
+			}
+			// Worker lifting must prove the source is immutable and
+			// replace this capture with a value parameter. The second
+			// pass admits no closure variables, even in a worker.
+			if x.IsClosureVar() {
+				return !workers.captures(fn, x)
+			}
+			return x.Class != ir.PAUTO && x.Class != ir.PPARAM
 		}) {
 			return
 		}
@@ -99,7 +103,7 @@ func verifyCellIndices(pkg *ir.Package, fn *ir.Func) bool {
 	if len(keys) == 0 {
 		return true
 	}
-	proved := proveCellIndices(fn, pkg.OwnershipCellIndices)
+	proved := proveCellIndices(fn, nil, pkg.OwnershipCellIndices)
 	writes := indexOracle(fn)()
 	for _, key := range keys {
 		saved := pkg.OwnershipCellIndices[key]

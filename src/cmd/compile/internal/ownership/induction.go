@@ -216,10 +216,11 @@ func (c *checker) forwardProgress(loop *ir.ForStmt) bool {
 	if !writesIndices(loop.Body, i, nil) {
 		return true
 	}
-	if len(loop.Body) != 1 {
+	_, body := progressCode(c.fn, loop)
+	if len(body) != 1 {
 		return false
 	}
-	branch, ok := loop.Body[0].(*ir.IfStmt)
+	branch, ok := body[0].(*ir.IfStmt)
 	if !ok || len(branch.Init()) != 0 || len(branch.Else) != 0 || len(branch.Body) == 0 || branch.Body[len(branch.Body)-1].Op() != ir.ORETURN || writesIndices(ir.Nodes{branch.Cond}, i, nil) {
 		return false
 	}

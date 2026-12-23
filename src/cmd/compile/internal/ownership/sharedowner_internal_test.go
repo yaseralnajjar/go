@@ -155,8 +155,11 @@ func FuzzCellSelection(f *testing.F) {
 		fn.Body = ir.Nodes{ir.NewIfStmt(pos, branch, ir.Nodes{set(left)}, ir.Nodes{set(right)}), def, set(later)}
 		root := &cellOwner{root: p}
 		names := cellBindings{p: {owner: root}}
-		var indices cellIndices
-		b := names.source(addr, func(at *ir.IndexExpr) (indexInterval, bool) { return indices.check(fn, at) })
+		indices := proveCellIndices(fn, nil, nil)
+		b := names.source(addr, func(at *ir.IndexExpr) (indexInterval, bool) {
+			r, ok := indices[at]
+			return r, ok
+		})
 		want := left >= 0 && left < 3 && right >= 0 && right < 3
 		if (b.owner == root) != want || at.Bounded() != marked {
 			t.Fatalf("branches %d and %d, later %d, marked %t: got owner %t, want %t", left, right, later, marked, b.owner == root, want)

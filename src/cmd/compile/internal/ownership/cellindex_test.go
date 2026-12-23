@@ -287,3 +287,63 @@ func main(){
 		})
 	}
 }
+
+// The outer pitch is an odd number of words. Combining it with the
+// column stride alone loses both the field boundary and column parity.
+func TestNestedCellGuards(t *testing.T) {
+	const prefix = `package main
+import "sync"
+type pair struct{ hits, total int }
+type bucket struct{
+ tags [2]int
+ slots [8]pair
+ n int
+}
+type table struct{ rows [4]bucket }
+func main(){
+ p:=new(table)
+ var wg sync.WaitGroup
+ var a,b,c sync.Mutex
+ for i:=range 32{
+  wg.Go(func(){
+   row:=&p.rows[i&3]
+   k:=((i>>2)&3)*2
+   even:=&row.slots[k]
+   other:=&row.slots[`
+	const update = `]
+   wg.Go(func(){
+    a.Lock()
+    even.hits++
+    a.Unlock()
+    b.Lock()
+    even.total+=i
+    b.Unlock()
+    c.Lock()
+    other.`
+	const end = `++
+    c.Unlock()
+   })
+  })
+ }
+ wg.Wait()
+ println(p.rows[1].slots[4].hits,p.rows[1].slots[4].total,p.rows[1].slots[5].hits)
+}`
+	for _, tc := range []struct{ name, index, field, want string }{
+		{"separate columns", "k+1", "hits", "2 34 2\n"},
+		{"same field", "k", "hits", ""},
+		{"second field", "k", "total", ""},
+		{"other iteration", "(k+2)&7", "hits", ""},
+		{"overlapping rows", "(i>>2)&7", "hits", ""},
+		{"past row", "k+2", "hits", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", prefix+tc.index+update+tc.field+end)
+			if tc.want == "" {
+				rejectProfiles(t, dir)
+			} else {
+				checkProfiles(t, dir, tc.want)
+			}
+		})
+	}
+}

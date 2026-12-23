@@ -591,7 +591,7 @@ func (a *mutexAudit) access(lock *ir.Name, region loan) bool {
 			return false
 		}
 		for _, g := range guards {
-			if g.Lock != lock && region.overlaps(loan{lo: g.Lo, hi: g.Hi, width: g.Width, stride: g.Stride}) {
+			if g.Lock != lock && region.overlaps(loan{lo: g.Lo, hi: g.Hi, OwnershipPattern: g.OwnershipPattern}) {
 				return false
 			}
 		}
@@ -602,7 +602,7 @@ func (a *mutexAudit) access(lock *ir.Name, region loan) bool {
 }
 
 func (l loan) guard(lock *ir.Name) ir.OwnershipGuard {
-	return ir.OwnershipGuard{Lock: lock, Lo: l.lo, Hi: l.hi, Width: l.width, Stride: l.stride}
+	return ir.OwnershipGuard{Lock: lock, Lo: l.lo, Hi: l.hi, OwnershipPattern: l.OwnershipPattern}
 }
 
 // A later pass may narrow a dense access. A strided access must

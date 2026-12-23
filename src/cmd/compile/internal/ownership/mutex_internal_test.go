@@ -288,12 +288,12 @@ func TestGuardBytes(t *testing.T) {
 		}
 	}
 	for col := int64(0); col < 2; col++ {
-		regions = append(regions, loan{root: x, lo: col, hi: col + 7, width: 1, stride: 2, ranged: true})
+		regions = append(regions, loan{root: x, lo: col, hi: col + 7, OwnershipPattern: ir.OwnershipPattern{Width: 1, Stride: 2}, ranged: true})
 	}
 	bytes := func(l loan) byte {
 		var mask byte
 		for i := l.lo; i < l.hi; i++ {
-			if l.stride == 0 || (i-l.lo)%int64(l.stride) < int64(l.width) {
+			if l.Stride == 0 || (i-l.lo)%int64(l.Stride) < int64(l.Width) {
 				mask |= 1 << i
 			}
 		}

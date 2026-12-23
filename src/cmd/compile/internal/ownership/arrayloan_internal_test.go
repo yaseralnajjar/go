@@ -239,8 +239,8 @@ func FuzzStridedLoans(f *testing.F) {
 			l := loan{lo: start, hi: start + (count-1)*stride + width}
 			if count > 1 {
 				l.ranged = true
-				l.stride = uint32(stride)
-				l.width = uint16(width)
+				l.Stride = uint32(stride)
+				l.Width = uint32(width)
 			}
 			var bytes []int64
 			for k := range count {
@@ -280,7 +280,7 @@ func TestMatrixProjection(t *testing.T) {
 			row := count * width
 			for pad := int64(0); pad <= 4; pad++ {
 				pitch := row + pad
-				base := loan{lo: 3, hi: 3 + 3*pitch + row, ranged: true, stride: uint32(pitch), width: uint16(row)}
+				base := loan{lo: 3, hi: 3 + 3*pitch + row, ranged: true, OwnershipPattern: ir.OwnershipPattern{Stride: uint32(pitch), Width: uint32(row)}}
 				for first := int64(0); first < count; first++ {
 					for step := int64(1); step <= count; step++ {
 						for last := first; last < count; last += step {
@@ -289,13 +289,13 @@ func TestMatrixProjection(t *testing.T) {
 								r.step = uint64(step)
 							}
 							got := r.projectArray(base, row, width)
-							if got.lo < base.lo || got.hi > base.hi || got.stride == 0 {
+							if got.lo < base.lo || got.hi > base.hi || got.Stride == 0 {
 								t.Fatalf("invalid projection %+v of %+v", got, base)
 							}
 							// Every byte in the projection must still belong to
 							// the enclosing rows, even where there is padding.
 							for b := got.lo; b < got.hi; b++ {
-								if (b-got.lo)%int64(got.stride) < int64(got.width) && (b-base.lo)%pitch >= row {
+								if (b-got.lo)%int64(got.Stride) < int64(got.Width) && (b-base.lo)%pitch >= row {
 									t.Fatalf("projection %+v includes a gap at byte %d in %+v", got, b, base)
 								}
 							}
@@ -303,7 +303,7 @@ func TestMatrixProjection(t *testing.T) {
 								for j := first; j <= last; j += step {
 									for k := range width {
 										b := base.lo + int64(i)*pitch + j*width + k
-										if b < got.lo || b >= got.hi || (b-got.lo)%int64(got.stride) >= int64(got.width) {
+										if b < got.lo || b >= got.hi || (b-got.lo)%int64(got.Stride) >= int64(got.Width) {
 											t.Fatalf("projection %+v of %+v by %+v omits byte %d", got, base, r, b)
 										}
 									}

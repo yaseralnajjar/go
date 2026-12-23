@@ -4,7 +4,11 @@
 
 package ir
 
-import "cmd/compile/internal/types"
+import (
+	"unique"
+
+	"cmd/compile/internal/types"
+)
 
 // PackageOwnership holds the facts shared between the unified reader,
 // ownership checker, and back end. Each pass populates its maps on demand.
@@ -500,12 +504,20 @@ type OwnershipCellIndex struct {
 	Lo, Hi, Step uint64
 }
 
-// OwnershipGuard protects bytes [Lo, Hi) of a pointer-free shared value.
-// With a nonzero Stride, only Width bytes starting at Lo + k*Stride
-// belong to the access. Overlapping regions must name the same lock.
+// OwnershipPattern describes a repeated byte region. Each window of
+// Width bytes starts Stride bytes after the previous one. A nested
+// pattern repeats relative to each window's start. Zero denotes a dense
+// region. Intern only the nested patterns so independently reconstructed
+// paths remain comparable and a single dimension needs no allocation.
+type OwnershipPattern struct {
+	Width, Stride uint32
+	Inner         unique.Handle[OwnershipPattern]
+}
+
+// OwnershipGuard protects a pattern within [Lo, Hi) of a pointer-free
+// shared value. Overlapping regions must name the same lock.
 type OwnershipGuard struct {
 	Lock   *Name
 	Lo, Hi int64
-	Width  uint16
-	Stride uint32
+	OwnershipPattern
 }

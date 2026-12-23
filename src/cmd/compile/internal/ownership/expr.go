@@ -192,10 +192,7 @@ type loan struct {
 	lo, hi   int64
 	ranged   bool // the base may be any of several elements in this interval
 	viaRelay bool // the pointer supplying this range was returned by a call
-	// If stride is nonzero, only width bytes starting at each
-	// lo + k*stride belong to this loan. Otherwise use all bytes.
-	width  uint16
-	stride uint32
+	ir.OwnershipPattern
 }
 
 func whole(p *ir.Name) loan {
@@ -219,40 +216,8 @@ func whole(p *ir.Name) loan {
 
 func (l loan) unknown() loan {
 	l.lo, l.hi = 0, -1
-	l.width, l.stride = 0, 0
+	l.OwnershipPattern = ir.OwnershipPattern{}
 	return l
-}
-
-func (l loan) overlaps(r loan) bool {
-	if l.lo == l.hi || r.lo == r.hi {
-		return false // a zero-capacity slice grants no access to storage
-	}
-	if l.hi < 0 || r.hi < 0 {
-		return true
-	}
-	if l.hi <= r.lo || r.hi <= l.lo {
-		return false
-	}
-	if l.stride == 0 && r.stride == 0 {
-		return true
-	}
-	// Every difference between two starts is congruent to r.lo-l.lo
-	// modulo the gcd. Check the nearest start in each direction. This
-	// ignores the ends of both progressions, so it can only overestimate
-	// overlap. A dense range is a single interval with stride zero.
-	g := int64(gcd(uint64(l.stride), uint64(r.stride)))
-	d := (r.lo - l.lo) % g
-	if d < 0 {
-		d += g
-	}
-	return d < l.accessWidth() || g-d < r.accessWidth()
-}
-
-func (l loan) accessWidth() int64 {
-	if l.stride == 0 {
-		return l.hi - l.lo
-	}
-	return int64(l.width)
 }
 
 // elements narrows a loan to [first, limit) elements. Check the bounds
@@ -290,13 +255,10 @@ func (l loan) field(n *ir.SelectorExpr) loan {
 	if l.ranged {
 		// Project the same field in every possible record. An
 		// earlier unknown projection may have widened the loan.
-		if l.stride == 0 || n.Op() != ir.ODOT || n.X.Type().Size() != int64(l.width) || size == 0 {
+		if n.Op() != ir.ODOT || size <= 0 {
 			return l
 		}
-		l.lo += n.Offset()
-		l.hi += n.Offset() + size - int64(l.width)
-		l.width = uint16(size)
-		return l
+		return l.project(n.X.Type().Size(), n.Offset(), n.Offset()+size, size, 0)
 	}
 	if l.hi < 0 || size == 0 {
 		return l.unknown()

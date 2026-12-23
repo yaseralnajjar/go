@@ -16,7 +16,7 @@ import (
 // 0 <= n <= len(buf) without overflow. A zero count need not terminate.
 // Never assume a method follows the io.Reader contract based on its name.
 func proveReadProgress(fn *ir.Func) *ir.Name {
-	loop, n, buf := readWindow(fn)
+	loop, n, buf := readWindow(fn, fn.Body)
 	if loop == nil {
 		return nil
 	}
@@ -47,11 +47,11 @@ func proveReadProgress(fn *ir.Func) *ir.Name {
 // readWindow establishes the initial bounds and the identity of the
 // only possible update. Both the source analysis and the final worker
 // check verify that this update adds the count read into buf[n:].
-func readWindow(fn *ir.Func) (*ir.ForStmt, *ir.Name, *ir.Name) {
-	if len(fn.Body) < 2 {
+func readWindow(fn *ir.Func, entry ir.Nodes) (*ir.ForStmt, *ir.Name, *ir.Name) {
+	if len(entry) < 2 {
 		return nil, nil, nil
 	}
-	guard, ok := fn.Body[0].(*ir.IfStmt)
+	guard, ok := entry[0].(*ir.IfStmt)
 	if !ok || len(guard.Init()) != 0 || len(guard.Else) != 0 || len(guard.Body) != 1 || guard.Body[0].Op() != ir.ORETURN {
 		return nil, nil, nil
 	}
@@ -63,7 +63,7 @@ func readWindow(fn *ir.Func) (*ir.ForStmt, *ir.Name, *ir.Name) {
 	if !ok || limit.Class != ir.PPARAM || limit.Curfn != fn || limit.Type() != types.Types[types.TINT] || ir.Reassigned(limit) {
 		return nil, nil, nil
 	}
-	loop, ok := fn.Body[1].(*ir.ForStmt)
+	loop, ok := entry[1].(*ir.ForStmt)
 	if !ok || len(loop.Init()) != 0 || loop.Post != nil || len(loop.Body) < 2 {
 		return nil, nil, nil
 	}
