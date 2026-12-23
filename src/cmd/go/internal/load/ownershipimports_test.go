@@ -5,9 +5,38 @@
 package load
 
 import (
+	"go/parser"
+	"go/token"
 	"maps"
 	"testing"
 )
+
+func TestOwnershipHasInit(t *testing.T) {
+	for _, tc := range []struct {
+		decl string
+		want bool
+	}{
+		{"var x int", false},
+		{"var x,y = -(2+3), 1<<4", false},
+		{"var f = func(){println(1)}", false},
+		{"var f = func()int{return 1}()", true},
+		{"var x,y = 3, 1+start()", true},
+		{"var x = true", true},
+		{"var x = <-ch", true},
+		{"var x = table[1]", true},
+		{"var x = other.X", true},
+		{"var x = &T{}", true},
+		{"func init(){}", true},
+	} {
+		file, err := parser.ParseFile(token.NewFileSet(), "p.go", "package p\n"+tc.decl, parser.SkipObjectResolution)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := ownershipHasInit(file); got != tc.want {
+			t.Errorf("%s: got init=%v, want %v", tc.decl, got, tc.want)
+		}
+	}
+}
 
 // Compare the two ordered passes with a path specification. Follow every
 // executable use from each target, plus every path leading to an initializer.

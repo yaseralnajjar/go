@@ -54,3 +54,28 @@ func FuzzOwnershipPollIndex(f *testing.F) {
 		}
 	})
 }
+
+// Use a stopped clock to isolate fairness from deadline enforcement.
+// Even with the maximum count, the sixteenth turn must reenter Linux.
+func TestOwnershipPollRetry(t *testing.T) {
+	const now = 1000000
+	var r runtime.OwnershipTestPollRetry
+	for _, tc := range []struct{ count, turns int }{{1, 0}, {8, 0}, {9, 1}, {16, 1}, {17, 2}, {128, 15}, {4096, 15}} {
+		r.Miss(tc.count, now, 0)
+		for i := 0; i <= tc.turns; i++ {
+			if r.Skip(now) != (i < tc.turns) {
+				t.Fatalf("%d descriptors, turn %d", tc.count, i)
+			}
+		}
+	}
+	for _, deadline := range []uint64{0, now, now + 1, now + 15999, now + 16000, now + 20000} {
+		r.Miss(128, now, deadline)
+		end := uint64(now + 16000)
+		if deadline != 0 && deadline < end {
+			end = deadline
+		}
+		if end > now && !r.Skip(end-1) || r.Skip(end) {
+			t.Fatalf("deadline %d: want retry at %d", deadline, end)
+		}
+	}
+}

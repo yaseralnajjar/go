@@ -25,6 +25,16 @@ func New[T ~int](parent *int, v T)*Box[T]{
 
 func TestSharedRecordPaths(t *testing.T) {
 	for _, tc := range []struct{ name, body, want string }{
+		{"selected address aliases previous destination", `
+ a,b,c:=&leaf.Link{Value:new(2)},&leaf.Link{Value:new(3)},&leaf.Link{Value:new(5)}
+ a.Next,b.Next,c.Next=b,c,a
+ p,q:=a,b
+ if flag(){p=b}
+ if flag(){q=b}
+ p.Next,q.Next,p.Next.Next=a,p.Next.Next,q.Next
+ wg.Go(func(){mu.Lock();*p.Next.Value,*q.Next.Value,*p.Next.Next.Value=1,2,*p.Next.Value;mu.Unlock()})
+ wg.Wait()
+ println(*a.Value,*b.Value,*c.Value)`, "2 2 5\n"},
 		{"independent reads and aliasing destinations", `
  a,b:=&leaf.Link{Value:new(3)},&leaf.Link{Value:new(7)}
  p,q:=a,b
@@ -538,6 +548,39 @@ func main(){
 			}
 		})
 	}
+}
+
+// Redirect a ring through independently chosen receivers, then rotate
+// the values through the same links under a worker lock. A write to
+// either tuple must not change the address or input of a later store.
+func TestSharedRecordTuples(t *testing.T) {
+	const width = 24
+	var src strings.Builder
+	src.WriteString(`package main
+import("sync";"example.org/check/leaf")
+func main() {
+ var mu sync.Mutex
+ var wg sync.WaitGroup
+`)
+	var links, cells, inputs, want []string
+	for i := range width {
+		fmt.Fprintf(&src, "a%d,b%d:=&leaf.Link{Value:new(%d)},&leaf.Link{Value:new(%d)}\n", i, i, 2*i, 2*i+1)
+		fmt.Fprintf(&src, "a%d.Next,b%d.Next=b%d,a%d\n", i, i, i, i)
+		fmt.Fprintf(&src, "p%d:=a%d;if *a%d.Value&2!=0 {p%d=b%d}\n", i, i, i, i, i)
+		links = append(links, fmt.Sprintf("p%d.Next", i))
+		cells = append(cells, fmt.Sprintf("*p%d.Next.Value", i))
+		inputs = append(inputs, fmt.Sprintf("*p%d.Next.Value", (i+1)%width))
+		j := (i + 2) % width
+		want = append(want, fmt.Sprint(2*j+1-j%2))
+	}
+	tuple := func(xs []string) string { return strings.Join(xs, ",") }
+	fmt.Fprintf(&src, "%s=%s\n", tuple(links), tuple(append(links[1:], links[0])))
+	fmt.Fprintf(&src, "wg.Go(func(){mu.Lock();%s=%s;mu.Unlock()});wg.Wait()\n", tuple(cells), tuple(inputs))
+	fmt.Fprintf(&src, "println(%s)}", tuple(cells))
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", sharedGraphSource)
+	write(t, dir, "main.go", src.String())
+	checkProfiles(t, dir, strings.Join(want, " ")+"\n")
 }
 
 func TestSharedRecordReject(t *testing.T) {

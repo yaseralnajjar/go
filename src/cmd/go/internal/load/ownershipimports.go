@@ -17,8 +17,26 @@ type ownershipImports struct {
 	init bool              // a possible initialization effect
 }
 
-// Prefer keeping the checked dependency to guessing about init order or
-// static evaluation. The compiler independently checks the actual init task.
+// The driver can rule out executable code for literal expressions
+// without resolving names or types. A package-level function literal
+// contributes a function value, not a call to the body. Never assume
+// an identifier denotes a constant, even for a predeclared name.
+// The compiler independently checks the actual init task.
+func ownershipStaticValue(x ast.Expr) bool {
+	switch x := ast.Unparen(x).(type) {
+	case *ast.BasicLit, *ast.FuncLit:
+		return true
+	case *ast.UnaryExpr:
+		switch x.Op {
+		case token.ADD, token.SUB, token.XOR, token.NOT:
+			return ownershipStaticValue(x.X)
+		}
+	case *ast.BinaryExpr:
+		return ownershipStaticValue(x.X) && ownershipStaticValue(x.Y)
+	}
+	return false
+}
+
 func ownershipHasInit(f *ast.File) bool {
 	for _, decl := range f.Decls {
 		switch d := decl.(type) {
@@ -29,8 +47,10 @@ func ownershipHasInit(f *ast.File) bool {
 		case *ast.GenDecl:
 			if d.Tok == token.VAR {
 				for _, spec := range d.Specs {
-					if len(spec.(*ast.ValueSpec).Values) != 0 {
-						return true
+					for _, x := range spec.(*ast.ValueSpec).Values {
+						if !ownershipStaticValue(x) {
+							return true
+						}
 					}
 				}
 			}

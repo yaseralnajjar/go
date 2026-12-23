@@ -37,6 +37,18 @@ import "example.org/check/api"
 func main(){v:=42;println(api.Read(&v))}`
 	write(t, dir, "main.go", main)
 	checkProfiles(t, dir, "42\n")
+	// Static package data alone creates no executable dependency.
+	// Change only the initializer to make the same import live.
+	write(t, dir, "leaf/leaf.go", leaf+`
+var A,B = 1<<10, -2
+var Log = func(){println(A+B)}
+`)
+	checkProfiles(t, dir, "42\n")
+	write(t, dir, "leaf/leaf.go", leaf+`
+var A,B = 1<<10, func() int {println(7);return -2}()
+`)
+	rejectSelectedImport(t, dir)
+	write(t, dir, "leaf/leaf.go", leaf)
 	// Reuse the cache across changes to the live set and the init graph.
 	write(t, dir, "main.go", strings.Replace(main, "api.Read", "api.Size", 1))
 	rejectSelectedImport(t, dir)

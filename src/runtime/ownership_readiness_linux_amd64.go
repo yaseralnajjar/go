@@ -38,8 +38,39 @@ type ownershipPollSet struct {
 	packed int
 	used   int // distinct descriptors among the packed waiters
 	last   guintptr
+	retry  ownershipPollRetry
 	inline [ownershipQueueLimit]ownershipPollFD
 	links  [ownershipQueueLimit]ownershipPollLinks
+}
+
+// A zero-time ppoll walks the whole descriptor vector in the kernel.
+// When the set is unchanged and the scheduler has other work, spread
+// a miss over one dispatch per cache line of pollfds. Cap the interval
+// at 16 turns and 16 microseconds, and never skip a due deadline.
+// The turn bound applies even if consecutive clock samples coincide.
+type ownershipPollRetry struct {
+	until uint64
+	left  uint8
+}
+
+const ownershipPollBatch = 64 / int(ownershipPollBytes)
+
+//go:nosplit
+func (r *ownershipPollRetry) miss(used int, now, deadline uint64) {
+	r.left = uint8(min((used-1)/ownershipPollBatch, 15))
+	r.until = now + 16000
+	if deadline != 0 && deadline < r.until {
+		r.until = deadline
+	}
+}
+
+//go:nosplit
+func (r *ownershipPollRetry) skip(now uint64) bool {
+	if r.left == 0 || now >= r.until {
+		return false
+	}
+	r.left--
+	return true
 }
 
 // With n waiters at least n-1 workers have launched. The block
@@ -131,6 +162,12 @@ func ownershipPollFiles(idle, direct bool) {
 	h := &ownershipHandoff
 	q := &h.polls
 	count := int(q.wait.size)
+	// An arrival invalidates the miss even for a duplicate descriptor.
+	// Never postpone an idle wait or a handoff to blocking calls.
+	if !idle && !direct && q.packed == count && q.retry.left != 0 && q.retry.skip(ownershipNow()) {
+		return
+	}
+	q.retry = ownershipPollRetry{}
 	fds, links, first := ownershipPollBuffer(count)
 	used := 0
 	// Return all calls to the direct path before collecting any
@@ -183,10 +220,14 @@ func ownershipPollFiles(idle, direct bool) {
 			}
 		}
 		n := ownershipSysPpoll(fds, used, timeout)
-		if q.deadline != 0 {
+		batch := !idle && used > ownershipPollBatch && n == 0
+		if q.deadline != 0 || batch {
 			now = ownershipNow()
 		}
 		if n == 0 && (q.deadline == 0 || now < q.deadline) {
+			if batch {
+				q.retry.miss(used, now, q.deadline)
+			}
 			return
 		}
 		direct = n < 0

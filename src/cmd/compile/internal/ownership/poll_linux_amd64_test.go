@@ -202,6 +202,67 @@ func main(){
 	checkProfiles(t, dir, "ok\n")
 }
 
+// Keep main runnable until distinct waiters report both readiness and
+// expiration. A scheduler that retries only when idle cannot finish.
+func TestReadinessUnderLoad(t *testing.T) {
+	var limit syscall.Rlimit
+	if err := syscall.Getrlimit(syscall.RLIMIT_NOFILE, &limit); err != nil {
+		t.Fatal(err)
+	}
+	if limit.Cur < 64 {
+		t.Skip("need descriptors for 32 simultaneous waits")
+	}
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "syscall"
+func wait(i int, ready, done chan int){
+ ep,e:=syscall.EpollCreate(1)
+ if e!=nil{return}
+ defer syscall.Close(ep)
+ b:=make([]syscall.EpollEvent,1)
+ timeout:=10
+ if i%2==0{timeout=-1;ready<-ep}
+ for {
+  n,x:=syscall.EpollWait(ep,b,timeout)
+  if x==syscall.EINTR{continue}
+  if x!=nil{done<-0;return}
+  if timeout<0 && n==1 && b[0].Fd==7 {done<-1;return}
+  if timeout>0 && n==0 {done<-1;return}
+  done<-0
+  return
+ }
+}
+func main(){
+ pair,e:=syscall.Socketpair(syscall.AF_UNIX,syscall.SOCK_STREAM,0)
+ if e!=nil{return}
+ defer syscall.Close(pair[0])
+ defer syscall.Close(pair[1])
+ ready:=make(chan int,16)
+ done:=make(chan int,32)
+ for i:=range 32{go wait(i,ready,done)}
+ var fds [16]int
+ for i:=range 16{fds[i]=<-ready}
+ var event syscall.EpollEvent
+ event.Events=syscall.EPOLLOUT
+ event.Fd=7
+ for i:=range 16{
+  if syscall.EpollCtl(fds[i],syscall.EPOLL_CTL_ADD,pair[0],&event)!=nil{return}
+ }
+ n:=0
+ for n<32{
+  select{
+  case v:=<-done:
+   if v!=1{return}
+   n++
+  default:
+  }
+ }
+ println("ok")
+}`)
+	t.Setenv("GOMAXPROCS", "1")
+	checkProfiles(t, dir, "ok\n")
+}
+
 // The kernel must validate each call before the scheduler waits for
 // readiness. In particular an empty pipe is not an epoll descriptor.
 func TestReadinessValidation(t *testing.T) {

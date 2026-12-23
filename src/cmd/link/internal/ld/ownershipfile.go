@@ -166,7 +166,7 @@ func (ctxt *Link) ownershipTimerPaths() ownershipPaths {
 	p.add("runtime.ownershipAwait", "runtime.ownershipSetTimer")
 	p.add("runtime.ownershipDelay", "runtime.ownershipNow", "runtime.ownershipWaitUntil")
 	p.add("runtime.ownershipNow", "runtime.ownershipClock")
-	p.add("runtime.ownershipPollFiles", "runtime.ownershipNow", "runtime.ownershipNow")
+	p.add("runtime.ownershipPollFiles", "runtime.ownershipNow", "runtime.ownershipNow", "runtime.ownershipNow")
 	p.add("runtime.ownershipEpollWaitFD", "runtime.ownershipNow", "runtime.ownershipNow")
 	p.add("runtime.ownershipFileReady", "runtime.ownershipNow")
 	p.add("runtime.ownershipWaitUntil", "runtime.ownershipClockSleep")

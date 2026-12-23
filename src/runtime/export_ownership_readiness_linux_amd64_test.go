@@ -29,3 +29,10 @@ func (p *OwnershipTestPoll) Entry(i int) (int32, int16) {
 	e := p.entries[i]
 	return e.fd, e.events
 }
+
+type OwnershipTestPollRetry struct{ ownershipPollRetry }
+
+func (r *OwnershipTestPollRetry) Miss(n int, now, deadline uint64) {
+	r.miss(n, now, deadline)
+}
+func (r *OwnershipTestPollRetry) Skip(now uint64) bool { return r.skip(now) }

@@ -47,18 +47,27 @@ func (g *recordGraph) stageReads(fn *ir.Func, site *ir.GoDeferStmt, view recordP
 	}
 	var first *recordTest
 	independent := false
-	for _, x := range rhs {
-		if !snapshotExpr(x, func(place ir.Node) {
-			if t := view.choiceOperand(place); t != nil {
-				if first == nil {
-					first = t
-				} else if first != t {
-					independent = true
-				}
+	observe := func(place ir.Node) {
+		if t := view.choiceOperand(place); t != nil {
+			if first == nil {
+				first = t
+			} else if first != t {
+				independent = true
 			}
-		}) {
+		}
+	}
+	for _, x := range lhs {
+		observe(x)
+	}
+	splitStores := independent
+	first, independent = nil, false
+	for _, x := range rhs {
+		if !snapshotExpr(x, observe) {
 			return nil
 		}
+	}
+	if as, ok := stmt.(*ir.AssignListStmt); ok && splitStores {
+		return g.stageTuple(fn, site, view, as)
 	}
 	// Splitting once around the statement is cheaper when every
 	// operand depends on the same decision. Direct calls, however,
@@ -110,6 +119,33 @@ func (g *recordGraph) stageReads(fn *ir.Func, site *ir.GoDeferStmt, view recordP
 		body.Append(g.project(fn, site, view)(stmt))
 	}
 	return typecheck.Stmt(ir.NewBlockStmt(stmt.Pos(), body))
+}
+
+// Scalar stores cannot change a pointer, a constant index or a saved
+// decision. After evaluating all values, each destination therefore
+// still denotes its original address. Project the stores in source
+// order so the last one wins when two paths reach the same cell.
+func (g *recordGraph) stageTuple(fn *ir.Func, site *ir.GoDeferStmt, view recordProjection, as *ir.AssignListStmt) ir.Node {
+	if as.Op() != ir.OAS2 || len(as.Lhs) != len(as.Rhs) {
+		return nil
+	}
+	for _, x := range as.Lhs {
+		if x.Type() == nil || !scalar(x.Type()) {
+			return nil
+		}
+	}
+	var body ir.Nodes
+	edit := g.project(fn, site, view)
+	values := make(ir.Nodes, len(as.Rhs))
+	for i, x := range as.Rhs {
+		save := ir.NewAssignStmt(x.Pos(), nil, x)
+		values[i] = bindOwnerSlot(fn, save, x.Type())
+		body.Append(edit(typecheck.Stmt(save)))
+	}
+	for i, x := range as.Lhs {
+		body.Append(edit(typecheck.Stmt(ir.NewAssignStmt(x.Pos(), x, values[i]))))
+	}
+	return typecheck.Stmt(ir.NewBlockStmt(as.Pos(), body))
 }
 
 // A snapshot place contains no evaluation other than field selection,

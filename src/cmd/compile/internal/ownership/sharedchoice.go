@@ -77,33 +77,15 @@ func recordArm(arm ir.Nodes) ir.Nodes {
 	return arm
 }
 
-// Each arm starts in the same graph. Only assignments of initialized
-// links may disappear into the projection. Read the complete tuple
-// before publishing any of its writes to the next statement.
+// Evaluate both sides against the incoming graph. A parallel assignment
+// freezes the addresses, not the previous contents of its destinations.
+// In particular, two selected addresses may denote the same link.
 func (b *recordBranch) redirect(v *recordProjection, as ir.Node, decls map[*ir.Name]*ir.Decl) bool {
 	lhs, rhs := recordBindings(as)
 	if len(lhs) == 0 {
 		return false
 	}
-	// Split only on a choice needed to compute an address. Copying a
-	// pointer value does not require deciding which pointee it denotes.
-	if test := v.addressTest(lhs, rhs); test != nil {
-		b.budget -= len(lhs)
-		return b.split(v, test, func(i int, arm *recordProjection) bool {
-			if arm.choices == nil {
-				arm.choices = make(map[*recordTest]bool)
-			}
-			arm.choices[test] = i == 0
-			ok := b.redirect(arm, as, decls)
-			delete(arm.choices, test)
-			return ok
-		})
-	}
-	type store struct {
-		place recordPlace
-		next  *localRecord
-	}
-	stores := make([]store, len(lhs))
+	stores := make([]recordWrite, len(lhs))
 	for i, dst := range lhs {
 		src := rhs[i]
 		if src == nil || len(src.Init()) != 0 || len(dst.Init()) != 0 || !b.needed.Has(recordBase(dst)) || !dst.Type().IsPtr() || !recordOperand(dst.Type()) || !types.IdenticalStrict(dst.Type(), src.Type()) {
@@ -117,16 +99,21 @@ func (b *recordBranch) redirect(v *recordProjection, as ir.Node, decls map[*ir.N
 				return false
 			}
 		}
-		p := v.place(dst)
-		next := v.value(v.place(src))
-		if next == nil || v.value(p) == nil && (p.root == nil || decls[p.root] == nil || p.root.Addrtaken()) {
+		from := b.target(*v, src)
+		to := b.target(*v, dst)
+		if from == nil || to == nil {
 			return false
 		}
-		stores[i] = store{p, next}
+		next := from.load(*v)
+		if next == nil {
+			return false
+		}
+		stores[i] = recordWrite{target: to, next: next, dst: dst, declare: decls[to.place.root] != nil}
 	}
-	for i, s := range stores {
-		b.note(s.place, lhs[i])
-		v.writes[s.place] = s.next
+	for _, s := range stores {
+		if !b.store(v, s, nil) {
+			return false
+		}
 	}
 	return true
 }
@@ -173,7 +160,6 @@ func (b *recordBranch) note(p recordPlace, at ir.Node) {
 
 // A snapshot is immutable once a branch takes it. Charge the copies
 // before descending so a deep nest cannot retain quadratic storage.
-// A store through a selected receiver uses the same join as an if.
 func (b *recordBranch) split(v *recordProjection, test *recordTest, visit func(int, *recordProjection) bool) bool {
 	b.budget -= 2*len(v.writes) + 1
 	if b.budget < 0 {
@@ -203,8 +189,7 @@ func (b *recordBranch) split(v *recordProjection, test *recordTest, visit func(i
 			if yes == nil || no == nil {
 				return false
 			}
-			link := &recordChoice{test: test, yes: yes, no: no}
-			arms[0].writes[p] = &localRecord{choice: link}
+			arms[0].writes[p] = selectRecord(test, yes, no)
 		}
 	}
 	v.writes = arms[0].writes
