@@ -23,6 +23,40 @@ func New[T ~int](parent *int, v T)*Box[T]{
 
 func TestSharedRecordPaths(t *testing.T) {
 	for _, tc := range []struct{ name, body, want string }{
+		{"borrow in worker and caller guards", `
+ a,b:=&leaf.Link{Value:new(1)},&leaf.Link{Value:new(6)}
+ p:=a
+ if flag(){p=b}
+ wg.Go(func(){
+  mu.Lock()
+  if *p.Value>2{*p.Value+=3}
+  mu.Unlock()
+ })
+ wg.Wait()
+ calls:=0
+ if *p.Value==9 && decide(&calls){println(*a.Value,*b.Value,calls)}`, "1 9 1\n"},
+		{"snapshot from selected receiver", `
+ a,b:=&leaf.Link{Value:new(1)},&leaf.Link{Value:new(6)}
+ p:=a
+ if flag(){p=b}
+ before:=*p.Value
+ wg.Go(func(){
+  mu.Lock()
+  old,extra:=*p.Value,*a.Value
+  *p.Value+=old+extra
+  mu.Unlock()
+ })
+ wg.Wait()
+ before,after:=before+1,*p.Value
+ println(*a.Value,before,after)`, "1 7 13\n"},
+		{"loop reads changing field", `
+ a,b:=&leaf.Link{Value:new(1)},&leaf.Link{Value:new(6)}
+ p:=a
+ if flag(){p=b}
+ wg.Go(func(){mu.Lock();*p.Value++;mu.Unlock()})
+ wg.Wait()
+ for *p.Value<10{*p.Value++}
+ println(*p.Value,*a.Value)`, "10 1\n"},
 		{"store through selected receiver", `
  a,b,c:=&leaf.Link{Value:new(1)},&leaf.Link{Value:new(2)},&leaf.Link{Value:new(3)}
  a.Next,b.Next,c.Next=a,b,c
@@ -512,6 +546,8 @@ func main(){
 		{"independent borrowed path", "d:=&leaf.State{Bytes:new(1)};if c.Written==1{p.A=d};if c.Written==2{p.B=d};wg.Go(func(){mu.Lock();*p.A.Bytes+=*p.B.Bytes;mu.Unlock()});d.Bytes=new(4);wg.Wait()"},
 		{"overwritten decision still live", "d:=&leaf.State{Bytes:new(1)};if c.Written==1{p.A=d};if c.Written==2{p.A=s};" + writeA + "d.Bytes=new(4);wg.Wait()"},
 		{"copied decision still live", "d:=&leaf.State{Bytes:new(1)};if c.Written==1{p.B=d};p.A=p.B;p.B=s;" + writeA + "d.Bytes=new(4);wg.Wait()"},
+		{"loan from guard", "d:=&leaf.State{Bytes:new(1)};if c.Written==1{p.A=d};wg.Go(func(){mu.Lock();if *p.A.Bytes>0{*s.Bytes++};mu.Unlock()});d.Bytes=new(4);wg.Wait()"},
+		{"loan from declaration", "d:=&leaf.State{Bytes:new(1)};if c.Written==1{p.A=d};wg.Go(func(){mu.Lock();n:=*p.A.Bytes;*s.Bytes+=n;mu.Unlock()});d.Bytes=new(4);wg.Wait()"},
 		{"conditional empty", "d:=&leaf.State{};if c.Written==1{p.A=d};" + writeA + "wg.Wait()"},
 		{"conditional conflicting guards", "d:=&leaf.State{Bytes:new(1)};if c.Written==1{p.A=d};" + writeA + "var other sync.Mutex;wg.Go(func(){other.Lock();*d.Bytes++;other.Unlock()});wg.Wait()"},
 		{"parallel uninitialized", writeA + "wg.Wait();p.A,p.B=p.B,&leaf.State{};println(*p.B.Bytes)"},

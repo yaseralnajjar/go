@@ -106,6 +106,7 @@ func mutexCall(n ir.Node) (*ir.Name, string) {
 // mutex calls may block, without returning control to the scheduler.
 // Check every occurrence of a protected global, including in helpers.
 type mutexAudit struct {
+	fn      *ir.Func
 	startup bool
 	fixed   bool // the guard for each shared location is already known
 	bad     ir.Node
@@ -217,6 +218,7 @@ func (a *mutexAudit) valid() bool {
 }
 
 func (a *mutexAudit) inspect(fn *ir.Func) {
+	a.fn = fn
 	a.checkSequenceWrites(fn)
 	a.list(fn.Body)
 	if a.fixed && frameMain(fn) {
@@ -541,12 +543,21 @@ func (a *mutexAudit) statements(lock *ir.Name, body ir.Nodes, read bool) bool {
 
 func (a *mutexAudit) statement(lock *ir.Name, n ir.Node, read bool) bool {
 	if len(n.Init()) != 0 {
-		as, ok := n.(*ir.AssignStmt)
-		if !ok || !as.Def || len(n.Init()) != 1 {
-			return false
-		}
-		decl, ok := n.Init()[0].(*ir.Decl)
-		if !ok || decl.X != as.X {
+		switch as := n.(type) {
+		case *ir.AssignStmt:
+			x, ok := as.X.(*ir.Name)
+			if !ok || !recordDecl(as, x) {
+				return false
+			}
+			// A declaration without an initializer zeros only its own local.
+			if !as.Def {
+				return as.Y == nil && x.Class == ir.PAUTO && a.place(lock, x, true) == x
+			}
+		case *ir.AssignListStmt:
+			if _, ok := assignmentDecls(a.fn, as); !ok {
+				return false
+			}
+		default:
 			return false
 		}
 	}
@@ -571,6 +582,18 @@ func (a *mutexAudit) statement(lock *ir.Name, n ir.Node, read bool) bool {
 	switch s := n.(type) {
 	case *ir.AssignStmt:
 		return assign(s.X, s.Y)
+	case *ir.AssignListStmt:
+		// Certify each address and operand without changing evaluation
+		// order. A tuple-valued call or receive cannot pass this check.
+		if s.Op() != ir.OAS2 || len(s.Lhs) != len(s.Rhs) {
+			return false
+		}
+		for i, x := range s.Lhs {
+			if !assign(x, s.Rhs[i]) {
+				return false
+			}
+		}
+		return true
 	case *ir.AssignOpStmt:
 		return mutexArithmetic(s.AsOp, s.X, s.Y) && assign(s.X, s.Y)
 	}

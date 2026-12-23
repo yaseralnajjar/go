@@ -143,7 +143,7 @@ func (ctxt *Link) ownershipFilePaths() ownershipPaths {
 		}
 	}
 	p.add("runtime.ownershipSchedule", "runtime.ownershipPollFiles", "runtime.ownershipPollSlot")
-	p.add("runtime.ownershipPollFiles", "runtime.ownershipSysSelect", "runtime.ownershipPollSlot")
+	p.add("runtime.ownershipPollFiles", "runtime.ownershipPollSlot", "runtime.ownershipSysPpoll", "runtime.ownershipPollSlot")
 	p.add("runtime.ownershipIgnorePipe", "runtime.rt_sigaction")
 	p.add("syscall.errnoText", "runtime.ownershipErrnoText")
 	p.add("runtime.ownershipErrnoText", "runtime.ownershipFileResult")
@@ -245,6 +245,8 @@ func ownershipFileLeafAMD64(op string, code []byte) bool {
 		args, number = four, 233
 	case "EpollWait":
 		args, number = positioned, 232
+	case "Ppoll":
+		args, number = three+"\x45\x31\xd2\x45\x31\xc0", 271 // clear R10 and R8
 	case "Select":
 		args, number = five, 23
 	case "SetsockoptTimeval":

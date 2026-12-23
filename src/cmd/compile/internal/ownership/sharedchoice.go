@@ -251,7 +251,7 @@ func (d *recordDecision) emit(g *recordGraph, active ir.Node, body *ir.Nodes) {
 		body.Append(typecheck.Stmt(as))
 		return test
 	}
-	test := save(g.condition(d.before, d.cond))
+	test := save(g.condition(g.main, nil, d.before, d.cond))
 	d.test.slot = test
 	for _, child := range d.arms[0] {
 		child.emit(g, test, body)
@@ -304,6 +304,60 @@ func (g *recordGraph) join(stmt ir.Node, needed ir.NameSet, body *ir.Nodes, decl
 	return true
 }
 
+// Preserve one declaration per local across a dispatch. Only the
+// assignments are conditional. The ordinary checker sees a zero value
+// followed by a complete tuple store on every path. Existing locals
+// in a mixed declaration keep their values until the store.
+func (g *recordGraph) declaration(fn *ir.Func, site *ir.GoDeferStmt, view recordProjection, n ir.Node) ir.Node {
+	switch as := n.(type) {
+	case *ir.AssignStmt:
+		x := recordLocal(fn, as)
+		if !as.Def || x == nil || x.Defn != as || !recordDecl(as, x) {
+			return nil
+		}
+	case *ir.AssignListStmt:
+		if !as.Def {
+			return nil
+		}
+		if _, ok := assignmentDecls(fn, as); !ok {
+			return nil
+		}
+	default:
+		return nil
+	}
+	for _, init := range n.Init() {
+		x := init.(*ir.Decl).X
+		if !plain(x.Type()) || x.Addrtaken() {
+			return nil
+		}
+	}
+	// Probe a shallow copy. If there is no choice the source definition
+	// and its Defn links must stay intact.
+	store := ir.Copy(n)
+	switch as := store.(type) {
+	case *ir.AssignStmt:
+		as.Def = false
+		as.SetInit(nil)
+	case *ir.AssignListStmt:
+		as.Def = false
+		as.SetInit(nil)
+	}
+	test := view.choiceTest(store)
+	if test == nil {
+		return nil
+	}
+	var body ir.Nodes
+	for _, init := range n.Init() {
+		x := init.(*ir.Decl).X
+		x.Defn = nil
+		zero := ir.NewAssignStmt(init.Pos(), x, nil)
+		zero.SetInit(ir.Nodes{init})
+		body.Append(typecheck.Stmt(zero))
+	}
+	body.Append(g.dispatch(fn, site, view, store, test))
+	return typecheck.Stmt(ir.NewBlockStmt(n.Pos(), body))
+}
+
 // Dispatch at a statement boundary so operand evaluation stays in its
 // original order. Never duplicate declarations, control flow, hidden
 // initializers or launch sites. Only branch on a decision
@@ -353,16 +407,17 @@ func (v recordProjection) choiceOperand(n ir.Node) *recordTest {
 // A later condition can itself read a link selected by a previous
 // decision. A saved test is immutable. Short circuit both alternatives
 // on that test so exactly one copy of the source expression runs.
-func (g *recordGraph) condition(view recordProjection, cond ir.Node) ir.Node {
+func (g *recordGraph) condition(fn *ir.Func, site *ir.GoDeferStmt, view recordProjection, cond ir.Node) ir.Node {
 	value := typecheck.Conv(cond, types.Types[types.TBOOL])
 	test := view.choiceOperand(value)
 	if test == nil {
-		return g.project(g.main, nil, view)(value)
+		return g.project(fn, site, view)(value)
 	}
-	return g.splitChoices(g.main, nil, view, value, test, func(key *ir.Name, yes, no ir.Node) ir.Node {
+	return g.splitChoices(fn, site, view, value, test, func(key *ir.Name, yes, no ir.Node) ir.Node {
 		pos := cond.Pos()
-		taken := ir.NewLogicalExpr(pos, ir.OANDAND, key, yes)
-		skipped := ir.NewLogicalExpr(pos, ir.OANDAND, ir.NewUnaryExpr(pos, ir.ONOT, key), no)
+		guard := captureLocal(fn, key)
+		taken := ir.NewLogicalExpr(pos, ir.OANDAND, guard, yes)
+		skipped := ir.NewLogicalExpr(pos, ir.OANDAND, ir.NewUnaryExpr(pos, ir.ONOT, guard), no)
 		return typecheck.Expr(ir.NewLogicalExpr(pos, ir.OOROR, taken, skipped))
 	})
 }

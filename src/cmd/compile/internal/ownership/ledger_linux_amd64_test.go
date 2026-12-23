@@ -610,7 +610,7 @@ func TestWorkerBlockLedger(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		var first, retired uint64
+		var stride, retired uint64
 		stats, err := readLedger(bytes.NewReader(out), "ok\n", func(g generation, _ uint64) {
 			// Five channels require a separate table. The fourth
 			// completion channel also needs its own buffer because
@@ -621,10 +621,17 @@ func TestWorkerBlockLedger(t *testing.T) {
 				}
 				return
 			}
-			if first == 0 {
-				first = g.size
+			// Every block has one additional pollfd for main, regardless
+			// of the number of worker slots in the block.
+			const mainPoll = 8
+			if stride == 0 {
+				if g.size <= mainPoll || (g.size-mainPoll)%64 != 0 {
+					t.Fatalf("invalid block size %d", g.size)
+				}
+				stride = (g.size - mainPoll) / 64
 			}
-			if g.id != retired+3 || g.size != first<<(retired%2) {
+			slots := uint64(64) << (retired % 2)
+			if g.id != retired+3 || g.size != slots*stride+mainPoll {
 				t.Fatalf("block %d: %+v", retired, g)
 			}
 			retired++
@@ -632,7 +639,7 @@ func TestWorkerBlockLedger(t *testing.T) {
 		if err != nil || retired != 8 || stats.acquired != 10 || stats.peakObjects != 4 || stats.resizes != 0 {
 			t.Fatalf("blocks %d, stats %+v, err %v", retired, stats, err)
 		}
-		t.Logf("four phases, %d bytes per worker, peak %d bytes", first/64, stats.peakBytes)
+		t.Logf("four phases, %d bytes per worker, peak %d bytes", stride, stats.peakBytes)
 	}
 }
 

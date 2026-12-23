@@ -52,12 +52,14 @@ func FuzzMutexGuards(f *testing.F) {
 	sig := types.NewSignature(nil, nil, nil)
 	// The low bits choose acquire, release, or an access. Bit 3
 	// selects the second variable. Bit 4 corrupts the generated IR.
-	// Bit 5 copies a whole record under the same lock.
+	// Bit 5 copies a whole record under the same lock. Bit 6 adds a
+	// parallel read, with bit 7 selecting a conflicting guard for it.
 	for _, seed := range [][]byte{
 		{}, {0, 4, 5, 2}, {1, 4, 3}, {8, 13, 10}, {0, 12, 2}, {1, 5, 3}, {4}, {5}, {0, 4}, {4, 2}, {0, 4, 3}, {0, 4, 10},
 		{0, 6, 2}, {1, 7, 3}, {0, 6, 15, 2}, {0, 5, 2, 1, 4, 3}, {0, 4, 2, 4}, {0, 4, 0, 2, 2},
 		{0, 8, 13, 10, 5, 2}, {1, 8, 13, 10, 4, 3}, {0, 9, 13, 11, 2}, {8, 0, 5, 2, 10}, {0, 8, 2, 10}, {0, 8, 5, 10, 2},
 		{0, 37, 36, 2}, {1, 36, 3}, {1, 37, 3}, {0, 44, 2}, {0, 53, 2},
+		{0, 68, 2}, {1, 100, 3}, {0, 103, 2}, {0, 196, 2}, {0, 8, 237, 10, 2},
 		{16, 5, 2}, {0, 5, 18}, {0, 20, 2}, {1, 22, 3},
 	} {
 		f.Add(seed)
@@ -107,6 +109,14 @@ func FuzzMutexGuards(f *testing.F) {
 					n = ir.NewAssignStmt(pos, v, src)
 				} else {
 					n = ir.NewAssignStmt(pos, dst, v)
+				}
+				if op&64 != 0 {
+					// The second operand reads under the very same innermost lock.
+					// Holding both locks does not license a cross-guard access.
+					j := i ^ int(op>>7)
+					want = want && i == j
+					as := n.(*ir.AssignStmt)
+					n = ir.NewAssignListStmt(pos, ir.OAS2, ir.Nodes{as.X, local}, ir.Nodes{as.Y, data[j]})
 				}
 				if op&2 != 0 {
 					n = ir.NewIfStmt(pos, cond, nil, ir.Nodes{n})

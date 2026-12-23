@@ -6,18 +6,50 @@
 
 package runtime
 
-import "unsafe"
+import (
+	"internal/abi/ownershipabi"
+	"internal/runtime/sys"
+	"unsafe"
+)
 
-const ownershipFDSetSize = 1024
+// Linux struct pollfd. The kernel writes only revents.
+type ownershipPollFD struct {
+	fd              int32
+	events, revents int16
+}
 
-// Only the scheduler touches this queue. The union of the read masks
-// can be reused until at least one waiter leaves. The kernel modifies
-// the scratch copy, including on timeout.
+//go:noescape
+func ownershipSysPpoll(fds *ownershipPollFD, n int, timeout *timespec) int
+
+// The scheduler is the sole writer. The scratch vector is indexed by
+// queue position, so its size depends on the number of waiting Gs,
+// independent of descriptor numbers and the process descriptor limit.
 type ownershipPollSet struct {
-	wait          gQueue
-	deadline      uint64 // earliest finite wait in the queue
-	nfd           int
-	read, scratch [ownershipFDSetSize / 64]uint64
+	wait     gQueue
+	deadline uint64 // earliest finite wait in the queue
+	inline   [ownershipQueueLimit]ownershipPollFD
+}
+
+// With n waiters at least n-1 workers have launched. The block
+// containing worker n-1 (slot n-2) therefore exists. Its scratch
+// vector holds at least n entries even if later blocks exist too.
+// Never save a pointer to it across dispatch or worker retirement.
+//
+//go:nosplit
+//go:noinline
+func ownershipPollBuffer(n int) *ownershipPollFD {
+	if n <= 0 || n > ownershipabi.MaxWorkerID+1 {
+		ownershipFatal()
+	}
+	if n <= ownershipQueueLimit {
+		return &ownershipHandoff.polls.inline[0]
+	}
+	k := uint(sys.Len64(uint64(n-2))-1) & 31
+	block := ownershipWorkerBlocks[k]
+	if block == nil {
+		ownershipFatal()
+	}
+	return (*ownershipPollFD)(add(unsafe.Pointer(block), ownershipWorkerSlotBytes<<k))
 }
 
 //go:nosplit
@@ -26,15 +58,12 @@ type ownershipPollSet struct {
 func ownershipQueuePoll(gp *g, interest ownershipInterest) {
 	fd := interest.fd
 	q := &ownershipHandoff.polls
-	if interest.expired || fd == 0 || fd > ownershipFDSetSize || gp.schedlink != 0 || q.wait.tail == gp.guintptr() {
+	if interest.expired || fd == 0 || fd > ownershipMaxFD+1 || gp.schedlink != 0 || q.wait.tail == gp.guintptr() {
 		ownershipFatal()
 	}
 	if t := interest.deadline; t != 0 && (q.deadline == 0 || t < q.deadline) {
 		q.deadline = t
 	}
-	q.nfd = max(q.nfd, int(fd))
-	i := fd - 1
-	q.read[i/64&15] |= 1 << (i % 64)
 	q.wait.pushBack(gp)
 }
 
@@ -48,15 +77,14 @@ func ownershipQueuePoll(gp *g, interest ownershipInterest) {
 func ownershipPollFiles(idle, direct bool) {
 	h := &ownershipHandoff
 	q := &h.polls
-	if q.nfd <= 0 || q.nfd > ownershipFDSetSize || q.wait.size <= 0 {
-		ownershipFatal()
-	}
+	count := int(q.wait.size)
+	fds := ownershipPollBuffer(count)
 	// Return all calls to the direct path before collecting any
 	// competing file job. Its completion signals a futex, and it
 	// could have closed or replaced a descriptor in the set.
 	var now uint64
 	if !direct {
-		var tv timeval
+		var tv timespec
 		timeout := &tv
 		if idle {
 			timeout = nil
@@ -70,15 +98,25 @@ func ownershipPollFiles(idle, direct bool) {
 			if deadline != 0 {
 				timeout = &tv
 				if t := ownershipNow(); t < deadline {
-					us := (deadline-t-1)/1000 + 1
-					tv.tv_sec, tv.tv_usec = int64(us/1e6), int64(us%1e6)
+					tv.setNsec(int64(deadline - t))
 				}
 			}
 		}
-		for i := 0; i < (q.nfd+63)/64; i++ {
-			q.scratch[i&15] = q.read[i&15]
+		link := q.wait.head
+		for i := 0; i < count; i++ {
+			gp := link.ptr()
+			if gp == nil {
+				ownershipFatal()
+			}
+			slot := ownershipPollSlot(gp)
+			entry := (*ownershipPollFD)(add(unsafe.Pointer(fds), uintptr(i)*ownershipPollBytes))
+			*entry = ownershipPollFD{fd: int32(slot.fd - 1), events: 1} // POLLIN
+			link = gp.schedlink
 		}
-		n := ownershipSysSelect(q.nfd, unsafe.Pointer(&q.scratch), nil, nil, unsafe.Pointer(timeout))
+		if link != 0 {
+			ownershipFatal()
+		}
+		n := ownershipSysPpoll(fds, count, timeout)
 		if q.deadline != 0 {
 			now = ownershipNow()
 		}
@@ -89,24 +127,21 @@ func ownershipPollFiles(idle, direct bool) {
 	}
 	// Wake every interested G, including duplicate registrations.
 	// Unready Gs keep their original relative order.
-	for i := 0; i < (q.nfd+63)/64; i++ {
-		q.read[i&15] = 0
-	}
-	q.nfd, q.deadline = 0, 0
-	for n := q.wait.size; n > 0; n-- {
+	q.deadline = 0
+	for i := 0; i < count; i++ {
 		gp := q.wait.pop()
 		gp.schedlink = 0
 		slot := ownershipPollSlot(gp)
-		i := slot.fd - 1
-		if i >= ownershipFDSetSize {
-			ownershipFatal()
-		}
 		if !direct {
+			entry := (*ownershipPollFD)(add(unsafe.Pointer(fds), uintptr(i)*ownershipPollBytes))
+			if entry.fd != int32(slot.fd-1) {
+				ownershipFatal()
+			}
 			// Do not let a stale notification from another waiter
 			// restart the timeout. Once the deadline has passed the
 			// caller must leave the queue even on a busy descriptor.
 			expired := slot.deadline != 0 && slot.deadline <= now
-			if !expired && q.scratch[i/64&15]&(1<<(i%64)) == 0 {
+			if !expired && entry.revents == 0 {
 				ownershipQueuePoll(gp, *slot)
 				continue
 			}

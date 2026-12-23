@@ -299,6 +299,30 @@ func (g *recordGraph) project(fn *ir.Func, site *ir.GoDeferStmt, view recordProj
 	var edit func(ir.Node) ir.Node
 	edit = func(n ir.Node) ir.Node {
 		if g.conditional && view.choices == nil {
+			// Split only the predicate. Keep the initializer, loop back
+			// edge, launch sites and cancellation paths in their original
+			// positions. Each reachable arm borrows its complete path.
+			var cond ir.Node
+			switch stmt := n.(type) {
+			case *ir.IfStmt:
+				cond = stmt.Cond
+			case *ir.ForStmt:
+				cond = stmt.Cond
+			}
+			if cond != nil && view.choiceOperand(cond) != nil {
+				ir.EditChildrenWithHidden(n, func(child ir.Node) ir.Node {
+					if child == cond {
+						return g.condition(fn, site, view, child)
+					}
+					return edit(child)
+				})
+				return n
+			}
+			if len(n.Init()) != 0 {
+				if decl := g.declaration(fn, site, view, n); decl != nil {
+					return decl
+				}
+			}
 			if test := view.choiceTest(n); test != nil {
 				return g.dispatch(fn, site, view, n, test)
 			}

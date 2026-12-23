@@ -109,6 +109,17 @@ TEXT runtime·ownershipSysSetsockoptInt<ABIInternal>(SB),NOSPLIT|NOFRAME,$0
 	SYSCALL
 	RET
 
+// Private scheduler wait. No signal mask is installed.
+TEXT runtime·ownershipSysPpoll<ABIInternal>(SB),NOSPLIT|NOFRAME,$0
+	MOVQ AX, DI
+	MOVQ BX, SI
+	MOVQ CX, DX
+	XORL R10, R10
+	XORL R8, R8
+	MOVL $271, AX // ppoll
+	SYSCALL
+	RET
+
 TEXT runtime·ownershipSysSelect<ABIInternal>(SB),NOSPLIT|NOFRAME,$0
 	MOVQ SI, R8 // select timeout
 	MOVQ DI, R10

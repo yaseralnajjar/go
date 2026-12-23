@@ -92,8 +92,12 @@ func TestOwnershipDescriptorABI(t *testing.T) {
 			leaves[op] = data[start : start+uint64(s.Size)]
 		}
 	}
+	// Ppoll is private to the scheduler and has no application wrapper.
+	ops := []string{"Ppoll"}
 	for _, fd := range objabi.OwnershipFDs {
-		op := fd.Op
+		ops = append(ops, fd.Op)
+	}
+	for _, op := range ops {
 		code := leaves[op]
 		if !ownershipFileLeafAMD64(op, code) {
 			t.Fatalf("missing or invalid %s entry %x", op, code)

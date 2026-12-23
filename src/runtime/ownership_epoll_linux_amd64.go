@@ -43,7 +43,7 @@ func ownershipEpollCtlFD(epfd, op, fd int, event *linux.EpollEvent, table string
 // buffer or pointer into a suspended frame enters the poll set.
 type ownershipInterest struct {
 	deadline uint64 // absolute monotonic time, zero for an indefinite wait
-	fd       uint16 // one plus the descriptor while queued
+	fd       uint32 // one plus the descriptor while queued
 	expired  bool
 }
 
@@ -71,7 +71,7 @@ func ownershipPollSlot(gp *g) *ownershipInterest {
 func ownershipEpollWaitFD(epfd int, events []linux.EpollEvent, msec int, table string) (int, string, string) {
 	var slot *ownershipInterest
 	var deadline uint64
-	if timeout := int32(msec); timeout != 0 && uint(epfd) < ownershipFDSetSize && !ownershipSerial {
+	if timeout := int32(msec); timeout != 0 && uint(epfd) <= ownershipMaxFD && !ownershipSerial {
 		slot = ownershipPollSlot(getg())
 		if timeout > 0 {
 			deadline = ownershipNow() + uint64(timeout)*1e6
@@ -91,7 +91,7 @@ func ownershipEpollWaitFD(epfd int, events []linux.EpollEvent, msec int, table s
 		}
 		n := ownershipSysEpollWait(epfd, events, msec)
 		if slot != nil && n == 0 {
-			*slot = ownershipInterest{fd: uint16(epfd + 1), deadline: deadline}
+			*slot = ownershipInterest{fd: uint32(epfd + 1), deadline: deadline}
 		}
 		ownershipEndFile()
 		if slot == nil || n != 0 {

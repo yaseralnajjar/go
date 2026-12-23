@@ -29,6 +29,30 @@ func main(){if local()==6{println("ok")}}`)
 	checkProfiles(t, dir, "ok\n")
 }
 
+func TestMutexTuple(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "sync"
+var mu sync.Mutex
+var left,right int
+func update(){
+ mu.Lock()
+ var initial int
+ a,b:=left,right
+ left,right=b+1,a+initial+2
+ mu.Unlock()
+}
+func main(){
+ update()
+ update()
+ mu.Lock()
+ a,b:=left,right
+ mu.Unlock()
+ println(a,b)
+}`)
+	checkProfiles(t, dir, "3 3\n")
+}
+
 func TestMutexPackage(t *testing.T) {
 	dir := setup(t)
 	write(t, dir, "locked/locked.go", `package locked
@@ -110,6 +134,10 @@ func use(m *sync.Mutex){m.Lock();m.Unlock()}
 		{"signed shift", "mu.Lock();count=1<<count;mu.Unlock()"},
 		{"signed compound shift", "mu.Lock();count>>=count;mu.Unlock()"},
 		{"unsigned shift with trap", "mu.Lock();count<<=uint(1/count);mu.Unlock()"},
+		{"tuple trap", "var n int;mu.Lock();count,n=n,1/count;mu.Unlock()"},
+		{"tuple read lock", "var n int;rw.RLock();n,count=count,n;rw.RUnlock()"},
+		{"tuple receive", "c:=make(chan int,1);var n int;mu.Lock();n,count=count,<-c;mu.Unlock();println(n)"},
+		{"tuple conflicting guard", "var n int;mu.Lock();n,count=count,n;mu.Unlock();other.Lock();count++;other.Unlock()"},
 		{"condition trap", "mu.Lock();if count/count>0{count++};mu.Unlock()"},
 		{"short circuit trap", "mu.Lock();if count!=0 && 1/count>0{count++};mu.Unlock()"},
 		{"branch trap", "mu.Lock();if count>0{count++}else{count/=count};mu.Unlock()"},

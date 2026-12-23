@@ -7,9 +7,11 @@ package ownership_test
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"internal/testenv"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -138,7 +140,7 @@ func main(){
 		path := filepath.Join(t.TempDir(), "trace")
 		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 		defer cancel()
-		out, err := testenv.CommandContext(t, ctx, "strace", "-f", "-qq", "-e", "trace=clone,epoll_wait,select", "-o", path, filepath.Join(dir, "app")).CombinedOutput()
+		out, err := testenv.CommandContext(t, ctx, "strace", "-f", "-qq", "-e", "trace=clone,epoll_wait,ppoll", "-o", path, filepath.Join(dir, "app")).CombinedOutput()
 		if err != nil || string(out) != "ok\n" {
 			t.Fatalf("run: %v %q", err, out)
 		}
@@ -146,7 +148,7 @@ func main(){
 		if err != nil {
 			t.Fatal(err)
 		}
-		if bytes.Contains(data, []byte("clone(")) || !bytes.Contains(data, []byte("select(")) || bytes.Count(data, []byte("epoll_wait(")) < 8 {
+		if bytes.Contains(data, []byte("clone(")) || !bytes.Contains(data, []byte("ppoll(")) || bytes.Count(data, []byte("epoll_wait(")) < 8 {
 			t.Fatalf("expected shared readiness without helpers:\n%s", data)
 		}
 	})
@@ -293,7 +295,7 @@ func main(){
 		defer cancel()
 		path := filepath.Join(t.TempDir(), "trace")
 		start := time.Now()
-		out, err := testenv.CommandContext(t, ctx, "strace", "-f", "-qq", "-e", "trace=clone,epoll_wait,select", "-o", path, filepath.Join(dir, "app")).CombinedOutput()
+		out, err := testenv.CommandContext(t, ctx, "strace", "-f", "-qq", "-e", "trace=clone,epoll_wait,ppoll", "-o", path, filepath.Join(dir, "app")).CombinedOutput()
 		if elapsed := time.Since(start); err != nil || string(out) != "9\n" || elapsed < 40*time.Millisecond {
 			t.Fatalf("run in %v: %v %q", elapsed, err, out)
 		}
@@ -301,8 +303,81 @@ func main(){
 		if err != nil {
 			t.Fatal(err)
 		}
-		if bytes.Contains(data, []byte("clone(")) || !bytes.Contains(data, []byte("select(")) || bytes.Count(data, []byte("epoll_wait(")) != 18 {
+		if bytes.Contains(data, []byte("clone(")) || !bytes.Contains(data, []byte("ppoll(")) || bytes.Count(data, []byte("epoll_wait(")) != 18 {
 			t.Fatalf("want one initial and one final probe per waiter without helpers:\n%s", data)
+		}
+	})
+}
+
+// Span several worker blocks and poll above FD_SETSIZE. A level-triggered
+// event stays readable while every waiter checks its own event buffer.
+func TestReadinessVector(t *testing.T) {
+	var limit syscall.Rlimit
+	if err := syscall.Getrlimit(syscall.RLIMIT_NOFILE, &limit); err != nil {
+		t.Fatal(err)
+	}
+	if limit.Cur < 257 {
+		t.Skip("ppoll requires a file limit of at least the number of waiters")
+	}
+	fd := 4096
+	if limit.Cur <= uint64(fd) {
+		fd = 64
+	}
+	dir := setup(t)
+	write(t, dir, "main.go", fmt.Sprintf(`package main
+import ("syscall";"time")
+const high=%d
+func worker(ep int,ready,c chan int){
+ events:=make([]syscall.EpollEvent,2)
+ events[1].Fd=37
+ ready<-1
+ for{
+  n,e:=syscall.EpollWait(ep,events[:1],5000)
+  if e==syscall.EINTR{continue}
+  if n==1&&e==nil&&events[0].Fd==41&&events[1].Fd==37{c<-1}else{c<-0}
+  return
+ }
+}
+func main(){
+ pair,e:=syscall.Socketpair(syscall.AF_UNIX,syscall.SOCK_STREAM,0)
+ if e!=nil{return}
+ ep,x:=syscall.EpollCreate(1)
+ if x!=nil{return}
+ if err:=syscall.Dup2(ep,high);err!=nil{return}
+ syscall.Close(ep)
+ ready:=make(chan int,257)
+ c:=make(chan int,257)
+ for range 257{go worker(high,ready,c)}
+ for range 257{<-ready}
+ time.Sleep(10*time.Millisecond)
+ var event syscall.EpollEvent
+ event.Events=syscall.EPOLLOUT
+ event.Fd=41
+ if err:=syscall.EpollCtl(high,syscall.EPOLL_CTL_ADD,pair[0],&event);err!=nil{return}
+ total:=0
+ for range 257{total+=<-c}
+ syscall.Close(high)
+ syscall.Close(pair[0])
+ syscall.Close(pair[1])
+ println(total)
+}`, fd))
+	t.Setenv("GOMAXPROCS", "1")
+	checkProfiles(t, dir, "257\n")
+	t.Run("trace", func(t *testing.T) {
+		requireWorkerTrace(t)
+		ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+		defer cancel()
+		path := filepath.Join(t.TempDir(), "trace")
+		out, err := testenv.CommandContext(t, ctx, "strace", "-f", "-qq", "-e", "trace=clone,ppoll", "-o", path, filepath.Join(dir, "app")).CombinedOutput()
+		if err != nil || string(out) != "257\n" {
+			t.Fatalf("run: %v %q", err, out)
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bytes.Contains(data, []byte("clone(")) || !bytes.Contains(data, []byte(fmt.Sprintf("ppoll([{fd=%d,", fd))) || !bytes.Contains(data, []byte("], 257, ")) {
+			t.Fatalf("missing shared wait on high descriptor or unexpected helper (%d bytes of trace)", len(data))
 		}
 	})
 }

@@ -23,14 +23,14 @@ type ownershipWorker struct {
 	selection   *ownershipSelection
 	limit       uintptr
 	entry       int
-	compute     bool
 	argc        int
 	extra       *ownershipArg // private overflow words, released by the scheduler
-	trimDelay   uint16        // scheduler only, reset before reuse
-	lastChild   uint32        // last source ordinal launched by this worker
-	treeRoot    uint32        // root worker ID, zero for roots
-	descendants uint32        // live descendants, high bit set while root waits
-	timer       uint32        // one cell in the scheduler's timer heap, independent of this worker
+	compute     bool
+	trimDelay   uint16 // scheduler only, reset before reuse
+	lastChild   uint32 // last source ordinal launched by this worker
+	treeRoot    uint32 // root worker ID, zero for roots
+	descendants uint32 // live descendants, high bit set while root waits
+	timer       uint32 // one cell in the scheduler's timer heap, independent of this worker
 	interest    ownershipInterest
 	args        [2]uint64 // private scalar snapshots, immutable after launch
 }
@@ -44,15 +44,26 @@ type ownershipArg struct {
 const ownershipArgBytes = unsafe.Sizeof(ownershipArg{})
 const ownershipWorkerBytes = unsafe.Sizeof(ownershipWorker{})
 
-// Each block holds a dense array of workers followed by an equally
-// long array of select records. Both arrays have a single lifetime.
+// Each block holds a dense array of workers, an equally long array of
+// select records and scratch space for the scheduler. All have the
+// same lifetime.
 // Most workers never park in select. Leave their large offer tables on
 // untouched pages and keep the wait nodes close together.
 const (
 	ownershipSelectionBytes  = unsafe.Sizeof(ownershipSelection{})
 	ownershipWorkerSlotBytes = ownershipWorkerBytes + ownershipSelectionBytes
-	_                        = uint64(1<<48 - ownershipabi.MaxWorkerID*ownershipWorkerSlotBytes)
+	ownershipPollBytes       = unsafe.Sizeof(ownershipPollFD{})
+	_                        = uint64(1<<48 - ownershipabi.MaxWorkerID*(ownershipWorkerSlotBytes+3*ownershipPollBytes))
 )
+
+// When the block starting at width is the last one, at most 2*width
+// workers and main can be waiting. Reserve room for one pollfd per G.
+// The scheduler borrows the tail of just one block during a syscall.
+//
+//go:nosplit
+func ownershipBlockBytes(width uintptr) uintptr {
+	return width*ownershipWorkerSlotBytes + (2*width+1)*ownershipPollBytes
+}
 
 // The first group is static. A subsequent block starting at slot 2^k
 // contains 2^k slots. The high bit of a slot selects its block. The P owner
@@ -71,7 +82,7 @@ func ownershipGrowWorkers(slot uint64) {
 	if ownershipWorkerBlocks[k] != nil {
 		ownershipFatal()
 	}
-	ownershipWorkerBlocks[k] = (*ownershipWorker)(ownershipAlloc(uintptr(slot) * ownershipWorkerSlotBytes))
+	ownershipWorkerBlocks[k] = (*ownershipWorker)(ownershipAlloc(ownershipBlockBytes(uintptr(slot))))
 }
 
 //go:nosplit
@@ -140,7 +151,7 @@ func ownershipReleaseWorkers() {
 	for k, block := range &ownershipWorkerBlocks {
 		if block != nil {
 			ownershipWorkerBlocks[k] = nil
-			ownershipFree(unsafe.Pointer(block), ownershipWorkerSlotBytes<<k)
+			ownershipFree(unsafe.Pointer(block), ownershipBlockBytes(1<<k))
 		}
 	}
 }

@@ -124,6 +124,8 @@ func ownershipSetsockoptIntFD(fd, level, opt, value int, table string) (string, 
 	return text, tag
 }
 
+const ownershipFDSetSize = 1024
+
 //go:noescape
 func ownershipSysSelect(nfd int, r, w, e, timeout unsafe.Pointer) int
 
