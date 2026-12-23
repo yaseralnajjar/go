@@ -85,7 +85,7 @@ def sample(binary, decode=False):
                         minor_faults=usage.ru_minflt, system_ms=round(usage.ru_stime * 1000, 2),
                         cpu_ms=round(1000 * (usage.ru_utime + usage.ru_stime), 2),
                         calls_s=round(len(records) / wall), p50_ms=round(statistics.median(times), 3),
-                        p95_ms=round(times[972], 3))
+                        p95_ms=round(times[972], 3), p99_ms=round(times[1013], 3))
         finally:
             if proc.poll() is None:
                 proc.kill()
@@ -110,14 +110,20 @@ def build(directory, profile, flags, decode=False):
         gc = ("runtime.mallocgc", "runtime.gcStart", "runtime.gcBgMarkWorker", "runtime.gcWriteBarrier")
         if any(n.startswith(gc) for n in names) or "_rt0_amd64_linux_ownership_handoff" not in names:
             raise RuntimeError(f"unexpected runtime for {target}")
+        if decode and "runtime.ownershipStackCheck" in names:
+            raise RuntimeError(f"{target} still needs a recursive stack")
     return dict(profile=profile, sha256=hashlib.sha256(target.read_bytes()).hexdigest(),
                 executable_bytes=target.stat().st_size)
 
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--decode", action="store_true", help="count packed runs on recursive worker stacks")
-    decode = parser.parse_args().decode
+    parser.add_argument("--decode", action="store_true", help="count packed runs with a recursive generic decoder")
+    parser.add_argument("--rounds", type=int, default=9, help="randomized blocks of all four profiles")
+    args = parser.parse_args()
+    if args.rounds < 1:
+        parser.error("--rounds must be positive")
+    decode = args.decode
     with tempfile.TemporaryDirectory() as tmp:
         directory = Path(tmp)
         binaries = {name: build(directory, name, flags, decode) for name, flags in PROFILES.items()}
@@ -125,7 +131,7 @@ def main():
             raise RuntimeError("ordinary binary differs from stock Go")
         rng = random.Random(582)
         order = list(binaries)
-        for trial in range(9):
+        for trial in range(args.rounds):
             rng.shuffle(order)
             for profile in order:
                 record = dict(**binaries[profile], trial=trial, **sample(directory / profile, decode))

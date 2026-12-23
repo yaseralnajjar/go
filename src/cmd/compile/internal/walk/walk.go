@@ -26,6 +26,8 @@ func Walk(fn *ir.Func) {
 	if base.Flag.Ownership {
 		if plan, ok := typecheck.Target.OwnershipEpilogues[fn]; ok {
 			ownership.LowerReturns(fn, plan)
+		} else {
+			ownership.LowerTailCalls(fn)
 		}
 		if plans := typecheck.Target.OwnershipClosures[fn]; len(plans) != 0 && !lowerStoredClosures(fn, plans) {
 			return

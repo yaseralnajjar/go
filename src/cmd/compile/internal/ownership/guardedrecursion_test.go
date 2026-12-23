@@ -4,7 +4,10 @@
 
 package ownership_test
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestGuardedRecursion(t *testing.T) {
 	for _, tc := range []struct{ name, code, check string }{
@@ -17,6 +20,11 @@ func TestGuardedRecursion(t *testing.T) {
 			if f{if n<3{return n}}else if n<=1{return n}
 			return 2+walk(n-2,!f)
 		}`, `walk(99,true)==99&&walk(66,false)==66`},
+		{"joined floors", `func walk(n int, f bool) int {
+			if f { if n<0{return n}; if n==0{return 0} } else if n<=0{return n}
+			if 1==n {return 1}
+			return 2+walk(n-2,!f)
+		}`, `walk(97,true)==97&&walk(96,false)==96&&walk(-7,true)==-7`},
 		{"switch", `func walk(n uint)uint{
 			switch {
 			case n>=4:return 4+walk(n-4)
@@ -66,6 +74,8 @@ func TestGuardedRecursion(t *testing.T) {
 
 func TestGuardedRecursionReject(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
+		{"missing exclusion", "if n==0{return 0};if f&&n==1{return 1};return walk(n-2,f)"},
+		{"gap", "if n==0{return 0};if n==2{return 2};return walk(n-3,f)"},
 		{"weak path", "if f{if n<3{return 0}}else if n<1{return 0};return walk(n-2,f)"},
 		{"guard after call", "x:=walk(n-1,f);if n==0{return 0};return x"},
 		{"guard on one operand", "if f||n>0{return walk(n-1,f)};return 0"},
@@ -232,4 +242,38 @@ func count[T any](p []T, i int) int {
 }
 func main(){var a [1]byte;println(count(a[:],-1))}`)
 	rejectProfilesWith(t, dir, "unbounded call chain")
+}
+
+// Small widths exercise overflow and the signed and unsigned identities.
+// Combine a plain edge, two different leaves and a reduction on either
+// side of the call. Swapping a and b requires simultaneous assignment.
+func TestTailReductions(t *testing.T) {
+	for _, op := range []string{"+", "*", "&", "|", "^"} {
+		t.Run(op, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+func fold(n uint8, a,b int8) int8 {
+	if n==0 {return a}
+	if n==1 {return b}
+	if n>=4 {return fold(n-4, b,a) `+op+` (a+int8(n))}
+	if n==3 {return fold(n-1,b,a)}
+	return b `+op+` fold(n-2,b,a)
+}
+func mask(n uint8, a uint8) uint8 {
+	if n==0 {return a}
+	return n `+op+` mask(n-1,a)
+}
+func main(){
+	for k:=0;k<256;k++ {
+		n:=uint8(k)
+		println(fold(n,125,-121),mask(n,123))
+	}
+}`)
+			for _, flags := range [][]string{nil, {"-gcflags=all=-N -l"}} {
+				if out := compareAppendOutput(t, dir, flags...); strings.Count(out, "\n") != 256 {
+					t.Fatalf("%v: incomplete byte domain", flags)
+				}
+			}
+		})
+	}
 }

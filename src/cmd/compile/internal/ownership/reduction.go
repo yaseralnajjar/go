@@ -41,16 +41,14 @@ func lowerReduction(entries *recursionIndex, fn *ir.Func) {
 	if seed == nil || !ir.IsConst(seed, constant.Int) || !ok {
 		return
 	}
-	switch combine.Op() {
-	case ir.OADD, ir.OMUL, ir.OAND, ir.OOR, ir.OXOR:
-	default:
+	if !reductionOp(combine.Op()) {
 		return
 	}
 	term, recur := combine.X, combine.Y
 	if directTarget(term) == fn {
 		term, recur = recur, term
 	}
-	if directTarget(recur) != fn || !pureTerm(term, param) {
+	if directTarget(recur) != fn || !integerTerm(term, func(x *ir.Name) bool { return x == param }) {
 		return
 	}
 	call := recur.(*ir.CallExpr)
@@ -93,14 +91,22 @@ func integerLiteral(n ir.Node, v int64) bool {
 	return len(n.Init()) == 0 && ir.IsConst(n, constant.Int) && ir.IsSmallIntConst(n) && ir.Int64Val(n) == v
 }
 
-func pureTerm(n ir.Node, param *ir.Name) bool {
+func reductionOp(op ir.Op) bool {
+	switch op {
+	case ir.OADD, ir.OMUL, ir.OAND, ir.OOR, ir.OXOR:
+		return true
+	}
+	return false
+}
+
+func integerTerm(n ir.Node, allowed func(*ir.Name) bool) bool {
 	return !ir.Any(n, func(x ir.Node) bool {
 		if len(x.Init()) != 0 || x.Type() == nil || !x.Type().IsInteger() {
 			return true
 		}
 		switch x.Op() {
 		case ir.ONAME:
-			return x != param
+			return !allowed(x.(*ir.Name))
 		case ir.OLITERAL, ir.OCONV, ir.OCONVNOP, ir.OADD, ir.OSUB, ir.OMUL, ir.OAND, ir.OANDNOT, ir.OOR, ir.OXOR, ir.ONEG, ir.OBITNOT:
 			return false
 		}

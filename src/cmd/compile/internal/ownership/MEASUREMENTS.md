@@ -73,7 +73,20 @@ Separate traces recorded 22,248 futex calls before recall and 20,149 after. Both
 
 Run `python3 testdata/tcpbench/measure.py --decode` with the same two toolchains. The [decoder](testdata/tcpbench/codec/run.go) counts one to four repetitions of each six-bit symbol according to the two low bits. It borrows the received slice from the worker, resets a counter on each shorter suffix and returns before the worker writes the echo. The clients check the echo byte for byte and compute the expanded length using a translation table. Each process handled 1,024 connections, read 12,092,160 bytes and reported 30,188,160 symbols. The ordinary and stock binaries had identical hashes.
 
-These Linux/amd64 measurements use four logical processors and nine rounds in randomized order. Entries are medians, except the last column, which gives the largest observed RSS across seven samples per process. Sampling after each group of 128 completed connections can miss short peaks.
+The [frame reuse pass](tail.go) converts both recursive calls into jumps after checking the component's decreasing measures. The benchmark checks that neither ownership build links the recursive stack helper. Reproduce the longer comparison with `python3 testdata/tcpbench/measure.py --decode --rounds=39`. Each round executes all four profiles once in randomized order with four logical processors. CPU and system time refer to the server. Latency covers a complete connection as observed by the client. Entries are medians across processes, except for the largest observed RSS across seven samples per process. Samples taken after groups of 128 connections can miss peaks.
+
+| Build | CPU ms | System ms | Connections/s | p50 ms | p95 ms | p99 ms | Minor faults | Sampled RSS KiB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Stock Go 1.27.5 | 380.70 | 107.61 | 3,603 | 1.644 | 4.689 | 6.894 | 1,738 | 8,828 |
+| Ordinary | 392.15 | 102.99 | 3,425 | 1.694 | 4.913 | 7.370 | 1,712 | 8,892 |
+| Ownership | 155.24 | 100.55 | 3,504 | 1.848 | 3.946 | 5.850 | 32 | 212 |
+| Ownership with -N -l | 255.97 | 126.89 | 3,403 | 1.829 | 4.399 | 5.903 | 32 | 220 |
+
+For each metric, divide each ownership observation by the stock observation in the same round and subtract one. The median paired CPU change was −59.2% (95% bootstrap interval −60.5% to −57.6%). Throughput was inconclusive at −0.2% (−2.6% to +4.0%). The median paired p50 increased by 12.8% (+9.4% to +17.6%), while p95 decreased by 14.9% and p99 by 21.3%. Each interval uses 20,000 resamples of 39 paired changes with replacement, Python `random.Random(591).choices` and the 2.5th and 97.5th percentiles of the medians. An earlier nine-round run had a wide throughput interval (−52.5% to +85.3%). Both runs included outliers. Even the byte-identical ordinary and stock executables had a 4.3% paired p50 difference in the longer run. Investigate dispatch and queueing under controlled client load before attributing the latency gap to any one cause.
+
+#### Before frame reuse
+
+The earlier Linux/amd64 run at `a4008fac` used four logical processors and nine rounds in randomized order. Entries are medians, except the last column, which gives the largest observed RSS across seven samples per process. Sampling after each group of 128 completed connections can miss short peaks.
 
 | Build | CPU ms | System ms | Connections/s | p50 ms | p95 ms | Minor faults | Sampled RSS KiB |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -82,7 +95,7 @@ These Linux/amd64 measurements use four logical processors and nine rounds in ra
 | Ownership | 671.93 | 250.23 | 1,720 | 3.380 | 9.308 | 816 | 3,348 |
 | Ownership with -N -l | 2,516.14 | 1,785.89 | 425 | 12.012 | 37.575 | 1,206,840 | 364 |
 
-The initial implementation discarded protected pages immediately at every descriptor wait. In five paired diagnostic trials, [bounded lazy release](RUNTIME.md#returning-unused-stack-pages) reduced median minor faults from 549,153 to 816 and median system CPU from 1,003 to 298 ms. Median throughput rose from 843 to 1,488 connections/s. Maximum sampled RSS rose from 368 to 3,348 KiB. A 1 MiB limit still produced 548,029 median faults. The selected limit covers one doubling of the minimum recursive reservation. Larger stacks still use immediate discard. The debug profile remains particularly expensive. Even with fewer faults the optimized build used 83% more CPU than stock in the nine-round run. Stack protection, repeated growth and time outside the kernel remain performance work.
+The initial implementation discarded protected pages immediately at every descriptor wait. In five paired diagnostic trials, [bounded lazy release](RUNTIME.md#returning-unused-stack-pages) reduced median minor faults from 549,153 to 816 and median system CPU from 1,003 to 298 ms. Median throughput rose from 843 to 1,488 connections/s. Maximum sampled RSS rose from 368 to 3,348 KiB. A 1 MiB limit still produced 548,029 median faults. The selected limit covers one doubling of the minimum recursive reservation. Larger stacks still use immediate discard. Debug execution repeatedly exceeded the limit. Even with fewer faults the optimized build used 83% more CPU than stock in the nine-round run. Stack protection and repeated growth still matter for programs with live frame borrows or pending cleanup.
 
 ## Timer latency under compute load
 

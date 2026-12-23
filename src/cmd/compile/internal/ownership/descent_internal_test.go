@@ -48,8 +48,9 @@ func TestRecursionByteDomain(t *testing.T) {
 					}
 					for _, nonnegative := range []bool{false, true} {
 						var idx recursionIndex
-						yes := idx.guardFloor(nil, p, test, true, nonnegative)
-						no := idx.guardFloor(nil, p, test, false, nonnegative)
+						in := recursionBound{negative: signed && !nonnegative}
+						yes := idx.guardFloor(nil, p, test, true, in)
+						no := idx.guardFloor(nil, p, test, false, in)
 						for n := min; n <= max; n++ {
 							if nonnegative && n < 0 {
 								continue
@@ -62,8 +63,8 @@ func TestRecursionByteDomain(t *testing.T) {
 							if guard.test(x, y) {
 								floor = yes
 							}
-							if floor != 0 && n < int(floor) {
-								t.Fatalf("%d %v %d admits n=%d below %d", x, guard.op, y, n, floor)
+							if !floor.negative && n < int(floor.least) {
+								t.Fatalf("%d %v %d admits n=%d below %d", x, guard.op, y, n, floor.least)
 							}
 						}
 					}
@@ -105,7 +106,7 @@ func FuzzRecursionDescent(f *testing.F) {
 	}
 	f.Fuzz(func(t *testing.T, k, n, step uint64) {
 		for _, guard := range []ir.Op{ir.OLT, ir.OLE, ir.OEQ, ir.OGT} {
-			least := recursionFloor(guard, false, k)
+			least := (recursionBound{}).refine(guard, k).least
 			if least == 0 {
 				continue
 			}
@@ -423,4 +424,53 @@ func TestRecursionProjection(t *testing.T) {
 			}
 		}
 	}
+}
+
+// Walk each generated graph with every concrete input, including negative
+// entries. Each node has two successors that can join or form a cycle.
+// The abstract bound must cover every value that actually reaches it.
+func FuzzRecursionBounds(f *testing.F) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	x := ir.NewNameAt(pos, types.NewPkg("recursive.bounds", "bounds").Lookup("n"), types.Types[types.TINT8])
+	ops := [...]ir.Op{ir.OEQ, ir.ONE, ir.OLT, ir.OLE, ir.OGT, ir.OGE}
+	f.Add([]byte{0, 0, 0, 1, 0, 1, 0, 2, 0, 2, 0, 3, 3, 4, 2, 0})
+	f.Add([]byte{2, 4, 1, 2, 4, 1, 3, 0, 3, 5, 0, 3, 0, 2, 2, 3})
+	f.Fuzz(func(t *testing.T, data []byte) {
+		var points [8]flowPoint
+		n := min(len(data)/4, len(points))
+		if n < 2 {
+			return
+		}
+		g := newForwardGraph()
+		g.forward.predicate = make(map[*flowPoint]ir.Node)
+		for i := range n {
+			a := data[4*i:]
+			p := &points[i]
+			g.forward.predicate[p] = ir.NewBinaryExpr(pos, ops[int(a[0])%len(ops)], x, ir.NewInt(pos, int64(int8(a[1]))))
+			g.edge(p, &points[int(a[2])%n])
+			g.edge(p, &points[int(a[3])%n])
+		}
+		r := &reachingValues{entry: &points[0], flow: g.forward}
+		for _, low := range []int{-128, 0} {
+			bounds := new(recursionIndex).lowerBounds(r, recursionInput{x, low == 0})
+			for v := low; v <= 127; v++ {
+				i := 0
+				for range n { // after n steps we must revisit a point
+					b, ok := bounds[&points[i]]
+					if !ok || !b.negative && (v < 0 || uint64(v) < b.least) {
+						t.Fatalf("input %d reached node %d with bound %+v (visited %t)", v, i, b, ok)
+					}
+					a := data[4*i:]
+					k := int(int8(a[1]))
+					yes := [...]bool{v == k, v != k, v < k, v <= k, v > k, v >= k}
+					if yes[int(a[0])%len(yes)] {
+						i = int(a[2]) % n
+					} else {
+						i = int(a[3]) % n
+					}
+				}
+			}
+		}
+	})
 }

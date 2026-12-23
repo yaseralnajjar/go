@@ -48,6 +48,7 @@ func recursiveEntries(funcs []*ir.Func) recursionPlan {
 type recursiveBody struct {
 	graph  *reachingValues
 	params []recursionMeasure
+	bounds map[recursionInput]map[*flowPoint]recursionBound
 }
 
 func (idx *recursionIndex) descends(group []*ir.Func) bool {
@@ -154,7 +155,7 @@ func (idx *recursionIndex) checkCycle(bodies map[*ir.Func]*recursiveBody, group 
 			if assigned {
 				candidates = []recursionMeasure{m}
 			}
-			m, change, needsSign := idx.edgeMeasure(r, at, call.Args[i], candidates)
+			m, change, needsSign := idx.edgeMeasure(body, at, call.Args[i], candidates)
 			if needsSign {
 				required = append(required, fn)
 			}
@@ -207,17 +208,17 @@ func (idx *recursionIndex) checkCycle(bodies map[*ir.Func]*recursiveBody, group 
 
 // All supported steps have a single input parameter. Try the normal
 // proof first so a stronger guard never acquires an entry precondition.
-func (idx *recursionIndex) edgeMeasure(r *reachingValues, at *flowPoint, arg ir.Node, candidates []recursionMeasure) (recursionMeasure, measureChange, bool) {
+func (idx *recursionIndex) edgeMeasure(body *recursiveBody, at *flowPoint, arg ir.Node, candidates []recursionMeasure) (recursionMeasure, measureChange, bool) {
 	for _, m := range candidates {
 		t := m.param.Type()
 		if t != arg.Type() {
 			continue
 		}
-		if change := idx.guardedChange(r, m, at, arg, false); change != unknownChange {
+		if change := idx.guardedChange(body, m, at, arg, false); change != unknownChange {
 			return m, change, false
 		}
 		if t.IsInteger() && t.IsSigned() {
-			if change := idx.guardedChange(r, m, at, arg, true); change != unknownChange {
+			if change := idx.guardedChange(body, m, at, arg, true); change != unknownChange {
 				return m, change, true
 			}
 		}
@@ -225,41 +226,67 @@ func (idx *recursionIndex) edgeMeasure(r *reachingValues, at *flowPoint, arg ir.
 	return recursionMeasure{}, unknownChange, false
 }
 
-// Check the arithmetic against each incoming guard. A stronger test in
-// one branch cannot justify a larger step on the other branch. The shared
-// guard walker follows joins, backedges and short-circuit evaluation.
-func (idx *recursionIndex) guardedChange(r *reachingValues, m recursionMeasure, at *flowPoint, arg ir.Node, nonnegative bool) measureChange {
+// A signed entry assumption must never leak into an unconditional proof.
+type recursionInput struct {
+	param       *ir.Name
+	nonnegative bool
+}
+
+type recursionBound struct {
+	least    uint64
+	negative bool // negative values are still possible
+}
+
+func (idx *recursionIndex) guardedChange(body *recursiveBody, m recursionMeasure, at *flowPoint, arg ir.Node, nonnegative bool) measureChange {
+	r := body.graph
 	if idx.operand(r.fn, arg) == m.param {
 		return nonincreasing
 	}
-	change := unknownChange
-	ok := r.flow.checkGuard(r.entry, at, m.param, false, func(test *ir.BinaryExpr, yes bool) bool {
-		m.least = idx.guardFloor(r.fn, m.param, test, yes, nonnegative)
-		if m.least == 0 {
-			return false
-		}
-		result := idx.change(r.fn, m, arg)
-		if result == unknownChange {
-			return false
-		}
-		if change == unknownChange || result < change {
-			change = result
-		}
-		return true
-	})
-	if ok && change != unknownChange {
-		return change
+	key := recursionInput{m.param, nonnegative}
+	if body.bounds == nil {
+		body.bounds = make(map[recursionInput]map[*flowPoint]recursionBound)
 	}
-	// A suffix can start at zero. Even without a positive bound, a
-	// successful projection that cannot expose spare capacity does not
-	// increase the length. Another edge must prove strict descent.
-	if !m.param.Type().IsInteger() {
-		m.least = 0
-		if idx.change(r.fn, m, arg) != unknownChange {
-			return nonincreasing
+	if body.bounds[key] == nil {
+		body.bounds[key] = idx.lowerBounds(r, key)
+	}
+	m.least = body.bounds[key][at].least
+	change := idx.change(r.fn, m, arg)
+	if m.least == 0 && change == decreasing {
+		// A successful suffix projection cannot grow the slice, but
+		// without a positive floor it might preserve an empty slice.
+		return nonincreasing
+	}
+	return change
+}
+
+// Propagate the lower bound of one immutable parameter (or its length).
+// Excluding the current minimum advances it. A join, including a loop
+// backedge, keeps the weakest incoming bound. After the first visit a
+// point can only weaken, and all bounds come from the finite set of
+// comparisons and their immediate successors.
+func (idx *recursionIndex) lowerBounds(r *reachingValues, key recursionInput) map[*flowPoint]recursionBound {
+	t := key.param.Type()
+	entry := recursionBound{negative: t.IsInteger() && t.IsSigned() && !key.nonnegative}
+	in := map[*flowPoint]recursionBound{r.entry: entry}
+	work := []*flowPoint{r.entry}
+	for len(work) > 0 {
+		p := work[len(work)-1]
+		work = work[:len(work)-1]
+		next := r.flow.next[p]
+		test, _ := r.flow.predicate[p].(*ir.BinaryExpr)
+		for i, q := range next {
+			b := in[p]
+			if test != nil && len(next) == 2 && next[0] != next[1] {
+				b = idx.guardFloor(r.fn, key.param, test, i == 0, b)
+			}
+			if old, ok := in[q]; ok && (old.negative || !b.negative && old.least <= b.least) {
+				continue
+			}
+			in[q] = b
+			work = append(work, q)
 		}
 	}
-	return unknownChange
+	return in
 }
 
 // Build once per pass. Reductions replace recursive calls with loops,
@@ -382,21 +409,21 @@ func recursionConstant(n ir.Node) (uint64, bool) {
 }
 
 // Normalize to the false edge of a test against a nonnegative constant.
-// Treat a signed zero test as a lower bound only under a separately
-// discharged precondition on entries to the component.
-func (idx *recursionIndex) guardFloor(fn *ir.Func, param *ir.Name, test *ir.BinaryExpr, yes, nonnegative bool) uint64 {
+// A signed input can become nonnegative here or arrive with a
+// separately discharged precondition on entries to the component.
+func (idx *recursionIndex) guardFloor(fn *ir.Func, param *ir.Name, test *ir.BinaryExpr, yes bool, in recursionBound) recursionBound {
 	x, y, op := idx.operand(fn, test.X), idx.operand(fn, test.Y), test.Op()
 	k, ok := recursionConstant(y)
 	if !ok {
 		k, ok = recursionConstant(x)
 		if !ok {
-			return 0
+			return in
 		}
 		x, op = y, commuteComparison(op)
 	}
 	integer := param.Type().IsInteger()
 	if integer && x != param || !integer && !currentLength(x, param) {
-		return 0
+		return in
 	}
 	if yes {
 		switch op {
@@ -409,28 +436,28 @@ func (idx *recursionIndex) guardFloor(fn *ir.Func, param *ir.Name, test *ir.Bina
 		case ir.ONE:
 			op = ir.OEQ
 		default:
-			return 0
+			return in
 		}
 	}
-	return recursionFloor(op, integer && param.Type().IsSigned() && !nonnegative, k)
+	return in.refine(op, k)
 }
 
-// Zero denotes no proof. On a signed argument a test for equality
-// with zero would still admit negative values on the recursive path.
-func recursionFloor(op ir.Op, signed bool, k uint64) uint64 {
+// The false edge of n == k rules out just one value. That gives a
+// stronger bound only when all smaller values have already been ruled out.
+func (in recursionBound) refine(op ir.Op, k uint64) recursionBound {
 	switch op {
-	case ir.ONE:
-		return k // the false edge establishes equality
-	case ir.OLE:
-		return k + 1 // overflow also gives no proof
-	case ir.OLT:
-		return k
+	case ir.ONE, ir.OLT: // n == k or n >= k
+		return recursionBound{least: max(in.least, k)}
+	case ir.OLE: // n > k
+		if k+1 != 0 {
+			return recursionBound{least: max(in.least, k+1)}
+		}
 	case ir.OEQ:
-		if !signed && k == 0 {
-			return 1
+		if !in.negative && in.least == k && k+1 != 0 {
+			return recursionBound{least: k + 1}
 		}
 	}
-	return 0
+	return in
 }
 
 // stepInput computes the least input for which x op k is at least

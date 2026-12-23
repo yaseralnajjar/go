@@ -130,12 +130,14 @@ func main(){c:=make(chan int);go worker(c);if <-c==320800{println("pass")}}`)
 // Force the slow path to count executed checks, then restore the real
 // limit and require zero slow calls on the same inputs. The leaves of a
 // branching recursion returning a literal or a parameter have no successor.
-// Returning a call still requires the entry check, even on the last edge.
+// A tail jump (sum) needs no new frame. A pending subtraction (difference)
+// or a call to a different function still needs the check on every entry.
 func TestRecursiveCheckPlacement(t *testing.T) {
 	dir := setup(t)
 	write(t, dir, "main.go", `package main
 func nLeaves(n int)int{if n<=1{return 1};return nLeaves(n/2)+nLeaves(n/2)}
 func sum(n,x int)int{if n<=0{return x};return sum(n-1,x+n)}
+func difference(n,x int)int{if n<=0{return x};return n-difference(n-1,x+n)}
 func weight(n,x int)int{if n<=1{return x};return weight(n/2,x)+weight(n/2,x+1)}
 //go:noinline
 func answer()int{return 42}
@@ -145,6 +147,8 @@ func main(){
 	println("tree")
 	if sum(3,0)!=6{return}
 	println("sum")
+	if difference(3,0)!=-4{return}
+	println("difference")
 	if weight(4,1)!=8{return}
 	println("weight")
 	if fallback(2)!=168{return}
@@ -165,8 +169,8 @@ func main(){
 		t.Fatal("missing recursive limit")
 	}
 	for _, tc := range []struct{ name, limit, want string }{
-		{"slow", "gp.stackguard1 = ^uintptr(0)", "+++++++tree\n++++sum\n+++weight\n+++++++call\n"},
-		{"fast", guard, "tree\nsum\nweight\ncall\n"},
+		{"slow", "gp.stackguard1 = ^uintptr(0)", "+++++++tree\nsum\n++++difference\n+++weight\n+++++++call\n"},
+		{"fast", guard, "tree\nsum\ndifference\nweight\ncall\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srcText := strings.Replace(string(data), guard, tc.limit, 1)
