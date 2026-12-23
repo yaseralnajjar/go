@@ -1304,7 +1304,7 @@ func (ctxt *Link) ownershipTextOK(s loader.Sym) bool {
 		return !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
 	}
 	switch ldr.SymName(s) {
-	case "runtime.ownershipPollBuffer", "runtime.ownershipQueuePoll", "runtime.ownershipPollFiles", "runtime.ownershipYield", "runtime.ownershipQuantum", "runtime.ownershipSleep", "runtime.ownershipSetTimer", "runtime.ownershipTimerSlot", "runtime.ownershipTimerCell", "runtime.ownershipTimerUp", "runtime.ownershipPopTimer", "runtime.ownershipWakeTimers":
+	case "runtime.ownershipPollIndex", "runtime.ownershipPollBuffer", "runtime.ownershipQueuePoll", "runtime.ownershipPollFiles", "runtime.ownershipYield", "runtime.ownershipQuantum", "runtime.ownershipSleep", "runtime.ownershipSetTimer", "runtime.ownershipTimerSlot", "runtime.ownershipTimerCell", "runtime.ownershipTimerUp", "runtime.ownershipPopTimer", "runtime.ownershipWakeTimers":
 		return *flagEntrySymbol == ownershipHandoffEntry && !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
 	case "runtime.ownershipDeadline", "runtime.ownershipNow", "runtime.ownershipWaitUntil", "runtime.ownershipDelay":
 		return !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal

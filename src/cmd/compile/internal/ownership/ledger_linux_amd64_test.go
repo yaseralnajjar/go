@@ -621,9 +621,9 @@ func TestWorkerBlockLedger(t *testing.T) {
 				}
 				return
 			}
-			// Every block has one additional pollfd for main, regardless
+			// Every block has one additional pollfd and link pair for main, regardless
 			// of the number of worker slots in the block.
-			const mainPoll = 8
+			const mainPoll = 16
 			if stride == 0 {
 				if g.size <= mainPoll || (g.size-mainPoll)%64 != 0 {
 					t.Fatalf("invalid block size %d", g.size)

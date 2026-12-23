@@ -44,7 +44,7 @@ func ownershipEpollCtlFD(epfd, op, fd int, event *linux.EpollEvent, table string
 type ownershipInterest struct {
 	deadline uint64 // absolute monotonic time, zero for an indefinite wait
 	fd       uint32 // one plus the descriptor while queued
-	expired  bool
+	entry    int32  // shared poll vector position, -1 after expiration
 }
 
 var ownershipMainInterest ownershipInterest
@@ -97,7 +97,7 @@ func ownershipEpollWaitFD(epfd int, events []linux.EpollEvent, msec int, table s
 		if slot == nil || n != 0 {
 			return ownershipFileResult(n, len(events), table)
 		}
-		if slot.expired {
+		if slot.entry < 0 {
 			// As in epoll_wait, make one final check for events racing
 			// the timeout. A miss here must return, never rearm.
 			*slot = ownershipInterest{}

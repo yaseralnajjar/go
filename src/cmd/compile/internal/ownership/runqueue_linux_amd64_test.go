@@ -384,8 +384,9 @@ func TestNativeHandoffQueueFailures(t *testing.T) {
 	const put = "runqputbatch(&ownershipP, &q)"
 	const get = "func runqget(pp *p) (gp *g, inheritTime bool) {"
 	for _, tc := range []struct{ name, file, old, replacement, diagnostic, output string }{
-		{"duplicate poll buffer", readiness, "fds, first := ownershipPollBuffer(count)", "fds, first := ownershipPollBuffer(count);ownershipPollBuffer(count)", "duplicate scheduler call", ""},
-		{"missing poll syscall", readiness, "n := ownershipSysPpoll(fds, count, timeout)", "_ = timeout; n := 0", "unexpected file operation runtime.ownershipPollSlot from runtime.ownershipPollFiles", ""},
+		{"duplicate poll buffer", readiness, "fds, links, first := ownershipPollBuffer(count)", "fds, links, first := ownershipPollBuffer(count);ownershipPollBuffer(count)", "duplicate scheduler call", ""},
+		{"duplicate poll index", readiness, "index := ownershipPollIndex(fds, links, used, int32(slot.fd-1))", "index := ownershipPollIndex(fds, links, used, int32(slot.fd-1)); ownershipPollIndex(fds, links, used, int32(slot.fd-1))", "unexpected file operation runtime.ownershipPollIndex from runtime.ownershipPollFiles", ""},
+		{"missing poll syscall", readiness, "n := ownershipSysPpoll(fds, used, timeout)", "_ = timeout; n := 0", "unexpected file operation runtime.ownershipPollSlot from runtime.ownershipPollFiles", ""},
 		{"missing readiness wait", handoff, "ownershipPollFiles(gp == nil, mixed)", "_ = mixed", "unexpected file operation runtime.ownershipPollSlot from runtime.ownershipSchedule", ""},
 		{"duplicate readiness registration", handoff, "ownershipQueuePoll(gp, interest)", "ownershipQueuePoll(gp, interest);ownershipQueuePoll(gp, interest)", "duplicate scheduler call", ""},
 		{"missing readiness requeue", readiness, "ownershipQueuePoll(gp, *slot)", "", "missing scheduler call from runtime.ownershipPollFiles to runtime.ownershipQueuePoll", ""},

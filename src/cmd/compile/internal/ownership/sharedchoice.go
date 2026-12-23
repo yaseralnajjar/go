@@ -408,6 +408,14 @@ func (v recordProjection) choiceOperand(n ir.Node) *recordTest {
 // decision. A saved test is immutable. Short circuit both alternatives
 // on that test so exactly one copy of the source expression runs.
 func (g *recordGraph) condition(fn *ir.Func, site *ir.GoDeferStmt, view recordProjection, cond ir.Node) ir.Node {
+	// Keep the original short-circuit edges. Each operand can select
+	// its own path without duplicating any later operand or evaluating
+	// a load or a call on a skipped edge.
+	if op, ok := cond.(*ir.LogicalExpr); ok && len(op.Init()) == 0 {
+		x := g.condition(fn, site, view, op.X)
+		y := g.condition(fn, site, view, op.Y)
+		return typecheck.Expr(ir.NewLogicalExpr(op.Pos(), op.Op(), x, y))
+	}
 	value := typecheck.Conv(cond, types.Types[types.TBOOL])
 	test := view.choiceOperand(value)
 	if test == nil {
@@ -423,6 +431,13 @@ func (g *recordGraph) condition(fn *ir.Func, site *ir.GoDeferStmt, view recordPr
 }
 
 func (g *recordGraph) dispatch(fn *ir.Func, site *ir.GoDeferStmt, view recordProjection, n ir.Node, test *recordTest) ir.Node {
+	if body := g.stageReads(fn, site, view, n); body != nil {
+		return body
+	}
+	return g.branchStore(fn, site, view, n, test)
+}
+
+func (g *recordGraph) branchStore(fn *ir.Func, site *ir.GoDeferStmt, view recordProjection, n ir.Node, test *recordTest) ir.Node {
 	return g.splitChoices(fn, site, view, n, test, func(key *ir.Name, yes, no ir.Node) ir.Node {
 		return typecheck.Stmt(ir.NewIfStmt(n.Pos(), captureLocal(fn, key), ir.Nodes{yes}, ir.Nodes{no}))
 	})

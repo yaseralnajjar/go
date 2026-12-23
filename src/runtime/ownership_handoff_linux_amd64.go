@@ -1061,7 +1061,7 @@ func ownershipSchedule(envp **byte) bool {
 	ownershipStopThreads(&h.files)
 
 	// Retire all scheduler links before freeing any worker records.
-	h.polls.packed, h.polls.last = 0, 0
+	h.polls.packed, h.polls.last, h.polls.used = 0, 0, 0
 	h.polls.wait = gQueue{}
 	h.timers = ownershipTimers{}
 

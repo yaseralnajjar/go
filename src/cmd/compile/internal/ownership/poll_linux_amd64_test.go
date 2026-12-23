@@ -404,7 +404,7 @@ func TestReadinessVector(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if bytes.Contains(data, []byte("clone(")) || !bytes.Contains(data, []byte(fmt.Sprintf("ppoll([{fd=%d,", fd))) || !bytes.Contains(data, []byte("], 257, ")) {
+		if bytes.Contains(data, []byte("clone(")) || !bytes.Contains(data, []byte(fmt.Sprintf("ppoll([{fd=%d,", fd))) || !bytes.Contains(data, []byte("], 1, ")) || bytes.Contains(data, []byte("}, {fd=")) {
 			t.Fatalf("missing shared wait on high descriptor or unexpected helper (%d bytes of trace)", len(data))
 		}
 	})

@@ -15,6 +15,8 @@ type Counts struct { Total, Written int }
 type State struct { Counters *Counts; Bytes *int }
 type Pair struct { A, B *State }
 type Link struct { Value *int; Next *Link }
+func Show(x,y int){println(x,y)}
+func Combine(x,y int)int{return 10*x+y}
 type Box[T any] struct { Parent *int; Total *T }
 func New[T ~int](parent *int, v T)*Box[T]{
  return &Box[T]{Parent:parent,Total:new(v)}
@@ -23,6 +25,30 @@ func New[T ~int](parent *int, v T)*Box[T]{
 
 func TestSharedRecordPaths(t *testing.T) {
 	for _, tc := range []struct{ name, body, want string }{
+		{"independent reads and aliasing destinations", `
+ a,b:=&leaf.Link{Value:new(3)},&leaf.Link{Value:new(7)}
+ p,q:=a,b
+ if flag(){p=b}
+ if flag(){q=a}
+ wg.Go(func(){
+  mu.Lock()
+  *p.Value,*q.Value=*q.Value,*p.Value
+  x,y:=*p.Value+*q.Value,int(uint(*q.Value))-int(uint(*p.Value))
+  *p.Value+=x+y
+  mu.Unlock()
+ })
+ wg.Wait()
+ println(*a.Value,*b.Value)`, "7 17\n"},
+		{"call boundary", `
+ a,b:=&leaf.Link{Value:new(3)},&leaf.Link{Value:new(7)}
+ p,q:=a,b
+ if flag(){p=b}
+ if flag(){q=a}
+ wg.Go(func(){mu.Lock();*p.Value++;mu.Unlock()})
+ wg.Wait()
+ leaf.Show(*p.Value,*q.Value)
+ v:=leaf.Combine(*p.Value,*q.Value)
+ println(v+leaf.Combine(*q.Value,*p.Value))`, "8 3\n121\n"},
 		{"borrow in worker and caller guards", `
  a,b:=&leaf.Link{Value:new(1)},&leaf.Link{Value:new(6)}
  p:=a
@@ -480,10 +506,10 @@ func main(){
 }
 
 // The graph has two immutable inputs and one mutable accumulator.
-// Project every distinct decision once per path. A large product of
-// choices must fail before it can exhaust compiler memory.
+// Independent reads require linear work. A call between reads is an
+// evaluation boundary and must not be bypassed to save expansion.
 func TestSharedRecordExpansion(t *testing.T) {
-	for _, count := range []int{3, 12} {
+	for _, count := range []int{3, 12, 40} {
 		t.Run(fmt.Sprint(count), func(t *testing.T) {
 			var src strings.Builder
 			src.WriteString(`package main
@@ -495,17 +521,19 @@ func main(){
  a,b:=&Node{Value:new(1)},&Node{Value:new(2)}
  total:=new(int)
 `)
-			var terms []string
+			var terms, checks []string
 			for i := range count {
 				fmt.Fprintf(&src, "p%d:=a; if *a.Value>%d {p%d=b}\n", i, i, i)
 				terms = append(terms, fmt.Sprintf("*p%d.Value", i))
+				checks = append(checks, fmt.Sprintf("*p%d.Value>0", i))
 			}
-			fmt.Fprintf(&src, "wg.Go(func(){mu.Lock();*total=%s;mu.Unlock()});wg.Wait();println(*total)}", strings.Join(terms, "+"))
+			fmt.Fprintf(&src, "wg.Go(func(){mu.Lock();if %s{*total=%s};mu.Unlock()});wg.Wait();println(*total)}", strings.Join(checks, "&&"), strings.Join(terms, "+"))
 			dir := setup(t)
 			write(t, dir, "main.go", src.String())
-			if count == 3 {
-				checkProfiles(t, dir, "4\n")
-			} else {
+			checkProfiles(t, dir, fmt.Sprintln(count+1))
+			if count == 12 {
+				source := strings.Replace(src.String(), "*p1.Value+", "*p1.Value+extra()+", 1) + "\nfunc extra()int{return 1}"
+				write(t, dir, "main.go", source)
 				rejectProfilesWith(t, dir, "shared record choices exceed the checked expansion budget")
 			}
 		})
@@ -548,6 +576,8 @@ func main(){
 		{"copied decision still live", "d:=&leaf.State{Bytes:new(1)};if c.Written==1{p.B=d};p.A=p.B;p.B=s;" + writeA + "d.Bytes=new(4);wg.Wait()"},
 		{"loan from guard", "d:=&leaf.State{Bytes:new(1)};if c.Written==1{p.A=d};wg.Go(func(){mu.Lock();if *p.A.Bytes>0{*s.Bytes++};mu.Unlock()});d.Bytes=new(4);wg.Wait()"},
 		{"loan from declaration", "d:=&leaf.State{Bytes:new(1)};if c.Written==1{p.A=d};wg.Go(func(){mu.Lock();n:=*p.A.Bytes;*s.Bytes+=n;mu.Unlock()});d.Bytes=new(4);wg.Wait()"},
+		{"snapshot with missing guard", "d:=&leaf.State{Bytes:new(3)};q,r:=s,d;if c.Written==1{q=d};if c.Written==0{r=s};" + writeA + "println(*q.Bytes+*r.Bytes);wg.Wait()"},
+		{"snapshot rebind before join", "d:=&leaf.State{Bytes:new(3)};q,r:=p.A,d;if c.Written==1{q=d};if c.Written==0{r=s};wg.Go(func(){mu.Lock();c.Total+=*q.Bytes+*r.Bytes;mu.Unlock()});d.Bytes=new(2);wg.Wait()"},
 		{"conditional empty", "d:=&leaf.State{};if c.Written==1{p.A=d};" + writeA + "wg.Wait()"},
 		{"conditional conflicting guards", "d:=&leaf.State{Bytes:new(1)};if c.Written==1{p.A=d};" + writeA + "var other sync.Mutex;wg.Go(func(){other.Lock();*d.Bytes++;other.Unlock()});wg.Wait()"},
 		{"parallel uninitialized", writeA + "wg.Wait();p.A,p.B=p.B,&leaf.State{};println(*p.B.Bytes)"},

@@ -323,6 +323,13 @@ func (g *recordGraph) project(fn *ir.Func, site *ir.GoDeferStmt, view recordProj
 					return decl
 				}
 			}
+			// Only a statement may be replaced by a block. A result
+			// call nested inside another expression stays at its use.
+			if target := directTarget(n); target != nil && target.Type().NumResults() == 0 && !n.(*ir.CallExpr).GoDefer && view.choiceOperand(n) != nil {
+				if body := g.stageReads(fn, site, view, n); body != nil {
+					return body
+				}
+			}
 			if test := view.choiceTest(n); test != nil {
 				return g.dispatch(fn, site, view, n, test)
 			}

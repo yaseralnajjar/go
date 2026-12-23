@@ -53,16 +53,18 @@ const (
 	ownershipSelectionBytes  = unsafe.Sizeof(ownershipSelection{})
 	ownershipWorkerSlotBytes = ownershipWorkerBytes + ownershipSelectionBytes
 	ownershipPollBytes       = unsafe.Sizeof(ownershipPollFD{})
-	_                        = uint64(1<<48 - ownershipabi.MaxWorkerID*(ownershipWorkerSlotBytes+3*ownershipPollBytes))
+	ownershipLinkBytes       = unsafe.Sizeof(ownershipPollLinks{})
+	ownershipPollSlotBytes   = ownershipPollBytes + ownershipLinkBytes
+	_                        = uint64(1<<48 - ownershipabi.MaxWorkerID*(ownershipWorkerSlotBytes+3*ownershipPollSlotBytes))
 )
 
 // When the block starting at width is the last one, at most 2*width
-// workers and main can be waiting. Reserve room for one pollfd per G.
+// workers and main can be waiting. Reserve room for one pollfd and one tree node per G.
 // The scheduler borrows the tail of just one block during a syscall.
 //
 //go:nosplit
 func ownershipBlockBytes(width uintptr) uintptr {
-	return width*ownershipWorkerSlotBytes + (2*width+1)*ownershipPollBytes
+	return width*ownershipWorkerSlotBytes + (2*width+1)*ownershipPollSlotBytes
 }
 
 // The first group is static. A subsequent block starting at slot 2^k

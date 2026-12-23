@@ -18,21 +18,28 @@ type ownershipPollFD struct {
 	events, revents int16
 }
 
+// A digital search tree over Linux descriptor numbers. Both child
+// positions index the dense poll vector. Zero denotes a missing child
+// since position zero, the root, can never be a child.
+type ownershipPollLinks [2]uint32
+
 //go:noescape
 func ownershipSysPpoll(fds *ownershipPollFD, n int, timeout *timespec) int
 
-// The scheduler is the sole writer. The scratch vector is indexed by
-// queue position, so its size depends on the number of waiting Gs,
-// independent of descriptor numbers and the process descriptor limit.
+// The scheduler is the sole writer. The vector has one entry per
+// distinct descriptor, in first-arrival order. Its capacity depends
+// on the number of waiting Gs, never the descriptor numbers.
 type ownershipPollSet struct {
 	wait     gQueue
 	deadline uint64 // earliest finite wait in the queue
 	// Only arrivals can change the queue between probes. The first
-	// packed waiters already have entries in queue order. The last
+	// packed waiters already have valid entry indices. The last
 	// of those waiters links to the first new arrival.
 	packed int
+	used   int // distinct descriptors among the packed waiters
 	last   guintptr
 	inline [ownershipQueueLimit]ownershipPollFD
+	links  [ownershipQueueLimit]ownershipPollLinks
 }
 
 // With n waiters at least n-1 workers have launched. The block
@@ -44,19 +51,58 @@ type ownershipPollSet struct {
 //
 //go:nosplit
 //go:noinline
-func ownershipPollBuffer(n int) (*ownershipPollFD, int) {
+func ownershipPollBuffer(n int) (*ownershipPollFD, *ownershipPollLinks, int) {
 	if n <= 0 || n > ownershipabi.MaxWorkerID+1 {
 		ownershipFatal()
 	}
 	if n <= ownershipQueueLimit {
-		return &ownershipHandoff.polls.inline[0], 1
+		return &ownershipHandoff.polls.inline[0], &ownershipHandoff.polls.links[0], 1
 	}
 	k := uint(sys.Len64(uint64(n-2))-1) & 31
 	block := ownershipWorkerBlocks[k]
 	if block == nil {
 		ownershipFatal()
 	}
-	return (*ownershipPollFD)(add(unsafe.Pointer(block), ownershipWorkerSlotBytes<<k)), (1 << k) + 2
+	fds := add(unsafe.Pointer(block), ownershipWorkerSlotBytes<<k)
+	links := add(fds, ((2<<k)+1)*ownershipPollBytes)
+	return (*ownershipPollFD)(fds), (*ownershipPollLinks)(links), (1 << k) + 2
+}
+
+// Find or insert fd in first-arrival order. Each step consumes one
+// bit, so even adversarial descriptor numbers take at most 31 edges.
+// Only the active prefix is initialized. The caller reserves one entry
+// per waiter, hence even a fresh descriptor always fits at used.
+//
+//go:nosplit
+//go:noinline
+func ownershipPollIndex(fds *ownershipPollFD, links *ownershipPollLinks, used int, fd int32) int {
+	if used != 0 {
+		i := 0
+		for bit := uint32(0); ; bit++ {
+			entry := (*ownershipPollFD)(add(unsafe.Pointer(fds), uintptr(i)*ownershipPollBytes))
+			if entry.fd == fd {
+				return i
+			}
+			if bit >= 31 {
+				ownershipFatal()
+			}
+			node := (*ownershipPollLinks)(add(unsafe.Pointer(links), uintptr(i)*ownershipLinkBytes))
+			edge := &node[uint32(fd)>>bit&1]
+			if *edge == 0 {
+				*edge = uint32(used)
+				break
+			}
+			next := int(*edge)
+			if next <= i || next >= used {
+				ownershipFatal()
+			}
+			i = next
+		}
+	}
+	entry := (*ownershipPollFD)(add(unsafe.Pointer(fds), uintptr(used)*ownershipPollBytes))
+	*entry = ownershipPollFD{fd: fd, events: 1} // POLLIN
+	*(*ownershipPollLinks)(add(unsafe.Pointer(links), uintptr(used)*ownershipLinkBytes)) = ownershipPollLinks{}
+	return used
 }
 
 //go:nosplit
@@ -65,7 +111,7 @@ func ownershipPollBuffer(n int) (*ownershipPollFD, int) {
 func ownershipQueuePoll(gp *g, interest ownershipInterest) {
 	fd := interest.fd
 	q := &ownershipHandoff.polls
-	if interest.expired || fd == 0 || fd > ownershipMaxFD+1 || gp.schedlink != 0 || q.wait.tail == gp.guintptr() {
+	if interest.entry < 0 || fd == 0 || fd > ownershipMaxFD+1 || gp.schedlink != 0 || q.wait.tail == gp.guintptr() {
 		ownershipFatal()
 	}
 	if t := interest.deadline; t != 0 && (q.deadline == 0 || t < q.deadline) {
@@ -85,7 +131,8 @@ func ownershipPollFiles(idle, direct bool) {
 	h := &ownershipHandoff
 	q := &h.polls
 	count := int(q.wait.size)
-	fds, first := ownershipPollBuffer(count)
+	fds, links, first := ownershipPollBuffer(count)
+	used := 0
 	// Return all calls to the direct path before collecting any
 	// competing file job. Its completion signals a futex, and it
 	// could have closed or replaced a descriptor in the set.
@@ -96,6 +143,7 @@ func ownershipPollFiles(idle, direct bool) {
 		start, link := 0, q.wait.head
 		if q.packed >= first {
 			start, link = q.packed, q.last.ptr().schedlink
+			used = q.used
 		}
 		for i := start; i < count; i++ {
 			gp := link.ptr()
@@ -103,14 +151,17 @@ func ownershipPollFiles(idle, direct bool) {
 				ownershipFatal()
 			}
 			slot := ownershipPollSlot(gp)
-			entry := (*ownershipPollFD)(add(unsafe.Pointer(fds), uintptr(i)*ownershipPollBytes))
-			*entry = ownershipPollFD{fd: int32(slot.fd - 1), events: 1} // POLLIN
+			index := ownershipPollIndex(fds, links, used, int32(slot.fd-1))
+			slot.entry = int32(index)
+			if index == used {
+				used++
+			}
 			link = gp.schedlink
 		}
-		if link != 0 || start > count {
+		if link != 0 || start > count || used <= 0 || used > count {
 			ownershipFatal()
 		}
-		q.packed, q.last = count, q.wait.tail
+		q.packed, q.last, q.used = count, q.wait.tail, used
 
 		// Sample the clock after packing, immediately before the wait.
 		var tv timespec
@@ -131,7 +182,7 @@ func ownershipPollFiles(idle, direct bool) {
 				}
 			}
 		}
-		n := ownershipSysPpoll(fds, count, timeout)
+		n := ownershipSysPpoll(fds, used, timeout)
 		if q.deadline != 0 {
 			now = ownershipNow()
 		}
@@ -143,14 +194,17 @@ func ownershipPollFiles(idle, direct bool) {
 	// Wake every interested G, including duplicate registrations.
 	// Unready Gs keep their original relative order.
 	// Forget the prefix before unlinking any G, including on error.
-	q.packed, q.last = 0, 0
+	q.packed, q.last, q.used = 0, 0, 0
 	q.deadline = 0
 	for i := 0; i < count; i++ {
 		gp := q.wait.pop()
 		gp.schedlink = 0
 		slot := ownershipPollSlot(gp)
 		if !direct {
-			entry := (*ownershipPollFD)(add(unsafe.Pointer(fds), uintptr(i)*ownershipPollBytes))
+			if uint(slot.entry) >= uint(used) {
+				ownershipFatal()
+			}
+			entry := (*ownershipPollFD)(add(unsafe.Pointer(fds), uintptr(slot.entry)*ownershipPollBytes))
 			if entry.fd != int32(slot.fd-1) {
 				ownershipFatal()
 			}
@@ -162,7 +216,10 @@ func ownershipPollFiles(idle, direct bool) {
 				ownershipQueuePoll(gp, *slot)
 				continue
 			}
-			*slot = ownershipInterest{expired: expired}
+			*slot = ownershipInterest{}
+			if expired {
+				slot.entry = -1
+			}
 		}
 		ownershipReady(gp)
 	}
