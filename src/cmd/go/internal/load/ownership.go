@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 
+	"cmd/go/internal/cache"
 	"cmd/go/internal/cfg"
 	"cmd/go/internal/fsys"
 	"cmd/go/internal/modload"
@@ -207,6 +208,13 @@ func ownershipRoots(pkgs []*Package, checked map[*Package]bool) {
 	}
 }
 
+func ownershipSource(p *Package, file string) ([]byte, error) {
+	if p.Internal.TestmainGo != nil {
+		return *p.Internal.TestmainGo, nil
+	}
+	return fsys.ReadFile(file)
+}
+
 // ownershipPackageUses adds selectors from the current roots and
 // returns the exported declarations that could become live later.
 // Keep syntax for at most one package and discard it before returning.
@@ -242,6 +250,9 @@ func ownershipPackageUses(p *Package, explicit bool, checked map[*Package]bool, 
 	if len(deps) == 0 && (!checked[p] || p.Name == "main") {
 		return nil, true
 	}
+	if !checked[p] {
+		return nil, implicitOwnershipUses(cache.Default(), p, deps, uses)
+	}
 	// A method selection can occur in a file with no import of the
 	// receiver's package. Collect the names across the caller, keeping
 	// them distinct from package-level identifiers. The compiler
@@ -252,26 +263,17 @@ func ownershipPackageUses(p *Package, explicit bool, checked map[*Package]bool, 
 	var files []*ast.File
 	var directives map[*ast.File]bool
 	var linked map[string]bool
-	prune := checked[p] && !explicit && roots != nil && len(deps) != 0
+	prune := !explicit && roots != nil && len(deps) != 0
 	for _, file := range p.mkAbs(slices.Clone(p.GoFiles)) {
-		var src []byte
-		if p.Internal.TestmainGo != nil {
-			src = *p.Internal.TestmainGo
-		} else {
-			var err error
-			src, err = fsys.ReadFile(file)
-			if err != nil {
-				return nil, false
-			}
-		}
-		if !checked[p] && ownershipMethodUses(file, src, deps, methods) {
-			continue
+		src, err := ownershipSource(p, file)
+		if err != nil {
+			return nil, false
 		}
 		f, err := parser.ParseFile(token.NewFileSet(), file, src, parser.SkipObjectResolution)
 		if err != nil {
 			return nil, false
 		}
-		if checked[p] && !edges.init {
+		if !edges.init {
 			edges.init = ownershipHasInit(f)
 		}
 		if !prune && len(files) == 0 {
