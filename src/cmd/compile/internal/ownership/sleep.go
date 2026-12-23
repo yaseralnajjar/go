@@ -28,15 +28,46 @@ func durationParameter(fn *ir.Func) bool {
 	return t.IsKind(types.TINT64) && t.Sym() != nil && t.Sym().Pkg == fn.Sym().Pkg && t.Sym().Name == "Duration"
 }
 
-// A fresh timer has no callable entry. Direct-entry programs use a
-// blocking Sleep wrapper that the linker excludes from scheduled code.
-// Reject bodies as well as wrong signatures before substituting either.
+// TimeOperation reports which declarations in the checked time package
+// must be implemented by the compiler.
+func TimeOperation(name string) bool {
+	return name == "Sleep" || name == "After" || clockOperation(name) != ""
+}
+
+func clockOperation(name string) string {
+	switch name {
+	case "readTime":
+		return "ownershipReadTime"
+	case "readMonotonic":
+		return "ownershipNow"
+	}
+	return ""
+}
+
+// Only substitute bodyless declarations controlled by the toolchain.
 func installTimer(fn *ir.Func) {
+	clock := clockOperation(fn.Sym().Name)
+	valid := RequiresScheduler(fn)
+	if clock != "" {
+		valid = fn.Type().Recv() == nil && !fn.Type().HasShape() &&
+			types.Identical(fn.Type(), typecheck.LookupRuntime(clock).Type())
+	}
 	if !base.Flag.Std || fn.Sym().Pkg != types.LocalPkg || fn.Sym().Linkname != "" ||
-		len(fn.Body) != 0 || fn.Pragma != ir.Noescape || !RequiresScheduler(fn) {
+		len(fn.Body) != 0 || fn.Pragma != ir.Noescape || !valid {
 		reject(fn, "invalid time."+fn.Sym().Name+" declaration")
 		return
 	}
+	// Reading either clock cannot suspend or require a scheduler.
+	if clock != "" {
+		ir.WithFunc(fn, func() {
+			fn.Pragma = ir.Nosplit | ir.Noinline
+			call := typecheck.Call(fn.Pos(), typecheck.LookupRuntime(clock), nil, false)
+			fn.Body = ir.Nodes{typecheck.Stmt(ir.NewReturnStmt(fn.Pos(), ir.Nodes{call}))}
+		})
+		return
+	}
+	// A fresh timer has no callable entry. Direct-entry programs use
+	// a blocking Sleep wrapper that the linker excludes from scheduled code.
 	if afterFunction(fn) {
 		markIntrinsic(typecheck.Target, fn)
 		return

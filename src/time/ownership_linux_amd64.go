@@ -121,15 +121,173 @@ func (d Duration) Abs() Duration {
 //go:noescape
 func Sleep(d Duration)
 
-// Time represents an instant with nanosecond precision. A zero Time
-// denotes January 1, year 1 UTC. Unix constructs a local instant.
+// Time represents an instant with nanosecond precision. As in time.go,
+// wall holds nanoseconds and, when packed, seconds since 1885. In that
+// case ext holds a monotonic reading. Otherwise it holds seconds since
+// year 1. The two supported location identities need no heap references.
 type Time struct {
-	sec   int64
-	nsec  int32
+	wall  uint64
+	ext   int64
 	local bool
 }
 
-const unixToInternal int64 = 62135596800
+const (
+	unixToInternal int64 = 62135596800
+	wallToInternal int64 = (1884*365 + 1884/4 - 1884/100 + 1884/400) * 86400
+	hasMonotonic         = 1 << 63
+	nsecMask             = 1<<30 - 1
+	nsecShift            = 30
+)
+
+//go:noescape
+func readTime() (sec, nsec, mono int64)
+
+//go:noescape
+func readMonotonic() uint64
+
+// Now returns the current local time.
+func Now() Time {
+	sec, nsec, mono := readTime()
+	return monotonicTime(sec+unixToInternal, uint64(nsec), mono)
+}
+
+// Only Now and Add preserve a monotonic reading. Its origin is private
+// to the runtime. Differences use the same clock as the scheduler.
+func monotonicTime(sec int64, nsec uint64, mono int64) Time {
+	wall := uint64(sec - wallToInternal)
+	if wall>>33 != 0 {
+		return Time{nsec, sec, true}
+	}
+	return Time{hasMonotonic | wall<<nsecShift | nsec, mono, true}
+}
+
+// nsec returns the time's nanoseconds.
+func (t Time) nsec() int32 {
+	return int32(t.wall & nsecMask)
+}
+
+// sec returns the time's seconds since Jan 1 year 1.
+func (t Time) sec() int64 {
+	if t.wall&hasMonotonic != 0 {
+		return wallToInternal + int64(t.wall<<1>>(nsecShift+1))
+	}
+	return t.ext
+}
+
+// UTC returns t in UTC, without a monotonic reading.
+func (t Time) UTC() Time { return Time{t.wall & nsecMask, t.sec(), false} }
+
+// Local returns t in local time, without a monotonic reading.
+func (t Time) Local() Time { return Time{t.wall & nsecMask, t.sec(), true} }
+
+// IsZero reports whether t represents January 1, year 1, 00:00:00 UTC.
+func (t Time) IsZero() bool { return t.wall == 0 && t.ext == 0 }
+
+// Compare compares the time instant t with u. If t is before u, it returns -1;
+// if t is after u, it returns +1; if they're the same, it returns 0.
+func (t Time) Compare(u Time) int {
+	var tc, uc int64
+	if t.wall&u.wall&hasMonotonic != 0 {
+		tc, uc = t.ext, u.ext
+	} else {
+		tc, uc = t.sec(), u.sec()
+		if tc == uc {
+			tc, uc = int64(t.nsec()), int64(u.nsec())
+		}
+	}
+	switch {
+	case tc < uc:
+		return -1
+	case tc > uc:
+		return +1
+	}
+	return 0
+}
+
+// Equal reports whether t and u represent the same instant.
+func (t Time) Equal(u Time) bool { return t.Compare(u) == 0 }
+
+// Before reports whether t is before u.
+func (t Time) Before(u Time) bool { return t.Compare(u) < 0 }
+
+// After reports whether t is after u.
+func (t Time) After(u Time) bool { return t.Compare(u) > 0 }
+
+// Add returns the time t+d.
+func (t Time) Add(d Duration) Time {
+	dsec := int64(d / 1e9)
+	nsec := t.nsec() + int32(d%1e9)
+	if nsec >= 1e9 {
+		dsec++
+		nsec -= 1e9
+	} else if nsec < 0 {
+		dsec--
+		nsec += 1e9
+	}
+
+	sec := t.sec()
+	sum := sec + dsec
+	if (sum > sec) != (dsec > 0) {
+		sum = 1<<63 - 1
+		if dsec < 0 {
+			sum = -(1<<63 - 1)
+		}
+	}
+	if t.wall&hasMonotonic != 0 {
+		mono := t.ext + int64(d)
+		if (mono > t.ext) == (d > 0) {
+			return monotonicTime(sum, uint64(nsec), mono)
+		}
+	}
+	return Time{uint64(nsec), sum, t.local}
+}
+
+// Sub returns the duration t-u. If the result exceeds the maximum (or minimum)
+// value that can be stored in a [Duration], the maximum (or minimum) duration
+// will be returned.
+// To compute t-d for a duration d, use t.Add(-d).
+func (t Time) Sub(u Time) Duration {
+	if t.wall&u.wall&hasMonotonic != 0 {
+		return subMono(t.ext, u.ext)
+	}
+	d := Duration(t.sec()-u.sec())*Second + Duration(t.nsec()-u.nsec())
+	// Check for overflow or underflow.
+	switch {
+	case u.Add(d).Equal(t):
+		return d // d is correct
+	case t.Before(u):
+		return minDuration // t - u is negative out of range
+	default:
+		return maxDuration // t - u is positive out of range
+	}
+}
+
+func subMono(t, u int64) Duration {
+	d := Duration(t - u)
+	if d < 0 && t > u {
+		return maxDuration // t - u is positive out of range
+	}
+	if d > 0 && t < u {
+		return minDuration // t - u is negative out of range
+	}
+	return d
+}
+
+// Since returns the time elapsed since t.
+func Since(t Time) Duration {
+	if t.wall&hasMonotonic != 0 {
+		return subMono(int64(readMonotonic()), t.ext)
+	}
+	return Now().Sub(t)
+}
+
+// Until returns the duration until t.
+func Until(t Time) Duration {
+	if t.wall&hasMonotonic != 0 {
+		return subMono(t.ext, int64(readMonotonic()))
+	}
+	return t.Sub(Now())
+}
 
 // Unix returns the local time corresponding to sec seconds and nsec
 // nanoseconds since January 1, 1970 UTC. nsec need not be normalized.
@@ -140,17 +298,35 @@ func Unix(sec, nsec int64) Time {
 		sec--
 		nsec += 1e9
 	}
-	return Time{sec + unixToInternal, int32(nsec), true}
+	return Time{uint64(nsec), sec + unixToInternal, true}
+}
+
+// UnixMilli returns the local Time corresponding to the given Unix time,
+// msec milliseconds since January 1, 1970 UTC.
+func UnixMilli(msec int64) Time {
+	return Unix(msec/1e3, (msec%1e3)*1e6)
+}
+
+// UnixMicro returns the local Time corresponding to the given Unix time,
+// usec microseconds since January 1, 1970 UTC.
+func UnixMicro(usec int64) Time {
+	return Unix(usec/1e6, (usec%1e6)*1e3)
 }
 
 // Unix returns the number of seconds since January 1, 1970 UTC.
-func (t Time) Unix() int64 { return t.sec - unixToInternal }
+func (t Time) Unix() int64 { return t.sec() - unixToInternal }
+
+// UnixMilli returns t as a Unix time in milliseconds.
+func (t Time) UnixMilli() int64 { return t.Unix()*1e3 + int64(t.nsec())/1e6 }
+
+// UnixMicro returns t as a Unix time in microseconds.
+func (t Time) UnixMicro() int64 { return t.Unix()*1e6 + int64(t.nsec())/1e3 }
+
+// UnixNano returns t as a Unix time in nanoseconds.
+func (t Time) UnixNano() int64 { return t.Unix()*1e9 + int64(t.nsec()) }
 
 // Nanosecond returns the nanosecond offset within the second.
-func (t Time) Nanosecond() int { return int(t.nsec) }
-
-// IsZero reports whether t represents the zero time instant.
-func (t Time) IsZero() bool { return t.sec == 0 && t.nsec == 0 }
+func (t Time) Nanosecond() int { return int(t.nsec()) }
 
 // After waits for the duration to elapse and then sends the current
 // time on the returned channel. Ownership mode requires a fresh timer

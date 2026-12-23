@@ -6,6 +6,21 @@
 
 package runtime
 
+// Read the two clocks in the same order as time.now on Linux.
+// A wall second may be negative. Check the nanosecond field for
+// failure before publishing either part of the reading.
+func ownershipWall() (sec, nsec int64)
+
+//go:nosplit
+//go:noinline
+func ownershipReadTime() (int64, int64, int64) {
+	sec, nsec := ownershipWall()
+	if uint64(nsec) >= 1e9 {
+		ownershipFatal()
+	}
+	return sec, nsec, int64(ownershipNow())
+}
+
 // Use CLOCK_MONOTONIC for both the timestamp and the absolute sleep.
 // An interrupted syscall retries the same deadline. The current
 // positive int64 time plus a positive Duration fits in a uint64.

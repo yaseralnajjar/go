@@ -164,7 +164,7 @@ func (ctxt *Link) ownershipFilePaths() ownershipPaths {
 	return p
 }
 
-// Clock access is private to the checked delay and timer transitions.
+// Clock access is private to the checked time and timer operations.
 // The scheduler can wait for a deadline, but the blocking time.Sleep
 // wrapper must never run while another goroutine can make progress.
 func (ctxt *Link) ownershipTimerPaths() ownershipPaths {
@@ -172,6 +172,9 @@ func (ctxt *Link) ownershipTimerPaths() ownershipPaths {
 	// A discarded one-shot receive also lowers to a direct delay in
 	// serial programs. Scheduled binaries reject Delay altogether.
 	p.share("time.Sleep", "runtime.ownershipDelay")
+	p.add("time.readMonotonic", "runtime.ownershipNow")
+	p.add("time.readTime", "runtime.ownershipReadTime")
+	p.add("runtime.ownershipReadTime", "runtime.ownershipWall", "runtime.ownershipNow")
 	p.add("runtime.ownershipDeadline", "runtime.ownershipNow")
 	p.add("runtime.ownershipSelectPeer", "runtime.ownershipFindSelector", "runtime.ownershipPopTimer", "runtime.ownershipClaimSelection")
 	p.add("runtime.ownershipAwait", "runtime.ownershipSetTimer")
@@ -195,6 +198,32 @@ func (f ownershipPaths) consume(from, to loader.Sym) bool {
 	}
 	f.calls[from] = want[1:]
 	return true
+}
+
+// Each clock leaf passes a two-word stack buffer to Linux. Require
+// the exact frame, clock ID, syscall and result handling, including
+// the error branch that skips reading an unwritten buffer.
+func ownershipClockLeafAMD64(name string, code []byte) bool {
+	const (
+		enter = "\x55\x48\x89\xe5\x48\x83\xec\x10" // allocate timespec
+		leave = "\x48\x83\xc4\x10\x5d\xc3"
+		mono  = "\xbf\x01\x00\x00\x00"                     // CLOCK_MONOTONIC
+		read  = "\x48\x89\xe6\xb8\xe4\x00\x00\x00\x0f\x05" // clock_gettime
+		test  = "\x48\x85\xc0\x75"                         // TESTQ AX, AX followed by JNE
+		sec   = "\x48\x8b\x04\x24"
+	)
+	switch name {
+	case "runtime.ownershipWall":
+		return string(code) == enter+"\x31\xff"+read+"\x48\x89\xc3"+test+"\x09"+
+			sec+"\x48\x8b\x5c\x24\x08"+leave
+	case "runtime.ownershipClock":
+		return string(code) == enter+mono+read+test+"\x10"+
+			sec+"\x48\x69\xc0\x00\xca\x9a\x3b\x48\x03\x44\x24\x08"+leave
+	case "runtime.ownershipClockSleep":
+		return string(code) == enter+"\x48\x89\x04\x24\x48\x89\x5c\x24\x08"+
+			mono+"\xbe\x01\x00\x00\x00\x48\x89\xe2\x45\x31\xd2\xb8\xe6\x00\x00\x00\x0f\x05"+leave
+	}
+	return false
 }
 
 // ownershipFileLeafAMD64 verifies the entire Linux kernel entry. A

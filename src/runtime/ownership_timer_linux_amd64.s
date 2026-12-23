@@ -6,6 +6,20 @@
 
 #include "textflag.h"
 
+// clock_gettime(CLOCK_REALTIME, &ts). Return a negative nsec on error.
+TEXT runtime·ownershipWall<ABIInternal>(SB),NOSPLIT,$16-16
+	XORL DI, DI
+	MOVQ SP, SI
+	MOVL $228, AX
+	SYSCALL
+	MOVQ AX, BX
+	TESTQ AX, AX
+	JNE walldone
+	MOVQ 0(SP), AX
+	MOVQ 8(SP), BX
+walldone:
+	RET
+
 // clock_gettime(CLOCK_MONOTONIC, &ts)
 TEXT runtime·ownershipClock<ABIInternal>(SB),NOSPLIT,$16-8
 	MOVL $1, DI

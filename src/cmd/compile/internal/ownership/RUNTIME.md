@@ -454,6 +454,10 @@ A descriptor call may resume soon enough to use the same pages for another recur
 
 [Checked durations](../../../../time/ownership_linux_amd64.go) support the integer and floating-point unit conversions, `Abs`, `Truncate` and `Round`. The [arithmetic tests](sleep_linux_amd64_test.go) use the ordinary library as an oracle, including the minimum signed input, halfway values, overflow and nonpositive rounding units.
 
+[Clock reads](clock_linux_amd64_test.go) use the Linux realtime and monotonic clocks in that order. The [compiler](sleep.go) checks the private signatures against the runtime declarations. The [linker](../../../link/internal/ld/ownershipfile.go) checks the call paths and the complete clock syscall bodies, including the stack buffers and error branches. Neither read parks the worker or retains a reference. A failed read terminates execution before exposing an invalid timestamp.
+
+Checked `time.Time` uses the wall and monotonic encoding from [time.go](../../../../time/time.go). The location tag distinguishes UTC and local time. Named locations, zone rules and calendar formatting remain open. When both operands have monotonic readings, comparison and subtraction use their private monotonic values. Otherwise they use wall time. `Since` and `Until` read only the scheduler clock for a monotonic operand. `UTC` and `Local` strip the reading. `Add` also strips it when a packed second or a monotonic nanosecond would overflow.
+
 A positive [time.Sleep](sleep.go) computes one absolute deadline from CLOCK_MONOTONIC. The sum of two positive signed 64-bit counts fits in an unsigned 64-bit word. Retrying clock_nanosleep after an interruption uses the same deadline. A nonpositive duration returns without reading the clock. A program without scheduled workers waits directly in the calling thread.
 
 For a [single receive](channel.go) that discards the timestamp of a fresh `time.After`, the only observation is when execution resumes. The compiler uses the same suspension and cancellation paths as Sleep. It rejects retained timer channels and reads of the timestamp.

@@ -143,3 +143,5 @@ func ownershipSendfileFD(outfd, infd int, offset *any, count int, errors string)
 func ownershipSpliceFD(rfd int, roff *any, wfd int, woff *any, length, flags int, errors string) (int64, string, string)
 func ownershipTeeFD(rfd, wfd, length, flags int, errors string) (int64, string, string)
 func ownershipJoinChildren(channel unsafe.Pointer) bool
+func ownershipReadTime() (int64, int64, int64)
+func ownershipNow() uint64
