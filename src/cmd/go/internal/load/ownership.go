@@ -292,7 +292,7 @@ func ownershipPackageUses(p *Package, explicit bool, checked map[*Package]bool, 
 			directives[f] = true
 		}
 	}
-	var unused map[*ast.BlockStmt]bool
+	var unused map[ast.Node]bool
 	if prune {
 		if len(linked) != 0 {
 			roots = maps.Clone(roots)
@@ -322,7 +322,7 @@ func ownershipPackageUses(p *Package, explicit bool, checked map[*Package]bool, 
 				key = "." + key
 			}
 			pending = append(pending, key)
-			if fn.Type.TypeParams != nil {
+			if unused[fn.Type] {
 				pending = append(pending, "@"+key)
 			}
 		}
@@ -370,7 +370,7 @@ func ownershipMethodUses(file string, src []byte, deps map[string]*Package, meth
 // A reference to an exported function is a selector on a file-local import
 // name or an identifier supplied by a dot import. Overestimate shadowed
 // references. Only the compiler can decide which bodies may be omitted.
-func ownershipUses(p *Package, f *ast.File, deps map[string]*Package, uses map[*Package]map[string]bool, methods map[string]bool, templates templateGraph, unused map[*ast.BlockStmt]bool, dead map[*Package]bool) {
+func ownershipUses(p *Package, f *ast.File, deps map[string]*Package, uses map[*Package]map[string]bool, methods map[string]bool, templates templateGraph, unused map[ast.Node]bool, dead map[*Package]bool) {
 	names := make(map[string]*Package)
 	var dots []*Package
 	for _, spec := range f.Imports {
@@ -402,7 +402,7 @@ func ownershipUses(p *Package, f *ast.File, deps map[string]*Package, uses map[*
 	// declaration would only affect part of the file.
 	unshadowed := maps.Clone(names)
 	ast.PreorderStack(f, nil, func(n ast.Node, stack []ast.Node) bool {
-		if body, ok := n.(*ast.BlockStmt); ok && unused[body] {
+		if unused[n] {
 			return false
 		}
 		if id, ok := n.(*ast.Ident); ok && unshadowed[id.Name] != nil {
@@ -449,9 +449,9 @@ func ownershipUses(p *Package, f *ast.File, deps map[string]*Package, uses map[*
 		}
 	}
 	ast.Inspect(f, func(n ast.Node) bool {
-		if body, ok := n.(*ast.BlockStmt); ok && unused[body] {
+		if unused[n] {
 			if len(names)+len(dots) != 0 {
-				for node := range ast.Preorder(body) {
+				for node := range ast.Preorder(n) {
 					record(node, false)
 				}
 			}

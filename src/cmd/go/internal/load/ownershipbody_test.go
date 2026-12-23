@@ -106,12 +106,16 @@ func FuzzOwnershipBodies(f *testing.F) {
 	f.Add([]byte{1, 2, 3, 0, 5, 4}, byte(1))
 	f.Add([]byte{2, 0, 1}, byte(0))
 	f.Add([]byte{0xc1, 0x82, 0x42, 0x84}, byte(0))
+	f.Add([]byte{0x61, 0x22, 3, 1}, byte(0))
 	f.Add([]byte{0, 0, 0, 0, 0, 0, 0, 1}, byte(128))
 	f.Fuzz(func(t *testing.T, edges []byte, roots byte) {
 		const n = 8
 		if len(edges) > n*n {
 			return
 		}
+		// A signature may itself refer to another function (for
+		// instance, through the length of an array parameter).
+		var signatures byte
 		var reach [n]byte
 		var bodies [n]*ast.BlockStmt
 		file := new(ast.File)
@@ -129,6 +133,7 @@ func FuzzOwnershipBodies(f *testing.F) {
 					typ.TypeParams = &ast.FieldList{List: []*ast.Field{{Names: []*ast.Ident{ast.NewIdent("T")}, Type: ast.NewIdent("any")}}}
 				}
 				if edges[i]&0x40 != 0 {
+					signatures |= 1 << i
 					selected["@"+name(i)] = true
 					if typ.TypeParams != nil {
 						roots |= 1 << i
@@ -140,7 +145,16 @@ func FuzzOwnershipBodies(f *testing.F) {
 		for j, b := range edges {
 			x, y := j%n, int(b%n)
 			reach[x] |= 1 << y
-			bodies[x].List = append(bodies[x].List, &ast.ExprStmt{X: &ast.CallExpr{Fun: ast.NewIdent(name(y))}})
+			call := &ast.CallExpr{Fun: ast.NewIdent(name(y))}
+			if b&0x20 != 0 {
+				sig := file.Decls[x].(*ast.FuncDecl).Type
+				sig.Params.List = append(sig.Params.List, &ast.Field{Type: &ast.ArrayType{Len: call, Elt: ast.NewIdent("int")}})
+				if signatures>>x&1 != 0 {
+					roots |= 1 << y
+				}
+			} else {
+				bodies[x].List = append(bodies[x].List, &ast.ExprStmt{X: call})
+			}
 		}
 		for k := range reach {
 			for i := range reach {
@@ -157,6 +171,10 @@ func FuzzOwnershipBodies(f *testing.F) {
 		}
 		unused := unusedOwnershipBodies([]*ast.File{file}, nil, selected)
 		for i, body := range bodies {
+			sig := file.Decls[i].(*ast.FuncDecl).Type
+			if unused[sig] != ((live|signatures)>>i&1 == 0) {
+				t.Fatalf("edges %x roots %08b: wrong signature reachability for %d", edges, roots, i)
+			}
 			if unused[body] != (live>>i&1 == 0) {
 				t.Fatalf("edges %x roots %08b: wrong reachability for %d, live %08b", edges, roots, i, live)
 			}

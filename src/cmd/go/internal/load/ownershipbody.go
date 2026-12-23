@@ -51,18 +51,19 @@ func ownershipLinknames(src []byte, linked map[string]bool) bool {
 	return true
 }
 
-// unusedOwnershipBodies only limits which dependency selectors the
-// driver requests. All declarations and signatures remain visible.
-// The compiler checks typed references and requires a summary for
-// every retained cross-package call.
-func unusedOwnershipBodies(files []*ast.File, directives map[*ast.File]bool, roots map[string]bool) map[*ast.BlockStmt]bool {
+// unusedOwnershipBodies identifies syntax that needs type checking but
+// does not contribute executable dependencies. Bodies and signatures
+// have separate uses. Always keep method signatures, and keep a free
+// function's signature if any importer needs its declaration. The
+// compiler rechecks every removal against the typed package.
+func unusedOwnershipBodies(files []*ast.File, directives map[*ast.File]bool, roots map[string]bool) map[ast.Node]bool {
 	// A bare name refers to a package function. A selector can reach
 	// methods on several receiver types, but never a package function
 	// declared in this package. Keep those namespaces distinct.
-	candidates := make(map[string]*ast.BlockStmt)
+	candidates := make(map[string]*ast.FuncDecl)
 	// Most names have just one body. Only repeated names need a link
 	// to the next declaration in the group.
-	var next map[*ast.BlockStmt]*ast.BlockStmt
+	var next map[*ast.FuncDecl]*ast.FuncDecl
 	for _, file := range files {
 		if directives[file] {
 			continue
@@ -100,26 +101,28 @@ func unusedOwnershipBodies(files []*ast.File, directives map[*ast.File]bool, roo
 			}
 			if prev := candidates[name]; prev != nil {
 				if next == nil {
-					next = make(map[*ast.BlockStmt]*ast.BlockStmt)
+					next = make(map[*ast.FuncDecl]*ast.FuncDecl)
 				}
-				next[fn.Body] = prev
+				next[fn] = prev
 			}
-			candidates[name] = fn.Body
+			candidates[name] = fn
 		}
 	}
 	if len(candidates) == 0 {
 		return nil
 	}
-	unused := make(map[*ast.BlockStmt]bool, len(candidates)+len(next))
-	for _, body := range candidates {
-		unused[body] = true
-	}
-	for _, body := range next {
-		unused[body] = true
+	unused := make(map[ast.Node]bool, len(candidates)+len(next))
+	for _, head := range candidates {
+		for fn := head; fn != nil; fn = next[fn] {
+			unused[fn.Body] = true
+			if fn.Recv == nil && !roots["@"+fn.Name.Name] {
+				unused[fn.Type] = true
+			}
+		}
 	}
 	// Queue a group once. Keep unused unchanged while scanning the
 	// declarations so a forward reference does not visit a body twice.
-	var work []*ast.BlockStmt
+	var work []*ast.FuncDecl
 	keep := func(name string) {
 		if head := candidates[name]; head != nil {
 			delete(candidates, name)
@@ -169,7 +172,9 @@ func unusedOwnershipBodies(files []*ast.File, directives map[*ast.File]bool, roo
 			if fn.Recv != nil {
 				visit(fn.Recv)
 			}
-			visit(fn.Type)
+			if !unused[fn.Type] {
+				visit(fn.Type)
+			}
 			if fn.Body != nil && !unused[fn.Body] {
 				visit(fn.Body)
 			}
@@ -178,9 +183,13 @@ func unusedOwnershipBodies(files []*ast.File, directives map[*ast.File]bool, roo
 	for len(work) > 0 && len(candidates) > 0 {
 		head := work[len(work)-1]
 		work = work[:len(work)-1]
-		for body := head; body != nil; body = next[body] {
-			delete(unused, body)
-			visit(body)
+		for fn := head; fn != nil; fn = next[fn] {
+			if unused[fn.Type] {
+				delete(unused, fn.Type)
+				visit(fn.Type)
+			}
+			delete(unused, fn.Body)
+			visit(fn.Body)
 		}
 	}
 	if len(candidates) == 0 {

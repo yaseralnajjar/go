@@ -152,3 +152,62 @@ func Unused(p *int)int{return api.Double(p)}`)
 	write(t, dir, "main.go", main)
 	checkProfiles(t, dir, "42\n")
 }
+
+// A dependency can contribute an entire family of parameter, result
+// and constraint types without supplying executable code. Removing the
+// last user of the signature must invalidate earlier build decisions.
+func TestSignatureDependencyGraph(t *testing.T) {
+	dir := setup(t)
+	const leaf = `package leaf
+import "unsafe"
+type Header struct{ Data unsafe.Pointer }
+func Inspect(h *Header) int {return int(unsafe.Sizeof(*h))}
+`
+	const bridge = `package bridge
+import "example.org/check/leaf"
+func Expose(h *leaf.Header)int{return leaf.Inspect(h)}
+func Echo[T interface{*leaf.Header}](h T)T{return h}
+func Count[T ~int](x *T)T{return *x}
+`
+	const main = `package main
+import "example.org/check/bridge"
+func main(){n:=42;println(bridge.Count(&n))}
+`
+	write(t, dir, "leaf/leaf.go", leaf)
+	write(t, dir, "bridge/bridge.go", bridge)
+	write(t, dir, "main.go", main)
+	checkProfiles(t, dir, "42\n")
+
+	// A retained method set needs all its signatures. A retained free
+	// function can also reference the dependency through a local helper.
+	for _, decl := range []string{
+		"type T int;func(T) Hidden()*leaf.Header{return nil}",
+		"var fn=Expose",
+		"func init(){println(Expose(nil))}",
+	} {
+		write(t, dir, "bridge/bridge.go", bridge+decl)
+		rejectSelectedImport(t, dir)
+	}
+	write(t, dir, "bridge/bridge.go", bridge)
+	write(t, dir, "leaf/leaf.go", leaf+"func init(){println(7)}")
+	rejectSelectedImport(t, dir)
+	write(t, dir, "leaf/leaf.go", leaf)
+
+	// The importing package needs Expose's signature even though the
+	// function making the call will not run.
+	const api = `package api
+import "example.org/check/bridge"
+func Count(p *int)int{return bridge.Count(p)}
+`
+	write(t, dir, "main.go", strings.ReplaceAll(main, "bridge", "api"))
+	write(t, dir, "api/api.go", api+"func Unused()int{return bridge.Expose(nil)}")
+	rejectSelectedImport(t, dir)
+	write(t, dir, "api/api.go", api)
+	checkProfiles(t, dir, "42\n")
+
+	// Omission must not hide a type error in the unused declaration.
+	write(t, dir, "bridge/bridge.go", bridge+"func Bad(x leaf.Missing){}")
+	if out, err := build(t, dir, "-ownership"); err == nil || !strings.Contains(out, "undefined: leaf.Missing") {
+		t.Fatalf("missing source type check: %v %s", err, out)
+	}
+}
