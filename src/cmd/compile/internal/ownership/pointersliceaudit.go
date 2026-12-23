@@ -239,7 +239,7 @@ func verifyHeaderSlices(fn *ir.Func, storage map[*ir.Name]*ir.Name, takes pointe
 			g.uses[q] = nil
 		}
 	})
-	entry := g.list(fn.Body, new(flowPoint), flowTargets{})
+	entry := g.guardedBody(fn, new(flowPoint))
 	if !g.valid {
 		return "unknown control flow"
 	}

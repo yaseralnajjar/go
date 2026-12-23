@@ -511,7 +511,7 @@ func joinedGraph(fn *ir.Func, plans map[*ir.Name]*joinedLoan, reads callReads) (
 			g.uses[root] = nil
 		}
 	}
-	entry := g.list(fn.Body, new(flowPoint), flowTargets{})
+	entry := g.guardedBody(fn, new(flowPoint))
 	// A value range keeps reading its original backing array. The
 	// implicit accesses at the loop head must designate that same
 	// array until the range ends. An index-only range has no such

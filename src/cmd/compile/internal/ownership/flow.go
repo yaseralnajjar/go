@@ -66,7 +66,8 @@ type forwardFlow struct {
 	atomic       map[ir.Node]bool          // independently verified, indivisible statement sequences
 	stmt         map[*flowPoint]ir.Node
 	next         map[*flowPoint][]*flowPoint
-	predicate    map[*flowPoint]ir.Node // actual operand controlling the outgoing edges
+	guards       map[*flowPoint]flowGuard // stable branch decisions for lifetime checks
+	predicate    map[*flowPoint]ir.Node   // actual operand controlling the outgoing edges
 	initializers map[*flowPoint][]flowInit
 }
 
@@ -635,7 +636,7 @@ func (g *flowGraph) condition(p *flowPoint, cond ir.Node, yes, no *flowPoint) *f
 		g.edge(p, no)
 	}
 	// Record the controlling operand after splitting short circuits
-	// and negations. Only tracked booleans need a name predicate.
+	// and negations. Lifetime checks also need untracked boolean guards.
 	if f := g.forward; f != nil {
 		// Lowering a comparison can introduce a conversion between
 		// boolean types. Keep its operands at the original evaluation
@@ -650,7 +651,7 @@ func (g *flowGraph) condition(p *flowPoint, cond ir.Node, yes, no *flowPoint) *f
 		_, cmp := cond.(*ir.BinaryExpr)
 		x, _ := cond.(*ir.Name)
 		_, tracked := g.uses[x]
-		if cmp || x != nil && tracked {
+		if cmp || x != nil && (tracked || f.guards != nil) {
 			if f.predicate == nil {
 				f.predicate = make(map[*flowPoint]ir.Node)
 			}
@@ -1181,8 +1182,12 @@ func checkFlowStates[S comparable](f *forwardFlow, entry *flowPoint, initial S, 
 		at    *flowPoint
 		state S
 	}
-	seen := make(map[path]bool, f.joins+1)
-	work := []path{{entry, initial}}
+	type item struct {
+		path
+		facts pathFacts
+	}
+	seen := make(pathTable[path], f.joins+1)
+	work := []item{{path: path{entry, initial}}}
 	for len(work) != 0 {
 		in := work[len(work)-1]
 		work = work[:len(work)-1]
@@ -1194,17 +1199,20 @@ func checkFlowStates[S comparable](f *forwardFlow, entry *flowPoint, initial S, 
 		// Memoizing single-predecessor points between them would
 		// retain a copy of each state for every ordinary statement.
 		if p == entry || len(p.pred) != 1 {
-			if seen[in] {
+			var changed bool
+			in.facts, changed = seen.merge(in.path, in.facts)
+			if !changed {
 				continue
 			}
-			seen[in] = true
 		}
 		out, ok := step(p, in.state)
 		if !ok {
 			return false
 		}
 		for _, next := range f.next[p] {
-			work = append(work, path{next, out})
+			if facts, ok := in.facts.edge(f, p, next); ok {
+				work = append(work, item{path{next, out}, facts})
+			}
 		}
 	}
 	return true

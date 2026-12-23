@@ -172,7 +172,7 @@ func verifySliceSaves(pkg *ir.Package, fn *ir.Func) bool {
 	if slices.ContainsFunc(fn.Body, invalid) {
 		return false
 	}
-	entry := g.list(fn.Body, new(flowPoint), flowTargets{})
+	entry := g.guardedBody(fn, new(flowPoint))
 	if !g.valid {
 		return false
 	}

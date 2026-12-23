@@ -284,7 +284,7 @@ func proveIntervals(fn *ir.Func, v ir.OwnershipView) intervalWindows {
 		}
 		sites[s] = p
 	}
-	entry := g.list(fn.Body, new(flowPoint), flowTargets{})
+	entry := g.guardedBody(fn, new(flowPoint))
 	if !g.valid || len(sites) == 0 {
 		return nil
 	}

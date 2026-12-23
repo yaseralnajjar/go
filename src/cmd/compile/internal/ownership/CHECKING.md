@@ -426,6 +426,38 @@ A copy such as `q := p` can borrow a pointer to a scalar array. For example, `q[
 
 [Lifetime inference](reborrow.go) runs on the typed body before lowering. A [backward traversal](flow.go) from each use stops at the binding. Scalar reads and [verified read-only arguments](sharedread.go) can share a live borrow. Distinct fields and [bounded array indices](#borrowing-from-disjoint-array-ranges) can have disjoint intervals. A transfer to a channel consumes the owner. A closure or defer can keep a reference beyond its last visible use and needs its own proof.
 
+### Repeating a decision about a borrow
+
+The same condition can select a borrower and later identify the owner that remains available. For example, a worker can use two buffers for different counters, then update both in a loop.
+
+```go
+func count(p []byte, wide bool) (int, int) {
+    a := make([]int, 4)
+    b := make([]int, 4)
+    var width, frequency []int
+    if wide {
+        width = a
+    } else {
+        width = b
+    }
+    if wide {
+        frequency = b
+    } else {
+        frequency = a
+    }
+    for _, v := range p {
+        k := int(v & 3)
+        frequency[k]++
+        width[k] += k + 1
+    }
+    return frequency[1], width[1]
+}
+```
+
+The [control-flow check](flowguard.go) records repeated boolean tests and integer comparisons with a literal that fits in an int64. It recognizes opposite tests such as `n < 2` and `2 <= n`. It checks the identity of the binding and uses the compiler's reassignment oracle. Only an unchanged parameter or an outer declaration that executes once can supply a fact. An address taken elsewhere, a new binding with the same spelling or a declaration inside a loop can invalidate the argument.
+
+For each possible source, the forward walk carries the decisions that led to it. The backward walk starts at a use. A conflicting assignment can be on the wrong arm of a branch that precedes the assignment, so the walk checks the prefix leading to it. Both walks retain separate outcomes for the most recent repeated test. Where paths with the same state and outcome meet, only facts common to all of them survive. The analysis can lose information about combinations of earlier conditions. When a conflicting path remains possible, the borrow fails.
+
 ### Visiting the operands of a loan
 
 A pointer can appear at several places in a function's intermediate representation. In `q[2+(p[0]&1)]++` the outer access may write through `q`, while the subscript reads through `p`. Each occurrence needs its own enclosing expression and statement. The [rustc use classifier](https://github.com/rust-lang/rust/blob/26ea3e3a208cb505e3e070165ac6ce744dbd37b5/compiler/rustc_borrowck/src/def_use.rs) also distinguishes uses by their context.

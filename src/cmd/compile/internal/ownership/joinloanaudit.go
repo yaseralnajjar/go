@@ -111,13 +111,18 @@ func (plan *joinedLoan) verify(g *flowGraph, entry *flowPoint, x *ir.Name, origi
 	type demand struct {
 		point               *flowPoint
 		exclusive, conflict bool
+		invalid             bool // an invalid binding still needs a feasible prefix
 	}
-	var work []demand
+	type item struct {
+		demand
+		facts pathFacts
+	}
+	var work []item
 	demandUses := func(name *ir.Name) {
 		for _, p := range g.uses[name] {
 			as, _ := g.forward.stmt[p].(*ir.AssignStmt)
 			if plan.sources[as].root == nil && as != plan.decl {
-				work = append(work, demand{point: p})
+				work = append(work, item{demand: demand{point: p}})
 			}
 		}
 	}
@@ -130,44 +135,55 @@ func (plan *joinedLoan) verify(g *flowGraph, entry *flowPoint, x *ir.Name, origi
 			return false
 		}
 		if root != origin.root {
-			work = append(work, demand{point: p, conflict: true})
+			work = append(work, item{demand: demand{point: p, conflict: true}})
 		}
 	}
 	demandUses(x)
 	for child := range descendants {
 		demandUses(child)
 	}
-	seen := make(map[demand]bool)
+	seen := make(pathTable[demand])
 	for len(work) > 0 {
 		d := work[len(work)-1]
 		work = work[:len(work)-1]
-		if seen[d] {
+		facts, changed := seen.merge(d.demand, d.facts)
+		if !changed {
 			continue
 		}
-		seen[d] = true
 		p := d.point
-		as, _ := g.forward.stmt[p].(*ir.AssignStmt)
-		if src := plan.sources[as]; src.root != nil {
-			if src == origin && d.conflict {
-				return false
+		if !d.invalid {
+			as, _ := g.forward.stmt[p].(*ir.AssignStmt)
+			if src := plan.sources[as]; src.root != nil {
+				if src != origin || !d.conflict {
+					continue
+				}
+				d.invalid = true
+			} else if as == plan.decl {
+				d.invalid = true
+			} else {
+				for _, use := range p.uses {
+					if (use.root == x || descendants.Has(use.root)) && !use.read {
+						d.exclusive = true
+					}
+				}
+				for _, use := range p.uses {
+					if use.root == origin.root && use.intersects(origin) && (!use.read || d.exclusive) {
+						d.conflict = true
+					}
+				}
 			}
-			continue
 		}
-		if p == entry || as == plan.decl || len(p.pred) == 0 {
+		// The condition selecting this binding can precede it. Follow
+		// its predecessors until a contradiction or the function entry.
+		// Once invalid, an earlier binding cannot satisfy this demand.
+		if p == entry || len(p.pred) == 0 || d.invalid && len(facts.known) == 0 {
 			return false
 		}
-		for _, use := range p.uses {
-			if (use.root == x || descendants.Has(use.root)) && !use.read {
-				d.exclusive = true
-			}
-		}
-		for _, use := range p.uses {
-			if use.root == origin.root && use.intersects(origin) && (!use.read || d.exclusive) {
-				d.conflict = true
-			}
-		}
 		for _, prev := range p.pred {
-			work = append(work, demand{prev, d.exclusive, d.conflict})
+			if before, ok := facts.edge(g.forward, prev, p); ok {
+				d.point = prev
+				work = append(work, item{d.demand, before})
+			}
 		}
 	}
 	return true

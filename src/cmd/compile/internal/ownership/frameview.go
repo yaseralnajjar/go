@@ -299,7 +299,7 @@ func (a *fixedAudit) verifyViews(fn *ir.Func) {
 			g.uses[v] = nil
 		}
 	}
-	entry := g.list(fn.Body, nil, flowTargets{})
+	entry := g.guardedBody(fn, nil)
 	if !g.valid {
 		a.fail(fn, "unknown control flow for slice view")
 		return
