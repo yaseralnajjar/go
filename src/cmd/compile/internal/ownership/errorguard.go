@@ -216,7 +216,7 @@ func (g *errorGuards) errorPair(at, last ir.Node) (ir.Node, ir.Node) {
 		if x, ok := sentinelName(last); ok {
 			text = ir.NewString(at.Pos(), typecheck.Target.OwnershipSentinels[x].Text)
 			tag = sentinelTag(x)
-		} else if name, id := staticErrno(last); id != "" {
+		} else if name, id := constantError(last); id != "" {
 			text = ir.NewString(at.Pos(), name)
 			tag = id
 		} else if msg := messageCall(last); msg != nil {

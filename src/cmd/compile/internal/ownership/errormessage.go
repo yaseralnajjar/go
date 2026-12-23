@@ -88,10 +88,15 @@ func messageFactories(pkg *ir.Package) map[*ir.Func]*ir.Func {
 // remain. The normal string checker proves the payload's lifetime.
 func lowerMessages(pkg *ir.Package, factories map[*ir.Func]*ir.Func, counts countProofs) {
 	omitted := make(map[*ir.Func]bool)
+	// An interface selection can retain Error even when all of its
+	// constructors are pruned. Only constructors get callable summaries.
+	for _, method := range factories {
+		omitted[method] = true
+	}
 	for _, fn := range pkg.Funcs {
-		if method := factories[fn]; method != nil {
+		if factories[fn] != nil {
 			saveSummary(pkg, fn, ir.OwnershipSummary{Result: messageResult, ReadOnly: []byte{0}})
-			omitted[fn], omitted[method] = true, true
+			omitted[fn] = true
 		} else if errorComparison(fn) {
 			saveSummary(pkg, fn, ir.OwnershipSummary{Result: comparisonResult, ReadOnly: []byte{0}})
 			omitted[fn] = true

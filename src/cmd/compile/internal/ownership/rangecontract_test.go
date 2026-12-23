@@ -126,6 +126,12 @@ func main(){
 
 func TestRejectZeroDivisors(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
+		{"zero assignment", "switch {case d>0: case d==0:d=0; default:return 1};return 8/d"},
+		{"missed case", "switch {case d>1: case d<0:d=1};return 8/d"},
+		{"second write", "if d==0{d=2};d=0;return 8/d"},
+		{"backedge", "for i:=range 2{if i==0 && d==0{d=3};_=8/d;d=0};return 0"},
+		{"truncation", "if d==0{d=1};return int(8/int8(d))"},
+		{"address", "if d==0{d=1};zero(&d);return 8/d"},
 		{"wrong edge", "if d!=0{return 1};return 8/d"},
 		{"joined", "if d!=0{_=8/d};return 8/d"},
 		{"disjunction", "if d!=0 || d==0{return 8/d};return 0"},

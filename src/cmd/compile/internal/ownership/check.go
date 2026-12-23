@@ -56,6 +56,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 	lowerStaticCells(pkg)
 	pkg.OwnershipPublished = publishedValues(pkg)
 	recordUnwrapMethods(pkg)
+	recordErrorCodes(pkg)
 	messages := messageFactories(pkg)
 	// The checked system calls read the target table implicitly.
 	// Consume it before pruning unreferenced package initializers.
@@ -766,6 +767,9 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 				}
 				pkg.OwnershipIntervals[fn] = c.intervals
 			}
+			if len(c.divisors) != 0 && base.Errors() == 0 {
+				c.divisors.verifyDivisors(fn)
+			}
 			if len(c.advances) != 0 && base.Errors() == 0 {
 				if c.verifyAdvances() {
 					c.recordCursors(pkg)
@@ -1047,6 +1051,7 @@ type checker struct {
 	indices         []indexFact
 	limits          []sliceLimit
 	intLimits       []intLimit
+	divisors        presenceReads
 	boundInputs     *boundInputs
 	windows         []windowBound
 	lengthOrder     []lengthPair          // stable rate*len(short)+extra <= len(long) in the current scope

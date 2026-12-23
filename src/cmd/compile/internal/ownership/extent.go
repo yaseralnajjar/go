@@ -335,6 +335,18 @@ func lengthBounds(n ir.Node) (x *ir.Name, yes, no int64) {
 	if !ok {
 		return nil, 0, 0
 	}
+	// Equality with a string literal gives its byte length on the
+	// matching edge. Only a mismatch with "" proves nonemptiness.
+	if (cond.Op() == ir.OEQ || cond.Op() == ir.ONE) && len(cond.Init()) == 0 {
+		value, lit := cond.X, cond.Y
+		if ir.IsConst(value, constant.String) {
+			value, lit = lit, value
+		}
+		if s, ok := value.(*ir.Name); ok && s.Type().IsString() && (s.Class == ir.PPARAM || s.Class == ir.PAUTO) &&
+			!s.IsClosureVar() && !s.Addrtaken() && ir.IsConst(lit, constant.String) && len(lit.Init()) == 0 {
+			return lengthLimit(s, cond.Op(), int64(len(ir.StringVal(lit))))
+		}
+	}
 	v, op, k := limitOperands(cond)
 	length, ok := v.(*ir.UnaryExpr)
 	if !ok || length.Op() != ir.OLEN {

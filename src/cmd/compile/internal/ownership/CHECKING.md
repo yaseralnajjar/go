@@ -2986,7 +2986,33 @@ The closure benchmark calls a mutable accumulator one million times and verifies
 
 A local variable declared as a named nonempty interface can hold a named integer, floating-point value, Boolean, pointer-free record or array of the supported widths. Start with a concrete value, as in `var x I = T(a)`, and call a method with `x.M(b)`. A method can take scalars and synchronous pointer and slice borrows, with at most one scalar result or a checked error result, optionally preceded by a scalar or small pointer-free aggregate. Two overlapping arguments are allowed only if every possible target reads both without writing. Each value assignment copies the concrete receiver. [A single concrete pointer receiver](interfaceaggregate_test.go) can move or borrow a local pointer. The usual alias and lifetime checks apply to the concrete call. The pointer binding cannot be reassigned, mixed with value receivers or captured. A binding with a single receiver type calls the method directly. For two to four concrete types, the compiler stores a tag and a typed slot per receiver. A generated function tests that tag and calls the selected method directly, preserving the surrounding expression’s evaluation order. The original interface binding is absent from debugger variable lists after lowering, including in unoptimized builds. See [passing an interface](#passing-an-interface) for parameter contracts. Interface results, nil, captures, assertions and generic hosts are outside this lowering. [Interface lowering](interface.go) · [Interface tests](interface_test.go)
 
+## Parsing borrowed text
+
+A range over `[]byte(s)` reads a byte at a time. The loop copies the index
+and element, so it cannot inspect the temporary slice's capacity or modify
+the underlying bytes. The checker keeps owned storage alive until loop
+exit and verifies the conversion and its sole consumer again after lowering.
+A conversion stored in a variable has different obligations.
+
+An equality test against a literal fixes the matching byte length.
+Only a mismatch with the empty string proves a positive minimum. A
+saved `n := len(s)` can justify advancing a cursor if every incoming path
+still provides at least that length. This includes loop backedges.
+
+A [divisor proof](divisor.go) follows paths on which a local integer
+might still be zero. A comparison can eliminate one edge and a nonzero
+constant assignment can eliminate both. Address-taking, capture, a
+write that could restore zero or a narrowing conversion invalidates
+this proof. The compiler retains the ordinary divide check in that case.
+
 ## Local error messages
+
+For a [scalar error](errorcode.go), the defining package can prove that
+`Error` returns a literal or selects one by switching on its receiver.
+The caller compares the concrete package, type and exact value. This
+preserves different identities for codes with identical text, including
+the empty string. No user method runs early. Effects, custom matching,
+cause traversal and dynamic messages require separate checks.
 
 A binding such as `err := errors.New(text)` can test `err != nil`, compare against another fresh binding and call `err.Error()`. Two calls create distinct errors even with identical text. The [compiler](errormessage.go) verifies that the constructor always returns a fresh pointer to a record holding exactly the argument and that the method only reads that field. It exports this result contract for checked callers. The same proof works for a user-defined constructor.
 

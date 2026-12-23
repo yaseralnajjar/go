@@ -153,7 +153,7 @@ func lowerErrorResults(pkg *ir.Package, matches errorMatches, counts countProofs
 }
 
 func staticMessage(v ir.Node) bool {
-	if _, tag := staticErrno(v); tag != "" {
+	if _, tag := constantError(v); tag != "" {
 		return true
 	}
 	if _, ok := sentinelName(v); ok {
@@ -331,7 +331,11 @@ func errorTestTag(v ir.Node) (string, bool) {
 	if x, ok := sentinelName(v); ok {
 		return sentinelTag(x), true
 	}
-	return errnoConstant(v)
+	if tag, ok := errnoConstant(v); ok {
+		return tag, true
+	}
+	_, tag := errorCode(v)
+	return tag, tag != ""
 }
 
 // Return the binding, the constant tag it is being compared with

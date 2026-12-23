@@ -39,6 +39,10 @@ func immediateBytes(fn *ir.Func, call *ir.CallExpr, conv *ir.ConvExpr) bool {
 		!byteConversion(conv) {
 		return false
 	}
+	return byteSource(fn, conv)
+}
+
+func byteSource(fn *ir.Func, conv *ir.ConvExpr) bool {
 	if x, ok := conv.X.(*ir.Name); ok {
 		return x.Curfn == fn && (x.Class == ir.PAUTO || x.Class == ir.PPARAM) && !x.Addrtaken() && !x.IsClosureVar()
 	}
@@ -55,12 +59,33 @@ func (c *checker) lendStringBytes(call *ir.CallExpr, conv *ir.ConvExpr) bool {
 	return true
 }
 
+// A range keeps its own header until loop exit and can expose only
+// a copied byte and index. Its temporary slice has no source name
+// through which the backing store or capacity could be observed.
+func (c *checker) rangeBytes(loop *ir.RangeStmt) (*ir.Name, bool) {
+	conv, ok := loop.X.(*ir.ConvExpr)
+	if !ok || !byteConversion(conv) || !byteSource(c.fn, conv) {
+		return nil, false
+	}
+	c.value(conv.X)
+	c.recordByteView(ir.OwnershipByteView{Conv: conv, Source: conv.X}, loop, 0)
+	if x, ok := conv.X.(*ir.Name); ok && c.strings[x] != nil {
+		return x, true
+	}
+	return nil, true
+}
+
 // Read-only access and capacity independence are separate obligations.
 // The scalar result cannot keep a view alive past the return edge.
 func validStringBytes(fn *ir.Func, v ir.OwnershipByteView, fact ir.OwnershipSummary) bool {
+	if v.Index != 0 || v.Base != nil || v.Source != v.Conv.X || v.Low != nil || v.High != nil || v.Max != nil {
+		return false
+	}
+	if loop, ok := v.Use.(*ir.RangeStmt); ok {
+		return v.Target == nil && loop.X == v.Conv && byteConversion(v.Conv) && byteSource(fn, v.Conv)
+	}
 	call, ok := v.Use.(*ir.CallExpr)
-	if !ok || v.Target == nil || directTarget(call) != v.Target || v.Index != 0 || v.Base != nil ||
-		v.Source != v.Conv.X || v.Low != nil || v.High != nil || v.Max != nil || !immediateBytes(fn, call, v.Conv) {
+	if !ok || v.Target == nil || directTarget(call) != v.Target || !immediateBytes(fn, call, v.Conv) {
 		return false
 	}
 	sig := v.Target.Type()

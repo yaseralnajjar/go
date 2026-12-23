@@ -221,7 +221,7 @@ func staticErrorLocal(x *ir.Name) bool {
 		return false
 	}
 	_, sentinel := sentinelName(as.Y)
-	_, tag := staticErrno(as.Y)
+	_, tag := constantError(as.Y)
 	return sentinel || tag != "" || ir.IsNil(as.Y) && len(as.Y.Init()) == 0
 }
 

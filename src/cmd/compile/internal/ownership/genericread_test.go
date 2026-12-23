@@ -63,6 +63,13 @@ func main(){if check("abcdefgh"){println("ok")}}
 
 func TestStringCursorReject(t *testing.T) {
 	for _, body := range []string{
+		`if s!="x"{s=s[1:]}`,
+		`if s==""{s=s[1:]}`,
+		`if s=="ab"{s=s[3:]}`,
+		`if ""!=s{s=s[1:];s=s[1:]}`,
+		`n:=len(s);n=1;if n>0{s=s[1:]}`,
+		`n:=len(s);if n>0{s=s[1:]};if n>0{s=s[1:]}`,
+		`n:=len(s);for range 2{if n>0{s=s[1:]}}`,
 		"s=s[1:]",
 		"if s=s[1:];len(s)>0{_=s[0]}",
 		"if len(s)>0{if s=\"\";true{_=s[0]}}",

@@ -128,3 +128,28 @@ func edit(s string) int{
 func main(){println(read("abc"));println(edit("abc"));println(edit(""))}`)
 	checkProfiles(t, dir, "6\nabc\n120098\n\n0\n")
 }
+
+func TestRangeStringBytes(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func read(s string) int {
+	n:=0
+	for i,c:=range []byte(s){
+		n+=i+int(c)
+		s=""
+	}
+	return n
+}
+func main(){
+	println(read("A\x00\xff"),read(""),read("あ"))
+	b:=[]byte("abc")
+	s:=string(b)
+	n:=0
+	for _,c:=range []byte(s){n+=int(c);b[0]++}
+	println(n,s,b[0])
+	n=0
+	for i,c:=range []byte("a\xffb"){if i==1{continue};n+=int(c)}
+	println(n)
+}`)
+	checkProfiles(t, dir, "323 0 489\n294 abc 100\n195\n")
+}

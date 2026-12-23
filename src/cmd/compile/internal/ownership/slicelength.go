@@ -110,6 +110,8 @@ func (proof sliceLengths) minimum(f *forwardFlow, entry *flowPoint, s *ir.Name) 
 		if cmp, _ := f.predicate[p].(*ir.BinaryExpr); cmp != nil && len(f.next[p]) == 2 {
 			if x, onTrue, onFalse := lengthBounds(cmp); x == s {
 				yes, no = onTrue, onFalse
+			} else if advances != nil && s.Type().IsString() {
+				yes, no = f.savedLengthBounds(entry, p, cmp, s)
 			}
 		}
 		for i, next := range f.next[p] {

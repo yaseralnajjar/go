@@ -109,3 +109,37 @@ func FuzzLendBytes(f *testing.F) {
 		}
 	})
 }
+
+func TestRangeBytesProof(t *testing.T) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	pkg := types.NewPkg("view.range", "view")
+	fn := ir.NewFunc(pos, pos, pkg.Lookup("scan"), types.NewSignature(nil, nil, nil))
+	x := ir.NewNameAt(pos, pkg.Lookup("s"), types.Types[types.TSTRING])
+	x.Class, x.Curfn = ir.PPARAM, fn
+	buf := types.NewSlice(types.Types[types.TUINT8])
+	conv := ir.NewConvExpr(pos, ir.OSTR2BYTES, buf, x)
+	loop := ir.NewRangeStmt(pos, nil, nil, conv, nil, false)
+	fn.Body = ir.Nodes{loop}
+	views := []ir.OwnershipByteView{{Use: loop, Source: x, Conv: conv}}
+	verify := func(label string, want bool) {
+		t.Helper()
+		if got := verifyByteViews(fn, views, nil) == nil; got != want {
+			t.Fatalf("%s: got %v want %v", label, got, want)
+		}
+	}
+	verify("original", true)
+	conv.SetOp(ir.OSTR2BYTESTMP)
+	verify("escape optimized", true)
+	loop.RType = conv
+	verify("hidden duplicate", false)
+	loop.RType = nil
+	conv.X = ir.NewString(pos, "different")
+	verify("changed source", false)
+	conv.X = x
+	x.SetAddrtaken(true)
+	verify("aliased source", false)
+	x.SetAddrtaken(false)
+	loop.X = ir.NewConvExpr(pos, ir.OSTR2BYTES, buf, x)
+	verify("replacement", false)
+}

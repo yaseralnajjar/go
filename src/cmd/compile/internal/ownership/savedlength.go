@@ -86,3 +86,20 @@ func (c *checker) verifySavedLengths() {
 		c.lengthWindows[as.Y.(*ir.SliceExpr)] = prefixTarget(as)
 	}
 }
+
+// A comparison with a saved length can guard a cursor advance only
+// while the snapshot is immutable and every path still has at least
+// that many bytes. In particular a previous iteration can shorten s.
+func (f *forwardFlow) savedLengthBounds(entry, site *flowPoint, cmp *ir.BinaryExpr, s *ir.Name) (yes, no int64) {
+	v, op, k := limitOperands(cmp)
+	n, ok := v.(*ir.Name)
+	if !ok || k < 0 || n.Class != ir.PAUTO || n.Curfn != s.Curfn || n.Addrtaken() || n.IsClosureVar() || ir.Reassigned(n) {
+		return 0, 0
+	}
+	as, ok := n.Defn.(*ir.AssignStmt)
+	if !ok || as.X != n || !as.Def || !currentLength(as.Y, s) || !f.preservesLength(entry, site, as, s, nil) {
+		return 0, 0
+	}
+	_, yes, no = lengthLimit(s, op, k)
+	return yes, no
+}

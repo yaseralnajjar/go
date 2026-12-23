@@ -13,6 +13,10 @@ import (
 // PackageOwnership holds the facts shared between the unified reader,
 // ownership checker, and back end. Each pass populates its maps on demand.
 type PackageOwnership struct {
+	// OwnershipErrorCodes maps a named scalar error to the messages
+	// proved by its local Error method. The empty key is the default.
+	OwnershipErrorCodes map[*types.Type]map[string]string
+
 	// OwnershipErrnos holds the target messages consumed from package syscall.
 	OwnershipErrnos map[int]string
 
@@ -448,7 +452,7 @@ func StringSnapshotSource(v *ConvExpr) bool {
 
 // OwnershipByteView records one immediate use and its original operand.
 type OwnershipByteView struct {
-	Use            Node // *CallExpr, *BinaryExpr or *SwitchStmt
+	Use            Node // *CallExpr, *BinaryExpr, *SwitchStmt or *RangeStmt
 	Target         *Func
 	Index          int
 	Conv           *ConvExpr

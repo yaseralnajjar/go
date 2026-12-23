@@ -1012,7 +1012,9 @@ func (c *checker) lowerStmt(n ir.Node, allowOwner bool) ir.Node {
 			// A frozen slice and its backing array live for the
 			// whole program. No local owner needs to be pinned.
 		case view(n.X.Type()):
-			if !c.temporarySlice(n.X, false) {
+			if x, ok := c.rangeBytes(n); ok {
+				root = x
+			} else if !c.temporarySlice(n.X, false) {
 				root = c.borrow(n.X).root
 			}
 		case n.X.Type().IsArray():

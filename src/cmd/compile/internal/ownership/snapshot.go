@@ -373,6 +373,9 @@ func (c *checker) snapshotUse(owners snapshotDefs, x *ir.Name, parent, grand ir.
 		return copyToLocal(grand, parent)
 	case *ir.ConvExpr:
 		if n.Op() == ir.OSTR2BYTES && n.X == x {
+			if loop, ok := grand.(*ir.RangeStmt); ok {
+				return loop.X == n && byteConversion(n) && byteSource(c.fn, n)
+			}
 			call, ok := grand.(*ir.CallExpr)
 			return ok && len(call.Args) == 1 && call.Args[0] == n && byteViewCall(call)
 		}

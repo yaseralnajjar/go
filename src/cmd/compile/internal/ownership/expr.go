@@ -158,6 +158,8 @@ func (c *checker) value(v ir.Node) {
 		if n.Op() == ir.ODIV || n.Op() == ir.OMOD {
 			if c.knownNonzero(n.Y) {
 				n.SetBounded(true)
+			} else if x, ok := divisorSource(n.Y).(*ir.Name); ok && x.Type().IsInteger() && x.Curfn == c.fn && (x.Class == ir.PPARAM || x.Class == ir.PAUTO) && !x.IsClosureVar() && !x.Addrtaken() {
+				c.divisors = append(c.divisors, presenceRead{site: n, name: x})
 			}
 		}
 		n.Y = c.shiftCount(n.Op(), n.Y)

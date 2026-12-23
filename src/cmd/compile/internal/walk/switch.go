@@ -1281,6 +1281,12 @@ func stringSearch(expr ir.Node, cc []exprClause, out *ir.Nodes) {
 	slice.MarkNonNil()
 	// Load the byte we're splitting on.
 	load := ir.NewIndexExpr(base.Pos, slice, ir.NewInt(base.Pos, int64(bestIdx)))
+	if base.Flag.Ownership {
+		// The outer length switch enters this search only for len(expr)
+		// == n. Recursive splits preserve n, and 0 <= bestIdx < n.
+		// Keep that proof even when SSA optimization is disabled.
+		load.SetBounded(true)
+	}
 	// Compare with the value we're splitting on.
 	cmp := ir.Node(ir.NewBinaryExpr(base.Pos, ir.OLE, load, ir.NewInt(base.Pos, int64(bestByte))))
 	cmp = typecheck.DefaultLit(typecheck.Expr(cmp), nil)
