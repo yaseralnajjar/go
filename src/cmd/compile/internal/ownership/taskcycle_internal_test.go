@@ -27,7 +27,7 @@ func testCycle(sym *types.Sym, typ *types.Type, plan, launch, capacity, drain in
 	wait := ir.NewRangeStmt(pos, nil, nil, ir.NewInt(pos, drain), ir.Nodes{recv}, false)
 	outer := ir.NewRangeStmt(pos, nil, nil, ir.NewInt(pos, 3), ir.Nodes{start, wait}, true)
 	checks := taskChecks{launches: map[*ir.GoDeferStmt]*ir.Name{spawn: done}, waits: map[ir.Node]*ir.Name{wait: done}}
-	c := taskCycle{launches: ir.Nodes{start}, wait: wait, done: done, count: plan}
+	c := taskCycle{active: ir.Nodes{start}, wait: wait, done: done, count: plan}
 
 	return c, outer, checks
 }
@@ -39,6 +39,7 @@ func TestCycleAudit(t *testing.T) {
 	typ := types.NewChan(types.Types[types.TINT], types.Cboth)
 	for _, which := range []string{
 		"before launch", "before channel", "before changed", "before hidden",
+		"during launch", "during channel", "during changed", "during hidden",
 		"after launch", "after channel", "after changed", "after hidden",
 		"launch count", "wait count", "buffer size", "wrong channel", "empty drain", "extra receive",
 		"missing wait", "skipped wait", "unrelated worker", "wrong launch", "wrong wait", "foreign buffer",
@@ -47,7 +48,7 @@ func TestCycleAudit(t *testing.T) {
 		t.Run(which, func(t *testing.T) {
 			c, outer, checks := testCycle(pkg.Lookup("done"), typ, 4, 4, 4, 4)
 			other := ir.NewNameAt(pos, pkg.Lookup("other"), typ)
-			start, wait := c.launches[0].(*ir.RangeStmt), c.wait
+			start, wait := c.active[0].(*ir.RangeStmt), c.wait
 			def := c.done.Defn.(*ir.AssignStmt)
 			mk := def.Y.(*ir.MakeExpr)
 			spawn := start.Body[0].(*ir.GoDeferStmt)
@@ -57,12 +58,16 @@ func TestCycleAudit(t *testing.T) {
 			}
 			switch which {
 			case "before launch", "before channel", "before changed", "before hidden",
+				"during launch", "during channel", "during changed", "during hidden",
 				"after launch", "after channel", "after changed", "after hidden":
 				side, change, _ := strings.Cut(which, " ")
 				child := ir.NewBlockStmt(pos, nil)
 				index := 0
 				if side == "before" {
 					c.before = ir.Nodes{child}
+				} else if side == "during" {
+					c.active = append(c.active, child)
+					index = 1
 				} else {
 					c.after = ir.Nodes{child}
 					index = 2
@@ -167,7 +172,7 @@ func FuzzTreeCycleAccounting(f *testing.F) {
 			return // Flat launches are covered by FuzzCycleAccounting.
 		}
 		c, outer, checks := testCycle(sym, typ, plan, roots, capacity, drain)
-		site, _ := checks.workerLaunch(c.launches[0])
+		site, _ := checks.workerLaunch(c.active[0])
 		checks.trees = map[*ir.GoDeferStmt]int64{site: size}
 		want := plan > 0 && plan <= maxTasks && roots > 0 && size > 1 &&
 			plan%roots == 0 && plan/roots == size && capacity == plan && drain == plan
@@ -256,7 +261,7 @@ func FuzzInterleavedCycle(f *testing.F) {
 			}
 		}
 		c, outer, checks := testCycle(sym, typ, total, roots, total, total)
-		launch := c.launches[0].(*ir.RangeStmt)
+		launch := c.active[0].(*ir.RangeStmt)
 		launch.Body = nil
 		checks.trees = make(map[*ir.GoDeferStmt]int64)
 		for _, children := range edges {
@@ -367,7 +372,8 @@ func FuzzTaskSchedule(f *testing.F) {
 	initReleaseTestTypes()
 	pkg := types.NewPkg("audit.schedule", "schedule")
 	typ := types.NewChan(types.Types[types.TINT], types.Cboth)
-	for i := range byte(9) {
+	const mutations = 12
+	for i := range byte(mutations) {
 		f.Add([]byte{1, 1, 3}, i, byte(0))
 	}
 	f.Fuzz(func(t *testing.T, widths []byte, change, index byte) {
@@ -389,6 +395,11 @@ func FuzzTaskSchedule(f *testing.F) {
 			if width&1 != 0 {
 				c.before = ir.Nodes{ir.NewBlockStmt(src.NoXPos, nil)}
 			}
+			// Vary the amount of parent work independently of the
+			// preceding phase. Each block is inside the publication interval.
+			for range width >> 1 & 3 {
+				c.active = append(c.active, ir.NewBlockStmt(src.NoXPos, nil))
+			}
 			schedule = append(schedule, c)
 		}
 		outer.Body = schedule.body()
@@ -402,17 +413,17 @@ func FuzzTaskSchedule(f *testing.F) {
 			if p.first != at || p.taskCycle != &schedule[k] {
 				t.Fatalf("phase %d starts at %d, want %d", k, p.first, at)
 			}
-			at += 2
+			at += 2 + int(widths[k]>>1&3)
 		}
 		i := int(index) % len(schedule)
 		p, q := proofs[i], proofs[(i+1)%len(schedule)]
-		switch change % 9 {
+		switch change % mutations {
 		case 0:
 			outer.Body = outer.Body[:p.first+1]
 		case 1:
-			outer.Body[p.first+1] = q.wait
+			outer.Body[p.first+len(p.active)] = q.wait
 		case 2:
-			outer.Body[p.first] = q.launches[0]
+			outer.Body[p.first] = q.active[0]
 		case 3:
 			p.wait.X = ir.NewInt(src.NoXPos, p.count-1)
 		case 4:
@@ -426,15 +437,29 @@ func FuzzTaskSchedule(f *testing.F) {
 			p.done = q.done
 			checks.waits[p.wait] = q.done
 			p.wait.Body = q.wait.Body
-			checks.launches[p.launches[0].(*ir.RangeStmt).Body[0].(*ir.GoDeferStmt)] = q.done
+			checks.launches[p.active[0].(*ir.RangeStmt).Body[0].(*ir.GoDeferStmt)] = q.done
 		case 7:
 			p.wait.Body = nil
 		case 8:
-			p.before = ir.Nodes{q.launches[0]}
+			p.before = ir.Nodes{q.active[0]}
+			outer.Body = schedule.body()
+		case 9, 10, 11:
+			// Keep the plan and body in agreement. Only an inspection of
+			// the block itself can find a bypass or forged completion.
+			var effect ir.Node
+			switch change % mutations {
+			case 9:
+				effect = ir.NewBranchStmt(src.NoXPos, ir.OCONTINUE, nil)
+			case 10:
+				effect = q.wait.Body[0]
+			case 11:
+				effect = q.active[0]
+			}
+			p.active = append(p.active, ir.NewBlockStmt(src.NoXPos, ir.Nodes{effect}))
 			outer.Body = schedule.body()
 		}
 		if schedule.check(outer, &checks, &checker{}) != nil {
-			t.Fatalf("accepted mutation %d in phase %d", change%9, i)
+			t.Fatalf("accepted mutation %d in phase %d", change%mutations, i)
 		}
 	})
 }

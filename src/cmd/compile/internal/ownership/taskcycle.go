@@ -13,7 +13,7 @@ import (
 )
 
 // A schedule partitions one loop body in source order. Each phase owns
-// the parent work since the preceding Wait, its launches, and its drain.
+// the parent work since the preceding Wait, the active interval, and its drain.
 // Only the last phase can have a trailing continuation. The same source
 // group can be reused, but the completion handles are always distinct.
 type taskSchedule []taskCycle
@@ -21,7 +21,7 @@ type taskSchedule []taskCycle
 // A cycle reuses the same capture slots and private completion channel.
 // The launch and its complete drain must be inseparable on every backedge.
 type taskCycle struct {
-	launches      ir.Nodes
+	active        ir.Nodes // registrations and parent work up to the drain
 	wait          *ir.RangeStmt
 	done          *ir.Name
 	count         int64
@@ -43,10 +43,10 @@ func (c *taskChecks) workerStarts(body ir.Nodes) iter.Seq2[int, workerStart] {
 			schedule := c.cycles[outer]
 			if schedule == nil {
 				outer = nil
-				schedule = taskSchedule{{launches: body[i : i+1]}}
+				schedule = taskSchedule{{active: body[i : i+1]}}
 			}
 			for _, phase := range schedule {
-				for _, launch := range phase.launches {
+				for _, launch := range phase.active {
 					for site, loop := range c.launchesIn(launch) {
 						if !yield(i, workerStart{site, loop, outer}) {
 							return
@@ -104,9 +104,9 @@ func liftCycleGroups(fn *ir.Func) {
 	}
 }
 
-// A generation starts at registration (if present) or launch and ends at
-// the immediately following Wait. Parent statements on either side can
-// exit or skip an iteration without stranding a registration or a loan.
+// A generation starts at the first registration since the preceding
+// Wait. Parent work inside this interval must fall through to the drain.
+// Work on either side may exit without stranding a registration or loan.
 type cycleSpan struct {
 	group       *ir.Name
 	first, wait int
@@ -114,19 +114,21 @@ type cycleSpan struct {
 
 func cycleJoins(body ir.Nodes) []cycleSpan {
 	var spans []cycleSpan
+	start := 0
 	for i, n := range body {
 		x, op := waitCall(n)
 		if op != ".Wait" {
 			continue
 		}
-		first := i
-		for first > 0 && cycleRegistration(body[first-1], x) {
-			first--
+		first := start
+		for first < i && !cycleRegistration(body[first], x) {
+			first++
 		}
 		if first == i {
 			return nil
 		}
 		spans = append(spans, cycleSpan{x, first, i})
+		start = i + 1
 	}
 	return spans
 }
@@ -167,7 +169,7 @@ func (c *checker) cycleBounds(before ir.Nodes) *checker {
 func (s taskSchedule) body() ir.Nodes {
 	n := 0
 	for _, p := range s {
-		n += len(p.before) + 2*len(p.shares) + len(p.launches) + 1 + len(p.after)
+		n += len(p.before) + 2*len(p.shares) + len(p.active) + 1 + len(p.after)
 	}
 	body := make(ir.Nodes, 0, n)
 	for _, p := range s {
@@ -175,7 +177,7 @@ func (s taskSchedule) body() ir.Nodes {
 		for _, share := range p.shares {
 			body = append(body, share.Publish)
 		}
-		body = append(body, p.launches...)
+		body = append(body, p.active...)
 		body = append(body, p.wait)
 		for _, share := range p.shares {
 			body = append(body, share.Acquire)
@@ -224,12 +226,12 @@ func (s taskSchedule) check(r *ir.RangeStmt, checks *taskChecks, bounds *checker
 			return nil
 		}
 		bounds = bounds.cycleBounds(p.before)
-		if !p.valid(checks, bounds) {
+		if !p.valid(checks, bounds, invalid) {
 			return nil
 		}
 		at += len(p.before) + len(p.shares)
 		proofs[i] = phaseProof{&s[i], at, bounds}
-		at += len(p.launches) + 1 + len(p.shares) + len(p.after)
+		at += len(p.active) + 1 + len(p.shares) + len(p.after)
 	}
 	return proofs
 }
@@ -264,15 +266,32 @@ func (c *taskChecks) workerPhases(fn *ir.Func) iter.Seq2[int, phaseProof] {
 	}
 }
 
-func (p taskCycle) valid(checks *taskChecks, bounds *checker) bool {
+func (p taskCycle) valid(checks *taskChecks, bounds *checker, invalid func(ir.Node) bool) bool {
 	if p.wait == nil || checks.waits[p.wait] != p.done || p.wait.Label != nil ||
-		p.count < 1 || p.count > maxTasks || len(p.launches) == 0 {
+		p.count < 1 || p.count > maxTasks || len(p.active) == 0 {
 		return false
 	}
 	var count completionCount
 	seen := make(map[*ir.GoDeferStmt]bool)
 	tree := false
-	for _, launch := range p.launches {
+	var parent *mutexAudit
+	for _, launch := range p.active {
+		if work, ok := launch.(*ir.BlockStmt); ok {
+			// Every run starts and ends unlocked. No launch can occur
+			// while holding a lock, and no exit may bypass the drain.
+			// The package audit independently checks all guards together.
+			if parent == nil {
+				parent = newMutexAudit(nil)
+				parent.fn = bounds.fn
+				if typecheck.Target != nil {
+					parent.indices = typecheck.Target.OwnershipCellIndices
+				}
+			}
+			if invalid(work) || !parent.statement(nil, work, false) {
+				return false
+			}
+			continue
+		}
 		sites := ir.Nodes{launch}
 		loop, ranged := launch.(*ir.RangeStmt)
 		var trips *ir.Name
@@ -315,7 +334,7 @@ func (p taskCycle) valid(checks *taskChecks, bounds *checker) bool {
 			}
 		}
 		if b := checks.batches[loop]; b != nil {
-			return ranged && len(p.launches) == 1 && len(sites) == 1 && !tree && count.limit == p.count &&
+			return ranged && len(p.active) == 1 && len(sites) == 1 && !tree && count.limit == p.count &&
 				b.done == p.done && b.tail == p.wait && b.validDrains(loop, p.count, trips != nil, checks)
 		}
 	}

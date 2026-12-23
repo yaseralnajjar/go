@@ -65,8 +65,13 @@ func main() {
 				completed <- new(n)
 			}()
 		}
+		// Sample the live count under the workers' guard. After the
+		// drain the parent has exclusive access through either alias.
+		mu.Lock()
+		progress := *service.Reads.Finished
+		mu.Unlock()
 		wg.Wait()
-		if *stats.Finished != 4*(round+1) {
+		if progress < 4*round || progress > *stats.Finished || *stats.Finished != 4*(round+1) {
 			return
 		}
 	}

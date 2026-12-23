@@ -502,3 +502,131 @@ func TestTaskScheduleReject(t *testing.T) {
 		})
 	}
 }
+
+// Parent work contributes no registrations, but observes the same
+// published storage and must finish before the group can be drained.
+func TestPhaseWork(t *testing.T) {
+	const start = `package main
+import "sync"
+func main(){
+ var mu sync.Mutex
+ var wg sync.WaitGroup
+ var sum, local int
+`
+	for _, tc := range []struct{ name, body, want string }{
+		{"guards", `
+ for r:=range 6 {
+  wg.Go(func(){mu.Lock();sum++;mu.Unlock()})
+  mu.Lock()
+  sum+=r
+  mu.Unlock()
+  local+=r
+  wg.Go(func(){mu.Lock();sum+=2;mu.Unlock()})
+  if r&1==0 {local*=2} else {local++}
+  wg.Wait()
+ }
+ println(sum,local)`, "33 38\n"},
+		{"queue", `
+ q:=make(chan *int,8)
+ for r:=range 4{
+  for i:=range 2{
+   wg.Go(func(){mu.Lock();sum++;mu.Unlock();q<-new(r+i)})
+  }
+  n:=r*2
+  local+=n
+  wg.Wait()
+  wg.Go(func(){mu.Lock();sum+=r;mu.Unlock()})
+  local+=n
+  wg.Wait()
+ }
+ close(q)
+ for x:=range q{local+=*x}
+ println(sum,local)`, "14 40\n"},
+		{"dynamic", `
+ for _,n:=range [4]int{3,0,4,1}{
+  if n<0||n>4{return}
+  wg.Add(n)
+  local++
+  for i:=range n{
+   go func(){defer wg.Done();mu.Lock();sum+=i;mu.Unlock()}()
+  }
+  mu.Lock()
+  sum+=10
+  mu.Unlock()
+  wg.Wait()
+ }
+ println(sum,local)`, "49 4\n"},
+		{"descendants", `
+ for r:=range 4 {
+  wg.Go(func(){wg.Go(func(){mu.Lock();sum+=r;mu.Unlock()})})
+  if r>1{mu.Lock();sum+=10;mu.Unlock()}
+  local+=r
+  wg.Wait()
+ }
+ println(sum,local)`, "26 6\n"},
+		{"window", `
+ s:=make([]int,0,8)
+ v:=s[2:6:6]
+ for r:=range 5{
+  for i:=range 4{
+   p:=&v[i]
+   wg.Go(func(){mu.Lock();*p+=i;mu.Unlock()})
+  }
+  mu.Lock()
+  s[:6][(r&3)+2]++
+  mu.Unlock()
+  local+=r
+  wg.Wait()
+  sum+=v[1]
+ }
+ println(sum,local,v[0],v[1],v[2],v[3])`, "19 10 2 6 11 16\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", start+tc.body+"}")
+			checkProfiles(t, dir, tc.want)
+		})
+	}
+}
+
+func TestPhaseWorkReject(t *testing.T) {
+	const start = `package main
+import "sync"
+func main(){
+ var mu sync.Mutex
+ var wg sync.WaitGroup
+ var n int
+ for i:=range 4{
+ wg.Go(func(){mu.Lock();n++;mu.Unlock()})
+ `
+	const end = `
+ wg.Wait()
+ }
+ println(n)
+}`
+	for _, tc := range []struct{ name, body string }{
+		{"read", "i+=n"},
+		{"write", "n+=i"},
+		{"branch", "if i==1{n++}"},
+		{"wrong lock", "var other sync.Mutex;other.Lock();n+=i;other.Unlock()"},
+		{"unbalanced", "mu.Lock();if i>0{mu.Unlock()}"},
+		{"cross launch", "mu.Lock();n+=i;wg.Go(func(){});mu.Unlock()"},
+		{"fault", "i+=4/i"},
+		{"early return", "if i==0{return}"},
+		{"skip drain", "if i==1{continue}"},
+		{"break", "if i==2{break}"},
+		{"hidden launch", "if i==3{wg.Go(func(){})}"},
+		{"receive", "ch:=make(chan int);i+=<-ch"},
+		{"extra drain", "if i==0{wg.Wait()}"},
+		{"mutated read", "x:=i;wg.Go(func(){println(x)});x++"},
+		{"wrong count", "a:=i&3;b:=(i+1)&3;wg.Add(a);i++;for range b{go func(){defer wg.Done()}()}"},
+		{"registration escape", "k:=i&3;wg.Add(k);if k>0{continue};for range k{go func(){defer wg.Done()}()}"},
+		{"change count", "k:=i&3;wg.Add(k);k++;for range k{go func(){defer wg.Done()}()}"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", start+tc.body+end)
+			rejectProfiles(t, dir)
+		})
+	}
+}

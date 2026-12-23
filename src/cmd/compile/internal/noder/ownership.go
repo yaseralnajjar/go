@@ -141,7 +141,7 @@ func (pw *pkgWriter) launchLoop(loop *syntax.ForStmt) bool {
 }
 
 // A direct spawn may lead a range with ordinary work following it.
-// A repeated WaitGroup can instead have several contiguous launches
+// A repeated WaitGroup can instead have several launch sites
 // before its Wait. Only the typed pass can verify the group identity,
 // registration counts, deferred Done calls and complete drain.
 func (pw *pkgWriter) allowEntryLaunch(stmt syntax.Stmt, allowed map[*syntax.CallStmt]bool) {
@@ -160,44 +160,38 @@ func (pw *pkgWriter) allowEntryLaunch(stmt syntax.Stmt, allowed map[*syntax.Call
 	if call, ok := body[0].(*syntax.CallStmt); ok && call.Tok == syntax.Go {
 		allowed[call] = true
 	}
-	for i := 1; i < len(body); i++ {
+	// The final Wait bounds all possible registration intervals. The
+	// typed pass checks intervening parent work and each matching drain.
+	for i := len(body) - 1; i > 0; i-- {
 		if pw.groupCall(body[i], "Wait", 0) {
-			for j := i - 1; j >= 0; j-- {
-				if !pw.allowRegistration(body[j], allowed) {
-					break
-				}
+			for _, n := range body[:i] {
+				pw.allowRegistration(n, allowed)
 			}
+			break
 		}
 	}
 	pw.allowRegistration(stmt, allowed)
 }
 
-// Stop at the first intervening parent statement. Do not descend into
-// a conditional, a function literal or a second level of launch loops.
-func (pw *pkgWriter) allowRegistration(stmt syntax.Stmt, allowed map[*syntax.CallStmt]bool) bool {
+// Only a direct go statement or a single launch range can contain
+// an explicit registration. Never descend through a branch or closure.
+func (pw *pkgWriter) allowRegistration(stmt syntax.Stmt, allowed map[*syntax.CallStmt]bool) {
 	if r, ok := stmt.(*syntax.ForStmt); ok {
-		if !pw.launchLoop(r) || len(r.Body.List) == 0 {
-			return false
+		if !pw.launchLoop(r) {
+			return
 		}
 		body := r.Body.List
 		if len(body) == 2 && pw.groupCall(body[0], "Add", 1) {
 			body = body[1:]
 		}
-		if len(body) > 1 {
-			for _, n := range body {
-				if !pw.groupCall(n, "Go", 1) {
-					return false
-				}
-			}
-			return true
+		if len(body) != 1 {
+			return
 		}
 		stmt = body[0]
 	}
 	if call, ok := stmt.(*syntax.CallStmt); ok && call.Tok == syntax.Go {
 		allowed[call] = true
-		return true
 	}
-	return pw.groupCall(stmt, "Go", 1) || pw.groupCall(stmt, "Add", 1)
 }
 
 func (pw *pkgWriter) groupCall(stmt syntax.Stmt, method string, arity int) bool {

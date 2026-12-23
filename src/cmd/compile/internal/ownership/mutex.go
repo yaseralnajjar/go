@@ -367,17 +367,19 @@ func (a *mutexAudit) region(held heldMutex, body ir.Nodes) bool {
 		x, op := mutexCall(stmt)
 		switch op {
 		case "Lock", "RLock":
-			if held.name.Class != ir.PEXTERN || x.Class != ir.PEXTERN {
-				a.fail(stmt, "nested locks require private package mutexes")
-				return false
-			}
-			if a.fixed {
-				if r := a.ranks[held.name]; r == 0 || a.ranks[x] <= r {
-					a.fail(stmt, "nested mutex acquisition violates the checked lock order")
+			if held.name != nil {
+				if held.name.Class != ir.PEXTERN || x.Class != ir.PEXTERN {
+					a.fail(stmt, "nested locks require private package mutexes")
 					return false
 				}
-			} else {
-				a.order = append(a.order, lockEdge{held.name, x, stmt})
+				if a.fixed {
+					if r := a.ranks[held.name]; r == 0 || a.ranks[x] <= r {
+						a.fail(stmt, "nested mutex acquisition violates the checked lock order")
+						return false
+					}
+				} else {
+					a.order = append(a.order, lockEdge{held.name, x, stmt})
+				}
 			}
 			stack = append(stack, held)
 			held = heldMutex{x, stmt.(*ir.CallExpr), op == "RLock"}
@@ -442,7 +444,7 @@ func (a *mutexAudit) place(lock *ir.Name, n ir.Node, write bool) *ir.Name {
 	}
 	switch {
 	case x.Class == ir.PEXTERN:
-		if a.access(lock, region) {
+		if lock != nil && a.access(lock, region) {
 			return x
 		}
 	case a.inputs.Has(x):

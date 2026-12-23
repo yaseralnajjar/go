@@ -117,8 +117,8 @@ func (tasks *taskChecks) channelJoins(main *ir.Func) channelJoins {
 			}
 			for _, proof := range proofs {
 				cycle := proof.taskCycle
-				if len(cycle.launches) == 1 {
-					if _, roots := tasks.workerLaunch(cycle.launches[0]); tasks.batches[roots] != nil {
+				if len(cycle.active) == 1 {
+					if _, roots := tasks.workerLaunch(cycle.active[0]); tasks.batches[roots] != nil {
 						continue
 					}
 				}
@@ -126,7 +126,7 @@ func (tasks *taskChecks) channelJoins(main *ir.Func) channelJoins {
 				if p == nil || p.wait != nil {
 					return nil
 				}
-				for _, n := range cycle.launches {
+				for _, n := range cycle.active {
 					for launch, inner := range tasks.launchesIn(n) {
 						if !p.add(tasks, cycle.done, launch, inner, proof.bounds) {
 							p.invalid = true
@@ -206,7 +206,7 @@ func (tasks *taskChecks) verifyCycleChannels(main *ir.Func, joins channelJoins) 
 		schedule := tasks.cycles[outer]
 		for k := range schedule {
 			cycle := &schedule[k]
-			for _, n := range cycle.launches {
+			for _, n := range cycle.active {
 				for site := range tasks.launchesIn(n) {
 					call, ok := site.Call.(*ir.CallExpr)
 					if !ok {

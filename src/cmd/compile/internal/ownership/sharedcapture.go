@@ -308,11 +308,11 @@ func (tasks *taskChecks) transferShares(pkg *ir.Package, shares []*sharedCapture
 			entry := joins[sites[0]]
 			cycle, begin := entry.phase, entry.first
 			if repeated {
-				if cycle == nil || len(cycle.launches) == 0 {
+				if cycle == nil || len(cycle.active) == 0 {
 					reject(sites[0], "shared workers must join on every iteration")
 					return
 				}
-				if begin < 0 || begin+len(cycle.launches) >= len(loop.Body) || loop.Body[begin+len(cycle.launches)] != cycle.wait {
+				if begin < 0 || begin+len(cycle.active) >= len(loop.Body) || loop.Body[begin+len(cycle.active)] != cycle.wait {
 					reject(sites[0], "missing shared worker phase")
 					return
 				}
@@ -338,7 +338,7 @@ func (tasks *taskChecks) transferShares(pkg *ir.Package, shares []*sharedCapture
 					}
 					s.Loop = loop
 					body, at = loop.Body, begin
-					end.at = at + len(cycle.launches)
+					end.at = at + len(cycle.active)
 				} else if end.at <= at {
 					reject(site, "shared capture requires a join after launch")
 					return
@@ -364,7 +364,7 @@ func (tasks *taskChecks) transferShares(pkg *ir.Package, shares []*sharedCapture
 			}
 			interval := main.Body[first : last+1]
 			if repeated {
-				interval = loop.Body[begin : begin+len(cycle.launches)+1]
+				interval = loop.Body[begin : begin+len(cycle.active)+1]
 			}
 			bindShare(interval, s)
 			pkg.OwnershipShares = append(pkg.OwnershipShares, s)

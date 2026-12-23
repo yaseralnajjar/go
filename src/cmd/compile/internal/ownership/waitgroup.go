@@ -269,16 +269,17 @@ func (c *checker) taskLimit(v ir.Node) (*ir.Name, int64) {
 }
 
 // A variable Add must reserve exactly the tickets consumed by the
-// following range. It can panic for a negative n even when a range
-// over that same n would simply execute zero iterations.
-func (g *taskGroup) add(delta ir.Node, body ir.Nodes, i int, bounds *checker) bool {
+// next registered range. Check nonnegativity here, even when the
+// range would execute zero iterations. Check identity at start, where
+// we know the actual consumer even with intervening parent work.
+func (g *taskGroup) add(delta ir.Node, bounds *checker) bool {
 	if len(delta.Init()) != 0 || g.reserved != nil {
 		return false
 	}
 	if k := bound(delta, -1); k >= 0 {
 		return g.reserve(k)
 	}
-	if g.pending != 0 || i+1 >= len(body) {
+	if g.pending != 0 {
 		return false
 	}
 	// Add takes an int even when the range has a narrower or
@@ -288,10 +289,6 @@ func (g *taskGroup) add(delta ir.Node, body ir.Nodes, i int, bounds *checker) bo
 	if conv, ok := delta.(*ir.ConvExpr); ok && (conv.Op() == ir.OCONV || conv.Op() == ir.OCONVNOP) &&
 		conv.Type() == types.Types[types.TINT] && conv.X.Type().IsInteger() && len(conv.X.Init()) == 0 {
 		delta = conv.X
-	}
-	r, ok := body[i+1].(*ir.RangeStmt)
-	if !ok || workerTrips(r) != delta {
-		return false
 	}
 	x, k := bounds.taskLimit(delta)
 	if x == nil {
@@ -393,7 +390,7 @@ func (c *taskChecks) lowerTasks(pkg *ir.Package, fn *ir.Func) {
 				continue
 			case ".Add":
 				delta := n.(*ir.CallExpr).Args[1]
-				if !g.add(delta, fn.Body, i, &bounds) {
+				if !g.add(delta, &bounds) {
 					reject(n, "WaitGroup.Add requires a positive bounded task count")
 					return
 				}
@@ -433,7 +430,7 @@ func (l *taskLowering) lowerSchedule(i int, outer *ir.RangeStmt, spans []cycleSp
 		}
 		p := &schedule[k]
 		bounds = bounds.cycleBounds(p.before)
-		p.launches = l.lowerCycle(i, outer, phase, span, bounds, parent)
+		p.active = l.lowerCycle(i, outer, phase, span, bounds, parent)
 		if base.Errors() != 0 {
 			return
 		}
@@ -451,18 +448,29 @@ func (l *taskLowering) lowerSchedule(i int, outer *ir.RangeStmt, spans []cycleSp
 }
 
 func (l *taskLowering) lowerCycle(i int, outer *ir.RangeStmt, phase *taskGroup, span cycleSpan, limits *checker, parent ir.Nodes) ir.Nodes {
-	var launches ir.Nodes
+	var active ir.Nodes
 	for j := span.first; j < span.wait; j++ {
 		n := outer.Body[j]
 		if x, op := waitCall(n); op == ".Add" {
-			if l.groups[x] != phase || !phase.add(n.(*ir.CallExpr).Args[1], outer.Body, j, limits) {
+			if l.groups[x] != phase || !phase.add(n.(*ir.CallExpr).Args[1], limits) {
 				reject(n, "repeated WaitGroup requires a bounded registration count")
 				return nil
 			}
 			continue
 		}
+		if !cycleRegistration(n, span.group) {
+			// Keep a stable boundary even when record and storage
+			// analysis expand one parent statement into several.
+			first := j
+			for j+1 < span.wait && !cycleRegistration(outer.Body[j+1], span.group) {
+				j++
+			}
+			body := slices.Clone(outer.Body[first : j+1])
+			active.Append(typecheck.Stmt(ir.NewBlockStmt(n.Pos(), body)))
+			continue
+		}
 		previous := phase.launched
-		single := len(launches) == 0 && j+1 == span.wait
+		single := len(active) == 0 && j+1 == span.wait
 		l.lowerLaunch(i, outer.Body[j:j+1], limits, phase, parent, single)
 		if base.Errors() != 0 {
 			return nil
@@ -471,9 +479,9 @@ func (l *taskLowering) lowerCycle(i int, outer *ir.RangeStmt, phase *taskGroup, 
 			reject(n, "repeated WaitGroup requires a matching launch and Wait")
 			return nil
 		}
-		launches.Append(outer.Body[j])
+		active.Append(outer.Body[j])
 	}
-	return launches
+	return active
 }
 
 // All sites in a range execute in source order with the same index.

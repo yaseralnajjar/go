@@ -20,14 +20,14 @@ func testChannelJoin(pkg *types.Pkg, typ *types.Type, launch, capacity, drain in
 	pos := src.NoXPos
 	c, _, checks := testCycle(pkg.Lookup("done"), typ, launch, launch, capacity, drain)
 	main := ir.NewFunc(pos, pos, pkg.Lookup("main"), types.NewSignature(nil, nil, nil))
-	main.Body = ir.Nodes{c.done.Defn, c.launches[0], c.wait}
+	main.Body = ir.Nodes{c.done.Defn, c.active[0], c.wait}
 	signal := ir.NewNameAt(pos, pkg.Lookup("signal"), typ)
 	param := types.NewField(pos, signal.Sym(), typ)
 	param.Nname = signal
 	worker := ir.NewFunc(pos, pos, pkg.Lookup("writer"), types.NewSignature(nil, []*types.Field{param}, nil))
 	signal.Class, signal.Curfn = ir.PPARAM, worker
 	checks.completion = map[*ir.Func]*ir.Name{worker: signal}
-	spawn := c.launches[0].(*ir.RangeStmt).Body[0].(*ir.GoDeferStmt)
+	spawn := c.active[0].(*ir.RangeStmt).Body[0].(*ir.GoDeferStmt)
 	spawn.Call = ir.NewCallExpr(pos, ir.OCALLFUNC, worker.Nname, ir.Nodes{c.done})
 	return main, spawn, checks
 }
@@ -61,7 +61,7 @@ func TestCycleChannelAudit(t *testing.T) {
 			wait := outer.Body[1].(*ir.RangeStmt)
 			done := c.waits[wait]
 			c.cycles = map[*ir.RangeStmt]taskSchedule{outer: {{
-				launches: ir.Nodes{outer.Body[0]}, wait: wait, done: done, count: 129,
+				active: ir.Nodes{outer.Body[0]}, wait: wait, done: done, count: 129,
 			}}}
 			close := ir.NewUnaryExpr(pos, ir.OCLOSE, q)
 			main.Body = ir.Nodes{main.Body[0], decl, outer, close}
@@ -549,7 +549,7 @@ func TestTaskTreeAudit(t *testing.T) {
 			check()
 
 			// The same corruptions must fail inside a reusable phase.
-			cycle := taskCycle{launches: ir.Nodes{main.Body[1]}, wait: main.Body[2].(*ir.RangeStmt), done: c.launches[site], count: 9}
+			cycle := taskCycle{active: ir.Nodes{main.Body[1]}, wait: main.Body[2].(*ir.RangeStmt), done: c.launches[site], count: 9}
 			outer := ir.NewRangeStmt(pos, nil, nil, ir.NewInt(pos, 4), main.Body[1:], false)
 			c.cycles = map[*ir.RangeStmt]taskSchedule{outer: {cycle}}
 			main.Body = ir.Nodes{main.Body[0], outer}

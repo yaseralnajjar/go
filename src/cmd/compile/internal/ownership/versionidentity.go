@@ -125,7 +125,7 @@ func (p *publicationPlan) identities(main *ir.Func, workers workerRoots, order [
 	reservations := make(map[*ir.RangeStmt]int64)
 	for _, schedule := range cycles {
 		for _, phase := range schedule {
-			for _, launch := range phase.launches {
+			for _, launch := range phase.active {
 				if loop, ok := launch.(*ir.RangeStmt); ok {
 					reservations[loop] = phase.count
 				}

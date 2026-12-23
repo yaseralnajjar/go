@@ -158,7 +158,7 @@ func (c *checker) initHandoff(tasks *taskChecks) {
 				reject(outer, "repeated WaitGroup requires an isolated launch and complete join")
 				return
 			}
-			launches, remaining = phase.launches, phase.count
+			launches, remaining = phase.active, phase.count
 		}
 		for _, n := range launches {
 			first, firstID := len(w.sites), total+1

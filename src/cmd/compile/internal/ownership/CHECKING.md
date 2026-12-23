@@ -2176,7 +2176,7 @@ A [runtime selection](cellindex.go) can use a different index on each axis. For 
 
 A range can start with bindings followed by a run of `WaitGroup.Go` calls. For example, an iteration can save `k := i & 3`, take `p := &counts[k]` and launch two workers with the same element. The [launch planner](waitgroup.go) counts only registrations. It preserves the order of the bindings and calls, including when the range is empty.
 
-After storage analysis, the [input check](workerrange.go) requires every surviving assignment to compute a private integer from constants, the fresh key or earlier private bindings in that iteration. It rejects writes to the key, loads from shared storage, calls, possible faults and early exits. The scheduler still reserves a distinct slot for each launch. The completion proof checks the same run of registrations on each repeated phase.
+After storage analysis, the [input check](workerrange.go) requires every surviving assignment to compute a private integer from constants, the fresh key or earlier private bindings in that iteration. It rejects writes to the key, loads from shared storage, calls, possible faults and early exits. The scheduler still reserves a distinct slot for each launch. The completion proof checks the same run of registrations on each repeated phase. The [enclosing phase](taskcycle.go) can also perform parent work between separate launch ranges. The parent cannot keep a lock across a launch or a wait.
 
 ### Extending a shared path in a worker
 
