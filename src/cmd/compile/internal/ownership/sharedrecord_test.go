@@ -14,6 +14,7 @@ const sharedGraphSource = `package leaf
 type Counts struct { Total, Written int }
 type State struct { Counters *Counts; Bytes *int }
 type Pair struct { A, B *State }
+type Routes[T any] struct { Paths [2]T }
 type Link struct { Value *int; Next *Link }
 func Show(x,y int){println(x,y)}
 func Combine(x,y int)int{return 10*x+y}
@@ -25,6 +26,31 @@ func New[T ~int](parent *int, v T)*Box[T]{
 
 func TestSharedRecordPaths(t *testing.T) {
 	for _, tc := range []struct{ name, body, want string }{
+		{"nested value snapshots", `
+ a,b:=&leaf.State{Bytes:new(1)},&leaf.State{Bytes:new(10)}
+ x:=&leaf.Routes[leaf.Pair]{Paths:[2]leaf.Pair{{A:a,B:b}}}
+ prior:=*x
+ alias:=x
+ if *a.Bytes>0{
+   alias.Paths[0].A,x.Paths[0].B=x.Paths[0].B,alias.Paths[0].A
+   if *x.Paths[0].A.Bytes==10{alias.Paths[0].B=b}
+ }
+ wg.Go(func(){mu.Lock();*x.Paths[0].A.Bytes++;*prior.Paths[0].A.Bytes+=2;mu.Unlock()})
+ wg.Wait()
+ println(*prior.Paths[0].A.Bytes,*x.Paths[0].A.Bytes,*alias.Paths[0].B.Bytes)`, "3 11 11\n"},
+		{"nested selected receivers", `
+ a,b:=&leaf.Link{Value:new(2)},&leaf.Link{Value:new(8)}
+ a.Next,b.Next=b,a
+ x:=&[1]leaf.Link{{Next:a}}
+ y:=&[1]leaf.Link{{Next:b}}
+ z:=*x
+ p:=x
+ if *a.Value==2 {p=y}
+ p[0].Next,y[0].Next=x[0].Next,b.Next.Next
+ if *p[0].Next.Value==8 {z[0].Next=p[0].Next}
+ wg.Go(func(){mu.Lock();*z[0].Next.Next.Value++;*p[0].Next.Value+=2;mu.Unlock()})
+ wg.Wait()
+ println(*x[0].Next.Value,*y[0].Next.Value,*z[0].Next.Value)`, "3 10 10\n"},
 		{"selected address aliases previous destination", `
  a,b,c:=&leaf.Link{Value:new(2)},&leaf.Link{Value:new(3)},&leaf.Link{Value:new(5)}
  a.Next,b.Next,c.Next=b,c,a
@@ -634,6 +660,8 @@ func main(){
 		{"overwrite via alias", "q:=p.B;" + writeA + "*q=leaf.State{};wg.Wait()"},
 		{"jump between versions", "goto L; s.Bytes=new(4); L:" + writeA + "wg.Wait()"},
 		{"worker assignment", writeA + "wg.Go(func(){mu.Lock();p.B=s;mu.Unlock()});wg.Wait()"},
+		{"nested alias before join", "x:=&[1]leaf.Pair{{A:s,B:s}};q:=x;wg.Go(func(){mu.Lock();*x[0].A.Bytes++;mu.Unlock()});if c.Written==0 {q[0].A=p.B};wg.Wait()"},
+		{"nested selected loan", "d:=&leaf.State{Bytes:new(3)};x:=[1]leaf.Pair{{A:p.A}};if c.Written==1{x[0].A=d};wg.Go(func(){mu.Lock();*x[0].A.Bytes++;mu.Unlock()});d.Bytes=new(5);wg.Wait()"},
 		{"inline prefix", "a:=[1]leaf.State{{Bytes:p.A.Bytes}};wg.Go(func(){mu.Lock();*a[0].Bytes++;mu.Unlock()});a[0].Bytes=new(4);wg.Wait()"},
 		{"root replacement", writeA + "p=&leaf.Pair{A:s};wg.Wait()"},
 		{"replace record", writeA + "*s=leaf.State{};wg.Wait()"},

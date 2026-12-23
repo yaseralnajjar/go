@@ -108,15 +108,19 @@ type recordAddress struct {
 }
 
 func (records localRecords) address(x ir.Node) (recordAddress, bool) {
+	return recordProjection{roots: records}.address(x)
+}
+
+func (v recordProjection) address(x ir.Node) (recordAddress, bool) {
 	var a recordAddress
 	for len(x.Init()) == 0 {
 		switch {
 		case x.Op() == ir.ONAME:
 			a.root = x.(*ir.Name)
-			_, ok := records[a.root]
+			_, ok := v.roots[a.root]
 			return a, ok
 		case x.Op() == ir.ODEREF:
-			a.object = records.receiver(x)
+			a.object = v.receiver(x)
 			return a, a.object != nil
 		}
 		base, key := recordStep(x)
@@ -125,7 +129,7 @@ func (records localRecords) address(x ir.Node) (recordAddress, bool) {
 		}
 		a.path = append(a.path, key)
 		if base.Type().IsPtr() {
-			a.object = records.receiver(base)
+			a.object = v.receiver(base)
 			return a, a.object != nil
 		}
 		if !recordType(base.Type()) {

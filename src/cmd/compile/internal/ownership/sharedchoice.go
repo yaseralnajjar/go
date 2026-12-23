@@ -31,8 +31,17 @@ type recordChoice struct {
 // all its links together, including repeated visits through a cycle.
 type recordProjection struct {
 	roots   localRecords
+	inline  map[recordPlace]*localRecord // private inline paths shared by all arms
 	writes  map[recordPlace]*localRecord
 	choices map[*recordTest]bool
+}
+
+func branchProjection(roots localRecords) recordProjection {
+	return recordProjection{
+		roots:  roots,
+		inline: make(map[recordPlace]*localRecord),
+		writes: make(map[recordPlace]*localRecord),
+	}
 }
 
 // Copying a link can preserve unresolved choices. Dereferencing one
@@ -40,6 +49,9 @@ type recordProjection struct {
 // links, even when the underlying records point back to one another.
 func (v recordProjection) value(p recordPlace) *localRecord {
 	r := v.writes[p]
+	if r == nil {
+		r = v.inline[p]
+	}
 	if r == nil {
 		r = v.roots.get(p)
 	}
@@ -91,16 +103,8 @@ func (b *recordBranch) redirect(v *recordProjection, as ir.Node, decls map[*ir.N
 		if src == nil || len(src.Init()) != 0 || len(dst.Init()) != 0 || !b.needed.Has(recordBase(dst)) || !dst.Type().IsPtr() || !recordOperand(dst.Type()) || !types.IdenticalStrict(dst.Type(), src.Type()) {
 			return false
 		}
-		// An inline child can be shared by two value copies. Updating
-		// it would require copying the path back to its parent.
-		if dst.Op() != ir.ONAME {
-			base, _ := recordStep(dst)
-			if base == nil || !base.Type().IsPtr() && base.Op() != ir.ONAME {
-				return false
-			}
-		}
-		from := b.target(*v, src)
-		to := b.target(*v, dst)
+		from := b.target(*v, src, false)
+		to := b.target(*v, dst, true)
 		if from == nil || to == nil {
 			return false
 		}
@@ -256,7 +260,7 @@ func (g *recordGraph) join(stmt ir.Node, needed ir.NameSet, body *ir.Nodes, decl
 		return false
 	}
 	b := recordBranch{needed: needed, first: make(map[recordPlace]ir.Node), budget: g.budget}
-	view := recordProjection{roots: g.roots, writes: make(map[recordPlace]*localRecord)}
+	view := branchProjection(g.roots)
 	var d *recordDecision
 	if n, ok := stmt.(*ir.IfStmt); ok {
 		d = b.fork(&view, n)

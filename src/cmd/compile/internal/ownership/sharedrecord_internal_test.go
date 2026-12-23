@@ -308,15 +308,38 @@ func FuzzSharedRecordBranches(f *testing.F) {
 	array := types.NewArray(types.NewPtr(types.Types[types.TINT]), 2)
 	types.CalcSize(array)
 	ptr := types.NewPtr(array)
-	var names [4]*ir.Name
+	var direct, nested [4]ir.Node
+	var initial [4]*localRecord
 	var tests [3]*ir.Name
 	roots := make(localRecords)
 	var needed ir.NameSet
-	for i := range names {
+	for i := range direct {
 		x := ir.NewNameAt(pos, pkg.LookupNum("p", i), ptr)
-		names[i] = x
+		direct[i] = x
 		roots[x] = newRecord(nil, nil)
+		initial[i] = roots[x]
 		needed.Add(x)
+	}
+	// A copied array shares the compiler's original row until a store.
+	// The concrete model always has four independent locations.
+	table := types.NewArray(types.NewArray(ptr, 2), 1)
+	types.CalcSize(table)
+	index := func(x ir.Node, i int) ir.Node {
+		at := ir.NewIndexExpr(pos, x, ir.NewInt(pos, int64(i)))
+		at.SetType(x.Type().Elem())
+		at.SetTypecheck(1)
+		return at
+	}
+	row := newRecord(nil, nil)
+	for i := range 2 {
+		row.children[recordKey{index: int64(i)}] = initial[i]
+		x := ir.NewNameAt(pos, pkg.LookupNum("a", i), table)
+		roots[x] = newRecord(nil, nil)
+		roots[x].children[recordKey{}] = row
+		needed.Add(x)
+		for j := range 2 {
+			nested[2*i+j] = index(index(x, 0), j)
+		}
 	}
 	for i := range tests {
 		tests[i] = ir.NewNameAt(pos, pkg.LookupNum("cond", i), types.Types[types.TBOOL])
@@ -324,13 +347,14 @@ func FuzzSharedRecordBranches(f *testing.F) {
 	f.Add(uint64(0))
 	f.Add(uint64(0x20a53bc5da078851))
 	f.Add(uint64(0xabadf00d44ff1122))
-	f.Fuzz(func(t *testing.T, input uint64) {
+	check := func(t *testing.T, input uint64, places [4]ir.Node, start [4]*localRecord) {
+		t.Helper()
 		// Each byte encodes two destinations and two sources.
 		var ops [8]*ir.AssignListStmt
 		for i := range ops {
 			b := byte(input >> (8 * i))
-			lhs := ir.Nodes{names[b&3], names[b>>2&3]}
-			rhs := ir.Nodes{names[b>>4&3], names[b>>6]}
+			lhs := ir.Nodes{places[b&3], places[b>>2&3]}
+			rhs := ir.Nodes{places[b>>4&3], places[b>>6]}
 			ops[i] = ir.NewAssignListStmt(pos, ir.OAS2, lhs, rhs)
 		}
 		arm := func(i int) ir.Nodes {
@@ -339,7 +363,7 @@ func FuzzSharedRecordBranches(f *testing.F) {
 		}
 		branch := ir.NewIfStmt(pos, tests[0], arm(0), arm(4))
 		b := recordBranch{needed: needed, first: make(map[recordPlace]ir.Node), budget: 8 * recordCost(branch)}
-		view := recordProjection{roots: roots, writes: make(map[recordPlace]*localRecord)}
+		view := branchProjection(roots)
 		d := b.fork(&view, branch)
 		if d == nil {
 			t.Fatal("valid branch rejected")
@@ -354,15 +378,24 @@ func FuzzSharedRecordBranches(f *testing.F) {
 			if mask&(2<<(i/4)) == 0 {
 				j++
 			}
-			want := names
+			want := start
 			for _, step := range []int{i, j, i + 3} {
 				b := byte(input >> (8 * step))
 				want[b%4], want[b/4%4] = want[b/16%4], want[b/64]
 			}
-			for k, x := range names {
-				if view.link(recordPlace{root: x}) != roots[want[k]] {
+			for k, x := range places {
+				if view.link(view.place(x)) != want[k] {
 					t.Fatalf("decisions %03b: wrong target for link %d", mask, k)
 				}
+			}
+		}
+	}
+	f.Fuzz(func(t *testing.T, input uint64) {
+		check(t, input, direct, initial)
+		check(t, input, nested, [4]*localRecord{initial[0], initial[1], initial[0], initial[1]})
+		for i := range 2 {
+			if row.children[recordKey{index: int64(i)}] != initial[i] {
+				t.Fatal("branch changed the original row")
 			}
 		}
 	})
@@ -413,10 +446,10 @@ func FuzzSharedRecordIndirect(f *testing.F) {
 			}
 		}
 		a, b := new(recordTest), new(recordTest)
-		view := recordProjection{roots: localRecords{
+		view := branchProjection(localRecords{
 			x: {choice: &recordChoice{test: a, yes: nodes[1], no: nodes[0]}},
 			y: {choice: &recordChoice{test: b, yes: nodes[3], no: nodes[2]}},
-		}, writes: make(map[recordPlace]*localRecord)}
+		})
 		branch := recordBranch{needed: needed, first: make(map[recordPlace]ir.Node), budget: 4096}
 		for i, op := range ops {
 			l, r := ir.Node(x), ir.Node(y)

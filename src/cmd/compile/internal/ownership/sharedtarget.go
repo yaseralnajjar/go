@@ -15,7 +15,7 @@ type recordTarget struct {
 	arms  [2]*recordTarget
 }
 
-func (b *recordBranch) target(v recordProjection, x ir.Node) *recordTarget {
+func (b *recordBranch) target(v recordProjection, x ir.Node, store bool) *recordTarget {
 	base, _ := recordStep(x)
 	if base == nil {
 		if name, ok := x.(*ir.Name); ok {
@@ -25,6 +25,9 @@ func (b *recordBranch) target(v recordProjection, x ir.Node) *recordTarget {
 	}
 	test := v.choiceOperand(base)
 	if test == nil {
+		if store && !base.Type().IsPtr() && base.Op() != ir.ONAME {
+			return b.inlineTarget(v, x)
+		}
 		p := v.place(x)
 		if p.parent == nil {
 			return nil
@@ -41,7 +44,7 @@ func (b *recordBranch) target(v recordProjection, x ir.Node) *recordTarget {
 	t := &recordTarget{test: test}
 	for i := range t.arms {
 		v.choices[test] = i == 0
-		t.arms[i] = b.target(v, x)
+		t.arms[i] = b.target(v, x, store)
 		delete(v.choices, test)
 		if t.arms[i] == nil {
 			return nil
@@ -51,6 +54,41 @@ func (b *recordBranch) target(v recordProjection, x ir.Node) *recordTarget {
 		return yes
 	}
 	return t
+}
+
+// A value copy initially shares its inline descendants with the source.
+// Give each written path its own identities before recording any stores.
+// All arms use the same identities, so writes through pointer aliases
+// meet at the same place. Only pointer links vary between arms. Copied
+// prefixes still contain the original links until the join commits.
+func (b *recordBranch) inlineTarget(v recordProjection, x ir.Node) *recordTarget {
+	a, ok := v.address(x)
+	if !ok || len(a.path) == 0 {
+		return nil
+	}
+	parent := a.object
+	if a.root != nil {
+		parent = v.roots[a.root]
+	}
+	for i := len(a.path) - 1; i > 0; i-- {
+		p := recordPlace{parent: parent, key: a.path[i]}
+		child := v.inline[p]
+		if child == nil {
+			original := v.roots.get(p)
+			if original == nil || original.choice != nil {
+				return nil
+			}
+			b.budget -= 1 + len(original.fields) + len(original.children)
+			if b.budget < 0 {
+				return nil
+			}
+			child = original.snapshot()
+			v.inline[p] = child
+			b.note(p, x)
+		}
+		parent = child
+	}
+	return &recordTarget{place: recordPlace{parent: parent, key: a.path[0]}}
 }
 
 func selectRecord(test *recordTest, yes, no *localRecord) *localRecord {
