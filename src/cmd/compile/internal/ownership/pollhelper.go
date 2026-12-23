@@ -80,10 +80,10 @@ func cancellationSources(pkg *ir.Package, main *ir.Func) (map[*ir.Func][]*ir.Fun
 			}
 			seen[fn] = true
 			work = append(work, calls[fn]...)
-			if eligible && fn != main && !handoffWorker(fn) && ir.Any(fn, func(n ir.Node) bool {
+			if eligible && fn != main && !handoffWorker(fn) && (len(quantumLoops(fn)) != 0 || ir.Any(fn, func(n ir.Node) bool {
 				loop, ok := n.(*ir.ForStmt)
 				return ok && !LoopProgress(fn, loop)
-			}) {
+			})) {
 				roots = append(roots, fn)
 			}
 		}

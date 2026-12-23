@@ -852,7 +852,10 @@ func ownershipSchedule(envp **byte) bool {
 				if next.m != nil || status != _Grunnable && status != _Gdead && status != _Gsyscall {
 					ownershipFatal()
 				}
-				t.finished = status != _Grunnable
+				// A helper at the end of its time slice already has a
+				// runnable continuation. Publish it once, after joining
+				// the batch. Only a retry runs immediately on the primary M.
+				t.finished = status != _Grunnable || ownershipWorkerAt(next.goid-1).box.state == ownershipComputing
 			}
 			ownershipBatchActive = false
 			// A failed buffer attempt parks before touching a wait

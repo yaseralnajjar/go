@@ -700,6 +700,18 @@ The [owner fan-in workload](testdata/bench/ownerfanin/main.go) receives 131,072 
 
 In the first two runs, ownership used less CPU and memory. The second run had higher p95 wall time under contention. Compare the idle measurements before drawing conclusions about latency. Reproduce with `python3 testdata/bench/measure.py "$GOROOT/bin/go" --samples 51 --workload ownerfanin` under the same CPU affinity.
 
+#### Scheduling long computations
+
+A termination proof puts no useful upper bound on the time until the next timer or descriptor completion. The [loop planner](quantum.go) identifies large and input-dependent loops in main, workers and eligible private helpers. For a nest of short computational loops it divides the remaining budget by each known trip count. This avoids overflowing a product. A possible communication starts a new estimate for nested work. The planner leaves launch registration and channel ranges to their existing protocols.
+
+The compiler gives each participating frame a private counter. At entry to a charged loop body, before any iteration-local acquisitions, it checks for exhaustion, refills after a successful suspension and charges one iteration. A labeled continue reaches the same code on reentry. The counter starts at the dispatch threshold of 1,048,576 iterations. Short computations can finish without another scheduling decision. The estimate is a scheduling heuristic. A conditional pause never satisfies the mandatory progress proof for a potentially unbounded loop.
+
+[The scheduler](../../../../runtime/ownership_handoff_linux_amd64.go) distinguishes two runnable states after joining a helper. A worker retrying a channel operation runs on the primary thread. A worker paused at a computation boundary already has a complete continuation. The scheduler publishes it once in batch order and can dispatch it on another helper. Main always resumes on the primary thread. Between batches the scheduler can collect completed calls, wake timers and run other ready goroutines.
+
+If main exits, the [cancellation check](cancellation.go) and [allocation audit](frameexchange.go) require a helper to drop its owners and return inert results with its cancellation signal set. The caller must continue cleanup without resuming user code. [Tests](quantum_linux_amd64_test.go) retain eight allocations across four workers and their callees, wake a timer and pipe reader under compute load, and remove or duplicate the runtime park operation. The linker requires exactly one park in the reachable runtime entry.
+
+This is cooperative scheduling. The budget measures selected loop entries, with no wall-clock guarantee. A long straight-line sequence or a call that cannot propagate cancellation may still delay other work. Native asynchronous preemption, integration with the upstream scheduler and a general netpoll implementation remain open.
+
 #### Parallel computation and communication
 
 At startup the [scheduler](../../../../runtime/ownership_procs_linux_amd64.go) reads `GOMAXPROCS` from the original environment. A positive decimal int32 sets the compute budget, including the scheduler thread. Otherwise a Linux affinity query supplies the CPU count. If the query fails, computation stays on the scheduler thread. The compute ceiling is 10,000 including the scheduler, following the initial thread limit in Go’s schedinit. This ceiling does not budget descriptor threads. A large setting reserves no threads or stacks up front. Blocking descriptor jobs use their own scheduling protocol and can still run when the compute budget is one.

@@ -4,6 +4,29 @@
 
 Measurements refer to the revision identified by each linked result file. Older tables use different workloads and sampling methods. Compare toolchains within a run.
 
+## Timer latency under compute load
+
+The [workload](testdata/bench/quantum/main.go) starts four workers after a pipe handshake. Each sums a permutation of 67,108,864 integers while main requests sixteen one-millisecond sleeps. The [driver](testdata/bench/quantum/measure.py) checks the total and measures the intervals between output markers, including scheduling and pipe delivery. The first interval includes worker launch. Set `GOROOT` to the built fork and `STOCK` to the stock tree, both absolute paths.
+
+```sh
+python3 testdata/bench/quantum/measure.py > timing.jsonl
+```
+
+On Linux/amd64 with Go 1.27.5 and an AMD EPYC 9V74, each profile ran thirteen times after one warmup, in randomized order. Wall time starts at the handshake. CPU includes process startup. RSS is the largest sample at a marker in each run. The table reports process medians and nearest-rank percentiles across 208 intervals per row.
+
+| GOMAXPROCS | Build | Wall ms | CPU ms | RSS KiB | Interval p50 ms | p95 ms | p99 ms |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | Stock | 175.13 | 173.02 | 1,676 | 12.47 | 20.31 | 22.04 |
+| 1 | Ordinary fork | 176.72 | 176.61 | 1,676 | 14.21 | 20.39 | 21.77 |
+| 1 | Ownership | 160.07 | 162.64 | 168 | 3.76 | 5.19 | 6.47 |
+| 1 | Ownership with -N -l | 571.23 | 567.78 | 168 | 10.76 | 13.90 | 21.56 |
+| 4 | Stock | 75.24 | 247.08 | 1,860 | 1.11 | 20.15 | 20.48 |
+| 4 | Ordinary fork | 72.10 | 227.22 | 1,868 | 1.11 | 20.15 | 20.44 |
+| 4 | Ownership | 53.60 | 193.95 | 180 | 2.46 | 2.77 | 3.69 |
+| 4 | Ownership with -N -l | 260.55 | 849.15 | 180 | 8.19 | 8.45 | 9.48 |
+
+The optimized ownership program reduced the long intervals on both processor budgets. Its median interval on four processors was more than twice the stock median. The scheduler checks timers between batches, and newly ready timers enter the runnable queue behind earlier work. The iteration budget cannot guarantee a wakeup time. Slower debug iterations also make each time slice longer. RSS samples can miss peaks. Vary the iteration budget and measure mixed service loads before using this comparison to select a release configuration.
+
 ## Conditional worker trees
 
 On Linux/amd64 with an AMD EPYC 9V74 and `GOMAXPROCS=4`, two roots checked four launch bits each. A Python peer selected each of the 256 subsets once. Each process joined 1,024 loopback connections and checked the payloads and counters after every batch. Each client allocated a 131,073-byte buffer and echoed 16 KiB. A separate functional run varied the number of roots and included empty payloads.

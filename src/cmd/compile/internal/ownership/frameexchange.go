@@ -10,6 +10,7 @@ import (
 
 	"cmd/compile/internal/base"
 	"cmd/compile/internal/ir"
+	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/types"
 	"internal/abi/ownershipabi"
 )
@@ -135,6 +136,13 @@ func frameCancellation(fn *ir.Func, cancelled, next ir.Node) bool {
 }
 
 func frameShutdown(guard *ir.IfStmt) bool {
+	return frameStop(guard, nil)
+}
+
+// A helper must signal cancellation after releasing its own storage.
+// Its caller will perform the next cleanup. No ordinary result may
+// escape on this edge, including a partially computed named result.
+func frameStop(guard *ir.IfStmt, helper *ir.Func) bool {
 	if len(guard.Init()) != 0 || len(guard.Else) != 0 || len(guard.Body) == 0 {
 		return false
 	}
@@ -144,7 +152,13 @@ func frameShutdown(guard *ir.IfStmt) bool {
 		}
 	}
 	ret, ok := guard.Body[len(guard.Body)-1].(*ir.ReturnStmt)
-	return ok && len(ret.Init()) == 0 && len(ret.Results) == 0
+	if !ok || len(ret.Init()) != 0 {
+		return false
+	}
+	if helper != nil {
+		return cancelReturn(helper, ret, true)
+	}
+	return len(ret.Results) == 0
 }
 
 func exchangeTemp(fn *ir.Func, v ir.Node, kind types.Kind) bool {
@@ -166,9 +180,16 @@ func (a *fixedAudit) frameWordCall(call *ir.CallExpr, name string, parent ir.Nod
 	case "ownershipSpawn":
 		return frameMain(a.viewCaller) && parent != nil && a.statements[call] == parent &&
 			frameOperation(call) && len(call.Args) == 3 && scalarArguments(call, call.Fun.Type())
-	case "ownershipYield", "ownershipSleep", "ownershipCompute", "ownershipJoinChildren", "ownershipSpawnChild":
+	case "ownershipYield", "ownershipQuantum", "ownershipSleep", "ownershipCompute", "ownershipJoinChildren", "ownershipSpawnChild":
 		guard, ok := parent.(*ir.IfStmt)
-		if !ok || guard.Cond != call || a.statements[guard] == nil || !frameScheduler(a.viewCaller) || !frameOperation(call) || !frameShutdown(guard) {
+		if !ok || guard.Cond != call || a.statements[guard] == nil || !frameOperation(call) {
+			return false
+		}
+		if !frameScheduler(a.viewCaller) {
+			edge := cancelEdge{call: call, target: directTarget(call)}
+			return typecheck.Target.OwnershipCancel[a.viewCaller] && edge.suspension() && frameStop(guard, a.viewCaller)
+		}
+		if !frameShutdown(guard) {
 			return false
 		}
 		switch name {

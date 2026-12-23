@@ -500,6 +500,7 @@ var ownershipDecls = [...]builtinDecl{
 	{"ownershipRWMutexRUnlock", funcTag, 70},
 	{"ownershipCompute", funcTag, 33},
 	{"ownershipYield", funcTag, 33},
+	{"ownershipQuantum", funcTag, 33},
 	{"ownershipDelay", funcTag, 72},
 	{"ownershipSleep", funcTag, 73},
 	{"ownershipSpawnChild", funcTag, 75},

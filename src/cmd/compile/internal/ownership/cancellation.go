@@ -179,7 +179,7 @@ func (proof cancellationProof) verify(funcs []*ir.Func, helpers map[*ir.Func]boo
 				delete(stops, ret)
 			}
 			if x, ok := n.(*ir.Name); ok && x.Class == ir.PFUNC &&
-				(helpers[x.Func] || x.Sym().Pkg == ir.Pkgs.Runtime && (x.Sym().Name == "ownershipSleep" || x.Sym().Name == "ownershipYield")) {
+				(helpers[x.Func] || x.Sym().Pkg == ir.Pkgs.Runtime && (x.Sym().Name == "ownershipSleep" || x.Sym().Name == "ownershipYield" || x.Sym().Name == "ownershipQuantum")) {
 				edge, ok := sites[outer]
 				delete(sites, outer)
 				return !ok || edge.call != parent || edge.target != x.Func || x != x.Func.Nname
@@ -255,7 +255,7 @@ func (edge cancelEdge) suspension() bool {
 	switch borrowRuntimeCall(call) {
 	case "ownershipSleep":
 		return len(call.Args) == 1 && call.Args[0].Type() == types.Types[types.TINT64]
-	case "ownershipYield":
+	case "ownershipYield", "ownershipQuantum":
 		return len(call.Args) == 0
 	}
 	return false

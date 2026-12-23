@@ -269,6 +269,33 @@ func TestLoopPollProof(t *testing.T) {
 	}
 }
 
+// The counter guard may let many iterations run. Its scheduler call
+// must carry cancellation, but it cannot certify unconditional progress.
+func TestQuantumProof(t *testing.T) {
+	initReleaseTestTypes()
+	old := typecheck.Target
+	defer func() { typecheck.Target = old }()
+	typecheck.Target = ir.NewPackage(true)
+	pos := src.NoXPos
+	sig := types.NewSignature(nil, nil, []*types.Field{types.NewField(pos, nil, types.Types[types.TBOOL])})
+	target := ir.NewFunc(pos, pos, ir.Pkgs.Runtime.Lookup("ownershipQuantum"), sig)
+	fn := ir.NewFunc(pos, pos, types.NewPkg("quantum.audit", "quantum").Lookup("main"), types.NewSignature(nil, nil, nil))
+	call := ir.NewCallExpr(pos, ir.OCALLFUNC, target.Nname, nil)
+	call.SetType(types.Types[types.TBOOL])
+	ret := ir.NewReturnStmt(pos, nil)
+	guard := ir.NewIfStmt(pos, call, ir.Nodes{ret}, nil)
+	proof := cancellationProof{guard: {fn, call, target, ir.Nodes{ret}}}
+	loop := ir.NewForStmt(pos, nil, nil, nil, ir.Nodes{guard}, false)
+	fn.Body = ir.Nodes{loop}
+	if scheduledLoop(loop) || !proof.verify([]*ir.Func{fn}, nil) {
+		t.Fatal("quantum must carry cancellation without establishing progress")
+	}
+	loop.Body = ir.Nodes{call}
+	if proof.verify([]*ir.Func{fn}, nil) || (cancellationProof{}).verify([]*ir.Func{fn}, nil) {
+		t.Fatal("accepted a scheduling call without its cleanup guard")
+	}
+}
+
 // A named result can already contain an observable value at a poll.
 // The shutdown edge must discard it and may return only literal zeros.
 func TestCancellationReturn(t *testing.T) {
@@ -295,7 +322,14 @@ func TestCancellationReturn(t *testing.T) {
 		{"missing", ir.Nodes{one}, true, false},
 		{"wrong type", ir.Nodes{ir.NewZero(pos, types.Types[types.TINT]), one}, true, false},
 	} {
-		if got := cancelReturn(fn, ir.NewReturnStmt(pos, tc.results), tc.stop); got != tc.want {
+		ret := ir.NewReturnStmt(pos, tc.results)
+		if tc.stop {
+			guard := ir.NewIfStmt(pos, one, ir.Nodes{ret}, nil)
+			if got := frameStop(guard, fn); got != tc.want || frameShutdown(guard) {
+				t.Errorf("%s: shutdown guard valid = %v, want %v", tc.name, got, tc.want)
+			}
+		}
+		if got := cancelReturn(fn, ret, tc.stop); got != tc.want {
 			t.Errorf("%s: accepted = %v, want %v", tc.name, got, tc.want)
 		}
 	}

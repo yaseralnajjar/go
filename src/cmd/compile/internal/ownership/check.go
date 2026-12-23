@@ -651,7 +651,13 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 				guards.Append(rangeGuard(fn, r))
 			}
 			c.localLife = c.planLocalLifetimes()
+			if c.canSuspend() {
+				c.charged = quantumLoops(fn)
+			}
 			fn.Body = c.block(fn.Body)
+			if c.quantum != nil {
+				guards.Append(typecheck.Stmt(ir.NewAssignStmt(fn.Pos(), c.quantum, ir.NewInt(fn.Pos(), parallelWork))))
+			}
 			if base.Errors() == 0 && !c.moveLengths.verify(pkg, fn) {
 				reject(fn, "cannot verify slice lengths after ownership transfer")
 			}
@@ -934,6 +940,8 @@ type checker struct {
 	defers          []deferredCall
 	handlers        recoverySites
 	cancellation    cancellationProof
+	charged         map[ir.Node]bool
+	quantum         *ir.Name // finite loop budget shared by this frame
 	cancelSlots     map[*ir.CallExpr]ir.Nodes
 	signals         unwindPlan
 	canRecover      bool

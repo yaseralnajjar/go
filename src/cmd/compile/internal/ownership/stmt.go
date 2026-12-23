@@ -418,6 +418,7 @@ func takeFrameGuards(n ir.Node) ir.Nodes {
 }
 
 func (c *checker) loop(n ir.Node, defers *rangeDefers, root *ir.Name) {
+	charge := c.charged[n]
 	c.enterLoop(n, root)
 	if loop, ok := n.(*ir.ForStmt); ok {
 		// The condition can fail on a later trip with empty slots.
@@ -455,6 +456,8 @@ func (c *checker) loop(n ir.Node, defers *rangeDefers, root *ir.Name) {
 			// the post and condition before returning to this point.
 			poll := typecheck.Call(n.Pos(), typecheck.LookupRuntime("ownershipYield"), nil, false)
 			n.Body.Prepend(c.cancelGuard(poll))
+		} else if charge && base.Errors() == 0 {
+			c.chargeLoop(n.Pos(), &n.Body)
 		}
 		if lo != nil {
 			c.indices = append(c.indices, indexFact{lo, nil})
@@ -467,6 +470,9 @@ func (c *checker) loop(n ir.Node, defers *rangeDefers, root *ir.Name) {
 		n.Body = c.block(n.Body)
 		c.restoreBounds(mark)
 		c.loopPost(n)
+		if charge && base.Errors() == 0 {
+			c.chargeLoop(n.Pos(), &n.Body)
+		}
 	}
 	c.loopExit(n, entry)
 }

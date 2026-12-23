@@ -210,6 +210,41 @@ func ownershipCompute() bool {
 	return false
 }
 
+// A finite computation can outlast a timer or a descriptor wait. The
+// compiler counts iterations in the current frame, so even a helper can
+// park here without racing on the primary M's poll allowance. Preserve
+// eligibility for another compute batch when the scheduler resumes us.
+//
+//go:nosplit
+//go:noinline
+//go:nowritebarrierrec
+func ownershipQuantum() bool {
+	gp := getg()
+	own := &ownershipHandoff.main
+	state := uint8(ownershipYielding)
+	if gp != &ownershipMainG {
+		w := ownershipWorkerAt(gp.goid - 1)
+		if gp != &w.g {
+			ownershipFatal()
+		}
+		own = &w.box
+		state = ownershipComputing
+	}
+	if own.state != ownershipIdle || own.payload != nil {
+		ownershipFatal()
+	}
+	own.state = state
+	ownershipPark(_Grunnable)
+	if own.state == ownershipCancelled {
+		return true
+	}
+	if own.state != state {
+		ownershipFatal()
+	}
+	own.state = ownershipIdle
+	return false
+}
+
 // Charge every loop poll to the current dispatch, including polls
 // in nested loops and callees. This bounds progress in polls, not
 // wall time. The first poll always yields. After a successful resumption
