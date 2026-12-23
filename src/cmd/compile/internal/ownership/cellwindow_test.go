@@ -269,3 +269,109 @@ func main(){
 		t.Run(tc.name, func(t *testing.T) { rejectProfiles(t, projectionProgram(t, start+tc.body+end)) })
 	}
 }
+
+// The header belongs to the declaration. Neither mutating an endpoint
+// nor lifting an element into another frame may change its coordinates.
+func TestSharedHeaders(t *testing.T) {
+	const start = `package main
+import "sync"
+func choose()int{return 3}
+func main(){
+ var wg sync.WaitGroup
+ var mu sync.Mutex
+ s:=make([]int,0,16)
+`
+	for _, tc := range []struct{ name, program, want string }{
+		{"three bounds", start + `
+ i:=choose()
+ v:=s[i&3:8+(i&1):12+(i&3)]
+ i=0
+ w:=v[1:]
+ p:=&w[0]
+ for k:=range 4{
+  wg.Go(func(){mu.Lock(); w[k&3]+=k;*p++;mu.Unlock()})
+ }
+ wg.Wait()
+ println(len(v),cap(v),len(w),cap(w),i,s[:8][4],v[4])
+}`, "6 12 5 11 0 4 3\n"},
+		{"phases", start + `
+ for round:=range 4{
+  i:=round&3
+  v:=s[i:i+4:i+6]
+  for k:=range 4{
+   wg.Go(func(){mu.Lock();v[k&3]++;mu.Unlock()})
+  }
+  wg.Wait()
+  println(len(v),cap(v),v[0],v[3])
+ }
+}`, "4 6 1 1\n4 6 2 1\n4 6 3 1\n4 6 4 1\n"},
+		{"launch", start + `
+ for k:=range 4{
+  i:=k&3
+  v:=s[i:i+4:i+6]
+  p:=&v[1]
+  wg.Go(func(){mu.Lock();*p+=k;mu.Unlock()})
+ }
+ wg.Wait()
+ println(s[:5][4],s[:3][2])
+}`, "3 1\n"},
+		{"nested", start + `
+ for k:=range 4{
+  wg.Go(func(){
+   i:=k&3
+   v:=s[i:i+4]
+   wg.Go(func(){mu.Lock();v[1]+=k;mu.Unlock()})
+  })
+ }
+ wg.Wait()
+ println(s[:5][4],s[:3][2])
+}`, "3 1\n"},
+		{"imported", workerMain + `
+ a:=&leaf.Buffer{Data:make([]int,0,16)}
+ a.Next=a
+ for i:=range 4{
+  v:=bridge.Input(a)[i:i+6:i+8]
+  u:=v[1:5]
+  p:=&u[2]
+  wg.Go(func(){mu.Lock();*p++;mu.Unlock()})
+  wg.Wait()
+ }
+ println(a.Data[:8][2],a.Data[:8][6])
+}`, "0 1\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) { checkProfiles(t, projectionProgram(t, tc.program), tc.want) })
+	}
+}
+
+func TestSharedHeaderReject(t *testing.T) {
+	const start = `package main
+import "sync"
+func choose()int{return 3}
+func main(){
+ var wg sync.WaitGroup
+ var mu sync.Mutex
+ s:=make([]int,0,16)
+ i:=choose()
+`
+	const end = `
+ wg.Go(func(){mu.Lock();v[2]++;mu.Unlock()})
+ wg.Wait()
+ println(s[:8][5])
+}`
+	for _, tc := range []struct{ name, body string }{
+		{"order", "v:=s[i&7:6]"},
+		{"overlap", "v:=s[i&3:4:3+(i&3)]"},
+		{"short", "v:=s[i&3:5]"},
+		{"overflow", "k:=uint8(i);v:=s[k:k+4]"},
+		{"negative", "v:=s[i-4:7]"},
+		{"capacity", "k:=i&3;v:=s[k:k+4:k+14]"},
+		{"narrow", "k:=i&3;v:=s[k:k+4:k+5][:6]"},
+		{"call", "v:=s[(i+choose())&3:8]"},
+		{"trap", "v:=s[(1/i)&3:8]"},
+		{"rebind", "v:=s[i&3:8];v=s[2:8]"},
+		{"escape", "v:=s[i&3:8];println(v)"},
+		{"guard", "v:=s[i&3:8];wg.Go(func(){s[:8][5]++})"},
+	} {
+		t.Run(tc.name, func(t *testing.T) { rejectProfiles(t, projectionProgram(t, start+tc.body+end)) })
+	}
+}

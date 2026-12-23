@@ -185,7 +185,7 @@ func FuzzCellSelection(f *testing.F) {
 			r, ok := selected[idx]
 			return r, ok
 		})
-		if (window.owner == storage) != want || want && (window.bounds().start != 5 || storage.elements != 8 || selected[at] != indices[at]) {
+		if (window.owner == storage) != want || want && (window.bounds().start.max != 5 || storage.elements != 8 || selected[at] != indices[at]) {
 			t.Fatalf("window selection %d or %d: got %+v, want valid %t", left, right, window, want)
 		}
 		// Replace the address with the snapshot assignment as lowering
@@ -335,7 +335,7 @@ func FuzzCellWindows(f *testing.F) {
 	f.Fuzz(func(t *testing.T, steps []byte) {
 		var a [12]int
 		buf := a[:4]
-		w := cellWindow{extent: extent{int64(len(buf)), int64(cap(buf))}}
+		w := cellWindow{length: fixedSize(int64(len(buf))), capacity: fixedSize(int64(cap(buf)))}
 		for len(steps) >= 4 {
 			mode := steps[0] % 4
 			lo, hi, limit := int(int8(steps[1])), int(int8(steps[2])), int(int8(steps[3]))
@@ -354,7 +354,7 @@ func FuzzCellWindows(f *testing.F) {
 				low = nil
 			}
 			s := ir.NewSliceExpr(src.NoXPos, op, nil, low, high, max)
-			next, ok := w.sub(s)
+			next, ok := w.sub(s, nil, nil)
 			valid := func() (valid bool) {
 				defer func() { recover() }()
 				switch mode {
@@ -375,9 +375,118 @@ func FuzzCellWindows(f *testing.F) {
 			if !ok {
 				return
 			}
-			if next.length != int64(len(buf)) || next.capacity != int64(cap(buf)) || cap(buf) > 0 && &buf[:cap(buf)][0] != &a[next.start] {
+			if next.length.min != int64(len(buf)) || next.capacity.min != int64(cap(buf)) || cap(buf) > 0 && &buf[:cap(buf)][0] != &a[next.start.max] {
 				t.Fatalf("window %+v disagrees with Go (len %d cap %d)", next, len(buf), cap(buf))
 			}
+			w = next
+		}
+	})
+}
+
+// FuzzCellHeaders compares symbolic bounds with Go slicing. Give each
+// endpoint a possible interval and choose one concrete execution inside
+// it. Copies and reslices must preserve every earlier endpoint value.
+func FuzzCellHeaders(f *testing.F) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	pkg := types.NewPkg("ownership.headers", "headers")
+	var names [3]*ir.Name
+	for i, name := range []string{"low", "high", "max"} {
+		names[i] = ir.NewNameAt(pos, pkg.Lookup(name), types.Types[types.TINT])
+	}
+	view := ir.NewNameAt(pos, pkg.Lookup("view"), types.NewSlice(types.Types[types.TINT]))
+	f.Add([]byte{2, 0, 0, 0, 6, 8, 1, 0, 0, 0})
+	f.Add([]byte{3, 0, 3, 2, 5, 7, 2, 9, 12, 2, 0, 1, 2, 1, 0, 0, 0, 0, 0, 0})
+	f.Add([]byte{1, 0, 1, 1, 4, 4, 0, 0, 0, 0, 3, 0, 2, 2, 3, 4, 0, 6, 7, 1})
+	f.Add([]byte{3, 0, 8, 1, 7, 9, 2, 10, 14, 0})
+	f.Fuzz(func(t *testing.T, data []byte) {
+		var a [12]int
+		buf := a[:6]
+		w := cellWindow{length: fixedSize(6), capacity: fixedSize(12)}
+		values := make(map[*cellEndpoint]int64)
+		check := func(m cellSize, want int) {
+			got := m.constant
+			for p := m.terms; p != nil; p = p.prev {
+				n, ok := values[p.endpoint]
+				if !ok {
+					t.Fatal("unknown snapshot")
+				}
+				if p.subtract {
+					got -= n
+				} else {
+					got += n
+				}
+			}
+			if got != int64(want) || got < m.min || got > m.max {
+				t.Fatalf("value %d, interval [%d,%d], Go %d", got, m.min, m.max, want)
+			}
+		}
+		offset := 0
+		for len(data) >= 10 {
+			mode := data[0] % 4
+			var spans [3]indexInterval
+			var sample [3]int
+			for i := range spans {
+				x, y := data[3*i+1]%16, data[3*i+2]%16
+				lo, hi := min(x, y), max(x, y)
+				spans[i] = interval(uint64(lo), uint64(hi))
+				sample[i] = int(lo + data[3*i+3]%(hi-lo+1))
+			}
+			data = data[10:]
+			var low, high, limit ir.Node = names[0], names[1], nil
+			op := ir.OSLICE
+			switch mode {
+			case 0:
+				high = nil
+			case 2:
+				low = nil
+			case 3:
+				op = ir.OSLICE3
+				limit = names[2]
+			}
+			s := ir.NewSliceExpr(pos, op, nil, low, high, limit)
+			proof := func(_ *ir.SliceExpr, i int) (indexInterval, bool) { return spans[i], true }
+			var saves []*cellEndpoint
+			next, ok := w.sub(s, proof, &saves)
+			if !ok {
+				return
+			}
+			for _, e := range saves {
+				for i, x := range names {
+					if e.expr == x {
+						values[e] = int64(sample[i])
+					}
+				}
+			}
+			lo, hi, m := sample[0], sample[1], sample[2]
+			switch mode {
+			case 0:
+				buf = buf[lo:]
+			case 1:
+				buf = buf[lo:hi]
+			case 2:
+				buf = buf[:hi]
+				lo = 0
+			case 3:
+				buf = buf[lo:hi:m]
+			}
+			offset += lo
+			check(next.start, offset)
+			check(next.length, len(buf))
+			check(next.capacity, cap(buf))
+			if next.elements() > int64(len(a)) {
+				t.Fatal("selection exceeds allocation")
+			}
+			// An unproved subscript may keep an array bounds check only
+			// when it has exactly the same failure set as the slice check.
+			owner := &cellOwner{dimensions: extent{next.length.min, 12}}
+			check := cellInspector{indices: make(cellIndices)}
+			check.index(cellBinding{owner: owner, window: &next}, ir.NewIndexExpr(pos, view, names[0]))
+			exact := next.start.max == 0 && next.length.min == next.length.max
+			if owner.invalid == exact || owner.checkLength != exact {
+				t.Fatalf("incorrect residual bounds check for %+v", next)
+			}
+
 			w = next
 		}
 	})

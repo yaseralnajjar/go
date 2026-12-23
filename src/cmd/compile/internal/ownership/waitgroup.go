@@ -416,12 +416,12 @@ func (l *taskLowering) lowerSchedule(i int, outer *ir.RangeStmt, spans []cycleSp
 	for k, span := range spans {
 		before := outer.Body[start:span.first]
 		parent = append(parent, before...)
-		schedule[k].before = slices.Clone(before)
+		schedule[k].before = before
 		start = span.wait + 1
 	}
 	tail := outer.Body[start:]
 	parent = append(parent, tail...)
-	schedule[len(schedule)-1].after = slices.Clone(tail)
+	schedule[len(schedule)-1].after = tail
 	for k, span := range spans {
 		phase := l.groups[span.group]
 		if phase == nil || phase.pending != 0 || phase.launched != 0 {
@@ -440,7 +440,7 @@ func (l *taskLowering) lowerSchedule(i int, outer *ir.RangeStmt, spans []cycleSp
 			return
 		}
 	}
-	outer.Body = schedule.body()
+	schedule.install(outer)
 	if l.cycles == nil {
 		l.cycles = make(map[*ir.RangeStmt]taskSchedule)
 	}

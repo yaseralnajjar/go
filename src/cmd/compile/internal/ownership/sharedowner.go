@@ -5,7 +5,6 @@
 package ownership
 
 import (
-	"go/constant"
 	"slices"
 
 	"cmd/compile/internal/ir"
@@ -29,10 +28,11 @@ type cellOwner struct {
 }
 
 type cellBinding struct {
-	owner   *cellOwner
-	window  *cellWindow // nil for the original header
-	indices cellIndices
-	path    ir.Node // projection through an earlier binding, nil for the whole object
+	owner     *cellOwner
+	window    *cellWindow // nil for the original header
+	indices   cellIndices
+	endpoints []*cellEndpoint
+	path      ir.Node // projection through an earlier binding, nil for the whole object
 }
 
 type cellBindings map[*ir.Name]cellBinding
@@ -58,9 +58,15 @@ func (bindings cellBindings) collect(fn *ir.Func, workers workerRoots, allowRoot
 		root bool
 	}
 	var pointers []declaration
+	endpoints := proveCellEndpoints(fn, workers)
 	bind := func(as *ir.AssignStmt, root bool) {
 		x := as.X.(*ir.Name)
-		b := bindings.source(as.Y, checkIndex)
+		var b cellBinding
+		if x.Type().IsSlice() {
+			b = bindings.slice(as.Y, endpoints)
+		} else {
+			b = bindings.source(as.Y, checkIndex)
+		}
 		b.indices = indices
 		if b.owner == nil && root {
 			b.owner = localCell(fn, x, as.Y)
@@ -100,8 +106,6 @@ func (bindings cellBindings) source(rhs ir.Node, checkIndex func(*ir.IndexExpr) 
 	switch v := rhs.(type) {
 	case *ir.Name:
 		return bindings[v.Canonical()]
-	case *ir.SliceExpr:
-		return bindings.slice(v)
 	case *ir.AddrExpr:
 		if v.Op() != ir.OADDR || v.Prealloc != nil {
 			break
@@ -124,7 +128,7 @@ func (bindings cellBindings) source(rhs ir.Node, checkIndex func(*ir.IndexExpr) 
 			w := b.bounds()
 			path.fromSlice = func(idx *ir.IndexExpr) loan {
 				if idx == at {
-					if r, ok := checkIndex(idx); ok && r.hi < uint64(w.length) {
+					if r, ok := checkIndex(idx); ok && r.hi < uint64(w.length.min) {
 						return r.access(whole(base), idx)
 					}
 				}
@@ -136,7 +140,7 @@ func (bindings cellBindings) source(rhs ir.Node, checkIndex func(*ir.IndexExpr) 
 		}
 		if path.fromSlice != nil {
 			w := b.bounds()
-			b.owner.elements = max(b.owner.elements, w.start+w.length)
+			b.owner.elements = max(b.owner.elements, w.elements())
 		}
 		if v.X.Op() != ir.ODEREF {
 			// The address expression is removed at commit. Retain the
@@ -205,7 +209,7 @@ func (bindings cellBindings) projection(n ir.Node) cellBinding {
 		return bindings[x.Canonical()]
 	}
 	if operand := sharedSliceOperand(n); operand != nil {
-		return bindings.slice(operand)
+		return bindings.slice(operand, nil)
 	}
 	return cellBinding{}
 }
@@ -378,13 +382,16 @@ func (bindings cellBindings) rewrite(fn *ir.Func) {
 				if n.Op() == ir.OCAP {
 					size = w.capacity
 				}
-				return ir.NewBasicLit(n.Pos(), n.Type(), constant.MakeInt64(size))
+				return size.value(fn, n.Pos())
 			case *ir.IndexExpr:
 				v.X = captureLocal(fn, b.owner.storage)
 				v.Index = edit(v.Index)
-				if w.start != 0 {
+				if w.start.max != 0 {
 					i := typecheck.Conv(v.Index, types.Types[types.TINT])
-					v.Index = typecheck.Expr(ir.NewBinaryExpr(v.Pos(), ir.OADD, i, ir.NewInt(v.Pos(), w.start)))
+					v.Index = typecheck.Expr(ir.NewBinaryExpr(v.Pos(), ir.OADD, i, w.start.value(fn, v.Pos())))
+					if w.start.terms != nil {
+						v.SetBounded(true)
+					}
 				}
 				return v
 			}

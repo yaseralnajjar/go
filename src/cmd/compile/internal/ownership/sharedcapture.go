@@ -384,7 +384,7 @@ func (tasks *taskChecks) transferShares(pkg *ir.Package, shares []*sharedCapture
 	for loop, schedule := range tasks.cycles {
 		for _, phase := range schedule {
 			if len(phase.shares) > 0 {
-				loop.Body = schedule.body()
+				schedule.install(loop)
 				break
 			}
 		}

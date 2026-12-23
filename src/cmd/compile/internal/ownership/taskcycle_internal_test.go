@@ -372,7 +372,7 @@ func FuzzTaskSchedule(f *testing.F) {
 	initReleaseTestTypes()
 	pkg := types.NewPkg("audit.schedule", "schedule")
 	typ := types.NewChan(types.Types[types.TINT], types.Cboth)
-	const mutations = 12
+	const mutations = 13
 	for i := range byte(mutations) {
 		f.Add([]byte{1, 1, 3}, i, byte(0))
 	}
@@ -402,7 +402,7 @@ func FuzzTaskSchedule(f *testing.F) {
 			}
 			schedule = append(schedule, c)
 		}
-		outer.Body = schedule.body()
+		schedule.install(outer)
 		proofs := schedule.check(outer, &checks, &checker{})
 		if len(proofs) != len(widths) {
 			t.Fatal("valid phases rejected")
@@ -432,7 +432,7 @@ func FuzzTaskSchedule(f *testing.F) {
 			stmt := ir.NewBlockStmt(src.NoXPos, nil)
 			stmt.SetInit(ir.Nodes{q.wait.Body[0]})
 			p.before = ir.Nodes{stmt}
-			outer.Body = schedule.body()
+			schedule.install(outer)
 		case 6:
 			p.done = q.done
 			checks.waits[p.wait] = q.done
@@ -442,7 +442,19 @@ func FuzzTaskSchedule(f *testing.F) {
 			p.wait.Body = nil
 		case 8:
 			p.before = ir.Nodes{q.active[0]}
-			outer.Body = schedule.body()
+			schedule.install(outer)
+		case 12:
+			// Replacing a declaration must update the parent work
+			// observed on the next replay, including hidden effects.
+			start := p.first - len(p.before)
+			p.before = ir.Nodes{ir.NewBlockStmt(src.NoXPos, nil)}
+			schedule.install(outer)
+			stmt := ir.NewBlockStmt(src.NoXPos, nil)
+			stmt.SetInit(ir.Nodes{q.wait.Body[0]})
+			outer.Body[start] = stmt
+			if p.before[0] != stmt {
+				t.Fatal("stale parent statement")
+			}
 		case 9, 10, 11:
 			// Keep the plan and body in agreement. Only an inspection of
 			// the block itself can find a bypass or forged completion.
@@ -456,7 +468,7 @@ func FuzzTaskSchedule(f *testing.F) {
 				effect = q.active[0]
 			}
 			p.active = append(p.active, ir.NewBlockStmt(src.NoXPos, ir.Nodes{effect}))
-			outer.Body = schedule.body()
+			schedule.install(outer)
 		}
 		if schedule.check(outer, &checks, &checker{}) != nil {
 			t.Fatalf("accepted mutation %d in phase %d", change%mutations, i)

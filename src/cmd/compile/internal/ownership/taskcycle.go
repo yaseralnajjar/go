@@ -187,6 +187,27 @@ func (s taskSchedule) body() ir.Nodes {
 	return body
 }
 
+// Keep the parent spans in the actual loop. Normalizing a declaration
+// can replace it with a block of scalar snapshots. Publication must
+// retain those stores, and the verifier must inspect the new statements.
+// Keep independent copies of all launches, transfers and drains so
+// replacing a synchronization event still invalidates the schedule.
+func (s taskSchedule) install(r *ir.RangeStmt) {
+	r.Body = s.body()
+	at := 0
+	take := func(n int) ir.Nodes {
+		start := at
+		at += n
+		return r.Body[start:at:at]
+	}
+	for i := range s {
+		p := &s[i]
+		p.before = take(len(p.before))
+		at += 2*len(p.shares) + len(p.active) + 1
+		p.after = take(len(p.after))
+	}
+}
+
 // A phase can only use guards that dominate its first launch. Record
 // the position alongside the proof so loans on the same cell in two
 // different phases never share a publication or acquisition.

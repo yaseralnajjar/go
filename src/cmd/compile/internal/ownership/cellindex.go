@@ -115,16 +115,37 @@ func verifyCellIndices(pkg *ir.Package, fn *ir.Func) bool {
 	return true
 }
 
+func saveCellIndex(fn *ir.Func, expr ir.Node, r indexInterval, length int64, saves *ir.Nodes) *ir.Name {
+	pos := expr.Pos()
+	pkg := typecheck.Target
+	key := fn.NewLocal(pos, typecheck.LookupNum(".ownershipSelector", len(fn.Dcl)), expr.Type())
+	def := ir.NewAssignStmt(pos, key, expr)
+	key.Defn, def.Def = def, true
+	def.PtrInit().Append(ir.NewDecl(pos, ir.ODCL, key))
+	saves.Append(typecheck.Stmt(def))
+	if pkg.OwnershipCellIndices == nil {
+		pkg.OwnershipCellIndices = make(map[*ir.Name]ir.OwnershipCellIndex)
+		pkg.OwnershipCellOrigins = make(map[*ir.Func][]*ir.Name)
+	}
+	pkg.OwnershipCellIndices[key] = ir.OwnershipCellIndex{
+		Origin: key, Length: length, Lo: r.lo, Hi: r.hi, Step: r.step,
+	}
+	pkg.OwnershipCellOrigins[fn] = append(pkg.OwnershipCellOrigins[fn], key)
+	return key
+}
+
 // Commit only after checking the entire alias set. Each original
 // declaration becomes a list of immutable scalar assignments in path
 // order. Copies and reborrows share the same saved selectors.
 func (b cellBinding) saveIndices(fn *ir.Func, as *ir.AssignStmt) ir.Nodes {
+	var saves ir.Nodes
+	for _, e := range b.endpoints {
+		e.key = saveCellIndex(fn, e.expr, e.span, int64(e.span.hi)+1, &saves)
+	}
 	addr, ok := as.Y.(*ir.AddrExpr)
 	if !ok || addr.X.Op() == ir.ODEREF {
-		return nil
+		return saves
 	}
-	pkg := typecheck.Target
-	var saves ir.Nodes
 	var save func(ir.Node)
 	save = func(n ir.Node) {
 		switch v := n.(type) {
@@ -147,28 +168,15 @@ func (b cellBinding) saveIndices(fn *ir.Func, as *ir.AssignStmt) ir.Nodes {
 				v.Index = ir.NewBasicLit(pos, v.Index.Type(), constant.MakeUint64(r.lo))
 				return
 			}
-			key := fn.NewLocal(pos, typecheck.LookupNum(".ownershipSelector", len(fn.Dcl)), v.Index.Type())
-			def := ir.NewAssignStmt(pos, key, v.Index)
-			key.Defn, def.Def = def, true
-			def.PtrInit().Append(ir.NewDecl(pos, ir.ODCL, key))
-			saves.Append(typecheck.Stmt(def))
-			if pkg.OwnershipCellIndices == nil {
-				pkg.OwnershipCellIndices = make(map[*ir.Name]ir.OwnershipCellIndex)
-				pkg.OwnershipCellOrigins = make(map[*ir.Func][]*ir.Name)
-			}
 			// Recheck in the original coordinates, even if the
 			// captured array exposes a larger backing store.
 			var length int64
 			if v.X.Type().IsSlice() {
-				length = b.bounds().length
+				length = b.bounds().length.min
 			} else {
 				length = v.X.Type().NumElem()
 			}
-			pkg.OwnershipCellIndices[key] = ir.OwnershipCellIndex{
-				Origin: key, Length: length, Lo: r.lo, Hi: r.hi, Step: r.step,
-			}
-			pkg.OwnershipCellOrigins[fn] = append(pkg.OwnershipCellOrigins[fn], key)
-			v.Index = key
+			v.Index = saveCellIndex(fn, v.Index, r, length, &saves)
 			v.SetBounded(true)
 		}
 	}

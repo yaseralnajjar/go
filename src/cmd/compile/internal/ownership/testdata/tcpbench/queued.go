@@ -42,7 +42,9 @@ func main() {
 			return
 		}
 		for i := range left {
-			counter := &service.PreviousCounts()[(2*i)&3]
+			base := (2 * i) & 3
+			window := service.PreviousCounts()[base : base+1 : base+2]
+			counter := &window[0]
 			wg.Go(func() {
 				n := serve(fd)
 				mu.Lock()

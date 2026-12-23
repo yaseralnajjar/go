@@ -83,7 +83,22 @@ Omit `--frames` for raw echo or use `--decode` for the recursive decoder. Compar
 
 Run `python3 testdata/tcpbench/measure.py --frames --queued --rebuild` with `GOROOT` pointing at this build and `STOCK` at the matching release. The [service](testdata/tcpbench/queued.go) varies the split of four workers between two launch sites over 32 rounds. It samples a counter in a cyclic graph under the workers’ mutex, checks it after each wait and keeps 128 individual reports in a channel until the last join. The final drain independently checks the count and decoded total. The TCP client checks the echoed bytes. Keep these results separate from `--groups`, which consumes each round's counters immediately.
 
-The current workload shares a shifted slice of counters through two aliases. The first range takes an element address through the reader's previous link before launch. The second takes an address through the writer inside the worker. After the final join, rotating the reader must preserve access to the original counters through the new link. With `--frames` each worker copies between the borrowed and owned fields of a generic batch through imported accessors. The decoder stores one result through a pointer and returns another pair through a tuple assignment.
+The current workload shares a shifted slice of counters through two aliases. The first range takes a one-element view with a variable start and an explicit capacity limit through the reader's previous link. It saves the element address before launch. The second takes an address through the writer inside the worker. After the final join, rotating the reader must preserve access to the original counters through the new link. With `--frames` each worker copies between the borrowed and owned fields of a generic batch through imported accessors. The decoder stores one result through a pointer and returns another pair through a tuple assignment.
+
+At `3808900e`, the parent sampled a live counter under the guard and both launch sites still used constant slice bounds. The same command with `--rounds 21` and `GOMAXPROCS=2` gave the following Linux AMD64 medians. Other compiler tests shared the host. Each trial checked 1,024 connections and the decoded total. Stock and ordinary executables matched byte for byte in every pair.
+
+| Measure | Stock | Ordinary | Ownership | Ownership with `-N -l` |
+| --- | ---: | ---: | ---: | ---: |
+| Server CPU (ms) | 560.14 | 563.72 | 141.74 | 245.84 |
+| Maximum sampled RSS (KiB) | 10,280 | 10,100 | 268 | 288 |
+| Calls/s | 2,425 | 2,408 | 3,134 | 3,152 |
+| p50 (ms) | 2.341 | 2.338 | 1.766 | 1.868 |
+| p95 (ms) | 7.302 | 7.213 | 5.335 | 5.331 |
+| p99 (ms) | 10.517 | 10.232 | 7.797 | 7.516 |
+| Rebuild (ms) | 162.654 | 163.815 | 109.672 | 113.608 |
+| Executable (bytes) | 1,994,783 | 1,994,783 | 273,231 | 285,831 |
+
+The median paired change in throughput was +38.6% (central 95% bootstrap interval +1.7% to +54.8%). For p99 latency it was −33.4% (−38.2% to +34.4%). The latter remains inconclusive. The intervals use 4,000 resamples of paired trials with replacement. These results apply to this workload on this host. Remeasure when changing the schedule or the views.
 
 At `7175f32e`, before the parent sampled live progress, `--frames --queued --rebuild --rounds 21` on Linux AMD64 with `GOMAXPROCS=2` produced the following medians. Each trial served 1,024 connections, echoed 12,092,160 bytes and reported 30,188,160 decoded units. Ordinary and stock executables were identical. The last column gives the median paired change from stock to optimized ownership, with a central 95% interval from 4,000 resamples of the 21 pairs. Regression tests shared the host. The memory row uses the largest of seven RSS samples per trial and can miss brief peaks.
 
