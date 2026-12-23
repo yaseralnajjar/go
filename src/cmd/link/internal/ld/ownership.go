@@ -170,6 +170,7 @@ func (ctxt *Link) checkOwnershipText() {
 	waitFile, endFile := lookup("WaitFile"), lookup("EndFile")
 	fileReady, submit := lookup("FileReady"), lookup("Submit")
 	startFile, releaseThread := lookup("StartFile"), lookup("ReleaseThread")
+	takeThread := lookup("TakeThread")
 	finishFile, collectFiles := lookup("FinishFile"), lookup("CollectFiles")
 	continueFile, recallFile := lookup("ContinueFile"), lookup("RecallFile")
 	borrowFile, reofferFile := lookup("BorrowFile"), lookup("ReofferFile")
@@ -296,7 +297,7 @@ func (ctxt *Link) checkOwnershipText() {
 		// across independent control-flow paths is immaterial.
 		requiredCalls = make(map[[2]loader.Sym]bool)
 		for callee, users := range map[loader.Sym][]loader.Sym{
-			startFile: {schedule}, releaseThread: {trimFiles, trimThreads},
+			startFile: {schedule}, takeThread: {parallel, startFile}, releaseThread: {trimFiles, trimThreads},
 			finishFile: {serve}, collectFiles: {fileReady}, continueFile: {serve}, recallFile: {fileReady},
 			borrowFile: {continueFile}, reofferFile: {continueFile},
 			startThread: {submit, startFile}, stopThread: {stop, releaseThread},
@@ -379,7 +380,7 @@ func (ctxt *Link) checkOwnershipText() {
 		// Keep data references separate from direct calls. Only these
 		// routines may address the scheduler's private storage.
 		dataUsers = map[loader.Sym][]loader.Sym{
-			aux:          {submit, serve, schedule, stop, trimThreads, startFile, collectFiles},
+			aux:          {submit, serve, schedule, stop, trimThreads, startFile, takeThread, collectFiles},
 			primary:      {schedule, lookupChannel, spawnChild, joinChildren, compute, sleep, yield},
 			fileDone:     {finishFile, fileReady, borrowFile, reofferFile, recallFile},
 			queue:        {publish, take, schedule, continueFile},
@@ -392,7 +393,7 @@ func (ctxt *Link) checkOwnershipText() {
 			overflow:     {publish, next},
 			pollBudget:   {schedule, publish, yield, continueFile},
 			batchActive:  {schedule, continueFile, compute, lookupChannel, info, spawnChild, joinChildren, workerExchange, receive, ptrWorker, drainPointer, sendSlice, sleep, yield},
-			state:        {entry, links, lookup("Choose"), lookup("SelectPut"), lookup("Unselect"), register, await, selection, findSelector, schedule, shutdown, parallel, spawn, spawnChild, workerID, compute, lookupChannel, shared, probe, info, waitMatch, core, ptrCore, caller, closeChan, timerSlot, setTimer, timerUp, wakeTimers, timerCell, popTimer, yield, quantum, fileReady, startFile, collectFiles, trimFiles, continueFile},
+			state:        {entry, links, lookup("Choose"), lookup("SelectPut"), lookup("Unselect"), register, await, selection, findSelector, schedule, shutdown, parallel, spawn, spawnChild, workerID, compute, lookupChannel, shared, probe, info, waitMatch, core, ptrCore, caller, closeChan, timerSlot, setTimer, timerUp, wakeTimers, timerCell, popTimer, yield, quantum, fileReady, startFile, takeThread, collectFiles, trimFiles, continueFile},
 		}
 		mainGUsers = []loader.Sym{cycleStacks, allocStack, freeStack, stackCheck, stackLimit, shrink, schedule, shutdown, parallel, startMain, spawn, shared, exchange, ptrExchange, sendSlice, waitMatch, waitCancel, caller, selection, findSelector, timerSlot, sleep, yield, quantum, serve, submit, collectFiles, endFile}
 	}
@@ -1323,7 +1324,7 @@ func (ctxt *Link) ownershipTextOK(s loader.Sym) bool {
 		return *flagEntrySymbol == ownershipHandoffEntry && ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
 	case "runtime.ownershipReserveChannels", "runtime.ownershipReleaseChannels", "runtime.ownershipFindChannel", "runtime.ownershipChannelAt",
 		"runtime.ownershipCycleStacks", "runtime.ownershipBufferInit", "runtime.ownershipBufferRelease", "runtime.ownershipBufferSlot", "runtime.ownershipTryBuffer", "runtime.ownershipTryCount", "runtime.ownershipTransfer",
-		"runtime.ownershipStartThread", "runtime.ownershipStopThread", "runtime.ownershipStartFile", "runtime.ownershipReleaseThread", "runtime.ownershipFinishFile", "runtime.ownershipCollectFiles",
+		"runtime.ownershipStartThread", "runtime.ownershipStopThread", "runtime.ownershipStartFile", "runtime.ownershipTakeThread", "runtime.ownershipReleaseThread", "runtime.ownershipFinishFile", "runtime.ownershipCollectFiles",
 		"runtime.ownershipSubmit", "runtime.ownershipFileReady", "runtime.ownershipRecallFile", "runtime.ownershipBorrowFile", "runtime.ownershipReofferFile", "runtime.ownershipContinueFile", "runtime.ownershipServe", "runtime.ownershipStopThreads", "runtime.ownershipTrimThreads", "runtime.ownershipTrimFiles", "runtime.ownershipWaitThread", "runtime.ownershipSignalThread",
 		"runtime.ownershipSpawnChild", "runtime.ownershipJoinChildren", "runtime.ownershipCompute", "runtime.ownershipRegisterChild", "runtime.ownershipRetireChild", "runtime.ownershipTryParallel", "runtime.ownershipLookupChannel", "runtime.ownershipCaller", "runtime.ownershipClose", "runtime.ownershipReceive", "runtime.ownershipSchedule", "runtime.ownershipShutdown", "runtime.ownershipWorkerID", "runtime.ownershipChildArg", "runtime.ownershipChanReady", "runtime.ownershipChoose", "runtime.ownershipRegister", "runtime.ownershipAwait", "runtime.ownershipChanInfo", "runtime.ownershipSpawn", "runtime.ownershipReady", "runtime.ownershipSharedChan", "runtime.ownershipExchange", "runtime.ownershipWorkerExchange", "runtime.ownershipExchangeCore",
 		"runtime.ownershipExchangePointer", "runtime.ownershipWorkerExchangePointer", "runtime.ownershipDrainPointer", "runtime.ownershipExchangePointerCore",

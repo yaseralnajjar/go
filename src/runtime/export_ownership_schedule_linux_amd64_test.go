@@ -344,3 +344,52 @@ func OwnershipFileCollect(holders int) (ready, parks []int, ok bool) {
 	}
 	return
 }
+
+// Static stand-ins for two mapped helpers and their successors. A
+// freshly allocated slot has no thread and can be released immediately.
+var ownershipTestThreads [4]ownershipThread
+
+func OwnershipThreadChoice(file, idle, started, pending bool) (choice int, intact bool) {
+	p := &ownershipHandoff.files
+	last := &ownershipAux[len(ownershipAux)-1]
+	a, b := &ownershipTestThreads[0], &ownershipTestThreads[1]
+	c, d := &ownershipTestThreads[2], &ownershipTestThreads[3]
+	// One active call has no eligible slot even if its job is done.
+	*p = ownershipFilePool{active: 1, total: 1}
+	if idle {
+		a.tid, b.tid = 1, 2
+		p.idle, a.more = a, b
+		p.total += 2
+	}
+	last.more, c.more = c, d
+	if started {
+		c.tid = 3
+	}
+	if pending {
+		c.pending = ownershipWorkerG[0].g.guintptr()
+		c.finished = true
+	}
+	d.tid = 4
+	before := c.pending
+	t := ownershipTakeThread(file)
+	intact = t.more == nil && p.active == 1 && c.pending == before && c.finished == pending && d.more == nil && b.more == nil
+	switch t {
+	case a:
+		choice = 1
+		intact = intact && p.total == 2 && p.idle == b && last.more == c && c.more == d
+	case c:
+		choice = 2
+		intact = intact && p.total == 1 && p.idle == nil && last.more == d
+	case b, d:
+		intact = false
+	default:
+		intact = intact && p.total == 1 && p.idle == nil && last.more == c && c.more == d && t.tid == 0
+		ownershipReleaseThread(t)
+	}
+	last.more = nil
+	*p = ownershipFilePool{}
+	a.more, c.more = nil, nil
+	a.tid, b.tid, c.tid, d.tid = 0, 0, 0, 0
+	c.pending, c.finished = 0, false
+	return
+}

@@ -436,6 +436,8 @@ func TestNativeHandoffQueueFailures(t *testing.T) {
 		{"foreign batch state", handoff, "ownershipHandoff.requested++", "if ownershipBatchActive { ownershipFatal() };ownershipHandoff.requested++", "references private worker state runtime.ownershipBatchActive", ""},
 		{"missing channel handoff", handoff, "\t\townershipPark(_Grunnable)\n", "", "incomplete or duplicate parallel worker transitions", ""},
 		{"foreign primary", handoff, "ownershipHandoff.requested++", "if ownershipPrimary != 0 { ownershipFatal() }; ownershipHandoff.requested++", "references private worker state runtime.ownershipPrimary", ""},
+		{"missing compute inventory", "ownership_parallel_linux_amd64.go", "*slot = ownershipTakeThread(false)", "*slot = nil", "missing scheduler call from runtime.ownershipTryParallel to runtime.ownershipTakeThread", ""},
+		{"missing file inventory", "ownership_filewait_linux_amd64.go", "t = ownershipTakeThread(true)", "t = nil", "missing scheduler call from runtime.ownershipStartFile to runtime.ownershipTakeThread", ""},
 		{"missing thread release", "ownership_parallel_linux_amd64.go", "ownershipReleaseThread(t)", "", "missing scheduler call from runtime.ownershipTrimThreads to runtime.ownershipReleaseThread", ""},
 		{"missing file thread release", "ownership_filewait_linux_amd64.go", "ownershipReleaseThread(t)", "", "missing scheduler call from runtime.ownershipTrimFiles to runtime.ownershipReleaseThread", ""},
 		{"missing file pool trim", handoff, "ownershipTrimFiles(max(launched-retired, h.files.borrowed+ownershipInlineThreads-1))", "", "missing scheduler call from runtime.ownershipSchedule to runtime.ownershipTrimFiles", ""},

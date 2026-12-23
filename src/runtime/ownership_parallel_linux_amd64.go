@@ -68,6 +68,50 @@ func ownershipFork(t *ownershipThread) bool
 //go:noescape
 func ownershipJoin(t *ownershipThread)
 
+// The scheduler owns both inventories. Reuse a mapped M across
+// compute and descriptor phases before starting another one. A slot
+// changes lists only after the scheduler has consumed the previous
+// completion. The job word alone cannot establish this.
+//
+// The compute inventory starts with inline slots. Its mapped suffix
+// is in submission order, with consumed slots at the front. Inspect
+// just the first mapped slot so a burst of waits stays linear.
+//
+//go:nosplit
+//go:noinline
+//go:nowritebarrierrec
+func ownershipTakeThread(file bool) *ownershipThread {
+	p := &ownershipHandoff.files
+	var t *ownershipThread
+	if p.idle != nil {
+		if p.total <= p.active {
+			ownershipFatal()
+		}
+		t = p.idle
+		p.idle = t.more
+		p.total--
+	} else {
+		if p.total != p.active {
+			ownershipFatal()
+		}
+		if file {
+			last := &ownershipAux[len(ownershipAux)-1]
+			if first := last.more; first != nil && first.pending == 0 && first.tid != 0 {
+				t = first
+				last.more = first.more
+			}
+		}
+	}
+	if t == nil {
+		return (*ownershipThread)(ownershipMap(unsafe.Sizeof(ownershipThread{})))
+	}
+	if t.shared || t.pending != 0 || t.file != 0 || t.batch != nil || t.finished || t.tid == 0 {
+		ownershipFatal()
+	}
+	t.more = nil
+	return t
+}
+
 // Only a new launch or a worker parked explicitly at a loop boundary
 // can run on an auxiliary M. Main cannot execute again before the join.
 // If Linux cannot start a thread, the initialized G stays runnable for
@@ -101,7 +145,7 @@ func ownershipTryParallel(current, next *g, launched uint64, slot **ownershipThr
 	// Only allocate an overflow slot for an eligible job. The scheduler
 	// keeps its address stable until the kernel has cleared the join word.
 	if *slot == nil {
-		*slot = (*ownershipThread)(ownershipMap(unsafe.Sizeof(ownershipThread{})))
+		*slot = ownershipTakeThread(false)
 	}
 	t := *slot
 	if !ownershipSubmit(t, uint32(next.goid), ownershipComputeJob) {

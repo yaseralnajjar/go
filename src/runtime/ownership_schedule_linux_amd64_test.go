@@ -578,3 +578,24 @@ func FuzzOwnershipFileLoans(f *testing.F) {
 		}
 	})
 }
+
+// A completed compute job stays reserved until the queue consumes its
+// result. The idle file list is available to both kinds of work.
+func TestOwnershipThreadChoice(t *testing.T) {
+	for mask := range 16 {
+		file, idle, started, pending := mask&1 != 0, mask&2 != 0, mask&4 != 0, mask&8 != 0
+		if pending && !started {
+			continue
+		}
+		want := 0 // allocate
+		switch {
+		case idle:
+			want = 1 // file pool
+		case file && started && !pending:
+			want = 2 // compute inventory
+		}
+		if got, intact := runtime.OwnershipThreadChoice(file, idle, started, pending); got != want || !intact {
+			t.Fatalf("file=%t idle=%t started=%t pending=%t: helper %d, want %d, inventories intact=%t", file, idle, started, pending, got, want, intact)
+		}
+	}
+}

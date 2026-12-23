@@ -216,6 +216,57 @@ func main(){
  }
  println(total)
 }`)
+	checkWorkerBursts(t, dir, readers, readers)
+}
+
+// Eight workers alternate between parallel computations and blocking
+// reads. The first compute helper is reserved for main during I/O. All
+// other mapped helpers can change roles after their results are taken.
+// Separate inventories need twelve threads for the first round alone.
+func TestWorkerThreadInventory(t *testing.T) {
+	requireWorkerTrace(t)
+	t.Setenv("GOMAXPROCS", "8")
+	dir := setup(t)
+	const readers = 8
+	write(t, dir, "main.go", `package main
+import "syscall"
+
+const (
+ readers=8
+ iterations=1<<20
+)
+func worker(start,ready,done chan int, i int){
+ p:=make([]byte,1)
+ for range 6 {
+  n:=i
+  for j:=range iterations{n+=j}
+  if n!=iterations*(iterations-1)/2+i{return}
+  <-start
+  ready<-1
+  n,e:=syscall.Read(0,p)
+  if e!=nil||n!=1{return}
+  done<-int(p[0])
+ }
+}
+func main(){
+ start:=make(chan int)
+ ready:=make(chan int,readers)
+ done:=make(chan int)
+ for i:=range readers{go worker(start,ready,done,i)}
+ sum:=0
+ for range 6 {
+  for range readers{start<-1}
+  for range readers{<-ready}
+  println("ready")
+  for range readers{n:=<-done;sum+=n}
+ }
+ println(sum)
+}`)
+	checkWorkerBursts(t, dir, readers, readers+1)
+}
+
+func checkWorkerBursts(t *testing.T, dir string, readers, threads int) {
+	t.Helper()
 	for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
 		if out, err := build(t, dir, flags...); err != nil {
 			t.Fatalf("%v: %v %s", flags, err, out)
@@ -265,8 +316,8 @@ func main(){
 				mappings.WriteString(line)
 			}
 		}
-		if starts != readers {
-			t.Fatalf("%v: started %d helpers for %d concurrent readers", flags, starts, readers)
+		if starts != threads {
+			t.Fatalf("%v: started %d helpers for %d concurrent readers, want %d", flags, starts, readers, threads)
 		}
 		parseWorkerMappings(t, mappings.String())
 	}

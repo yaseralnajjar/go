@@ -49,26 +49,15 @@ func ownershipStartFile(w *ownershipWorker) {
 			}
 		}
 	}
-	switch {
-	case t != nil:
+	if t == nil {
+		t = ownershipTakeThread(true)
+	} else {
 		if !t.shared || t.batch != nil {
 			ownershipFatal()
 		}
 		p.borrowed++
-		p.total++
-	case p.idle != nil:
-		t = p.idle
-		if p.active >= p.total || t.shared || t.file != 0 || t.pending != 0 {
-			ownershipFatal()
-		}
-		p.idle, t.more = t.more, nil
-	default:
-		if p.total != p.active {
-			ownershipFatal()
-		}
-		t = (*ownershipThread)(ownershipMap(unsafe.Sizeof(*t)))
-		p.total++
 	}
+	p.total++
 	w.file = t
 	w.box.state = ownershipInFile
 	p.active++
