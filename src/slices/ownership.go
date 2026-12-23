@@ -112,8 +112,8 @@ func heapSortOrdered[E cmp.Ordered](x []E) {
 		i := root
 		for {
 			child := 2*i + 1
-			// A wrapped child index is negative and has no successor.
-			if child <= 0 || child >= n {
+			// The child must follow its parent, even if 2*i+1 wrapped.
+			if child <= i || child >= n {
 				break
 			}
 			if child+1 < n && cmp.Less(x[child], x[child+1]) {

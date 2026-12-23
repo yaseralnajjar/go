@@ -774,6 +774,11 @@ func (g *flowGraph) stmt(stmt ir.Node, next *flowPoint, targets flowTargets) *fl
 		}
 		body := g.list(n.Body, post, targets.enter(n.Label, next, post))
 		g.edge(head, g.condition(p, n.Cond, body, next))
+		// Only backedges exist until the initializer and preceding
+		// statements are connected. Keep continues through the post.
+		if f := g.forward; f != nil && f.values != nil && f.values.loops != nil {
+			f.values.loops[n] = loopEdges{head, len(head.pred)}
+		}
 		return g.list(stmt.Init(), head, targets)
 	case *ir.RangeStmt:
 		g.record(p, n.Key)

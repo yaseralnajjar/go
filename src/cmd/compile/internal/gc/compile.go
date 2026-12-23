@@ -124,14 +124,23 @@ func prepareFunc(fn *ir.Func) {
 		if ownership.UsesPackageState(fn) {
 			fn.LSym.Func().FuncFlag |= ownershipabi.FuncFlagGlobal
 		}
+		var ranked map[*ir.ForStmt]bool
 		ir.Visit(fn, func(n ir.Node) {
 			switch n.Op() {
 			case ir.OFOR, ir.OGOTO:
 				// A drain consumes one message or exits on each iteration.
 				// Recheck termination or a guaranteed scheduling point
 				// on every other loop before walk.
-				if loop, ok := n.(*ir.ForStmt); ok && (typecheck.Target.OwnershipDrains[loop] || ownership.LoopProgress(fn, loop)) {
-					break
+				if loop, ok := n.(*ir.ForStmt); ok {
+					if typecheck.Target.OwnershipDrains[loop] || ownership.LoopProgress(fn, loop) {
+						break
+					}
+					if ranked == nil {
+						ranked = ownership.RankedLoops(fn)
+					}
+					if ranked[loop] {
+						break
+					}
 				}
 				fn.LSym.Func().FuncFlag |= ownershipabi.FuncFlagUnbounded
 			case ir.OGO, ir.ODEFER:

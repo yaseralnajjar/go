@@ -185,7 +185,7 @@ func (v orderVars) assigned(s orderState, n ir.Node) orderRange {
 
 // Every right hand side reads the incoming state, even when another
 // destination overwrites its source. Unknown writes forget both directions.
-func (v orderVars) transfer(s orderState, stmt ir.Node) orderState {
+func (v orderVars) updates(s orderState, stmt ir.Node) []orderRange {
 	var terms []orderRange
 	directWrites(stmt, func(x *ir.Name) {
 		i, ok := v[x]
@@ -216,6 +216,11 @@ func (v orderVars) transfer(s orderState, stmt ir.Node) orderState {
 			terms[i] = orderRange{t, t}
 		}
 	})
+	return terms
+}
+
+func (v orderVars) transfer(s orderState, stmt ir.Node) orderState {
+	terms := v.updates(s, stmt)
 	if terms == nil {
 		return s
 	}
@@ -289,14 +294,8 @@ func (o callOrder) before(a, b *ir.Name) bool {
 	return i >= 0 && j >= 0 && o.state.get(i, j) <= 0
 }
 
-// Bounds apply to the current header, never to an owner or another view
-// of the same backing store. Exclude names that can change indirectly.
-func proveOrder(fn *ir.Func, points map[*ir.IndexExpr]*flowPoint, windows map[*ir.SliceExpr]*flowPoint, calls map[ir.Node]*flowPoint, lengths lengthWindows) callOrders {
-	f := valueFlow{points: points, endpoints: windows}
-	r := f.graph(fn, calls)
-	if r == nil {
-		return nil
-	}
+func orderedLocals(r *reachingValues) orderVars {
+	fn := r.fn
 	v := make(orderVars)
 	for _, x := range fn.Dcl {
 		if x.Curfn != fn || x.Class != ir.PAUTO && x.Class != ir.PPARAM || x.IsClosureVar() || x.AutoTemp() || x.Addrtaken() || r.blocked[x] {
@@ -314,6 +313,21 @@ func proveOrder(fn *ir.Func, points map[*ir.IndexExpr]*flowPoint, windows map[*i
 	const maxBytes = 1 << 20
 	n := len(v) + 1
 	if len(v) == 0 || len(v) > 32 || len(r.flow.next) > maxBytes/(n*n) {
+		return nil
+	}
+	return v
+}
+
+// Bounds apply to the current header, never to an owner or another view
+// of the same backing store. Exclude names that can change indirectly.
+func proveOrder(fn *ir.Func, points map[*ir.IndexExpr]*flowPoint, windows map[*ir.SliceExpr]*flowPoint, calls map[ir.Node]*flowPoint, lengths lengthWindows) callOrders {
+	f := valueFlow{points: points, endpoints: windows}
+	r := f.graph(fn, calls)
+	if r == nil {
+		return nil
+	}
+	v := orderedLocals(r)
+	if len(v) == 0 {
 		return nil
 	}
 	in := v.solve(r)
