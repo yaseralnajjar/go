@@ -108,7 +108,9 @@ func (v orderVars) term(s orderState, n ir.Node) orderTerm {
 		case *ir.Name:
 			return orderTerm{v.id(n), 0}
 		case *ir.BasicLit:
-			if k := ir.Int64Val(n); -int64(noOrder) < k && k < int64(noOrder) {
+			// Keep literals exact until the direction of the inequality
+			// is known. Two such offsets plus two path lengths fit int8.
+			if k := ir.Int64Val(n); -32 <= k && k <= 32 {
 				return orderTerm{0, int8(k)}
 			}
 		case *ir.UnaryExpr:
@@ -162,36 +164,57 @@ func (v orderVars) branch(s orderState, cmp *ir.BinaryExpr, yes bool) orderState
 	return s
 }
 
+// A new value may be bounded by two different old values. For
+// example, a positive extent divided into parts gives a cut strictly
+// below the old extent. These facts survive overwriting that extent.
+type orderRange struct{ lo, hi orderTerm }
+
+func (v orderVars) assigned(s orderState, n ir.Node) orderRange {
+	if b, ok := n.(*ir.BinaryExpr); ok && b.Op() == ir.ODIV && b.Type().Kind() == types.TINT && len(b.Init()) == 0 && bound(b.Y, -1) > 1 {
+		x := v.term(s, b.X)
+		if d := s.difference(orderTerm{}, x); d <= 0 {
+			if d < 0 {
+				x.delta--
+			}
+			return orderRange{orderTerm{}, x}
+		}
+	}
+	t := v.term(s, n)
+	return orderRange{t, t}
+}
+
 // Every right hand side reads the incoming state, even when another
 // destination overwrites its source. Unknown writes forget both directions.
 func (v orderVars) transfer(s orderState, stmt ir.Node) orderState {
-	var terms []orderTerm
+	var terms []orderRange
 	directWrites(stmt, func(x *ir.Name) {
 		i, ok := v[x]
 		if !ok {
 			return
 		}
 		if terms == nil {
-			terms = make([]orderTerm, s.n)
+			terms = make([]orderRange, s.n)
 			for j := range terms {
-				terms[j].id = j
+				terms[j] = orderRange{orderTerm{j, 0}, orderTerm{j, 0}}
 			}
 		}
 		rhs := assignmentValue(stmt, x)
 		if x.Type().Kind() != types.TINT {
-			terms[i] = orderTerm{v.id(rhs), 0}
+			t := orderTerm{v.id(rhs), 0}
+			terms[i] = orderRange{t, t}
 			return
 		}
-		t := v.term(s, rhs)
+		terms[i] = v.assigned(s, rhs)
 		if a, ok := stmt.(*ir.AssignOpStmt); ok && integerLiteral(a.Y, 1) {
+			t := orderTerm{-1, 0}
 			switch a.AsOp {
 			case ir.OADD:
 				t = s.shift(i, 1)
 			case ir.OSUB:
 				t = s.shift(i, -1)
 			}
+			terms[i] = orderRange{t, t}
 		}
-		terms[i] = t
 	})
 	if terms == nil {
 		return s
@@ -200,7 +223,7 @@ func (v orderVars) transfer(s orderState, stmt ir.Node) orderState {
 	for i, a := range terms {
 		for j, b := range terms {
 			if i != j {
-				out.put(i, j, s.difference(a, b))
+				out.put(i, j, s.difference(a.hi, b.lo))
 			}
 		}
 	}
@@ -268,7 +291,7 @@ func (o callOrder) before(a, b *ir.Name) bool {
 
 // Bounds apply to the current header, never to an owner or another view
 // of the same backing store. Exclude names that can change indirectly.
-func proveOrder(fn *ir.Func, points map[*ir.IndexExpr]*flowPoint, windows map[*ir.SliceExpr]*flowPoint, calls map[ir.Node]*flowPoint) callOrders {
+func proveOrder(fn *ir.Func, points map[*ir.IndexExpr]*flowPoint, windows map[*ir.SliceExpr]*flowPoint, calls map[ir.Node]*flowPoint, lengths lengthWindows) callOrders {
 	f := valueFlow{points: points, endpoints: windows}
 	r := f.graph(fn, calls)
 	if r == nil {
@@ -277,6 +300,9 @@ func proveOrder(fn *ir.Func, points map[*ir.IndexExpr]*flowPoint, windows map[*i
 	v := make(orderVars)
 	for _, x := range fn.Dcl {
 		if x.Curfn != fn || x.Class != ir.PAUTO && x.Class != ir.PPARAM || x.IsClosureVar() || x.AutoTemp() || x.Addrtaken() || r.blocked[x] {
+			continue
+		}
+		if _, ok := v[x]; ok {
 			continue
 		}
 		if t := x.Type(); t.Kind() == types.TINT || t.IsSlice() || t.IsString() {
@@ -313,6 +339,11 @@ window:
 				}
 			}
 			if s.difference(prev, orderTerm{v.id(at.X), 0}) <= 0 {
+				// The entire window fits the current length. Record that
+				// stronger proof separately for capacity-sensitive calls.
+				if lengths != nil && at.X.Type().IsSlice() {
+					lengths[at] = at.X.(*ir.Name)
+				}
 				at.SetBounded(true)
 			}
 		}

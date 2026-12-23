@@ -126,7 +126,7 @@ func FuzzArrayIndexFlow(f *testing.F) {
 		choose := ir.NewIfStmt(pos, flag, ir.Nodes{operation(left)}, ir.Nodes{operation(right)})
 		loop := ir.NewForStmt(pos, nil, flag, nil, ir.Nodes{assign(before, indexInt(1)), assign(mirrorHead, indexInt(1)), assign(buf, headView), choose}, false)
 		fn.Body = ir.Nodes{initI, initJ, loop, operation(post), assign(after, indexInt(2)), assign(mirrorExit, indexInt(2)), assign(buf, exitView), assign(i, indexInt(3))}
-		resolveIndexNames(fn)
+		resolveIndexNames(fn, nil)
 		checkView := func(view *ir.SliceExpr, want int64) {
 			if view.Bounded() {
 				t.Fatal("a constant endpoint cannot prove the slice capacity")
@@ -179,7 +179,7 @@ func BenchmarkArrayIndexFlow(b *testing.B) {
 				for _, at := range uses {
 					at.SetBounded(false)
 				}
-				resolveIndexNames(fn)
+				resolveIndexNames(fn, nil)
 				if !uses[count-1].Bounded() {
 					b.Fatal("lost array bound")
 				}
@@ -284,7 +284,7 @@ func TestArrayIndexEffects(t *testing.T) {
 				fn.Body.Append(ir.NewAssignListStmt(pos, ir.OAS2, ir.Nodes{i, i}, ir.Nodes{a, b}))
 			}
 			fn.Body.Append(store, ir.NewAssignStmt(pos, buf, view), ir.NewAssignStmt(pos, i, indexInt(3)))
-			resolveIndexNames(fn)
+			resolveIndexNames(fn, nil)
 			if kind == "unchanged" {
 				if bound(view.High, -1) != 1 || view.Bounded() {
 					t.Error("expected an exact endpoint with an independent capacity check")
@@ -350,7 +350,7 @@ func FuzzRangeIndexFlow(f *testing.F) {
 		}
 		loop := ir.NewRangeStmt(pos, key, value, source, stmts, false)
 		fn.Body = ir.Nodes{init, loop, assign(exit, indexInt(2)), assign(i, indexInt(3))}
-		resolveIndexNames(fn)
+		resolveIndexNames(fn, nil)
 		lastFits := last >= 0 && last < 3
 		exitFits := initial >= 0 && initial < 3 && lastFits
 		if head.Bounded() != keyFits || body.Bounded() != lastFits || exit.Bounded() != exitFits ||
@@ -525,7 +525,7 @@ func TestIndexGuardFlow(t *testing.T) {
 			at := ir.NewIndexExpr(pos, data, i)
 			at.SetType(word)
 			fn.Body.Append(ir.NewAssignStmt(pos, at, indexInt(0)))
-			resolveIndexNames(fn)
+			resolveIndexNames(fn, nil)
 			if want := edit == "both" || edit == "commute" || edit == "copy"; at.Bounded() != want {
 				t.Fatalf("bounded = %v, want %v", at.Bounded(), want)
 			}

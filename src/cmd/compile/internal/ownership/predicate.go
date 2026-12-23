@@ -14,6 +14,21 @@ import (
 // original unchecked body. Use only the verified IR and keep the call
 // if the substitution could introduce effects or change evaluation order.
 func InlinePredicates(pkg *ir.Package) {
+	for _, fn := range pkg.Funcs {
+		if !shapeBody(fn) {
+			continue
+		}
+		ir.WithFunc(fn, func() {
+			ir.VisitList(fn.Body, func(n ir.Node) {
+				switch stmt := n.(type) {
+				case *ir.IfStmt:
+					inlineScalarCondition(fn, &stmt.Cond)
+				case *ir.ForStmt:
+					inlineScalarCondition(fn, &stmt.Cond)
+				}
+			})
+		})
+	}
 	for fn := range pkg.OwnershipCallbackOrigins {
 		ir.VisitList(fn.Body, func(n ir.Node) {
 			stmt, ok := n.(*ir.IfStmt)

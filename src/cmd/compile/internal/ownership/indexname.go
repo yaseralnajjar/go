@@ -29,7 +29,7 @@ func indexOracle(fn *ir.Func) func() *ir.ReassignOracle {
 // bounds checks independent: knowing the index says nothing about the
 // length of a slice. Collect all proofs before changing the IR on which
 // the reassignment oracle depends.
-func resolveIndexNames(fn *ir.Func) callOrders {
+func resolveIndexNames(fn *ir.Func, lengths lengthWindows) callOrders {
 	var facts indexIntervals
 	oracle := indexOracle(fn)
 	indices := make(map[*ir.IndexExpr]ir.Node)
@@ -127,7 +127,7 @@ func resolveIndexNames(fn *ir.Func) callOrders {
 	})
 	var orders callOrders
 	if len(reads)+len(windows) > 0 {
-		orders = proveOrder(fn, reads, windows, calls)
+		orders = proveOrder(fn, reads, windows, calls, lengths)
 	}
 	if len(dynamic) != 0 || len(endpoints) != 0 {
 		boundLocalIndices(fn, dynamic, endpoints)

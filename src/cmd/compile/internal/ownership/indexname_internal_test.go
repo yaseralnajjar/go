@@ -73,7 +73,7 @@ func FuzzIndexNames(f *testing.F) {
 			idx.Index = key
 		}
 		before := idx.Index
-		resolveIndexNames(fn)
+		resolveIndexNames(fn, nil)
 		want := i >= 0 && mask&3 == 0
 		if idx.Bounded() || want && bound(idx.Index, -1) != i || !want && idx.Index != before {
 			t.Fatalf("index %d, changes %08b, op %v bounded %t", i, mask, idx.Index.Op(), idx.Bounded())
@@ -118,7 +118,7 @@ func FuzzMaskedIndexNames(f *testing.F) {
 		access := ir.NewIndexExpr(pos, array, idx)
 		access.SetType(word)
 		fn.Body.Append(ir.NewAssignStmt(pos, access, ir.NewInt(pos, 1)))
-		resolveIndexNames(fn)
+		resolveIndexNames(fn, nil)
 		want := change&3 == 0 && mask >= 0 && mask>>shift < int64(n)
 		if access.Bounded() != want || access.Index != idx {
 			t.Fatalf("mask %d, shift %d, length %d, changes %d, bounded %t", mask, shift, n, change, access.Bounded())

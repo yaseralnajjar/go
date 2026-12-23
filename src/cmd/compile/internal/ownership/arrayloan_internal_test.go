@@ -136,7 +136,7 @@ func FuzzArrayLoanRanges(f *testing.F) {
 			t.Fatal("lost base or changed bounds while checking the loan")
 		}
 		l := at.uses[0].loan
-		resolveIndexNames(fn)
+		resolveIndexNames(fn, nil)
 		c.proveIndex(idx)
 		for i := range count {
 			v := byte(i)&mask + offset

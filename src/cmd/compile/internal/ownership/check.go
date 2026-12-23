@@ -146,7 +146,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 	orders := make(map[*ir.Func]callOrders)
 	for _, fn := range pkg.Funcs {
 		ir.WithFunc(fn, func() { lowerLocalInterfaces(fn, traps, true) })
-		if o := resolveIndexNames(fn); o != nil {
+		if o := resolveIndexNames(fn, windows); o != nil {
 			orders[fn] = o
 		}
 		proveFilter(fn)

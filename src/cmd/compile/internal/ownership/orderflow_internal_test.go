@@ -65,10 +65,18 @@ func FuzzSliceOrder(f *testing.F) {
 				state = v.transfer(state, ir.NewAssignStmt(pos, operands[dst], rhs))
 				values[dst] = values[y] + delta
 			case 6:
+				if x != 0 {
+					divisor := int64(1 + x)
+					rhs := ir.NewBinaryExpr(pos, ir.ODIV, operands[y], indexInt(divisor))
+					rhs.SetType(word)
+					state = v.transfer(state, ir.NewAssignStmt(pos, i, rhs))
+					values[1] = values[y] / int(divisor)
+					break
+				}
 				state = v.transfer(state, ir.NewAssignStmt(pos, s, nil))
 				values[3] = 0
 			case 7:
-				values[1] = int(y) - 1
+				values[1] = int(y)*11 - 1
 				state = v.transfer(state, ir.NewAssignStmt(pos, i, indexInt(int64(values[1]))))
 			}
 			if op&128 != 0 {

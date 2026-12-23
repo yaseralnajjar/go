@@ -55,7 +55,7 @@ func BenchmarkArrayIndexWidth(b *testing.B) {
 					for _, at := range uses {
 						at.SetBounded(false)
 					}
-					resolveIndexNames(fn)
+					resolveIndexNames(fn, nil)
 					for _, at := range uses {
 						if !at.Bounded() {
 							b.Fatal("lost array bound")

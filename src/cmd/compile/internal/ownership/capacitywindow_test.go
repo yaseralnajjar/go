@@ -17,6 +17,7 @@ func Space(p []byte)int{return cap(p)}
 
 func TestCapacityWindows(t *testing.T) {
 	for _, tc := range []struct{ name, body, want string }{
+		{"partition", `n:=len(p); k:=n/2; return leaf.Sum(p[:k])+leaf.Sum(p[k:])`, "15"},
 		{"blocks", `n:=0;for len(p)>=4{n+=leaf.Sum(p[:4]);p=p[4:]};return n+leaf.Sum(p)`, "15"},
 		{"suffix", `if len(p)>1{return leaf.Sum(p[1:])};return 0`, "14"},
 		{"trim", `if len(p)>=3{return leaf.Sum(p[1:len(p)-2])};return 0`, "5"},
@@ -50,6 +51,7 @@ func TestCapacityWindowReject(t *testing.T) {
 		{"suffix", `if len(p)>1{return leaf.Space(p[1:])};return 0`},
 		{"prefix", `if len(p)>1{return leaf.Space(p[:1])};return 0`},
 		{"offset", `if len(p)>1{p=p[1:]};return leaf.Space(p)`},
+		{"partition space", `n:=len(p); k:=n/2; return leaf.Space(p[:k])+leaf.Sum(p[k:])`},
 		{"tail space", `if len(p)>=3{return leaf.Space(p[1:len(p)-2])};return 0`},
 		{"clipped elsewhere", `n:=leaf.Space(p[:len(p):len(p)]);return n+cap(p)`},
 		{"result", `if cap(p)>=6{return leaf.Sum(p[:6])};return 0`},

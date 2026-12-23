@@ -123,3 +123,69 @@ func main(){
 }`)
 	checkProfiles(t, dir, "ok\n")
 }
+
+// An omitted bound is sound only while its guard dominates the load.
+// Keep the indexed operand under the short circuit after substitution.
+// An explicit noinline and an effectful call must both survive.
+func TestScalarPredicates(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func different[T ~int](a,b T)bool{return a!=b}
+func before[T ~int](a,b T)bool{return different(a,b)&&a<b}
+//go:noinline
+func pinned[T ~int](a,b T)bool{return a>b}
+func touch[T ~int](p *T)bool{*p++;return *p>0}
+func scan[T ~int](x []T)int{
+ i:=1
+ for i<len(x) && before(x[i-1],x[i]){i++}
+ var n T
+ if i==len(x) && touch(&n) && pinned(n,0){return i}
+ return -1
+}
+func main(){
+ var empty []int
+ println(scan(empty),scan([]int{1}),scan([]int{1,2,3}),scan([]int{1,1}))
+}`)
+	checkProfiles(t, dir, "-1 1 3 -1\n")
+	for _, opt := range []bool{false, true} {
+		flags := []string{"-ownership"}
+		if !opt {
+			flags = append(flags, "-gcflags=all=-l")
+		}
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("%v: %v %s", flags, err, out)
+		}
+		syms, err := testenv.Command(t, testenv.GoToolPath(t), "tool", "nm", filepath.Join(dir, "app")).Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range []string{"before", "different", "pinned", "touch"} {
+			want := !opt || name == "pinned" || name == "touch"
+			if strings.Contains(string(syms), " T main."+name+"[") != want {
+				t.Errorf("optimized=%t: want %s retained=%t", opt, name, want)
+			}
+		}
+	}
+}
+
+func TestQuotientWindows(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func pick(x []int) int {
+ n:=len(x)
+ if n<=0{return -1}
+ n,a:=n/2,n/3
+ if x[n]!=n || x[a]!=a{return -2}
+ return n
+}
+func main(){
+ for n:=range 100{
+  s:=make([]int,n)
+  for i:=range s{s[i]=i}
+  k:=pick(s)
+  if n==0 && k!=-1 || n!=0 && k!=n/2{return}
+ }
+ println("ok")
+}`)
+	checkProfiles(t, dir, "ok\n")
+}
