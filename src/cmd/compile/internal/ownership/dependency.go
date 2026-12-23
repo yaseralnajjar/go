@@ -15,7 +15,7 @@ import (
 // selectFunctions retains the transitive local references of every requested
 // export and every implicit entry point. Only concrete declarations can
 // be omitted. A method may be called through an interface, so retain
-// every matching receiver when the importer selects a method name.
+// every callable receiver when the importer selects a method name.
 func selectFunctions(pkg *ir.Package, roots map[string]bool) bool {
 	if roots == nil || types.LocalPkg.Name == "main" {
 		return false
@@ -76,11 +76,21 @@ func selectFunctions(pkg *ir.Package, roots map[string]bool) bool {
 			_, key = types.SplitMethSuffix(key)
 			methods[key] = append(methods[key], fn)
 		}
+		requested := roots[key]
+		if requested && fn.Type().Recv() != nil && !fn.Type().HasShape() {
+			// A driver selector has no receiver type. It can request
+			// unrelated methods, such as every Error in a package.
+			// Keep all possible contracts, including error signatures
+			// whose representation is inferred later. Local references
+			// still retain the exact target below. An importer cannot
+			// call a signature without a checked method entry.
+			requested = errorCallSignature(fn.Type()) || methodContract(fn)
+		}
 		// The unified writer retains signatures used by type checking.
 		// A later live reference must still have an implementation.
 		omitted := (fn.Type().Recv() != nil || base.Flag.Cfg.OwnershipSignatures[key]) && fn.Body == nil && !fn.Dupok() && !fn.Wrapper() && fn.Sym().Pkg == types.LocalPkg
 		if !omitted && !concreteDeclaration(fn) || fn.IsPackageInit() || fn.Sym().Linkname != "" ||
-			fn.Pragma&^ir.Noinline != 0 || key == "" || roots[key] || static[fn] {
+			fn.Pragma&^ir.Noinline != 0 || key == "" || requested || static[fn] {
 			add(fn)
 		}
 	}

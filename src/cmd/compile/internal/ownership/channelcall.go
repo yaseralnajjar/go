@@ -107,12 +107,7 @@ func expandChannelCalls(pkg *ir.Package, read func(*ir.Package, *ir.Func) *ir.Fu
 					reject(call, "channel helper requires local control flow and immutable channel parameters")
 					return nil
 				}
-				for _, x := range fn.Dcl {
-					if x.Class == ir.PAUTO {
-						x.Curfn = caller
-						caller.Dcl = append(caller.Dcl, x)
-					}
-				}
+				adoptFrameLocals(caller, fn)
 				body := bindFrameArguments(caller, fn, call, fn.Body)
 				return ir.Nodes{typecheck.Stmt(ir.NewBlockStmt(call.Pos(), body))}
 			})

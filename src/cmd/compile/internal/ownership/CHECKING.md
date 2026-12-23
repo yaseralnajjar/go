@@ -3007,6 +3007,21 @@ this proof. The compiler retains the ordinary divide check in that case.
 
 ## Local error messages
 
+A private [error adapter](errortail.go) in the last result position
+can share its caller's error bindings. For example, a parser may return
+`n, annotate(input, err)`. The earlier result must be a literal or an
+unaliased local scalar. Reading it on each exit then gives the same
+value as reading it before the call. The unified reader supplies a fresh
+body and fresh locals. The adapter's error parameters must remain
+immutable. Scalar and string arguments get independent bindings. A
+defer, capture or recovery boundary prevents this transformation.
+
+Only leaf adapters qualify. Ordinary error analysis checks each rewritten
+exit, including cause identity, the caller's use of the error, and
+cleanup of copied input and temporary messages. A projected error does
+not retain diagnostic text. Accessing the message requires a full error
+representation and is rejected if only the cause was preserved.
+
 For a [scalar error](errorcode.go), the defining package can prove that
 `Error` returns a literal or selects one by switching on its receiver.
 The caller compares the concrete package, type and exact value. This

@@ -3209,3 +3209,48 @@ func main(){
 		return nil
 	})
 }
+
+// Compare the high-water mark for one batch and many. A parser may
+// eventually elide a dead message entirely. Any storage it does acquire
+// must be released exactly once, including for bad bases and bit sizes.
+func TestParserLifetime(t *testing.T) {
+	var first [2]ledgerStats
+	for _, batches := range []int{1, 512} {
+		dir := setup(t)
+		write(t, dir, "main.go", fmt.Sprintf(`package main
+import ("errors";"strconv")
+func parse(s string,base,bits int)int{
+	n,e:=strconv.ParseInt(s,base,bits)
+	if e==nil{return int(n)}
+	if errors.Is(e,strconv.ErrSyntax){return 1}
+	if errors.Is(e,strconv.ErrRange){return 2}
+	return 3
+}
+func main(){
+	sum:=0
+	for range %d {
+		sum+=parse("1234",10,32)
+		sum+=parse("12x",10,32)
+		sum+=parse("99999999",10,8)
+		sum+=parse("100",37,32)
+		sum+=parse("10",10,65)
+	}
+	if sum==%d {println("parsed")}
+}`, batches, 1243*batches))
+		profile := 0
+		checkLedgerProfiles(t, dir, func(input io.Reader) error {
+			stats, err := readLedger(input, "parsed\n", func(generation, uint64) {})
+			if err != nil {
+				return err
+			}
+			t.Logf("batches=%d profile=%d: %+v", batches, profile, stats)
+			if batches == 1 {
+				first[profile] = stats
+			} else if one := first[profile]; stats.peakBytes > one.peakBytes || stats.peakObjects > one.peakObjects {
+				return fmt.Errorf("peak grew from %+v to %+v", one, stats)
+			}
+			profile++
+			return nil
+		})
+	}
+}

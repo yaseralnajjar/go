@@ -75,6 +75,10 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 	if base.Errors() != 0 {
 		return
 	}
+	expandErrorTails(pkg, readTemplate)
+	if base.Errors() != 0 {
+		return
+	}
 	expandChannelCalls(pkg, readTemplate)
 	if base.Errors() != 0 {
 		return

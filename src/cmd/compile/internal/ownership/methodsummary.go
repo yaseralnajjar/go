@@ -63,6 +63,13 @@ func recordTemplateMethod(fn *ir.Func) bool {
 	return recordAccessMethod(fn) || fn.Type().Recv() != nil && linkSignature(fn)
 }
 
+// methodContract reports whether the checked method directory has a
+// calling convention for fn. Unwrap projections are recorded separately
+// because they can describe an error without a callable method.
+func methodContract(fn *ir.Func) bool {
+	return supportedMethod(fn) || methodTemplateSignature(fn) || appendSignature(fn, false) || recordTemplateMethod(fn)
+}
+
 // WriteMethodSummaries binds every supported method to the checked
 // body. A zero arity is reserved for an omitted declaration. Every
 // callable method has at least one argument, the receiver. For a
@@ -76,7 +83,7 @@ func WriteMethodSummaries(w *bytes.Buffer, methods []*types.Field) {
 	for _, m := range methods {
 		fn := m.Nname.(*ir.Name).Func
 		template := methodTemplateSignature(fn) || typecheck.Target.OwnershipTemplates[fn] && (resetMethod(fn) || recordTemplateMethod(fn))
-		if !template && !supportedMethod(fn) && !appendSignature(fn, false) && !recordTemplateMethod(fn) && !unwrapSignature(m) {
+		if !template && !methodContract(fn) && !unwrapSignature(m) {
 			continue
 		}
 		fact, ok := typecheck.Target.OwnershipSummaries[fn]
@@ -205,7 +212,7 @@ func ReadMethodSummaries(r *strings.Reader, methods []*types.Field) error {
 	seen := false
 	for _, m := range methods {
 		fn := m.Nname.(*ir.Name).Func
-		if !supportedMethod(fn) && !methodTemplateSignature(fn) && !appendSignature(fn, false) && !recordTemplateMethod(fn) && !unwrapSignature(m) {
+		if !methodContract(fn) && !unwrapSignature(m) {
 			continue
 		}
 		size, ok := summaryUint(r)

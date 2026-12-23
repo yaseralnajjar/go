@@ -270,9 +270,8 @@ func launchBody(caller, fn *ir.Func, call *ir.CallExpr, use *ir.Node, tail bool)
 		if x.Class != ir.PAUTO || x.IsClosureVar() || x.Curfn != fn || !tail && !scalar(x.Type()) && !x.Type().IsChan() {
 			return nil
 		}
-		x.Curfn = caller
-		caller.Dcl = append(caller.Dcl, x)
 	}
+	adoptFrameLocals(caller, fn)
 	if result {
 		pos := call.Pos()
 		t := fn.Type().Result(0).Type
@@ -288,6 +287,17 @@ func launchBody(caller, fn *ir.Func, call *ir.CallExpr, use *ir.Node, tail bool)
 		body = append(ir.Nodes{typecheck.Stmt(decl)}, body...)
 	}
 	return bindFrameArguments(caller, fn, call, body)
+}
+
+// Move the locals only after validating the entire frame. Parameters
+// and results have their own binding rules at each call boundary.
+func adoptFrameLocals(caller, fn *ir.Func) {
+	for _, x := range fn.Dcl {
+		if x.Class == ir.PAUTO {
+			x.Curfn = caller
+			caller.Dcl = append(caller.Dcl, x)
+		}
+	}
 }
 
 // Give each value parameter a fresh local. A verified immutable channel

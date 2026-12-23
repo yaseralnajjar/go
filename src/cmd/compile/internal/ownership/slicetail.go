@@ -57,12 +57,7 @@ func joinSliceTails(pkg *ir.Package) {
 				continue
 			}
 			ir.WithFunc(caller, func() {
-				for _, x := range target.Dcl {
-					if x.Class == ir.PAUTO {
-						x.Curfn = caller
-						caller.Dcl = append(caller.Dcl, x)
-					}
-				}
+				adoptFrameLocals(caller, target)
 				body := bindFrame(caller, target, call, target.Body, bindings)
 				caller.Body = append(caller.Body[:len(caller.Body)-1], body...)
 			})
