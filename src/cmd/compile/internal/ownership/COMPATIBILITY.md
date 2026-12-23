@@ -59,6 +59,8 @@ The [bytespan command](testdata/bytespan/main.go) uses `slices.Min` and `slices.
 
 The [mail envelope command](testdata/envelope/main.go) reads a single message with `io.ReadAll` and removes a leading mbox envelope line with `slices.Delete`. The original buffer owns the storage throughout the edit and the final write. The compiler needs proof of both endpoints and their order. The [comparison tests](progress_linux_amd64_test.go) cover an absent or incomplete envelope, binary bodies and a read buffer that grows before the edit.
 
+The [checked ordering implementation](../../../../slices/ownership.go) uses insertion sort on short runs, partitions around a median pivot and falls back to heap sort at the recursion limit. The [tests](orderflow_test.go) cover `slices.Sort`, `slices.IsSorted`, `sort.Ints` and `sort.Float64s` on checked numeric inputs. Equal keys have no stability guarantee. Mutable string lists and general comparator effects still need separate proofs. Regenerate the other declarations shared with upstream `sort.go` by running `go run genownership.go` in `src/slices`. The ordinary source files are unchanged.
+
 The [slice selection examples](testdata/compat/measure.py) pass successive borrowers to slices.Reverse and use xxhash.Sum64 with a different slice length on each iteration.
 
 The generic recovery [examples](testdata/compat/measure.py) use cmp.Less in an owner factory and slices.Index before returning two scalar results. The caller handles an invalid input and a missing key. Both examples preserve local ownership across the library call.
