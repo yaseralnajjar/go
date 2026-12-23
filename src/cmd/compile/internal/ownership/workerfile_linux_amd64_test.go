@@ -1071,13 +1071,13 @@ func read(done chan []byte){
  p:=make([]byte,1)
  n,e:=syscall.Read(0,p)
  if e!=nil||n!=1{return}
+ var tv syscall.Timeval
  for range 32{
+  k,err:=syscall.Select(0,nil,nil,nil,&tv)
+  if err!=nil||k!=0{return}
   m,w:=syscall.Write(1,p)
   if m!=1||w!=nil{return}
  }
- var tv syscall.Timeval
- k,err:=syscall.Select(0,nil,nil,nil,&tv)
- if err!=nil||k!=0{return}
  time.Sleep(1)
  done<-p
 }
@@ -1153,12 +1153,12 @@ func traceFileContinuation(t *testing.T, app, timeout string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The helper can reoffer the P before each write. The immediate
-	// select has already executed when it parks. It must return the P
-	// instead of resuming on another offer.
+	// Each probe finishes on the borrowed P. With no competing
+	// work the same M can borrow again and enter the next write.
+	// Only installing the new timer should wake the scheduler.
 	_, afterRead, _ := bytes.Cut(data, []byte("read(0,"))
 	before, _, found := bytes.Cut(afterRead, []byte("futex("))
-	if !found || bytes.Count(before, []byte("write(1,")) != 32 || bytes.Count(before, []byte("select(0,")) != 1 {
+	if !found || bytes.Count(before, []byte("write(1,")) != 32 || bytes.Count(before, []byte("select(0,")) != 32 {
 		t.Fatalf("unexpected handoff in read/write sequence:\n%s", data)
 	}
 }
@@ -1234,6 +1234,14 @@ func worker(ready chan int, done chan []byte, id int) {
  ready<-1
  n,err:=syscall.Read(0,p[:1])
  if err!=nil||n<0||n>1{return}
+ if id%3!=0 {
+  var tv syscall.Timeval
+  for range 8 {
+   k,w:=syscall.Select(0,nil,nil,nil,&tv)
+   if w==syscall.EINTR{continue}
+   if w!=nil||k!=0{return}
+  }
+ }
  if id%2==0 {
   m,e:=syscall.Write(1,p[1:])
   if e!=nil||m!=1{return}

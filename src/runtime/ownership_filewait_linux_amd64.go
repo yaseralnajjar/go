@@ -138,41 +138,50 @@ func ownershipReofferFile() bool {
 //go:nowritebarrierrec
 func ownershipContinueFile(t *ownershipThread, w *ownershipWorker) bool {
 	h := &ownershipHandoff
-	if !ownershipBorrowFile(h.files.limit) {
-		return false
-	}
-	if w.file != t || t.finished || w.box.state != ownershipInFile || w.box.payload != nil || w.m != nil || atomic.Load(ownershipStatus(&w.g)) != _Grunnable {
-		ownershipFatal()
-	}
-	// A queued timer's deadline is immutable until it is removed.
-	// Reusing the offer must preserve the scheduler's first deadline.
-	launched, first := h.requested, h.timers.root
-	w.box.state = ownershipIdle
-	if !ownershipBatchActive {
-		ownershipPollBudget = 0
-	}
-	ownershipDispatch(&w.g)
-	if w.m != nil {
-		ownershipFatal()
-	}
-	// A completed readiness probe must return to the runnable queue.
-	// It has no pending syscall for this M to execute on a new offer.
-	if atomic.Load(ownershipStatus(&w.g)) == _Gsyscall && w.waitreason == waitReasonZero &&
-		w.stack.hi-w.stack.lo <= ownershipTrimThreshold &&
-		launched == h.requested && h.timers.root == first && ownershipP.runqhead == ownershipP.runqtail {
+	for ownershipBorrowFile(h.files.limit) {
+		if w.file != t || t.finished || w.box.state != ownershipInFile || w.box.payload != nil || w.m != nil || atomic.Load(ownershipStatus(&w.g)) != _Grunnable {
+			ownershipFatal()
+		}
+		// A queued timer's deadline is immutable until it is removed.
+		// Reusing the offer must preserve the scheduler's first deadline.
+		launched, first := h.requested, h.timers.root
+		w.box.state = ownershipIdle
+		if !ownershipBatchActive {
+			ownershipPollBudget = 0
+		}
+		ownershipDispatch(&w.g)
+		if w.m != nil {
+			ownershipFatal()
+		}
+		if atomic.Load(ownershipStatus(&w.g)) != _Gsyscall || w.stack.hi-w.stack.lo > ownershipTrimThreshold ||
+			launched != h.requested || h.timers.root != first || ownershipP.runqhead != ownershipP.runqtail {
+			t.finished = true
+			break
+		}
 		if w.box.state != ownershipIdle || w.box.payload != nil {
 			ownershipFatal()
 		}
 		w.box.state = ownershipInFile
 		atomic.Store(ownershipStatus(&w.g), _Grunnable)
-		if ownershipReofferFile() {
-			return true
+		if !ownershipReofferFile() {
+			// Keep the loan until publication and give the scheduler
+			// the original park, including any completed probe.
+			atomic.Store(ownershipStatus(&w.g), _Gsyscall)
+			w.box.state = ownershipIdle
+			t.finished = true
+			break
 		}
-		// Preserve the original syscall park for the scheduler.
-		atomic.Store(ownershipStatus(&w.g), _Gsyscall)
-		w.box.state = ownershipIdle
+		if w.waitreason == waitReasonZero {
+			return true // enter the pending syscall without a P
+		}
+		// The probe has already run. The helper still owns the G,
+		// but must acquire a fresh P before returning to the caller.
+		// A recall or a competing completion closes admission.
+		if w.waitreason != waitReasonIOWait {
+			ownershipFatal()
+		}
+		w.waitreason = waitReasonZero
 	}
-	t.finished = true
 	return false
 }
 

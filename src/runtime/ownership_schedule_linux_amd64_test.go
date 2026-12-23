@@ -385,17 +385,21 @@ func TestOwnershipFilePublish(t *testing.T) {
 
 // A wait may expire before or after a worker reoffers the P. The
 // scheduler must either own the P or be guaranteed the next park.
-// A peer completing during the race must stay on the list.
+// A peer completing during the race must stay on the list. A completed
+// poll can attempt to borrow again between the reoffer and recall.
 func TestOwnershipFileRecall(t *testing.T) {
 	defer runtime.OwnershipFileReset(0)
 	for trial := range 1024 {
 		runtime.OwnershipFileReset(runtime.OwnershipFileBorrowed)
 		var group sync.WaitGroup
 		start := make(chan struct{})
-		var offered bool
+		var held bool
 		group.Go(func() {
 			<-start
-			offered = runtime.OwnershipFileReoffer()
+			held = !runtime.OwnershipFileReoffer()
+			if !held && trial&2 != 0 {
+				held = runtime.OwnershipFileBorrow(1)
+			}
 		})
 		group.Go(func() {
 			<-start
@@ -415,7 +419,7 @@ func TestOwnershipFileRecall(t *testing.T) {
 		if head != peer {
 			t.Fatalf("trial %d: lost peer, got head %d, want %d", trial, head, peer)
 		}
-		if offered {
+		if !held {
 			if state != 0 {
 				t.Fatalf("trial %d: unclaimed offer after recall, state %d", trial, state)
 			}
