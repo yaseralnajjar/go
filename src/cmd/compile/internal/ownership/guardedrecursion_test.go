@@ -150,3 +150,86 @@ func main(){println(walk([]byte{1,2,3}))}`)
 		})
 	}
 }
+
+// The outer step splits the remaining graph into two independent cycles.
+// The advancing parameter occupies a different position on either side.
+func TestRecursiveMeasures(t *testing.T) {
+	for _, tc := range []struct{ name, code, check string }{
+		{"separate cycles", `func left(n, i int) int {
+			if i > 0 { return 1 + left(n, i-1) }
+			if n > 0 { return 1 + right(2, n-1) }
+			return 0
+		}
+		func right(j, n int) int {
+			if j > 0 { return 1 + right(j-1, n) }
+			if n > 0 { return 1 + left(n-1, 3) }
+			return 0
+		}`, "left(200, 3) == 703 && right(1, 1) == 5"},
+		{"three measures", `func walk(k, j, i uint) int {
+			if k > 0 { return 1 + walk(k-1, j, i) }
+			if j > 0 { return 1 + walk(1, j-1, i) }
+			if i > 0 { return 1 + walk(1, 2, i-1) }
+			return 0
+		}`, "walk(1, 2, 6) == 41"},
+		{"signed reset", `func step(n, i int) int {
+			if i != 0 { return 1 + step(n, i-1) }
+			if n > 0 { return 1 + step(n-1, 3) }
+			return 0
+		}`, "step(60, 3) == 243"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", "package main\n"+tc.code+"\nfunc main(){if "+tc.check+`{println("pass")}}`)
+			checkProfiles(t, dir, "pass\n")
+		})
+	}
+}
+
+func TestRecursiveMeasuresReject(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"negative reset", "if i!=0{return walk(n,i-1)};if n>0{return walk(n-1,-2)}"},
+		{"level call", "if i>0{return walk(n,i-1)};if n>0{return walk(n-1,2)};if n==0{return walk(n,i)}"},
+		{"mutual reset", "if i>0{return walk(1,i-1)};if n>0{return walk(n-1,1)}"},
+		{"increasing outer", "if i>0{return walk(n+1,i-1)};if n>0{return walk(n-1,2)}"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", "package main\nfunc walk(n,i int)int{"+tc.body+";return 0}\nfunc main(){println(walk(2,3))}")
+			rejectProfilesWith(t, dir, "unbounded call chain")
+		})
+	}
+}
+
+// The same shape is emitted in two packages. Its stack contract must
+// hold for all callers, including a worker borrowing a local array.
+func TestRecursiveShape(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", `package leaf
+func Count[T any](p []T, i int) int {
+	if i > 0 { return 1 + Count(p, i-1) }
+	if len(p) == 0 { return 0 }
+	return 1 + Count(p[1:], 3)
+}
+func Bytes(p []byte) int { return Count(p, 3) }`)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func main(){
+	c:=make(chan int)
+	go func(){var data [3000]byte; c<-leaf.Count(data[:],3)}()
+	var a [64]byte
+	var b [128]int
+	println(leaf.Bytes(a[:]),leaf.Count(b[:],0),<-c)
+}`)
+	checkProfiles(t, dir, "259 512 12003\n")
+}
+
+func TestRecursiveShapeReject(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func count[T any](p []T, i int) int {
+	if i != 0 { return 1 + count(p, i-1) }
+	return len(p)
+}
+func main(){var a [1]byte;println(count(a[:],-1))}`)
+	rejectProfilesWith(t, dir, "unbounded call chain")
+}

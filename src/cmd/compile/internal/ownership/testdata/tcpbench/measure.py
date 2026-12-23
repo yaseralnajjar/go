@@ -4,6 +4,7 @@
 
 """Exercise concurrent Linux TCP servers built by GOROOT and STOCK."""
 
+import argparse
 import concurrent.futures
 import hashlib
 import json
@@ -24,9 +25,10 @@ PROFILES = {
     "debug": ["-ownership", "-gcflags=all=-N -l"],
 }
 SIZES = (0, 1, 257, 4096, 4097, 4098, 16384, 65537)
+RUNS = bytes([1, 2, 3, 4] * 64)
 
 
-def request(port, i):
+def request(port, i, decode):
     # Straddle both sides of the server buffer size. Give each client
     # a distinct byte pattern so crossed streams don't go unnoticed.
     size = SIZES[i % len(SIZES)]
@@ -43,7 +45,8 @@ def request(port, i):
                 raise RuntimeError(f"excess data for request {i}")
         if reply != data:
             raise RuntimeError(f"incorrect response for request {i}")
-    return size, (time.monotonic_ns() - start) / 1e6
+    latency = (time.monotonic_ns() - start) / 1e6
+    return size, latency, sum(data.translate(RUNS)) if decode else size
 
 
 def snapshot(pid, count):
@@ -53,7 +56,7 @@ def snapshot(pid, count):
     return dict(after=count, rss_kib=rss, fds=len(list((root / "fd").iterdir())))
 
 
-def sample(binary):
+def sample(binary, decode=False):
     env = dict(os.environ, GOMAXPROCS="4")
     with subprocess.Popen([binary], stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env) as proc:
         try:
@@ -65,19 +68,21 @@ def sample(binary):
             with concurrent.futures.ThreadPoolExecutor(8) as pool:
                 start = time.monotonic()
                 for i in range(0, 1024, 128):
-                    records.extend(pool.map(lambda j: request(port, j), range(i, i + 128)))
+                    records.extend(pool.map(lambda j: request(port, j, decode), range(i, i + 128)))
                     if len(records) < 1024:
                         snapshots.append(snapshot(proc.pid, len(records)))
                 wall = time.monotonic() - start
             size = sum(x[0] for x in records)
+            decoded = sum(x[2] for x in records)
             if not select.select([proc.stderr], [], [], 10)[0]:
                 raise RuntimeError("server shutdown timeout")
             _, status, usage = os.wait4(proc.pid, 0)
             proc.returncode = os.waitstatus_to_exitcode(status)
-            if proc.returncode or proc.stderr.read() != f"{size}\n".encode() or proc.stdout.read():
+            if proc.returncode or proc.stderr.read() != f"{decoded}\n".encode() or proc.stdout.read():
                 raise RuntimeError(f"{binary} failed or reported an incorrect total")
-            times = sorted(t for _, t in records)
-            return dict(bytes=size, connections=len(records), snapshots=snapshots,
+            times = sorted(t for _, t, _ in records)
+            return dict(bytes=size, decoded=decoded, connections=len(records), snapshots=snapshots,
+                        minor_faults=usage.ru_minflt, system_ms=round(usage.ru_stime * 1000, 2),
                         cpu_ms=round(1000 * (usage.ru_utime + usage.ru_stime), 2),
                         calls_s=round(len(records) / wall), p50_ms=round(statistics.median(times), 3),
                         p95_ms=round(times[972], 3))
@@ -86,7 +91,7 @@ def sample(binary):
                 proc.kill()
 
 
-def build(directory, profile, flags):
+def build(directory, profile, flags, decode=False):
     target = directory / profile
     root = Path(os.environ["STOCK" if profile == "stock" else "GOROOT"]).resolve()
     go = root / "bin" / "go"
@@ -96,6 +101,8 @@ def build(directory, profile, flags):
         env["GOCACHE"] = str(directory / "stock-cache")
     cmd = [go, "build", "-buildvcs=false", "-trimpath", "-ldflags=-buildid=",
            *flags, "-o", target, "."]
+    if decode:
+        cmd.insert(-1, "-tags=tcpdecode")
     subprocess.run(cmd, cwd=Path(__file__).resolve().parent, env=env, check=True)
     if flags:
         output = subprocess.check_output([go, "tool", "nm", target], env=env, text=True)
@@ -108,9 +115,12 @@ def build(directory, profile, flags):
 
 
 def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--decode", action="store_true", help="count packed runs on recursive worker stacks")
+    decode = parser.parse_args().decode
     with tempfile.TemporaryDirectory() as tmp:
         directory = Path(tmp)
-        binaries = {name: build(directory, name, flags) for name, flags in PROFILES.items()}
+        binaries = {name: build(directory, name, flags, decode) for name, flags in PROFILES.items()}
         if binaries["stock"]["sha256"] != binaries["ordinary"]["sha256"]:
             raise RuntimeError("ordinary binary differs from stock Go")
         rng = random.Random(582)
@@ -118,7 +128,7 @@ def main():
         for trial in range(9):
             rng.shuffle(order)
             for profile in order:
-                record = dict(**binaries[profile], trial=trial, **sample(directory / profile))
+                record = dict(**binaries[profile], trial=trial, **sample(directory / profile, decode))
                 print(json.dumps(record), flush=True)
 
 

@@ -177,3 +177,80 @@ func TestStackBurst(t *testing.T) {
 		}
 	}
 }
+
+// A parked descriptor call lends no pointers into discarded frames.
+// Reopen the stack twice and require every frame to observe the value
+// it borrowed, whether Linux retained or reclaimed the pages.
+func TestStackFileRelease(t *testing.T) {
+	requireWorkerTrace(t)
+	for _, tc := range []struct {
+		depth int
+		lazy  bool
+	}{{512, true}, {3200, false}} {
+		t.Run(fmt.Sprint(tc.depth), func(t *testing.T) {
+			dir := setup(t)
+			src := strings.Replace(recursiveStack, "package main", "package main\nimport \"syscall\"", 1)
+			write(t, dir, "main.go", src+fmt.Sprintf(`
+func work(c chan int){
+ x:=0
+ for range 2 {
+  if walk(%[1]d,&x)!=%[1]d*(%[1]d+1){c<-0;return}
+  var b [1]byte
+  n,e:=syscall.Read(0,b[:])
+  if n!=0||e!=nil{c<-0;return}
+ }
+ c<-1
+}
+func main(){c:=make(chan int);go work(c);if <-c==1{println("ok")}}`, tc.depth))
+			for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+				if out, err := build(t, dir, flags...); err != nil {
+					t.Fatalf("%v: %v %s", flags, err, out)
+				}
+				for _, inject := range []bool{false, true} {
+					if inject && !tc.lazy {
+						continue
+					}
+					trace := filepath.Join(dir, "trace")
+					args := []string{"-qq", "-o", trace, "-e", "trace=mprotect,madvise"}
+					if inject {
+						args = append(args, "-e", "inject=madvise:error=EINVAL:when=1")
+					}
+					out, err := testenv.Command(t, "strace", append(args, filepath.Join(dir, "app"))...).CombinedOutput()
+					if err != nil || string(out) != "ok\n" {
+						t.Fatalf("%v: %v %s", flags, err, out)
+					}
+					data, err := os.ReadFile(trace)
+					if err != nil {
+						t.Fatal(err)
+					}
+					log := string(data)
+					var protected string
+					var lazy, dropped int
+					for line := range strings.SplitSeq(log, "\n") {
+						if strings.HasPrefix(line, "mprotect(") && strings.Contains(line, "PROT_NONE") && strings.HasSuffix(line, "= 0") {
+							protected, _, _ = strings.Cut(strings.TrimPrefix(line, "mprotect("), ", PROT_NONE")
+						}
+						if !strings.HasPrefix(line, "madvise(") {
+							continue
+						}
+						if protected == "" || !strings.HasPrefix(line, "madvise("+protected+", ") {
+							t.Fatalf("unguarded release:\n%s", log)
+						}
+						if strings.Contains(line, "MADV_FREE") {
+							lazy++
+							if strings.HasSuffix(line, "= 0") {
+								protected = ""
+							}
+						} else if strings.Contains(line, "MADV_DONTNEED") && strings.HasSuffix(line, "= 0") {
+							dropped++
+							protected = ""
+						}
+					}
+					if protected != "" || tc.lazy && (lazy != 2 || inject && dropped == 0) || !tc.lazy && (lazy != 0 || dropped != 2) {
+						t.Fatalf("unexpected page releases for %v:\n%s", flags, log)
+					}
+				}
+			}
+		})
+	}
+}

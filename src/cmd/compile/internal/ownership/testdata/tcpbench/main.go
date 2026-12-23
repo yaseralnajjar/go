@@ -55,6 +55,7 @@ func echo(fd, port int) int {
 			break
 		}
 		payload := p[:n]
+		total += payloadSize(payload)
 		for len(payload) != 0 {
 			sent, w := syscall.Write(fd, payload)
 			if w == syscall.EINTR {
@@ -65,7 +66,6 @@ func echo(fd, port int) int {
 			}
 			payload = payload[sent:]
 		}
-		total += n
 	}
 	return total
 }

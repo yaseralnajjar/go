@@ -301,28 +301,57 @@ func TestRecursionStepCycle(t *testing.T) {
 // Enumerate every directed graph on three functions, including self
 // calls. The reference finds cycles by transitive closure.
 func TestLevelCalls(t *testing.T) {
-	var nodes [3]ir.Func
-	for mask := range 1 << 9 {
-		level := make(map[*ir.Func][]*ir.Func)
-		var reach [3][3]bool
+	for mask := range uint64(1 << 9) {
+		checkLevelCalls(t, 3, mask)
+	}
+}
+
+func FuzzLevelCalls(f *testing.F) {
+	for _, mask := range []uint64{0, ^uint64(0), 0x0102040810204080, 0x0100804020100804, 0x0001010101010101} {
+		f.Add(mask)
+	}
+	f.Fuzz(func(t *testing.T, mask uint64) {
+		checkLevelCalls(t, 8, mask)
+	})
+}
+
+func checkLevelCalls(t *testing.T, n int, mask uint64) {
+	nodes := make([]*ir.Func, n)
+	for i := range nodes {
+		nodes[i] = new(ir.Func)
+	}
+	level := make(recursiveCalls)
+	var reach [8][8]bool
+	for i := range nodes {
+		for j := range nodes {
+			if mask&(1<<(n*i+j)) != 0 {
+				reach[i][j] = true
+				level[nodes[j]] = append(level[nodes[j]], recursionSite{caller: nodes[i]})
+			}
+		}
+	}
+	for k := range nodes {
 		for i := range nodes {
 			for j := range nodes {
-				if mask&(1<<(3*i+j)) != 0 {
-					reach[i][j] = true
-					level[&nodes[i]] = append(level[&nodes[i]], &nodes[j])
-				}
+				reach[i][j] = reach[i][j] || reach[i][k] && reach[k][j]
 			}
 		}
-		for k := range nodes {
-			for i := range nodes {
-				for j := range nodes {
-					reach[i][j] = reach[i][j] || reach[i][k] && reach[k][j]
-				}
+	}
+	part := make(map[*ir.Func]int)
+	for k, group := range level.cycles(nodes) {
+		for _, x := range group {
+			if part[x] != 0 {
+				t.Fatalf("level edges %b: repeated function", mask)
 			}
+			part[x] = k + 1
 		}
-		want := !reach[0][0] && !reach[1][1] && !reach[2][2]
-		if acyclicCalls(level) != want {
-			t.Fatalf("level edges %09b: want acyclic=%t", mask, want)
+	}
+	for i, x := range nodes {
+		for j, y := range nodes {
+			same := part[x] != 0 && part[x] == part[y]
+			if same != (reach[i][j] && reach[j][i]) {
+				t.Fatalf("level edges %b: wrong component for %d and %d", mask, i, j)
+			}
 		}
 	}
 }

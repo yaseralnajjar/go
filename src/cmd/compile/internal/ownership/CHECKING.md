@@ -466,6 +466,8 @@ Go evaluates the right side before assigning to any destination. The compiler ch
 
 The [general assignment checks](replace.go) still handle updates to existing names. The split excludes calls, hidden initializers and operations that can panic. A [receive](receiveexpr.go) can already have been replaced by a compiler-created local at this point. Any such operand keeps the entire list on the [simultaneous transfer path](refill_linux_amd64_test.go), including sibling copies of ordinary names. The usual [borrow checks](reborrow.go) still reject conflicting access. This division follows [rustc's separation of loans and initialization facts](https://github.com/rust-lang/rust/blob/26ea3e3a208cb505e3e070165ac6ce744dbd37b5/compiler/rustc_borrowck/src/dataflow.rs#L18-L26). The Go compiler can use its existing control-flow analysis for each binding.
 
+For lists containing both direct scalar calls and receives, [evaluation planning](receiveexpr.go) gives each effect its own statement before committing any destination. In `print(f(x), <-c, g(<-d))`, the call to f finishes before the first receive, then the second receive supplies the argument to g. A call can borrow its inputs for the duration of that statement. A [failure test](receiveexpr_test.go) places a blocking receive and a mutation after a panic and checks the earlier write from the deferred handler. A list with no planned receive keeps its original lowering.
+
 ### Sharing a pointer for reads
 
 ```go

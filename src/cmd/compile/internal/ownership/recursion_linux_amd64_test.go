@@ -300,15 +300,49 @@ func main(){
 	defer func(){if recover()!=nil&&x==42{println("pass")}}()
 	x=walk(`+tc.start+`,&root)
 }`)
-			compareOutputs(t, dir, "pass\n")
-			for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-l"}, {"-ownership", "-gcflags=all=-N -l"}} {
-				if out, err := build(t, dir, flags...); err != nil {
-					t.Fatalf("build %v: %v %s", flags, err, out)
-				}
-				const page = 16384
-				checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), "1 2 3 4 5 -5 -4 -3 -2 write -1", ownershipabi.MaxStackGrowth+ownershipabi.MinStackGrowth, page, page, page, page)
-			}
+			checkFourReleases(t, dir)
 		})
+	}
+}
+
+// The second counter increases at the outer step. Each step owns one
+// page and lends a stack frame to its child. Neither obligation ends
+// when the inner counter resets.
+func TestRecursiveMeasureRelease(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", relayLibrary)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func check(p *leaf.Page,n int){if p[0]!=n{println("bad")}}
+func walk(row, col int, from *[1024]int)int{
+	if row<=0 && col<=0{panic(from[0])}
+	var frame [1024]int
+	n:=2*row+col
+	frame[0]=n
+	p:=leaf.New(n)
+	defer check(p,n)
+	if col>0{return walk(row,col-1,&frame)+p[0]+from[0]}
+	if row>0{return walk(row-1,1,&frame)+p[0]+from[0]}
+	return -1
+}
+func main(){
+	var root [1024]int
+	x:=42
+	defer func(){if recover()!=nil&&x==42{println("pass")}}()
+	x=walk(2,0,&root)
+}`)
+	checkFourReleases(t, dir)
+}
+
+func checkFourReleases(t *testing.T, dir string) {
+	t.Helper()
+	compareOutputs(t, dir, "pass\n")
+	for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-l"}, {"-ownership", "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("build %v: %v %s", flags, err, out)
+		}
+		const page = 16384
+		checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), "1 2 3 4 5 -5 -4 -3 -2 write -1", ownershipabi.MaxStackGrowth+ownershipabi.MinStackGrowth, page, page, page, page)
 	}
 }
 

@@ -26,7 +26,7 @@ func lowerReceiveValues(fn *ir.Func) {
 			return nil
 		}
 		var plan receivePlan
-		if !plan.collect(stmt) || len(plan.slots) == 0 {
+		if !plan.collect(stmt) || !plan.hasReceive {
 			return nil
 		}
 		var body ir.Nodes
@@ -74,8 +74,9 @@ func stageSelectedOwner(fn *ir.Func, cc *ir.CommClause) {
 // Slots are collected in Go evaluation order, including repeated reads
 // of the same channel.
 type receivePlan struct {
-	sending ir.Node
-	slots   []*ir.Node
+	sending    ir.Node
+	slots      []*ir.Node
+	hasReceive bool
 }
 
 func (p *receivePlan) collect(stmt ir.Node) bool {
@@ -98,6 +99,7 @@ func (p *receivePlan) collect(stmt ir.Node) bool {
 				!types.Identical(x.Type(), n.Y.Type()) || len(n.Y.Init()) != 0 {
 				return false
 			}
+			p.hasReceive = true
 			p.slots = append(p.slots, &n.Y)
 			return true
 		}
@@ -147,7 +149,6 @@ func (p *receivePlan) collect(stmt ir.Node) bool {
 // without writing any destination. The ordinary binding and replacement
 // checks still have to prove result ownership and every move.
 func (p *receivePlan) replacement(rhs ir.Nodes) bool {
-	hasReceive := false
 	for i, v := range rhs {
 		if len(v.Init()) != 0 {
 			return false
@@ -177,16 +178,11 @@ func (p *receivePlan) replacement(rhs ir.Nodes) bool {
 				!pointer(n.Type()) && !scalar(n.Type()) {
 				return false
 			}
-			hasReceive = true
+			p.hasReceive = true
 			p.slots = append(p.slots, &rhs[i])
 		default:
 			return false
 		}
-	}
-	// Leave ordinary assignments on the original replacement path,
-	// even in a function that contains unrelated receives.
-	if !hasReceive {
-		p.slots = nil
 	}
 	return true
 }
@@ -215,8 +211,22 @@ func (p *receivePlan) call(call *ir.CallExpr) bool {
 	return p.list(call.Args)
 }
 
+// Stage scalar calls at their own position in the list. A call can
+// borrow storage and must return before a later receive can park.
+// Inputs inside the call stay together unless they too contain a
+// receive. Leave lists without receives on the ordinary lowering path.
 func (p *receivePlan) list(values ir.Nodes) bool {
-	for i := range values {
+	for i, v := range values {
+		if call, ok := v.(*ir.CallExpr); ok && directTarget(call) != nil {
+			if call.GoDefer || call.IsDDD || len(call.Init()) != 0 || call.Type() == nil || !scalar(call.Type()) {
+				return false
+			}
+			if ir.Any(call, func(n ir.Node) bool { return n.Op() == ir.ORECV }) && !p.call(call) {
+				return false
+			}
+			p.slots = append(p.slots, &values[i])
+			continue
+		}
 		if !p.operand(&values[i]) {
 			return false
 		}
@@ -248,6 +258,7 @@ func (p *receivePlan) operand(slot *ir.Node) bool {
 			if !scalar(n.Type()) && !fixedSlice(n.Type()) || n.X.Op() != ir.ONAME || n.X == p.sending {
 				return false
 			}
+			p.hasReceive = true
 			p.slots = append(p.slots, slot)
 			return true
 		case ir.OLEN, ir.OCAP:

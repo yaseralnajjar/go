@@ -46,15 +46,15 @@ func recursiveEntries(funcs []*ir.Func) recursionPlan {
 // Collect all internal calls before trying any measure. Every call must
 // have a unique evaluation point, including calls in tests and initializers.
 type recursiveBody struct {
-	graph    *reachingValues
-	params   []recursionMeasure
-	incoming []recursionSite
+	graph  *reachingValues
+	params []recursionMeasure
 }
 
 func (idx *recursionIndex) descends(group []*ir.Func) bool {
 	bodies := make(map[*ir.Func]*recursiveBody, len(group))
+	calls := make(recursiveCalls)
 	for _, fn := range group {
-		if !concreteBody(fn) {
+		if !concreteBody(fn) && !recoveryShape(fn) {
 			return false
 		}
 		bodies[fn] = new(recursiveBody)
@@ -63,8 +63,8 @@ func (idx *recursionIndex) descends(group []*ir.Func) bool {
 		body := bodies[fn]
 		events := make(map[ir.Node]*flowPoint)
 		if ir.Any(fn, func(n ir.Node) bool {
-			dst := bodies[directTarget(n)]
-			if dst == nil {
+			dst := directTarget(n)
+			if bodies[dst] == nil {
 				return false
 			}
 			call := n.(*ir.CallExpr)
@@ -72,7 +72,7 @@ func (idx *recursionIndex) descends(group []*ir.Func) bool {
 				return true
 			}
 			events[call] = nil
-			dst.incoming = append(dst.incoming, recursionSite{fn, call})
+			calls[dst] = append(calls[dst], recursionSite{fn, call})
 			return false
 		}) || len(events) == 0 {
 			return false
@@ -96,10 +96,28 @@ func (idx *recursionIndex) descends(group []*ir.Func) bool {
 			return false
 		}
 	}
+	return idx.rank(bodies, group, calls)
+}
+
+// A measure that never increases rules out an infinite chain containing
+// infinitely many strict steps. The tail of any remaining chain must lie
+// in a cycle of level calls. Each such component may use a different next
+// measure. Earlier strict steps can reset any of those later measures.
+//
+// No backtracking is needed. Each successful round removes at least one
+// call and preserves every proof available for the remaining cycles.
+func (idx *recursionIndex) rank(bodies map[*ir.Func]*recursiveBody, group []*ir.Func, calls recursiveCalls) bool {
 	for _, first := range bodies[group[0]].params {
-		if idx.checkCycle(bodies, group[0], first) {
-			return true
+		level := idx.checkCycle(bodies, group, calls, first)
+		if level == nil {
+			continue
 		}
+		for _, part := range level.cycles(group) {
+			if !idx.rank(bodies, part, level.internal(part)) {
+				return false
+			}
+		}
+		return true
 	}
 	return false
 }
@@ -108,26 +126,28 @@ func (idx *recursionIndex) descends(group []*ir.Func) bool {
 // determines the caller's parameter. All paths back to the same function
 // must agree. This permits different parameter positions and unrelated
 // guards without searching the product of all the parameter lists.
-func (idx *recursionIndex) checkCycle(bodies map[*ir.Func]*recursiveBody, first *ir.Func, start recursionMeasure) bool {
+func (idx *recursionIndex) checkCycle(bodies map[*ir.Func]*recursiveBody, group []*ir.Func, calls recursiveCalls, start recursionMeasure) recursiveCalls {
+	first := group[0]
 	chosen := map[*ir.Func]recursionMeasure{first: start}
 	work := []*ir.Func{first}
-	level := make(map[*ir.Func][]*ir.Func)
+	level := make(recursiveCalls)
+	strict := false
 	relays := make(map[*ir.Func][]*ir.Func)
 	var required []*ir.Func
 	for len(work) != 0 {
 		dst := work[len(work)-1]
 		work = work[:len(work)-1]
-		for _, site := range bodies[dst].incoming {
+		for _, site := range calls[dst] {
 			fn, call := site.caller, site.call
 			body := bodies[fn]
 			i := chosen[dst].index
 			if len(call.Args) <= i {
-				return false
+				return nil
 			}
 			r := body.graph
 			at := r.flow.events[call]
 			if at == nil {
-				return false
+				return nil
 			}
 			m, assigned := chosen[fn]
 			candidates := body.params
@@ -140,9 +160,11 @@ func (idx *recursionIndex) checkCycle(bodies map[*ir.Func]*recursiveBody, first 
 			}
 			switch change {
 			case unknownChange:
-				return false
+				return nil
+			case decreasing:
+				strict = true
 			case nonincreasing:
-				level[fn] = append(level[fn], dst)
+				level[dst] = append(level[dst], site)
 				if m.param.Type().IsInteger() && m.param.Type().IsSigned() && !r.flow.checkGuard(r.entry, at, m.param, false, func(test *ir.BinaryExpr, yes bool) bool {
 					return nonnegativeCount(test, yes, m.param)
 				}) {
@@ -155,8 +177,8 @@ func (idx *recursionIndex) checkCycle(bodies map[*ir.Func]*recursiveBody, first 
 			}
 		}
 	}
-	if len(chosen) != len(bodies) || !acyclicCalls(level) {
-		return false
+	if len(chosen) != len(group) || !strict {
+		return nil
 	}
 	// A strictly decreasing edge always supplies a nonnegative value.
 	// An unchanged argument can instead carry a negative value through
@@ -170,12 +192,17 @@ func (idx *recursionIndex) checkCycle(bodies map[*ir.Func]*recursiveBody, first 
 			continue
 		}
 		seen[fn] = true
-		if !idx.nonnegative(fn, chosen[fn].index, func(site recursionSite) bool { return bodies[site.caller] != nil }) {
-			return false
+		// A reset can come from the same caller, even the same function.
+		// Only these exact sites have already been checked. A shared
+		// generic body must hold for callers in other packages too.
+		if fn.Type().HasShape() || !idx.nonnegative(fn, chosen[fn].index, func(site recursionSite) bool {
+			return slices.Contains(calls[fn], site)
+		}) {
+			return nil
 		}
 		required = append(required, relays[fn]...)
 	}
-	return true
+	return level
 }
 
 // All supported steps have a single input parameter. Try the normal
@@ -524,35 +551,6 @@ func (idx *recursionIndex) smaller(fn *ir.Func, m recursionMeasure, arg ir.Node,
 		}
 	}
 	return false
-}
-
-// All edges are nonincreasing. Removing the strictly decreasing
-// edges must leave a DAG, or an entire cycle could make no progress.
-func acyclicCalls(level map[*ir.Func][]*ir.Func) bool {
-	incoming := make(map[*ir.Func]int)
-	for _, calls := range level {
-		for _, fn := range calls {
-			incoming[fn]++
-		}
-	}
-	var ready []*ir.Func
-	for fn := range level {
-		if incoming[fn] == 0 {
-			ready = append(ready, fn)
-		}
-	}
-	for len(ready) > 0 {
-		fn := ready[len(ready)-1]
-		ready = ready[:len(ready)-1]
-		for _, target := range level[fn] {
-			incoming[target]--
-			if incoming[target] == 0 {
-				delete(incoming, target)
-				ready = append(ready, target)
-			}
-		}
-	}
-	return len(incoming) == 0
 }
 
 // The caller already reserved room for the current activation. A base

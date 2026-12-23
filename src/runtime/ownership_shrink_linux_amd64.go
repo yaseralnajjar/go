@@ -8,6 +8,7 @@ package runtime
 
 import (
 	"internal/abi/ownershipabi"
+	"internal/runtime/atomic"
 	"unsafe"
 )
 
@@ -69,7 +70,16 @@ func ownershipShrinkStack(gp *g) bool {
 	if !ownershipProtectStack(base, size-keep) {
 		return true
 	}
-	madvise(base, size-keep, _MADV_DONTNEED)
+	// A descriptor wait can return immediately and start another
+	// descent. As in sysUnusedOS, let Linux reclaim these pages under
+	// pressure. They are already inaccessible and regrowth cannot rely
+	// on their contents. Bound the lazy range relative to the stack
+	// top so that successive trims cannot accumulate a larger range.
+	const limit = 2 * ownershipabi.MinStackGrowth
+	lazy := size <= limit && atomic.Load(ownershipStatus(gp)) == _Gsyscall
+	if !lazy || madvise(base, size-keep, _MADV_FREE) != 0 {
+		madvise(base, size-keep, _MADV_DONTNEED)
+	}
 	gp.stack.lo = hi - keep
 	gp.stackguard0 = gp.stack.lo + stackGuard
 	gp.stackguard1 = gp.stack.lo + budget.step

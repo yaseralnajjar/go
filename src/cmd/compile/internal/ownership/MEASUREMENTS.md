@@ -69,6 +69,21 @@ A separate run verified all 1,024 connections at each combination of GOAMD64 v1 
 
 Separate traces recorded 22,248 futex calls before recall and 20,149 after. Both runs created four threads. Tracing changes the timing of the handoff. The [continuation test](workerfile_linux_amd64_test.go) checks thread reuse directly. Each blocked worker still needs an M. The timeout bounds the wait for a result and does not cancel an individual socket operation.
 
+### Recursive TCP decoding
+
+Run `python3 testdata/tcpbench/measure.py --decode` with the same two toolchains. The [decoder](testdata/tcpbench/codec/run.go) counts one to four repetitions of each six-bit symbol according to the two low bits. It borrows the received slice from the worker, resets a counter on each shorter suffix and returns before the worker writes the echo. The clients check the echo byte for byte and compute the expanded length using a translation table. Each process handled 1,024 connections, read 12,092,160 bytes and reported 30,188,160 symbols. The ordinary and stock binaries had identical hashes.
+
+These Linux/amd64 measurements use four logical processors and nine rounds in randomized order. Entries are medians, except the last column, which gives the largest observed RSS across seven samples per process. Sampling after each group of 128 completed connections can miss short peaks.
+
+| Build | CPU ms | System ms | Connections/s | p50 ms | p95 ms | Minor faults | Sampled RSS KiB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Stock Go 1.27.5 | 367.00 | 87.44 | 3,694 | 1.560 | 4.560 | 1,736 | 8,436 |
+| Ordinary | 359.24 | 80.91 | 3,728 | 1.575 | 4.258 | 1,737 | 8,824 |
+| Ownership | 671.93 | 250.23 | 1,720 | 3.380 | 9.308 | 816 | 3,348 |
+| Ownership with -N -l | 2,516.14 | 1,785.89 | 425 | 12.012 | 37.575 | 1,206,840 | 364 |
+
+The initial implementation discarded protected pages immediately at every descriptor wait. In five paired diagnostic trials, [bounded lazy release](RUNTIME.md#returning-unused-stack-pages) reduced median minor faults from 549,153 to 816 and median system CPU from 1,003 to 298 ms. Median throughput rose from 843 to 1,488 connections/s. Maximum sampled RSS rose from 368 to 3,348 KiB. A 1 MiB limit still produced 548,029 median faults. The selected limit covers one doubling of the minimum recursive reservation. Larger stacks still use immediate discard. The debug profile remains particularly expensive. Even with fewer faults the optimized build used 83% more CPU than stock in the nine-round run. Stack protection, repeated growth and time outside the kernel remain performance work.
+
 ## Timer latency under compute load
 
 The [workload](testdata/bench/quantum/main.go) starts four workers after a pipe handshake. Each sums a permutation of 67,108,864 integers while main requests sixteen one-millisecond sleeps. The [driver](testdata/bench/quantum/measure.py) checks the total and measures the intervals between output markers, including scheduling and pipe delivery. The first interval includes worker launch. Set `GOROOT` to the built fork and `STOCK` to the stock tree, both absolute paths.

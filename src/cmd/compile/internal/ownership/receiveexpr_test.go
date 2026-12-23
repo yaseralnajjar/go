@@ -86,3 +86,37 @@ func main(){
 		})
 	}
 }
+
+func TestReceiveCallOrder(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func note(i int) int { println(i); return i }
+func join(a,b int) int { return 10*a+b }
+func run(){
+	c:=make(chan int,4)
+	c<-1;c<-2;c<-3;c<-4
+	println(join(note(<-c),<-c),note(7),<-c)
+	i,j:=note(8),<-c
+	println(i,j)
+}
+func main(){run()}`)
+	checkProfiles(t, dir, "1\n7\n12 7 3\n8\n8 4\n")
+}
+
+// The unbuffered third receive cannot complete. It and the final call
+// must stay behind the failing argument. The first call borrows a value
+// and the deferred handler observes it during unwinding.
+func TestReceiveCallUnwind(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func fail(n int) int { if n!=0 {panic(n)};return 0 }
+func note(p *int) int { *p++;println(*p);return *p }
+func main(){
+	c:=make(chan int)
+	go func(){c<-1;c<-2}()
+	p:=new(int)
+	defer func(){if recover()!=nil&&*p==1{println("pass")}}()
+	println(note(p),<-c,fail(<-c),<-c,note(p))
+}`)
+	checkProfiles(t, dir, "1\npass\n")
+}
