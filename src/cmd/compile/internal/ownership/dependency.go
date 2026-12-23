@@ -38,6 +38,7 @@ func selectFunctions(pkg *ir.Package, roots map[string]bool) bool {
 	pending := unusedInitializers(pkg, roots)
 	self := make(selfMethods)
 	methods := make(map[string][]*ir.Func)
+	queried := make(map[*types.Field]bool)
 	live := make(map[*ir.Func]bool)
 	var work []*ir.Func
 	add := func(fn *ir.Func) {
@@ -104,9 +105,26 @@ func selectFunctions(pkg *ir.Package, roots map[string]bool) bool {
 					add(name.Func)
 				}
 			case ir.ODOTINTER:
-				for _, fn := range methods["."+n.Sel.Name] {
-					add(fn)
+				// Match the unified writer's signature check. Method
+				// identity ignores the receiver, so an embedded method
+				// is eligible even if its declaring type alone does not
+				// implement the entire interface.
+				sel := n.Selection
+				if sel != nil {
+					if queried[sel] {
+						break
+					}
+					queried[sel] = true
 				}
+				key := "." + n.Sel.Name
+				methods[key] = slices.DeleteFunc(methods[key], func(fn *ir.Func) bool {
+					if sel != nil && !sel.Type.HasShape() && !fn.Type().HasShape() &&
+						!types.Identical(fn.Type(), sel.Type) {
+						return false
+					}
+					add(fn)
+					return true
+				})
 			}
 		case *ir.ClosureExpr:
 			add(n.Func)

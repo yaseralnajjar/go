@@ -3129,6 +3129,8 @@ The [read loop](testdata/bench/readloop/main.go) switches between a byte reader 
 
 A checked local record may hold an interface in a field, a nested field or a constant array element. The [record pass](interfacerecord.go) exposes these bindings before the compiler specializes calls or chooses the error calling convention. Reading a field before initialization, keeping its address, or selecting a receiver with an unresolved index cannot establish a concrete binding.
 
+When an imported helper needs a concrete receiver, the unified reader follows local definitions into record literals. In a declaration such as `a, b := left, right`, it pairs each new name with its own initializer. It does not treat reassignment as a definition or unpack a tuple call this way. This identifies a candidate specialization only. The compiler still checks possible receiver types, moves and outstanding loans after it splits the record.
+
 For `dst := src`, the [receiver analysis](interfaceflow.go) propagates possible types from source to destination over assignment edges, including loop backedges. It reads the current value once at the copy. Each binding numbers its own slots, so the copy must translate the active tag. A later assignment to either binding leaves the other unchanged. Copying a pointer still refers to the same object. Its loans, moves and cleanup follow the concrete pointer rules, including at record replacement. A pointer binding has a single definition. Tagged value bindings cannot be passed as a single concrete parameter. [Examples and rejection tests](interfacerecord_test.go)
 
 ## Passing an interface

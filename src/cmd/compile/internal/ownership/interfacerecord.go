@@ -90,8 +90,27 @@ func (o *TemplateOrigins) Lookup(n ir.Node) ir.Node {
 
 func (o *TemplateOrigins) origin(n ir.Node) ir.Node {
 	if x, ok := n.(*ir.Name); ok {
-		if as, ok := x.Defn.(*ir.AssignStmt); ok && x.Class == ir.PAUTO && as.Def && as.X == x {
-			return o.Lookup(as.Y)
+		if x.Class != ir.PAUTO {
+			return x
+		}
+		switch as := x.Defn.(type) {
+		case *ir.AssignStmt:
+			if as.Def && as.X == x {
+				return o.Lookup(as.Y)
+			}
+		case *ir.AssignListStmt:
+			// Each new name has its own input in an ordinary short
+			// declaration. Cache the group in one pass. An assignment
+			// to an existing name cannot establish its origin, and a
+			// tuple producer has no separate operands to follow.
+			if as.Def && as.Op() == ir.OAS2 && len(as.Lhs) == len(as.Rhs) {
+				for i, dst := range as.Lhs {
+					if v, ok := dst.(*ir.Name); ok && v.Class == ir.PAUTO && v.Defn == as {
+						o.values[v] = o.Lookup(as.Rhs[i])
+					}
+				}
+				return o.values[x]
+			}
 		}
 		return x
 	}

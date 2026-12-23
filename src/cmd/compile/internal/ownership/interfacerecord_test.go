@@ -175,3 +175,67 @@ func main(){c:=make(chan int);stage.Start(c);println(<-c)}`)
 		})
 	}
 }
+
+// Two fields passed to the same imported helper need separate
+// specializations, even when their declarations share a statement.
+func TestStoredReceiverGroups(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", `package leaf
+type Value interface{ Get() int }
+type Packet struct{ Payload Value }
+func Apply(v Value) int { return v.Get() }`)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+type Plus int
+type Minus int
+func(p Plus)Get()int{return int(p)+1}
+func(m Minus)Get()int{return int(m)-1}
+func main(){
+ a,b:=leaf.Packet{Payload:Plus(40)},leaf.Packet{Payload:Minus(43)}
+ x:=leaf.Apply(a.Payload)
+ y:=leaf.Apply(b.Payload)
+ println(x,y)
+}`)
+	checkProfiles(t, dir, "41 42\n")
+}
+
+// The importer specializes both receiver types before main is read.
+// Those choices cannot discharge a loan or permit a later move.
+func TestStoredReceiverGroupLoans(t *testing.T) {
+	for _, tc := range []struct{ name, change string }{
+		{"forward", ""},
+		{"move", "owners:=make(chan *Cursor,1);owners<-p"},
+		{"replace", "b.Inputs[1]=Source(2)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "leaf/leaf.go", `package leaf
+import "io"
+type Batch struct {Inputs [2]io.Reader}
+func Forward(r io.Reader,b []byte)(int,error){return r.Read(b)}`)
+			write(t, dir, "stage/stage.go", "package stage\nimport \"example.org/check/leaf\"\n"+readerMethods+`
+func worker(c chan int){
+ p:=new(Cursor);p.N=42
+ a,b:=leaf.Batch{Inputs:[2]io.Reader{Source(7)}},leaf.Batch{Inputs:[2]io.Reader{1:p}}
+ buf:=make([]byte,1)
+ input:=b.Inputs[1]
+ `+tc.change+`
+ n,err:=leaf.Forward(a.Inputs[0],buf)
+ if n!=1||err!=nil||buf[0]!=7{c<-0;return}
+ m,e:=leaf.Forward(input,buf)
+ if m!=1||e!=nil||buf[0]!=42||p.N!=41{c<-0;return}
+ c<-1
+}
+func Start(c chan int){go worker(c)}
+`)
+			write(t, dir, "main.go", `package main
+import "example.org/check/stage"
+func main(){c:=make(chan int);stage.Start(c);println(<-c)}`)
+			if tc.change != "" {
+				rejectProfiles(t, dir)
+			} else {
+				checkProfiles(t, dir, "1\n")
+			}
+		})
+	}
+}

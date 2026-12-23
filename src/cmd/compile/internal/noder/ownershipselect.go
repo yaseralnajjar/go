@@ -66,17 +66,27 @@ func (pw *pkgWriter) selectOwnershipDecls(noders []*noder, roots map[string]bool
 			work = append(work, fn)
 		}
 	}
-	// A call through an interface or type parameter may use any local
-	// method of that name. Follow all matching bodies once. For a
-	// concrete selection, Uses already identifies the declaring method,
-	// including when the receiver embeds the declaring type.
+	// A concrete selection already identifies the declaring method,
+	// including through embedding. For an interface selection, index
+	// possible local implementations by name and check the signature
+	// at the use. Other signatures may be needed by later selections.
 	methods := make(map[string][]*types2.Func)
+	queried := make(map[*types2.Func]bool)
 	for fn, decl := range pw.funDecls {
 		if decl.Recv != nil {
 			methods[fn.Name()] = append(methods[fn.Name()], fn)
 		}
 	}
 	visit := func(decl syntax.Decl) {
+		// A signature in generic code may still contain free type
+		// parameters. Keep all candidates until instantiation in IR.
+		concrete := false
+		if d, ok := decl.(*syntax.FuncDecl); ok {
+			if fn, ok := pw.info.Defs[d.Name].(*types2.Func); ok {
+				sig := fn.Signature()
+				concrete = sig.TypeParams().Len() == 0 && sig.RecvTypeParams().Len() == 0
+			}
+		}
 		syntax.Inspect(decl, func(n syntax.Node) bool {
 			if x, ok := n.(*syntax.Name); ok {
 				obj := pw.info.Uses[x]
@@ -85,11 +95,17 @@ func (pw *pkgWriter) selectOwnershipDecls(noders []*noder, roots map[string]bool
 				}
 				switch obj := obj.(type) {
 				case *types2.Func:
-					if recv := obj.Signature().Recv(); recv != nil && types2.IsInterface(recv.Type()) {
-						for _, method := range methods[obj.Name()] {
+					if recv := obj.Signature().Recv(); recv != nil && types2.IsInterface(recv.Type()) && (!concrete || !queried[obj]) {
+						queried[obj] = true
+						name := obj.Name()
+						methods[name] = slices.DeleteFunc(methods[name], func(method *types2.Func) bool {
+							sig := method.Signature()
+							if concrete && sig.RecvTypeParams().Len() == 0 && !types2.Identical(sig, obj.Signature()) {
+								return false
+							}
 							add(method)
-						}
-						delete(methods, obj.Name())
+							return true
+						})
 					}
 					if obj.Pkg() == pw.curpkg {
 						add(obj)

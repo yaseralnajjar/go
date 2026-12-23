@@ -181,3 +181,70 @@ func main(){println(`+expr+`)}`)
 		})
 	}
 }
+
+// Method selection must agree before serialization and after reading
+// typed IR. An unselected unsafe import exercises the first walk. An
+// unsupported map with no imports exercises just the second.
+func TestDependencyInterfaceSignatures(t *testing.T) {
+	for _, tc := range []struct{ name, extra, body, diagnostic string }{
+		{"import", `import "unsafe"`, "return int(unsafe.Sizeof(i))", `import of "unsafe" is unsupported`},
+		{"body", "", "m:=make(map[float64]int);m[0]=i;return m[0]", "leaf/leaf.go:"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "leaf/leaf.go", "package leaf\n"+tc.extra+`
+type First interface{ Get() int }
+type Second interface{ Get(int) int }
+type Number int
+func (n Number) Get() int { return int(n) }
+type Other int
+func (Other) Get(i int) int { `+tc.body+` }
+func Value() int { var v First=Number(42);return v.Get() }
+func Next() int { var v Second=Other(0);return v.Get(7) }
+`)
+			choose := func(expr string) {
+				write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func main(){println(`+expr+`)}
+`)
+			}
+			choose("leaf.Value()")
+			checkProfiles(t, dir, "42\n")
+			// The first selection must not hide the second. Restore
+			// the original roots using the same build cache.
+			for _, expr := range []string{"leaf.Value()+leaf.Next()", "leaf.Next()+leaf.Value()", "leaf.Next()"} {
+				choose(expr)
+				rejectProfilesWith(t, dir, tc.diagnostic)
+			}
+			choose("leaf.Value()")
+			checkProfiles(t, dir, "42\n")
+		})
+	}
+}
+
+// The name, parameter and result types, and variadic bit all matter.
+// A compatible candidate remains live even if the current call uses a
+// different concrete receiver. The alias has the same Go type as int.
+func TestDependencyInterfaceIdentity(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func main(){println(leaf.Value())}
+`)
+	const left = `package leaf
+import "unsafe"
+type A = int
+type B int
+type First interface { Get(int) int }
+type Number int
+func(n Number) Get(v A) int { return int(n)+v }
+func Value() int { var v First=Number(40);return v.Get(2) }
+type Other int
+func(Other) Get`
+	for _, sig := range []string{"(B) int", "(int) B", "(...int) int", "([]int) int", "(int,int) int"} {
+		write(t, dir, "leaf/leaf.go", left+sig+"{_ = unsafe.Sizeof(0);return 0}")
+		checkProfiles(t, dir, "42\n")
+	}
+	write(t, dir, "leaf/leaf.go", left+"(A) int{return int(unsafe.Sizeof(0))}")
+	rejectProfilesWith(t, dir, `import of "unsafe" is unsupported`)
+}
