@@ -419,7 +419,7 @@ type projectionPath struct {
 	fromCall func(*ir.CallExpr) loan
 	// The caller proves both effects and bounds for a dynamic
 	// selector. Only then use its interval to project the access.
-	checkIndex func(*ir.IndexExpr) bool
+	checkIndex func(*ir.IndexExpr) (indexInterval, bool)
 }
 
 func (path projectionPath) deref(base ir.Node) loan {
@@ -477,15 +477,10 @@ func (path projectionPath) resolve(n ir.Node) loan {
 			if path.checkIndex == nil || !x.X.Type().IsArray() || x.X.Type().NumElem() == 0 {
 				break
 			}
-			if l := path.resolve(x.X); l.root != nil && path.checkIndex(x) {
-				last := uint64(x.X.Type().NumElem() - 1)
-				r := indexIntervals(nil).interval(x.Index)
-				if r.hi > last {
-					// A caller may know more about an immutable input.
-					// All we know here is that it lies in the array.
-					r = interval(0, last)
+			if l := path.resolve(x.X); l.root != nil {
+				if r, ok := path.checkIndex(x); ok && r.hi < uint64(x.X.Type().NumElem()) {
+					return r.access(l, x)
 				}
-				return r.access(l, x)
 			}
 			break
 		}

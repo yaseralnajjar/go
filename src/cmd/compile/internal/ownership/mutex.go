@@ -112,8 +112,8 @@ type mutexAudit struct {
 	reason  string
 	uses    map[*ir.Name]int
 	stores  map[*ir.IndexExpr]*ir.OwnershipSequence
-	limits  map[*ir.Name]int64 // immutable subscript snapshots
-	inputs  ir.NameSet         // immutable captures before worker lifting
+	indices map[*ir.Name]ir.OwnershipCellIndex
+	inputs  ir.NameSet // immutable captures before worker lifting
 	guards  map[*ir.Name][]ir.OwnershipGuard
 	calls   map[*ir.CallExpr]bool
 	order   []lockEdge
@@ -158,7 +158,7 @@ func (a *mutexAudit) fail(n ir.Node, reason string) {
 func (tasks *taskChecks) auditMutexes(pkg *ir.Package) {
 	a := newMutexAudit(pkg.OwnershipGuards)
 	a.ranks = pkg.OwnershipLockRanks
-	a.limits = pkg.OwnershipCellLimits
+	a.indices = pkg.OwnershipCellIndices
 	if !a.fixed {
 		for _, main := range pkg.Funcs {
 			if frameMain(main) {
@@ -199,7 +199,7 @@ func verifyMutexes(fn *ir.Func, guards map[*ir.Name][]ir.OwnershipGuard, ranks m
 	a.fixed = true
 	a.ranks = ranks
 	if typecheck.Target != nil {
-		a.limits = typecheck.Target.OwnershipCellLimits
+		a.indices = typecheck.Target.OwnershipCellIndices
 	}
 	a.inspect(fn)
 	return a.valid()
@@ -430,19 +430,9 @@ func (a *mutexAudit) place(lock *ir.Name, n ir.Node, write bool) *ir.Name {
 	}
 	// Each subscript is itself a nonblocking, fault-free computation
 	// whose reads must be protected by this same lock.
-	path := projectionPath{local: x, checkIndex: func(at *ir.IndexExpr) bool {
-		n := at.X.Type().NumElem()
-		if !indexFits(at.Index, n) {
-			i, ok := at.Index.(*ir.Name)
-			if !ok || !at.Bounded() {
-				return false
-			}
-			source := i.Canonical()
-			if limit := a.limits[source]; limit <= 0 || limit > n || ir.Reassigned(source) {
-				return false
-			}
-		}
-		return a.expr(lock, at.Index)
+	path := projectionPath{local: x, checkIndex: func(at *ir.IndexExpr) (indexInterval, bool) {
+		r, ok := a.indexRange(at)
+		return r, ok && a.expr(lock, at.Index)
 	}}
 	region := path.resolve(n)
 	if region.root != x.Canonical() {
@@ -465,6 +455,25 @@ func (a *mutexAudit) place(lock *ir.Name, n ir.Node, write bool) *ir.Name {
 		}
 	}
 	return nil
+}
+
+// A worker inherits the original interval through immutable parameters.
+// The declaration itself is rechecked in verifyCellIndices.
+func (a *mutexAudit) indexRange(at *ir.IndexExpr) (indexInterval, bool) {
+	size := at.X.Type().NumElem()
+	v, named := at.Index.(*ir.Name)
+	if !named || a.indices[v.Canonical()].Origin == nil {
+		r := indexIntervals(nil).interval(at.Index)
+		return r, r.hi < uint64(size)
+	}
+	x := v.Canonical()
+	saved := a.indices[x]
+	key := saved.Origin
+	if !at.Bounded() || saved.Length <= 0 || saved.Length > size || saved.Hi >= uint64(saved.Length) ||
+		x != key && (x.Class != ir.PPARAM || ir.Reassigned(x) || a.indices[key] != saved) {
+		return indexInterval{}, false
+	}
+	return indexInterval{saved.Lo, saved.Hi, saved.Step}, true
 }
 
 func (a *mutexAudit) expr(lock *ir.Name, n ir.Node) bool {

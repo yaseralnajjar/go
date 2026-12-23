@@ -14,8 +14,9 @@ type PackageOwnership struct {
 
 	// OwnershipGuards records the mutex protecting each accessed region.
 	OwnershipGuards map[*Name][]OwnershipGuard
-	// OwnershipCellLimits bounds immutable array selectors and their worker inputs.
-	OwnershipCellLimits map[*Name]int64
+	// OwnershipCellIndices links lifted worker inputs to saved array indices.
+	OwnershipCellIndices map[*Name]OwnershipCellIndex
+	OwnershipCellOrigins map[*Func][]*Name // local snapshots to recheck before walk
 	// OwnershipSharedStorage distinguishes mutable worker storage from static lookup tables.
 	OwnershipSharedStorage NameSet
 	// OwnershipSequences records the complete write budget for each joined sequence.
@@ -486,6 +487,17 @@ type OwnershipWriter struct {
 	Trips   int64
 	PerCall int64         // maximum number of publications per completing path
 	Stores  []*AssignStmt // all physical sites, including mutually exclusive arms
+}
+
+// OwnershipCellIndex describes a subscript evaluated once when a
+// shared address is taken. Origin is the immutable local before any
+// worker lifting. Length is the array length. Lo through Hi (inclusive)
+// with the given Step describe all possible indices, with Step zero
+// for a singleton.
+type OwnershipCellIndex struct {
+	Origin       *Name
+	Length       int64
+	Lo, Hi, Step uint64
 }
 
 // OwnershipGuard protects bytes [Lo, Hi) of a pointer-free shared value.

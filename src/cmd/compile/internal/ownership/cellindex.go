@@ -5,6 +5,8 @@
 package ownership
 
 import (
+	"go/constant"
+
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/typecheck"
 )
@@ -12,107 +14,155 @@ import (
 // Taking an address evaluates its subscripts once, even if no one
 // subsequently reads through the pointer. Prove bounds at that site.
 // A later guard at a dereference cannot justify deleting a fault here.
-type cellIndices map[*ir.IndexExpr]*valueProof
+type cellIndices map[ir.Node]indexInterval
 
-func (indices *cellIndices) check(fn *ir.Func, at *ir.IndexExpr) bool {
-	if !stableOffset(at.Index) || ir.Any(at.Index, func(n ir.Node) bool {
-		x, ok := n.(*ir.Name)
-		return ok && (x.Curfn != fn || x.Class != ir.PAUTO && x.Class != ir.PPARAM || x.Addrtaken() || x.IsClosureVar() || x.AutoTemp() || !x.Type().IsInteger())
-	}) {
-		return false
-	}
-	size := at.X.Type().NumElem()
-	if indexFits(at.Index, size) {
-		return true
-	}
-	if indexOperand(at.Index, size) == nil {
-		return false
-	}
+func (indices *cellIndices) check(fn *ir.Func, at *ir.IndexExpr) (indexInterval, bool) {
 	if *indices == nil {
-		*indices = proveCellIndices(fn)
+		*indices = proveCellIndices(fn, nil)
 	}
-	proof := (*indices)[at]
-	return proof != nil && !proof.failed
+	r, ok := (*indices)[at]
+	return r, ok
 }
 
-// Ask the same reaching-value solver as ordinary array accesses. Keep
-// the answers separate from the bounded bits used by later passes.
-func proveCellIndices(fn *ir.Func) cellIndices {
-	f := valueFlow{points: make(map[*ir.IndexExpr]*flowPoint)}
-	for _, stmt := range fn.Body {
-		as, ok := stmt.(*ir.AssignStmt)
-		if !ok || !as.Def {
-			continue
+// Resolve the original subscript before rewriting, and the assignment
+// that replaced it on each subsequent audit. Never take the bounded bit
+// or a previous assignment's interval as evidence for the current IR.
+func cellSubscript(n ir.Node, saved map[*ir.Name]ir.OwnershipCellIndex) (ir.Node, int64) {
+	if saved == nil {
+		if at, ok := n.(*ir.IndexExpr); ok && at.Op() == ir.OINDEX && at.X.Type().IsArray() {
+			return at.Index, at.X.Type().NumElem()
 		}
-		addr, ok := as.Y.(*ir.AddrExpr)
-		if !ok {
-			continue
+	} else if as, ok := n.(*ir.AssignStmt); ok && as.Def {
+		if x, ok := as.X.(*ir.Name); ok && as.Y != nil && x.Defn == as && saved[x].Origin == x {
+			return as.Y, saved[x].Length
 		}
-		ir.Visit(addr.X, func(n ir.Node) {
-			if at, ok := n.(*ir.IndexExpr); ok && at.Op() == ir.OINDEX && at.X.Type().IsArray() && indexOperand(at.Index, at.X.Type().NumElem()) != nil {
-				f.points[at] = nil
-			}
-		})
 	}
-	proofs := make(cellIndices)
-	if r := f.graph(fn, nil); r != nil {
-		for at, p := range f.points {
-			if p != nil {
-				proofs[at] = r.require(r.indexNeed(at, p))
-			}
+	return nil, 0
+}
+
+// Keep the exact progression for immutable indices, including range
+// keys and strides. A proof from reaching values covers all incoming
+// branches and backedges but allows any element of the array.
+func proveCellIndices(fn *ir.Func, saved map[*ir.Name]ir.OwnershipCellIndex) cellIndices {
+	proved := make(cellIndices)
+	var facts indexIntervals
+	oracle := indexOracle(fn)
+	events := make(map[ir.Node]*flowPoint)
+	ir.VisitList(fn.Body, func(n ir.Node) {
+		if r, ok := n.(*ir.RangeStmt); ok && r.Def && r.Key != nil {
+			facts.recordRange(fn, r, oracle())
+			return
 		}
-		r.solve()
+		facts.recordDefinition(fn, n, oracle)
+		index, size := cellSubscript(n, saved)
+		if size <= 0 || !stableOffset(index) || ir.Any(index, func(n ir.Node) bool {
+			x, ok := n.(*ir.Name)
+			return ok && (x.Curfn != fn || x.Class != ir.PAUTO && x.Class != ir.PPARAM || x.Addrtaken() || x.IsClosureVar() || x.AutoTemp() || !x.Type().IsInteger())
+		}) {
+			return
+		}
+		if r := facts.interval(index); r.hi < uint64(size) {
+			proved[n] = r
+		} else if indexOperand(index, size) != nil {
+			events[n] = nil
+		}
+	})
+	if len(events) == 0 {
+		return proved
 	}
-	return proofs
+	r := new(valueFlow).graph(fn, events)
+	if r == nil {
+		return proved
+	}
+	proofs := make(map[ir.Node]*valueProof)
+	for site, point := range events {
+		if point != nil {
+			index, size := cellSubscript(site, saved)
+			proofs[site] = r.require(r.indexNeed(index, size, point))
+		}
+	}
+	r.solve()
+	for site, proof := range proofs {
+		if proof != nil && !proof.failed {
+			_, size := cellSubscript(site, saved)
+			proved[site] = interval(0, uint64(size-1))
+		}
+	}
+	return proved
+}
+
+// Check the saved expression in its own frame. Later workers may only
+// see the lifted parameter, and walk may already have changed the
+// origin's control flow by the time those workers are compiled.
+func verifyCellIndices(pkg *ir.Package, fn *ir.Func) bool {
+	keys := pkg.OwnershipCellOrigins[fn]
+	if len(keys) == 0 {
+		return true
+	}
+	proved := proveCellIndices(fn, pkg.OwnershipCellIndices)
+	writes := indexOracle(fn)()
+	for _, key := range keys {
+		saved := pkg.OwnershipCellIndices[key]
+		r, ok := proved[key.Defn]
+		if !ok || key.Curfn != fn || saved.Origin != key || writes.Reassigned(key) ||
+			r != (indexInterval{saved.Lo, saved.Hi, saved.Step}) {
+			return false
+		}
+	}
+	return true
 }
 
 // Commit only after checking the entire alias set. Each original
 // declaration becomes a list of immutable scalar assignments in path
 // order. Copies and reborrows share the same saved selectors.
-func (bindings cellBindings) saveIndices(pkg *ir.Package, fn *ir.Func) {
-	for i, stmt := range fn.Body {
-		as, ok := stmt.(*ir.AssignStmt)
-		if !ok || !as.Def {
-			continue
-		}
-		x, ok := as.X.(*ir.Name)
-		if !ok || x.Defn != as || !bindings.replaced(x) {
-			continue
-		}
-		addr, ok := as.Y.(*ir.AddrExpr)
-		if !ok || addr.X.Op() == ir.ODEREF {
-			continue
-		}
-		var saves ir.Nodes
-		var save func(ir.Node)
-		save = func(n ir.Node) {
-			switch v := n.(type) {
-			case *ir.SelectorExpr:
-				save(v.X)
-			case *ir.IndexExpr:
-				save(v.X)
-				if v.Index.Op() == ir.OLITERAL {
-					return
-				}
-				pos := v.Index.Pos()
-				key := fn.NewLocal(pos, typecheck.LookupNum(".ownershipSelector", len(fn.Dcl)), v.Index.Type())
-				def := ir.NewAssignStmt(pos, key, v.Index)
-				key.Defn, def.Def = def, true
-				def.PtrInit().Append(ir.NewDecl(pos, ir.ODCL, key))
-				saves.Append(typecheck.Stmt(def))
-				if pkg.OwnershipCellLimits == nil {
-					pkg.OwnershipCellLimits = make(map[*ir.Name]int64)
-				}
-				pkg.OwnershipCellLimits[key] = v.X.Type().NumElem()
-				v.Index = key
-				v.SetBounded(true)
+func (b cellBinding) saveIndices(fn *ir.Func, as *ir.AssignStmt) ir.Nodes {
+	addr, ok := as.Y.(*ir.AddrExpr)
+	if !ok || addr.X.Op() == ir.ODEREF {
+		return nil
+	}
+	pkg := typecheck.Target
+	var saves ir.Nodes
+	var save func(ir.Node)
+	save = func(n ir.Node) {
+		switch v := n.(type) {
+		case *ir.SelectorExpr:
+			save(v.X)
+		case *ir.IndexExpr:
+			save(v.X)
+			if v.Index.Op() == ir.OLITERAL {
+				return
 			}
-		}
-		save(bindings[x].path)
-		if len(saves) > 0 {
-			fn.Body[i] = ir.NewBlockStmt(as.Pos(), saves)
+			pos := v.Index.Pos()
+			r, ok := b.indices[v]
+			if !ok {
+				reject(v, "cannot reconstruct shared array index")
+				return
+			}
+			// The original selector is pure and cannot trap. A singleton
+			// needs neither a local snapshot nor a worker parameter.
+			if r.lo == r.hi {
+				v.Index = ir.NewBasicLit(pos, v.Index.Type(), constant.MakeUint64(r.lo))
+				return
+			}
+			key := fn.NewLocal(pos, typecheck.LookupNum(".ownershipSelector", len(fn.Dcl)), v.Index.Type())
+			def := ir.NewAssignStmt(pos, key, v.Index)
+			key.Defn, def.Def = def, true
+			def.PtrInit().Append(ir.NewDecl(pos, ir.ODCL, key))
+			saves.Append(typecheck.Stmt(def))
+			if pkg.OwnershipCellIndices == nil {
+				pkg.OwnershipCellIndices = make(map[*ir.Name]ir.OwnershipCellIndex)
+				pkg.OwnershipCellOrigins = make(map[*ir.Func][]*ir.Name)
+			}
+			pkg.OwnershipCellIndices[key] = ir.OwnershipCellIndex{
+				Origin: key, Length: v.X.Type().NumElem(), Lo: r.lo, Hi: r.hi, Step: r.step,
+			}
+			pkg.OwnershipCellOrigins[fn] = append(pkg.OwnershipCellOrigins[fn], key)
+			v.Index = key
+			v.SetBounded(true)
 		}
 	}
+	save(b.path)
+	return saves
 }
 
 // Forward a selector through the same registered closure chain as

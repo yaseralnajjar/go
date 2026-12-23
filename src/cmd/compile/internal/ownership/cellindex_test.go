@@ -183,3 +183,107 @@ func main(){
 		})
 	}
 }
+
+// A fresh declaration in each iteration must capture that iteration's
+// value. Shadowed names do not change the parent path or its storage.
+func TestScopedCellPaths(t *testing.T) {
+	for _, tc := range []struct{ name, source, want string }{
+		{"conditional workers", `
+import "sync"
+type row struct { total [8]int }
+type state struct { counters [2]row }
+func main(){
+ p:=new(state)
+ var wg sync.WaitGroup
+ var mu sync.Mutex
+ for i:=range 8{
+  wg.Go(func(){
+   if i&1!=0{
+    q:=&p.counters[1]
+    for k:=range 8{
+     x:=&q.total[k]
+     mu.Lock()
+     *x+=i+k
+     mu.Unlock()
+    }
+   }
+  })
+ }
+ wg.Wait()
+ println(p.counters[1].total[3],p.counters[1].total[7],p.counters[0].total[3])
+}`, "28 44 0\n"},
+		{"package branches", `
+type table struct{ slots [4]int }
+var p=&table{[4]int{3,5,7,11}}
+func get(i int)int{
+ if i<0 || i>=4{return -1}
+ if q:=&p.slots[i];*q>3{
+  i=0
+  v:=*q
+  if v>5{
+   q:=&p.slots[0]
+   v+=*q
+  }
+  return v+*q+i
+ }
+ return 0
+}
+func main(){println(get(-1),get(0),get(1),get(3),get(4))}`, "-1 0 10 25 -1\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", "package main\n"+tc.source)
+			checkProfiles(t, dir, tc.want)
+		})
+	}
+}
+
+// The two saved indices cross the same worker boundary. Their strides
+// determine whether different locks can protect the writes.
+func TestCellPathGuards(t *testing.T) {
+	const start = `package main
+import "sync"
+type counters struct { bins [16]int }
+func main(){
+ data:=new(counters)
+ var evens, odds sync.Mutex
+ var wg sync.WaitGroup
+ for i:=range 16{
+  wg.Go(func(){
+   k:=(i&7)*2
+   even:=&data.bins[k]
+`
+	const end = `
+   wg.Go(func(){
+    evens.Lock()
+    *even+=i+1
+    evens.Unlock()
+    odds.Lock()
+    *odd++
+    odds.Unlock()
+   })
+  })
+ }
+ wg.Wait()
+ println(data.bins[0],data.bins[1],data.bins[14],data.bins[15])
+}`
+	for _, tc := range []struct{ name, decl, want string }{
+		{"disjoint", "odd:=&data.bins[k+1]", "10 2 24 2\n"},
+		{"same", "odd:=&data.bins[k]", ""},
+		{"shifted", "odd:=&data.bins[(k+2)&15]", ""},
+		{"partial", "odd:=&data.bins[k|((i>>2)&1)]", ""},
+		{"late assignment", "odd:=&data.bins[k];k++", ""},
+		{"out of range", "odd:=&data.bins[k+3]", ""},
+		{"early publication", "odd:=&data.bins[k+1];println(*even)", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", start+tc.decl+end)
+			if tc.want == "" {
+				rejectProfiles(t, dir)
+			} else {
+				checkProfiles(t, dir, tc.want)
+			}
+		})
+	}
+}

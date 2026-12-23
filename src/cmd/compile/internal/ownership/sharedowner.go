@@ -23,41 +23,44 @@ type cellOwner struct {
 }
 
 type cellBinding struct {
-	owner *cellOwner
-	path  ir.Node // projection through an earlier binding, nil for the whole object
+	owner   *cellOwner
+	indices cellIndices
+	path    ir.Node // projection through an earlier binding, nil for the whole object
 }
 
 type cellBindings map[*ir.Name]cellBinding
 
-// Only unconditional declarations can introduce aliases. Resolve them
-// in execution order. A pointer copy keeps its original path. Taking
-// the address of a field or element extends that path by a checked suffix.
+// Only an unconditional declaration in main can establish a new root.
+// A reborrow can be local to any block. Its declaration dominates its
+// uses by Go scope rules, and inspect rejects reassignment or escape.
+// Visit parents before children and resolve each name by identity.
 func (bindings cellBindings) collect(fn *ir.Func, allowRoots bool) {
 	var indices cellIndices
-	checkIndex := func(at *ir.IndexExpr) bool { return indices.check(fn, at) }
+	checkIndex := func(at *ir.IndexExpr) (indexInterval, bool) { return indices.check(fn, at) }
 	for _, stmt := range fn.Body {
-		as, ok := stmt.(*ir.AssignStmt)
-		if !ok || !as.Def || as.Y == nil {
-			continue
-		}
-		x := recordLocal(fn, as)
-		if x == nil || x.Defn != as || !recordDecl(as, x) || !pointer(x.Type()) ||
-			as.Y.Type() != x.Type() || x.Type().HasShape() || !sharedField(x.Type().Elem()) {
-			continue
-		}
-		b := bindings.source(as.Y, checkIndex)
-		// Only the unique entry frame may introduce new local roots.
-		// For package storage, the initializer pass supplied every root.
-		if b.owner == nil && allowRoots {
-			b.owner = localCell(fn, x, as.Y)
-		}
-		if b.owner != nil {
-			bindings[x] = b
-		}
+		ir.Visit(stmt, func(n ir.Node) {
+			as, ok := n.(*ir.AssignStmt)
+			if !ok || !as.Def || as.Y == nil {
+				return
+			}
+			x := recordLocal(fn, as)
+			if x == nil || x.Defn != as || !recordDecl(as, x) || !pointer(x.Type()) ||
+				as.Y.Type() != x.Type() || x.Type().HasShape() || !sharedField(x.Type().Elem()) {
+				return
+			}
+			b := bindings.source(as.Y, checkIndex)
+			b.indices = indices
+			if b.owner == nil && allowRoots && n == stmt {
+				b.owner = localCell(fn, x, as.Y)
+			}
+			if b.owner != nil {
+				bindings[x] = b
+			}
+		})
 	}
 }
 
-func (bindings cellBindings) source(rhs ir.Node, checkIndex func(*ir.IndexExpr) bool) cellBinding {
+func (bindings cellBindings) source(rhs ir.Node, checkIndex func(*ir.IndexExpr) (indexInterval, bool)) cellBinding {
 	if len(rhs.Init()) != 0 {
 		return cellBinding{}
 	}
@@ -85,7 +88,9 @@ func (bindings cellBindings) source(rhs ir.Node, checkIndex func(*ir.IndexExpr) 
 			break
 		}
 		if v.X.Op() != ir.ODEREF {
-			b.path = ir.DeepCopy(v.Pos(), v.X)
+			// The address expression is removed at commit. Retain the
+			// original nodes until we have saved their index proofs.
+			b.path = v.X
 		}
 		return b
 	}
@@ -194,10 +199,8 @@ func normalizeSharedOwners(pkg *ir.Package, main *ir.Func, workers workerRoots, 
 		as.Init()[0].(*ir.Decl).X = b.storage
 		written[b.storage] = true
 	}
-	bindings.saveIndices(pkg, main)
 	bindings.rewrite(main)
 	for _, fn := range order {
-		bindings.saveIndices(pkg, fn)
 		bindings.rewrite(fn)
 	}
 }
@@ -215,14 +218,15 @@ func (bindings cellBindings) rewrite(fn *ir.Func) {
 	captures := make(map[*cellOwner]*ir.Name)
 	var edit func(ir.Node) ir.Node
 	edit = func(n ir.Node) ir.Node {
-		if i, ok := n.(*ir.Name); ok && i.Curfn != fn && !i.IsClosureVar() && i.Class == ir.PAUTO && typecheck.Target.OwnershipCellLimits[i] != 0 {
+		if i, ok := n.(*ir.Name); ok && i.Curfn != fn && !i.IsClosureVar() && i.Class == ir.PAUTO && typecheck.Target.OwnershipCellIndices[i].Origin != nil {
 			return captureIndex(fn, i)
 		}
 		// All root declarations now initialize their backing storage.
 		// Only the proved, side-effect-free alias declarations remain.
 		if as, ok := n.(*ir.AssignStmt); ok {
 			if x, ok := as.X.(*ir.Name); ok && x.Defn == as && bindings.replaced(x) {
-				return typecheck.Stmt(ir.NewBlockStmt(as.Pos(), nil))
+				saves := bindings[x].saveIndices(fn, as)
+				return typecheck.Stmt(ir.NewBlockStmt(as.Pos(), saves))
 			}
 		}
 		x := cellProjection(n)

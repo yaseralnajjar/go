@@ -168,6 +168,9 @@ func UsesPackageState(fn *ir.Func) bool {
 		w.visit(n)
 	}
 	reads.verify(fn, nil)
+	if !verifyCellIndices(typecheck.Target, fn) {
+		reject(fn, "cannot verify saved shared array index after lowering")
+	}
 	if guarded && !slices.Contains(typecheck.Target.Inits, fn) && !verifyMutexes(fn, guards, ranks) {
 		reject(fn, "cannot verify mutex protection after lowering")
 	}

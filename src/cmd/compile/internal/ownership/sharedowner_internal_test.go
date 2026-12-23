@@ -156,10 +156,52 @@ func FuzzCellSelection(f *testing.F) {
 		root := &cellOwner{root: p}
 		names := cellBindings{p: {owner: root}}
 		var indices cellIndices
-		b := names.source(addr, func(at *ir.IndexExpr) bool { return indices.check(fn, at) })
+		b := names.source(addr, func(at *ir.IndexExpr) (indexInterval, bool) { return indices.check(fn, at) })
 		want := left >= 0 && left < 3 && right >= 0 && right < 3
 		if (b.owner == root) != want || at.Bounded() != marked {
 			t.Fatalf("branches %d and %d, later %d, marked %t: got owner %t, want %t", left, right, later, marked, b.owner == root, want)
+		}
+
+		// Replace the address with the snapshot assignment as lowering
+		// does. A stale proof must not survive a change to the body.
+		key := local("saved", word)
+		save := ir.NewAssignStmt(pos, key, i)
+		save.Def, key.Defn = true, save
+		fn.Body[1] = save
+		target := ir.NewPackage(true)
+		target.OwnershipCellIndices = map[*ir.Name]ir.OwnershipCellIndex{
+			key: {Origin: key, Length: 3, Lo: 0, Hi: 2, Step: 1},
+		}
+		target.OwnershipCellOrigins = map[*ir.Func][]*ir.Name{fn: {key}}
+		if got := verifyCellIndices(target, fn); got != want {
+			t.Fatalf("snapshot after %d and %d, later %d: got %t, want %t", left, right, later, got, want)
+		}
+		if !want {
+			return
+		}
+		// Even a subscript that stays in bounds may alias a different
+		// guard if lowering changes its stride.
+		record := target.OwnershipCellIndices[key]
+		record.Step = 2
+		target.OwnershipCellIndices[key] = record
+		if verifyCellIndices(target, fn) {
+			t.Fatal("accepted narrower guard region")
+		}
+		record.Step = 1
+		target.OwnershipCellIndices[key] = record
+		fn.Body[2] = ir.NewAssignStmt(pos, key, indexInt(0))
+		if verifyCellIndices(target, fn) {
+			t.Fatal("accepted reassigned snapshot")
+		}
+		fn.Body[2] = set(later)
+		fn.Body[0].(*ir.IfStmt).Else[0] = set(3)
+		if verifyCellIndices(target, fn) {
+			t.Fatal("accepted stale bounds")
+		}
+		fn.Body[0].(*ir.IfStmt).Else[0] = set(right)
+		fn.Body[1] = def
+		if verifyCellIndices(target, fn) {
+			t.Fatal("accepted missing snapshot")
 		}
 	})
 }

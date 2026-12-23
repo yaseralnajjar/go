@@ -23,9 +23,8 @@ func endpointLiteral(n ir.Node) *ir.BasicLit {
 	return lit
 }
 
-func (r *reachingValues) indexNeed(at *ir.IndexExpr, p *flowPoint) valueNeed {
-	length := at.X.Type().NumElem()
-	x := indexOperand(at.Index, length)
+func (r *reachingValues) indexNeed(index ir.Node, length int64, p *flowPoint) valueNeed {
+	x := indexOperand(index, length)
 	return r.need(p, x, valueGoal{length: length, nonnegative: !x.Type().IsUnsigned()})
 }
 
@@ -33,7 +32,7 @@ func (f *valueFlow) proveIndices(r *reachingValues) {
 	need, require := r.need, r.require
 	for at, p := range f.points {
 		if p != nil {
-			require(r.indexNeed(at, p))
+			require(r.indexNeed(at.Index, at.X.Type().NumElem(), p))
 		}
 	}
 	type endpoint struct {
@@ -55,7 +54,7 @@ func (f *valueFlow) proveIndices(r *reachingValues) {
 	}
 	r.solve()
 	for at, p := range f.points {
-		if p != nil && !r.proofs[r.indexNeed(at, p)].failed {
+		if p != nil && !r.proofs[r.indexNeed(at.Index, at.X.Type().NumElem(), p)].failed {
 			at.SetBounded(true)
 		}
 	}

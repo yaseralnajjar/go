@@ -141,7 +141,6 @@ func replaceStaticCells(pkg *ir.Package, cells cellBindings) {
 	}
 	pkg.Externs = slices.DeleteFunc(pkg.Externs, cells.replaced)
 	for _, fn := range pkg.Funcs {
-		cells.saveIndices(pkg, fn)
 		cells.rewrite(fn)
 	}
 }
