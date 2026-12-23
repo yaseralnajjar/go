@@ -151,8 +151,8 @@ func (c *taskChecks) joinsDescendants(site *ir.GoDeferStmt) bool {
 	return root != nil && c.joinRoot[root] == root
 }
 
-// A flat group and a runtime join both receive once per root.
-// Only fixed trees multiply by the number of signals per root.
+// Each iteration can start several roots. Count one signal from
+// each flat or runtime-joined root and all signals from fixed trees.
 // Clamp before conversion (even MinInt64 means no roots)
 // and multiply as int, never in the possibly narrow range key type.
 // The checked product of the upper bound and size fits in maxTasks.

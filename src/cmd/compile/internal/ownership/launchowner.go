@@ -20,7 +20,7 @@ import (
 //
 // Only change a private signature after accounting for every reference.
 // In particular an ordinary call must still borrow its argument.
-func lowerLaunchOwners(pkg *ir.Package) {
+func (tasks *taskChecks) lowerLaunchOwners(pkg *ir.Package) {
 	if base.Ctxt.Pkgpath != "main" {
 		return
 	}
@@ -46,41 +46,42 @@ func lowerLaunchOwners(pkg *ir.Package) {
 	}
 	sites := make(map[*ir.GoDeferStmt]site)
 	for _, stmt := range main.Body {
-		g, loop := workerLaunch(stmt)
-		if g == nil || len(g.Init()) != 0 {
-			continue
-		}
-		fn := directTarget(g.Call)
-		if fn == nil || fn == main || !concreteBody(fn) || fn.Sym().Linkname != "" || types.IsExported(fn.Sym().Name) {
-			continue
-		}
-		call := g.Call.(*ir.CallExpr)
-		positions := launchOwnerParams(main, fn, call)
-		if len(positions) == 0 {
-			continue
-		}
-		p := plans[fn]
-		if p == nil {
-			// A worker entry requires a channel. If owners are the
-			// only arguments, keep their private inboxes.
-			handles := slices.ContainsFunc(fn.Type().Params(), func(f *types.Field) bool { return f.Type.IsChan() })
-			p = &plan{params: positions, byValue: handles}
-			plans[fn] = p
-		}
-		p.repeated = p.repeated || loop != nil
-		s := site{plan: p}
-		if p.byValue {
-			for _, i := range positions {
-				seed, ok := launchSeed(main, call.Args[i])
-				if !ok {
-					p.byValue = false
-					break
-				}
-				s.seeds = append(s.seeds, seed)
+		for g, loop := range tasks.launchesIn(stmt) {
+			if len(g.Init()) != 0 {
+				continue
 			}
+			fn := directTarget(g.Call)
+			if fn == nil || fn == main || !concreteBody(fn) || fn.Sym().Linkname != "" || types.IsExported(fn.Sym().Name) {
+				continue
+			}
+			call := g.Call.(*ir.CallExpr)
+			positions := launchOwnerParams(main, fn, call)
+			if len(positions) == 0 {
+				continue
+			}
+			p := plans[fn]
+			if p == nil {
+				// A worker entry requires a channel. If owners are the
+				// only arguments, keep their private inboxes.
+				handles := slices.ContainsFunc(fn.Type().Params(), func(f *types.Field) bool { return f.Type.IsChan() })
+				p = &plan{params: positions, byValue: handles}
+				plans[fn] = p
+			}
+			p.repeated = p.repeated || loop != nil
+			s := site{plan: p}
+			if p.byValue {
+				for _, i := range positions {
+					seed, ok := launchSeed(main, call.Args[i])
+					if !ok {
+						p.byValue = false
+						break
+					}
+					s.seeds = append(s.seeds, seed)
+				}
+			}
+			sites[g] = s
+			p.launches++
 		}
-		sites[g] = s
-		p.launches++
 	}
 	if len(plans) == 0 {
 		return
@@ -112,20 +113,21 @@ func lowerLaunchOwners(pkg *ir.Package) {
 	ir.WithFunc(main, func() {
 		var body ir.Nodes
 		for _, stmt := range main.Body {
-			g, _ := workerLaunch(stmt)
-			if p, ok := sites[g]; ok && p.lowered {
-				if p.byValue {
-					call := g.Call.(*ir.CallExpr)
-					for j, i := range slices.Backward(p.params) {
-						seed := p.seeds[j]
-						if seed == nil {
-							call.Args = slices.Delete(call.Args, i, i+1)
-						} else {
-							call.Args[i] = typecheck.Expr(seed)
+			for g, _ := range tasks.launchesIn(stmt) {
+				if p, ok := sites[g]; ok && p.lowered {
+					if p.byValue {
+						call := g.Call.(*ir.CallExpr)
+						for j, i := range slices.Backward(p.params) {
+							seed := p.seeds[j]
+							if seed == nil {
+								call.Args = slices.Delete(call.Args, i, i+1)
+							} else {
+								call.Args[i] = typecheck.Expr(seed)
+							}
 						}
+					} else {
+						body = append(body, sendLaunchOwners(main, g, p.params)...)
 					}
-				} else {
-					body = append(body, sendLaunchOwners(main, g, p.params)...)
 				}
 			}
 			body = append(body, stmt)

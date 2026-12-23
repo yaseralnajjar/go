@@ -5,16 +5,16 @@
 package ownership
 
 import (
+	"iter"
+	"math"
+
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/types"
-	"math"
 )
 
-// Only the first statement in a range may launch. Its capture index
-// comes from the range, before any user code can change the key. A
-// following receive is not a join. Reserve every capture and count all
-// descendants even if a later branch exits the loop.
+// The first launch can use the range key even if later statements
+// change it. A following receive is not a join.
 func workerLaunch(n ir.Node) (*ir.GoDeferStmt, *ir.RangeStmt) {
 	loop, _ := n.(*ir.RangeStmt)
 	if loop != nil && len(loop.Body) != 0 {
@@ -25,6 +25,35 @@ func workerLaunch(n ir.Node) (*ir.GoDeferStmt, *ir.RangeStmt) {
 		return nil, nil
 	}
 	return launch, loop
+}
+
+// launchesIn enumerates the sites that can use one range key. Only
+// a complete run of registered WaitGroup.Go calls can extend beyond
+// the first statement. Their arguments are lifted captures, so there
+// is no intervening user code that can change the key or leave the
+// loop. Preserve the original loop and reserve distinct slots per site.
+func (c *taskChecks) launchesIn(stmt ir.Node) iter.Seq2[*ir.GoDeferStmt, *ir.RangeStmt] {
+	return func(yield func(*ir.GoDeferStmt, *ir.RangeStmt) bool) {
+		first, loop := workerLaunch(stmt)
+		if first == nil {
+			return
+		}
+		if loop == nil || len(loop.Body) == 1 || c.launches[first] == nil {
+			yield(first, loop)
+			return
+		}
+		for _, n := range loop.Body {
+			g, ok := n.(*ir.GoDeferStmt)
+			if !ok || g.Op() != ir.OGO || len(g.Init()) != 0 || c.launches[g] == nil {
+				return
+			}
+		}
+		for _, n := range loop.Body {
+			if !yield(n.(*ir.GoDeferStmt), loop) {
+				return
+			}
+		}
+	}
 }
 
 // A send or receive after a launch may let workers finish before the

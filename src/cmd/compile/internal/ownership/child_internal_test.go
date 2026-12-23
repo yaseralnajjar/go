@@ -39,7 +39,7 @@ func TestDescendantIntervals(t *testing.T) {
 			key := ir.NewConvExpr(pos, ir.OCONVNOP, types.Types[types.TUINT], sub)
 			test = ir.NewBinaryExpr(pos, ir.OLT, key, ir.NewInt(pos, tc.count))
 		}
-		if workerInterval(test, id, tc.base, tc.count) != tc.valid {
+		if workerInterval(test, id, tc.base, tc.count, 1) != tc.valid {
 			t.Errorf("base %d, count %d: want valid=%t", tc.base, tc.count, tc.valid)
 		}
 	}
@@ -353,7 +353,7 @@ func TestGroupSpawnOperands(t *testing.T) {
 		primary := spawn(0, 3, index)
 		sibling := spawn(1, 3, index)
 		last := spawn(2, 3, index)
-		if !validGroupSpawns(ir.Nodes{primary, sibling, last}, 3, index, edges) {
+		if !validGroupSpawns(ir.Nodes{primary, sibling, last}, 3, 1, index, edges) {
 			t.Fatal("valid repeated sibling rejected")
 		}
 		parallel := spawn(2, 3, index).(*ir.CallExpr)
@@ -367,7 +367,7 @@ func TestGroupSpawnOperands(t *testing.T) {
 			{primary, sibling, spawn(2, 3, other)},
 			{primary, sibling, parallel},
 		} {
-			if validGroupSpawns(body, 3, index, edges) {
+			if validGroupSpawns(body, 3, 1, index, edges) {
 				t.Errorf("mutation %d accepted", i)
 			}
 		}

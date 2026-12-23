@@ -64,8 +64,7 @@ func (p *sequencePlan) collect(pkg *ir.Package, main *ir.Func, decl int, tasks *
 		if group != nil && tasks.waits[stmt] == group {
 			waited = true
 		}
-		site, loop := workerLaunch(stmt)
-		if site != nil {
+		for site, loop := range tasks.launchesIn(stmt) {
 			fn := taskLiteral(site, main)
 			if fn != nil && capturesLocal(fn, p.root) {
 				done := tasks.launches[site]
@@ -75,7 +74,7 @@ func (p *sequencePlan) collect(pkg *ir.Package, main *ir.Func, decl int, tasks *
 				group = done
 				trips := int64(1)
 				if loop != nil {
-					if len(loop.Body) != 1 || !loop.X.Type().IsInteger() || tasks.batches[loop] != nil {
+					if !loop.X.Type().IsInteger() || tasks.batches[loop] != nil {
 						return false
 					}
 					trips = workerIterations(loop)

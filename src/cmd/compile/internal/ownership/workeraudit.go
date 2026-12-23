@@ -21,11 +21,43 @@ func workerOffset(n ir.Node, id *ir.Name, base int64) bool {
 		sub.X == id && bound(sub.Y, -1) == base && len(sub.Y.Init()) == 0
 }
 
-func workerInterval(n ir.Node, id *ir.Name, base, count int64) bool {
+// The checked remainder selects a single launch from each iteration.
+// Check the quotient used for each capture against that same stride.
+func (site *workerSite) validIndex(n ir.Node, id *ir.Name) bool {
+	if site.stride > 1 {
+		div, ok := n.(*ir.BinaryExpr)
+		if !ok || div.Op() != ir.ODIV || len(div.Init()) != 0 || len(div.Y.Init()) != 0 || bound(div.Y, -1) != site.stride {
+			return false
+		}
+		n = div.X
+	}
+	return workerOffset(n, id, site.base)
+}
+
+func workerInterval(n ir.Node, id *ir.Name, base, count, stride int64) bool {
+	if stride < 1 || stride > ownershipabi.MaxWorkerID || count < 1 || count > ownershipabi.MaxWorkerID {
+		return false
+	}
+	if stride > 1 && count > 1 {
+		both, ok := n.(*ir.LogicalExpr)
+		if !ok || both.Op() != ir.OANDAND || len(both.Init()) != 0 {
+			return false
+		}
+		eq, ok := both.Y.(*ir.BinaryExpr)
+		if !ok || eq.Op() != ir.OEQ || len(eq.Init()) != 0 || len(eq.Y.Init()) != 0 || bound(eq.Y, -1) != 0 {
+			return false
+		}
+		rem, ok := eq.X.(*ir.BinaryExpr)
+		if !ok || rem.Op() != ir.OMOD || len(rem.Init()) != 0 || len(rem.Y.Init()) != 0 || bound(rem.Y, -1) != stride || !workerOffset(rem.X, id, base) {
+			return false
+		}
+		n = both.X
+		count = (count-1)*stride + 1
+	}
 	first := base % ownershipabi.ChildOffset
 	test, ok := n.(*ir.BinaryExpr)
 	if !ok || len(test.Init()) != 0 || id == nil || id.Type() != types.Types[types.TINT] ||
-		base > ownershipabi.MaxWorkerEntry || first < 1 || count < 1 || count > ownershipabi.MaxWorkerID || first-1 > ownershipabi.MaxWorkerID-count || len(test.Y.Init()) != 0 {
+		base > ownershipabi.MaxWorkerEntry || first < 1 || count > ownershipabi.MaxWorkerID || first-1 > ownershipabi.MaxWorkerID-count || len(test.Y.Init()) != 0 {
 		return false
 	}
 	if count == 1 {
@@ -34,6 +66,28 @@ func workerInterval(n ir.Node, id *ir.Name, base, count int64) bool {
 	conv, ok := test.X.(*ir.ConvExpr)
 	return ok && test.Op() == ir.OLT && bound(test.Y, -1) == count && conv.Type() == types.Types[types.TUINT] &&
 		(conv.Op() == ir.OCONV || conv.Op() == ir.OCONVNOP) && len(conv.Init()) == 0 && workerOffset(conv.X, id, base)
+}
+
+// Each run must enumerate the same iterations at all sites, exactly
+// once per iteration. Check the full reservation, including unused IDs.
+func validWorkerLayout(sites []workerSite) bool {
+	base := int64(1)
+	for len(sites) > 0 {
+		first := sites[0]
+		width := first.stride
+		if width < 1 || width > int64(len(sites)) || first.count < 1 || first.count > (ownershipabi.MaxWorkerID-base+1)/width {
+			return false
+		}
+		for i, site := range sites[:width] {
+			if site.base != base+int64(i) || site.stride != width || site.count != first.count || site.index != first.index ||
+				site.ordinal != i || site.dynamic != first.dynamic || width > 1 && site.batch != nil {
+				return false
+			}
+		}
+		base += width * first.count
+		sites = sites[width:]
+	}
+	return true
 }
 
 // Replay the site and field layout in source order. An unused tail of
@@ -53,9 +107,12 @@ func (w *workerPlan) validAdapter(adapter *ir.Func, id *ir.Name) bool {
 	} else if len(w.sites) != 1 || len(body) != 1 || w.sites[0].count != 1 {
 		return false
 	}
-	base, field := int64(1), 0
+	if !validWorkerLayout(w.sites) {
+		return false
+	}
+	field := 0
 	for _, site := range w.sites {
-		if site.snapshot || site.base != base || base > ownershipabi.MaxWorkerID || site.field != field || (site.count > 1) != (site.index != nil) ||
+		if site.snapshot || site.field != field || (site.count > 1) != (site.index != nil) ||
 			len(body) == 0 {
 			return false
 		}
@@ -93,7 +150,6 @@ func (w *workerPlan) validAdapter(adapter *ir.Func, id *ir.Name) bool {
 			}
 		}
 		field += len(WorkerParams(site.target.Func)) - len(site.slots)
-		base += site.count
 	}
 	return len(body) == 0 && (w.captures == nil || field == w.captures.Type().NumFields())
 }
@@ -156,7 +212,7 @@ func (w *workerPlan) validArm(n ir.Node, site *workerSite, id *ir.Name) bool {
 	if id != nil {
 		arm, ok := n.(*ir.IfStmt)
 		if !ok || len(arm.Init()) != 0 || len(arm.Else) != 0 || len(arm.Body) != 2 || arm.Body[1].Op() != ir.ORETURN ||
-			!workerInterval(arm.Cond, id, site.base, site.count) {
+			!workerInterval(arm.Cond, id, site.base, site.count, site.stride) {
 			return false
 		}
 		n = arm.Body[0]
@@ -271,7 +327,7 @@ func (w *workerPlan) validWorkerArgs(args ir.Nodes, site *workerSite, id *ir.Nam
 		field := site.field + i - channels
 		if site.count > 1 {
 			sub, ok := arg.(*ir.IndexExpr)
-			if !ok || !sub.Bounded() || len(sub.Init()) != 0 || !workerOffset(sub.Index, id, site.base) ||
+			if !ok || !sub.Bounded() || len(sub.Init()) != 0 || !site.validIndex(sub.Index, id) ||
 				!sub.X.Type().IsArray() || sub.X.Type().NumElem() != site.count {
 				return false
 			}
@@ -382,19 +438,19 @@ func validChildGuard(branch *ir.IfStmt, edge childSite, index childIndex) bool {
 
 // Reconstruct the call list from the source edges, including repeated
 // targets. Every launch must use the one saved index and no fresh input.
-func validGroupSpawns(body ir.Nodes, base int64, index ir.Node, edges []childSite) bool {
+func validGroupSpawns(body ir.Nodes, base, stride int64, index ir.Node, edges []childSite) bool {
 	if len(edges) < 2 || len(body) != len(edges) || base < 1 || base > ownershipabi.MaxWorkerID {
 		return false
 	}
 	for i, n := range body {
-		if !validGroupCall(n, base+int64(i)*ownershipabi.ChildOffset, index, nil) {
+		if !validGroupCall(n, base+int64(i)*ownershipabi.ChildOffset, stride, index, nil) {
 			return false
 		}
 	}
 	return true
 }
 
-func validGroupCall(n ir.Node, want int64, index ir.Node, mask *ir.Name) bool {
+func validGroupCall(n ir.Node, want, stride int64, index ir.Node, mask *ir.Name) bool {
 	if borrowRuntimeCall(n) != "ownershipSpawn" {
 		return false
 	}
@@ -409,12 +465,26 @@ func validGroupCall(n ir.Node, want int64, index ir.Node, mask *ir.Name) bool {
 	if mask == nil && bound(call.Args[2], -1) != 1 || mask != nil && call.Args[2] != mask {
 		return false
 	}
+	return validWorkerEntry(entry, want, stride, index)
+}
+
+func validWorkerEntry(entry ir.Node, want, stride int64, index ir.Node) bool {
+	if len(entry.Init()) != 0 || stride < 1 {
+		return false
+	}
 	if index != nil {
 		add, ok := entry.(*ir.BinaryExpr)
 		if !ok || add.Op() != ir.OADD || len(add.X.Init()) != 0 {
 			return false
 		}
 		offset := add.Y
+		if stride > 1 {
+			product, ok := offset.(*ir.BinaryExpr)
+			if !ok || product.Op() != ir.OMUL || len(product.Init()) != 0 || len(product.Y.Init()) != 0 || bound(product.Y, -1) != stride {
+				return false
+			}
+			offset = product.X
+		}
 		if index.Type() != types.Types[types.TINT] {
 			conv, ok := offset.(*ir.ConvExpr)
 			if !ok || len(conv.Init()) != 0 || conv.Op() != ir.OCONV && conv.Op() != ir.OCONVNOP ||
@@ -477,7 +547,7 @@ func (w *workerPlan) validGroupMask(body ir.Nodes, site *workerSite, index ir.No
 		}
 		body = body[1:]
 	}
-	return len(body) == 1 && validGroupCall(body[0], site.base, index, mask)
+	return len(body) == 1 && validGroupCall(body[0], site.base, site.stride, index, mask)
 }
 
 func (w *workerPlan) validGroupOperand(got, src ir.Node, site *workerSite, index ir.Node) bool {

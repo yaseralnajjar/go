@@ -612,6 +612,23 @@ The same launch count then drives capture storage, child budgets and completion 
 
 The [compiler](waitgroup.go) checks that each explicit task has a prior registration and each registration has a task. Direct `Go` calls register their own tasks. A phase with at least one launch uses one private channel with a slot for each outstanding completion. Each private completion channel counts toward the program limit. A full join permits reuse of worker slots. A task signals after its [deferred calls](defer.go), including when it returns early. The normal worker cancellation path applies if main exits before waiting. There is no implicit wait on process exit. A group cannot be copied, passed through an alias or used from another task. Unbalanced counts, unproven counts and nested launches are rejected.
 
+A range can contain [several consecutive launches](waitgroup_test.go). Each iteration must execute all of them. The calls can register with different groups. Main must wait for every group that can still access shared storage. An intervening assignment, branch or early exit prevents this analysis. This form cannot use batch drains or an enclosing repeated join.
+
+```go
+var wg sync.WaitGroup
+ch := make(chan int, 20)
+for i := range 10 {
+    wg.Go(func() { ch <- i })
+    wg.Go(func() { ch <- 2 * i })
+}
+wg.Wait()
+close(ch)
+```
+
+The [compiler](handoff.go) keeps the range and preserves launch order. With two sites the first gets IDs 1, 3, 5 and so on, and the second gets 2, 4, 6 and so on. Each site has its own typed capture array. An [independent check](workeraudit.go) verifies the full reservation, including unused slots, then checks the interval and remainder test that selects each worker and the quotient that selects its capture. Descendants retain the original root ID in their entry.
+
+For a variable bound the compiler counts completion signals per iteration separately for each group. It sizes the channel for the largest possible count. The [join check](channeljoin.go) walks the lowered launches again and verifies the drain against the original trip count. A negative signed count produces no signals. Multiplication takes place after conversion to int so a narrow key cannot truncate the count.
+
 A variable group can use an immutable local integer `n` with a proven upper bound. Use `wg.Go`, `wg.Add(1)` with a matching task in each iteration, or a preceding `wg.Add(n)` with a nonnegative count. The variable range occupies its own phase. No other registration or launch on that group can occur before its wait. Other groups can run concurrently. Main can wait for them in either order or launch a [separate waiter](waiter_linux_amd64_test.go) that starts by waiting on those groups. Only an immediate wait in main qualifies for the capture, result and batching optimizations below. The generated wait receives exactly as many completions as the original range produced. [Examples](workerlimit_linux_amd64_test.go) include empty and partially filled result arrays.
 
 When no previous launch is outstanding, an [isolated range](taskbatch.go) followed immediately by its wait can reuse worker slots in batches. The maximum task count must fit the signed 32-bit group counter. The compiler preserves the input range and the original result index, and drains the private completion channel every 64 launches. It receives any remainder at the source wait. Empty ranges perform no receives. The [launch verifier](workeraudit.go) checks that the saved slot used for each capture also selects the worker and triggers the drain.

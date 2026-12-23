@@ -63,8 +63,10 @@ func TestSharedRecordPaths(t *testing.T) {
  var other sync.Mutex
  c:=new(leaf.Counts)
  s:=leaf.State{Bytes:&c.Total,Counters:c}
- for range 16 {wg.Go(func(){mu.Lock();*s.Bytes++;mu.Unlock()})}
- for range 16 {wg.Go(func(){other.Lock();s.Counters.Written++;other.Unlock()})}
+ for range 16 {
+  wg.Go(func(){mu.Lock();*s.Bytes++;mu.Unlock()})
+  wg.Go(func(){other.Lock();s.Counters.Written++;other.Unlock()})
+ }
  wg.Wait()
  println(c.Total,c.Written)`, "16 16\n"},
 	} {
@@ -99,6 +101,7 @@ func main(){
 		{"write before join", writeA + "c.Total=4;wg.Wait()"},
 		{"unjoined", writeA + "println(*s.Bytes)"},
 		{"late unguarded access", writeA + "wg.Go(func(){p.B.Counters.Total++});wg.Wait()"},
+		{"interleaved guards", "var other sync.Mutex;for range 4{" + writeA + "wg.Go(func(){other.Lock();p.B.Counters.Total++;other.Unlock()})};wg.Wait()"},
 		{"different guards", writeA + "var other sync.Mutex;wg.Go(func(){other.Lock();p.B.Counters.Total++;other.Unlock()});wg.Wait()"},
 		{"rebind leaf", writeA + "wg.Wait();s.Bytes=new(int);println(*p.B.Bytes)"},
 		{"rebind link", writeA + "p.B=&leaf.State{};wg.Wait()"},

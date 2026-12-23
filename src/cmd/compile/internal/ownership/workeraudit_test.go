@@ -38,7 +38,7 @@ func TestWorkerAdapterAudit(t *testing.T) {
 				return x
 			}
 			id := local("id")
-			plan := workerPlan{captures: captures, sites: []workerSite{{slots: []int{257}, index: local("i"), count: 4, base: 1, target: target.Nname}}}
+			plan := workerPlan{captures: captures, sites: []workerSite{{slots: []int{257}, index: local("i"), count: 4, base: 1, stride: 1, target: target.Nname}}}
 			offset := func(k int64) *ir.BinaryExpr {
 				r := ir.NewBinaryExpr(pos, ir.OSUB, id, ir.NewInt(pos, k))
 				r.SetType(word)
@@ -245,7 +245,7 @@ func TestGroupMaskAudit(t *testing.T) {
 			key := ir.NewNameAt(pos, pkg.Lookup("key"), word)
 			mask := ir.NewNameAt(pos, pkg.Lookup("mask"), word)
 			mask.SetAutoTemp(true)
-			site := workerSite{base: 5, count: 3, target: parent.Nname, index: key, group: true}
+			site := workerSite{base: 5, stride: 1, count: 3, target: parent.Nname, index: key, group: true}
 			zero := ir.NewInt(pos, 0)
 			zero.SetType(word)
 			guard := ir.NewBinaryExpr(pos, ir.OLT, n, zero)
@@ -314,5 +314,96 @@ func TestGroupMaskAudit(t *testing.T) {
 				t.Fatalf("guarded group accepted: %v", got)
 			}
 		})
+	}
+}
+
+// Replay each launch in execution order. The compiler builds its layout
+// in source order, visiting a site once for all iterations. A change to
+// one site's bounds must not let it reuse a sibling's capture or skip an ID.
+func FuzzWorkerLayout(f *testing.F) {
+	for i := range 6 {
+		f.Add([]byte{0, 18, 65, 7}, uint8(i), uint8(i))
+	}
+	f.Fuzz(func(t *testing.T, runs []byte, pick, change uint8) {
+		if len(runs) == 0 || len(runs) > 16 {
+			return
+		}
+		var sites []workerSite
+		next := int64(1)
+		for _, b := range runs {
+			width, count := int64(b&7)+1, int64(b>>3)+1
+			start := len(sites)
+			for range width {
+				sites = append(sites, workerSite{base: next, stride: width, count: count, ordinal: len(sites) - start})
+				next++
+			}
+			for iter := int64(1); iter < count; iter++ {
+				for _, s := range sites[start:] {
+					if s.base+s.stride*iter != next {
+						t.Fatal("inconsistent replay")
+					}
+					next++
+				}
+			}
+		}
+		if !validWorkerLayout(sites) {
+			t.Fatalf("rejected %x", runs)
+		}
+		s := &sites[int(pick)%len(sites)]
+		switch change % 6 {
+		case 0:
+			s.base++
+		case 1:
+			s.stride++
+		case 2:
+			s.stride--
+		case 3:
+			s.count = ownershipabi.MaxWorkerID + 1
+		case 4:
+			s.count = 0
+		case 5:
+			if s.stride == 1 {
+				return
+			}
+			s.index = new(ir.Name)
+		}
+		if validWorkerLayout(sites) {
+			t.Fatalf("accepted %x after change %d at %d", runs, change%6, pick)
+		}
+	})
+}
+
+func TestWorkerStrideAudit(t *testing.T) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	id := new(ir.Name)
+	id.SetType(types.Types[types.TINT])
+	lit := func(v int64) ir.Node { return ir.NewInt(pos, v) }
+	offset := ir.NewBinaryExpr(pos, ir.OSUB, id, lit(2))
+	offset.SetType(id.Type())
+	site := workerSite{base: 2, count: 5, stride: 3}
+	index := ir.NewBinaryExpr(pos, ir.ODIV, offset, lit(3))
+	span := ir.NewBinaryExpr(pos, ir.OLT, ir.NewConvExpr(pos, ir.OCONVNOP, types.Types[types.TUINT], offset), lit(13))
+	rem := ir.NewBinaryExpr(pos, ir.OMOD, offset, lit(3))
+	eq := ir.NewBinaryExpr(pos, ir.OEQ, rem, lit(0))
+	cond := ir.NewLogicalExpr(pos, ir.OANDAND, span, eq)
+	product := ir.NewBinaryExpr(pos, ir.OMUL, id, lit(3))
+	entry := ir.NewBinaryExpr(pos, ir.OADD, lit(2), product)
+	accepts := func() bool {
+		return workerInterval(cond, id, site.base, site.count, site.stride) && site.validIndex(index, id) && validWorkerEntry(entry, site.base, site.stride, id)
+	}
+	if !accepts() {
+		t.Fatal("rejected valid layout")
+	}
+	for field, value := range map[*ir.Node]int64{&index.Y: 2, &span.Y: 14, &rem.Y: 4, &eq.Y: 1, &product.Y: 2, &entry.X: 3, &offset.Y: 1} {
+		saved := *field
+		*field = lit(value)
+		if accepts() {
+			t.Errorf("accepted changed operand %v to %d", saved, value)
+		}
+		*field = saved
+	}
+	if workerInterval(span, id, 2, 5, 3) || site.validIndex(offset, id) || validWorkerEntry(entry, 2, 1, id) {
+		t.Fatal("accepted omitted stride check")
 	}
 }

@@ -6,6 +6,7 @@ package ownership
 
 import (
 	"internal/abi/ownershipabi"
+	"iter"
 	"slices"
 
 	"cmd/compile/internal/ir"
@@ -23,17 +24,29 @@ type taskCycle struct {
 	before, after ir.Nodes // parent work outside the publication interval
 }
 
-// workerRoot identifies the same launch and its two possible range
-// bindings during capture analysis and literal lifting. The outer loop
-// never multiplies the number of simultaneously live workers.
-func (c *taskChecks) workerRoot(stmt ir.Node) (site *ir.GoDeferStmt, loop, outer *ir.RangeStmt) {
-	if r, ok := stmt.(*ir.RangeStmt); ok {
-		if cycle, ok := c.cycles[r]; ok {
-			outer, stmt = r, cycle.launch
+// Keep both range bindings when identifying a worker. The outer
+// loop never multiplies the number of simultaneously live workers.
+type workerStart struct {
+	site        *ir.GoDeferStmt
+	loop, outer *ir.RangeStmt
+}
+
+func (c *taskChecks) workerStarts(body ir.Nodes) iter.Seq2[int, workerStart] {
+	return func(yield func(int, workerStart) bool) {
+		for i, stmt := range body {
+			var outer *ir.RangeStmt
+			if r, ok := stmt.(*ir.RangeStmt); ok {
+				if cycle, ok := c.cycles[r]; ok {
+					outer, stmt = r, cycle.launch
+				}
+			}
+			for site, loop := range c.launchesIn(stmt) {
+				if !yield(i, workerStart{site, loop, outer}) {
+					return
+				}
+			}
 		}
 	}
-	site, loop = workerLaunch(stmt)
-	return
 }
 
 // The enclosing loop runs sequentially. Its trip count does not

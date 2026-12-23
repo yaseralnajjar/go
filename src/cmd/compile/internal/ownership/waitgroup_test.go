@@ -206,3 +206,90 @@ func TestWaitGroupDiagnostics(t *testing.T) {
 		})
 	}
 }
+
+func TestWaitGroupInterleaved(t *testing.T) {
+	for _, tc := range []struct{ name, body, want string }{
+		{"variable", `n:=uint8(count.Load())+7
+ for i:=range n {
+  wg.Go(func(){count.Add(int64(i))})
+  wg.Go(func(){wg.Go(add)})
+  wg.Go(func(){count.Add(int64(i)*2)})
+ }
+ wg.Wait()
+ println(count.Load())`, "357\n"},
+		{"empty", `n:=int8(count.Load())-1
+ for range n { wg.Go(add);wg.Go(add) }
+ wg.Wait()
+ wg.Go(add)
+ wg.Wait()
+ println(count.Load())`, "42\n"},
+		{"variable close", `ch:=make(chan int,30);n:=uint8(count.Load())%10+1
+ for i:=range n {wg.Go(func(){ch<-int(i)+4});wg.Go(func(){ch<-2*int(i)+5})}
+ wg.Wait()
+ close(ch)
+ sum:=0
+ for n:=range ch {sum+=n}
+ println(sum)`, "9\n"},
+		{"three sites", `var mu sync.Mutex
+ var a,b,c int
+ for i:=range 37{
+ wg.Go(func(){mu.Lock();a+=i;mu.Unlock()})
+ wg.Go(func(){mu.Lock();b+=i*2;mu.Unlock()})
+ wg.Go(func(){mu.Lock();c+=i*3;mu.Unlock()})
+ }
+ wg.Wait()
+ println(a,b,c)`, "666 1332 1998\n"},
+		{"two groups", `var other sync.WaitGroup
+ var mu sync.Mutex
+ var n int
+ for i:=range 10{
+ wg.Go(func(){mu.Lock();n+=i;mu.Unlock()})
+ other.Go(func(){mu.Lock();n+=2*i;mu.Unlock()})
+ }
+ wg.Wait();other.Wait()
+ println(n)`, "135\n"},
+		{"join before close", `ch:=make(chan int,20)
+ for i:=range uint8(10){wg.Go(func(){ch<-int(i)});wg.Go(func(){ch<-2*int(i)})}
+ wg.Wait()
+ close(ch)
+ sum:=0
+ for n:=range ch {sum+=n}
+ println(sum)`, "135\n"},
+		{"descendants", `for range 7{
+ wg.Go(func(){wg.Go(add)})
+ wg.Go(add)
+ }
+ wg.Wait()
+ println(count.Load())`, "588\n"},
+		{"slice elements", `s:=[]int{3,4,8,12}
+ for i,v:=range s{
+ wg.Go(func(){count.Add(int64(i))})
+ wg.Go(func(){count.Add(int64(v))})
+ }
+ wg.Wait()
+ println(count.Load())`, "33\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", waitGroupSource+tc.body+"}")
+			checkProfiles(t, dir, tc.want)
+		})
+	}
+}
+
+func TestWaitGroupInterleavedReject(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"missing join", `var g sync.WaitGroup; for range 4 {wg.Go(add);g.Go(add)};wg.Wait()`},
+		{"unmatched reservation", `wg.Add(1);for range 4 {wg.Go(add);wg.Go(add)};wg.Wait()`},
+		{"changed index", `for i:=range 4 {wg.Go(add);i=7;wg.Go(func(){count.Add(int64(i))})};wg.Wait()`},
+		{"partial launch", `for i:=range 4 {wg.Go(add);if i==2{continue};wg.Go(add)};wg.Wait()`},
+		{"premature close", `ch:=make(chan int,8);for range 4 {wg.Go(func(){ch<-1});wg.Go(func(){ch<-2})};close(ch);wg.Wait()`},
+		{"incomplete join", `var g sync.WaitGroup;var mu sync.Mutex;var n int;for range 4{wg.Go(func(){mu.Lock();n++;mu.Unlock()});g.Go(func(){mu.Lock();n++;mu.Unlock()})};wg.Wait();println(n);g.Wait()`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", waitGroupSource+tc.body+"}")
+			rejectProfiles(t, dir)
+		})
+	}
+}

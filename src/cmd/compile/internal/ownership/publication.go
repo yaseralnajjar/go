@@ -105,10 +105,10 @@ func (tasks *taskChecks) lowerPublications(pkg *ir.Package) bool {
 	var order []*ir.Name
 	cells := make(map[*ir.Name]*publication)
 	launch := make(map[*ir.GoDeferStmt]int)
+	for i, w := range tasks.workerStarts(main.Body) {
+		launch[w.site] = i
+	}
 	for i, stmt := range main.Body {
-		if site, _, _ := tasks.workerRoot(stmt); site != nil {
-			launch[site] = i
-		}
 		call, ok := stmt.(*ir.CallExpr)
 		if !ok {
 			continue

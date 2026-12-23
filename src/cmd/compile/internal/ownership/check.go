@@ -230,7 +230,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 	if len(shares) != 0 && base.Errors() == before {
 		tasks.transferShares(pkg, shares)
 	}
-	lowerLaunchOwners(pkg)
+	tasks.lowerLaunchOwners(pkg)
 	captures := assignmentCaptures(pkg.Funcs)
 	late := make(map[*ir.CallExpr]int)
 	handlers := deferredLiterals(pkg.Funcs, late)

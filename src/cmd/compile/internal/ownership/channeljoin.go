@@ -39,6 +39,8 @@ func (j joinPoint) before(at int, stmt ir.Node) bool {
 type joinPhase struct {
 	count    int64 // exact number of launches, or upper bound for repeat
 	repeat   *ir.Name
+	variable *ir.RangeStmt
+	signals  int64 // completion signals per iteration
 	sites    []*ir.GoDeferStmt
 	declared bool
 	wait     *ir.RangeStmt
@@ -121,39 +123,31 @@ func (tasks *taskChecks) channelJoins(main *ir.Func) channelJoins {
 			p.wait, p.receiver, p.end = cycle.wait, cycle.done, joinPoint{at: i}
 			continue
 		}
-		if ranged {
-			if len(loop.Body) != 1 {
+		for spawn, loop := range tasks.launchesIn(n) {
+			if waits := tasks.waiters[spawn]; len(waits) != 0 {
+				if ranged || tasks.launches[spawn] != nil {
+					return nil
+				}
+				// Match the entire prefix. A statement before any drain
+				// could use a channel while its producers are still active.
+				for k, w := range waits {
+					done := tasks.waits[w]
+					p := phases[done]
+					if p == nil || p.wait != nil || p.count == 0 {
+						return nil
+					}
+					x := completionParam(spawn, done, 1)
+					if x == nil || k >= len(x.Curfn.Body) || x.Curfn.Body[k] != w {
+						return nil
+					}
+					p.wait, p.receiver, p.end = w, x, joinPoint{at: i, waiter: spawn}
+				}
 				continue
 			}
-			n = loop.Body[0]
-		}
-		spawn, ok := n.(*ir.GoDeferStmt)
-		if !ok {
-			continue
-		}
-		if waits := tasks.waiters[spawn]; len(waits) != 0 {
-			if ranged || tasks.launches[spawn] != nil {
-				return nil
+			done := tasks.launches[spawn]
+			if p := phases[done]; p != nil && !p.add(tasks, done, spawn, loop, &bounds) {
+				p.invalid = true
 			}
-			// Match the entire prefix. A statement before any drain
-			// could use a channel while its producers are still active.
-			for k, w := range waits {
-				done := tasks.waits[w]
-				p := phases[done]
-				if p == nil || p.wait != nil || p.count == 0 {
-					return nil
-				}
-				x := completionParam(spawn, done, 1)
-				if x == nil || k >= len(x.Curfn.Body) || x.Curfn.Body[k] != w {
-					return nil
-				}
-				p.wait, p.receiver, p.end = w, x, joinPoint{at: i, waiter: spawn}
-			}
-			continue
-		}
-		done := tasks.launches[spawn]
-		if p := phases[done]; p != nil && !p.add(tasks, done, spawn, loop, &bounds) {
-			p.invalid = true
 		}
 	}
 	joins := make(channelJoins)
@@ -225,7 +219,7 @@ func completionParam(spawn *ir.GoDeferStmt, done *ir.Name, want int) *ir.Name {
 // the argument at that exact parameter, independently of the range
 // count that was used when the completion channel was constructed.
 func (p *joinPhase) add(tasks *taskChecks, done *ir.Name, spawn *ir.GoDeferStmt, loop *ir.RangeStmt, bounds *checker) bool {
-	if !p.declared || p.wait != nil || p.repeat != nil {
+	if !p.declared || p.wait != nil || p.repeat != nil && loop != p.variable {
 		return false
 	}
 	var signal *ir.Name
@@ -247,16 +241,18 @@ func (p *joinPhase) add(tasks *taskChecks, done *ir.Name, spawn *ir.GoDeferStmt,
 		}
 		n = workerIterations(loop)
 		if n < 0 {
-			if p.count != 0 {
+			repeat, high := bounds.taskLimit(workerTrips(loop))
+			if repeat == nil || p.count != 0 && (p.variable != loop || repeat != p.repeat) {
 				return false
 			}
-			p.repeat, n = bounds.taskLimit(workerTrips(loop))
+			p.repeat, p.variable, n = repeat, loop, high
 		}
 	}
 	if n < 1 || size < 1 || n > (maxTasks-p.count)/size {
 		return false
 	}
 	p.count += n * size
+	p.signals += size
 	p.sites = append(p.sites, spawn)
 	return true
 }
@@ -270,14 +266,11 @@ func (p *joinPhase) complete(tasks *taskChecks, done *ir.Name) bool {
 		return false
 	}
 	if p.repeat != nil {
-		if len(p.sites) != 1 {
-			return false
-		}
 		roots := p.repeat
 		if p.end.waiter != nil {
 			roots = launchParam(p.end.waiter, roots)
 		}
-		return validCompletionTrips(p.wait.X, roots, tasks.trees[p.sites[0]])
+		return validCompletionTrips(p.wait.X, roots, p.signals)
 	}
 	return bound(p.wait.X, -1) == p.count
 }

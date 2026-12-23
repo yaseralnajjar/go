@@ -27,11 +27,8 @@ func lowerWorkerLiterals(pkg *ir.Package, tasks *taskChecks) {
 		}
 		var writes *ir.ReassignOracle
 		var forwarders []workerForwarder
-		for _, stmt := range fn.Body {
-			goStmt, loop, outer := tasks.workerRoot(stmt)
-			if goStmt == nil {
-				continue
-			}
+		for _, w := range tasks.workerStarts(fn.Body) {
+			goStmt := w.site
 			call, ok := goStmt.Call.(*ir.CallExpr)
 			if !ok || call.Op() != ir.OCALLFUNC || len(call.Init()) != 0 || call.IsDDD {
 				continue
@@ -45,7 +42,7 @@ func lowerWorkerLiterals(pkg *ir.Package, tasks *taskChecks) {
 				writes.Init(fn)
 			}
 			capturesOnly := len(call.Args) == 0
-			if !liftWorker(call, lit.Func, loop, outer, writes, tasks) {
+			if !liftWorker(call, lit.Func, w.loop, w.outer, writes, tasks) {
 				reject(goStmt, "goroutines are unsupported for this worker signature or capture")
 				continue
 			}

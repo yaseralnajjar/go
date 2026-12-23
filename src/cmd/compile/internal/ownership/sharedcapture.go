@@ -48,17 +48,14 @@ func (tasks *taskChecks) walkWorkers(main *ir.Func, visit func(*ir.Func, *ir.Ran
 		origin workerOrigin
 	}
 	var work []scope
-	for _, stmt := range main.Body {
-		site, loop, outer := tasks.workerRoot(stmt)
-		if site == nil {
-			continue
-		}
+	for _, start := range tasks.workerStarts(main.Body) {
+		site := start.site
 		fn := taskLiteral(site, main)
 		if fn == nil {
 			continue
 		}
 		origin := workerOrigin{site, 1}
-		visit(fn, loop, outer, origin)
+		visit(fn, start.loop, start.outer, origin)
 		if tasks.trees[site] != 0 {
 			work = append(work, scope{fn, origin})
 		}
@@ -270,17 +267,17 @@ func (tasks *taskChecks) transferShares(pkg *ir.Package, shares []*sharedCapture
 	}
 	joins = make(channelFlows).signalJoins(main, joins, true, captured, nil)
 	start := make(map[*ir.GoDeferStmt]int)
-	for i, stmt := range main.Body {
-		if site, _, _ := tasks.workerRoot(stmt); site != nil {
-			start[site] = i
-		}
+	ordinal := make(map[*ir.GoDeferStmt]int)
+	for i, w := range tasks.workerStarts(main.Body) {
+		start[w.site] = i
+		ordinal[w.site] = len(ordinal)
 	}
 	edges := make([]ir.Nodes, len(main.Body)+1)
 	for _, c := range shares {
 		// Each overlapping set of workers has one shared interval.
 		// After its last join the parent can use the local again,
 		// including before another launch using the same storage.
-		slices.SortFunc(c.sites, func(x, y *ir.GoDeferStmt) int { return start[x] - start[y] })
+		slices.SortFunc(c.sites, func(x, y *ir.GoDeferStmt) int { return ordinal[x] - ordinal[y] })
 		// All siblings share a single publication and join interval.
 		for sites := slices.Compact(c.sites); len(sites) > 0; {
 			first := start[sites[0]]

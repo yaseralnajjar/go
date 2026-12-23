@@ -87,10 +87,11 @@ func TestVariablePhase(t *testing.T) {
 		for _, repeat := range []*ir.Name{x, y} {
 			for _, pending := range []int64{0, 1, 2, 3} {
 				for _, registered := range []bool{false, true} {
+					loop, other := new(ir.RangeStmt), new(ir.RangeStmt)
 					g := taskGroup{reserved: reserved}
 					g.pending = pending
 					want := reserved == nil && !registered && pending == 0 || reserved == repeat && registered && pending == 2
-					if got := g.start(2, registered, repeat); got != want {
+					if got := g.start(2, registered, repeat, loop); got != want {
 						t.Fatalf("reserve %p, range %p, pending %d, registered %t: got %t", reserved, repeat, pending, registered, got)
 					}
 					if !want {
@@ -99,11 +100,14 @@ func TestVariablePhase(t *testing.T) {
 						}
 						continue
 					}
-					if g.start(1, false, nil) || g.start(2, false, repeat) || g.start(2, false, y) {
-						t.Fatal("accepted another launch before Wait")
+					if g.start(1, false, nil, nil) || g.start(2, false, repeat, other) || g.start(2, false, y, other) || g.start(2, true, repeat, loop) {
+						t.Fatal("accepted a different range or unmatched registration before Wait")
 					}
 					if g.repeat != repeat || g.reserved != nil || g.pending != 0 || g.launched != 2 {
 						t.Fatal("lost exact wait operand")
+					}
+					if !registered && (!g.start(2, false, repeat, loop) || g.launched != 4 || g.variable != loop) {
+						t.Fatal("lost second launch in the same range")
 					}
 				}
 			}
