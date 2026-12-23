@@ -102,9 +102,6 @@ func FuzzReceiveAssignment(f *testing.F) {
 			lhs = append(lhs, op.dst)
 			rhs = append(rhs, op.src)
 		}
-		if !hasReceive {
-			indices = nil
-		}
 		stmt := ir.NewAssignListStmt(pos, ir.OAS2, lhs, rhs)
 		before := slices.Clone(rhs)
 		var plan receivePlan
@@ -115,8 +112,13 @@ func FuzzReceiveAssignment(f *testing.F) {
 		if !ok {
 			return
 		}
+		// Collection records candidate calls even in a receive-free
+		// assignment. Only a receive authorizes lowering those slots.
+		if plan.hasReceive != hasReceive {
+			t.Fatalf("input %x: hasReceive = %t, want %t", input, plan.hasReceive, hasReceive)
+		}
 		if len(plan.slots) != len(indices) {
-			t.Fatalf("input %x: extracted %d expressions, want indices %v", input, len(plan.slots), indices)
+			t.Fatalf("input %x: collected %d expressions, want indices %v", input, len(plan.slots), indices)
 		}
 		for i, j := range indices {
 			if plan.slots[i] != &stmt.Rhs[j] {
