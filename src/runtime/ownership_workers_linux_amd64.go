@@ -44,36 +44,59 @@ type ownershipArg struct {
 const ownershipArgBytes = unsafe.Sizeof(ownershipArg{})
 const ownershipWorkerBytes = unsafe.Sizeof(ownershipWorker{})
 
-// Each block holds a dense array of workers, an equally long array of
-// select records and scratch space for the scheduler. All have the
-// same lifetime.
-// Most workers never park in select. Leave their large offer tables on
-// untouched pages and keep the wait nodes close together.
+// A block contains the workers, optional per-worker scratch, then a
+// shared poll vector and its index. Allocation, lookup and retirement
+// use the same read-only feature word. An ordinary runtime test binary
+// exercises the full layout unless it explicitly selects another one.
+var ownershipWorkerFeatures = ownershipabi.WorkerAll
+
 const (
-	ownershipSelectionBytes  = unsafe.Sizeof(ownershipSelection{})
-	ownershipWorkerSlotBytes = ownershipWorkerBytes + ownershipSelectionBytes
-	ownershipPollBytes       = unsafe.Sizeof(ownershipPollFD{})
-	ownershipLinkBytes       = unsafe.Sizeof(ownershipPollLinks{})
-	ownershipPollSlotBytes   = ownershipPollBytes + ownershipLinkBytes
-	_                        = uint64(1<<48 - ownershipabi.MaxWorkerID*(ownershipWorkerSlotBytes+4*ownershipPollSlotBytes))
+	ownershipSelectionBytes = unsafe.Sizeof(ownershipSelection{})
+	ownershipMaskBytes      = unsafe.Sizeof(ownershipMasks{})
+	ownershipPollBytes      = unsafe.Sizeof(ownershipPollFD{})
+	ownershipLinkBytes      = unsafe.Sizeof(ownershipPollLinks{})
+	ownershipPollSlotBytes  = ownershipPollBytes + ownershipLinkBytes
+	_                       = uint64(1<<48 - ownershipabi.MaxWorkerID*(ownershipWorkerBytes+ownershipSelectionBytes+4*ownershipPollSlotBytes))
+	_                       = ownershipSelectionBytes - ownershipMaskBytes
 )
 
-// At most 2*width workers and main can wait using this block. Each
-// epoll waiter contributes one descriptor. All select waiters together
-// can add at most FD_SETSIZE distinct descriptors. For smaller groups
-// all scratch fits inline, so their worker blocks need no poll storage.
+// A worker can wait on channels or descriptors, never both at once.
+// A channel selection has room for a snapshot of all three fd sets.
 //
 //go:nosplit
-func ownershipPollCapacity(width uintptr) uintptr {
-	if width < ownershipFDSetSize {
+func ownershipScratchBytes() uintptr {
+	if ownershipWorkerFeatures&ownershipabi.WorkerSelect != 0 {
+		return ownershipSelectionBytes
+	}
+	if ownershipWorkerFeatures&ownershipabi.WorkerMasks != 0 {
+		return ownershipMaskBytes
+	}
+	return 0
+}
+
+// Return the required number of overflow entries, or zero when the
+// inline vector suffices. Each epoll waiter can add one descriptor.
+// All descriptor masks together can add at most FD_SETSIZE entries.
+// Even a large masks-only group can use the inline vector.
+//
+//go:nosplit
+func ownershipPollCapacity(waiters uintptr) uintptr {
+	if ownershipWorkerFeatures&ownershipabi.WorkerEpoll == 0 {
 		return 0
 	}
-	return 2*width + 1 + ownershipFDSetSize
+	if ownershipWorkerFeatures&ownershipabi.WorkerMasks != 0 {
+		waiters += ownershipFDSetSize
+	}
+	if waiters <= ownershipInlinePoll {
+		return 0
+	}
+	return waiters
 }
 
 //go:nosplit
 func ownershipBlockBytes(width uintptr) uintptr {
-	return width*ownershipWorkerSlotBytes + ownershipPollCapacity(width)*ownershipPollSlotBytes
+	// The block starting at slot width covers up to 2*width workers and main.
+	return width*(ownershipWorkerBytes+ownershipScratchBytes()) + ownershipPollCapacity(2*width+1)*ownershipPollSlotBytes
 }
 
 // The first group is static. A subsequent block starting at slot 2^k
@@ -117,8 +140,20 @@ func ownershipWorkerAt(slot uint64) *ownershipWorker {
 //go:nosplit
 //go:noinline
 func ownershipSelectionAt(slot uint64) *ownershipSelection {
+	if ownershipWorkerFeatures&ownershipabi.WorkerSelect == 0 {
+		ownershipFatal()
+	}
+	return (*ownershipSelection)(ownershipScratchAt(slot))
+}
+
+// Return untyped storage only to the two accessors that check the
+// selected layout. A masks-only record cannot hold a selection.
+//
+//go:nosplit
+//go:noinline
+func ownershipScratchAt(slot uint64) unsafe.Pointer {
 	if slot < ownershipabi.InlineWorkers {
-		return &ownershipWorkerSelections[slot&ownershipWorkerMask]
+		return unsafe.Pointer(&ownershipWorkerSelections[slot&ownershipWorkerMask])
 	}
 	k := uint(sys.Len64(slot)-1) & 31
 	block := ownershipWorkerBlocks[k]
@@ -127,8 +162,8 @@ func ownershipSelectionAt(slot uint64) *ownershipSelection {
 	}
 	width := uintptr(1) << k
 	index := uintptr(slot) - width
-	offset := width*ownershipWorkerBytes + index*ownershipSelectionBytes
-	return (*ownershipSelection)(add(unsafe.Pointer(block), offset))
+	offset := width*ownershipWorkerBytes + index*ownershipScratchBytes()
+	return add(unsafe.Pointer(block), offset)
 }
 
 // Check a dequeued sudog by address before following any of its links.

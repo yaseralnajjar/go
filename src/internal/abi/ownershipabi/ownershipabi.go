@@ -46,6 +46,15 @@ const (
 	MaxSelectCases    = 64 // one bit per case in a readiness mask
 )
 
+// The linker records which scheduler operations survive dead code
+// elimination. The runtime owns all byte sizes and alignment decisions.
+const (
+	WorkerSelect uintptr = 1 << iota // channel select
+	WorkerMasks                      // descriptor select
+	WorkerEpoll                      // epoll wait
+	WorkerAll    = WorkerSelect | WorkerMasks | WorkerEpoll
+)
+
 // The checked linux/amd64 allocator uses the same 48-bit byte limit
 // as runtime.maxAlloc. A shared channel stores one mailbox per slot.
 // The runtime checks the actual mailbox size against this contract.

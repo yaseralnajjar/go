@@ -6,7 +6,10 @@
 
 package runtime
 
-import "unsafe"
+import (
+	"internal/abi/ownershipabi"
+	"unsafe"
+)
 
 // OwnershipWaitFixture exercises a native queue at a stable address. Zero denotes a nil link. An unknown pointer maps to -1.
 type OwnershipWaitFixture struct {
@@ -342,4 +345,71 @@ func OwnershipTestWorkerGrowth() bool {
 		}
 	}
 	return true
+}
+
+// Check one actual overflow mapping against the independent geometry
+// of its three arrays. No other test may use the scheduler concurrently.
+func OwnershipTestWorkerLayout(features uintptr, width uint64) bool {
+	saved := ownershipWorkerFeatures
+	ownershipWorkerFeatures = features
+	defer func() { ownershipWorkerFeatures = saved }()
+	ownershipGrowWorkers(width)
+	defer ownershipReleaseWorkers()
+	base := unsafe.Pointer(ownershipWorkerAt(width))
+	offset := uintptr(width) * unsafe.Sizeof(ownershipWorker{})
+	channels := features&ownershipabi.WorkerSelect != 0
+	masks := features&ownershipabi.WorkerMasks != 0
+	epoll := features&ownershipabi.WorkerEpoll != 0
+	for i := range width {
+		slot := width + i
+		w := ownershipWorkerAt(slot)
+		w.goid = slot + 1
+		if channels {
+			s := ownershipSelectionAt(slot)
+			if unsafe.Pointer(s) != add(base, offset) {
+				return false
+			}
+			if masks && &ownershipPollMasks(&w.g)[0] != &s.values[0] {
+				return false
+			}
+			offset += unsafe.Sizeof(*s)
+		} else if masks {
+			m := ownershipPollMasks(&w.g)
+			if unsafe.Pointer(m) != add(base, offset) {
+				return false
+			}
+			offset += unsafe.Sizeof(*m)
+		}
+	}
+	// The maximum vector has space for each waiter's epoll descriptor
+	// plus the union of all possible mask bits.
+	entries := func(waiters uintptr) uintptr {
+		var n uintptr
+		if epoll {
+			n += waiters
+		}
+		if masks {
+			n += 1024
+		}
+		if n <= uintptr(len(ownershipHandoff.polls.inline)) {
+			return 0
+		}
+		return n
+	}
+	capacity := entries(2*uintptr(width) + 1)
+	// Check both ends of this block's range of queue lengths.
+	for _, n := range []int{int(width) + 2, 2*int(width) + 1} {
+		fds, links, first := ownershipPollBuffer(n)
+		if entries(uintptr(n)) == 0 {
+			if first != 1 || fds != &ownershipHandoff.polls.inline[0] || links != &ownershipHandoff.polls.links[0] {
+				return false
+			}
+			continue
+		}
+		if first != int(width)+2 || unsafe.Pointer(fds) != add(base, offset) || unsafe.Pointer(links) != add(base, offset+capacity*unsafe.Sizeof(*fds)) {
+			return false
+		}
+	}
+	size := offset + capacity*(unsafe.Sizeof(ownershipPollFD{})+unsafe.Sizeof(ownershipPollLinks{}))
+	return size == ownershipBlockBytes(uintptr(width))
 }

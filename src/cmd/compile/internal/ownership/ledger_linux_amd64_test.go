@@ -610,7 +610,8 @@ func TestWorkerBlockLedger(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		var stride, retired uint64
+		stride := workerBlockStride(t, filepath.Join(dir, "app"), 0)
+		var retired uint64
 		stats, err := readLedger(bytes.NewReader(out), "ok\n", func(g generation, _ uint64) {
 			// Five channels require a separate table. The fourth
 			// completion channel also needs its own buffer because
@@ -621,17 +622,10 @@ func TestWorkerBlockLedger(t *testing.T) {
 				}
 				return
 			}
-			// Every block has one additional pollfd and link pair for main, regardless
-			// of the number of worker slots in the block.
-			const mainPoll = 16
-			if stride == 0 {
-				if g.size <= mainPoll || (g.size-mainPoll)%64 != 0 {
-					t.Fatalf("invalid block size %d", g.size)
-				}
-				stride = (g.size - mainPoll) / 64
-			}
+			// No channel selection or descriptor waits are reachable.
+			// Every overflow block must contain only worker records.
 			slots := uint64(64) << (retired % 2)
-			if g.id != retired+3 || g.size != slots*stride+mainPoll {
+			if g.id != retired+3 || g.size != slots*stride {
 				t.Fatalf("block %d: %+v", retired, g)
 			}
 			retired++

@@ -7,6 +7,7 @@
 package runtime_test
 
 import (
+	"internal/abi/ownershipabi"
 	"math/rand/v2"
 	"runtime"
 	"slices"
@@ -226,6 +227,16 @@ func TestOwnershipWorkerGrowth(t *testing.T) {
 	for i := range 3 {
 		if !runtime.OwnershipTestWorkerGrowth() {
 			t.Fatalf("unstable worker or wait node in round %d", i)
+		}
+	}
+}
+
+func TestOwnershipWorkerLayout(t *testing.T) {
+	for features := uintptr(0); features <= ownershipabi.WorkerAll; features++ {
+		for width := uint64(ownershipabi.InlineWorkers); width <= 2048; width *= 2 {
+			if !runtime.OwnershipTestWorkerLayout(features, width) {
+				t.Fatalf("features %03b width %d", features, width)
+			}
 		}
 	}
 }

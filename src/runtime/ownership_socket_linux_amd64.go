@@ -6,7 +6,10 @@
 
 package runtime
 
-import "unsafe"
+import (
+	"internal/abi/ownershipabi"
+	"unsafe"
+)
 
 // Descriptor operations follow the same suspension protocol as Read
 // and Write. These scalar operations use private fixed-size
@@ -147,6 +150,12 @@ var ownershipMainMasks ownershipMasks
 func ownershipPollMasks(gp *g) *ownershipMasks {
 	if gp == &ownershipMainG {
 		return &ownershipMainMasks
+	}
+	if ownershipWorkerFeatures&ownershipabi.WorkerMasks == 0 {
+		ownershipFatal()
+	}
+	if ownershipWorkerFeatures&ownershipabi.WorkerSelect == 0 {
+		return (*ownershipMasks)(ownershipScratchAt(gp.goid - 1))
 	}
 	s := ownershipSelectionAt(gp.goid - 1)
 	if s.queued || s.send|s.recv|s.offered|s.messages != 0 {

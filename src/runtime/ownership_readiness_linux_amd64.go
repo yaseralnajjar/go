@@ -125,7 +125,7 @@ func ownershipPollBuffer(n int) (*ownershipPollFD, *ownershipPollLinks, int) {
 	if n <= 0 || n > ownershipabi.MaxWorkerID+1 {
 		ownershipFatal()
 	}
-	if n <= ownershipFDSetSize+1 {
+	if ownershipPollCapacity(uintptr(n)) == 0 {
 		return &ownershipHandoff.polls.inline[0], &ownershipHandoff.polls.links[0], 1
 	}
 	k := uint(sys.Len64(uint64(n-2))-1) & 31
@@ -133,8 +133,12 @@ func ownershipPollBuffer(n int) (*ownershipPollFD, *ownershipPollLinks, int) {
 	if block == nil {
 		ownershipFatal()
 	}
-	fds := add(unsafe.Pointer(block), ownershipWorkerSlotBytes<<k)
-	links := add(fds, ownershipPollCapacity(1<<k)*ownershipPollBytes)
+	capacity := ownershipPollCapacity(2<<k + 1)
+	if capacity == 0 {
+		ownershipFatal()
+	}
+	fds := add(unsafe.Pointer(block), (ownershipWorkerBytes+ownershipScratchBytes())<<k)
+	links := add(fds, capacity*ownershipPollBytes)
 	return (*ownershipPollFD)(fds), (*ownershipPollLinks)(links), (1 << k) + 2
 }
 
@@ -246,6 +250,15 @@ func ownershipPollGroup(m *ownershipMasks, nfd int, fds *ownershipPollFD, links 
 //go:nowritebarrierrec
 func ownershipQueuePoll(gp *g, interest ownershipInterest) {
 	fd := interest.fd
+	// Only checked entry points can produce these interests. Validate
+	// the class before relying on its contribution to the vector bound.
+	required := ownershipabi.WorkerEpoll
+	if fd >= ownershipSelectBase {
+		required = ownershipabi.WorkerMasks
+	}
+	if ownershipWorkerFeatures&required == 0 {
+		ownershipFatal()
+	}
 	q := &ownershipHandoff.polls
 	if interest.entry < 0 || fd == 0 || fd > ownershipSelectBase+ownershipFDSetSize || gp.schedlink != 0 || q.wait.tail == gp.guintptr() {
 		ownershipFatal()

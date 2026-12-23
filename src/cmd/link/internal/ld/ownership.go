@@ -170,6 +170,8 @@ func (ctxt *Link) checkOwnershipText() {
 	pollSlot, pollFiles, queuePoll := lookup("PollSlot"), lookup("PollFiles"), lookup("QueuePoll")
 	epollWait, selectWait := lookup("EpollWaitFD"), lookup("SelectFD")
 	pollMasks, selectionAt := lookup("PollMasks"), lookup("SelectionAt")
+	scratchAt := lookup("ScratchAt")
+	features := ldr.Lookup("runtime.ownershipWorkerFeatures", 0)
 	mainMasks := ldr.Lookup("runtime.ownershipMainMasks", 0)
 	mainInterest := ldr.Lookup("runtime.ownershipMainInterest", 0)
 	fileState := ldr.Lookup("runtime.ownershipFileState", 0)
@@ -239,7 +241,7 @@ func (ctxt *Link) checkOwnershipText() {
 	callers := map[loader.Sym][]loader.Sym{
 		gogo: {dispatch, park}, run: {entry}, dispatch: {run},
 		park: {tramp, waitFile, endFile}, allocStack: {run}, freeStack: {run}, protectStack: {allocStack}, openStack: {allocStack, stackCheck, takeStack}, stackTarget: {stackCheck},
-		stackGuard: {allocStack, freeStack}, selectionAt: {pollMasks}, workerAt: {stackLimit, pollSlot}, stackLimit: {allocStack, freeStack, stackCheck}, reserveStack: {allocStack, takeStack},
+		stackGuard: {allocStack, freeStack}, selectionAt: {pollMasks}, scratchAt: {selectionAt, pollMasks}, workerAt: {stackLimit, pollSlot}, stackLimit: {allocStack, freeStack, stackCheck}, reserveStack: {allocStack, takeStack},
 		clearStack: {freeStack, takeStack}, popStack: {takeStack},
 		takeStack: {allocStack}, retireStack: {freeStack}, flushStacks: {takeStack, retireStack, schedule}, ldr.Lookup("runtime.(*ownershipStackRange).extend", sym.SymVerABIInternal): {retireStack},
 	}
@@ -396,8 +398,9 @@ func (ctxt *Link) checkOwnershipText() {
 			channelTable: append(slices.Clone(callers[channelAt]), reserveChannels, channelAt, findChannel, lookupChannel, tryBuffer, info, checkSliceChannel),
 			record:       {main, adapter},
 			workerG:      {workerAt, waitOwner},
-			blocks:       {pollBuffer, workerAt, growWorkers, releaseWorkers, waitOwner, selectionAt},
-			selections:   {selectionAt},
+			blocks:       {pollBuffer, workerAt, growWorkers, releaseWorkers, waitOwner, scratchAt},
+			selections:   {scratchAt},
+			features:     {growWorkers, releaseWorkers, scratchAt, selectionAt, pollMasks, pollBuffer, queuePoll},
 			overflow:     {publish, next},
 			pollBudget:   {schedule, publish, yield, continueFile},
 			batchActive:  {schedule, continueFile, compute, lookupChannel, info, spawnChild, joinChildren, workerExchange, receive, ptrWorker, drainPointer, sendSlice, sleep, yield},
@@ -972,6 +975,23 @@ func (ctxt *Link) checkOwnershipText() {
 			Exitf("ownership: worker program requires one main entry")
 		}
 		ctxt.checkOwnershipGoroutine(main, "main", globals)
+		// PollFiles and its helpers are part of every scheduler. Only the
+		// syscall entry points can introduce a descriptor wait. Channel
+		// registrations enter through SelectionSlot independently.
+		var mask uintptr
+		for _, use := range []struct {
+			entry loader.Sym
+			bit   uintptr
+		}{
+			{lookup("SelectionSlot"), ownershipabi.WorkerSelect},
+			{selectWait, ownershipabi.WorkerMasks},
+			{epollWait, ownershipabi.WorkerEpoll},
+		} {
+			if use.entry != 0 && ldr.AttrReachable(use.entry) {
+				mask |= use.bit
+			}
+		}
+		ctxt.setOwnershipTable(features, "worker feature", []uint64{uint64(ownershipabi.WorkerAll)}, []int{int(mask)})
 	}
 }
 
@@ -1363,7 +1383,7 @@ func (ctxt *Link) ownershipTextOK(s loader.Sym) bool {
 		return ctxt.ownershipCanPark() && ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
 	case "runtime.ownershipDispatch", "runtime.ownershipMainTrampoline", "runtime.ownershipProtectStack", "runtime.ownershipOpenStack", "runtime.ownershipReserveStack":
 		return ownershipUserStacks() && ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
-	case "runtime.ownershipWorkerAt", "runtime.ownershipSelectionAt":
+	case "runtime.ownershipWorkerAt", "runtime.ownershipSelectionAt", "runtime.ownershipScratchAt":
 		// Serial polling wrappers also contain the dormant poll slot
 		// lookup. The caller audit keeps the worker directory private.
 		return ctxt.ownershipCanPark() && !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
@@ -1641,24 +1661,28 @@ func ownershipGrowthLimit(initial, step int, frames uint64) int {
 }
 
 // Publish the checked reservation only after the final call graph passes.
-// A runtime without the expected pair of stack budgets cannot use this ABI.
 func (ctxt *Link) setOwnershipStackSizes(words [7]int) {
+	const initial = ownershipabi.StackSize
+	defaults := []uint64{initial, 0, 0, initial, 0, 0, initial}
+	ctxt.setOwnershipTable(ctxt.loader.Lookup("runtime.ownershipStackSizes", 0), "stack reservation", defaults, words[:])
+}
+
+// Validate the runtime defaults as well as the size. For example,
+// interchanging a growth step and a reservation would preserve the size.
+// Seal each table so allocation and retirement always use the same layout.
+func (ctxt *Link) setOwnershipTable(s loader.Sym, name string, defaults []uint64, words []int) {
 	ldr := ctxt.loader
-	s := ldr.Lookup("runtime.ownershipStackSizes", 0)
 	ptr := ctxt.Arch.PtrSize
-	if s == 0 || !ldr.AttrReachable(s) || ldr.SymType(s) != sym.SNOPTRDATA || ldr.SymUnit(s) == nil ||
+	if ptr != 8 || len(defaults) != len(words) || s == 0 || !ldr.AttrReachable(s) || ldr.SymType(s) != sym.SNOPTRDATA || ldr.SymUnit(s) == nil ||
 		ldr.SymUnit(s).Lib.Pkg != "runtime" || ldr.SymSize(s) != int64(len(words)*ptr) || len(ldr.Data(s)) != len(words)*ptr {
-		Exitf("ownership: invalid stack reservation table")
+		Exitf("ownership: invalid %s table", name)
 	}
 	if rs := ldr.Relocs(s); rs.Count() != 0 {
-		Exitf("ownership: unexpected relocation in stack reservation table")
+		Exitf("ownership: unexpected relocation in %s table", name)
 	}
-	// Check the runtime defaults before overwriting the table. Its byte
-	// size alone would not catch swapped growth and reservation fields.
-	const initial = ownershipabi.StackSize
-	for i, want := range [...]uint64{initial, 0, 0, initial, 0, 0, initial} {
-		if ptr != 8 || ctxt.Arch.ByteOrder.Uint64(ldr.Data(s)[i*ptr:]) != want {
-			Exitf("ownership: invalid stack reservation layout")
+	for i, want := range defaults {
+		if ctxt.Arch.ByteOrder.Uint64(ldr.Data(s)[i*ptr:]) != want {
+			Exitf("ownership: invalid %s layout", name)
 		}
 	}
 	sb := ldr.MakeSymbolUpdater(s)
