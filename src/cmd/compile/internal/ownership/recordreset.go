@@ -45,9 +45,10 @@ func resetBody(fn *ir.Func) *recordInit {
 
 // Replace a top-level reset with a fresh declaration and redirect all
 // later uses. The old cursor and the new one have separate loan ranges.
-// The ordinary record checks still reject captures, aliases, deferred
+// Stable aliases already share a name. Reject captures, deferred
 // uses and every operation that could observe the address change.
-func lowerRecordResets(pkg *ir.Package) {
+func lowerRecordResets(pkg *ir.Package) ir.NameSet {
+	var receivers ir.NameSet
 	var resets map[*ir.Func]*recordInit
 	for fn, original := range pkg.OwnershipMethodOrigins {
 		if !resetMethod(original) {
@@ -56,7 +57,7 @@ func lowerRecordResets(pkg *ir.Package) {
 		lit := resetBody(fn)
 		if lit == nil {
 			reject(fn, "invalid record replacement template")
-			return
+			return nil
 		}
 		if resets == nil {
 			resets = make(map[*ir.Func]*recordInit)
@@ -65,7 +66,7 @@ func lowerRecordResets(pkg *ir.Package) {
 		markTemplate(pkg, fn)
 	}
 	if len(resets) == 0 {
-		return
+		return nil
 	}
 	pkg.Funcs = slices.DeleteFunc(pkg.Funcs, func(fn *ir.Func) bool {
 		if resets[fn] != nil {
@@ -78,11 +79,12 @@ func lowerRecordResets(pkg *ir.Package) {
 		if !concreteBody(fn) || ir.Any(fn, func(n ir.Node) bool { return n.Op() == ir.OGOTO || n.Op() == ir.OLABEL }) {
 			continue
 		}
-		ir.WithFunc(fn, func() { resetBindings(fn, resets) })
+		ir.WithFunc(fn, func() { resetBindings(fn, resets, &receivers) })
 	}
+	return receivers
 }
 
-func resetBindings(fn *ir.Func, resets map[*ir.Func]*recordInit) {
+func resetBindings(fn *ir.Func, resets map[*ir.Func]*recordInit, receivers *ir.NameSet) {
 	var current map[*ir.Name]*ir.Name
 	var redirect func(ir.Node) ir.Node
 	redirect = func(n ir.Node) ir.Node {
@@ -129,6 +131,11 @@ func resetBindings(fn *ir.Func, resets map[*ir.Func]*recordInit) {
 		if current == nil {
 			current = make(map[*ir.Name]*ir.Name)
 		}
+		// Even a receiver replaced before its first read must keep
+		// its initializer and its own loan. Once the call is gone,
+		// the record splitter cannot infer that from later uses.
+		receivers.Add(x)
+		receivers.Add(slot)
 		current[x] = slot
 	}
 }

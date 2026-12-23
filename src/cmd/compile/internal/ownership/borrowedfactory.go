@@ -152,16 +152,18 @@ func lowerBorrowedFactories(pkg *ir.Package) {
 				if n.Def {
 					expand(&n.Y)
 				}
+			case *ir.ConvExpr:
+				// A stored interface keeps the literal at the original
+				// evaluation point in its private receiver slot.
+				if n.Op() == ir.OCONVIFACE {
+					expand(&n.X)
+				}
 			case *ir.CallExpr:
 				if n.Op() != ir.OCALLFUNC || n.GoDefer {
 					return
 				}
-				for i, arg := range n.Args {
-					if conv, ok := arg.(*ir.ConvExpr); ok && conv.Op() == ir.OCONVIFACE {
-						expand(&conv.X)
-					} else {
-						expand(&n.Args[i])
-					}
+				for i := range n.Args {
+					expand(&n.Args[i])
 				}
 			}
 		})

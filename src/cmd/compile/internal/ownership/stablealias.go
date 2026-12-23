@@ -12,16 +12,15 @@ import (
 	"cmd/compile/internal/types"
 )
 
-// foldMapAliases gives a direct header copy the identity of its source.
-// Both bindings must keep the same header. Go's declaration order then
-// guarantees that the source is live throughout the new binding's scope.
-// The original name still goes through the ordinary ownership checks, so
-// aliasing cannot hide a write, extend an iteration or add another drop.
-func foldMapAliases(fn *ir.Func) {
+// foldStableAliases gives a direct copy of a map header or borrowed
+// record pointer the identity of its source. Neither binding can change.
+// Go declaration order keeps the source live throughout the copy's
+// scope. All reads, writes and call operands remain visible on the root.
+func foldStableAliases(fn *ir.Func, eligible func(*types.Type) bool) {
 	var aliases map[*ir.Name]*ir.Name
 	var oracle ir.ReassignOracle
 	for _, p := range fn.Dcl {
-		if p.Class != ir.PAUTO || p.IsClosureVar() || p.Addrtaken() || p.Curfn != fn || !BorrowableMapType(p.Type()) {
+		if p.Class != ir.PAUTO || p.IsClosureVar() || p.Addrtaken() || p.Curfn != fn || !eligible(p.Type()) {
 			continue
 		}
 		as, ok := p.Defn.(*ir.AssignStmt)
@@ -49,7 +48,7 @@ func foldMapAliases(fn *ir.Func) {
 		return
 	}
 
-	// A captured header needs a separate lifetime proof for the closure.
+	// A captured binding needs a separate lifetime proof for the closure.
 	ir.Visit(fn, func(n ir.Node) {
 		if lit, ok := n.(*ir.ClosureExpr); ok {
 			for _, v := range lit.Func.ClosureVars {

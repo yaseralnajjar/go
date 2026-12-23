@@ -223,13 +223,19 @@ func recordDecl(as ir.Stmt, x *ir.Name) bool {
 	return ok && d.X == x && len(d.Init()) == 0
 }
 
-// A selection restricts splitting to roots needed by an earlier pass.
-// A nil selection admits all remaining roots.
-type recordSelection map[*ir.Name]bool
+// Split only the requested roots, preserving any record whose address
+// must remain stable across calls. The zero value admits all roots.
+type recordSelection struct {
+	only, keep ir.NameSet
+}
+
+func (sel recordSelection) allows(x *ir.Name) bool {
+	return (sel.only == nil || sel.only.Has(x)) && !sel.keep.Has(x)
+}
 
 func (sel recordSelection) definition(fn *ir.Func, as *ir.AssignStmt) *ir.Name {
 	x := recordLocal(fn, as)
-	if x == nil || sel != nil && !sel[x] {
+	if x == nil || !sel.allows(x) {
 		return nil
 	}
 	if as.Def && x.Defn == as && recordAllocation(fn, as.Y) {

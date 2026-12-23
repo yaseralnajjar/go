@@ -81,7 +81,8 @@ func main(){
 
 func TestRecordResetRejection(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
-		{"alias", "q:=r;r.Reset(b);println(q.Len())"},
+		{"alias conflict", "q:=r;r.Reset(b);b[0]=1;println(q.Len())"},
+		{"alias rebind", "q:=r;r.Reset(b);q=bytes.NewReader(a);println(q.Len())"},
 		{"address", "p:=&r;r.Reset(b);println((*p).Len())"},
 		{"capture", "f:=func()int{return r.Len()};r.Reset(b);println(f())"},
 		{"captureAfter", "r.Reset(b);f:=func()int{return r.Len()};println(f())"},
@@ -171,7 +172,7 @@ func main(){
 
 func TestRecordResetStaticAlias(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
-		{"alias", `q:=r;r.Reset("abc");println(q.Len())`},
+		{"alias capture", `q:=r;r.Reset("abc");f:=func()int{return q.Len()};println(f())`},
 		{"equality", `q:=r;r.Reset("abc");println(q==r)`},
 		{"defer", `defer r.Len();r.Reset("abc")`},
 		{"capture", `f:=func()int{return r.Len()};r.Reset("abc");println(f())`},
@@ -181,6 +182,69 @@ func TestRecordResetStaticAlias(t *testing.T) {
 			write(t, dir, "main.go", `package main
 import "strings"
 func main(){r:=strings.NewReader("one");`+tc.body+`}`)
+			rejectProfiles(t, dir)
+		})
+	}
+}
+
+// A reset changes the record, not the address stored by its aliases.
+// Alternate the receiver used for replacement and read through a copy
+// made before either replacement.
+func TestRecordAliasReset(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import ("bytes";"strings";"io")
+func main(){
+ a:=make([]byte,4)
+ b:=make([]byte,8)
+ b[0]=42
+ r:=bytes.NewReader(a)
+ q:=r
+ var saved io.Reader=q
+ input:=saved
+ r.Reset(b)
+ a[0]=7
+ println(q.Len())
+ buf:=make([]byte,1)
+ n,e:=input.Read(buf)
+ println(n,e==nil,buf[0],r.Len())
+ q.Reset(a)
+ b[0]++
+ m,err:=saved.Read(buf)
+ println(m,err==nil,buf[0],r.Len())
+ text:=strings.NewReader("one")
+ other:=text
+ text.Reset("abc")
+ println(other.Len())
+ other.Reset("longer")
+ println(text.Len())
+}`)
+	checkProfiles(t, dir, "8\n1 true 42 7\n1 true 7 3\n3\n6\n")
+}
+
+func TestStoredRecordLoanReject(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"overlap", "q.Reset(b);b[0]=2;input.Read(out)"},
+		{"destination", "r.Reset(b);input.Read(b)"},
+		{"delayed", "defer input.Read(out)"},
+		{"capture", "f:=func(){input.Read(out)};r.Reset(b);f()"},
+		{"replace", "input=bytes.NewReader(b);input.Read(out)"},
+		{"source", "a[0]=1;input.Read(out)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+import ("bytes";"io")
+func main(){
+ a:=make([]byte,4)
+ b:=make([]byte,8)
+ out:=make([]byte,1)
+ r:=bytes.NewReader(a)
+ q:=r
+ var input io.Reader=q
+ println(len(b),len(out))
+ `+tc.body+`
+}`)
 			rejectProfiles(t, dir)
 		})
 	}

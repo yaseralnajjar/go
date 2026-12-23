@@ -99,7 +99,6 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 	}
 	lowerTreeConstructors(pkg)
 	lowerBorrowedFactories(pkg)
-	lowerRecordResets(pkg)
 	lowerRecordAccesses(pkg)
 	lowerLinkPaths(pkg)
 	exportCallbacks(pkg)
@@ -120,7 +119,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 	for _, fn := range pkg.Funcs {
 		if roots := interfaceFields.selectRoots(fn); len(roots) != 0 {
 			plan := new(ownerSlotPlan)
-			ir.WithFunc(fn, func() { roots.lowerLocalRecords(fn, promoted, plan) })
+			ir.WithFunc(fn, func() { recordSelection{only: roots}.lowerLocalRecords(fn, promoted, plan) })
 			if plan.drops != nil {
 				ownerSlots[fn] = plan
 			}
@@ -136,7 +135,6 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 		return
 	}
 	encoders := lowerBuilders(pkg, privateCaps, readTemplate)
-	verifyTemplates(pkg)
 	if base.Errors() != 0 {
 		return
 	}
@@ -145,7 +143,23 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 	traps := make(map[*ir.Func]ir.Node)
 	orders := make(map[*ir.Func]callOrders)
 	for _, fn := range pkg.Funcs {
-		ir.WithFunc(fn, func() { lowerLocalInterfaces(fn, traps, ownerSlots[fn], true) })
+		ir.WithFunc(fn, func() {
+			lowerLocalInterfaces(fn, traps, ownerSlots[fn], true)
+			// Canonicalize pointer copies before splitting a reset into
+			// two lifetimes. Later reads through either name must see
+			// the new receiver, including reads through an interface.
+			foldStableAliases(fn, borrowedRecord)
+		})
+	}
+	if base.Errors() != 0 {
+		return
+	}
+	resetReceivers := lowerRecordResets(pkg)
+	verifyTemplates(pkg)
+	if base.Errors() != 0 {
+		return
+	}
+	for _, fn := range pkg.Funcs {
 		if o := resolveIndexNames(fn, windows); o != nil {
 			orders[fn] = o
 		}
@@ -274,7 +288,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 			lowerLocalClones(fn, privateCaps)
 			lowerReduction(&reductions, fn)
 			beforeFields := len(promoted)
-			recordSelection(nil).lowerLocalRecords(fn, promoted, plan)
+			recordSelection{keep: resetReceivers}.lowerLocalRecords(fn, promoted, plan)
 			if len(promoted) != beforeFields && base.Errors() == 0 {
 				counts.recordUses(fn, promoted)
 			}
@@ -291,7 +305,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 					}
 				}
 			}
-			foldMapAliases(fn)
+			foldStableAliases(fn, BorrowableMapType)
 			lowerMapLiterals(fn)
 			guarded := plan.guards.collect(fn)
 			lowerOwnerMaps(fn, plan)

@@ -95,7 +95,8 @@ func TestBufferLoanReject(t *testing.T) {
 		{"other view", "a:=b[:];r:=bytes.NewReader(b);a[0]=2;println(r.Len())"},
 		{"retained", "r:=bytes.NewReader(b);defer r.Len()"},
 		{"callback", "r:=bytes.NewReader(b);f:=func(){println(r.Len())};f()"},
-		{"move", "r:=bytes.NewReader(b);p:=r;println(p.Len())"},
+		{"alias overlap", "r:=bytes.NewReader(b);p:=r;b[0]++;println(p.Len())"},
+		{"alias backedge", "r:=bytes.NewReader(b);p:=r;for range 2{println(p.Len());b[0]++}"},
 		{"growth", "r:=bytes.NewReader(b);b=append(b,1);println(r.Len())"},
 		{"rebind", "r:=bytes.NewReader(b);if flag{r.Reset(b)};println(r.Len())"},
 	} {
@@ -181,4 +182,30 @@ func main(){
  println(data[0])
 }`)
 	checkProfiles(t, dir, "0\n0\n0\n4\n4\n4\n5\n4\n6\n0\n")
+}
+
+// Copies of a borrowed record pointer share the cursor and the loan.
+// Only the last use across all aliases releases the input.
+func TestBufferLoanAliases(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "bytes"
+func use(b []byte, advance bool){
+ if len(b)==0{return}
+ r:=bytes.NewReader(b)
+ p:=r
+ q:=p
+ if advance{
+   x,e:=q.ReadByte()
+   println(x,e==nil,r.Len())
+ }else{println(p.Len())}
+ b[0]++
+}
+func main(){
+ b:=make([]byte,4)
+ use(b,false)
+ use(b,true)
+ println(b[0])
+}`)
+	checkProfiles(t, dir, "4\n1 true 3\n2\n")
 }

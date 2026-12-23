@@ -239,3 +239,33 @@ func main(){c:=make(chan int);stage.Start(c);println(<-c)}`)
 		})
 	}
 }
+
+// Specialize both calls in the importing worker. Each constructor
+// borrows a different backing value for the lifetime of its slot.
+func TestStoredBorrowedReaders(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", `package leaf
+import "io"
+type Source struct{ Input io.Reader }
+func Read(r io.Reader,b []byte)(int,error){return r.Read(b)}`)
+	write(t, dir, "stage/stage.go", `package stage
+import ("bytes";"strings";"example.org/check/leaf")
+func worker(c chan int){
+ data:=[]byte("BC")
+ a,b:=leaf.Source{Input:strings.NewReader("A")},leaf.Source{Input:bytes.NewReader(data)}
+ buf:=make([]byte,1)
+ n,e:=leaf.Read(a.Input,buf)
+ if n!=1||e!=nil||buf[0]!='A'{c<-0;return}
+ m,f:=leaf.Read(b.Input,buf)
+ if m!=1||f!=nil||buf[0]!='B'{c<-0;return}
+ k,g:=leaf.Read(b.Input,buf)
+ if k!=1||g!=nil||buf[0]!='C'{c<-0;return}
+ data[0]++
+ c<-int(data[0])
+}
+func Start(c chan int){go worker(c)}`)
+	write(t, dir, "main.go", `package main
+import "example.org/check/stage"
+func main(){c:=make(chan int);stage.Start(c);println(<-c)}`)
+	checkProfiles(t, dir, "67\n")
+}

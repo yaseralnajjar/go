@@ -18,7 +18,7 @@ func (sel recordSelection) recordDecls(fn *ir.Func, as *ir.AssignListStmt) map[*
 	}
 	for _, lhs := range as.Lhs {
 		x, ok := lhs.(*ir.Name)
-		if !ok || x.Addrtaken() || sel != nil && !sel[x] || !recordOperand(x.Type()) {
+		if !ok || x.Addrtaken() || !sel.allows(x) || !recordOperand(x.Type()) {
 			return nil
 		}
 	}

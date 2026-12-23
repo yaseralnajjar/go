@@ -371,7 +371,7 @@ func concreteArgument(n ir.Node, iface *types.Type, immediate bool) ir.Node {
 	}
 	t := conv.X.Type()
 	base := t
-	if pointer(t) || immediate && borrowedRecord(t) {
+	if pointer(t) || borrowedRecord(t) {
 		base = t.Elem()
 		if base.Size() == 0 {
 			return nil
@@ -382,7 +382,7 @@ func concreteArgument(n ir.Node, iface *types.Type, immediate bool) ir.Node {
 				return nil
 			}
 		case *ir.AddrExpr:
-			if immediate && borrowedPointer(x) != nil {
+			if borrowedPointer(x) != nil {
 				break
 			}
 			// Specialization passes the original address expression to

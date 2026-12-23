@@ -557,6 +557,34 @@ func main(){check("`+strings.Repeat("q", 8193)+`")}`)
 	}
 }
 
+// After the reset, the saved interface uses the second allocation.
+func TestReceiverAliasLifetime(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import ("bytes";"io")
+func main(){
+ a:=make([]byte,131073)
+ b:=make([]byte,131074)
+ b[0]=42
+ r:=bytes.NewReader(a)
+ q:=r
+ var input io.Reader=r
+ if q.Len()!=131073{return}
+ q.Reset(b)
+ println("pass")
+ buf:=make([]byte,1)
+ n,e:=input.Read(buf)
+ if n!=1||e!=nil||buf[0]!=42||r.Len()!=131073{println("bad")}
+}`)
+	checkProfiles(t, dir, "pass\n")
+	for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("build %v: %v %s", flags, err, out)
+		}
+		checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), "1 2 -1 write -2", 131073, 131074)
+	}
+}
+
 // The old buffer may die underneath a newer allocation. Direct uses of
 // the original header and later readers of it both extend its lifetime.
 func TestReaderResetOrder(t *testing.T) {

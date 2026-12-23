@@ -40,8 +40,8 @@ func (m interfaceRecordTypes) contains(t *types.Type) bool {
 	return found
 }
 
-func (m interfaceRecordTypes) selectRoots(fn *ir.Func) recordSelection {
-	var roots recordSelection
+func (m interfaceRecordTypes) selectRoots(fn *ir.Func) ir.NameSet {
+	var roots ir.NameSet
 	for _, x := range fn.Dcl {
 		if x.Class != ir.PAUTO || x.AutoTemp() || x.Addrtaken() || x.IsClosureVar() {
 			continue
@@ -51,10 +51,7 @@ func (m interfaceRecordTypes) selectRoots(fn *ir.Func) recordSelection {
 			t = t.Elem()
 		}
 		if (t.IsStruct() || t.IsArray()) && m.contains(t) {
-			if roots == nil {
-				roots = make(recordSelection)
-			}
-			roots[x] = true
+			roots.Add(x)
 		}
 	}
 	return roots
