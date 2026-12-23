@@ -6,19 +6,63 @@ package ownership
 
 import (
 	"math"
+	"slices"
 
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/types"
 )
 
-// A reader can observe any generation, independently of which one
-// another reader saw. Join all producers, including the initial value,
-// over an entire connected component. The key is a byte offset in a
-// small pointer-free payload. All slots in the component have the same
-// type and the version proof excludes overlapping or partial updates.
+// Layout compatibility is symmetric, value flow is directional. A
+// comparison moves no value, and copying x into y does not make later
+// assignments to y possible values of x. Each slot has a group of its
+// own producers. Edges carry the entire value at the same byte offset.
 type versionGroup struct {
-	inputs []ir.Node
-	writes []*ir.CallExpr // atomic updates, read after rewriting nested arguments
+	inputs  []ir.Node
+	sources []*versionGroup
+}
+
+// All paths through main pass top-level statements in order. A read
+// there can see writes in its statement (including loop backedges) and
+// earlier statements, including any worker launched by then. A worker
+// may keep running during later statements, so its reads see the whole
+// history. Share prefixes instead of linking every read to every write.
+// Run after lowering so nested updates have their final typed arguments.
+func (p *publicationPlan) reachingStores() {
+	for _, c := range p.cells {
+		ops := c.operations
+		slices.SortStableFunc(ops, func(a, b *ir.CallExpr) int {
+			return p.ops[a].index - p.ops[b].index
+		})
+		var history *versionGroup
+		var workers []*versionGroup
+		last := -1
+		for _, call := range ops {
+			op := p.ops[call]
+			if op.index != last {
+				next := new(versionGroup)
+				if history != nil {
+					next.sources = []*versionGroup{history}
+				}
+				history = next
+				last = op.index
+			}
+			if op.method != "Load" {
+				// A failed conditional exchange leaves the old value.
+				// Only the replacement can contribute a new value.
+				history.inputs = append(history.inputs, call.Args[len(call.Args)-1])
+			}
+			if s := p.slots[call]; s != nil {
+				if op.worker {
+					workers = append(workers, s.group)
+				} else {
+					s.group.sources = append(s.group.sources, history)
+				}
+			}
+		}
+		for _, g := range workers {
+			g.sources = append(g.sources, history)
+		}
+	}
 }
 
 type versionField struct {
@@ -45,10 +89,9 @@ func (slots versionSlots) proveVersions(pkg *ir.Package) {
 			key = s.storage
 		}
 		r.roots[key] = s.group
-		for _, call := range s.group.writes {
-			s.group.inputs = append(s.group.inputs, call.Args[0])
+		for _, source := range s.sources {
+			s.group.sources = append(s.group.sources, source.group)
 		}
-		s.group.writes = nil
 		for as := range s.stores {
 			s.group.inputs = append(s.group.inputs, as.Y)
 		}
@@ -175,9 +218,16 @@ func (r versionRanges) operand(n ir.Node) (indexInterval, bool) {
 	for len(work) > 0 {
 		f := work[len(work)-1]
 		work = work[:len(work)-1]
-		if len(f.group.inputs) == 0 {
+		if len(f.group.inputs) == 0 && len(f.group.sources) == 0 {
 			hi = math.MaxUint64
 			break
+		}
+		for _, source := range f.group.sources {
+			next := versionField{source, f.offset}
+			if !seen[next] {
+				seen[next] = true
+				work = append(work, next)
+			}
 		}
 		for _, src := range f.group.inputs {
 			v, next := r.input(src, f.offset, n.Type())

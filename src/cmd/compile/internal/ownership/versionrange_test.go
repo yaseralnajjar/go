@@ -8,6 +8,29 @@ import "testing"
 
 func TestVersionRanges(t *testing.T) {
 	for _, tc := range []struct{ name, source, want string }{
+		{"copy direction", `import "sync/atomic"
+func main(){
+ var p atomic.Pointer[int]
+ p.Store(new(7))
+ saved:=p.Load()
+ next:=saved
+ next=new(2)
+ p.Store(next)
+ if *saved!=7 {panic("old value")}
+ println(*saved,*p.Load())
+}`, "7 2\n"},
+		{"generic exchange", `import ("sync/atomic"; "example.org/check/item")
+type record = item.Config[int]
+func main(){
+ var a,b atomic.Pointer[record]
+ initial:=&record{Data:[4]int{2:5}}
+ a.Store(initial)
+ b.Store(a.Load())
+ saved:=b.Load()
+ ok:=a.CompareAndSwap(saved,&record{Data:[4]int{2:9}})
+ if a.Load().Data[2]<5 || saved.Data[2]>5 { panic("range") }
+ println(ok,saved==initial,a.Load()!=saved,a.Load().Data[2])
+}`, "true true true 9\n"},
 		{"worker", `import ("sync"; "sync/atomic"; "example.org/check/item")
 type record = item.Config[int]
 func main() {
@@ -108,6 +131,10 @@ func TestVersionRangeReject(t *testing.T) {
 		{"unknown", "p.Store(&R{A:unknown()});if p.Load().A<4{panic(1)}"},
 		{"negative", "p.Store(&R{A:-5});if p.Load().A<1{panic(1)}"},
 		{"wrap", "p.Store(&R{B:1});for i:=range uint8(255){p.Store(&R{B:i+2})};if p.Load().B==0{panic(1)}"},
+		{"later main write", "p.Store(&R{A:5});var wg group;wg.Go(func(){if p.Load().A==0{panic(1)}});p.Store(new(R));wg.Wait()"},
+		{"later worker write", "p.Store(&R{A:5});var wg group;wg.Go(func(){if p.Load().A==0{panic(1)}});wg.Go(func(){p.Store(new(R))});wg.Wait()"},
+		{"loop backedge", "p.Store(&R{A:5});for range 2{if p.Load().A==0{panic(1)};p.Store(new(R))}"},
+		{"conditional producer", "p.Store(&R{A:5});p.CompareAndSwap(p.Load(),new(R));if p.Load().A==0{panic(1)}"},
 		{"swap producer", "p.Store(&R{A:5});v:=p.Swap(new(R));if v.A==0 || p.Load().A==0{panic(1)}"},
 		{"worker write", "p.Store(&R{A:2});var wg group;wg.Go(func(){p.Store(new(R))});wg.Wait();if p.Load().A==0{panic(1)}"},
 		{"mutated iterator", "p.Store(&R{A:2});for i:=range 4{i=9;p.Store(&R{A:i})};if p.Load().A>=9{panic(1)}"},

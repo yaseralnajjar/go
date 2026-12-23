@@ -80,7 +80,7 @@ func FuzzVersionSlots(f *testing.F) {
 				}
 			}
 		}
-		slots.inspect(fn)
+		slots.inspect(fn, nil)
 		slots.selectComponents()
 		for i, x := range names {
 			want := reach[i]&invalid == 0 && reach[i]&(shared&replaced|published) != 0
@@ -165,7 +165,11 @@ func FuzzVersionRanges(f *testing.F) {
 		for i, op := range copies {
 			dst, src := i%n, int(op)%n
 			g := r.roots[x[dst]]
-			g.inputs = append(g.inputs, x[src])
+			if op&128 == 0 {
+				g.inputs = append(g.inputs, x[src])
+			} else {
+				g.sources = append(g.sources, r.roots[x[src]])
+			}
 			reach[dst] |= 1 << src
 		}
 		for k := range n {
@@ -190,6 +194,69 @@ func FuzzVersionRanges(f *testing.F) {
 			got, ok := r.operand(x[i])
 			if !ok || got.lo != lo || got.hi != hi {
 				t.Fatalf("seeds %x copies %x slot %d: got %v, %v, want [%d,%d]", seeds, copies, i, got, ok, lo, hi)
+			}
+		}
+	})
+}
+
+// Compare the shared history prefixes with direct enumeration. A byte
+// encodes the statement (or launch), operation and caller of an access.
+// Deliberately visit calls out of order and allow several in one statement.
+func FuzzPublicationHistory(f *testing.F) {
+	initReleaseTestTypes()
+	f.Add([]byte{9, 17, 11, 10, 12, 15, 22, 26})
+	f.Add([]byte{252, 250, 33, 35, 37, 39, 78, 8})
+	f.Fuzz(func(t *testing.T, data []byte) {
+		if len(data) > 64 {
+			return
+		}
+		word := types.Types[types.TINT]
+		pos := src.NoXPos
+		c := new(publication)
+		p := publicationPlan{cells: map[*ir.Name]*publication{nil: c}, ops: make(map[*ir.CallExpr]*publicationOp), slots: make(versionSlots)}
+		inputs := make(map[ir.Node]int)
+		add := func(index int, worker bool, method string) {
+			call := ir.NewCallExpr(pos, ir.OCALLFUNC, nil, nil)
+			if method == "CompareAndSwap" {
+				call.Args = append(call.Args, ir.NewBasicLit(pos, word, constant.MakeInt64(-1)))
+			}
+			if method != "Load" {
+				value := ir.NewBasicLit(pos, word, constant.MakeInt64(int64(len(inputs))))
+				inputs[value] = index
+				call.Args = append(call.Args, value)
+			}
+			if method == "Load" || method == "Swap" {
+				p.slots[call] = &versionSlot{group: new(versionGroup)}
+			}
+			p.ops[call] = &publicationOp{index: index, worker: worker, method: method}
+			c.operations = append(c.operations, call)
+		}
+		add(0, false, "Store")
+		methods := [...]string{"Load", "Swap", "Store", "CompareAndSwap"}
+		for _, b := range data {
+			add(1+int(b>>3), b&4 != 0, methods[b&3])
+		}
+		p.reachingStores()
+		for call, slot := range p.slots {
+			op := p.ops[call.(*ir.CallExpr)]
+			got := make(map[ir.Node]bool)
+			work := []*versionGroup{slot.group}
+			for i := 0; i < len(work); i++ {
+				if i > len(data)+1 {
+					t.Fatal("cyclic publication history")
+				}
+				for _, v := range work[i].inputs {
+					if _, ok := inputs[v]; !ok {
+						t.Fatal("unexpected producer")
+					}
+					got[v] = true
+				}
+				work = append(work, work[i].sources...)
+			}
+			for v, index := range inputs {
+				if got[v] != (op.worker || index <= op.index) {
+					t.Fatalf("history %x: statement %d worker %t sees store %d: %t", data, op.index, op.worker, index, got[v])
+				}
 			}
 		}
 	})

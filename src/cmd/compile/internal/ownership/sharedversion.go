@@ -19,12 +19,14 @@ import (
 // This is a representation proof only. The ordinary guard and join
 // checks must still account for every read and write of the shared slot.
 type versionSlot struct {
-	copies                        []*versionSlot
+	copies                        []*versionSlot // undirected representation constraints
+	sources                       []*versionSlot // values assigned to this slot
 	stores                        map[*ir.AssignStmt]ir.Node
 	shared, replaced, initialized bool
 	published                     bool    // atomic input or result, including a single immutable binding
 	storage                       ir.Node // private package cell or snapshot expression
 	invalid, seen                 bool
+	identity                      versionIdentity
 	group                         *versionGroup // non-nil only after proving the entire component
 }
 
@@ -67,9 +69,8 @@ func (slots versionSlots) selectComponents() bool {
 			}
 		}
 		if valid {
-			group := new(versionGroup)
 			for _, s := range component {
-				s.group = group
+				s.group = new(versionGroup)
 			}
 			changed = true
 		}
@@ -105,6 +106,7 @@ func (slots versionSlots) store(fn *ir.Func, as *ir.AssignStmt, s *versionSlot) 
 	}
 	if from := slots.lookup(src); from != nil {
 		s.connect(from)
+		s.sources = append(s.sources, from)
 		return true
 	}
 	fresh := localCell(fn, x, src)
@@ -121,7 +123,7 @@ func (slots versionSlots) store(fn *ir.Func, as *ir.AssignStmt, s *versionSlot) 
 // Every occurrence must be a direct copy, a fresh assignment or a
 // projection. Check the entire destination of each write as well as
 // its operands. An address or array slice can hide a later mutation.
-func (slots versionSlots) inspect(fn *ir.Func) {
+func (slots versionSlots) inspect(fn *ir.Func, p *publicationPlan) {
 	invalidate := func(dst ir.Node) {
 		if x := projectionBase(ir.OuterValue(dst)); x != nil {
 			if s := slots.lookup(x); s != nil {
@@ -132,15 +134,40 @@ func (slots versionSlots) inspect(fn *ir.Func) {
 	var visit func(ir.Node) bool
 	// A read-modify-write returns a snapshot but also evaluates a
 	// replacement. Its argument can itself observe other snapshots.
-	input := func(s *versionSlot) {
+	var input func(*versionSlot)
+	operands := func(op *publicationOp) {
+		for _, arg := range op.inputs {
+			if arg.slot != nil {
+				input(arg.slot)
+			} else if arg.initial != nil {
+				visit(arg.initial)
+			}
+		}
+	}
+	input = func(s *versionSlot) {
 		if s != nil {
 			if call, ok := s.storage.(*ir.CallExpr); ok {
-				visit(call)
+				operands(p.ops[call])
 			}
 		}
 	}
 	visit = func(n ir.Node) bool {
 		switch v := n.(type) {
+		case *ir.BinaryExpr:
+			if p != nil && (v.Op() == ir.OEQ || v.Op() == ir.ONE) && len(v.Init()) == 0 && v.RType == nil && v.X.Type() == v.Y.Type() {
+				x, y := slots.lookup(v.X), slots.lookup(v.Y)
+				if x != nil && y != nil {
+					x.connect(y)
+					x.identity.observed = true
+					if p.comparisons == nil {
+						p.comparisons = make(map[*ir.BinaryExpr]*versionSlot)
+					}
+					p.comparisons[v] = x
+					input(x)
+					input(y)
+					return false
+				}
+			}
 		case *ir.AssignStmt:
 			if s := slots.lookup(v.X); s != nil && slots.store(fn, v, s) {
 				// The destination and any copy source are already accounted for.
@@ -153,6 +180,12 @@ func (slots versionSlots) inspect(fn *ir.Func) {
 				return false
 			}
 		case *ir.Name, *ir.CallExpr:
+			if call, ok := v.(*ir.CallExpr); ok && p != nil {
+				if op := p.ops[call]; op != nil && (op.method == "Store" || op.method == "CompareAndSwap") {
+					operands(op)
+					return false
+				}
+			}
 			if s := slots.lookup(v); s != nil {
 				s.invalid = true
 				return false
@@ -196,7 +229,7 @@ func normalizeStaticVersions(pkg *ir.Package, cells cellBindings) {
 	for _, fn := range pkg.Funcs {
 		slots.locals(fn)
 	}
-	slots.collect(pkg, nil, nil)
+	slots.collect(pkg, nil, nil, nil)
 	if !slots.selectComponents() {
 		return
 	}
@@ -211,7 +244,7 @@ func normalizeStaticVersions(pkg *ir.Package, cells cellBindings) {
 		}
 	}
 	pkg.Externs = slices.DeleteFunc(pkg.Externs, func(x *ir.Name) bool { return slots[x] != nil && slots[x].group != nil })
-	slots.apply(pkg, nil)
+	slots.apply(pkg, nil, nil)
 }
 
 func normalizeSharedVersions(pkg *ir.Package, main *ir.Func, workers workerRoots, written map[*ir.Name]bool) {
@@ -220,13 +253,13 @@ func normalizeSharedVersions(pkg *ir.Package, main *ir.Func, workers workerRoots
 	for fn := range workers {
 		slots.locals(fn)
 	}
-	slots.collect(pkg, main, workers)
+	slots.collect(pkg, main, workers, nil)
 	if slots.selectComponents() {
-		slots.apply(pkg, written)
+		slots.apply(pkg, written, nil)
 	}
 }
 
-func (slots versionSlots) collect(pkg *ir.Package, main *ir.Func, workers workerRoots) {
+func (slots versionSlots) collect(pkg *ir.Package, main *ir.Func, workers workerRoots, p *publicationPlan) {
 	if len(slots) == 0 {
 		return
 	}
@@ -239,18 +272,22 @@ func (slots versionSlots) collect(pkg *ir.Package, main *ir.Func, workers worker
 				}
 			}
 		}
-		slots.inspect(fn)
+		slots.inspect(fn, p)
 	}
 }
 
-func (slots versionSlots) apply(pkg *ir.Package, written map[*ir.Name]bool) {
+func (slots versionSlots) apply(pkg *ir.Package, written map[*ir.Name]bool, p *publicationPlan) {
 	// Fix all names, including closure operands, before changing projections.
 	for key, s := range slots {
 		if s.group == nil || s.storage != nil {
 			continue
 		}
 		x := key.(*ir.Name)
-		x.SetType(x.Type().Elem())
+		if s.identity.layout != nil {
+			x.SetType(s.identity.layout)
+		} else {
+			x.SetType(x.Type().Elem())
+		}
 		if s.shared && s.replaced {
 			written[x] = true
 		}
@@ -261,14 +298,31 @@ func (slots versionSlots) apply(pkg *ir.Package, written map[*ir.Name]bool) {
 				v.SetType(v.Canonical().Type())
 			}
 		}
-		ir.WithFunc(fn, func() { slots.rewrite(fn) })
+		ir.WithFunc(fn, func() { slots.rewrite(fn, p) })
+	}
+	if p != nil {
+		p.reachingStores()
 	}
 	slots.proveVersions(pkg)
 }
 
-func (slots versionSlots) rewrite(fn *ir.Func) {
+func (slots versionSlots) rewrite(fn *ir.Func, p *publicationPlan) {
 	var edit func(ir.Node) ir.Node
 	edit = func(n ir.Node) ir.Node {
+		if p != nil {
+			switch v := n.(type) {
+			case *ir.CallExpr:
+				if op := p.ops[v]; op != nil {
+					return p.lower(v, op, edit)
+				}
+			case *ir.BinaryExpr:
+				if s := p.comparisons[v]; s != nil && s.group != nil {
+					v.X = versionPart(edit(v.X), 1)
+					v.Y = versionPart(edit(v.Y), 1)
+					return v
+				}
+			}
+		}
 		if s := slots.lookup(n); s != nil && s.storage != nil {
 			return edit(s.storage)
 		}
@@ -277,10 +331,16 @@ func (slots versionSlots) rewrite(fn *ir.Func) {
 				if init, fresh := s.stores[as]; fresh {
 					if init == nil {
 						t := as.X.Type()
+						if s.identity.layout != nil {
+							t = s.identity.layout.Field(0).Type
+						}
 						if s.storage != nil {
 							t = s.storage.Type()
 						}
 						init = typecheck.Expr(ir.NewZero(as.Pos(), t))
+					}
+					if s.identity.layout != nil {
+						init = p.wrap(as.Y, init, s.identity.layout)
 					}
 					as.Y = init
 				}
@@ -290,6 +350,9 @@ func (slots versionSlots) rewrite(fn *ir.Func) {
 			if s := slots.lookup(x); s != nil && s.group != nil {
 				if s.storage != nil {
 					x = edit(s.storage)
+				}
+				if s.identity.layout != nil {
+					x = versionPart(x, 0)
 				}
 				return projectCell(n, x)
 			}

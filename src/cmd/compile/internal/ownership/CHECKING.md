@@ -127,7 +127,7 @@ Under these conditions the reader can copy the value at the original pointer loa
 
 ### Atomic publication
 
-A direct `sync/atomic.Pointer[T]` operation can publish an immutable scalar or small record or array with scalar leaves. The cell must be a local of the single entry frame or a private package variable in main. The first unconditional store must precede all reads and every launch that can access the cell. Store and Swap accept a fresh non-nil value or an [immutable version](#immutable-versions) already available to the caller.
+A direct `sync/atomic.Pointer[T]` operation can publish an immutable scalar or small record or array with scalar leaves. The cell must be a local of the single entry frame or a private package variable in main. The first unconditional store must precede all reads and every launch that can access the cell. Store, Swap and both pointer arguments of CompareAndSwap accept a fresh non-nil value or an [immutable version](#immutable-versions) already available to the caller.
 
 ```go
 var latest atomic.Pointer[Reading]
@@ -138,17 +138,25 @@ latest.Store(saved)
 println(previous.N, latest.Load().N)
 ```
 
-The compiler follows assignments in both directions before it chooses a representation. Every possible source must be non-nil. A later mutation or identity comparison through any alias disqualifies the component, even when the destination cell has no readers. A variable may acquire a different immutable version. A worker capturing it by value needs one stable binding throughout the capture. [Tests](publication_test.go) cover forwarding a version through several cells, restoring a saved value, and exchanging values while a previous reader is still live.
+The compiler follows assignments in both directions before it chooses a representation. Every possible source must be non-nil. A later mutation through any alias disqualifies the component, even when the destination cell has no readers. A variable may acquire a different immutable version. A worker capturing it by value needs one stable binding throughout the capture. [Tests](publication_test.go) cover forwarding a version through several cells, restoring a saved value, and exchanging values while a previous reader is still live.
 
 [Publication lowering](publication.go) gives each Load and Swap result its own vertex in the version graph. Returning the previous value from Swap requires a single critical section containing both the read and the write. The compiler evaluates the replacement before entering that section. In `a.Store(b.Swap(a.Load()))` the load, exchange and store remain three separate operations. No guard is held while computing the argument. Each helper call stays at the original evaluation point, so a short-circuited exchange has no effect. Readers keep private copies after the lock is released. Space is bounded by payload sizes and live frames.
 
-The generated helpers use the same [lock and unlock protocol](mutex.go) as checked mutexes. The linker restricts the two private guard operations to their respective runtime entries. This implementation can block. It makes no lock-free progress guarantee. A copied cell, an escaping receiver, a write through an alias, a derived slice or address, and a pointer comparison all invalidate the proof. CompareAndSwap would require preserving pointer identity.
+The generated helpers use the same [lock and unlock protocol](mutex.go) as checked mutexes. The linker restricts the two private guard operations to their respective runtime entries. This implementation can block. It makes no lock-free progress guarantee. A copied cell, an escaping receiver, a write through an alias, or a derived slice or address invalidates the proof.
+
+When a program observes identity through equality, inequality or CompareAndSwap, [identity analysis](versionidentity.go) connects every cell and alias that can carry the same pointer. Every snapshot in that connected component carries both a payload and an integer identifying the original allocation. Other components keep their payload-only layout. Zero-sized objects and records that exceed the aggregate limit with the extra word are ineligible.
+
+The compiler reserves disjoint intervals for fresh objects in source order. For a site inside two ranges with bounds `m` and `n`, the identity is `base + i*n + j`. The outer key travels with a worker capture. The same rule composes over more dimensions, including bounded worker launches and repeated joins. Skipped paths leave gaps. A reused stack, worker slot or address cannot reuse an ordinal. The compiler rejects an unknown bound, a modified key, an unaccounted launch path or a product that could exceed the remaining integer range. A [test oracle](versionidentity_internal_test.go) checks the arithmetic with arbitrary-precision integers and enumerates small iteration spaces.
+
+Both arguments to CompareAndSwap are evaluated before acquiring the guard. Inside the critical section the helper compares identities and writes the entire replacement only on success. Two separately allocated equal records stay distinct. If the program publishes A, replaces it with B and restores the original A, a comparison with a saved A succeeds. The field range proof includes each possible replacement, even for a conditional exchange. An expected argument alone contributes no new stored value.
 
 The [parallel workload](testdata/bench/publication/main.go) checks consistency of correlated fields and accounts for old and final values across exchanges. [Compiler tests](publication_test.go) also cover nested exchanges, retained aliases, concurrent readers, invalid initialization order and allocation accounting.
 
 ### Invariants across versions
 
-A reader may keep a snapshot across many replacements. A comparison can rule out a control-flow edge only if it holds for every value the reader could have selected. The [range analysis](versionrange.go) joins the initial value, fresh assignments, stores and exchanges in each proven copy component. Different loads can observe different generations, even in the same condition.
+A reader may keep a snapshot across many replacements. A comparison can rule out a control-flow edge only if it holds for every value the reader could have selected. The [range analysis](versionrange.go) follows assignments from a destination back to its possible sources. In `y := x`, a later replacement of `y` cannot change the value of `x`. Comparing pointers requires a common representation but adds no value flow. Different loads can observe different generations, even in the same condition.
+
+For each atomic cell, the analysis groups writes by top-level statement in the entry frame. A worker write belongs to the statement that launches its outermost ancestor. An entry-frame read considers the history through its own statement, including all writes in the same loop. A worker read considers the entire history because it may run after subsequent launches or parent writes. The single-entry and no-jump checks prevent a later top-level statement from running before an earlier one. Histories share prefixes, so each possible write contributes one entry. A [separate model](sharedversion_internal_test.go) enumerates the eligible writes for each read without using the prefix representation.
 
 For example, suppose the first configuration sets `Window` to 4096. The following writer carries the window forward while changing the request count.
 

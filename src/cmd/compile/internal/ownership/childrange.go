@@ -127,7 +127,7 @@ func (i childIndex) matches(v ir.Node) bool {
 		term := add.Y
 		if step.stride > 1 {
 			mul, ok := term.(*ir.BinaryExpr)
-			if !ok || mul.Op() != ir.OMUL || len(mul.Init()) != 0 || mul.Type() != types.Types[types.TINT] || mul.Y == nil || mul.Y.Type() != types.Types[types.TINT] || !integerLiteral(mul.Y, step.stride) {
+			if !ok || mul.Op() != ir.OMUL || len(mul.Init()) != 0 || mul.Type() != types.Types[types.TINT] || mul.Y == nil || mul.Y.Type() != types.Types[types.TINT] || len(mul.Y.Init()) != 0 || bound(mul.Y, -1) != step.stride {
 				return false
 			}
 			term = mul.X
@@ -142,5 +142,5 @@ func (i childIndex) matches(v ir.Node) bool {
 			return false
 		}
 	}
-	return v != nil && v.Type() == types.Types[types.TINT] && integerLiteral(v, i.base)
+	return v != nil && v.Type() == types.Types[types.TINT] && len(v.Init()) == 0 && i.base >= 0 && bound(v, -1) == i.base
 }

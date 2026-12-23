@@ -1204,7 +1204,7 @@ func (w *writer) funcExt(obj *types2.Func) {
 			atomic := base.Flag.Ownership && base.Flag.Std && base.Ctxt.Pkgpath == "sync/atomic" &&
 				(ir.IsIntrinsicSym(types.LocalPkg.Lookup(decl.Name.Value)) ||
 					decl.Recv == nil && (decl.Name.Value == "lock" || decl.Name.Value == "unlock") ||
-					decl.Recv != nil && (decl.Name.Value == "Load" || decl.Name.Value == "Store" || decl.Name.Value == "Swap"))
+					decl.Recv != nil && (decl.Name.Value == "Load" || decl.Name.Value == "Store" || decl.Name.Value == "Swap" || decl.Name.Value == "CompareAndSwap"))
 			var syncOp bool
 			if base.Flag.Ownership && base.Flag.Std && base.Ctxt.Pkgpath == "sync" {
 				switch decl.Name.Value {

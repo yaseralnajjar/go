@@ -18,11 +18,12 @@ import (
 // never escapes the guard. Each Load makes a private copy at the point
 // of the call, even if another worker replaces the value immediately.
 type publication struct {
-	reader            *versionSlot
-	writes            []*ir.CallExpr
-	load, store, swap *ir.Func
-	first             *ir.CallExpr
-	index             int
+	operations             []*ir.CallExpr
+	load, store, swap, cas *ir.Func
+	identity               versionIdentity
+	usesCAS                bool
+	first                  *ir.CallExpr
+	index                  int
 }
 
 func publicationType(t *types.Type) bool {
@@ -64,6 +65,10 @@ func publicationCall(call *ir.CallExpr) (*ir.Name, string) {
 		if len(call.Args) == 2 && types.Identical(call.Type(), t) {
 			return x.Canonical(), "Load"
 		}
+	case "CompareAndSwap":
+		if len(call.Args) == 4 && types.Identical(call.Args[2].Type(), t) && types.Identical(call.Args[3].Type(), t) && call.Type() == types.Types[types.TBOOL] {
+			return x.Canonical(), sel.Sel.Name
+		}
 	case "Store", "Swap":
 		if len(call.Args) == 3 && types.Identical(call.Args[2].Type(), t) && (sel.Sel.Name == "Store" || types.Identical(call.Type(), t)) {
 			return x.Canonical(), sel.Sel.Name
@@ -97,6 +102,7 @@ func (tasks *taskChecks) lowerPublications(pkg *ir.Package) bool {
 		reject(main, "atomic pointer publication requires a complete worker tree")
 		return true
 	}
+	var order []*ir.Name
 	cells := make(map[*ir.Name]*publication)
 	launch := make(map[*ir.GoDeferStmt]int)
 	for i, stmt := range main.Body {
@@ -121,12 +127,13 @@ func (tasks *taskChecks) lowerPublications(pkg *ir.Package) bool {
 			reject(x, "atomic pointer requires a scalar or small pointer-free snapshot")
 			return true
 		}
-		cells[x] = newPublication(pkg, x, call, i)
+		order = append(order, x)
+		cells[x] = &publication{first: call, index: i}
 	}
 
 	// Check source order in main and use the outermost launch point
 	// for every child. No worker can observe the initial nil value.
-	plan := publicationPlan{cells: cells, slots: make(versionSlots)}
+	plan := publicationPlan{cells: cells, slots: make(versionSlots), ops: make(map[*ir.CallExpr]*publicationOp)}
 	// A captured input can be declared in a function visited later.
 	for _, fn := range pkg.Funcs {
 		plan.slots.locals(fn)
@@ -139,7 +146,7 @@ func (tasks *taskChecks) lowerPublications(pkg *ir.Package) bool {
 		if site := workers[fn].root; site != nil {
 			index = launch[site]
 		}
-		ir.WithFunc(fn, func() { plan.rewrite(fn, main, index) })
+		ir.WithFunc(fn, func() { plan.collect(fn, main, index) })
 		fn.ClosureVars = slices.DeleteFunc(fn.ClosureVars, func(v *ir.Name) bool { return cells[v.Canonical()] != nil })
 	}
 	if base.Errors() != 0 {
@@ -148,7 +155,7 @@ func (tasks *taskChecks) lowerPublications(pkg *ir.Package) bool {
 	pkg.Funcs = slices.DeleteFunc(pkg.Funcs, publicationMethod)
 	main.Dcl = slices.DeleteFunc(main.Dcl, func(x *ir.Name) bool { return cells[x] != nil })
 	pkg.Externs = slices.DeleteFunc(pkg.Externs, func(x *ir.Name) bool { return cells[x] != nil })
-	plan.slots.collect(pkg, main, workers)
+	plan.slots.collect(pkg, main, workers, &plan)
 	// A snapshot can cross a checked launch by value. A captured
 	// binding with another assignment needs a separate guard proof.
 	for _, s := range plan.slots {
@@ -159,115 +166,145 @@ func (tasks *taskChecks) lowerPublications(pkg *ir.Package) bool {
 	plan.slots.selectComponents()
 	for _, n := range plan.snapshots {
 		if plan.slots.lookup(n).group == nil {
-			reject(n, "atomic pointer snapshot must be non-nil and read-only and cannot expose pointer identity")
+			reject(n, "atomic pointer snapshot must be non-nil, immutable and used only through checked operations")
 			return true
 		}
 	}
-	// Store and Swap contribute the same set of possible values to
-	// every observation. Different cells can meet through a local.
-	for _, c := range cells {
-		if c.reader != nil {
-			g := c.reader.group
-			g.writes = append(g.writes, c.writes...)
-		}
+	if !plan.identities(main, workers, order, tasks.cycles) {
+		return true
 	}
-	plan.slots.apply(pkg, nil)
+	// Use source order to give the generated declarations stable names.
+	for _, x := range order {
+		c := cells[x]
+		c.declare(pkg, x)
+	}
+	plan.slots.apply(pkg, nil, &plan)
 	return true
 }
 
 type publicationPlan struct {
-	cells     map[*ir.Name]*publication
-	slots     versionSlots
-	snapshots []ir.Node
+	cells       map[*ir.Name]*publication
+	slots       versionSlots
+	ops         map[*ir.CallExpr]*publicationOp
+	snapshots   []ir.Node
+	comparisons map[*ir.BinaryExpr]*versionSlot
+	ids         map[ir.Node]childIndex
 }
 
-func (p *publicationPlan) rewrite(fn, main *ir.Func, index int) {
-	var edit func(ir.Node) ir.Node
-	edit = func(n ir.Node) ir.Node {
+type publicationOp struct {
+	cell   *publication
+	method string
+	inputs []versionInput
+	index  int // top-level statement in main, or outermost launch
+	worker bool
+}
+
+type versionInput struct {
+	source  ir.Node
+	slot    *versionSlot // a saved snapshot, otherwise a fresh allocation
+	initial ir.Node
+}
+
+// Keep the original pointer types until all copies, projections and
+// identity observations have been checked. The compiler can then choose
+// a representation for an entire family of communicating cells.
+func (p *publicationPlan) collect(fn, main *ir.Func, index int) {
+	var visit func(ir.Node) ir.Node
+	visit = func(n ir.Node) ir.Node {
 		if as, ok := n.(*ir.AssignStmt); ok && fn == main && as.Y == nil {
 			if x, ok := as.X.(*ir.Name); ok && p.cells[x] != nil && recordDecl(as, x) {
 				return typecheck.Stmt(ir.NewBlockStmt(as.Pos(), nil))
 			}
 		}
 		if call, ok := n.(*ir.CallExpr); ok {
-			x, op := publicationCall(call)
-			if x != nil {
-				return p.operation(fn, index, call, x, op, edit)
+			if x, method := publicationCall(call); x != nil {
+				c := p.cells[x]
+				if c == nil || index <= c.index && c.first != call {
+					reject(call, "atomic pointer requires an unconditional Store before any read or worker launch")
+					return n
+				}
+				op := &publicationOp{cell: c, method: method, index: index, worker: fn != main}
+				c.operations = append(c.operations, call)
+				p.ops[call] = op
+				for _, src := range call.Args[2:] {
+					input := versionInput{source: src}
+					if fresh := localCell(fn, x, src); fresh != nil {
+						input.initial = fresh.init
+						if fresh.init != nil {
+							visit(fresh.init)
+						}
+					} else {
+						visit(src)
+						input.slot = p.slots.lookup(src)
+						if input.slot == nil {
+							reject(call, "atomic pointer publication requires a fresh value or a proven immutable snapshot")
+							return n
+						}
+						input.slot.published = true
+						p.snapshots = append(p.snapshots, src)
+						c.identity.link(&input.slot.identity)
+					}
+					op.inputs = append(op.inputs, input)
+				}
+				if method == "CompareAndSwap" {
+					c.identity.observed = true
+					c.usesCAS = true
+				}
+				if method == "Swap" || method == "Load" {
+					s := &versionSlot{published: true, initialized: true, storage: call}
+					c.identity.link(&s.identity)
+					p.snapshots = append(p.snapshots, call)
+					p.slots[call] = s
+				}
+				return n
 			}
 		}
 		if publicationType(n.Type()) || n.Type() != nil && n.Type().IsPtr() && publicationType(n.Type().Elem()) {
-			reject(n, "atomic pointer requires a direct Load, Store or Swap on a stable variable")
+			reject(n, "atomic pointer requires a direct Load, Store, Swap or CompareAndSwap on a stable variable")
 			return n
 		}
-		ir.EditChildrenWithHidden(n, edit)
+		ir.EditChildrenWithHidden(n, visit)
 		return n
 	}
 	for i, stmt := range fn.Body {
 		if fn == main {
 			index = i
 		}
-		fn.Body[i] = edit(stmt)
+		fn.Body[i] = visit(stmt)
 	}
 }
 
-// Keep each pointer result as a distinct vertex until every alias
-// and projection has been checked, including nested exchanges.
-func (p *publicationPlan) operation(fn *ir.Func, index int, call *ir.CallExpr, x *ir.Name, op string, edit func(ir.Node) ir.Node) ir.Node {
-	c := p.cells[x]
-	if c == nil || index <= c.index && c.first != call {
-		reject(call, "atomic pointer requires an unconditional Store before any read or worker launch")
-		return call
+func (p *publicationPlan) lower(call *ir.CallExpr, op *publicationOp, edit func(ir.Node) ir.Node) ir.Node {
+	c := op.cell
+	target := c.load
+	switch op.method {
+	case "Store":
+		target = c.store
+	case "Swap":
+		target = c.swap
+	case "CompareAndSwap":
+		target = c.cas
 	}
 	var args ir.Nodes
-	target := c.load
-	if op != "Load" {
-		var value ir.Node
-		src := call.Args[2]
-		if fresh := localCell(fn, x, src); fresh != nil {
-			if fresh.init == nil {
-				value = typecheck.Expr(ir.NewZero(call.Pos(), c.store.Type().Param(0).Type))
-			} else {
-				value = edit(fresh.init)
-			}
+	for _, arg := range op.inputs {
+		if arg.slot != nil {
+			args = append(args, edit(arg.source))
 		} else {
-			// Record a projection, just like an explicit read. The alias
-			// proof below must cover every use of the source, including
-			// uses after this call. Evaluate it before taking the lock.
-			src = edit(src)
-			s := p.slots.lookup(src)
-			if s == nil {
-				reject(call, "atomic pointer publication requires a fresh value or a proven immutable snapshot")
-				return call
+			t := arg.source.Type().Elem()
+			value := arg.initial
+			if value == nil {
+				value = typecheck.Expr(ir.NewZero(call.Pos(), t))
+			} else {
+				value = edit(value)
 			}
-			s.published = true
-			p.snapshots = append(p.snapshots, src)
-			value = typecheck.Expr(ir.NewStarExpr(src.Pos(), src))
-		}
-		args = ir.Nodes{value}
-		target = c.store
-		if op == "Swap" {
-			target = c.swap
+			args = append(args, p.wrap(arg.source, value, c.identity.layout))
 		}
 	}
+	// Retain the original node. Joined loop intervals and range proofs
+	// use call identity to track stores and all possible producers.
 	helper := typecheck.Call(call.Pos(), target.Nname, args, false).(*ir.CallExpr)
-	if op == "Store" {
-		// Keep the statement identity used by the enclosing worker
-		// interval. A store has no results in either representation.
-		call.Fun, call.Args = helper.Fun, helper.Args
-		c.writes = append(c.writes, call)
-		return call
-	}
-	if op == "Swap" {
-		c.writes = append(c.writes, helper)
-	}
-	s := &versionSlot{published: true, initialized: true, storage: helper}
-	if c.reader == nil {
-		c.reader = s
-	} else {
-		s.connect(c.reader)
-	}
-	p.snapshots = append(p.snapshots, call)
-	p.slots[call] = s
+	call.Fun, call.Args = helper.Fun, helper.Args
+	call.SetType(helper.Type())
 	return call
 }
 
@@ -275,10 +312,13 @@ func (p *publicationPlan) operation(fn *ir.Func, index int, call *ir.CallExpr, x
 // entire Store argument before acquiring the guard, and releases it
 // before evaluating any consumer of Load, including on short-circuit
 // paths. All helpers pass through the ordinary mutex and exit audits.
-func newPublication(pkg *ir.Package, x *ir.Name, first *ir.CallExpr, index int) *publication {
+func (c *publication) declare(pkg *ir.Package, x *ir.Name) {
 	pos := x.Pos()
 	id := len(pkg.Externs)
 	t := x.Type().Field(0).Type.Elem().Elem()
+	if c.identity.layout != nil {
+		t = c.identity.layout
+	}
 	value := ir.NewNameAt(pos, typecheck.LookupNum("ownership.value", id), t)
 	guard := ir.NewNameAt(pos, typecheck.LookupNum("ownership.guard", id), x.Type().Field(2).Type)
 	value.Class, guard.Class = ir.PEXTERN, ir.PEXTERN
@@ -289,10 +329,14 @@ func newPublication(pkg *ir.Package, x *ir.Name, first *ir.CallExpr, index int) 
 	}
 	helper := func(op string) *ir.Func {
 		var params, results []*types.Field
-		if op != "Load" {
+		if op == "CAS" {
+			params = []*types.Field{types.NewField(pos, typecheck.Lookup("expected"), t), types.NewField(pos, typecheck.Lookup("next"), t)}
+		} else if op != "Load" {
 			params = []*types.Field{types.NewField(pos, typecheck.Lookup("next"), t)}
 		}
-		if op != "Store" {
+		if op == "CAS" {
+			results = []*types.Field{types.NewField(pos, typecheck.Lookup("swapped"), types.Types[types.TBOOL])}
+		} else if op != "Store" {
 			results = []*types.Field{types.NewField(pos, typecheck.Lookup("old"), t)}
 		}
 		fn := ir.NewFunc(pos, pos, typecheck.LookupNum("ownership."+op, id), types.NewSignature(nil, params, results))
@@ -304,19 +348,31 @@ func newPublication(pkg *ir.Package, x *ir.Name, first *ir.CallExpr, index int) 
 			return typecheck.Call(pos, sel, ir.Nodes{addr}, false)
 		}
 		fn.Body.Append(method("Lock"))
-		var old *ir.Name
+		var result *ir.Name
 		if len(results) != 0 {
-			old = fn.Dcl[len(params)]
-			fn.Body.Append(typecheck.Stmt(ir.NewAssignStmt(pos, old, value)))
+			result = fn.Dcl[len(params)]
 		}
-		if len(params) != 0 {
-			fn.Body.Append(typecheck.Stmt(ir.NewAssignStmt(pos, value, fn.Dcl[0])))
+		assign := func(x, y ir.Node) ir.Node { return typecheck.Stmt(ir.NewAssignStmt(pos, x, y)) }
+		if op == "CAS" {
+			same := ir.NewBinaryExpr(pos, ir.OEQ, versionPart(value, 1), versionPart(fn.Dcl[0], 1))
+			fn.Body.Append(assign(result, same))
+			fn.Body.Append(typecheck.Stmt(ir.NewIfStmt(pos, result, ir.Nodes{assign(value, fn.Dcl[1])}, nil)))
+		} else {
+			if result != nil {
+				fn.Body.Append(assign(result, value))
+			}
+			if len(params) != 0 {
+				fn.Body.Append(assign(value, fn.Dcl[0]))
+			}
 		}
 		fn.Body.Append(method("Unlock"))
-		if old != nil {
-			fn.Body.Append(typecheck.Stmt(ir.NewReturnStmt(pos, ir.Nodes{old})))
+		if result != nil {
+			fn.Body.Append(typecheck.Stmt(ir.NewReturnStmt(pos, ir.Nodes{result})))
 		}
 		return fn
 	}
-	return &publication{load: helper("Load"), store: helper("Store"), swap: helper("Swap"), first: first, index: index}
+	c.load, c.store, c.swap = helper("Load"), helper("Store"), helper("Swap")
+	if c.usesCAS {
+		c.cas = helper("CAS")
+	}
 }

@@ -23,6 +23,9 @@ func (x *Pointer[T]) Store(val *T)
 // Swap atomically stores new into x and returns the previous value.
 func (x *Pointer[T]) Swap(new *T) *T
 
+// CompareAndSwap atomically swaps the old and new values if the current value equals old.
+func (x *Pointer[T]) CompareAndSwap(old, new *T) (swapped bool)
+
 // The compiler splits each admitted Pointer into one private guard
 // and one typed value. Every operation locks only around the copy.
 type pointerLock struct {
