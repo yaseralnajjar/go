@@ -49,6 +49,35 @@ func main(){
  wg.Wait()
  println(row,col,t.cells[2][3].bytes,t.cells[2][3].count,t.cells[1][2].bytes)
 }`, "1 2 6 4 0\n"},
+		{"worker paths", `
+import "sync"
+type counts struct {requests, total int}
+type table struct {bins [4][8]counts}
+func main(){
+ t:=new(table)
+ var mu sync.Mutex
+ var wg sync.WaitGroup
+ for i:=range 16{
+  wg.Go(func(){
+   a:=t
+   k:=i&3
+   row:=&a.bins[k]
+   k=0
+   wg.Go(func(){
+    j:=i&7
+    p:=&row[j]
+    q:=&p.total
+    j=1
+    mu.Lock()
+    p.requests++
+    *q+=i+j
+    mu.Unlock()
+   })
+  })
+ }
+ wg.Wait()
+ println(t.bins[2][6].requests,t.bins[2][6].total,t.bins[0][0].total)
+}`, "2 22 10\n"},
 		{"reborrow", `
 import "sync"
 type record struct{ a [32][32]int }
@@ -106,6 +135,50 @@ func main(){
 		t.Run(tc.name, func(t *testing.T) {
 			dir := setup(t)
 			write(t, dir, "main.go", start+tc.body+"}")
+			rejectProfiles(t, dir)
+		})
+	}
+}
+
+// Publication and guard checks see the original entry-frame object
+// even when only a descendant writes through a worker-local path.
+func TestWorkerCellPaths(t *testing.T) {
+	const start = `package main
+import "sync"
+type value struct{ a [4]int }
+func main(){
+ var mu sync.RWMutex
+ var wg sync.WaitGroup
+ p:=new(value)
+ wg.Go(func(){
+  r:=&p.a[1]
+  wg.Go(func(){
+   q:=r
+`
+	const end = `
+  })
+ })
+ wg.Wait()
+ println(p.a[1])
+}`
+	const writeLocked = "mu.Lock();*q++;mu.Unlock();"
+	t.Run("copy", func(t *testing.T) {
+		dir := setup(t)
+		write(t, dir, "main.go", start+writeLocked+end)
+		checkProfiles(t, dir, "1\n")
+	})
+	for _, tc := range []struct{ name, body string }{
+		{"replace parent", "r=&p.a[0];" + writeLocked},
+		{"observe", writeLocked + "println(q)"},
+		{"replace", "q=&p.a[0];" + writeLocked},
+		{"unguarded read", writeLocked + "println(*q)"},
+		{"reader writes", "mu.RLock();*q++;mu.RUnlock()"},
+		{"different guards", writeLocked + "var other sync.Mutex;other.Lock();*r++;other.Unlock()"},
+		{"view", writeLocked + "s:=p.a[:];println(s[1])"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", start+tc.body+end)
 			rejectProfiles(t, dir)
 		})
 	}

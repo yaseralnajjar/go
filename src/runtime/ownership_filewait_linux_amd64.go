@@ -89,7 +89,11 @@ const (
 	ownershipFileBorrowed        // one helper owns the P until its next park
 )
 
-var ownershipFileDone uint64
+// Linux waits on the low four bytes. The aligned atomic must contain
+// exactly the eight bytes of the completion word.
+var ownershipFileDone atomic.Uint64
+
+var _ [8]byte = [unsafe.Sizeof(ownershipFileDone)]byte{}
 
 // The descriptor call has parked at ownershipEndFile. If the scheduler
 // is idle we can resume that G right here. The primary M cannot run
@@ -105,7 +109,7 @@ var ownershipFileDone uint64
 //go:noinline
 //go:nowritebarrierrec
 func ownershipContinueFile(t *ownershipThread, w *ownershipWorker) bool {
-	if !atomic.Cas64(&ownershipFileDone, ownershipFileOffered, ownershipFileBorrowed) {
+	if !ownershipFileDone.CompareAndSwap(ownershipFileOffered, ownershipFileBorrowed) {
 		return false
 	}
 	if w.file != t || t.finished || w.box.state != ownershipInFile || w.box.payload != nil || w.m != nil || atomic.Load(ownershipStatus(&w.g)) != _Grunnable {
@@ -126,7 +130,7 @@ func ownershipContinueFile(t *ownershipThread, w *ownershipWorker) bool {
 		}
 		w.box.state = ownershipInFile
 		atomic.Store(ownershipStatus(&w.g), _Grunnable)
-		if atomic.Cas64(&ownershipFileDone, ownershipFileBorrowed, ownershipFileOffered) {
+		if ownershipFileDone.CompareAndSwap(ownershipFileBorrowed, ownershipFileOffered) {
 			return true
 		}
 		// A completion raced with the return. Keep the P until the
@@ -147,7 +151,7 @@ func ownershipContinueFile(t *ownershipThread, w *ownershipWorker) bool {
 //go:noinline
 func ownershipFinishFile(t *ownershipThread, id uint32) {
 	for {
-		old := atomic.Load64(&ownershipFileDone)
+		old := ownershipFileDone.Load()
 		t.next = uint32(old >> 32)
 		state := uint32(old)
 		next := uint64(id) << 32
@@ -157,7 +161,7 @@ func ownershipFinishFile(t *ownershipThread, id uint32) {
 		if state == ownershipFileBorrowed && !t.finished {
 			next |= ownershipFileBorrowed
 		}
-		if atomic.Cas64(&ownershipFileDone, old, next) {
+		if ownershipFileDone.CompareAndSwap(old, next) {
 			if state != ownershipFileRunning && uint32(next) == ownershipFileRunning && futex(unsafe.Pointer(&ownershipFileDone), _FUTEX_WAKE_PRIVATE, 1, nil, nil, 0) < 0 {
 				ownershipFatal()
 			}
@@ -264,13 +268,13 @@ func ownershipTrimFiles(keep uint64) {
 //go:nowritebarrierrec
 func ownershipFileReady(idle bool) (bool, *g) {
 	for {
-		done := atomic.Load64(&ownershipFileDone)
+		done := ownershipFileDone.Load()
 		state := uint32(done)
 		var ts timespec
 		var timeout *timespec
 		if state == ownershipFileRunning {
 			if head := uint32(done >> 32); head != 0 {
-				if !atomic.Cas64(&ownershipFileDone, done, 0) {
+				if !ownershipFileDone.CompareAndSwap(done, 0) {
 					continue
 				}
 				return ownershipCollectFiles(head)
@@ -290,7 +294,7 @@ func ownershipFileReady(idle bool) (bool, *g) {
 				timeout = &ts
 				state = ownershipFileTimed
 			}
-			if !atomic.Cas64(&ownershipFileDone, 0, uint64(state)) {
+			if !ownershipFileDone.CompareAndSwap(0, uint64(state)) {
 				continue
 			}
 		} else if !idle || state != ownershipFileOffered && state != ownershipFileBorrowed {
@@ -302,7 +306,7 @@ func ownershipFileReady(idle bool) (bool, *g) {
 			ownershipFatal()
 		}
 		if state == ownershipFileTimed {
-			atomic.Cas64(&ownershipFileDone, ownershipFileTimed, 0)
+			ownershipFileDone.CompareAndSwap(ownershipFileTimed, 0)
 		}
 	}
 }

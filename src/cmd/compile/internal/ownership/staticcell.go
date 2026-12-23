@@ -122,7 +122,7 @@ func projectCell(n, value ir.Node) ir.Node {
 func replaceStaticCells(pkg *ir.Package, cells cellBindings) {
 	for _, fn := range pkg.Funcs {
 		if concreteBody(fn) {
-			cells.collect(fn, nil)
+			cells.collect(fn, false)
 		}
 	}
 	cells.check(pkg, nil)

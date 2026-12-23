@@ -6,10 +6,7 @@
 
 package runtime
 
-import (
-	"internal/runtime/atomic"
-	"unsafe"
-)
+import "unsafe"
 
 // Use the dormant scheduler's static records. The test supplies the G
 // explicitly at the point where a channel operation normally runs on
@@ -244,7 +241,7 @@ const (
 )
 
 func OwnershipFileReset(state uint32) {
-	atomic.Store64(&ownershipFileDone, uint64(state))
+	ownershipFileDone.Store(uint64(state))
 }
 
 func OwnershipFileComplete(index int, holding bool) uint32 {
@@ -258,6 +255,6 @@ func OwnershipFileComplete(index int, holding bool) uint32 {
 }
 
 func OwnershipFileSnapshot() (state, head uint32) {
-	word := atomic.Load64(&ownershipFileDone)
+	word := ownershipFileDone.Load()
 	return uint32(word), uint32(word >> 32)
 }

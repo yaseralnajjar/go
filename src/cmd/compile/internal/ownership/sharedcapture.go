@@ -98,8 +98,10 @@ func (roots workerRoots) captures(fn *ir.Func, v *ir.Name) bool {
 
 func (tasks *taskChecks) shareWorkers(pkg *ir.Package, main *ir.Func) []*sharedCapture {
 	workers := make(workerRoots)
+	var order []*ir.Func
 	ok := tasks.walkWorkers(main, func(fn *ir.Func, _, _ *ir.RangeStmt, origin workerOrigin) {
 		workers[fn] = origin
+		order = append(order, fn)
 	})
 	if !ok || len(workers) == 0 || functionReferences(pkg)[main] != 0 {
 		return nil
@@ -122,7 +124,8 @@ func (tasks *taskChecks) shareWorkers(pkg *ir.Package, main *ir.Func) []*sharedC
 					root := ir.OuterValue(dst)
 					if v, ok := root.(*ir.Name); ok && v.IsClosureVar() {
 						written[v.Canonical()] = true
-					} else if p := cellProjection(root); p != nil && p.IsClosureVar() {
+					} else if p := cellProjection(root); p != nil {
+						// A worker may write through its own reborrow of a capture.
 						indirect.Add(p.Canonical())
 					}
 				})
@@ -132,7 +135,7 @@ func (tasks *taskChecks) shareWorkers(pkg *ir.Package, main *ir.Func) []*sharedC
 	ir.WithFunc(main, func() { tasks.lowerSharedSequences(pkg, main, workers, written) })
 	normalizeSharedVersions(pkg, main, workers, written)
 	if len(indirect) != 0 {
-		normalizeSharedOwners(pkg, main, workers, indirect, written)
+		normalizeSharedOwners(pkg, main, workers, order, indirect, written)
 	}
 	// All captures of one storage location must participate. A
 	// retained closure outside the registered tree invalidates it.

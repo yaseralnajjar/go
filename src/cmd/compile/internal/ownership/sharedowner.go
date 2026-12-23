@@ -32,7 +32,7 @@ type cellBindings map[*ir.Name]cellBinding
 // Only unconditional declarations can introduce aliases. Resolve them
 // in execution order. A pointer copy keeps its original path. Taking
 // the address of a field or element extends that path by a checked suffix.
-func (bindings cellBindings) collect(fn *ir.Func, indirect ir.NameSet) {
+func (bindings cellBindings) collect(fn *ir.Func, allowRoots bool) {
 	var indices cellIndices
 	checkIndex := func(at *ir.IndexExpr) bool { return indices.check(fn, at) }
 	for _, stmt := range fn.Body {
@@ -48,11 +48,10 @@ func (bindings cellBindings) collect(fn *ir.Func, indirect ir.NameSet) {
 		b := bindings.source(as.Y, checkIndex)
 		// Only the unique entry frame may introduce new local roots.
 		// For package storage, the initializer pass supplied every root.
-		if b.owner == nil && indirect != nil {
+		if b.owner == nil && allowRoots {
 			b.owner = localCell(fn, x, as.Y)
 		}
 		if b.owner != nil {
-			b.owner.written = b.owner.written || indirect.Has(x)
 			bindings[x] = b
 		}
 	}
@@ -64,7 +63,7 @@ func (bindings cellBindings) source(rhs ir.Node, checkIndex func(*ir.IndexExpr) 
 	}
 	switch v := rhs.(type) {
 	case *ir.Name:
-		return bindings[v]
+		return bindings[v.Canonical()]
 	case *ir.AddrExpr:
 		if v.Op() != ir.OADDR || v.Prealloc != nil {
 			break
@@ -72,12 +71,17 @@ func (bindings cellBindings) source(rhs ir.Node, checkIndex func(*ir.IndexExpr) 
 		// Reconstructing a projection must never re-evaluate an index,
 		// perform a bounds check or expose another address.
 		base := cellProjection(ir.OuterValue(v.X))
-		b := bindings[base]
+		if base == nil {
+			break
+		}
+		b := bindings[base.Canonical()]
 		if b.owner == nil {
 			break
 		}
-		path := projectionPath{checkIndex: checkIndex}
-		if !sharedField(v.X.Type()) || path.resolve(v.X).root != base {
+		// The only closure variable allowed here is the exact base
+		// of a known binding. check verifies every capture edge.
+		path := projectionPath{local: base, checkIndex: checkIndex}
+		if !sharedField(v.X.Type()) || path.resolve(v.X).root != base.Canonical() {
 			break
 		}
 		if v.X.Op() != ir.ODEREF {
@@ -153,11 +157,21 @@ func (bindings cellBindings) inspect(n ir.Node) bool {
 	return ir.DoChildrenWithHidden(n, bindings.inspect)
 }
 
-func normalizeSharedOwners(pkg *ir.Package, main *ir.Func, workers workerRoots, indirect ir.NameSet, written map[*ir.Name]bool) {
+func normalizeSharedOwners(pkg *ir.Package, main *ir.Func, workers workerRoots, order []*ir.Func, indirect ir.NameSet, written map[*ir.Name]bool) {
 	bindings := make(cellBindings)
-	bindings.collect(main, indirect)
+	bindings.collect(main, true)
 	if len(bindings) == 0 {
 		return
+	}
+	// Resolve aliases from parents to children. A worker can extend a
+	// path, but it cannot introduce storage that outlives its frame.
+	for _, fn := range order {
+		bindings.collect(fn, false)
+	}
+	for x := range indirect {
+		if b := bindings[x].owner; b != nil {
+			b.written = true
+		}
 	}
 	bindings.check(pkg, workers)
 	// Commit in declaration order so generated names are deterministic.
@@ -181,10 +195,10 @@ func normalizeSharedOwners(pkg *ir.Package, main *ir.Func, workers workerRoots, 
 		written[b.storage] = true
 	}
 	bindings.saveIndices(pkg, main)
-	for _, fn := range pkg.Funcs {
-		if fn == main || workers[fn].root != nil {
-			bindings.rewrite(fn)
-		}
+	bindings.rewrite(main)
+	for _, fn := range order {
+		bindings.saveIndices(pkg, fn)
+		bindings.rewrite(fn)
 	}
 }
 

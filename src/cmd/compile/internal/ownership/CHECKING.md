@@ -1954,6 +1954,16 @@ The same guard and join proofs apply to [fresh local storage](sharedowner.go). F
 
 A [runtime selection](cellindex.go) can use a different index on each axis. For example, after checking both bounds, the parent can select `slot := &p.rows[i][j]`, change `i` and `j` and launch a writer using `slot`. The [reaching-value analysis](indexflow.go) must prove the bounds at address selection. A check after that point comes too late. The compiler saves the indices once, in source order. Each worker receives the saved integers by value. Two selections that can coincide must agree on the lock protecting the selected bytes. A pointer comparison, a new assignment to the pointer or an unaccounted use invalidates the transformation. [Examples and rejection tests](cellindex_test.go) · [Branch model](sharedowner_internal_test.go)
 
+### Extending a shared path in a worker
+
+A worker may derive a new path from an existing capture. For example, a parent can take `row := &table.rows[i]` and a child can update `row[j].count` through a local pointer. The parent can return before the child runs. The address of the parent's local variable must never reach the child.
+
+The [analysis](sharedowner.go) visits registered workers in parent order. Only main can supply a fresh local root. It resolves a captured name to its original declaration, then verifies the closure chain and checks every use before rewriting any path. A copy keeps the same owner and field path. A field or array projection extends it. A write through a worker-local alias counts as a write to that original owner.
+
+Each frame evaluates and saves its own indices at the address expression. A descendant receives the necessary integers through the registered capture chain. Reconstruction uses the shared cell even if intermediate frames have retired. The usual byte overlap, guard and join checks apply to all reconstructed accesses. This rule requires unconditional declarations with stable bindings. It gives no lifetime extension to an allocation made by a worker.
+
+[TestWorkerTCPReborrow](workerfile_linux_amd64_test.go) checks a path across a blocking call to another package. The [alias tests](cellindex_test.go) cover reassignment, address observation, missing locks and changes to the original indices.
+
 A shared root can exceed the size allowed for an ordinary argument. It must fit the explicit local limit, and all its leaves must be scalars. Only the two transfers identified by the [publication and join audit](sharedcapture.go) can copy the complete large object under this rule. The current ownership stack ceiling is 8 MiB. The linker checks the complete call chain, so a local that fits the size limit alone can still be rejected. Each interval copies the whole root twice, even when the workers only touch a few elements.
 
 Each link through an intermediate closure must belong to the same registered tree. A child can inherit an immutable input only from an already verified parent input. The guard audit checks this before lifting and verifies the resulting parameters afterward. For shared records the checker combines siblings into one publication interval per root. A parent may exit while its children continue updating the record. The entry frame regains exclusive access only after joining the whole tree.

@@ -21,7 +21,7 @@ func FuzzCellBindings(f *testing.F) {
 	word := types.Types[types.TINT]
 	array := types.NewArray(types.NewArray(word, 3), 2)
 	sig := types.NewSignature(nil, nil, nil)
-	for i := range 16 {
+	for i := range 32 {
 		f.Add(int8(1), int8(2), byte(i))
 	}
 	f.Add(int8(-1), int8(0), byte(0))
@@ -49,7 +49,14 @@ func FuzzCellBindings(f *testing.F) {
 		indices := []int8{row, col}
 		names := []*ir.Name{p}
 		for depth, index := range indices {
-			v := load(names[len(names)-1])
+			base := names[len(names)-1]
+			if depth != 0 && mode&16 != 0 {
+				child := ir.NewFunc(pos, pos, pkg.Lookup("child"), sig)
+				child.ClosureParent = fn
+				fn = child
+				base = ir.NewClosureVar(pos, fn, base)
+			}
+			v := load(base)
 			var subscript ir.Node = ir.NewInt(pos, int64(index))
 			dynamic := mode&(1<<depth) != 0
 			if dynamic {

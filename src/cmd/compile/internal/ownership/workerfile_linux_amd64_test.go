@@ -506,6 +506,54 @@ func main(){
 	runWorkerTCP(t, dir)
 }
 
+// A parent selects a row before starting the children. It may retire
+// while they are blocked in another package. Each child updates its own
+// column after returning from the descriptor helper. Check every cell
+// after the join, including both fields of the original shared record.
+func TestWorkerTCPReborrow(t *testing.T) {
+	dir := workerTCPDir(t)
+	write(t, dir, "main.go", `package main
+import ("sync";"time";"example.org/check/stream")
+type counter struct{fd, bytes int}
+type server struct{workers [2][4]counter}
+func main(){
+ data:=new(server)
+ var wg sync.WaitGroup
+ var mu sync.Mutex
+ for i:=range 2{
+  wg.Go(func(){
+   group:=i&1
+   row:=&data.workers[group]
+   for j:=range 4 {
+    wg.Go(func(){
+     k:=j&3
+     slot:=&row[k]
+     count:=&slot.bytes
+     fd:=3+i*4+j
+     n:=stream.Echo(fd)
+     mu.Lock()
+     slot.fd=fd
+     *count+=n
+     mu.Unlock()
+    })
+   }
+  })
+ }
+ time.Sleep(2*time.Millisecond)
+ println("ready")
+ wg.Wait()
+ total:=0
+ for i:=range 2{
+  for j:=range 4{
+   if data.workers[i][j].fd!=3+i*4+j || data.workers[i][j].bytes!=16384{return}
+   total+=data.workers[i][j].bytes
+  }
+ }
+ println(total)
+}`)
+	runWorkerTCP(t, dir)
+}
+
 func runWorkerTCP(t *testing.T, dir string) {
 	t.Helper()
 	for _, tc := range []struct {
