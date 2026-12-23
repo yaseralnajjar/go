@@ -610,7 +610,7 @@ The [launch analysis](launchrange.go) recognizes equivalent counted loops such a
 
 The same launch count then drives capture storage, child budgets and completion checks. A runtime bound still needs a proof that it fits the available slots. The [channel test](channelmoves_linux_amd64_test.go) queues a distinct pointer from each counted launch, waits before receiving, then checks all 64 values and the ownership trace through close and drain.
 
-The [compiler](waitgroup.go) checks that each explicit task has a prior registration and each registration has a task. Direct `Go` calls register their own tasks. A phase with at least one launch uses one private channel with a slot for each outstanding completion. Each private completion channel counts toward the program limit. A full join permits reuse of worker slots. A task signals after its [deferred calls](defer.go), including when it returns early. The normal worker cancellation path applies if main exits before waiting. There is no implicit wait on process exit. A group cannot be copied, passed through an alias or used from another task. Unbalanced counts, unproven counts and nested launches are rejected.
+The [compiler](waitgroup.go) checks that each explicit task has a prior registration and each registration has a task. Direct `Go` calls register their own tasks. A phase with at least one launch uses one private channel with a slot for each outstanding completion. Each private completion channel counts toward the program limit. A full join permits reuse of worker slots. A task signals after its [deferred calls](defer.go), including when it returns early. The normal worker cancellation path applies if main exits before waiting. There is no implicit wait on process exit. A group cannot be copied or passed through an alias. A nested task can register a descendant only under the [worker tree rules](#joining-a-tree-of-workers). The compiler rejects unbalanced or unproven registrations.
 
 A range can contain [several consecutive launches](waitgroup_test.go). Each iteration must execute all of them. The calls can register with different groups. Main must wait for every group that can still access shared storage. An intervening assignment, branch or early exit prevents this analysis. A partial batch drain cannot release these captures.
 
@@ -631,7 +631,23 @@ The [compiler](handoff.go) keeps the range and preserves launch order. With two 
 
 For a variable bound the compiler counts completion signals per iteration separately for each group. It sizes the channel for the largest possible count. The [join check](channeljoin.go) walks the lowered launches again and verifies the drain against the original trip count. A negative signed count produces no signals. Multiplication takes place after conversion to int so a narrow key cannot truncate the count.
 
-A variable group can use an immutable local integer `n` with a proven upper bound. Use `wg.Go`, `wg.Add(1)` with a matching task in each iteration, or a preceding `wg.Add(n)` with a nonnegative count. The variable range occupies its own phase. No other registration or launch on that group can occur before its wait. Other groups can run concurrently. Main can wait for them in either order or launch a [separate waiter](waiter_linux_amd64_test.go) that starts by waiting on those groups. Only an immediate wait in main qualifies for the capture, result and batching optimizations below. The generated wait receives exactly as many completions as the original range produced. [Examples](workerlimit_linux_amd64_test.go) include empty and partially filled result arrays.
+A variable group can use an immutable local integer `n` with a proven upper bound. Use `wg.Go`, `wg.Add(1)` with a matching task in each iteration, or a preceding `wg.Add(n)` with a nonnegative count. The same phase may include direct launches, fixed ranges and several independently bounded ranges. Each variable registration must match its own range operand. The operand must remain immutable through the wait. Other groups can run concurrently. Main can wait for them in either order or launch a [separate waiter](waiter_linux_amd64_test.go) that starts by waiting on those groups. Only an immediate wait in main qualifies for the capture, result and batching optimizations below. The generated wait receives exactly as many completions as the original range produced. [Examples](workerlimit_linux_amd64_test.go) include empty and partially filled result arrays.
+
+The compiler builds a [completion count](completion.go) in launch order. For example, the following group expects one signal plus twice the positive part of `n` plus the positive part of `m`.
+
+```go
+wg.Go(start)
+for range n {
+    wg.Go(read)
+    wg.Go(write)
+}
+for range m {
+    wg.Go(flush)
+}
+wg.Wait()
+```
+
+With `n == -2` and `m == 3`, four workers must finish. Clamping after addition could allow a premature return. The compiler clamps each count before converting it to `int` and multiplying by the number of signals. It checks the maximum sum before reserving storage. A balanced sum keeps the expression depth logarithmic in the number of ranges. After lifting the closures, [join verification](channeljoin.go) checks the actual operands, multipliers and receive count before restoring access to the parent or ordering a channel close.
 
 When no previous launch is outstanding, an [isolated range](taskbatch.go) followed immediately by its wait can reuse worker slots in batches. The maximum task count must fit the signed 32-bit group counter. The compiler preserves the input range and the original result index, and drains the private completion channel every 64 launches. It receives any remainder at the source wait. Empty ranges perform no receives. The [launch verifier](workeraudit.go) checks that the saved slot used for each capture also selects the worker and triggers the drain.
 
@@ -676,7 +692,7 @@ for range 5 {
 }
 ```
 
-The outer range can use integers, strings or scalar arrays and slices. Each iteration may do parent work before and after one joined group. A parent can read a request, reject it, inspect earlier results or update guarded storage before publication. Once registration starts, the launch site (possibly an inner range) and unconditional wait on the same group must follow with no intervening statement. A branch may skip the entire group. It must never skip part of the group.
+The outer range can use integers, strings or scalar arrays and slices. Each iteration may do parent work before and after one joined group. A parent can read a request, reject it, inspect earlier results or update guarded storage before publication. Once registration starts, all launches and the unconditional wait must follow on the same group with no intervening parent work. A branch may skip the entire group. It must never skip part of the group.
 
 The [planner](taskcycle.go) scopes integer guards to the launch they dominate. A fresh range binding can supply the count if the reassignment oracle confirms that only the range writes it. The compiler checks the same bound during channel accounting, capture layout and lowering. For example, this loop takes a different number of snapshots on each iteration.
 
@@ -964,7 +980,7 @@ The [waiter](waitgroup.go) must be a direct goroutine literal launched once in m
 
 For example, when two groups send to the same output, `go func() { a.Wait(); b.Wait(); close(out) }()` can close the channel after both groups finish. The waits can occur in either order. Splitting the waits across two goroutines does not establish that either one has seen both groups finish.
 
-For a variable number of workers, use one range per group over an immutable local integer with a proven upper bound. Each wait uses its own original count, even when several groups have the same upper bound. For example, after `if n < 0 || n > 129 { return }`, the loop above can use `for i := range n`. Passing the count by value lets the waiter drain exactly the signals for this run, including zero when no workers start. The upper bound determines storage capacity only. An explicit `wg.Add(n)` also needs a nonnegative count.
+A [delegated wait](waiter_linux_amd64_test.go) captures each variable range count by value. Each input must match its own immutable launch operand, even when several loops have the same upper bound. For example, after `if n < 0 || n > 129 { return }`, the loop above can use `for i := range n`. The waiter drains exactly the signals for this run, including zero when no workers start. The upper bound determines storage capacity only. An explicit `wg.Add(n)` also needs a nonnegative count.
 
 Only the waiter observes completion. Launching it gives main no permission to close the channel or reuse worker storage. The [join check](channeljoin.go) matches each private signal to a parameter at every launch, then verifies the position, receiver and exact count of each wait loop before the first user operation. A producer outside these groups still needs a separate join before the waiter launches. [Tests](waiter_linux_amd64_test.go) cover concurrent drains, multiple groups, buffered transfers, cancellation and incorrect closes.
 

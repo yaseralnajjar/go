@@ -5,7 +5,6 @@
 package ownership
 
 import (
-	"go/constant"
 	"internal/abi/ownershipabi"
 	"maps"
 	"slices"
@@ -25,10 +24,8 @@ type taskGroup struct {
 	decl         *ir.AssignStmt
 	inits        ir.Nodes
 	done, output *ir.Name
-	reserved     *ir.Name      // immutable argument of a dynamic Add
-	repeat       *ir.Name      // exact range operand to replay at Wait
-	variable     *ir.RangeStmt // only sites in the same loop may share repeat
-	signals      int64         // completions per iteration of the variable range
+	reserved     *ir.Name // immutable argument of a dynamic Add
+	completions  completionCount
 }
 
 type taskChecks struct {
@@ -176,7 +173,7 @@ func makeWorkerChannel(ch *ir.Name, capacity int64) ir.Node {
 func (g *taskGroup) wait(call ir.Node, checks *taskChecks) ir.Node {
 	pos := call.Pos()
 	count, ok := g.finish()
-	if !ok {
+	if !ok || count != g.completions.limit {
 		reject(call, "WaitGroup requires one completion for each task")
 		return call
 	}
@@ -188,13 +185,8 @@ func (g *taskGroup) wait(call ir.Node, checks *taskChecks) ir.Node {
 		capacity = ownershipabi.InlineWorkers
 	}
 	g.inits = append(g.inits, makeWorkerChannel(g.done, capacity))
-	var n ir.Node = ir.NewBasicLit(pos, types.Types[types.TINT], constant.MakeInt64(count))
-	if g.repeat != nil {
-		// The buffer is sized for the maximum. Wait only for the
-		// actual launches, including none if the range was empty.
-		n = completionTrips(g.repeat, g.signals)
-		g.repeat, g.variable, g.signals = nil, nil, 0
-	}
+	n := g.completions.expr(pos)
+	g.completions = completionCount{}
 	var wait ir.Node
 	if g.batch != nil {
 		wait = g.batchWait(call, checks, count, n)
@@ -265,13 +257,13 @@ func (c *checker) taskLimit(v ir.Node) (*ir.Name, int64) {
 // following range. It can panic for a negative n even when a range
 // over that same n would simply execute zero iterations.
 func (g *taskGroup) add(delta ir.Node, body ir.Nodes, i int, bounds *checker) bool {
-	if len(delta.Init()) != 0 || g.reserved != nil || g.repeat != nil {
+	if len(delta.Init()) != 0 || g.reserved != nil {
 		return false
 	}
 	if k := bound(delta, -1); k >= 0 {
 		return g.reserve(k)
 	}
-	if g.launched != 0 || g.pending != 0 || i+1 >= len(body) {
+	if g.pending != 0 || i+1 >= len(body) {
 		return false
 	}
 	r, ok := body[i+1].(*ir.RangeStmt)
@@ -295,23 +287,14 @@ func (g *taskGroup) add(delta ir.Node, body ir.Nodes, i int, bounds *checker) bo
 	return true
 }
 
-// A variable range occupies a phase by itself. Its bound sizes the
-// completion channel, but only the original range operand tells Wait
-// how many signals to receive. Keep that operand until this group
-// drains, even when other groups launch or finish in the meantime.
-func (g *taskGroup) start(n int64, registered bool, repeat *ir.Name, loop *ir.RangeStmt) bool {
-	if g.repeat != nil {
-		// Another call in this range runs exactly as many times. A
-		// different range requires its own proof, even with the same bound.
-		return loop != nil && loop == g.variable && repeat == g.repeat && !registered && g.launch(n, false)
-	}
+// An explicit registration belongs to the exact range that consumes
+// it. Equal upper bounds do not imply equal runtime counts.
+func (g *taskGroup) start(n int64, registered bool, repeat *ir.Name) bool {
 	if repeat == nil {
-		return g.reserved == nil && g.launch(n, registered)
-	}
-	if g.launched != 0 {
-		return false
-	}
-	if registered {
+		if g.reserved != nil {
+			return false
+		}
+	} else if registered {
 		if g.reserved != repeat || g.pending != n {
 			return false
 		}
@@ -321,8 +304,19 @@ func (g *taskGroup) start(n int64, registered bool, repeat *ir.Name, loop *ir.Ra
 	if !g.launch(n, registered) {
 		return false
 	}
-	g.reserved, g.repeat, g.variable = nil, repeat, loop
-	return true
+	g.reserved = nil
+	return g.completions.add(repeat, n, 1)
+}
+
+// taskLowering tracks the group state across top-level statements
+// and the contiguous launches of a repeated phase.
+type taskLowering struct {
+	*taskChecks
+	pkg    *ir.Package
+	fn     *ir.Func
+	groups taskGroups
+	active int
+	direct bool
 }
 
 func (c *taskChecks) lowerTasks(pkg *ir.Package, fn *ir.Func) {
@@ -334,16 +328,15 @@ func (c *taskChecks) lowerTasks(pkg *ir.Package, fn *ir.Func) {
 	// batch. A direct launch has no Wait and pins its slots for the
 	// rest of main. The handoff pass checks this independently after
 	// all launches and waits have been lowered.
-	active := 0
-	var direct bool
+	l := taskLowering{taskChecks: c, pkg: pkg, fn: fn, groups: groups}
 	for i, n := range fn.Body {
-		if i > 0 && !direct {
+		if i > 0 && !l.direct {
 			prev := fn.Body[i-1]
 			if loop, ok := prev.(*ir.RangeStmt); ok && len(loop.Body) == 1 {
 				prev = loop.Body[0]
 			}
 			if spawn, ok := prev.(*ir.GoDeferStmt); ok && spawn.Op() == ir.OGO && c.launches[spawn] == nil {
-				direct = true
+				l.direct = true
 			}
 		}
 		bounds.launchGuard(n)
@@ -357,172 +350,195 @@ func (c *taskChecks) lowerTasks(pkg *ir.Package, fn *ir.Func) {
 		if c.delegateWaits(fn, n, groups, delegated) {
 			continue
 		}
-		slots := fn.Body[i : i+1]
-		var parent ir.Nodes
-		limits := &bounds
 		outer, phase, span := groups.cycle(n)
 		if phase != nil {
-			if phase.pending != 0 || phase.launched != 0 {
-				reject(outer, "repeated WaitGroup requires a fresh phase")
+			l.lowerCycle(i, outer, phase, span, &bounds)
+			if base.Errors() != 0 {
 				return
 			}
-			before := outer.Body[:span.first]
-			limits = bounds.cycleBounds(before)
-			if span.wait-span.first == 2 {
-				delta := outer.Body[span.first].(*ir.CallExpr).Args[1]
-				if !phase.add(delta, outer.Body, span.first, limits) {
-					reject(outer, "repeated WaitGroup requires a bounded registration count")
+			continue
+		}
+		x, op := waitCall(n)
+		if g := groups[x]; g != nil {
+			switch op {
+			case ".Wait":
+				if g.done != nil {
+					l.active--
+				}
+				fn.Body[i] = g.wait(n, c)
+				continue
+			case ".Add":
+				delta := n.(*ir.CallExpr).Args[1]
+				if !g.add(delta, fn.Body, i, &bounds) {
+					reject(n, "WaitGroup.Add requires a positive bounded task count")
 					return
 				}
+				fn.Body[i] = typecheck.Stmt(ir.NewBlockStmt(n.Pos(), nil))
+				continue
 			}
-			parent = slices.Concat(before, outer.Body[span.wait+1:])
-			slots = outer.Body[span.wait-1 : span.wait]
-			n = slots[0]
 		}
-		count := int64(1)
-		var paired *taskGroup
-		var repeat *ir.Name
-		loop, repeated := n.(*ir.RangeStmt)
-		if repeated {
-			count = workerIterations(loop)
-			if count < 0 {
-				repeat, count = limits.taskLimit(workerTrips(loop))
-			}
-			if count < 0 && groups.launchLoop(loop, fn) {
-				if loop.X.Type().IsSlice() {
-					reject(loop.X, "WaitGroup slice range requires a fixed length or a stable prefix with a bounded immutable count")
-				} else {
-					reject(loop.X, "WaitGroup range requires an immutable integer count with a proven upper bound")
-				}
-				return
-			}
-			slots, paired = groups.repeated(loop, count)
-		}
-		for j := range slots {
-			slot := &slots[j]
-			x, op := waitCall(*slot)
-			g := groups[x]
-			if phase == nil && !repeated && g != nil {
-				switch op {
-				case ".Wait":
-					if g.done != nil {
-						active--
-					}
-					*slot = g.wait(n, c)
-					continue
-				case ".Add":
-					delta := n.(*ir.CallExpr).Args[1]
-					if !g.add(delta, fn.Body, i, &bounds) {
-						reject(n, "WaitGroup.Add requires a positive bounded task count")
-						return
-					}
-					*slot = typecheck.Stmt(ir.NewBlockStmt(n.Pos(), nil))
-					continue
-				}
-			}
-			var task *ir.Func
-			if op == ".Go" && g != nil && paired == nil {
-				task = groupTask(pkg, fn, (*slot).(*ir.CallExpr))
-				if task == nil {
-					continue
-				}
-				pos := (*slot).Pos()
-				call := typecheck.Call(pos, task.OClosure, nil, false)
-				spawn := ir.NewGoDeferStmt(pos, ir.OGO, call)
-				spawn.SetTypecheck(1)
-				*slot = spawn
-			} else {
-				task, x = doneTask(*slot, fn)
-				if task == nil {
-					continue
-				}
-				g = groups[x.Outer]
-				if g == nil || paired != nil && g != paired {
-					continue
-				}
-				if paired != nil {
-					loop.Body = loop.Body[1:]
-				}
-				task.Body = task.Body[1:]
-				task.ClosureVars = slices.DeleteFunc(task.ClosureVars, func(v *ir.Name) bool { return v == x })
-			}
-			if phase != nil && g != phase {
-				reject(n, "repeated WaitGroup requires a matching launch and Wait")
-				return
-			}
-			// A batch drain or a result channel would join just one site.
-			joined := len(slots) == 1 && (phase != nil || g.immediateWait(fn, i))
-			registered := op != ".Go" && paired == nil
-			// Batching is an optimization for an isolated, finite group.
-			// A task that needs another channel may depend on a later
-			// launch. Give such tasks separate worker slots and defer the
-			// entire drain to Wait, even when the range exceeds one batch.
-			if !direct && active == 0 && count > ownershipabi.InlineWorkers && joined && loop != nil && g.launched == 0 &&
-				(registered && g.pending == count || !registered && g.pending == 0) &&
-				independentTask(task) {
-				g.batch = loop
-			}
-			if !g.start(count, registered, repeat, loop) {
-				if repeat != nil || g.repeat != nil || g.reserved != nil {
-					reject(n, "variable WaitGroup range requires its own phase and matching registrations")
-					return
-				}
-				reject(n, "WaitGroup requires a bounded launch and a preceding Add for each Done")
-				return
-			}
-			if repeat != nil {
-				g.signals++
-			}
-			if g.done == nil {
-				if phase == nil {
-					active++
-				}
-				g.done = fn.NewLocal(g.decl.Pos(), typecheck.LookupNum(".completion", len(fn.Dcl)), types.NewChan(types.Types[types.TINT], types.Cboth))
-			}
-			if c.launches == nil {
-				c.launches = make(map[*ir.GoDeferStmt]*ir.Name)
-			}
-			c.launches[(*slot).(*ir.GoDeferStmt)] = g.done
-			if joined {
-				c.capture(pkg, task)
-			}
-			ir.WithFunc(task, func() {
-				if !joined || !g.result(fn, task, i, loop, count, parent) {
-					if c.completion == nil {
-						c.completion = make(map[*ir.Func]*ir.Name)
-					}
-					c.completion[task] = ir.NewClosureVar(task.Pos(), task, g.done)
-					if op == ".Go" {
-						size := c.expandTree(pkg, task, x)
-						if size == 0 || size > maxTasks/count || size > 1 && g.batch != nil {
-							reject(n, "nested WaitGroup requires bounded registrations on the same group")
-							return
-						}
-						if size > 1 {
-							if c.joinRoot[task] != nil {
-								size = 1
-							} else if !g.launch((size-1)*count, false) {
-								reject(n, "too many nested WaitGroup registrations")
-								return
-							}
-							if repeat != nil {
-								g.signals += size - 1
-							}
-							if c.trees == nil {
-								c.trees = make(map[*ir.GoDeferStmt]int64)
-							}
-							c.trees[(*slot).(*ir.GoDeferStmt)] = size
-						}
-					}
-				}
-			})
-			if phase != nil && j+1 == len(slots) {
-				c.finishCycle(outer, phase, span)
-			}
+		l.lowerLaunch(i, fn.Body[i:i+1], &bounds, nil, nil, true)
+		if base.Errors() != 0 {
+			return
 		}
 	}
 	maps.Copy(groups, delegated)
 	groups.finish(fn)
+}
+
+func (l *taskLowering) lowerCycle(i int, outer *ir.RangeStmt, phase *taskGroup, span cycleSpan, bounds *checker) {
+	if phase.pending != 0 || phase.launched != 0 {
+		reject(outer, "repeated WaitGroup requires a fresh phase")
+		return
+	}
+	before := outer.Body[:span.first]
+	limits := bounds.cycleBounds(before)
+	parent := slices.Concat(before, outer.Body[span.wait+1:])
+	var launches ir.Nodes
+	for j := span.first; j < span.wait; j++ {
+		n := outer.Body[j]
+		if x, op := waitCall(n); op == ".Add" {
+			if l.groups[x] != phase || !phase.add(n.(*ir.CallExpr).Args[1], outer.Body, j, limits) {
+				reject(n, "repeated WaitGroup requires a bounded registration count")
+				return
+			}
+			continue
+		}
+		previous := phase.launched
+		single := len(launches) == 0 && j+1 == span.wait
+		l.lowerLaunch(i, outer.Body[j:j+1], limits, phase, parent, single)
+		if base.Errors() != 0 {
+			return
+		}
+		if previous == phase.launched {
+			reject(n, "repeated WaitGroup requires a matching launch and Wait")
+			return
+		}
+		launches.Append(outer.Body[j])
+	}
+	l.finishCycle(outer, phase, span, launches)
+}
+
+// All sites in a range execute in source order with the same index.
+// A result channel or a batch drain is exclusive to a single launch.
+func (l *taskLowering) lowerLaunch(i int, slots ir.Nodes, limits *checker, phase *taskGroup, parent ir.Nodes, single bool) {
+	n := slots[0]
+	c, fn, pkg, groups := l.taskChecks, l.fn, l.pkg, l.groups
+	count := int64(1)
+	var paired *taskGroup
+	var repeat *ir.Name
+	loop, repeated := n.(*ir.RangeStmt)
+	if repeated {
+		count = workerIterations(loop)
+		if count < 0 {
+			repeat, count = limits.taskLimit(workerTrips(loop))
+		}
+		if count < 0 && groups.launchLoop(loop, fn) {
+			if loop.X.Type().IsSlice() {
+				reject(loop.X, "WaitGroup slice range requires a fixed length or a stable prefix with a bounded immutable count")
+			} else {
+				reject(loop.X, "WaitGroup range requires an immutable integer count with a proven upper bound")
+			}
+			return
+		}
+		slots, paired = groups.repeated(loop, count)
+	}
+	for j := range slots {
+		slot := &slots[j]
+		x, op := waitCall(*slot)
+		g := groups[x]
+		var task *ir.Func
+		if op == ".Go" && g != nil && paired == nil {
+			task = groupTask(pkg, fn, (*slot).(*ir.CallExpr))
+			if task == nil {
+				continue
+			}
+			pos := (*slot).Pos()
+			call := typecheck.Call(pos, task.OClosure, nil, false)
+			spawn := ir.NewGoDeferStmt(pos, ir.OGO, call)
+			spawn.SetTypecheck(1)
+			*slot = spawn
+		} else {
+			task, x = doneTask(*slot, fn)
+			if task == nil {
+				continue
+			}
+			g = groups[x.Outer]
+			if g == nil || paired != nil && g != paired {
+				continue
+			}
+			if paired != nil {
+				loop.Body = loop.Body[1:]
+			}
+			task.Body = task.Body[1:]
+			task.ClosureVars = slices.DeleteFunc(task.ClosureVars, func(v *ir.Name) bool { return v == x })
+		}
+		if phase != nil && g != phase {
+			reject(n, "repeated WaitGroup requires a matching launch and Wait")
+			return
+		}
+		// A batch drain or a result channel would join just one site.
+		joined := single && len(slots) == 1 && (phase != nil || g.immediateWait(fn, i))
+		registered := op != ".Go" && paired == nil
+		// Batching is an optimization for an isolated, finite group.
+		// A task that needs another channel may depend on a later
+		// launch. Give such tasks separate worker slots and defer the
+		// entire drain to Wait, even when the range exceeds one batch.
+		if !l.direct && l.active == 0 && count > ownershipabi.InlineWorkers && joined && loop != nil && g.launched == 0 &&
+			(registered && g.pending == count || !registered && g.pending == 0) &&
+			independentTask(task) {
+			g.batch = loop
+		}
+		if !g.start(count, registered, repeat) {
+			if repeat != nil || g.reserved != nil {
+				reject(n, "variable WaitGroup range requires matching registrations and a bounded total count")
+				return
+			}
+			reject(n, "WaitGroup requires a bounded launch and a preceding Add for each Done")
+			return
+		}
+		if g.done == nil {
+			if phase == nil {
+				l.active++
+			}
+			g.done = fn.NewLocal(g.decl.Pos(), typecheck.LookupNum(".completion", len(fn.Dcl)), types.NewChan(types.Types[types.TINT], types.Cboth))
+		}
+		if c.launches == nil {
+			c.launches = make(map[*ir.GoDeferStmt]*ir.Name)
+		}
+		c.launches[(*slot).(*ir.GoDeferStmt)] = g.done
+		if joined {
+			c.capture(pkg, task)
+		}
+		ir.WithFunc(task, func() {
+			if !joined || !g.result(fn, task, i, loop, count, parent) {
+				if c.completion == nil {
+					c.completion = make(map[*ir.Func]*ir.Name)
+				}
+				c.completion[task] = ir.NewClosureVar(task.Pos(), task, g.done)
+				if op == ".Go" {
+					size := c.expandTree(pkg, task, x)
+					if size == 0 || size > maxTasks/count || size > 1 && g.batch != nil {
+						reject(n, "nested WaitGroup requires bounded registrations on the same group")
+						return
+					}
+					if size > 1 {
+						if c.joinRoot[task] != nil {
+							size = 1
+						} else if !g.launch((size-1)*count, false) || !g.completions.add(repeat, count, size-1) {
+							reject(n, "too many nested WaitGroup registrations")
+							return
+						}
+						if c.trees == nil {
+							c.trees = make(map[*ir.GoDeferStmt]int64)
+						}
+						c.trees[(*slot).(*ir.GoDeferStmt)] = size
+					}
+				}
+			}
+		})
+
+	}
 }
 
 func groupTask(pkg *ir.Package, fn *ir.Func, call *ir.CallExpr) *ir.Func {
@@ -629,7 +645,7 @@ func (c *taskChecks) delegateWaits(fn *ir.Func, n ir.Node, groups, delegated tas
 // Pass the private completion channel by value. Never pass a pointer
 // to the WaitGroup in the launching frame.
 func (g *taskGroup) workerWait(c *taskChecks, task *ir.Func, stmt ir.Node, v *ir.Name) *ir.RangeStmt {
-	done, repeat, size := g.done, g.repeat, g.signals
+	done := g.done
 	wait, ok := g.wait(stmt, c).(*ir.RangeStmt)
 	if !ok {
 		return nil
@@ -637,21 +653,17 @@ func (g *taskGroup) workerWait(c *taskChecks, task *ir.Func, stmt ir.Node, v *ir
 	task.ClosureVars = slices.DeleteFunc(task.ClosureVars, func(y *ir.Name) bool { return y == v })
 	recv := wait.Body[0].(*ir.UnaryExpr)
 	recv.X = ir.NewClosureVar(recv.Pos(), task, done)
-	if repeat != nil {
-		// Reuse the capture when the worker also reads the count after
-		// waiting. The caller has proved the operand immutable.
-		var count *ir.Name
-		for _, y := range task.ClosureVars {
-			if y.Outer == repeat {
-				count = y
-				break
-			}
+	// Each immutable trip count crosses the same closure boundary as
+	// the channel. Reuse any capture already needed by the waiter.
+	var capture func(ir.Node) ir.Node
+	capture = func(n ir.Node) ir.Node {
+		if x, ok := n.(*ir.Name); ok {
+			return captureLocal(task, x)
 		}
-		if count == nil {
-			count = ir.NewClosureVar(wait.Pos(), task, repeat)
-		}
-		wait.X = completionTrips(count, size)
+		ir.EditChildren(n, capture)
+		return n
 	}
+	wait.X = capture(wait.X)
 	return wait
 }
 

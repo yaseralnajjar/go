@@ -1786,6 +1786,8 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         app = root / "app"
+        report["sync.WaitGroup joins with independent ranges and nested workers"] = compare(
+            fork, official, here / "mixedworkers.go", app, env)
         if args.benchmarks:
             compare_tests(fork, official, root, env)
             for source in sorted((here.parent / "bench").glob("*/main.go")):

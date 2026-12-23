@@ -191,7 +191,7 @@ func (l *versionLoop) prepare() bool {
 	r := l.loop
 	limit := workerIterations(r)
 	if limit < 0 && r.Label == nil && r.X.Type().IsInteger() && len(r.X.Init()) == 0 {
-		if l.cycle.launch == r {
+		if slices.Contains(l.cycle.launches, ir.Node(r)) {
 			limit = l.cycle.count
 		} else {
 			limit = workerCeiling(r.X, math.MaxInt64)

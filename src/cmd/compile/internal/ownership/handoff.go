@@ -148,6 +148,7 @@ func (c *checker) initHandoff(tasks *taskChecks) {
 		}
 		outer, _ := n.(*ir.RangeStmt)
 		limits := &bounds
+		launches := c.fn.Body[at : at+1]
 		cycle, cyclic := tasks.cycles[outer]
 		if cyclic {
 			limits = bounds.cycleBounds(cycle.before)
@@ -155,154 +156,165 @@ func (c *checker) initHandoff(tasks *taskChecks) {
 				reject(outer, "repeated WaitGroup requires an isolated launch and complete join")
 				return
 			}
-			n = cycle.launch
+			launches = cycle.launches
 		}
 		remaining := cycle.count
-		first, firstID := len(w.sites), total+1
-		for s, loop := range tasks.launchesIn(n) {
-			site := workerSite{stmt: s, count: 1, field: len(fields)}
-			if loop != nil {
-				site.count = workerIterations(loop)
-				if site.count < 0 {
-					site.count = limits.workerLimit(workerTrips(loop))
-					site.dynamic = loop
-				}
-				if site.count < 1 {
-					reject(s, "worker range requires a bounded integer or a fixed-length local array or slice")
-					return
-				}
-				if s == loop.Body[0] && !workerKey(c.fn, loop) {
-					reject(s, "worker range requires a fresh index")
-					return
-				}
-				if site.count > 1 {
-					site.index = loop.Key
-				}
-			}
-			if batch := tasks.batches[loop]; batch != nil {
-				var next ir.Node
-				if cyclic {
-					next = cycle.wait
-				} else if at+1 < len(c.fn.Body) {
-					next = c.fn.Body[at+1]
-				}
-				if len(unjoined) != 0 || !batch.valid(loop, next, &site, tasks) {
-					reject(s, "cannot prove complete WaitGroup batch drains")
-					return
-				}
-				site.batch = batch
-				site.count = ownershipabi.InlineWorkers
-			}
-			// One pool per outermost loop, including nested batches.
-			if cyclic || site.batch != nil || site.count > 1 && workerExchangeLoop(loop) {
-				w.stackLoops[outer] = true
-			}
-			if site.count > ownershipabi.MaxWorkerID-occupied || site.count > ownershipabi.MaxWorkerID-total {
-				reject(s, "too many direct worker spawns")
-				return
-			}
-			occupied += site.count
-			total += site.count
-			call, ok := s.Call.(*ir.CallExpr)
-			if !ok || !handoffWorker(directTarget(call)) || len(call.Args) != call.Fun.Type().NumParams() {
-				reject(s, "goroutines are unsupported for this worker signature")
-				return
-			}
-			args := call.Args
-			target := directTarget(call)
-			// Both factors fit in 31 bits. Account for all descendants
-			// before emitting an adapter or allocating a capture record.
-			children += site.count * w.children[target].count
-			if children > ownershipabi.MaxWorkerID-total {
-				reject(s, "too many worker spawns including child launches")
-				return
-			}
-			// Check the original launch budget before shortening a chain.
-			// All direct entry arguments still evaluate once, in main.
-			if entry := w.children[target].entry; entry != nil && base.Flag.N == 0 && base.Flag.LowerL != 0 {
-				call.Fun = entry
-				target = entry.Func
-			}
-			site.group = w.children[target].group && base.Flag.N == 0 && base.Flag.LowerL != 0
-			if len(WorkerParams(target)) != len(args) {
-				if !c.functions[target] || !c.dictionaryArg(call, target, args[0]) {
-					reject(s, "generic worker requires a static dictionary and checked body")
-					return
-				}
-				site.dictionary = args[0]
-				args = args[1:]
-			}
-			for _, arg := range args {
-				if arg.Type() != nil && arg.Type().IsChan() {
-					ch := workerChannel(arg)
-					if ch == nil {
-						reject(s, "worker requires the channel made by main")
+		for _, n := range launches {
+			first, firstID := len(w.sites), total+1
+			for s, loop := range tasks.launchesIn(n) {
+				site := workerSite{stmt: s, count: 1, field: len(fields)}
+				if loop != nil {
+					site.count = workerIterations(loop)
+					if site.count < 0 {
+						site.count = limits.workerLimit(workerTrips(loop))
+						site.dynamic = loop
+					}
+					if site.count < 1 {
+						reject(s, "worker range requires a bounded integer or a fixed-length local array or slice")
 						return
 					}
-					slot, ok := w.channels[ch]
-					if !ok {
-						slot = len(w.channels)
-						if slot >= ownershipabi.MaxChannels {
-							reject(s, "too many shared channels")
+					if s == loop.Body[0] && !workerKey(c.fn, loop) {
+						reject(s, "worker range requires a fresh index")
+						return
+					}
+					if site.count > 1 {
+						site.index = loop.Key
+					}
+				}
+				if batch := tasks.batches[loop]; batch != nil {
+					var next ir.Node
+					if cyclic {
+						next = cycle.wait
+					} else if at+1 < len(c.fn.Body) {
+						next = c.fn.Body[at+1]
+					}
+					if len(unjoined) != 0 || !batch.valid(loop, next, &site, tasks) {
+						reject(s, "cannot prove complete WaitGroup batch drains")
+						return
+					}
+					site.batch = batch
+					site.count = ownershipabi.InlineWorkers
+				}
+				// One pool per outermost loop, including nested batches.
+				if cyclic || site.batch != nil || site.count > 1 && workerExchangeLoop(loop) {
+					w.stackLoops[outer] = true
+				}
+				if site.count > ownershipabi.MaxWorkerID-occupied || site.count > ownershipabi.MaxWorkerID-total {
+					reject(s, "too many direct worker spawns")
+					return
+				}
+				occupied += site.count
+				total += site.count
+				call, ok := s.Call.(*ir.CallExpr)
+				if !ok || !handoffWorker(directTarget(call)) || len(call.Args) != call.Fun.Type().NumParams() {
+					reject(s, "goroutines are unsupported for this worker signature")
+					return
+				}
+				args := call.Args
+				target := directTarget(call)
+				// Both factors fit in 31 bits. Account for all descendants
+				// before emitting an adapter or allocating a capture record.
+				children += site.count * w.children[target].count
+				if children > ownershipabi.MaxWorkerID-total {
+					reject(s, "too many worker spawns including child launches")
+					return
+				}
+				// Check the original launch budget before shortening a chain.
+				// All direct entry arguments still evaluate once, in main.
+				if entry := w.children[target].entry; entry != nil && base.Flag.N == 0 && base.Flag.LowerL != 0 {
+					call.Fun = entry
+					target = entry.Func
+				}
+				site.group = w.children[target].group && base.Flag.N == 0 && base.Flag.LowerL != 0
+				if len(WorkerParams(target)) != len(args) {
+					if !c.functions[target] || !c.dictionaryArg(call, target, args[0]) {
+						reject(s, "generic worker requires a static dictionary and checked body")
+						return
+					}
+					site.dictionary = args[0]
+					args = args[1:]
+				}
+				for _, arg := range args {
+					if arg.Type() != nil && arg.Type().IsChan() {
+						ch := workerChannel(arg)
+						if ch == nil {
+							reject(s, "worker requires the channel made by main")
 							return
 						}
-						w.channels[ch] = slot
+						slot, ok := w.channels[ch]
+						if !ok {
+							slot = len(w.channels)
+							if slot >= ownershipabi.MaxChannels {
+								reject(s, "too many shared channels")
+								return
+							}
+							w.channels[ch] = slot
+						}
+						if slices.Contains(site.slots, slot) {
+							reject(s, "worker channel arguments must be distinct")
+							return
+						}
+						site.slots = append(site.slots, slot)
+						continue
 					}
-					if slices.Contains(site.slots, slot) {
-						reject(s, "worker channel arguments must be distinct")
-						return
+					if t := arg.Type(); t != nil && ValueCapture(t) {
+						if site.index != nil {
+							t = types.NewArray(t, site.count)
+						}
+						fields = append(fields, types.NewField(s.Pos(), typecheck.LookupNum("arg", len(fields)), t))
 					}
-					site.slots = append(site.slots, slot)
-					continue
 				}
-				if t := arg.Type(); t != nil && ValueCapture(t) {
-					if site.index != nil {
-						t = types.NewArray(t, site.count)
-					}
-					fields = append(fields, types.NewField(s.Pos(), typecheck.LookupNum("arg", len(fields)), t))
-				}
-			}
-			done := tasks.launches[s]
-			if done != nil {
-				if slot, ok := w.channels[done]; !ok || !slices.Contains(site.slots, slot) {
-					reject(s, "worker is missing its completion handle")
-					return
-				}
-			}
-			if site.batch != nil {
-				if len(site.slots) != 1 || len(args) == 0 || !args[0].Type().IsChan() || len(s.Init()) != 0 {
-					reject(s, "batched workers require a private completion channel")
-					return
-				}
-				for _, arg := range args[1:] {
-					// Only lifted immutable reads can add a load to a batch.
-					// The normal launch check verifies its source is still live.
-					if len(arg.Init()) != 0 || arg.Op() != ir.ONAME && arg.Op() != ir.OLITERAL && tasks.loads[arg] != target {
-						reject(s, "batched workers require simple capture arguments")
+				done := tasks.launches[s]
+				if done != nil {
+					if slot, ok := w.channels[done]; !ok || !slices.Contains(site.slots, slot) {
+						reject(s, "worker is missing its completion handle")
 						return
 					}
 				}
-				site.batch.split(c.fn, loop)
-			}
-			if cyclic {
-				// A full drain accounts for every activation. Only roots
-				// consume capture slots. A split batch drains at each reuse.
 				if site.batch != nil {
-					remaining = ownershipabi.InlineWorkers
+					if len(site.slots) != 1 || len(args) == 0 || !args[0].Type().IsChan() || len(s.Init()) != 0 {
+						reject(s, "batched workers require a private completion channel")
+						return
+					}
+					for _, arg := range args[1:] {
+						// Only lifted immutable reads can add a load to a batch.
+						// The normal launch check verifies its source is still live.
+						if len(arg.Init()) != 0 || arg.Op() != ir.ONAME && arg.Op() != ir.OLITERAL && tasks.loads[arg] != target {
+							reject(s, "batched workers require simple capture arguments")
+							return
+						}
+					}
+					site.batch.split(c.fn, loop)
 				}
-				signals := 1 + w.children[target].count
-				if tasks.joinsDescendants(s) {
-					signals = 1
+				if cyclic {
+					// A full drain accounts for every activation. Only roots
+					// consume capture slots. A split batch drains at each reuse.
+					if site.batch != nil {
+						remaining = ownershipabi.InlineWorkers
+					}
+					signals := 1 + w.children[target].count
+					if tasks.joinsDescendants(s) {
+						signals = 1
+					}
+					if done != cycle.done || site.count*signals > remaining || len(site.slots) != 1 {
+						reject(s, "repeated WaitGroup requires a private completion channel")
+						return
+					}
+					remaining -= site.count * signals
+				} else {
+					unjoined[done] = true
 				}
-				if done != cycle.done || site.count*signals > remaining || len(site.slots) != 1 {
-					reject(s, "repeated WaitGroup requires a private completion channel")
-					return
-				}
-				remaining -= site.count * signals
-			} else {
-				unjoined[done] = true
+				w.sites = append(w.sites, site)
 			}
-			w.sites = append(w.sites, site)
+			// Main must publish strictly increasing IDs. Number launches by
+			// iteration, then by source position. Captures stay per site so
+			// a worker only ever indexes an array of its own argument type.
+			sites := w.sites[first:]
+			for i := range sites {
+				sites[i].base = firstID + int64(i)
+				sites[i].stride = int64(len(sites))
+				sites[i].ordinal = i
+			}
 		}
 		if cyclic {
 			if remaining != 0 {
@@ -311,15 +323,7 @@ func (c *checker) initHandoff(tasks *taskChecks) {
 			}
 			occupied = 0
 		}
-		// Main must publish strictly increasing IDs. Number launches by
-		// iteration, then by source position. Captures stay per site so
-		// a worker only ever indexes an array of its own argument type.
-		sites := w.sites[first:]
-		for i := range sites {
-			sites[i].base = firstID + int64(i)
-			sites[i].stride = int64(len(sites))
-			sites[i].ordinal = i
-		}
+
 	}
 	if len(fields) != 0 {
 		w.captures = ir.NewNameAt(c.fn.Pos(), typecheck.Lookup("ownership.args"), types.NewStruct(fields))

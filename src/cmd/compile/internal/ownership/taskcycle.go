@@ -16,7 +16,7 @@ import (
 // A cycle reuses the same capture slots and private completion channel.
 // The launch and its complete drain must be inseparable on every backedge.
 type taskCycle struct {
-	launch        ir.Node
+	launches      ir.Nodes
 	wait          *ir.RangeStmt
 	done          *ir.Name
 	count         int64
@@ -35,14 +35,17 @@ func (c *taskChecks) workerStarts(body ir.Nodes) iter.Seq2[int, workerStart] {
 	return func(yield func(int, workerStart) bool) {
 		for i, stmt := range body {
 			var outer *ir.RangeStmt
+			launches := body[i : i+1]
 			if r, ok := stmt.(*ir.RangeStmt); ok {
 				if cycle, ok := c.cycles[r]; ok {
-					outer, stmt = r, cycle.launch
+					outer, launches = r, cycle.launches
 				}
 			}
-			for site, loop := range c.launchesIn(stmt) {
-				if !yield(i, workerStart{site, loop, outer}) {
-					return
+			for _, launch := range launches {
+				for site, loop := range c.launchesIn(launch) {
+					if !yield(i, workerStart{site, loop, outer}) {
+						return
+					}
 				}
 			}
 		}
@@ -104,15 +107,33 @@ func cycleJoin(body ir.Nodes) (*ir.Name, cycleSpan) {
 		if op != ".Wait" {
 			continue
 		}
-		first := i - 1
-		if first > 0 {
-			if y, op := waitCall(body[first-1]); op == ".Add" && y == x {
-				first--
-			}
+		// Only uninterrupted registrations and launches can share
+		// one publication interval. Lowering verifies the receiver of
+		// every site and independently checks explicit reservations.
+		first := i
+		for first > 0 && cycleRegistration(body[first-1], x) {
+			first--
+		}
+		if first == i {
+			return nil, cycleSpan{}
 		}
 		return x, cycleSpan{first, i}
 	}
 	return nil, cycleSpan{}
+}
+
+func cycleRegistration(n ir.Node, group *ir.Name) bool {
+	if r, ok := n.(*ir.RangeStmt); ok {
+		if len(r.Body) == 0 {
+			return false
+		}
+		n = r.Body[0]
+	}
+	if n.Op() == ir.OGO {
+		return true
+	}
+	x, op := waitCall(n)
+	return x == group && (op == ".Go" || op == ".Add")
 }
 
 func (groups taskGroups) cycle(n ir.Node) (*ir.RangeStmt, *taskGroup, cycleSpan) {
@@ -138,9 +159,9 @@ func (c *checker) cycleBounds(before ir.Nodes) *checker {
 	return local
 }
 
-func (c *taskChecks) finishCycle(r *ir.RangeStmt, g *taskGroup, span cycleSpan) {
+func (c *taskChecks) finishCycle(r *ir.RangeStmt, g *taskGroup, span cycleSpan, launches ir.Nodes) {
 	phase := taskCycle{
-		launch: r.Body[span.wait-1], done: g.done, count: g.launched,
+		launches: launches, done: g.done, count: g.launched,
 		before: slices.Clone(r.Body[:span.first]),
 		after:  slices.Clone(r.Body[span.wait+1:]),
 	}
@@ -159,12 +180,13 @@ func (c *taskChecks) finishCycle(r *ir.RangeStmt, g *taskGroup, span cycleSpan) 
 // Every generation publishes the current parent values. No parent
 // continuation or loop backedge can precede the matching acquisitions.
 func (p taskCycle) body() ir.Nodes {
-	body := make(ir.Nodes, 0, len(p.before)+2*len(p.shares)+2+len(p.after))
+	body := make(ir.Nodes, 0, len(p.before)+2*len(p.shares)+len(p.launches)+1+len(p.after))
 	body = append(body, p.before...)
 	for _, s := range p.shares {
 		body = append(body, s.Publish)
 	}
-	body = append(body, p.launch, p.wait)
+	body = append(body, p.launches...)
+	body = append(body, p.wait)
 	for _, s := range p.shares {
 		body = append(body, s.Acquire)
 	}
@@ -189,66 +211,58 @@ func (p taskCycle) valid(r *ir.RangeStmt, checks *taskChecks, bounds *checker) b
 	if slices.ContainsFunc(p.before, invalid) || slices.ContainsFunc(p.after, invalid) {
 		return false
 	}
-	sites := ir.Nodes{p.launch}
-	loop, ranged := p.launch.(*ir.RangeStmt)
-	var trips *ir.Name
-	roots := int64(1)
-	if ranged {
-		if len(loop.Body) == 0 || loop.Label != nil || loop.X == nil {
-			return false
-		}
-		roots = workerIterations(loop)
-		if roots < 0 {
-			trips, roots = bounds.taskLimit(workerTrips(loop))
-			if trips == nil {
-				return false
-			}
-		}
-		sites = loop.Body
-	}
-	if roots < 1 || roots > maxTasks {
+	if len(p.launches) == 0 {
 		return false
 	}
-
-	// Each site runs exactly once per iteration. Count every fixed
-	// descendant signal, but only the root of a runtime-joined tree.
-	// Reuse the capture arrays only after the entire sum has drained.
+	var count completionCount
 	seen := make(map[*ir.GoDeferStmt]bool)
-	var signals int64
 	tree := false
-	for _, n := range sites {
-		site, ok := n.(*ir.GoDeferStmt)
-		if !ok || site.Op() != ir.OGO || len(site.Init()) != 0 || checks.launches[site] != p.done || seen[site] {
-			return false
-		}
-		seen[site] = true
-		size := checks.trees[site]
-		if size == 0 {
-			size = 1
-		} else {
-			if size < 1 || size == 1 && !checks.joinsDescendants(site) {
+	for _, launch := range p.launches {
+		sites := ir.Nodes{launch}
+		loop, ranged := launch.(*ir.RangeStmt)
+		var trips *ir.Name
+		roots := int64(1)
+		if ranged {
+			if len(loop.Body) == 0 || loop.Label != nil || loop.X == nil {
 				return false
 			}
-			tree = true
+			roots = workerIterations(loop)
+			if roots < 0 {
+				trips, roots = bounds.taskLimit(workerTrips(loop))
+				if trips == nil {
+					return false
+				}
+			}
+			sites = loop.Body
 		}
-		if size > maxTasks/roots-signals {
-			return false
+		// A fixed tree contributes one signal per invocation. A
+		// runtime-joined tree contributes just its root's signal.
+		for _, n := range sites {
+			site, ok := n.(*ir.GoDeferStmt)
+			if !ok || site.Op() != ir.OGO || len(site.Init()) != 0 || checks.launches[site] != p.done || seen[site] {
+				return false
+			}
+			seen[site] = true
+			size := checks.trees[site]
+			if size == 0 {
+				size = 1
+			} else {
+				if size == 1 && !checks.joinsDescendants(site) {
+					return false
+				}
+				tree = true
+			}
+			if !count.add(trips, roots, size) {
+				return false
+			}
 		}
-		signals += size
+		if b := checks.batches[loop]; b != nil {
+			return ranged && len(p.launches) == 1 && len(sites) == 1 && !tree && count.limit == p.count &&
+				b.done == p.done && b.tail == p.wait && b.validDrains(loop, p.count, trips != nil, checks)
+		}
 	}
-	if roots*signals != p.count {
-		return false
-	}
-	if b := checks.batches[loop]; b != nil {
-		return ranged && len(sites) == 1 && !tree && b.done == p.done && b.tail == p.wait && b.validDrains(loop, p.count, trips != nil, checks)
-	}
-	if !tree && p.count > ownershipabi.InlineWorkers || !p.validDrain(checks) {
-		return false
-	}
-	if trips != nil {
-		return validCompletionTrips(p.wait.X, trips, signals)
-	}
-	return bound(p.wait.X, -1) == p.count
+	return count.limit == p.count && (tree || p.count <= ownershipabi.InlineWorkers) &&
+		p.validDrain(checks) && count.matches(p.wait.X, nil)
 }
 
 // The completion buffer holds exactly one message per worker. Each

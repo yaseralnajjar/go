@@ -267,9 +267,11 @@ func (tasks *taskChecks) transferShares(pkg *ir.Package, shares []*sharedCapture
 	}
 	joins = make(channelFlows).signalJoins(main, joins, true, captured, nil)
 	start := make(map[*ir.GoDeferStmt]int)
+	ranges := make(map[*ir.GoDeferStmt]*ir.RangeStmt)
 	ordinal := make(map[*ir.GoDeferStmt]int)
 	for i, w := range tasks.workerStarts(main.Body) {
 		start[w.site] = i
+		ranges[w.site] = w.loop
 		ordinal[w.site] = len(ordinal)
 	}
 	edges := make([]ir.Nodes, len(main.Body)+1)
@@ -306,7 +308,7 @@ func (tasks *taskChecks) transferShares(pkg *ir.Package, shares []*sharedCapture
 					}
 					s.Loop = loop
 					body, at = loop.Body, len(cycle.before)
-					end.at = at + 1
+					end.at = at + len(cycle.launches)
 				} else if end.at <= at {
 					reject(site, "shared capture requires a join after launch")
 					return
@@ -325,7 +327,7 @@ func (tasks *taskChecks) transferShares(pkg *ir.Package, shares []*sharedCapture
 					s.Joins = append(s.Joins, group)
 				}
 				launch := ir.OwnershipEvent{Op: site}
-				if loop, ok := body[at].(*ir.RangeStmt); ok {
+				if loop := ranges[site]; loop != nil {
 					launch.Trips = loop.X
 				}
 				s.Joins[j].Launches = append(s.Joins[j].Launches, launch)
@@ -333,7 +335,7 @@ func (tasks *taskChecks) transferShares(pkg *ir.Package, shares []*sharedCapture
 			interval := main.Body[first : last+1]
 			if repeated {
 				start := len(cycle.before)
-				interval = loop.Body[start : start+2]
+				interval = loop.Body[start : start+len(cycle.launches)+1]
 			}
 			bindShare(interval, s)
 			pkg.OwnershipShares = append(pkg.OwnershipShares, s)

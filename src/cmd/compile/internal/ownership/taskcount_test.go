@@ -78,7 +78,7 @@ func FuzzTaskCount(f *testing.F) {
 	})
 }
 
-// A variable phase has a single producer range. Try all pairs of
+// Try all pairs of
 // registration and range operands, including distinct names with the
 // same upper bound. A failed transition must leave the phase intact.
 func TestVariablePhase(t *testing.T) {
@@ -87,27 +87,30 @@ func TestVariablePhase(t *testing.T) {
 		for _, repeat := range []*ir.Name{x, y} {
 			for _, pending := range []int64{0, 1, 2, 3} {
 				for _, registered := range []bool{false, true} {
-					loop, other := new(ir.RangeStmt), new(ir.RangeStmt)
+
 					g := taskGroup{reserved: reserved}
 					g.pending = pending
 					want := reserved == nil && !registered && pending == 0 || reserved == repeat && registered && pending == 2
-					if got := g.start(2, registered, repeat, loop); got != want {
+					if got := g.start(2, registered, repeat); got != want {
 						t.Fatalf("reserve %p, range %p, pending %d, registered %t: got %t", reserved, repeat, pending, registered, got)
 					}
 					if !want {
-						if g.reserved != reserved || g.repeat != nil || g.launched != 0 || g.pending != pending {
+						if g.reserved != reserved || g.completions.limit != 0 || g.launched != 0 || g.pending != pending {
 							t.Fatal("changed rejected phase")
 						}
 						continue
 					}
-					if g.start(1, false, nil, nil) || g.start(2, false, repeat, other) || g.start(2, false, y, other) || g.start(2, true, repeat, loop) {
-						t.Fatal("accepted a different range or unmatched registration before Wait")
+					if g.start(2, true, repeat) || g.reserved != nil || g.pending != 0 || g.launched != 2 {
+						t.Fatal("accepted an unmatched reservation or lost a launch")
 					}
-					if g.repeat != repeat || g.reserved != nil || g.pending != 0 || g.launched != 2 {
-						t.Fatal("lost exact wait operand")
+					if !g.start(1, false, nil) || !g.start(2, false, repeat) || !g.start(2, false, y) {
+						t.Fatal("lost an independent launch")
 					}
-					if !registered && (!g.start(2, false, repeat, loop) || g.launched != 4 || g.variable != loop) {
-						t.Fatal("lost second launch in the same range")
+					c := g.completions
+					if c.limit != 7 || c.fixed != 1 || c.terms[0].trips != repeat || c.terms[len(c.terms)-1].trips != y ||
+						repeat == y && (len(c.terms) != 1 || c.terms[0].signals != 3) ||
+						repeat != y && (len(c.terms) != 2 || c.terms[0].signals != 2 || c.terms[1].signals != 1) {
+						t.Fatalf("lost exact wait operands: %+v", c)
 					}
 				}
 			}

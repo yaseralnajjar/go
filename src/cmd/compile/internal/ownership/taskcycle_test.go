@@ -11,6 +11,32 @@ import (
 
 func TestWaitGroupCycle(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
+		{"independent ranges", `
+ var mu sync.Mutex
+ total:=0
+ for _,n:=range [5]int{-2,3,0,4,1}{
+  m:=int8(4-n)
+  if n>4||m>6{return}
+  for i:=range n{
+   wg.Go(func(){mu.Lock();total+=i;mu.Unlock()})
+   wg.Go(func(){mu.Lock();total++;mu.Unlock()})
+  }
+  wg.Go(func(){mu.Lock();total+=10;mu.Unlock()})
+  for j:=range m{wg.Go(func(){wg.Go(func(){mu.Lock();total+=int(j)+1;mu.Unlock()})})}
+  wg.Wait()
+ }
+ if total==105{println("pass")}`},
+		{"explicit reservations", `
+ for _,n:=range [3]int{0,1,4}{
+  m:=4-n
+  if n<0||n>4||m<0||m>4{return}
+  wg.Add(n)
+  for range n{go func(){defer wg.Done();add()}()}
+  wg.Add(m)
+  for range m{go func(){defer wg.Done();add()}()}
+  wg.Wait()
+ }
+ if count.Load()==12*42{println("pass")}`},
 		{"interleaved", `
  for r:=range 64{
   for i:=range 3{
@@ -168,6 +194,9 @@ func TestWaitGroupCycle(t *testing.T) {
 
 func TestWaitGroupCycleReject(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
+		{"multiple unmatched", `for range 3{wg.Go(add);wg.Add(2);go func(){defer wg.Done();add()}();wg.Wait()}`},
+		{"multiple interrupted", `for i:=range 3{wg.Go(add);if i==1{continue};wg.Go(add);wg.Wait()}`},
+		{"multiple unguarded", `x:=0;for range 3{wg.Go(func(){x++});wg.Go(func(){x++});wg.Wait()};println(x)`},
 		{"interleaved groups", `var g sync.WaitGroup;for range 3{for range 4{wg.Go(add);g.Go(add)};wg.Wait()};g.Wait()`},
 		{"interleaved skip", `for r:=range 3{for range 4{wg.Go(add);wg.Go(add)};if r==1{continue};wg.Wait()}`},
 		{"interleaved capture", `for range 3{for i:=range 4{wg.Go(func(){i++});wg.Go(func(){count.Add(int64(i))})};wg.Wait()}`},

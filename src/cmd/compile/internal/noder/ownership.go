@@ -40,9 +40,7 @@ func (pw *pkgWriter) checkOwnershipSyntax(noders []*noder) {
 					entry := n.Name.Value == "main" || launchers[pw.info.Defs[n.Name]]
 					if entry {
 						for _, stmt := range n.Body.List {
-							if call, ok := pw.workerLaunch(stmt, true).(*syntax.CallStmt); ok && call.Tok == syntax.Go {
-								allowed[call] = true
-							}
+							pw.allowEntryLaunch(stmt, allowed)
 						}
 					} else if pw.workerParent(n) {
 						pw.allowChildLaunches(n.Body, allowed)
@@ -134,42 +132,65 @@ func (pw *pkgWriter) launchLoop(loop *syntax.ForStmt) bool {
 	return ok && pw.info.Uses[x] == pw.info.Defs[key]
 }
 
-// Inspect one launch range and, optionally, an enclosing group that
-// waits on every iteration. The typed pass still has to match the group,
-// registration count, deferred Done and complete drain.
-func (pw *pkgWriter) workerLaunch(stmt syntax.Stmt, allowJoin bool) syntax.Stmt {
+// A direct spawn may lead a range with ordinary work following it.
+// A repeated WaitGroup can instead have several contiguous launches
+// before its Wait. Only the typed pass can verify the group identity,
+// registration counts, deferred Done calls and complete drain.
+func (pw *pkgWriter) allowEntryLaunch(stmt syntax.Stmt, allowed map[*syntax.CallStmt]bool) {
 	loop, ok := stmt.(*syntax.ForStmt)
 	if !ok {
-		return stmt
+		pw.allowRegistration(stmt, allowed)
+		return
 	}
 	if !pw.launchLoop(loop) {
-		return nil
+		return
 	}
 	body := loop.Body.List
-	// A direct launch can be followed by ordinary statements, such as
-	// receiving a result. Only the first statement is a launch site.
-	// The enclosing inspection still rejects any other go statement.
-	if allowJoin && len(body) != 0 {
-		if call, ok := body[0].(*syntax.CallStmt); ok && call.Tok == syntax.Go {
-			return call
-		}
+	if len(body) == 0 {
+		return
 	}
-	// The typed pass identifies the matching registration, if any,
-	// and verifies all parent work outside the launch and drain.
-	if allowJoin {
-		for i := 1; i < len(body); i++ {
-			if pw.groupCall(body[i], "Wait", 0) {
-				return pw.workerLaunch(body[i-1], false)
+	if call, ok := body[0].(*syntax.CallStmt); ok && call.Tok == syntax.Go {
+		allowed[call] = true
+	}
+	for i := 1; i < len(body); i++ {
+		if pw.groupCall(body[i], "Wait", 0) {
+			for j := i - 1; j >= 0; j-- {
+				if !pw.allowRegistration(body[j], allowed) {
+					break
+				}
 			}
+			return
 		}
 	}
-	if len(body) == 2 && pw.groupCall(body[0], "Add", 1) {
-		body = body[1:]
+	pw.allowRegistration(stmt, allowed)
+}
+
+// Stop at the first intervening parent statement. Do not descend into
+// a conditional, a function literal or a second level of launch loops.
+func (pw *pkgWriter) allowRegistration(stmt syntax.Stmt, allowed map[*syntax.CallStmt]bool) bool {
+	if r, ok := stmt.(*syntax.ForStmt); ok {
+		if !pw.launchLoop(r) || len(r.Body.List) == 0 {
+			return false
+		}
+		body := r.Body.List
+		if len(body) == 2 && pw.groupCall(body[0], "Add", 1) {
+			body = body[1:]
+		}
+		if len(body) > 1 {
+			for _, n := range body {
+				if !pw.groupCall(n, "Go", 1) {
+					return false
+				}
+			}
+			return true
+		}
+		stmt = body[0]
 	}
-	if len(body) != 1 {
-		return nil
+	if call, ok := stmt.(*syntax.CallStmt); ok && call.Tok == syntax.Go {
+		allowed[call] = true
+		return true
 	}
-	return body[0]
+	return pw.groupCall(stmt, "Go", 1) || pw.groupCall(stmt, "Add", 1)
 }
 
 func (pw *pkgWriter) groupCall(stmt syntax.Stmt, method string, arity int) bool {

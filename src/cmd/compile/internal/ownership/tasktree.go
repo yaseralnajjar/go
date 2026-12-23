@@ -5,12 +5,10 @@
 package ownership
 
 import (
-	"go/constant"
 	"slices"
 
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/typecheck"
-	"cmd/compile/internal/types"
 )
 
 // Keep source registration sites through closure lifting. The child
@@ -149,53 +147,6 @@ func (c *taskChecks) joinsDescendants(site *ir.GoDeferStmt) bool {
 	}
 	root := directTarget(site.Call)
 	return root != nil && c.joinRoot[root] == root
-}
-
-// Each iteration can start several roots. Count one signal from
-// each flat or runtime-joined root and all signals from fixed trees.
-// Clamp before conversion (even MinInt64 means no roots)
-// and multiply as int, never in the possibly narrow range key type.
-// The checked product of the upper bound and size fits in maxTasks.
-func completionTrips(roots *ir.Name, size int64) ir.Node {
-	if size == 0 || size == 1 {
-		return roots
-	}
-	pos := roots.Pos()
-	zero := ir.NewBasicLit(pos, roots.Type(), constant.MakeInt64(0))
-	n := typecheck.Expr(ir.NewCallExpr(pos, ir.OMAX, nil, ir.Nodes{roots, zero}))
-	return typecheck.Expr(ir.NewBinaryExpr(pos, ir.OMUL, typecheck.Conv(n, types.Types[types.TINT]), ir.NewInt(pos, size)))
-}
-
-// Match the actual wait against the immutable launch operand and the
-// independently counted tree. Checking the capacity alone would allow
-// a short drain to publish values while descendants are still running.
-func validCompletionTrips(n ir.Node, roots *ir.Name, size int64) bool {
-	if roots == nil || !roots.Type().IsInteger() || len(roots.Init()) != 0 {
-		return false
-	}
-	if size == 0 || size == 1 {
-		return n == roots
-	}
-	product, ok := n.(*ir.BinaryExpr)
-	if !ok || product.Op() != ir.OMUL || size < 2 || size > maxTasks ||
-		product.X == nil || product.Type() != types.Types[types.TINT] || product.RType != nil || len(product.Init()) != 0 ||
-		bound(product.Y, -1) != size || len(product.Y.Init()) != 0 {
-		return false
-	}
-	x := product.X
-	if conv, ok := x.(*ir.ConvExpr); ok {
-		if conv.Op() != ir.OCONV && conv.Op() != ir.OCONVNOP || conv.Type() != product.Type() || conv.X == nil || !bareConversion(conv) {
-			return false
-		}
-		x = conv.X
-	} else if x.Type() != product.Type() {
-		return false
-	}
-	clamp, ok := x.(*ir.CallExpr)
-	return ok && clamp.Op() == ir.OMAX && clamp.Type() == roots.Type() && len(clamp.Init()) == 0 &&
-		clamp.Fun == nil && !clamp.GoDefer && !clamp.IsDDD && !clamp.Reshape && clamp.RType == nil &&
-		clamp.DeferAt == nil && len(clamp.KeepAlive) == 0 && len(clamp.Args) == 2 &&
-		clamp.Args[0] == roots && bound(clamp.Args[1], -1) == 0 && len(clamp.Args[1].Init()) == 0
 }
 
 // Reconstruct each tree from the lifted functions, independently of the

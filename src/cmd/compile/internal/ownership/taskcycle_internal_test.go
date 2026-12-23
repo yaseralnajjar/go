@@ -27,7 +27,7 @@ func testCycle(sym *types.Sym, typ *types.Type, plan, launch, capacity, drain in
 	wait := ir.NewRangeStmt(pos, nil, nil, ir.NewInt(pos, drain), ir.Nodes{recv}, false)
 	outer := ir.NewRangeStmt(pos, nil, nil, ir.NewInt(pos, 3), ir.Nodes{start, wait}, true)
 	checks := taskChecks{launches: map[*ir.GoDeferStmt]*ir.Name{spawn: done}, waits: map[ir.Node]*ir.Name{wait: done}}
-	c := taskCycle{launch: start, wait: wait, done: done, count: plan}
+	c := taskCycle{launches: ir.Nodes{start}, wait: wait, done: done, count: plan}
 
 	return c, outer, checks
 }
@@ -47,7 +47,7 @@ func TestCycleAudit(t *testing.T) {
 		t.Run(which, func(t *testing.T) {
 			c, outer, checks := testCycle(pkg.Lookup("done"), typ, 4, 4, 4, 4)
 			other := ir.NewNameAt(pos, pkg.Lookup("other"), typ)
-			start, wait := c.launch.(*ir.RangeStmt), c.wait
+			start, wait := c.launches[0].(*ir.RangeStmt), c.wait
 			def := c.done.Defn.(*ir.AssignStmt)
 			mk := def.Y.(*ir.MakeExpr)
 			spawn := start.Body[0].(*ir.GoDeferStmt)
@@ -167,7 +167,7 @@ func FuzzTreeCycleAccounting(f *testing.F) {
 			return // Flat launches are covered by FuzzCycleAccounting.
 		}
 		c, outer, checks := testCycle(sym, typ, plan, roots, capacity, drain)
-		site, _ := workerLaunch(c.launch)
+		site, _ := workerLaunch(c.launches[0])
 		checks.trees = map[*ir.GoDeferStmt]int64{site: size}
 		want := plan > 0 && plan <= maxTasks && roots > 0 && size > 1 &&
 			plan%roots == 0 && plan/roots == size && capacity == plan && drain == plan
@@ -177,7 +177,7 @@ func FuzzTreeCycleAccounting(f *testing.F) {
 	})
 }
 
-// Construct the dynamic drain independently of completionTrips. A
+// Construct the dynamic drain independently of completionSum. A
 // root bound and the number of live roots are not interchangeable.
 func FuzzTreeDrain(f *testing.F) {
 	initReleaseTestTypes()
@@ -223,7 +223,7 @@ func FuzzTreeDrain(f *testing.F) {
 			drain.X = roots
 		}
 		want := size >= 2 && size <= maxTasks && factor == size && low == 0 && edit == 0
-		if got := validCompletionTrips(drain, roots, size); got != want {
+		if got := validCompletionSum(drain, []completionTerm{{roots, size}}, nil, true); got != want {
 			t.Fatalf("size=%d factor=%d low=%d edit=%08b: got %t", size, factor, low, edit, got)
 		}
 	})
@@ -256,7 +256,7 @@ func FuzzInterleavedCycle(f *testing.F) {
 			}
 		}
 		c, outer, checks := testCycle(sym, typ, total, roots, total, total)
-		launch := c.launch.(*ir.RangeStmt)
+		launch := c.launches[0].(*ir.RangeStmt)
 		launch.Body = nil
 		checks.trees = make(map[*ir.GoDeferStmt]int64)
 		for _, children := range edges {
@@ -290,6 +290,72 @@ func FuzzInterleavedCycle(f *testing.F) {
 		}
 		if c.valid(outer, &checks, &checker{}) {
 			t.Fatalf("accepted change %d", change%7)
+		}
+	})
+}
+
+// Two independent loop counts and a fixed launch use three different
+// proofs. Try substituting counts with identical bounds, omitting clamps,
+// changing a multiplier and introducing extra actions at the drain.
+func FuzzCompletionSum(f *testing.F) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	pkg := types.NewPkg("task.completion.sum", "sum")
+	word := types.Types[types.TINT]
+	x := ir.NewNameAt(pos, pkg.Lookup("x"), word)
+	y := ir.NewNameAt(pos, pkg.Lookup("y"), word)
+	f.Add(byte(2), byte(3), byte(0))
+	for i := range 8 {
+		f.Add(byte(1), byte(1), byte(1<<i))
+	}
+	f.Fuzz(func(t *testing.T, weight, extra, edit byte) {
+		size, fixed := int64(weight)+1, int64(extra)+1
+		var count completionCount
+		if !count.add(x, 8, size) || !count.add(y, 8, 1) || !count.add(nil, fixed, 1) || count.limit != 8*(size+1)+fixed {
+			t.Fatal("incorrect completion bound")
+		}
+		clamp := func(name *ir.Name) *ir.CallExpr {
+			c := ir.NewCallExpr(pos, ir.OMAX, nil, ir.Nodes{name, ir.NewInt(pos, 0)})
+			c.SetType(word)
+			return c
+		}
+		binary := func(op ir.Op, a, b ir.Node) *ir.BinaryExpr {
+			n := ir.NewBinaryExpr(pos, op, a, b)
+			n.SetType(word)
+			return n
+		}
+		var a, b ir.Node = clamp(x), clamp(y)
+		if edit&1 != 0 {
+			a = clamp(y)
+		}
+		if edit&2 != 0 {
+			b = y
+		}
+		if edit&4 != 0 {
+			size++
+		}
+		if size > 1 {
+			a = binary(ir.OMUL, a, ir.NewInt(pos, size))
+		}
+		sum := binary(ir.OADD, a, b)
+		if edit&8 != 0 {
+			sum.SetOp(ir.OSUB)
+		}
+		if edit&16 != 0 {
+			fixed--
+		}
+		total := binary(ir.OADD, sum, ir.NewInt(pos, fixed))
+		if edit&32 != 0 {
+			total.SetInit(ir.Nodes{x})
+		}
+		if edit&64 != 0 {
+			sum.RType = x
+		}
+		if edit&128 != 0 {
+			total.SetType(types.Types[types.TINT8])
+		}
+		if count.matches(total, nil) != (edit == 0) {
+			t.Fatalf("weight=%d extra=%d edit=%08b", weight, extra, edit)
 		}
 	})
 }

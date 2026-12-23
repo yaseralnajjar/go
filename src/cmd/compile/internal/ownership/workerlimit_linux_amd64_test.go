@@ -123,18 +123,45 @@ func size() int{return %d}
 	}
 }
 
+func TestVariableGroupSum(t *testing.T) {
+	for _, tc := range []struct {
+		name, code string
+		want       int
+	}{
+		{"later fixed", `if n>8{return};for range n{wg.Go(add)};wg.Go(add);wg.Wait()`, 4},
+		{"later variable", `if n>8{return};for range n{wg.Go(add)};for range n{wg.Go(add)};wg.Wait()`, 6},
+		{"mixed phase", `if n>8{return};wg.Go(add);for range n{wg.Go(add)};wg.Wait()`, 4},
+		{"independent bounds", `m:=size()+1;if n>8||m>8{return};for range n{wg.Go(add)};for range m{wg.Go(add)};wg.Wait()`, 7},
+		{"separate reservations", `m:=size()+1;if n<0||n>8||m<0||m>8{return};wg.Add(n);for range n{go func(){defer wg.Done();add()}()};wg.Add(m);for range m{go func(){defer wg.Done();add()}()};wg.Wait()`, 7},
+		{"narrow and negative", `k:=int8(n); m:=int64(n-3)+(-1<<63); if m>8{return}; for range k{wg.Go(add);wg.Go(add)};for range m{wg.Go(add)};wg.Go(add);wg.Wait()`, 7},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", waitGroupSource+fmt.Sprintf(`
+ n:=size()
+ %s
+ if count.Load()==%d{println("ok")}
+}
+//go:noinline
+func size()int{return 3}
+`, tc.code, 42*tc.want))
+			checkProfiles(t, dir, "ok\n")
+		})
+	}
+}
+
 func TestVariableGroupReject(t *testing.T) {
 	for _, tc := range []struct{ name, code string }{
 		{"negative add", `if n>8{return};wg.Add(n);for range n{go func(){defer wg.Done();add()}()};wg.Wait()`},
 		{"different count", `if n<0||n>8{return};m:=size();if m<0||m>8{return};wg.Add(n);for range m{go func(){defer wg.Done();add()}()};wg.Wait()`},
 		{"constant tickets", `if n>8{return};wg.Add(2);for range n{go func(){defer wg.Done();add()}()};wg.Wait()`},
+		{"combined overflow", `if n>1<<30{return};for range n{wg.Go(add)};for range n{wg.Go(add)};wg.Wait()`},
+		{"second bound changed", `m:=size();if n>8||m>8{return};for range n{wg.Go(add)};for range m{wg.Go(add)};m++;wg.Wait()`},
+		{"second reservation mismatch", `m:=size();if n<0||n>8||m<0||m>8{return};for range n{wg.Go(add)};wg.Add(n);for range m{go func(){defer wg.Done();add()}()};wg.Wait()`},
 		{"changed after launch", `if n>8{return};for range n{wg.Go(add)};n++;wg.Wait()`},
 		{"mutated during launch", `if n>8{return};for range n{wg.Go(func(){n--})};wg.Wait()`},
 		{"result too short", `if n>8{return};var a [7]int;for i:=range n{wg.Go(func(){a[i]=1})};wg.Wait();_=a[0]`},
-		{"later fixed", `if n>8{return};for range n{wg.Go(add)};wg.Go(add);wg.Wait()`},
-		{"later variable", `if n>8{return};for range n{wg.Go(add)};for range n{wg.Go(add)};wg.Wait()`},
 		{"delayed write", `if n>8{return};x:=0;for range n{wg.Go(func(){x=1})};println(x);wg.Wait()`},
-		{"mixed phase", `if n>8{return};wg.Go(add);for range n{wg.Go(add)};wg.Wait()`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := setup(t)

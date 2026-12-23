@@ -280,6 +280,42 @@ func main(){
 	}
 }
 
+func TestChannelWaiterSums(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+		count, sum int
+	}{
+		{"extra launch", `if n<0||n>129{return};for i:=range n{wg.Go(func(){out<-i})};wg.Go(func(){out<-1});go func(){wg.Wait();close(out)}()`, 3, 2},
+		{"extra registration", `if n<0||n>129{return};for i:=range n{wg.Go(func(){out<-i})};wg.Add(1);go func(){defer wg.Done();out<-1}();go func(){wg.Wait();close(out)}()`, 3, 2},
+		{"second range", `if n<0||n>129{return};for i:=range n{wg.Go(func(){out<-i})};for i:=range n{wg.Go(func(){out<-i})};go func(){wg.Wait();close(out)}()`, 4, 2},
+		{"distinct inputs", `
+ m:=size()+1
+ if n>8||m>8{return}
+ for i:=range n{wg.Go(func(){out<-i})}
+ for i:=range m{wg.Go(func(){wg.Go(func(){out<-i+1})})}
+ go func(){wg.Wait();out<-m+n;close(out)}()
+`, 6, 12},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", fmt.Sprintf(`package main
+import "sync"
+//go:noinline
+func size()int{return 2}
+func main(){
+ var wg sync.WaitGroup
+ n:=size()
+ out:=make(chan int)
+ %s
+ count,sum:=0,0
+ for x:=range out{count++;sum+=x}
+ if count==%d&&sum==%d{println("ok")}
+}`, tc.body, tc.count, tc.sum))
+			checkProfiles(t, dir, "ok\n")
+		})
+	}
+}
+
 func TestChannelWaiterCountReject(t *testing.T) {
 	for _, test := range []struct{ name, body string }{
 		{"reassign", `if n<0||n>129{return};for i:=range n{wg.Go(func(){out<-i})};go func(){wg.Wait();close(out)}();n=1`},
@@ -287,9 +323,7 @@ func TestChannelWaiterCountReject(t *testing.T) {
 		{"unbounded", `for i:=range n{wg.Go(func(){out<-i})};go func(){wg.Wait();close(out)}()`},
 		{"negative add", `if n>129{return};wg.Add(n);for i:=range n{go func(){defer wg.Done();out<-i}()};go func(){wg.Wait();close(out)}()`},
 		{"wrong count", `if n<0||n>129{return};wg.Add(n);for i:=range 129{go func(){defer wg.Done();out<-i}()};go func(){wg.Wait();close(out)}()`},
-		{"extra launch", `if n<0||n>129{return};for i:=range n{wg.Go(func(){out<-i})};wg.Go(func(){out<-1});go func(){wg.Wait();close(out)}()`},
-		{"extra registration", `if n<0||n>129{return};for i:=range n{wg.Go(func(){out<-i})};wg.Add(1);go func(){defer wg.Done();out<-1}();go func(){wg.Wait();close(out)}()`},
-		{"second range", `if n<0||n>129{return};for i:=range n{wg.Go(func(){out<-i})};for i:=range n{wg.Go(func(){out<-i})};go func(){wg.Wait();close(out)}()`},
+		{"second count reassigned", `m:=size();if n>8||m>8{return};for range n{wg.Go(func(){out<-1})};for range m{wg.Go(func(){out<-1})};go func(){wg.Wait();close(out)}();m++`},
 		{"wrong waiter", `var b sync.WaitGroup;if n<0||n>129{return};for i:=range n{wg.Go(func(){out<-i})};go func(){b.Wait();close(out)}();wg.Wait()`},
 		{"concurrent", `if n<0||n>129{return};for i:=range n{wg.Go(func(){out<-i})};go func(){wg.Wait()}();close(out)`},
 	} {
