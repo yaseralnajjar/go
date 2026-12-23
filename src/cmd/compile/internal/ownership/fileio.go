@@ -218,8 +218,8 @@ func fileOperation(fn *ir.Func, table string) (string, ir.OwnershipSummary) {
 		fact.CountParam = 2
 	}
 	fact.ErrorResult = true
-	// Even a local path conversion failure passes through the
-	// descriptor scheduling boundary before returning to the caller.
+	// Progress analysis relies on a scheduling boundary before every
+	// return, including local conversion failures and immediate polls.
 	fact.Schedules = true
 	return "ownership" + op.Op + "FD", fact
 }

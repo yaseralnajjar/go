@@ -5,6 +5,7 @@
 package ownership_test
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -114,6 +115,8 @@ func TestSocketContract(t *testing.T) {
 		{"timeout size", "runtime", "ownership_socket_linux_amd64.s", "$16, R8 // sizeof(timeval)", "$32, R8", "runtime.ownershipSysSetsockoptTimeval"},
 		{"pair", "syscall", "ownership_linux_amd64.go", "func Socketpair(domain, typ, proto int) ([2]int, error)", "func Socketpair(domain, typ, proto int) ([2]uint, error)", "invalid file buffer or result type"},
 		{"option", "syscall", "ownership_linux_amd64.go", "func GetsockoptInt(fd, level, opt int)", "func GetsockoptInt(fd, level, opt uint)", "invalid file operation declaration"},
+		{"blocking bypass", "runtime", "ownership_socket_linux_amd64.go", "ownershipWaitFile()\n\tn := ownershipSysListen(fd, backlog)", "ownershipWaitPoll(true)\n\tn := ownershipSysListen(fd, backlog)", "unexpected file operation runtime.ownershipWaitPoll"},
+		{"poll bypass", "runtime", "ownership_epoll_linux_amd64.go", "ownershipWaitPoll(msec == 0)", "ownershipWaitFile()", "unexpected file operation runtime.ownershipWaitFile"},
 		{"wrong call", "runtime", "ownership_socket_linux_amd64.go", "n := ownershipSysShutdown(fd, how)", "n := ownershipSysListen(fd, how)", "unexpected file operation runtime.ownershipSysListen"},
 		{"missing resume", "runtime", "ownership_socket_linux_amd64.go", "ownershipSysListen(fd, backlog)\n\townershipEndFile()", "ownershipSysListen(fd, backlog)", "unexpected file operation runtime.ownershipFileResult"},
 		{"number", "runtime", "ownership_socket_linux_amd64.s", "$48, AX // shutdown", "$50, AX // shutdown", "runtime.ownershipSysShutdown"},
@@ -381,14 +384,13 @@ func main(){
 // the initialized prefix is published, but the receiver must release
 // the entire backing allocation, including unreported slots.
 func TestEpollTransfer(t *testing.T) {
-	dir := setup(t)
-	write(t, dir, "main.go", `package main
+	const source = `package main
 import ("syscall";"time")
 func ready(ep int, done chan []syscall.EpollEvent){
  events:=make([]syscall.EpollEvent,513)
  for {
-  n,err:=syscall.EpollWait(ep,events,5000)
-  if err==syscall.EINTR{continue}
+  n,err:=syscall.EpollWait(ep,events,%d)
+  if err==syscall.EINTR||n==0&&err==nil{continue}
   if err!=nil||n<0{done<-events[:0];return}
   done<-events[:n]
   return
@@ -413,8 +415,18 @@ func main(){
  syscall.Close(pair[1])
  syscall.Close(ep)
  if len(v)==1&&cap(v)==513&&v[0].Fd==-123&&v[0].Pad==314&&v[0].Events==syscall.EPOLLIN{println("ok")}
-}`)
-	checkProjection(t, dir, 513*12, 1)
+}`
+	// On one P a loop of immediate probes must let the timer and
+	// writer make progress. A negative timeout must release the P
+	// before entering the kernel.
+	t.Setenv("GOMAXPROCS", "1")
+	for _, timeout := range []int{-1, 0, 5000} {
+		t.Run(fmt.Sprint(timeout), func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", fmt.Sprintf(source, timeout))
+			checkProjection(t, dir, 513*12, 1)
+		})
+	}
 }
 
 func TestSocketResult(t *testing.T) {

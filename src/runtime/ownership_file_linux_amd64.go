@@ -57,6 +57,22 @@ func ownershipWaitFile() {
 	}
 }
 
+// A zero-timeout readiness probe cannot wait for another goroutine to
+// make the descriptor ready. Run it on the current M, then publish the
+// same scheduling boundary at completion. Only the running G touches
+// its wait reason until the park detaches it.
+
+//go:nosplit
+//go:noinline
+//go:nowritebarrierrec
+func ownershipWaitPoll(immediate bool) {
+	if !immediate {
+		ownershipWaitFile()
+	} else if !ownershipSerial {
+		getg().waitreason = waitReasonIOWait
+	}
+}
+
 // A helper may execute the system call without the P.
 // Resume with the P before processing results or errors.
 //
@@ -64,11 +80,20 @@ func ownershipWaitFile() {
 //go:noinline
 //go:nowritebarrierrec
 func ownershipEndFile() {
-	if ownershipSerial || getg() == &ownershipMainG && ownershipFileState != ownershipFileActive {
+	if ownershipSerial {
 		return
 	}
-	ownershipPark(_Grunnable)
-	if getg() == &ownershipMainG && ownershipFileState != ownershipFileScheduled {
+	gp := getg()
+	status := uint32(_Grunnable)
+	if gp.waitreason == waitReasonIOWait {
+		// A poll has no helper to signal the scheduler. Return the
+		// detached G through the descriptor path, even in a batch.
+		status = _Gsyscall
+	} else if gp == &ownershipMainG && ownershipFileState != ownershipFileActive {
+		return
+	}
+	ownershipPark(status)
+	if gp.waitreason != waitReasonZero || gp == &ownershipMainG && ownershipFileState != ownershipFileScheduled {
 		ownershipFatal()
 	}
 }

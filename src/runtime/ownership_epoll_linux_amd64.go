@@ -44,7 +44,7 @@ func ownershipEpollCtlFD(epfd, op, fd int, event *linux.EpollEvent, table string
 //
 //go:nosplit
 func ownershipEpollWaitFD(epfd int, events []linux.EpollEvent, msec int, table string) (int, string, string) {
-	ownershipWaitFile()
+	ownershipWaitPoll(msec == 0)
 	n := ownershipSysEpollWait(epfd, events, msec)
 	ownershipEndFile()
 	return ownershipFileResult(n, len(events), table)

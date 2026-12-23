@@ -906,6 +906,21 @@ func ownershipSchedule(envp **byte) bool {
 				*delay = ownershipTrimDelay
 			}
 		}
+		// A probe has completed its syscall without borrowing an M.
+		// Queue the detached frame like any other file completion.
+		// It still owns the borrowed buffers until the call returns.
+		polled := status == _Gsyscall && gp.waitreason == waitReasonIOWait
+		if polled {
+			if own.state != ownershipIdle || own.payload != nil || gp.m != nil {
+				ownershipFatal()
+			}
+			gp.waitreason = waitReasonZero
+			if gp != &ownershipMainG {
+				own.state = ownershipInFile
+			}
+			status, runnable = _Grunnable, true
+			atomic.Store(ownershipStatus(gp), status)
+		}
 		// A descriptor job is itself the only source of progress if
 		// all other Gs are blocked and no timer or helper can wake them.
 		// Include returned parks, dequeued work and pending launches. The
@@ -1001,10 +1016,10 @@ func ownershipSchedule(envp **byte) bool {
 		} else if runnable {
 			// Neither boundary has a wait node or an unmatched payload.
 			// Requeue once. Only compute boundaries can start a batch.
-			if gp == &ownershipMainG && own.state != ownershipYielding || own.payload != nil {
+			if gp == &ownershipMainG && !polled && own.state != ownershipYielding || own.payload != nil {
 				ownershipFatal()
 			}
-			if own.state == ownershipYielding && ownershipFileState == ownershipFileWaiting {
+			if (polled || own.state == ownershipYielding) && ownershipFileState == ownershipFileWaiting {
 				overlap = true
 			}
 			ownershipPublish(gp)

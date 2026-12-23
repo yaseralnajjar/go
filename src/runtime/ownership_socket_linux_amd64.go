@@ -139,7 +139,8 @@ func ownershipSelectFD(nfd int, r, w, e, timeout unsafe.Pointer, table string) (
 	if uint(nfd) > 1024 {
 		ownershipFatal()
 	}
-	ownershipWaitFile()
+	tv := (*timeval)(timeout)
+	ownershipWaitPoll(tv != nil && tv.tv_sec == 0 && tv.tv_usec == 0)
 	n := ownershipSysSelect(nfd, r, w, e, timeout)
 	ownershipEndFile()
 	return ownershipFileResult(n, 3*nfd, table)

@@ -155,7 +155,10 @@ func ownershipContinueFile(t *ownershipThread, w *ownershipWorker) bool {
 	if w.m != nil {
 		ownershipFatal()
 	}
-	if atomic.Load(ownershipStatus(&w.g)) == _Gsyscall && w.stack.hi-w.stack.lo <= ownershipTrimThreshold &&
+	// A completed readiness probe must return to the runnable queue.
+	// It has no pending syscall for this M to execute on a new offer.
+	if atomic.Load(ownershipStatus(&w.g)) == _Gsyscall && w.waitreason == waitReasonZero &&
+		w.stack.hi-w.stack.lo <= ownershipTrimThreshold &&
 		launched == h.requested && h.timers.root == first && ownershipP.runqhead == ownershipP.runqtail {
 		if w.box.state != ownershipIdle || w.box.payload != nil {
 			ownershipFatal()

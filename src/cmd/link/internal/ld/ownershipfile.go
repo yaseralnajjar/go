@@ -112,7 +112,14 @@ func (ctxt *Link) ownershipFilePaths() ownershipPaths {
 		if op == "Open" {
 			p.share(wrapper, "runtime.ownershipAlloc", "runtime.memmove")
 		}
-		p.add(wrapper, "runtime.ownershipWaitFile")
+		// Only readiness wrappers have a timeout and may defer
+		// suspension until after an immediate kernel probe.
+		switch op {
+		case "Select", "EpollWait":
+			p.add(wrapper, "runtime.ownershipWaitPoll")
+		default:
+			p.add(wrapper, "runtime.ownershipWaitFile")
+		}
 		switch op {
 		case "Write", "Sendfile", "Splice", "Tee":
 			p.add(wrapper, "runtime.ownershipIgnorePipe")
@@ -129,6 +136,7 @@ func (ctxt *Link) ownershipFilePaths() ownershipPaths {
 	p.add("runtime.ownershipIgnorePipe", "runtime.rt_sigaction")
 	p.add("syscall.errnoText", "runtime.ownershipErrnoText")
 	p.add("runtime.ownershipErrnoText", "runtime.ownershipFileResult")
+	p.add("runtime.ownershipWaitPoll", "runtime.ownershipWaitFile")
 	p.share("runtime.ownershipWaitFile", "runtime.ownershipPark")
 	p.share("runtime.ownershipEndFile", "runtime.ownershipPark")
 	return p

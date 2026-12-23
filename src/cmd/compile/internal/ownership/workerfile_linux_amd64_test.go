@@ -1075,6 +1075,9 @@ func read(done chan []byte){
   m,w:=syscall.Write(1,p)
   if m!=1||w!=nil{return}
  }
+ var tv syscall.Timeval
+ k,err:=syscall.Select(0,nil,nil,nil,&tv)
+ if err!=nil||k!=0{return}
  time.Sleep(1)
  done<-p
 }
@@ -1108,7 +1111,7 @@ func traceFileContinuation(t *testing.T, app, timeout string) {
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 	prefix := filepath.Join(t.TempDir(), "io")
-	cmd := testenv.CommandContext(t, ctx, "strace", "-qq", "-ff", "-e", "trace=futex,read,write", "-o", prefix, app)
+	cmd := testenv.CommandContext(t, ctx, "strace", "-qq", "-ff", "-e", "trace=futex,read,write,select", "-o", prefix, app)
 	input, err := cmd.StdinPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -1150,11 +1153,12 @@ func traceFileContinuation(t *testing.T, app, timeout string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The first wake hands back the P for the timer. Every write
-	// before it must have come from the M that performed the read.
+	// The helper can reoffer the P before each write. The immediate
+	// select has already executed when it parks. It must return the P
+	// instead of resuming on another offer.
 	_, afterRead, _ := bytes.Cut(data, []byte("read(0,"))
 	before, _, found := bytes.Cut(afterRead, []byte("futex("))
-	if !found || bytes.Count(before, []byte("write(1,")) != 32 {
+	if !found || bytes.Count(before, []byte("write(1,")) != 32 || bytes.Count(before, []byte("select(0,")) != 1 {
 		t.Fatalf("unexpected handoff in read/write sequence:\n%s", data)
 	}
 }
