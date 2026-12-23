@@ -2,8 +2,6 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-//go:build !goownership.std
-
 // Package io provides basic interfaces to I/O primitives.
 // Its primary job is to wrap existing implementations of such primitives,
 // such as those in package os, into shared public interfaces that
@@ -14,7 +12,6 @@
 // assume they are safe for parallel execution.
 package io
 
-//line io.go:15:1
 import (
 	"errors"
 	"sync"

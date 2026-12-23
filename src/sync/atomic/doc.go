@@ -2,8 +2,6 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-//go:build !goownership.std
-
 // Package atomic provides low-level atomic memory primitives
 // useful for implementing synchronization algorithms.
 //
@@ -54,7 +52,6 @@
 // [the Go memory model]: https://go.dev/ref/mem
 package atomic
 
-//line doc.go:55:1
 import (
 	"unsafe"
 )

@@ -2,13 +2,10 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-//go:build !goownership.std
-
 package bytes
 
 // Simple byte buffer for marshaling data.
 
-//line buffer.go:9:1
 import (
 	"errors"
 	"io"

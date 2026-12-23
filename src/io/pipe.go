@@ -2,14 +2,11 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-//go:build !goownership.std
-
 // Pipe adapter to connect code expecting an io.Reader
 // with code expecting an io.Writer.
 
 package io
 
-//line pipe.go:10:1
 import (
 	"errors"
 	"sync"

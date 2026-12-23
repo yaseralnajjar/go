@@ -2,8 +2,6 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-//go:build !goownership.std
-
 // Package fs defines basic interfaces to a file system.
 // A file system can be provided by the host operating system
 // but also by other packages.
@@ -25,7 +23,6 @@
 // implementations of file systems.
 package fs
 
-//line fs.go:26:1
 import (
 	"internal/oserror"
 	"time"

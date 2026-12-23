@@ -2,12 +2,12 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-//go:build !goownership.std
-
 #include "textflag.h"
 #include "funcdata.h"
 
+//
 // System calls for AMD64, Linux
+//
 
 #define SYS_gettimeofday 96
 

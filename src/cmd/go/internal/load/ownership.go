@@ -24,30 +24,55 @@ import (
 	"cmd/go/internal/modload"
 )
 
-// These packages use process-wide runtime state or pooled reflection
-// machinery in their ordinary implementations. Select the checked source
-// before traversing imports. Only apply this selection to the
-// corresponding GOROOT directory, never an external package of the same
-// name. go/build still evaluates platform constraints and overlays.
-func ownershipSource(path string) string {
+// ownershipSources identifies the GOROOT packages with a checked source
+// selection. Keep ordinary sources byte-for-byte upstream, including
+// their line numbers and build constraints. A new dependency or platform
+// file must not silently broaden a checked package's implementation.
+func ownershipSources(path string) []string {
 	switch path {
-	case "os":
-		return "ownership_linux_amd64.go"
+	case "bytes":
+		return []string{"ownership.go", "ownership_buffer.go", "ownership_cut.go", "ownership_reader.go", "ownership_search.go", "ownership_trim.go"}
+	case "encoding/binary":
+		return []string{"native_endian_little.go", "ownership.go", "zownership.go"}
+	case "encoding/hex", "io", "io/fs", "sync", "testing", "testing/internal/testdeps":
+		return []string{"ownership.go"}
 	case "encoding/json":
-		return "ownership_scan.go"
+		return []string{"ownership_scan.go"}
+	case "errors":
+		return []string{"errors.go", "ownership.go"}
+	case "os", "time":
+		return []string{"ownership_linux_amd64.go"}
+	case "sort":
+		return []string{"search.go", "sort.go", "zsortfunc.go", "zsortinterface.go"}
+	case "strconv":
+		return []string{"doc.go", "ownership.go"}
+	case "strings":
+		return []string{"ownership.go", "ownership_builder.go", "ownership_case.go", "ownership_cut.go",
+			"ownership_fold.go", "ownership_map.go", "ownership_reader.go", "ownership_search.go", "ownership_trim.go"}
+	case "sync/atomic":
+		return []string{"doc_64.go", "ownership.go", "pointer_ownership.go"}
+	case "syscall":
+		return []string{"net.go", "ownership_linux_amd64.go", "rlimit_stub.go",
+			"zerrors_linux_amd64.go", "zsysnum_linux_amd64.go", "ztypes_linux_amd64.go"}
+	case "unicode":
+		return []string{"casetables.go", "digit.go", "letter.go", "ownership.go", "tables.go"}
 	}
-	return ""
+	return nil
 }
 
-func ownershipStd(path string) (*build.Package, error) {
+// Filter the directory before following imports. Let go/build apply
+// normal platform constraints and overlays to the remaining files.
+func ownershipStd(path string, sources []string) (*build.Package, error) {
 	dir := filepath.Join(cfg.GOROOTsrc, path)
-	source := ownershipSource(path)
 	ctxt := cfg.BuildContext
-	ctxt.ReadDir = func(path string) ([]fs.FileInfo, error) {
-		files, err := cfg.BuildContext.ReadDir(path)
-		if err == nil && filepath.Clean(path) == dir {
+	ctxt.ReadDir = func(name string) ([]fs.FileInfo, error) {
+		files, err := cfg.BuildContext.ReadDir(name)
+		if err == nil && filepath.Clean(name) == dir {
 			files = slices.DeleteFunc(files, func(f fs.FileInfo) bool {
-				return f.Name() != source
+				if path != "os" && path != "encoding/json" && strings.HasSuffix(f.Name(), "_test.go") {
+					return false
+				}
+				return !slices.Contains(sources, f.Name())
 			})
 		}
 		return files, err

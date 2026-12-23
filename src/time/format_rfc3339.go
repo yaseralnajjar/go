@@ -2,11 +2,8 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-//go:build !goownership.std
-
 package time
 
-//line format_rfc3339.go:7:1
 import "errors"
 
 // RFC 3339 is the most commonly used format.

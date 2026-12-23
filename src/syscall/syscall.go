@@ -2,8 +2,6 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-//go:build !goownership.std
-
 // Package syscall contains an interface to the low-level operating system
 // primitives. The details vary depending on the underlying system, and
 // by default, godoc will display the syscall documentation for the current
@@ -27,7 +25,6 @@
 // See https://golang.org/s/go1.4-syscall for more information.
 package syscall
 
-//line syscall.go:28:1
 import "internal/bytealg"
 
 //go:generate go run ./mksyscall_windows.go -systemdll -output zsyscall_windows.go syscall_windows.go security_windows.go

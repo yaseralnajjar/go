@@ -391,7 +391,6 @@ if($extraimports ne "") {
 
 # TODO: this assumes tags are just simply comma separated. For now this is all the uses.
 $newtags = $tags =~ s/,/ && /r;
-$newtags .= " && !goownership.std" if $tags eq "linux,amd64";
 
 print <<EOF;
 // $cmdline

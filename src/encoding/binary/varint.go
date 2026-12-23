@@ -2,12 +2,12 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-//go:build !goownership.std
-
 package binary
 
-// Varint encoding of 64-bit integers follows these rules.
-// - unsigned integers use 7 bits at a time, least significant bits first
+// This file implements "varint" encoding of 64-bit integers.
+// The encoding is:
+// - unsigned integers are serialized 7 bits at a time, starting with the
+//   least significant bits
 // - the most significant bit (msb) in each output byte indicates if there
 //   is a continuation byte (msb = 1)
 // - signed integers are mapped to unsigned integers using "zig-zag"

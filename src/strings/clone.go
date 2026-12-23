@@ -2,11 +2,11 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-//go:build !goownership.std
-
 package strings
 
-import "internal/stringslite"
+import (
+	"internal/stringslite"
+)
 
 // Clone returns a fresh copy of s.
 // It guarantees to make a copy of s into a new allocation,

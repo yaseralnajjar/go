@@ -28,6 +28,18 @@ stderr 'cannot be used with -m'
 go list -ownership -test .
 stdout '^example.com/demo$'
 
+# A checked package can mix selected upstream and checked files.
+# An ordinary load in the same tree must still use upstream sources.
+go list -ownership -f '{{.ImportPath}} {{.GoFiles}} {{.SFiles}}' sync sync/atomic syscall
+stdout '^sync \[ownership.go\] \[\]$'
+stdout '^sync/atomic \[doc_64.go ownership.go pointer_ownership.go\] \[\]$'
+stdout '^syscall \[net.go ownership_linux_amd64.go .*ztypes_linux_amd64.go\] \[\]$'
+go list -f '{{.ImportPath}} {{.GoFiles}} {{.SFiles}}' sync sync/atomic syscall
+stdout '^sync .*mutex.go '
+stdout '^sync/atomic .*type.go .*asm.s'
+stdout '^syscall .*zsyscall_linux_amd64.go '
+! stdout 'ownership'
+
 # Build the entire requested library and the declarations it needs.
 # Selecting a dependency explicitly must not reuse its reduced archive.
 go build -ownership strings bytes encoding/hex encoding/json

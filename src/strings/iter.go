@@ -2,8 +2,6 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-//go:build !goownership.std
-
 package strings
 
 import (
@@ -12,9 +10,11 @@ import (
 	"unicode/utf8"
 )
 
-// Lines returns a single-use iterator over the lines of s, including any
-// terminating newlines. An empty string yields no lines. The last line
-// ends in a newline only if s does.
+// Lines returns an iterator over the newline-terminated lines in the string s.
+// The lines yielded by the iterator include their terminating newlines.
+// If s is empty, the iterator yields no lines at all.
+// If s does not end in a newline, the final yielded line will not end in a newline.
+// It returns a single-use iterator.
 func Lines(s string) iter.Seq[string] {
 	return func(yield func(string) bool) {
 		for len(s) > 0 {
