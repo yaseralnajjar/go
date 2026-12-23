@@ -31,7 +31,7 @@ func (r *reachingValues) indexNeed(index ir.Node, length int64, p *flowPoint) va
 func (f *valueFlow) proveIndices(r *reachingValues) {
 	need, require := r.need, r.require
 	for at, p := range f.points {
-		if p != nil {
+		if p != nil && indexOperand(at.Index, at.X.Type().NumElem()) != nil {
 			require(r.indexNeed(at.Index, at.X.Type().NumElem(), p))
 		}
 	}
@@ -53,8 +53,24 @@ func (f *valueFlow) proveIndices(r *reachingValues) {
 		}
 	}
 	r.solve()
+	var uses map[*flowPoint][]indexUse
 	for at, p := range f.points {
-		if p != nil && !r.proofs[r.indexNeed(at.Index, at.X.Type().NumElem(), p)].failed {
+		if p == nil {
+			continue
+		}
+		n := at.X.Type().NumElem()
+		if indexOperand(at.Index, n) != nil && !r.proofs[r.indexNeed(at.Index, n, p)].failed {
+			at.SetBounded(true)
+		} else if stableOffset(at.Index) {
+			if uses == nil {
+				uses = make(map[*flowPoint][]indexUse)
+			}
+			uses[p] = append(uses[p], indexUse{at, at.Index})
+		}
+	}
+	for site, b := range r.indexPaths(uses) {
+		at := site.(*ir.IndexExpr)
+		if b.hi < uint64(at.X.Type().NumElem()) {
 			at.SetBounded(true)
 		}
 	}

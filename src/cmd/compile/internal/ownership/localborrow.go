@@ -18,9 +18,11 @@ func localPointerSource(fn *ir.Func, def *ir.AssignStmt) (ir.OwnershipLocalBorro
 }
 
 func directStackAddress(fn *ir.Func, def *ir.AssignStmt, addr *ir.AddrExpr) (ir.OwnershipLocalBorrow, bool) {
+	// A concrete local has the same layout in every instantiation.
+	// Keep shape-dependent storage out of the slot proof.
 	x, ok := ir.OuterValue(addr.X).(*ir.Name)
 	if !ok || x.Class != ir.PAUTO || x.Curfn != fn || x.AutoTemp() || x.IsClosureVar() ||
-		x.Type().HasShape() || fn.Type().HasShape() || !scalar(x.Type()) && !smallAggregate(x.Type()) {
+		x.Type().HasShape() || !scalar(x.Type()) && !smallAggregate(x.Type()) {
 		return ir.OwnershipLocalBorrow{}, false
 	}
 	b := ir.OwnershipLocalBorrow{Def: def}
@@ -49,13 +51,16 @@ func stackRegion(part ir.Node, x *ir.Name) ir.OwnershipSlotBorrow {
 	}
 	slot := ir.OwnershipSlotBorrow{Root: l.root, Lo: l.lo, Hi: l.hi}
 	if idx := step.index; idx != nil {
-		i, ok := idx.Index.(*ir.Name)
-		if !ok || !i.Type().IsInteger() || i.Curfn != l.root.Curfn ||
-			i.Class != ir.PAUTO && i.Class != ir.PPARAM || i.IsClosureVar() || i.AutoTemp() || i.Addrtaken() {
+		if !stableOffset(idx.Index) || ir.Any(idx.Index, func(n ir.Node) bool {
+			i, ok := n.(*ir.Name)
+			return ok && (!i.Type().IsInteger() || i.Curfn != l.root.Curfn ||
+				i.Class != ir.PAUTO && i.Class != ir.PPARAM || i.IsClosureVar() || i.AutoTemp() || i.Addrtaken())
+		}) {
 			return ir.OwnershipSlotBorrow{}
 		}
 		slot.Lo, slot.Hi = step.array.lo, step.array.hi
-		slot.Index, slot.Stride, slot.Offset = i, idx.Type().Size(), l.lo-slot.Lo
+		slot.Site, slot.Index = idx, idx.Index
+		slot.Stride, slot.Offset = idx.Type().Size(), l.lo-slot.Lo
 	}
 	return slot
 }
@@ -81,7 +86,7 @@ func (c *checker) localProjection(n ir.Node, b ir.OwnershipSlotBorrow) bool {
 	var step arrayStep
 	l := projectedRange(addr.X, stackPlaceRoot(addr.X), &step)
 	idx := step.index
-	if l.root == nil || idx == nil || idx.Index != b.Index || idx.Type().Size() != b.Stride ||
+	if l.root == nil || idx == nil || idx != b.Site || idx.Index != b.Index || idx.Type().Size() != b.Stride ||
 		l.lo-step.array.lo != b.Offset || c.place(idx.X) != want {
 		return false
 	}
@@ -166,7 +171,8 @@ func projectSlot(slot, part ir.OwnershipSlotBorrow) ir.OwnershipSlotBorrow {
 	}
 	slot.Lo, slot.Hi = l.lo, l.hi
 	if part.Index != nil {
-		slot.Index, slot.Stride, slot.Offset = part.Index, part.Stride, part.Offset
+		slot.Site, slot.Index = part.Site, part.Index
+		slot.Stride, slot.Offset = part.Stride, part.Offset
 	} else if slot.Index != nil {
 		slot.Offset += part.Lo
 	}

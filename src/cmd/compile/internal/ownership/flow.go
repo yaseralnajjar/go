@@ -39,7 +39,7 @@ type flowGraph struct {
 	getter *ir.CallExpr // outermost call in a chain of field getters
 
 	keys         entryKeys                   // optional, for independent map entries
-	arrayIndices indexIntervals              // immutable subscripts for pointer reborrows
+	arrayIndices arrayFacts                  // subscripts for pointer reborrows
 	reads        callReads                   // classify calls for a joined loan
 	drops        slotRetirements             // synthetic retirements during move inference
 	stores       map[ir.Node]*borrowStore    // optional, for path-sensitive scalar writes
@@ -465,7 +465,7 @@ func (path projectionPath) resolve(n ir.Node) loan {
 		if x.Op() != ir.OINDEX || x.RType != nil || len(x.Index.Init()) != 0 {
 			break
 		}
-		if step := path.step; step != nil && x.Index.Op() == ir.ONAME && x.X.Type().IsArray() {
+		if step := path.step; step != nil && x.Index.Op() != ir.OLITERAL && x.X.Type().IsArray() {
 			array := projectionRange(x.X, path.local)
 			if array.root != nil && array.hi-array.lo == x.X.Type().Size() {
 				step.index, step.array = x, array

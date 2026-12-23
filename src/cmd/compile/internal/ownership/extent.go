@@ -725,8 +725,17 @@ func (c *checker) indexFacts(fn *ir.Func) {
 			c.cursors[x] = stringCursor(x)
 		}
 	}
+	var events map[ir.Node]*flowPoint
 	ir.VisitList(fn.Body, func(n ir.Node) {
 		c.arrayIndices.recordDefinition(fn, n, oracle)
+		if at, ok := n.(*ir.IndexExpr); ok && at.Op() == ir.OINDEX && at.RType == nil && len(at.Init()) == 0 {
+			if t := at.X.Type(); t.IsArray() && !t.HasPointers() && t.NumElem() > 0 && stableOffset(at.Index) && !c.arrayIndices.fits(at.Index, t.NumElem()) {
+				if events == nil {
+					events = make(map[ir.Node]*flowPoint)
+				}
+				events[at] = nil
+			}
+		}
 		if x := shorterHeader(n); x != nil {
 			if c.resliced == nil {
 				c.resliced = make(map[*ir.Name]bool)
@@ -762,6 +771,13 @@ func (c *checker) indexFacts(fn *ir.Func) {
 		}
 		c.rangeBounds[key] = source
 	})
+	// Lowering may have changed the graph since the original bounds
+	// check. Re-derive regions from the current body before lending.
+	if len(events) != 0 {
+		if r := new(valueFlow).graph(fn, events); r != nil {
+			c.arrayIndices.sites = r.selectionRanges(events, nil)
+		}
+	}
 	// Only a truncation inside the range can invalidate the snapshot
 	// while its freshly declared key is in scope.
 	for key, source := range c.rangeBounds {

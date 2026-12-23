@@ -27,8 +27,8 @@ func (c *checker) argumentCells(a argument) stackCells {
 		return stackCells{}
 	}
 	cells := slotCells(slot, a.at.Type().Elem().Size())
-	if span, ok := c.arrayIndices[slot.Index]; ok {
-		return cells.restrict(span)
+	if slot.Site != nil && slot.Site.Index == slot.Index {
+		return cells.restrict(c.arrayIndices.selection(slot.Site))
 	}
 	return cells
 }

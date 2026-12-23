@@ -17,6 +17,10 @@ func advance(i *int){*i=2}
 
 func TestArrayLoan(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
+		{"branch stride", "p:=new([16]int);k:=(i&3)*2;if i<0{k+=8};set(&p[k],&p[k+1]);return p[k]+p[k+1]"},
+		{"tuple update", "p:=new([16]int);k,j:=0,8;if i<0{k,j=j,k};a,b:=&p[k],&p[j+1];*a=12;*b=30;return p[k]+p[j+1]"},
+		{"mutable stride", "p:=new([16]int);k:=(i&3)*2;if i<0{k+=8};q:=p;p[k]=12;q[k+1]=30;return p[k]+p[k+1]"},
+		{"distinct sites", "p:=new([4]int);k:=i&1;a:=&p[k];k+=2;b:=&p[k];*a=12;*b=30;return p[k-2]+p[k]"},
 		{"matrix fields", "p:=new([4][4]record);j,k:=i&3,(i>>2)&3;set(&p[j][k].a,&p[k][j].b);return p[j][k].a+p[k][j].b"},
 		{"matrix parity", "p:=new([4][8]int);j,k:=i&3,(i>>2)&3;set(&p[j][2*k],&p[k][2*j+1]);return p[j][2*k]+p[k][2*j+1]"},
 		{"matrix columns", "p:=new([4][4]int);j,k:=i&3,(i>>2)&3;set(&p[j][1],&p[k][2]);return p[j][1]+p[k][2]"},
@@ -92,6 +96,8 @@ func TestArrayLoan(t *testing.T) {
 
 func TestArrayLoanReject(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
+		{"branch loses stride", "p:=new([16]int);k:=(i&3)*2;if i<0{k+=7};set(&p[k],&p[7])"},
+		{"changed after borrow", "p:=new([4]int);k:=i&1;a:=&p[k];if i<0{k+=2};b:=&p[k];*a=12;*b=30;println(p[0])"},
 		{"matrix transpose", "p:=new([4][4]record);j,k:=i&3,(i>>2)&3;set(&p[j][k].a,&p[k][j].a)"},
 		{"matrix parity conflict", "p:=new([4][8]int);j,k:=i&3,(i>>2)&3;set(&p[j][2*k],&p[k][2*j])"},
 		{"matrix fixed conflict", "p:=new([4][4]int);j,k:=i&3,(i>>2)&3;set(&p[j][k],&p[3][2])"},

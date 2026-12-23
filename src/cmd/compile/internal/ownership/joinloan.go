@@ -37,7 +37,7 @@ func joinedDeclarations(fn *ir.Func, slots *ownerSlotPlan, frame frameDefs) (map
 		}
 	}
 	stackSlot := func(x *ir.Name) bool {
-		return x.Addrtaken() && !fn.Type().HasShape() && stackPlaceRoot(x) == x
+		return x.Addrtaken() && stackPlaceRoot(x) == x
 	}
 	outer.walk(fn.Body, func(n ir.Node, scope *lexicalScope) {
 		// A short declaration may introduce several fresh owners.

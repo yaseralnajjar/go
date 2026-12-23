@@ -21,6 +21,22 @@ func get(i int) int {
  return *r+i
 }
 func main(){println(get(3),get(1),get(-1))}`, "10 6 -1\n"},
+		{"incremented index", `
+import "sync"
+type Box struct { a [2]int }
+func main() {
+ var mu sync.RWMutex
+ var wg sync.WaitGroup
+ p:=new(Box)
+ q:=&p.a[1]
+ i:=0
+ i++
+ r:=&p.a[i]
+ i=0
+ wg.Go(func(){mu.Lock();*q++;mu.Unlock()})
+ wg.Wait()
+ println(*r)
+}`, "1\n"},
 		{"nested workers", `
 import "sync"
 type block struct{ bytes, count int }
@@ -339,6 +355,50 @@ func main(){
 		t.Run(tc.name, func(t *testing.T) {
 			dir := setup(t)
 			write(t, dir, "main.go", prefix+tc.index+update+tc.field+end)
+			if tc.want == "" {
+				rejectProfiles(t, dir)
+			} else {
+				checkProfiles(t, dir, tc.want)
+			}
+		})
+	}
+}
+
+// Nested workers borrow two sets of slots under different locks.
+// Changing a branch can invalidate separation or the array bound.
+func TestCellIndexPartitions(t *testing.T) {
+	for _, tc := range []struct{ name, update, want string }{
+		{"strided", "if i&4!=0 { k+=8 }", "10 2 24 2\n"},
+		{"tuple", "j:=k+8; if i&4!=0 { k,j=j,k };_=j", "10 2 24 2\n"},
+		{"overlap", "if i&4!=0 { k+=7 }", ""},
+		{"overflow", "if i&4!=0 { k+=10 }", ""},
+		{"negative", "if i&4!=0 { k-=2 }", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+import "sync"
+type row struct { bins [16]int }
+func main(){
+ p:=new(row)
+ var wg sync.WaitGroup
+ var a,b sync.Mutex
+ for i:=range 16 {
+  wg.Go(func(){
+   k:=(i&3)*2
+   `+tc.update+`
+   even:=&p.bins[k]
+   odd:=&p.bins[k+1]
+   k=0
+   wg.Go(func(){
+    a.Lock();*even+=i+1;a.Unlock()
+    b.Lock();*odd++;b.Unlock()
+   })
+  })
+ }
+ wg.Wait()
+ println(p.bins[0],p.bins[1],p.bins[14],p.bins[15])
+}`)
 			if tc.want == "" {
 				rejectProfiles(t, dir)
 			} else {

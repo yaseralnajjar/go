@@ -172,8 +172,12 @@ func FuzzCellSelection(f *testing.F) {
 		save.Def, key.Defn = true, save
 		fn.Body[1] = save
 		target := ir.NewPackage(true)
+		lo, hi := uint64(min(left, right)), uint64(max(left, right))
+		if want && indices[at] != (indexInterval{lo, hi, hi - lo}) {
+			t.Fatalf("selection %d or %d produced %+v", left, right, indices[at])
+		}
 		target.OwnershipCellIndices = map[*ir.Name]ir.OwnershipCellIndex{
-			key: {Origin: key, Length: 3, Lo: 0, Hi: 2, Step: 1},
+			key: {Origin: key, Length: 3, Lo: lo, Hi: hi, Step: hi - lo},
 		}
 		target.OwnershipCellOrigins = map[*ir.Func][]*ir.Name{fn: {key}}
 		if got := verifyCellIndices(target, fn); got != want {
@@ -185,18 +189,22 @@ func FuzzCellSelection(f *testing.F) {
 		// Even a subscript that stays in bounds may alias a different
 		// guard if lowering changes its stride.
 		record := target.OwnershipCellIndices[key]
-		record.Step = 2
+		record.Step++
 		target.OwnershipCellIndices[key] = record
 		if verifyCellIndices(target, fn) {
 			t.Fatal("accepted narrower guard region")
 		}
-		record.Step = 1
+		record.Step--
 		target.OwnershipCellIndices[key] = record
 		fn.Body[2] = ir.NewAssignStmt(pos, key, indexInt(0))
 		if verifyCellIndices(target, fn) {
 			t.Fatal("accepted reassigned snapshot")
 		}
 		fn.Body[2] = set(later)
+		fn.Body[0].(*ir.IfStmt).Else[0] = set((right + 1) % 3)
+		if verifyCellIndices(target, fn) {
+			t.Fatal("accepted changed in-bounds selection")
+		}
 		fn.Body[0].(*ir.IfStmt).Else[0] = set(3)
 		if verifyCellIndices(target, fn) {
 			t.Fatal("accepted stale bounds")

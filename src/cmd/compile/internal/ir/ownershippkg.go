@@ -247,7 +247,8 @@ type OwnershipCallTemp struct {
 type OwnershipSlotBorrow struct {
 	Root           *Name
 	Lo, Hi         int64
-	Index          *Name
+	Site           *IndexExpr // unique evaluation point for a dynamic selection
+	Index          Node       // original operand at Site
 	Stride, Offset int64
 }
 

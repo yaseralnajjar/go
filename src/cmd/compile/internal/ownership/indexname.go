@@ -37,9 +37,9 @@ func resolveIndexNames(fn *ir.Func) {
 	var endpoints map[*ir.SliceExpr]*flowPoint
 	// The proof for a reflected subscript must use the original
 	// operand at the access, even when its definition is immutable.
-	checkDynamic := func(at *ir.IndexExpr, v ir.Node) {
+	checkDynamic := func(at *ir.IndexExpr) {
 		t := at.X.Type()
-		if !t.IsArray() || t.NumElem() == 0 || t.HasPointers() || indexOperand(v, t.NumElem()) == nil {
+		if !t.IsArray() || t.NumElem() == 0 || t.HasPointers() || !stableOffset(at.Index) {
 			return
 		}
 		if dynamic == nil {
@@ -70,13 +70,13 @@ func resolveIndexNames(fn *ir.Func) {
 		if !ok {
 			if t := at.X.Type(); t.IsArray() && facts.fits(at.Index, t.NumElem()) {
 				indices[at] = nil
-			} else if at.Index.Op() == ir.OSUB {
-				checkDynamic(at, at.Index)
+			} else {
+				checkDynamic(at)
 			}
 			return
 		}
 		if x.Class == ir.PPARAM && x.Type().IsInteger() {
-			checkDynamic(at, x)
+			checkDynamic(at)
 			return
 		}
 		if x.Class != ir.PAUTO || x.Curfn != fn || x.IsClosureVar() || x.AutoTemp() || x.Addrtaken() || !x.Type().IsInteger() {
@@ -99,7 +99,7 @@ func resolveIndexNames(fn *ir.Func) {
 			// of an array cannot change between definition and use.
 			indices[at] = nil
 		} else {
-			checkDynamic(at, v)
+			checkDynamic(at)
 		}
 	})
 	if len(dynamic) != 0 || len(endpoints) != 0 {
@@ -187,8 +187,27 @@ func (facts *indexIntervals) recordDefinition(fn *ir.Func, n ir.Node, oracle fun
 	}
 }
 
-func (facts indexIntervals) access(base loan, n *ir.IndexExpr) loan {
-	return facts.interval(n.Index).access(base, n)
+// Keep names and evaluation sites distinct. A mutable name may select
+// disjoint regions at two different reads. Both liveness and forward
+// checking use the facts for the original expression at each read.
+type arrayFacts struct {
+	indexIntervals
+	sites map[ir.Node]indexInterval
+}
+
+func (facts arrayFacts) selection(n *ir.IndexExpr) indexInterval {
+	r := facts.interval(n.Index)
+	if b, ok := facts.sites[n]; ok {
+		size := uint64(n.X.Type().NumElem())
+		if b.hi < size && r.hi >= size {
+			return b
+		}
+	}
+	return r
+}
+
+func (facts arrayFacts) access(base loan, n *ir.IndexExpr) loan {
+	return facts.selection(n).access(base, n)
 }
 
 func (r indexInterval) access(base loan, n *ir.IndexExpr) loan {
@@ -255,7 +274,7 @@ func scalarArrayAccess(v ir.Node) (loan, *ir.IndexExpr) {
 	return base, n
 }
 
-func (facts indexIntervals) element(v ir.Node) (loan, *ir.IndexExpr) {
+func (facts arrayFacts) element(v ir.Node) (loan, *ir.IndexExpr) {
 	base, idx := scalarArrayAccess(v)
 	if idx == nil {
 		return loan{}, nil

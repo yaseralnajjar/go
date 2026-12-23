@@ -123,9 +123,9 @@ func independentDecls(fn *ir.Func, as *ir.AssignListStmt) bool {
 			}
 			// A dynamic subscript must have a bounds proof before
 			// moving it past any of the new bindings.
-			if slot.Index != nil && (slot.Index.Defn == as || !sourceName(fn, slot.Index) || ir.Any(v, func(n ir.Node) bool {
-				idx, ok := n.(*ir.IndexExpr)
-				return ok && idx.Index == slot.Index && !idx.Bounded()
+			if slot.Site != nil && (!slot.Site.Bounded() || ir.Any(slot.Index, func(n ir.Node) bool {
+				x, ok := n.(*ir.Name)
+				return ok && (x.Defn == as || !sourceName(fn, x))
 			})) {
 				return false
 			}

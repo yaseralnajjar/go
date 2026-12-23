@@ -395,7 +395,8 @@ func main(){
 		{"defer", "defer func(){println(*q)}();" + launch + "wg.Wait()"},
 		{"replace root", "p=new(Box);" + launch + "wg.Wait();println(p.a[1])"},
 		{"replace alias", "q=&p.a[0];" + launch + "wg.Wait();println(*q)"},
-		{"dynamic index", "i:=0;i++;r:=&p.a[i];i=0;" + launch + "wg.Wait();println(*r)"},
+		{"dynamic index before join", "i:=0;i++;r:=&p.a[i];i=0;" + launch + "println(*r);wg.Wait()"},
+		{"dynamic index past end", "i:=1;i++;r:=&p.a[i];i=0;" + launch + "wg.Wait();println(*r)"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := setup(t)

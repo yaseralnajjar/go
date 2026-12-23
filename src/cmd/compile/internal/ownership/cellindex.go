@@ -16,25 +16,9 @@ import (
 // A later guard at a dereference cannot justify deleting a fault here.
 type cellIndices map[ir.Node]indexInterval
 
-// Resolve the original subscript before rewriting, and the assignment
-// that replaced it on each subsequent audit. Never take the bounded bit
-// or a previous assignment's interval as evidence for the current IR.
-func cellSubscript(n ir.Node, saved map[*ir.Name]ir.OwnershipCellIndex) (ir.Node, int64) {
-	if saved == nil {
-		if at, ok := n.(*ir.IndexExpr); ok && at.Op() == ir.OINDEX && at.X.Type().IsArray() {
-			return at.Index, at.X.Type().NumElem()
-		}
-	} else if as, ok := n.(*ir.AssignStmt); ok && as.Def {
-		if x, ok := as.X.(*ir.Name); ok && as.Y != nil && x.Defn == as && saved[x].Origin == x {
-			return as.Y, saved[x].Length
-		}
-	}
-	return nil, 0
-}
-
 // Keep the exact progression for immutable indices, including range
-// keys and strides. A proof from reaching values covers all incoming
-// branches and backedges but allows any element of the array.
+// keys and strides. For mutable indices, combine the possible selections
+// at the borrow. A bounds-only proof still permits the entire array.
 func proveCellIndices(fn *ir.Func, workers workerRoots, saved map[*ir.Name]ir.OwnershipCellIndex) cellIndices {
 	proved := make(cellIndices)
 	var facts indexIntervals
@@ -46,7 +30,7 @@ func proveCellIndices(fn *ir.Func, workers workerRoots, saved map[*ir.Name]ir.Ow
 			return
 		}
 		facts.recordDefinition(fn, n, oracle)
-		index, size := cellSubscript(n, saved)
+		index, size := selectionAt(n, saved)
 		if size <= 0 || !stableOffset(index) || ir.Any(index, func(n ir.Node) bool {
 			x, ok := n.(*ir.Name)
 			if !ok {
@@ -67,7 +51,7 @@ func proveCellIndices(fn *ir.Func, workers workerRoots, saved map[*ir.Name]ir.Ow
 		}
 		if r := facts.interval(index); r.hi < uint64(size) {
 			proved[n] = r
-		} else if indexOperand(index, size) != nil {
+		} else {
 			events[n] = nil
 		}
 	})
@@ -78,17 +62,23 @@ func proveCellIndices(fn *ir.Func, workers workerRoots, saved map[*ir.Name]ir.Ow
 	if r == nil {
 		return proved
 	}
+	ranges := r.selectionRanges(events, saved)
 	proofs := make(map[ir.Node]*valueProof)
 	for site, point := range events {
-		if point != nil {
-			index, size := cellSubscript(site, saved)
+		if point == nil {
+			continue
+		}
+		index, size := selectionAt(site, saved)
+		if b, ok := ranges[site]; ok && b.hi < uint64(size) {
+			proved[site] = b
+		} else if indexOperand(index, size) != nil {
 			proofs[site] = r.require(r.indexNeed(index, size, point))
 		}
 	}
 	r.solve()
 	for site, proof := range proofs {
 		if proof != nil && !proof.failed {
-			_, size := cellSubscript(site, saved)
+			_, size := selectionAt(site, saved)
 			proved[site] = interval(0, uint64(size-1))
 		}
 	}

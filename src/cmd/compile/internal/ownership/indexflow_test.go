@@ -8,6 +8,8 @@ import "testing"
 
 func TestArrayIndexFlow(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
+		{"correlated tuple", "i,j:=0,1;if n<0{i,j=1,0};x[i+j]=42;return x[1]"},
+		{"arithmetic guard", "if n<0||n>=4{return 42};p:=&x[(n*2)>>2];*p=42;return x[0]+x[1]"},
 		{"guarded parameter", "if n<0||len(x)<=n{return 42};p:=&x[n];*p=42;return x[n]"},
 		{"split guard", "if n<0{return 42};i:=n;if i>=len(x){return 42};p:=&x[i];*p=42;return x[i]"},
 		{"unsigned guard", "i:=uint(n);if i>=2{return 42};p:=&x[i];*p=42;return x[i]"},
@@ -46,6 +48,9 @@ func main(){if run(-1)==42&&run(0)==42&&run(1)==42&&run(2)==42{println("ok")}}
 func TestArrayIndexFlowReject(t *testing.T) {
 	const bounds = "local pointer borrow requires a stable field or array element"
 	for _, tc := range []struct{ name, body, want string }{
+		{"diverging tuple", "i,j:=0,1;if n<0{i,j=1,1};p:=&x[i+j];println(*p)", bounds},
+		{"signed wrap", "i:=int8(n&1);if n<0{i+=127};i++;p:=&x[i];println(*p)", bounds},
+		{"unsigned wrap", "i:=uint8(n&1);if n<0{i-=1};p:=&x[i];println(*p)", bounds},
 		{"stale guard", "if n<0||n>=2{return};n++;p:=&x[n];println(*p)", bounds},
 		{"reflected guard", "if n<0{return};j:=1-n;if j>=2{return};p:=&x[j];println(*p)", bounds},
 		{"guard alias", "if n<0||n>=2{return};p:=&x[n];q:=&x[n];update(p,q)", "overlapping exclusive borrows"},
@@ -153,4 +158,59 @@ func main(){println(run(false),run(true))}`)
 			checkProfiles(t, dir, "1 -1\n")
 		})
 	}
+}
+
+// An independent counter controls the fill loop. Every byte input
+// reaches the reverse traversal, including zero trips and the last slot.
+func TestArrayIndexCounters(t *testing.T) {
+	for _, size := range []string{"63", "62"} {
+		t.Run(size, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+func main(){
+ for k:=0;k<256;k++ {
+  n:=uint8(k)
+  var terms [`+size+`]uint8
+  i:=0
+  for n>=4 {
+   terms[i]=n
+   i++
+   n-=4
+  }
+  for i>0 {
+   i--
+   n+=4
+   if terms[i]!=n {return}
+  }
+  if int(n)!=k{return}
+ }
+ println("ok")
+}`)
+			if size == "63" {
+				checkProfiles(t, dir, "ok\n")
+			} else {
+				rejectProfiles(t, dir)
+			}
+		})
+	}
+}
+
+// The first invalid access is beyond the path budget. A proof over
+// the enumerated prefix alone would incorrectly remove the check.
+func TestArrayIndexWiden(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func count(n uint8) int {
+ var a [129]byte
+ i:=0
+ for n>0 {
+  a[i]=n
+  n--
+  i++
+ }
+ return int(a[0])
+}
+func main(){println(count(130))}
+`)
+	rejectProfiles(t, dir)
 }

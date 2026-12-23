@@ -562,7 +562,7 @@ func (l loan) relativeTo(base loan) loan {
 // proven interval. Keep the entire interval reserved for the life
 // of the resulting pointer. The forward check recomputes the range
 // and still verifies that the base is live at the binding.
-func (facts indexIntervals) address(v ir.Node) loan {
+func (facts arrayFacts) address(v ir.Node) loan {
 	addr, ok := v.(*ir.AddrExpr)
 	if !ok || addr.Op() != ir.OADDR || len(addr.Init()) != 0 || addr.Prealloc != nil {
 		return loan{}

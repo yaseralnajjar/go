@@ -910,6 +910,32 @@ When two outer windows can intersect in only one relative position, the checker 
 
 The [generated comparisons](testdata/guards/projection_test.go) vary both indices and the order of accesses. They also transpose two selectors, checking conflicting field writes and unrelated column parities. A [byte model](arrayloan_internal_test.go) enumerates the selected addresses in padded rows. A [second model](pattern_internal_test.go) checks individual byte intersections and three nested axes, including rows wider than 64 KiB. The [mutex audit](mutex.go) uses the same calculation for a shared matrix. The rejection cases enumerate the actual index pairs to find conflicts independently. [Traced tests](unwind_linux_amd64_test.go) exercise a fault between writes and [the handoff test](unwind_linux_amd64_test.go) transfers a page after the last access.
 
+#### Following a mutable subscript
+
+A subscript can select a different location after a store. The [path analysis](indexpaths.go) records the possible selections at each evaluation. For example, this pair of pointers addresses disjoint sets of elements on both paths.
+
+```go
+func count(b byte) int {
+	var bins [8]int
+	k := 2 * int(b&1)
+	if b&2 != 0 {
+		k += 4
+	}
+	n, size := &bins[k], &bins[k+1]
+	*n++
+	*size += int(b&3) + 1
+	return *size
+}
+```
+
+The checker traces operands back to their definitions and includes loop counters that can control repeated updates. Each right side sees the incoming values, even in a swap. An unknown write removes the old fact. A comparison can restrict a progression only on the edge that establishes it. An upper limit alone leaves a signed operand potentially negative.
+
+The graph keeps correlated inputs together until the read. For two incoming progressions, a common step must divide both steps and the distance between their starting values. The greatest common divisor gives a covering progression. Here the possible starts remain even and odd. Changing the branch increment to three loses that separation. The [worker tests](cellindex_test.go) check the same distinction across independently locked regions. A shared selector saved for a child must have the same bounds and step when checked again in the originating frame.
+
+At a join the analysis forgets dead inputs. After 128 distinct states it propagates the full type domains, which cover all later visits. This can lose a proof. The compiler still needs an independent bound or a supported panic path for the access. A region that might overlap another requires the usual loan and guard checks.
+
+A [stack loan](localborrow.go) records the evaluation site and the original operand. A copy retains that site even after a change to the subscript. The escape audit checks the location again. A generic function may borrow a concrete stack slot when its layout is independent of the type arguments. Storage with a shape-dependent layout remains outside this proof.
+
 #### Borrowing in a range loop
 
 A fresh, unchanged range index over a fixed array or a bounded integer count has a bounded set of values. The count may vary between calls. The loop body can only run for keys strictly below the largest possible count. The checker includes every iteration that can use a pointer copy. It can also follow a constant offset, a right shift or a reversed traversal.

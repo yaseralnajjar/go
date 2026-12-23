@@ -923,7 +923,7 @@ type checker struct {
 	ownerSlots   *ownerSlotPlan
 	factoryCalls []*ir.CallExpr
 	localBorrows map[*ir.Name]ir.OwnershipLocalBorrow
-	arrayIndices indexIntervals
+	arrayIndices arrayFacts
 	reborrows    map[*ir.Name]loan
 	conflicts    map[*ir.Name]borrowConflict
 	joined       map[*ir.Name]*joinedLoan

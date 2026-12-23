@@ -60,6 +60,7 @@ func TestLocalProjection(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
 		{"field", "var x struct{v int};p:=&x.v; *p=42;return leaf.Read(p)"},
 		{"array", "var x [16]int;p:=&x[9];q:=&x[10];*p=40;*q=2;return leaf.Update(p,q)"},
+		{"incremented index", "var x Pair;i:=0;i++;p:=&x.a[i];*p=42;return leaf.Read(p)"},
 		{"immutable index", "var a [2]int;i:=1;p:=&a[i];*p=42;return leaf.Read(p)"},
 		{"replace", "var x Pair;p:=&x.b;p=&x.a[0];*p++;return leaf.Read(p)+41"},
 		{"first", "var a [3]int;p:=&a[0];a[0]=40;return leaf.Add(p,2)"},
@@ -90,7 +91,8 @@ func TestLocalProjectionReject(t *testing.T) {
 		{"overlap", "p:=&x.b;both(p,&x)"},
 		{"nested overlap", "p:=&x.a[1];both(p,&x)"},
 		{"view", "p:=&x.a[1];write(p,x.a[:])"},
-		{"dynamic", "i:=0;i++;p:=&x.a[i];println(*p)"},
+		{"past end", "i:=1;i++;p:=&x.a[i];println(*p)"},
+		{"incremented overlap", "i:=0;i++;p:=&x.a[i];add(p,&x.a[1])"},
 		{"effect", "p:=&x.a[index()];println(*p)"},
 		{"capture", "p:=&x.b;f:=func(){*p++};f()"},
 		{"root capture", "p:=&x.b;f:=func(){x.b++};f();println(*p)"},

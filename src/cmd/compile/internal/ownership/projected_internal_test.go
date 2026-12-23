@@ -118,7 +118,7 @@ func FuzzStackRegion(f *testing.F) {
 			return
 		}
 		first, length := i*width, width
-		var index *ir.Name
+		var index ir.Node
 		if dynamic {
 			index = column
 		} else {
@@ -127,6 +127,7 @@ func FuzzStackRegion(f *testing.F) {
 		}
 		want := ir.OwnershipSlotBorrow{Root: root, Lo: first * 4, Hi: (first + length) * 4, Index: index}
 		if dynamic {
+			want.Site = cell
 			want.Stride = elem.Size()
 		}
 		if !ok || b.OwnershipSlotBorrow != want || slot != want || src.root != root || src.lo != want.Lo || src.hi != want.Hi || src.ranged != dynamic {
@@ -155,8 +156,12 @@ func FuzzStackRegion(f *testing.F) {
 		project.SetType(ptr)
 		link := ir.NewAssignStmt(pos, p, project)
 		parents := map[*ir.Name]ir.OwnershipLocalBorrow{base: parent}
+		throughRow := want
+		if dynamic {
+			throughRow.Site = via
+		}
 		got, ok := localPointerBinding(fn, link, parents)
-		if !ok || got.Source != base || got.OwnershipSlotBorrow != want {
+		if !ok || got.Source != base || got.OwnershipSlotBorrow != throughRow {
 			t.Fatal("projection through a row changed the cell interval")
 		}
 		via.RType = column

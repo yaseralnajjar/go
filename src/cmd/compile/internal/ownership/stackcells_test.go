@@ -39,6 +39,8 @@ func TestStackCells(t *testing.T) {
 		{"deferred generic", "p:=&x[i];p.a=42;defer update(&p.a,&p.b);return p.a"},
 		{"deferred loop", "p:=&x[i];p.b=42;for range 2{defer leaf.Read(&p.b)};return p.b"},
 		{"deferred field", "p:=&x[i];p.b=42;defer leaf.Read(&p.b);return p.b"},
+		{"branch partition", "var y [8]int;k:=2*i;if m<0{k+=4};a,b:=&y[k],&y[k+1];*a=40;*b=2;return leaf.Update(a,b)"},
+		{"changed index", "var y [8]int;k:=2*i;if m<0{k+=4};a:=&y[k];k++;b:=&y[k];*a=40;*b=2;return leaf.Update(a,b)"},
 		{"same row", "p:=&x[i];p.a=40;p.b=2;return leaf.Update(&p.a,&p.b)"},
 		{"sibling", "p:=&x[i];a:=&p.a;*a=40;p.b=2;return leaf.Update(a,&p.b)"},
 		{"fixed", "a:=&x[i].a;*a=40;x[1].b=2;return leaf.Update(a,&x[1].b)"},
@@ -122,6 +124,8 @@ func TestStackCellsReject(t *testing.T) {
 		{"fixed overlap", "a:=&x[i].b;return leaf.Update(&x[1].b,a)", overlap},
 		{"whole record", "p:=&x[i];a:=&x[j].b;return both(p,a)", overlap},
 		{"whole fixed record", "p:=&x[0];return both(p,&x[i].b)", overlap},
+		{"branch overlap", "var y [8]int;k:=2*i;if m<0{k+=3};a,b:=&y[k],&y[3];return leaf.Update(a,b)", overlap},
+		{"unchanged on one path", "var y [8]int;k:=2*i;a:=&y[k];if m<0{k++};b:=&y[k];return leaf.Update(a,b)", overlap},
 		{"same row", "p:=&x[i];q:=p;return leaf.Update(&p.a,&q.a)", overlap},
 		{"saved overlap", "p:=&x[i];q:=&p.a;r:=q;return leaf.Update(r,&x[j].a)", overlap},
 		{"named", "type ref *int;p:=&x[i].a;var q ref=p;return leaf.Update(q,&x[j].a)", overlap},
@@ -153,4 +157,41 @@ func main(){println(run(0,0))}
 			rejectProfilesWith(t, dir, tc.want)
 		})
 	}
+}
+
+// The local layout is independent of the shape used for the input.
+// The two pointers must pick adjacent cells even after k changes.
+func TestStackCellsGeneric(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", `package leaf
+func Histogram[T ~byte](p []T) (int,int) {
+ var bins [8]int
+ for _,v:=range p {
+  k:=int(v&1)*2
+  if v&2!=0{k+=4}
+  symbols,size:=&bins[k],&bins[k+1]
+  k=0
+  *symbols++
+  *size+=int(v&3)+1
+ }
+ return bins[0]+bins[2]+bins[4]+bins[6],bins[1]+bins[3]+bins[5]+bins[7]
+}
+func Pick[T ~int](n T) int {
+ var a,b int
+ p:=&a
+ if n>0 {p=&b}
+ *p=42
+ return a-b
+}`)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+type Symbol byte
+type Count int
+func main(){
+ var p [256]Symbol
+ for i:=range p {p[i]=Symbol(i)}
+ n,size:=leaf.Histogram(p[:])
+ println(n,size,leaf.Pick(Count(1)),leaf.Pick(-1))
+}`)
+	checkProfiles(t, dir, "256 640 -42 42\n")
 }
