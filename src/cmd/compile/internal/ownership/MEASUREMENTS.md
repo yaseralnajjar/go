@@ -4,6 +4,27 @@
 
 Measurements refer to the revision identified by each linked result file. Older tables use different workloads and sampling methods. Compare toolchains within a run.
 
+## Concurrent TCP echo
+
+The [server](testdata/tcpbench/main.go) starts four accepting workers on one IPv4 loopback listener. Each accepts 256 connections, validates the peer port against a second kernel query and echoes the stream through a 4,097-byte buffer. The [driver](testdata/tcpbench/measure.py) uses eight client threads and verifies all 12,092,160 bytes per process, including empty requests and writes crossing the buffer boundary. It compares ordinary executable hashes with stock Go and checks the ownership entry point and selected GC symbols. Run it on Linux/amd64 with absolute paths to built trees in `GOROOT` and `STOCK`.
+
+```sh
+python3 testdata/tcpbench/measure.py > tcp.jsonl
+```
+
+The compiler at cdde2848 and stock Go 1.27.5 ran on an AMD EPYC 9V74 with a four-CPU quota and GOMAXPROCS=4. The ordinary and stock binaries were byte-identical. All profiles completed nine runs in randomized order, for 36,864 connections overall. Each column gives the median of nine process results except RSS, which shows the range across seven samples per run. CPU includes startup and shutdown. Latency includes connect, transfer and EOF. Throughput includes client scheduling and between-batch sampling. The client shares the host with the server.
+
+| Profile | Server CPU ms | Connections/s | p50 ms | p95 ms | Sampled RSS KiB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Stock | 72.48 | 5,516 | 1.220 | 2.555 | 1,884–2,112 |
+| Ordinary | 74.59 | 5,447 | 1.197 | 2.490 | 1,892–2,072 |
+| Ownership | 165.90 | 4,831 | 1.310 | 2.790 | 204–208 |
+| Ownership with -N -l | 171.95 | 5,178 | 1.290 | 2.794 | 212–216 |
+
+The checked server retained four descriptors at every sample. RSS sampling can miss transient peaks. A separate syscall trace recorded 21,547 futex calls in the optimized checked process and 552 in the ordinary process for the same 1,024 accepts. Tracing changes scheduling, so these counts locate a cost to investigate without assigning a fraction of untraced time to it.
+
+An earlier version of this workload also compared immediate helper parking with one, two, four, eight or sixteen rounds of bounded spinning after a descriptor completion. All five alternatives increased median CPU time over ten randomized trials per policy. The runtime keeps immediate parking. Further work should reduce thread transfers while preserving independent progress during blocking calls, exclusive loans until completion and cancellation safety.
+
 ## Timer latency under compute load
 
 The [workload](testdata/bench/quantum/main.go) starts four workers after a pipe handshake. Each sums a permutation of 67,108,864 integers while main requests sixteen one-millisecond sleeps. The [driver](testdata/bench/quantum/measure.py) checks the total and measures the intervals between output markers, including scheduling and pipe delivery. The first interval includes worker launch. Set `GOROOT` to the built fork and `STOCK` to the stock tree, both absolute paths.
