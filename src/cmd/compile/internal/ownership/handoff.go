@@ -134,6 +134,10 @@ func (c *checker) initHandoff(tasks *taskChecks) {
 	// in the set. Only a complete join permits a loop to reuse its captures.
 	unjoined := make(map[*ir.Name]bool)
 	var total, occupied, children int64
+	// A failure in this launch schedule leaves the plan incomplete.
+	// An error in an earlier function must not suppress capture storage
+	// for a valid plan that this checker will still visit.
+	before := base.Errors()
 	for at, phase := range tasks.workerPhases(c.fn) {
 		n := c.fn.Body[at]
 		if done := tasks.waits[n]; done != nil {
@@ -320,7 +324,7 @@ func (c *checker) initHandoff(tasks *taskChecks) {
 			occupied = 0
 		}
 	}
-	if base.Errors() != 0 {
+	if base.Errors() != before {
 		return
 	}
 	if len(fields) != 0 {
