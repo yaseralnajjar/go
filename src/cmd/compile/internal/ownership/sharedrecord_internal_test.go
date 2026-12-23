@@ -176,3 +176,94 @@ func TestSharedRecordWaitAudit(t *testing.T) {
 		}
 	}
 }
+
+// Use Go's parallel assignment itself as the oracle. Each step copies
+// an inline matrix, redirects a pointer, then stores through both.
+// The value store follows the copy while the pointer store still
+// targets the original object. Aliased rows must stay independent.
+func FuzzSharedRecordStores(f *testing.F) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	pkg := types.NewPkg("ownership.shared.stores", "stores")
+	leaf := types.NewPtr(types.Types[types.TINT])
+	typ := types.NewArray(types.NewArray(leaf, 2), 2)
+	types.CalcSize(typ)
+	value := ir.NewNameAt(pos, pkg.Lookup("v"), typ)
+	ptr := ir.NewNameAt(pos, pkg.Lookup("p"), types.NewPtr(typ))
+	deref := ir.NewStarExpr(pos, ptr)
+	deref.SetType(typ)
+	deref.SetTypecheck(1)
+	at := func(base ir.Node, row, col int64) ir.Node {
+		for _, i := range []int64{row, col} {
+			idx := ir.NewIndexExpr(pos, base, ir.NewInt(pos, i))
+			idx.SetType(base.Type().Elem())
+			idx.SetTypecheck(1)
+			base = idx
+		}
+		return base
+	}
+	type matrix [2][2]*ir.Name
+	read := func(r *localRecord) (out matrix) {
+		for i := range out {
+			row := r.children[recordKey{index: int64(i)}]
+			for j := range out[i] {
+				out[i][j] = row.fields[recordKey{index: int64(j)}]
+			}
+		}
+		return
+	}
+	for i := range 16 {
+		f.Add([]byte{byte(i), 0xff, 0x21, 0x7e})
+	}
+	f.Fuzz(func(t *testing.T, steps []byte) {
+		if len(steps) > 64 {
+			return
+		}
+		var nodes [2]*localRecord
+		var objects [2]matrix
+		for k := range nodes {
+			r := newRecord(nil, nil)
+			for i := range int64(2) {
+				row := newRecord(nil, nil)
+				for j := range int64(2) {
+					x := ir.NewNameAt(pos, pkg.LookupNum("cell", 4*k+2*int(i)+int(j)), leaf)
+					row.fields[recordKey{index: j}] = x
+					objects[k][i][j] = x
+				}
+				r.children[recordKey{index: i}] = row
+			}
+			nodes[k] = r
+		}
+		g := recordGraph{roots: localRecords{value: nodes[0].snapshot(), ptr: nodes[1]}}
+		v, p := objects[0], &objects[1]
+		for n, code := range steps {
+			k := int(code >> 4 & 1)
+			i, j, u, w := int64(code&1), int64(code>>1&1), int64(code>>2&1), int64(code>>3&1)
+			q := &objects[k]
+			v, p, v[i][j], p[u][w] = *p, q, q[w][u], v[j][i]
+
+			dst := ir.Nodes{value, ptr, at(value, i, j), at(deref, u, w)}
+			stores := [4]graphStore{
+				{record: g.roots[ptr].snapshot()},
+				{record: nodes[k]},
+				{leaf: read(nodes[k])[w][u]},
+				{leaf: read(g.roots[value])[j][i]},
+			}
+			for k, x := range dst {
+				addr, ok := g.roots.address(x)
+				if !ok {
+					t.Fatalf("step %d: missing address %d", n, k)
+				}
+				stores[k].addr = addr
+			}
+			for k, s := range stores {
+				if !g.install(s, dst[k]) {
+					t.Fatalf("step %d: rejected store %d", n, k)
+				}
+			}
+			if read(g.roots[value]) != v || g.roots[ptr] != nodes[k] || read(nodes[0]) != objects[0] || read(nodes[1]) != objects[1] {
+				t.Fatalf("step %d: incorrect binding after %x", n, steps[:n+1])
+			}
+		}
+	})
+}

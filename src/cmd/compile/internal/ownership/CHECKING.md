@@ -1363,6 +1363,8 @@ println(*service.Reader.Total)
 
 The [compiler](sharedrecord.go) finds the records connected to worker captures, then follows initializations and replacements in source order. It evaluates each replacement with the old bindings before installing the new ones. A pointer copy shares the original field table. Copying a struct or array preserves the current field values. An update to an inline child copies just the path to the change.
 
+[Parallel stores](sharedstore.go) follow Go's assignment order. The [address calculation](recordassign.go) used by both exclusive and shared records separates the nearest pointer dereference from inline fields and array indices. In `p, p.Next = q, r` the second destination belongs to the original pointee of `p`. In `v, v.Next = x, r` with a struct variable `v`, the second store modifies the new copy of `x`. The compiler stages all sources with the old bindings before applying stores from left to right. It checks the outstanding loans at every destination, even when two syntactically different destinations identify the same object.
+
 Every worker borrows the bindings from its captured name through each selected field or array element. This includes every link used by its descendants. Main can still change an unrelated field. Replacing a borrowed link through any alias requires a completed join. The [join audit](drain.go) checks the exact drain again after lifting. A delegated wait in another goroutine cannot restore access in main.
 
 ```go
@@ -1379,7 +1381,7 @@ println(*old.Total, *service.Reader.Total) // 4 11
 
 These records must have a finite set of statically selected leaves. A link can point back to an existing record because the compiler follows the written path only. There is no heap of graph nodes to trace. A data-dependent walk of a cycle requires a separate proof. Updates must be unconditional statements in main. Taking link addresses, comparing node identities, replacing links from a worker or reading an uninitialized pointer prevents splitting. The [ordinary sharing checks](sharedcapture.go) still require consistent guards for overlapping writes to the underlying storage.
 
-[Tests](sharedrecord_test.go) cover imported constructors, cyclic paths, value copies, saved indices, alias conflicts and early replacements. [Independent walks](sharedrecord_internal_test.go) over numbered edges check leaf identity and the set of borrowed paths.
+[Tests](sharedrecord_test.go) cover imported constructors, cyclic paths, value copies, saved indices, alias conflicts and early replacements. [Independent walks](sharedrecord_internal_test.go) over numbered edges check leaf identity and the set of borrowed paths. A second model compares mixed pointer and inline stores with Go parallel assignments after every step. The [allocation ledger](sharedstore_linux_amd64_test.go) tracks the lifetime of reports queued on either side of a cycle update.
 
 A [record constructor](recordtree.go) can allocate several independent owners. For example, the two calls to `new(v)` below produce different storage. The argument supplying `v` is evaluated once, even when it appears in both leaves. A failure in an earlier argument prevents evaluation of the later arguments and construction of the tree.
 

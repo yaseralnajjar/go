@@ -96,50 +96,73 @@ func (s recordStores) get(p recordPlace) *localRecord {
 	return s.original.get(p)
 }
 
-// In x, x.f = y, z an inline field belongs to the location x and
-// receives z after y has been stored there. A pointer dereference
-// instead captures the original pointee before either store. This
-// distinction applies at every level of a nested field or array path.
-func (s recordStores) target(x ir.Node) recordPlace {
-	if len(x.Init()) != 0 {
-		return recordPlace{}
-	}
-	if name, ok := x.(*ir.Name); ok {
-		if _, known := s.original[name]; known {
-			return recordPlace{root: name}
+// A record destination has one anchor and a sequence of inline
+// projections, stored innermost first. In x, x.f = y, z the value
+// field belongs to the location x and receives z after y is stored.
+// A dereference instead captures the original pointee before either
+// store. Stop at the first pointer when walking out from the field.
+type recordAddress struct {
+	root   *ir.Name
+	object *localRecord
+	path   []recordKey
+}
+
+func (records localRecords) address(x ir.Node) (recordAddress, bool) {
+	var a recordAddress
+	for len(x.Init()) == 0 {
+		switch {
+		case x.Op() == ir.ONAME:
+			a.root = x.(*ir.Name)
+			_, ok := records[a.root]
+			return a, ok
+		case x.Op() == ir.ODEREF:
+			a.object = records.receiver(x)
+			return a, a.object != nil
 		}
+		base, key := recordStep(x)
+		if base == nil {
+			break
+		}
+		a.path = append(a.path, key)
+		if base.Type().IsPtr() {
+			a.object = records.receiver(base)
+			return a, a.object != nil
+		}
+		if !recordType(base.Type()) {
+			break
+		}
+		x = base
+	}
+	return recordAddress{}, false
+}
+
+func (s recordStores) target(x ir.Node) recordPlace {
+	a, ok := s.original.address(x)
+	if !ok || a.object != nil && len(a.path) == 0 {
 		return recordPlace{}
 	}
-	base, key := recordStep(x)
-	if base == nil {
-		return recordPlace{}
-	}
-	if base.Type().IsPtr() || base.Op() == ir.ODEREF {
-		return recordPlace{parent: s.original.receiver(base), key: key}
-	}
-	if !recordType(base.Type()) {
-		return recordPlace{}
-	}
-	p := s.target(base)
-	if p == (recordPlace{}) {
-		return p
-	}
-	parent, changed := s.pending[p]
-	if !changed {
-		parent = s.original.get(p)
-		if parent == nil && p.parent != nil {
-			// An omitted inline aggregate is born with its enclosing
-			// value. A previously moved child must not be recreated.
-			if _, known := p.parent.children[p.key]; !known {
-				parent = newRecord(p.parent, p.parent.birth)
-				s.pending[p] = parent
+	p := recordPlace{root: a.root}
+	parent := a.object
+	for i := len(a.path) - 1; i >= 0; i-- {
+		if parent == nil {
+			parent = s.get(p)
+			if parent == nil && p.parent != nil {
+				// An omitted inline aggregate is born with the enclosing
+				// value. A moved child, including a pending move, stays nil.
+				_, moved := s.pending[p]
+				if _, known := p.parent.children[p.key]; !known && !moved {
+					parent = newRecord(p.parent, p.parent.birth)
+					s.pending[p] = parent
+				}
+			}
+			if parent == nil {
+				return recordPlace{}
 			}
 		}
+		p = recordPlace{parent: parent, key: a.path[i]}
+		parent = nil
 	}
-	if parent == nil {
-		return recordPlace{}
-	}
-	return recordPlace{parent: parent, key: key}
+	return p
 }
 
 // Snapshot every source, then detach them together. Extracting a child

@@ -48,21 +48,34 @@ func sharedRecordNames(main *ir.Func, workers workerRoots) ir.NameSet {
 		return nil
 	}
 	edges := make(map[*ir.Name][]*ir.Name)
+	connect := func(x, y *ir.Name) {
+		if y != nil && y != x && y.Curfn == main && recordOperand(y.Type()) {
+			edges[x] = append(edges[x], y)
+			edges[y] = append(edges[y], x)
+		}
+	}
 	for _, stmt := range main.Body {
-		as, ok := stmt.(*ir.AssignStmt)
-		if !ok || as.X == nil || as.Y == nil || !recordOperand(as.Y.Type()) {
-			continue
-		}
-		x := recordBase(as.X)
-		if x == nil || x.Curfn != main || !recordOperand(x.Type()) {
-			continue
-		}
-		ir.Visit(as.Y, func(n ir.Node) {
-			if y, ok := n.(*ir.Name); ok && y != x && y.Curfn == main && recordOperand(y.Type()) {
-				edges[x] = append(edges[x], y)
-				edges[y] = append(edges[y], x)
+		lhs, rhs := recordBindings(stmt)
+		var first *ir.Name
+		for i, dst := range lhs {
+			x := recordBase(dst)
+			if x == nil || x.Curfn != main || !recordOperand(x.Type()) {
+				continue
 			}
-		})
+			// All destinations of a parallel assignment must be staged
+			// together, even when their old graphs are disjoint.
+			if first == nil {
+				first = x
+			}
+			connect(first, x)
+			if y := rhs[i]; y != nil && recordOperand(y.Type()) {
+				ir.Visit(y, func(n ir.Node) {
+					if name, ok := n.(*ir.Name); ok {
+						connect(x, name)
+					}
+				})
+			}
+		}
 	}
 	for len(work) > 0 {
 		x := work[0]
@@ -147,8 +160,7 @@ func (tasks *taskChecks) splitSharedRecords(pkg *ir.Package, main *ir.Func, work
 		if ch := tasks.waits[stmt]; ch != nil {
 			g.waits[ch] = stmt
 		}
-		as, ok := stmt.(*ir.AssignStmt)
-		if !ok || !g.assign(as, needed, &body) {
+		if !g.assign(stmt, needed, &body) {
 			body.Append(edit(stmt))
 		}
 		if base.Errors() != 0 {
@@ -216,117 +228,6 @@ func (tasks *taskChecks) verifyRecordWaits(main *ir.Func, joins channelJoins) bo
 // always keep their identity. This keeps even recursive graphs finite.
 func (r *localRecord) snapshot() *localRecord {
 	return &localRecord{fields: maps.Clone(r.fields), children: maps.Clone(r.children)}
-}
-
-// Return the place to change. A write to an inline child replaces the
-// value in its parent. Stop at a pointer edge: the pointee is one object
-// no matter how many value copies contain that pointer.
-func (g *recordGraph) destination(x ir.Node) (recordPlace, bool) {
-	p := g.roots.place(x)
-	if p.root != nil {
-		return p, g.release(p, x)
-	}
-	recv, _ := recordStep(x)
-	if recv != nil && recordType(recv.Type()) {
-		if base, _ := recordStep(recv); base != nil {
-			outer, ok := g.destination(recv)
-			if !ok {
-				return recordPlace{}, false
-			}
-			p.parent = p.parent.snapshot()
-			outer.parent.children[outer.key] = p.parent
-			return p, true
-		}
-	}
-	return p, g.release(p, x)
-}
-
-// Handle only unconditional stores. A conditional update would need a
-// join of graph states. Leave it visible to the read-only projection
-// check so it cannot silently change the selected leaf.
-func (g *recordGraph) assign(as *ir.AssignStmt, needed ir.NameSet, body *ir.Nodes) bool {
-	fn := g.main
-	x := recordLocal(fn, as)
-	if as.Y == nil {
-		if x == nil || !needed.Has(x) || !recordType(x.Type()) || !recordDecl(as, x) {
-			return false
-		}
-		g.roots[x] = newRecord(nil, nil)
-		return true
-	}
-	if as.X == nil || !types.IdenticalStrict(as.X.Type(), as.Y.Type()) {
-		return false
-	}
-	var overwrite *localRecord
-	if as.Def {
-		if x == nil || !needed.Has(x) || x.Defn != as || !recordDecl(as, x) {
-			return false
-		}
-	} else {
-		if len(as.Init()) != 0 {
-			return false
-		}
-		switch {
-		case x != nil:
-			if g.roots[x] == nil {
-				return false
-			}
-		case as.X.Op() == ir.ODEREF && recordType(as.X.Type()):
-			overwrite = g.roots.receiver(as.X)
-			if overwrite == nil {
-				return false
-			}
-		default:
-			if p, _ := g.roots.parent(as.X); p == nil {
-				return false
-			}
-		}
-		if g.jumps {
-			reject(as, "cannot jump across shared record replacements")
-			return true
-		}
-	}
-	// Evaluate all leaves with the old bindings before installing the
-	// replacement. An indexed pointer keeps its original subscript.
-	var init ir.Nodes
-	var r *localRecord
-	var slot *ir.Name
-	if recordOperand(as.Y.Type()) {
-		r = g.roots.sharedRecord(fn, as.Y, &init)
-	} else {
-		slot = sharedLeaf(fn, as.Y, &init)
-	}
-	if base.Errors() != 0 {
-		return true
-	}
-	edit := g.roots.sharedEditor(fn, nil)
-	for _, stmt := range init {
-		body.Append(edit(stmt))
-	}
-	if overwrite != nil {
-		// Keep this object's identity for all of its pointer aliases.
-		// Every path through the object uses at least one of its fields.
-		for p := range g.loans {
-			if p.parent == overwrite && !g.release(p, as.X) {
-				return true
-			}
-		}
-		*overwrite = *r
-		return true
-	}
-	p, ok := g.destination(as.X)
-	if !ok {
-		return true
-	}
-	switch {
-	case p.root != nil:
-		g.roots[p.root] = r
-	case r != nil:
-		p.parent.children[p.key] = r
-	default:
-		p.parent.fields[p.key] = slot
-	}
-	return true
 }
 
 func sharedLeaf(fn *ir.Func, v ir.Node, body *ir.Nodes) *ir.Name {
