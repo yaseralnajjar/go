@@ -143,9 +143,12 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 	// Resolve interfaces with error results before inferring the error
 	// convention. Include synthesized dispatchers in the same proof.
 	traps := make(map[*ir.Func]ir.Node)
+	orders := make(map[*ir.Func]callOrders)
 	for _, fn := range pkg.Funcs {
 		ir.WithFunc(fn, func() { lowerLocalInterfaces(fn, traps, true) })
-		resolveIndexNames(fn)
+		if o := resolveIndexNames(fn); o != nil {
+			orders[fn] = o
+		}
 		proveFilter(fn)
 		proveReadPrefixes(fn, buffers)
 	}
@@ -501,6 +504,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 			}
 		}
 		c := checker{fn: fn, tables: tables, tableLengths: lengths, signals: signals, handlers: handlers, functions: functions, effects: &effects, ownerState: ownerState{live: make(map[*ir.Name]int)}, growing: growingSlices(fn)}
+		c.orders = orders[fn]
 		c.cancellation = cancellation
 		c.cancelSlots = results.slots
 		c.readGuards = counts.guards
@@ -903,6 +907,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 
 type checker struct {
 	ownerState
+	orders       callOrders
 	takes        pointerTakes
 	packetSlices map[*ir.AssignStmt]packetView
 	receives     sliceReceives

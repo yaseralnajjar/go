@@ -732,7 +732,7 @@ func (c *checker) checkedCall(n *ir.CallExpr, deferred bool) (result loan) {
 	relays.check(n, c.borrowRoots)
 	for _, group := range seen {
 		if len(group) > 1 {
-			g := argumentGroup{args: group}
+			g := argumentGroup{args: group, order: c.orders[n]}
 			for i := range group {
 				// Explicit pointer arguments save the selected address at
 				// registration. Lifted captures are read at replay instead.

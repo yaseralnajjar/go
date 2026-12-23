@@ -1,0 +1,125 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package ownership_test
+
+import (
+	"internal/testenv"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestOrderedViews(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", partitionConsumer)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func split(s []int, i, j, k, end int) {
+ if i<0 || i>j || j>k || k>end || end>len(s){return}
+ left:=s[:i:j]
+ right:=s[k:end:end]
+ leaf.Both(left,right)
+}
+func main(){
+ for i:=range 6{for j:=range 6{for k:=range 6{for end:=range 6{
+  s:=make([]int,4,8)
+  split(s,i,j,k,end)
+  for n,v:=range s{
+   want:=0
+   if i<=j&&j<=k&&k<=end&&end<=4{
+    if n<i{want=2}else if n>=k&&n<end{want=3}
+   }
+   if v!=want{return}
+  }
+ }}}}
+ println("ok")
+}`)
+	checkProfiles(t, dir, "ok\n")
+}
+
+func TestOrderFlowReject(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"spare capacity", "if i>=0 && i<=k && k<j && j<=len(s){leaf.Both(s[:i:j],s[k:])}"},
+		{"unrelated paths", "if i>=0 && i<=len(s) && j>=0 && j<=len(s) { if i<=k || k<=j {leaf.Both(s[:i:i],s[j:])} }"},
+		{"negative", "if i<j && j<=len(s){_=s[i]}"},
+		{"overflow", "if i>=0 && i+1<len(s){_=s[i+1]}"},
+		{"underflow", "if i<=len(s) && i-1>=0{_=s[i-1]}"},
+		{"stale counter", "if 0<=i && i<j && j<=len(s){i,j=j,i;_=s[i]}"},
+		{"stale header", "if 0<=i && i<j && j<=len(s){s=s[:0];_=s[i]}"},
+		{"backedge", "if i>=0 && i<j && j<=len(s){for i<j {_=s[i];i--}}"},
+		{"closure", "if i>=0 && i<j && j<=len(s){f:=func(){i=j};f();_=s[i]}"},
+		{"conversion", "if i>=0 && i<j && j<=len(s){_=s[int(int8(i))]}"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "leaf/leaf.go", partitionConsumer)
+			write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+//go:noinline
+func f(s []int,i,j,k int){`+tc.body+`}
+func main(){s:=make([]int,3);f(s,0,3,1);t:=make([]int,1);leaf.Both(s,t)}`)
+			if out, err := build(t, dir); err != nil {
+				t.Fatalf("ordinary: %v %s", err, out)
+			}
+			if out, err := build(t, dir, "-ownership", "-gcflags=all=-N -l"); err == nil || !strings.Contains(out, "ownership:") || strings.Contains(out, "internal compiler error") {
+				t.Fatalf("expected rejection, got %v %s", err, out)
+			}
+		})
+	}
+}
+
+func TestSlicesCheckedSource(t *testing.T) {
+	cmd := testenv.Command(t, testenv.GoToolPath(t), "run", "genownership.go", "-check")
+	cmd.Dir = filepath.Join(testenv.GOROOT(t), "src", "slices")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("generated slices package: %v %s", err, out)
+	}
+}
+
+func TestOrderedSort(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import ("slices"; "sort")
+type key int
+type list []key
+func main(){
+ var empty []int
+ sort.Ints(empty)
+ var zero float64
+ nan:=zero/zero
+ floats:=[]float64{9,nan,8,-2,1,nan,0,5,4,-5,3,7,5,9,1,2}
+ sort.Float64s(floats)
+ if !slices.IsSorted(floats) || floats[0]==floats[0] || floats[1]==floats[1] || floats[2]!=-5 || floats[15]!=9{return}
+ for n:=range 260{
+  for mode:=range 6{
+   var counts [260]int
+   a:=make(list,n)
+   for i:=range a {
+    v:=0
+    switch mode{
+    case 0:v=i
+    case 1:v=n-i
+    case 2:v=(i*7919+n)%37
+    case 3:v=i%2
+    case 4:v=(i*i)%101
+    }
+    if v<0||v>=len(counts){return}
+    counts[v]++
+    a[i]=key(v-50)
+   }
+   slices.Sort(a)
+   if !slices.IsSorted(a){return}
+   for _,v:=range a{
+    k:=int(v)+50
+    if k<0 || k>=len(counts){return}
+    counts[k]--
+   }
+   for _,n:=range counts{if n!=0{return}}
+  }
+ }
+ println("ok")
+}`)
+	checkProfiles(t, dir, "ok\n")
+}

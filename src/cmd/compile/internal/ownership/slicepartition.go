@@ -5,8 +5,9 @@
 package ownership
 
 import (
-	"cmd/compile/internal/ir"
 	"slices"
+
+	"cmd/compile/internal/ir"
 )
 
 // A full prefix s[:i:i] and a suffix s[i:] grant access to disjoint
@@ -17,12 +18,12 @@ type slicePartition struct {
 	header, low, limit *ir.Name // nil endpoints denote zero and cap(header)
 }
 
-func (p slicePartition) disjoint(q slicePartition, limits []sliceLimit) bool {
+func (p slicePartition) disjoint(q slicePartition, limits []sliceLimit, order callOrder) bool {
 	if p.header == nil || p.header != q.header {
 		return false
 	}
 	before := func(a, b slicePartition) bool {
-		return a.limit != nil && b.low != nil && (a.limit == b.low || slices.Contains(limits, sliceLimit{low: a.limit, high: b.low}))
+		return a.limit != nil && b.low != nil && (a.limit == b.low || order.before(a.limit, b.low) || slices.Contains(limits, sliceLimit{low: a.limit, high: b.low}))
 	}
 	return before(p, q) || before(q, p)
 }
@@ -56,7 +57,8 @@ func (c *checker) slicePartition(arg ir.Node) slicePartition {
 	switch s.Op() {
 	case ir.OSLICE3:
 		limit, _ = s.Max.(*ir.Name)
-		if limit == nil || s.High != limit || !stable(limit) {
+		// The maximum, not the visible length, bounds the callee’s reach.
+		if limit == nil || !stable(limit) {
 			return slicePartition{}
 		}
 	case ir.OSLICE:

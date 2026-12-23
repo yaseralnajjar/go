@@ -87,8 +87,8 @@ func FuzzSlicePartition(f *testing.F) {
 		c := checker{fn: fn}
 		x, y := c.slicePartition(left), c.slicePartition(right)
 		want := mask&0x3ff == 0 && (mask&1024 == 0 || left != a && right != a) && (mask&2048 == 0 || left != b && right != b)
-		if x.disjoint(y, nil) != want || y.disjoint(x, nil) != want {
-			t.Fatalf("mask %#x got %t want %t", mask, x.disjoint(y, nil), want)
+		if x.disjoint(y, nil, callOrder{}) != want || y.disjoint(x, nil, callOrder{}) != want {
+			t.Fatalf("mask %#x got %t want %t", mask, x.disjoint(y, nil, callOrder{}), want)
 		}
 		if !want {
 			return
@@ -139,7 +139,7 @@ func TestPartitionGuards(t *testing.T) {
 			c.limits = append(c.limits, sliceLimit{low: j, high: i})
 		}
 		l, m, r := c.boundedInterval(left, s), c.boundedInterval(mid, s), c.boundedInterval(right, s)
-		separate := (slicePartition{header: s, limit: i}).disjoint(slicePartition{header: s, low: j}, c.limits)
+		separate := (slicePartition{header: s, limit: i}).disjoint(slicePartition{header: s, low: j}, c.limits, callOrder{})
 		if mask&25 == 25 && (!l || !m || !r || !separate) {
 			t.Fatalf("complete guard %06b did not prove all three partitions", mask)
 		}

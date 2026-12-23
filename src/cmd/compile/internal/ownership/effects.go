@@ -26,6 +26,7 @@ func (a argument) mayWrite(writes map[*ir.Name]bool) bool {
 // Arguments sharing one root. Guard facts are local to the call,
 // while the callee's write effects are resolved after checking all bodies.
 type argumentGroup struct {
+	order  callOrder
 	args   []argument
 	limits []sliceLimit
 }
@@ -112,7 +113,7 @@ func (e *effects) check() map[*ir.Name]bool {
 	for _, group := range e.groups {
 		for i, arg := range group.args {
 			for _, prev := range group.args[:i] {
-				if (arg.mayWrite(writes) || prev.mayWrite(writes)) && arg.intersects(prev) && !arg.partition.disjoint(prev.partition, group.limits) {
+				if (arg.mayWrite(writes) || prev.mayWrite(writes)) && arg.intersects(prev) && !arg.partition.disjoint(prev.partition, group.limits, group.order) {
 					reject(arg.at, "overlapping exclusive borrows in call")
 					break
 				}

@@ -227,6 +227,7 @@ WORKLOADS = (
     ("validate", 512 * (1 << 17)),
     ("unwindheap", 100_000),
     ("rangedefer", 90_000),
+    ("ordered", 256 * 4096),
     ("append", 512 * 4096),
     ("stackappend", 1024 * 2048),
     ("fieldcall", 1_000_000),

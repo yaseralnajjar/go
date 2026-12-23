@@ -29,10 +29,13 @@ func indexOracle(fn *ir.Func) func() *ir.ReassignOracle {
 // bounds checks independent: knowing the index says nothing about the
 // length of a slice. Collect all proofs before changing the IR on which
 // the reassignment oracle depends.
-func resolveIndexNames(fn *ir.Func) {
+func resolveIndexNames(fn *ir.Func) callOrders {
 	var facts indexIntervals
 	oracle := indexOracle(fn)
 	indices := make(map[*ir.IndexExpr]ir.Node)
+	var calls map[ir.Node]*flowPoint
+	reads := make(map[*ir.IndexExpr]*flowPoint)
+	windows := make(map[*ir.SliceExpr]*flowPoint)
 	var dynamic map[*ir.IndexExpr]*flowPoint
 	var endpoints map[*ir.SliceExpr]*flowPoint
 	// The proof for a reflected subscript must use the original
@@ -53,7 +56,24 @@ func resolveIndexNames(fn *ir.Func) {
 			return
 		}
 		facts.recordDefinition(fn, n, oracle)
+		if call, ok := n.(*ir.CallExpr); ok && len(call.Args) >= 2 {
+			views := 0
+			for _, arg := range call.Args {
+				if arg.Type() != nil && arg.Type().IsSlice() {
+					views++
+				}
+			}
+			if views >= 2 {
+				if calls == nil {
+					calls = make(map[ir.Node]*flowPoint)
+				}
+				calls[n] = nil
+			}
+		}
 		if s, ok := n.(*ir.SliceExpr); ok && len(s.Init()) == 0 {
+			if _, ok := s.X.(*ir.Name); ok && (s.Op() == ir.OSLICE || s.Op() == ir.OSLICE3 || s.Op() == ir.OSLICESTR) {
+				windows[s] = nil
+			}
 			if endpointLiteral(s.Low) != nil || endpointLiteral(s.High) != nil || endpointLiteral(s.Max) != nil {
 				if endpoints == nil {
 					endpoints = make(map[*ir.SliceExpr]*flowPoint)
@@ -65,6 +85,9 @@ func resolveIndexNames(fn *ir.Func) {
 		at, ok := n.(*ir.IndexExpr)
 		if !ok || at.Op() != ir.OINDEX || at.RType != nil || len(at.Init()) != 0 {
 			return
+		}
+		if x, ok := at.X.(*ir.Name); ok && (x.Type().IsSlice() || x.Type().IsString()) {
+			reads[at] = nil
 		}
 		x, ok := at.Index.(*ir.Name)
 		if !ok {
@@ -102,6 +125,10 @@ func resolveIndexNames(fn *ir.Func) {
 			checkDynamic(at)
 		}
 	})
+	var orders callOrders
+	if len(reads)+len(windows) > 0 {
+		orders = proveOrder(fn, reads, windows, calls)
+	}
 	if len(dynamic) != 0 || len(endpoints) != 0 {
 		boundLocalIndices(fn, dynamic, endpoints)
 	}
@@ -112,6 +139,7 @@ func resolveIndexNames(fn *ir.Func) {
 			at.Index = k
 		}
 	}
+	return orders
 }
 
 type indexIntervals map[*ir.Name]indexInterval

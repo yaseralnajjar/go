@@ -1,0 +1,330 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package ownership
+
+import (
+	"slices"
+
+	"cmd/compile/internal/ir"
+	"cmd/compile/internal/types"
+)
+
+// Track differences between signed int locals and lengths of local headers.
+// Column zero is the constant zero. The entry (i,j) bounds i-j from above
+// in mathematical integers. Thus i < j is -1 and i <= j is 0. A join
+// takes the weaker bound independently for each pair. This preserves e.g.
+// 0 <= lo <= hi <= len(s) even when all three values change in a loop.
+type orderState struct {
+	n    int
+	dist []int8
+}
+
+// Keep the domain finite even for loops with no recognizable trip count.
+// Weakening a very negative bound is sound. A large positive bound must
+// become unknown, never a smaller positive bound.
+const noOrder int8 = 5
+
+func (s orderState) get(i, j int) int8    { return s.dist[i*s.n+j] }
+func (s orderState) put(i, j int, d int8) { s.dist[i*s.n+j] = max(-noOrder+1, min(noOrder, d)) }
+
+func (s orderState) join(other orderState) bool {
+	changed := false
+	for i, d := range other.dist {
+		if d > s.dist[i] {
+			s.dist[i] = d
+			changed = true
+		}
+	}
+	return changed
+}
+
+// Extend every known path through one new edge. The input may be shared
+// with another successor. No proof depends on recognizing an infeasible edge.
+func (s orderState) constrain(x, y int, d int8) orderState {
+	if s.get(x, y) <= d {
+		return s
+	}
+	out := orderState{s.n, slices.Clone(s.dist)}
+	for i := range s.n {
+		a := s.get(i, x)
+		if a == noOrder {
+			continue
+		}
+		for j := range s.n {
+			if b := s.get(y, j); b != noOrder {
+				out.put(i, j, min(s.get(i, j), a+d+b))
+			}
+		}
+	}
+	return out
+}
+
+type orderTerm struct {
+	id    int // -1 if unknown
+	delta int8
+}
+
+func (s orderState) difference(a, b orderTerm) int8 {
+	if a.id >= 0 && b.id >= 0 {
+		if d := s.get(a.id, b.id); d != noOrder {
+			return min(noOrder, d+a.delta-b.delta)
+		}
+	}
+	return noOrder
+}
+
+// An increment needs a strictly larger machine int as a witness.
+// Symmetrically a decrement needs a smaller one, or a nonnegative operand.
+func (s orderState) shift(x int, delta int8) orderTerm {
+	if x >= 0 {
+		if delta == -1 && s.get(0, x) <= 0 {
+			return orderTerm{x, delta}
+		}
+		for y := range s.n {
+			if delta == 1 && s.get(x, y) < 0 || delta == -1 && s.get(y, x) < 0 {
+				return orderTerm{x, delta}
+			}
+		}
+	}
+	return orderTerm{-1, 0}
+}
+
+type orderVars map[*ir.Name]int
+
+func (v orderVars) id(n ir.Node) int {
+	if x, ok := n.(*ir.Name); ok {
+		if i, ok := v[x]; ok {
+			return i
+		}
+	}
+	return -1
+}
+
+func (v orderVars) term(s orderState, n ir.Node) orderTerm {
+	if n != nil && n.Type() != nil && n.Type().Kind() == types.TINT && len(n.Init()) == 0 {
+		switch n := n.(type) {
+		case *ir.Name:
+			return orderTerm{v.id(n), 0}
+		case *ir.BasicLit:
+			if k := ir.Int64Val(n); -int64(noOrder) < k && k < int64(noOrder) {
+				return orderTerm{0, int8(k)}
+			}
+		case *ir.UnaryExpr:
+			if n.Op() == ir.OLEN {
+				return orderTerm{v.id(n.X), 0}
+			}
+		case *ir.BinaryExpr:
+			if integerLiteral(n.Y, 1) {
+				switch n.Op() {
+				case ir.OADD:
+					return s.shift(v.id(n.X), 1)
+				case ir.OSUB:
+					return s.shift(v.id(n.X), -1)
+				}
+			}
+		}
+	}
+	return orderTerm{-1, 0}
+}
+
+func (v orderVars) branch(s orderState, cmp *ir.BinaryExpr, yes bool) orderState {
+	a, b := v.term(s, cmp.X), v.term(s, cmp.Y)
+	if a.id < 0 || b.id < 0 {
+		return s
+	}
+	le := func(x, y orderTerm, strict bool) {
+		d := y.delta - x.delta
+		if strict {
+			d--
+		}
+		s = s.constrain(x.id, y.id, d)
+	}
+	op := cmp.Op()
+	if op == ir.OGT || op == ir.OGE {
+		a, b = b, a
+		op = commuteComparison(op)
+	}
+	switch op {
+	case ir.OLT, ir.OLE:
+		if yes {
+			le(a, b, op == ir.OLT)
+		} else {
+			le(b, a, op == ir.OLE)
+		}
+	case ir.OEQ, ir.ONE:
+		if yes == (op == ir.OEQ) {
+			le(a, b, false)
+			le(b, a, false)
+		}
+	}
+	return s
+}
+
+// Every right hand side reads the incoming state, even when another
+// destination overwrites its source. Unknown writes forget both directions.
+func (v orderVars) transfer(s orderState, stmt ir.Node) orderState {
+	var terms []orderTerm
+	directWrites(stmt, func(x *ir.Name) {
+		i, ok := v[x]
+		if !ok {
+			return
+		}
+		if terms == nil {
+			terms = make([]orderTerm, s.n)
+			for j := range terms {
+				terms[j].id = j
+			}
+		}
+		rhs := assignmentValue(stmt, x)
+		if x.Type().Kind() != types.TINT {
+			terms[i] = orderTerm{v.id(rhs), 0}
+			return
+		}
+		t := v.term(s, rhs)
+		if a, ok := stmt.(*ir.AssignOpStmt); ok && integerLiteral(a.Y, 1) {
+			switch a.AsOp {
+			case ir.OADD:
+				t = s.shift(i, 1)
+			case ir.OSUB:
+				t = s.shift(i, -1)
+			}
+		}
+		terms[i] = t
+	})
+	if terms == nil {
+		return s
+	}
+	out := orderState{s.n, make([]int8, len(s.dist))}
+	for i, a := range terms {
+		for j, b := range terms {
+			if i != j {
+				out.put(i, j, s.difference(a, b))
+			}
+		}
+	}
+	for x, i := range v {
+		if x.Type().Kind() != types.TINT {
+			out.put(0, i, min(out.get(0, i), 0))
+		}
+	}
+	return out
+}
+
+func (v orderVars) solve(r *reachingValues) map[*flowPoint]orderState {
+	n := len(v) + 1
+	initial := orderState{n, make([]int8, n*n)}
+	for i := range initial.dist {
+		if i%(n+1) != 0 {
+			initial.dist[i] = noOrder
+		}
+	}
+	for x, i := range v {
+		if x.Type().Kind() != types.TINT {
+			initial.put(0, i, 0)
+		}
+	}
+	in := map[*flowPoint]orderState{r.entry: initial}
+	work := []*flowPoint{r.entry}
+	queued := make(map[*flowPoint]bool)
+	for len(work) > 0 {
+		p := work[0]
+		work = work[1:]
+		queued[p] = false
+		out := v.transfer(in[p], r.flow.stmt[p])
+		next := r.flow.next[p]
+		for j, q := range next {
+			state := out
+			if cmp, ok := r.flow.predicate[p].(*ir.BinaryExpr); ok && len(next) == 2 && next[0] != next[1] {
+				state = v.branch(out, cmp, j == 0)
+			}
+			if old, ok := in[q]; !ok {
+				in[q] = orderState{n, slices.Clone(state.dist)}
+			} else if !old.join(state) {
+				continue
+			}
+			if !queued[q] {
+				work = append(work, q)
+				queued[q] = true
+			}
+		}
+	}
+	return in
+}
+
+// A call may borrow several views at once. Keep the order at the call
+// separate from the proof that each view was valid when it was created.
+type callOrders map[ir.Node]callOrder
+type callOrder struct {
+	vars  orderVars
+	state orderState
+}
+
+func (o callOrder) before(a, b *ir.Name) bool {
+	i, j := o.vars.id(a), o.vars.id(b)
+	return i >= 0 && j >= 0 && o.state.get(i, j) <= 0
+}
+
+// Bounds apply to the current header, never to an owner or another view
+// of the same backing store. Exclude names that can change indirectly.
+func proveOrder(fn *ir.Func, points map[*ir.IndexExpr]*flowPoint, windows map[*ir.SliceExpr]*flowPoint, calls map[ir.Node]*flowPoint) callOrders {
+	f := valueFlow{points: points, endpoints: windows}
+	r := f.graph(fn, calls)
+	if r == nil {
+		return nil
+	}
+	v := make(orderVars)
+	for _, x := range fn.Dcl {
+		if x.Curfn != fn || x.Class != ir.PAUTO && x.Class != ir.PPARAM || x.IsClosureVar() || x.AutoTemp() || x.Addrtaken() || r.blocked[x] {
+			continue
+		}
+		if t := x.Type(); t.Kind() == types.TINT || t.IsSlice() || t.IsString() {
+			v[x] = len(v) + 1
+		}
+	}
+	// Bound quadratic storage on generated code. An omitted proof
+	// leaves the ordinary check in place.
+	const maxBytes = 1 << 20
+	n := len(v) + 1
+	if len(v) == 0 || len(v) > 32 || len(r.flow.next) > maxBytes/(n*n) {
+		return nil
+	}
+	in := v.solve(r)
+	for at, p := range points {
+		if s, ok := in[p]; ok {
+			i := v.term(s, at.Index)
+			if s.difference(orderTerm{}, i) <= 0 && s.difference(i, orderTerm{v.id(at.X), 0}) < 0 {
+				at.SetBounded(true)
+			}
+		}
+	}
+window:
+	for at, p := range windows {
+		if s, ok := in[p]; ok {
+			prev := orderTerm{}
+			for _, n := range []ir.Node{at.Low, at.High, at.Max} {
+				if n != nil {
+					t := v.term(s, n)
+					if s.difference(prev, t) > 0 {
+						continue window
+					}
+					prev = t
+				}
+			}
+			if s.difference(prev, orderTerm{v.id(at.X), 0}) <= 0 {
+				at.SetBounded(true)
+			}
+		}
+	}
+	if len(calls) == 0 {
+		return nil
+	}
+	orders := make(callOrders)
+	for call, p := range calls {
+		if s, ok := in[p]; ok {
+			orders[call] = callOrder{v, s}
+		}
+	}
+	return orders
+}
