@@ -69,14 +69,15 @@ var ownershipStackSizes = struct {
 
 var _ [goarch.DefaultPhysPageSize]byte = [ownershipabi.StackPageSize]byte{}
 
-// Only the scheduling M accesses this storage. Recycle at most one
-// dispatch batch of minimum-size worker stacks during a joined loop.
+// Only the scheduling M accesses this storage. A whole batch can park
+// on one M, so size the cache by the inline worker count. Keep at most
+// one batch of cleared minimum-size stacks until the joined loop ends.
 // The protected half of each mapping stays inaccessible throughout.
 var ownershipIdleStacks struct {
 	run    ownershipStackRun
 	active bool
 	n      uint
-	stack  [ownershipInlineThreads]*notInHeap // first usable byte
+	stack  [ownershipabi.InlineWorkers]*notInHeap // first usable byte
 }
 
 // A growing stack keeps a fixed high address throughout its lifetime.
@@ -165,7 +166,7 @@ func ownershipStackAlloc(gp *g) unsafe.Pointer {
 		}
 	} else if gp != &ownershipMainG && size == ownershipabi.StackSize && idle.n != 0 {
 		idle.n--
-		i := idle.n % ownershipInlineThreads
+		i := idle.n % uint(len(idle.stack))
 		usable = unsafe.Pointer(idle.stack[i])
 		idle.stack[i] = nil
 	} else if usable == nil {
@@ -244,8 +245,8 @@ func ownershipStackFree(gp *g) {
 	gp.stack = stack{}
 	*status = _Gidle
 	idle := &ownershipIdleStacks
-	if gp != &ownershipMainG && slot == nil && size == ownershipabi.StackSize && idle.active && idle.n < ownershipInlineThreads {
-		idle.stack[idle.n%ownershipInlineThreads] = (*notInHeap)(ownershipClearFixedStack(stk.hi))
+	if gp != &ownershipMainG && slot == nil && size == ownershipabi.StackSize && idle.active && idle.n < uint(len(idle.stack)) {
+		idle.stack[idle.n%uint(len(idle.stack))] = (*notInHeap)(ownershipClearFixedStack(stk.hi))
 		idle.n++
 		return
 	}

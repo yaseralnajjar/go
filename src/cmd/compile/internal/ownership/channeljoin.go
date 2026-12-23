@@ -13,6 +13,8 @@ import (
 // goroutine waits, only that goroutine can use the ordering.
 type joinPoint struct {
 	cycle *ir.RangeStmt // a synchronous drain inside this enclosing range
+	first int           // first launch within the cycle
+	phase *taskCycle    // exact publication interval within the enclosing range
 	tree  bool          // includes the effects of all descendant workers
 	at    int
 	// A drain split over several statements also needs every earlier
@@ -106,33 +108,34 @@ func (tasks *taskChecks) channelJoins(main *ir.Func) channelJoins {
 			continue
 		}
 		loop, ranged := n.(*ir.RangeStmt)
-		if cycle, ok := tasks.cycles[loop]; ok {
-			// A cycle is one top-level statement. Its drain proves
-			// retirement before the backedge, but cannot shorten a
-			// channel lifetime within that same statement.
-			if len(cycle.launches) == 1 {
-				if _, roots := workerLaunch(cycle.launches[0]); tasks.batches[roots] != nil {
-					continue
-				}
+		if schedule, ok := tasks.cycles[loop]; ok {
+			// Only a complete schedule can retire a worker before the
+			// backedge. Preserve the individual phase for parent loans.
+			proofs := schedule.check(loop, tasks, &bounds)
+			if proofs == nil {
+				return nil
 			}
-			p := phases[cycle.done]
-			if p == nil {
-				continue
-			}
-			limits := bounds.cycleBounds(cycle.before)
-			if !cycle.valid(loop, tasks, limits) {
-				p.invalid = true
-				continue
-			}
-			for _, n := range cycle.launches {
-				for launch, inner := range tasks.launchesIn(n) {
-					if !p.add(tasks, cycle.done, launch, inner, limits) {
-						p.invalid = true
-						break
+			for _, proof := range proofs {
+				cycle := proof.taskCycle
+				if len(cycle.launches) == 1 {
+					if _, roots := workerLaunch(cycle.launches[0]); tasks.batches[roots] != nil {
+						continue
 					}
 				}
+				p := phases[cycle.done]
+				if p == nil || p.wait != nil {
+					return nil
+				}
+				for _, n := range cycle.launches {
+					for launch, inner := range tasks.launchesIn(n) {
+						if !p.add(tasks, cycle.done, launch, inner, proof.bounds) {
+							p.invalid = true
+							break
+						}
+					}
+				}
+				p.wait, p.receiver, p.end = cycle.wait, cycle.done, joinPoint{at: i, cycle: loop, phase: cycle, first: proof.first}
 			}
-			p.wait, p.receiver, p.end = cycle.wait, cycle.done, joinPoint{at: i, cycle: loop}
 			continue
 		}
 		for spawn, loop := range tasks.launchesIn(n) {
@@ -200,23 +203,23 @@ func (tasks *taskChecks) verifyCycleChannels(main *ir.Func, joins channelJoins) 
 			}
 		}
 		outer, _ := stmt.(*ir.RangeStmt)
-		cycle, ok := tasks.cycles[outer]
-		if !ok {
-			continue
-		}
-		for _, n := range cycle.launches {
-			for site := range tasks.launchesIn(n) {
-				call, ok := site.Call.(*ir.CallExpr)
-				if !ok {
-					return false
-				}
-				for _, arg := range call.Args {
-					if arg.Type() == nil || !arg.Type().IsChan() || arg == cycle.done {
-						continue
-					}
-					end := joins[site]
-					if end.cycle != outer || end.at != at || !queues.Has(workerChannel(arg)) {
+		schedule := tasks.cycles[outer]
+		for k := range schedule {
+			cycle := &schedule[k]
+			for _, n := range cycle.launches {
+				for site := range tasks.launchesIn(n) {
+					call, ok := site.Call.(*ir.CallExpr)
+					if !ok {
 						return false
+					}
+					for _, arg := range call.Args {
+						if arg.Type() == nil || !arg.Type().IsChan() || arg == cycle.done {
+							continue
+						}
+						end := joins[site]
+						if end.cycle != outer || end.phase != cycle || end.at != at || !queues.Has(workerChannel(arg)) {
+							return false
+						}
 					}
 				}
 			}

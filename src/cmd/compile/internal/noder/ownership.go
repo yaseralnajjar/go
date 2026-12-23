@@ -167,7 +167,6 @@ func (pw *pkgWriter) allowEntryLaunch(stmt syntax.Stmt, allowed map[*syntax.Call
 					break
 				}
 			}
-			return
 		}
 	}
 	pw.allowRegistration(stmt, allowed)

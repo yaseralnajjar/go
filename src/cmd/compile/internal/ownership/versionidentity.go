@@ -89,7 +89,7 @@ func (p *publicationPlan) wrap(source, value ir.Node, layout *types.Type) ir.Nod
 // source order, including skipped branches. No global counter, machine
 // address or scheduler slot is used. Re-publication copies the original
 // ordinal, even after an intervening replacement.
-func (p *publicationPlan) identities(main *ir.Func, workers workerRoots, order []*ir.Name, cycles map[*ir.RangeStmt]taskCycle) bool {
+func (p *publicationPlan) identities(main *ir.Func, workers workerRoots, order []*ir.Name, cycles map[*ir.RangeStmt]taskSchedule) bool {
 	for _, s := range p.slots {
 		// Slot copies already record both directions.
 		for _, other := range s.copies {
@@ -121,6 +121,17 @@ func (p *publicationPlan) identities(main *ir.Func, workers workerRoots, order [
 	if len(p.ids) == 0 {
 		return true
 	}
+	// A dynamic launch can use only the reservation of its own phase.
+	reservations := make(map[*ir.RangeStmt]int64)
+	for _, schedule := range cycles {
+		for _, phase := range schedule {
+			for _, launch := range phase.launches {
+				if loop, ok := launch.(*ir.RangeStmt); ok {
+					reservations[loop] = phase.count
+				}
+			}
+		}
+	}
 	var total int64
 	var loops []versionLoop
 	var walk func(*ir.Func) bool
@@ -143,11 +154,7 @@ func (p *publicationPlan) identities(main *ir.Func, workers workerRoots, order [
 			case *ir.ForStmt:
 				return false // allocations here cannot receive an ordinal
 			case *ir.RangeStmt:
-				var enclosing taskCycle
-				if len(loops) != 0 {
-					enclosing = cycles[loops[len(loops)-1].loop]
-				}
-				loops = append(loops, versionLoop{fn: fn, loop: v, cycle: enclosing})
+				loops = append(loops, versionLoop{fn: fn, loop: v, reservation: reservations[v]})
 				stop := slices.ContainsFunc(v.Body, visit)
 				loops = loops[:len(loops)-1]
 				return stop
@@ -174,11 +181,11 @@ func (p *publicationPlan) identities(main *ir.Func, workers workerRoots, order [
 }
 
 type versionLoop struct {
-	fn    *ir.Func
-	loop  *ir.RangeStmt
-	cycle taskCycle
-	key   *ir.Name
-	limit int64
+	fn          *ir.Func
+	loop        *ir.RangeStmt
+	reservation int64
+	key         *ir.Name
+	limit       int64
 }
 
 // Prove a trip bound and stable key once per enclosing loop. A dynamic
@@ -191,8 +198,8 @@ func (l *versionLoop) prepare() bool {
 	r := l.loop
 	limit := workerIterations(r)
 	if limit < 0 && r.Label == nil && r.X.Type().IsInteger() && len(r.X.Init()) == 0 {
-		if slices.Contains(l.cycle.launches, ir.Node(r)) {
-			limit = l.cycle.count
+		if l.reservation != 0 {
+			limit = l.reservation
 		} else {
 			limit = workerCeiling(r.X, math.MaxInt64)
 		}

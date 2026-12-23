@@ -5,8 +5,11 @@
 package ownership_test
 
 import (
+	"fmt"
+	"internal/abi/ownershipabi"
 	"internal/testenv"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -117,5 +120,54 @@ println("pass")}`)
 			t.Fatalf("build %v: %v %s", flags, err, out)
 		}
 		checkWorkerPools(t, filepath.Join(dir, "app"), 0, 0)
+	}
+}
+
+func TestTaskScheduleTransfer(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", waitGroupSource+`
+ c:=make(chan []byte,4)
+ for i:=range 3{
+  for j:=range 4{wg.Go(func(){b:=make([]byte,131073);b[1]=byte(i+j);c<-b[1:3:3]})}
+  wg.Wait()
+  for range 4{wg.Go(func(){b:=<-c;if len(b)==2{count.Add(int64(b[0]))}})}
+  wg.Wait()
+ }
+ close(c)
+ if count.Load()==30{println("ok")}
+}`)
+	checkProjection(t, dir, 131073, 12)
+}
+
+// The final worker unblocks all its siblings. A full cohort can park
+// in each iteration, but every stack must be reusable after the join.
+func TestJoinedStackReuse(t *testing.T) {
+	t.Setenv("GOMAXPROCS", "1")
+	dir := setup(t)
+	write(t, dir, "main.go", waitGroupSource+fmt.Sprintf(`
+ const workers = %d
+ gate:=make(chan int)
+ for r:=range 32 {
+  for i:=range workers {
+   wg.Go(func(){
+    if i==workers-1 {
+     for range workers-1 {gate<-r}
+    } else {
+     count.Add(int64(<-gate))
+    }
+   })
+  }
+  wg.Wait()
+ }
+ if count.Load()==32*31/2*(workers-1){println("pass")}
+}`, ownershipabi.InlineWorkers))
+	if out, err := build(t, dir, "-ownership"); err != nil {
+		t.Fatalf("build: %v %s", err, out)
+	}
+	trace := ownershipMappingTrace(t, filepath.Join(dir, "app"), "pass\n")
+	// One mapping for main, at most one per worker, matching releases
+	// and the write. The trace reader checks each address and extent.
+	if len(strings.Fields(trace)) > 2*(1+ownershipabi.InlineWorkers)+1 || !strings.HasSuffix(trace, " write -A") {
+		t.Fatalf("unexpected stack lifetime: %s", trace)
 	}
 }

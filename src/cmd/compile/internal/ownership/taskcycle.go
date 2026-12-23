@@ -12,6 +12,12 @@ import (
 	"cmd/compile/internal/typecheck"
 )
 
+// A schedule partitions one loop body in source order. Each phase owns
+// the parent work since the preceding Wait, its launches, and its drain.
+// Only the last phase can have a trailing continuation. The same source
+// group can be reused, but the completion handles are always distinct.
+type taskSchedule []taskCycle
+
 // A cycle reuses the same capture slots and private completion channel.
 // The launch and its complete drain must be inseparable on every backedge.
 type taskCycle struct {
@@ -33,17 +39,18 @@ type workerStart struct {
 func (c *taskChecks) workerStarts(body ir.Nodes) iter.Seq2[int, workerStart] {
 	return func(yield func(int, workerStart) bool) {
 		for i, stmt := range body {
-			var outer *ir.RangeStmt
-			launches := body[i : i+1]
-			if r, ok := stmt.(*ir.RangeStmt); ok {
-				if cycle, ok := c.cycles[r]; ok {
-					outer, launches = r, cycle.launches
-				}
+			outer, _ := stmt.(*ir.RangeStmt)
+			schedule := c.cycles[outer]
+			if schedule == nil {
+				outer = nil
+				schedule = taskSchedule{{launches: body[i : i+1]}}
 			}
-			for _, launch := range launches {
-				for site, loop := range c.launchesIn(launch) {
-					if !yield(i, workerStart{site, loop, outer}) {
-						return
+			for _, phase := range schedule {
+				for _, launch := range phase.launches {
+					for site, loop := range c.launchesIn(launch) {
+						if !yield(i, workerStart{site, loop, outer}) {
+							return
+						}
 					}
 				}
 			}
@@ -74,19 +81,23 @@ func liftCycleGroups(fn *ir.Func) {
 		if !ok || !cycleRange(r) || len(r.Body) < 3 {
 			continue
 		}
-		x, span := cycleJoin(r.Body)
-		if x == nil {
+		var local ir.NameSet
+		for _, span := range cycleJoins(r.Body) {
+			local.Add(span.group)
+		}
+		if len(local) == 0 {
 			continue
 		}
-		for j, stmt := range r.Body[:span.first] {
-			if groupDecl(fn, stmt) == x {
-				body = append(body, fn.Body[start:i]...)
-				body = append(body, stmt)
-				r.Body = slices.Delete(r.Body, j, j+1)
-				start = i
-				break
+		r.Body = slices.DeleteFunc(r.Body, func(stmt ir.Node) bool {
+			x := groupDecl(fn, stmt)
+			if x == nil || !local.Has(x) {
+				return false
 			}
-		}
+			body = append(body, fn.Body[start:i]...)
+			body = append(body, stmt)
+			start = i
+			return true
+		})
 	}
 	if body != nil {
 		fn.Body = append(body, fn.Body[start:]...)
@@ -97,28 +108,27 @@ func liftCycleGroups(fn *ir.Func) {
 // the immediately following Wait. Parent statements on either side can
 // exit or skip an iteration without stranding a registration or a loan.
 type cycleSpan struct {
+	group       *ir.Name
 	first, wait int
 }
 
-func cycleJoin(body ir.Nodes) (*ir.Name, cycleSpan) {
-	for i := 1; i < len(body); i++ {
-		x, op := waitCall(body[i])
+func cycleJoins(body ir.Nodes) []cycleSpan {
+	var spans []cycleSpan
+	for i, n := range body {
+		x, op := waitCall(n)
 		if op != ".Wait" {
 			continue
 		}
-		// Only uninterrupted registrations and launches can share
-		// one publication interval. Lowering verifies the receiver of
-		// every site and independently checks explicit reservations.
 		first := i
 		for first > 0 && cycleRegistration(body[first-1], x) {
 			first--
 		}
 		if first == i {
-			return nil, cycleSpan{}
+			return nil
 		}
-		return x, cycleSpan{first, i}
+		spans = append(spans, cycleSpan{x, first, i})
 	}
-	return nil, cycleSpan{}
+	return spans
 }
 
 func cycleRegistration(n ir.Node, group *ir.Name) bool {
@@ -135,15 +145,6 @@ func cycleRegistration(n ir.Node, group *ir.Name) bool {
 	return x == group && (op == ".Go" || op == ".Add")
 }
 
-func (groups taskGroups) cycle(n ir.Node) (*ir.RangeStmt, *taskGroup, cycleSpan) {
-	r, ok := n.(*ir.RangeStmt)
-	if !ok || !cycleRange(r) {
-		return nil, nil, cycleSpan{}
-	}
-	x, span := cycleJoin(r.Body)
-	return r, groups[x], span
-}
-
 // Only integer limits on stable names contribute to launch counts.
 // Guard facts from this iteration must not reach another loop or a
 // later statement in main, even if no iteration actually ran.
@@ -158,59 +159,111 @@ func (c *checker) cycleBounds(before ir.Nodes) *checker {
 	return local
 }
 
-func (c *taskChecks) finishCycle(r *ir.RangeStmt, g *taskGroup, span cycleSpan, launches ir.Nodes) {
-	phase := taskCycle{
-		launches: launches, done: g.done, count: g.launched,
-		before: slices.Clone(r.Body[:span.first]),
-		after:  slices.Clone(r.Body[span.wait+1:]),
-	}
-	wait, ok := g.wait(r.Body[span.wait], c).(*ir.RangeStmt)
-	if !ok {
-		return
-	}
-	phase.wait = wait
-	r.Body = phase.body()
-	if c.cycles == nil {
-		c.cycles = make(map[*ir.RangeStmt]taskCycle)
-	}
-	c.cycles[r] = phase
-}
-
 // Every generation publishes the current parent values. No parent
 // continuation or loop backedge can precede the matching acquisitions.
-func (p taskCycle) body() ir.Nodes {
-	body := make(ir.Nodes, 0, len(p.before)+2*len(p.shares)+len(p.launches)+1+len(p.after))
-	body = append(body, p.before...)
-	for _, s := range p.shares {
-		body = append(body, s.Publish)
+func (s taskSchedule) body() ir.Nodes {
+	n := 0
+	for _, p := range s {
+		n += len(p.before) + 2*len(p.shares) + len(p.launches) + 1 + len(p.after)
 	}
-	body = append(body, p.launches...)
-	body = append(body, p.wait)
-	for _, s := range p.shares {
-		body = append(body, s.Acquire)
+	body := make(ir.Nodes, 0, n)
+	for _, p := range s {
+		body = append(body, p.before...)
+		for _, share := range p.shares {
+			body = append(body, share.Publish)
+		}
+		body = append(body, p.launches...)
+		body = append(body, p.wait)
+		for _, share := range p.shares {
+			body = append(body, share.Acquire)
+		}
+		body = append(body, p.after...)
 	}
-	return append(body, p.after...)
+	return body
+}
+
+// A phase can only use guards that dominate its first launch. Record
+// the position alongside the proof so loans on the same cell in two
+// different phases never share a publication or acquisition.
+type phaseProof struct {
+	*taskCycle
+	first  int
+	bounds *checker
 }
 
 // Check the actual loop and drain before assigning a reusable worker
 // interval. A shorter drain could allow the next iteration to resume
 // while a worker still has access to its argument snapshot.
-func (p taskCycle) valid(r *ir.RangeStmt, checks *taskChecks, bounds *checker) bool {
-	if !cycleRange(r) || !slices.Equal(r.Body, p.body()) ||
-		p.done == nil || p.wait == nil || checks.waits[p.wait] != p.done || p.wait.Label != nil ||
-		p.count < 1 || p.count > maxTasks {
-		return false
+func (s taskSchedule) check(r *ir.RangeStmt, checks *taskChecks, bounds *checker) []phaseProof {
+	if len(s) == 0 || !cycleRange(r) || !slices.Equal(r.Body, s.body()) {
+		return nil
 	}
-	// Neither side of the interval can add another launch, bypass
-	// the join or access the private completion channel.
+	var private ir.NameSet
+	for i, p := range s {
+		if p.done == nil || private.Has(p.done) || i+1 < len(s) && len(p.after) != 0 {
+			return nil
+		}
+		private.Add(p.done)
+	}
+	// Parent work may exit between phases, but it may never touch
+	// any completion, bypass a drain or start an unaccounted worker.
 	var invalid func(ir.Node) bool
 	invalid = func(n ir.Node) bool {
-		return n == p.done || n.Op() == ir.OGO || n.Op() == ir.OCLOSURE || n.Op() == ir.OGOTO || ir.DoChildrenWithHidden(n, invalid)
+		if x, ok := n.(*ir.Name); ok && private.Has(x) {
+			return true
+		}
+		return n.Op() == ir.OGO || n.Op() == ir.OCLOSURE || n.Op() == ir.OGOTO || ir.DoChildrenWithHidden(n, invalid)
 	}
-	if slices.ContainsFunc(p.before, invalid) || slices.ContainsFunc(p.after, invalid) {
-		return false
+	proofs := make([]phaseProof, len(s))
+	at := 0
+	for i, p := range s {
+		if slices.ContainsFunc(p.before, invalid) || slices.ContainsFunc(p.after, invalid) {
+			return nil
+		}
+		bounds = bounds.cycleBounds(p.before)
+		if !p.valid(checks, bounds) {
+			return nil
+		}
+		at += len(p.before) + len(p.shares)
+		proofs[i] = phaseProof{&s[i], at, bounds}
+		at += len(p.launches) + 1 + len(p.shares) + len(p.after)
 	}
-	if len(p.launches) == 0 {
+	return proofs
+}
+
+// Planning visits phases in source order, including ordinary statements
+// that may open or close a nonrepeated group. The body checker separately
+// reestablishes each limit before indexing the capture array.
+func (c *taskChecks) workerPhases(fn *ir.Func) iter.Seq2[int, phaseProof] {
+	return func(yield func(int, phaseProof) bool) {
+		bounds := checker{fn: fn}
+		for i, stmt := range fn.Body {
+			bounds.launchGuard(stmt)
+			r, _ := stmt.(*ir.RangeStmt)
+			schedule, ok := c.cycles[r]
+			if !ok {
+				if !yield(i, phaseProof{bounds: &bounds}) {
+					return
+				}
+				continue
+			}
+			proofs := schedule.check(r, c, &bounds)
+			if proofs == nil {
+				reject(r, "repeated WaitGroup requires a complete join for each phase")
+				return
+			}
+			for _, phase := range proofs {
+				if !yield(i, phase) {
+					return
+				}
+			}
+		}
+	}
+}
+
+func (p taskCycle) valid(checks *taskChecks, bounds *checker) bool {
+	if p.wait == nil || checks.waits[p.wait] != p.done || p.wait.Label != nil ||
+		p.count < 1 || p.count > maxTasks || len(p.launches) == 0 {
 		return false
 	}
 	var count completionCount

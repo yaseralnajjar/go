@@ -60,9 +60,9 @@ func TestCycleChannelAudit(t *testing.T) {
 			outer := ir.NewRangeStmt(pos, nil, nil, ir.NewInt(pos, 2), main.Body[1:], true)
 			wait := outer.Body[1].(*ir.RangeStmt)
 			done := c.waits[wait]
-			c.cycles = map[*ir.RangeStmt]taskCycle{outer: {
+			c.cycles = map[*ir.RangeStmt]taskSchedule{outer: {{
 				launches: ir.Nodes{outer.Body[0]}, wait: wait, done: done, count: 129,
-			}}
+			}}}
 			close := ir.NewUnaryExpr(pos, ir.OCLOSE, q)
 			main.Body = ir.Nodes{main.Body[0], decl, outer, close}
 			joins := c.channelJoins(main)
@@ -551,7 +551,7 @@ func TestTaskTreeAudit(t *testing.T) {
 			// The same corruptions must fail inside a reusable phase.
 			cycle := taskCycle{launches: ir.Nodes{main.Body[1]}, wait: main.Body[2].(*ir.RangeStmt), done: c.launches[site], count: 9}
 			outer := ir.NewRangeStmt(pos, nil, nil, ir.NewInt(pos, 4), main.Body[1:], false)
-			c.cycles = map[*ir.RangeStmt]taskCycle{outer: cycle}
+			c.cycles = map[*ir.RangeStmt]taskSchedule{outer: {cycle}}
 			main.Body = ir.Nodes{main.Body[0], outer}
 			check()
 			outer.Body = outer.Body[:1]

@@ -114,7 +114,7 @@ func ownershipCycleStacks(active bool) {
 	if !active {
 		for idle.n != 0 {
 			idle.n--
-			i := idle.n % ownershipInlineThreads
+			i := idle.n % uint(len(idle.stack))
 			lo := uintptr(unsafe.Pointer(idle.stack[i]))
 			idle.stack[i] = nil
 			ownershipUnmap(lo-ownershipabi.StackSize, 2*ownershipabi.StackSize)

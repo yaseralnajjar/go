@@ -134,11 +134,8 @@ func (c *checker) initHandoff(tasks *taskChecks) {
 	// in the set. Only a complete join permits a loop to reuse its captures.
 	unjoined := make(map[*ir.Name]bool)
 	var total, occupied, children int64
-	// Keep planning facts separate. The checker must establish the
-	// same bound again at the launch before indexing a capture array.
-	bounds := checker{fn: c.fn}
-	for at, n := range c.fn.Body {
-		bounds.launchGuard(n)
+	for at, phase := range tasks.workerPhases(c.fn) {
+		n := c.fn.Body[at]
 		if done := tasks.waits[n]; done != nil {
 			delete(unjoined, done)
 			if len(unjoined) == 0 {
@@ -147,18 +144,17 @@ func (c *checker) initHandoff(tasks *taskChecks) {
 			continue
 		}
 		outer, _ := n.(*ir.RangeStmt)
-		limits := &bounds
+		limits := phase.bounds
 		launches := c.fn.Body[at : at+1]
-		cycle, cyclic := tasks.cycles[outer]
+		cyclic := phase.taskCycle != nil
+		var remaining int64
 		if cyclic {
-			limits = bounds.cycleBounds(cycle.before)
-			if len(unjoined) != 0 || !cycle.valid(outer, tasks, limits) {
+			if len(unjoined) != 0 {
 				reject(outer, "repeated WaitGroup requires an isolated launch and complete join")
 				return
 			}
-			launches = cycle.launches
+			launches, remaining = phase.launches, phase.count
 		}
-		remaining := cycle.count
 		for _, n := range launches {
 			first, firstID := len(w.sites), total+1
 			for s, loop := range tasks.launchesIn(n) {
@@ -184,7 +180,7 @@ func (c *checker) initHandoff(tasks *taskChecks) {
 				if batch := tasks.batches[loop]; batch != nil {
 					var next ir.Node
 					if cyclic {
-						next = cycle.wait
+						next = phase.wait
 					} else if at+1 < len(c.fn.Body) {
 						next = c.fn.Body[at+1]
 					}
@@ -296,7 +292,7 @@ func (c *checker) initHandoff(tasks *taskChecks) {
 					if tasks.joinsDescendants(s) {
 						signals = 1
 					}
-					if done != cycle.done || site.count*signals > remaining {
+					if done != phase.done || site.count*signals > remaining {
 						reject(s, "repeated WaitGroup requires a private completion channel")
 						return
 					}
@@ -323,7 +319,9 @@ func (c *checker) initHandoff(tasks *taskChecks) {
 			}
 			occupied = 0
 		}
-
+	}
+	if base.Errors() != 0 {
+		return
 	}
 	if len(fields) != 0 {
 		w.captures = ir.NewNameAt(c.fn.Pos(), typecheck.Lookup("ownership.args"), types.NewStruct(fields))

@@ -293,9 +293,21 @@ func (tasks *taskChecks) transferShares(pkg *ir.Package, shares []*sharedCapture
 			last := first
 			s := &ir.OwnershipShare{Local: c.local, Cell: c.cell}
 			loop, _ := main.Body[first].(*ir.RangeStmt)
-			cycle, repeated := tasks.cycles[loop]
+			_, repeated := tasks.cycles[loop]
+			entry := joins[sites[0]]
+			cycle, begin := entry.phase, entry.first
+			if repeated {
+				if cycle == nil || len(cycle.launches) == 0 {
+					reject(sites[0], "shared workers must join on every iteration")
+					return
+				}
+				if begin < 0 || begin+len(cycle.launches) >= len(loop.Body) || loop.Body[begin+len(cycle.launches)] != cycle.wait {
+					reject(sites[0], "missing shared worker phase")
+					return
+				}
+			}
 			groups := make(map[int]int)
-			for len(sites) > 0 && start[sites[0]] <= last {
+			for len(sites) > 0 && start[sites[0]] <= last && (!repeated || joins[sites[0]].phase == cycle) {
 				site := sites[0]
 				sites = sites[1:]
 				at, found := start[site]
@@ -306,15 +318,15 @@ func (tasks *taskChecks) transferShares(pkg *ir.Package, shares []*sharedCapture
 				}
 				body := main.Body
 				if repeated {
-					// The outer range owns one self-contained phase.
+					// Each complete phase ends its own worker loans.
 					// Interpret both endpoints in its body, before
 					// installing transfers for any of its captures.
-					if end.at != first || len(end.earlier) != 0 || tasks.launches[site] != cycle.done {
+					if end.cycle != loop || end.at != first || len(end.earlier) != 0 || tasks.launches[site] != cycle.done {
 						reject(site, "shared workers must join on every iteration")
 						return
 					}
 					s.Loop = loop
-					body, at = loop.Body, len(cycle.before)
+					body, at = loop.Body, begin
 					end.at = at + len(cycle.launches)
 				} else if end.at <= at {
 					reject(site, "shared capture requires a join after launch")
@@ -341,14 +353,12 @@ func (tasks *taskChecks) transferShares(pkg *ir.Package, shares []*sharedCapture
 			}
 			interval := main.Body[first : last+1]
 			if repeated {
-				start := len(cycle.before)
-				interval = loop.Body[start : start+len(cycle.launches)+1]
+				interval = loop.Body[begin : begin+len(cycle.launches)+1]
 			}
 			bindShare(interval, s)
 			pkg.OwnershipShares = append(pkg.OwnershipShares, s)
 			if repeated {
 				cycle.shares = append(cycle.shares, s)
-				tasks.cycles[loop] = cycle
 				continue
 			}
 			edges[first] = append(edges[first], s.Publish)
@@ -360,9 +370,12 @@ func (tasks *taskChecks) transferShares(pkg *ir.Package, shares []*sharedCapture
 			}
 		}
 	}
-	for loop, cycle := range tasks.cycles {
-		if len(cycle.shares) != 0 {
-			loop.Body = cycle.body()
+	for loop, schedule := range tasks.cycles {
+		for _, phase := range schedule {
+			if len(phase.shares) > 0 {
+				loop.Body = schedule.body()
+				break
+			}
 		}
 	}
 	var body ir.Nodes

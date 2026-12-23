@@ -5,6 +5,7 @@
 package ownership
 
 import (
+	"maps"
 	"strings"
 	"testing"
 
@@ -51,7 +52,7 @@ func TestCycleAudit(t *testing.T) {
 			mk := def.Y.(*ir.MakeExpr)
 			spawn := start.Body[0].(*ir.GoDeferStmt)
 			recv := wait.Body[0].(*ir.UnaryExpr)
-			if !c.valid(outer, &checks, &checker{}) {
+			if (taskSchedule{c}).check(outer, &checks, &checker{}) == nil {
 				t.Fatal("original cycle rejected")
 			}
 			switch which {
@@ -66,8 +67,8 @@ func TestCycleAudit(t *testing.T) {
 					c.after = ir.Nodes{child}
 					index = 2
 				}
-				outer.Body = c.body()
-				if !c.valid(outer, &checks, &checker{}) {
+				outer.Body = taskSchedule{c}.body()
+				if (taskSchedule{c}).check(outer, &checks, &checker{}) == nil {
 					t.Fatal("valid parent work rejected")
 				}
 				switch change {
@@ -117,7 +118,7 @@ func TestCycleAudit(t *testing.T) {
 			case "foreign buffer":
 				def.X = other
 			}
-			if c.valid(outer, &checks, &checker{}) {
+			if (taskSchedule{c}).check(outer, &checks, &checker{}) != nil {
 				t.Fatal("accepted altered cycle")
 			}
 		})
@@ -141,7 +142,7 @@ func FuzzCycleAccounting(f *testing.F) {
 	f.Fuzz(func(t *testing.T, plan, launch, capacity, drain int64) {
 		c, outer, checks := testCycle(sym, typ, plan, launch, capacity, drain)
 		want := plan >= 1 && plan <= maxTasks && launch == plan && capacity == launch && drain == launch
-		if got := c.valid(outer, &checks, &checker{}); got != want {
+		if got := (taskSchedule{c}).check(outer, &checks, &checker{}) != nil; got != want {
 			t.Fatalf("plan=%d launch=%d capacity=%d drain=%d: got %t", plan, launch, capacity, drain, got)
 		}
 	})
@@ -170,7 +171,7 @@ func FuzzTreeCycleAccounting(f *testing.F) {
 		checks.trees = map[*ir.GoDeferStmt]int64{site: size}
 		want := plan > 0 && plan <= maxTasks && roots > 0 && size > 1 &&
 			plan%roots == 0 && plan/roots == size && capacity == plan && drain == plan
-		if got := c.valid(outer, &checks, &checker{}); got != want {
+		if got := (taskSchedule{c}).check(outer, &checks, &checker{}) != nil; got != want {
 			t.Fatalf("roots=%d size=%d plan=%d capacity=%d drain=%d: got %t", roots, size, plan, capacity, drain, got)
 		}
 	})
@@ -266,7 +267,7 @@ func FuzzInterleavedCycle(f *testing.F) {
 				checks.trees[spawn] = 1 + int64(n)
 			}
 		}
-		if !c.valid(outer, &checks, &checker{}) {
+		if (taskSchedule{c}).check(outer, &checks, &checker{}) == nil {
 			t.Fatal("rejected full drain")
 		}
 		last := len(launch.Body) - 1
@@ -287,7 +288,7 @@ func FuzzInterleavedCycle(f *testing.F) {
 		case 6:
 			checks.trees[site] = max(1, checks.trees[site]) + 1
 		}
-		if c.valid(outer, &checks, &checker{}) {
+		if (taskSchedule{c}).check(outer, &checks, &checker{}) != nil {
 			t.Fatalf("accepted change %d", change%7)
 		}
 	})
@@ -355,6 +356,85 @@ func FuzzCompletionSum(f *testing.F) {
 		}
 		if count.matches(total, nil) != (edit == 0) {
 			t.Fatalf("weight=%d extra=%d edit=%08b", weight, extra, edit)
+		}
+	})
+}
+
+// Compare independently generated completion channels and waits with
+// the schedule reconstructed from the body. Each mutation breaks exactly
+// one boundary, including when adjacent phases have equal trip counts.
+func FuzzTaskSchedule(f *testing.F) {
+	initReleaseTestTypes()
+	pkg := types.NewPkg("audit.schedule", "schedule")
+	typ := types.NewChan(types.Types[types.TINT], types.Cboth)
+	for i := range byte(9) {
+		f.Add([]byte{1, 1, 3}, i, byte(0))
+	}
+	f.Fuzz(func(t *testing.T, widths []byte, change, index byte) {
+		if len(widths) < 2 || len(widths) > 32 {
+			return
+		}
+		var schedule taskSchedule
+		var checks taskChecks
+		var outer *ir.RangeStmt
+		for i, width := range widths {
+			n := int64(width) + 1
+			c, r, audit := testCycle(pkg.Lookup("done"), typ, n, n, n, n)
+			if i == 0 {
+				outer, checks = r, audit
+			} else {
+				maps.Copy(checks.waits, audit.waits)
+				maps.Copy(checks.launches, audit.launches)
+			}
+			if width&1 != 0 {
+				c.before = ir.Nodes{ir.NewBlockStmt(src.NoXPos, nil)}
+			}
+			schedule = append(schedule, c)
+		}
+		outer.Body = schedule.body()
+		proofs := schedule.check(outer, &checks, &checker{})
+		if len(proofs) != len(widths) {
+			t.Fatal("valid phases rejected")
+		}
+		at := 0
+		for k, p := range proofs {
+			at += int(widths[k] & 1)
+			if p.first != at || p.taskCycle != &schedule[k] {
+				t.Fatalf("phase %d starts at %d, want %d", k, p.first, at)
+			}
+			at += 2
+		}
+		i := int(index) % len(schedule)
+		p, q := proofs[i], proofs[(i+1)%len(schedule)]
+		switch change % 9 {
+		case 0:
+			outer.Body = outer.Body[:p.first+1]
+		case 1:
+			outer.Body[p.first+1] = q.wait
+		case 2:
+			outer.Body[p.first] = q.launches[0]
+		case 3:
+			p.wait.X = ir.NewInt(src.NoXPos, p.count-1)
+		case 4:
+			checks.waits[p.wait] = q.done
+		case 5:
+			stmt := ir.NewBlockStmt(src.NoXPos, nil)
+			stmt.SetInit(ir.Nodes{q.wait.Body[0]})
+			p.before = ir.Nodes{stmt}
+			outer.Body = schedule.body()
+		case 6:
+			p.done = q.done
+			checks.waits[p.wait] = q.done
+			p.wait.Body = q.wait.Body
+			checks.launches[p.launches[0].(*ir.RangeStmt).Body[0].(*ir.GoDeferStmt)] = q.done
+		case 7:
+			p.wait.Body = nil
+		case 8:
+			p.before = ir.Nodes{q.launches[0]}
+			outer.Body = schedule.body()
+		}
+		if schedule.check(outer, &checks, &checker{}) != nil {
+			t.Fatalf("accepted mutation %d in phase %d", change%9, i)
 		}
 	})
 }

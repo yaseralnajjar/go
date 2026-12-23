@@ -193,6 +193,9 @@ func FuzzOwnershipStackTarget(f *testing.F) {
 func TestOwnershipStackReuse(t *testing.T) {
 	n, drain := runtime.OwnershipTestStackPool(ownershipabi.StackSize)
 	defer drain()
+	if n != ownershipabi.InlineWorkers {
+		t.Fatalf("stack cache holds %d workers, want one batch of %d", n, ownershipabi.InlineWorkers)
+	}
 	var pipe [2]int
 	if err := syscall.Pipe(pipe[:]); err != nil {
 		t.Fatal(err)

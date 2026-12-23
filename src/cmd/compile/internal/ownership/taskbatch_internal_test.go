@@ -39,7 +39,7 @@ func FuzzTaskBatch(f *testing.F) {
 			t.Fatalf("plan=%d launch=%d full=%d tail=%d: got %t", plan, launch, full, tail, got)
 		}
 		checks.batches = map[*ir.RangeStmt]*taskBatch{r: &b}
-		if got := c.valid(outer, &checks, &checker{}); got != want {
+		if got := (taskSchedule{c}).check(outer, &checks, &checker{}) != nil; got != want {
 			t.Fatalf("cycle plan=%d launch=%d full=%d tail=%d: got %t", plan, launch, full, tail, got)
 		}
 	})

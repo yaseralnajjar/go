@@ -380,3 +380,125 @@ func TestWaitGroupCycleReject(t *testing.T) {
 		})
 	}
 }
+
+// A wait ends one publication interval. Parent code and later groups
+// may observe its writes even when a backedge skips the next launch.
+func TestTaskSchedule(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"reused group", `
+ for r:=range 4{
+  wg.Go(func(){count.Add(int64(r))})
+  wg.Wait()
+  if count.Load()!=int64(r*(r+1)/2+3*r){return}
+  wg.Go(func(){count.Add(3)})
+  wg.Wait()
+ }
+ if count.Load()==18{println("pass")}`},
+		{"local groups", `
+ c:=make(chan int,1)
+ for i:=range 3{
+  var a sync.WaitGroup
+  a.Go(func(){c<-i})
+  a.Wait()
+  var b sync.WaitGroup
+  b.Go(func(){count.Add(int64(<-c))})
+  b.Wait()
+ }
+ close(c)
+ wg.Wait()
+ if count.Load()==3{println("pass")}`},
+		{"shared graph", `
+ type counter struct{value *int;next *counter}
+ s:=&counter{value:new(int)}
+ s.next=s
+ var mu sync.Mutex
+ var other sync.WaitGroup
+ for i:=range 4{
+  wg.Go(func(){mu.Lock();*s.next.value+=i;mu.Unlock()})
+  wg.Wait()
+  *s.value+=2
+  other.Go(func(){mu.Lock();*s.value++;mu.Unlock()})
+  other.Wait()
+  if *s.next.value!=i*(i+1)/2+3*(i+1){return}
+ }
+ println("pass")`},
+		{"shared phases", `
+ var mu sync.Mutex
+ var other sync.WaitGroup
+ x:=0
+ for r:=range 4{
+  for i:=range 3{wg.Go(func(){mu.Lock();x+=r+i;mu.Unlock()})}
+  wg.Wait()
+  x+=7
+  for range 2{other.Go(func(){mu.Lock();x++;mu.Unlock()})}
+  other.Wait()
+ }
+ if x==66{println("pass")}`},
+		{"split and explicit", `
+ for i:=range 5{
+  for range 129{wg.Go(func(){count.Add(int64(i))})}
+  wg.Wait()
+  wg.Add(3)
+  for range 3{go func(){defer wg.Done();count.Add(4)}()}
+  wg.Wait()
+ }
+ if count.Load()==1350{println("pass")}`},
+		{"dominating guard", `
+ for r:=range 10{
+  n:=r%4
+  if n<0||n>3{return}
+  for i:=range n{wg.Go(func(){count.Add(int64(i+1))})}
+  wg.Wait()
+  if r==4{continue}
+  wg.Add(n)
+  for i:=range n{go func(){defer wg.Done();count.Add(int64(i))}()}
+  wg.Wait()
+ }
+ if count.Load()==29{println("pass")}`},
+		{"descendants", `
+ for r:=range 4{
+  wg.Go(func(){for i:=range 3{if i!=r{wg.Go(add)}}})
+  wg.Wait()
+  if r==1{continue}
+  wg.Go(func(){wg.Go(add)})
+  wg.Wait()
+ }
+ if count.Load()==12*42{println("pass")}`},
+		{"indexed results", `
+ var a,b [3]int
+ for r:=range 4{
+  for i:=range 3{wg.Go(func(){a[i]=r+i})}
+  wg.Wait()
+  for i:=range 3{wg.Go(func(){b[i]=r+i+1})}
+  wg.Wait()
+ }
+ if a[2]==5&&b[2]==6{println("pass")}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", waitGroupSource+tc.body+"}")
+			checkProfiles(t, dir, "pass\n")
+		})
+	}
+}
+
+func TestTaskScheduleReject(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"skipped drain", `for i:=range 2{wg.Go(add);wg.Wait();wg.Go(add);if i>0{continue};wg.Wait()}`},
+		{"skipped first", `for i:=range 2{wg.Go(add);if i>0{break};wg.Wait();wg.Go(add);wg.Wait()}`},
+		{"missing completion", `for range 3{wg.Go(add);wg.Wait();wg.Add(2);go func(){defer wg.Done();add()}();wg.Wait()}`},
+		{"interrupted", `var g sync.WaitGroup;for range 3{wg.Go(add);g.Go(add);wg.Wait();g.Wait()}`},
+		{"pointer to group", `for range 2{var g sync.WaitGroup;wg.Go(add);wg.Wait();p:=&g;g.Go(add);p.Wait()}`},
+		{"mutated limit", `for i:=range 4{n:=i;if n>3{return};for range n{wg.Go(add)};wg.Wait();n++;for range n{wg.Go(add)};wg.Wait()}`},
+		{"late guard", `for range 2{n:=int(count.Load());for range n{wg.Go(add)};wg.Wait();if n>4{return};for range n{wg.Go(add)};wg.Wait()}`},
+		{"race", `var mu sync.Mutex;x:=0;for range 2{wg.Go(func(){mu.Lock();x++;mu.Unlock()});wg.Wait();for range 2{wg.Go(func(){x++})};wg.Wait()};println(x)`},
+		{"reuse after transfer", `c:=make(chan []byte,1);for range 2{wg.Go(func(){b:=make([]byte,9000);c<-b;println(len(b))});wg.Wait();wg.Go(func(){b:=<-c;println(len(b))});wg.Wait()}`},
+		{"early close", `c:=make(chan int,2);for range 2{wg.Go(func(){c<-1});wg.Wait();close(c);wg.Go(func(){c<-2});wg.Wait()}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", waitGroupSource+tc.body+"}")
+			rejectProfiles(t, dir)
+		})
+	}
+}

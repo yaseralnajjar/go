@@ -35,7 +35,7 @@ type taskChecks struct {
 	joinRoot      map[*ir.Func]*ir.Func // runtime-joined trees only
 	loads         map[ir.Node]*ir.Func  // scalar projections created for this task
 	batches       map[*ir.RangeStmt]*taskBatch
-	cycles        map[*ir.RangeStmt]taskCycle
+	cycles        map[*ir.RangeStmt]taskSchedule
 	launches      map[*ir.GoDeferStmt]*ir.Name        // private completion channel
 	waits         map[ir.Node]*ir.Name                // matching complete drain
 	waiters       map[*ir.GoDeferStmt][]*ir.RangeStmt // drains in a separate goroutine
@@ -365,13 +365,14 @@ func (c *taskChecks) lowerTasks(pkg *ir.Package, fn *ir.Func) {
 		if c.delegateWaits(fn, n, groups, delegated) {
 			continue
 		}
-		outer, phase, span := groups.cycle(n)
-		if phase != nil {
-			l.lowerCycle(i, outer, phase, span, &bounds)
-			if base.Errors() != 0 {
-				return
+		if r, ok := n.(*ir.RangeStmt); ok && cycleRange(r) {
+			if spans := cycleJoins(r.Body); len(spans) != 0 {
+				l.lowerSchedule(i, r, spans, &bounds)
+				if base.Errors() != 0 {
+					return
+				}
+				continue
 			}
-			continue
 		}
 		x, op := waitCall(n)
 		if g := groups[x]; g != nil {
@@ -401,21 +402,54 @@ func (c *taskChecks) lowerTasks(pkg *ir.Package, fn *ir.Func) {
 	groups.finish(fn)
 }
 
-func (l *taskLowering) lowerCycle(i int, outer *ir.RangeStmt, phase *taskGroup, span cycleSpan, bounds *checker) {
-	if phase.pending != 0 || phase.launched != 0 {
-		reject(outer, "repeated WaitGroup requires a fresh phase")
-		return
+// Keep every parent statement and its guards on the correct side of
+// each join. In particular a later guard cannot bound earlier launches.
+func (l *taskLowering) lowerSchedule(i int, outer *ir.RangeStmt, spans []cycleSpan, bounds *checker) {
+	schedule := make(taskSchedule, len(spans))
+	var parent ir.Nodes
+	start := 0
+	for k, span := range spans {
+		before := outer.Body[start:span.first]
+		parent = append(parent, before...)
+		schedule[k].before = slices.Clone(before)
+		start = span.wait + 1
 	}
-	before := outer.Body[:span.first]
-	limits := bounds.cycleBounds(before)
-	parent := slices.Concat(before, outer.Body[span.wait+1:])
+	tail := outer.Body[start:]
+	parent = append(parent, tail...)
+	schedule[len(schedule)-1].after = slices.Clone(tail)
+	for k, span := range spans {
+		phase := l.groups[span.group]
+		if phase == nil || phase.pending != 0 || phase.launched != 0 {
+			reject(outer, "repeated WaitGroup requires a fresh phase")
+			return
+		}
+		p := &schedule[k]
+		bounds = bounds.cycleBounds(p.before)
+		p.launches = l.lowerCycle(i, outer, phase, span, bounds, parent)
+		if base.Errors() != 0 {
+			return
+		}
+		p.done, p.count = phase.done, phase.launched
+		p.wait, _ = phase.wait(outer.Body[span.wait], l.taskChecks).(*ir.RangeStmt)
+		if p.wait == nil {
+			return
+		}
+	}
+	outer.Body = schedule.body()
+	if l.cycles == nil {
+		l.cycles = make(map[*ir.RangeStmt]taskSchedule)
+	}
+	l.cycles[outer] = schedule
+}
+
+func (l *taskLowering) lowerCycle(i int, outer *ir.RangeStmt, phase *taskGroup, span cycleSpan, limits *checker, parent ir.Nodes) ir.Nodes {
 	var launches ir.Nodes
 	for j := span.first; j < span.wait; j++ {
 		n := outer.Body[j]
 		if x, op := waitCall(n); op == ".Add" {
 			if l.groups[x] != phase || !phase.add(n.(*ir.CallExpr).Args[1], outer.Body, j, limits) {
 				reject(n, "repeated WaitGroup requires a bounded registration count")
-				return
+				return nil
 			}
 			continue
 		}
@@ -423,15 +457,15 @@ func (l *taskLowering) lowerCycle(i int, outer *ir.RangeStmt, phase *taskGroup, 
 		single := len(launches) == 0 && j+1 == span.wait
 		l.lowerLaunch(i, outer.Body[j:j+1], limits, phase, parent, single)
 		if base.Errors() != 0 {
-			return
+			return nil
 		}
 		if previous == phase.launched {
 			reject(n, "repeated WaitGroup requires a matching launch and Wait")
-			return
+			return nil
 		}
 		launches.Append(outer.Body[j])
 	}
-	l.finishCycle(outer, phase, span, launches)
+	return launches
 }
 
 // All sites in a range execute in source order with the same index.
