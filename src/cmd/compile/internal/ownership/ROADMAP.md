@@ -272,7 +272,7 @@ unoptimized builds. Peak live result storage was 1,024 bytes in both. A separate
 TCP experiment initialized a shared decoding table on first use. Stock, ordinary,
 optimized ownership and debug ownership each handled 1,024 connections and
 12,092,160 bytes with matching decoded totals. The two ownership executables passed
-the runtime symbol check and had four descriptors at each of eight sampling points.
+the runtime symbol check and had four descriptors at each of seven sampling points.
 This run exercises raw sockets. It gives no HTTP throughput or steady-state memory bound.
 
 | HTTP and application checks | Baseline `b04af2cb` | `60844a04` | Required for closure |
