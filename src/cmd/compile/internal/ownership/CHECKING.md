@@ -1365,6 +1365,22 @@ The [compiler](sharedrecord.go) finds the records connected to worker captures, 
 
 [Parallel stores](sharedstore.go) follow Go's assignment order. The [address calculation](recordassign.go) used by both exclusive and shared records separates the nearest pointer dereference from inline fields and array indices. In `p, p.Next = q, r` the second destination belongs to the original pointee of `p`. In `v, v.Next = x, r` with a struct variable `v`, the second store modifies the new copy of `x`. The compiler stages all sources with the old bindings before applying stores from left to right. It checks the outstanding loans at every destination, even when two syntactically different destinations identify the same object.
 
+A [projection](linkpath.go) can express a path as a function or method. For example, a package can define the following methods and let the caller write `*node.NextNode().Counter()++` inside the critical section.
+
+```go
+type Node struct {
+    next  *Node
+    count *int
+}
+
+func (n *Node) NextNode() *Node { return n.next }
+func (n *Node) Counter() *int   { return n.count }
+```
+
+The caller checks the typed body and follows each field or constant array index from the original record. Following a pointer preserves its identity even on a cycle. For an instantiated function the compiler checks the dictionary and rebuilds the path using the caller’s concrete fields. The resulting read borrows exactly the same storage as a direct access. The same checks apply to private records.
+
+A projection has one pointer input and returns an existing pointer. It cannot run arbitrary code or hide a side effect. Calls must start from a local record or a captured local and stay at their original evaluation site. A competing call or receive could change when Go reads a link, so the compiler rejects those expressions. Bind the projection to a local first to make the evaluation order explicit.
+
 Every worker borrows the bindings from its captured name through each selected field or array element. This includes every link used by its descendants. Main can still change an unrelated field. Replacing a borrowed link through any alias requires a completed join. The [join audit](drain.go) checks the exact drain again after lifting. A delegated wait in another goroutine cannot restore access in main.
 
 ```go

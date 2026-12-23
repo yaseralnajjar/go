@@ -47,7 +47,7 @@ func CheckOwnershipTarget(goos, goarch string) error {
 
 // OwnershipVersion identifies the checked calling and reclamation contract.
 // A change to the meaning of an export summary also requires a new link header.
-const OwnershipVersion = 183
+const OwnershipVersion = 184
 
 // OwnershipLinkHeader identifies compiler code that requires checked startup
 // and the ownership linker's reachability checks. Export data keeps the

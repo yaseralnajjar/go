@@ -40,12 +40,16 @@ const (
 	methodAllLengths   = 1
 )
 
-// A field transfer has no callable effect bits. Its marker precedes
-// the actual arity, including the receiver. The consumer checks the
-// corresponding body before binding the inputs.
+// A field transfer or projection has no callable effect bits. Its
+// marker precedes the arity, including the receiver. The consumer
+// checks the corresponding body before binding the inputs.
 const recordAccessTemplate = ^uint64(0)
 const projectedErrorMethod = recordAccessTemplate - 1
 const workMethod = recordAccessTemplate - 2
+
+func recordTemplateMethod(fn *ir.Func) bool {
+	return recordAccessMethod(fn) || fn.Type().Recv() != nil && linkSignature(fn)
+}
 
 // WriteMethodSummaries binds every supported method to the checked
 // body. A zero arity is reserved for an omitted declaration. Every
@@ -59,8 +63,8 @@ func WriteMethodSummaries(w *bytes.Buffer, methods []*types.Field) {
 	var tmp [binary.MaxVarintLen64]byte
 	for _, m := range methods {
 		fn := m.Nname.(*ir.Name).Func
-		template := methodTemplateSignature(fn) || typecheck.Target.OwnershipTemplates[fn] && (resetMethod(fn) || recordAccessMethod(fn))
-		if !template && !supportedMethod(fn) && !appendSignature(fn, false) && !recordAccessMethod(fn) && !unwrapSignature(m) {
+		template := methodTemplateSignature(fn) || typecheck.Target.OwnershipTemplates[fn] && (resetMethod(fn) || recordTemplateMethod(fn))
+		if !template && !supportedMethod(fn) && !appendSignature(fn, false) && !recordTemplateMethod(fn) && !unwrapSignature(m) {
 			continue
 		}
 		fact, ok := typecheck.Target.OwnershipSummaries[fn]
@@ -111,7 +115,7 @@ func WriteMethodSummaries(w *bytes.Buffer, methods []*types.Field) {
 			w.Write(binary.AppendUvarint(tmp[:0], projectedErrorMethod))
 			w.WriteByte(byte(fact.ErrorMode))
 		}
-		if template && count != 0 && recordAccessMethod(fn) {
+		if template && count != 0 && recordTemplateMethod(fn) {
 			w.Write(binary.AppendUvarint(tmp[:0], recordAccessTemplate))
 			count = len(fn.Type().RecvParams())
 		}
@@ -182,7 +186,7 @@ func ReadMethodSummaries(r *strings.Reader, methods []*types.Field) error {
 	seen := false
 	for _, m := range methods {
 		fn := m.Nname.(*ir.Name).Func
-		if !supportedMethod(fn) && !methodTemplateSignature(fn) && !appendSignature(fn, false) && !recordAccessMethod(fn) && !unwrapSignature(m) {
+		if !supportedMethod(fn) && !methodTemplateSignature(fn) && !appendSignature(fn, false) && !recordTemplateMethod(fn) && !unwrapSignature(m) {
 			continue
 		}
 		size, ok := summaryUint(r)
@@ -209,7 +213,7 @@ func ReadMethodSummaries(r *strings.Reader, methods []*types.Field) error {
 		if ok && count == 0 {
 			continue
 		}
-		if ok && count == recordAccessTemplate && recordAccessMethod(fn) {
+		if ok && count == recordAccessTemplate && recordTemplateMethod(fn) {
 			if arity, ok := summaryUint(r); !ok || arity != uint64(len(params)) {
 				return errors.New("invalid field transfer arity")
 			}

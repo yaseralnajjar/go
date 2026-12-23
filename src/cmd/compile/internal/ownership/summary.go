@@ -488,7 +488,7 @@ func ReadSummary(r *strings.Reader, fn *ir.Func) error {
 		if err != nil {
 			return err
 		}
-		if !interfaceTemplate(fn) && !recordFactorySignature(fn) && !initializedRecordSignature(fn) && !closureFactorySignature(fn) && CallbackIndex(fn) < 0 {
+		if !interfaceTemplate(fn) && !linkSignature(fn) && !recordFactorySignature(fn) && !initializedRecordSignature(fn) && !closureFactorySignature(fn) && CallbackIndex(fn) < 0 {
 			return errors.New("invalid interface template signature")
 		}
 		markTemplate(typecheck.Target, fn)

@@ -101,6 +101,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 	lowerBorrowedFactories(pkg)
 	lowerRecordResets(pkg)
 	lowerRecordAccesses(pkg)
+	lowerLinkPaths(pkg)
 	exportCallbacks(pkg)
 	exportInterfaceTemplates(pkg)
 	// Lowering a buffer, append or byte conversion can change spare capacity.

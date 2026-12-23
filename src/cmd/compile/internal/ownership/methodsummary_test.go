@@ -867,3 +867,49 @@ func TestMethodWork(t *testing.T) {
 		}
 	}
 }
+
+// A projection can share its signature with a constructor. Only the
+// original body determines which field, if any, supplies the result.
+func TestLinkDirectory(t *testing.T) {
+	initReleaseTestTypes()
+	prev := typecheck.Target
+	defer func() { typecheck.Target = prev }()
+	pos := src.NoXPos
+	p := types.NewPkg("link.test", "link")
+	word := types.NewPtr(types.Types[types.TINT])
+	typ := types.NewNamed(ir.NewDeclNameAt(pos, ir.OTYPE, p.Lookup("Node")))
+	typ.SetUnderlying(types.NewStruct([]*types.Field{types.NewField(pos, p.Lookup("data"), word)}))
+	types.CalcSize(typ)
+	method := func(name string) *types.Field {
+		recv := types.NewField(pos, p.Lookup("n"), types.NewPtr(typ))
+		sig := types.NewSignature(recv, nil, []*types.Field{types.NewField(pos, nil, word)})
+		fn := ir.NewFunc(pos, pos, p.Lookup("Node."+name), sig)
+		m := types.NewField(pos, p.Lookup(name), sig)
+		m.Nname = fn.Nname
+		return m
+	}
+	methods := []*types.Field{method("Missing"), method("Load")}
+	project := methods[1].Nname.(*ir.Name).Func
+	typecheck.Target = ir.NewPackage(true)
+	markTemplate(typecheck.Target, project)
+	var buf bytes.Buffer
+	WriteMethodSummaries(&buf, methods)
+	marker := string(binary.AppendUvarint(nil, recordAccessTemplate))
+	header, ok := strings.CutSuffix(buf.String(), marker+"\x01")
+	if !ok {
+		t.Fatal("missing link template marker")
+	}
+	for _, suffix := range []string{"", marker, marker + "\x00", marker + "\x02", marker + "\x01\x00", "\x01\x00"} {
+		typecheck.Target = ir.NewPackage(true)
+		if err := ReadMethodSummaries(strings.NewReader(header+suffix), methods); err == nil || len(typecheck.Target.OwnershipTemplates) != 0 || len(typecheck.Target.OwnershipSummaries) != 0 {
+			t.Fatalf("accepted invalid projection %x: %v", suffix, err)
+		}
+	}
+	typecheck.Target = ir.NewPackage(true)
+	if err := ReadMethodSummaries(strings.NewReader(buf.String()), methods); err != nil {
+		t.Fatal(err)
+	}
+	if !typecheck.Target.OwnershipTemplates[project] || len(typecheck.Target.OwnershipTemplates) != 1 || len(typecheck.Target.OwnershipSummaries) != 0 {
+		t.Fatal("only Load should request a body, neither method is callable")
+	}
+}

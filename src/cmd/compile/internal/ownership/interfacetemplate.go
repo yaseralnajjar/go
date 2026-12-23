@@ -99,7 +99,7 @@ func methodTemplateSignature(fn *ir.Func) bool {
 // StandaloneTemplate reports whether a caller can validate a
 // body without information from the final executable.
 func StandaloneTemplate(fn *ir.Func) bool {
-	return fn != nil && (recordFactorySignature(fn) || builderMethod(fn) || scalarStringMethod(fn) || resetMethod(fn) || recordAccessMethod(fn))
+	return fn != nil && (recordFactorySignature(fn) || builderMethod(fn) || scalarStringMethod(fn) || resetMethod(fn) || recordAccessMethod(fn) || linkSignature(fn))
 }
 
 // MethodTemplateBody identifies local methods whose calls need a
@@ -208,11 +208,19 @@ func verifyTemplates(pkg *ir.Package) {
 	visit = func(n ir.Node) bool {
 		if sel, ok := n.(*ir.SelectorExpr); ok && (sel.Op() == ir.OMETHEXPR || sel.Op() == ir.ODOTMETH || sel.Op() == ir.OMETHVALUE) {
 			if name := ir.MethodExprName(sel); name != nil && pkg.OwnershipTemplates[name.Func] {
+				if linkSignature(name.Func) {
+					reject(n, "record projection requires a direct method call without competing effects")
+					return true
+				}
 				reject(n, "method template requires a checked interface call")
 				return true
 			}
 		}
 		if x, ok := n.(*ir.Name); ok && x.Class == ir.PFUNC && pkg.OwnershipTemplates[x.Func] {
+			if linkSignature(x.Func) {
+				reject(x, "record projection requires a direct call without competing effects")
+				return true
+			}
 			reject(x, "interface template requires a direct call with known receivers")
 			return true
 		}
