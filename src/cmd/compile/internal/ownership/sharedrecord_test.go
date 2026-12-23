@@ -115,6 +115,21 @@ func TestSharedRecordPaths(t *testing.T) {
  wg.Go(func(){mu.Lock();*b.Value++;mu.Unlock()})
  wg.Wait()
  println(*b.Value,*a.Value)`, "12 7\n"},
+		{"repeated loans", `
+ a:=&leaf.Link{Value:new(1)}
+ a.Next=a
+ for r:=range 16{
+  for i:=range 4{
+   wg.Go(func(){mu.Lock();*a.Next.Value+=i;mu.Unlock()})
+   wg.Go(func(){mu.Lock();*a.Value+=r;mu.Unlock()})
+  }
+  wg.Wait()
+ }
+ old:=a.Value
+ a.Value=new(10)
+ wg.Go(func(){mu.Lock();*a.Next.Value++;mu.Unlock()})
+ wg.Wait()
+ println(*old,*a.Value)`, "577 11\n"},
 		{"diamond", `
  s:=&leaf.State{Counters:new(leaf.Counts),Bytes:new(2)}
  g:=&leaf.Pair{A:s,B:s}

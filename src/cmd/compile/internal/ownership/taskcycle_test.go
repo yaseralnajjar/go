@@ -11,6 +11,36 @@ import (
 
 func TestWaitGroupCycle(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
+		{"interleaved", `
+ for r:=range 64{
+  for i:=range 3{
+   wg.Go(func(){count.Add(int64(i+1))})
+   wg.Go(func(){count.Add(int64(r))})
+  }
+  wg.Wait()
+  if count.Load()!=int64((r+1)*6+3*r*(r+1)/2){return}
+ }
+ println("pass")`},
+		{"interleaved variable", `
+ for _,n:=range [6]int{0,7,-1,1,3,8}{
+  if n>8{return}
+  for i:=range n{
+   wg.Go(func(){count.Add(int64(i))})
+   wg.Go(func(){count.Add(int64(i+1))})
+  }
+  wg.Wait()
+ }
+ if count.Load()==123{println("pass")}`},
+		{"interleaved trees", `
+ for _,n:=range [4]int{2,0,1,4}{
+  if n>4{return}
+  for range n {
+   wg.Go(func(){wg.Go(add);wg.Go(add)})
+   wg.Go(add)
+  }
+  wg.Wait()
+ }
+ if count.Load()==7*3*42{println("pass")}`},
 		{"skip generation", `for _,n:=range [6]int{99,2,-1,3,0,65}{
 			if n>3{continue}
 			for range n{wg.Go(add)}
@@ -138,6 +168,9 @@ func TestWaitGroupCycle(t *testing.T) {
 
 func TestWaitGroupCycleReject(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
+		{"interleaved groups", `var g sync.WaitGroup;for range 3{for range 4{wg.Go(add);g.Go(add)};wg.Wait()};g.Wait()`},
+		{"interleaved skip", `for r:=range 3{for range 4{wg.Go(add);wg.Go(add)};if r==1{continue};wg.Wait()}`},
+		{"interleaved capture", `for range 3{for i:=range 4{wg.Go(func(){i++});wg.Go(func(){count.Add(int64(i))})};wg.Wait()}`},
 		{"mutated range length", `for _,n:=range [3]int{1,2,3}{if n>3{return};n++;for range n{wg.Go(add)};wg.Wait()}`},
 		{"captured range length", `for _,n:=range [3]int{1,2,3}{if n>3{return};for range n{wg.Go(func(){n++})};wg.Wait()}`},
 		{"aliased range length", `for _,n:=range [3]int{1,2,3}{p:=&n;if n>3{return};*p=8;for range n{wg.Go(add)};wg.Wait()}`},

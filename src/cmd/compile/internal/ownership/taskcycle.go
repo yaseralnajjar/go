@@ -189,54 +189,66 @@ func (p taskCycle) valid(r *ir.RangeStmt, checks *taskChecks, bounds *checker) b
 	if slices.ContainsFunc(p.before, invalid) || slices.ContainsFunc(p.after, invalid) {
 		return false
 	}
-	stmt := p.launch
-	loop, ranged := stmt.(*ir.RangeStmt)
+	sites := ir.Nodes{p.launch}
+	loop, ranged := p.launch.(*ir.RangeStmt)
 	var trips *ir.Name
 	roots := int64(1)
 	if ranged {
-		if len(loop.Body) != 1 || loop.Label != nil || loop.X == nil {
+		if len(loop.Body) == 0 || loop.Label != nil || loop.X == nil {
 			return false
 		}
-		n := workerIterations(loop)
-		if n < 0 {
-			trips, n = bounds.taskLimit(workerTrips(loop))
+		roots = workerIterations(loop)
+		if roots < 0 {
+			trips, roots = bounds.taskLimit(workerTrips(loop))
 			if trips == nil {
 				return false
 			}
 		}
-		roots = n
-		stmt = loop.Body[0]
+		sites = loop.Body
 	}
-	spawn, ok := stmt.(*ir.GoDeferStmt)
-	if !ok || spawn.Op() != ir.OGO || len(spawn.Init()) != 0 || checks.launches[spawn] != p.done {
+	if roots < 1 || roots > maxTasks {
 		return false
 	}
-	// Only roots use the reusable capture array. Every descendant
-	// contributes a completion to the same private drain. The tree
-	// audit checks that multiplicity against the lifted worker bodies.
-	size := checks.trees[spawn]
-	b := checks.batches[loop]
-	if size != 0 {
-		if size < 1 || size == 1 && !checks.joinsDescendants(spawn) || b != nil || roots < 1 || roots > maxTasks/size || roots*size != p.count {
+
+	// Each site runs exactly once per iteration. Count every fixed
+	// descendant signal, but only the root of a runtime-joined tree.
+	// Reuse the capture arrays only after the entire sum has drained.
+	seen := make(map[*ir.GoDeferStmt]bool)
+	var signals int64
+	tree := false
+	for _, n := range sites {
+		site, ok := n.(*ir.GoDeferStmt)
+		if !ok || site.Op() != ir.OGO || len(site.Init()) != 0 || checks.launches[site] != p.done || seen[site] {
 			return false
 		}
-	} else if roots != p.count {
+		seen[site] = true
+		size := checks.trees[site]
+		if size == 0 {
+			size = 1
+		} else {
+			if size < 1 || size == 1 && !checks.joinsDescendants(site) {
+				return false
+			}
+			tree = true
+		}
+		if size > maxTasks/roots-signals {
+			return false
+		}
+		signals += size
+	}
+	if roots*signals != p.count {
 		return false
 	}
-	if b != nil {
-		if !ranged || b.done != p.done || b.tail != p.wait || !b.validDrains(loop, p.count, trips != nil, checks) {
-			return false
-		}
-	} else {
-		if size == 0 && p.count > ownershipabi.InlineWorkers || !p.validDrain(checks) {
-			return false
-		}
-		if trips != nil {
-			return validCompletionTrips(p.wait.X, trips, size)
-		}
-		return bound(p.wait.X, -1) == p.count
+	if b := checks.batches[loop]; b != nil {
+		return ranged && len(sites) == 1 && !tree && b.done == p.done && b.tail == p.wait && b.validDrains(loop, p.count, trips != nil, checks)
 	}
-	return true
+	if !tree && p.count > ownershipabi.InlineWorkers || !p.validDrain(checks) {
+		return false
+	}
+	if trips != nil {
+		return validCompletionTrips(p.wait.X, trips, signals)
+	}
+	return bound(p.wait.X, -1) == p.count
 }
 
 // The completion buffer holds exactly one message per worker. Each

@@ -157,6 +157,7 @@ func (c *checker) initHandoff(tasks *taskChecks) {
 			}
 			n = cycle.launch
 		}
+		remaining := cycle.count
 		first, firstID := len(w.sites), total+1
 		for s, loop := range tasks.launchesIn(n) {
 			site := workerSite{stmt: s, count: 1, field: len(fields)}
@@ -286,23 +287,29 @@ func (c *checker) initHandoff(tasks *taskChecks) {
 			if cyclic {
 				// A full drain accounts for every activation. Only roots
 				// consume capture slots. A split batch drains at each reuse.
-				expected := cycle.count
 				if site.batch != nil {
-					expected = ownershipabi.InlineWorkers
+					remaining = ownershipabi.InlineWorkers
 				}
 				signals := 1 + w.children[target].count
 				if tasks.joinsDescendants(s) {
 					signals = 1
 				}
-				if done != cycle.done || site.count*signals != expected || len(site.slots) != 1 {
+				if done != cycle.done || site.count*signals > remaining || len(site.slots) != 1 {
 					reject(s, "repeated WaitGroup requires a private completion channel")
 					return
 				}
-				occupied = 0
+				remaining -= site.count * signals
 			} else {
 				unjoined[done] = true
 			}
 			w.sites = append(w.sites, site)
+		}
+		if cyclic {
+			if remaining != 0 {
+				reject(outer, "cannot account for all repeated WaitGroup completions")
+				return
+			}
+			occupied = 0
 		}
 		// Main must publish strictly increasing IDs. Number launches by
 		// iteration, then by source position. Captures stay per site so

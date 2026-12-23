@@ -397,10 +397,6 @@ func (c *taskChecks) lowerTasks(pkg *ir.Package, fn *ir.Func) {
 				return
 			}
 			slots, paired = groups.repeated(loop, count)
-			if len(slots) > 1 && phase != nil {
-				reject(loop, "multiple WaitGroup launches require a join outside the repeated phase")
-				return
-			}
 		}
 		for j := range slots {
 			slot := &slots[j]
@@ -520,7 +516,7 @@ func (c *taskChecks) lowerTasks(pkg *ir.Package, fn *ir.Func) {
 					}
 				}
 			})
-			if phase != nil {
+			if phase != nil && j+1 == len(slots) {
 				c.finishCycle(outer, phase, span)
 			}
 		}

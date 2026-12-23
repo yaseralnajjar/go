@@ -6,7 +6,7 @@ Measurements refer to the revision identified by each linked result file. Older 
 
 ## Concurrent TCP echo
 
-The [server](testdata/tcpbench/main.go) starts four accepting workers on one IPv4 loopback listener. Each accepts 256 connections, validates the peer port against a second kernel query and echoes the stream through a 4,097-byte buffer. The [driver](testdata/tcpbench/measure.py) uses eight client threads and verifies all 12,092,160 bytes per process, including empty requests and writes crossing the buffer boundary. It compares ordinary executable hashes with stock Go and checks the ownership entry point and selected GC symbols. Run it on Linux/amd64 with absolute paths to built trees in `GOROOT` and `STOCK`.
+The [default server](testdata/tcpbench/workers.go) starts four accepting workers on one IPv4 loopback listener. Each accepts 256 connections, validates the peer port against a second kernel query and echoes the stream through a 4,097-byte buffer. The [driver](testdata/tcpbench/measure.py) uses eight client threads and verifies all 12,092,160 bytes per process, including empty requests and writes crossing the buffer boundary. It compares ordinary executable hashes with stock Go and checks the ownership entry point and selected GC symbols. Run it on Linux/amd64 with absolute paths to built trees in `GOROOT` and `STOCK`.
 
 ```sh
 python3 testdata/tcpbench/measure.py > tcp.jsonl
@@ -68,6 +68,16 @@ The median paired CPU change was −70.8% against the previous scheduler and −
 A separate run verified all 1,024 connections at each combination of GOAMD64 v1 through v4 and GOMAXPROCS 1, 2, 4 and 8 on the same server host. These runs tested correctness. They do not establish speed on different CPUs.
 
 Separate traces recorded 22,248 futex calls before recall and 20,149 after. Both runs created four threads. Tracing changes the timing of the handoff. The [continuation test](workerfile_linux_amd64_test.go) checks thread reuse directly. Each blocked worker still needs an M. The timeout bounds the wait for a result and does not cancel an individual socket operation.
+
+### Repeated worker groups
+
+Use `--groups` to run the same 1,024 requests in 32 successive groups of four workers. Each worker serves eight connections. Two launch sites share the listener. Each updates its own counters under a common lock. The [server](testdata/tcpbench/groups.go) checks the exact completion totals after each wait, before reusing worker positions and captures.
+
+```sh
+python3 testdata/tcpbench/measure.py --groups --frames --rebuild --seed 596 --rounds 21
+```
+
+Omit `--frames` for raw echo or use `--decode` for the recursive decoder. Compare the same mode across toolchains. The default server includes timed result receives. The grouped server uses a private completion channel and the client enforces timeouts. A comparison between these servers would change both the number of launches and the completion protocol.
 
 ### Concurrent returns from blocking calls
 

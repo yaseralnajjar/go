@@ -116,9 +116,15 @@ func (tasks *taskChecks) channelJoins(main *ir.Func) channelJoins {
 				continue
 			}
 			limits := bounds.cycleBounds(cycle.before)
-			if !cycle.valid(loop, tasks, limits) || !p.add(tasks, cycle.done, site, roots, limits) {
+			if !cycle.valid(loop, tasks, limits) {
 				p.invalid = true
 				continue
+			}
+			for launch, inner := range tasks.launchesIn(cycle.launch) {
+				if !p.add(tasks, cycle.done, launch, inner, limits) {
+					p.invalid = true
+					break
+				}
 			}
 			p.wait, p.receiver, p.end = cycle.wait, cycle.done, joinPoint{at: i}
 			continue

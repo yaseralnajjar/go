@@ -228,3 +228,68 @@ func FuzzTreeDrain(f *testing.F) {
 		}
 	})
 }
+
+// Compare a complete drain with a direct enumeration of roots and
+// descendants. Removing or duplicating a site must invalidate the plan
+// even when the number of completion signals happens to match.
+func FuzzInterleavedCycle(f *testing.F) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	pkg := types.NewPkg("task.cycle.interleaved", "interleaved")
+	sym := pkg.Lookup("done")
+	typ := types.NewChan(types.Types[types.TINT], types.Cboth)
+	for i := range 8 {
+		f.Add(uint8(4), []byte{0, 2, 0}, uint8(i))
+	}
+	f.Fuzz(func(t *testing.T, width uint8, edges []byte, change uint8) {
+		if len(edges) < 2 || len(edges) > 12 {
+			return
+		}
+		roots := int64(width%4 + 1)
+		var total int64
+		for range roots {
+			for _, children := range edges {
+				total++
+				for range children % 8 {
+					total++
+				}
+			}
+		}
+		c, outer, checks := testCycle(sym, typ, total, roots, total, total)
+		launch := c.launch.(*ir.RangeStmt)
+		launch.Body = nil
+		checks.trees = make(map[*ir.GoDeferStmt]int64)
+		for _, children := range edges {
+			spawn := ir.NewGoDeferStmt(pos, ir.OGO, nil)
+			launch.Body = append(launch.Body, spawn)
+			checks.launches[spawn] = c.done
+			if n := children % 8; n != 0 {
+				checks.trees[spawn] = 1 + int64(n)
+			}
+		}
+		if !c.valid(outer, &checks, &checker{}) {
+			t.Fatal("rejected full drain")
+		}
+		last := len(launch.Body) - 1
+		site := launch.Body[last].(*ir.GoDeferStmt)
+		switch change % 7 {
+		case 0:
+			launch.Body = launch.Body[:last]
+		case 1:
+			launch.Body[last] = launch.Body[0]
+		case 2:
+			checks.launches[site] = nil
+		case 3:
+			site.SetInit(ir.Nodes{c.wait})
+		case 4:
+			c.wait.X = ir.NewInt(pos, total-1)
+		case 5:
+			c.count--
+		case 6:
+			checks.trees[site] = max(1, checks.trees[site]) + 1
+		}
+		if c.valid(outer, &checks, &checker{}) {
+			t.Fatalf("accepted change %d", change%7)
+		}
+	})
+}

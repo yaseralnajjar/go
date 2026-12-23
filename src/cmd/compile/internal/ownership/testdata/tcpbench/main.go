@@ -7,7 +7,6 @@ package main
 
 import (
 	"syscall"
-	"time"
 
 	"example.org/tcpbench/endpoint"
 )
@@ -72,59 +71,46 @@ func echo(fd, port int) int {
 	return total
 }
 
-func worker(listener int, done chan int) {
+func serve(listener int) int {
 	total := 0
-	for range 256 {
+	for range connectionsPerWorker {
 		fd, port := accept(listener)
 		if fd < 0 {
-			done <- -1
-			return
+			return -1
 		}
 		n := echo(fd, port)
 		if err := syscall.Close(fd); err != nil {
-			done <- -6
-			return
+			return -6
 		}
 		if n < 0 {
-			done <- n
-			return
+			return n
 		}
 		total += n
 	}
-	done <- total
+	return total
 }
 
-func main() {
+func listen() int {
 	fd, e := syscall.Socket(syscall.AF_INET, syscall.SOCK_STREAM, 0)
 	if e != nil {
-		return
+		return -1
 	}
-	defer syscall.Close(fd)
+
 	var addr syscall.SockaddrInet4
 	addr.Addr = [4]byte{127, 0, 0, 1}
 	if e := syscall.Bind(fd, &addr); e != nil {
-		return
+		syscall.Close(fd)
+		return -1
 	}
 	if e := syscall.Listen(fd, 32); e != nil {
-		return
+		syscall.Close(fd)
+		return -1
 	}
 	port := endpoint.Port(fd)
 	if port < 1 {
-		return
+		syscall.Close(fd)
+		return -1
 	}
 	println(port)
-	done := make(chan int, 4)
-	for range 4 {
-		go worker(fd, done)
-	}
-	total := 0
-	for range 4 {
-		select {
-		case x := <-done:
-			total += x
-		case <-time.After(10 * time.Second):
-			return
-		}
-	}
-	println(total)
+	return fd
 }
