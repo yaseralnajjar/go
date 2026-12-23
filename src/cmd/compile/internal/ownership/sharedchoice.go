@@ -270,8 +270,21 @@ func (g *recordGraph) join(stmt ir.Node, needed ir.NameSet, body *ir.Nodes, decl
 	} else if !b.redirect(&view, stmt, decls) {
 		return false
 	}
+	// Copied prefixes precede their children. Map each private table
+	// back to the same loan path. Only the final link is overwritten.
+	prefixes := make(map[*localRecord]*recordLoan)
 	for _, p := range b.order {
-		if !g.release(p, b.first[p]) {
+		loan := g.loans[p]
+		if parent := prefixes[p.parent]; parent != nil {
+			loan = parent.children[p.key]
+		}
+		if child := view.inline[p]; child != nil {
+			if loan != nil {
+				prefixes[child] = loan
+			}
+			continue
+		}
+		if !g.release(loan, b.first[p]) {
 			return true
 		}
 	}

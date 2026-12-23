@@ -128,14 +128,14 @@ func (g *recordGraph) install(s graphStore, at ir.Node) bool {
 	a := s.addr
 	if len(a.path) == 0 {
 		if a.root != nil {
-			if !g.release(recordPlace{root: a.root}, at) {
+			if !g.release(g.loans[recordPlace{root: a.root}], at) {
 				return false
 			}
 			g.roots[a.root] = s.record
 			return true
 		}
-		for p := range g.loans {
-			if p.parent == a.object && !g.release(p, at) {
+		for p, loan := range g.loans {
+			if p.parent == a.object && !g.release(loan, at) {
 				return false
 			}
 		}
@@ -146,10 +146,15 @@ func (g *recordGraph) install(s graphStore, at ir.Node) bool {
 	if a.root != nil {
 		parent = g.roots[a.root]
 	}
-	if !g.release(recordPlace{parent: parent, key: a.path[len(a.path)-1]}, at) {
+	last := len(a.path) - 1
+	loan := g.loans[recordPlace{parent: parent, key: a.path[last]}]
+	for i := last - 1; i >= 0 && loan != nil; i-- {
+		loan = loan.children[a.path[i]]
+	}
+	if !g.release(loan, at) {
 		return false
 	}
-	for i := len(a.path) - 1; i > 0; i-- {
+	for i := last; i > 0; i-- {
 		key := a.path[i]
 		child := parent.children[key]
 		if child == nil {

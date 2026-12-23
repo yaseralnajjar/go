@@ -26,6 +26,24 @@ func New[T ~int](parent *int, v T)*Box[T]{
 
 func TestSharedRecordPaths(t *testing.T) {
 	for _, tc := range []struct{ name, body, want string }{
+		{"nested disjoint loans", `
+ a,b:=&leaf.Link{Value:new(2)},&leaf.Link{Value:new(5)}
+ a.Next,b.Next=b,a
+ x:=&leaf.Routes[leaf.Link]{Paths:[2]leaf.Link{{Next:a,Value:new(1)},{Next:b,Value:new(3)}}}
+ alias:=x
+ wg.Go(func(){mu.Lock();*x.Paths[0].Next.Value++;mu.Unlock()})
+ alias.Paths[0].Value=new(11)
+ if *b.Value>1{alias.Paths[1].Next=a}
+ wg.Wait()
+ println(*x.Paths[0].Value,*x.Paths[1].Next.Value)`, "11 3\n"},
+		{"copied receiver loans", `
+ a,b:=&leaf.State{Bytes:new(3)},&leaf.State{Bytes:new(5)}
+ x:=leaf.Routes[leaf.Pair]{Paths:[2]leaf.Pair{{A:a,B:b}}}
+ y:=x
+ wg.Go(func(){mu.Lock();*x.Paths[0].A.Bytes++;mu.Unlock()})
+ if *b.Bytes>1{y.Paths[0].A=b;x.Paths[0].B=a}
+ wg.Wait()
+ println(*x.Paths[0].B.Bytes,*y.Paths[0].A.Bytes)`, "4 5\n"},
 		{"nested value snapshots", `
  a,b:=&leaf.State{Bytes:new(1)},&leaf.State{Bytes:new(10)}
  x:=&leaf.Routes[leaf.Pair]{Paths:[2]leaf.Pair{{A:a,B:b}}}
@@ -609,6 +627,38 @@ func main() {
 	checkProfiles(t, dir, strings.Join(want, " ")+"\n")
 }
 
+// Joining one group must release only its branch of the inline path.
+// The two tests differ solely in the destination of the store.
+func TestSharedRecordPartialJoin(t *testing.T) {
+	for i := range 2 {
+		t.Run(fmt.Sprintf("write slot %d", i), func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "leaf/leaf.go", sharedGraphSource)
+			write(t, dir, "main.go", fmt.Sprintf(`package main
+import("sync";"example.org/check/leaf")
+func main(){
+ var mu sync.Mutex
+ var left,right sync.WaitGroup
+ a,b:=&leaf.Link{Value:new(7)},&leaf.Link{Value:new(9)}
+ a.Next,b.Next=b,a
+ x:=&leaf.Routes[leaf.Link]{Paths:[2]leaf.Link{{Next:a},{Next:b}}}
+ alias:=x
+ left.Go(func(){mu.Lock();*x.Paths[0].Next.Value++;mu.Unlock()})
+ right.Go(func(){mu.Lock();*x.Paths[1].Next.Value+=2;mu.Unlock()})
+ left.Wait()
+ if *a.Value>0{alias.Paths[%d].Next=b}
+ right.Wait()
+ println(*alias.Paths[0].Next.Value,*a.Value)
+}`, i))
+			if i == 0 {
+				checkProfiles(t, dir, "11 8\n")
+			} else {
+				rejectProfilesWith(t, dir, "cannot replace a shared record path before its workers join")
+			}
+		})
+	}
+}
+
 func TestSharedRecordReject(t *testing.T) {
 	const start = `package main
 import("sync";"example.org/check/leaf")
@@ -620,6 +670,7 @@ func main(){
  p:=&leaf.Pair{A:s,B:s}
 `
 	const writeA = "wg.Go(func(){mu.Lock();*p.A.Bytes++;mu.Unlock()});"
+	const nested = "x:=&leaf.Routes[leaf.Pair]{Paths:[2]leaf.Pair{{A:p.A,B:s},{A:s,B:s}}};alias:=x;wg.Go(func(){mu.Lock();*x.Paths[0].A.Bytes++;mu.Unlock()});alias.Paths[1].B=s;"
 	for _, tc := range []struct{ name, body string }{
 		{"read before join", writeA + "println(p.B.Counters.Total);wg.Wait()"},
 		{"write before join", writeA + "c.Total=4;wg.Wait()"},
@@ -660,6 +711,12 @@ func main(){
 		{"overwrite via alias", "q:=p.B;" + writeA + "*q=leaf.State{};wg.Wait()"},
 		{"jump between versions", "goto L; s.Bytes=new(4); L:" + writeA + "wg.Wait()"},
 		{"worker assignment", writeA + "wg.Go(func(){mu.Lock();p.B=s;mu.Unlock()});wg.Wait()"},
+		{"prefix after sibling", nested + "alias.Paths[0]=leaf.Pair{A:s};wg.Wait()"},
+		{"root after sibling", nested + "*alias=leaf.Routes[leaf.Pair]{};wg.Wait()"},
+		{"link after sibling", nested + "alias.Paths[0].A=s;wg.Wait()"},
+		{"selected link after sibling", nested + "if c.Written==0{alias.Paths[0].B=s};if c.Written==1{alias.Paths[0].A=s};wg.Wait()"},
+		{"pointee after sibling", nested + "s.Bytes=new(9);wg.Wait()"},
+		{"missing nested join", nested + "println(*p.B.Bytes)"},
 		{"nested alias before join", "x:=&[1]leaf.Pair{{A:s,B:s}};q:=x;wg.Go(func(){mu.Lock();*x[0].A.Bytes++;mu.Unlock()});if c.Written==0 {q[0].A=p.B};wg.Wait()"},
 		{"nested selected loan", "d:=&leaf.State{Bytes:new(3)};x:=[1]leaf.Pair{{A:p.A}};if c.Written==1{x[0].A=d};wg.Go(func(){mu.Lock();*x[0].A.Bytes++;mu.Unlock()});d.Bytes=new(5);wg.Wait()"},
 		{"inline prefix", "a:=[1]leaf.State{{Bytes:p.A.Bytes}};wg.Go(func(){mu.Lock();*a[0].Bytes++;mu.Unlock()});a[0].Bytes=new(4);wg.Wait()"},

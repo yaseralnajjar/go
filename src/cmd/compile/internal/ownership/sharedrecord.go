@@ -24,7 +24,7 @@ type recordGraph struct {
 	conditional bool
 	budget      int // remaining IR nodes for projecting conditional paths
 	roots       localRecords
-	loans       map[recordPlace]map[*ir.GoDeferStmt]bool
+	loans       map[recordPlace]*recordLoan
 	waits       map[*ir.Name]ir.Node
 }
 
@@ -129,7 +129,7 @@ func (tasks *taskChecks) splitSharedRecords(pkg *ir.Package, main *ir.Func, work
 		tasks:  tasks,
 		jumps:  ir.Any(main, func(n ir.Node) bool { return n.Op() == ir.OGOTO }),
 		roots:  roots,
-		loans:  make(map[recordPlace]map[*ir.GoDeferStmt]bool),
+		loans:  make(map[recordPlace]*recordLoan),
 		waits:  make(map[*ir.Name]ir.Node),
 	}
 	uses := make(map[*ir.GoDeferStmt][]*ir.Func)
@@ -188,30 +188,68 @@ func (tasks *taskChecks) splitSharedRecords(pkg *ir.Package, main *ir.Func, work
 	return true
 }
 
-// Loan the path, including each link used to reach the leaf. Use the
-// identity of the receiver, so a write through a different pointer name
-// still conflicts. Different fields of the same receiver remain disjoint.
-func (g *recordGraph) borrow(view recordProjection, n ir.Node, site *ir.GoDeferStmt) {
-	for n != nil {
-		if star, ok := n.(*ir.StarExpr); ok && star.Op() == ir.ODEREF {
-			n = star.X
-			continue
+// A pointer dereference starts a new path at the pointee. Inline
+// fields and array elements keep the enclosing location, even when
+// updating a sibling makes the compiler copy their field table.
+// Every prefix records all sites that traverse it, so replacing an
+// aggregate requires the joins for every borrowed descendant.
+type recordLoan struct {
+	sites    map[*ir.GoDeferStmt]bool
+	children map[recordKey]*recordLoan
+}
+
+// Only inline projections extend the enclosing loan. A named value
+// or a dereference provides the anchor for the first field.
+func inlineReceiver(base ir.Node) bool {
+	return !base.Type().IsPtr() && base.Op() != ir.ONAME && base.Op() != ir.ODEREF
+}
+
+func (g *recordGraph) borrow(view recordProjection, n ir.Node, site *ir.GoDeferStmt) *recordLoan {
+	if star, ok := n.(*ir.StarExpr); ok && star.Op() == ir.ODEREF {
+		return g.borrow(view, star.X, site)
+	}
+	var parent *recordLoan
+	base, key := recordStep(n)
+	if base != nil {
+		prefix := g.borrow(view, base, site)
+		if inlineReceiver(base) {
+			parent = prefix
 		}
+	}
+	var loan *recordLoan
+	if parent != nil {
+		loan = parent.children[key]
+		if loan == nil {
+			if parent.children == nil {
+				parent.children = make(map[recordKey]*recordLoan)
+			}
+			loan = new(recordLoan)
+			parent.children[key] = loan
+		}
+	} else {
 		p := view.place(n)
 		if p.root != nil {
 			p.root = p.root.Canonical()
 		}
-		if g.loans[p] == nil {
-			g.loans[p] = make(map[*ir.GoDeferStmt]bool)
+		loan = g.loans[p]
+		if loan == nil {
+			loan = new(recordLoan)
+			g.loans[p] = loan
 		}
-		g.loans[p][site] = true
-		n, _ = recordStep(n)
 	}
+	if loan.sites == nil {
+		loan.sites = make(map[*ir.GoDeferStmt]bool)
+	}
+	loan.sites[site] = true
+	return loan
 }
 
-func (g *recordGraph) release(p recordPlace, at ir.Node) bool {
+func (g *recordGraph) release(loan *recordLoan, at ir.Node) bool {
+	if loan == nil {
+		return true
+	}
 	tasks := g.tasks
-	for site := range g.loans[p] {
+	for site := range loan.sites {
 		done := tasks.launches[site]
 		wait := g.waits[done]
 		if done == nil || wait == nil {
@@ -223,7 +261,7 @@ func (g *recordGraph) release(p recordPlace, at ir.Node) bool {
 		}
 		tasks.recordWaits[site] = wait
 	}
-	delete(g.loans, p)
+	*loan = recordLoan{}
 	return true
 }
 

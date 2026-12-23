@@ -126,7 +126,7 @@ func FuzzSharedRecordLoans(f *testing.F) {
 		}
 		x := ir.NewNameAt(pos, pkg.Lookup("x"), ptr)
 		i := int(root & 7)
-		g := recordGraph{roots: localRecords{x: nodes[i]}, loans: make(map[recordPlace]map[*ir.GoDeferStmt]bool)}
+		g := recordGraph{roots: localRecords{x: nodes[i]}, loans: make(map[recordPlace]*recordLoan)}
 		var expr ir.Node = x
 		for step := 0; step <= int(depth%33); step++ {
 			edge := 2
@@ -163,13 +163,14 @@ func FuzzSharedRecordLoans(f *testing.F) {
 			}
 			want[i][2] = true
 			g.borrow(view, expr, site)
-			if !g.loans[recordPlace{root: x}][site] {
+			if l := g.loans[recordPlace{root: x}]; l == nil || !l.sites[site] {
 				t.Fatal("root left unprotected")
 			}
 			for i, r := range nodes {
 				for j, field := range fields {
 					p := recordPlace{parent: r, key: recordKey{field: field}}
-					if got := g.loans[p][site]; got != want[i][j] {
+					l := g.loans[p]
+					if got := l != nil && l.sites[site]; got != want[i][j] {
 						t.Fatalf("choices %03b node %d edge %d: loan=%t, want %t", mask, i, j, got, want[i][j])
 					}
 				}
@@ -184,7 +185,7 @@ func FuzzSharedRecordLoans(f *testing.F) {
 				}
 			}
 		}
-		g.loans = make(map[recordPlace]map[*ir.GoDeferStmt]bool)
+		g.loans = make(map[recordPlace]*recordLoan)
 		want = [8][3]bool{}
 		for mask := range 1 << len(tests) {
 			check(mask)

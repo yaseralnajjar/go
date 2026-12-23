@@ -25,7 +25,7 @@ func (b *recordBranch) target(v recordProjection, x ir.Node, store bool) *record
 	}
 	test := v.choiceOperand(base)
 	if test == nil {
-		if store && !base.Type().IsPtr() && base.Op() != ir.ONAME {
+		if store && inlineReceiver(base) {
 			return b.inlineTarget(v, x)
 		}
 		p := v.place(x)
