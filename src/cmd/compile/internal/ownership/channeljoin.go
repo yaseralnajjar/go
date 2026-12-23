@@ -76,14 +76,14 @@ func channelReferences(fn *ir.Func) map[*ir.Name]int {
 // definition, once per launch site, and once in the final receive or
 // the argument of the unique waiter.
 // Split batches use several drains and cannot establish a close right here.
-func (tasks *taskChecks) channelJoins(main *ir.Func) channelJoins {
+func (tasks *taskChecks) proveChannelJoins(main *ir.Func) (channelJoins, *phaseFailure) {
 	if len(tasks.waits) == 0 {
-		return nil
+		return nil, nil
 	}
 	phases := make(map[*ir.Name]*joinPhase)
 	for _, done := range tasks.waits {
 		if done == nil {
-			return nil
+			return nil, nil
 		}
 		phases[done] = new(joinPhase)
 	}
@@ -111,9 +111,9 @@ func (tasks *taskChecks) channelJoins(main *ir.Func) channelJoins {
 		if schedule, ok := tasks.cycles[loop]; ok {
 			// Only a complete schedule can retire a worker before the
 			// backedge. Preserve the individual phase for parent loans.
-			proofs := schedule.check(loop, tasks, &bounds)
-			if proofs == nil {
-				return nil
+			proofs, failure := schedule.prove(loop, tasks, &bounds)
+			if failure != nil {
+				return nil, failure
 			}
 			for _, proof := range proofs {
 				cycle := proof.taskCycle
@@ -124,7 +124,7 @@ func (tasks *taskChecks) channelJoins(main *ir.Func) channelJoins {
 				}
 				p := phases[cycle.done]
 				if p == nil || p.wait != nil {
-					return nil
+					return nil, nil
 				}
 				for _, n := range cycle.active {
 					for launch, inner := range tasks.launchesIn(n) {
@@ -141,7 +141,7 @@ func (tasks *taskChecks) channelJoins(main *ir.Func) channelJoins {
 		for spawn, loop := range tasks.launchesIn(n) {
 			if waits := tasks.waiters[spawn]; len(waits) != 0 {
 				if ranged || tasks.launches[spawn] != nil {
-					return nil
+					return nil, nil
 				}
 				// Match the entire prefix. A statement before any drain
 				// could use a channel while its producers are still active.
@@ -149,11 +149,11 @@ func (tasks *taskChecks) channelJoins(main *ir.Func) channelJoins {
 					done := tasks.waits[w]
 					p := phases[done]
 					if p == nil || p.wait != nil || p.count.limit == 0 {
-						return nil
+						return nil, nil
 					}
 					x := completionParam(spawn, done, 1)
 					if x == nil || k >= len(x.Curfn.Body) || x.Curfn.Body[k] != w {
-						return nil
+						return nil, nil
 					}
 					p.wait, p.receiver, p.end = w, x, joinPoint{at: i, waiter: spawn}
 				}
@@ -175,7 +175,7 @@ func (tasks *taskChecks) channelJoins(main *ir.Func) channelJoins {
 			}
 		}
 	}
-	return joins
+	return joins, nil
 }
 
 // A queue can own messages across iterations. Its storage belongs to

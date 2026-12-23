@@ -34,6 +34,7 @@ func main() {
 	var mu sync.Mutex
 	var wg sync.WaitGroup
 	const rounds = 32
+	var observed int
 	completed := make(chan *int, 4*rounds)
 	for round := range rounds {
 		left := round % 5
@@ -71,8 +72,16 @@ func main() {
 		// drain the parent has exclusive access through either alias.
 		mu.Lock()
 		progress := *service.Reads.Finished
+		var sample int
+		for i := range 4 {
+			sample += service.Reads.Processed[i]
+		}
 		mu.Unlock()
 		wg.Wait()
+		if sample < observed {
+			return
+		}
+		observed = sample
 		if progress < 4*round || progress > *stats.Finished || *stats.Finished != 4*(round+1) {
 			return
 		}
@@ -93,7 +102,7 @@ func main() {
 	for i := range 4 {
 		total += service.PreviousCounts()[i]
 	}
-	if total == reported && workers == 4*rounds {
+	if observed <= total && total == reported && workers == 4*rounds {
 		println(total)
 	}
 }

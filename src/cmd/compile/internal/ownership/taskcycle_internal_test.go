@@ -475,3 +475,13 @@ func FuzzTaskSchedule(f *testing.F) {
 		}
 	})
 }
+
+// The structural mutation tests only consume successful proofs.
+func (s taskSchedule) check(r *ir.RangeStmt, tasks *taskChecks, bounds *checker) []phaseProof {
+	proofs, _ := s.prove(r, tasks, bounds)
+	return proofs
+}
+func (tasks *taskChecks) channelJoins(main *ir.Func) channelJoins {
+	joins, _ := tasks.proveChannelJoins(main)
+	return joins
+}

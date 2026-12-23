@@ -114,6 +114,9 @@ type mutexAudit struct {
 	uses    map[*ir.Name]int
 	stores  map[*ir.IndexExpr]*ir.OwnershipSequence
 	indices map[*ir.Name]ir.OwnershipCellIndex
+	keys    indexIntervals // immutable range keys in enclosing loops
+	writes  func() *ir.ReassignOracle
+	trips   int64      // product of enclosing iteration limits
 	inputs  ir.NameSet // immutable captures before worker lifting
 	guards  map[*ir.Name][]ir.OwnershipGuard
 	calls   map[*ir.CallExpr]bool
@@ -219,6 +222,7 @@ func (a *mutexAudit) valid() bool {
 
 func (a *mutexAudit) inspect(fn *ir.Func) {
 	a.fn = fn
+	a.writes = nil
 	a.checkSequenceWrites(fn)
 	a.list(fn.Body)
 	if a.fixed && frameMain(fn) {
@@ -398,7 +402,11 @@ func (a *mutexAudit) region(held heldMutex, body ir.Nodes) bool {
 			stack = stack[:len(stack)-1]
 		default:
 			if !a.statement(held.name, stmt, held.read) {
-				a.fail(stmt, "critical section requires nonblocking scalar operations or fixed value copies and a matching unlock")
+				if held.name == nil {
+					a.fail(stmt, "parent work before Wait must be nonblocking and reach the matching join")
+				} else {
+					a.fail(stmt, "critical section requires nonblocking scalar operations or fixed value copies and a matching unlock")
+				}
 				return false
 			}
 		}
@@ -444,7 +452,11 @@ func (a *mutexAudit) place(lock *ir.Name, n ir.Node, write bool) *ir.Name {
 	}
 	switch {
 	case x.Class == ir.PEXTERN:
-		if lock != nil && a.access(lock, region) {
+		if lock == nil {
+			a.fail(n, "shared access before the join requires the protecting mutex")
+			return nil
+		}
+		if a.access(lock, region) {
 			return x
 		}
 	case a.inputs.Has(x):
@@ -469,9 +481,13 @@ func (a *mutexAudit) indexRange(at *ir.IndexExpr) (indexInterval, bool) {
 	// aliases part of an array. Check the origin of every snapshot
 	// before using its interval in the rewritten expression.
 	var facts indexIntervals
-	if len(a.indices) != 0 && ir.Any(at.Index, func(n ir.Node) bool {
+	if (len(a.indices) != 0 || len(a.keys) != 0) && ir.Any(at.Index, func(n ir.Node) bool {
 		v, ok := n.(*ir.Name)
 		if !ok {
+			return false
+		}
+		if r, ok := a.keys[v]; ok {
+			facts.set(v, r)
 			return false
 		}
 		x := v.Canonical()
@@ -556,7 +572,50 @@ func (a *mutexAudit) statements(lock *ir.Name, body ir.Nodes, read bool) bool {
 	return a.region(heldMutex{name: lock, read: read}, body)
 }
 
+// Integer range evaluates its bound once and always terminates if
+// every iteration falls through. A loop inherits the enclosing lock
+// and must restore it on every backedge. Only a fresh, immutable key
+// contributes a bound, and only while checking its body.
+func (a *mutexAudit) integerRange(lock *ir.Name, r *ir.RangeStmt, read bool) bool {
+	if r.X == nil || r.X.Type() == nil || !r.X.Type().IsInteger() || r.Value != nil || r.RType != nil || r.Prealloc != nil ||
+		r.KeyTypeWord != nil || r.KeySrcRType != nil || r.ValueTypeWord != nil || r.ValueSrcRType != nil ||
+		!listRangeDecls(r) || !a.expr(lock, r.X) {
+		return false
+	}
+	// A scheduler poll can park this goroutine or return through a
+	// cancellation edge. Prove that the entire nest fits the ordinary
+	// iteration budget. The final audit must still reject any inserted
+	// poll, including one charged to work outside this section.
+	outer := a.trips
+	trips := indexIntervals(nil).integerTrips(r.X)
+	if trips < 0 || trips > parallelWork/max(1, outer) {
+		a.fail(r, "loop under a guard requires a bounded iteration count within the scheduler budget")
+		return false
+	}
+	if r.Key != nil {
+		key, ok := r.Key.(*ir.Name)
+		if !ok || key.Defn != r || !r.Def || key.Curfn != a.fn || key.Class != ir.PAUTO ||
+			key.Addrtaken() || key.IsClosureVar() || !key.Type().IsInteger() {
+			return false
+		}
+		if a.writes == nil {
+			a.writes = indexOracle(a.fn)
+		}
+		if a.keys.recordRange(a.fn, r, a.writes()) == nil {
+			return false
+		}
+		defer delete(a.keys, key)
+	}
+	a.trips = max(1, outer) * trips
+	ok := a.statements(lock, r.Body, read)
+	a.trips = outer
+	return ok
+}
+
 func (a *mutexAudit) statement(lock *ir.Name, n ir.Node, read bool) bool {
+	if r, ok := n.(*ir.RangeStmt); ok {
+		return a.integerRange(lock, r, read)
+	}
 	if len(n.Init()) != 0 {
 		switch as := n.(type) {
 		case *ir.AssignStmt:

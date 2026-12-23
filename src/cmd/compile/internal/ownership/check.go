@@ -440,6 +440,11 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 	phases := planCompute(checked, functions, recursive)
 	children := planChildren(checked, functions, &tasks)
 	protocol := planChannel(checked, &tasks, children)
+	// A failed join proof leaves no valid worker or channel plan.
+	// Lowering with empty plans would misdiagnose each launch and use.
+	if base.Errors() != before {
+		return
+	}
 	cancellation := make(cancellationProof)
 	for _, fn := range checked {
 		if fn == intrinsic {

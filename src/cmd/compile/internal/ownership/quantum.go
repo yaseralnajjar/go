@@ -32,7 +32,9 @@ func quantumLoops(fn *ir.Func) map[ir.Node]bool {
 			case t.IsArray():
 				trips = t.NumElem()
 			case t.IsInteger():
-				trips = bound(loop.X, -1)
+				// A proven ceiling also covers a computed count such as
+				// workerID & mask. Unknown and oversized loops still poll.
+				trips = indexIntervals(nil).integerTrips(loop.X)
 			}
 		case *ir.ForStmt:
 			if k := counterTrips(loop); k > 1 {

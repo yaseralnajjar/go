@@ -217,17 +217,28 @@ type phaseProof struct {
 	bounds *checker
 }
 
+// The same phase proof drives channel retirement, shared publication
+// and worker placement. Preserve the failing operation across callers
+// so a rejected access is never reported as a missing completion.
+type phaseFailure struct {
+	at     ir.Node
+	reason string
+}
+
+func (f *phaseFailure) report() { reject(f.at, f.reason) }
+
 // Check the actual loop and drain before assigning a reusable worker
 // interval. A shorter drain could allow the next iteration to resume
 // while a worker still has access to its argument snapshot.
-func (s taskSchedule) check(r *ir.RangeStmt, checks *taskChecks, bounds *checker) []phaseProof {
+func (s taskSchedule) prove(r *ir.RangeStmt, checks *taskChecks, bounds *checker) ([]phaseProof, *phaseFailure) {
+	failure := phaseFailure{r, "repeated WaitGroup requires a complete join for each phase"}
 	if len(s) == 0 || !cycleRange(r) || !slices.Equal(r.Body, s.body()) {
-		return nil
+		return nil, &failure
 	}
 	var private ir.NameSet
 	for i, p := range s {
 		if p.done == nil || private.Has(p.done) || i+1 < len(s) && len(p.after) != 0 {
-			return nil
+			return nil, &failure
 		}
 		private.Add(p.done)
 	}
@@ -244,17 +255,17 @@ func (s taskSchedule) check(r *ir.RangeStmt, checks *taskChecks, bounds *checker
 	at := 0
 	for i, p := range s {
 		if slices.ContainsFunc(p.before, invalid) || slices.ContainsFunc(p.after, invalid) {
-			return nil
+			return nil, &failure
 		}
 		bounds = bounds.cycleBounds(p.before)
-		if !p.valid(checks, bounds, invalid) {
-			return nil
+		if !p.valid(checks, bounds, invalid, &failure) {
+			return nil, &failure
 		}
 		at += len(p.before) + len(p.shares)
 		proofs[i] = phaseProof{&s[i], at, bounds}
 		at += len(p.active) + 1 + len(p.shares) + len(p.after)
 	}
-	return proofs
+	return proofs, nil
 }
 
 // Planning visits phases in source order, including ordinary statements
@@ -273,9 +284,9 @@ func (c *taskChecks) workerPhases(fn *ir.Func) iter.Seq2[int, phaseProof] {
 				}
 				continue
 			}
-			proofs := schedule.check(r, c, &bounds)
-			if proofs == nil {
-				reject(r, "repeated WaitGroup requires a complete join for each phase")
+			proofs, failure := schedule.prove(r, c, &bounds)
+			if failure != nil {
+				failure.report()
 				return
 			}
 			for _, phase := range proofs {
@@ -287,7 +298,7 @@ func (c *taskChecks) workerPhases(fn *ir.Func) iter.Seq2[int, phaseProof] {
 	}
 }
 
-func (p taskCycle) valid(checks *taskChecks, bounds *checker, invalid func(ir.Node) bool) bool {
+func (p taskCycle) valid(checks *taskChecks, bounds *checker, invalid func(ir.Node) bool, failure *phaseFailure) bool {
 	if p.wait == nil || checks.waits[p.wait] != p.done || p.wait.Label != nil ||
 		p.count < 1 || p.count > maxTasks || len(p.active) == 0 {
 		return false
@@ -309,6 +320,9 @@ func (p taskCycle) valid(checks *taskChecks, bounds *checker, invalid func(ir.No
 				}
 			}
 			if invalid(work) || !parent.statement(nil, work, false) {
+				if parent.bad != nil {
+					*failure = phaseFailure{parent.bad, parent.reason}
+				}
 				return false
 			}
 			continue

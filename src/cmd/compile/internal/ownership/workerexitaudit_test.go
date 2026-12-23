@@ -369,3 +369,43 @@ func TestCancellationReturn(t *testing.T) {
 		}
 	}
 }
+
+// The guard audit must never admit a loop nest that the scheduler
+// would instrument with a possible cancellation return. A mask gives
+// an exact maximum, even if the incoming signed value is negative.
+func FuzzGuardedRangeBudget(f *testing.F) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	pkg := types.NewPkg("ownership.guardbudget", "budget")
+	word := types.Types[types.TINT]
+	sig := types.NewSignature(nil, nil, nil)
+	f.Add(uint32(1), uint32(parallelWork))
+	f.Add(uint32(1024), uint32(1025))
+	f.Add(uint32(0), uint32(1))
+	f.Add(uint32(parallelWork+1), uint32(0))
+	f.Fuzz(func(t *testing.T, first, second uint32) {
+		fn := ir.NewFunc(pos, pos, pkg.Lookup("work"), sig)
+		x := ir.NewNameAt(pos, pkg.Lookup("x"), word)
+		x.Curfn, x.Class = fn, ir.PAUTO
+		loop := func(n uint32, body ir.Nodes) *ir.RangeStmt {
+			v := ir.NewBinaryExpr(pos, ir.OAND, x, indexInt(int64(n)))
+			v.SetType(word)
+			v.SetTypecheck(1)
+			return ir.NewRangeStmt(pos, nil, nil, v, body, false)
+		}
+		first &= 1<<31 - 1
+		second &= 1<<31 - 1
+		inner := loop(second, nil)
+		outer := loop(first, ir.Nodes{inner})
+		fn.Body = ir.Nodes{outer}
+		audit := newMutexAudit(nil)
+		audit.fn = fn
+		ok := audit.statement(nil, outer, false)
+		charged := quantumLoops(fn)
+		pollOuter := first > parallelWork
+		pollInner := uint64(max(1, first))*uint64(second) > parallelWork
+		if charged[outer] != pollOuter || charged[inner] != pollInner || ok != (!pollOuter && !pollInner) || audit.trips != 0 {
+			t.Fatalf("limits %d and %d, charged %t and %t, admitted %t, remaining work %d", first, second, charged[outer], charged[inner], ok, audit.trips)
+		}
+	})
+}

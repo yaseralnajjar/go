@@ -2241,6 +2241,10 @@ func add(x float64) float64 {
 }
 ```
 
+A [guarded integer range](mutex.go) evaluates its count once. A fresh key may index protected storage when the compiler can bound it in every iteration. The proof uses the same [intervals](indexname.go) as shared element borrows. A reassigned or addressable key is ineligible. The key's bounds end at the backedge and do not constrain code after the loop. A worker and its parent can both scan a shared array under the same lock.
+
+The [scheduler](quantum.go) and the guard checker use the same upper bound on the iteration count. Each enclosing range consumes part of the available budget. An unproved or excessively large count cannot establish nonblocking progress. A return, a blocking operation, an attempted unlock of an enclosing guard or a possible fault invalidates the proof. The final audit checks the lowered program, including compiler-inserted scheduler calls and cancellation returns. The [range tests](mutex_test.go) exercise nested scans, shifted headers, masked counts, conflicting locks and exits. The [budget fuzzer](workerexitaudit_test.go) compares the two compiler decisions with an independent product computed in a wider integer type.
+
 An assignment can copy a complete record or a fixed part of one, including an embedded array. Every leaf must be a scalar. The compiler checks the storage root on each side of the assignment. A reader can copy from protected storage into its own local result. Only an exclusive lock permits an update to protected storage. The [cross-package example](testdata/bench/guardcopy/leaf/store.go) reads a record, a nested subrecord and its version in one critical section. The caller can use these independent copies after a concurrent replacement. This rule cannot extend a pointer’s lifetime.
 
 Use a matched `Lock` and `Unlock`, or `if mu.TryLock() { …; mu.Unlock() }`. A deferred unlock can follow acquisition when every path through the rest of the function reaches the same exit. The compiler snapshots all return values in source order before releasing the lock. A local mutex cannot protect shared package data. A mutex cannot be copied or passed by pointer.

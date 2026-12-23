@@ -274,7 +274,11 @@ func (tasks *taskChecks) transferShares(pkg *ir.Package, shares []*sharedCapture
 		reject(main, "cannot jump across shared worker lifetimes")
 		return
 	}
-	joins := tasks.channelJoins(main)
+	joins, failure := tasks.proveChannelJoins(main)
+	if failure != nil {
+		failure.report()
+		return
+	}
 	var captured ir.NameSet
 	for _, fn := range pkg.Funcs {
 		for _, v := range fn.ClosureVars {

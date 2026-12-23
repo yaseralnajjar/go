@@ -554,3 +554,141 @@ func publish(v state) { mu.Lock(); current=v; mu.Unlock() }
 		})
 	}
 }
+
+// Check both sides of publication. Every subscript in a critical
+// section must be valid before a worker can run without yielding.
+func TestGuardedRanges(t *testing.T) {
+	for _, tc := range []struct{ name, body, want string }{
+		{"snapshot", `
+ var counters [4]int
+ var sum int
+ for round:=range 3{
+  wg.Go(func(){mu.Lock();for i:=range 4{counters[i]+=i+1};mu.Unlock()})
+  mu.Lock()
+  sum=0
+  for i:=range 4{sum+=counters[i]}
+  mu.Unlock()
+  wg.Wait()
+  if sum!=round*10 && sum!=(round+1)*10{return}
+ }
+ println(counters[0],counters[3])`, "3 12\n"},
+		{"nested", `
+ var counts [2][3]int
+ for range 3{
+  wg.Go(func(){
+   mu.Lock()
+   for i:=range 2{
+    for j:=range 3{counts[i][j]+=i+j}
+   }
+   mu.Unlock()
+  })
+ }
+ wg.Wait()
+ println(counts[0][2],counts[1][2])`, "6 9\n"},
+		{"header", `
+ s:=make([]int,0,8)
+ for round:=range 4{
+  base:=round&3
+  v:=s[base:base+4:base+5]
+  wg.Go(func(){
+   mu.Lock()
+   for i:=range 4 { v[i]++ }
+   mu.Unlock()
+  })
+  wg.Wait()
+ }
+ println(s[:7][3],s[:7][6])`, "4 1\n"},
+		{"variable", `
+ var data [4]int
+ for k:=range 4 {
+  wg.Go(func(){
+   mu.Lock()
+   for i:=range (k&3){data[i]++}
+   mu.Unlock()
+  })
+ }
+ wg.Wait()
+ println(data[0],data[1],data[2],data[3])`, "3 2 1 0\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+import "sync"
+func main(){
+ var mu sync.Mutex
+ var wg sync.WaitGroup
+`+tc.body+"}")
+			checkProfiles(t, dir, tc.want)
+		})
+	}
+}
+
+func TestGuardedRangeReject(t *testing.T) {
+	const start = `package main
+import "sync"
+func main(){
+ var mu sync.Mutex
+ var wg sync.WaitGroup
+ var counts [4]int
+ for round:=range 2{
+  wg.Go(func(){mu.Lock();counts[0]++;mu.Unlock()})
+ `
+	const end = `
+  wg.Wait()
+  counts[0]+=round
+ }
+ println(counts[0])
+}`
+	for _, tc := range []struct{ name, body, want string }{
+		{"unguarded", "round+=counts[0]", "requires the protecting mutex"},
+		{"unlocked loop", "for i:=range 4{round+=counts[i]}", "requires the protecting mutex"},
+		{"bypass", "if round==1{continue}", "reach the matching join"},
+		{"short", "mu.Lock();for i:=range 5{counts[i]++};mu.Unlock()", "ownership:"},
+		{"unbounded", "mu.Lock();for range counts[0]{round++};mu.Unlock()", "scheduler budget"},
+		{"product", "mu.Lock();for range 2048{for range 1024{counts[0]++}};mu.Unlock()", "scheduler budget"},
+		{"mutated", "mu.Lock();for i:=range 4{i++;counts[i]++};mu.Unlock()", "ownership:"},
+		{"outer", "mu.Lock();for i:=range 4{for range 2{i++;counts[i]++}};mu.Unlock()", "ownership:"},
+		{"release", "mu.Lock();for range 4{mu.Unlock()};mu.Unlock()", "ownership:"},
+		{"return", "mu.Lock();for i:=range 4{if i==round{return}};mu.Unlock()", "ownership:"},
+		{"fault", "mu.Lock();for i:=range 4{counts[i]+=4/i};mu.Unlock()", "ownership:"},
+		{"launch", "mu.Lock();for range 4{wg.Go(func(){})};mu.Unlock()", "ownership:"},
+		{"wrong lock", "var other sync.Mutex;other.Lock();for i:=range 4{counts[i]++};other.Unlock()", "ownership:"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", start+tc.body+end)
+			rejectProfilesWith(t, dir, tc.want)
+		})
+	}
+}
+
+// Losing the phase plan must not turn every launch and channel use
+// into a separate error. Diagnose the conflicting read at its source.
+func TestGuardedParentDiagnostic(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "sync"
+func main(){
+ var mu sync.Mutex
+ var wg sync.WaitGroup
+ var count int
+ done:=make(chan *int,2)
+ for range 2 {
+  wg.Go(func(){mu.Lock();count++;mu.Unlock();done<-new(int)})
+  observed:=count
+  wg.Wait()
+  println(observed)
+ }
+ close(done)
+ for n:=range done {println(*n)}
+}`)
+	if out, err := build(t, dir); err != nil {
+		t.Fatalf("ordinary: %v %s", err, out)
+	}
+	for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+		out, err := build(t, dir, flags...)
+		if err == nil || strings.Count(out, "ownership:") != 1 || !strings.Contains(out, "requires the protecting mutex") {
+			t.Fatalf("want one guard diagnostic for %v, got %v %s", flags, err, out)
+		}
+	}
+}

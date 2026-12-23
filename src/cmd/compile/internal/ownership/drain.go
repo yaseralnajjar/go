@@ -100,7 +100,11 @@ func (flows channelFlows) workerEndpoint(fn *ir.Func, param *types.Field) (chann
 }
 
 func mainProtocol(main *ir.Func, tasks *taskChecks, children map[*ir.Func]childLaunch) channelProtocol {
-	joins := tasks.channelJoins(main)
+	joins, failure := tasks.proveChannelJoins(main)
+	if failure != nil {
+		failure.report()
+		return channelProtocol{}
+	}
 	if !tasks.verifyCycleChannels(main, joins) {
 		reject(main, "repeated workers require stable channels made by main and a private completion drain")
 		return channelProtocol{}

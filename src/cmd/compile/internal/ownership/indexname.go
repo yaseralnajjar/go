@@ -160,6 +160,16 @@ func (facts *indexIntervals) recordRange(fn *ir.Func, r *ir.RangeStmt, writes *i
 	return x
 }
 
+// integerTrips is an upper bound on the number of iterations of
+// an integer range. Keep an unknown count distinct from an empty
+// range. A negative signed operand cannot increase the trip count.
+func (facts indexIntervals) integerTrips(n ir.Node) int64 {
+	if _, hi := facts.span(n); hi <= math.MaxInt64 {
+		return int64(hi)
+	}
+	return -1
+}
+
 // rangeLimit bounds the key produced by a successful iteration.
 // A zero limit carries no information about the key.
 func (facts indexIntervals) rangeLimit(r *ir.RangeStmt) int64 {
@@ -172,9 +182,7 @@ func (facts indexIntervals) rangeLimit(r *ir.RangeStmt) int64 {
 	case t.IsInteger():
 		// Range evaluates the count once. Even when the count varies
 		// between invocations, the key is strictly below its upper bound.
-		if _, hi := facts.span(r.X); hi <= math.MaxInt64 {
-			n = int64(hi)
-		}
+		n = max(0, facts.integerTrips(r.X))
 	}
 	return n
 }
