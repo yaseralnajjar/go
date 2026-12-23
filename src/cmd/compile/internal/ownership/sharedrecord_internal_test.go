@@ -302,3 +302,77 @@ func FuzzSharedRecordStores(f *testing.F) {
 		}
 	})
 }
+
+// Compare the joined links with ordinary tuple assignment on every
+// path. The child that did not run must have no influence on the join.
+func FuzzSharedRecordBranches(f *testing.F) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	pkg := types.NewPkg("ownership.branches", "branches")
+	array := types.NewArray(types.NewPtr(types.Types[types.TINT]), 2)
+	types.CalcSize(array)
+	ptr := types.NewPtr(array)
+	var names [4]*ir.Name
+	var tests [3]*ir.Name
+	roots := make(localRecords)
+	var needed ir.NameSet
+	for i := range names {
+		x := ir.NewNameAt(pos, pkg.LookupNum("p", i), ptr)
+		names[i] = x
+		roots[x] = newRecord(nil, nil)
+		needed.Add(x)
+	}
+	for i := range tests {
+		tests[i] = ir.NewNameAt(pos, pkg.LookupNum("cond", i), types.Types[types.TBOOL])
+	}
+	f.Add(uint64(0))
+	f.Add(uint64(0x20a53bc5da078851))
+	f.Add(uint64(0xabadf00d44ff1122))
+	f.Fuzz(func(t *testing.T, input uint64) {
+		// Each byte encodes two destinations and two sources.
+		var ops [8]*ir.AssignListStmt
+		for i := range ops {
+			b := byte(input >> (8 * i))
+			lhs := ir.Nodes{names[b&3], names[b>>2&3]}
+			rhs := ir.Nodes{names[b>>4&3], names[b>>6]}
+			ops[i] = ir.NewAssignListStmt(pos, ir.OAS2, lhs, rhs)
+		}
+		arm := func(i int) ir.Nodes {
+			child := ir.NewIfStmt(pos, tests[1+i/4], ir.Nodes{ops[i+1]}, ir.Nodes{ops[i+2]})
+			return ir.Nodes{ops[i], child, ops[i+3]}
+		}
+		branch := ir.NewIfStmt(pos, tests[0], arm(0), arm(4))
+		b := recordBranch{needed: needed, first: make(map[recordPlace]ir.Node), budget: 8 * recordCost(branch)}
+		view := recordProjection{roots: roots, writes: make(map[recordPlace]*localRecord)}
+		d := b.fork(&view, branch)
+		if d == nil {
+			t.Fatal("valid branch rejected")
+		}
+		for _, choice := range []*recordDecision{d, d.arms[0][0], d.arms[1][0]} {
+			for _, link := range choice.links {
+				link.test = choice.cond.(*ir.Name)
+			}
+		}
+		for mask := range 8 {
+			view.choices = map[*ir.Name]bool{tests[0]: mask&1 != 0, tests[1]: mask&2 != 0, tests[2]: mask&4 != 0}
+			i := 0
+			if mask&1 == 0 {
+				i = 4
+			}
+			j := i + 1
+			if mask&(2<<(i/4)) == 0 {
+				j++
+			}
+			want := names
+			for _, step := range []int{i, j, i + 3} {
+				b := byte(input >> (8 * step))
+				want[b%4], want[b/4%4] = want[b/16%4], want[b/64]
+			}
+			for k, x := range names {
+				if view.link(recordPlace{root: x}) != roots[want[k]] {
+					t.Fatalf("decisions %03b: wrong target for link %d", mask, k)
+				}
+			}
+		}
+	})
+}

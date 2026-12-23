@@ -42,6 +42,72 @@ func TestSharedRecordPaths(t *testing.T) {
  wg.Go(func(){mu.Lock();*p.Value+=*q.Value;mu.Unlock()})
  wg.Wait()
  println(*a.Value,*b.Value,*p.Value,*q.Value,calls)`, "1 4 4 4 2\n"},
+		{"decision from prior link", `
+ a,b,c:=&leaf.Link{Value:new(1)},&leaf.Link{Value:new(2)},&leaf.Link{Value:new(3)}
+ p,q:=a,b
+ calls:=0
+ if flag(){p=b}
+ if *p.Value==2 && decide(&calls) {q=c}
+ wg.Go(func(){mu.Lock();*q.Value+=*p.Value;mu.Unlock()})
+ wg.Wait()
+ println(calls,*a.Value,*b.Value,*c.Value)`, "1 1 2 5\n"},
+		{"decision from nested link", `
+ a,b,c:=&leaf.Link{Value:new(1)},&leaf.Link{Value:new(2)},&leaf.Link{Value:new(3)}
+ p,q:=a,b
+ calls:=0
+ if flag(){
+  if !flag(){p=b}else{p=c}
+  if *p.Value==2{q=b}else if decide(&calls) && *p.Value==3{q=a}
+ }
+ wg.Go(func(){mu.Lock();*q.Value+=*p.Value;mu.Unlock()})
+ wg.Wait()
+ println(calls,*a.Value,*b.Value,*c.Value)`, "1 4 2 3\n"},
+		{"nested decisions", `
+ a,b,c:=&leaf.Link{Value:new(1)},&leaf.Link{Value:new(2)},&leaf.Link{Value:new(3)}
+ p:=a
+ calls:=0
+ if decide(&calls){
+  p=b
+  if decide(&calls){p=a}else if *p.Value==2{p=c}
+ }else if decide(&calls){p=a}
+ wg.Go(func(){mu.Lock();*p.Value+=10;mu.Unlock()})
+ wg.Wait()
+ println(calls,*a.Value,*b.Value,*c.Value)`, "2 1 2 13\n"},
+		{"skipped subtree", `
+ a,b,c:=&leaf.Link{Value:new(1)},&leaf.Link{Value:new(2)},&leaf.Link{Value:new(3)}
+ p:=a
+ calls:=0
+ if !decide(&calls){
+  if decide(&calls){p=b}else if decide(&calls){p=c}
+ }else{
+  if decide(&calls){p=a}else{p=c}
+ }
+ wg.Go(func(){mu.Lock();*p.Value++;mu.Unlock()})
+ wg.Wait()
+ println(calls,*a.Value,*b.Value,*c.Value)`, "2 1 2 4\n"},
+		{"nested aliases", `
+ a,b,c:=&leaf.Link{Value:new(1)},&leaf.Link{Value:new(2)},&leaf.Link{Value:new(3)}
+ a.Next,b.Next,c.Next=a,b,c
+ q:=a
+ if flag(){
+  q=b
+  if flag(){q.Next,c.Next=c.Next,q.Next}
+  a.Next=q.Next
+ }
+ wg.Go(func(){mu.Lock();*a.Next.Next.Value+=*q.Next.Value;mu.Unlock()})
+ wg.Wait()
+ println(*a.Value,*b.Value,*c.Value)`, "1 5 3\n"},
+		{"sibling decisions", `
+ a,b,c:=&leaf.Link{Value:new(1)},&leaf.Link{Value:new(2)},&leaf.Link{Value:new(3)}
+ p,q:=a,b
+ calls:=0
+ if flag(){
+  if decide(&calls){p=b}
+  if decide(&calls){p=a}else{q=c}
+ }
+ wg.Go(func(){mu.Lock();*p.Value+=*q.Value;mu.Unlock()})
+ wg.Wait()
+ println(calls,*a.Value,*b.Value,*c.Value)`, "2 1 5 3\n"},
 		{"conditional cycles", `
  a,b,c:=&leaf.Link{Value:new(1)},&leaf.Link{Value:new(2)},&leaf.Link{Value:new(3)}
  a.Next,b.Next,c.Next=a,b,c
@@ -399,6 +465,10 @@ func main(){
 		{"parallel second borrowed", writeA + "p.B,p.A=p.A,p.B;wg.Wait()"},
 		{"parallel overwrite borrowed", writeA + "t:=&leaf.State{Bytes:new(3)};*t,*p.B=*p.B,*t;wg.Wait()"},
 		{"parallel captured pointer", writeA + "p,p.A=&leaf.Pair{B:s},s;wg.Wait()"},
+		{"nested before join", writeA + "if c.Written==1{if c.Total==0{p.A=p.B}};wg.Wait()"},
+		{"nested restored", "d:=&leaf.State{Bytes:new(1)};" + writeA + "if c.Written==1{if c.Total==0{p.A=d;p.A=s}};wg.Wait()"},
+		{"nested target borrowed", "d:=&leaf.State{Bytes:new(1)};if c.Written==1{if c.Total==0{p.A=d}};" + writeA + "d.Bytes=new(4);wg.Wait()"},
+		{"nested sibling borrowed", "d:=&leaf.State{Bytes:new(1)};if c.Written==1{p.A=p.B}else if c.Total==0{p.A=d};" + writeA + "d.Bytes=new(4);wg.Wait()"},
 		{"conditional before join", writeA + "if c.Written==1{p.A,p.B=p.B,p.A};wg.Wait()"},
 		{"conditional second borrowed", "d:=&leaf.State{Bytes:new(1)};if c.Written==1{p.A=d};" + writeA + "d.Bytes=new(2);wg.Wait()"},
 		{"conditional first borrowed", "d:=&leaf.State{Bytes:new(1)};if c.Written==1{p.A=d};" + writeA + "s.Bytes=new(2);wg.Wait()"},

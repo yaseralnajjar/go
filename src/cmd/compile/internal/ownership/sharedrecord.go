@@ -79,16 +79,18 @@ func sharedRecordNames(main *ir.Func, workers workerRoots) ir.NameSet {
 			}
 		}
 	}
-	for _, stmt := range main.Body {
-		connectBindings(stmt)
-		if branch, ok := stmt.(*ir.IfStmt); ok {
-			for _, arm := range []ir.Nodes{branch.Body, branch.Else} {
-				for _, as := range recordArm(arm) {
-					connectBindings(as)
-				}
+	var connectList func(ir.Nodes)
+	connectList = func(list ir.Nodes) {
+		for _, stmt := range recordArm(list) {
+			if branch, ok := stmt.(*ir.IfStmt); ok && len(branch.Init()) == 0 {
+				connectList(branch.Body)
+				connectList(branch.Else)
+			} else {
+				connectBindings(stmt)
 			}
 		}
 	}
+	connectList(main.Body)
 	for len(work) > 0 {
 		x := work[0]
 		work = work[1:]
@@ -298,7 +300,7 @@ func (g *recordGraph) project(fn *ir.Func, site *ir.GoDeferStmt, view recordProj
 	edit = func(n ir.Node) ir.Node {
 		if g.conditional && view.choices == nil {
 			if test := view.choiceTest(n); test != nil {
-				return g.dispatch(fn, site, n, test)
+				return g.dispatch(fn, site, view, n, test)
 			}
 		}
 		storageTargets(n, func(dst ir.Node) {
