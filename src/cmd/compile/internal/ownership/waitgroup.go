@@ -40,6 +40,7 @@ type taskChecks struct {
 	waits         map[ir.Node]*ir.Name                // matching complete drain
 	waiters       map[*ir.GoDeferStmt][]*ir.RangeStmt // drains in a separate goroutine
 	completion    map[*ir.Func]*ir.Name
+	results       map[*ir.Name]*ir.Name // private completion channel to exclusive destination
 	stores        []*ir.AssignStmt
 	snapshots     map[*ir.Name]bool
 }
@@ -188,6 +189,12 @@ func (g *taskGroup) wait(call ir.Node, checks *taskChecks) ir.Node {
 	n := g.completions.expr(pos)
 	g.completions = completionCount{}
 	var wait ir.Node
+	if g.output != nil {
+		if checks.results == nil {
+			checks.results = make(map[*ir.Name]*ir.Name)
+		}
+		checks.results[g.done] = g.output
+	}
 	if g.batch != nil {
 		wait = g.batchWait(call, checks, count, n)
 	} else {

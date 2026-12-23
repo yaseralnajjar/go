@@ -104,6 +104,64 @@ func TestCycleChannelAudit(t *testing.T) {
 	}
 }
 
+func TestResultJoinAudit(t *testing.T) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	pkg := types.NewPkg("channel.result", "result")
+	word := types.Types[types.TINT]
+	typ := types.NewChan(word, types.Cboth)
+	for _, change := range []string{
+		"missing send", "after send", "early return", "hidden alias",
+		"two signals", "descendant", "foreign destination", "discarded output", "missing proof",
+	} {
+		t.Run(change, func(t *testing.T) {
+			main, spawn, c := testChannelJoin(pkg, typ, 1, 1, 1)
+			main.Body[1] = spawn
+			wait := main.Body[2].(*ir.RangeStmt)
+			done := c.waits[wait]
+			dst := ir.NewNameAt(pos, pkg.Lookup("result"), word)
+			dst.Curfn, dst.Class = main, ir.PAUTO
+			recv := wait.Body[0]
+			store := ir.NewAssignStmt(pos, dst, recv)
+			wait.Body[0] = store
+			c.results = map[*ir.Name]*ir.Name{done: dst}
+			fn := directTarget(spawn.Call)
+			signal := c.completion[fn]
+			delete(c.completion, fn)
+			send := ir.NewSendStmt(pos, signal, ir.NewInt(pos, 1))
+			fn.Body = ir.Nodes{send}
+			if end, ok := c.channelJoins(main)[spawn]; !ok || end.at != 2 {
+				t.Fatal("rejected terminal result")
+			}
+			switch change {
+			case "missing send":
+				fn.Body = nil
+			case "after send":
+				fn.Body = append(fn.Body, ir.NewBlockStmt(pos, nil))
+			case "early return":
+				fn.Body = ir.Nodes{ir.NewReturnStmt(pos, nil), send}
+			case "hidden alias":
+				r := ir.NewRangeStmt(pos, nil, nil, ir.NewInt(pos, 1), nil, false)
+				r.RType = signal
+				fn.Body = ir.Nodes{r, send}
+			case "two signals":
+				c.completion[fn] = signal
+			case "descendant":
+				c.trees = map[*ir.GoDeferStmt]int64{spawn: 1}
+			case "foreign destination":
+				store.X = ir.NewNameAt(pos, pkg.Lookup("other"), word)
+			case "discarded output":
+				wait.Body[0] = recv
+			case "missing proof":
+				c.results = nil
+			}
+			if len(c.channelJoins(main)) != 0 {
+				t.Fatal("accepted altered result")
+			}
+		})
+	}
+}
+
 func TestChannelJoinAudit(t *testing.T) {
 	initReleaseTestTypes()
 	pos := src.NoXPos

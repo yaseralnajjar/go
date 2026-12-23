@@ -13,6 +13,17 @@ import (
 	"cmd/internal/src"
 )
 
+// The final assignment is also the completion. An early return
+// could skip it and a deferred call could outlive it. Check both
+// before substitution and when recovering the lifted worker's effects.
+func invalidResultControl(n ir.Node) bool {
+	switch n.Op() {
+	case ir.ORETURN, ir.ODEFER, ir.OGO, ir.OGOTO, ir.OCLOSURE:
+		return true
+	}
+	return false
+}
+
 // A task may finish by writing a scalar in the parent, or its own
 // element of a private array or slice. Deliver the value with the
 // completion instead. No task holds a pointer to its parent's storage.
@@ -59,7 +70,7 @@ func (g *taskGroup) result(main, task *ir.Func, site int, loop *ir.RangeStmt, co
 		if n == v {
 			uses++
 		}
-		return n.Op() == ir.ORETURN || n.Op() == ir.ODEFER || n.Op() == ir.OGO || n.Op() == ir.OCLOSURE
+		return invalidResultControl(n)
 	}) || uses != 1 {
 		return false
 	}

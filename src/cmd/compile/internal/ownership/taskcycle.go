@@ -293,10 +293,11 @@ func (p taskCycle) validReceiver(checks *taskChecks, receiver *ir.Name) bool {
 	if w.X == nil || w.Key != nil || w.Value != nil || len(w.Init()) != 0 || len(w.X.Init()) != 0 || len(w.Body) == 0 || len(w.Body) > 2 {
 		return false
 	}
+	output := checks.results[p.done]
 	rhs := w.Body[0]
 	if bind, ok := rhs.(*ir.AssignStmt); ok {
 		dst, ok := bind.X.(*ir.Name)
-		if !ok || dst == p.done || receiver != p.done {
+		if !ok || dst == p.done || receiver != p.done || output == nil {
 			return false
 		}
 		if len(w.Body) == 2 {
@@ -308,14 +309,17 @@ func (p taskCycle) validReceiver(checks *taskChecks, receiver *ir.Name) bool {
 				return false
 			}
 			store, ok := w.Body[1].(*ir.AssignStmt)
-			if !ok || !slices.Contains(checks.stores, store) || store.Def || len(store.Init()) != 0 || store.X == nil || store.X.Op() != ir.OINDEX {
+			if !ok || !slices.Contains(checks.stores, store) || store.Def || len(store.Init()) != 0 {
 				return false
 			}
-		} else if bind.Def || len(bind.Init()) != 0 {
+			if index, ok := store.X.(*ir.IndexExpr); !ok || index.Op() != ir.OINDEX || index.X != output {
+				return false
+			}
+		} else if dst != output || p.count != 1 || !scalar(dst.Type()) || bind.Def || len(bind.Init()) != 0 {
 			return false
 		}
 		rhs = bind.Y
-	} else if len(w.Body) != 1 {
+	} else if output != nil || len(w.Body) != 1 {
 		return false
 	}
 	recv, ok := rhs.(*ir.UnaryExpr)

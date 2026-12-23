@@ -657,6 +657,8 @@ With `n == -2` and `m == 3`, four workers must finish. Clamping after addition c
 
 When no previous launch is outstanding, an [isolated range](taskbatch.go) followed immediately by its wait can reuse worker slots in batches. The maximum task count must fit the signed 32-bit group counter. The compiler preserves the input range and the original result index, and drains the private completion channel every 64 launches. It receives any remainder at the source wait. Empty ranges perform no receives. The [launch verifier](workeraudit.go) checks that the saved slot used for each capture also selects the worker and triggers the drain.
 
+When the task's final assignment to a private result becomes a [result message](taskresult.go), its send also signals completion. To authorize a later close the [join check](channeljoin.go) requires exactly one use of the lifted completion parameter, an unconditional final send. An early return, a defer, or a nested launch invalidates that proof. The receiver must write the original scalar destination or the original indexed output. The [tests](channeljoin_internal_test.go) change the order, inject a hidden alias, and redirect or discard the result. Ordinary task completions still run after deferred calls.
+
 A [joined task](taskread.go) can read scalars through an owner or a fixed stack borrow. A read may traverse nested pointer-free records and constant array indices. Use a direct closure with no parameters and an immediate wait. The compiler checks the owner at launch, copies each distinct field once and passes the value to the task. The closure cannot write through the pointer, take an address, pass the pointer to a function or retain it. This also works in independent task batches.
 
 ```go

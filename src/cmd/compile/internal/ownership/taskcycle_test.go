@@ -11,6 +11,42 @@ import (
 
 func TestWaitGroupCycle(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
+		{"joined result", `
+ c:=make(chan *int,4)
+ var result int
+ for i:=range 4{
+  wg.Go(func(){p:=new(i);c<-p;result=2*i})
+  wg.Wait()
+  if result!=2*i{return}
+ }
+ close(c)
+ sum:=0
+ for p:=range c{sum+=*p}
+ if sum==6{println("pass")}`},
+		{"indexed result", `
+ c:=make(chan int,260)
+ var results [65]int
+ for r:=range 4{
+  for i:=range 65{wg.Go(func(){c<-i;results[i]=r+i})}
+  wg.Wait()
+  for j:=range 65{if results[j]!=r+j{return}}
+ }
+ close(c)
+ sum:=0
+ for n:=range c{sum+=n}
+ if sum==4*65*32{println("pass")}`},
+		{"compact result", `
+ c:=make(chan int,2)
+ a:=make([]int32,2)
+ for i:=range 4{
+  c<-i
+  c<-i
+  for j:=range 2{wg.Go(func(){x:=<-c;a[j]=int32(x+j)})}
+  wg.Wait()
+  if a[0]!=int32(i)||a[1]!=int32(i+1){return}
+ }
+ close(c)
+ println("pass")`},
 		{"durable queue", `
  c:=make(chan int,4)
  for i:=range 4{wg.Go(func(){c<-i+1});wg.Wait()}
@@ -307,6 +343,9 @@ func TestWaitGroupCycleReject(t *testing.T) {
 		{"prior launch", `wg.Go(add);for range 4{wg.Go(add);wg.Wait()}`},
 		{"other live group", `var other sync.WaitGroup;other.Go(add);for range 4{wg.Go(add);wg.Wait()};other.Wait()`},
 		{"unjoined", `c:=make(chan int);go func(){c<-1}();for range 4{wg.Go(add);wg.Wait()};<-c`},
+		{"premature result close", `c:=make(chan int,4);var x int;close(c);for range 4{wg.Go(func(){c<-1;x=1});wg.Wait()};println(x)`},
+		{"skipped result", `c:=make(chan int,4);var x int;for i:=range 4{wg.Go(func(){c<-1;if i==2{return};x=i});wg.Wait()};println(x)`},
+		{"overlapping results", `c:=make(chan int,8);var x int;for range 4{for i:=range 2{wg.Go(func(){c<-i;x=i})};wg.Wait()};println(x)`},
 		{"reassigned queue", `c:=make(chan int,4);for range 4{wg.Go(func(){c<-1});wg.Wait();c=make(chan int,1)}`},
 		{"local queue", `for range 4{c:=make(chan int,1);wg.Go(func(){c<-1});wg.Wait();<-c}`},
 		{"premature close", `c:=make(chan int,4);close(c);for range 4{wg.Go(func(){c<-1});wg.Wait()}`},

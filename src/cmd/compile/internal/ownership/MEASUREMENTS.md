@@ -83,6 +83,21 @@ Omit `--frames` for raw echo or use `--decode` for the recursive decoder. Compar
 
 Run `python3 testdata/tcpbench/measure.py --frames --queued --rebuild` with `GOROOT` pointing at this build and `STOCK` at the matching release. The [service](testdata/tcpbench/queued.go) varies the split of four workers between two launch sites over 32 rounds. It checks a mutex-protected cyclic graph after each wait and keeps 128 individual reports in a channel until the last join. The final drain independently checks the count and decoded total. The TCP client checks the echoed bytes. Keep these results separate from `--groups`, which consumes each round's counters immediately.
 
+At `3bb2d30c`, 21 randomized blocks used eight loopback clients and `GOMAXPROCS=4` on Linux AMD64. Each trial echoed 12,092,160 bytes over 1,024 connections and reported 30,188,160 decoded units. Stock and ordinary builds produced identical executables. Each row gives profile medians and the median of the paired changes relative to stock. The interval is the central 95% of 4,000 bootstrap samples of the paired median.
+
+| Measure | Stock | Ordinary | Ownership | Ownership debug | Paired change |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Warm build (ms) | 130.68 | 137.14 | 86.82 | 94.44 | −30.6% [−37.0, −26.2] |
+| Server CPU (ms) | 548.67 | 545.93 | 133.01 | 228.37 | −75.5% [−78.0, −74.5] |
+| Connections/s | 2,908 | 2,977 | 3,753 | 3,782 | +27.1% [+23.6, +47.1] |
+| Median latency (ms) | 1.990 | 1.936 | 1.692 | 1.719 | −13.8% [−16.5, −8.1] |
+| p95 latency (ms) | 5.563 | 5.784 | 3.753 | 4.120 | −34.7% [−47.0, −32.9] |
+| p99 latency (ms) | 8.231 | 9.090 | 5.221 | 5.945 | −46.1% [−55.5, −33.2] |
+| Largest sampled RSS (KiB) | 10,468 | 10,388 | 260 | 276 | −97.5% [−97.6, −97.5] |
+
+RSS sampling after each 128 connections can miss short peaks. CPU covers the server process only. These figures include differences in the linked library and scheduler. They cannot isolate the contribution of memory management or predict application performance on other machines.
+
+
 ### Concurrent returns from blocking calls
 
 Run `python3 testdata/tcpbench/measure.py --frames --rebuild --seed 593 --rounds 21` with GOROOT and STOCK set as above. Four workers serve eight loopback clients on four processors. For every read the [frame constructor](testdata/tcpbench/frame/batch.go) takes a borrowed input and a size, then returns the input beside a fresh output buffer and counter. Two generic traversals of the output must agree on its decoded size. Each build served 1,024 connections, echoed 12,092,160 bytes and reported 30,188,160 decoded units per round. The client checked every response against its request.

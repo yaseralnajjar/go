@@ -73,8 +73,7 @@ func channelReferences(fn *ir.Func) map[*ir.Name]int {
 // lifetime. The private name may occur only in its declaration and
 // definition, once per launch site, and once in the final receive or
 // the argument of the unique waiter.
-// Batches and result messages have different protocols
-// and cannot establish a close right here.
+// Split batches use several drains and cannot establish a close right here.
 func (tasks *taskChecks) channelJoins(main *ir.Func) channelJoins {
 	if len(tasks.waits) == 0 {
 		return nil
@@ -278,24 +277,43 @@ func completionParam(spawn *ir.GoDeferStmt, done *ir.Name, want int) *ir.Name {
 	return param
 }
 
-// A worker signals its private parameter after its final defer. Check
-// the argument at that exact parameter, independently of the range
-// count that was used when the completion channel was constructed.
-func (p *joinPhase) add(tasks *taskChecks, done *ir.Name, spawn *ir.GoDeferStmt, loop *ir.RangeStmt, bounds *checker) bool {
-	if !p.declared || p.wait != nil {
-		return false
+// Reconstruct the signal after lifting. A regular task signals after
+// its final defer. A result task instead transfers the final assignment
+// through the private queue. Check that the only use of its parameter
+// is the unconditional last send, with no earlier exit or deferred work.
+func (tasks *taskChecks) validSignal(spawn *ir.GoDeferStmt, done *ir.Name) bool {
+	if tasks.results[done] != nil {
+		signal := completionParam(spawn, done, 1)
+		if signal == nil || tasks.trees[spawn] != 0 {
+			return false
+		}
+		fn := signal.Curfn
+		if len(fn.Body) == 0 || tasks.completion[fn] != nil {
+			return false
+		}
+		send, ok := fn.Body[len(fn.Body)-1].(*ir.SendStmt)
+		return ok && send.Chan == signal && send.Value != nil && len(send.Init()) == 0 &&
+			!ir.Any(fn, invalidResultControl)
 	}
 	var signal *ir.Name
-	size := tasks.trees[spawn]
-	if size == 0 {
+	if tasks.trees[spawn] == 0 {
 		signal = completionParam(spawn, done, 0)
-		size = 1
 	} else {
 		// verifyTrees accounts for forwarding uses in the lifted body.
 		signal = launchParam(spawn, done)
 	}
-	if signal == nil || tasks.completion[signal.Curfn] != signal {
+	return signal != nil && tasks.completion[signal.Curfn] == signal
+}
+
+// Check the binding independently of the range count used when the
+// completion channel was constructed.
+func (p *joinPhase) add(tasks *taskChecks, done *ir.Name, spawn *ir.GoDeferStmt, loop *ir.RangeStmt, bounds *checker) bool {
+	if !p.declared || p.wait != nil || !tasks.validSignal(spawn, done) {
 		return false
+	}
+	size := tasks.trees[spawn]
+	if size == 0 {
+		size = 1
 	}
 	var repeat *ir.Name
 	n := int64(1)
