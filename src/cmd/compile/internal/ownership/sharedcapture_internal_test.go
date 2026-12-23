@@ -151,7 +151,7 @@ func TestJoinReceive(t *testing.T) {
 	base.Ctxt.Pkgpath = "main"
 	defer func() { base.Ctxt.Pkgpath = old }()
 	pos := src.NoXPos
-	pkg := types.NewPkg("ownership.join", "main")
+	pkg := types.NewPkg("ownership."+t.Name(), "main")
 	sig := types.NewSignature(nil, nil, nil)
 	fn := ir.NewFunc(pos, pos, pkg.Lookup("main"), sig)
 	shared := ir.NewFunc(pos, pos, ir.Pkgs.Runtime.Lookup("ownershipSharedChan"), sig)
