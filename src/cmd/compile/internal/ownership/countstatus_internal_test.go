@@ -13,7 +13,7 @@ import (
 	"cmd/internal/src"
 )
 
-// Model each read by two outcomes: a zero count and nil, or a
+// Each read returns either a zero count and nil or a
 // negative count and a non-nil error. Explore the entire finite state
 // space independently of the compiler's backward proof, including any
 // number of iterations and any sequence of choices between the arms.
@@ -31,10 +31,12 @@ func FuzzCountStatus(f *testing.F) {
 	read := ir.NewFunc(pos, pos, pkg.Lookup("read"), sig)
 	typecheck.Target = ir.NewPackage(true)
 	typecheck.Target.OwnershipSummaries = map[*ir.Func]ir.OwnershipSummary{read: {CountParam: 1, ErrorResult: true}}
-	for _, ops := range [][]byte{nil, {9}, {18}, {19}, {28}, {39}, {1, 3}, {19, 18, 3, 1}, {28, 41, 2, 18, 7, 9}} {
+	for _, ops := range [][]byte{nil, {9}, {18}, {19}, {28}, {39}, {47}, {56, 49}, {64, 75, 49}, {1, 3}, {19, 18, 3, 1}, {28, 41, 2, 18, 7, 9}} {
 		f.Add(ops, byte(0), byte(1))
 		f.Add(ops, byte(2), byte(0))
 		f.Add(ops, byte(1), byte(2))
+		f.Add(ops, byte(5), byte(1))
+		f.Add(ops, byte(4), byte(5))
 	}
 	f.Fuzz(func(t *testing.T, ops []byte, first, second byte) {
 		fn := ir.NewFunc(pos, pos, pkg.Lookup("f"), types.NewSignature(nil, nil, nil))
@@ -44,6 +46,7 @@ func FuzzCountStatus(f *testing.F) {
 			return x
 		}
 		n, other := local("n", word), local("other", word)
+		counts := [3]*ir.Name{n, other, local("saved", word)}
 		buf, flag := local("buf", slice), local("flag", types.Types[types.TBOOL])
 		status := [3]*ir.Name{local("a", types.ErrorType), local("b", types.ErrorType), local("c", types.ErrorType)}
 		call := func(dst, err *ir.Name) ir.Node {
@@ -67,7 +70,8 @@ func FuzzCountStatus(f *testing.F) {
 		for i, op := range ops {
 			dst, src := status[op%3], status[(op/3)%3]
 			var stmt ir.Node
-			switch op / 9 % 5 {
+			x, y := counts[op%3], counts[(op/3)%3]
+			switch op / 9 % 9 {
 			case 0:
 				stmt = ir.NewAssignStmt(pos, dst, src)
 			case 1:
@@ -78,18 +82,34 @@ func FuzzCountStatus(f *testing.F) {
 				stmt = call(other, dst)
 			case 4:
 				stmt = ir.NewAssignListStmt(pos, ir.OAS2, ir.Nodes{dst, src}, ir.Nodes{src, dst})
+			case 5:
+				stmt = ir.NewAssignStmt(pos, x, y)
+			case 6:
+				stmt = ir.NewAssignListStmt(pos, ir.OAS2, ir.Nodes{x, y}, ir.Nodes{y, x})
+			case 7:
+				stmt = ir.NewAssignStmt(pos, x, ir.NewInt(pos, 0))
+			case 8:
+				stmt = call(counts[2], dst)
 			}
 			arms[i%2].Append(stmt)
 		}
 		choose := ir.NewIfStmt(pos, flag, arms[0], arms[1])
 		fn.Body = ir.Nodes{
 			call(n, status[0]),
+			ir.NewAssignStmt(pos, other, ir.NewInt(pos, 0)),
+			ir.NewAssignStmt(pos, counts[2], n),
 			ir.NewAssignStmt(pos, status[1], nilErr),
 			ir.NewAssignStmt(pos, status[2], nilErr),
 			ir.NewForStmt(pos, nil, flag, nil, ir.Nodes{choose}, false),
 		}
-		for _, idx := range []byte{first % 3, second % 3} {
-			cond := ir.NewBinaryExpr(pos, ir.ONE, status[idx], nilErr)
+		first, second = first%6, second%6
+		for _, idx := range []byte{first, second} {
+			var cond *ir.BinaryExpr
+			if idx < 3 {
+				cond = ir.NewBinaryExpr(pos, ir.ONE, status[idx], nilErr)
+			} else {
+				cond = ir.NewBinaryExpr(pos, ir.OLT, counts[idx-3], ir.NewInt(pos, 0))
+			}
 			cond.SetType(types.Types[types.TBOOL])
 			fn.Body.Append(ir.NewIfStmt(pos, cond, ir.Nodes{ir.NewReturnStmt(pos, nil)}, nil))
 		}
@@ -99,18 +119,19 @@ func FuzzCountStatus(f *testing.F) {
 		c := countProofs{windows: make(lengthWindows)}
 		c.recordUses(fn, nil)
 		if !window.Bounded() {
-			if len(ops) == 0 && (first%3 == 0 || second%3 == 0) {
+			original := func(i byte) bool { return i == 0 || i == 3 || i == 5 }
+			if len(ops) == 0 && (original(first) || original(second)) {
 				t.Fatal("lost the original read guard")
 			}
 			return
 		}
 
-		checkCountStatus(t, ops, first%3, second%3)
+		checkCountStatus(t, ops, first, second)
 	})
 }
 
 type countState struct {
-	negative bool
+	negative [3]bool
 	failed   [3]bool
 }
 
@@ -118,29 +139,30 @@ type countState struct {
 // The order of assignments within an arm is significant.
 func (s countState) step(op byte, next map[countState]bool) {
 	x, y := op%3, (op/3)%3
-	switch kind := op / 9 % 5; kind {
+	switch kind := op / 9 % 9; kind {
 	case 0:
 		s.failed[x] = s.failed[y]
 	case 1:
 		s.failed[x] = false
-	case 2, 3:
-		s.failed[x] = true
-		if kind == 2 {
-			s.negative = true
-		}
+	case 2, 3, 8:
+		index := map[byte]int{2: 0, 3: 1, 8: 2}[kind]
+		s.failed[x], s.negative[index] = true, true
 		next[s] = true
-		s.failed[x] = false
-		if kind == 2 {
-			s.negative = false
-		}
+		s.failed[x], s.negative[index] = false, false
 	case 4:
 		s.failed[x], s.failed[y] = s.failed[y], s.failed[x]
+	case 5:
+		s.negative[x] = s.negative[y]
+	case 6:
+		s.negative[x], s.negative[y] = s.negative[y], s.negative[x]
+	case 7:
+		s.negative[x] = false
 	}
 	next[s] = true
 }
 
 func checkCountStatus(t *testing.T, ops []byte, first, second byte) {
-	queue := []countState{{}, {true, [3]bool{true}}}
+	queue := []countState{{}, {negative: [3]bool{true, false, true}, failed: [3]bool{true}}}
 	seen := make(map[countState]bool)
 	for i := 0; i < len(queue); i++ {
 		v := queue[i]
@@ -148,7 +170,13 @@ func checkCountStatus(t *testing.T, ops []byte, first, second byte) {
 			continue
 		}
 		seen[v] = true
-		if v.negative && !v.failed[first] && !v.failed[second] {
+		blocked := func(i byte) bool {
+			if i < 3 {
+				return v.failed[i]
+			}
+			return v.negative[i-3]
+		}
+		if v.negative[0] && !blocked(first) && !blocked(second) {
 			t.Fatalf("proved a negative count safe in state %+v", v)
 		}
 		for arm := range 2 {

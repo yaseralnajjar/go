@@ -147,10 +147,7 @@ func main(){run(false);run(true)}`)
 // Count and status take different paths through the receiver. A stale
 // error from a previous call must never authorize a negative count.
 func TestCountWindowMethod(t *testing.T) {
-	dir := setup(t)
-	write(t, dir, "stream/progress.go", `package stream
-type Progress struct { Total int; Err error }
-func (p *Progress) Record(n int,e error)(int,error) {
+	checkCountWindowMethod(t, `func (p *Progress) Record(n int,e error)(int,error) {
 	if p.Err!=nil{return 0,p.Err}
 	if n>0{
 		p.Total+=n
@@ -159,6 +156,26 @@ func (p *Progress) Record(n int,e error)(int,error) {
 	}
 	return n,e
 }`)
+}
+
+// The count is copied before the test. A positive result can
+// suppress an error until the next call, but a negative sentinel
+// must still reach its original status check.
+func TestCountWindowNamedResults(t *testing.T) {
+	checkCountWindowMethod(t, `func (p *Progress) Record(n int,e error)(size int, status error){
+	if p.Err!=nil { return 0,p.Err }
+	size,status=n,e
+	if n>0 { p.Total,p.Err,status=p.Total+n,status,nil }
+	return
+}`)
+}
+
+func checkCountWindowMethod(t *testing.T, method string) {
+	t.Helper()
+	dir := setup(t)
+	write(t, dir, "stream/progress.go", `package stream
+type Progress struct { Total int; Err error }
+`+method)
 	write(t, dir, "main.go", `package main
 import ("syscall";"example.org/check/stream")
 func main(){
@@ -174,7 +191,7 @@ func main(){
 	n,e:=syscall.Read(-1,b)
 	k,s:=state.Record(n,e)
 	if s==nil{println(len(b[:k]));return}
-	println(state.Total)
+	if s==syscall.EBADF{println(state.Total)}
 }`)
 	for _, flags := range [][]string{nil, {"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
 		if out, err := build(t, dir, flags...); err != nil {
@@ -231,6 +248,12 @@ func TestCountWindowReject(t *testing.T) {
 		{"short suffix", "n,e:=read(p);if e==nil&&n>0{return len(p[n-2:n])};return 0"},
 		{"larger low", "n,_:=read(p);if n>=1{return len(p[n-(-1):n])};return 0"},
 		{"other count", "n,_:=read(p);m,_:=read(p);if n>=2&&m>=2{return len(p[m-2:n])};return 0"},
+		{"reassigned source", "n,_:=read(p);k:=n;n=0;if n>=0{return len(p[:k])};return 0"},
+		{"reassigned witness", "n,_:=read(p);k:=n;k,_=read(p);if k>=0{return len(p[:n])};return 0"},
+		{"swapped count", "n,_:=read(p);k:=0;n,k=k,n;if n>=0{return len(p[:k])};return 0"},
+		{"unrelated copies", "n,_:=read(p);m,_:=read(p);x,y:=n,m;if x>=0{return len(p[:y])};return 0"},
+		{"indirect guard", "n,_:=read(p);k:=n;alias:=&k;*alias=1;if k>=0{return len(p[:n])};return 0"},
+		{"loop generation", "n,_:=read(p);k:=n;for i:=0;i<len(p);i++{n,_=read(p)};if k>=0{return len(p[:n])};return 0"},
 		{"stale count", "n,_:=read(p);if n>=2{n,_=read(p);return len(p[n-2:n])};return 0"},
 		{"stale suffix", "n,_:=read(p);if n>=2{p=p[:0];return len(p[n-2:n])};return 0"},
 		{"error edge", "n,e:=read(p);if e!=nil{return len(p[:n])};return 0"},

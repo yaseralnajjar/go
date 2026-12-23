@@ -31,7 +31,7 @@ func recordAccessMethod(fn *ir.Func) bool {
 		return false
 	}
 	for _, r := range t.Results() {
-		if r.Sym != nil || !scalar(r.Type) && r.Type != types.ErrorType {
+		if r.Sym != nil && r.Sym.IsBlank() || !scalar(r.Type) && r.Type != types.ErrorType {
 			return false
 		}
 	}
@@ -270,6 +270,16 @@ func expandRecordAccess(fn, target *ir.Func, stmt ir.Node, call *ir.CallExpr, x 
 	if !bindRecordInputs(fn, target, call, locals, &inputs) {
 		return nil
 	}
+	// Each invocation owns its result variables from entry. Keep
+	// these distinct from both the receiver and the caller's
+	// destinations, even when a result is discarded by the caller.
+	for _, f := range target.Type().Results() {
+		if f.Sym != nil {
+			as := ir.NewAssignStmt(pos, nil, ir.NewZero(pos, f.Type))
+			locals[f.Nname.(*ir.Name)] = bindOwnerSlot(fn, as, f.Type)
+			inputs.Append(typecheck.Stmt(as))
+		}
+	}
 	var project func(ir.Node) ir.Node
 	project = func(n ir.Node) ir.Node {
 		switch n.(type) {
@@ -326,17 +336,18 @@ func expandRecordAccess(fn, target *ir.Func, stmt ir.Node, call *ir.CallExpr, x 
 			case *ir.ReturnStmt:
 				// A discarded call still executes every preceding store.
 				// Evaluate its results too, including package sentinels.
-				if len(n.Results) == 0 {
+				values := recordReturnValues(target, n)
+				if len(values) == 0 {
 					continue
 				}
-				replace := func(values ir.Nodes) {
-					for i, v := range n.Results {
-						values[len(values)-len(n.Results)+i] = project(v)
+				replace := func(dst ir.Nodes) {
+					for i, v := range values {
+						dst[len(dst)-len(values)+i] = project(v)
 					}
 				}
 				switch dst := stmt.(type) {
 				case *ir.AssignStmt:
-					dst.Y = project(n.Results[0])
+					dst.Y = project(values[0])
 					body.Append(dst)
 				case *ir.AssignListStmt:
 					replace(dst.Rhs)
@@ -345,7 +356,7 @@ func expandRecordAccess(fn, target *ir.Func, stmt ir.Node, call *ir.CallExpr, x 
 					replace(dst.Results)
 					body.Append(dst)
 				case *ir.CallExpr:
-					for _, v := range n.Results {
+					for _, v := range values {
 						body.Append(typecheck.Stmt(ir.NewAssignStmt(pos, ir.BlankNode, project(v))))
 					}
 				}

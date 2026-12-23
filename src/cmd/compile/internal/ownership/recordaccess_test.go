@@ -565,3 +565,68 @@ func main(){run(true)}`)
 		})
 	}
 }
+
+// Each invocation starts with a fresh result frame. Reads from named
+// outputs, input updates, and receiver writes in a tuple must observe
+// the same pre-assignment state, including on the early return paths.
+func TestRecordAccessNamedResults(t *testing.T) {
+	const methods = `
+func (s *Status) shift(delta int, next error) (n int, err error) {
+ if delta==0 { return }
+ n,err,s.Total,s.err=s.Total,s.err,s.Total+delta,next
+ if delta<0 { return }
+ delta+=n
+ if err!=nil { return delta,err }
+ n,s.Total = s.Total,n
+ return
+}
+func (s *Status) Shift(delta int, next error) (n int, err error) {
+ return s.shift(delta,next)
+}
+func (s *Status) Drain() (n int, err error) {
+ n,err,s.Total,s.err=s.Total,s.err,0,nil
+ return
+}
+func (s *Status) Swap(x int, e error) (first,second int, err error){
+ first,second,err=s.Total,x,e
+ first,second,err,s.err=second,first,s.err,err
+ return
+}
+`
+	const body = `
+ s.Shift(7,io.EOF)
+ a,x:=s.Shift(3,nil)
+ if a!=3||x!=io.EOF||s.Total!=3||s.Peek()!=nil{return}
+ b,y:=s.Shift(-1,io.ErrClosedPipe)
+ if b!=3||y!=nil||s.Total!=2{return}
+ c,z:=s.Shift(0,nil)
+ if c!=0||z!=nil||s.Peek()!=io.ErrClosedPipe{return}
+ d,f,w:=s.Swap(11,io.ErrUnexpectedEOF)
+ if d!=11||f!=2||w!=io.ErrClosedPipe{return}
+ i,e:=s.Drain()
+ if i!=2||e!=io.ErrUnexpectedEOF||s.Total!=0||s.Peek()!=nil{return}
+ j,q:=s.Drain()
+ if j==0&&q==nil{println("ok")}
+}`
+	checkRecordTransfers(t, transferChain+methods, body)
+}
+
+func TestRecordNamedResultReject(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"escaping result", "err=s.err; saved=&err; return"},
+		{"deferred result", "defer func(){err=s.err}();return"},
+		{"stale receiver", "err=s.err;s.err=nil;return"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			source := "package main\nimport \"io\"\n" + transferChain
+			if tc.name == "escaping result" {
+				source += "var saved *error\n"
+			}
+			source += "func(s *Status) Clear()(err error){" + tc.body + "}\n"
+			source += "func main(){var s Status;s.put(1,io.EOF);if s.err!=nil{s.Clear();println(s.err.Error())}}"
+			write(t, dir, "main.go", source)
+			rejectProfiles(t, dir)
+		})
+	}
+}

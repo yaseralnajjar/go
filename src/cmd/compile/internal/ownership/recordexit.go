@@ -27,6 +27,22 @@ func recordReturns(body ir.Nodes) bool {
 	return false
 }
 
+// A bare return reads the named outputs at this point in the
+// method. Both the join and the single-exit expansion use this view.
+func recordReturnValues(fn *ir.Func, ret *ir.ReturnStmt) ir.Nodes {
+	if len(ret.Results) != 0 || fn.Type().NumResults() == 0 {
+		return ret.Results
+	}
+	var out ir.Nodes
+	for _, f := range fn.Type().Results() {
+		if f.Sym == nil {
+			return nil
+		}
+		out.Append(f.Nname.(*ir.Name))
+	}
+	return out
+}
+
 // Join verified method exits before substitution. Results go to private
 // slots, so a store to the caller's destination cannot change a later
 // result. Guard the suffix after a possible return instead of copying
@@ -57,7 +73,7 @@ func joinRecordReturns(fn *ir.Func) bool {
 			switch n := stmt.(type) {
 			case *ir.ReturnStmt:
 				out := list[:i:i]
-				for j, result := range n.Results {
+				for j, result := range recordReturnValues(fn, n) {
 					out.Append(typecheck.Stmt(ir.NewAssignStmt(n.Pos(), results[j], result)))
 				}
 				out.Append(typecheck.Stmt(ir.NewAssignStmt(n.Pos(), done, ir.NewBool(n.Pos(), true))))

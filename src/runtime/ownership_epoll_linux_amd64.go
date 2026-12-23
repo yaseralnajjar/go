@@ -41,12 +41,18 @@ func ownershipEpollCtlFD(epfd, op, fd int, event *linux.EpollEvent, table string
 
 // Keep the descriptor in the same stable record as its G. No event
 // buffer or pointer into a suspended frame enters the poll set.
-var ownershipMainInterest uint16
+type ownershipInterest struct {
+	deadline uint64 // absolute monotonic time, zero for an indefinite wait
+	fd       uint16 // one plus the descriptor while queued
+	expired  bool
+}
+
+var ownershipMainInterest ownershipInterest
 
 //go:nosplit
 //go:noinline
 //go:nowritebarrierrec
-func ownershipPollSlot(gp *g) *uint16 {
+func ownershipPollSlot(gp *g) *ownershipInterest {
 	if gp == &ownershipMainG {
 		return &ownershipMainInterest
 	}
@@ -63,25 +69,46 @@ func ownershipPollSlot(gp *g) *uint16 {
 //
 //go:nosplit
 func ownershipEpollWaitFD(epfd int, events []linux.EpollEvent, msec int, table string) (int, string, string) {
-	var slot *uint16
-	if int32(msec) < 0 && uint(epfd) < ownershipFDSetSize && !ownershipSerial {
+	var slot *ownershipInterest
+	var deadline uint64
+	if timeout := int32(msec); timeout != 0 && uint(epfd) < ownershipFDSetSize && !ownershipSerial {
 		slot = ownershipPollSlot(getg())
+		if timeout > 0 {
+			deadline = ownershipNow() + uint64(timeout)*1e6
+		}
 		msec = 0
 	}
 	for {
 		ownershipWaitPoll(msec == 0)
+		// After a handoff the call may have waited for a helper.
+		// Only the unspent part of the original timeout remains.
+		if slot == nil && deadline != 0 {
+			now := ownershipNow()
+			msec = 0
+			if deadline > now {
+				msec = int((deadline-now-1)/1e6 + 1)
+			}
+		}
 		n := ownershipSysEpollWait(epfd, events, msec)
 		if slot != nil && n == 0 {
-			*slot = uint16(epfd + 1)
+			*slot = ownershipInterest{fd: uint16(epfd + 1), deadline: deadline}
 		}
 		ownershipEndFile()
 		if slot == nil || n != 0 {
 			return ownershipFileResult(n, len(events), table)
 		}
+		if slot.expired {
+			// As in epoll_wait, make one final check for events racing
+			// the timeout. A miss here must return, never rearm.
+			*slot = ownershipInterest{}
+			slot = nil
+			deadline = 0
+			continue
+		}
 		// A competing blocking call or an error in the shared wait
 		// hands this call back to the ordinary descriptor path.
-		if *slot != 0 {
-			*slot = 0
+		if slot.fd != 0 {
+			*slot = ownershipInterest{}
 			slot = nil
 			msec = -1
 		}

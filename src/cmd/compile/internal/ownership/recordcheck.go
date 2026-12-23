@@ -40,6 +40,17 @@ func recordAccessBody(fn *ir.Func) bool {
 		}
 		v.locals.Add(x)
 	}
+	for _, f := range fn.Type().Results() {
+		if f.Sym == nil {
+			continue
+		}
+		x, ok := f.Nname.(*ir.Name)
+		if !ok || f.Sym.IsBlank() || x.Class != ir.PPARAMOUT || x.Curfn != fn || x.Type() != f.Type ||
+			x.Addrtaken() || x.IsClosureVar() || !scalar(f.Type) && f.Type != types.ErrorType {
+			return false
+		}
+		v.locals.Add(x)
+	}
 	return v.block(fn.Body, true) && v.usedError
 }
 
@@ -56,12 +67,25 @@ func (v *recordVerifier) field(n ir.Node) bool {
 	return scalar(s.Type())
 }
 
+// Inputs, named outputs and local definitions all have private
+// bindings in the expansion. A receiver field is the only other
+// location a transfer may update.
+func (v *recordVerifier) destination(n ir.Node) bool {
+	if x, ok := n.(*ir.Name); ok {
+		return len(x.Init()) == 0 && v.locals.Has(x)
+	}
+	return v.field(n)
+}
+
 func (v *recordVerifier) value(n ir.Node, t *types.Type) bool {
 	if n == nil || len(n.Init()) != 0 || !types.Identical(n.Type(), t) || !scalar(t) && t != types.ErrorType {
 		return false
 	}
 	if x, ok := n.(*ir.Name); ok {
 		return v.locals.Has(x) || t == types.ErrorType && x.Class == ir.PEXTERN
+	}
+	if e, ok := n.(*ir.BinaryExpr); ok {
+		return t.IsInteger() && e.RType == nil && nonTrappingArithmetic(e.Op()) && v.value(e.X, t) && v.value(e.Y, t)
 	}
 	return n.Op() == ir.OLITERAL || ir.IsNil(n) || v.field(n)
 }
@@ -106,7 +130,7 @@ func (v *recordVerifier) block(body ir.Nodes, outer bool) bool {
 			}
 		case *ir.AssignOpStmt:
 			if len(n.Init()) != 0 || !nonTrappingArithmetic(n.AsOp) ||
-				!n.X.Type().IsInteger() || !v.field(n.X) || !v.value(n.Y, n.X.Type()) {
+				!n.X.Type().IsInteger() || !v.destination(n.X) || !v.value(n.Y, n.X.Type()) {
 				return false
 			}
 		case *ir.AssignStmt:
@@ -119,11 +143,7 @@ func (v *recordVerifier) block(body ir.Nodes, outer bool) bool {
 					return false
 				}
 				v.locals.Add(x)
-			} else if x, ok := n.X.(*ir.Name); ok {
-				if len(n.Init()) != 0 || x.Class != ir.PAUTO || !v.locals.Has(x) {
-					return false
-				}
-			} else if len(n.Init()) != 0 || !v.field(n.X) {
+			} else if len(n.Init()) != 0 || !v.destination(n.X) {
 				return false
 			}
 		case *ir.AssignListStmt:
@@ -131,7 +151,7 @@ func (v *recordVerifier) block(body ir.Nodes, outer bool) bool {
 				return false
 			}
 			for i, rhs := range n.Rhs {
-				if !v.value(rhs, n.Lhs[i].Type()) || !n.Def && !v.field(n.Lhs[i]) {
+				if !v.value(rhs, n.Lhs[i].Type()) || !n.Def && !v.destination(n.Lhs[i]) {
 					return false
 				}
 			}
@@ -141,10 +161,11 @@ func (v *recordVerifier) block(body ir.Nodes, outer bool) bool {
 				}
 			}
 		case *ir.ReturnStmt:
-			if i != len(body)-1 || len(n.Init()) != 0 || len(n.Results) != v.fn.Type().NumResults() {
+			results := recordReturnValues(v.fn, n)
+			if i != len(body)-1 || len(n.Init()) != 0 || len(results) != v.fn.Type().NumResults() {
 				return false
 			}
-			for i, result := range n.Results {
+			for i, result := range results {
 				if !v.value(result, v.fn.Type().Result(i).Type) {
 					return false
 				}

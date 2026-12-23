@@ -255,3 +255,54 @@ func main(){
 	t.Setenv("GOMAXPROCS", "1")
 	checkProfiles(t, dir, "exit\n")
 }
+
+// Several deadlines share one descriptor. Finishing a short wait must
+// leave every longer wait armed, including main's. No thread should
+// have to sleep on behalf of an individual worker.
+func TestReadinessTimeouts(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import ("syscall"; "time")
+func wait(ep, ms int) int {
+ events:=make([]syscall.EpollEvent,2)
+ events[1].Fd=47
+ for{
+  n,e:=syscall.EpollWait(ep,events[:1],ms)
+  if e==syscall.EINTR{continue}
+  if n!=0||e!=nil||events[1].Fd!=47{return 0}
+  return 1
+ }
+}
+func worker(ep,ms int,done chan int){done<-wait(ep,ms)}
+func main(){
+ ep,e:=syscall.EpollCreate(1)
+ if e!=nil{return}
+ done:=make(chan int,8)
+ for i:=range 8{go worker(ep,5+5*i,done)}
+ time.Sleep(time.Millisecond)
+ n:=wait(ep,20)
+ for range 8{n+=<-done}
+ syscall.Close(ep)
+ println(n)
+}`)
+	t.Setenv("GOMAXPROCS", "1")
+	checkProfiles(t, dir, "9\n")
+	t.Run("trace", func(t *testing.T) {
+		requireWorkerTrace(t)
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		path := filepath.Join(t.TempDir(), "trace")
+		start := time.Now()
+		out, err := testenv.CommandContext(t, ctx, "strace", "-f", "-qq", "-e", "trace=clone,epoll_wait,select", "-o", path, filepath.Join(dir, "app")).CombinedOutput()
+		if elapsed := time.Since(start); err != nil || string(out) != "9\n" || elapsed < 40*time.Millisecond {
+			t.Fatalf("run in %v: %v %q", elapsed, err, out)
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bytes.Contains(data, []byte("clone(")) || !bytes.Contains(data, []byte("select(")) || bytes.Count(data, []byte("epoll_wait(")) != 18 {
+			t.Fatalf("want one initial and one final probe per waiter without helpers:\n%s", data)
+		}
+	})
+}

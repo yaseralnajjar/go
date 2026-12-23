@@ -385,7 +385,7 @@ func TestNativeHandoffQueueFailures(t *testing.T) {
 	const get = "func runqget(pp *p) (gp *g, inheritTime bool) {"
 	for _, tc := range []struct{ name, file, old, replacement, diagnostic, output string }{
 		{"missing readiness wait", handoff, "ownershipPollFiles(gp == nil, mixed)", "_ = mixed", "unexpected file operation runtime.ownershipPollSlot from runtime.ownershipSchedule", ""},
-		{"duplicate readiness registration", handoff, "ownershipQueuePoll(gp, fd)", "ownershipQueuePoll(gp, fd);ownershipQueuePoll(gp, fd)", "duplicate scheduler call", ""},
+		{"duplicate readiness registration", handoff, "ownershipQueuePoll(gp, interest)", "ownershipQueuePoll(gp, interest);ownershipQueuePoll(gp, interest)", "duplicate scheduler call", ""},
 		{"missing readiness requeue", readiness, "ownershipQueuePoll(gp, *slot)", "", "missing scheduler call from runtime.ownershipPollFiles to runtime.ownershipQueuePoll", ""},
 		{"missing readiness wake", readiness, "ownershipReady(gp)", "", "invalid descriptor readiness transition", ""},
 		{"duplicate readiness wake", readiness, "ownershipReady(gp)", "ownershipReady(gp);ownershipReady(gp)", "invalid descriptor readiness transition", ""},

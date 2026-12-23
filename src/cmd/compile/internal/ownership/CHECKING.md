@@ -379,7 +379,9 @@ The archive carries the parameter number. It gives no lower bound. At a slice us
 
 A caller may replace a read count on one branch and use the resulting prefix after the branches join. The [reaching definition check](readcount.go) follows both values through local copies. It reads the incoming values of parallel assignments. A successful error test establishes a nonnegative count only at the call that assigned both reaching values. Overwriting the original error leaves a saved copy intact. Overwriting that copy with nil proves nothing about the count. A replacement constant needs a separate length proof on its own path. For example, assigning `n = 3` before slicing `p[:n]` requires at least three elements. Indexing `p[n]` requires four. A preceding length guard or the allocation itself can establish that minimum. A shortened or replaced header needs a new proof. [Tests](countwindow_linux_amd64_test.go) cover copied counts, successive reads, unrelated errors and guards on the wrong branch.
 
-When several errors tested nil on the same path, the [solver](reaching.go) can use any one of those checks. It records two alternative dependencies at the point where the checks meet. Failure propagates through that edge only if both alternatives fail. Every predecessor still needs a proof. Each query tracks one status, so successive checks can share queries without building sets of all possible combinations. The [independent model](countstatus_internal_test.go) explores reads, copies, swaps and overwrites through arbitrary iterations of a two-arm loop.
+A comparison can follow a copy. For example, after `saved := n`, testing `n >= 0` can establish the lower bound of `saved`. The [solver](reaching.go) follows both values backwards. A count comparison applies only when the two paths meet at the same binding at the same program point. A write to either name can separate the paths. A successful status check must still lead to the same producer as the count. Neither proof transfers an upper bound to a different buffer.
+
+When several checks apply, the solver records alternative dependencies on that edge. Each query tracks one checked value, so successive guards can reuse queries without enumerating subsets. The [independent model](countstatus_internal_test.go) explores three integer slots and three status slots across reads, copies, swaps and overwrites through arbitrary iterations of a two-arm loop.
 
 The same proof starts at a subscript or slice even when no call produced the count. Each path can supply its own constant and its own minimum length, including the backing length of a slice literal. The compiler keeps the runtime count at a join. For `p[1:i+1]`, proving `i < len(p)` only leaves room for the addition if the index type can represent the result. A narrower sum still needs a check. The [state model](indexflow_internal_test.go) enumerates reachable count and length pairs across repeated choices of either loop arm. [Execution tests](indexflow_test.go) check that failing paths still reach recovery.
 
@@ -2894,6 +2896,14 @@ statements with a completion flag. The caller commits destinations
 once, after the paths join. This preserves receiver updates and result
 snapshots even when a destination aliases a field. The checker
 verifies the transformed body before publishing it.
+
+Each named result has a distinct zero-initialized binding for each call.
+A bare return snapshots the current outputs. An explicit return uses
+its own operands, including when two names trade places. The verifier
+rejects an address or capture of a result and checks every write against
+the method's private bindings and receiver fields. [Stream tests](countwindow_linux_amd64_test.go)
+use a method that copies a read count into a named result before testing
+the input and returning the associated error.
 
 Conditions can compare the receiver's
 fields, parameters and local snapshots, including tests against nil

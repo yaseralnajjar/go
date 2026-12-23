@@ -276,37 +276,50 @@ func beforeCursor(v ir.Node) *ir.Name {
 	return x
 }
 
-func (r *reachingValues) successEdge(from, to *flowPoint) *ir.Name {
-	if edges := r.flow.next[from]; len(edges) == 2 && edges[0] != edges[1] {
-		err, tag, nonnil := errorTest(r.flow.predicate[from])
-		if tag == "" && nonnil == (edges[1] == to) && r.localStatus(err) {
-			return err
+// A caller may copy a count before testing its source or test a
+// snapshot after the original was reassigned. Follow both reaching
+// values independently. Matching names at different points is not
+// evidence that the two values are equal.
+func (r *reachingValues) countWitness(from, to *flowPoint) *ir.Name {
+	edges := r.flow.next[from]
+	if len(edges) != 2 || edges[0] == edges[1] {
+		return nil
+	}
+	pred := r.flow.predicate[from]
+	if test, ok := pred.(*ir.BinaryExpr); ok {
+		value, _, _ := limitOperands(test)
+		if x, ok := value.(*ir.Name); ok && x.Type() == types.Types[types.TINT] &&
+			r.localWitness(x) && nonnegativeCount(test, edges[0] == to, x) {
+			return x
 		}
+	}
+	err, tag, nonnil := errorTest(pred)
+	if tag == "" && nonnil == (edges[1] == to) && r.localWitness(err) && err.Type() == types.ErrorType {
+		return err
 	}
 	return nil
 }
 
-// Follow a successful status check back to the call that produced it.
-// Track both halves through local copies. Only the exact call assigning
-// both reaching values can discharge the lower bound. A different call,
-// even on the same buffer, must not inherit the check.
-func (r *reachingValues) countStatus(g *valueGoal, stmt ir.Node, x *ir.Name) {
-	if g.success == nil || !writesIndex(stmt, g.success, nil) {
+// A successful status must belong to the exact call assigning the
+// count. Both kinds of witnesses survive simple copies and swaps.
+// Every other write kills the fact for the preceding generation.
+func (r *reachingValues) followWitness(g *valueGoal, stmt ir.Node, x *ir.Name) {
+	w := g.witness
+	if w == nil || !writesIndex(stmt, w, nil) {
 		return
 	}
-	if as, ok := stmt.(*ir.AssignListStmt); ok && as.Op() == ir.OAS2 && len(as.Lhs) == 2 && as.Lhs[0] == x && as.Lhs[1] == g.success && tupleCount(as.Rhs).arg != nil {
+	if as, ok := stmt.(*ir.AssignListStmt); ok && w.Type() == types.ErrorType && as.Op() == ir.OAS2 &&
+		len(as.Lhs) == 2 && as.Lhs[0] == x && as.Lhs[1] == w && tupleCount(as.Rhs).arg != nil {
 		g.nonnegative = false
-	} else if y := copiedName(stmt, g.success); r.localStatus(y) {
-		// In a parallel assignment both copies refer to incoming values.
-		g.success = y
+	} else if y := copiedName(stmt, w); r.localWitness(y) {
+		g.witness = y
 		return
 	}
-	g.success = nil
+	g.witness = nil
 }
 
-func (r *reachingValues) localStatus(x *ir.Name) bool {
-	return x != nil && x.Type() == types.ErrorType && x.Curfn == r.fn &&
-		x.Class == ir.PAUTO && !x.Addrtaken() && !x.IsClosureVar() && !r.blocked[x]
+func (r *reachingValues) localWitness(x *ir.Name) bool {
+	return x != nil && x.Curfn == r.fn && x.Class == ir.PAUTO && !x.Addrtaken() && !x.IsClosureVar() && !r.blocked[x]
 }
 
 func (g *valueGoal) countSource(n ir.Node, x *ir.Name) (*ir.Name, bool) {
@@ -342,7 +355,7 @@ func (g *valueGoal) countSource(n ir.Node, x *ir.Name) (*ir.Name, bool) {
 		if from != nil {
 			// 0 < from <= len(header) implies both that subtraction
 			// cannot wrap and that from-1 is a valid index.
-			g.strict, g.nonnegative, g.minimum, g.success = false, false, 1, nil
+			g.strict, g.nonnegative, g.minimum, g.witness = false, false, 1, nil
 			return from, true
 		}
 		if g.descending {

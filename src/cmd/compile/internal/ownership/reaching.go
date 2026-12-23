@@ -205,7 +205,7 @@ type valueGoal struct {
 	header      *ir.Name
 	endpoint    *ir.Name // other endpoint of an ordered window
 	offset      *ir.Name // count measured on header[offset:]
-	success     *ir.Name // this path tested a local error for nil
+	witness     *ir.Name // checked nonnegative count or nil status on this path
 	descending  bool     // the cursor must not exceed endpoint
 	allocation  *ir.Name // exact count used at allocation
 	sizeAtLeast int64    // required minimum slice length or allocation count
@@ -249,6 +249,11 @@ type reachingValues struct {
 // A straight-line block can skip the intervening statements. The
 // index must include writes to the backing header as well as x.
 func (r *reachingValues) need(p *flowPoint, x *ir.Name, goal valueGoal) valueNeed {
+	// The tested value and the count must coincide at the same
+	// program point. The upper bound still needs its own proof.
+	if x != nil && x == goal.witness && x.Type() == types.Types[types.TINT] {
+		goal.nonnegative, goal.witness = false, nil
+	}
 	// Reaching the other endpoint proves equality at this point.
 	if x != nil && x == goal.endpoint {
 		goal.joinEndpoints()
@@ -257,7 +262,7 @@ func (r *reachingValues) need(p *flowPoint, x *ir.Name, goal valueGoal) valueNee
 		if r.positions == nil {
 			r.positions = r.flow.indexPositions(r.entry)
 		}
-		p = r.positions.before(p, x, goal.header, goal.endpoint, goal.offset, goal.success, goal.allocation)
+		p = r.positions.before(p, x, goal.header, goal.endpoint, goal.offset, goal.witness, goal.allocation)
 	}
 	return valueNeed{p, x, goal}
 }
@@ -334,7 +339,7 @@ func (r *reachingValues) solve() {
 				continue
 			}
 			if (goal.nonnegative || goal.minimum > 0) && !goal.progress && r.flow.countEdge(prev, p, x, goal.minimum) {
-				goal.nonnegative, goal.minimum, goal.success = false, 0, nil
+				goal.nonnegative, goal.minimum, goal.witness = false, 0, nil
 			}
 			if goal.length > 0 {
 				goal.upper = goal.upper || r.flow.indexUpper(prev, p, x, goal.length, goal.prefix)
@@ -354,21 +359,21 @@ func (r *reachingValues) solve() {
 				}
 			}
 			if goal.header != nil && goal.nonnegative && !goal.progress {
-				if err := r.successEdge(prev, p); err != nil {
+				if checked := r.countWitness(prev, p); checked != nil {
 					// The predicate reads a local. Its initializers have
 					// separate points and must precede both alternatives.
-					if goal.success != nil && goal.success != err {
+					if goal.witness != nil && goal.witness != checked {
 						other := goal
-						other.success = err
+						other.witness = checked
 						if !r.either(proof, r.need(prev, x, goal), r.need(prev, x, other)) {
 							fail(proof)
 							break
 						}
 						continue
 					}
-					goal.success = err
+					goal.witness = checked
 				}
-				r.countStatus(&goal, stmt, x)
+				r.followWitness(&goal, stmt, x)
 			}
 			// A scan may save the other endpoint before moving x.
 			// Both copies must describe the same generation. A tuple

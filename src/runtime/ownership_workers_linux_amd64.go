@@ -27,12 +27,12 @@ type ownershipWorker struct {
 	argc        int
 	extra       *ownershipArg // private overflow words, released by the scheduler
 	trimDelay   uint16        // scheduler only, reset before reuse
-	interest    uint16        // one plus the epoll descriptor, zero while inactive
 	lastChild   uint32        // last source ordinal launched by this worker
 	treeRoot    uint32        // root worker ID, zero for roots
 	descendants uint32        // live descendants, high bit set while root waits
 	timer       uint32        // one cell in the scheduler's timer heap, independent of this worker
-	args        [2]uint64     // private scalar snapshots, immutable after launch
+	interest    ownershipInterest
+	args        [2]uint64 // private scalar snapshots, immutable after launch
 }
 
 // The allocation is outside the Go heap and contains only packed words.
