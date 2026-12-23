@@ -331,6 +331,7 @@ WORKLOADS = (
     ("slicepipe", 1 << 15),
     ("workerpipe", 1 << 14),
     ("forwardpipe", 1 << 15),
+    ("mixedpoll", 16000),
     ("deadlines", 64 * 64),
     ("deadlinechoice", 1 << 16),
     ("guardpair", 3 << 14),

@@ -33,10 +33,10 @@ func (p *OwnershipTestPoll) Entry(i int) (int32, int16) {
 
 type OwnershipTestPollRetry struct{ ownershipPollRetry }
 
-func (r *OwnershipTestPollRetry) Miss(n int, now, deadline uint64) {
-	r.miss(n, now, deadline)
+func (r *OwnershipTestPollRetry) Miss(n int, now uint64) {
+	r.miss(n, now)
 }
-func (r *OwnershipTestPollRetry) Skip(now uint64) bool { return r.skip(now) }
+func (r *OwnershipTestPollRetry) Skip(now, deadline uint64) bool { return r.skip(now, deadline) }
 
 func (p *OwnershipTestPoll) Pack(m *[48]uint64, width int) int {
 	p.used = ownershipPollGroup(&p.bits, (*ownershipMasks)(m), width, &p.entries[0], &p.links[0], p.used)
@@ -45,6 +45,11 @@ func (p *OwnershipTestPoll) Pack(m *[48]uint64, width int) int {
 
 func (p *OwnershipTestPoll) Notify(i int, events int16) {
 	p.entries[i].revents = events
+}
+
+func (p *OwnershipTestPoll) Probe() int {
+	var zero timespec
+	return ownershipSysPpoll(&p.entries[0], p.used, &zero)
 }
 
 func (p *OwnershipTestPoll) Dispatch(ready int) {

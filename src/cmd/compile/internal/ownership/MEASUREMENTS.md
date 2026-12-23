@@ -4,6 +4,26 @@
 
 Measurements refer to the revision identified by each linked result file. Older tables use different workloads and sampling methods. Compare toolchains within a run.
 
+## Mixed descriptor waits
+
+The [workload](testdata/bench/mixedpoll/main.go) parks 64 workers on distinct epoll instances while main blocks on a socket read. Two workers exchange 16,000 channel messages before registering a writable descriptor with each epoll instance. Main checks the number of successful wakes. Measurements include startup and shutdown. Throughput counts channel messages per second over the whole process lifetime.
+
+Run from this directory on Linux AMD64 with the fork and stock Go 1.27.5.
+
+```sh
+GOMAXPROCS=1 python3 testdata/bench/measure.py "$GOROOT/bin/go" --stock-go "$STOCK/bin/go" --workload mixedpoll --samples 15
+```
+
+[Results](testdata/bench/results/linux-amd64-mixedpoll.json) on a shared AMD EPYC 9V74 host, with the scheduler changes based on `d2338691`. Values are medians except for the p95 column.
+
+| Mode | Wall ms | p95 ms | CPU ms | Messages/s | Peak RSS KiB | Compiler ms | Compiler peak KiB | Linker ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Stock | 46.65 | 73.06 | 15.16 | 342,954 | 2,820 | 22.98 | 23,088 | 112.16 |
+| Ordinary | 48.12 | 158.55 | 15.95 | 332,483 | 2,816 | 20.40 | 24,124 | 107.19 |
+| Ownership | 24.67 | 31.09 | 10.54 | 648,453 | 496 | 20.90 | 26,908 | 42.73 |
+
+Ownership used more compiler memory. The compiler time intervals overlap. Stock and ordinary executables were identical with paths trimmed. Their timing spread illustrates the host variability, especially in the tail with just 15 samples. The program exercises the syscall interface directly. It does not measure the Go network stack, sustained server traffic or service latency.
+
 ## Packing descriptor interests
 
 The [runtime benchmark](../../../../runtime/ownership_readiness_linux_amd64_test.go) measures construction of a poll vector from private select masks. It excludes kernel time and dispatch. Run from the source tree with the matching toolchain.

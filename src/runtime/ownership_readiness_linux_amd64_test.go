@@ -9,6 +9,7 @@ package runtime_test
 import (
 	"encoding/binary"
 	"runtime"
+	"syscall"
 	"testing"
 )
 
@@ -61,20 +62,26 @@ func TestOwnershipPollRetry(t *testing.T) {
 	const now = 1000000
 	var r runtime.OwnershipTestPollRetry
 	for _, tc := range []struct{ count, turns int }{{1, 0}, {8, 0}, {9, 1}, {16, 1}, {17, 2}, {128, 15}, {4096, 15}} {
-		r.Miss(tc.count, now, 0)
+		r.Miss(tc.count, now)
 		for i := 0; i <= tc.turns; i++ {
-			if r.Skip(now) != (i < tc.turns) {
+			if r.Skip(now, 0) != (i < tc.turns) {
 				t.Fatalf("%d descriptors, turn %d", tc.count, i)
 			}
 		}
 	}
+	// A new arrival can shorten the deadline without starting a
+	// fresh batch. The next turn must see that change.
+	r.Miss(128, now)
+	if !r.Skip(now, 0) || r.Skip(now+1, now+1) {
+		t.Fatal("skipped a newly due deadline")
+	}
 	for _, deadline := range []uint64{0, now, now + 1, now + 15999, now + 16000, now + 20000} {
-		r.Miss(128, now, deadline)
+		r.Miss(128, now)
 		end := uint64(now + 16000)
 		if deadline != 0 && deadline < end {
 			end = deadline
 		}
-		if end > now && !r.Skip(end-1) || r.Skip(end) {
+		if end > now && !r.Skip(end-1, deadline) || r.Skip(end, deadline) {
 			t.Fatalf("deadline %d: want retry at %d", deadline, end)
 		}
 	}
@@ -150,14 +157,94 @@ func FuzzOwnershipPollMasks(f *testing.F) {
 				if events == 0 || result[fd]&(events|0x38) == 0 {
 					continue
 				}
-				ready, direct = true, result[fd]&0x38 != 0
-				break
+				ready = true
+				// Translate terminal bits to Linux select classes.
+				got := result[fd]
+				if got&0x10 != 0 {
+					got |= 1
+				}
+				if got&8 != 0 {
+					got |= 1 | 4
+				}
+				direct = got&events == 0
+				if !direct {
+					break
+				}
 			}
 			if r, d := p.Wake(&masks[i], widths[i]); r != ready || d != direct {
 				t.Fatalf("set %d: wake %t, direct %t, want %t, %t", i, r, d, ready, direct)
 			}
 		}
 	})
+}
+
+// Compare a single shared ppoll with private Linux selects. The read
+// end sees HUP after its last writer exits and the write end sees ERR
+// after its last reader exits. Neither event is exceptional data.
+func TestOwnershipPollSelect(t *testing.T) {
+	var fds [2]int
+	for i := range fds {
+		var pipe [2]int
+		if err := syscall.Pipe(pipe[:]); err != nil {
+			t.Fatal(err)
+		}
+		fds[i] = pipe[i]
+		defer syscall.Close(fds[i])
+		if err := syscall.Close(pipe[1-i]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	width := max(fds[0], fds[1]) + 1
+	if width > 1024 {
+		t.Skip("pipe outside FD_SETSIZE")
+	}
+	var p runtime.OwnershipTestPoll
+	var masks [64][48]uint64
+	for classes := range masks {
+		for i, fd := range fds {
+			for k := range 3 {
+				if classes&(1<<(3*i+k)) != 0 {
+					masks[classes][16*k+fd/64] |= 1 << (fd % 64)
+				}
+			}
+		}
+		p.Pack(&masks[classes], width)
+	}
+	for {
+		n := p.Probe()
+		if n == -int(syscall.EINTR) {
+			continue
+		}
+		if n != 2 {
+			t.Fatalf("ppoll returned %d, want both pipe ends", n)
+		}
+		p.Dispatch(n)
+		break
+	}
+	for classes, m := range masks {
+		var n int
+		for {
+			var sets [3]syscall.FdSet
+			for i := range sets {
+				for j := range sets[i].Bits {
+					sets[i].Bits[j] = int64(m[16*i+j])
+				}
+			}
+			var err error
+			n, err = syscall.Select(width, &sets[0], &sets[1], &sets[2], &syscall.Timeval{})
+			if err == syscall.EINTR {
+				continue
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			break
+		}
+		wake, direct := p.Wake(&m, width)
+		if wake != (classes != 0) || direct != (classes != 0 && n == 0) {
+			t.Fatalf("interests %06b: wake %t, direct %t, select returned %d", classes, wake, direct, n)
+		}
+	}
 }
 
 // Reuse one scheduler across dispatches. The second result overwrites
@@ -169,11 +256,14 @@ func TestOwnershipPollReuse(t *testing.T) {
 	m[0], m[1] = 1, 3
 	p.Pack(&m, 66)
 	high := p.Add(1 << 30)
-	p.Notify(0, 8)
+	p.Notify(0, 0x20) // POLLNVAL on the first descriptor
 	p.Notify(1, 1)
 	p.Dispatch(2)
-	if ready, direct := p.Wake(&m, 66); !ready || !direct {
-		t.Fatal("missing terminal event")
+	if ready, direct := p.Wake(&m, 64); !ready || !direct {
+		t.Fatal("missing invalid descriptor")
+	}
+	if ready, direct := p.Wake(&m, 66); !ready || direct {
+		t.Fatal("earlier terminal event masked a readable descriptor")
 	}
 	p.Notify(0, 0)
 	p.Notify(1, 0)

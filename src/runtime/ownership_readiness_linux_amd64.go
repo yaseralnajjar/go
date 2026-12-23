@@ -49,8 +49,8 @@ type ownershipPollSet struct {
 }
 
 // A zero-time ppoll walks the whole descriptor vector in the kernel.
-// When the set is unchanged and the scheduler has other work, spread
-// a miss over one dispatch per cache line of pollfds. Cap the interval
+// While the scheduler has other work, spread a miss over one dispatch
+// per cache line of pollfds in the last probe. Cap the interval
 // at 16 turns and 16 microseconds, and never skip a due deadline.
 // The turn bound applies even if consecutive clock samples coincide.
 type ownershipPollRetry struct {
@@ -62,17 +62,14 @@ type ownershipPollRetry struct {
 const ownershipPollBatch = 64 / int(ownershipPollBytes)
 
 //go:nosplit
-func (r *ownershipPollRetry) miss(used int, now, deadline uint64) {
+func (r *ownershipPollRetry) miss(used int, now uint64) {
 	r.left = uint8(min((used-1)/ownershipPollBatch, 15))
 	r.until = now + 16000
-	if deadline != 0 && deadline < r.until {
-		r.until = deadline
-	}
 }
 
 //go:nosplit
-func (r *ownershipPollRetry) skip(now uint64) bool {
-	if r.left == 0 || now >= r.until {
+func (r *ownershipPollRetry) skip(now, deadline uint64) bool {
+	if r.left == 0 || now >= r.until || deadline != 0 && now >= deadline {
 		return false
 	}
 	r.left--
@@ -189,7 +186,9 @@ const (
 	ownershipReadEvents   = 0x001 | 0x040 | 0x080 // IN, RDNORM, RDBAND
 	ownershipWriteEvents  = 0x004 | 0x100 | 0x200 // OUT, WRNORM, WRBAND
 	ownershipExceptEvents = 0x002                 // PRI
-	ownershipPollErrors   = 0x008 | 0x010 | 0x020
+	ownershipPollErr      = 0x008
+	ownershipPollHup      = 0x010
+	ownershipPollErrors   = ownershipPollErr | ownershipPollHup | 0x020 // NVAL
 )
 
 // While packing, bits records the union of the select masks already
@@ -284,10 +283,12 @@ func ownershipPollProject(r *ownershipPollBits, fds *ownershipPollFD, used, rema
 			w.read, w.write, w.except, w.terminal = 0, 0, 0, 0
 		}
 		bit := uint64(1) << (uint32(p.fd) & 63)
-		if events&ownershipReadEvents != 0 {
+		// Linux select reports a hangup as readable (EOF) and
+		// errors as both readable and writable. Neither is PRI.
+		if events&(ownershipReadEvents|ownershipPollHup|ownershipPollErr) != 0 {
 			w.read |= bit
 		}
-		if events&ownershipWriteEvents != 0 {
+		if events&(ownershipWriteEvents|ownershipPollErr) != 0 {
 			w.write |= bit
 		}
 		if events&ownershipExceptEvents != 0 {
@@ -299,13 +300,15 @@ func ownershipPollProject(r *ownershipPollBits, fds *ownershipPollFD, used, rema
 	}
 }
 
-// Preserve descriptor order within each private mask. A terminal
-// event on the first matching descriptor goes back to Linux select,
-// including HUP on an exception-only wait, which would spin in ppoll.
+// Any matching class warrants an immediate select on the caller's
+// private sets. Only hand off a blocking call if there is a terminal
+// event but no match anywhere, for example HUP on an exception-only
+// wait. Repeating ppoll in that case would spin.
 //
 //go:nosplit
 //go:noinline
 func ownershipPollMatch(r *ownershipPollBits, m *ownershipMasks, nfd int) (bool, bool) {
+	var terminal uint64
 	for active := r.active; active != 0; active &= active - 1 {
 		j := sys.TrailingZeros64(active) & (ownershipSetWords - 1)
 		left := nfd - j*64
@@ -314,15 +317,16 @@ func ownershipPollMatch(r *ownershipPollBits, m *ownershipMasks, nfd int) (bool,
 		}
 		w := &r.words[j]
 		read, write, except := m[j], m[j+ownershipSetWords], m[j+2*ownershipSetWords]
-		ready := read&w.read | write&w.write | except&w.except | (read|write|except)&w.terminal
 		if left < 64 {
-			ready &= (uint64(1) << uint(left)) - 1
+			mask := (uint64(1) << uint(left)) - 1
+			read, write, except = read&mask, write&mask, except&mask
 		}
-		if ready != 0 {
-			return true, (ready&-ready)&w.terminal != 0
+		if read&w.read|write&w.write|except&w.except != 0 {
+			return true, false
 		}
+		terminal |= (read | write | except) & w.terminal
 	}
-	return false, false
+	return terminal != 0, terminal != 0
 }
 
 //go:nosplit
@@ -359,9 +363,11 @@ func ownershipQueuePoll(gp *g, interest ownershipInterest) {
 func ownershipPollFiles(idle, mixed bool) {
 	q := &ownershipHandoff.polls
 	count := int(q.wait.size)
-	// An arrival invalidates the miss even for a duplicate descriptor.
-	// Probe before sleeping or collecting a competing file job.
-	if !idle && !mixed && q.packed == count && q.retry.left != 0 && q.retry.skip(ownershipNow()) {
+	// Each arrival has just missed its own nonblocking probe. It can
+	// share the remaining turns, but may have advanced the deadline.
+	// Always probe before sleeping. The scheduler still checks helper
+	// completions on every turn, independently of descriptor readiness.
+	if !idle && q.retry.left != 0 && q.retry.skip(ownershipNow(), q.deadline) {
 		return
 	}
 	var previous uint32
@@ -426,7 +432,7 @@ func ownershipPollFiles(idle, mixed bool) {
 		if recheck {
 			q.retry.idle(now, previous)
 		} else if batch {
-			q.retry.miss(used, now, q.deadline)
+			q.retry.miss(used, now)
 		}
 		return
 	}

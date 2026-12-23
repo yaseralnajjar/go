@@ -227,6 +227,72 @@ func main(){
 	})
 }
 
+// Closing the last writer makes EOF readable for all the waiters.
+// A shared hangup must not turn their probes into blocking selects.
+func TestReadinessHangup(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "syscall"
+
+func wait(fd int, started, done chan int) {
+	started <- 1
+	for {
+		var r, x syscall.FdSet
+		r.Bits[0] = 1 << uint(fd)
+		x.Bits[0] = r.Bits[0]
+		var tv syscall.Timeval
+		tv.Sec = 5
+		n, err := syscall.Select(64, &r, nil, &x, &tv)
+		if err == syscall.EINTR { continue }
+		if err != nil || n != 1 || r.Bits[0] != 1 << uint(fd) || x.Bits[0] != 0 {
+			done <- 0
+			return
+		}
+		done <- 1
+		return
+	}
+}
+
+func main() {
+	var p [2]int
+	if syscall.Pipe(p[:]) != nil || p[0] >= 64 { return }
+	started := make(chan int, 32)
+	done := make(chan int, 32)
+	for range 32 { go wait(p[0], started, done) }
+	for range 32 { <-started }
+	if syscall.Close(p[1]) != nil { return }
+	n := 0
+	for range 32 { n += <-done }
+	syscall.Close(p[0])
+	println(n)
+}`)
+	t.Setenv("GOMAXPROCS", "1")
+	checkProfiles(t, dir, "32\n")
+	t.Run("trace", func(t *testing.T) {
+		requireWorkerTrace(t)
+		t.Setenv("GOMAXPROCS", "1")
+		ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+		defer cancel()
+		path := filepath.Join(t.TempDir(), "trace")
+		out, err := testenv.CommandContext(t, ctx, "strace", "-f", "-qq", "-e", "trace=ppoll,select", "-o", path, filepath.Join(dir, "app")).CombinedOutput()
+		if err != nil || string(out) != "32\n" {
+			t.Fatalf("run: %v %q", err, out)
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Contains(data, []byte("POLLHUP")) {
+			t.Fatalf("missing hangup in trace:\n%s", data)
+		}
+		for line := range bytes.Lines(data) {
+			if bytes.Contains(line, []byte("select(")) && !bytes.Contains(line, []byte("{tv_sec=0, tv_usec=0}")) {
+				t.Fatalf("unexpected blocking select: %s", line)
+			}
+		}
+	})
+}
+
 // Empty sets still have deadlines. After expiration, an invalid descriptor
 // must report the kernel error without destroying the input mask.
 func TestReadinessSetTimeout(t *testing.T) {
