@@ -66,28 +66,20 @@ func (g templateGraph) record(p *Package, f *ast.File, imports map[string]*Packa
 			id, ok := ast.Unparen(e).(*ast.Ident)
 			return ok && params[id.Name]
 		}
-		var optional []string
-		for _, stmt := range fn.Body.List {
-			name := optionalReceiver(stmt, param)
-			if name == "" {
-				break
-			}
-			optional = append(optional, name)
-		}
 		// Several receiver types can share a method name.
 		u := g[key]
-		for n := range ast.Preorder(fn.Body) {
+		ast.PreorderStack(fn.Body, nil, func(n ast.Node, stack []ast.Node) bool {
 			call, ok := n.(*ast.CallExpr)
 			if !ok {
-				continue
+				return true
 			}
 			switch fun := ast.Unparen(call.Fun).(type) {
 			case *ast.SelectorExpr:
 				if !fun.Sel.IsExported() {
-					continue
+					return true
 				}
 				receiver, _ := ast.Unparen(fun.X).(*ast.Ident)
-				if param(fun.X) || receiver != nil && slices.Contains(optional, receiver.Name) {
+				if param(fun.X) || receiver != nil && testedReceiver(stack, receiver.Name, param) {
 					u.methods = append(u.methods, "."+fun.Sel.Name)
 				}
 				if id := receiver; id != nil && imports[id.Name] != nil && slices.ContainsFunc(call.Args, param) {
@@ -97,37 +89,50 @@ func (g templateGraph) record(p *Package, f *ast.File, imports map[string]*Packa
 				if slices.ContainsFunc(call.Args, param) {
 					u.forward = append(u.forward, templateFunc{p, fun.Name})
 					if !fun.IsExported() {
-						continue
+						return true
 					}
 					for _, dep := range dots {
 						u.forward = append(u.forward, templateFunc{dep, fun.Name})
 					}
 				}
 			}
-		}
+			return true
+		})
 		if len(u.methods)+len(u.forward) != 0 {
 			g[key] = u
 		}
 	}
 }
 
-// A helper can invoke an optional method through a fresh receiver in
-// a leading comma-ok assertion. Keep that selector in the method set.
-func optionalReceiver(stmt ast.Stmt, param func(ast.Expr) bool) string {
-	guard, ok := stmt.(*ast.IfStmt)
-	if !ok {
-		return ""
+// A helper can call a method on the value bound by a type test.
+// Consult the enclosing tests at the call site. A variable with the
+// same name after the statement cannot demand a method on the argument.
+// Inside the statement a shadowing declaration can keep an extra method.
+// The compiler checks the actual binding and method set.
+func testedReceiver(stack []ast.Node, name string, param func(ast.Expr) bool) bool {
+	for _, n := range slices.Backward(stack) {
+		var stmt ast.Stmt
+		switch s := n.(type) {
+		case *ast.IfStmt:
+			stmt = s.Init
+		case *ast.TypeSwitchStmt:
+			stmt = s.Assign
+		default:
+			continue
+		}
+		as, ok := stmt.(*ast.AssignStmt)
+		if !ok || as.Tok != token.DEFINE || len(as.Lhs) == 0 || len(as.Rhs) != 1 {
+			continue
+		}
+		v, ok := as.Lhs[0].(*ast.Ident)
+		if !ok || v.Name != name {
+			continue
+		}
+		if test, ok := ast.Unparen(as.Rhs[0]).(*ast.TypeAssertExpr); ok && param(test.X) {
+			return true
+		}
 	}
-	as, ok := guard.Init.(*ast.AssignStmt)
-	if !ok || as.Tok != token.DEFINE || len(as.Lhs) != 2 || len(as.Rhs) != 1 {
-		return ""
-	}
-	v, named := as.Lhs[0].(*ast.Ident)
-	test, ok := ast.Unparen(as.Rhs[0]).(*ast.TypeAssertExpr)
-	if !ok || !named || !param(test.X) {
-		return ""
-	}
-	return v.Name
+	return false
 }
 
 // Keep selectors local to one importer. A method can be demanded by the

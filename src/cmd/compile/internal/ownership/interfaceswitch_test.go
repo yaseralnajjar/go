@@ -109,3 +109,32 @@ func TestInterfaceSwitchReject(t *testing.T) {
 		})
 	}
 }
+
+func TestInterfaceSwitchMethodRoots(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "kind/kind.go", `package kind
+type Units int
+func(u Units) Value()int{return int(u)+1}`)
+	write(t, dir, "leaf/leaf.go", `package leaf
+type Value interface { Value() int }
+func Count(x any)int{
+ switch v:=x.(type){
+ case Value: return v.Value()
+ }
+ return -1
+}`)
+	write(t, dir, "bridge/bridge.go", `package bridge
+import "example.org/check/leaf"
+func Count(x any)int{return leaf.Count(x)}`)
+	write(t, dir, "main.go", `package main
+import ("example.org/check/bridge";"example.org/check/kind")
+func main(){println(bridge.Count(kind.Units(41)),bridge.Count(41))}`)
+	checkProfiles(t, dir, "42 -1\n")
+
+	// An unchanged method set does not imply the same checked body.
+	// The next build must validate the replacement in the receiver package.
+	write(t, dir, "kind/kind.go", `package kind
+type Units int
+func(Units) Value()int{var p *int;return *p}`)
+	rejectProfilesWith(t, dir, "pointer binding")
+}

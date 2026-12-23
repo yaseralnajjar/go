@@ -209,6 +209,32 @@ func ownershipTestFile(t *testing.T) func(string, string, ...*Package) *Package 
 	}
 }
 
+func TestOwnershipTypeTestRoots(t *testing.T) {
+	pkg := ownershipTestFile(t)
+	source := pkg("source", "type Number int")
+	leaf := pkg("leaf", `
+func Read(x any) {
+ if v,ok:=x.(Reader);ok { v.Read() }
+ switch v:=(x).(type){
+ case Counter:
+  if b { (v).Count() }
+ case Stream:
+  v.Write()
+ }
+ v:=other()
+ v.Unrelated()
+ switch w:=other().(type){case Counter:w.Omit()}
+}`)
+	bridge := pkg("bridge", `import "leaf"
+func Call(x any){leaf.Read(x)}`, leaf)
+	app := pkg("main", `import("bridge";"source")
+func main(){bridge.Call(source.Number(1))}`, bridge, source)
+	ownershipRoots([]*Package{app}, map[*Package]bool{app: true, source: true, bridge: true, leaf: true})
+	if got, want := source.Internal.OwnershipRoots, "ownershiproots .Count .Read .Write Number\n"; got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}
+
 func TestOwnershipSiblingTemplates(t *testing.T) {
 	file := ownershipTestFile(t)
 	common := file("common", `func Read(r R){r.Read(nil)}
