@@ -19,6 +19,102 @@ func New[T ~int](parent *int, v T)*Box[T]{
 
 func TestSharedRecordPaths(t *testing.T) {
 	for _, tc := range []struct{ name, body, want string }{
+		{"rebind leaf", `
+ s:=&leaf.State{Bytes:new(3)}
+ p:=&leaf.Pair{A:s,B:s}
+ wg.Go(func(){mu.Lock();*p.A.Bytes++;mu.Unlock()})
+ wg.Wait()
+ old:=p.B.Bytes
+ s.Bytes=new(9)
+ wg.Go(func(){mu.Lock();*p.B.Bytes++;mu.Unlock()})
+ wg.Wait()
+ println(*old,*p.A.Bytes)`, "4 10\n"},
+		{"replace through alias", `
+ x:=&leaf.State{Bytes:new(2)}
+ y:=&leaf.State{Bytes:new(10)}
+ p:=&leaf.Pair{A:x,B:x}
+ alias:=p
+ for range 4{wg.Go(func(){mu.Lock();*p.A.Bytes++;mu.Unlock()})}
+ wg.Wait()
+ alias.A=y
+ for range 3{
+ wg.Go(func(){mu.Lock();*p.A.Bytes++;mu.Unlock()})
+ wg.Go(func(){mu.Lock();*alias.B.Bytes+=2;mu.Unlock()})
+ }
+ wg.Wait()
+ println(*x.Bytes,*y.Bytes)`, "12 13\n"},
+		{"sibling", `
+ x:=&leaf.State{Bytes:new(1)}
+ y:=&leaf.State{Bytes:new(9)}
+ g:=&leaf.Pair{A:x,B:x}
+ wg.Go(func(){mu.Lock();*g.A.Bytes++;mu.Unlock()})
+ g.B=y
+ wg.Go(func(){mu.Lock();*g.B.Bytes++;mu.Unlock()})
+ wg.Wait()
+ println(*g.A.Bytes,*g.B.Bytes)`, "2 10\n"},
+		{"rebind root", `
+ s:=&leaf.State{Bytes:new(4)}
+ a:=s
+ wg.Go(func(){mu.Lock();*s.Bytes++;mu.Unlock()})
+ wg.Wait()
+ s=&leaf.State{Bytes:new(7)}
+ wg.Go(func(){mu.Lock();*s.Bytes++;mu.Unlock()})
+ wg.Wait()
+ println(*a.Bytes,*s.Bytes)`, "5 8\n"},
+		{"inline copy", `
+ a:=[2]leaf.State{{Bytes:new(4)}}
+ b:=a
+ a[0].Bytes=new(7)
+ wg.Go(func(){mu.Lock();*b[0].Bytes++;*a[0].Bytes++;mu.Unlock()})
+ wg.Wait()
+ println(*b[0].Bytes,*a[0].Bytes)`, "5 8\n"},
+		{"by value", `
+ s:=&leaf.State{Bytes:new(4)}
+ copy:=*s
+ s.Bytes=new(7)
+ wg.Go(func(){mu.Lock();*copy.Bytes++;*s.Bytes++;mu.Unlock()})
+ wg.Wait()
+ println(*copy.Bytes,*s.Bytes)`, "5 8\n"},
+		{"cycle", `
+ a:=&leaf.Link{Value:new(1)}
+ b:=&leaf.Link{Value:new(2),Next:a}
+ a.Next=b
+ for range 8 {wg.Go(func(){wg.Go(func(){mu.Lock();*b.Next.Next.Value++;*a.Next.Next.Value+=2;mu.Unlock()})})}
+ wg.Wait()
+ b.Next=b
+ wg.Go(func(){mu.Lock();*a.Next.Next.Value++;mu.Unlock()})
+ wg.Wait()
+ println(*a.Value,*b.Value)`, "17 11\n"},
+		{"prepublish", `
+ s:=&leaf.State{}
+ s.Bytes=new(3)
+ wg.Go(func(){mu.Lock();*s.Bytes++;mu.Unlock()})
+ wg.Wait()
+ println(*s.Bytes)`, "4\n"},
+		{"zero declaration", `
+ var s leaf.State
+ s.Bytes=new(2)
+ wg.Go(func(){mu.Lock();*s.Bytes++;mu.Unlock()})
+ wg.Wait()
+ println(*s.Bytes)`, "3\n"},
+		{"overwrite pointee", `
+ a:=&leaf.Link{Value:new(7)}
+ b:=&leaf.Link{Value:new(4),Next:a}
+ a.Next=b
+ saved:=*a
+ wg.Go(func(){mu.Lock();*a.Value++;mu.Unlock()})
+ wg.Wait()
+ *b.Next=leaf.Link{Value:new(1),Next:b}
+ wg.Go(func(){mu.Lock();*a.Value++;*saved.Value++;mu.Unlock()})
+ wg.Wait()
+ println(*b.Next.Value,*saved.Value,*a.Next.Value)`, "2 9 4\n"},
+		{"old rhs", `
+ a:=&leaf.Link{Value:new(7)}
+ b:=&leaf.Link{Value:new(4),Next:a}
+ b.Value=new(*b.Value+*b.Next.Value)
+ wg.Go(func(){mu.Lock();*b.Value++;mu.Unlock()})
+ wg.Wait()
+ println(*b.Value,*a.Value)`, "12 7\n"},
 		{"diamond", `
  s:=&leaf.State{Counters:new(leaf.Counts),Bytes:new(2)}
  g:=&leaf.Pair{A:s,B:s}
@@ -103,8 +199,18 @@ func main(){
 		{"late unguarded access", writeA + "wg.Go(func(){p.B.Counters.Total++});wg.Wait()"},
 		{"interleaved guards", "var other sync.Mutex;for range 4{" + writeA + "wg.Go(func(){other.Lock();p.B.Counters.Total++;other.Unlock()})};wg.Wait()"},
 		{"different guards", writeA + "var other sync.Mutex;wg.Go(func(){other.Lock();p.B.Counters.Total++;other.Unlock()});wg.Wait()"},
-		{"rebind leaf", writeA + "wg.Wait();s.Bytes=new(int);println(*p.B.Bytes)"},
-		{"rebind link", writeA + "p.B=&leaf.State{};wg.Wait()"},
+		{"rebind leaf", writeA + "s.Bytes=new(int);wg.Wait();println(*p.B.Bytes)"},
+		{"rebind link", writeA + "p.A=&leaf.State{};wg.Wait()"},
+		{"other alias", "q:=p;" + writeA + "q.A=&leaf.State{};wg.Wait()"},
+		{"other phase", "var other sync.WaitGroup;other.Go(func(){mu.Lock();*p.A.Bytes++;mu.Unlock()});" + writeA + "wg.Wait();s.Bytes=new(int);other.Wait()"},
+		{"grandchild", "wg.Go(func(){" + writeA + "});s.Bytes=new(int);wg.Wait()"},
+		{"through cycle", "a:=&leaf.Link{Value:new(1)};a.Next=a;wg.Go(func(){mu.Lock();*a.Next.Next.Value++;mu.Unlock()});a.Next=&leaf.Link{};wg.Wait();println(*p.B.Bytes)"},
+		{"conditional link", writeA + "wg.Wait();if *s.Bytes==1 {p.A=&leaf.State{Bytes:new(2)}};println(*p.A.Bytes)"},
+		{"overwrite via alias", "q:=p.B;" + writeA + "*q=leaf.State{};wg.Wait()"},
+		{"jump between versions", "goto L; s.Bytes=new(4); L:" + writeA + "wg.Wait()"},
+		{"worker assignment", writeA + "wg.Go(func(){mu.Lock();p.B=s;mu.Unlock()});wg.Wait()"},
+		{"inline prefix", "a:=[1]leaf.State{{Bytes:p.A.Bytes}};wg.Go(func(){mu.Lock();*a[0].Bytes++;mu.Unlock()});a[0].Bytes=new(4);wg.Wait()"},
+		{"root replacement", writeA + "p=&leaf.Pair{A:s};wg.Wait()"},
 		{"replace record", writeA + "*s=leaf.State{};wg.Wait()"},
 		{"observe link", writeA + "wg.Wait();println(p.A==p.B)"},
 		{"take address", writeA + "wg.Wait();q:=&p.A.Bytes;println(**q)"},

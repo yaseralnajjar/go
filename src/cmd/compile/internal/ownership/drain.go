@@ -101,6 +101,10 @@ func (flows channelFlows) workerEndpoint(fn *ir.Func, param *types.Field) (chann
 
 func mainProtocol(main *ir.Func, tasks *taskChecks, children map[*ir.Func]childLaunch) channelProtocol {
 	joins := tasks.channelJoins(main)
+	if !tasks.verifyRecordWaits(main, joins) {
+		reject(main, "cannot verify shared record replacement after join")
+		return channelProtocol{}
+	}
 	if !tasks.verifyTrees(joins, children) {
 		reject(main, "cannot verify nested WaitGroup launches and completion drain")
 		return channelProtocol{}

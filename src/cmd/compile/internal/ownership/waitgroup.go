@@ -32,7 +32,8 @@ type taskGroup struct {
 }
 
 type taskChecks struct {
-	trees         map[*ir.GoDeferStmt]int64 // completion signals per root
+	recordWaits   map[*ir.GoDeferStmt]ir.Node // drains required for a graph replacement
+	trees         map[*ir.GoDeferStmt]int64   // completion signals per root
 	registrations map[*ir.Func][]registration
 	joinRoot      map[*ir.Func]*ir.Func // runtime-joined trees only
 	loads         map[ir.Node]*ir.Func  // scalar projections created for this task

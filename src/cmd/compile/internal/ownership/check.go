@@ -192,6 +192,9 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 	var shares []*sharedCapture
 	if checkLocks || checkAtomics {
 		shares = tasks.sharedCaptures(pkg)
+		if base.Errors() != 0 {
+			return
+		}
 	}
 	if checkAtomics {
 		auditAtomics(pkg)

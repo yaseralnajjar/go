@@ -82,7 +82,7 @@ func FuzzSharedRecordPaths(f *testing.F) {
 		}
 		ret := ir.NewReturnStmt(pos, ir.Nodes{expr})
 		worker.Body = ir.Nodes{ret}
-		roots.projectShared(worker)
+		roots.projectShared(worker, nil)
 		x, ok := ret.Results[0].(*ir.Name)
 		if !ok || x.Curfn != worker || !x.IsClosureVar() || x.Outer.Curfn != worker.ClosureParent {
 			t.Fatalf("lost worker capture for %x", edges)
@@ -92,4 +92,87 @@ func FuzzSharedRecordPaths(f *testing.F) {
 			t.Fatalf("edges %x: captured %v, want %v", edges, def.Y, inputs[id])
 		}
 	})
+}
+
+// Walk the numbered graph independently of the compiler. A borrow
+// freezes exactly the edges traversed, even when a path loops back
+// through the same node or reaches a node through two incoming links.
+func FuzzSharedRecordLoans(f *testing.F) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	pkg := types.NewPkg("ownership.edges", "edges")
+	node := types.NewNamed(ir.NewDeclNameAt(pos, ir.OTYPE, pkg.Lookup("Node")))
+	ptr := types.NewPtr(node)
+	fields := []*types.Field{
+		types.NewField(pos, pkg.Lookup("Left"), ptr),
+		types.NewField(pos, pkg.Lookup("Right"), ptr),
+		types.NewField(pos, pkg.Lookup("Value"), types.NewPtr(types.Types[types.TINT])),
+	}
+	node.SetUnderlying(types.NewStruct(fields))
+	types.CalcSize(node)
+	for i := range 8 {
+		f.Add(uint64(0x123456789abcdef0), uint32(0xf0f0), uint8(i), uint8(23))
+	}
+	f.Fuzz(func(t *testing.T, links uint64, bits uint32, root, depth uint8) {
+		var nodes [8]*localRecord
+		for i := range nodes {
+			nodes[i] = newRecord(nil, nil)
+		}
+		next := func(i, j int) int { return int(links>>(6*i+3*j)) & 7 }
+		for i, r := range nodes {
+			for j := range 2 {
+				r.children[recordKey{field: fields[j]}] = nodes[next(i, j)]
+			}
+		}
+		x := ir.NewNameAt(pos, pkg.Lookup("x"), ptr)
+		i := int(root & 7)
+		g := recordGraph{roots: localRecords{x: nodes[i]}, loans: make(map[recordPlace]map[*ir.GoDeferStmt]bool)}
+		var want [8][3]bool
+		var expr ir.Node = x
+		for step := 0; step <= int(depth%33); step++ {
+			edge := 2
+			if step != int(depth%33) {
+				edge = int(bits>>step) & 1
+			}
+			want[i][edge] = true
+			field := fields[edge]
+			sel := ir.NewSelectorExpr(pos, ir.ODOTPTR, expr, field.Sym)
+			sel.Selection = field
+			sel.SetType(field.Type)
+			sel.SetTypecheck(1)
+			expr = sel
+			if edge != 2 {
+				i = next(i, edge)
+			}
+		}
+		site := ir.NewGoDeferStmt(pos, ir.OGO, nil)
+		g.borrow(expr, site)
+		if !g.loans[recordPlace{root: x}][site] {
+			t.Fatal("root left unprotected")
+		}
+		for i, r := range nodes {
+			for j, field := range fields {
+				p := recordPlace{parent: r, key: recordKey{field: field}}
+				if got := g.loans[p][site]; got != want[i][j] {
+					t.Fatalf("node %d edge %d: loan=%t, want %t", i, j, got, want[i][j])
+				}
+			}
+		}
+	})
+}
+
+func TestSharedRecordWaitAudit(t *testing.T) {
+	pos := src.NoXPos
+	site := ir.NewGoDeferStmt(pos, ir.OGO, nil)
+	wait := new(ir.RangeStmt)
+	main := &ir.Func{Body: ir.Nodes{site, wait, new(ir.RangeStmt)}}
+	tasks := taskChecks{recordWaits: map[*ir.GoDeferStmt]ir.Node{site: wait}}
+	if !tasks.verifyRecordWaits(main, channelJoins{site: {at: 1}}) {
+		t.Fatal("lost original join")
+	}
+	for _, joins := range []channelJoins{nil, {site: {at: 0}}, {site: {at: 2}}, {site: {at: 3}}, {site: {at: 1, waiter: site}}} {
+		if tasks.verifyRecordWaits(main, joins) {
+			t.Fatal("accepted a missing, replaced or delegated wait")
+		}
+	}
 }

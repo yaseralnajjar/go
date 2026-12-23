@@ -1338,7 +1338,7 @@ p.right = q
 
 [Local records](recordscope_test.go) can belong to an arm, a loop body or the initializer of an `if`, `switch` or `for`. The compiler splits inner scopes first. This keeps moves of a whole subtree within its own scope and leaves accesses to an enclosing record visible for checking. An initializer lives through the whole statement. A record built inside a loop body starts fresh on each iteration. A later field initializer can panic after earlier fields acquired storage. The [ledger](discard_linux_amd64_test.go) checks that only the acquired fields are released on that path.
 
-### Sharing an immutable record graph
+### Borrowing paths in a shared record graph
 
 Two workers can reach the same counter through different fields. In the following example both paths to the counter need the same lock. After the wait the parent can use either path without the lock.
 
@@ -1361,9 +1361,25 @@ wg.Wait()
 println(*service.Reader.Total)
 ```
 
-The [compiler](sharedrecord.go) follows the declarations of captured records backwards through earlier declarations in main. It then evaluates literal fields in source order. Each record has one table of initialized fields. Two edges to the same record reuse the table, even in a nested worker. The [ordinary sharing checks](sharedcapture.go) see the original storage behind each pointer, including aliases of subobjects. They still require a join and consistent guards for overlapping writes.
+The [compiler](sharedrecord.go) finds the records connected to worker captures, then follows initializations and replacements in source order. It evaluates each replacement with the old bindings before installing the new ones. A pointer copy shares the original field table. Copying a struct or array preserves the current field values. An update to an inline child copies just the path to the change.
 
-The graph must be finite and acyclic. Each use must select an initialized leaf through fields or constant array indices. Replacing links, taking their addresses or comparing node identities prevents splitting. A pointer leaf can refer to mutable data. [Tests](sharedrecord_test.go) cover imported constructors, recursive types, saved indices, conflicting guards and unjoined reads. An [independent walk](sharedrecord_internal_test.go) follows numbered edges to check which leaf reaches a worker.
+Every worker borrows the bindings from its captured name through each selected field or array element. This includes every link used by its descendants. Main can still change an unrelated field. Replacing a borrowed link through any alias requires a completed join. The [join audit](drain.go) checks the exact drain again after lifting. A delegated wait in another goroutine cannot restore access in main.
+
+```go
+old := service.Reader
+service.Reader = &State{Total: new(10)}
+wg.Go(func() {
+    mu.Lock()
+    *service.Reader.Total++
+    mu.Unlock()
+})
+wg.Wait()
+println(*old.Total, *service.Reader.Total) // 4 11
+```
+
+These records must have a finite set of statically selected leaves. A link can point back to an existing record because the compiler follows the written path only. There is no heap of graph nodes to trace. A data-dependent walk of a cycle requires a separate proof. Updates must be unconditional statements in main. Taking link addresses, comparing node identities, replacing links from a worker or reading an uninitialized pointer prevents splitting. The [ordinary sharing checks](sharedcapture.go) still require consistent guards for overlapping writes to the underlying storage.
+
+[Tests](sharedrecord_test.go) cover imported constructors, cyclic paths, value copies, saved indices, alias conflicts and early replacements. [Independent walks](sharedrecord_internal_test.go) over numbered edges check leaf identity and the set of borrowed paths.
 
 A [record constructor](recordtree.go) can allocate several independent owners. For example, the two calls to `new(v)` below produce different storage. The argument supplying `v` is evaluated once, even when it appears in both leaves. A failure in an earlier argument prevents evaluation of the later arguments and construction of the tree.
 
