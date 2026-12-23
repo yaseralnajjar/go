@@ -49,6 +49,26 @@ A fresh nine-round comparison using the command above gave these results. The st
 
 These medians describe one local workload. The stock and ordinary timings illustrate run-to-run variation even with identical code. Each blocked worker still occupies a thread. Scaling to large idle connection sets, deadlines, backpressure and competition from runnable computation remain open.
 
+### TCP echo with deadlines
+
+The current [server](testdata/tcpbench/main.go) also arms a ten-second timeout for each worker result. Run the same driver as above. Earlier measurements used the [server without deadlines](https://github.com/yaseralnajjar/go/blob/006ef130/src/cmd/compile/internal/ownership/testdata/tcpbench/main.go). To compare the handoff policy, use the current server with both toolchains. The previous scheduler and linker are at 006ef130.
+
+Two randomized series of nine and twelve rounds ran the same five profiles on Linux/amd64 with GOMAXPROCS=4. Each completed 1,024 connections per round. All responses and byte counts matched. Ordinary and stock executables were identical with paths trimmed and the build ID omitted. These are medians over all 21 rounds except for the sampled RSS range.
+
+| Profile | Server CPU ms | Connections/s | p50 ms | p95 ms | RSS KiB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Stock | 72.80 | 5,508 | 1.243 | 2.510 | 2,048–2,232 |
+| Ordinary | 74.30 | 5,323 | 1.271 | 2.600 | 2,056–2,228 |
+| Ownership at 006ef130 | 171.14 | 4,969 | 1.330 | 2.696 | 224–228 |
+| Ownership with recall | 50.30 | 5,384 | 1.271 | 2.464 | 224–228 |
+| Ownership with recall and -N -l | 51.99 | 5,530 | 1.256 | 2.396 | 224–228 |
+
+The median paired CPU change was −70.8% against the previous scheduler and −32.8% against stock. Throughput varied. In the first series the checked and stock medians were 4,947 and 5,390 connections/s. In the second they were 5,515 and 5,521.5. Resampling the 21 paired percentage changes 10,000 times gave a 95% percentile interval of −6.3% to +5.9% for the median throughput change against stock. This leaves the throughput comparison unresolved.
+
+A separate run verified all 1,024 connections at each combination of GOAMD64 v1 through v4 and GOMAXPROCS 1, 2, 4 and 8 on the same server host. These runs tested correctness. They do not establish speed on different CPUs.
+
+Separate traces recorded 22,248 futex calls before recall and 20,149 after. Both runs created four threads. Tracing changes the timing of the handoff. The [continuation test](workerfile_linux_amd64_test.go) checks thread reuse directly. Each blocked worker still needs an M. The timeout bounds the wait for a result and does not cancel an individual socket operation.
+
 ## Timer latency under compute load
 
 The [workload](testdata/bench/quantum/main.go) starts four workers after a pipe handshake. Each sums a permutation of 67,108,864 integers while main requests sixteen one-millisecond sleeps. The [driver](testdata/bench/quantum/measure.py) checks the total and measures the intervals between output markers, including scheduling and pipe delivery. The first interval includes worker launch. Set `GOROOT` to the built fork and `STOCK` to the stock tree, both absolute paths.

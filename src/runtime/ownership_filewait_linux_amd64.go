@@ -84,7 +84,7 @@ const ownershipMainFile = ownershipStop
 
 const (
 	ownershipFileRunning  = iota // scheduler owns the P
-	ownershipFileTimed           // waiting with a deadline, no loan
+	ownershipFileRecalled        // holder must return the P at the next park
 	ownershipFileOffered         // waiting with an empty run queue
 	ownershipFileBorrowed        // one helper owns the P until its next park
 )
@@ -116,7 +116,9 @@ func ownershipContinueFile(t *ownershipThread, w *ownershipWorker) bool {
 		ownershipFatal()
 	}
 	h := &ownershipHandoff
-	launched := h.requested
+	// A queued timer's deadline is immutable until it is removed.
+	// Reusing the offer must preserve the scheduler's first deadline.
+	launched, first := h.requested, h.timers.root
 	w.box.state = ownershipIdle
 	ownershipPollBudget = 0
 	ownershipDispatch(&w.g)
@@ -124,7 +126,7 @@ func ownershipContinueFile(t *ownershipThread, w *ownershipWorker) bool {
 		ownershipFatal()
 	}
 	if atomic.Load(ownershipStatus(&w.g)) == _Gsyscall && w.stack.hi-w.stack.lo <= ownershipTrimThreshold &&
-		launched == h.requested && h.timers.root == 0 && ownershipP.runqhead == ownershipP.runqtail {
+		launched == h.requested && h.timers.root == first && ownershipP.runqhead == ownershipP.runqtail {
 		if w.box.state != ownershipIdle || w.box.payload != nil {
 			ownershipFatal()
 		}
@@ -133,7 +135,7 @@ func ownershipContinueFile(t *ownershipThread, w *ownershipWorker) bool {
 		if ownershipFileDone.CompareAndSwap(ownershipFileBorrowed, ownershipFileOffered) {
 			return true
 		}
-		// A completion raced with the return. Keep the P until the
+		// A completion or recall raced with the return. Keep the P until the
 		// scheduler can observe this dispatch's original syscall park.
 		atomic.Store(ownershipStatus(&w.g), _Gsyscall)
 		w.box.state = ownershipIdle
@@ -155,11 +157,12 @@ func ownershipFinishFile(t *ownershipThread, id uint32) {
 		t.next = uint32(old >> 32)
 		state := uint32(old)
 		next := uint64(id) << 32
-		if t.finished && state != ownershipFileBorrowed {
+		held := state == ownershipFileBorrowed || state == ownershipFileRecalled
+		if t.finished && !held {
 			ownershipFatal()
 		}
-		if state == ownershipFileBorrowed && !t.finished {
-			next |= ownershipFileBorrowed
+		if held && !t.finished {
+			next |= uint64(state)
 		}
 		if ownershipFileDone.CompareAndSwap(old, next) {
 			if state != ownershipFileRunning && uint32(next) == ownershipFileRunning && futex(unsafe.Pointer(&ownershipFileDone), _FUTEX_WAKE_PRIVATE, 1, nil, nil, 0) < 0 {
@@ -258,10 +261,35 @@ func ownershipTrimFiles(keep uint64) {
 	}
 }
 
-// After offering the P, even a spurious wake must leave the scheduler
-// asleep until the P is back. Recheck only the atomic word in that
-// interval. A timed wait never offers the P, so it can withdraw and
-// recalculate its deadline after an interrupt.
+// A timed futex wait has ended. Withdraw an unclaimed offer or stop
+// its holder from offering the P again. In either case the scheduler
+// must recompute the first deadline before sleeping again. A published
+// completion already prevents both acquisition and reoffer, since both
+// CAS operations require an empty list.
+//
+//go:nosplit
+//go:noinline
+func ownershipRecallFile() {
+	for {
+		old := ownershipFileDone.Load()
+		var next uint64
+		switch old {
+		case ownershipFileOffered:
+			next = ownershipFileRunning
+		case ownershipFileBorrowed:
+			next = ownershipFileRecalled
+		default:
+			return
+		}
+		if ownershipFileDone.CompareAndSwap(old, next) {
+			return
+		}
+	}
+}
+
+// While a helper owns the P, only inspect the atomic word, even
+// after timeout or interruption. Recall never transfers the P until
+// the holder publishes its park and wakes the scheduler.
 //
 //go:nosplit
 //go:noinline
@@ -292,12 +320,11 @@ func ownershipFileReady(idle bool) (bool, *g) {
 				d := first.word - now
 				ts.tv_sec, ts.tv_nsec = int64(d/1e9), int64(d%1e9)
 				timeout = &ts
-				state = ownershipFileTimed
 			}
 			if !ownershipFileDone.CompareAndSwap(0, uint64(state)) {
 				continue
 			}
-		} else if !idle || state != ownershipFileOffered && state != ownershipFileBorrowed {
+		} else if !idle || state != ownershipFileOffered && state != ownershipFileBorrowed && state != ownershipFileRecalled {
 			ownershipFatal()
 		}
 		const timedOut = 110 // Linux amd64 ETIMEDOUT
@@ -305,8 +332,8 @@ func ownershipFileReady(idle bool) (bool, *g) {
 		if r != 0 && r != -_EINTR && r != -_EAGAIN && r != -timedOut {
 			ownershipFatal()
 		}
-		if state == ownershipFileTimed {
-			ownershipFileDone.CompareAndSwap(ownershipFileTimed, 0)
+		if timeout != nil {
+			ownershipRecallFile()
 		}
 	}
 }

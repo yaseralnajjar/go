@@ -171,7 +171,7 @@ func (ctxt *Link) checkOwnershipText() {
 	fileReady, submit := lookup("FileReady"), lookup("Submit")
 	startFile, releaseThread := lookup("StartFile"), lookup("ReleaseThread")
 	finishFile, collectFiles := lookup("FinishFile"), lookup("CollectFiles")
-	continueFile := lookup("ContinueFile")
+	continueFile, recallFile := lookup("ContinueFile"), lookup("RecallFile")
 	fileDone := ldr.Lookup("runtime.ownershipFileDone", 0)
 	startThread, stopThread := lookup("StartThread"), lookup("StopThread")
 	yield, quantum := lookup("Yield"), lookup("Quantum")
@@ -296,7 +296,7 @@ func (ctxt *Link) checkOwnershipText() {
 		requiredCalls = make(map[[2]loader.Sym]bool)
 		for callee, users := range map[loader.Sym][]loader.Sym{
 			startFile: {schedule}, releaseThread: {trimFiles, trimThreads},
-			finishFile: {serve}, collectFiles: {fileReady}, continueFile: {serve},
+			finishFile: {serve}, collectFiles: {fileReady}, continueFile: {serve}, recallFile: {fileReady},
 			startThread: {submit, startFile}, stopThread: {stop, releaseThread},
 			trimThreads: {schedule, stop}, trimFiles: {schedule, stop},
 			growWorkers: {spawn}, releaseWorkers: {schedule, shutdown}, lookup("DropArgs"): {schedule, shutdown},
@@ -379,7 +379,7 @@ func (ctxt *Link) checkOwnershipText() {
 		dataUsers = map[loader.Sym][]loader.Sym{
 			aux:          {submit, serve, schedule, stop, trimThreads, startFile, collectFiles},
 			primary:      {schedule, lookupChannel, spawnChild, joinChildren, compute, sleep, yield},
-			fileDone:     {finishFile, fileReady, continueFile},
+			fileDone:     {finishFile, fileReady, continueFile, recallFile},
 			queue:        {publish, take, schedule, continueFile},
 			waitState:    {waitMatch, waitCancel, schedule},
 			channelTable: append(slices.Clone(callers[channelAt]), reserveChannels, channelAt, findChannel, lookupChannel, tryBuffer, info, checkSliceChannel),
@@ -1317,7 +1317,7 @@ func (ctxt *Link) ownershipTextOK(s loader.Sym) bool {
 	case "runtime.ownershipReserveChannels", "runtime.ownershipReleaseChannels", "runtime.ownershipFindChannel", "runtime.ownershipChannelAt",
 		"runtime.ownershipCycleStacks", "runtime.ownershipBufferInit", "runtime.ownershipBufferRelease", "runtime.ownershipBufferSlot", "runtime.ownershipTryBuffer", "runtime.ownershipTryCount", "runtime.ownershipTransfer",
 		"runtime.ownershipStartThread", "runtime.ownershipStopThread", "runtime.ownershipStartFile", "runtime.ownershipReleaseThread", "runtime.ownershipFinishFile", "runtime.ownershipCollectFiles",
-		"runtime.ownershipSubmit", "runtime.ownershipFileReady", "runtime.ownershipContinueFile", "runtime.ownershipServe", "runtime.ownershipStopThreads", "runtime.ownershipTrimThreads", "runtime.ownershipTrimFiles", "runtime.ownershipWaitThread", "runtime.ownershipSignalThread",
+		"runtime.ownershipSubmit", "runtime.ownershipFileReady", "runtime.ownershipRecallFile", "runtime.ownershipContinueFile", "runtime.ownershipServe", "runtime.ownershipStopThreads", "runtime.ownershipTrimThreads", "runtime.ownershipTrimFiles", "runtime.ownershipWaitThread", "runtime.ownershipSignalThread",
 		"runtime.ownershipSpawnChild", "runtime.ownershipJoinChildren", "runtime.ownershipCompute", "runtime.ownershipRegisterChild", "runtime.ownershipRetireChild", "runtime.ownershipTryParallel", "runtime.ownershipLookupChannel", "runtime.ownershipCaller", "runtime.ownershipClose", "runtime.ownershipReceive", "runtime.ownershipSchedule", "runtime.ownershipShutdown", "runtime.ownershipWorkerID", "runtime.ownershipChildArg", "runtime.ownershipChanReady", "runtime.ownershipChoose", "runtime.ownershipRegister", "runtime.ownershipAwait", "runtime.ownershipChanInfo", "runtime.ownershipSpawn", "runtime.ownershipReady", "runtime.ownershipSharedChan", "runtime.ownershipExchange", "runtime.ownershipWorkerExchange", "runtime.ownershipExchangeCore",
 		"runtime.ownershipExchangePointer", "runtime.ownershipWorkerExchangePointer", "runtime.ownershipDrainPointer", "runtime.ownershipExchangePointerCore",
 		"runtime.ownershipSendSlice", "runtime.ownershipOfferSlice", "runtime.ownershipReceiveSlice", "runtime.ownershipOpenMessage", "runtime.ownershipCheckSliceChannel":

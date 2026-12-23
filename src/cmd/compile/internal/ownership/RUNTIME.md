@@ -99,22 +99,24 @@ This keeps a stream of short calls from postponing main indefinitely.
 
 ### Borrowing the idle P
 
-A worker that finishes a blocking call can [resume on the same M](../../../../runtime/ownership_filewait_linux_amd64.go) if the scheduler has no work. The scheduler offers the P only after draining the run queue, pending dispatches and completions. A call waiting to start on main prevents an offer. An active timer permits only a timed wait. Main never borrows the P on a helper.
+A worker that finishes a blocking call can [resume on the same M](../../../../runtime/ownership_filewait_linux_amd64.go) if the scheduler has no work. The scheduler offers the P only after draining the run queue, pending dispatches and completions. A call waiting to start on main prevents an offer. An active timer limits the wait to the first deadline. Main never borrows the P on a helper.
 
 An aligned `atomic.Uint64` stores `ownershipFileDone`. A compile-time size check fixes the futex layout to one eight-byte word. The high half holds the completion list head. The low half holds the state of the P and serves as the futex word on little-endian Linux/amd64. A single compare-and-swap checks both halves. This prevents a helper from taking the P past an already published completion.
 
 | State | Who may run Go code | Next transition |
 | --- | --- | --- |
 | Running | Scheduler and its dispatched work | With an empty list and no runnable work the scheduler can wait or offer the P. |
-| Timed | No one | A completion wakes the scheduler. On timeout or interruption the scheduler withdraws the wait and checks deadlines again. |
 | Offered | No one | One worker may take the P. A completion published first withdraws the offer and wakes the scheduler. |
 | Borrowed | One worker | At its next park the worker returns the P or offers it again before another syscall. |
+| Recalled | One worker | The worker must return the P at its next park. |
 
-After offering the P, the scheduler checks only the atomic word, even on a spurious wake. The borrowing worker resumes after the end-of-call park with the usual loop budget. Other helpers may publish completions while it runs. They leave the P borrowed and the scheduler asleep. The worker can offer the P again only at a syscall park with no pending completions, launches, timers, runnable work or large stack requiring a shrink check. It releases the P before entering the kernel, so a stalled call cannot keep the P from another worker.
+After offering the P, the scheduler checks only the atomic word, even on a spurious wake. The borrowing worker resumes after the end-of-call park with the usual loop budget. Other helpers may publish completions while it runs. They leave the P borrowed and the scheduler asleep. The worker can offer the P again only at a syscall park with no pending completions, launches, runnable work or large stack requiring a shrink check. The earliest timer must be unchanged. Its deadline cannot change while it remains in the queue. It releases the P before entering the kernel, so a stalled call cannot keep the P from another worker.
 
-Otherwise the worker marks its dispatch complete, acknowledges the job and returns the P in the same operation that publishes its completion link. The scheduler takes the list, verifies acknowledgments and queues ordinary completions. It processes the returned dispatch exactly once, committing the park before waking any timer the worker installed. Only the scheduler reuses helpers. Releasing their mappings requires the kernel to clear the thread IDs.
+When a timed wait returns for any reason, the scheduler withdraws an unclaimed offer or recalls the P from its borrower. A recall prevents another offer without taking the P away from an executing worker. A nonempty list already prevents both acquisition and reoffer. A publisher that sees a loan preserves its state, including a pending recall. The holder always wakes the scheduler when returning the P. The scheduler can then recompute the deadline. The linker requires one private call from the descriptor wait to the recall operation.
 
-The [runtime tests](../../../../runtime/ownership_schedule_linux_amd64_test.go) enumerate completion orders and race publishers. [TestWorkerFileContinuation](workerfile_linux_amd64_test.go) waits for an actual offer before releasing input, traces consecutive writes on the reader M and checks a timer followed by transfer of the buffer to main.
+When the worker cannot reoffer, it marks its dispatch complete, acknowledges the job and returns the P in the same operation that publishes its completion link. The scheduler takes the list, verifies acknowledgments and queues ordinary completions. It processes the returned dispatch exactly once, committing the park before waking any timer the worker installed. Only the scheduler reuses helpers. Releasing their mappings requires the kernel to clear the thread IDs.
+
+The [runtime tests](../../../../runtime/ownership_schedule_linux_amd64_test.go) enumerate completion orders and race recall against reoffer and publication. [TestWorkerFileContinuation](workerfile_linux_amd64_test.go) waits for an actual offer before releasing input, traces consecutive writes on the reader M and checks a timer followed by transfer of the buffer to main, with and without a pending deadline. TestWorkerFileDeadline withholds the pipe reader until a timed select wins while a worker is writing.
 
 Returning from main cannot wait for input or resume user code. The scheduler cancels other parked exchanges normally. A G still in a descriptor call remains a live process root with its stack and buffer until Linux terminates the process. Active helpers also retain their G records. The runtime does not interrupt a syscall or synthesize a result to run cleanup.
 

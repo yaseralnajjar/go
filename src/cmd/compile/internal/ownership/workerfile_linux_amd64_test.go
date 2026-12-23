@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"internal/testenv"
 	"io"
 	"net"
@@ -1011,10 +1012,9 @@ func main(){
 // the scheduler before sending the owned buffer.
 func TestWorkerFileContinuation(t *testing.T) {
 	requireWorkerTrace(t)
-	dir := setup(t)
-	write(t, dir, "main.go", `package main
+	const source = `package main
 import("syscall";"time")
-func park(stop chan int){<-stop}
+func park(stop chan int){%s<-stop}
 func read(done chan []byte){
  p:=make([]byte,1)
  n,e:=syscall.Read(0,p)
@@ -1033,16 +1033,25 @@ func main(){
  go park(stop)
  p:= <-done
  if len(p)==1{println(p[0])}
-}`)
-	for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
-		if out, err := build(t, dir, flags...); err != nil {
-			t.Fatalf("%v: %v %s", flags, err, out)
-		}
-		traceFileContinuation(t, filepath.Join(dir, "app"))
+}`
+	for _, tc := range []struct{ name, delay, timeout string }{
+		{"idle", "", "NULL"},
+		{"timer", "time.Sleep(time.Minute);", "{tv_sec="},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", fmt.Sprintf(source, tc.delay))
+			for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+				if out, err := build(t, dir, flags...); err != nil {
+					t.Fatalf("%v: %v %s", flags, err, out)
+				}
+				traceFileContinuation(t, filepath.Join(dir, "app"), tc.timeout)
+			}
+		})
 	}
 }
 
-func traceFileContinuation(t *testing.T, app string) {
+func traceFileContinuation(t *testing.T, app, timeout string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
@@ -1059,7 +1068,7 @@ func traceFileContinuation(t *testing.T, app string) {
 		t.Fatal(err)
 	}
 	// strace -ff flushes a syscall's arguments on entry. The low
-	// word of ownershipFileDone is 2 only for an untimed offer.
+	// word of ownershipFileDone is 2 while the scheduler offers the P.
 	var reader string
 	offered := false
 	for ctx.Err() == nil && (!offered || reader == "") {
@@ -1069,7 +1078,7 @@ func traceFileContinuation(t *testing.T, app string) {
 			if err != nil {
 				continue
 			}
-			if bytes.Contains(data, []byte("FUTEX_WAIT_PRIVATE, 2, NULL")) {
+			if bytes.Contains(data, []byte("FUTEX_WAIT_PRIVATE, 2, "+timeout)) {
 				offered = true
 			}
 			if bytes.Contains(data, []byte("read(0,")) {
@@ -1095,5 +1104,62 @@ func traceFileContinuation(t *testing.T, app string) {
 	before, _, found := bytes.Cut(afterRead, []byte("futex("))
 	if !found || bytes.Count(before, []byte("write(1,")) != 32 {
 		t.Fatalf("unexpected handoff in read/write sequence:\n%s", data)
+	}
+}
+
+// The reader won't drain the pipe until the deadline wins. The writer
+// has to release the P before every syscall, including a call that
+// blocks after the worker has already borrowed the P many times.
+func TestWorkerFileDeadline(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import ("syscall"; "time")
+func write(done chan int) {
+ p:=make([]byte,4096)
+ for range 512 {
+  n,e:=syscall.Write(1,p)
+  if e!=nil||n!=len(p){done<-0;return}
+ }
+ done<-1
+}
+func main(){
+ done:=make(chan int)
+ go write(done)
+ select {
+ case <-done: println("early");return
+ case <-time.After(10*time.Millisecond): println("drain")
+ }
+ println(<-done)
+}`)
+	for _, flags := range [][]string{nil, {"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("%v: %v %s", flags, err, out)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		cmd := testenv.CommandContext(t, ctx, filepath.Join(dir, "app"))
+		out, err := cmd.StdoutPipe()
+		if err != nil {
+			cancel()
+			t.Fatal(err)
+		}
+		log, err := cmd.StderrPipe()
+		if err != nil {
+			cancel()
+			t.Fatal(err)
+		}
+		if err := cmd.Start(); err != nil {
+			cancel()
+			t.Fatal(err)
+		}
+		lines := bufio.NewReader(log)
+		first, firstErr := lines.ReadString('\n')
+		n, readErr := io.Copy(io.Discard, out)
+		last, lastErr := io.ReadAll(lines)
+		waitErr := cmd.Wait()
+		cancel()
+		if firstErr != nil || readErr != nil || lastErr != nil || waitErr != nil ||
+			first != "drain\n" || string(last) != "1\n" || n != 512*4096 {
+			t.Fatalf("%v: stderr %q %q, wrote %d bytes, errors %v %v %v %v", flags, first, last, n, firstErr, readErr, lastErr, waitErr)
+		}
 	}
 }

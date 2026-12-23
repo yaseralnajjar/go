@@ -7,6 +7,7 @@ package main
 
 import (
 	"syscall"
+	"time"
 
 	"example.org/tcpbench/endpoint"
 )
@@ -116,8 +117,12 @@ func main() {
 	}
 	total := 0
 	for range 4 {
-		x := <-done
-		total += x
+		select {
+		case x := <-done:
+			total += x
+		case <-time.After(10 * time.Second):
+			return
+		}
 	}
 	println(total)
 }

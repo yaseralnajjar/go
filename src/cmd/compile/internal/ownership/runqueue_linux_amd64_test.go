@@ -419,6 +419,7 @@ func TestNativeHandoffQueueFailures(t *testing.T) {
 		{"missing completion signal", "ownership_parallel_linux_amd64.go", "ownershipFinishFile(t, id)", "", "incomplete helper submission or file completion", ""},
 		{"duplicate file submission", handoff, "ownershipStartFile(ownershipWorkerAt(gp.goid - 1))", "ownershipStartFile(ownershipWorkerAt(gp.goid - 1)); ownershipStartFile(ownershipWorkerAt(gp.goid - 1))", "duplicate scheduler call", ""},
 		{"foreign file completion", handoff, "ownershipHandoff.requested++", "ownershipFileDone.Store(1); ownershipHandoff.requested++", "references private worker state runtime.ownershipFileDone", ""},
+		{"missing deadline recall", "ownership_filewait_linux_amd64.go", "\t\townershipRecallFile()\n", "", "missing scheduler call", ""},
 		{"missing continuation", "ownership_parallel_linux_amd64.go", "!ownershipContinueFile(t, worker)", "true", "missing scheduler call", ""},
 		{"missing borrowed dispatch", "ownership_filewait_linux_amd64.go", "ownershipDispatch(&w.g)", "", "missing scheduler call", ""},
 		{"duplicate borrowed dispatch", "ownership_filewait_linux_amd64.go", "ownershipDispatch(&w.g)", "ownershipDispatch(&w.g);ownershipDispatch(&w.g)", "duplicate scheduler call", ""},

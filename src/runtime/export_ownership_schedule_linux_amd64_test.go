@@ -237,7 +237,7 @@ const (
 	OwnershipFileThreads  = ownershipInlineThreads
 	OwnershipFileOffered  = ownershipFileOffered
 	OwnershipFileBorrowed = ownershipFileBorrowed
-	OwnershipFileTimed    = ownershipFileTimed
+	OwnershipFileRecalled = ownershipFileRecalled
 )
 
 func OwnershipFileReset(state uint32) {
@@ -257,4 +257,12 @@ func OwnershipFileComplete(index int, holding bool) uint32 {
 func OwnershipFileSnapshot() (state, head uint32) {
 	word := ownershipFileDone.Load()
 	return uint32(word), uint32(word >> 32)
+}
+
+func OwnershipFileRecall() {
+	ownershipRecallFile()
+}
+
+func OwnershipFileReoffer() bool {
+	return ownershipFileDone.CompareAndSwap(ownershipFileBorrowed, ownershipFileOffered)
 }

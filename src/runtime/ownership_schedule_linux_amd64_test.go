@@ -256,11 +256,11 @@ func TestOwnershipTreeSchedules(t *testing.T) {
 
 // All possible completion orders must produce the same wake obligation.
 // During a loan only the holder may return the P, even if a peer finished
-// first. A timed or unclaimed offer must wake on the first completion.
+// first. An unclaimed offer must wake on the first completion.
 func TestOwnershipFileSchedules(t *testing.T) {
 	const n = runtime.OwnershipFileThreads
 	defer runtime.OwnershipFileReset(0)
-	for _, state := range []uint32{0, runtime.OwnershipFileTimed, runtime.OwnershipFileOffered, runtime.OwnershipFileBorrowed} {
+	for _, state := range []uint32{0, runtime.OwnershipFileRecalled, runtime.OwnershipFileOffered, runtime.OwnershipFileBorrowed} {
 		var order [n]int
 		var permute func(int, int)
 		permute = func(i, used int) {
@@ -275,13 +275,13 @@ func TestOwnershipFileSchedules(t *testing.T) {
 			}
 			runtime.OwnershipFileReset(state)
 			var previous uint32
-			held := state == runtime.OwnershipFileBorrowed
+			held := state == runtime.OwnershipFileBorrowed || state == runtime.OwnershipFileRecalled
 			for _, id := range order {
 				link := runtime.OwnershipFileComplete(id, held && id == 0)
 				held = held && id != 0
 				var want uint32
 				if held {
-					want = runtime.OwnershipFileBorrowed
+					want = state
 				}
 				gate, head := runtime.OwnershipFileSnapshot()
 				if link != previous || gate != want || head != uint32(id+1) {
@@ -310,6 +310,10 @@ func TestOwnershipFilePublish(t *testing.T) {
 				links[i] = runtime.OwnershipFileComplete(i, i == trial%n)
 			})
 		}
+		group.Go(func() {
+			<-start
+			runtime.OwnershipFileRecall()
+		})
 		close(start)
 		group.Wait()
 		state, head := runtime.OwnershipFileSnapshot()
@@ -322,6 +326,57 @@ func TestOwnershipFilePublish(t *testing.T) {
 		}
 		if state != 0 || seen != 1<<n-1 {
 			t.Fatalf("trial %d: gate %d, head %d, links %v", trial, state, head, links)
+		}
+	}
+}
+
+// A wait may expire before or after a worker reoffers the P. The
+// scheduler must either own the P or be guaranteed the next park.
+// A peer completing during the race must stay on the list.
+func TestOwnershipFileRecall(t *testing.T) {
+	defer runtime.OwnershipFileReset(0)
+	for trial := range 1024 {
+		runtime.OwnershipFileReset(runtime.OwnershipFileBorrowed)
+		var group sync.WaitGroup
+		start := make(chan struct{})
+		var offered bool
+		group.Go(func() {
+			<-start
+			offered = runtime.OwnershipFileReoffer()
+		})
+		group.Go(func() {
+			<-start
+			runtime.OwnershipFileRecall()
+		})
+		var peer uint32
+		if trial%2 != 0 {
+			group.Go(func() {
+				<-start
+				runtime.OwnershipFileComplete(1, false)
+			})
+			peer = 2
+		}
+		close(start)
+		group.Wait()
+		state, head := runtime.OwnershipFileSnapshot()
+		if head != peer {
+			t.Fatalf("trial %d: lost peer, got head %d, want %d", trial, head, peer)
+		}
+		if offered {
+			if state != 0 {
+				t.Fatalf("trial %d: unclaimed offer after recall, state %d", trial, state)
+			}
+			continue
+		}
+		if state != runtime.OwnershipFileRecalled && (state != runtime.OwnershipFileBorrowed || head == 0) {
+			t.Fatalf("trial %d: lost loan, state %d, head %d", trial, state, head)
+		}
+		if runtime.OwnershipFileReoffer() {
+			t.Fatalf("trial %d: reoffered after recall", trial)
+		}
+		link := runtime.OwnershipFileComplete(0, true)
+		if state, head := runtime.OwnershipFileSnapshot(); state != 0 || head != 1 || link != peer {
+			t.Fatalf("trial %d: return state %d, head %d, link %d", trial, state, head, link)
 		}
 	}
 }
