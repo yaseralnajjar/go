@@ -82,7 +82,7 @@ func FuzzSharedRecordPaths(f *testing.F) {
 		}
 		ret := ir.NewReturnStmt(pos, ir.Nodes{expr})
 		worker.Body = ir.Nodes{ret}
-		roots.projectShared(worker, nil)
+		(&recordGraph{roots: roots}).projectShared(worker, nil)
 		x, ok := ret.Results[0].(*ir.Name)
 		if !ok || x.Curfn != worker || !x.IsClosureVar() || x.Outer.Curfn != worker.ClosureParent {
 			t.Fatalf("lost worker capture for %x", edges)
@@ -127,37 +127,63 @@ func FuzzSharedRecordLoans(f *testing.F) {
 		x := ir.NewNameAt(pos, pkg.Lookup("x"), ptr)
 		i := int(root & 7)
 		g := recordGraph{roots: localRecords{x: nodes[i]}, loans: make(map[recordPlace]map[*ir.GoDeferStmt]bool)}
-		var want [8][3]bool
 		var expr ir.Node = x
 		for step := 0; step <= int(depth%33); step++ {
 			edge := 2
 			if step != int(depth%33) {
 				edge = int(bits>>step) & 1
 			}
-			want[i][edge] = true
 			field := fields[edge]
 			sel := ir.NewSelectorExpr(pos, ir.ODOTPTR, expr, field.Sym)
 			sel.Selection = field
 			sel.SetType(field.Type)
 			sel.SetTypecheck(1)
 			expr = sel
-			if edge != 2 {
-				i = next(i, edge)
-			}
 		}
+		// The high 16 bits choose which links are redirected on the
+		// true arm. Walk each numbered graph without using the compiler's
+		// resolver. Both paths must remain protected at the same launch.
+		var want [8][3]bool
 		site := ir.NewGoDeferStmt(pos, ir.OGO, nil)
-		g.borrow(expr, site)
-		if !g.loans[recordPlace{root: x}][site] {
-			t.Fatal("root left unprotected")
-		}
-		for i, r := range nodes {
-			for j, field := range fields {
-				p := recordPlace{parent: r, key: recordKey{field: field}}
-				if got := g.loans[p][site]; got != want[i][j] {
-					t.Fatalf("node %d edge %d: loan=%t, want %t", i, j, got, want[i][j])
+		check := func(test *ir.Name, yes bool) {
+			t.Helper()
+			i := int(root & 7)
+			for step := 0; step < int(depth%33); step++ {
+				j := int(bits>>step) & 1
+				want[i][j] = true
+				if yes && links>>(48+2*i+j)&1 != 0 {
+					j ^= 1
+				}
+				i = next(i, j)
+			}
+			want[i][2] = true
+			g.borrow(recordProjection{roots: g.roots, test: test, yes: yes}, expr, site)
+			if !g.loans[recordPlace{root: x}][site] {
+				t.Fatal("root left unprotected")
+			}
+			for i, r := range nodes {
+				for j, field := range fields {
+					p := recordPlace{parent: r, key: recordKey{field: field}}
+					if got := g.loans[p][site]; got != want[i][j] {
+						t.Fatalf("arm %t node %d edge %d: loan=%t, want %t", yes, i, j, got, want[i][j])
+					}
 				}
 			}
 		}
+		check(nil, false)
+		test := ir.NewNameAt(pos, pkg.Lookup("choose"), types.Types[types.TBOOL])
+		for i, r := range nodes {
+			for j := range 2 {
+				if links>>(48+2*i+j)&1 != 0 {
+					c := &recordChoice{test: test, yes: nodes[next(i, j^1)], no: nodes[next(i, j)]}
+					r.children[recordKey{field: fields[j]}] = &localRecord{choice: c}
+				}
+			}
+		}
+		g.loans = make(map[recordPlace]map[*ir.GoDeferStmt]bool)
+		want = [8][3]bool{}
+		check(test, true)
+		check(test, false)
 	})
 }
 

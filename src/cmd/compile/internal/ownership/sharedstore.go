@@ -99,7 +99,7 @@ func (g *recordGraph) assign(stmt ir.Node, needed ir.NameSet, body *ir.Nodes) bo
 	if base.Errors() != 0 {
 		return true
 	}
-	edit := g.roots.sharedEditor(g.main, nil)
+	edit := g.editor(g.main, nil)
 	for _, n := range init {
 		body.Append(edit(n))
 	}

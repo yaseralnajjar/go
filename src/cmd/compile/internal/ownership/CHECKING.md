@@ -1365,6 +1365,24 @@ The [compiler](sharedrecord.go) finds the records connected to worker captures, 
 
 [Parallel stores](sharedstore.go) follow Go's assignment order. The [address calculation](recordassign.go) used by both exclusive and shared records separates the nearest pointer dereference from inline fields and array indices. In `p, p.Next = q, r` the second destination belongs to the original pointee of `p`. In `v, v.Next = x, r` with a struct variable `v`, the second store modifies the new copy of `x`. The compiler stages all sources with the old bindings before applying stores from left to right. It checks the outstanding loans at every destination, even when two syntactically different destinations identify the same object.
 
+A [conditional update](sharedchoice.go) can redirect several links before the next launch. For example, the parent can swap both links when a counter crosses a threshold.
+
+```go
+if *service.Reader.Total > limit {
+    service.Reader, service.Writer = service.Writer, service.Reader
+}
+wg.Go(func() {
+    mu.Lock()
+    *service.Writer.Total++
+    mu.Unlock()
+})
+wg.Wait()
+```
+
+The compiler saves the result of the test once. Each arm starts with the incoming bindings and records writes by destination identity. A tuple reads every source and destination before publishing its writes to the next statement. A missing assignment preserves the old link. Every touched binding must be available for writing, even if the arm restores its original value.
+
+Each changed link refers to the same saved decision. The compiler projects the affected statement in both possible graphs and takes the union of the path loans. This retains correlation when a path crosses several changed links or follows a cycle. The ordinary guard checks still apply to both sets of leaves. Selecting a link never copies its pointee. A later write through another alias stays visible.
+
 A [projection](linkpath.go) can express a path as a function or method. For example, a package can define the following methods and let the caller write `*node.NextNode().Counter()++` inside the critical section.
 
 ```go
@@ -1395,7 +1413,7 @@ wg.Wait()
 println(*old.Total, *service.Reader.Total) // 4 11
 ```
 
-These records must have a finite set of statically selected leaves. A link can point back to an existing record because the compiler follows the written path only. There is no heap of graph nodes to trace. A data-dependent walk of a cycle requires a separate proof. Updates must be unconditional statements in main. Taking link addresses, comparing node identities, replacing links from a worker or reading an uninitialized pointer prevents splitting. The [ordinary sharing checks](sharedcapture.go) still require consistent guards for overlapping writes to the underlying storage.
+These records must have a finite set of statically selected leaves. A link can point back to an existing record because the compiler follows the written path only. There is no heap of graph nodes to trace. A data-dependent walk of a cycle requires a separate proof. A conditional update in main requires initialized pointer paths and pure link assignments in both arms. Branch-local allocations, writes into nested inline copies and updates through an unresolved link require another proof. A use can depend on one saved decision per statement in assignments, compound updates and print calls. Other uses remain unresolved and are rejected. Taking link addresses, comparing node identities, replacing links from a worker or reading an uninitialized pointer prevents splitting. The [ordinary sharing checks](sharedcapture.go) still require consistent guards for overlapping writes to the underlying storage.
 
 [Tests](sharedrecord_test.go) cover imported constructors, cyclic paths, value copies, saved indices, alias conflicts and early replacements. [Independent walks](sharedrecord_internal_test.go) over numbered edges check leaf identity and the set of borrowed paths. A second model compares mixed pointer and inline stores with Go parallel assignments after every step. The [allocation ledger](sharedstore_linux_amd64_test.go) tracks the lifetime of reports queued on either side of a cycle update.
 

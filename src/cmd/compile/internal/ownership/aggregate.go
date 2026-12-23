@@ -25,6 +25,7 @@ type recordKey struct {
 // into locals. A child record has its own field table even for recursive
 // source types. The regular move, borrow and cleanup passes check leaves.
 type localRecord struct {
+	choice   *recordChoice // unresolved link at a branch join
 	parent   *localRecord
 	birth    *ir.BlockStmt
 	fields   map[recordKey]*ir.Name
@@ -145,6 +146,10 @@ func (r *localRecord) zeroField(fn *ir.Func, key recordKey, t *types.Type, promo
 }
 
 func (records localRecords) receiver(x ir.Node) *localRecord {
+	return recordProjection{roots: records}.receiver(x)
+}
+
+func (v recordProjection) receiver(x ir.Node) *localRecord {
 	if len(x.Init()) != 0 {
 		return nil
 	}
@@ -155,9 +160,9 @@ func (records localRecords) receiver(x ir.Node) *localRecord {
 		}
 	}
 	if n, ok := x.(*ir.Name); ok {
-		return records[n]
+		return v.link(recordPlace{root: n})
 	}
-	if p, key := records.parent(x); p != nil {
+	if p, key := v.parent(x); p != nil {
 		// An inline aggregate is born with its parent. A pointer
 		// edge instead requires an explicit, dominating allocation.
 		// A present nil entry marks a moved path. Never recreate it
@@ -165,17 +170,21 @@ func (records localRecords) receiver(x ir.Node) *localRecord {
 		if _, known := p.children[key]; !known && recordType(x.Type()) {
 			p.children[key] = newRecord(p, p.birth)
 		}
-		return p.children[key]
+		return v.link(recordPlace{parent: p, key: key})
 	}
 	return nil
 }
 
 func (records localRecords) parent(x ir.Node) (*localRecord, recordKey) {
+	return recordProjection{roots: records}.parent(x)
+}
+
+func (v recordProjection) parent(x ir.Node) (*localRecord, recordKey) {
 	base, key := recordStep(x)
 	if base == nil {
 		return nil, recordKey{}
 	}
-	return records.receiver(base), key
+	return v.receiver(base), key
 }
 
 // recordStep recognizes one pure projection. The key identifies a
@@ -283,10 +292,14 @@ type recordPlace struct {
 }
 
 func (records localRecords) place(x ir.Node) recordPlace {
+	return recordProjection{roots: records}.place(x)
+}
+
+func (v recordProjection) place(x ir.Node) recordPlace {
 	if n, ok := x.(*ir.Name); ok {
 		return recordPlace{root: n}
 	}
-	p, key := records.parent(x)
+	p, key := v.parent(x)
 	return recordPlace{parent: p, key: key}
 }
 

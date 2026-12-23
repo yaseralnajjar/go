@@ -18,12 +18,13 @@ import (
 // binding on its path at launch. Only the selected leaf crosses the
 // boundary. Its storage still needs the ordinary guard and join proofs.
 type recordGraph struct {
-	main  *ir.Func
-	tasks *taskChecks
-	jumps bool
-	roots localRecords
-	loans map[recordPlace]map[*ir.GoDeferStmt]bool
-	waits map[*ir.Name]ir.Node
+	main        *ir.Func
+	tasks       *taskChecks
+	jumps       bool
+	conditional bool
+	roots       localRecords
+	loans       map[recordPlace]map[*ir.GoDeferStmt]bool
+	waits       map[*ir.Name]ir.Node
 }
 
 // A later store can connect two earlier declarations. Find the connected
@@ -54,7 +55,7 @@ func sharedRecordNames(main *ir.Func, workers workerRoots) ir.NameSet {
 			edges[y] = append(edges[y], x)
 		}
 	}
-	for _, stmt := range main.Body {
+	connectBindings := func(stmt ir.Node) {
 		lhs, rhs := recordBindings(stmt)
 		var first *ir.Name
 		for i, dst := range lhs {
@@ -74,6 +75,16 @@ func sharedRecordNames(main *ir.Func, workers workerRoots) ir.NameSet {
 						connect(x, name)
 					}
 				})
+			}
+		}
+	}
+	for _, stmt := range main.Body {
+		connectBindings(stmt)
+		if branch, ok := stmt.(*ir.IfStmt); ok {
+			for _, arm := range []ir.Nodes{branch.Body, branch.Else} {
+				for _, as := range recordArm(arm) {
+					connectBindings(as)
+				}
 			}
 		}
 	}
@@ -142,7 +153,7 @@ func (tasks *taskChecks) splitSharedRecords(pkg *ir.Package, main *ir.Func, work
 		}
 	}
 	var body ir.Nodes
-	edit := roots.sharedEditor(main, nil)
+	edit := g.editor(main, nil)
 	for i, stmt := range main.Body {
 		for _, w := range starts[i] {
 			for _, fn := range uses[w.site] {
@@ -151,7 +162,7 @@ func (tasks *taskChecks) splitSharedRecords(pkg *ir.Package, main *ir.Func, work
 						roots[v] = r
 					}
 				}
-				roots.projectShared(fn, func(n ir.Node) { g.borrow(n, w.site) })
+				g.projectShared(fn, w.site)
 			}
 			if w.outer != nil {
 				g.waits[tasks.launches[w.site]] = w.outer
@@ -160,7 +171,7 @@ func (tasks *taskChecks) splitSharedRecords(pkg *ir.Package, main *ir.Func, work
 		if ch := tasks.waits[stmt]; ch != nil {
 			g.waits[ch] = stmt
 		}
-		if !g.assign(stmt, needed, &body) {
+		if !g.join(stmt, needed, &body) && !g.assign(stmt, needed, &body) {
 			body.Append(edit(stmt))
 		}
 		if base.Errors() != 0 {
@@ -175,13 +186,13 @@ func (tasks *taskChecks) splitSharedRecords(pkg *ir.Package, main *ir.Func, work
 // Loan the path, including each link used to reach the leaf. Use the
 // identity of the receiver, so a write through a different pointer name
 // still conflicts. Different fields of the same receiver remain disjoint.
-func (g *recordGraph) borrow(n ir.Node, site *ir.GoDeferStmt) {
+func (g *recordGraph) borrow(view recordProjection, n ir.Node, site *ir.GoDeferStmt) {
 	for n != nil {
 		if star, ok := n.(*ir.StarExpr); ok && star.Op() == ir.ODEREF {
 			n = star.X
 			continue
 		}
-		p := g.roots.place(n)
+		p := view.place(n)
 		if p.root != nil {
 			p.root = p.root.Canonical()
 		}
@@ -264,30 +275,41 @@ func (roots localRecords) sharedRecord(fn *ir.Func, v ir.Node, body *ir.Nodes) *
 	return r
 }
 
-func (roots localRecords) projectShared(fn *ir.Func, borrow func(ir.Node)) {
+func (g *recordGraph) projectShared(fn *ir.Func, site *ir.GoDeferStmt) {
+	roots := g.roots
 	replaced := func(x *ir.Name) bool { return roots[x] != nil }
 	fn.Dcl = slices.DeleteFunc(fn.Dcl, replaced)
 	fn.ClosureVars = slices.DeleteFunc(fn.ClosureVars, replaced)
-	ir.EditChildrenWithHidden(fn, roots.sharedEditor(fn, borrow))
+	ir.EditChildrenWithHidden(fn, g.editor(fn, site))
 }
 
-func (roots localRecords) sharedEditor(fn *ir.Func, borrow func(ir.Node)) func(ir.Node) ir.Node {
+func (g *recordGraph) editor(fn *ir.Func, site *ir.GoDeferStmt) func(ir.Node) ir.Node {
+	return g.project(fn, site, recordProjection{roots: g.roots})
+}
+
+func (g *recordGraph) project(fn *ir.Func, site *ir.GoDeferStmt, view recordProjection) func(ir.Node) ir.Node {
+	roots := g.roots
 	replaced := func(x *ir.Name) bool { return roots[x] != nil }
 	var edit func(ir.Node) ir.Node
 	edit = func(n ir.Node) ir.Node {
+		if g.conditional && view.test == nil {
+			if test := roots.choiceTest(n); test != nil {
+				return g.dispatch(fn, site, n, test)
+			}
+		}
 		storageTargets(n, func(dst ir.Node) {
-			if p, _ := roots.parent(dst); p != nil {
+			if p, _ := view.parent(dst); p != nil {
 				reject(dst, "cannot replace a shared record field or take its address")
 			}
 		})
-		if p, key := roots.parent(n); p != nil {
+		if p, key := view.parent(n); p != nil {
 			slot := p.fields[key]
 			if slot == nil || !types.IdenticalStrict(slot.Type(), n.Type()) {
 				reject(n, "shared record requires an initialized field path")
 				return n
 			}
-			if borrow != nil {
-				borrow(n)
+			if site != nil {
+				g.borrow(view, n, site)
 			}
 			return captureLocal(fn, slot)
 		}

@@ -19,6 +19,58 @@ func New[T ~int](parent *int, v T)*Box[T]{
 
 func TestSharedRecordPaths(t *testing.T) {
 	for _, tc := range []struct{ name, body, want string }{
+		{"conditional identical targets", `
+ c:=new(leaf.Counts)
+ s:=&leaf.State{Counters:c,Bytes:&c.Total}
+ p:=&leaf.Pair{A:s,B:s}
+ wg.Go(func(){mu.Lock();*p.A.Bytes++;mu.Unlock()})
+ wg.Wait()
+ if *s.Bytes==1{p.A,p.B=p.B,p.A}
+ println(*p.A.Bytes)`, "1\n"},
+		{"conditional swap", `
+ a,b:=&leaf.State{Bytes:new(1)},&leaf.State{Bytes:new(9)}
+ p:=&leaf.Pair{A:a,B:b}
+ wg.Go(func(){mu.Lock();*p.A.Bytes++;mu.Unlock()})
+ wg.Wait()
+ if *a.Bytes==2 {p.A,p.B=p.B,p.A}
+ *a.Bytes=4
+ for range 3 {wg.Go(func(){mu.Lock();*p.A.Bytes+=*p.B.Bytes;mu.Unlock()})}
+ wg.Wait()
+ println(*a.Bytes,*b.Bytes,*p.A.Bytes,*p.B.Bytes)`, "4 21 21 4\n"},
+		{"conditional values", `
+ a,b:=&leaf.State{Bytes:new(2)},&leaf.State{Bytes:new(9)}
+ p:=leaf.Pair{A:a,B:b}
+ calls:=0
+ if decide(&calls){p.A,p.B=p.B,p.A}
+ wg.Go(func(){mu.Lock();*p.A.Bytes+=2;mu.Unlock()})
+ wg.Wait()
+ *p.A.Bytes,*p.B.Bytes=*p.B.Bytes,*p.A.Bytes
+ println(calls,*p.A.Bytes,*p.B.Bytes)`, "1 2 11\n"},
+		{"conditional root", `
+ a,b:=&leaf.Link{Value:new(1)},&leaf.Link{Value:new(10)}
+ a.Next,b.Next=b,a
+ p:=a
+ if *a.Value==2{p=b}else{p=a}
+ wg.Go(func(){mu.Lock();*p.Next.Next.Value++;mu.Unlock()})
+ wg.Wait()
+ println(*a.Value,*b.Value,*p.Next.Value)`, "2 10 10\n"},
+		{"conditional sequence", `
+ a,b:=&leaf.Link{Value:new(3)},&leaf.Link{Value:new(6)}
+ a.Next,b.Next=a,b
+ q:=a
+ if *a.Value==3 {q=b;q.Next,a.Next=a,q.Next} else {a.Next=b;q=a}
+ wg.Go(func(){mu.Lock();*q.Next.Value+=*a.Next.Value;mu.Unlock()})
+ wg.Wait()
+ println(*a.Value,*b.Value,*q.Next.Next.Value)`, "9 6 6\n"},
+		{"conditional aliases", `
+ a,b:=&leaf.Link{Value:new(2)},&leaf.Link{Value:new(7)}
+ a.Next,b.Next=a,b
+ q:=a
+ if flag(){q.Next=b}
+ wg.Go(func(){wg.Go(func(){mu.Lock();*a.Next.Next.Value++;mu.Unlock()})})
+ wg.Wait()
+ q.Next=a
+ println(*a.Next.Value,*b.Value)`, "2 8\n"},
 		{"swap after join", `
  a,b:=&leaf.State{Bytes:new(1)},&leaf.State{Bytes:new(9)}
  p:=&leaf.Pair{A:a,B:b}
@@ -251,6 +303,7 @@ func TestSharedRecordPaths(t *testing.T) {
 			write(t, dir, "main.go", `package main
 import("sync";"example.org/check/leaf")
 func flag()bool{return true}
+func decide(n *int)bool{*n++;return *n==1}
 func main(){
  var mu sync.Mutex
  var wg sync.WaitGroup
@@ -281,7 +334,13 @@ func main(){
 		{"parallel second borrowed", writeA + "p.B,p.A=p.A,p.B;wg.Wait()"},
 		{"parallel overwrite borrowed", writeA + "t:=&leaf.State{Bytes:new(3)};*t,*p.B=*p.B,*t;wg.Wait()"},
 		{"parallel captured pointer", writeA + "p,p.A=&leaf.Pair{B:s},s;wg.Wait()"},
-		{"parallel conditional", writeA + "wg.Wait();if *s.Bytes==1{p.A,p.B=p.B,p.A};println(*p.A.Bytes)"},
+		{"conditional before join", writeA + "if c.Written==1{p.A,p.B=p.B,p.A};wg.Wait()"},
+		{"conditional second borrowed", "d:=&leaf.State{Bytes:new(1)};if c.Written==1{p.A=d};" + writeA + "d.Bytes=new(2);wg.Wait()"},
+		{"conditional first borrowed", "d:=&leaf.State{Bytes:new(1)};if c.Written==1{p.A=d};" + writeA + "s.Bytes=new(2);wg.Wait()"},
+		{"conditional restored", "d:=&leaf.State{Bytes:new(1)};" + writeA + "if c.Written==1{p.A=d;p.A=s};wg.Wait()"},
+		{"conditional independent decisions", "d:=&leaf.State{Bytes:new(1)};if c.Written==1{p.A=d};if c.Written==2{p.B=d};" + writeA + "wg.Wait();println(*p.A.Bytes,*p.B.Bytes)"},
+		{"conditional empty", "d:=&leaf.State{};if c.Written==1{p.A=d};" + writeA + "wg.Wait()"},
+		{"conditional conflicting guards", "d:=&leaf.State{Bytes:new(1)};if c.Written==1{p.A=d};" + writeA + "var other sync.Mutex;wg.Go(func(){other.Lock();*d.Bytes++;other.Unlock()});wg.Wait()"},
 		{"parallel uninitialized", writeA + "wg.Wait();p.A,p.B=p.B,&leaf.State{};println(*p.B.Bytes)"},
 		{"rebind leaf", writeA + "s.Bytes=new(int);wg.Wait();println(*p.B.Bytes)"},
 		{"rebind link", writeA + "p.A=&leaf.State{};wg.Wait()"},
