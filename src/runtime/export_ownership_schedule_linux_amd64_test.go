@@ -6,7 +6,10 @@
 
 package runtime
 
-import "unsafe"
+import (
+	"internal/runtime/atomic"
+	"unsafe"
+)
 
 // Use the dormant scheduler's static records. The test supplies the G
 // explicitly at the point where a channel operation normally runs on
@@ -228,4 +231,33 @@ func OwnershipTreeStep(step, next int) (live [2]int, wake int) {
 		live[i] = int(ownershipWorkerG[i].descendants &^ ownershipWaiting)
 	}
 	return live, wake
+}
+
+// Exercise the real completion CAS and intrusive links on dormant
+// helper records. Only one test owns the scheduler at a time. Within
+// a trial each producer has its own record, as in the checked runtime.
+const (
+	OwnershipFileThreads  = ownershipInlineThreads
+	OwnershipFileOffered  = ownershipFileOffered
+	OwnershipFileBorrowed = ownershipFileBorrowed
+	OwnershipFileTimed    = ownershipFileTimed
+)
+
+func OwnershipFileReset(state uint32) {
+	atomic.Store64(&ownershipFileDone, uint64(state))
+}
+
+func OwnershipFileComplete(index int, holding bool) uint32 {
+	t := &ownershipAux[index]
+	t.finished = holding
+	ownershipFinishFile(t, uint32(index+1))
+	next := t.next
+	t.finished = false
+	t.next = 0
+	return next
+}
+
+func OwnershipFileSnapshot() (state, head uint32) {
+	word := atomic.Load64(&ownershipFileDone)
+	return uint32(word), uint32(word >> 32)
 }

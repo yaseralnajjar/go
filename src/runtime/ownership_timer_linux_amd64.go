@@ -180,7 +180,7 @@ func ownershipSleep(ns int64) bool {
 		return false
 	}
 	deadline := ownershipNow() + uint64(ns)
-	// The timer heap belongs to the scheduler M. Finish a parallel
+	// The timer heap belongs to the P. Finish a parallel
 	// batch before accessing it, even on the primary M.
 	if ownershipBatchActive {
 		ownershipPark(_Grunnable)

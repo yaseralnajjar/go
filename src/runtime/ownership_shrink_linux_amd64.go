@@ -29,6 +29,10 @@ func ownershipStackRetain(size, used uintptr, budget ownershipStackBudget) uintp
 	return (2*(used+spare) + page - 1) &^ (page - 1)
 }
 
+// Larger stacks must pass through the scheduler before a blocking
+// call so it can return unused pages even during sustained I/O.
+const ownershipTrimThreshold = 4 * ownershipabi.StackSize
+
 // If a runnable G quickly regrows a trimmed stack, keep the pages
 // through a burst of recursive work. Count only large-stack dispatches.
 // A blocking wait can last indefinitely and bypasses this delay.

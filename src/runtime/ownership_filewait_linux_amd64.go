@@ -76,22 +76,89 @@ func ownershipStartFile(w *ownershipWorker) {
 	}
 }
 
-// The completion head is either a worker ID, the reserved main token,
-// zero or an empty list with a sleeping consumer. A helper owns its
-// link until the successful CAS. Only the scheduler detaches lists and
-// it may recycle the M immediately after consuming its link.
+// The upper word is the completion list head (worker ID, main token
+// or zero). The lower word is the scheduler state and the futex word
+// on little-endian Linux/amd64. Change them together: a helper may
+// borrow the idle P only when no other completion is already pending.
 const ownershipMainFile = ownershipStop
 
-var ownershipFileDone uint32
+const (
+	ownershipFileRunning  = iota // scheduler owns the P
+	ownershipFileTimed           // waiting with a deadline, no loan
+	ownershipFileOffered         // waiting with an empty run queue
+	ownershipFileBorrowed        // one helper owns the P until its next park
+)
 
+var ownershipFileDone uint64
+
+// The descriptor call has parked at ownershipEndFile. If the scheduler
+// is idle we can resume that G right here. The primary M cannot run
+// another G until the P returns. Other helpers can still finish their
+// system calls and queue completions.
+//
+// A new system call may keep this M, but must first return the P.
+// Reoffer only if the dispatch has created no work and the completion
+// list is still empty. Otherwise the scheduler processes the park in
+// exactly the same way as a dispatch on its own M.
+//
+//go:nosplit
+//go:noinline
+//go:nowritebarrierrec
+func ownershipContinueFile(t *ownershipThread, w *ownershipWorker) bool {
+	if !atomic.Cas64(&ownershipFileDone, ownershipFileOffered, ownershipFileBorrowed) {
+		return false
+	}
+	if w.file != t || t.finished || w.box.state != ownershipInFile || w.box.payload != nil || w.m != nil || atomic.Load(ownershipStatus(&w.g)) != _Grunnable {
+		ownershipFatal()
+	}
+	h := &ownershipHandoff
+	launched := h.requested
+	w.box.state = ownershipIdle
+	ownershipPollBudget = 0
+	ownershipDispatch(&w.g)
+	if w.m != nil {
+		ownershipFatal()
+	}
+	if atomic.Load(ownershipStatus(&w.g)) == _Gsyscall && w.stack.hi-w.stack.lo <= ownershipTrimThreshold &&
+		launched == h.requested && h.timers.root == 0 && ownershipP.runqhead == ownershipP.runqtail {
+		if w.box.state != ownershipIdle || w.box.payload != nil {
+			ownershipFatal()
+		}
+		w.box.state = ownershipInFile
+		atomic.Store(ownershipStatus(&w.g), _Grunnable)
+		if atomic.Cas64(&ownershipFileDone, ownershipFileBorrowed, ownershipFileOffered) {
+			return true
+		}
+		// A completion raced with the return. Keep the P until the
+		// scheduler can observe this dispatch's original syscall park.
+		atomic.Store(ownershipStatus(&w.g), _Gsyscall)
+		w.box.state = ownershipIdle
+	}
+	t.finished = true
+	return false
+}
+
+// A helper owns its link until the successful CAS. While another
+// helper holds the P, append without waking the scheduler. The holder
+// must then publish its own park and wake the scheduler, since the
+// list is no longer empty.
+//
 //go:nosplit
 //go:noinline
 func ownershipFinishFile(t *ownershipThread, id uint32) {
 	for {
-		head := atomic.Load(&ownershipFileDone)
-		t.next = head &^ ownershipWaiting
-		if atomic.Cas(&ownershipFileDone, head, id) {
-			if head == ownershipWaiting && futex(unsafe.Pointer(&ownershipFileDone), _FUTEX_WAKE_PRIVATE, 1, nil, nil, 0) < 0 {
+		old := atomic.Load64(&ownershipFileDone)
+		t.next = uint32(old >> 32)
+		state := uint32(old)
+		next := uint64(id) << 32
+		if t.finished && state != ownershipFileBorrowed {
+			ownershipFatal()
+		}
+		if state == ownershipFileBorrowed && !t.finished {
+			next |= ownershipFileBorrowed
+		}
+		if atomic.Cas64(&ownershipFileDone, old, next) {
+			if state != ownershipFileRunning && uint32(next) == ownershipFileRunning && futex(unsafe.Pointer(&ownershipFileDone), _FUTEX_WAKE_PRIVATE, 1, nil, nil, 0) < 0 {
 				ownershipFatal()
 			}
 			return
@@ -101,13 +168,15 @@ func ownershipFinishFile(t *ownershipThread, id uint32) {
 
 // Detach the whole list in one exchange. A job acknowledgment alone
 // is insufficient since the helper might still be publishing its link.
-// Main returns to the caller's scheduling decision. Other completions
-// enter the same FIFO as channel and timer wakeups.
+// Return a borrowed dispatch directly so its park is processed before
+// any queue or timer it changed. Other workers enter the runnable FIFO.
+// Main returns to the caller's scheduling decision.
 //
 //go:nosplit
 //go:noinline
 //go:nowritebarrierrec
-func ownershipCollectFiles(id uint32) bool {
+func ownershipCollectFiles(id uint32) (bool, *g) {
+	var returned *g
 	p := &ownershipHandoff.files
 	main := false
 	for id != 0 {
@@ -123,8 +192,8 @@ func ownershipCollectFiles(id uint32) bool {
 		}
 		w := ownershipWorkerAt(uint64(id) - 1)
 		t := w.file
-		if t == nil || t.file.ptr() != &w.g || w.goid != uint64(id) || w.box.state != ownershipInFile || p.active == 0 ||
-			atomic.Load(&t.job)&^ownershipWaiting != 0 || w.m != nil || atomic.Load(ownershipStatus(&w.g)) != _Grunnable {
+		if t == nil || t.file.ptr() != &w.g || w.goid != uint64(id) || p.active == 0 ||
+			atomic.Load(&t.job)&^ownershipWaiting != 0 || w.m != nil {
 			ownershipFatal()
 		}
 		id = t.next
@@ -142,9 +211,21 @@ func ownershipCollectFiles(id uint32) bool {
 			}
 			t.more, p.idle = p.idle, t
 		}
-		ownershipPublish(&w.g)
+		status := atomic.Load(ownershipStatus(&w.g))
+		if t.finished {
+			if returned != nil || w.box.state == ownershipInFile || status != _Grunnable && status != _Gsyscall && status != _Gdead {
+				ownershipFatal()
+			}
+			returned = &w.g
+			t.finished = false
+		} else {
+			if w.box.state != ownershipInFile || status != _Grunnable {
+				ownershipFatal()
+			}
+			ownershipPublish(&w.g)
+		}
 	}
-	return main
+	return main, returned
 }
 
 // A completion still on ownershipFileDone counts as active. It cannot
@@ -173,43 +254,55 @@ func ownershipTrimFiles(keep uint64) {
 	}
 }
 
-// An idle scheduler waits on the same word that publishes a completed
-// call. The CAS covers completion before arming and the kernel rechecks
-// the marker on entry. Recompute the next deadline after interruptions.
+// After offering the P, even a spurious wake must leave the scheduler
+// asleep until the P is back. Recheck only the atomic word in that
+// interval. A timed wait never offers the P, so it can withdraw and
+// recalculate its deadline after an interrupt.
 //
 //go:nosplit
 //go:noinline
 //go:nowritebarrierrec
-func ownershipFileReady(idle bool) bool {
-	if !idle && atomic.Load(&ownershipFileDone) == 0 {
-		return false
-	}
+func ownershipFileReady(idle bool) (bool, *g) {
 	for {
-		if head := atomic.Xchg(&ownershipFileDone, 0) &^ ownershipWaiting; head != 0 {
-			return ownershipCollectFiles(head)
-		}
-		if !idle {
-			return false
-		}
+		done := atomic.Load64(&ownershipFileDone)
+		state := uint32(done)
 		var ts timespec
 		var timeout *timespec
-		if id := ownershipHandoff.timers.root; id != 0 {
-			_, first := ownershipTimerSlot(id)
-			now := ownershipNow()
-			if first.word <= now {
-				return false
+		if state == ownershipFileRunning {
+			if head := uint32(done >> 32); head != 0 {
+				if !atomic.Cas64(&ownershipFileDone, done, 0) {
+					continue
+				}
+				return ownershipCollectFiles(head)
 			}
-			d := first.word - now
-			ts.tv_sec, ts.tv_nsec = int64(d/1e9), int64(d%1e9)
-			timeout = &ts
-		}
-		if !atomic.Cas(&ownershipFileDone, 0, ownershipWaiting) {
-			continue
+			if !idle {
+				return false, nil
+			}
+			state = ownershipFileOffered
+			if id := ownershipHandoff.timers.root; id != 0 {
+				_, first := ownershipTimerSlot(id)
+				now := ownershipNow()
+				if first.word <= now {
+					return false, nil
+				}
+				d := first.word - now
+				ts.tv_sec, ts.tv_nsec = int64(d/1e9), int64(d%1e9)
+				timeout = &ts
+				state = ownershipFileTimed
+			}
+			if !atomic.Cas64(&ownershipFileDone, 0, uint64(state)) {
+				continue
+			}
+		} else if !idle || state != ownershipFileOffered && state != ownershipFileBorrowed {
+			ownershipFatal()
 		}
 		const timedOut = 110 // Linux amd64 ETIMEDOUT
-		r := futex(unsafe.Pointer(&ownershipFileDone), _FUTEX_WAIT_PRIVATE, ownershipWaiting, timeout, nil, 0)
+		r := futex(unsafe.Pointer(&ownershipFileDone), _FUTEX_WAIT_PRIVATE, state, timeout, nil, 0)
 		if r != 0 && r != -_EINTR && r != -_EAGAIN && r != -timedOut {
 			ownershipFatal()
+		}
+		if state == ownershipFileTimed {
+			atomic.Cas64(&ownershipFileDone, ownershipFileTimed, 0)
 		}
 	}
 }

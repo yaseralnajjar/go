@@ -9,6 +9,7 @@ package runtime_test
 import (
 	"fmt"
 	"runtime"
+	"sync"
 	"testing"
 )
 
@@ -251,4 +252,76 @@ func TestOwnershipTreeSchedules(t *testing.T) {
 		}
 	}
 	walk(1<<1|1<<2, 3, nil)
+}
+
+// All possible completion orders must produce the same wake obligation.
+// During a loan only the holder may return the P, even if a peer finished
+// first. A timed or unclaimed offer must wake on the first completion.
+func TestOwnershipFileSchedules(t *testing.T) {
+	const n = runtime.OwnershipFileThreads
+	defer runtime.OwnershipFileReset(0)
+	for _, state := range []uint32{0, runtime.OwnershipFileTimed, runtime.OwnershipFileOffered, runtime.OwnershipFileBorrowed} {
+		var order [n]int
+		var permute func(int, int)
+		permute = func(i, used int) {
+			if i < n {
+				for id := range n {
+					if used&(1<<id) == 0 {
+						order[i] = id
+						permute(i+1, used|1<<id)
+					}
+				}
+				return
+			}
+			runtime.OwnershipFileReset(state)
+			var previous uint32
+			held := state == runtime.OwnershipFileBorrowed
+			for _, id := range order {
+				link := runtime.OwnershipFileComplete(id, held && id == 0)
+				held = held && id != 0
+				var want uint32
+				if held {
+					want = runtime.OwnershipFileBorrowed
+				}
+				gate, head := runtime.OwnershipFileSnapshot()
+				if link != previous || gate != want || head != uint32(id+1) {
+					t.Fatalf("state %d order %v at %d: gate %d head %d link %d, want %d %d %d", state, order, id, gate, head, link, want, id+1, previous)
+				}
+				previous = head
+			}
+		}
+		permute(0, 0)
+	}
+}
+
+// Concurrent CAS retries may reorder notifications. Every completion
+// must still be reachable exactly once when the P is back.
+func TestOwnershipFilePublish(t *testing.T) {
+	const n = runtime.OwnershipFileThreads
+	defer runtime.OwnershipFileReset(0)
+	for trial := range 1024 {
+		runtime.OwnershipFileReset(runtime.OwnershipFileBorrowed)
+		var links [n]uint32
+		var group sync.WaitGroup
+		start := make(chan struct{})
+		for i := range n {
+			group.Go(func() {
+				<-start
+				links[i] = runtime.OwnershipFileComplete(i, i == trial%n)
+			})
+		}
+		close(start)
+		group.Wait()
+		state, head := runtime.OwnershipFileSnapshot()
+		seen := 0
+		for id := head; id != 0; id = links[id-1] {
+			if id > n || seen&(1<<(id-1)) != 0 {
+				t.Fatalf("trial %d: invalid completion list from %d: %v", trial, head, links)
+			}
+			seen |= 1 << (id - 1)
+		}
+		if state != 0 || seen != 1<<n-1 {
+			t.Fatalf("trial %d: gate %d, head %d, links %v", trial, state, head, links)
+		}
+	}
 }

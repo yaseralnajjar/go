@@ -955,3 +955,97 @@ func main(){
 		t.Fatalf("%v: %q", err, out)
 	}
 }
+
+// The extra parked worker makes the initial read require an M. Wait
+// until the scheduler offers the P before releasing the input. No
+// worker or timer is ready during the consecutive writes. The writer
+// must be able to keep its M, then return a newly installed timer to
+// the scheduler before sending the owned buffer.
+func TestWorkerFileContinuation(t *testing.T) {
+	requireWorkerTrace(t)
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import("syscall";"time")
+func park(stop chan int){<-stop}
+func read(done chan []byte){
+ p:=make([]byte,1)
+ n,e:=syscall.Read(0,p)
+ if e!=nil||n!=1{return}
+ for range 32{
+  m,w:=syscall.Write(1,p)
+  if m!=1||w!=nil{return}
+ }
+ time.Sleep(1)
+ done<-p
+}
+func main(){
+ done:=make(chan []byte)
+ stop:=make(chan int)
+ go read(done)
+ go park(stop)
+ p:= <-done
+ if len(p)==1{println(p[0])}
+}`)
+	for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("%v: %v %s", flags, err, out)
+		}
+		traceFileContinuation(t, filepath.Join(dir, "app"))
+	}
+}
+
+func traceFileContinuation(t *testing.T, app string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	prefix := filepath.Join(t.TempDir(), "io")
+	cmd := testenv.CommandContext(t, ctx, "strace", "-qq", "-ff", "-e", "trace=futex,read,write", "-o", prefix, app)
+	input, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer input.Close()
+	var out, log bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &log
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	// strace -ff flushes a syscall's arguments on entry. The low
+	// word of ownershipFileDone is 2 only for an untimed offer.
+	var reader string
+	offered := false
+	for ctx.Err() == nil && (!offered || reader == "") {
+		paths, _ := filepath.Glob(prefix + ".*")
+		for _, path := range paths {
+			data, err := os.ReadFile(path)
+			if err != nil {
+				continue
+			}
+			if bytes.Contains(data, []byte("FUTEX_WAIT_PRIVATE, 2, NULL")) {
+				offered = true
+			}
+			if bytes.Contains(data, []byte("read(0,")) {
+				reader = path
+			}
+		}
+		if !offered || reader == "" {
+			time.Sleep(time.Millisecond)
+		}
+	}
+	_, writeErr := io.WriteString(input, "*")
+	input.Close()
+	if err := cmd.Wait(); err != nil || writeErr != nil || out.String() != strings.Repeat("*", 32) || log.String() != "42\n" {
+		t.Fatalf("offer=%v reader=%q input=%v exit=%v stdout=%q stderr=%q", offered, reader, writeErr, err, out.String(), log.String())
+	}
+	data, err := os.ReadFile(reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The first wake hands back the P for the timer. Every write
+	// before it must have come from the M that performed the read.
+	_, afterRead, _ := bytes.Cut(data, []byte("read(0,"))
+	before, _, found := bytes.Cut(afterRead, []byte("futex("))
+	if !found || bytes.Count(before, []byte("write(1,")) != 32 {
+		t.Fatalf("unexpected handoff in read/write sequence:\n%s", data)
+	}
+}

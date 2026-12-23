@@ -60,7 +60,7 @@ type ownershipScheduler struct {
 	lastEntry int // most recent main launch in this group
 
 	inline      [ownershipabi.InlineChannels]ownershipInlineQueue
-	selectState uint64 // accessed on the primary M only
+	selectState uint64 // accessed only while holding the P
 	selectors   ownershipSelectorQueue
 	mainSelect  ownershipSelection
 	timers      ownershipTimers
@@ -84,7 +84,7 @@ var ownershipHandoff ownershipScheduler
 // separate from the queues and mailboxes it protects.
 var ownershipBatchActive bool
 
-// One OS thread has exclusive access to this P's local run queue. No syscall,
+// One M at a time owns this P and its local run queue. No syscall,
 // preemption, background runtime worker or work stealer can publish to it.
 var ownershipP p
 
@@ -191,7 +191,7 @@ func ownershipChanReady(channel unsafe.Pointer, sending bool) bool {
 
 // ownershipChoose returns the ordinal of a ready case, or -1 for
 // default. Each case has its own bit, including duplicate channels.
-// The first readiness probe already moved this G to the primary M.
+// The first readiness probe already gave this G exclusive use of the P.
 // No other G can change the queues until the selected exchange.
 //
 //go:nosplit
@@ -689,7 +689,14 @@ func ownershipSchedule(envp **byte) bool {
 			// helper. A pending call on main is itself runnable work and
 			// may be needed to unblock a worker, so never wait for it.
 			if ownershipFileState == ownershipFileActive || h.files.active != 0 {
-				if ownershipFileReady(gp == nil && ownershipFileState != ownershipFileWaiting) {
+				mainReady, returned := ownershipFileReady(gp == nil && ownershipFileState != ownershipFileWaiting)
+				if returned != nil {
+					if gp != nil || ownershipFileState == ownershipFileWaiting {
+						ownershipFatal()
+					}
+					gp, completed = returned, true
+				}
+				if mainReady {
 					if ownershipMainG.m != nil || atomic.Load(ownershipStatus(&ownershipMainG)) != _Grunnable {
 						ownershipFatal()
 					}
@@ -737,7 +744,9 @@ func ownershipSchedule(envp **byte) bool {
 					}
 				}
 			}
-			if h.timers.root != 0 {
+			// A borrowed dispatch may just have installed a timer. First
+			// commit its park before a wake can make that G runnable.
+			if !completed && h.timers.root != 0 {
 				ownershipWakeTimers(gp == nil && ownershipFileState != ownershipFileActive && h.files.active == 0)
 				if gp == nil {
 					gp = ownershipNext()
@@ -807,7 +816,7 @@ func ownershipSchedule(envp **byte) bool {
 			}
 			// A failed submission can leave earlier helpers running.
 			// Do not dequeue more work until the entire batch is consumed.
-			if compute && !queued && helpers != 0 {
+			if compute && !completed && !queued && helpers != 0 {
 				ownershipBatchActive = true
 				first := &ownershipAux[0]
 				slot, tail := &first, &pending
@@ -870,7 +879,7 @@ func ownershipSchedule(envp **byte) bool {
 		// A loop can yield indefinitely without ever blocking.
 		status := atomic.Load(ownershipStatus(gp))
 		runnable := own.state == ownershipComputing || own.state == ownershipYielding
-		if status != _Gdead && gp.stack.hi-gp.stack.lo > 4*ownershipabi.StackSize {
+		if status != _Gdead && gp.stack.hi-gp.stack.lo > ownershipTrimThreshold {
 			if runnable && *delay != 0 {
 				*delay--
 			} else if ownershipShrinkStack(gp) {

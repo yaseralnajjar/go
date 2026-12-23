@@ -23,7 +23,31 @@ The compiler at cdde2848 and stock Go 1.27.5 ran on an AMD EPYC 9V74 with a four
 
 The checked server retained four descriptors at every sample. RSS sampling can miss transient peaks. A separate syscall trace recorded 21,547 futex calls in the optimized checked process and 552 in the ordinary process for the same 1,024 accepts. Tracing changes scheduling, so these counts locate a cost to investigate without assigning a fraction of untraced time to it.
 
-An earlier version of this workload also compared immediate helper parking with one, two, four, eight or sixteen rounds of bounded spinning after a descriptor completion. All five alternatives increased median CPU time over ten randomized trials per policy. The runtime keeps immediate parking. Further work should reduce thread transfers while preserving independent progress during blocking calls, exclusive loans until completion and cancellation safety.
+An earlier version of this workload also compared immediate helper parking with one, two, four, eight or sixteen rounds of bounded spinning after a descriptor completion. All five alternatives increased median CPU time over ten randomized trials per policy. Idle helpers still park immediately.
+
+### Idle processor handoff
+
+The [descriptor pool](RUNTIME.md#borrowing-the-idle-p) now lets a worker keep its thread across consecutive calls when it can borrow the idle P. A comparison with 822b55f6 used the same hardware and workload as above. The driver shuffled the two revisions in optimized and debug builds in each of eleven rounds (45,056 connections). Rebuild each server with `CGO_ENABLED=0 go build -ownership -trimpath -ldflags=-buildid=`, adding `-gcflags='all=-N -l'` for debug. Use the driver's `sample` function for each executable.
+
+| Ownership build | Server CPU ms | Connections/s | p50 ms | p95 ms |
+| --- | ---: | ---: | ---: | ---: |
+| 822b55f6 | 148.84 | 5,183 | 1.288 | 2.566 |
+| With handoff | 48.47 | 5,506 | 1.229 | 2.473 |
+| 822b55f6 with -N -l | 159.21 | 5,083 | 1.325 | 2.743 |
+| With handoff and -N -l | 48.05 | 5,830 | 1.188 | 2.332 |
+
+Separate optimized traces recorded 21,771 and 5,504 futex calls respectively. Both created four threads and completed 1,024 accepts. With GOMAXPROCS set to 1, 2 and 8 the driver also verified every byte in both new profiles and the optimized baseline.
+
+A fresh nine-round comparison using the command above gave these results. The stock and ordinary binaries matched byte for byte.
+
+| Profile | Server CPU ms | Connections/s | p50 ms | p95 ms | Sampled RSS KiB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Stock | 73.91 | 5,637 | 1.216 | 2.421 | 1,892–2,080 |
+| Ordinary | 78.13 | 5,604 | 1.153 | 2.439 | 1,872–2,092 |
+| Ownership | 46.77 | 5,816 | 1.161 | 2.228 | 204–208 |
+| Ownership with -N -l | 51.75 | 5,871 | 1.149 | 2.271 | 216–220 |
+
+These medians describe one local workload. The stock and ordinary timings illustrate run-to-run variation even with identical code. Each blocked worker still occupies a thread. Scaling to large idle connection sets, deadlines, backpressure and competition from runnable computation remain open.
 
 ## Timer latency under compute load
 

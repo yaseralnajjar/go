@@ -26,7 +26,7 @@ func ownershipRegisterChild(w, child *ownershipWorker) {
 		root.descendants&^ownershipWaiting >= ownershipabi.MaxWorkerID {
 		ownershipFatal()
 	}
-	// The scheduler M serializes registration and retirement, even
+	// The P serializes registration and retirement, even
 	// when a child registers more work after its parent returns.
 	child.treeRoot = uint32(root.goid)
 	root.descendants++
@@ -34,7 +34,7 @@ func ownershipRegisterChild(w, child *ownershipWorker) {
 
 // Only the root publishes completion for a tree with a dynamic shape.
 // The root has finished its user code, but any live descendant can
-// still register work. Arm the wait on the same M as registration.
+// still register work. Arm the wait on the same P as registration.
 // The last retiring descendant owns the wakeup.
 //
 //go:nosplit

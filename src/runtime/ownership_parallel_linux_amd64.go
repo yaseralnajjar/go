@@ -41,6 +41,7 @@ type ownershipThread struct {
 	skip    uint8
 
 	// Only the scheduler touches the inventory and batch links.
+	// A file helper can set finished before publishing its completion.
 	// An inline M borrowed for I/O stays in the inventory. The batch
 	// lists just the submitted compute jobs, in dispatch order.
 	shared   bool // inline slot available for either kind of work
@@ -181,7 +182,9 @@ func ownershipStartThread(t *ownershipThread, gp *g, id uint32, kind ownershipJo
 
 // ownershipCompute yields at an independent computation boundary. A
 // dispatch consumes the queued request before a later iteration can
-// publish another. A helper already has its own M and keeps running.
+// publish another. A compute helper already has its own M and keeps
+// running. An I/O thread running with the idle P
+// must yield in the same way as the primary M.
 //
 // Cancellation resumes the worker only to drop its current owners.
 //
@@ -195,7 +198,7 @@ func ownershipCompute() bool {
 	if gp != &worker.g || own.state != ownershipIdle || own.payload != nil {
 		ownershipFatal()
 	}
-	if ownershipOnHelper() {
+	if ownershipBatchActive && ownershipOnHelper() {
 		return false
 	}
 	own.state = ownershipComputing
@@ -212,7 +215,7 @@ func ownershipCompute() bool {
 
 // A finite computation can outlast a timer or a descriptor wait. The
 // compiler counts iterations in the current frame, so even a helper can
-// park here without racing on the primary M's poll allowance. Preserve
+// park here without racing on the P's poll allowance. Preserve
 // eligibility for another compute batch when the scheduler resumes us.
 //
 //go:nosplit
@@ -251,7 +254,7 @@ func ownershipQuantum() bool {
 // amortize the stack switch over a bounded number of polls.
 const ownershipPollInterval = 64
 
-// Only the primary M writes this counter. It starts each dispatch
+// Only the M holding the P writes this counter. It starts each dispatch
 // empty and is refilled only on return from a successful yield.
 var ownershipPollBudget uint8
 
@@ -270,8 +273,8 @@ func ownershipYield() bool {
 			ownershipFatal()
 		}
 	}
-	// Only the primary M can reach this point. A helper must
-	// first park and rejoin it, even during a short computation.
+	// Only the M holding the P can reach this point. A compute helper
+	// first parks to rejoin the batch, even for a short computation.
 	if ownershipPollBudget != 0 {
 		ownershipPollBudget--
 		return false
@@ -303,8 +306,8 @@ func ownershipYield() bool {
 
 // The primary M is the only submitter. Each helper runs at most one
 // G per assignment, then returns to its own g0 and acknowledges
-// completion. The descriptor job resumes its G only between its two
-// checked suspension points. No stack address enters a job word.
+// completion. Outside the P a descriptor job may run only between its
+// two checked suspension points. No stack address enters a job word.
 const (
 	ownershipWaiting uint32 = 1 << 31
 	ownershipStop           = ownershipWaiting - 1
@@ -324,20 +327,29 @@ func ownershipServe(t *ownershipThread) {
 		}
 		gp := t.file.ptr()
 		file := gp != nil
-		if !file {
-			gp = &ownershipWorkerAt(uint64(id) - 1).g
-		}
-		if gp == &ownershipMainG {
+		main := gp == &ownershipMainG
+		var worker *ownershipWorker
+		if main {
 			if id != 1 || t != &ownershipAux[ownershipFileThread] {
 				ownershipFatal()
 			}
-		} else if gp.goid != uint64(id) {
-			ownershipFatal()
+		} else {
+			worker = ownershipWorkerAt(uint64(id) - 1)
+			if !file {
+				gp = &worker.g
+			}
+			if gp != &worker.g || gp.goid != uint64(id) {
+				ownershipFatal()
+			}
 		}
 		// Only a compute job returns the G through the job word.
 		// A descriptor job also has to publish its completion.
-		main := gp == &ownershipMainG
-		ownershipDispatch(gp)
+		for {
+			ownershipDispatch(gp)
+			if !file || main || !ownershipContinueFile(t, worker) {
+				break
+			}
+		}
 		// The scheduler can take the G back as soon as it observes
 		// zero. Do not touch gp again until another submission.
 		ownershipSignalThread(t, id, 0)

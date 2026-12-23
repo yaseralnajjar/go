@@ -14,7 +14,7 @@ import (
 
 // Each suspended select owns one record, even when a channel
 // occurs on both sides. No pointer into the suspended stack is retained.
-// Queue membership publishes all cases at once. The primary M owns the
+// Queue membership publishes all cases at once. The P owns the
 // records from the first readiness probe until completion or shutdown.
 // The record lives in static storage or in the worker block that
 // contains its owner. It is never allocated on the Go heap.

@@ -54,7 +54,7 @@ const (
 )
 
 // The first group is static. A subsequent block starting at slot 2^k
-// contains 2^k slots. The high bit of a slot selects its block. The primary M
+// contains 2^k slots. The high bit of a slot selects its block. The P owner
 // publishes new blocks before dispatch and never relocates earlier ones.
 var ownershipWorkerG [ownershipabi.InlineWorkers]ownershipWorker
 var ownershipWorkerSelections [ownershipabi.InlineWorkers]ownershipSelection

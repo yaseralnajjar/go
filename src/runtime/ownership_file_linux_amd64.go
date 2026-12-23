@@ -57,8 +57,8 @@ func ownershipWaitFile() {
 	}
 }
 
-// Only the syscall and its immediate setup can run on another M.
-// Resume on the scheduler M before processing results or errors.
+// A helper may execute the system call without the P.
+// Resume with the P before processing results or errors.
 //
 //go:nosplit
 //go:noinline
@@ -203,7 +203,7 @@ func ownershipOpenFD(dirfd int, path string, flags int, mode uint32, table strin
 	}
 
 	// Every descriptor call is a scheduling point, including a local
-	// conversion error. Keep allocation and release on the scheduler M.
+	// conversion error. Hold the P for allocation and release.
 	n := -invalid
 	ownershipWaitFile()
 	if !hasNUL {
