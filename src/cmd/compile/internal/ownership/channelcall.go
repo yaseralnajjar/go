@@ -98,13 +98,11 @@ func expandChannelCalls(pkg *ir.Package, read func(*ir.Package, *ir.Func) *ir.Fu
 					reject(call, "channel helper requires distinct stable handles and scalar values")
 					return nil
 				}
-				first := len(pkg.Funcs)
-				fn := read(pkg, target)
-				if fn == nil || len(pkg.Funcs) != first+1 || pkg.Funcs[first] != fn {
+				fn := readFrame(pkg, target, read)
+				if fn == nil {
 					reject(call, "channel helper requires a self-contained body")
 					return nil
 				}
-				pkg.Funcs = pkg.Funcs[:first]
 				if !channelBody(fn) {
 					reject(call, "channel helper requires local control flow and immutable channel parameters")
 					return nil
@@ -148,13 +146,36 @@ func channelArguments(caller, target *ir.Func, call *ir.CallExpr, writes *ir.Rea
 	return true
 }
 
-func channelBody(fn *ir.Func) bool {
+// A synchronous invocation acquires its own locals from the unified
+// reader. The fresh body belongs to the caller, never to a callable
+// symbol. Nested closures would require a separate environment.
+func readFrame(pkg *ir.Package, target *ir.Func, read func(*ir.Package, *ir.Func) *ir.Func) *ir.Func {
+	if read == nil {
+		return nil
+	}
+	first := len(pkg.Funcs)
+	fn := read(pkg, target)
+	if fn == nil || len(pkg.Funcs) != first+1 || pkg.Funcs[first] != fn {
+		return nil
+	}
+	pkg.Funcs = pkg.Funcs[:first]
+	return fn
+}
+
+func frameParameters(fn *ir.Func) bool {
 	writes := indexOracle(fn)
 	for _, p := range fn.Type().Params() {
 		x, _ := p.Nname.(*ir.Name)
 		if x == nil || ir.IsBlank(x) || x.Addrtaken() || x.IsClosureVar() || x.Curfn != fn || x.Class != ir.PPARAM || p.Type.IsChan() && writes().Reassigned(x) {
 			return false
 		}
+	}
+	return true
+}
+
+func channelBody(fn *ir.Func) bool {
+	if !frameParameters(fn) {
+		return false
 	}
 	for _, x := range fn.Dcl {
 		if x.Curfn != fn || x.IsClosureVar() || x.Class != ir.PAUTO && x.Class != ir.PPARAM {

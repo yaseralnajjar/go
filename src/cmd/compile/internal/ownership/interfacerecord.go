@@ -59,3 +59,66 @@ func (m interfaceRecordTypes) selectRoots(fn *ir.Func) recordSelection {
 	}
 	return roots
 }
+
+// TemplateOrigins selects candidate receivers while the unified reader
+// still sees intact records. This is only a specialization hint. The
+// interface pass must prove all assignments after splitting the fields.
+// Cache definitions and explicit literal entries, including misses, so
+// copying a large table or projecting a shared prefix is inexpensive.
+type TemplateOrigins struct {
+	values   map[ir.Node]ir.Node
+	literals map[*ir.CompLitExpr]map[recordKey]ir.Node
+}
+
+// Lookup follows local definitions and inline fields to a possible
+// interface conversion. Never substitute the value at the call site.
+func (o *TemplateOrigins) Lookup(n ir.Node) ir.Node {
+	if n == nil {
+		return nil
+	}
+	if v, ok := o.values[n]; ok {
+		return v
+	}
+	if o.values == nil {
+		o.values = make(map[ir.Node]ir.Node)
+	}
+	o.values[n] = nil
+	v := o.origin(n)
+	o.values[n] = v
+	return v
+}
+
+func (o *TemplateOrigins) origin(n ir.Node) ir.Node {
+	if x, ok := n.(*ir.Name); ok {
+		if as, ok := x.Defn.(*ir.AssignStmt); ok && x.Class == ir.PAUTO && as.Def && as.X == x {
+			return o.Lookup(as.Y)
+		}
+		return x
+	}
+	base, key := recordStep(n)
+	if base == nil {
+		return n
+	}
+	lit, ok := o.Lookup(base).(*ir.CompLitExpr)
+	if !ok {
+		return nil
+	}
+	fields := o.literals[lit]
+	if fields == nil {
+		if o.literals == nil {
+			o.literals = make(map[*ir.CompLitExpr]map[recordKey]ir.Node)
+		}
+		fields = make(map[recordKey]ir.Node, len(lit.List))
+		var next int64
+		for _, elt := range lit.List {
+			k, v := literalElement(lit, elt, next)
+			if v == nil {
+				return nil
+			}
+			fields[k] = v
+			next = k.index + 1
+		}
+		o.literals[lit] = fields
+	}
+	return o.Lookup(fields[key])
+}

@@ -210,6 +210,8 @@ func unified(m posMap, noders []*noder) {
 	readBodies(target, false, nil)
 	if base.Flag.Ownership {
 		ownership.ResolveStaticFunctions(target)
+		ownership.LowerLaunchers(target, ReadOwnershipTemplate)
+		base.ExitIfErrors()
 		ownership.CollectSingletons(target)
 		instantiateOwnershipTemplates(target)
 		preparePollBodies(target)

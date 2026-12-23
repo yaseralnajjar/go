@@ -4,7 +4,12 @@
 
 package ownership_test
 
-import "testing"
+import (
+	"fmt"
+	"internal/testenv"
+	"strings"
+	"testing"
+)
 
 func TestEntryLauncher(t *testing.T) {
 	const start = `package main
@@ -33,7 +38,9 @@ func send(c chan int){c<-42}
 func run()int{c:=make(chan int);go send(c);return <-c}
 `
 	for _, tc := range []struct{ name, src string }{
-		{"repeated", `func main(){run();run()}`},
+		{"folded reference", `func main(){run();if false{run()}}`},
+		{"recursive wrapper", `func f(){run();f()};func main(){f()}`},
+		{"named result", `func f()(x int){x=run();return};func main(){f()}`},
 		{"loop", `func main(){for range 2{run()}}`},
 		{"alias", `func main(){f:=run;println(f())}`},
 		{"deferred", `func main(){defer run()}`},
@@ -101,7 +108,7 @@ func effect() int{println("effect");return 42}
 	for _, tc := range []struct{ name, source string }{
 		{"loop", `for range 2 {v:=run(7);println(v)}`},
 		{"branch", `if effect()==42{v:=run(1);println(v)}`},
-		{"repeated", `v:=run(1);w:=run(2);println(v,w)`},
+		{"conditional second call", `v:=run(1);if v>0{w:=run(2);println(v,w)}`},
 		{"address", `n:=42;p:=&n;v:=run(n);println(v,*p)`},
 		{"jump", `n:=2;again:v:=run(n);n--;if n>0{goto again};println(v)`},
 		{"closure", `f:=func(){println("f")};v:=run(1);f();println(v)`},
@@ -169,5 +176,139 @@ func value()int{println("check");return 42}
 func main(){`+tc.main+`}`)
 			rejectProfiles(t, dir)
 		})
+	}
+}
+
+// The same leaf can have several direct callers and each caller can be
+// executed more than once. Locals, argument snapshots and results belong
+// to one invocation. A discarded result must still perform its receive.
+func TestLaunchGraph(t *testing.T) {
+	const start = `package main
+func send(c chan int,n int){c<-n}
+`
+	const launch = start + `func launch(c chan int,n int){go send(c,n)}
+`
+	const run = launch + `func run(n int)int{n++;c:=make(chan int);launch(c,n);return <-c}
+`
+	for _, tc := range []struct{ name, code, want string }{
+		{"shared callee", run + `
+func left(n int)int{return run(n)}
+func right(n int)int{x:=run(n+1);return x+1}
+func main(){x:=left(1);y:=right(x);z:=left(y);println(x,y,z)}`, "2 5 6\n"},
+		{"discarded", launch + `
+func run(n int)int{c:=make(chan int);launch(c,n);x:=<-c;println(x);return x}
+func twice(n int){run(n);run(n+1)}
+func main(){twice(1);twice(3)}`, "1\n2\n3\n4\n"},
+		{"separate frames", start + `
+func f(){c:=make(chan int);go send(c,42);println(<-c)}
+func main(){f();f()}`, "42\n42\n"},
+		{"reuse", launch + `
+func main(){c:=make(chan int);launch(c,3);n:=<-c;launch(c,n+1);println(n,<-c)}`, "3 4\n"},
+		{"continuations", run + `
+func main(){x:=run(1);if run(x)==3 {println(x)};y:=run(0);println(y)}`, "2\n1\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", tc.code)
+			checkProfiles(t, dir, tc.want)
+		})
+	}
+}
+
+func TestLaunchGraphBudget(t *testing.T) {
+	dir := setup(t)
+	var b strings.Builder
+	b.WriteString(`package main
+func send(c chan int){c<-42}
+func f0(){c:=make(chan int);go send(c);<-c}
+`)
+	for i := 1; i <= 40; i++ {
+		fmt.Fprintf(&b, "func f%d(){f%d();f%d()}\n", i, i-1, i-1)
+	}
+	b.WriteString("func main(){f40()}")
+	write(t, dir, "main.go", b.String())
+	rejectProfilesWith(t, dir, "launch call graph exceeds the checked expansion budget")
+}
+
+func TestLaunchImported(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "work/work.go", `package work
+func send(c chan int,n int){c<-n}
+func next(n int)int{return n+1}
+func Launch(c chan int,n int){go send(c,next(n))}
+`)
+	write(t, dir, "stage/stage.go", `package stage
+import "example.org/check/work"
+func Run(n int)int{c:=make(chan int);work.Launch(c,n);return <-c}
+`)
+	write(t, dir, "main.go", `package main
+import "example.org/check/stage"
+func wrap(n int)int{return stage.Run(n)}
+func main(){a:=wrap(3);b:=wrap(a+1);println(a,b)}`)
+	checkProfiles(t, dir, "4 6\n")
+}
+
+func TestLaunchImportedReject(t *testing.T) {
+	for _, tc := range []struct{ name, source, body string }{
+		{"alias", "func Start(a,b chan int){go send(a);b<-1}", "work.Start(c,c)"},
+		{"reassign", "func Start(a,b chan int){a=b;go send(a)}", "d:=make(chan int);work.Start(c,d)"},
+		{"close", "func Start(a chan int){go send(a)}", "close(c);work.Start(c)"},
+		{"function value", "func Start(a chan int){go send(a)}", "f:=work.Start;p:=&f;(*p)(c)"},
+		{"defer", "func Start(a chan int){go send(a)}", "defer work.Start(c)"},
+		{"branch", "func Start(a chan int){go send(a)}", "if len(c)==0{work.Start(c)}"},
+		{"worker", "func Start(a chan int){go send(a)}", "go work.Start(c)"},
+		{"recursive", "func Start(a chan int){go send(a);Start(a)}", "work.Start(c)"},
+		{"package state", "var x int;func Start(a chan int){x++;go send(a)}", "work.Start(c)"},
+		{"hidden transfer", "func Start(a chan int,p *int){go send(a);*p++}", "x:=1;work.Start(c,&x)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "work/work.go", `package work
+func send(c chan int){c<-1}
+`+tc.source)
+			write(t, dir, "main.go", `package main
+import "example.org/check/work"
+func main(){c:=make(chan int);`+tc.body+"}")
+			rejectProfiles(t, dir)
+		})
+	}
+}
+
+func TestLaunchImportedPolling(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", "package leaf; func Wait() {for{}}")
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func send(c chan int){leaf.Wait();c<-42}
+func start(c chan int){go send(c)}
+func run(){c:=make(chan int);start(c);<-c}
+func main(){run();run()}`)
+	checkPolledHelper(t, dir)
+}
+
+// A selected dependency can export an obligation to check a body.
+// It cannot supply a machine-code entry for the launcher. In particular,
+// the same signature must not authorize use as a worker.
+func TestLaunchArchive(t *testing.T) {
+	dir := setup(t)
+	run, must := archiveCommands(t, dir)
+	tool := testenv.GoToolPath(t)
+	write(t, dir, "leaf.go", `package leaf
+func send(c chan int,n int){c<-n}
+func Start(c chan int,n int){go send(c,n)}`)
+	write(t, dir, "roots", "ownershiproots Start\n")
+	write(t, dir, "imports", "packagefile leaf=leaf.a\n")
+	if out, err := run(tool, "tool", "compile", "-complete", "-ownership", "-p", "leaf", "leaf.go"); err == nil || !strings.Contains(out, "ownership: goroutines are unsupported") {
+		t.Fatalf("unchecked standalone launcher: %v\n%s", err, out)
+	}
+	must(tool, "tool", "compile", "-complete", "-ownership", "-p", "leaf", "-importcfg", "roots", "-o", "leaf.a", "leaf.go")
+	if out := must(tool, "tool", "nm", "leaf.a"); strings.Contains(out, "leaf.Start") || !strings.Contains(out, " T leaf.send") {
+		t.Fatalf("unexpected launch archive symbols:\n%s", out)
+	}
+	write(t, dir, "main.go", `package main
+import "leaf"
+func main(){c:=make(chan int);go leaf.Start(c,1);println(<-c)}`)
+	if out, err := run(tool, "tool", "compile", "-complete", "-ownership", "-p", "main", "-importcfg", "imports", "main.go"); err == nil || !strings.Contains(out, "launch helper requires a synchronous call") {
+		t.Fatalf("called launch template directly: %v\n%s", err, out)
 	}
 }

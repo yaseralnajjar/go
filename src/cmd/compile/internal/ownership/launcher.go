@@ -13,137 +13,281 @@ import (
 	"cmd/compile/internal/types"
 )
 
-// A launch record is written exactly once. A single private call in
-// main can share its frame after copying scalar arguments. A deadlock
-// can then resume the suspended exchange just to unwind that frame.
-func lowerLauncher(pkg *ir.Package) {
+// Each synchronous invocation that can launch a worker needs a separate
+// set of locals, launch sites and cancellation edges. Plan all uses before
+// editing any body. A call within a loop or a conditional operand cannot
+// silently become an unconditional launch.
+type launchFrame struct {
+	callees []*ir.Func
+	copies  int64
+	cost    int64
+}
+
+type launchPlan map[*ir.Func]*launchFrame
+
+type launchExpander struct {
+	pkg     *ir.Package
+	main    *ir.Func
+	plan    launchPlan
+	imports launchImports
+	read    func(*ir.Package, *ir.Func) *ir.Func
+}
+
+// LowerLaunchers exposes all worker launches before imported call bodies
+// are specialized for cancellation and checked against the entry frame.
+func LowerLaunchers(pkg *ir.Package, read func(*ir.Package, *ir.Func) *ir.Func) {
 	if base.Ctxt.Pkgpath != "main" {
 		return
 	}
 	for _, main := range pkg.Funcs {
-		if main.Sym().Name != "main" || !concreteBody(main) || !entryFrame(main) {
+		if !frameMain(main) || !concreteBody(main) || !entryFrame(main) {
 			continue
 		}
-		// No edge may re-enter the launch site. Keep direct launches and
-		// closure environments in their original frame.
-		if len(main.Body) > 1 {
-			for _, s := range main.Body {
-				if ir.Any(s, func(n ir.Node) bool {
-					switch n.Op() {
-					case ir.OGOTO, ir.OLABEL, ir.ODEFER, ir.OCLOSURE, ir.OGO:
-						return true
-					}
-					return false
-				}) {
-					return
+		imports := importLaunchers(pkg, read)
+		if base.Errors() != 0 {
+			return
+		}
+		plan := planLaunchers(pkg, main, imports)
+		for _, fn := range pkg.Funcs {
+			if imports.source[fn] != nil && plan[fn] == nil {
+				reject(fn, "imported launch requires direct synchronous entry calls")
+				return
+			}
+		}
+		if len(plan) == 0 {
+			return
+		}
+		expander := launchExpander{pkg, main, plan, imports, read}
+		ir.WithFunc(main, func() { expander.expand(main) })
+		if base.Errors() != 0 {
+			return
+		}
+		// No original symbol may survive as a call, a value, a hidden
+		// argument or a reference from a package initializer.
+		for fn, frame := range plan {
+			if frame.copies != 0 {
+				reject(fn, "incomplete launch frame expansion")
+				return
+			}
+		}
+		plan.remove(pkg)
+		return
+	}
+}
+
+func (plan launchPlan) remove(pkg *ir.Package) {
+	pkg.Funcs = slices.DeleteFunc(pkg.Funcs, func(fn *ir.Func) bool { return plan[fn] != nil })
+	for fn, n := range functionReferences(pkg) {
+		if n != 0 && plan[fn] != nil {
+			reject(fn, "residual reference to a launch helper")
+		}
+	}
+}
+
+// Discover callees bottom up, then propagate invocation counts from
+// main down. Count references in the source graph separately from calls
+// in the expanded graph. Two invocations of a wrapper duplicate every
+// launch in its body, including those in a shared descendant.
+func planLaunchers(pkg *ir.Package, main *ir.Func, imports launchImports) launchPlan {
+	plan := make(launchPlan)
+	var order []*ir.Func
+	ir.VisitFuncsBottomUp([]*ir.Func{main}, func(group []*ir.Func, recursive bool) {
+		if recursive {
+			return
+		}
+		for _, fn := range group {
+			if !concreteBody(fn) || fn.Type().IsVariadic() || fn.Type().NumResults() > 1 {
+				continue
+			}
+			if fn != main && imports.source[fn] == nil && !privateLauncher(fn) {
+				continue
+			}
+			var calls []*ir.Func
+			for _, stmt := range fn.Body {
+				call, _ := launcherCall(stmt)
+				if call != nil && plan[directTarget(call)] != nil {
+					calls = append(calls, directTarget(call))
 				}
 			}
+			if len(calls) == 0 && (fn == main || !ir.Any(fn, func(n ir.Node) bool { return n.Op() == ir.OGO })) {
+				continue
+			}
+			plan[fn] = &launchFrame{callees: calls, cost: int64(recordCost(fn))}
+			order = append(order, fn)
 		}
-		for i, s := range main.Body {
-			call, use := launcherCall(s)
-			if call == nil || call.Op() != ir.OCALLFUNC || len(call.Init()) != 0 || call.GoDefer || call.IsDDD {
-				continue
-			}
-			fn := directTarget(call)
-			if fn == nil || fn == main || !concreteBody(fn) || fn.Sym().Pkg != types.LocalPkg ||
-				fn.Pragma != 0 || fn.Sym().Linkname != "" || types.IsExported(fn.Sym().Name) ||
-				fn.Type().NumResults() > 1 || !launchArguments(fn, call) || !slices.Contains(pkg.Funcs, fn) {
-				continue
-			}
-			if !ir.Any(fn, func(n ir.Node) bool { return n.Op() == ir.OGO }) {
-				continue
-			}
-			if singleLauncher(pkg, fn, call) {
-				moveLauncher(pkg, main, fn, i, call, use)
-			}
-			return
-		}
-		return
+	})
+	if plan[main] == nil {
+		return nil
 	}
-}
-
-// Copy by value even when two parameters name the same caller local.
-// The launch can reassign one copy without changing the other.
-func launchArguments(fn *ir.Func, call *ir.CallExpr) bool {
-	sig := fn.Type()
-	if sig.Recv() != nil || sig.IsVariadic() || sig.HasShape() || len(call.Args) != sig.NumParams() {
+	if len(main.Body) > 1 && ir.Any(main, func(n ir.Node) bool {
+		switch n.Op() {
+		case ir.OGOTO, ir.OLABEL, ir.ODEFER, ir.OCLOSURE:
+			return true
+		}
 		return false
+	}) {
+		return nil
 	}
-	for i, p := range sig.Params() {
-		x, _ := p.Nname.(*ir.Name)
-		if x == nil || ir.IsBlank(x) || x.Curfn != fn || x.Class != ir.PPARAM || x.Addrtaken() || x.IsClosureVar() ||
-			!types.Identical(call.Args[i].Type(), p.Type) || !localWord(call.Args[i]) {
-			return false
+	if failed, overflow := plan.count(order, functionReferences(pkg)); failed != nil {
+		if overflow {
+			reject(failed, "launch call graph exceeds the checked expansion budget")
 		}
+		return nil
 	}
-	return true
+	delete(plan, main)
+	return plan
 }
 
-func moveLauncher(pkg *ir.Package, main, fn *ir.Func, index int, call *ir.CallExpr, use *ir.Node) {
-	body := fn.Body
-	if use != nil {
-		if fn.Type().NumResults() != 1 || fn.Type().Result(0).Sym != nil || !scalar(call.Type()) ||
-			launchTail(body, call.Type(), nil) == nil {
-			return
-		}
-	} else if fn.Type().NumResults() != 0 {
-		return
+func privateLauncher(fn *ir.Func) bool {
+	return fn.Pragma == 0 && fn.Sym().Linkname == "" && !types.IsExported(fn.Sym().Name) && !fn.Nname.Addrtaken() && !fn.IsPackageInit()
+}
+
+// count consumes each source edge once. Bound the expanded IR by a
+// constant multiple of its source size before reading any extra bodies.
+// Return the first unaccounted reference or excessive expansion.
+func (plan launchPlan) count(order []*ir.Func, refs map[*ir.Func]int) (failed *ir.Func, overflow bool) {
+	plan[order[len(order)-1]].copies = 1
+	var budget int64
+	for _, fn := range order {
+		budget += 8 * plan[fn].cost
 	}
-	// Do not move a closure environment, parameter slot, deferred
-	// call, or non-local exit into a different function. If main
-	// continues, no local owner can survive into the continuation.
-	for _, n := range body {
-		if ir.Any(n, func(v ir.Node) bool {
-			switch v.Op() {
-			case ir.ORETURN:
-				return use == nil
-			case ir.ODEFER, ir.OCLOSURE, ir.OGOTO, ir.OLABEL:
-				return true
+	for _, fn := range slices.Backward(order) {
+		frame := plan[fn]
+		if frame.copies == 0 {
+			delete(plan, fn)
+			continue
+		}
+		if refs[fn] != 0 {
+			return fn, false
+		}
+		if frame.copies > budget/frame.cost {
+			return fn, true
+		}
+		budget -= frame.copies * frame.cost
+		for _, target := range frame.callees {
+			refs[target]--
+			plan[target].copies += frame.copies
+		}
+	}
+	return nil, false
+}
+
+// A replay uses the original export data and hence the original imported
+// symbols. Resolve both spellings to the single node used for counting.
+func (e *launchExpander) instance(target *ir.Func, frame *launchFrame) *ir.Func {
+	frame.copies--
+	fn := target
+	original := e.imports.source[target]
+	if frame.copies > 0 {
+		source := target
+		if original != nil {
+			source = original
+		}
+		fn = readFrame(e.pkg, source, e.read)
+		if fn == nil {
+			return nil
+		}
+	}
+	if original != nil {
+		recordLaunchCalls(e.pkg, fn)
+	}
+	if len(frame.callees) != 0 {
+		e.expand(fn)
+	}
+	return fn
+}
+
+func (e *launchExpander) expand(caller *ir.Func) {
+	var body ir.Nodes
+	writes := indexOracle(caller)
+	for i, stmt := range caller.Body {
+		call, use := launcherCall(stmt)
+		var target *ir.Func
+		if call != nil {
+			target = directTarget(call)
+			if local := e.imports.local[target]; local != nil {
+				target = local
 			}
-			return false
-		}) {
+		}
+		frame := e.plan[target]
+		if frame == nil {
+			body.Append(stmt)
+			continue
+		}
+		if frame.copies <= 0 || !channelArguments(caller, directTarget(call), call, writes()) {
+			reject(call, "launch helper requires distinct stable channels and scalar arguments")
 			return
 		}
+		fn := e.instance(target, frame)
+		if base.Errors() != 0 {
+			return
+		}
+		if fn == nil {
+			reject(call, "launch helper requires a self-contained body")
+			return
+		}
+		tail := caller == e.main && use == nil && i+1 == len(caller.Body)
+		stmts := launchBody(caller, fn, call, use, tail)
+		if stmts == nil {
+			reject(call, "launch helper requires local control flow and no live owner at the continuation")
+			return
+		}
+		body.Append(stmts...)
+		if use != nil {
+			body.Append(stmt)
+		}
 	}
-	var locals []*ir.Name
+	caller.Body = body
+}
+
+func launchBody(caller, fn *ir.Func, call *ir.CallExpr, use *ir.Node, tail bool) ir.Nodes {
+	body := fn.Body
+	result := fn.Type().NumResults() == 1
+	if !frameParameters(fn) || use != nil && !result {
+		return nil
+	}
+	if result {
+		t := fn.Type().Result(0)
+		if t.Sym != nil || !scalar(t.Type) || launchTail(body, t.Type, nil) == nil {
+			return nil
+		}
+	}
+	if ir.Any(fn, func(v ir.Node) bool {
+		switch v.Op() {
+		case ir.ORETURN:
+			return !result
+		case ir.ODEFER, ir.ORECOVER, ir.OCLOSURE, ir.OGOTO, ir.OLABEL:
+			return true
+		}
+		return false
+	}) {
+		return nil
+	}
 	for _, x := range fn.Dcl {
-		if x.Class == ir.PPARAM {
+		if x.Class == ir.PPARAM || result && x.Class == ir.PPARAMOUT && x == fn.Type().Result(0).Nname {
 			continue
 		}
-		if x.Class == ir.PPARAMOUT && use != nil && x == fn.Type().Result(0).Nname {
-			continue
+		if x.Class != ir.PAUTO || x.IsClosureVar() || x.Curfn != fn || !tail && !scalar(x.Type()) && !x.Type().IsChan() {
+			return nil
 		}
-		if x.Class != ir.PAUTO || x.IsClosureVar() || x.Curfn != fn || (use != nil || index+1 < len(main.Body)) && !scalar(x.Type()) && !x.Type().IsChan() {
-			return
-		}
-		locals = append(locals, x)
+		x.Curfn = caller
+		caller.Dcl = append(caller.Dcl, x)
 	}
-	for _, x := range locals {
-		x.Curfn = main
-	}
-	main.Dcl = append(main.Dcl, locals...)
-	if use != nil {
+	if result {
 		pos := call.Pos()
-		tmp := main.NewLocal(pos, typecheck.LookupNum(".launchResult", len(main.Dcl)), call.Type())
-		body = launchTail(body, call.Type(), tmp)
+		t := fn.Type().Result(0).Type
+		decl := ir.NewAssignStmt(pos, nil, nil)
+		tmp := bindOwnerSlot(caller, decl, t)
+		body = launchTail(body, t, tmp)
 		if body == nil {
 			base.FatalfAt(pos, "ownership: launch exits changed during lowering")
 		}
-		*use = tmp
-		decl := ir.NewAssignStmt(pos, tmp, nil)
-		decl.Def = true
-		tmp.Defn = decl
-		decl.PtrInit().Append(ir.NewDecl(pos, ir.ODCL, tmp))
+		if use != nil {
+			*use = tmp
+		}
 		body = append(ir.Nodes{typecheck.Stmt(decl)}, body...)
 	}
-	if len(call.Args) != 0 {
-		body = bindFrameArguments(main, fn, call, body)
-	}
-	if use != nil {
-		body = append(body, main.Body[index])
-	}
-	main.Body = slices.Replace(main.Body, index, index+1, body...)
-	pkg.Funcs = slices.DeleteFunc(pkg.Funcs, func(f *ir.Func) bool { return f == fn })
+	return bindFrameArguments(caller, fn, call, body)
 }
 
 // Give each value parameter a fresh local. A verified immutable channel
@@ -286,6 +430,13 @@ func launchResult(n ir.Node) bool {
 // Only the unconditional first operand can execute the launch body.
 // Its result is consumed immediately and cannot carry an owner.
 func launcherCall(n ir.Node) (*ir.CallExpr, *ir.Node) {
+	if ret, ok := n.(*ir.ReturnStmt); ok {
+		call, _ := singleReturn(ret).(*ir.CallExpr)
+		if call != nil {
+			return call, &ret.Results[0]
+		}
+		return nil, nil
+	}
 	if as, ok := n.(*ir.AssignStmt); ok && as.Op() == ir.OAS {
 		x, _ := as.X.(*ir.Name)
 		if x == nil || x.Class != ir.PAUTO || x.Addrtaken() || !scalar(x.Type()) {
@@ -326,8 +477,4 @@ func launcherCall(n ir.Node) (*ir.CallExpr, *ir.Node) {
 	}
 	call, _ := n.(*ir.CallExpr)
 	return call, nil
-}
-
-func singleLauncher(pkg *ir.Package, fn *ir.Func, call *ir.CallExpr) bool {
-	return call.Fun == fn.Nname && functionReferences(pkg)[fn] == 1
 }

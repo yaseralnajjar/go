@@ -26,7 +26,7 @@ type templateReceiver struct {
 	typ   *types.Type
 }
 
-func templateKey(fn *ir.Func, args ir.Nodes, bindings map[*ir.Name]*types.Type) templateInstance {
+func templateKey(fn *ir.Func, args ir.Nodes, bindings map[*ir.Name]*types.Type, origins *ownership.TemplateOrigins) templateInstance {
 	key := templateInstance{fn: fn}
 	n := 0
 	for i, p := range fn.Type().RecvParams() {
@@ -36,7 +36,7 @@ func templateKey(fn *ir.Func, args ir.Nodes, bindings map[*ir.Name]*types.Type) 
 		if n == len(key.receivers) || i >= len(args) {
 			return templateInstance{fn: fn}
 		}
-		key.receivers[n] = templateReceiver{i, receiverType(args[i], bindings)}
+		key.receivers[n] = templateReceiver{i, receiverType(origins.Lookup(args[i]), bindings)}
 		n++
 	}
 	return key
@@ -96,6 +96,7 @@ func instantiateOwnershipTemplates(pkg *ir.Package) {
 	if len(local) == 0 && len(pkg.OwnershipTemplates) == 0 {
 		return
 	}
+	var origins ownership.TemplateOrigins
 	copies := make(map[templateInstance]*ir.Func)
 	bindings := make(map[*ir.Name]*types.Type)
 	instance := func(key templateInstance, site ir.Node) *ir.Func {
@@ -161,10 +162,10 @@ func instantiateOwnershipTemplates(pkg *ir.Package) {
 				return
 			}
 			_, private := local[name.Func]
-			if !private && !pkg.OwnershipTemplates[name.Func] || ownership.CallbackIndex(name.Func) >= 0 {
+			if !private && !pkg.OwnershipTemplates[name.Func] || ownership.CallbackIndex(name.Func) >= 0 || ownership.LaunchTemplate(pkg, name.Func) {
 				return
 			}
-			key := templateKey(name.Func, call.Args, bindings)
+			key := templateKey(name.Func, call.Args, bindings, &origins)
 			specialize := !main && !ownership.StandaloneTemplate(name.Func)
 			if specialize && !key.concrete() {
 				return
@@ -227,11 +228,6 @@ func receiverType(a ir.Node, bindings map[*ir.Name]*types.Type) *types.Type {
 		if t := bindings[x]; t != nil {
 			return t
 		}
-		if as, ok := x.Defn.(*ir.AssignStmt); ok && x.Class == ir.PAUTO && as.Def && as.X == x {
-			a = as.Y
-		}
-	}
-	if x, ok := a.(*ir.Name); ok {
 		return typecheck.Target.OwnershipSingletons[x]
 	}
 	conv, ok := a.(*ir.ConvExpr)

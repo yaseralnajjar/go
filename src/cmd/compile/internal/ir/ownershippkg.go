@@ -127,6 +127,10 @@ type PackageOwnership struct {
 	// the post-escape allocation audit.
 	OwnershipViews map[*CallExpr]OwnershipViewCall
 
+	// OwnershipLaunchCalls binds each replayed call to the exact target
+	// named in a dependency's typed launch body.
+	OwnershipLaunchCalls map[*CallExpr]*Func
+
 	// OwnershipPollCalls retains source calls that can propagate a
 	// scheduling obligation through a checked library.
 	OwnershipPollCalls map[*Func][]*Func

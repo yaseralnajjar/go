@@ -217,6 +217,10 @@ func verifyTemplates(pkg *ir.Package) {
 			}
 		}
 		if x, ok := n.(*ir.Name); ok && x.Class == ir.PFUNC && pkg.OwnershipTemplates[x.Func] {
+			if LaunchTemplate(pkg, x.Func) {
+				reject(x, "launch helper requires a synchronous call on the entry path")
+				return true
+			}
 			if linkSignature(x.Func) {
 				reject(x, "record projection requires a direct call without competing effects")
 				return true

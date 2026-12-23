@@ -65,6 +65,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 	}
 	omitRegistrations(pkg)
 	droppedAliases := selectFunctions(pkg, base.Flag.Cfg.OwnershipRoots)
+	exportLaunchers(pkg)
 	intrinsic := takeIntrinsicStub(pkg)
 	files := planFileOperations(pkg, errnoTable)
 	if base.Errors() == 0 {
@@ -89,7 +90,6 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 		pkg.OwnershipSourceNoInline[fn] = fn.Pragma&ir.Noinline != 0
 	}
 	joinSliceTails(pkg)
-	lowerLauncher(pkg)
 	if base.Ctxt.Pkgpath == "main" {
 		for _, fn := range pkg.Funcs {
 			if concreteBody(fn) {

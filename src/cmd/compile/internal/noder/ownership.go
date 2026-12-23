@@ -7,6 +7,7 @@ package noder
 import (
 	"strconv"
 
+	"cmd/compile/internal/base"
 	"cmd/compile/internal/syntax"
 	"cmd/compile/internal/types2"
 )
@@ -15,7 +16,7 @@ import (
 // reference. The ownership pass checks the typed call later.
 func (pw *pkgWriter) checkOwnershipSyntax(noders []*noder) {
 	allowed := make(map[*syntax.CallStmt]bool)
-	launchers := pw.entryLaunchers(noders)
+	launchers := pw.entryLaunchers()
 	for _, p := range noders {
 		syntax.Inspect(p.file, func(n syntax.Node) bool {
 			switch n := n.(type) {
@@ -36,13 +37,20 @@ func (pw *pkgWriter) checkOwnershipSyntax(noders []*noder) {
 					pw.errorf(n, "ownership: import of %q is unsupported", path)
 				}
 			case *syntax.FuncDecl:
-				if pw.curpkg.Path() == "main" && n.Recv == nil && n.Body != nil {
-					entry := n.Name.Value == "main" || launchers[pw.info.Defs[n.Name]]
+				if n.Recv == nil && n.Body != nil {
+					main := pw.curpkg.Path() == "main"
+					fn := pw.info.Defs[n.Name]
+					entry := main && (n.Name.Value == "main" || launchers[fn])
+					if !main && base.Flag.Cfg.OwnershipRoots != nil && fn != nil && fn.Exported() && len(n.TParamList) == 0 {
+						// A selected dependency may supply a typed launch body.
+						// Only the executable can verify its worker graph.
+						entry = true
+					}
 					if entry {
 						for _, stmt := range n.Body.List {
 							pw.allowEntryLaunch(stmt, allowed)
 						}
-					} else if pw.workerParent(n) {
+					} else if main && pw.workerParent(n) {
 						pw.allowChildLaunches(n.Body, allowed)
 					}
 				}
@@ -257,61 +265,76 @@ func (pw *pkgWriter) keepOwnershipHelpers(roots map[string]bool) map[string]bool
 	return globals
 }
 
-// Only consider a private function with one direct call in the outer
-// block of main. Count every use before folding, including aliases and
-// references in dead branches. The IR pass checks the call and the
-// lifetime of every local before moving the body.
-func (pw *pkgWriter) entryLaunchers(noders []*noder) map[types2.Object]bool {
+// A launcher can be reached only through synchronous calls in the
+// outer block of main or of another launcher. Count all source uses
+// before folding, including aliases and references on dead edges.
+// Visit a body only when every incoming reference has been accounted
+// for. Neither an unreachable caller nor a cycle can unlock a body.
+func (pw *pkgWriter) entryLaunchers() map[types2.Object]bool {
 	if pw.curpkg.Path() != "main" {
 		return nil
 	}
-	for _, p := range noders {
-		for _, d := range p.file.DeclList {
-			fn, ok := d.(*syntax.FuncDecl)
-			if !ok || fn.Recv != nil || fn.Name.Value != "main" || fn.Body == nil {
+	main, _ := pw.curpkg.Scope().Lookup("main").(*types2.Func)
+	if main == nil {
+		return nil
+	}
+	remaining := make(map[*types2.Func]int)
+	for _, obj := range pw.info.Uses {
+		if fn, ok := obj.(*types2.Func); ok && pw.funDecls[fn] != nil {
+			remaining[fn]++
+		}
+	}
+	sites := make(map[types2.Object]bool)
+	work := []*types2.Func{main}
+	for len(work) != 0 {
+		fn := work[len(work)-1]
+		work = work[:len(work)-1]
+		d := pw.funDecls[fn]
+		if d == nil || d.Body == nil {
+			continue
+		}
+		for _, stmt := range d.Body.List {
+			name := launchName(stmt)
+			target, _ := pw.info.Uses[name].(*types2.Func)
+			if target == nil || target == main || target.Exported() || pw.funDecls[target] == nil || target.Signature().TypeParams().Len() != 0 {
 				continue
 			}
-			sites := make(map[types2.Object]bool)
-			for _, stmt := range fn.Body.List {
-				var x syntax.Expr
-				switch s := stmt.(type) {
-				case *syntax.ExprStmt:
-					x = s.X
-				case *syntax.AssignStmt:
-					if s.Op != 0 && s.Op != syntax.Def {
-						continue
-					}
-					if _, ok := s.Lhs.(*syntax.Name); !ok {
-						continue
-					}
-					x = s.Rhs
-				case *syntax.IfStmt:
-					if s.Init != nil {
-						continue
-					}
-					x = launchOperand(s.Cond)
-				default:
-					continue
-				}
-				if c, ok := syntax.Unparen(x).(*syntax.CallExpr); ok {
-					if n, ok := syntax.Unparen(c.Fun).(*syntax.Name); ok {
-						if target, ok := pw.info.Uses[n].(*types2.Func); ok && target.Pkg() == pw.curpkg && !target.Exported() {
-							sites[target] = false
-						}
-					}
-				}
+			remaining[target]--
+			if remaining[target] == 0 {
+				sites[target] = true
+				work = append(work, target)
 			}
-			for _, obj := range pw.info.Uses {
-				if seen, ok := sites[obj]; ok {
-					if seen {
-						delete(sites, obj)
-					} else {
-						sites[obj] = true
-					}
-				}
-			}
-			return sites
 		}
+	}
+	return sites
+}
+
+func launchName(stmt syntax.Stmt) *syntax.Name {
+	var x syntax.Expr
+	switch s := stmt.(type) {
+	case *syntax.ExprStmt:
+		x = s.X
+	case *syntax.AssignStmt:
+		if s.Op != 0 && s.Op != syntax.Def {
+			return nil
+		}
+		if _, ok := s.Lhs.(*syntax.Name); !ok {
+			return nil
+		}
+		x = s.Rhs
+	case *syntax.IfStmt:
+		if s.Init != nil {
+			return nil
+		}
+		x = launchOperand(s.Cond)
+	case *syntax.ReturnStmt:
+		x = s.Results
+	default:
+		return nil
+	}
+	if c, ok := syntax.Unparen(x).(*syntax.CallExpr); ok {
+		name, _ := syntax.Unparen(c.Fun).(*syntax.Name)
+		return name
 	}
 	return nil
 }

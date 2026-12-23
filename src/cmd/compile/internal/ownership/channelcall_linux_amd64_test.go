@@ -173,7 +173,7 @@ func TestChannelHelperReject(t *testing.T) {
 		{"nonlocal return", "func h(a chan int){for v:=range a{if v==0{return}};a<-2}", "h(c)"},
 		{"indirect", "func h(a chan int){a<-1}", "f:=h;p:=&f;(*p)(c)"},
 		{"cycle", "func h(a chan int){j(a)};func j(a chan int){h(a)}", "h(c)"},
-		{"nested launch", "func h(a chan int){go worker(a)}", "h(c)"},
+		{"nested launch alias", "func h(a,b chan int){go worker(a);b<-1}", "h(c,c)"},
 		{"late send", "func h(a chan int){a<-1}", "close(c);h(c)"},
 		{"retained slice", "func h(a chan []byte){b:=make([]byte,9000);v:=b[:];a<-b;println(len(v))}", "h(data)"},
 		{"reuse after send", "func h(a chan []byte){b:=make([]byte,9000);a<-b;a<-b}", "h(data)"},
@@ -195,4 +195,25 @@ func main(){
 			rejectProfiles(t, dir)
 		})
 	}
+}
+
+func TestLaunchProjectedTransfer(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "work/work.go", `package work
+func send(c chan []byte,n int){b:=make([]byte,131073);b[1]=byte(n);c<-b[1:2:2]}
+func Launch(c chan []byte,n int){go send(c,n)}
+`)
+	write(t, dir, "main.go", `package main
+import "example.org/check/work"
+func start(c chan []byte,n int){work.Launch(c,n)}
+func main(){
+ a:=make(chan []byte)
+ b:=make(chan []byte)
+ start(a,3)
+ start(b,4)
+ y:=<-b
+ x:=<-a
+ if len(x)==1&&len(y)==1&&x[0]==3&&y[0]==4{println("ok")}
+}`)
+	checkProjection(t, dir, 131073, 2)
 }

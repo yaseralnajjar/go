@@ -470,7 +470,33 @@ When the only observation of the channel is a single receive inside the selected
 
 A single receive can supply the right operand of `+=`, `-=`, `*=`, `&=`, `|=`, `^=` or `&^=` on a local integer, including a parameter or named result. For example, `sum += <-ch` receives once and updates `sum` after the receive completes. It uses the same channel checks as a standalone receive. A closed and drained private channel supplies zero. When main exits with the worker parked, the worker releases its owners without executing the pending update. Projected destinations, nested receive expressions and operators that can panic require a separate receive statement. [Differential tests](compoundreceive_test.go) · [Worker lifetime tests](worker_cleanup_linux_amd64_test.go)
 
-A [private launcher](launcher.go) can supply the body of main. For example, `func main() { start() }` can run workers launched inside start. The helper must have a single direct use in main. A [parameterized call](testdata/bench/launchsum/main.go) can pass scalar literals, locals and simple arithmetic expressions. Each parameter gets its own copy, even when two arguments read the same local. If main continues after the call, the helper cannot leave a local owner live into that continuation. The compiler moves the body into main before it checks launch records, so deadlock cleanup uses the same frame as ordinary cancellation. A [result check](launcher_test.go) can also consume a final scalar name, channel receive or Boolean test when no local owner crosses the return. A single call such as `if run() { println("ok") }` evaluates the launch body once and saves its result before entering the branch. The call may be the first operand of a nested comparison or short-circuit condition. A call on the right side of a short-circuit operator could be skipped, so the compiler rejects it.
+#### Launching from helpers
+
+The [launch planner](launcher.go) follows synchronous calls from main. A private helper can be called more than once, and different helpers can call the same launcher. Each invocation gets separate local variables, argument snapshots, launch records and cancellation edges. Each channel argument must name a distinct stable handle in the caller.
+
+```go
+func send(c chan int, n int) { c <- n }
+
+func start(c chan int, n int) { go send(c, n) }
+
+func run(n int) int {
+    c := make(chan int)
+    start(c, n)
+    return <-c
+}
+
+func main() {
+    a := run(3)
+    b := run(a + 1)
+    println(a, b)
+}
+```
+
+A selected [dependency](launchtemplate.go) can export a typed body for a launcher or a forwarding function. Its [archive](launcher_test.go) contains no callable symbol for the launcher. The executable checks each invocation before specializing calls that can suspend. A call to a transitive dependency must still name the original function and have a checked summary. A standalone library build lacks the entry graph needed for this analysis.
+
+The compiler counts references before folding and checks the typed graph separately. It walks the graph from callees to callers to identify launchers, then in reverse to count the invocations of each body. It rejects cycles, hidden references and expansions larger than eight times the source IR of the candidate graph. It checks every expanded launch against the same channel, stack and cancellation rules as a direct launch in main.
+
+A call can discard its result, assign a scalar, forward a return or supply the first operand of a comparison or short-circuit condition. Evaluation saves the result before the caller continues. A local owner cannot cross that continuation. Launch calls in loops, conditional arms and right operands that might be skipped are outside this rule.
 
 A guard after launch can return a scalar, as can both arms of a final conditional. The compiler verifies every return before rewriting the helper. It places each suffix in the opposite arm of its guard and preserves explicit blocks. Each path assigns one result and resumes at the original call site. A [fuzz test](launcher_internal_test.go) checks that the first true guard wins even after the caller appends its continuation. A return inside a loop, an unstructured jump, a deferred call or a closure in the helper still prevents this transformation.
 

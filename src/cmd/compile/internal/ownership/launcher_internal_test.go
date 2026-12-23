@@ -82,3 +82,60 @@ func FuzzLaunchTail(f *testing.F) {
 		}
 	})
 }
+
+// Independently enumerate the invocation tree of a small DAG. A source
+// edge counts once for exclusivity, even when it executes many times.
+// Costs vary so the limit cannot be implemented by just counting calls.
+func FuzzLaunchGraph(f *testing.F) {
+	f.Add([]byte{1, 2, 3, 4}, false)
+	f.Add([]byte{0, 0, 0}, true)
+	f.Add([]byte{3, 3, 3, 3, 3, 3, 3, 3}, false)
+	f.Fuzz(func(t *testing.T, code []byte, extra bool) {
+		if len(code) == 0 || len(code) > 12 {
+			return
+		}
+		plan := make(launchPlan)
+		refs := make(map[*ir.Func]int)
+		var order []*ir.Func
+		var budget int64
+		for i, b := range code {
+			fn := new(ir.Func)
+			frame := &launchFrame{cost: 1 + int64(b>>2)}
+			if i > 0 {
+				frame.callees = append(frame.callees, order[i-1])
+				if b&1 != 0 {
+					frame.callees = append(frame.callees, order[int(b)%i])
+				}
+				for _, target := range frame.callees {
+					refs[target]++
+				}
+			}
+			plan[fn] = frame
+			budget += 8 * frame.cost
+			order = append(order, fn)
+		}
+		if extra {
+			refs[order[0]]++
+		}
+		want := make(map[*ir.Func]int64)
+		work := []*ir.Func{order[len(order)-1]}
+		for len(work) != 0 {
+			fn := work[len(work)-1]
+			work = work[:len(work)-1]
+			want[fn]++
+			budget -= plan[fn].cost
+			work = append(work, plan[fn].callees...)
+		}
+		failed, overflow := plan.count(order, refs)
+		if (failed != nil) != (extra || budget < 0) || !extra && overflow != (budget < 0) {
+			t.Fatalf("graph %x extra %t budget left %d: failed %t overflow %t", code, extra, budget, failed != nil, overflow)
+		}
+		if failed == nil {
+			for i, fn := range order {
+				if plan[fn].copies != want[fn] {
+					t.Fatalf("node %d: got %d copies, want %d", i, plan[fn].copies, want[fn])
+				}
+			}
+		}
+	})
+}

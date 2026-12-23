@@ -136,3 +136,42 @@ func main(){
 }`)
 	checkProfiles(t, dir, "ok\n")
 }
+
+// Both the worker and the template that receives its stream are
+// dependencies. The compiler must resolve the field before it has read
+// main, then independently check every load and store after splitting.
+func TestStoredReceiverDependency(t *testing.T) {
+	for _, tc := range []struct{ name, change string }{
+		{"keyed and implicit", ""},
+		{"replaced after selection", "group.Inputs[2]=Other(7)"},
+		{"moved after selection", "owners:=make(chan *Cursor,1);owners<-p"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "leaf/leaf.go", `package leaf
+import "io"
+type Pipeline struct{ Inputs [4]io.Reader }
+func Forward(r io.Reader,b []byte)(int,error){return r.Read(b)}`)
+			write(t, dir, "stage/stage.go", "package stage\nimport \"example.org/check/leaf\"\n"+readerMethods+`
+func worker(c chan int){
+ p:=new(Cursor);p.N=42
+ group:=leaf.Pipeline{Inputs:[4]io.Reader{1:Source(7),p}}
+ b:=make([]byte,1)
+ input:=group.Inputs[2]
+ `+tc.change+`
+ n,e:=leaf.Forward(input,b)
+ if n==1&&e==nil&&b[0]==42&&p.N==41{c<-1}else{c<-0}
+}
+func Start(c chan int){go worker(c)}
+`)
+			write(t, dir, "main.go", `package main
+import "example.org/check/stage"
+func main(){c:=make(chan int);stage.Start(c);println(<-c)}`)
+			if tc.change != "" {
+				rejectProfiles(t, dir)
+			} else {
+				checkProfiles(t, dir, "1\n")
+			}
+		})
+	}
+}

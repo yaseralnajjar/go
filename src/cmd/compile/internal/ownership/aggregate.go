@@ -755,6 +755,29 @@ func (sel recordSelection) lowerRecordScope(fn *ir.Func, list *ir.Nodes, roots l
 	}
 }
 
+// literalElement supplies the same key for speculative type selection
+// and for checked moves. Count unkeyed entries from the last explicit
+// index, never from the position in the literal.
+func literalElement(lit *ir.CompLitExpr, elt ir.Node, next int64) (recordKey, ir.Node) {
+	switch lit.Op() {
+	case ir.OSTRUCTLIT:
+		if f, ok := elt.(*ir.StructKeyExpr); ok {
+			return recordKey{field: f.Field}, f.Value
+		}
+	case ir.OARRAYLIT:
+		if pair, ok := elt.(*ir.KeyExpr); ok {
+			if pair.Key.Op() != ir.OLITERAL || len(pair.Key.Init()) != 0 {
+				return recordKey{}, nil
+			}
+			next, elt = bound(pair.Key, -1), pair.Value
+		}
+		if next >= 0 && next < lit.Type().NumElem() {
+			return recordKey{index: next}, elt
+		}
+	}
+	return recordKey{}, nil
+}
+
 // Walk explicit record fields in evaluation order. Both private moves
 // and shared projections must use the same paths, including the implicit
 // index following a keyed array element.
@@ -777,29 +800,13 @@ func recordElements(fn *ir.Func, v ir.Node) iter.Seq2[recordKey, ir.Node] {
 				reject(elt, "unsupported record element initializer")
 				return
 			}
-			var key recordKey
-			if lit.Op() == ir.OSTRUCTLIT {
-				f, ok := elt.(*ir.StructKeyExpr)
-				if !ok {
-					reject(elt, "expected a field initializer")
-					return
-				}
-				key.field, elt = f.Field, f.Value
-			} else {
-				if pair, ok := elt.(*ir.KeyExpr); ok {
-					if pair.Key.Op() != ir.OLITERAL || len(pair.Key.Init()) != 0 {
-						reject(pair, "expected constant array index")
-						return
-					}
-					next, elt = bound(pair.Key, -1), pair.Value
-				}
-				if next < 0 || next >= lit.Type().NumElem() {
-					reject(elt, "array element outside its bounds")
-					return
-				}
-				key.index = next
-				next++
+			key, value := literalElement(lit, elt, next)
+			if value == nil {
+				reject(elt, "expected a field or a constant in-bounds array index")
+				return
 			}
+			next = key.index + 1
+			elt = value
 			if elt.Type() == nil || len(elt.Init()) != 0 && newInitializer(fn, elt) == nil {
 				reject(elt, "unsupported record element")
 				return
