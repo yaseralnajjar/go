@@ -60,7 +60,7 @@ func ownershipDup3FD(oldfd, newfd, flags int, table string) (string, string) {
 
 //go:nosplit
 func ownershipSocketFD(domain, typ, proto int, table string) (int, string, string) {
-	ownershipWaitFile()
+	ownershipImmediateFile()
 	n := ownershipSysSocket(domain, typ, proto)
 	ownershipEndFile()
 	return ownershipFileResult(n, ownershipMaxFD, table)
@@ -72,7 +72,7 @@ func ownershipSocketFD(domain, typ, proto int, table string) (int, string, strin
 //go:nosplit
 func ownershipSocketpairFD(domain, typ, proto int, table string) ([2]int, string, string) {
 	var pair [2]int32
-	ownershipWaitFile()
+	ownershipImmediateFile()
 	n := ownershipSysSocketpair(domain, typ, proto, &pair)
 	ownershipEndFile()
 	_, text, tag := ownershipFileResult(n, 0, table)
@@ -255,7 +255,7 @@ func ownershipAccept4FD(fd, flags int, table string) (int, uint32, [112]byte, st
 func ownershipGetsocknameFD(fd int, table string) ([112]byte, string, string) {
 	var addr [112]byte
 	var size uint32
-	ownershipWaitFile()
+	ownershipImmediateFile()
 	n := ownershipSysGetsockname(fd, &addr, &size)
 	ownershipEndFile()
 	_, text, tag := ownershipFileResult(n, 0, table)
@@ -267,7 +267,7 @@ func ownershipGetsocknameFD(fd int, table string) ([112]byte, string, string) {
 func ownershipGetpeernameFD(fd int, table string) ([112]byte, string, string) {
 	var addr [112]byte
 	var size uint32
-	ownershipWaitFile()
+	ownershipImmediateFile()
 	n := ownershipSysGetpeername(fd, &addr, &size)
 	ownershipEndFile()
 	_, text, tag := ownershipFileResult(n, 0, table)

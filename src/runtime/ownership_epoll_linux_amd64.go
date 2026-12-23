@@ -24,7 +24,7 @@ func ownershipSysEpollWait(epfd int, events []linux.EpollEvent, msec int) int
 
 //go:nosplit
 func ownershipEpollCreate1FD(flag int, table string) (int, string, string) {
-	ownershipWaitFile()
+	ownershipImmediateFile()
 	n := ownershipSysEpollCreate1(flag)
 	ownershipEndFile()
 	return ownershipFileResult(n, ownershipMaxFD, table)
@@ -32,7 +32,7 @@ func ownershipEpollCreate1FD(flag int, table string) (int, string, string) {
 
 //go:nosplit
 func ownershipEpollCtlFD(epfd, op, fd int, event *linux.EpollEvent, table string) (string, string) {
-	ownershipWaitFile()
+	ownershipImmediateFile()
 	n := ownershipSysEpollCtl(epfd, op, fd, event)
 	ownershipEndFile()
 	_, text, tag := ownershipFileResult(n, 0, table)

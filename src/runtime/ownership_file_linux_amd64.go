@@ -57,19 +57,30 @@ func ownershipWaitFile() {
 	}
 }
 
-// A zero-timeout readiness probe cannot wait for another goroutine to
-// make the descriptor ready. Run it on the current M, then publish the
-// same scheduling boundary at completion. Only the running G touches
-// its wait reason until the park detaches it.
+// Like the upstream //sysnb wrappers, run nonblocking operations on
+// the current M. Keep the scheduling boundary at completion. Only the
+// running G touches its wait reason until the park detaches it.
+
+//go:nosplit
+//go:noinline
+//go:nowritebarrierrec
+func ownershipImmediateFile() {
+	if !ownershipSerial {
+		getg().waitreason = waitReasonIOWait
+	}
+}
+
+// A zero-timeout probe also cannot wait for another goroutine to
+// make a descriptor ready.
 
 //go:nosplit
 //go:noinline
 //go:nowritebarrierrec
 func ownershipWaitPoll(immediate bool) {
-	if !immediate {
+	if immediate {
+		ownershipImmediateFile()
+	} else {
 		ownershipWaitFile()
-	} else if !ownershipSerial {
-		getg().waitreason = waitReasonIOWait
 	}
 }
 

@@ -7,6 +7,9 @@ package ld
 import (
 	"cmd/internal/objabi"
 	"cmd/internal/objfile"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"internal/testenv"
 	"os"
 	"path/filepath"
@@ -14,12 +17,48 @@ import (
 	"testing"
 )
 
+// Use the unmodified syscall generator output as an independent
+// check on which operations may enter the kernel with a processor.
+// Cover every ownership wrapper, even on a different host.
+func checkDescriptorScheduling(t *testing.T, root string) {
+	t.Helper()
+	path := filepath.Join(root, "src", "syscall", "zsyscall_linux_amd64.go")
+	file, err := parser.ParseFile(token.NewFileSet(), path, nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := make(map[string]bool)
+	for _, decl := range file.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok || fn.Body == nil {
+			continue
+		}
+		for n := range ast.Preorder(fn.Body) {
+			call, ok := n.(*ast.CallExpr)
+			if !ok {
+				continue
+			}
+			id, ok := call.Fun.(*ast.Ident)
+			if ok && (id.Name == "RawSyscall" || id.Name == "RawSyscall6") {
+				raw[strings.ToLower(fn.Name.Name)] = true
+			}
+		}
+	}
+	for _, fd := range objabi.OwnershipFDs {
+		got := ownershipFileStart(fd.Op) == "runtime.ownershipImmediateFile"
+		if want := raw[strings.ToLower(fd.Op)]; got != want {
+			t.Errorf("%s: immediate=%t, upstream RawSyscall=%t", fd.Op, got, want)
+		}
+	}
+}
+
 // Assemble for the target even when testing on a different host. Every
 // permitted entry must have a unique implementation. Changing any bit,
 // truncating the leaf or substituting another operation must fail.
 func TestOwnershipDescriptorABI(t *testing.T) {
 	testenv.MustHaveGoBuild(t)
 	root := testenv.GOROOT(t)
+	checkDescriptorScheduling(t, root)
 	leaves := make(map[string][]byte)
 	for _, file := range []string{"ownership_file_linux_amd64.s", "ownership_socket_linux_amd64.s", "ownership_transfer_linux_amd64.s"} {
 		path := filepath.Join(t.TempDir(), "descriptor.o")

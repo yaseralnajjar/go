@@ -100,6 +100,19 @@ func ownershipFileWrapper(name string) bool {
 	return ok && objabi.OwnershipFDWrapper(symbol) != nil
 }
 
+// Keep the nonblocking set in sync with the Linux/amd64 syscall
+// generator. Readiness waits decide at run time from their timeout.
+// Every other operation must park before entering the kernel.
+func ownershipFileStart(op string) string {
+	switch op {
+	case "EpollCreate1", "EpollCtl", "Pipe2", "Socket", "Socketpair", "Getpeername", "Getsockname":
+		return "runtime.ownershipImmediateFile"
+	case "EpollWait", "Select":
+		return "runtime.ownershipWaitPoll"
+	}
+	return "runtime.ownershipWaitFile"
+}
+
 // Check the exact sequence of file runtime calls in each reachable
 // wrapper. The raw operations must follow the wait and pass through the
 // result check. Main and workers share these same checked wrappers.
@@ -112,14 +125,7 @@ func (ctxt *Link) ownershipFilePaths() ownershipPaths {
 		if op == "Open" {
 			p.share(wrapper, "runtime.ownershipAlloc", "runtime.memmove")
 		}
-		// Only readiness wrappers have a timeout and may defer
-		// suspension until after an immediate kernel probe.
-		switch op {
-		case "Select", "EpollWait":
-			p.add(wrapper, "runtime.ownershipWaitPoll")
-		default:
-			p.add(wrapper, "runtime.ownershipWaitFile")
-		}
+		p.add(wrapper, ownershipFileStart(op))
 		switch op {
 		case "Write", "Sendfile", "Splice", "Tee":
 			p.add(wrapper, "runtime.ownershipIgnorePipe")
@@ -136,7 +142,7 @@ func (ctxt *Link) ownershipFilePaths() ownershipPaths {
 	p.add("runtime.ownershipIgnorePipe", "runtime.rt_sigaction")
 	p.add("syscall.errnoText", "runtime.ownershipErrnoText")
 	p.add("runtime.ownershipErrnoText", "runtime.ownershipFileResult")
-	p.add("runtime.ownershipWaitPoll", "runtime.ownershipWaitFile")
+	p.add("runtime.ownershipWaitPoll", "runtime.ownershipImmediateFile", "runtime.ownershipWaitFile")
 	p.share("runtime.ownershipWaitFile", "runtime.ownershipPark")
 	p.share("runtime.ownershipEndFile", "runtime.ownershipPark")
 	return p

@@ -115,6 +115,8 @@ func TestSocketContract(t *testing.T) {
 		{"timeout size", "runtime", "ownership_socket_linux_amd64.s", "$16, R8 // sizeof(timeval)", "$32, R8", "runtime.ownershipSysSetsockoptTimeval"},
 		{"pair", "syscall", "ownership_linux_amd64.go", "func Socketpair(domain, typ, proto int) ([2]int, error)", "func Socketpair(domain, typ, proto int) ([2]uint, error)", "invalid file buffer or result type"},
 		{"option", "syscall", "ownership_linux_amd64.go", "func GetsockoptInt(fd, level, opt int)", "func GetsockoptInt(fd, level, opt uint)", "invalid file operation declaration"},
+		{"immediate bypass", "runtime", "ownership_epoll_linux_amd64.go", "ownershipImmediateFile()\n\tn := ownershipSysEpollCreate1(flag)", "ownershipWaitFile()\n\tn := ownershipSysEpollCreate1(flag)", "unexpected file operation runtime.ownershipWaitFile"},
+		{"immediate blocking operation", "runtime", "ownership_socket_linux_amd64.go", "ownershipWaitFile()\n\tn := ownershipSysListen(fd, backlog)", "ownershipImmediateFile()\n\tn := ownershipSysListen(fd, backlog)", "unexpected file operation runtime.ownershipImmediateFile"},
 		{"blocking bypass", "runtime", "ownership_socket_linux_amd64.go", "ownershipWaitFile()\n\tn := ownershipSysListen(fd, backlog)", "ownershipWaitPoll(true)\n\tn := ownershipSysListen(fd, backlog)", "unexpected file operation runtime.ownershipWaitPoll"},
 		{"poll bypass", "runtime", "ownership_epoll_linux_amd64.go", "ownershipWaitPoll(msec == 0)", "ownershipWaitFile()", "unexpected file operation runtime.ownershipWaitFile"},
 		{"wrong call", "runtime", "ownership_socket_linux_amd64.go", "n := ownershipSysShutdown(fd, how)", "n := ownershipSysListen(fd, how)", "unexpected file operation runtime.ownershipSysListen"},

@@ -14,14 +14,23 @@ import (
 	"time"
 )
 
-// Each worker owns a distinct event buffer. All workers probe the same
-// empty interest list. The probes must execute once per call, without
-// consuming a blocking helper even when other goroutines are runnable.
+// Each worker owns a distinct event buffer. Exercise every nonblocking
+// operation, including failure paths, while peers are runnable. A call
+// must run exactly once without consuming a blocking helper.
 func TestImmediatePoll(t *testing.T) {
 	dir := setup(t)
 	write(t, dir, "main.go", `package main
 import ("syscall";"sync")
 func wait(ep int,n int) int {
+ var p [2]int
+ if e:=syscall.Pipe2(p[:],-1);e!=syscall.EINVAL{return 0}
+ if _,e:=syscall.Socket(-1,syscall.SOCK_STREAM,0);e==nil{return 0}
+ if _,e:=syscall.Socketpair(-1,syscall.SOCK_STREAM,0);e==nil{return 0}
+ if _,e:=syscall.Getsockname(-1);e!=syscall.EBADF{return 0}
+ if _,e:=syscall.Getpeername(-1);e!=syscall.EBADF{return 0}
+ if _,e:=syscall.EpollCreate1(-1);e!=syscall.EINVAL{return 0}
+ var event syscall.EpollEvent
+ if e:=syscall.EpollCtl(-1,syscall.EPOLL_CTL_ADD,0,&event);e!=syscall.EBADF{return 0}
  events:=make([]syscall.EpollEvent,513)
  events[512].Fd=-1
  var tv syscall.Timeval
@@ -58,7 +67,7 @@ func main(){
 				t.Setenv("GOMAXPROCS", procs)
 				path := filepath.Join(t.TempDir(), "trace")
 				ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-				out, err := testenv.CommandContext(t, ctx, "strace", "-f", "-qq", "-e", "trace=clone,epoll_wait,select", "-o", path, filepath.Join(dir, "app")).CombinedOutput()
+				out, err := testenv.CommandContext(t, ctx, "strace", "-f", "-qq", "-e", "trace=clone,pipe2,socket,socketpair,getsockname,getpeername,epoll_create1,epoll_ctl,epoll_wait,select", "-o", path, filepath.Join(dir, "app")).CombinedOutput()
 				cancel()
 				if err != nil || string(out) != "288\n" {
 					t.Fatalf("%v GOMAXPROCS=%s: %v %q", flags, procs, err, out)
@@ -67,7 +76,11 @@ func main(){
 				if err != nil {
 					t.Fatal(err)
 				}
-				for call, want := range map[string]int{"clone(": 0, "epoll_wait(": 288, "select(": 288} {
+				for call, want := range map[string]int{
+					"clone(": 0, "pipe2(": 9, "socket(": 9, "socketpair(": 9,
+					"getsockname(": 9, "getpeername(": 9, "epoll_create1(": 10, "epoll_ctl(": 9,
+					"epoll_wait(": 288, "select(": 288,
+				} {
 					if got := bytes.Count(data, []byte(call)); got != want {
 						t.Errorf("%v GOMAXPROCS=%s: %s count %d, want %d", flags, procs, call, got, want)
 					}

@@ -30,7 +30,7 @@ func ownershipSysTee(rfd, wfd, length, flags int) int
 //go:nosplit
 func ownershipPipe2FD(flags int, table string) ([2]int, string, string) {
 	var pair [2]int32
-	ownershipWaitFile()
+	ownershipImmediateFile()
 	n := ownershipSysPipe2(&pair, flags)
 	ownershipEndFile()
 	_, text, tag := ownershipFileResult(n, 0, table)

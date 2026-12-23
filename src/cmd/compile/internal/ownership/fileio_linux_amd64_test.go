@@ -521,9 +521,8 @@ func main(){
 
 func TestFileTransitions(t *testing.T) {
 	const wait = "ownershipWaitFile()\n\tn := ownershipSysRead(fd, p)\n\townershipEndFile()"
-	const park = "ownershipPark(_Grunnable)"
+	const after = "ownershipPark(status)"
 	const before = "ownershipPark(_Gsyscall)"
-	const after = park + "\n\tif getg() == &ownershipMainG && ownershipFileState != ownershipFileScheduled {"
 	for _, tc := range []struct{ name, old, replacement, want string }{
 		{"missing wait", wait, "n:=ownershipSysRead(fd,p);ownershipEndFile()", "unexpected file operation runtime.ownershipSysRead"},
 		{"duplicate wait", wait, "ownershipWaitFile();" + wait, "unexpected file operation runtime.ownershipWaitFile"},
@@ -532,8 +531,8 @@ func TestFileTransitions(t *testing.T) {
 		{"missing completion", wait, "ownershipWaitFile();n:=ownershipSysRead(fd,p)", "unexpected file operation runtime.ownershipFileResult"},
 		{"missing park", before, "", "missing file operation runtime.ownershipPark"},
 		{"duplicate park", before, before + ";" + before, "unexpected file operation runtime.ownershipPark"},
-		{"missing return park", after, strings.TrimPrefix(after, park), "missing file operation runtime.ownershipPark"},
-		{"duplicate return park", after, park + ";" + after, "unexpected file operation runtime.ownershipPark"},
+		{"missing return park", after, "_ = status", "missing file operation runtime.ownershipPark"},
+		{"duplicate return park", after, after + ";" + after, "unexpected file operation runtime.ownershipPark"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := setup(t)

@@ -167,7 +167,7 @@ func (ctxt *Link) checkOwnershipText() {
 	testArgs, testFail := lookup("TestArgs"), lookup("TestFail")
 	output := ldr.Lookup("runtime.ownershipOutput", 0)
 	fileState := ldr.Lookup("runtime.ownershipFileState", 0)
-	waitFile, waitPoll, endFile := lookup("WaitFile"), lookup("WaitPoll"), lookup("EndFile")
+	waitFile, immediateFile, endFile := lookup("WaitFile"), lookup("ImmediateFile"), lookup("EndFile")
 	fileReady, submit := lookup("FileReady"), lookup("Submit")
 	startFile, releaseThread := lookup("StartFile"), lookup("ReleaseThread")
 	takeThread := lookup("TakeThread")
@@ -566,7 +566,7 @@ func (ctxt *Link) checkOwnershipText() {
 			}
 			// Only the two entries without a scheduler can select ordinary
 			// bitmap stores. The load may be inlined into a pool caller.
-			if target == serial && (s != entry || handoff) && s != poolUpdate && s != waitFile && s != waitPoll && s != endFile && !slices.Contains(bitmapUsers, s) {
+			if target == serial && (s != entry || handoff) && s != poolUpdate && s != waitFile && s != immediateFile && s != endFile && !slices.Contains(bitmapUsers, s) {
 				Exitf("ownership: %s references private allocation mode", ldr.SymName(s))
 			}
 			// Slice growth can test whether its old storage belongs to the
@@ -1301,7 +1301,7 @@ func (ctxt *Link) ownershipTextOK(s loader.Sym) bool {
 	case "runtime.ownershipClock", "runtime.ownershipClockSleep":
 		relocs := ldr.Relocs(s)
 		return ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal && relocs.Count() == 0
-	case "runtime.ownershipSocketAddress", "runtime.ownershipWaitFile", "runtime.ownershipWaitPoll", "runtime.ownershipEndFile", "runtime.ownershipFileResult", "runtime.ownershipErrnoText", "runtime.ownershipIgnorePipe":
+	case "runtime.ownershipSocketAddress", "runtime.ownershipWaitFile", "runtime.ownershipImmediateFile", "runtime.ownershipWaitPoll", "runtime.ownershipEndFile", "runtime.ownershipFileResult", "runtime.ownershipErrnoText", "runtime.ownershipIgnorePipe":
 		return !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
 	case "runtime.memclrNoHeapPointers":
 		// The stock amd64 leaf reads only the CPU feature table.
