@@ -160,3 +160,67 @@ func TestChildTailAudit(t *testing.T) {
 		})
 	}
 }
+
+// Equal-typed leaves still have independent locations in both the
+// caller's record and the child's snapshot.
+func TestChildRecordAudit(t *testing.T) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	pkg := types.NewPkg("worker.record", "record")
+	word := types.Types[types.TUINT64]
+	pair := types.NewArray(word, 2)
+	types.CalcSize(pair)
+	root := ir.NewNameAt(pos, pkg.Lookup("pair"), pair)
+	root.Class = ir.PPARAM
+	other := ir.NewNameAt(pos, pkg.Lookup("other"), pair)
+	other.Class = ir.PPARAM
+	field := func(x *ir.Name, i int64) ir.Node {
+		n := ir.NewIndexExpr(pos, x, ir.NewInt(pos, i))
+		n.Index.SetType(types.Types[types.TINT])
+		n.SetType(word)
+		return n
+	}
+	read := func(i, n int64) ir.Node {
+		f := ir.NewFunc(pos, pos, ir.Pkgs.Runtime.Lookup("ownershipChildArg"), types.NewSignature(nil, nil, nil))
+		call := ir.NewCallExpr(pos, ir.OCALLFUNC, f.Nname, ir.Nodes{ir.NewInt(pos, i), ir.NewInt(pos, n)})
+		for _, arg := range call.Args {
+			arg.SetType(types.Types[types.TINT])
+		}
+		call.SetType(word)
+		return call
+	}
+	for _, change := range []string{"valid", "swap", "duplicate", "wrong source", "out of bounds", "missing", "wrong arity", "extra read"} {
+		t.Run(change, func(t *testing.T) {
+			input := ir.Nodes{field(root, 0), field(root, 1)}
+			output := ir.Nodes{read(0, 2), read(1, 2)}
+			switch change {
+			case "swap":
+				input[0], input[1] = input[1], input[0]
+				output[0], output[1] = output[1], output[0]
+			case "duplicate":
+				input[1] = input[0]
+				output[1] = output[0]
+			case "wrong source":
+				input[1] = field(other, 1)
+			case "out of bounds":
+				input[1] = field(root, 2)
+			case "missing":
+				output = output[:1]
+			case "wrong arity":
+				output[1] = read(1, 3)
+			case "extra read":
+				output = append(output, read(2, 3))
+			}
+			wantSource := change == "valid" || change == "wrong arity" || change == "extra read" || change == "missing"
+			if validChildFields(input, root, pair, 0) != wantSource {
+				t.Fatal("incorrect snapshot source proof")
+			}
+			value := ir.NewCompLitExpr(pos, ir.OARRAYLIT, pair, output)
+			r := childReader{count: 2}
+			wantValue := change == "valid" || change == "wrong source" || change == "out of bounds"
+			if (r.valid(value, pair) && r.index == r.count) != wantValue {
+				t.Fatal("incorrect snapshot reconstruction")
+			}
+		})
+	}
+}

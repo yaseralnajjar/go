@@ -12,33 +12,30 @@ import (
 	"go/token"
 )
 
-// Snapshot scalar expressions at the go statement, in their original
+// Snapshot values at the go statement, in their original
 // order. The channel arguments are unchanged names and have no effects.
 // The runtime receives only values, even when an operand reads an owner.
 func (c *checker) spawnChild(edge childSite, index childIndex) ir.Node {
 	pos := edge.stmt.Pos()
 	word := types.Types[types.TUINT64]
 	values := [2]ir.Node{ir.NewZero(pos, word), ir.NewZero(pos, word)}
-	var extra ir.Nodes
-	count := 0
+	var words ir.Nodes
 	if edge.snapshot {
 		for _, arg := range edge.stmt.Call.(*ir.CallExpr).Args {
 			if arg.Type().IsChan() {
 				continue
 			}
-			if !scalar(arg.Type()) {
-				reject(arg, "child snapshot requires scalar arguments")
+			if !childValue(arg.Type()) {
+				reject(arg, "child snapshot requires scalar or pointer-free record arguments")
 				return edge.stmt
 			}
-			c.value(arg)
-			if count < len(values) {
-				values[count] = PackScalar(arg)
-			} else {
-				extra.Append(PackScalar(arg))
-			}
-			count++
+			c.copyOperand(arg)
+			words = packChild(words, arg)
 		}
 	}
+	count := len(words)
+	inline := copy(values[:], words)
+	extra := words[inline:]
 	// Pass the remaining words as one nonescaping literal. The
 	// runtime copies them before the parent can be suspended.
 	typ := types.NewSlice(word)
@@ -119,23 +116,29 @@ func validChildWords(args ir.Nodes, edge childSite) bool {
 		if !ok {
 			return false
 		}
+		words := append(ir.Nodes{args[1], args[2]}, tail...)
 		for _, v := range call.Args {
 			if v.Type().IsChan() {
 				continue
 			}
-			if count >= 2+len(tail) || !scalar(v.Type()) {
+			if !childValue(v.Type()) {
 				return false
 			}
-			var word ir.Node
-			if count < 2 {
-				word = args[1+count]
+			width := childWidth(v.Type())
+			if width > len(words)-count {
+				return false
+			}
+			if scalar(v.Type()) {
+				if !childWord(words[count], v) {
+					return false
+				}
 			} else {
-				word = tail[count-2]
+				x, ok := v.(*ir.Name)
+				if !ok || x.Class != ir.PPARAM || x.Addrtaken() || !validChildFields(words[count:count+width], x, x.Type(), 0) {
+					return false
+				}
 			}
-			count++
-			if !childWord(word, v) {
-				return false
-			}
+			count += width
 		}
 		if count == 0 && (edge.target == nil || edge.target.Func == nil || len(call.Args) == 0 || len(workerHandles(edge.target.Func)) != len(call.Args)) {
 			return false

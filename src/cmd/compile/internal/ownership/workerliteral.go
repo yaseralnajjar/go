@@ -176,7 +176,7 @@ func liftWorker(call *ir.CallExpr, fn *ir.Func, loop, outer *ir.RangeStmt, write
 	return true
 }
 
-// A registered child can take a scalar or handle from its parent's
+// A registered child can take a value or handle from its parent's
 // input record. Validate each link separately, up to the declaration
 // that established the immutable snapshot.
 func (tasks *taskChecks) forwardedInput(fn *ir.Func, v *ir.Name) bool {
@@ -184,7 +184,7 @@ func (tasks *taskChecks) forwardedInput(fn *ir.Func, v *ir.Name) bool {
 	return x != nil && x.IsClosureVar() && v.Curfn == fn && x.Curfn == fn.ClosureParent &&
 		tasks.completion[fn] != nil && tasks.completion[fn.ClosureParent] != nil &&
 		v.Canonical() == x.Canonical() && !x.Addrtaken() && !v.Addrtaken() &&
-		(x.Type().IsChan() || scalar(x.Type()))
+		(x.Type().IsChan() || childValue(x.Type()))
 }
 
 // Both the lock audit and worker lifting must use the same source and

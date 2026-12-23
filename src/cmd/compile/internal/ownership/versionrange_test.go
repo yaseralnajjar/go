@@ -111,6 +111,8 @@ func TestVersionRangeReject(t *testing.T) {
 		{"swap producer", "p.Store(&R{A:5});v:=p.Swap(new(R));if v.A==0 || p.Load().A==0{panic(1)}"},
 		{"worker write", "p.Store(&R{A:2});var wg group;wg.Go(func(){p.Store(new(R))});wg.Wait();if p.Load().A==0{panic(1)}"},
 		{"mutated iterator", "p.Store(&R{A:2});for i:=range 4{i=9;p.Store(&R{A:i})};if p.Load().A>=9{panic(1)}"},
+		{"republished zero", "var q atomic.Pointer[R];p.Store(&R{A:1});q.Store(new(R));r:=q.Load();p.Store(r);if p.Load().A==0{panic(1)}"},
+		{"returned zero", "var q atomic.Pointer[R];p.Store(&R{A:1});q.Store(new(R));p.Store(q.Swap(p.Load()));if p.Load().A==0{panic(1)}"},
 		{"copied across cells", "var q atomic.Pointer[R];p.Store(&R{A:1});q.Store(&R{A:8});s:=p.Load();s=q.Load();if s.A>1{panic(1)}"},
 		{"retained local", "p.Store(&R{A:1});s:=p.Load();s=&R{A:2};if s.A==2{panic(1)}"},
 		{"dynamic index", "p.Store(&R{C:[2]int{1,0}});if p.Load().C[unknown()&1]==0{panic(1)}"},

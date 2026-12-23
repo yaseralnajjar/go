@@ -125,3 +125,25 @@ func main(){c:=make(chan int);go parent(c,21);x:=<-c;if x==43{println("pass")}}`
 		})
 	}
 }
+
+func TestChildRecordLifetime(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+type Record struct {Head int; Body [2][5]int}
+func child(c chan int, r Record) {c<-r.Head+r.Body[1][4];<-c}
+func parent(c chan int,r Record){go child(c,r)}
+func main(){
+ c:=make(chan int)
+ r:=Record{21,[2][5]int{1:{4:22}}}
+ go parent(c,r)
+ if <-c==43{println("pass")}
+}`)
+	// Eleven leaves occupy two inline words and nine private words.
+	// The latter still belong to the blocked worker when main returns.
+	for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("%v: %v %s", flags, err, out)
+		}
+		checkWorkerPools(t, filepath.Join(dir, "app"), 0, 1)
+	}
+}

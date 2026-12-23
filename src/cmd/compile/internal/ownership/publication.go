@@ -91,9 +91,12 @@ func (tasks *taskChecks) lowerPublications(pkg *ir.Package) bool {
 		return true
 	}
 	workers := make(workerRoots)
-	tasks.walkWorkers(main, func(fn *ir.Func, _, _ *ir.RangeStmt, origin workerOrigin) {
+	if !tasks.walkWorkers(main, func(fn *ir.Func, _, _ *ir.RangeStmt, origin workerOrigin) {
 		workers[fn] = origin
-	})
+	}) {
+		reject(main, "atomic pointer publication requires a complete worker tree")
+		return true
+	}
 	cells := make(map[*ir.Name]*publication)
 	launch := make(map[*ir.GoDeferStmt]int)
 	for i, stmt := range main.Body {
@@ -124,11 +127,14 @@ func (tasks *taskChecks) lowerPublications(pkg *ir.Package) bool {
 	// Check source order in main and use the outermost launch point
 	// for every child. No worker can observe the initial nil value.
 	plan := publicationPlan{cells: cells, slots: make(versionSlots)}
+	// A captured input can be declared in a function visited later.
+	for _, fn := range pkg.Funcs {
+		plan.slots.locals(fn)
+	}
 	for _, fn := range pkg.Funcs {
 		if publicationMethod(fn) {
 			continue
 		}
-		plan.slots.locals(fn)
 		index := -1
 		if site := workers[fn].root; site != nil {
 			index = launch[site]
@@ -142,10 +148,18 @@ func (tasks *taskChecks) lowerPublications(pkg *ir.Package) bool {
 	pkg.Funcs = slices.DeleteFunc(pkg.Funcs, publicationMethod)
 	main.Dcl = slices.DeleteFunc(main.Dcl, func(x *ir.Name) bool { return cells[x] != nil })
 	pkg.Externs = slices.DeleteFunc(pkg.Externs, func(x *ir.Name) bool { return cells[x] != nil })
-	plan.slots.plan(pkg, nil, nil)
-	for _, call := range plan.loads {
-		if plan.slots[call].group == nil {
-			reject(call, "atomic pointer snapshot must be read-only and cannot expose pointer identity")
+	plan.slots.collect(pkg, main, workers)
+	// A snapshot can cross a checked launch by value. A captured
+	// binding with another assignment needs a separate guard proof.
+	for _, s := range plan.slots {
+		if s.shared && s.replaced {
+			s.invalid = true
+		}
+	}
+	plan.slots.selectComponents()
+	for _, n := range plan.snapshots {
+		if plan.slots.lookup(n).group == nil {
+			reject(n, "atomic pointer snapshot must be non-nil and read-only and cannot expose pointer identity")
 			return true
 		}
 	}
@@ -162,9 +176,9 @@ func (tasks *taskChecks) lowerPublications(pkg *ir.Package) bool {
 }
 
 type publicationPlan struct {
-	cells map[*ir.Name]*publication
-	slots versionSlots
-	loads []*ir.CallExpr
+	cells     map[*ir.Name]*publication
+	slots     versionSlots
+	snapshots []ir.Node
 }
 
 func (p *publicationPlan) rewrite(fn, main *ir.Func, index int) {
@@ -207,16 +221,27 @@ func (p *publicationPlan) operation(fn *ir.Func, index int, call *ir.CallExpr, x
 	var args ir.Nodes
 	target := c.load
 	if op != "Load" {
-		fresh := localCell(fn, x, call.Args[2])
-		if fresh == nil {
-			reject(call, "atomic pointer publication requires a fresh non-nil value")
-			return call
-		}
-		value := fresh.init
-		if value == nil {
-			value = typecheck.Expr(ir.NewZero(call.Pos(), c.store.Type().Param(0).Type))
+		var value ir.Node
+		src := call.Args[2]
+		if fresh := localCell(fn, x, src); fresh != nil {
+			if fresh.init == nil {
+				value = typecheck.Expr(ir.NewZero(call.Pos(), c.store.Type().Param(0).Type))
+			} else {
+				value = edit(fresh.init)
+			}
 		} else {
-			value = edit(value)
+			// Record a projection, just like an explicit read. The alias
+			// proof below must cover every use of the source, including
+			// uses after this call. Evaluate it before taking the lock.
+			src = edit(src)
+			s := p.slots.lookup(src)
+			if s == nil {
+				reject(call, "atomic pointer publication requires a fresh value or a proven immutable snapshot")
+				return call
+			}
+			s.published = true
+			p.snapshots = append(p.snapshots, src)
+			value = typecheck.Expr(ir.NewStarExpr(src.Pos(), src))
 		}
 		args = ir.Nodes{value}
 		target = c.store
@@ -225,19 +250,23 @@ func (p *publicationPlan) operation(fn *ir.Func, index int, call *ir.CallExpr, x
 		}
 	}
 	helper := typecheck.Call(call.Pos(), target.Nname, args, false).(*ir.CallExpr)
-	if op != "Load" {
+	if op == "Store" {
+		// Keep the statement identity used by the enclosing worker
+		// interval. A store has no results in either representation.
+		call.Fun, call.Args = helper.Fun, helper.Args
+		c.writes = append(c.writes, call)
+		return call
+	}
+	if op == "Swap" {
 		c.writes = append(c.writes, helper)
 	}
-	if op == "Store" {
-		return helper
-	}
-	s := &versionSlot{shared: true, replaced: true, initialized: true, storage: helper}
+	s := &versionSlot{published: true, initialized: true, storage: helper}
 	if c.reader == nil {
 		c.reader = s
 	} else {
 		s.connect(c.reader)
 	}
-	p.loads = append(p.loads, call)
+	p.snapshots = append(p.snapshots, call)
 	p.slots[call] = s
 	return call
 }

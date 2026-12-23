@@ -22,6 +22,7 @@ type versionSlot struct {
 	copies                        []*versionSlot
 	stores                        map[*ir.AssignStmt]ir.Node
 	shared, replaced, initialized bool
+	published                     bool    // atomic input or result, including a single immutable binding
 	storage                       ir.Node // private package cell or snapshot expression
 	invalid, seen                 bool
 	group                         *versionGroup // non-nil only after proving the entire component
@@ -47,7 +48,7 @@ func (slots versionSlots) selectComponents() bool {
 	changed := false
 	var component []*versionSlot
 	for _, start := range slots {
-		if start.seen || !start.shared || !start.replaced {
+		if start.seen || !start.published && !(start.shared && start.replaced) {
 			continue
 		}
 		start.seen = true
@@ -195,7 +196,8 @@ func normalizeStaticVersions(pkg *ir.Package, cells cellBindings) {
 	for _, fn := range pkg.Funcs {
 		slots.locals(fn)
 	}
-	if !slots.plan(pkg, nil, nil) {
+	slots.collect(pkg, nil, nil)
+	if !slots.selectComponents() {
 		return
 	}
 	// Allocate in declaration order to preserve deterministic names.
@@ -218,14 +220,15 @@ func normalizeSharedVersions(pkg *ir.Package, main *ir.Func, workers workerRoots
 	for fn := range workers {
 		slots.locals(fn)
 	}
-	if slots.plan(pkg, main, workers) {
+	slots.collect(pkg, main, workers)
+	if slots.selectComponents() {
 		slots.apply(pkg, written)
 	}
 }
 
-func (slots versionSlots) plan(pkg *ir.Package, main *ir.Func, workers workerRoots) bool {
+func (slots versionSlots) collect(pkg *ir.Package, main *ir.Func, workers workerRoots) {
 	if len(slots) == 0 {
-		return false
+		return
 	}
 	for _, fn := range pkg.Funcs {
 		for _, v := range fn.ClosureVars {
@@ -238,7 +241,6 @@ func (slots versionSlots) plan(pkg *ir.Package, main *ir.Func, workers workerRoo
 		}
 		slots.inspect(fn)
 	}
-	return slots.selectComponents()
 }
 
 func (slots versionSlots) apply(pkg *ir.Package, written map[*ir.Name]bool) {

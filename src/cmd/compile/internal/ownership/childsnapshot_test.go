@@ -42,6 +42,27 @@ func main(){
 
 func TestChildSnapshotDispatch(t *testing.T) {
 	for _, tc := range []struct{ name, src string }{
+		{"record", `
+type code int8
+type flag bool
+type size uint64
+type ratio float32
+type pair struct {A code; B [2]size; C ratio; D flag}
+type msg struct {Head int; Row [2]pair}
+func leaf(c chan int,x msg,n int){
+ if x.Head==39 && x.Row[1].A == -7 && x.Row[1].B[1]==1<<64-1 && x.Row[1].C==1.25 && x.Row[1].D && !x.Row[0].D {
+ c<-x.Head+n
+ }else{c<-0}
+}
+func branch(c chan int,x msg,n int){go leaf(c,x,n+1)}
+func parent(c chan int,x msg){go branch(c,x,2)}
+func main(){
+ c:=make(chan int)
+ x:=msg{39,[2]pair{1:{-7,[2]size{42,1<<64-1},1.25,true}}}
+ go parent(c,x)
+ if <-c==42{println("ok")}
+}
+`},
 		{"wide", `
 func leaf(c chan int,a,b int,z int8,u uint64,ok bool,f float64){if z==-3 && u==1<<64-1 && ok && f==1.25 {c<-a+b}else{c<-0}}
 func parent(c chan int,n int){go leaf(c,n,n+2,-3,1<<64-1,true,1.25)}

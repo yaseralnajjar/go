@@ -252,7 +252,12 @@ func childTarget(parent *ir.Func, stmt *ir.GoDeferStmt) (*ir.Name, bool) {
 			continue
 		}
 		if !scalar(typ) {
-			return nil, false
+			// Every leaf is read separately. Only an immutable name
+			// can be expanded without repeating evaluation or effects.
+			if !immutable || !childValue(typ) {
+				return nil, false
+			}
+			snapshot = true
 		}
 		snapshot = snapshot || !immutable || parent.Type().Param(i).Nname != x
 	}

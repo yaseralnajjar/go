@@ -247,6 +247,13 @@ func (w *workerPlan) validWorkerArgs(args ir.Nodes, site *workerSite, id *ir.Nam
 		return false
 	}
 	channels := 0
+	var reader childReader
+	if site.snapshot {
+		reader.count = childWords(params)
+		if reader.count < 0 {
+			return false
+		}
+	}
 	for i, arg := range args {
 		if params[i].Type.IsChan() {
 			if channels >= len(site.slots) || !workerHandle(arg, site.slots[channels]) {
@@ -256,7 +263,7 @@ func (w *workerPlan) validWorkerArgs(args ir.Nodes, site *workerSite, id *ir.Nam
 			continue
 		}
 		if site.snapshot {
-			if !validChildArg(arg, params[i].Type, i-channels, len(params)-len(site.slots)) {
+			if !reader.valid(arg, params[i].Type) {
 				return false
 			}
 			continue
@@ -274,7 +281,7 @@ func (w *workerPlan) validWorkerArgs(args ir.Nodes, site *workerSite, id *ir.Nam
 			return false
 		}
 	}
-	return channels == len(site.slots)
+	return channels == len(site.slots) && reader.index == reader.count
 }
 
 func (w *workerPlan) captureField(arg ir.Node, field int) bool {

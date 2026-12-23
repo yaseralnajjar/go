@@ -24,6 +24,8 @@ func FuzzVersionSlots(f *testing.F) {
 	word := types.Types[types.TINT]
 	ptr := types.NewPtr(word)
 	sig := types.NewSignature(nil, nil, nil)
+	f.Add([]byte{72, 1, 10, 19}, byte(0))
+	f.Add([]byte{72, 1, 10, 19, 131}, byte(0))
 	f.Add([]byte{1, 10, 19, 24, 67}, byte(1))
 	f.Add([]byte{131, 1, 10, 19, 37}, byte(17))
 	f.Add([]byte{1, 10, 194, 29, 46}, byte(9))
@@ -35,7 +37,7 @@ func FuzzVersionSlots(f *testing.F) {
 		slots := make(versionSlots)
 		var names [8]*ir.Name
 		var reach [8]byte
-		var replaced, invalid byte
+		var replaced, published, invalid byte
 		for i := range names {
 			x := ir.NewNameAt(pos, pkg.Lookup(string(rune('a'+i))), ptr)
 			x.Class, x.Curfn = ir.PAUTO, fn
@@ -56,6 +58,12 @@ func FuzzVersionSlots(f *testing.F) {
 				reach[i] |= 1 << j
 				reach[j] |= 1 << i
 			case 1:
+				// An atomic publication reads the value and requires a
+				// proof even if the binding itself never changes.
+				if j&1 != 0 {
+					published |= 1 << i
+					slots[x].published = true
+				}
 				fn.Body.Append(ir.NewAssignStmt(pos, ir.BlankNode, value))
 			case 2:
 				fn.Body.Append(ir.NewAssignStmt(pos, value, ir.NewInt(pos, 1)))
@@ -75,7 +83,7 @@ func FuzzVersionSlots(f *testing.F) {
 		slots.inspect(fn)
 		slots.selectComponents()
 		for i, x := range names {
-			want := reach[i]&invalid == 0 && reach[i]&shared&replaced != 0
+			want := reach[i]&invalid == 0 && reach[i]&(shared&replaced|published) != 0
 			if (slots[x].group != nil) != want {
 				t.Fatalf("ops %x shared %08b slot %d: want selection %v", ops, shared, i, want)
 			}

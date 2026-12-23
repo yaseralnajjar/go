@@ -514,6 +514,10 @@ func (c *checker) finishWorkers() {
 			args = append(args, site.dictionary)
 		}
 		handle, field := 0, site.field
+		var reader childReader
+		if site.snapshot {
+			reader.count = childWords(params)
+		}
 		for _, param := range params {
 			if param.Type.IsChan() {
 				args = append(args, sharedChan(pos, param.Type, site.slots[handle], 0, ir.NewUintptr(pos, 0), 0))
@@ -521,9 +525,7 @@ func (c *checker) finishWorkers() {
 				continue
 			}
 			if site.snapshot {
-				word := typecheck.Call(pos, typecheck.LookupRuntime("ownershipChildArg"), ir.Nodes{ir.NewInt(pos, int64(field-site.field)), ir.NewInt(pos, int64(len(params)-len(site.slots)))}, false)
-				args = append(args, UnpackScalar(word, param.Type))
-				field++
+				args = append(args, reader.read(pos, param.Type))
 				continue
 			}
 			var idx ir.Node

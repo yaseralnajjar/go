@@ -127,17 +127,20 @@ Under these conditions the reader can copy the value at the original pointer loa
 
 ### Atomic publication
 
-A direct `sync/atomic.Pointer[T]` operation can publish an immutable scalar or small record or array with scalar leaves. The cell must be a local of the single entry frame or a private package variable in main. The first unconditional store must precede all reads and every launch that can access the cell. Each replacement supplies a fresh non-nil value.
+A direct `sync/atomic.Pointer[T]` operation can publish an immutable scalar or small record or array with scalar leaves. The cell must be a local of the single entry frame or a private package variable in main. The first unconditional store must precede all reads and every launch that can access the cell. Store and Swap accept a fresh non-nil value or an [immutable version](#immutable-versions) already available to the caller.
 
 ```go
 var latest atomic.Pointer[Reading]
 latest.Store(&Reading{N: 1})
 saved := latest.Load()
 previous := latest.Swap(&Reading{N: saved.N + 1})
+latest.Store(saved)
 println(previous.N, latest.Load().N)
 ```
 
-[Publication lowering](publication.go) gives each Load and Swap result its own vertex in the version graph. Returning the previous value from Swap requires a single critical section containing both the read and the write. The compiler evaluates the replacement before entering that section. Each helper call stays at the original evaluation point, so a short-circuited exchange has no effect. Readers keep private copies after the lock is released. Space is bounded by payload sizes and live frames.
+The compiler follows assignments in both directions before it chooses a representation. Every possible source must be non-nil. A later mutation or identity comparison through any alias disqualifies the component, even when the destination cell has no readers. A variable may acquire a different immutable version. A worker capturing it by value needs one stable binding throughout the capture. [Tests](publication_test.go) cover forwarding a version through several cells, restoring a saved value, and exchanging values while a previous reader is still live.
+
+[Publication lowering](publication.go) gives each Load and Swap result its own vertex in the version graph. Returning the previous value from Swap requires a single critical section containing both the read and the write. The compiler evaluates the replacement before entering that section. In `a.Store(b.Swap(a.Load()))` the load, exchange and store remain three separate operations. No guard is held while computing the argument. Each helper call stays at the original evaluation point, so a short-circuited exchange has no effect. Readers keep private copies after the lock is released. Space is bounded by payload sizes and live frames.
 
 The generated helpers use the same [lock and unlock protocol](mutex.go) as checked mutexes. The linker restricts the two private guard operations to their respective runtime entries. This implementation can block. It makes no lock-free progress guarantee. A copied cell, an escaping receiver, a write through an alias, a derived slice or address, and a pointer comparison all invalidate the proof. CompareAndSwap would require preserving pointer identity.
 

@@ -30,6 +30,35 @@ func TestAtomicPublication(t *testing.T) {
  old:=p.Load()
  p.Store(&[2]int{5,6})
  println(old[1],p.Load()[0])`, "4 5\n"},
+		{"forward", `
+ var a,b atomic.Pointer[Row]
+ seed:=&Row{1,[2]int{2,3}}
+ a.Store(seed)
+ saved:=a.Load()
+ b.Store(saved)
+ old:=a.Swap(b.Swap(&Row{A:4}))
+ b.Store(a.Swap(b.Load()))
+ println(a.Load().A,b.Load().A,old.B[1],saved.A,seed.A)`, "4 1 3 1 1\n"},
+		{"rotate", `
+ var a,b atomic.Pointer[int]
+ a.Store(new(3))
+ b.Store(new(7))
+ x:=a.Load()
+ for i:=range 5 {
+  before:=b.Swap(x)
+  a.Store(before)
+  x=a.Load()
+  if i==2{b.Store(b.Load())}
+ }
+ println(*a.Load(),*x,*b.Load())`, "7 7 3\n"},
+		{"write only", `
+ var a atomic.Pointer[int]
+ x:=new(42)
+ y:=x
+ a.Store(y)
+ x=new(8)
+ a.Store(x)
+ println(*x,*y)`, "8 42\n"},
 		{"multiple writers", `
  var wg sync.WaitGroup
  current.Store(&Row{A:1})
@@ -78,6 +107,12 @@ func TestAtomicPublicationReject(t *testing.T) {
 		{"conditional init", "if flag(){p.Store(new(Row))};println(p.Load().A)"},
 		{"self init", "p.Store(&Row{A:p.Load().A})"},
 		{"nil update", "p.Store(new(Row));p.Store(nil)"},
+		{"forward mutation", "x:=new(Row);y:=x;p.Store(y);x.B[0]++"},
+		{"forward identity", "x:=new(Row);p.Store(x);println(x==p.Load())"},
+		{"forward nil path", "x:=new(Row);if flag(){x=nil};p.Store(x)"},
+		{"forward invalidated source", "x:=new(Row);p.Store(x);y:=p.Load();p.Store(y);y.A++"},
+		{"forward nested mutation", "var q atomic.Pointer[Row];x:=new(Row);q.Store(x);p.Store(q.Swap(new(Row)));x.A++"},
+		{"forward unguarded capture", "var wg sync.WaitGroup;x:=new(Row);p.Store(x);wg.Go(func(){p.Store(x)});x=new(Row);wg.Wait()"},
 		{"caller alias", "x:=new(Row);p.Store(x);x.A++"},
 		{"direct mutation", "p.Store(new(Row));p.Load().A++"},
 		{"swap mutation", "p.Store(new(Row));p.Swap(new(Row)).B[0]++"},
@@ -104,4 +139,97 @@ func main(){var p atomic.Pointer[Row];`+tc.body+"}")
 			rejectProfiles(t, dir)
 		})
 	}
+}
+
+func TestAtomicPublicationTree(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import ("sync";"sync/atomic";"example.org/check/item")
+type Row = item.Pair[int]
+func main(){
+ var a,b atomic.Pointer[Row]
+ first:=&Row{A:42,B:3}
+ a.Store(first)
+ b.Store(a.Load())
+ saved:=a.Load()
+ var wg sync.WaitGroup
+ for i:=range 8{
+  wg.Go(func(){
+   if i%2==0{
+    wg.Go(func(){
+     for range 128{
+      last:=b.Swap(saved)
+      a.Store(last)
+     }
+    })
+   }
+  })
+ }
+ b.Store(&Row{A:42,B:9})
+ wg.Wait()
+ println(a.Load().A,b.Load().A,saved.B)
+}`)
+	write(t, dir, "item/item.go", `package item
+type Pair[T any] struct{ A,B T }`)
+	checkProfiles(t, dir, "42 42 3\n")
+}
+
+func TestPublicationAcrossJoins(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import ("sync";"sync/atomic")
+type Config struct {N, Limit int}
+func main(){
+ var a,b atomic.Pointer[Config]
+ a.Store(&Config{42,8})
+ b.Store(a.Load())
+ initial:=b.Load()
+ var wg sync.WaitGroup
+ var mu sync.Mutex
+ total:=0
+ for k:=range 16{
+  a.Store(b.Load())
+  for i:=range 4{
+   wg.Go(func(){
+    if i<=k{
+     wg.Go(func(){
+      previous:=b.Swap(initial)
+      a.Store(previous)
+      mu.Lock()
+      total+=previous.N
+      mu.Unlock()
+     })
+    }
+   })
+  }
+  wg.Wait()
+  b.Store(a.Swap(b.Load()))
+ }
+ println(total,a.Load().N,b.Load().Limit)
+}`)
+	checkProfiles(t, dir, "2436 42 8\n")
+}
+
+func TestPublicationRotation(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "sync/atomic"
+type Value struct{ N, Tag int }
+func main(){
+ var a,b atomic.Pointer[Value]
+ x:=&Value{3,4}
+ y:=&Value{7,8}
+ a.Store(x)
+ b.Store(y)
+ saved:=a.Load()
+ sum:=0
+ for range 1000000 {
+  a.Store(b.Swap(a.Load()))
+  sum+=a.Load().N
+ }
+ println(saved.Tag,sum,a.Load().N,b.Load().N,x.Tag,y.Tag)
+}`)
+	const want = "4 5000000 3 7 4 8\n"
+	checkProfiles(t, dir, want)
+	checkNoAllocations(t, dir, []byte(want))
 }
