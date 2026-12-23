@@ -225,8 +225,14 @@ type valueNeed struct {
 }
 
 type valueProof struct {
-	users  []*valueProof
+	users  []proofUse
 	failed bool
+}
+
+// A use normally requires its proof unconditionally. A pair of
+// alternatives on one edge fails only when both proofs fail.
+type proofUse struct {
+	user, alternative *valueProof
 }
 
 type reachingValues struct {
@@ -286,8 +292,17 @@ func (r *reachingValues) depend(proof *valueProof, at *flowPoint, x *ir.Name, go
 	if parent.failed {
 		return false
 	}
-	parent.users = append(parent.users, proof)
+	parent.users = append(parent.users, proofUse{user: proof})
 	return true
+}
+
+// Keep disjunction local to one edge. Memoizing the alternatives
+// independently avoids enumerating subsets of guards around a loop.
+func (r *reachingValues) either(user *valueProof, a, b valueNeed) bool {
+	x, y := r.require(a), r.require(b)
+	x.users = append(x.users, proofUse{user, y})
+	y.users = append(y.users, proofUse{user, x})
+	return !x.failed || !y.failed
 }
 
 // Walk backwards only as far as the reaching assignments. A copy needs
@@ -339,7 +354,21 @@ func (r *reachingValues) solve() {
 				}
 			}
 			if goal.header != nil && goal.nonnegative && !goal.progress {
-				r.countStatus(&goal, prev, p, stmt, x)
+				if err := r.successEdge(prev, p); err != nil {
+					// The predicate reads a local. Its initializers have
+					// separate points and must precede both alternatives.
+					if goal.success != nil && goal.success != err {
+						other := goal
+						other.success = err
+						if !r.either(proof, r.need(prev, x, goal), r.need(prev, x, other)) {
+							fail(proof)
+							break
+						}
+						continue
+					}
+					goal.success = err
+				}
+				r.countStatus(&goal, stmt, x)
 			}
 			// A scan may save the other endpoint before moving x.
 			// Both copies must describe the same generation. A tuple
@@ -377,8 +406,10 @@ func (r *reachingValues) solve() {
 	for len(failed) != 0 {
 		proof := failed[len(failed)-1]
 		failed = failed[:len(failed)-1]
-		for _, user := range proof.users {
-			fail(user)
+		for _, use := range proof.users {
+			if use.alternative == nil || use.alternative.failed {
+				fail(use.user)
+			}
 		}
 	}
 }

@@ -120,6 +120,11 @@ func TestCountWindowJoin(t *testing.T) {
 		{"partial read", "n,e:=read(p);if e!=nil{n=2};println(len(p[:n]))"},
 		{"two calls", "n,e:=read(p);if e!=nil{n,e=read(p);if e!=nil{n=2}};println(len(p[:n]))"},
 		{"copied result", "n,e:=read(p);k:=n;if nil!=e{k=2};println(len(p[:k:k]))"},
+		{"copied status", "n,e:=read(p);s:=e;e=nil;if s!=nil{n=2};println(len(p[:n]))"},
+		{"copied pair", "n,e:=read(p);k,s:=n,e;if recoverCount{k,s=read(p)};if s!=nil{k=2};println(len(p[:k]))"},
+		{"inner guard", "n,e:=read(p);_,f:=read(p);s:=e;if f!=nil{f=nil};if s!=nil||f!=nil{n=2};println(len(p[:n]))"},
+		{"outer guard", "n,e:=read(p);_,f:=read(p);s:=e;if f!=nil{f=nil};if f!=nil||s!=nil{n=2};println(len(p[:n]))"},
+		{"loop copies", "n,e:=read(p);k,s:=n,e;for i:=0;i<3;i++{if recoverCount{k,s=read(p)}};if s!=nil{k=2};println(len(p[:k]))"},
 		{"alternative guard", "n,e:=read(p);if recoverCount{if n<0{n=2}}else if e!=nil{n=2};println(len(p[:n]))"},
 		{"increment", "n,e:=read(p);if e!=nil{n=1}else if n==len(p){n=1};println(len(p[:n+1]))"},
 		{"index", "p[1]=2;n,e:=read(p);if e!=nil{n=1}else if n==len(p){n=1};println(p[n])"},
@@ -136,6 +141,51 @@ func run(recoverCount bool){
 func main(){run(false);run(true)}`)
 			checkProfiles(t, dir, "2\n2\n")
 		})
+	}
+}
+
+// Count and status take different paths through the receiver. A stale
+// error from a previous call must never authorize a negative count.
+func TestCountWindowMethod(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "stream/progress.go", `package stream
+type Progress struct { Total int; Err error }
+func (p *Progress) Record(n int,e error)(int,error) {
+	if p.Err!=nil{return 0,p.Err}
+	if n>0{
+		p.Total+=n
+		p.Err=e
+		return n,nil
+	}
+	return n,e
+}`)
+	write(t, dir, "main.go", `package main
+import ("syscall";"example.org/check/stream")
+func main(){
+	var state stream.Progress
+	b:=make([]byte,32)
+	for{
+		n,e:=syscall.Read(0,b)
+		k,s:=state.Record(n,e)
+		if s!=nil{return}
+		if k==0{break}
+		print(string(b[:k]))
+	}
+	n,e:=syscall.Read(-1,b)
+	k,s:=state.Record(n,e)
+	if s==nil{println(len(b[:k]));return}
+	println(state.Total)
+}`)
+	for _, flags := range [][]string{nil, {"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("%v: %v %s", flags, err, out)
+		}
+		cmd := testenv.Command(t, filepath.Join(dir, "app"))
+		input := strings.Repeat("hello", 21)
+		cmd.Stdin = strings.NewReader(input)
+		if out, err := cmd.CombinedOutput(); err != nil || string(out) != input+"105\n" {
+			t.Fatalf("%v: %v, got %q", flags, err, out)
+		}
 	}
 }
 
@@ -163,6 +213,13 @@ func TestCountWindowReject(t *testing.T) {
 		{"skipped guard", "n,e:=read(p);if e!=nil{if len(p)>0&&len(p)<3{return 0};n=3};return len(p[:n])"},
 		{"wrong guard", "q:=make([]byte,4);if len(q)<2{return 0};n,e:=read(p);if e!=nil{n=2};return len(p[:n])"},
 		{"unproved minimum", "n,e:=read(p);if e!=nil{n=1};return len(p[:n])"},
+		{"cleared copy", "n,e:=read(p);s:=e;s=nil;if s!=nil{return 0};return len(p[:n])"},
+		{"replaced count", "n,e:=read(p);s:=e;n,_=read(p);if s!=nil{return 0};return len(p[:n])"},
+		{"mismatched copies", "n,_:=read(p);_,e:=read(p);k,s:=n,e;if s!=nil{return 0};return len(p[:k])"},
+		{"unrelated guards", "n,_:=read(p);_,e:=read(p);_,f:=read(p);if e!=nil||f!=nil{return 0};return len(p[:n])"},
+		{"mixed pair", "n,e:=read(p);k,s:=n,e;if len(p)>0{_,s=read(p)};if s!=nil{return 0};return len(p[:k])"},
+		{"loop copy", "n,e:=read(p);s:=e;for i:=0;i<2;i++{n,_=read(p)};if s!=nil{return 0};return len(p[:n])"},
+		{"resliced copy", "n,e:=read(p);k,s:=n,e;p=p[:0];if s!=nil{return 0};return len(p[:k])"},
 		{"stale pair", "n,e:=read(p);k:=n;_,e=read(p);if e!=nil{k=0};return len(p[:k])"},
 		{"wrong call", "n,e:=read(p);if e!=nil{n,_=read(p)};return len(p[:n])"},
 		{"stale header", "n,e:=read(p);if e!=nil{n=0}else{p=p[:0]};return len(p[:n])"},

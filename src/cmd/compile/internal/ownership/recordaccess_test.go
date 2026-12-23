@@ -374,6 +374,11 @@ func TestRecordAccessComposition(t *testing.T) {
  b,x:=s.Finish(22,io.ErrClosedPipe)
  if b==42&&x==io.ErrClosedPipe&&s.Peek()==nil{println("ok")}
 }`
+	checkRecordTransfers(t, transferChain, body)
+}
+
+func checkRecordTransfers(t *testing.T, methods, body string) {
+	t.Helper()
 	for _, tc := range []struct{ name, decl string }{
 		{"local", "var s Status"},
 		{"imported", "s:=new(leaf.Status)"},
@@ -381,9 +386,9 @@ func TestRecordAccessComposition(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := setup(t)
-			source := "package main\nimport \"io\"\n" + transferChain + "func main(){" + tc.decl + body
+			source := "package main\nimport \"io\"\n" + methods + "func main(){" + tc.decl + body
 			if tc.name != "local" {
-				write(t, dir, "leaf/status.go", "package leaf\n"+transferChain)
+				write(t, dir, "leaf/status.go", "package leaf\n"+methods)
 				imports := "\nimport (\"io\";\"example.org/check/leaf\")\n"
 				if tc.name == "forwarded" {
 					write(t, dir, "mid/call.go", "package mid"+imports+"func Run(){"+tc.decl+body)
@@ -489,18 +494,53 @@ func (s *Status) SwapIfFailed(n int,e error) {
 	s.ResetIfFailed()
 	if s.Total==3{println("ok")}
 }`
-	for _, pkg := range []string{"local", "imported"} {
-		t.Run(pkg, func(t *testing.T) {
-			dir := setup(t)
-			if pkg == "local" {
-				write(t, dir, "main.go", "package main\nimport \"io\"\n"+transferChain+methods+"func main(){var s Status;"+run)
-			} else {
-				write(t, dir, "leaf/status.go", "package leaf\n"+transferChain+methods)
-				write(t, dir, "main.go", "package main\nimport (\"io\";\"example.org/check/leaf\")\nfunc main(){s:=new(leaf.Status);"+run)
-			}
-			checkProfiles(t, dir, "ok\n")
-		})
-	}
+	checkRecordTransfers(t, transferChain+methods, run)
+}
+
+// Every exit has to freeze the result before the caller can overwrite
+// the destination. Exercise nested exits, discarded calls and methods
+// composed across a package boundary.
+func TestRecordAccessExits(t *testing.T) {
+	const methods = `
+func(s *Status) Keep(keep bool) {
+ if keep{return}
+ s.err=nil
+}
+func(s *Status) next(n int, e error) (int,error) {
+ if n<0 {
+  if s.err!=nil {
+   prior:=s.err
+   s.err=nil
+   return s.Total,prior
+  }
+  s.Total++
+ }
+ if n==0{return s.Total,s.err}
+ s.Total+=n
+ s.err=e
+ return n,e
+}
+func(s *Status) Next(n int, e error) (int,error) {
+ return s.next(n,e)
+}
+func(s *Status) Pick(ok bool) error {
+ if ok{return s.err}else{return nil}
+}
+`
+	const body = `
+ s.Next(7,io.EOF)
+ s.Keep(true)
+ if s.Pick(true)!=io.EOF||s.Pick(false)!=nil{return}
+ a,x:=s.Next(-1,io.ErrClosedPipe)
+ if a!=7||x!=io.EOF||s.Total!=7||s.Peek()!=nil{return}
+ b,y:=s.Next(-1,io.ErrClosedPipe)
+ if b!= -1||y!=io.ErrClosedPipe||s.Total!=7{return}
+ c,z:=s.Next(0,nil)
+ if c!=7||z!=io.ErrClosedPipe||s.Peek()!=io.ErrClosedPipe{return}
+ s.Keep(false)
+ if s.Peek()==nil{println("ok")}
+}`
+	checkRecordTransfers(t, transferChain+methods, body)
 }
 
 // Conditional updates can invalidate a fact even when the other
@@ -508,7 +548,7 @@ func (s *Status) SwapIfFailed(n int,e error) {
 func TestRecordAccessBranchReject(t *testing.T) {
 	for _, tc := range []struct{ name, method, call string }{
 		{"stale guard", "if clear{s.err=nil}", "if s.err!=nil{s.Update(clear);println(s.err.Error())}"},
-		{"early return", "if clear{return};s.err=nil", "s.Update(clear)"},
+		{"early return stale guard", "if clear{return};s.err=nil", "if s.err!=nil{s.Update(clear);println(s.err.Error())}"},
 		{"effectful guard", "if change(&s.Total){s.err=nil}", "s.Update(clear)"},
 		{"method value", "if clear{s.err=nil}", "f:=s.Update;f(clear)"},
 		{"deferred", "if clear{defer s.take()}", "s.Update(clear)"},

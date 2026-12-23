@@ -12,9 +12,9 @@ import (
 	"cmd/compile/internal/types"
 )
 
-// Each method has one exit. Its paths may update the receiver
-// differently. After expansion the ordinary flow checks decide which
-// error identities and guards reach the caller.
+// Each path may update the receiver and return different results.
+// After expansion the ordinary flow checks decide which error
+// identities and guards reach the caller.
 type recordVerifier struct {
 	fn        *ir.Func
 	recv      *ir.Name
@@ -119,6 +119,10 @@ func (v *recordVerifier) block(body ir.Nodes, outer bool) bool {
 					return false
 				}
 				v.locals.Add(x)
+			} else if x, ok := n.X.(*ir.Name); ok {
+				if len(n.Init()) != 0 || x.Class != ir.PAUTO || !v.locals.Has(x) {
+					return false
+				}
 			} else if len(n.Init()) != 0 || !v.field(n.X) {
 				return false
 			}
@@ -137,7 +141,7 @@ func (v *recordVerifier) block(body ir.Nodes, outer bool) bool {
 				}
 			}
 		case *ir.ReturnStmt:
-			if !outer || i != len(body)-1 || len(n.Init()) != 0 || len(n.Results) != v.fn.Type().NumResults() {
+			if i != len(body)-1 || len(n.Init()) != 0 || len(n.Results) != v.fn.Type().NumResults() {
 				return false
 			}
 			for i, result := range n.Results {
@@ -150,5 +154,5 @@ func (v *recordVerifier) block(body ir.Nodes, outer bool) bool {
 			return false
 		}
 	}
-	return !outer || v.fn.Type().NumResults() == 0
+	return !outer || v.fn.Type().NumResults() == 0 || recordReturns(body)
 }

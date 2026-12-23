@@ -1,0 +1,90 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package ownership
+
+import (
+	"cmd/compile/internal/ir"
+	"cmd/compile/internal/typecheck"
+	"cmd/compile/internal/types"
+)
+
+// The verifier permits only structured control flow. Every path of a
+// value-returning method must supply its own results, even for a copy
+// read from another package.
+func recordReturns(body ir.Nodes) bool {
+	if len(body) != 0 {
+		switch n := body[len(body)-1].(type) {
+		case *ir.ReturnStmt:
+			return true
+		case *ir.BlockStmt:
+			return recordReturns(n.List)
+		case *ir.IfStmt:
+			return recordReturns(n.Body) && recordReturns(n.Else)
+		}
+	}
+	return false
+}
+
+// Join verified method exits before substitution. Results go to private
+// slots, so a store to the caller's destination cannot change a later
+// result. Guard the suffix after a possible return instead of copying
+// the caller or duplicating the suffix on each path.
+func joinRecordReturns(fn *ir.Func) bool {
+	if !ir.Any(fn, func(n ir.Node) bool {
+		_, ret := n.(*ir.ReturnStmt)
+		return ret && n != fn.Body[len(fn.Body)-1]
+	}) {
+		return false
+	}
+	pos := fn.Pos()
+	var body, results ir.Nodes
+	slot := func(t *types.Type) *ir.Name {
+		as := ir.NewAssignStmt(pos, nil, ir.NewZero(pos, t))
+		x := bindOwnerSlot(fn, as, t)
+		body.Append(typecheck.Stmt(as))
+		return x
+	}
+	done := slot(types.Types[types.TBOOL])
+	for _, f := range fn.Type().Results() {
+		results.Append(slot(f.Type))
+	}
+	var rewrite func(ir.Nodes) (ir.Nodes, bool)
+	rewrite = func(list ir.Nodes) (ir.Nodes, bool) {
+		for i, stmt := range list {
+			var exits bool
+			switch n := stmt.(type) {
+			case *ir.ReturnStmt:
+				out := list[:i:i]
+				for j, result := range n.Results {
+					out.Append(typecheck.Stmt(ir.NewAssignStmt(n.Pos(), results[j], result)))
+				}
+				out.Append(typecheck.Stmt(ir.NewAssignStmt(n.Pos(), done, ir.NewBool(n.Pos(), true))))
+				return out, true
+			case *ir.BlockStmt:
+				n.List, exits = rewrite(n.List)
+			case *ir.IfStmt:
+				var other bool
+				n.Body, exits = rewrite(n.Body)
+				n.Else, other = rewrite(n.Else)
+				exits = exits || other
+			}
+			if exits {
+				if i+1 == len(list) {
+					return list, true
+				}
+				tail, _ := rewrite(list[i+1:])
+				cond := ir.NewUnaryExpr(stmt.Pos(), ir.ONOT, done)
+				guard := ir.NewIfStmt(stmt.Pos(), cond, tail, nil)
+				return append(list[:i+1:i+1], typecheck.Stmt(guard)), true
+			}
+		}
+		return list, false
+	}
+	stmts, _ := rewrite(fn.Body)
+	body.Append(stmts...)
+	body.Append(typecheck.Stmt(ir.NewReturnStmt(fn.Endlineno, results)))
+	fn.Body = body
+	return true
+}

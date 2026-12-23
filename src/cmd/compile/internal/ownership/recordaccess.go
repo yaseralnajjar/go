@@ -138,6 +138,11 @@ func recordTransfers(pkg *ir.Package) recordMethods {
 				}
 				continue
 			}
+			ir.WithFunc(fn, func() {
+				if joinRecordReturns(fn) && !recordAccessBody(fn) {
+					reject(fn, "invalid record field transfer after joining returns")
+				}
+			})
 			methods[fn] = recordCost(fn)
 			markTemplate(pkg, fn)
 		}

@@ -377,7 +377,9 @@ An [integer result](lengthresult.go) can have the upper bound `len(p)` for the o
 
 The archive carries the parameter number. It gives no lower bound. At a slice use the [caller](countwindow.go) must prove that the result is nonnegative and the buffer still has the checked header. [Tests](lengthresult_test.go) cover the standard library's `bufio.ScanLines`, which passes a prefix to a second helper, a stale caller, and functions that change their input or index.
 
-A caller may replace a read count on one branch and use the resulting prefix after the branches join. The [reaching definition check](readcount.go) follows the count and a successful error test to the same call. An intervening assignment to the error invalidates that evidence. A replacement constant needs a separate length proof on its own path. For example, assigning `n = 3` before slicing `p[:n]` requires at least three elements. Indexing `p[n]` requires four. A preceding length guard or the allocation itself can establish that minimum. A shortened or replaced header needs a new proof. [Tests](countwindow_linux_amd64_test.go) cover copied counts, successive reads, unrelated errors and guards on the wrong branch.
+A caller may replace a read count on one branch and use the resulting prefix after the branches join. The [reaching definition check](readcount.go) follows both values through local copies. It reads the incoming values of parallel assignments. A successful error test establishes a nonnegative count only at the call that assigned both reaching values. Overwriting the original error leaves a saved copy intact. Overwriting that copy with nil proves nothing about the count. A replacement constant needs a separate length proof on its own path. For example, assigning `n = 3` before slicing `p[:n]` requires at least three elements. Indexing `p[n]` requires four. A preceding length guard or the allocation itself can establish that minimum. A shortened or replaced header needs a new proof. [Tests](countwindow_linux_amd64_test.go) cover copied counts, successive reads, unrelated errors and guards on the wrong branch.
+
+When several errors tested nil on the same path, the [solver](reaching.go) can use any one of those checks. It records two alternative dependencies at the point where the checks meet. Failure propagates through that edge only if both alternatives fail. Every predecessor still needs a proof. Each query tracks one status, so successive checks can share queries without building sets of all possible combinations. The [independent model](countstatus_internal_test.go) explores reads, copies, swaps and overwrites through arbitrary iterations of a two-arm loop.
 
 The same proof starts at a subscript or slice even when no call produced the count. Each path can supply its own constant and its own minimum length, including the backing length of a slice literal. The compiler keeps the runtime count at a join. For `p[1:i+1]`, proving `i < len(p)` only leaves room for the addition if the index type can represent the result. A narrower sum still needs a check. The [state model](indexflow_internal_test.go) enumerates reachable count and length pairs across repeated choices of either loop arm. [Execution tests](indexflow_test.go) check that failing paths still reach recovery.
 
@@ -2878,8 +2880,16 @@ resulting body again. The importer repeats this process on its
 private copies. Recursive calls cannot justify expansion. A size
 budget bounds duplication when methods share callees.
 
-The [body check](recordcheck.go) also handles nested conditional
-updates with one common exit. Conditions can compare the receiver's
+The [body check](recordcheck.go) validates nested conditional updates
+and early returns. Every path through a method with results must
+supply them. Before expanding a call, the [exit transformation](recordexit.go)
+saves each return value in a private local and guards the remaining
+statements with a completion flag. The caller commits destinations
+once, after the paths join. This preserves receiver updates and result
+snapshots even when a destination aliases a field. The checker
+verifies the transformed body before publishing it.
+
+Conditions can compare the receiver's
 fields, parameters and local snapshots, including tests against nil
 or a package error. A call in an if initializer runs once, before
 either branch. Each branch has its own local declarations. The

@@ -233,16 +233,25 @@ func splitErrorDecls(fn *ir.Func, stmt ir.Node) ir.Nodes {
 	if !ok || !freshDecls(fn, as) {
 		return nil
 	}
+	scope := initializerScope{fn: fn, decl: as}
+	hasError := false
 	for i, v := range as.Rhs {
+		if scalar(v.Type()) && types.Identical(v.Type(), as.Lhs[i].Type()) && scope.value(v) {
+			continue
+		}
 		if as.Lhs[i].Type() != types.ErrorType || v.Type() != types.ErrorType || len(v.Init()) != 0 {
 			return nil
 		}
+		hasError = true
 		if !staticMessage(v) {
 			x, _ := v.(*ir.Name)
 			if !errorLocal(x) || x.Curfn != fn || x.Defn == as {
 				return nil
 			}
 		}
+	}
+	if !hasError {
+		return nil
 	}
 	return splitDecls(as)
 }

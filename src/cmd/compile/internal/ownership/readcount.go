@@ -276,24 +276,37 @@ func beforeCursor(v ir.Node) *ir.Name {
 	return x
 }
 
-// Follow a successful status check back to the call that produced it.
-// Only the count paired with that status gains a lower bound. Any other
-// write, including a new iteration of the same call, kills the fact.
-func (r *reachingValues) countStatus(g *valueGoal, from, to *flowPoint, stmt ir.Node, x *ir.Name) {
+func (r *reachingValues) successEdge(from, to *flowPoint) *ir.Name {
 	if edges := r.flow.next[from]; len(edges) == 2 && edges[0] != edges[1] {
 		err, tag, nonnil := errorTest(r.flow.predicate[from])
-		if err != nil && tag == "" && nonnil == (edges[1] == to) && err.Type() == types.ErrorType &&
-			err.Curfn == r.fn && err.Class == ir.PAUTO && !err.Addrtaken() && !err.IsClosureVar() && !r.blocked[err] {
-			g.success = err
+		if tag == "" && nonnil == (edges[1] == to) && r.localStatus(err) {
+			return err
 		}
 	}
+	return nil
+}
+
+// Follow a successful status check back to the call that produced it.
+// Track both halves through local copies. Only the exact call assigning
+// both reaching values can discharge the lower bound. A different call,
+// even on the same buffer, must not inherit the check.
+func (r *reachingValues) countStatus(g *valueGoal, stmt ir.Node, x *ir.Name) {
 	if g.success == nil || !writesIndex(stmt, g.success, nil) {
 		return
 	}
 	if as, ok := stmt.(*ir.AssignListStmt); ok && as.Op() == ir.OAS2 && len(as.Lhs) == 2 && as.Lhs[0] == x && as.Lhs[1] == g.success && tupleCount(as.Rhs).arg != nil {
 		g.nonnegative = false
+	} else if y := copiedName(stmt, g.success); r.localStatus(y) {
+		// In a parallel assignment both copies refer to incoming values.
+		g.success = y
+		return
 	}
 	g.success = nil
+}
+
+func (r *reachingValues) localStatus(x *ir.Name) bool {
+	return x != nil && x.Type() == types.ErrorType && x.Curfn == r.fn &&
+		x.Class == ir.PAUTO && !x.Addrtaken() && !x.IsClosureVar() && !r.blocked[x]
 }
 
 func (g *valueGoal) countSource(n ir.Node, x *ir.Name) (*ir.Name, bool) {
