@@ -23,6 +23,40 @@ func New[T ~int](parent *int, v T)*Box[T]{
 
 func TestSharedRecordPaths(t *testing.T) {
 	for _, tc := range []struct{ name, body, want string }{
+		{"store through selected receiver", `
+ a,b,c:=&leaf.Link{Value:new(1)},&leaf.Link{Value:new(2)},&leaf.Link{Value:new(3)}
+ a.Next,b.Next,c.Next=a,b,c
+ p:=a
+ if flag(){p=b}
+ q:=p.Next
+ p.Next=c
+ wg.Go(func(){mu.Lock();*q.Value+=*p.Next.Value;mu.Unlock()})
+ wg.Wait()
+ println(*a.Next.Value,*b.Next.Value,*q.Value)`, "1 3 5\n"},
+		{"conditional parallel destinations", `
+ a,b,c:=&leaf.Link{Value:new(1)},&leaf.Link{Value:new(2)},&leaf.Link{Value:new(3)}
+ a.Next,b.Next,c.Next=a,b,c
+ p,q:=a,b
+ calls:=0
+ if decide(&calls){p=b}
+ if decide(&calls){q=a}
+ p.Next,q.Next=c,a
+ wg.Go(func(){mu.Lock();*p.Next.Value+=*q.Value;mu.Unlock()})
+ wg.Wait()
+ println(calls,*a.Value,*b.Next.Value,*c.Value)`, "2 3 3 3\n"},
+		{"nested indirect swap", `
+ a,b,c:=&leaf.Link{Value:new(1)},&leaf.Link{Value:new(2)},&leaf.Link{Value:new(3)}
+ a.Next,b.Next,c.Next=a,b,c
+ p:=a
+ calls:=0
+ if flag(){
+  if decide(&calls){p=b}
+  p.Next,c.Next=c.Next,p.Next
+  if *p.Next.Value==3{p.Next.Next=a}
+ }
+ wg.Go(func(){mu.Lock();*p.Next.Next.Value+=*p.Next.Value;mu.Unlock()})
+ wg.Wait()
+ println(calls,*a.Value,*b.Value,*c.Value)`, "1 4 2 3\n"},
 		{"independent decisions", `
  a,b:=&leaf.State{Bytes:new(1)},&leaf.State{Bytes:new(4)}
  p:=&leaf.Pair{A:a,B:b}
@@ -469,6 +503,8 @@ func main(){
 		{"nested restored", "d:=&leaf.State{Bytes:new(1)};" + writeA + "if c.Written==1{if c.Total==0{p.A=d;p.A=s}};wg.Wait()"},
 		{"nested target borrowed", "d:=&leaf.State{Bytes:new(1)};if c.Written==1{if c.Total==0{p.A=d}};" + writeA + "d.Bytes=new(4);wg.Wait()"},
 		{"nested sibling borrowed", "d:=&leaf.State{Bytes:new(1)};if c.Written==1{p.A=p.B}else if c.Total==0{p.A=d};" + writeA + "d.Bytes=new(4);wg.Wait()"},
+		{"possible destination borrowed", "d:=&leaf.Pair{A:s};q:=p;if c.Total==0{q=d};" + writeA + "q.A=s;wg.Wait()"},
+		{"conditional destination not initialized", "d:=&leaf.Pair{};q:=p;if c.Total==0{q=d};q.A=s;wg.Go(func(){mu.Lock();*q.A.Bytes++;mu.Unlock()});wg.Wait()"},
 		{"conditional before join", writeA + "if c.Written==1{p.A,p.B=p.B,p.A};wg.Wait()"},
 		{"conditional second borrowed", "d:=&leaf.State{Bytes:new(1)};if c.Written==1{p.A=d};" + writeA + "d.Bytes=new(2);wg.Wait()"},
 		{"conditional first borrowed", "d:=&leaf.State{Bytes:new(1)};if c.Written==1{p.A=d};" + writeA + "s.Bytes=new(2);wg.Wait()"},

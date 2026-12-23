@@ -36,7 +36,10 @@ type graphStore struct {
 // Stage the right sides with the old bindings, then apply the stores
 // from left to right. The normal ownership pass checks the leaf locals,
 // including cleanup if a later initializer fails.
-func (g *recordGraph) assign(stmt ir.Node, needed ir.NameSet, body *ir.Nodes) bool {
+func (g *recordGraph) update(stmt ir.Node, needed ir.NameSet, body *ir.Nodes) bool {
+	if _, ok := stmt.(*ir.IfStmt); ok {
+		return g.join(stmt, needed, body, nil)
+	}
 	lhs, rhs := recordBindings(stmt)
 	if len(lhs) == 0 || !needed.Has(recordBase(lhs[0])) {
 		return false
@@ -64,6 +67,12 @@ func (g *recordGraph) assign(stmt ir.Node, needed ir.NameSet, body *ir.Nodes) bo
 		var ok bool
 		if decls, ok = assignmentDecls(g.main, as); !ok {
 			return false
+		}
+	}
+	if g.conditional {
+		view := recordProjection{roots: g.roots}
+		if view.addressTest(lhs, rhs) != nil && g.join(stmt, needed, body, decls) {
+			return true
 		}
 	}
 	stores := make([]graphStore, len(lhs))

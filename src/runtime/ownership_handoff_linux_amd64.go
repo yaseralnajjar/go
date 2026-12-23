@@ -65,6 +65,7 @@ type ownershipScheduler struct {
 	mainSelect  ownershipSelection
 	timers      ownershipTimers
 	files       ownershipFilePool
+	polls       ownershipPollSet
 }
 
 type ownershipChannel struct {
@@ -689,6 +690,13 @@ func ownershipSchedule(envp **byte) bool {
 		queued := pending != nil || retry != nil || parks != 0
 		if !queued {
 			gp = ownershipNext()
+			if h.polls.wait.head != 0 {
+				mixed := ownershipFileState != ownershipFileScheduled || h.files.active != 0
+				ownershipPollFiles(gp == nil, mixed)
+				if gp == nil {
+					gp = ownershipNext()
+				}
+			}
 			// Drain completed calls before deciding whether main needs a
 			// helper. A pending call on main is itself runnable work and
 			// may be needed to unblock a worker, so never wait for it.
@@ -757,7 +765,7 @@ func ownershipSchedule(envp **byte) bool {
 			// A borrowed dispatch may just have installed a timer. First
 			// commit its park before a wake can make that G runnable.
 			if !completed && h.timers.root != 0 {
-				ownershipWakeTimers(gp == nil && ownershipFileState != ownershipFileActive && h.files.active == 0)
+				ownershipWakeTimers(gp == nil && h.polls.wait.head == 0 && ownershipFileState != ownershipFileActive && h.files.active == 0)
 				if gp == nil {
 					gp = ownershipNext()
 				}
@@ -784,6 +792,9 @@ func ownershipSchedule(envp **byte) bool {
 			atomic.Store(ownershipStatus(gp), _Grunnable)
 		}
 		if gp == nil {
+			if h.polls.wait.head != 0 {
+				continue // timeout or readiness raced a timer
+			}
 			// Diagnose deadlock only after accounting for every live G.
 			if atomic.Load(ownershipStatus(&ownershipMainG)) != _Gwaiting {
 				ownershipFatal()
@@ -918,7 +929,12 @@ func ownershipSchedule(envp **byte) bool {
 			if gp != &ownershipMainG {
 				own.state = ownershipInFile
 			}
-			status, runnable = _Grunnable, true
+			if fd := *ownershipPollSlot(gp); fd != 0 {
+				ownershipQueuePoll(gp, fd)
+				status = _Gwaiting
+			} else {
+				status, runnable = _Grunnable, true
+			}
 			atomic.Store(ownershipStatus(gp), status)
 		}
 		// A descriptor job is itself the only source of progress if
@@ -926,7 +942,7 @@ func ownershipSchedule(envp **byte) bool {
 		// Include returned parks, dequeued work and pending launches. The
 		// run queue always drains its overflow before the ring empties.
 		if status == _Gsyscall && gp != &ownershipMainG && pending == nil && retry == nil && parks == 0 && h.requested == launched &&
-			ownershipFileState == ownershipFileScheduled && h.files.active == 0 && h.timers.root == 0 &&
+			ownershipFileState == ownershipFileScheduled && h.files.active == 0 && h.timers.root == 0 && h.polls.wait.head == 0 &&
 			ownershipP.runqhead == ownershipP.runqtail {
 			if own.state != ownershipIdle || own.payload != nil || gp.m != nil {
 				ownershipFatal()
@@ -1023,7 +1039,7 @@ func ownershipSchedule(envp **byte) bool {
 				overlap = true
 			}
 			ownershipPublish(gp)
-		} else {
+		} else if !polled {
 			if own.state != ownershipJoining && own.state != ownershipSleeping && own.state != ownershipSending && own.state != ownershipReceiving && own.state != ownershipSelecting {
 				ownershipFatal()
 			}
@@ -1044,7 +1060,8 @@ func ownershipSchedule(envp **byte) bool {
 
 	ownershipStopThreads(&h.files)
 
-	// Discard the timer heap before resuming the cancelled frames.
+	// Retire all scheduler links before freeing any worker records.
+	h.polls.wait = gQueue{}
 	h.timers = ownershipTimers{}
 
 	// First detach all waiters. Matched workers are already runnable and

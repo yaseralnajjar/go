@@ -89,3 +89,169 @@ func main(){
 		}
 	})
 }
+
+// A single readable socket is armed one event at a time. The first
+// waiter to consume an edge disarms the descriptor. Everyone else must
+// go back to waiting with their own output vector still intact.
+func TestSharedReadiness(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import ("syscall";"time")
+func wait(ep int, c chan int) {
+ events:=make([]syscall.EpollEvent,513)
+ events[512].Fd=-1
+ for {
+  n,e:=syscall.EpollWait(ep,events[:512],-1)
+  if e==syscall.EINTR{continue}
+  if n!=1||e!=nil||events[512].Fd!=-1{c<-0;return}
+  c<-int(events[0].Fd)
+  return
+ }
+}
+func main(){
+ pair,e:=syscall.Socketpair(syscall.AF_UNIX,syscall.SOCK_STREAM,0)
+ if e!=nil{return}
+ ep,x:=syscall.EpollCreate(1)
+ if x!=nil{return}
+ if n,err:=syscall.Write(pair[1],[]byte{1});n!=1||err!=nil{return}
+ c:=make(chan int)
+ for range 8{go wait(ep,c)}
+ time.Sleep(5*time.Millisecond)
+ op:=syscall.EPOLL_CTL_ADD
+ for i:=1;i<=8;i++{
+  var event syscall.EpollEvent
+  event.Events=syscall.EPOLLIN|syscall.EPOLLONESHOT
+  event.Fd=int32(i)
+  if err:=syscall.EpollCtl(ep,op,pair[0],&event);err!=nil{return}
+  if <-c!=i{return}
+  op=syscall.EPOLL_CTL_MOD
+ }
+ syscall.Close(ep)
+ syscall.Close(pair[0])
+ syscall.Close(pair[1])
+ println("ok")
+}`)
+	t.Setenv("GOMAXPROCS", "1")
+	checkProfiles(t, dir, "ok\n")
+	t.Run("trace", func(t *testing.T) {
+		requireWorkerTrace(t)
+		path := filepath.Join(t.TempDir(), "trace")
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		out, err := testenv.CommandContext(t, ctx, "strace", "-f", "-qq", "-e", "trace=clone,epoll_wait,select", "-o", path, filepath.Join(dir, "app")).CombinedOutput()
+		if err != nil || string(out) != "ok\n" {
+			t.Fatalf("run: %v %q", err, out)
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bytes.Contains(data, []byte("clone(")) || !bytes.Contains(data, []byte("select(")) || bytes.Count(data, []byte("epoll_wait(")) < 8 {
+			t.Fatalf("expected shared readiness without helpers:\n%s", data)
+		}
+	})
+}
+
+// Main and a worker wait on different interest lists. Only one is
+// ready on each wake. A second timer must still run while main waits.
+func TestReadinessDeadlines(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import ("syscall";"time")
+func register(fd,first,second int,c chan int){
+ var event syscall.EpollEvent
+ event.Events=syscall.EPOLLIN
+ event.Fd=11
+ time.Sleep(2*time.Millisecond)
+ if e:=syscall.EpollCtl(first,syscall.EPOLL_CTL_ADD,fd,&event);e!=nil{return}
+ if <-c!=11{return}
+ event.Fd=12
+ time.Sleep(time.Millisecond)
+ syscall.EpollCtl(second,syscall.EPOLL_CTL_ADD,fd,&event)
+}
+func wait(ep int) int{
+ events:=make([]syscall.EpollEvent,513)
+ for {
+ n,e:=syscall.EpollWait(ep,events,-2)
+ if e==syscall.EINTR{continue}
+ if n!=1||e!=nil{return -1}
+ return int(events[0].Fd)
+ }
+}
+func main(){
+ pair,e:=syscall.Socketpair(syscall.AF_UNIX,syscall.SOCK_STREAM,0)
+ if e!=nil{return}
+ p,x:=syscall.EpollCreate(1)
+ if x!=nil{return}
+ q,y:=syscall.EpollCreate(1)
+ if y!=nil{return}
+ if n,err:=syscall.Write(pair[1],[]byte{1});n!=1||err!=nil{return}
+ c:=make(chan int)
+ go register(pair[0],p,q,c)
+ go func(){c<-wait(p)}()
+ if wait(q)==12{println("ok")}
+ syscall.Close(p)
+ syscall.Close(q)
+ syscall.Close(pair[0])
+ syscall.Close(pair[1])
+}
+`)
+	t.Setenv("GOMAXPROCS", "1")
+	checkProfiles(t, dir, "ok\n")
+}
+
+// The kernel must validate each call before the scheduler waits for
+// readiness. In particular an empty pipe is not an epoll descriptor.
+func TestReadinessValidation(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "syscall"
+func check(ep,fd int,c chan int){
+ events:=make([]syscall.EpollEvent,1)
+ n,e:=syscall.EpollWait(ep,events[:0],-1)
+ m,x:=syscall.EpollWait(fd,events,-1)
+ if n==-1&&m==-1&&e==syscall.EINVAL&&x==syscall.EINVAL{c<-1;return}
+ c<-0
+}
+func main(){
+ var f [2]int
+ if e:=syscall.Pipe(f[:]);e!=nil{return}
+ p,err:=syscall.EpollCreate(1)
+ if err!=nil{return}
+ c:=make(chan int)
+ go check(p,f[0],c)
+ if <-c==1{println("ok")}
+ syscall.Close(p)
+ syscall.Close(f[0])
+ syscall.Close(f[1])
+}`)
+	checkProfiles(t, dir, "ok\n")
+}
+
+// Returning from main retires the queue without dispatching callers.
+// Use enough waiters to span several worker blocks.
+func TestReadinessShutdown(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import ("syscall";"time")
+func block(ep int,c chan int){
+ events:=make([]syscall.EpollEvent,513)
+ for{
+  n,e:=syscall.EpollWait(ep,events,-1)
+  if e==syscall.EINTR{continue}
+  println("continued",n)
+  c<-n
+  return
+ }
+}
+func main(){
+ p,e:=syscall.EpollCreate(1)
+ if e!=nil{return}
+ c:=make(chan int)
+ for range 65{go block(p,c)}
+ time.Sleep(10*time.Millisecond)
+ println("exit")
+}`)
+	t.Setenv("GOMAXPROCS", "1")
+	checkProfiles(t, dir, "exit\n")
+}

@@ -13,10 +13,16 @@ import (
 	"cmd/internal/src"
 )
 
+// All links selected by a branch share a decision, even while discovering
+// its arms, before the compiler has emitted the temporary holding it.
+type recordTest struct {
+	slot *ir.Name
+}
+
 // A choice holds links, never copies of their targets. Later writes through
 // an alias must remain visible whichever arm the caller took.
 type recordChoice struct {
-	test    *ir.Name
+	test    *recordTest
 	yes, no *localRecord
 }
 
@@ -26,7 +32,7 @@ type recordChoice struct {
 type recordProjection struct {
 	roots   localRecords
 	writes  map[recordPlace]*localRecord
-	choices map[*ir.Name]bool
+	choices map[*recordTest]bool
 }
 
 // Copying a link can preserve unresolved choices. Dereferencing one
@@ -74,10 +80,24 @@ func recordArm(arm ir.Nodes) ir.Nodes {
 // Each arm starts in the same graph. Only assignments of initialized
 // links may disappear into the projection. Read the complete tuple
 // before publishing any of its writes to the next statement.
-func (v recordProjection) redirect(as ir.Node, needed ir.NameSet, note func(recordPlace, ir.Node)) bool {
+func (b *recordBranch) redirect(v *recordProjection, as ir.Node, decls map[*ir.Name]*ir.Decl) bool {
 	lhs, rhs := recordBindings(as)
-	if len(as.Init()) != 0 || len(lhs) == 0 {
+	if len(lhs) == 0 {
 		return false
+	}
+	// Split only on a choice needed to compute an address. Copying a
+	// pointer value does not require deciding which pointee it denotes.
+	if test := v.addressTest(lhs, rhs); test != nil {
+		b.budget -= len(lhs)
+		return b.split(v, test, func(i int, arm *recordProjection) bool {
+			if arm.choices == nil {
+				arm.choices = make(map[*recordTest]bool)
+			}
+			arm.choices[test] = i == 0
+			ok := b.redirect(arm, as, decls)
+			delete(arm.choices, test)
+			return ok
+		})
 	}
 	type store struct {
 		place recordPlace
@@ -86,7 +106,7 @@ func (v recordProjection) redirect(as ir.Node, needed ir.NameSet, note func(reco
 	stores := make([]store, len(lhs))
 	for i, dst := range lhs {
 		src := rhs[i]
-		if src == nil || !needed.Has(recordBase(dst)) || !dst.Type().IsPtr() || !recordOperand(dst.Type()) || !types.IdenticalStrict(dst.Type(), src.Type()) {
+		if src == nil || len(src.Init()) != 0 || len(dst.Init()) != 0 || !b.needed.Has(recordBase(dst)) || !dst.Type().IsPtr() || !recordOperand(dst.Type()) || !types.IdenticalStrict(dst.Type(), src.Type()) {
 			return false
 		}
 		// An inline child can be shared by two value copies. Updating
@@ -99,16 +119,32 @@ func (v recordProjection) redirect(as ir.Node, needed ir.NameSet, note func(reco
 		}
 		p := v.place(dst)
 		next := v.value(v.place(src))
-		if v.value(p) == nil || next == nil {
+		if next == nil || v.value(p) == nil && (p.root == nil || decls[p.root] == nil || p.root.Addrtaken()) {
 			return false
 		}
 		stores[i] = store{p, next}
 	}
 	for i, s := range stores {
-		note(s.place, lhs[i])
+		b.note(s.place, lhs[i])
 		v.writes[s.place] = s.next
 	}
 	return true
+}
+
+func (v recordProjection) addressTest(lhs, rhs ir.Nodes) *recordTest {
+	for _, list := range []ir.Nodes{lhs, rhs} {
+		for _, x := range list {
+			if x == nil {
+				continue
+			}
+			if base, _ := recordStep(x); base != nil {
+				if test := v.choiceOperand(base); test != nil {
+					return test
+				}
+			}
+		}
+	}
+	return nil
 }
 
 // A decision observes the graph just before its condition. The two
@@ -118,7 +154,7 @@ type recordDecision struct {
 	cond   ir.Node
 	before recordProjection
 	arms   [2][]*recordDecision
-	links  []*recordChoice
+	test   *recordTest
 }
 
 type recordBranch struct {
@@ -137,32 +173,23 @@ func (b *recordBranch) note(p recordPlace, at ir.Node) {
 
 // A snapshot is immutable once a branch takes it. Charge the copies
 // before descending so a deep nest cannot retain quadratic storage.
-func (b *recordBranch) fork(v *recordProjection, n *ir.IfStmt) *recordDecision {
-	if len(n.Init()) != 0 || 2*len(v.writes) > b.budget {
-		return nil
+// A store through a selected receiver uses the same join as an if.
+func (b *recordBranch) split(v *recordProjection, test *recordTest, visit func(int, *recordProjection) bool) bool {
+	b.budget -= 2*len(v.writes) + 1
+	if b.budget < 0 {
+		return false
 	}
-	b.budget -= 2 * len(v.writes)
-	d := &recordDecision{cond: n.Cond, before: *v}
 	var arms [2]recordProjection
-	for i, arm := range []ir.Nodes{n.Body, n.Else} {
-		arms[i] = recordProjection{roots: v.roots, writes: maps.Clone(v.writes)}
-		for _, stmt := range recordArm(arm) {
-			if child, ok := stmt.(*ir.IfStmt); ok {
-				inner := b.fork(&arms[i], child)
-				if inner == nil {
-					return nil
-				}
-				d.arms[i] = append(d.arms[i], inner)
-			} else if !arms[i].redirect(stmt, b.needed, b.note) {
-				return nil
-			}
+	for i := range arms {
+		arms[i] = *v
+		arms[i].writes = maps.Clone(v.writes)
+		if !visit(i, &arms[i]) {
+			return false
 		}
 	}
-	// A deep branch may introduce many links at its innermost join.
-	// Bound the number of merges as well as the incoming snapshots.
 	b.budget -= len(arms[0].writes) + len(arms[1].writes)
 	if b.budget < 0 {
-		return nil
+		return false
 	}
 	// Reads from either arm now see its final writes. An untouched
 	// place still denotes the incoming link, including a prior choice.
@@ -173,12 +200,40 @@ func (b *recordBranch) fork(v *recordProjection, n *ir.IfStmt) *recordDecision {
 	}
 	for p, yes := range arms[0].writes {
 		if no := arms[1].value(p); yes != no {
-			link := &recordChoice{yes: yes, no: no}
-			d.links = append(d.links, link)
+			if yes == nil || no == nil {
+				return false
+			}
+			link := &recordChoice{test: test, yes: yes, no: no}
 			arms[0].writes[p] = &localRecord{choice: link}
 		}
 	}
-	*v = arms[0]
+	v.writes = arms[0].writes
+	return true
+}
+
+func (b *recordBranch) fork(v *recordProjection, n *ir.IfStmt) *recordDecision {
+	if len(n.Init()) != 0 {
+		return nil
+	}
+	d := &recordDecision{cond: n.Cond, before: *v, test: new(recordTest)}
+	arms := [2]ir.Nodes{n.Body, n.Else}
+	ok := b.split(v, d.test, func(i int, arm *recordProjection) bool {
+		for _, stmt := range recordArm(arms[i]) {
+			if child, ok := stmt.(*ir.IfStmt); ok {
+				inner := b.fork(arm, child)
+				if inner == nil {
+					return false
+				}
+				d.arms[i] = append(d.arms[i], inner)
+			} else if len(stmt.Init()) != 0 || !b.redirect(arm, stmt, nil) {
+				return false
+			}
+		}
+		return true
+	})
+	if !ok {
+		return nil
+	}
 	return d
 }
 
@@ -197,9 +252,7 @@ func (d *recordDecision) emit(g *recordGraph, active ir.Node, body *ir.Nodes) {
 		return test
 	}
 	test := save(g.condition(d.before, d.cond))
-	for _, link := range d.links {
-		link.test = test
-	}
+	d.test.slot = test
 	for _, child := range d.arms[0] {
 		child.emit(g, test, body)
 	}
@@ -213,15 +266,19 @@ func (d *recordDecision) emit(g *recordGraph, active ir.Node, body *ir.Nodes) {
 
 // Check every write, even a temporary change that is undone before
 // the join. Publish only after the entire region has been validated.
-func (g *recordGraph) join(stmt ir.Node, needed ir.NameSet, body *ir.Nodes) bool {
-	n, ok := stmt.(*ir.IfStmt)
-	if !ok || g.jumps {
+func (g *recordGraph) join(stmt ir.Node, needed ir.NameSet, body *ir.Nodes, decls map[*ir.Name]*ir.Decl) bool {
+	if g.jumps {
 		return false
 	}
 	b := recordBranch{needed: needed, first: make(map[recordPlace]ir.Node), budget: g.budget}
 	view := recordProjection{roots: g.roots, writes: make(map[recordPlace]*localRecord)}
-	d := b.fork(&view, n)
-	if d == nil || len(b.order) == 0 {
+	var d *recordDecision
+	if n, ok := stmt.(*ir.IfStmt); ok {
+		d = b.fork(&view, n)
+		if d == nil || len(b.order) == 0 {
+			return false
+		}
+	} else if !b.redirect(&view, stmt, decls) {
 		return false
 	}
 	for _, p := range b.order {
@@ -230,7 +287,9 @@ func (g *recordGraph) join(stmt ir.Node, needed ir.NameSet, body *ir.Nodes) bool
 		}
 	}
 	g.budget = b.budget
-	d.emit(g, nil, body)
+	if d != nil {
+		d.emit(g, nil, body)
+	}
 	for _, p := range b.order {
 		r := view.value(p)
 		if r.choice != nil {
@@ -249,7 +308,7 @@ func (g *recordGraph) join(stmt ir.Node, needed ir.NameSet, body *ir.Nodes) bool
 // original order. Never duplicate declarations, control flow, hidden
 // initializers or launch sites. Only branch on a decision
 // needed to reach a remaining operand in this projection.
-func (v recordProjection) choiceTest(stmt ir.Node) *ir.Name {
+func (v recordProjection) choiceTest(stmt ir.Node) *recordTest {
 	switch n := stmt.(type) {
 	case *ir.AssignStmt:
 		if n.Def || n.Op() != ir.OAS {
@@ -270,8 +329,8 @@ func (v recordProjection) choiceTest(stmt ir.Node) *ir.Name {
 	return v.choiceOperand(stmt)
 }
 
-func (v recordProjection) choiceOperand(n ir.Node) *ir.Name {
-	var test *ir.Name
+func (v recordProjection) choiceOperand(n ir.Node) *recordTest {
+	var test *recordTest
 	if ir.Any(n, func(x ir.Node) bool {
 		if len(x.Init()) != 0 || x.Op() == ir.OCLOSURE || x.Op() == ir.ODCL {
 			return true
@@ -308,7 +367,7 @@ func (g *recordGraph) condition(view recordProjection, cond ir.Node) ir.Node {
 	})
 }
 
-func (g *recordGraph) dispatch(fn *ir.Func, site *ir.GoDeferStmt, view recordProjection, n ir.Node, test *ir.Name) ir.Node {
+func (g *recordGraph) dispatch(fn *ir.Func, site *ir.GoDeferStmt, view recordProjection, n ir.Node, test *recordTest) ir.Node {
 	return g.splitChoices(fn, site, view, n, test, func(key *ir.Name, yes, no ir.Node) ir.Node {
 		return typecheck.Stmt(ir.NewIfStmt(n.Pos(), captureLocal(fn, key), ir.Nodes{yes}, ir.Nodes{no}))
 	})
@@ -319,12 +378,12 @@ func (g *recordGraph) dispatch(fn *ir.Func, site *ir.GoDeferStmt, view recordPro
 // so independent decisions cannot expand the program exponentially.
 // The ordinary guard checks see every leaf and borrow records the union
 // of the paths.
-func (g *recordGraph) splitChoices(fn *ir.Func, site *ir.GoDeferStmt, view recordProjection, n ir.Node, test *ir.Name, join func(*ir.Name, ir.Node, ir.Node) ir.Node) ir.Node {
+func (g *recordGraph) splitChoices(fn *ir.Func, site *ir.GoDeferStmt, view recordProjection, n ir.Node, test *recordTest, join func(*ir.Name, ir.Node, ir.Node) ir.Node) ir.Node {
 	cost := recordCost(n)
-	view.choices = make(map[*ir.Name]bool)
+	view.choices = make(map[*recordTest]bool)
 	edit := g.project(fn, site, view)
-	var split func(*ir.Name) ir.Node
-	split = func(test *ir.Name) ir.Node {
+	var split func(*recordTest) ir.Node
+	split = func(test *recordTest) ir.Node {
 		if test == nil {
 			return edit(ir.DeepCopy(src.NoXPos, n))
 		}
@@ -342,7 +401,7 @@ func (g *recordGraph) splitChoices(fn *ir.Func, site *ir.GoDeferStmt, view recor
 			arms[i] = arm
 		}
 		delete(view.choices, test)
-		return join(test, arms[0], arms[1])
+		return join(test.slot, arms[0], arms[1])
 	}
 	if result := split(test); result != nil {
 		return result

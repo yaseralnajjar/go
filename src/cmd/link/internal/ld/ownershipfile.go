@@ -125,6 +125,9 @@ func (ctxt *Link) ownershipFilePaths() ownershipPaths {
 		if op == "Open" {
 			p.share(wrapper, "runtime.ownershipAlloc", "runtime.memmove")
 		}
+		if op == "EpollWait" {
+			p.add(wrapper, "runtime.ownershipPollSlot")
+		}
 		p.add(wrapper, ownershipFileStart(op))
 		switch op {
 		case "Write", "Sendfile", "Splice", "Tee":
@@ -139,6 +142,8 @@ func (ctxt *Link) ownershipFilePaths() ownershipPaths {
 			p.add(wrapper, "runtime.ownershipSocketAddress")
 		}
 	}
+	p.add("runtime.ownershipSchedule", "runtime.ownershipPollFiles", "runtime.ownershipPollSlot")
+	p.add("runtime.ownershipPollFiles", "runtime.ownershipSysSelect", "runtime.ownershipPollSlot")
 	p.add("runtime.ownershipIgnorePipe", "runtime.rt_sigaction")
 	p.add("syscall.errnoText", "runtime.ownershipErrnoText")
 	p.add("runtime.ownershipErrnoText", "runtime.ownershipFileResult")
@@ -161,6 +166,7 @@ func (ctxt *Link) ownershipTimerPaths() ownershipPaths {
 	p.add("runtime.ownershipAwait", "runtime.ownershipSetTimer")
 	p.add("runtime.ownershipDelay", "runtime.ownershipNow", "runtime.ownershipWaitUntil")
 	p.add("runtime.ownershipNow", "runtime.ownershipClock")
+	p.add("runtime.ownershipPollFiles", "runtime.ownershipNow")
 	p.add("runtime.ownershipFileReady", "runtime.ownershipNow")
 	p.add("runtime.ownershipWaitUntil", "runtime.ownershipClockSleep")
 	p.add("runtime.ownershipSleep", "runtime.ownershipNow", "runtime.ownershipSetTimer")

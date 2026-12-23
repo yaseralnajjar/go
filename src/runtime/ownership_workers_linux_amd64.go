@@ -27,6 +27,7 @@ type ownershipWorker struct {
 	argc        int
 	extra       *ownershipArg // private overflow words, released by the scheduler
 	trimDelay   uint16        // scheduler only, reset before reuse
+	interest    uint16        // one plus the epoll descriptor, zero while inactive
 	lastChild   uint32        // last source ordinal launched by this worker
 	treeRoot    uint32        // root worker ID, zero for roots
 	descendants uint32        // live descendants, high bit set while root waits

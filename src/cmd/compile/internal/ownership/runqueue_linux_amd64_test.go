@@ -364,6 +364,7 @@ func TestNativeHandoffQueueFailures(t *testing.T) {
 	const schedule = "CALL runtime·ownershipSchedule<ABIInternal>(SB)"
 	const shutdown = "CALL runtime·ownershipShutdown<ABIInternal>(SB)"
 	const handoff = "ownership_handoff_linux_amd64.go"
+	const readiness = "ownership_readiness_linux_amd64.go"
 	const child = "ownership_workers_linux_amd64.go"
 	const join = "ownership_join_linux_amd64.go"
 	const tree = "incomplete or duplicate descendant join transitions"
@@ -383,6 +384,11 @@ func TestNativeHandoffQueueFailures(t *testing.T) {
 	const put = "runqputbatch(&ownershipP, &q)"
 	const get = "func runqget(pp *p) (gp *g, inheritTime bool) {"
 	for _, tc := range []struct{ name, file, old, replacement, diagnostic, output string }{
+		{"missing readiness wait", handoff, "ownershipPollFiles(gp == nil, mixed)", "_ = mixed", "unexpected file operation runtime.ownershipPollSlot from runtime.ownershipSchedule", ""},
+		{"duplicate readiness registration", handoff, "ownershipQueuePoll(gp, fd)", "ownershipQueuePoll(gp, fd);ownershipQueuePoll(gp, fd)", "duplicate scheduler call", ""},
+		{"missing readiness requeue", readiness, "ownershipQueuePoll(gp, *slot)", "", "missing scheduler call from runtime.ownershipPollFiles to runtime.ownershipQueuePoll", ""},
+		{"missing readiness wake", readiness, "ownershipReady(gp)", "", "invalid descriptor readiness transition", ""},
+		{"duplicate readiness wake", readiness, "ownershipReady(gp)", "ownershipReady(gp);ownershipReady(gp)", "invalid descriptor readiness transition", ""},
 		{"missing shutdown", entry, shutdown, "", "incomplete entry call sequence", ""},
 		{"duplicate shutdown", entry, shutdown, shutdown + "\n\t" + shutdown, "invalid entry call sequence", ""},
 		{"early shutdown", entry, schedule + "\n\t" + shutdown, shutdown + "\n\t" + schedule, "invalid entry call sequence", ""},

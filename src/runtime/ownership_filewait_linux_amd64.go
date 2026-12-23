@@ -153,7 +153,7 @@ func ownershipContinueFile(t *ownershipThread, w *ownershipWorker) bool {
 		if w.m != nil {
 			ownershipFatal()
 		}
-		if atomic.Load(ownershipStatus(&w.g)) != _Gsyscall || w.stack.hi-w.stack.lo > ownershipTrimThreshold ||
+		if w.interest != 0 || atomic.Load(ownershipStatus(&w.g)) != _Gsyscall || w.stack.hi-w.stack.lo > ownershipTrimThreshold ||
 			launched != h.requested || h.timers.root != first || ownershipP.runqhead != ownershipP.runqtail {
 			t.finished = true
 			break

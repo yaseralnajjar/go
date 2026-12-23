@@ -145,13 +145,9 @@ func FuzzSharedRecordLoans(f *testing.F) {
 		// assignments and accumulate the union at one launch.
 		var want [8][3]bool
 		site := ir.NewGoDeferStmt(pos, ir.OGO, nil)
-		tests := [3]*ir.Name{
-			ir.NewNameAt(pos, pkg.Lookup("a"), types.Types[types.TBOOL]),
-			ir.NewNameAt(pos, pkg.Lookup("b"), types.Types[types.TBOOL]),
-			ir.NewNameAt(pos, pkg.Lookup("c"), types.Types[types.TBOOL]),
-		}
+		tests := [3]*recordTest{{}, {}, {}}
 		check := func(mask int) {
-			view := recordProjection{roots: g.roots, choices: make(map[*ir.Name]bool)}
+			view := recordProjection{roots: g.roots, choices: make(map[*recordTest]bool)}
 			for i, test := range tests {
 				view.choices[test] = mask&(1<<i) != 0
 			}
@@ -348,13 +344,8 @@ func FuzzSharedRecordBranches(f *testing.F) {
 		if d == nil {
 			t.Fatal("valid branch rejected")
 		}
-		for _, choice := range []*recordDecision{d, d.arms[0][0], d.arms[1][0]} {
-			for _, link := range choice.links {
-				link.test = choice.cond.(*ir.Name)
-			}
-		}
 		for mask := range 8 {
-			view.choices = map[*ir.Name]bool{tests[0]: mask&1 != 0, tests[1]: mask&2 != 0, tests[2]: mask&4 != 0}
+			view.choices = map[*recordTest]bool{d.test: mask&1 != 0, d.arms[0][0].test: mask&2 != 0, d.arms[1][0].test: mask&4 != 0}
 			i := 0
 			if mask&1 == 0 {
 				i = 4
@@ -371,6 +362,91 @@ func FuzzSharedRecordBranches(f *testing.F) {
 			for k, x := range names {
 				if view.link(recordPlace{root: x}) != roots[want[k]] {
 					t.Fatalf("decisions %03b: wrong target for link %d", mask, k)
+				}
+			}
+		}
+	})
+}
+
+// Compare symbolic stores with Go's parallel assignment on a concrete
+// graph. Destinations can coincide, or the first store can redirect the
+// path used to evaluate the second. Enumerate all four choices on every
+// input and check the complete edge set after each tuple.
+func FuzzSharedRecordIndirect(f *testing.F) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	pkg := types.NewPkg("ownership.indirect", "indirect")
+	node := types.NewNamed(ir.NewDeclNameAt(pos, ir.OTYPE, pkg.Lookup("Node")))
+	ptr := types.NewPtr(node)
+	next := types.NewField(pos, pkg.Lookup("Next"), ptr)
+	node.SetUnderlying(types.NewStruct([]*types.Field{next}))
+	types.CalcSize(node)
+	key := recordKey{field: next}
+	x := ir.NewNameAt(pos, pkg.Lookup("x"), ptr)
+	y := ir.NewNameAt(pos, pkg.Lookup("y"), ptr)
+	var needed ir.NameSet
+	needed.Add(x)
+	needed.Add(y)
+	step := func(base ir.Node) ir.Node {
+		s := ir.NewSelectorExpr(pos, ir.ODOTPTR, base, next.Sym)
+		s.Selection = next
+		s.SetType(ptr)
+		s.SetTypecheck(1)
+		return s
+	}
+	f.Add(byte(0xe4), []byte{0, 1, 2, 3})
+	f.Add(byte(0x39), []byte{3, 0, 3})
+	f.Fuzz(func(t *testing.T, edges byte, ops []byte) {
+		if len(ops) > 16 {
+			return
+		}
+		var nodes [4]*localRecord
+		var concrete [4][4]int
+		for i := range nodes {
+			nodes[i] = newRecord(nil, nil)
+		}
+		for i, n := range nodes {
+			j := int(edges>>(2*i)) & 3
+			n.children[key] = nodes[j]
+			for k := range concrete {
+				concrete[k][i] = j
+			}
+		}
+		a, b := new(recordTest), new(recordTest)
+		view := recordProjection{roots: localRecords{
+			x: {choice: &recordChoice{test: a, yes: nodes[1], no: nodes[0]}},
+			y: {choice: &recordChoice{test: b, yes: nodes[3], no: nodes[2]}},
+		}, writes: make(map[recordPlace]*localRecord)}
+		branch := recordBranch{needed: needed, first: make(map[recordPlace]ir.Node), budget: 4096}
+		for i, op := range ops {
+			l, r := ir.Node(x), ir.Node(y)
+			if op&1 != 0 {
+				l = step(l)
+			}
+			if op&2 != 0 {
+				r = step(r)
+			}
+			stmt := ir.NewAssignListStmt(pos, ir.OAS2, ir.Nodes{step(l), step(r)}, ir.Nodes{step(y), step(x)})
+			if !branch.redirect(&view, stmt, nil) {
+				t.Fatalf("step %d rejected", i)
+			}
+			for mask := range concrete {
+				want := &concrete[mask]
+				p, q := mask&1, 2+mask/2
+				u, v := p, q
+				if op&1 != 0 {
+					u = want[p]
+				}
+				if op&2 != 0 {
+					v = want[q]
+				}
+				want[u], want[v] = want[q], want[p]
+				read := view
+				read.choices = map[*recordTest]bool{a: mask&1 != 0, b: mask&2 != 0}
+				for j, r := range nodes {
+					if got := read.link(recordPlace{parent: r, key: key}); got != nodes[want[j]] {
+						t.Fatalf("step %d, decision %02b, node %d: want target %d", i, mask, j, want[j])
+					}
 				}
 			}
 		}

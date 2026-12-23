@@ -39,13 +39,51 @@ func ownershipEpollCtlFD(epfd, op, fd int, event *linux.EpollEvent, table string
 	return text, tag
 }
 
-// One descriptor helper can wait for a whole interest list. The worker
-// retains exclusive access to the output vector across suspension.
+// Keep the descriptor in the same stable record as its G. No event
+// buffer or pointer into a suspended frame enters the poll set.
+var ownershipMainInterest uint16
+
+//go:nosplit
+//go:noinline
+//go:nowritebarrierrec
+func ownershipPollSlot(gp *g) *uint16 {
+	if gp == &ownershipMainG {
+		return &ownershipMainInterest
+	}
+	w := ownershipWorkerAt(gp.goid - 1)
+	if gp != &w.g {
+		ownershipFatal()
+	}
+	return &w.interest
+}
+
+// Probe first so the kernel checks the descriptor and vector even when
+// there is nothing to read. Only the caller consumes events. Another
+// waiter may have consumed a notification since the scheduler woke us.
 //
 //go:nosplit
 func ownershipEpollWaitFD(epfd int, events []linux.EpollEvent, msec int, table string) (int, string, string) {
-	ownershipWaitPoll(msec == 0)
-	n := ownershipSysEpollWait(epfd, events, msec)
-	ownershipEndFile()
-	return ownershipFileResult(n, len(events), table)
+	var slot *uint16
+	if int32(msec) < 0 && uint(epfd) < ownershipFDSetSize && !ownershipSerial {
+		slot = ownershipPollSlot(getg())
+		msec = 0
+	}
+	for {
+		ownershipWaitPoll(msec == 0)
+		n := ownershipSysEpollWait(epfd, events, msec)
+		if slot != nil && n == 0 {
+			*slot = uint16(epfd + 1)
+		}
+		ownershipEndFile()
+		if slot == nil || n != 0 {
+			return ownershipFileResult(n, len(events), table)
+		}
+		// A competing blocking call or an error in the shared wait
+		// hands this call back to the ordinary descriptor path.
+		if *slot != 0 {
+			*slot = 0
+			slot = nil
+			msec = -1
+		}
+	}
 }

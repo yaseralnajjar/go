@@ -136,7 +136,7 @@ func ownershipSysSetsockoptTimeval(fd, level, opt int, tv unsafe.Pointer) int
 //
 //go:nosplit
 func ownershipSelectFD(nfd int, r, w, e, timeout unsafe.Pointer, table string) (int, string, string) {
-	if uint(nfd) > 1024 {
+	if uint(nfd) > ownershipFDSetSize {
 		ownershipFatal()
 	}
 	tv := (*timeval)(timeout)

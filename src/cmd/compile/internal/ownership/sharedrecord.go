@@ -176,7 +176,7 @@ func (tasks *taskChecks) splitSharedRecords(pkg *ir.Package, main *ir.Func, work
 		if ch := tasks.waits[stmt]; ch != nil {
 			g.waits[ch] = stmt
 		}
-		if !g.join(stmt, needed, &body) && !g.assign(stmt, needed, &body) {
+		if !g.update(stmt, needed, &body) {
 			body.Append(edit(stmt))
 		}
 		if base.Errors() != 0 {
