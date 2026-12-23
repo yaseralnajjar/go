@@ -81,7 +81,8 @@ type workerSite struct {
 	count      int64   // number of slots reserved, possibly more than launched
 	base       int64   // first logical ID in the adapter
 	stride     int64   // distance between successive launches of this site
-	ordinal    int     // position in the original launch loop
+	ordinal    int     // position in the run of launches
+	prefix     int     // input bindings before the first launch
 	dynamic    *ir.RangeStmt
 	field      int // first argument field in the shared capture record
 	target     *ir.Name
@@ -173,7 +174,8 @@ func (c *checker) initHandoff(tasks *taskChecks) {
 						reject(s, "worker range requires a bounded integer or a fixed-length local array or slice")
 						return
 					}
-					if s == loop.Body[0] && !workerKey(c.fn, loop) {
+					site.prefix = tasks.inputs[loop]
+					if s == loop.Body[site.prefix] && !workerKey(c.fn, loop) {
 						reject(s, "worker range requires a fresh index")
 						return
 					}
@@ -369,7 +371,7 @@ func (c *checker) spawn(n *ir.GoDeferStmt) ir.Node {
 		if site.batch != nil {
 			count = site.batch.limit
 		}
-		if limit := c.workerLimit(workerTrips(loop)); limit < 0 || limit > count || site.ordinal >= len(loop.Body) || loop.Body[site.ordinal] != n ||
+		if limit := c.workerLimit(workerTrips(loop)); limit < 0 || limit > count || site.prefix+site.ordinal >= len(loop.Body) || loop.Body[site.prefix+site.ordinal] != n ||
 			site.batch != nil && len(loop.Body) != 2 || site.index != nil && site.index != loop.Key {
 			reject(n, "cannot verify worker capture bound")
 			return n

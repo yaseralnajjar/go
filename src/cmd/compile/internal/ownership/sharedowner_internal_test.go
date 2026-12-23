@@ -171,6 +171,23 @@ func FuzzCellSelection(f *testing.F) {
 			t.Fatalf("branches %d and %d, later %d, marked %t: got owner %t, want %t", left, right, later, marked, b.owner == root, want)
 		}
 
+		// The same selector into the middle of a larger allocation
+		// must use the visible length, even for a stale bounded index.
+		buf := local("buf", types.NewSlice(word))
+		sub := ir.NewSliceExpr(pos, ir.OSLICE, buf, ir.NewInt(pos, 5), ir.NewInt(pos, 8), nil)
+		sub.SetType(buf.Type())
+		sub.SetTypecheck(1)
+		at.X = sub
+		storage := &cellOwner{root: buf, dimensions: extent{2, 12}}
+		names[buf] = cellBinding{owner: storage}
+		selected := proveCellIndices(fn, nil, names.selection)
+		window := names.source(addr, func(idx *ir.IndexExpr) (indexInterval, bool) {
+			r, ok := selected[idx]
+			return r, ok
+		})
+		if (window.owner == storage) != want || want && (window.bounds().start != 5 || storage.elements != 8 || selected[at] != indices[at]) {
+			t.Fatalf("window selection %d or %d: got %+v, want valid %t", left, right, window, want)
+		}
 		// Replace the address with the snapshot assignment as lowering
 		// does. A stale proof must not survive a change to the body.
 		key := local("saved", word)

@@ -463,19 +463,32 @@ func (a *mutexAudit) place(lock *ir.Name, n ir.Node, write bool) *ir.Name {
 // The declaration itself is rechecked in verifyCellIndices.
 func (a *mutexAudit) indexRange(at *ir.IndexExpr) (indexInterval, bool) {
 	size := at.X.Type().NumElem()
-	v, named := at.Index.(*ir.Name)
-	if !named || a.indices[v.Canonical()].Origin == nil {
-		r := indexIntervals(nil).interval(at.Index)
-		return r, r.hi < uint64(size)
-	}
-	x := v.Canonical()
-	saved := a.indices[x]
-	key := saved.Origin
-	if !at.Bounded() || saved.Length <= 0 || saved.Length > size || saved.Hi >= uint64(saved.Length) ||
-		x != key && (x.Class != ir.PPARAM || ir.Reassigned(x) || a.indices[key] != saved) {
+	// A saved selector can be widened and shifted when a slice
+	// aliases part of an array. Check the origin of every snapshot
+	// before using its interval in the rewritten expression.
+	var facts indexIntervals
+	if len(a.indices) != 0 && ir.Any(at.Index, func(n ir.Node) bool {
+		v, ok := n.(*ir.Name)
+		if !ok {
+			return false
+		}
+		x := v.Canonical()
+		saved := a.indices[x]
+		key := saved.Origin
+		if key == nil {
+			return false
+		}
+		if !at.Bounded() || saved.Length <= 0 || saved.Length > size || saved.Hi >= uint64(saved.Length) ||
+			x != key && (x.Class != ir.PPARAM || ir.Reassigned(x) || a.indices[key] != saved) {
+			return true
+		}
+		facts.set(v, indexInterval{saved.Lo, saved.Hi, saved.Step})
+		return false
+	}) {
 		return indexInterval{}, false
 	}
-	return indexInterval{saved.Lo, saved.Hi, saved.Step}, true
+	r := facts.interval(at.Index)
+	return r, r.hi < uint64(size)
 }
 
 func (a *mutexAudit) expr(lock *ir.Name, n ir.Node) bool {

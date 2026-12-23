@@ -74,6 +74,15 @@ func (bindings cellBindings) slice(n ir.Node) cellBinding {
 	return b
 }
 
+// Selectors inside and outside a slice element share the same
+// evaluation point. Each dimension supplies its own bounds.
+func (bindings cellBindings) selection(n ir.Node) (ir.Node, int64) {
+	if index, length := arraySelection(n); index != nil {
+		return index, length
+	}
+	return bindings.windowSelection(n)
+}
+
 func (bindings cellBindings) windowSelection(n ir.Node) (ir.Node, int64) {
 	if at, ok := n.(*ir.IndexExpr); ok {
 		if b := bindings.projection(at); b.owner != nil {

@@ -45,10 +45,29 @@ func (bindings cellBindings) collect(fn *ir.Func, workers workerRoots, allowRoot
 	var indices cellIndices
 	checkIndex := func(at *ir.IndexExpr) (indexInterval, bool) {
 		if indices == nil {
-			indices = proveCellIndices(fn, workers, arraySelection)
+			indices = proveCellIndices(fn, workers, bindings.selection)
 		}
 		r, ok := indices[at]
 		return r, ok
+	}
+	// Discover all stable headers before asking for index proofs. A
+	// pointer declaration may precede an unrelated slice declaration
+	// whose subscript belongs in the same function-wide proof.
+	type declaration struct {
+		stmt *ir.AssignStmt
+		root bool
+	}
+	var pointers []declaration
+	bind := func(as *ir.AssignStmt, root bool) {
+		x := as.X.(*ir.Name)
+		b := bindings.source(as.Y, checkIndex)
+		b.indices = indices
+		if b.owner == nil && root {
+			b.owner = localCell(fn, x, as.Y)
+		}
+		if b.owner != nil {
+			bindings[x] = b
+		}
 	}
 	for _, stmt := range fn.Body {
 		ir.Visit(stmt, func(n ir.Node) {
@@ -58,19 +77,19 @@ func (bindings cellBindings) collect(fn *ir.Func, workers workerRoots, allowRoot
 			}
 			x := recordLocal(fn, as)
 			if x == nil || x.Defn != as || !recordDecl(as, x) ||
-				(!pointer(x.Type()) && !view(x.Type())) ||
-				as.Y.Type() != x.Type() || x.Type().HasShape() || !sharedField(x.Type().Elem()) {
+				(!pointer(x.Type()) && !view(x.Type())) || as.Y.Type() != x.Type() ||
+				x.Type().HasShape() || !sharedField(x.Type().Elem()) {
 				return
 			}
-			b := bindings.source(as.Y, checkIndex)
-			b.indices = indices
-			if b.owner == nil && allowRoots && n == stmt {
-				b.owner = localCell(fn, x, as.Y)
-			}
-			if b.owner != nil {
-				bindings[x] = b
+			if x.Type().IsSlice() {
+				bind(as, allowRoots && n == stmt)
+			} else {
+				pointers = append(pointers, declaration{as, allowRoots && n == stmt})
 			}
 		})
+	}
+	for _, d := range pointers {
+		bind(d.stmt, d.root)
 	}
 }
 
@@ -89,19 +108,35 @@ func (bindings cellBindings) source(rhs ir.Node, checkIndex func(*ir.IndexExpr) 
 		}
 		// Reconstructing a projection must never re-evaluate an index,
 		// perform a bounds check or expose another address.
-		base := cellProjection(ir.OuterValue(v.X))
+		outer := ir.OuterValue(v.X)
+		base := sharedProjection(outer)
 		if base == nil {
 			break
 		}
-		b := bindings[base.Canonical()]
+		b := bindings.projection(outer)
 		if b.owner == nil {
 			break
 		}
 		// The only closure variable allowed here is the exact base
 		// of a known binding. check verifies every capture edge.
 		path := projectionPath{local: base, checkIndex: checkIndex}
+		if at, ok := outer.(*ir.IndexExpr); ok {
+			w := b.bounds()
+			path.fromSlice = func(idx *ir.IndexExpr) loan {
+				if idx == at {
+					if r, ok := checkIndex(idx); ok && r.hi < uint64(w.length) {
+						return r.access(whole(base), idx)
+					}
+				}
+				return loan{}
+			}
+		}
 		if !sharedField(v.X.Type()) || path.resolve(v.X).root != base.Canonical() {
 			break
+		}
+		if path.fromSlice != nil {
+			w := b.bounds()
+			b.owner.elements = max(b.owner.elements, w.start+w.length)
 		}
 		if v.X.Op() != ir.ODEREF {
 			// The address expression is removed at commit. Retain the

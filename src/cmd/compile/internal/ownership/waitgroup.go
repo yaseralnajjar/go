@@ -29,6 +29,8 @@ type taskGroup struct {
 }
 
 type taskChecks struct {
+	virtual       ir.NameSet                  // conditional borrows that must be eliminated
+	inputs        map[*ir.RangeStmt]int       // number of bindings preceding a run of launches
 	recordWaits   map[*ir.GoDeferStmt]ir.Node // drains required for a graph replacement
 	trees         map[*ir.GoDeferStmt]int64   // completion signals per root
 	registrations map[*ir.Func][]registration
@@ -241,12 +243,18 @@ func (groups taskGroups) repeated(r *ir.RangeStmt, count int64) (ir.Nodes, *task
 		}
 		return nil, nil
 	}
-	for _, stmt := range r.Body {
+	// Give cell normalization a chance to discharge address bindings.
+	// Only private integer computations may survive (see checkLaunchInputs).
+	start := 0
+	for start < len(r.Body) && r.Body[start].Op() == ir.OAS {
+		start++
+	}
+	for _, stmt := range r.Body[start:] {
 		if x, op := waitCall(stmt); op != ".Go" || groups[x] == nil {
 			return nil, nil
 		}
 	}
-	return r.Body, nil
+	return r.Body[start:], nil
 }
 
 // Reading the range operand again at Wait must be indistinguishable
@@ -491,6 +499,13 @@ func (l *taskLowering) lowerLaunch(i int, slots ir.Nodes, limits *checker, phase
 			return
 		}
 		slots, paired = groups.repeated(loop, count)
+		if paired == nil && len(slots) > 0 && len(slots) < len(loop.Body) {
+			if c.inputs == nil {
+				c.inputs = make(map[*ir.RangeStmt]int)
+			}
+			c.inputs[loop] = len(loop.Body) - len(slots)
+			single = false
+		}
 	}
 	for j := range slots {
 		slot := &slots[j]

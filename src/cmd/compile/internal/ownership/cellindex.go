@@ -156,8 +156,16 @@ func (b cellBinding) saveIndices(fn *ir.Func, as *ir.AssignStmt) ir.Nodes {
 				pkg.OwnershipCellIndices = make(map[*ir.Name]ir.OwnershipCellIndex)
 				pkg.OwnershipCellOrigins = make(map[*ir.Func][]*ir.Name)
 			}
+			// Recheck in the original coordinates, even if the
+			// captured array exposes a larger backing store.
+			var length int64
+			if v.X.Type().IsSlice() {
+				length = b.bounds().length
+			} else {
+				length = v.X.Type().NumElem()
+			}
 			pkg.OwnershipCellIndices[key] = ir.OwnershipCellIndex{
-				Origin: key, Length: v.X.Type().NumElem(), Lo: r.lo, Hi: r.hi, Step: r.step,
+				Origin: key, Length: length, Lo: r.lo, Hi: r.hi, Step: r.step,
 			}
 			pkg.OwnershipCellOrigins[fn] = append(pkg.OwnershipCellOrigins[fn], key)
 			v.Index = key

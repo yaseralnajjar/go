@@ -25,7 +25,10 @@ func main() {
 	}
 	defer syscall.Close(fd)
 
-	stats := &frame.Stats{Processed: make([]int, 4), Finished: new(int)}
+	// Derive one address before launch and the other inside the worker.
+	// Both use the same shifted window into the backing array.
+	storage := make([]int, 0, 7)
+	stats := &frame.Stats{Processed: storage[2:6:7], Finished: new(int)}
 	stats.Next = stats
 	service := &frame.Service{Reads: stats, Writes: stats}
 	var mu sync.Mutex
@@ -39,10 +42,11 @@ func main() {
 			return
 		}
 		for i := range left {
+			counter := &service.PreviousCounts()[(2*i)&3]
 			wg.Go(func() {
 				n := serve(fd)
 				mu.Lock()
-				service.PreviousCounts()[(2*i)&3] += n
+				*counter += n
 				*service.Writes.Next.Finished++
 				mu.Unlock()
 				completed <- new(n)
@@ -52,9 +56,10 @@ func main() {
 		for i := range right {
 			go func() {
 				defer wg.Done()
+				counter := &service.Writes.Counts()[(2*i+1)&3]
 				n := serve(fd)
 				mu.Lock()
-				service.Writes.Counts()[(2*i+1)&3] += n
+				*counter += n
 				*service.Reads.Finished++
 				mu.Unlock()
 				completed <- new(n)

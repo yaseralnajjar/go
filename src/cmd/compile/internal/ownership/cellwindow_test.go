@@ -67,3 +67,205 @@ func TestSharedWindowReject(t *testing.T) {
 		})
 	}
 }
+
+// The index belongs to the borrow. Changing it before launch cannot
+// redirect a worker, including when the pointer crosses another frame.
+func TestWindowBorrow(t *testing.T) {
+	for _, tc := range []struct{ name, program, want string }{
+		{"imported", `package main
+import ("sync"; "example.org/check/leaf"; "example.org/check/bridge")
+func pick()int{return 3}
+func main(){
+ var wg sync.WaitGroup
+ var mu sync.Mutex
+ a:=&leaf.Buffer{Data:make([]int,0,12)}
+ a.Next=a
+ v:=bridge.Input(a)[1:9:10]
+ i:=pick()
+ if i<0 || i>=4{return}
+ p:=&v[1:5:6][i]
+ i=0
+ for k:=range 8 {wg.Go(func(){mu.Lock();*p+=k;mu.Unlock()})}
+ wg.Wait()
+ println(i,*p,v[4],a.Data[:6][5])
+}`, "0 28 28 28\n"},
+		{"fields", `package main
+import "sync"
+type row struct{ bins [3]int; total int }
+func main(){
+ var wg sync.WaitGroup
+ var mu sync.Mutex
+ s:=make([]row,6)
+ rows:=s[1:5]
+ for i:=range 8{
+  wg.Go(func(){
+   k:=i&3
+   p:=&rows[k]
+   x:=&p.bins[i&1]
+   k=0
+   wg.Go(func(){mu.Lock();*x+=i; p.total++;mu.Unlock()})
+  })
+ }
+ wg.Wait()
+ println(s[2].bins[1],s[2].total,s[0].total,rows[3].bins[1])
+}`, "6 2 0 10\n"},
+		{"phases", `package main
+import "sync"
+func count() int{return 3}
+func main(){
+ var wg sync.WaitGroup
+ var mu sync.Mutex
+ a:=make([]int,6)
+ n:=count()
+ if n<1||n>4{return}
+ for range 3{
+  for i:=range n {
+   p:=&a[1:5][i&3]
+   wg.Go(func(){mu.Lock();*p++;mu.Unlock()})
+   wg.Go(func(){mu.Lock();*p+=i;mu.Unlock()})
+  }
+  wg.Wait()
+ }
+ println(a[0],a[1],a[2],a[3],a[4])
+}`, "0 3 6 9 0\n"},
+		{"narrow", `package main
+import "sync"
+func main(){
+ var wg sync.WaitGroup
+ var mu sync.Mutex
+ a:=make([]int,2,260)
+ for i:=range 8{
+  k:=uint8(i&3)
+  p:=&a[255:259][k]
+  q:=p
+  k=0
+  wg.Go(func(){mu.Lock();*q+=i;mu.Unlock()})
+ }
+ wg.Wait()
+ println(a[0],a[:259][258])
+}`, "0 10\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) { checkProfiles(t, projectionProgram(t, tc.program), tc.want) })
+	}
+}
+
+func TestWindowBorrowReject(t *testing.T) {
+	const start = `package main
+import "sync"
+func pick()int{return 2}
+func main(){
+ var wg sync.WaitGroup
+ var mu sync.Mutex
+ s:=make([]int,10)
+ v:=s[2:6:7]
+ i:=pick()
+`
+	const launch = "wg.Go(func(){mu.Lock();*p++;mu.Unlock()});"
+	const borrow = "p:=&v[i&3];"
+	for _, tc := range []struct{ name, body string }{
+		{"late", "p:=&v[i];if i<0||i>=4{return};" + launch + "wg.Wait()"},
+		{"stale", "if i<0||i>=4{return};i++;p:=&v[i];" + launch + "wg.Wait()"},
+		{"negative", "i=-1;p:=&v[i];" + launch + "wg.Wait()"},
+		{"capacity", "i=4;p:=&v[i];" + launch + "wg.Wait()"},
+		{"early", borrow + launch + "println(s[4]);wg.Wait()"},
+		{"lock", borrow + launch + "var other sync.Mutex;wg.Go(func(){other.Lock();s[4]++;other.Unlock()});wg.Wait()"},
+		{"replace", borrow + launch + "p=&s[0];wg.Wait()"},
+		{"identity", borrow + launch + "wg.Wait();println(p)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) { rejectProfiles(t, projectionProgram(t, start+tc.body+"}")) })
+	}
+}
+
+// The outer branch can redirect a cyclic path to either window.
+// The worker changes its index after borrowing, before taking the lock.
+const selectedWindow = workerMain + `
+ s:=make([]int,0,12)
+ a:=&leaf.Buffer{Data:s[1:5:5]}
+ b:=&leaf.Buffer{Data:s[6:10:11]}
+ a.Next=a
+ b.Next=b
+`
+
+func TestSelectedBorrow(t *testing.T) {
+	for _, tc := range []struct{ name, cond, want string }{
+		{"redirect", "1", "0 0 4 10\n"},
+		{"retain", "0", "4 10 0 0\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			src := selectedWindow + `
+ if choose()!=0{a.Next=b}
+ for i:=range 8{
+  wg.Go(func(){
+   j:=i&3
+   addr:=&bridge.Input(a)[j]
+   p:=addr
+   j=0
+   mu.Lock()
+   *p+=i
+   mu.Unlock()
+  })
+ }
+ wg.Wait()
+ println(a.Data[0],a.Data[3],b.Data[0],b.Data[3])
+}
+func choose()int{return ` + tc.cond + "}"
+			checkProfiles(t, projectionProgram(t, src), tc.want)
+		})
+	}
+}
+
+func TestSelectedBorrowReject(t *testing.T) {
+	const start = selectedWindow + `
+ if choose()!=0{a.Next=b}
+ for i:=range 8{
+  wg.Go(func(){
+`
+	const end = `
+  })
+ }
+ wg.Wait()
+}
+func choose()int{return 0}
+`
+	const borrow = "p:=&bridge.Input(a)[i&3];"
+	const write = "mu.Lock();*p++;mu.Unlock()"
+	for _, tc := range []struct{ name, body string }{
+		{"unguarded", borrow + "mu.Lock();mu.Unlock();*p++"},
+		{"escape", borrow + "println(p);" + write},
+		{"side effect", "p:=&bridge.Input(a)[(choose()+i)&3];" + write},
+		{"shorter arm", "p:=&bridge.Input(a)[:5][i&3];" + write},
+		{"replace", borrow + "p=&b.Data[0];" + write},
+		{"alias lock", borrow + "var other sync.Mutex;other.Lock();b.Data[0]++;other.Unlock();" + write},
+	} {
+		t.Run(tc.name, func(t *testing.T) { rejectProfiles(t, projectionProgram(t, start+tc.body+end)) })
+	}
+}
+func TestLaunchInputsReject(t *testing.T) {
+	const start = `package main
+import "sync"
+func next(i int)int{return i}
+func main(){
+ var wg sync.WaitGroup
+ var mu sync.Mutex
+ s:=make([]int,4)
+ var total int
+ for i:=range 4{
+`
+	const end = `
+ wg.Go(func(){mu.Lock();*p++;total++;mu.Unlock()})
+ }
+ wg.Wait()
+ println(total)
+}`
+	for _, tc := range []struct{ name, body string }{
+		{"key", "i=0;p:=&s[i&3]"},
+		{"shared", "k:=(total+i)&3;p:=&s[k]"},
+		{"call", "k:=next(i);p:=&s[k&3]"},
+		{"outer", "total=i;p:=&s[i&3]"},
+		{"skip", "if i==1{continue};p:=&s[i&3]"},
+		{"trap", "k:=1/i;p:=&s[k&3]"},
+		{"bound", "p:=&s[:3][i&3]"},
+	} {
+		t.Run(tc.name, func(t *testing.T) { rejectProfiles(t, projectionProgram(t, start+tc.body+end)) })
+	}
+}

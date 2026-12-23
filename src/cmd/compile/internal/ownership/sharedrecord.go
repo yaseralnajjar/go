@@ -117,6 +117,13 @@ func leafSource(x *ir.Name) *ir.Name {
 	if !ok || !as.Def || as.X != x {
 		return nil
 	}
+	if addr, ok := as.Y.(*ir.AddrExpr); ok && addr.Op() == ir.OADDR {
+		outer := ir.OuterValue(addr.X)
+		if s := sharedSliceOperand(outer); s != nil {
+			return recordBase(unslice(s))
+		}
+		return cellProjection(outer)
+	}
 	return recordBase(unslice(as.Y))
 }
 
@@ -353,7 +360,9 @@ func (g *recordGraph) projectShared(fn *ir.Func, site *ir.GoDeferStmt) {
 	replaced := func(x *ir.Name) bool { return roots[x] != nil }
 	fn.Dcl = slices.DeleteFunc(fn.Dcl, replaced)
 	fn.ClosureVars = slices.DeleteFunc(fn.ClosureVars, replaced)
-	ir.EditChildrenWithHidden(fn, g.editor(fn, site))
+	view := recordProjection{roots: roots, borrows: make(map[*ir.Name]*recordBorrow)}
+	ir.EditChildrenWithHidden(fn, g.project(fn, site, view))
+	fn.Dcl = slices.DeleteFunc(fn.Dcl, func(x *ir.Name) bool { return view.borrows[x] != nil })
 }
 
 func (g *recordGraph) editor(fn *ir.Func, site *ir.GoDeferStmt) func(ir.Node) ir.Node {
@@ -417,9 +426,14 @@ func (g *recordGraph) project(fn *ir.Func, site *ir.GoDeferStmt, view recordProj
 			}
 			return captureLocal(fn, slot)
 		}
-		if x, ok := n.(*ir.Name); ok && replaced(x) {
-			reject(n, "shared record requires a direct field path")
-			return n
+		if x, ok := n.(*ir.Name); ok {
+			if b := view.borrow(x); b != nil && b.local != nil {
+				return b.local
+			}
+			if replaced(x) {
+				reject(n, "shared record requires a direct field path")
+				return n
+			}
 		}
 		ir.EditChildrenWithHidden(n, edit)
 		return n

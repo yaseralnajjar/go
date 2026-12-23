@@ -1480,6 +1480,10 @@ Every worker borrows the bindings from its captured name through each selected f
 
 Each [view](cellwindow.go) has an absolute starting position and its own length and capacity. For example, given `s := make([]int, 2, 12)`, the view `v := s[1:5:6]` exposes four elements and has capacity five. Element `v[3]` aliases `s[:5][4]`. Neither `v[4]` nor `s[4]` is valid. Every slice operation must fit the preceding view, including omitted bounds and explicit capacity limits. The checker proves each shifted subscript against the visible length before widening it to `int` and adding the offset. It uses the same [control-flow analysis](cellindex.go) as an array selection. A remaining dynamic bounds check requires a zero offset and a backing array with exactly the original length. This prevents a reslice exposing spare capacity from widening another view's check.
 
+A stable pointer can extend the path through a slice element and on through fields and array elements. In `p := &v[i]`, both the incoming bounds and the selected value belong to the declaration. A later assignment to `i` cannot redirect `p`. A later bounds check cannot prevent a panic at the declaration. The [guard audit](mutex.go) checks each saved selector and computes the region again in backing-array coordinates.
+
+A worker can also select a path through a [conditional link](sharedchoice.go). Each decision is saved before launch. The compiler follows that same decision at every use of the pointer and its copies. It checks each possible address at the declaration and requires every pointer to disappear during storage analysis. Only pure, nontrapping index computations can run on an unselected path. The actual loads and stores stay on the selected path. The guard and join proofs cover all alternatives.
+
 The compiler keeps the prefix needed by all subscripted views and folds length and capacity queries individually. A changing header, a dynamic endpoint, an escaping address or an unverified consumer prevents this replacement. Each rejected replacement must still satisfy the usual ownership checks. [Integration tests](cellwindow_test.go) exercise overlapping views, narrow indices, range bindings, stale aliases and invalid accesses across joins.
 
 ```go
@@ -2167,6 +2171,12 @@ In a [repeated group](taskcycle.go), each iteration owns a separate interval. Th
 The same guard and join proofs apply to [fresh local storage](sharedowner.go). For example, `p := new(Stats)`, `row := &p.rows[1]` and `count := &row.count` refer to one owner. A worker can increment `*count` under the guard and main can read `p.rows[1].count` after the join. Stable pointer copies keep their original paths. Every path must select the same location on every access without repeating effects or a bounds check. The compiler checks all uses before rewriting any of them. It evaluates the initializer once and retains a single capture per owner in each worker. The [tests](sharedcapture_test.go) include dependent initializers, nested arrays, overlapping workers and conflicting guards.
 
 A [runtime selection](cellindex.go) can use a different index on each axis. For example, after checking both bounds, the parent can select `slot := &p.rows[i][j]`, change `i` and `j` and launch a writer using `slot`. The [reaching-value analysis](indexflow.go) must prove the bounds at address selection. A check after that point comes too late. The compiler saves the indices once, in source order. Each worker receives the saved integers by value. Two selections that can coincide must agree on the lock protecting the selected bytes. A pointer comparison, a new assignment to the pointer or an unaccounted use invalidates the transformation. [Examples and rejection tests](cellindex_test.go) · [Branch model](sharedowner_internal_test.go)
+
+### Preparing a worker's inputs
+
+A range can start with bindings followed by a run of `WaitGroup.Go` calls. For example, an iteration can save `k := i & 3`, take `p := &counts[k]` and launch two workers with the same element. The [launch planner](waitgroup.go) counts only registrations. It preserves the order of the bindings and calls, including when the range is empty.
+
+After storage analysis, the [input check](workerrange.go) requires every surviving assignment to compute a private integer from constants, the fresh key or earlier private bindings in that iteration. It rejects writes to the key, loads from shared storage, calls, possible faults and early exits. The scheduler still reserves a distinct slot for each launch. The completion proof checks the same run of registrations on each repeated phase.
 
 ### Extending a shared path in a worker
 

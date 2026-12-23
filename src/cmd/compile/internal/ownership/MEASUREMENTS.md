@@ -83,7 +83,21 @@ Omit `--frames` for raw echo or use `--decode` for the recursive decoder. Compar
 
 Run `python3 testdata/tcpbench/measure.py --frames --queued --rebuild` with `GOROOT` pointing at this build and `STOCK` at the matching release. The [service](testdata/tcpbench/queued.go) varies the split of four workers between two launch sites over 32 rounds. It checks a mutex-protected cyclic graph after each wait and keeps 128 individual reports in a channel until the last join. The final drain independently checks the count and decoded total. The TCP client checks the echoed bytes. Keep these results separate from `--groups`, which consumes each round's counters immediately.
 
-The current workload shares a slice of counters through two aliases. One launch site reaches it through the reader's previous link and the other uses the writer directly. After the final join, rotating the reader must preserve access to the original counters through the new link. With `--frames` each worker copies between the borrowed and owned fields of a generic batch through imported accessors. The decoder stores one result through a pointer and returns another pair through a tuple assignment.
+The current workload shares a shifted slice of counters through two aliases. The first range takes an element address through the reader's previous link before launch. The second takes an address through the writer inside the worker. After the final join, rotating the reader must preserve access to the original counters through the new link. With `--frames` each worker copies between the borrowed and owned fields of a generic batch through imported accessors. The decoder stores one result through a pointer and returns another pair through a tuple assignment.
+
+For the shifted window, `--frames --queued --rebuild --rounds 21` on Linux AMD64 with `GOMAXPROCS=2` produced the following medians. Each trial served 1,024 connections, echoed 12,092,160 bytes and reported 30,188,160 decoded units. Ordinary and stock executables were identical. The last column gives the median paired change from stock to optimized ownership, with a central 95% interval from 4,000 resamples of the 21 pairs. Regression tests shared the host. The memory row uses the largest of seven RSS samples per trial and can miss brief peaks.
+
+| Metric | Stock | Ordinary | Ownership | Debug ownership | Paired change (interval) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Server CPU (ms) | 590.60 | 589.30 | 140.01 | 240.42 | −75.9% (−78.0 to −74.5%) |
+| Sampled RSS (KiB) | 10,268 | 10,112 | 272 | 288 | −97.4% (−97.4 to −97.3%) |
+| Connections/s | 2,243 | 2,385 | 3,281 | 3,171 | +48.7% (+35.6 to +58.3%) |
+| p50 (ms) | 2.464 | 2.349 | 1.751 | 1.846 | −26.2% (−33.9 to −22.8%) |
+| p95 (ms) | 7.352 | 7.325 | 4.874 | 5.276 | −37.0% (−41.9 to −25.9%) |
+| p99 (ms) | 11.716 | 10.643 | 7.255 | 7.563 | −36.5% (−49.2 to −29.3%) |
+| Warm build (ms) | 166.17 | 170.42 | 115.31 | 117.90 | −25.2% (−30.9 to −21.6%) |
+
+This measures the entire restricted service, including differences in runtime and dependency selection. It cannot isolate the cost of element borrowing or predict results for a server built with `net/http`.
 
 At `3bb2d30c`, 21 randomized blocks used eight loopback clients and `GOMAXPROCS=4` on Linux AMD64. Each trial echoed 12,092,160 bytes over 1,024 connections and reported 30,188,160 decoded units. Stock and ordinary builds produced identical executables. Each row gives profile medians and the median of the paired changes relative to stock. The interval is the central 95% of 4,000 bootstrap samples of the paired median.
 

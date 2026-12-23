@@ -118,7 +118,7 @@ func (tasks *taskChecks) channelJoins(main *ir.Func) channelJoins {
 			for _, proof := range proofs {
 				cycle := proof.taskCycle
 				if len(cycle.launches) == 1 {
-					if _, roots := workerLaunch(cycle.launches[0]); tasks.batches[roots] != nil {
+					if _, roots := tasks.workerLaunch(cycle.launches[0]); tasks.batches[roots] != nil {
 						continue
 					}
 				}

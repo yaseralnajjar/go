@@ -415,9 +415,10 @@ func projectedRange(n ir.Node, local *ir.Name, step *arrayStep) loan {
 // A pointer base must be a name. Only the field-result analysis can
 // substitute a direct call, after checking its source independently.
 type projectionPath struct {
-	local    *ir.Name
-	step     *arrayStep
-	fromCall func(*ir.CallExpr) loan
+	local     *ir.Name
+	step      *arrayStep
+	fromCall  func(*ir.CallExpr) loan
+	fromSlice func(*ir.IndexExpr) loan
 	// The caller proves both effects and bounds for a dynamic
 	// selector. Only then use its interval to project the access.
 	checkIndex func(*ir.IndexExpr) (indexInterval, bool)
@@ -465,6 +466,9 @@ func (path projectionPath) resolve(n ir.Node) loan {
 	case *ir.IndexExpr:
 		if x.Op() != ir.OINDEX || x.RType != nil || len(x.Index.Init()) != 0 {
 			break
+		}
+		if x.X.Type().IsSlice() && path.fromSlice != nil {
+			return path.fromSlice(x)
 		}
 		if step := path.step; step != nil && x.Index.Op() != ir.OLITERAL && x.X.Type().IsArray() {
 			array := projectionRange(x.X, path.local)

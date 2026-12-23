@@ -15,16 +15,75 @@ import (
 
 // The first launch can use the range key even if later statements
 // change it. A following receive is not a join.
-func workerLaunch(n ir.Node) (*ir.GoDeferStmt, *ir.RangeStmt) {
+func (c *taskChecks) workerLaunch(n ir.Node) (*ir.GoDeferStmt, *ir.RangeStmt) {
 	loop, _ := n.(*ir.RangeStmt)
-	if loop != nil && len(loop.Body) != 0 {
-		n = loop.Body[0]
+	if loop != nil {
+		start := c.inputs[loop]
+		if start >= len(loop.Body) {
+			return nil, nil
+		}
+		n = loop.Body[start]
 	}
 	launch, ok := n.(*ir.GoDeferStmt)
 	if !ok || launch.Op() != ir.OGO {
 		return nil, nil
 	}
 	return launch, loop
+}
+
+// checkLaunchInputs replays the prefix after promotion. Every input must
+// be private to this iteration. No operation may change the range key,
+// observe shared storage, fault or alter the number of registrations.
+func (c *taskChecks) checkLaunchInputs() {
+	for loop, start := range c.inputs {
+		var locals ir.NameSet
+		if key, ok := loop.Key.(*ir.Name); ok && loop.Def && key.Defn == loop {
+			locals.Add(key)
+		}
+		var check func(ir.Node) bool
+		check = func(n ir.Node) bool {
+			if block, ok := n.(*ir.BlockStmt); ok {
+				if len(block.Init()) != 0 {
+					return false
+				}
+				for _, stmt := range block.List {
+					if !check(stmt) {
+						return false
+					}
+				}
+				return true
+			}
+			as, ok := n.(*ir.AssignStmt)
+			if !ok || as.Op() != ir.OAS || !stableOffset(as.Y) {
+				return false
+			}
+			x, ok := as.X.(*ir.Name)
+			if !ok || x.Class != ir.PAUTO || x.Addrtaken() || x.IsClosureVar() || x == loop.Key || !x.Type().IsInteger() {
+				return false
+			}
+			if ir.Any(as.Y, func(v ir.Node) bool {
+				y, ok := v.(*ir.Name)
+				return ok && (!locals.Has(y) || y.Addrtaken() || !y.Type().IsInteger())
+			}) {
+				return false
+			}
+			if as.Def && x.Defn == as && recordDecl(as, x) {
+				locals.Add(x)
+				return true
+			}
+			return !as.Def && len(as.Init()) == 0 && locals.Has(x)
+		}
+		if start >= len(loop.Body) {
+			reject(loop, "missing worker launch")
+			continue
+		}
+		for _, n := range loop.Body[:start] {
+			if !check(n) {
+				reject(n, "WaitGroup launch inputs require private integer expressions or proven local borrows")
+				break
+			}
+		}
+	}
 }
 
 // launchesIn enumerates the sites that can use one range key. Only
@@ -34,21 +93,22 @@ func workerLaunch(n ir.Node) (*ir.GoDeferStmt, *ir.RangeStmt) {
 // loop. Preserve the original loop and reserve distinct slots per site.
 func (c *taskChecks) launchesIn(stmt ir.Node) iter.Seq2[*ir.GoDeferStmt, *ir.RangeStmt] {
 	return func(yield func(*ir.GoDeferStmt, *ir.RangeStmt) bool) {
-		first, loop := workerLaunch(stmt)
+		first, loop := c.workerLaunch(stmt)
+		start := c.inputs[loop]
 		if first == nil {
 			return
 		}
-		if loop == nil || len(loop.Body) == 1 || c.launches[first] == nil {
+		if loop == nil || start == 0 && (len(loop.Body) == 1 || c.launches[first] == nil) {
 			yield(first, loop)
 			return
 		}
-		for _, n := range loop.Body {
+		for _, n := range loop.Body[start:] {
 			g, ok := n.(*ir.GoDeferStmt)
 			if !ok || g.Op() != ir.OGO || len(g.Init()) != 0 || c.launches[g] == nil {
 				return
 			}
 		}
-		for _, n := range loop.Body {
+		for _, n := range loop.Body[start:] {
 			if !yield(n.(*ir.GoDeferStmt), loop) {
 				return
 			}

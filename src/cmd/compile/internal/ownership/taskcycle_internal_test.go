@@ -167,7 +167,7 @@ func FuzzTreeCycleAccounting(f *testing.F) {
 			return // Flat launches are covered by FuzzCycleAccounting.
 		}
 		c, outer, checks := testCycle(sym, typ, plan, roots, capacity, drain)
-		site, _ := workerLaunch(c.launches[0])
+		site, _ := checks.workerLaunch(c.launches[0])
 		checks.trees = map[*ir.GoDeferStmt]int64{site: size}
 		want := plan > 0 && plan <= maxTasks && roots > 0 && size > 1 &&
 			plan%roots == 0 && plan/roots == size && capacity == plan && drain == plan

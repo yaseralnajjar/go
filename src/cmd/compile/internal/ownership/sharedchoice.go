@@ -34,6 +34,7 @@ type recordProjection struct {
 	inline  map[recordPlace]*localRecord // private inline paths shared by all arms
 	writes  map[recordPlace]*localRecord
 	choices map[*recordTest]bool
+	borrows map[*ir.Name]*recordBorrow
 }
 
 func branchProjection(roots localRecords) recordProjection {
@@ -317,6 +318,20 @@ func (g *recordGraph) declaration(fn *ir.Func, site *ir.GoDeferStmt, view record
 		if !as.Def || x == nil || x.Defn != as || !recordDecl(as, x) {
 			return nil
 		}
+		if site != nil && pointer(x.Type()) && as.Y != nil && as.Y.Type() == x.Type() {
+			switch rhs := as.Y.(type) {
+			case *ir.AddrExpr:
+				if test := view.choiceOperand(rhs); rhs.Op() == ir.OADDR && test != nil && !ir.Reassigned(x) {
+					return g.borrowChoice(fn, site, view, as, test)
+				}
+			case *ir.Name:
+				if b := view.borrows[rhs]; b != nil && !ir.Reassigned(x) {
+					view.borrows[x] = b
+					g.tasks.virtual.Add(x)
+					return typecheck.Stmt(ir.NewBlockStmt(as.Pos(), nil))
+				}
+			}
+		}
 	case *ir.AssignListStmt:
 		if !as.Def {
 			return nil
@@ -391,6 +406,11 @@ func (v recordProjection) choiceOperand(n ir.Node) *recordTest {
 		if len(x.Init()) != 0 || x.Op() == ir.OCLOSURE || x.Op() == ir.ODCL {
 			return true
 		}
+		if name, ok := x.(*ir.Name); ok && test == nil {
+			if b := v.borrow(name); b != nil {
+				test = b.test
+			}
+		}
 		switch x.Op() {
 		case ir.ONAME, ir.ODOT, ir.ODOTPTR, ir.OINDEX:
 			if test == nil && x.Type() != nil && x.Type().IsPtr() && recordOperand(x.Type()) {
@@ -445,39 +465,100 @@ func (g *recordGraph) branchStore(fn *ir.Func, site *ir.GoDeferStmt, view record
 	})
 }
 
+func (g *recordGraph) splitChoices(fn *ir.Func, site *ir.GoDeferStmt, view recordProjection, n ir.Node, test *recordTest, join func(*ir.Name, ir.Node, ir.Node) ir.Node) ir.Node {
+	result, ok := projectChoices(g, fn, site, view, n, test,
+		func(n ir.Node) ir.Node { return n },
+		func(t *recordTest, yes, no ir.Node) ir.Node { return join(t.slot, yes, no) })
+	if !ok {
+		return n
+	}
+	return result
+}
+
 // Walk the reachable alternatives depth first. A split adds one copy
 // of the original expression or statement. Charge it before descending,
 // so independent decisions cannot expand the program exponentially.
 // The ordinary guard checks see every leaf and borrow records the union
 // of the paths.
-func (g *recordGraph) splitChoices(fn *ir.Func, site *ir.GoDeferStmt, view recordProjection, n ir.Node, test *recordTest, join func(*ir.Name, ir.Node, ir.Node) ir.Node) ir.Node {
+func projectChoices[T any](g *recordGraph, fn *ir.Func, site *ir.GoDeferStmt, view recordProjection, n ir.Node, test *recordTest, leaf func(ir.Node) T, join func(*recordTest, T, T) T) (T, bool) {
 	cost := recordCost(n)
 	view.choices = make(map[*recordTest]bool)
 	edit := g.project(fn, site, view)
-	var split func(*recordTest) ir.Node
-	split = func(test *recordTest) ir.Node {
+	var split func(*recordTest) (T, bool)
+	split = func(test *recordTest) (T, bool) {
 		if test == nil {
-			return edit(ir.DeepCopy(src.NoXPos, n))
+			return leaf(edit(ir.DeepCopy(src.NoXPos, n))), true
 		}
+		var zero T
 		if g.budget < cost {
-			return nil
+			reject(n, "shared record choices exceed the checked expansion budget")
+			return zero, false
 		}
 		g.budget -= cost
-		var arms [2]ir.Node
+		var arms [2]T
 		for i := range arms {
 			view.choices[test] = i == 0
-			arm := split(view.choiceOperand(n))
-			if arm == nil {
-				return nil
+			arm, ok := split(view.choiceOperand(n))
+			if !ok {
+				return zero, false
 			}
 			arms[i] = arm
 		}
 		delete(view.choices, test)
-		return join(test.slot, arms[0], arms[1])
+		return join(test, arms[0], arms[1]), true
 	}
-	if result := split(test); result != nil {
-		return result
+	return split(test)
+}
+
+// A worker can borrow an element reached through a saved decision.
+// Preserve the decision tree until each use, so a store follows the
+// selected link and correlated operands always select the same arm.
+type recordBorrow struct {
+	test    *recordTest
+	yes, no *recordBorrow
+	local   *ir.Name
+}
+
+func (v recordProjection) borrow(x *ir.Name) *recordBorrow {
+	b := v.borrows[x]
+	for b != nil && b.test != nil {
+		yes, ok := v.choices[b.test]
+		if !ok {
+			break
+		}
+		if yes {
+			b = b.yes
+		} else {
+			b = b.no
+		}
 	}
-	reject(n, "shared record choices exceed the checked expansion budget")
-	return n
+	return b
+}
+
+// Every alternative has to disappear under cell normalization. That
+// proof checks each subscript at the declaration, permits only pure
+// nontrapping snapshots and forbids observing an address. No speculative
+// read, pointer or bounds check may reach executable code.
+func (g *recordGraph) borrowChoice(fn *ir.Func, site *ir.GoDeferStmt, view recordProjection, as *ir.AssignStmt, test *recordTest) ir.Node {
+	pos := as.Pos()
+	var body ir.Nodes
+	leaf := func(rhs ir.Node) *recordBorrow {
+		local := fn.NewLocal(pos, typecheck.LookupNum(".ownershipBorrow", len(fn.Dcl)), rhs.Type())
+		def := ir.NewAssignStmt(pos, local, rhs)
+		local.Defn, def.Def = def, true
+		def.PtrInit().Append(ir.NewDecl(pos, ir.ODCL, local))
+		body.Append(typecheck.Stmt(def))
+		g.tasks.virtual.Add(local)
+		return &recordBorrow{local: local}
+	}
+	choice, ok := projectChoices(g, fn, site, view, as.Y, test, leaf, func(t *recordTest, yes, no *recordBorrow) *recordBorrow {
+		return &recordBorrow{test: t, yes: yes, no: no}
+	})
+	if !ok {
+		return as
+	}
+	x := as.X.(*ir.Name)
+	view.borrows[x] = choice
+	g.tasks.virtual.Add(x)
+	return typecheck.Stmt(ir.NewBlockStmt(pos, body))
 }

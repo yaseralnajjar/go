@@ -137,6 +137,9 @@ func cycleRegistration(n ir.Node, group *ir.Name) bool {
 			return false
 		}
 		n = r.Body[0]
+		if n.Op() == ir.OAS {
+			n = r.Body[len(r.Body)-1]
+		}
 	}
 	if n.Op() == ir.OGO {
 		return true
@@ -285,7 +288,10 @@ func (p taskCycle) valid(checks *taskChecks, bounds *checker) bool {
 					return false
 				}
 			}
-			sites = loop.Body
+			if checks.inputs[loop] >= len(loop.Body) {
+				return false
+			}
+			sites = loop.Body[checks.inputs[loop]:]
 		}
 		// A fixed tree contributes one signal per invocation. A
 		// runtime-joined tree contributes just its root's signal.

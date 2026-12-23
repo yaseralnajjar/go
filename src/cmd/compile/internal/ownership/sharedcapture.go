@@ -144,6 +144,17 @@ func (tasks *taskChecks) shareWorkers(pkg *ir.Package, main *ir.Func) []*sharedC
 	if inputs || len(indirect) != 0 {
 		normalizeSharedOwners(pkg, main, workers, order, indirect, written)
 	}
+	if len(tasks.virtual) != 0 {
+		for _, fn := range pkg.Funcs {
+			if ir.Any(fn, func(n ir.Node) bool {
+				x, ok := n.(*ir.Name)
+				return ok && tasks.virtual.Has(x.Canonical())
+			}) {
+				reject(fn, "conditional shared borrow requires a proven, unobservable address on every path")
+				return nil
+			}
+		}
+	}
 	// All captures of one storage location must participate. A
 	// retained closure outside the registered tree invalidates it.
 	sites := make(map[*ir.Name][]*ir.GoDeferStmt)
