@@ -55,16 +55,25 @@ const (
 	ownershipPollBytes       = unsafe.Sizeof(ownershipPollFD{})
 	ownershipLinkBytes       = unsafe.Sizeof(ownershipPollLinks{})
 	ownershipPollSlotBytes   = ownershipPollBytes + ownershipLinkBytes
-	_                        = uint64(1<<48 - ownershipabi.MaxWorkerID*(ownershipWorkerSlotBytes+3*ownershipPollSlotBytes))
+	_                        = uint64(1<<48 - ownershipabi.MaxWorkerID*(ownershipWorkerSlotBytes+4*ownershipPollSlotBytes))
 )
 
-// When the block starting at width is the last one, at most 2*width
-// workers and main can be waiting. Reserve room for one pollfd and one tree node per G.
-// The scheduler borrows the tail of just one block during a syscall.
+// At most 2*width workers and main can wait using this block. Each
+// epoll waiter contributes one descriptor. All select waiters together
+// can add at most FD_SETSIZE distinct descriptors. For smaller groups
+// all scratch fits inline, so their worker blocks need no poll storage.
 //
 //go:nosplit
+func ownershipPollCapacity(width uintptr) uintptr {
+	if width < ownershipFDSetSize {
+		return 0
+	}
+	return 2*width + 1 + ownershipFDSetSize
+}
+
+//go:nosplit
 func ownershipBlockBytes(width uintptr) uintptr {
-	return width*ownershipWorkerSlotBytes + (2*width+1)*ownershipPollSlotBytes
+	return width*ownershipWorkerSlotBytes + ownershipPollCapacity(width)*ownershipPollSlotBytes
 }
 
 // The first group is static. A subsequent block starting at slot 2^k

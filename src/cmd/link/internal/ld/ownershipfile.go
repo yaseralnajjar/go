@@ -125,15 +125,22 @@ func (ctxt *Link) ownershipFilePaths() ownershipPaths {
 		if op == "Open" {
 			p.share(wrapper, "runtime.ownershipAlloc", "runtime.memmove")
 		}
-		if op == "EpollWait" {
+		if op == "EpollWait" || op == "Select" {
 			p.add(wrapper, "runtime.ownershipPollSlot")
+		}
+		if op == "Select" {
+			p.add(wrapper, "runtime.ownershipPollMasks", "runtime.ownershipCopySets")
 		}
 		p.add(wrapper, ownershipFileStart(op))
 		switch op {
 		case "Write", "Sendfile", "Splice", "Tee":
 			p.add(wrapper, "runtime.ownershipIgnorePipe")
 		}
-		p.add(wrapper, "runtime.ownershipSys"+op, "runtime.ownershipEndFile")
+		p.add(wrapper, "runtime.ownershipSys"+op)
+		if op == "Select" {
+			p.add(wrapper, "runtime.ownershipCopySets")
+		}
+		p.add(wrapper, "runtime.ownershipEndFile")
 		if op == "Open" {
 			p.share(wrapper, "runtime.ownershipFree")
 		}
@@ -143,7 +150,11 @@ func (ctxt *Link) ownershipFilePaths() ownershipPaths {
 		}
 	}
 	p.add("runtime.ownershipSchedule", "runtime.ownershipPollFiles", "runtime.ownershipPollSlot")
-	p.add("runtime.ownershipPollFiles", "runtime.ownershipPollSlot", "runtime.ownershipPollIndex", "runtime.ownershipSysPpoll", "runtime.ownershipPollSlot")
+	p.add("runtime.ownershipPollFiles",
+		"runtime.ownershipPollSlot", "runtime.ownershipPollMasks", "runtime.ownershipPollGroup", "runtime.ownershipPollIndex",
+		"runtime.ownershipSysPpoll",
+		"runtime.ownershipPollSlot", "runtime.ownershipPollMasks", "runtime.ownershipPollGroup")
+	p.add("runtime.ownershipPollGroup", "runtime.ownershipPollIndex")
 	p.add("runtime.ownershipIgnorePipe", "runtime.rt_sigaction")
 	p.add("syscall.errnoText", "runtime.ownershipErrnoText")
 	p.add("runtime.ownershipErrnoText", "runtime.ownershipFileResult")
@@ -167,6 +178,7 @@ func (ctxt *Link) ownershipTimerPaths() ownershipPaths {
 	p.add("runtime.ownershipDelay", "runtime.ownershipNow", "runtime.ownershipWaitUntil")
 	p.add("runtime.ownershipNow", "runtime.ownershipClock")
 	p.add("runtime.ownershipPollFiles", "runtime.ownershipNow", "runtime.ownershipNow", "runtime.ownershipNow")
+	p.add("runtime.ownershipSelectFD", "runtime.ownershipNow", "runtime.ownershipNow", "runtime.ownershipNow")
 	p.add("runtime.ownershipEpollWaitFD", "runtime.ownershipNow", "runtime.ownershipNow")
 	p.add("runtime.ownershipFileReady", "runtime.ownershipNow")
 	p.add("runtime.ownershipWaitUntil", "runtime.ownershipClockSleep")

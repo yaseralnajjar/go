@@ -79,3 +79,67 @@ func TestOwnershipPollRetry(t *testing.T) {
 		}
 	}
 }
+
+// Compare the sparse walk and shared vector with a dense, per-descriptor
+// model. Widths can cut through the middle of a nonzero mask word.
+func FuzzOwnershipPollMasks(f *testing.F) {
+	f.Add(uint16(1024), uint16(65), []byte{255, 255, 255, 255, 255, 255, 255, 255, 2})
+	f.Add(uint16(0), uint16(1023), []byte{1, 2, 0, 1, 4, 8, 0, 0, 4, 32, 128})
+	f.Add(uint16(1), uint16(64), []byte{1})
+	f.Fuzz(func(t *testing.T, a, b uint16, data []byte) {
+		if len(data) == 0 {
+			return
+		}
+		var p runtime.OwnershipTestPoll
+		var masks [2][48]uint64
+		widths := [2]int{int(a) % 1025, int(b) % 1025}
+		var want [2][1024]int16
+		var index [1024]int
+		var order []int
+		at := 0
+		next := func() byte { x := data[at%len(data)]; at++; return x }
+		for i := range masks {
+			for k := range masks[i] {
+				for shift := range 8 {
+					masks[i][k] |= uint64(next()) << (8 * shift)
+				}
+			}
+			for fd := range widths[i] {
+				for set, events := range [...]int16{0xc1, 0x304, 2} {
+					if masks[i][set*16+fd/64]&(1<<(fd%64)) != 0 {
+						want[i][fd] |= events
+					}
+				}
+				if want[i][fd] != 0 && index[fd] == 0 {
+					order = append(order, fd)
+					index[fd] = len(order)
+				}
+			}
+			if n := p.Pack(&masks[i], widths[i]); n != len(order) {
+				t.Fatalf("packed %d entries, want %d", n, len(order))
+			}
+		}
+		var result [1024]int16
+		for k, fd := range order {
+			got, events := p.Entry(k)
+			if int(got) != fd || events != want[0][fd]|want[1][fd] {
+				t.Fatalf("entry %d: fd %d, events %#x", k, got, events)
+			}
+			result[fd] = (int16(next()) | int16(next())<<8) & (events | 0x38)
+			p.Notify(k, result[fd])
+		}
+		for i := range masks {
+			var ready, direct bool
+			for fd, events := range want[i] {
+				if events == 0 || result[fd]&(events|0x38) == 0 {
+					continue
+				}
+				ready, direct = true, result[fd]&0x38 != 0
+				break
+			}
+			if r, d := p.Wake(&masks[i], widths[i]); r != ready || d != direct {
+				t.Fatalf("set %d: wake %t, direct %t, want %t, %t", i, r, d, ready, direct)
+			}
+		}
+	})
+}

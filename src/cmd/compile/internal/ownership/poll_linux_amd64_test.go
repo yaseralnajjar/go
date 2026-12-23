@@ -154,6 +154,113 @@ func main(){
 	})
 }
 
+// Share an epoll descriptor between select and epoll_wait. A second
+// descriptor has only exception and read interests. Readiness on one
+// must not be delivered to the other or overwrite an ignored word.
+func TestReadinessMasks(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import ("syscall";"time")
+func wait(ep,fd int,c chan int){
+ for {
+  var r,x syscall.FdSet
+  r.Bits[0]=1<<uint(ep)|1<<uint(fd)
+  x.Bits[0]=1<<uint(fd)
+  r.Bits[1]=73
+  var tv syscall.Timeval
+  tv.Sec=5
+  n,e:=syscall.Select(64,&r,nil,&x,&tv)
+  if e==syscall.EINTR{continue}
+  if e!=nil||n!=1||tv.Sec<0||tv.Sec>5||tv.Usec<0||tv.Usec>=1000000||r.Bits[0]!=1<<uint(ep)||x.Bits[0]!=0||r.Bits[1]!=73 {c<-0;return}
+  c<-1
+  return
+ }
+}
+func arm(ep,fd int,c chan int){
+ time.Sleep(20*time.Millisecond)
+ var event syscall.EpollEvent
+ event.Events=syscall.EPOLLOUT
+ event.Fd=23
+ if err:=syscall.EpollCtl(ep,syscall.EPOLL_CTL_ADD,fd,&event);err!=nil{c<-0;return}
+ c<-1
+}
+func main(){
+ pair,e:=syscall.Socketpair(syscall.AF_UNIX,syscall.SOCK_STREAM,0)
+ if e!=nil{return}
+ ep,x:=syscall.EpollCreate(1)
+ if x!=nil||ep>=64||pair[0]>=64{return}
+ c:=make(chan int,9)
+ for range 8{go wait(ep,pair[0],c)}
+ go arm(ep,pair[0],c)
+ events:=make([]syscall.EpollEvent,1)
+ for {
+  n,err:=syscall.EpollWait(ep,events,5000)
+  if err==syscall.EINTR{continue}
+  if n!=1||err!=nil||events[0].Fd!=23{return}
+  break
+ }
+ total:=0
+ for range 9{total+=<-c}
+ syscall.Close(ep)
+ syscall.Close(pair[0])
+ syscall.Close(pair[1])
+ println(total)
+}`)
+	t.Setenv("GOMAXPROCS", "1")
+	checkProfiles(t, dir, "9\n")
+	t.Run("trace", func(t *testing.T) {
+		requireWorkerTrace(t)
+		path := filepath.Join(t.TempDir(), "trace")
+		ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+		defer cancel()
+		out, err := testenv.CommandContext(t, ctx, "strace", "-f", "-qq", "-e", "trace=clone,select,epoll_wait,ppoll", "-o", path, filepath.Join(dir, "app")).CombinedOutput()
+		if err != nil || string(out) != "9\n" {
+			t.Fatalf("run: %v %q", err, out)
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bytes.Contains(data, []byte("clone(")) || !bytes.Contains(data, []byte("POLLPRI")) || !bytes.Contains(data, []byte("], 2, ")) || bytes.Contains(data, []byte("], 3, ")) {
+			t.Fatalf("expected two distinct descriptors without helpers:\n%s", data)
+		}
+	})
+}
+
+// Empty sets still have deadlines. After expiration, an invalid descriptor
+// must report the kernel error without destroying the input mask.
+func TestReadinessSetTimeout(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "syscall"
+func wait(c chan int){
+ var tv syscall.Timeval
+ tv.Usec=5000
+ var r syscall.FdSet
+ r.Bits[2]=7
+ for {
+  n,e:=syscall.Select(127,&r,nil,nil,&tv)
+  if e==syscall.EINTR {continue}
+  if n!=0||e!=nil||tv.Sec!=0||tv.Usec!=0||r.Bits[2]!=7 {c<-0;return}
+  break
+ }
+ tv.Sec=1
+ tv.Usec=0
+ r.Bits[0]=1<<62
+ n,e:=syscall.Select(63,&r,nil,nil,&tv)
+ if n!= -1||e!=syscall.EBADF||r.Bits[0]!=1<<62{c<-0;return}
+ c<-1
+}
+func main(){
+ c:=make(chan int,8)
+ for range 8 {go wait(c)}
+ total:=0
+ for range 8 {total+=<-c}
+ println(total)
+}`)
+	checkProfiles(t, dir, "8\n")
+}
+
 // Main and a worker wait on different interest lists. Only one is
 // ready on each wake. A second timer must still run while main waits.
 func TestReadinessDeadlines(t *testing.T) {
@@ -471,7 +578,7 @@ func TestReadinessVector(t *testing.T) {
 	})
 }
 
-// Grow across the inline and block boundaries, remove every other
+// Cross the 1025-waiter inline boundary, remove every other
 // registration, then grow again. Reusing an entry from the old queue
 // can wake the wrong set or leave a ready waiter asleep.
 func TestReadinessRegroup(t *testing.T) {
@@ -515,20 +622,20 @@ func main(){
  defer syscall.Close(a)
  defer syscall.Close(b)
  defer syscall.Close(c)
- started:=make(chan int,160)
- done:=make(chan int,160)
- for i:=range 160{go wait(i,a,b,started,done)}
- for range 160{<-started}
+ started:=make(chan int,1100)
+ done:=make(chan int,1100)
+ for i:=range 1100{go wait(i,a,b,started,done)}
+ for range 1100{<-started}
  time.Sleep(5*time.Millisecond)
  if !signal(a,pair[0],11){return}
- for range 80{if <-done!=11{return}}
- for range 80{go wait(0,c,c,started,done)}
- for range 80{<-started}
+ for range 550{if <-done!=11{return}}
+ for range 550{go wait(0,c,c,started,done)}
+ for range 550{<-started}
  time.Sleep(5*time.Millisecond)
  if !signal(c,pair[0],33){return}
- for range 80{if <-done!=33{return}}
+ for range 550{if <-done!=33{return}}
  if !signal(b,pair[1],22){return}
- for range 80{if <-done!=22{return}}
+ for range 550{if <-done!=22{return}}
  println("ok")
 }`)
 	t.Setenv("GOMAXPROCS", "1")

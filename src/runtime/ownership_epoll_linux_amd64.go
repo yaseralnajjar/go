@@ -39,11 +39,15 @@ func ownershipEpollCtlFD(epfd, op, fd int, event *linux.EpollEvent, table string
 	return text, tag
 }
 
+// Encoded epoll descriptors occupy [1, 1<<31]. A larger value
+// records the width of a private select mask, including width zero.
+const ownershipSelectBase = ownershipMaxFD + 2
+
 // Keep the descriptor in the same stable record as its G. No event
 // buffer or pointer into a suspended frame enters the poll set.
 type ownershipInterest struct {
 	deadline uint64 // absolute monotonic time, zero for an indefinite wait
-	fd       uint32 // one plus the descriptor while queued
+	fd       uint32 // encoded descriptor or mask width while queued
 	entry    int32  // shared poll vector position, -1 after expiration
 }
 

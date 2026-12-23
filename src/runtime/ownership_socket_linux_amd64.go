@@ -132,9 +132,56 @@ func ownershipSysSelect(nfd int, r, w, e, timeout unsafe.Pointer) int
 //go:noescape
 func ownershipSysSetsockoptTimeval(fd, level, opt int, tv unsafe.Pointer) int
 
+// Linux select consumes its inputs, including a whole final word even
+// if nfd ends in the middle of it. Keep a private copy across probes.
+// A G cannot simultaneously park in a channel select and a file wait.
+// Reuse the scalar case words, never the offers or their ownership bits.
+const ownershipSetWords = ownershipFDSetSize / 64
+
+type ownershipMasks [3 * ownershipSetWords]uint64
+
+var ownershipMainMasks ownershipMasks
+
+//go:nosplit
+//go:noinline
+func ownershipPollMasks(gp *g) *ownershipMasks {
+	if gp == &ownershipMainG {
+		return &ownershipMainMasks
+	}
+	s := ownershipSelectionAt(gp.goid - 1)
+	if s.queued || s.send|s.recv|s.offered|s.messages != 0 {
+		ownershipFatal()
+	}
+	return (*ownershipMasks)(s.values[:])
+}
+
+// Copy only the words Linux may touch. Preserve unused high bits for
+// direct retries and leave ignored words in the caller's sets alone.
+//
+//go:nosplit
+//go:noinline
+func ownershipCopySets(m *ownershipMasks, nfd int, r, w, e unsafe.Pointer, save bool) {
+	for i, p := range [3]unsafe.Pointer{r, w, e} {
+		for j := 0; j < (nfd+63)/64; j++ {
+			k := j & (ownershipSetWords - 1)
+			index := i*ownershipSetWords + k
+			set := (*[ownershipSetWords]uint64)(p)
+			if save {
+				var word uint64
+				if set != nil {
+					word = set[k]
+				}
+				m[index] = word
+			} else if set != nil {
+				set[k] = m[index]
+			}
+		}
+	}
+}
+
 // The caller exclusively lends the sets and timeout through the wait.
-// Linux rounds nfd up to a whole word. Each mask holds 16 words and
-// each descriptor can contribute once per supplied mask to the result.
+// Only select may write the result. ppoll supplies a wakeup hint, which
+// another reader can consume before this G runs again.
 //
 //go:nosplit
 func ownershipSelectFD(nfd int, r, w, e, timeout unsafe.Pointer, table string) (int, string, string) {
@@ -142,10 +189,62 @@ func ownershipSelectFD(nfd int, r, w, e, timeout unsafe.Pointer, table string) (
 		ownershipFatal()
 	}
 	tv := (*timeval)(timeout)
-	ownershipWaitPoll(tv != nil && tv.tv_sec == 0 && tv.tv_usec == 0)
-	n := ownershipSysSelect(nfd, r, w, e, timeout)
-	ownershipEndFile()
-	return ownershipFileResult(n, 3*nfd, table)
+	immediate := tv != nil && tv.tv_sec == 0 && tv.tv_usec == 0
+	var slot *ownershipInterest
+	var masks *ownershipMasks
+	var deadline uint64
+	// Leave invalid, unnormalized and unrepresentable timeouts to Linux.
+	const maxSeconds = (1<<63 - 1) / 1_000_000_000
+	valid := tv == nil || uint64(tv.tv_sec) < maxSeconds && uint64(tv.tv_usec) < 1e6
+	if !ownershipSerial && !immediate && valid {
+		slot = ownershipPollSlot(getg())
+		masks = ownershipPollMasks(getg())
+		ownershipCopySets(masks, nfd, r, w, e, true)
+		if tv != nil {
+			deadline = ownershipNow() + uint64(tv.tv_sec)*1e9 + uint64(tv.tv_usec)*1e3
+		}
+	}
+	for {
+		ownershipWaitPoll(immediate || slot != nil)
+		var zero timeval
+		arg := timeout
+		if slot != nil {
+			arg = unsafe.Pointer(&zero)
+		}
+		if slot == nil && deadline != 0 {
+			now := ownershipNow()
+			us := uint64(0)
+			if now < deadline {
+				us = (deadline - now + 999) / 1000
+			}
+			tv.tv_sec, tv.tv_usec = int64(us/1e6), int64(us%1e6)
+		}
+		n := ownershipSysSelect(nfd, r, w, e, arg)
+		if slot != nil {
+			if n == 0 {
+				ownershipCopySets(masks, nfd, r, w, e, false)
+				*slot = ownershipInterest{fd: ownershipSelectBase + uint32(nfd), deadline: deadline}
+			} else if tv != nil {
+				now := ownershipNow()
+				us := uint64(0)
+				if now < deadline {
+					us = (deadline - now) / 1000
+				}
+				tv.tv_sec, tv.tv_usec = int64(us/1e6), int64(us%1e6)
+			}
+		}
+		ownershipEndFile()
+		if slot == nil || n != 0 {
+			return ownershipFileResult(n, 3*nfd, table)
+		}
+		if slot.entry < 0 || slot.fd != 0 {
+			// Final zero probe at expiration, or a direct kernel wait with
+			// the unspent timeout when the scheduler hands back this call.
+			immediate = slot.entry < 0
+			*slot = ownershipInterest{}
+			slot = nil
+		}
+	}
 }
 
 // Only the two Linux socket timeout options take the checked timeval

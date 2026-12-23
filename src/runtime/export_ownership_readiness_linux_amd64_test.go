@@ -9,8 +9,8 @@ package runtime
 // OwnershipTestPoll holds the same parallel arrays as the worker
 // scratch space, isolated from the live scheduler.
 type OwnershipTestPoll struct {
-	entries [512]ownershipPollFD
-	links   [512]ownershipPollLinks
+	entries [ownershipFDSetSize]ownershipPollFD
+	links   [ownershipFDSetSize]ownershipPollLinks
 	used    int
 }
 
@@ -19,7 +19,7 @@ func (p *OwnershipTestPoll) Add(fd int32) int {
 	if p.used >= len(p.entries) {
 		panic("poll test overflow")
 	}
-	i := ownershipPollIndex(&p.entries[0], &p.links[0], p.used, fd)
+	i := ownershipPollIndex(&p.entries[0], &p.links[0], p.used, fd, 1)
 	if i == p.used {
 		p.used++
 	}
@@ -36,3 +36,17 @@ func (r *OwnershipTestPollRetry) Miss(n int, now, deadline uint64) {
 	r.miss(n, now, deadline)
 }
 func (r *OwnershipTestPollRetry) Skip(now uint64) bool { return r.skip(now) }
+
+func (p *OwnershipTestPoll) Pack(m *[48]uint64, width int) int {
+	p.used, _, _ = ownershipPollGroup((*ownershipMasks)(m), width, &p.entries[0], &p.links[0], p.used, true)
+	return p.used
+}
+
+func (p *OwnershipTestPoll) Notify(i int, events int16) {
+	p.entries[i].revents = events
+}
+
+func (p *OwnershipTestPoll) Wake(m *[48]uint64, width int) (ready, direct bool) {
+	_, ready, direct = ownershipPollGroup((*ownershipMasks)(m), width, &p.entries[0], &p.links[0], p.used, false)
+	return
+}
