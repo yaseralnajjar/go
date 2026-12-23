@@ -343,13 +343,12 @@ func ownershipFileReady(idle bool) (bool, *g) {
 				return false, nil
 			}
 			state = ownershipFileOffered
-			if id := ownershipHandoff.timers.root; id != 0 {
-				_, first := ownershipTimerSlot(id)
+			if deadline := ownershipWaitDeadline(); deadline != 0 {
 				now := ownershipNow()
-				if first.word <= now {
+				if deadline <= now {
 					return false, nil
 				}
-				d := first.word - now
+				d := deadline - now
 				ts.tv_sec, ts.tv_nsec = int64(d/1e9), int64(d%1e9)
 				timeout = &ts
 			}

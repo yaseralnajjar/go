@@ -50,3 +50,8 @@ func (p *OwnershipTestPoll) Wake(m *[48]uint64, width int) (ready, direct bool) 
 	_, ready, direct = ownershipPollGroup((*ownershipMasks)(m), width, &p.entries[0], &p.links[0], p.used, false)
 	return
 }
+
+func (r *OwnershipTestPollRetry) Idle(now uint64) uint64 {
+	r.idle(now, r.delay)
+	return r.until
+}

@@ -54,6 +54,7 @@ type ownershipPollSet struct {
 // The turn bound applies even if consecutive clock samples coincide.
 type ownershipPollRetry struct {
 	until uint64
+	delay uint32 // idle retry interval when a file helper can wake the scheduler
 	left  uint8
 }
 
@@ -75,6 +76,40 @@ func (r *ownershipPollRetry) skip(now uint64) bool {
 	}
 	r.left--
 	return true
+}
+
+// Linux cannot wait on a futex and a set of descriptors together.
+// Sleep on the completion word so a helper can always recall the P.
+// Recheck the descriptors after 16 µs at first, backing off to 1 ms
+// while nothing changes. Keep one absolute time across interrupted
+// futex waits. An empty descriptor set needs no periodic probes.
+//
+//go:nosplit
+func (r *ownershipPollRetry) idle(now uint64, previous uint32) {
+	r.delay = min(max(previous*2, 16000), 1000000)
+	r.until = now + uint64(r.delay)
+}
+
+// Both sleep paths must respect the same application deadlines.
+// Only an idle mixed wait adds a scheduler deadline.
+//
+//go:nosplit
+//go:noinline
+//go:nowritebarrierrec
+func ownershipWaitDeadline() uint64 {
+	h := &ownershipHandoff
+	q := &h.polls
+	deadline := q.deadline
+	if q.retry.delay != 0 && (deadline == 0 || q.retry.until < deadline) {
+		deadline = q.retry.until
+	}
+	if id := h.timers.root; id != 0 {
+		_, box := ownershipTimerSlot(id)
+		if deadline == 0 || box.word < deadline {
+			deadline = box.word
+		}
+	}
+	return deadline
 }
 
 // With n waiters at least n-1 workers have launched. The block
@@ -228,84 +263,79 @@ func ownershipQueuePoll(gp *g, interest ownershipInterest) {
 //go:nosplit
 //go:noinline
 //go:nowritebarrierrec
-func ownershipPollFiles(idle, direct bool) {
-	h := &ownershipHandoff
-	q := &h.polls
+func ownershipPollFiles(idle, mixed bool) {
+	q := &ownershipHandoff.polls
 	count := int(q.wait.size)
 	// An arrival invalidates the miss even for a duplicate descriptor.
-	// Never postpone an idle wait or a handoff to blocking calls.
-	if !idle && !direct && q.packed == count && q.retry.left != 0 && q.retry.skip(ownershipNow()) {
+	// Probe before sleeping or collecting a competing file job.
+	if !idle && !mixed && q.packed == count && q.retry.left != 0 && q.retry.skip(ownershipNow()) {
 		return
+	}
+	var previous uint32
+	if q.packed == count {
+		previous = q.retry.delay
 	}
 	q.retry = ownershipPollRetry{}
 	fds, links, first := ownershipPollBuffer(count)
 	used := 0
-	// Return all calls to the direct path before collecting any
-	// competing file job. Its completion signals a futex, and it
-	// could have closed or replaced a descriptor in the set.
-	var now uint64
-	if !direct {
-		// A queued G cannot change its interest. Linux ppoll leaves
-		// fd and events intact and overwrites revents on success.
-		start, link := 0, q.wait.head
-		if q.packed >= first {
-			start, link = q.packed, q.last.ptr().schedlink
-			used = q.used
-		}
-		for i := start; i < count; i++ {
-			gp := link.ptr()
-			if gp == nil {
-				ownershipFatal()
-			}
-			slot := ownershipPollSlot(gp)
-			if slot.fd >= ownershipSelectBase {
-				used, _, _ = ownershipPollGroup(ownershipPollMasks(gp), int(slot.fd-ownershipSelectBase), fds, links, used, true)
-			} else {
-				index := ownershipPollIndex(fds, links, used, int32(slot.fd-1), 1)
-				slot.entry = int32(index)
-				if index == used {
-					used++
-				}
-			}
-			link = gp.schedlink
-		}
-		if link != 0 || start > count || used < 0 || used > count+ownershipFDSetSize {
+	// A queued G cannot change its interest. Linux ppoll leaves
+	// fd and events intact and overwrites revents on success.
+	start, link := 0, q.wait.head
+	if q.packed >= first {
+		start, link = q.packed, q.last.ptr().schedlink
+		used = q.used
+	}
+	for i := start; i < count; i++ {
+		gp := link.ptr()
+		if gp == nil {
 			ownershipFatal()
 		}
-		q.packed, q.last, q.used = count, q.wait.tail, used
-
-		// Sample the clock after packing, immediately before the wait.
-		var tv timespec
-		timeout := &tv
-		if idle {
-			timeout = nil
-			deadline := q.deadline
-			if id := h.timers.root; id != 0 {
-				_, box := ownershipTimerSlot(id)
-				if deadline == 0 || box.word < deadline {
-					deadline = box.word
-				}
-			}
-			if deadline != 0 {
-				timeout = &tv
-				if t := ownershipNow(); t < deadline {
-					tv.setNsec(int64(deadline - t))
-				}
+		slot := ownershipPollSlot(gp)
+		if slot.fd >= ownershipSelectBase {
+			used, _, _ = ownershipPollGroup(ownershipPollMasks(gp), int(slot.fd-ownershipSelectBase), fds, links, used, true)
+		} else {
+			index := ownershipPollIndex(fds, links, used, int32(slot.fd-1), 1)
+			slot.entry = int32(index)
+			if index == used {
+				used++
 			}
 		}
-		n := ownershipSysPpoll(fds, used, timeout)
-		batch := !idle && used > ownershipPollBatch && n == 0
-		if q.deadline != 0 || batch {
-			now = ownershipNow()
-		}
-		if n == 0 && (q.deadline == 0 || now < q.deadline) {
-			if batch {
-				q.retry.miss(used, now, q.deadline)
-			}
-			return
-		}
-		direct = n < 0
+		link = gp.schedlink
 	}
+	if link != 0 || start > count || used < 0 || used > count+ownershipFDSetSize {
+		ownershipFatal()
+	}
+	q.packed, q.last, q.used = count, q.wait.tail, used
+
+	// Sample the clock after packing, immediately before the wait.
+	var tv timespec
+	timeout := &tv
+	if idle && !mixed {
+		timeout = nil
+		deadline := ownershipWaitDeadline()
+		if deadline != 0 {
+			timeout = &tv
+			if t := ownershipNow(); t < deadline {
+				tv.setNsec(int64(deadline - t))
+			}
+		}
+	}
+	n := ownershipSysPpoll(fds, used, timeout)
+	batch := !idle && used > ownershipPollBatch && n == 0
+	recheck := idle && mixed && used != 0
+	var now uint64
+	if q.deadline != 0 || batch || recheck {
+		now = ownershipNow()
+	}
+	if n == 0 && (q.deadline == 0 || now < q.deadline) {
+		if recheck {
+			q.retry.idle(now, previous)
+		} else if batch {
+			q.retry.miss(used, now, q.deadline)
+		}
+		return
+	}
+	direct := n < 0
 	// Wake every interested G, including duplicate registrations.
 	// Unready Gs keep their original relative order.
 	// Forget the prefix before unlinking any G, including on error.

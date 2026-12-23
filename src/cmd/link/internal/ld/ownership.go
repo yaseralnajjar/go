@@ -185,6 +185,7 @@ func (ctxt *Link) checkOwnershipText() {
 	yield, quantum := lookup("Yield"), lookup("Quantum")
 	delay, deadline := lookup("Delay"), lookup("Deadline")
 	sleep, timerSlot := lookup("Sleep"), lookup("TimerSlot")
+	waitDeadline := lookup("WaitDeadline")
 	timerCell, popTimer := lookup("TimerCell"), lookup("PopTimer")
 	setTimer, wakeTimers := lookup("SetTimer"), lookup("WakeTimers")
 	pipeReady := ldr.Lookup("runtime.ownershipPipeReady", 0)
@@ -303,7 +304,8 @@ func (ctxt *Link) checkOwnershipText() {
 		requiredCalls = make(map[[2]loader.Sym]bool)
 		for callee, users := range map[loader.Sym][]loader.Sym{
 			queuePoll: {schedule, pollFiles}, pollBuffer: {pollFiles},
-			startFile: {schedule}, takeThread: {parallel, startFile}, releaseThread: {trimFiles, trimThreads},
+			waitDeadline: {pollFiles, fileReady},
+			startFile:    {schedule}, takeThread: {parallel, startFile}, releaseThread: {trimFiles, trimThreads},
 			finishFile: {serve}, collectFiles: {fileReady}, continueFile: {serve}, recallFile: {fileReady},
 			borrowFile: {continueFile}, reofferFile: {continueFile},
 			startThread: {submit, startFile}, stopThread: {stop, releaseThread},
@@ -331,7 +333,7 @@ func (ctxt *Link) checkOwnershipText() {
 		}
 		timerUp := lookup("TimerUp")
 		callers[timerUp] = []loader.Sym{setTimer, popTimer}
-		callers[timerSlot] = []loader.Sym{sleep, setTimer, timerUp, wakeTimers, popTimer, fileReady, pollFiles}
+		callers[timerSlot] = []loader.Sym{sleep, setTimer, timerUp, wakeTimers, popTimer, waitDeadline}
 		callers[timerCell] = []loader.Sym{timerUp, popTimer}
 		callers[park] = []loader.Sym{tramp, workerTramp, core, ptrCore, lookupChannel, await, compute, spawnChild, joinChildren, waitFile, endFile, sleep, yield, quantum}
 		callers[allocStack] = []loader.Sym{startMain, startWorker}
@@ -399,7 +401,7 @@ func (ctxt *Link) checkOwnershipText() {
 			overflow:     {publish, next},
 			pollBudget:   {schedule, publish, yield, continueFile},
 			batchActive:  {schedule, continueFile, compute, lookupChannel, info, spawnChild, joinChildren, workerExchange, receive, ptrWorker, drainPointer, sendSlice, sleep, yield},
-			state:        {pollBuffer, entry, links, lookup("Choose"), lookup("SelectPut"), lookup("Unselect"), register, await, selection, findSelector, schedule, shutdown, parallel, spawn, spawnChild, workerID, compute, lookupChannel, shared, probe, info, waitMatch, core, ptrCore, caller, closeChan, timerSlot, setTimer, timerUp, wakeTimers, timerCell, popTimer, yield, quantum, fileReady, startFile, takeThread, collectFiles, trimFiles, continueFile, pollFiles, queuePoll},
+			state:        {waitDeadline, pollBuffer, entry, links, lookup("Choose"), lookup("SelectPut"), lookup("Unselect"), register, await, selection, findSelector, schedule, shutdown, parallel, spawn, spawnChild, workerID, compute, lookupChannel, shared, probe, info, waitMatch, core, ptrCore, caller, closeChan, timerSlot, setTimer, timerUp, wakeTimers, timerCell, popTimer, yield, quantum, fileReady, startFile, takeThread, collectFiles, trimFiles, continueFile, pollFiles, queuePoll},
 		}
 		mainGUsers = []loader.Sym{pollMasks, pollSlot, cycleStacks, allocStack, freeStack, stackCheck, stackLimit, shrink, schedule, shutdown, parallel, startMain, spawn, shared, exchange, ptrExchange, sendSlice, waitMatch, waitCancel, caller, selection, findSelector, timerSlot, sleep, yield, quantum, serve, submit, collectFiles, endFile}
 	}
@@ -1305,7 +1307,7 @@ func (ctxt *Link) ownershipTextOK(s loader.Sym) bool {
 		return !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
 	}
 	switch ldr.SymName(s) {
-	case "runtime.ownershipPollGroup", "runtime.ownershipPollIndex", "runtime.ownershipPollBuffer", "runtime.ownershipQueuePoll", "runtime.ownershipPollFiles", "runtime.ownershipYield", "runtime.ownershipQuantum", "runtime.ownershipSleep", "runtime.ownershipSetTimer", "runtime.ownershipTimerSlot", "runtime.ownershipTimerCell", "runtime.ownershipTimerUp", "runtime.ownershipPopTimer", "runtime.ownershipWakeTimers":
+	case "runtime.ownershipWaitDeadline", "runtime.ownershipPollGroup", "runtime.ownershipPollIndex", "runtime.ownershipPollBuffer", "runtime.ownershipQueuePoll", "runtime.ownershipPollFiles", "runtime.ownershipYield", "runtime.ownershipQuantum", "runtime.ownershipSleep", "runtime.ownershipSetTimer", "runtime.ownershipTimerSlot", "runtime.ownershipTimerCell", "runtime.ownershipTimerUp", "runtime.ownershipPopTimer", "runtime.ownershipWakeTimers":
 		return *flagEntrySymbol == ownershipHandoffEntry && !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
 	case "runtime.ownershipDeadline", "runtime.ownershipNow", "runtime.ownershipWaitUntil", "runtime.ownershipDelay":
 		return !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal

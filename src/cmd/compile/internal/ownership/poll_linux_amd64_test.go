@@ -641,3 +641,82 @@ func main(){
 	t.Setenv("GOMAXPROCS", "1")
 	checkProfiles(t, dir, "ok\n")
 }
+
+// Main cannot finish its blocking read until both kinds of wait
+// have expired. Empty select masks contribute only deadlines, and
+// every epoll waiter shares the same descriptor. Only the read and
+// its matching write need helpers, regardless of the waiter count.
+func TestReadinessMixed(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+
+import "syscall"
+
+func reader(fd int) int {
+ p:=make([]byte,512)
+ for {
+  n,e:=syscall.Read(fd,p)
+  if e==syscall.EINTR{continue}
+  if e!=nil||n!=1{return 0}
+  return int(p[0])
+ }
+}
+func wait(ep int, i int, c chan int){
+ if i%2==0 {
+  events:=make([]syscall.EpollEvent,513)
+  for{
+   n,e:=syscall.EpollWait(ep,events,40)
+   if e==syscall.EINTR{continue}
+   if n!=0||e!=nil{c<-0;return}
+   break
+  }
+ }else{
+  var tv syscall.Timeval
+  tv.Usec=40000
+  for{
+   n,e:=syscall.Select(0,nil,nil,nil,&tv)
+   if e==syscall.EINTR{continue}
+   if n!=0||e!=nil||tv.Usec!=0{c<-0;return}
+   break
+  }
+ }
+ c<-1
+}
+func finish(fd int,c chan int){
+ total:=0
+ for range 16{total+=<-c}
+ syscall.Write(fd,[]byte{byte(total)})
+}
+func main(){
+ pair,e:=syscall.Socketpair(syscall.AF_UNIX,syscall.SOCK_STREAM,0)
+ if e!=nil{return}
+ ep,x:=syscall.EpollCreate(1)
+ if x!=nil{return}
+ c:=make(chan int,16)
+ for i:=range 16{go wait(ep,i,c)}
+ go finish(pair[1],c)
+ println(reader(pair[0]))
+ syscall.Close(ep)
+ syscall.Close(pair[0])
+ syscall.Close(pair[1])
+}`)
+	t.Setenv("GOMAXPROCS", "1")
+	checkProfiles(t, dir, "16\n")
+	t.Run("trace", func(t *testing.T) {
+		requireWorkerTrace(t)
+		path := filepath.Join(t.TempDir(), "trace")
+		ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+		defer cancel()
+		out, err := testenv.CommandContext(t, ctx, "strace", "-f", "-qq", "-e", "trace=clone,ppoll,epoll_wait,select", "-o", path, filepath.Join(dir, "app")).CombinedOutput()
+		if err != nil || string(out) != "16\n" {
+			t.Fatalf("run: %v %q", err, out)
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bytes.Count(data, []byte("clone(")) > 2 || !bytes.Contains(data, []byte("ppoll(")) {
+			t.Fatalf("expected shared waits and at most two helpers:\n%s", data)
+		}
+	})
+}

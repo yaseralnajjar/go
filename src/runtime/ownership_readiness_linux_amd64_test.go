@@ -80,6 +80,17 @@ func TestOwnershipPollRetry(t *testing.T) {
 	}
 }
 
+func TestOwnershipMixedWait(t *testing.T) {
+	var r runtime.OwnershipTestPollRetry
+	now := uint64(1<<63 - 1)
+	for _, us := range []uint64{16, 32, 64, 128, 256, 512, 1000, 1000, 1000} {
+		if got := r.Idle(now); got != now+us*1000 {
+			t.Fatalf("at %d: next poll %d, want %d µs later", now, got, us)
+		}
+		now -= 123456
+	}
+}
+
 // Compare the sparse walk and shared vector with a dense, per-descriptor
 // model. Widths can cut through the middle of a nonzero mask word.
 func FuzzOwnershipPollMasks(f *testing.F) {

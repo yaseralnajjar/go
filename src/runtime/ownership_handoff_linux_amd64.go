@@ -729,7 +729,7 @@ func ownershipSchedule(envp **byte) bool {
 					gp = ownershipNext() // worker descriptor completions
 				}
 			}
-			// A timer or yielding worker requires progress while main
+			// Timers, readiness waits and runnable workers need progress while main
 			// sleeps in the kernel. For a compute batch, overlap the
 			// call when possible. Decide before submitting any worker
 			// so the batch reserves the same slots through its join.
@@ -738,7 +738,7 @@ func ownershipSchedule(envp **byte) bool {
 					ownershipFatal()
 				}
 				kind := ownershipFileJob
-				if overlap || h.timers.root != 0 || h.files.active != 0 {
+				if overlap || h.timers.root != 0 || h.polls.wait.head != 0 || h.files.active != 0 {
 					kind = ownershipRequiredFileJob
 				}
 				compute := false

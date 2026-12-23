@@ -109,8 +109,7 @@ func ownershipEpollWaitFD(epfd int, events []linux.EpollEvent, msec int, table s
 			deadline = 0
 			continue
 		}
-		// A competing blocking call or an error in the shared wait
-		// hands this call back to the ordinary descriptor path.
+		// A failed shared wait hands the call back to the kernel.
 		if slot.fd != 0 {
 			*slot = ownershipInterest{}
 			slot = nil
