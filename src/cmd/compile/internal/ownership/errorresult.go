@@ -105,7 +105,15 @@ func lowerErrorResults(pkg *ir.Package, matches errorMatches, counts countProofs
 			fact.ErrorResult = true
 			fact.ErrorMode = plan.limited[fn]
 			bound := methodCountBound(fn)
-			if fn.Type().Recv() != nil {
+			// A method forwarding a proven count for every input
+			// length has the same contract as a checked local read.
+			// Otherwise retain the exact argument and the status
+			// obligation, even when the error has a negative sentinel.
+			if readCountSignature(fn.Type()) && fact.CountAllLengths {
+				bound = countAnyLength
+			}
+			if bound != countUnknown {
+				fact.CountParam = 0
 				fact.CountAllLengths = bound == countAnyLength
 			}
 			fact.BoundedRead = bound != countUnknown && readCountSignature(fn.Type())

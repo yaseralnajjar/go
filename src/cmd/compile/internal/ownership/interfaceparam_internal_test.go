@@ -139,3 +139,70 @@ func FuzzHelperReachability(f *testing.F) {
 		}
 	})
 }
+
+// Check the directional copy solver against reachability, independently
+// of declaration order, duplicate edges, and the shape of cycles.
+func FuzzReceiverSets(f *testing.F) {
+	initReleaseTestTypes()
+	for _, edges := range []uint64{0, 1, 0x0102040810204080, 0x0204081020408001, ^uint64(0)} {
+		for _, kinds := range []uint32{0, 0x32103210, 0x43210432, 0x55555555, 5} {
+			f.Add(edges, kinds)
+		}
+	}
+	f.Fuzz(func(t *testing.T, edges uint64, kinds uint32) {
+		word := types.Types[types.TINT]
+		choices := []*types.Type{word, types.Types[types.TUINT], types.Types[types.TINT8], types.Types[types.TUINT16], types.Types[types.TINT32], types.NewPtr(word)}
+		sets := make([]*receiverSet, 8)
+		var reachable [8]uint8
+		for i := range sets {
+			typ := choices[int(kinds>>(4*i)&15)%len(choices)]
+			sets[i] = &receiverSet{types: []*types.Type{typ}}
+			reachable[i] = uint8(edges>>(8*i)) | 1<<i
+		}
+		for i, s := range sets {
+			for j, dst := range sets {
+				if edges>>(8*i+j)&1 != 0 {
+					s.copies = append(s.copies, dst)
+				}
+			}
+		}
+		for k := range sets {
+			for i := range sets {
+				if reachable[i]>>k&1 != 0 {
+					reachable[i] |= reachable[k]
+				}
+			}
+		}
+		valid := true
+		var want [8]map[*types.Type]bool
+		for j := range sets {
+			w := make(map[*types.Type]bool)
+			for i, s := range sets {
+				if reachable[i]>>j&1 != 0 {
+					w[s.types[0]] = true
+				}
+			}
+			if len(w) > 4 || len(w) > 1 && w[choices[5]] {
+				valid = false
+			}
+			want[j] = w
+		}
+		if got := resolveReceivers(sets) == nil; got != valid {
+			t.Fatalf("edges %x, types %x: resolved %t, want %t", edges, kinds, got, valid)
+		}
+		if !valid {
+			return
+		}
+		for i, s := range sets {
+			for _, typ := range s.types {
+				if !want[i][typ] {
+					t.Fatalf("slot %d: unexpected or duplicate %v", i, typ)
+				}
+				delete(want[i], typ)
+			}
+			if len(want[i]) != 0 {
+				t.Fatalf("slot %d: missing %v", i, want[i])
+			}
+		}
+	})
+}

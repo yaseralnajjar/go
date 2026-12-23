@@ -46,6 +46,18 @@ const (
 const recordAccessTemplate = ^uint64(0)
 const projectedErrorMethod = recordAccessTemplate - 1
 const workMethod = recordAccessTemplate - 2
+const countMethod = recordAccessTemplate - 3
+
+// A method may forward a count from any slice argument. Keep the
+// earlier one-buffer encoding for an unconditional bound. In
+// particular, a signed count on failure is never a BoundedRead.
+func validMethodCount(sig *types.Type, fact ir.OwnershipSummary) bool {
+	if fact.CountParam != 0 {
+		return fact.ErrorResult && errorSignature(sig) && countInputType(sig, fact.CountParam, 2) &&
+			!fact.BoundedRead && !(fact.CountAllLengths && readCountSignature(sig))
+	}
+	return !fact.CountAllLengths || countSignature(sig) && (fact.BoundedRead || sig.Param(0).Type.IsString())
+}
 
 func recordTemplateMethod(fn *ir.Func) bool {
 	return recordAccessMethod(fn) || fn.Type().Recv() != nil && linkSignature(fn)
@@ -77,7 +89,7 @@ func WriteMethodSummaries(w *bytes.Buffer, methods []*types.Field) {
 		} else if !ok && len(fn.Body) == 0 {
 			count = 0
 		} else if !ok || fact.AppendWriter && !validAppendWriter(fn, fact, true) || fact.ErrorResult != errorSignature(m.Type) || (fact.FiniteRead || fact.ProgressRead) && !fact.BoundedRead || fact.BoundedRead && !readCountSignature(m.Type) ||
-			fact.CountAllLengths && (!countSignature(m.Type) || !fact.BoundedRead && !m.Type.Param(0).Type.IsString()) ||
+			!validMethodCount(m.Type, fact) ||
 			fact.ElementsOnly && !sliceReceiverOnly(fn) && !(fact.ErrorResult && errorBufferMethod(m.Type)) ||
 			fact.ReceiverElementsOnly && !bufferRecord(fn.Type().Recv().Type) ||
 			fact.Unwinds || fact.Result != 0 || fact.MinLength != 0 && !validPrefix(fn, fact) || len(fact.ReadOnly) != (count+7)/8 ||
@@ -114,6 +126,13 @@ func WriteMethodSummaries(w *bytes.Buffer, methods []*types.Field) {
 			}
 			w.Write(binary.AppendUvarint(tmp[:0], projectedErrorMethod))
 			w.WriteByte(byte(fact.ErrorMode))
+		}
+		if fact.CountParam != 0 {
+			if template || count == 0 {
+				base.FatalfAt(fn.Pos(), "invalid method count for %v", fn)
+			}
+			w.Write(binary.AppendUvarint(tmp[:0], countMethod))
+			w.Write(binary.AppendUvarint(tmp[:0], uint64(fact.CountParam)))
 		}
 		if template && count != 0 && recordTemplateMethod(fn) {
 			w.Write(binary.AppendUvarint(tmp[:0], recordAccessTemplate))
@@ -248,6 +267,14 @@ func ReadMethodSummaries(r *strings.Reader, methods []*types.Field) error {
 			fact.ErrorMode = ir.OwnershipErrorMode(mode)
 			count, ok = summaryUint(r)
 		}
+		if ok && count == countMethod {
+			param, okParam := summaryUint(r)
+			if !okParam || param == 0 || param > uint64(fn.Type().NumParams()) || !errorSignature(fn.Type()) {
+				return errors.New("invalid method count parameter")
+			}
+			fact.CountParam = int(param)
+			count, ok = summaryUint(r)
+		}
 		if !ok || count != uint64(len(params)) {
 			return errors.New("invalid method arity")
 		}
@@ -255,7 +282,7 @@ func ReadMethodSummaries(r *strings.Reader, methods []*types.Field) error {
 			kind, err := r.ReadByte()
 			fact.Schedules = kind&methodSchedules != 0
 			kind &^= methodSchedules
-			if kind&methodAllLengths != 0 && countSignature(fn.Type()) && (fn.Type().Param(0).Type.IsString() || kind&methodBoundedRead != 0) {
+			if kind&methodAllLengths != 0 {
 				fact.CountAllLengths = true
 				kind &^= methodAllLengths
 			}
@@ -271,6 +298,9 @@ func ReadMethodSummaries(r *strings.Reader, methods []*types.Field) error {
 				return errors.New("invalid method error result")
 			}
 			fact.ErrorResult = true
+			if !validMethodCount(fn.Type(), fact) {
+				return errors.New("invalid method count bound")
+			}
 		}
 		if appendSignature(fn, false) {
 			fact.MinLength, ok = summaryUint(r)

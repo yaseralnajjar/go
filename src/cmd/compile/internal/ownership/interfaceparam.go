@@ -28,6 +28,7 @@ type interfaceEntry struct {
 }
 
 type interfacePlan struct {
+	origins   receiverOrigins
 	guards    map[*ir.Func][]*interfaceGuard
 	templates map[*ir.Func]bool // signatures only, while exporting source bodies
 	entries   map[*ir.Func]*interfaceEntry
@@ -47,7 +48,7 @@ func lowerInterfaceParams(pkg *ir.Package) map[*ir.Name]bool {
 		return (main || pkg.OwnershipInstances[fn]) && pkg.OwnershipMethodOrigins[fn] == nil && LocalInterfaceTemplate(fn) &&
 			!ir.Any(fn, func(n ir.Node) bool { return n.Op() == ir.OCLOSURE })
 	})
-	plan := interfacePlan{entries: make(map[*ir.Func]*interfaceEntry), formals: make(map[*ir.Name]*interfaceParam)}
+	plan := interfacePlan{origins: make(receiverOrigins), entries: make(map[*ir.Func]*interfaceEntry), formals: make(map[*ir.Name]*interfaceParam)}
 	for _, fn := range pkg.Funcs {
 		if !main && !pkg.OwnershipInstances[fn] {
 			continue
@@ -156,7 +157,7 @@ func (plan *interfacePlan) invalid(n, parent, grand ir.Node) bool {
 		if (plan.templates[fn] || e != nil) && !interfaceCall(x, parent, fn.Type().NumParams()) {
 			return true
 		}
-		if e != nil && !e.collect(x, plan.formals) {
+		if e != nil && !e.collect(x, plan) {
 			return true
 		}
 	}
@@ -174,26 +175,28 @@ func interfaceCall(call *ir.CallExpr, parent ir.Node, arity int) bool {
 	return true
 }
 
-func (e *interfaceEntry) collect(call *ir.CallExpr, formals map[*ir.Name]*interfaceParam) bool {
+func (e *interfaceEntry) collect(call *ir.CallExpr, plan *interfacePlan) bool {
 	for i, a := range call.Args {
 		x, _ := a.(*ir.Name)
 		dst := e.params[i]
-		if source := formals[x]; source != nil {
+		if source := plan.formals[x]; source != nil {
 			if dst == nil || !types.Identical(x.Type(), dst.name.Type()) {
 				reject(call, "cannot forward interface to an unchecked formal")
 				return false
 			}
 			source.forwards = append(source.forwards, dst)
 		} else if dst != nil {
-			arg := concreteArgument(a, dst.name.Type(), true)
+			var t *types.Type
 			if x != nil && x.Class == ir.PAUTO && types.Identical(x.Type(), dst.name.Type()) {
-				arg = interfaceInit(x)
+				t = plan.origins.lookup(x)
+			} else if arg := concreteArgument(a, dst.name.Type(), true); arg != nil {
+				t = arg.Type()
 			}
-			if arg == nil || dst.concrete != nil && !types.Identical(dst.concrete, arg.Type()) {
+			if t == nil || dst.concrete != nil && !types.Identical(dst.concrete, t) {
 				reject(a, "interface parameter requires one verified concrete type")
 				return false
 			}
-			dst.concrete = arg.Type()
+			dst.concrete = t
 		}
 	}
 	e.calls = append(e.calls, call)

@@ -9,14 +9,14 @@ import (
 	"cmd/compile/internal/types"
 )
 
-// Error inference operates on local names. Select records with inline
-// error fields so the common record splitter can give each path its own
-// name before inference. Only follow inline edges: a pointer field has
-// a separate allocation and may lead back to the same type.
-type errorRecordTypes map[*types.Type]bool
+// Interface specialization and error inference both operate on local
+// names. Expose their slots before either pass builds its forwarding
+// graph. Follow inline fields only. Pointer edges lead to independent
+// allocations and can point back to this same record type.
+type interfaceRecordTypes map[*types.Type]bool
 
-func (m errorRecordTypes) contains(t *types.Type) bool {
-	if t == types.ErrorType {
+func (m interfaceRecordTypes) contains(t *types.Type) bool {
+	if t == types.ErrorType || interfaceParameterType(t) {
 		return true
 	}
 	if !t.IsStruct() && !t.IsArray() {
@@ -40,7 +40,7 @@ func (m errorRecordTypes) contains(t *types.Type) bool {
 	return found
 }
 
-func (m errorRecordTypes) selectRoots(fn *ir.Func) recordSelection {
+func (m interfaceRecordTypes) selectRoots(fn *ir.Func) recordSelection {
 	var roots recordSelection
 	for _, x := range fn.Dcl {
 		if x.Class != ir.PAUTO || x.AutoTemp() || x.Addrtaken() || x.IsClosureVar() {

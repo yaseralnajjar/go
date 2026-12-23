@@ -1,0 +1,138 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package ownership_test
+
+import "testing"
+
+const streamRecord = `
+type stream struct { Source io.Reader; Buf []byte; Err error }
+type pipeline struct { Stage stream }
+`
+
+func TestStoredReceiver(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"pointer copy", `p:=new(Cursor);p.N=4
+ var src io.Reader=p
+ s:=stream{Source:src}
+ dst:=s.Source
+ n,e:=dst.Read(b);if n!=1||e!=nil||b[0]!=4||p.N!=3{return}`},
+		{"tagged snapshot", `var r io.Reader=Source(24)
+ var q io.Reader=Other(9)
+ for i:=range 30{
+  if i%2==0{r=Other(i)}else{r=Source(i)}
+  s:=stream{Source:r}
+  q=s.Source
+  s.Source=Source(42)
+  n,e:=q.Read(b)
+  if i%2==0{if n!=0||e!=io.EOF{return}}else if n!=1||e!=nil||int(b[0])!=i{return}
+  m,x:=s.Source.Read(b);if m!=1||x!=nil||b[0]!=42{return}
+ }`},
+		{"field", `s:=stream{Source:Source(17),Buf:make([]byte,4)}
+ n,e:=s.Source.Read(s.Buf);if e!=nil||n!=1||s.Buf[0]!=17{return}`},
+		{"first store", `var s stream
+ s.Source=Source(7)
+ n,e:=s.Source.Read(b);if e!=nil||n!=1||b[0]!=7{return}`},
+		{"indexed", `r:=[3]io.Reader{2:Source(29),0:Other(0)}
+ n,e:=r[2].Read(b);if n!=1||e!=nil||b[0]!=29{return}
+ m,x:=r[0].Read(b);if m!=0||x!=io.EOF{return}`},
+		{"loan", `p:=new(Cursor);p.N=9
+ s:=stream{Source:p}
+ n,e:=s.Source.Read(b);if n!=1||e!=nil||b[0]!=9||p.N!=8{return}`},
+		{"retire", `p:=new(Cursor);p.N=3
+ s:=stream{Source:p}
+ n,e:=s.Source.Read(b);if n!=1||e!=nil||b[0]!=3{return}
+ s=stream{Source:Source(11)}
+ m,x:=s.Source.Read(b);if x!=nil||m!=1||b[0]!=11{return}`},
+		{"branch", `s:=stream{Source:Source(1)}
+ for i:=range 10{
+  if i%2==0{s.Source=Other(i)}else{s.Source=Source(i)}
+  n,e:=s.Source.Read(b);s.Err=e
+  if i%2==0{if n!=0||s.Err!=io.EOF{return}}else if n!=1||s.Err!=nil||int(b[0])!=i{return}
+ }`},
+		{"nested transfer", `p:=pipeline{Stage:stream{Source:Source(19),Buf:b}}
+ s:=p.Stage
+ n,e:=s.Source.Read(s.Buf);if n!=1||e!=nil||s.Buf[0]!=19{return}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", "package main\n"+readerMethods+streamRecord+"func main(){b:=make([]byte,1);if len(b)==0{return};"+tc.body+`;println("ok")}`)
+			checkProfiles(t, dir, "ok\n")
+		})
+	}
+}
+
+func TestStoredReceiverForward(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", `package leaf
+import "io"
+type Pipeline struct{ Inputs [2]io.Reader }
+func Forward(r io.Reader,b []byte)(int,error){return r.Read(b)}`)
+	write(t, dir, "main.go", "package main\nimport \"example.org/check/leaf\"\n"+readerMethods+`
+func main(){
+ p:=new(Cursor);p.N=42
+ s:=leaf.Pipeline{Inputs:[2]io.Reader{Source(1),p}}
+ b:=make([]byte,1)
+ input:=s.Inputs[1];n,e:=leaf.Forward(input,b);if n!=1||e!=nil||b[0]!=42{return}
+ m,x:=s.Inputs[0].Read(b);if m!=1||x!=nil||b[0]!=1||p.N!=41{return}
+ println("ok")
+}`)
+	checkProfiles(t, dir, "ok\n")
+}
+
+func TestStoredReceiverReject(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"copy after transfer", "s:=stream{Source:p};q:=s.Source;c:=make(chan *Cursor,1);c<-p;q.Read(b)"},
+		{"redirect live copy", "s:=stream{Source:p};q:=s.Source;s.Source=Other(0);q.Read(b)"},
+		{"tagged pointer copy", "s:=stream{Source:p};var x io.Reader=Other(1);x=s.Source;x.Read(b)"},
+		{"uninitialized", "var s stream;s.Source.Read(b)"},
+		{"conditional first write", "var s stream;if p.N>0{s.Source=p};s.Source.Read(b)"},
+		{"nil", "s:=stream{Source:p};s.Source=nil;s.Source.Read(b)"},
+		{"pointer reassignment", "s:=stream{Source:p};s.Source=Source(2);s.Source.Read(b)"},
+		{"same pointer sent", "s:=stream{Source:p};c:=make(chan *Cursor,1);c<-p;s.Source.Read(b)"},
+		{"sent before store", "c:=make(chan *Cursor,1);c<-p;s:=stream{Source:p};s.Source.Read(b)"},
+		{"borrow conflict", "s:=stream{Source:p};p.N=2;s.Source.Read(b)"},
+		{"capture", "s:=stream{Source:p};f:=func(){s.Source.Read(b)};f()"},
+		{"address escapes", "s:=stream{Source:p};v:=&s.Source;(*v).Read(b)"},
+		{"after move", "s:=stream{Source:p};t:=s;t.Source.Read(b);s.Source.Read(b)"},
+		{"deferred receiver", "s:=stream{Source:p};defer s.Source.Read(b)"},
+		{"dynamic index", "a:=[1]io.Reader{p};a[p.N].Read(b)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", "package main\n"+readerMethods+streamRecord+"func main(){b:=make([]byte,1);p:=new(Cursor);p.N=1;"+tc.body+"}")
+			rejectProfiles(t, dir)
+		})
+	}
+}
+
+func TestReceiverCopies(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+type I interface{M()int}
+type N int
+func(n N)M()int{return int(n)}
+type P struct{X int}
+func(p P)M()int{return -p.X}
+func next(n *int)N{*n++;return N(*n)}
+func main(){
+ count:=0
+ var x I=next(&count)
+ y:=x
+ var z I=P{7}
+ for i:=range 12{
+  z=y
+  y=x
+  if i%2==0{x=P{i+2}}else{x=N(i+2)}
+  if i>1{
+   if i%2==0&&z.M()!=-i || i%2!=0&&z.M()!=i{return}
+  }
+ }
+ if count!=1||x.M()!=13||y.M()!=-12||z.M()!=11{return}
+ x=z
+ y=x
+ if y.M()==11{println("ok")}
+}`)
+	checkProfiles(t, dir, "ok\n")
+}

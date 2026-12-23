@@ -17,11 +17,12 @@ import (
 // A local interface stores the concrete values in typed slots. The tag is
 // needed only when assignments to this binding use distinct receiver types.
 type interfaceLocal struct {
-	name    *ir.Name
-	index   int
-	slots   []*ir.Name // in order of first assignment
-	tag     *ir.Name
-	methods map[*types.Sym]*ir.Func
+	name      *ir.Name
+	index     int
+	slots     []*ir.Name // in order of first assignment
+	tag       *ir.Name
+	methods   map[*types.Sym]*ir.Func
+	receivers receiverSet
 }
 
 func (v *interfaceLocal) slot(t *types.Type) int {
@@ -38,71 +39,93 @@ func (v *interfaceLocal) add(t *types.Type) {
 	}
 }
 
-// interfaceInit identifies the concrete value stored at the declaration.
-// Later assignments are checked separately before a slot can be passed.
-func interfaceInit(name *ir.Name) ir.Node {
-	if name == nil || name.Class != ir.PAUTO || name.IsClosureVar() || name.AutoTemp() || name.Addrtaken() || !name.Type().IsInterface() {
-		return nil
-	}
-	as, ok := name.Defn.(*ir.AssignStmt)
-	if !ok || !as.Def || as.X != name {
-		return nil
-	}
-	return interfaceSource(as.Y, name.Type())
-}
-
 // lowerLocalInterfaces replaces nonescaping interface bindings with private
 // typed slots. The ordinary ownership pass then checks every receiver,
 // argument, assignment and concrete method, including the new dispatchers.
-func lowerLocalInterfaces(fn *ir.Func, traps map[*ir.Func]ir.Node, errorResults bool) {
+func lowerLocalInterfaces(fn *ir.Func, traps map[*ir.Func]ir.Node, plan *ownerSlotPlan, errorResults bool) {
 	// Imported instantiations and their nested literals can share a linker
 	// identity across compilation units even when their signatures are scalar.
 	if fn.Type().HasShape() || fn.Dupok() || fn.IsClosure() {
 		return
 	}
 	locals := make(map[*ir.Name]*interfaceLocal)
+	origins := make(receiverOrigins)
+	var sets []*receiverSet
 	for i, name := range fn.Dcl {
 		if name.Curfn != fn || !name.Type().IsInterface() || !localInterfaceType(name.Type(), errorResults) {
 			continue
 		}
-		if src := interfaceInit(name); src != nil {
-			v := &interfaceLocal{name: name, index: i}
-			v.add(src.Type())
+		if t := origins.lookup(name); t != nil {
+			// The two passes remove declarations between them. Use disjoint
+			// indices even if a later binding ends up at this same position.
+			index := 2 * i
+			if errorResults {
+				index++
+			}
+			v := &interfaceLocal{name: name, index: index}
+			v.receivers.types = []*types.Type{t}
+			sets = append(sets, &v.receivers)
 			locals[name] = v
 		}
 	}
 	if len(locals) == 0 {
 		return
 	}
+	// Build all constraints before changing a declaration. A source can
+	// acquire another concrete type later in the body, even on a loop
+	// backedge. A pointer, in contrast, must have a single definition.
+	var invalid bool
 	ir.VisitList(fn.Body, func(n ir.Node) {
 		as, ok := n.(*ir.AssignStmt)
-		if !ok {
+		if !ok || invalid {
 			return
 		}
 		name, _ := as.X.(*ir.Name)
 		v := locals[name]
-		if v == nil {
+		if v == nil || plan != nil && plan.drops.slot(as) == name {
 			return
 		}
-		src := interfaceSource(as.Y, name.Type())
-		if src == nil {
+		from, _ := as.Y.(*ir.Name)
+		source := locals[from]
+		var t *types.Type
+		if source != nil && types.Identical(name.Type(), from.Type()) {
+			source.receivers.copies = append(source.receivers.copies, &v.receivers)
+			t = source.receivers.types[0]
+		} else if src := interfaceSource(as.Y, name.Type()); src != nil {
+			t = src.Type()
+		} else {
 			reject(as, "interface assignment requires a supported concrete value")
+			invalid = true
 			return
 		}
-		// A pointer binding is a normal local move or reborrow. Never
-		// copy an inactive pointer into a tagged dispatcher.
-		if as != name.Defn && (src.Type().IsPtr() || v.slots[0].Type().IsPtr()) {
+		if as != name.Defn && (t.IsPtr() || v.receivers.types[0].IsPtr()) {
 			reject(as, "pointer interface requires a single definition")
+			invalid = true
 			return
 		}
-		if v.slot(src.Type()) < 0 {
-			if len(v.slots) == 4 {
-				reject(as, "local interface has more than four concrete types")
-				return
-			}
-			v.add(src.Type())
+		if !v.receivers.include(t) {
+			reject(as, "local interface has more than four concrete types")
+			invalid = true
 		}
 	})
+	if invalid {
+		return
+	}
+	if bad := resolveReceivers(sets); bad != nil {
+		for _, name := range fn.Dcl {
+			if v := locals[name]; v != nil && &v.receivers == bad {
+				reject(name, "interface copies require a bounded set of value receivers")
+				return
+			}
+		}
+	}
+	for _, name := range fn.Dcl {
+		if v := locals[name]; v != nil {
+			for _, t := range v.receivers.types {
+				v.add(t)
+			}
+		}
+	}
 	var edit func(ir.Node) ir.Node
 	edit = func(n ir.Node) ir.Node {
 		switch n := n.(type) {
@@ -117,7 +140,20 @@ func lowerLocalInterfaces(fn *ir.Func, traps map[*ir.Func]ir.Node, errorResults 
 		case *ir.AssignStmt:
 			name, _ := n.X.(*ir.Name)
 			if v := locals[name]; v != nil {
-				result := v.assign(n)
+				if plan != nil && plan.drops.slot(n) == name {
+					// Preserve the identity of the checked retirement. A nil
+					// assignment in the source can never reach this path.
+					slot := v.slots[0]
+					if v.tag != nil || !pointer(slot.Type()) {
+						reject(n, "invalid stored receiver retirement")
+						return n
+					}
+					n.X, n.Y = slot, ir.NewNilExpr(n.Pos(), slot.Type())
+					plan.drops[n] = slot
+					return n
+				}
+				from, _ := n.Y.(*ir.Name)
+				result := v.assign(n, locals[from])
 				ir.EditChildren(result, edit)
 				return result
 			}
@@ -175,24 +211,25 @@ func lowerLocalInterfaces(fn *ir.Func, traps map[*ir.Func]ir.Node, errorResults 
 	fn.Dcl = slices.DeleteFunc(fn.Dcl, func(n *ir.Name) bool { return locals[n] != nil })
 }
 
-func (v *interfaceLocal) assign(as *ir.AssignStmt) ir.Node {
-	src := interfaceSource(as.Y, v.name.Type())
-	if src == nil {
-		return as
-	} // already diagnosed while collecting receiver types
-	i := v.slot(src.Type())
-	if i < 0 {
-		return as
-	}
-	as.X, as.Y = v.slots[i], src
+// Copy the current receiver, never the expression that produced it.
+// Tag numbers are local to each binding. The same type can have two
+// different tags after a copy between independently initialized slots.
+func (v *interfaceLocal) assign(as *ir.AssignStmt, from *interfaceLocal) ir.Node {
+	pos := as.Pos()
 	def := as == v.name.Defn
-	if def {
-		v.slots[i].Defn = as
+	var src ir.Node
+	if from == nil {
+		src = interfaceSource(as.Y, v.name.Type())
+	} else if from.tag == nil {
+		src = from.slots[0]
 	}
 	if v.tag == nil {
+		as.X, as.Y = v.slots[0], src
+		if def {
+			v.slots[0].Defn = as
+		}
 		return as
 	}
-	pos := as.Pos()
 	list := ir.TakeInit(as)
 	if def {
 		// Every slot is copied into the dispatcher, including inactive ones.
@@ -201,7 +238,18 @@ func (v *interfaceLocal) assign(as *ir.AssignStmt) ir.Node {
 		}
 		list.Append(typecheck.Stmt(ir.NewAssignStmt(pos, v.tag, ir.NewInt(pos, 0))))
 	}
-	list.Append(as, typecheck.Stmt(ir.NewAssignStmt(pos, v.tag, ir.NewInt(pos, int64(i+1)))))
+	store := func(x ir.Node) ir.Nodes {
+		i := v.slot(x.Type())
+		return ir.Nodes{ir.NewAssignStmt(pos, v.slots[i], x), ir.NewAssignStmt(pos, v.tag, ir.NewInt(pos, int64(i+1)))}
+	}
+	if src != nil {
+		list.Append(store(src)...)
+	} else {
+		for i, slot := range from.slots {
+			cond := ir.NewBinaryExpr(pos, ir.OEQ, from.tag, ir.NewInt(pos, int64(i+1)))
+			list.Append(ir.NewIfStmt(pos, cond, store(slot), nil))
+		}
+	}
 	return typecheck.Stmt(ir.NewBlockStmt(pos, list))
 }
 

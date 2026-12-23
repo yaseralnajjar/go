@@ -381,3 +381,67 @@ func main(){
 		}
 	})
 }
+
+// Grow across the inline and block boundaries, remove every other
+// registration, then grow again. Reusing an entry from the old queue
+// can wake the wrong set or leave a ready waiter asleep.
+func TestReadinessRegroup(t *testing.T) {
+	var limit syscall.Rlimit
+	if err := syscall.Getrlimit(syscall.RLIMIT_NOFILE, &limit); err != nil {
+		t.Fatal(err)
+	}
+	if limit.Cur < 160 {
+		t.Skip("ppoll requires a file limit of at least the number of waiters")
+	}
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import ("syscall";"time")
+func wait(i,a,other int, started, done chan int){
+ ep:=a
+ if i%2!=0{ep=other}
+ b:=make([]syscall.EpollEvent,1)
+ started<-1
+ for{
+  n,e:=syscall.EpollWait(ep,b,5000)
+  if e==syscall.EINTR{continue}
+  if n==1&&e==nil{done<-int(b[0].Fd)}else{done<-0}
+  return
+ }
+}
+func signal(ep,fd,token int)bool{
+ var event syscall.EpollEvent
+ event.Fd=int32(token)
+ event.Events=syscall.EPOLLOUT
+ return syscall.EpollCtl(ep,syscall.EPOLL_CTL_ADD,fd,&event)==nil
+}
+func main(){
+ pair,e:=syscall.Socketpair(syscall.AF_UNIX,syscall.SOCK_STREAM,0)
+ if e!=nil{return}
+ defer syscall.Close(pair[0])
+ defer syscall.Close(pair[1])
+ a,x:=syscall.EpollCreate(1)
+ b,y:=syscall.EpollCreate(1)
+ c,z:=syscall.EpollCreate(1)
+ if x!=nil||y!=nil||z!=nil{return}
+ defer syscall.Close(a)
+ defer syscall.Close(b)
+ defer syscall.Close(c)
+ started:=make(chan int,160)
+ done:=make(chan int,160)
+ for i:=range 160{go wait(i,a,b,started,done)}
+ for range 160{<-started}
+ time.Sleep(5*time.Millisecond)
+ if !signal(a,pair[0],11){return}
+ for range 80{if <-done!=11{return}}
+ for range 80{go wait(0,c,c,started,done)}
+ for range 80{<-started}
+ time.Sleep(5*time.Millisecond)
+ if !signal(c,pair[0],33){return}
+ for range 80{if <-done!=33{return}}
+ if !signal(b,pair[1],22){return}
+ for range 80{if <-done!=22{return}}
+ println("ok")
+}`)
+	t.Setenv("GOMAXPROCS", "1")
+	checkProfiles(t, dir, "ok\n")
+}

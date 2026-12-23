@@ -15,7 +15,13 @@ import (
 // A count result never exceeds the length of its input. It may be
 // negative on failure. The error ABI adds one result during lowering.
 func validCountParam(sig *types.Type, param, results int) bool {
-	return param == 0 || param > 0 && param <= sig.NumParams() && sig.Recv() == nil &&
+	return param == 0 || sig.Recv() == nil && countInputType(sig, param, results)
+}
+
+// Positions in the summary always exclude the receiver. A method
+// expression adds it back only when selecting the actual argument.
+func countInputType(sig *types.Type, param, results int) bool {
+	return param > 0 && param <= sig.NumParams() &&
 		sig.NumResults() == results && sig.Result(0).Type == types.Types[types.TINT] && view(sig.Param(param-1).Type)
 }
 
@@ -32,8 +38,21 @@ func countArgument(call *ir.CallExpr) (ir.Node, bool) {
 	if call == nil {
 		return nil, false
 	}
-	fact := typecheck.Target.OwnershipSummaries[directTarget(call)]
+	fn := errorTarget(call)
+	if fn == nil {
+		return nil, false
+	}
+	fact := typecheck.Target.OwnershipSummaries[fn]
 	i := fact.CountParam
+	if fn.Type().Recv() != nil {
+		if fact.BoundedRead && fact.CountAllLengths && len(call.Args) == 2 {
+			return call.Args[1], true
+		}
+		if i == 0 {
+			return nil, false
+		}
+		i++
+	}
 	if i <= 0 || i > len(call.Args) {
 		return nil, false
 	}
@@ -74,7 +93,7 @@ func inferCountParams(pkg *ir.Package, checked map[*ir.Func]bool) {
 			inferLengthResult(pkg, fn)
 			progress := proveReadProgress(fn)
 			sig := fn.Type()
-			if !checked[fn] || sig.Recv() != nil || !concreteBody(fn) || sig.NumResults() != 2 || sig.Result(0).Type != types.Types[types.TINT] {
+			if !checked[fn] || !concreteDeclaration(fn) || sig.NumResults() != 2 || sig.Result(0).Type != types.Types[types.TINT] {
 				continue
 			}
 			var returns []*ir.ReturnStmt

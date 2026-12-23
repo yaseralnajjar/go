@@ -111,6 +111,24 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 	var resultSlices ir.NameSet
 	var capacityChecks []*capacityFlow
 	windows := make(lengthWindows)
+	// Expose interface fields before specializing calls to imported bodies.
+	// Keep the same slice origins and retirements for sibling fields
+	// when the remaining records are split after factory lowering.
+	promoted := make(promotedSlices)
+	ownerSlots := make(map[*ir.Func]*ownerSlotPlan)
+	interfaceFields := make(interfaceRecordTypes)
+	for _, fn := range pkg.Funcs {
+		if roots := interfaceFields.selectRoots(fn); len(roots) != 0 {
+			plan := new(ownerSlotPlan)
+			ir.WithFunc(fn, func() { roots.lowerLocalRecords(fn, promoted, plan) })
+			if plan.drops != nil {
+				ownerSlots[fn] = plan
+			}
+		}
+	}
+	if base.Errors() != 0 {
+		return
+	}
 	// Resolve optional methods and concrete argument types before
 	// checking whether a helper forwards a private builder write.
 	buffers := lowerInterfaceParams(pkg)
@@ -122,30 +140,12 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 	if base.Errors() != 0 {
 		return
 	}
-	// Expose error destinations before inferring the calling convention.
-	// Keep the same slice origins and retirements for sibling fields
-	// when the remaining records are split after factory lowering.
-	promoted := make(promotedSlices)
-	ownerSlots := make(map[*ir.Func]*ownerSlotPlan)
-	errorFields := make(errorRecordTypes)
-	for _, fn := range pkg.Funcs {
-		if roots := errorFields.selectRoots(fn); len(roots) != 0 {
-			plan := new(ownerSlotPlan)
-			ir.WithFunc(fn, func() { roots.lowerLocalRecords(fn, promoted, plan) })
-			if plan.drops != nil {
-				ownerSlots[fn] = plan
-			}
-		}
-	}
-	if base.Errors() != 0 {
-		return
-	}
 	// Resolve interfaces with error results before inferring the error
 	// convention. Include synthesized dispatchers in the same proof.
 	traps := make(map[*ir.Func]ir.Node)
 	orders := make(map[*ir.Func]callOrders)
 	for _, fn := range pkg.Funcs {
-		ir.WithFunc(fn, func() { lowerLocalInterfaces(fn, traps, true) })
+		ir.WithFunc(fn, func() { lowerLocalInterfaces(fn, traps, ownerSlots[fn], true) })
 		if o := resolveIndexNames(fn, windows); o != nil {
 			orders[fn] = o
 		}
@@ -294,7 +294,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 			if plan.entries != nil || plan.drops != nil || plan.pending != nil || plan.guards != nil {
 				ownerSlots[fn] = plan
 			}
-			lowerLocalInterfaces(fn, traps, false)
+			lowerLocalInterfaces(fn, traps, plan, false)
 		})
 	}
 	if base.Errors() != before {

@@ -65,7 +65,7 @@ func recordType(t *types.Type) bool {
 			return false
 		}
 	}
-	return t.IsStruct() || t.IsPtr() || t == types.ErrorType
+	return t.IsStruct() || t.IsPtr() || t == types.ErrorType || interfaceParameterType(t)
 }
 
 func recordShape(t *types.Type) bool {
@@ -399,7 +399,20 @@ func (r *localRecord) retire(fn *ir.Func, body *ir.Nodes, plan *ownerSlotPlan, a
 	var slots map[*ir.Name]bool
 	for p := range r.leaves {
 		switch {
-		case pointer(p.Type()), view(p.Type()):
+		case pointer(p.Type()), view(p.Type()), interfaceParameterType(p.Type()):
+			// A stored pointer can carry either a loan or an owner. Leave
+			// that distinction to the ordinary checker after dispatch has
+			// resolved the concrete slot. Value receivers have no drop.
+			if p.Type().IsInterface() {
+				t := make(receiverOrigins).lookup(p)
+				if t == nil {
+					reject(at, "cannot determine stored interface receiver")
+					return
+				}
+				if !t.IsPtr() {
+					continue
+				}
+			}
 			if slots == nil {
 				slots = make(map[*ir.Name]bool)
 			}
@@ -696,11 +709,11 @@ func (sel recordSelection) lowerRecordScope(fn *ir.Func, list *ir.Nodes, roots l
 				}
 			}
 			if p, key := roots.parent(as.X); p != nil && len(as.Init()) == 0 && !as.Def {
-				// Resolve reads before publishing a slice field. A self-read
+				// Resolve reads before publishing a field. A slice self-read
 				// (including append) materializes its original nil header.
 				// Otherwise the first store is a declaration, so the usual
 				// loan analysis can distinguish a view from a fresh owner.
-				if p.fields[key] == nil && view(as.X.Type()) && as.Y != nil {
+				if p.fields[key] == nil && (view(as.X.Type()) || interfaceParameterType(as.X.Type())) && as.Y != nil {
 					as.Y = edit(as.Y)
 					if slot := p.fields[key]; slot != nil {
 						as.X = slot
@@ -812,7 +825,7 @@ func (p *localRecord) initialize(fn *ir.Func, v ir.Node, body *ir.Nodes, edit fu
 		case elt.Type() == types.ErrorType:
 			slot := p.zeroField(fn, key, elt.Type(), promoted)
 			body.Append(edit(typecheck.Stmt(ir.NewAssignStmt(elt.Pos(), slot, elt))))
-		case pointer(elt.Type()), view(elt.Type()), copyValue(elt.Type()):
+		case pointer(elt.Type()), view(elt.Type()), copyValue(elt.Type()), interfaceParameterType(elt.Type()):
 			as := ir.NewAssignStmt(elt.Pos(), nil, elt)
 			if !scalar(elt.Type()) {
 				p.fields[key] = promoted.bind(fn, as, elt.Type())

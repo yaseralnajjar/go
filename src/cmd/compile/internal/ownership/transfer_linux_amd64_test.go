@@ -139,3 +139,50 @@ func main(){`+tc.body+`}`)
 		})
 	}
 }
+
+// A method contract names an explicit argument, independent of the
+// receiver that is added when lowering a method expression.
+func TestMethodCountTransfer(t *testing.T) {
+	const transport = `package transport
+import ("io";"syscall")
+type FD int
+func(fd FD) Read(p []byte)(int,error){return syscall.Read(int(fd),p)}
+func(fd FD) ReadInto(spare,target []byte)(int,error){return syscall.Read(int(fd),target)}
+func Receive(r io.Reader, p []byte)(int,error){return r.Read(p)}
+type Stream struct{ Input io.Reader }
+`
+	const header = `package main
+import ("example.org/check/transport";"syscall")
+func main(){
+ var f [2]int
+ if syscall.Pipe(f[:])!=nil{return}
+ defer syscall.Close(f[0])
+ defer syscall.Close(f[1])
+ data:=[]byte("hello");w,x:=syscall.Write(f[1],data)
+ if x!=nil||w!=5{return}
+ fd:=transport.FD(f[0])
+ p:=make([]byte,16)
+`
+	for _, tc := range []struct {
+		name, body string
+		valid      bool
+	}{
+		{"stored", "s:=transport.Stream{Input:fd};r:=s.Input;n,e:=transport.Receive(r,p);if e!=nil{return};println(len(p[:n]))", true},
+		{"second", "q:=make([]byte,2);n,e:=fd.ReadInto(q,p);if e!=nil{return};println(len(p[:n]))", true},
+		{"other argument", "q:=make([]byte,2);n,e:=fd.ReadInto(q,p);if e!=nil{return};println(len(q[:n]))", false},
+		{"failure", "n,_:=fd.Read(p);println(len(p[:n]))", false},
+		{"other status", "n,_:=fd.Read(p);if x!=nil{return};println(len(p[:n]))", false},
+		{"changed header", "n,e:=fd.Read(p);if e!=nil{return};p=p[:0];println(len(p[:n]))", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "transport/transport.go", transport)
+			write(t, dir, "main.go", header+tc.body+"}")
+			if tc.valid {
+				checkProfiles(t, dir, "5\n")
+			} else {
+				rejectProfilesWith(t, dir, "runtime.panicBounds")
+			}
+		})
+	}
+}

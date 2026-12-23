@@ -31,8 +31,10 @@ type countInput struct {
 
 func tupleCount(rhs ir.Nodes) countInput {
 	call := errorTuple(rhs)
-	if call == nil || directTarget(call) != nil {
-		arg, all := countArgument(call)
+	if call == nil {
+		return countInput{}
+	}
+	if arg, all := countArgument(call); arg != nil {
 		return countInput{arg: arg, length: ir.OwnershipLength{Nonnegative: all}}
 	}
 	fact := typecheck.Target.OwnershipSummaries[errorTarget(call)]

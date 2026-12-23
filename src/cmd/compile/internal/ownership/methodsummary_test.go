@@ -325,7 +325,16 @@ func FuzzReadCountDirectory(f *testing.F) {
 	f.Add(header + "\x01")
 	f.Add(header + "\x82\x00" + string([]byte{boundedReadResult, 0}))
 	marker := string(binary.AppendUvarint(nil, ^uint64(0)-1))
+	count := string(binary.AppendUvarint(nil, ^uint64(0)-3))
+	for _, kind := range []byte{staticErrorResult, staticErrorResult | methodSchedules, staticErrorResult | 1, boundedReadResult} {
+		for pos := range byte(3) {
+			f.Add(header + count + string([]byte{pos, 2, kind, 0}))
+		}
+	}
+	f.Add(header + count + "\x01")
+	f.Add(header + count + "\x81\x00" + string([]byte{2, staticErrorResult, 0}))
 	for mode := range byte(4) {
+		f.Add(header + marker + string([]byte{mode}) + count + string([]byte{1, 2, staticErrorResult, 1}))
 		f.Add(header + marker + string([]byte{mode, 2, boundedReadResult, 1}))
 		f.Add(header + marker + string([]byte{mode, 0}))
 	}
@@ -337,10 +346,21 @@ func FuzzReadCountDirectory(f *testing.F) {
 			mode, body = rest[0], rest[1:]
 			ok = ok && (mode == 1 || mode == 2)
 		}
+		position := 0
+		if rest, found := strings.CutPrefix(body, count); found {
+			ok = ok && len(rest) > 0 && rest[0] == 1
+			position = 1
+			if len(rest) > 0 {
+				body = rest[1:]
+			}
+		}
 		for _, m := range []*types.Field{word, wide, text} {
 			typecheck.Target = ir.NewPackage(true)
-			omitted := mode == 0 && body == "\x00"
+			omitted := position == 0 && mode == 0 && body == "\x00"
 			want := ok && (omitted || len(body) == 3 && body[0] == 2 && (m == text && body[1]&^(1|methodSchedules) == staticErrorResult || m != text && body[1]&^(64|methodSchedules) == staticErrorResult || m == word && body[1]&^(113|methodSchedules) == boundedReadResult) && body[2] < 4)
+			if position != 0 {
+				want = want && m == word && len(body) == 3 && body[1]&^(methodSchedules|methodElementsOnly) == staticErrorResult
+			}
 			methods := []*types.Field{m}
 			err := ReadMethodSummaries(strings.NewReader(data), methods)
 			fact, found := typecheck.Target.OwnershipSummaries[m.Nname.(*ir.Name).Func]
@@ -350,7 +370,7 @@ func FuzzReadCountDirectory(f *testing.F) {
 			if !want {
 				continue
 			}
-			if found && (!fact.ErrorResult || byte(fact.ErrorMode) != mode || fact.Schedules != (body[1]&methodSchedules != 0) || fact.CountAllLengths != (body[1]&1 != 0) || fact.BoundedRead != (body[1]&128 != 0) || fact.FiniteRead != (body[1]&32 != 0) || fact.ProgressRead != (body[1]&16 != 0) || fact.ElementsOnly != (body[1]&64 != 0) || !bytes.Equal(fact.ReadOnly, []byte{body[2]})) {
+			if found && (fact.CountParam != position || !fact.ErrorResult || byte(fact.ErrorMode) != mode || fact.Schedules != (body[1]&methodSchedules != 0) || fact.CountAllLengths != (body[1]&1 != 0) || fact.BoundedRead != (body[1]&128 != 0) || fact.FiniteRead != (body[1]&32 != 0) || fact.ProgressRead != (body[1]&16 != 0) || fact.ElementsOnly != (body[1]&64 != 0) || !bytes.Equal(fact.ReadOnly, []byte{body[2]})) {
 				t.Fatalf("wrong facts for %x", data)
 			}
 			var encoded bytes.Buffer

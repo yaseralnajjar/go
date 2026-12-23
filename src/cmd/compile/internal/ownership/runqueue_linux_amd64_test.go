@@ -384,7 +384,7 @@ func TestNativeHandoffQueueFailures(t *testing.T) {
 	const put = "runqputbatch(&ownershipP, &q)"
 	const get = "func runqget(pp *p) (gp *g, inheritTime bool) {"
 	for _, tc := range []struct{ name, file, old, replacement, diagnostic, output string }{
-		{"duplicate poll buffer", readiness, "fds := ownershipPollBuffer(count)", "fds := ownershipPollBuffer(count);ownershipPollBuffer(count)", "duplicate scheduler call", ""},
+		{"duplicate poll buffer", readiness, "fds, first := ownershipPollBuffer(count)", "fds, first := ownershipPollBuffer(count);ownershipPollBuffer(count)", "duplicate scheduler call", ""},
 		{"missing poll syscall", readiness, "n := ownershipSysPpoll(fds, count, timeout)", "_ = timeout; n := 0", "unexpected file operation runtime.ownershipPollSlot from runtime.ownershipPollFiles", ""},
 		{"missing readiness wait", handoff, "ownershipPollFiles(gp == nil, mixed)", "_ = mixed", "unexpected file operation runtime.ownershipPollSlot from runtime.ownershipSchedule", ""},
 		{"duplicate readiness registration", handoff, "ownershipQueuePoll(gp, interest)", "ownershipQueuePoll(gp, interest);ownershipQueuePoll(gp, interest)", "duplicate scheduler call", ""},
