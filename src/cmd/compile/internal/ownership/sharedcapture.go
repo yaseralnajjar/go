@@ -131,7 +131,7 @@ func (tasks *taskChecks) shareWorkers(pkg *ir.Package, main *ir.Func) []*sharedC
 					root := ir.OuterValue(dst)
 					if v, ok := root.(*ir.Name); ok && v.IsClosureVar() {
 						written[v.Canonical()] = true
-					} else if p := cellProjection(root); p != nil {
+					} else if p := sharedProjection(root); p != nil {
 						// A worker may write through its own reborrow of a capture.
 						indirect.Add(p.Canonical())
 					}

@@ -286,7 +286,7 @@ func (r *localRecord) snapshot() *localRecord {
 
 func sharedLeaf(fn *ir.Func, v ir.Node, body *ir.Nodes) *ir.Name {
 	t := v.Type()
-	if !scalar(t) && !(pointer(t) && sharedField(t.Elem())) {
+	if !scalar(t) && !view(t) && !(pointer(t) && sharedField(t.Elem())) {
 		reject(v, "unsupported shared record field")
 		return nil
 	}

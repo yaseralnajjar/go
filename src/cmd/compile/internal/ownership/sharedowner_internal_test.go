@@ -221,3 +221,85 @@ func FuzzCellSelection(f *testing.F) {
 		}
 	})
 }
+
+// Compare the promoted array and scalar header reads against a real Go
+// slice. The subscript is itself a read through another alias. Losing the
+// inner visit could leave the old header live after its declaration is gone.
+func FuzzCellSlices(f *testing.F) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	pkg := types.NewPkg("ownership.buffers", "buffers")
+	word := types.Types[types.TINT]
+	slice := types.NewSlice(word)
+	sig := types.NewSignature(nil, nil, nil)
+	for mode := range byte(8) {
+		f.Add(byte(3), byte(7), mode)
+	}
+	f.Fuzz(func(t *testing.T, size, spare, mode byte) {
+		n := int(size) + 1
+		buf := make([]int, n, n+int(spare))
+		fn := ir.NewFunc(pos, pos, pkg.Lookup("use"), sig)
+		local := func(name string, typ *types.Type) *ir.Name {
+			x := ir.NewNameAt(pos, pkg.Lookup(name), typ)
+			x.Class, x.Curfn = ir.PAUTO, fn
+			fn.Dcl = append(fn.Dcl, x)
+			return x
+		}
+		x, y := local("x", slice), local("y", slice)
+		m := ir.NewMakeExpr(pos, ir.OMAKESLICE, ir.NewInt(pos, int64(len(buf))), ir.NewInt(pos, int64(cap(buf))))
+		m.SetType(slice)
+		b := localCell(fn, x, m)
+		if b == nil {
+			t.Fatal("lost fixed backing array")
+		}
+		bindings := cellBindings{x: {owner: b}}
+		bindings[y] = bindings.source(x, nil)
+		if mode&4 != 0 {
+			x, y = y, x
+		}
+		at := func(base, index ir.Node) *ir.IndexExpr {
+			v := ir.NewIndexExpr(pos, base, index)
+			v.SetType(word)
+			v.SetTypecheck(1)
+			return v
+		}
+		query := func(op ir.Op, x ir.Node) ir.Node {
+			v := ir.NewUnaryExpr(pos, op, x)
+			v.SetType(word)
+			return v
+		}
+		i := ir.NewInt(pos, int64(mode)%int64(n))
+		dst := at(x, at(y, i))
+		store := ir.NewAssignStmt(pos, dst, query(ir.OLEN, y))
+		ret := ir.NewReturnStmt(pos, []ir.Node{query(ir.OCAP, x)})
+		fn.Body = ir.Nodes{store, ret}
+		bindings.inspect(fn)
+		if b.invalid || !b.changed {
+			t.Fatal("lost a store through a stable header")
+		}
+		switch mode & 3 {
+		case 1:
+			bindings.inspect(ir.NewAddrExpr(pos, dst))
+		case 2:
+			bindings.inspect(ir.NewAssignStmt(pos, y, x))
+		case 3:
+			bindings.inspect(ir.NewSliceExpr(pos, ir.OSLICE, x, nil, nil, nil))
+		}
+		if mode&3 != 0 {
+			if !b.invalid {
+				t.Fatal("missed an escaping or changing alias")
+			}
+			return
+		}
+		b.storage = local("array", types.NewArray(word, b.dimensions.length))
+		bindings.rewrite(fn)
+		outer := store.X.(*ir.IndexExpr)
+		inner := outer.Index.(*ir.IndexExpr)
+		if inner.X != b.storage || outer.X != b.storage || inner.Index != i {
+			t.Fatal("nested index changed identity or position")
+		}
+		if b.storage.Type().NumElem() != int64(len(buf)) || ir.Int64Val(store.Y) != int64(len(buf)) || ir.Int64Val(ret.Results[0]) != int64(cap(buf)) {
+			t.Fatal("rewritten bounds or header disagree with Go")
+		}
+	})
+}

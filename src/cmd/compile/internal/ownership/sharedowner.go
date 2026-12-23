@@ -5,13 +5,15 @@
 package ownership
 
 import (
+	"go/constant"
 	"slices"
 
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/typecheck"
+	"cmd/compile/internal/types"
 )
 
-// A cellOwner is one fresh allocation and all its stable pointer copies.
+// A cellOwner is one fresh allocation and all its stable aliases.
 // When identity is unobservable, its contents can use the publication,
 // guard and join proofs for a captured value. No worker receives an
 // address into the parent's stack.
@@ -19,6 +21,7 @@ type cellOwner struct {
 	root              *ir.Name
 	init              ir.Node
 	storage           *ir.Name
+	dimensions        extent // fixed slice header, zero for a pointer
 	written, invalid  bool
 	captured, changed bool
 }
@@ -51,7 +54,8 @@ func (bindings cellBindings) collect(fn *ir.Func, workers workerRoots, allowRoot
 				return
 			}
 			x := recordLocal(fn, as)
-			if x == nil || x.Defn != as || !recordDecl(as, x) || !pointer(x.Type()) ||
+			if x == nil || x.Defn != as || !recordDecl(as, x) ||
+				(!pointer(x.Type()) && !view(x.Type())) ||
 				as.Y.Type() != x.Type() || x.Type().HasShape() || !sharedField(x.Type().Elem()) {
 				return
 			}
@@ -106,6 +110,18 @@ func (bindings cellBindings) source(rhs ir.Node, checkIndex func(*ir.IndexExpr) 
 
 func localCell(fn *ir.Func, x *ir.Name, rhs ir.Node) *cellOwner {
 	b := &cellOwner{root: x}
+	if x.Type().IsSlice() {
+		m, ok := rhs.(*ir.MakeExpr)
+		if !ok {
+			return nil
+		}
+		length, capacity, ok := fixedDimensions(m)
+		if !ok || length == 0 || capacity*x.Type().Elem().Size() > ir.MaxStackVarSize {
+			return nil
+		}
+		b.dimensions = extent{length, capacity}
+		return b
+	}
 	if n, ok := rhs.(*ir.UnaryExpr); ok && n.Op() == ir.ONEW && n.X.Op() == ir.OTYPE && len(n.Init()) == 0 {
 		return b
 	}
@@ -134,11 +150,38 @@ func (bindings cellBindings) check(pkg *ir.Package, workers workerRoots) {
 	}
 }
 
+// For a slice, only indexing and header queries stop the search for
+// aliases. A reslice, append, conversion or call still exposes the name
+// to inspect, disqualifying every alias of the same allocation.
+func sharedProjection(n ir.Node) *ir.Name {
+	var base ir.Node
+	switch v := n.(type) {
+	case *ir.IndexExpr:
+		if v.Op() == ir.OINDEX && v.RType == nil {
+			base = v.X
+		}
+	case *ir.UnaryExpr:
+		if v.Op() == ir.OLEN || v.Op() == ir.OCAP {
+			base = v.X
+		}
+	default:
+		return cellProjection(n)
+	}
+	x, _ := base.(*ir.Name)
+	if x == nil || !x.Type().IsSlice() || len(n.Init()) != 0 {
+		return nil
+	}
+	return x
+}
+
 // Check every occurrence before editing. A write to a binding, an
 // address observation or an untracked alias invalidates the whole owner.
 // The initializer of a root can itself read another candidate.
 func (bindings cellBindings) inspect(n ir.Node) bool {
-	if cellProjection(n) != nil {
+	if sharedProjection(n) != nil {
+		if idx, ok := n.(*ir.IndexExpr); ok {
+			return bindings.inspect(idx.Index)
+		}
 		return false
 	}
 	var base ir.Node
@@ -163,7 +206,7 @@ func (bindings cellBindings) inspect(n ir.Node) bool {
 		base = v.X
 	}
 	if base != nil {
-		if x := cellProjection(ir.OuterValue(base)); x != nil {
+		if x := sharedProjection(ir.OuterValue(base)); x != nil {
 			if b := bindings[x.Canonical()].owner; b != nil {
 				b.invalid = true
 			}
@@ -173,7 +216,7 @@ func (bindings cellBindings) inspect(n ir.Node) bool {
 	// allocation is immutable through every alias, including in main.
 	// Checked reborrow declarations above introduce no stores.
 	storageTargets(n, func(dst ir.Node) {
-		if x := cellProjection(ir.OuterValue(dst)); x != nil {
+		if x := sharedProjection(ir.OuterValue(dst)); x != nil {
 			if b := bindings[x.Canonical()].owner; b != nil {
 				b.changed = true
 			}
@@ -216,10 +259,20 @@ func normalizeSharedOwners(pkg *ir.Package, main *ir.Func, workers workerRoots, 
 		// Writes use the guarded publication protocol. Immutable
 		// inputs use ordinary worker parameters, including forwarding
 		// through a parent that never reads the value itself.
-		if !b.written && (!b.captured || b.changed || !childValue(x.Type().Elem())) {
+		t := x.Type().Elem()
+		if x.Type().IsSlice() {
+			// Only the prefix visible through the original length can
+			// be addressed. Preserve cap separately for header queries.
+			if !b.written {
+				continue
+			}
+			t = types.NewArray(t, b.dimensions.length)
+			types.CalcSize(t)
+		}
+		if !b.written && (!b.captured || b.changed || !childValue(t)) {
 			continue
 		}
-		b.storage = main.NewLocal(as.Pos(), typecheck.LookupNum(".ownershipShared", len(main.Dcl)), x.Type().Elem())
+		b.storage = main.NewLocal(as.Pos(), typecheck.LookupNum(".ownershipShared", len(main.Dcl)), t)
 		b.storage.Defn = as
 		as.X, as.Y = b.storage, b.init
 		as.Init()[0].(*ir.Decl).X = b.storage
@@ -257,7 +310,7 @@ func (bindings cellBindings) rewrite(fn *ir.Func) {
 				return typecheck.Stmt(ir.NewBlockStmt(as.Pos(), saves))
 			}
 		}
-		x := cellProjection(n)
+		x := sharedProjection(n)
 		if x == nil || !bindings.replaced(x) {
 			ir.EditChildrenWithHidden(n, edit)
 			return n
@@ -265,6 +318,20 @@ func (bindings cellBindings) rewrite(fn *ir.Func) {
 		b := bindings[x.Canonical()]
 		if b.path != nil {
 			return projectCell(n, edit(ir.DeepCopy(n.Pos(), b.path)))
+		}
+		if x.Type().IsSlice() {
+			switch v := n.(type) {
+			case *ir.UnaryExpr:
+				size := b.owner.dimensions.length
+				if n.Op() == ir.OCAP {
+					size = b.owner.dimensions.capacity
+				}
+				return ir.NewBasicLit(n.Pos(), n.Type(), constant.MakeInt64(size))
+			case *ir.IndexExpr:
+				v.X = captureLocal(fn, b.owner.storage)
+				v.Index = edit(v.Index)
+				return v
+			}
 		}
 		local := b.owner.storage
 		if local.Class == ir.PEXTERN || fn == local.Curfn {

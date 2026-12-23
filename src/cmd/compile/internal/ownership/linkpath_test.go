@@ -4,7 +4,11 @@
 
 package ownership_test
 
-import "testing"
+import (
+	"fmt"
+	"strings"
+	"testing"
+)
 
 const graphProjections = sharedGraphSource + `
 func (l *Link) Follow() *Link { return l.Next }
@@ -110,4 +114,175 @@ func main(){
  println(*a.Read())
 }`)
 	checkProfiles(t, dir, "5\n")
+}
+
+// Keep the package boundary between the allocation and the final access.
+// The caller must borrow the links that the intermediate package traverses.
+const projectionLeaf = graphProjections + `
+func Walk(l *Link)*int { return l.Follow().Read() }
+type Buffer struct { Data []int; Next *Buffer }
+func (b *Buffer) Contents() []int { return b.Data }
+func (b *Buffer) More() *Buffer { n:=b.Next; return n }
+type List[T any] struct { Data []T }
+func Values[T any](b *List[T]) []T { return b.Data }
+`
+
+const projectionBridge = `package bridge
+import "example.org/check/leaf"
+func Value(a *leaf.Table) *int { return leaf.Walk(a.Entries[1].Next) }
+func Input(b *leaf.Buffer) []int {
+ p:=b.More()
+ data:=p.Contents()
+ return data
+}
+func Checked[T ~int](b *leaf.Box[T]) *T { x:=leaf.Total(b); return x }
+func Data[T any](b *leaf.List[T]) []T { return leaf.Values(b) }
+`
+
+func projectionProgram(t *testing.T, src string) string {
+	t.Helper()
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", projectionLeaf)
+	write(t, dir, "bridge/access.go", projectionBridge)
+	write(t, dir, "main.go", src)
+	return dir
+}
+
+const workerMain = `package main
+import ("sync"; "example.org/check/leaf"; "example.org/check/bridge")
+func main(){
+ var wg sync.WaitGroup
+ var mu sync.Mutex
+`
+
+const projectedWorkers = `
+ a:=&leaf.Buffer{Data:make([]int,4,9)}
+ a.Next=a
+ alias:=a.Data
+ alias[2]=7
+ for i:=range 8{
+  wg.Go(func(){mu.Lock();bridge.Input(a)[i&3]+=i;mu.Unlock()})
+ }
+`
+
+const projectedLinks = `
+ a:=&leaf.Link{Value:new(2)}
+ b:=&leaf.Link{Value:new(4),Next:a}
+ a.Next=b
+ t:=&leaf.Table{Entries:[3]leaf.Link{1:{Next:a}}}
+ wg.Go(func(){mu.Lock();*bridge.Value(t)++;mu.Unlock()})
+`
+
+func TestComposedProjections(t *testing.T) {
+	for _, tc := range []struct{ name, body, want string }{
+		{"cycle", projectedLinks + `
+ wg.Wait()
+ saved:=bridge.Value(t)
+ b.Value=new(6)
+ println(*saved,*bridge.Value(t))`, "5 6\n"},
+		{"headers", projectedWorkers + `
+ wg.Wait()
+ println(alias[2], len(alias), cap(bridge.Input(a)), alias[alias[0]&3])
+ a.Data=make([]int,4)
+ println(alias[2],a.Data[2])`, "15 4 9 4\n15 0\n"},
+		{"phases", projectedWorkers + `
+ wg.Wait()
+ wg.Go(func(){mu.Lock();alias[2]+=3;mu.Unlock()})
+ wg.Wait()
+ println(bridge.Input(a)[2])`, "18\n"},
+		{"generic", `
+ b:=&leaf.Box[int]{Total:new(2)}
+ wg.Go(func(){mu.Lock();*bridge.Checked(b)++;mu.Unlock()})
+ wg.Wait()
+ println(*b.Total)`, "3\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			checkProfiles(t, projectionProgram(t, workerMain+tc.body+"}"), tc.want)
+		})
+	}
+}
+
+func TestComposedProjectionReject(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"prefix", projectedLinks + "a.Next=a;wg.Wait()"},
+		{"terminal", projectedLinks + "b.Value=new(4);wg.Wait()"},
+		{"read", projectedWorkers + "println(alias[2]);wg.Wait()"},
+		{"write", projectedWorkers + "wg.Go(func(){alias[1]++});wg.Wait()"},
+		{"wrong lock", projectedWorkers + "var other sync.Mutex;wg.Go(func(){other.Lock();alias[1]++;other.Unlock()});wg.Wait()"},
+		{"replace", projectedWorkers + "a.Data=make([]int,4);wg.Wait()"},
+		{"no wait", projectedWorkers + "println(alias[2])"},
+		{"reslice", projectedWorkers + "x:=alias[1:];x[0]=2;wg.Wait()"},
+		{"address", projectedWorkers + "p:=&alias[1];*p=2;wg.Wait()"},
+		{"capacity", projectedWorkers + "wg.Wait();println(alias[4])"},
+		{"nested read", projectedWorkers + "println(alias[alias[0]&3]);wg.Wait()"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rejectProfiles(t, projectionProgram(t, workerMain+tc.body+"}"))
+		})
+	}
+}
+
+func TestProjectionConsumers(t *testing.T) {
+	dir := projectionProgram(t, `package main
+import ("example.org/check/leaf"; "example.org/check/bridge")
+func ends(x []int)(int,int){if len(x)<2{return 0,0};return x[0],x[1]}
+func main(){
+ a:=&leaf.List[int]{Data:make([]int,2)}
+ b:=&leaf.List[int]{Data:make([]int,2)}
+ a.Data[0],a.Data[1]=3,7
+ n:=copy(bridge.Data(b),bridge.Data(a))
+ x,y:=ends(bridge.Data(b))
+ println(n,x,y)
+}`)
+	checkProfiles(t, dir, "2 3 7\n")
+}
+
+func TestProjectionProof(t *testing.T) {
+	const input = `package main
+type Node struct{Next *Node; Value *int}
+func step(p *Node)*Node{return p.Next}
+func main(){
+ a:=&Node{Next:&Node{Value:new(3)}}
+ println(*get(a).Value)
+}
+`
+	t.Run("fixed callback", func(t *testing.T) {
+		dir := setup(t)
+		write(t, dir, "main.go", input+"func get(p *Node)*Node{f:=step;return f(p)}")
+		checkProfiles(t, dir, "3\n")
+	})
+	for _, tc := range []struct{ name, decl string }{
+		{"recursive", "func get(p *Node)*Node{return get(step(p))}"},
+		{"mutual", "func get(p *Node)*Node{return other(p)};func other(p *Node)*Node{return get(p)}"},
+		{"mutation", "func get(p *Node)*Node{p.Next.Value=new(5);return step(p)}"},
+		{"initializer", "func get(p *Node)*Node{x:=change(p);return step(x)};func change(p *Node)*Node{p.Next.Value=new(7);return p}"},
+		{"dynamic", `func get(p *Node)*Node{
+ f:=step
+ if *p.Next.Value==3 { f=change }
+ return f(p)
+}
+func change(p *Node)*Node{p.Next.Value=new(7);return p.Next}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", input+tc.decl)
+			rejectProfiles(t, dir)
+		})
+	}
+	t.Run("doubling", func(t *testing.T) {
+		var source strings.Builder
+		source.WriteString(input)
+		// Declare callers first. The source grows linearly while the
+		// number of field reads represented by get doubles per call.
+		from := "get"
+		for i := range 16 {
+			to := fmt.Sprintf("step%d", i)
+			fmt.Fprintf(&source, "func %s(p *Node)*Node{return %s(%s(p))}\n", from, to, to)
+			from = to
+		}
+		fmt.Fprintf(&source, "func %s(p *Node)*Node{return step(p)}\n", from)
+		dir := setup(t)
+		write(t, dir, "main.go", source.String())
+		rejectProfilesWith(t, dir, "record projection graph exceeds")
+	})
 }
