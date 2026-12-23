@@ -623,9 +623,11 @@ func (ctxt *Link) checkOwnershipText() {
 					Exitf("ownership: invalid mutex call in %s", ldr.SymName(s))
 				}
 			}
-			if target == stackCheck {
+			if target == stackCheck || r.Type() == objabi.R_OWNERSHIPDEPTH {
+				// ownershipStackChecks pairs depth records with actual guards.
 				unit := ldr.SymUnit(s)
-				if !isText || unit == nil || !unit.Lib.Ownership || ldr.IsFromAssembly(s) || !ctxt.ownershipCall(s, r) {
+				if !isText || unit == nil || !unit.Lib.Ownership || ldr.IsFromAssembly(s) || target != stackCheck ||
+					r.Type() != objabi.R_OWNERSHIPDEPTH && !ctxt.ownershipCall(s, r) {
 					Exitf("ownership: invalid stack check in %s", ldr.SymName(s))
 				}
 			}
@@ -1474,7 +1476,7 @@ func (ctxt *Link) checkOwnershipStackHeights(sc *stackCheck, systemLimit int) {
 	}
 	heights := ownershipHeights{stackCheck: sc, large: make(map[loader.Sym]int)}
 	userLimit := ownershipabi.MaxStackSize - sc.callSize
-	var sizes [2]struct{ initial, step int }
+	var sizes [2]struct{ initial, step, limit int }
 	var workerClear int
 	for i, root := range [...]struct{ role, trampoline string }{{"main", "runtime.ownershipMainTrampoline"}, {"worker", "runtime.ownershipWorkerTrampoline"}} {
 		if root.role == "worker" && *flagEntrySymbol != ownershipHandoffEntry {
@@ -1496,7 +1498,7 @@ func (ctxt *Link) checkOwnershipStackHeights(sc *stackCheck, systemLimit int) {
 		depth := height + sc.callSize
 		reservation := (depth + page - 1) & -page
 		sizes[i].initial = max(ownershipabi.StackSize, reservation)
-		sizes[i].step = heights.recursiveStep(tramp)
+		sizes[i].step, sizes[i].limit = heights.recursiveBudget(tramp, sizes[i].initial)
 		// Use the full trampoline graph, including every launch target.
 		// A recursive edge cuts the graph, so its depth cannot establish
 		// a fixed bound on the bytes touched by an entire activation.
@@ -1519,9 +1521,9 @@ func (ctxt *Link) checkOwnershipStackHeights(sc *stackCheck, systemLimit int) {
 			return
 		}
 	}
-	ctxt.setOwnershipStackSizes([5]int{
-		sizes[0].initial, sizes[0].step,
-		sizes[1].initial, sizes[1].step,
+	ctxt.setOwnershipStackSizes([7]int{
+		sizes[0].initial, sizes[0].step, sizes[0].limit,
+		sizes[1].initial, sizes[1].step, sizes[1].limit,
 		workerClear,
 	})
 }
@@ -1564,11 +1566,11 @@ func (sc *ownershipHeights) checkBound(s loader.Sym) int {
 
 // Only stacks that can reach a guarded entry need room to grow. Use the
 // same call edges as the height check, including package initialization.
-func (sc *ownershipHeights) recursiveStep(root loader.Sym) int {
+func (sc *ownershipHeights) recursiveBudget(root loader.Sym, initial int) (step, limit int) {
 	if len(sc.ownershipGuarded) == 0 {
-		return 0
+		return 0, 0
 	}
-	step := 0
+	var frames uint64
 	seen := map[loader.Sym]bool{root: true}
 	work := []loader.Sym{root}
 	for len(work) != 0 {
@@ -1576,6 +1578,13 @@ func (sc *ownershipHeights) recursiveStep(root loader.Sym) int {
 		work = work[:len(work)-1]
 		if guard := sc.ownershipGuarded[s]; guard != nil {
 			step = max(step, sc.callSize+sc.checkBound(s))
+			// Sum once per function, even for mutually recursive calls.
+			// An absent bound keeps the full reservation for this root.
+			if guard.frames == 0 {
+				frames = ownershipabi.MaxStackGrowth
+			} else {
+				frames = min(ownershipabi.MaxStackGrowth, frames+guard.frames)
+			}
 			// computeHeight cuts these edges. Their targets may have
 			// larger frames, so include each in this stack's budget.
 			for _, next := range guard.next {
@@ -1593,12 +1602,27 @@ func (sc *ownershipHeights) recursiveStep(root loader.Sym) int {
 			}
 		}
 	}
-	return step
+	return step, ownershipGrowthLimit(initial, step, frames)
+}
+
+// The initial segment covers the path to the first check. Charge one
+// full step per live frame, including the last check's lookahead. Both
+// factors fit in 31 bits even when linking on a 32-bit host.
+func ownershipGrowthLimit(initial, step int, frames uint64) int {
+	if step == 0 {
+		return 0
+	}
+	need := uint64(initial) + frames*uint64(step)
+	limit := ownershipabi.MinStackGrowth
+	for uint64(limit) < need && limit < ownershipabi.MaxStackGrowth {
+		limit *= 2
+	}
+	return limit
 }
 
 // Publish the checked reservation only after the final call graph passes.
 // A runtime without the expected pair of stack budgets cannot use this ABI.
-func (ctxt *Link) setOwnershipStackSizes(words [5]int) {
+func (ctxt *Link) setOwnershipStackSizes(words [7]int) {
 	ldr := ctxt.loader
 	s := ldr.Lookup("runtime.ownershipStackSizes", 0)
 	ptr := ctxt.Arch.PtrSize
@@ -1612,7 +1636,7 @@ func (ctxt *Link) setOwnershipStackSizes(words [5]int) {
 	// Check the runtime defaults before overwriting the table. Its byte
 	// size alone would not catch swapped growth and reservation fields.
 	const initial = ownershipabi.StackSize
-	for i, want := range [...]uint64{initial, 0, initial, 0, initial} {
+	for i, want := range [...]uint64{initial, 0, 0, initial, 0, 0, initial} {
 		if ptr != 8 || ctxt.Arch.ByteOrder.Uint64(ldr.Data(s)[i*ptr:]) != want {
 			Exitf("ownership: invalid stack reservation layout")
 		}
@@ -1659,8 +1683,9 @@ func (sc *ownershipHeights) reportOwnershipChain(s loader.Sym, remaining int) {
 }
 
 type ownershipGuard struct {
-	depth int32
-	next  []loader.Sym
+	frames uint64
+	depth  int32
+	next   []loader.Sym
 }
 
 // Check the machine instructions that allow a recursive edge to bypass
@@ -1701,9 +1726,18 @@ func (ctxt *Link) ownershipStackChecks() map[loader.Sym]*ownershipGuard {
 			continue
 		}
 		rs := ldr.Relocs(s)
+		var frames uint64
 		called := false
 		for i := 0; i < rs.Count(); i++ {
 			r := rs.At(i)
+			if r.Type() == objabi.R_OWNERSHIPDEPTH {
+				if frames != 0 || r.Sym() != check || r.Weak() || r.Siz() != 0 || r.Add() <= 0 ||
+					r.Add() > ownershipabi.MaxStackGrowth || r.Off() < 0 || int64(r.Off()) >= ldr.SymSize(s) {
+					Exitf("ownership: invalid recursion depth in %s", ldr.SymName(s))
+				}
+				frames = uint64(r.Add())
+				continue
+			}
 			if !r.Type().IsDirectCall() {
 				continue
 			}
@@ -1723,6 +1757,12 @@ func (ctxt *Link) ownershipStackChecks() map[loader.Sym]*ownershipGuard {
 				guarded[s] = &ownershipGuard{depth: depth}
 			}
 			called = true
+		}
+		if frames != 0 {
+			if guarded[s] == nil {
+				Exitf("ownership: unguarded recursion depth in %s", ldr.SymName(s))
+			}
+			guarded[s].frames = frames
 		}
 	}
 	for _, s := range ctxt.Textp {

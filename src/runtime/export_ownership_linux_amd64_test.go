@@ -6,7 +6,10 @@
 
 package runtime
 
-import "unsafe"
+import (
+	"internal/abi/ownershipabi"
+	"unsafe"
+)
 
 var OwnershipAlloc = ownershipAlloc
 var OwnershipFree = ownershipFree
@@ -257,7 +260,7 @@ func OwnershipStackGuard(initial, step uintptr) uintptr {
 }
 
 func OwnershipStackRetain(size, used, initial, step uintptr) uintptr {
-	return ownershipStackRetain(size, used, ownershipStackBudget{initial, step})
+	return ownershipStackRetain(size, used, ownershipStackBudget{initial: initial, step: step, limit: ownershipabi.MaxStackGrowth})
 }
 
 // Model a suspended worker in the caller's private mapping. Return the
@@ -270,7 +273,7 @@ func (s *OwnershipTestStack) Shrink(mem []byte, used, initial, step uintptr) uin
 	gp.atomicstatus.Store(_Grunnable)
 	systemstack(func() {
 		old := ownershipStackSizes.worker
-		ownershipStackSizes.worker = ownershipStackBudget{initial, step}
+		ownershipStackSizes.worker = ownershipStackBudget{initial: initial, step: step, limit: ownershipabi.MaxStackGrowth}
 		ownershipShrinkStack(gp)
 		ownershipStackSizes.worker = old
 	})

@@ -808,6 +808,12 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 		}
 		if recursive[fn].param != nil && base.Errors() == 0 {
 			guardRecursion(fn)
+			if n := recursive[fn].frames; n != 0 {
+				if pkg.OwnershipDepth == nil {
+					pkg.OwnershipDepth = make(map[*ir.Func]uint64)
+				}
+				pkg.OwnershipDepth[fn] = n
+			}
 		}
 		fn.Pragma |= ir.Nosplit
 	}

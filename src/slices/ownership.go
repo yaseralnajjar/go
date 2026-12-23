@@ -38,13 +38,14 @@ func Sort[S ~[]E, E cmp.Ordered](x S) {
 		return
 	}
 
-	introsort(x, 2*bits.Len(uint(n)))
+	// Twice the word size fits in a byte, even for the largest slice.
+	introsort(x, uint8(2*bits.Len(uint(n))))
 }
 
 // introsort bounds both the number of active frames and the work on
 // bad partitions. Each recursive edge decreases depth. Each subproblem
 // borrows only the elements on one side of the final pivot position.
-func introsort[E cmp.Ordered](x []E, depth int) {
+func introsort[E cmp.Ordered](x []E, depth uint8) {
 	n := len(x)
 	const maxInsertion = 12
 	if n <= maxInsertion {
@@ -56,7 +57,7 @@ func introsort[E cmp.Ordered](x []E, depth int) {
 		return
 	}
 
-	if depth <= 0 {
+	if depth == 0 {
 		heapSortOrdered(x)
 		return
 	}

@@ -40,6 +40,7 @@ var _ [ownershipabi.RecursiveGuardOffset]byte = [unsafe.Offsetof(g{}.stackguard1
 type ownershipStackBudget struct {
 	initial uintptr
 	step    uintptr
+	limit   uintptr // maximum usable reservation, zero on fixed stacks
 }
 
 // The permanent guard covers the larger of the startup chain and
@@ -142,7 +143,10 @@ func ownershipStackAlloc(gp *g) unsafe.Pointer {
 		// Open only the linker-sized suffix. Keep a permanent guard even
 		// when an address-space limit forces a smaller reservation.
 		guard := ownershipStackGuard(budget)
-		limit := uintptr(ownershipabi.MaxStackGrowth)
+		limit := budget.limit
+		if limit < guard || limit > ownershipabi.MaxStackGrowth || limit&(limit-1) != 0 {
+			ownershipFatal()
+		}
 		for {
 			base := ownershipReserveStack(guard + limit)
 			if base != nil {
@@ -218,7 +222,7 @@ func ownershipStackFree(gp *g) {
 		size = stk.hi - stk.lo
 		guard := ownershipStackGuard(budget)
 		total = guard + limit
-		if limit < guard || limit > ownershipabi.MaxStackGrowth || limit&(limit-1) != 0 ||
+		if limit < guard || limit > budget.limit || limit&(limit-1) != 0 ||
 			size < budget.initial || size > limit || size%ownershipabi.StackPageSize != 0 || stk.hi < total {
 			ownershipFatal()
 		}

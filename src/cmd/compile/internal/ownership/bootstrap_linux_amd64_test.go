@@ -514,9 +514,9 @@ func checkStackBudgets(t *testing.T, path string, want [2]int, recursive [2]bool
 	}
 }
 
-// Each pair is the initial stack size and its recursive step. The final
+// Each triple holds the initial size, recursive step and limit. The final
 // word bounds the suffix cleared on each fixed worker stack return.
-func readStackBudgets(t *testing.T, path string) ([2][2]uint64, uint64) {
+func readStackBudgets(t *testing.T, path string) ([2][3]uint64, uint64) {
 	t.Helper()
 	f, err := elf.Open(path)
 	if err != nil {
@@ -532,26 +532,32 @@ func readStackBudgets(t *testing.T, path string) ([2][2]uint64, uint64) {
 			continue
 		}
 		sec := f.Sections[s.Section]
-		var data [5 * 8]byte
+		var data [7 * 8]byte
 		if s.Size != uint64(len(data)) || sec.Flags&elf.SHF_WRITE != 0 {
 			t.Fatalf("invalid reservation table in %v", sec.Name)
 		}
 		if _, err := sec.ReadAt(data[:], int64(s.Value-sec.Addr)); err != nil {
 			t.Fatal(err)
 		}
-		var budgets [2][2]uint64
+		var budgets [2][3]uint64
 		for i := range budgets {
-			budgets[i][0] = f.ByteOrder.Uint64(data[i*16:])
-			budgets[i][1] = f.ByteOrder.Uint64(data[i*16+8:])
+			for j := range budgets[i] {
+				budgets[i][j] = f.ByteOrder.Uint64(data[i*24+j*8:])
+			}
+			step, limit := budgets[i][1], budgets[i][2]
+			if (step == 0) != (limit == 0) || limit > ownershipabi.MaxStackGrowth || limit&(limit-1) != 0 ||
+				step != 0 && limit < max(step, budgets[i][0], ownershipabi.MinStackGrowth) {
+				t.Fatalf("invalid stack budget %v", budgets[i])
+			}
 		}
-		n := f.ByteOrder.Uint64(data[32:])
+		n := f.ByteOrder.Uint64(data[48:])
 		if n > budgets[1][0] || n%ownershipabi.StackClearAlign != 0 || budgets[1][1] != 0 && n != 0 {
 			t.Fatalf("invalid worker clear size %d for budgets %v", n, budgets)
 		}
 		return budgets, n
 	}
 	t.Fatal("missing checked stack reservation table")
-	return [2][2]uint64{}, 0
+	return [2][3]uint64{}, 0
 }
 
 // A deep main frame must not enlarge the worker clear range. Include

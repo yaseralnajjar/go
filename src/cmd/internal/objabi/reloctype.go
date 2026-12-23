@@ -442,6 +442,10 @@ const (
 	// particular package variable. It carries no instruction bytes.
 	R_OWNERSHIPREAD
 
+	// R_OWNERSHIPDEPTH references the recursive stack check. Its addend
+	// bounds simultaneous activations of the enclosing checked function.
+	R_OWNERSHIPDEPTH
+
 	// R_WEAK marks the relocation as a weak reference.
 	// A weak relocation does not make the symbol it refers to reachable,
 	// and is only honored by the linker if the symbol is in some other way

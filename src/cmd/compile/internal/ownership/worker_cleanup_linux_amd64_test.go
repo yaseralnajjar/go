@@ -170,7 +170,10 @@ func parseWorkerMappings(t *testing.T, data string, payloadSizes ...int) []strin
 			switch {
 			case r.size == fmt.Sprint(stride):
 				slots = 1
-			case r.size == fmt.Sprint(ownershipabi.InlineWorkers*stride) && strings.Contains(line, ", PROT_NONE,"):
+			// A worker run requires a live main stack. A bounded
+			// recursive main can reserve exactly the same number of
+			// inaccessible bytes before the first worker exists.
+			case len(live) > 0 && r.size == fmt.Sprint(ownershipabi.InlineWorkers*stride) && strings.Contains(line, ", PROT_NONE,"):
 				slots = ownershipabi.InlineWorkers
 			}
 			if slots != 0 {

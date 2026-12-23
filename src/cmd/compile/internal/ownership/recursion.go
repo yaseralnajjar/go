@@ -6,6 +6,7 @@ package ownership
 
 import (
 	"go/constant"
+	"internal/abi/ownershipabi"
 	"slices"
 
 	"cmd/compile/internal/ir"
@@ -21,9 +22,10 @@ type recursionPlan map[*ir.Func]recursionMeasure
 // A measure is an immutable integer parameter or the length of an
 // immutable header. The lower bound belongs to a particular call edge.
 type recursionMeasure struct {
-	param *ir.Name
-	index int
-	least uint64
+	param  *ir.Name
+	index  int
+	least  uint64
+	frames uint64 // maximum live activations, zero if no useful bound
 }
 
 func recursiveEntries(funcs []*ir.Func) recursionPlan {
@@ -116,13 +118,31 @@ func (idx *recursionIndex) rank(bodies map[*ir.Func]*recursiveBody, group []*ir.
 			continue
 		}
 		for _, part := range level.cycles(group) {
-			if idx.rank(bodies, part, level.internal(part)) == nil {
+			inner := idx.rank(bodies, part, level.internal(part))
+			if inner == nil {
 				return nil
+			}
+			// Each strict step may reset the entire inner rank. Within
+			// one level run we enter each component at most once, since
+			// the graph of components is acyclic.
+			for _, fn := range part {
+				m := chosen[fn]
+				m.frames = frameProduct(m.frames, inner[fn].frames)
+				chosen[fn] = m
 			}
 		}
 		return chosen
 	}
 	return nil
+}
+
+// Larger products cannot improve the reservation even at one byte per
+// frame. Zero propagates an unknown bound through the remaining ranks.
+func frameProduct(a, b uint64) uint64 {
+	if b == 0 || a > ownershipabi.MaxStackGrowth/b {
+		return 0
+	}
+	return a * b
 }
 
 // Once a callee parameter is chosen, its argument at each incoming call
@@ -133,6 +153,7 @@ func (idx *recursionIndex) checkCycle(bodies map[*ir.Func]*recursiveBody, group 
 	work := []*ir.Func{group[0]}
 	level := make(recursiveCalls)
 	strict := false
+	halving := true
 	relays := make(map[*ir.Func][]*ir.Func)
 	var required []*ir.Func
 	for len(work) != 0 {
@@ -164,6 +185,7 @@ func (idx *recursionIndex) checkCycle(bodies map[*ir.Func]*recursiveBody, group 
 				return nil
 			case decreasing:
 				strict = true
+				halving = halving && idx.halves(fn, m, call.Args[i])
 			case nonincreasing:
 				level[dst] = append(level[dst], site)
 				if m.param.Type().IsInteger() && m.param.Type().IsSigned() && !r.flow.checkGuard(r.entry, at, m.param, false, func(test *ir.BinaryExpr, yes bool) bool {
@@ -203,7 +225,41 @@ func (idx *recursionIndex) checkCycle(bodies map[*ir.Func]*recursiveBody, group 
 		}
 		required = append(required, relays[fn]...)
 	}
+	// Level calls preserve the measure's type. Count the possible
+	// runs between strict steps, including the final run at zero.
+	for fn, m := range chosen {
+		t := m.param.Type()
+		if !t.IsInteger() {
+			t = types.Types[types.TINT] // length
+		}
+		width := uint64(t.Size() * 8)
+		if halving {
+			m.frames = width + 1
+		} else {
+			m.frames = frameProduct(1, uint64(1)<<width)
+		}
+		chosen[fn] = m
+	}
 	return level
+}
+
+// Only called on a proved strict edge. smaller has checked every
+// arithmetic step, including its constant operand and nonnegative
+// input. A final division or shift therefore removes at least one bit.
+// For a prefix the upper endpoint bounds the length of the result.
+func (idx *recursionIndex) halves(fn *ir.Func, m recursionMeasure, arg ir.Node) bool {
+	x := idx.operand(fn, arg)
+	if !m.param.Type().IsInteger() {
+		s, ok := x.(*ir.SliceExpr)
+		if !ok || s.High == nil || idx.operand(fn, s.X) != m.param {
+			return false
+		}
+		x = idx.operand(fn, s.High)
+		if !idx.smaller(fn, m, x, 0) {
+			return false
+		}
+	}
+	return x.Op() == ir.ODIV || x.Op() == ir.ORSH
 }
 
 // All supported steps have a single input parameter. Try the normal

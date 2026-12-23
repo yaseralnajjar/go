@@ -45,6 +45,9 @@ type PackageOwnership struct {
 	OwnershipBorrowEntries map[*Func]*OwnershipClosure
 	OwnershipBorrowDrops   map[*Func]map[*Name]*Name
 
+	// OwnershipDepth bounds simultaneously live frames for guarded functions.
+	OwnershipDepth map[*Func]uint64
+
 	// OwnershipDrains marks loops that consume a message or break on every iteration.
 	OwnershipDrains map[*ForStmt]bool
 

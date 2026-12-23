@@ -268,15 +268,19 @@ func main(){if a(4)==4{println("pass")}}`
 // one page and defers an observation of it. The caller's deferred
 // handler must run after all four pages have been released.
 func TestRecursiveUnwindRelease(t *testing.T) {
-	for _, tc := range []struct{ name, base, start, setup, step string }{
-		{"explicit", "panic(from[0])", "4", "", "n-1"},
-		{"implicit", "return from[0]/n", "4", "", "n-1"},
-		{"shift", "panic(from[0])", "15", "", "n>>1"},
-		{"parent", "panic(from[0])", "15", "", "(n-1)/2"},
-		{"saved parent", "return from[0]/n", "15", "x:=n-1;next:=x>>1", "next"},
-		{"copied step", "panic(from[0])", "4", "x:=n-1;next:=x", "next"},
-		{"copied division", "return from[0]/n", "1000", "x:=n;next:=x/10", "next"},
-		{"division", "return from[0]/n", "1000", "", "n/10"},
+	const small, full = ownershipabi.MinStackGrowth, ownershipabi.MaxStackGrowth
+	for _, tc := range []struct {
+		name, base, start, setup, step string
+		limit                          int
+	}{
+		{"explicit", "panic(from[0])", "4", "", "n-1", full},
+		{"implicit", "return from[0]/n", "4", "", "n-1", full},
+		{"shift", "panic(from[0])", "15", "", "n>>1", small},
+		{"parent", "panic(from[0])", "15", "", "(n-1)/2", small},
+		{"saved parent", "return from[0]/n", "15", "x:=n-1;next:=x>>1", "next", small},
+		{"copied step", "panic(from[0])", "4", "x:=n-1;next:=x", "next", full},
+		{"copied division", "return from[0]/n", "1000", "x:=n;next:=x/10", "next", small},
+		{"division", "return from[0]/n", "1000", "", "n/10", small},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := setup(t)
@@ -300,7 +304,7 @@ func main(){
 	defer func(){if recover()!=nil&&x==42{println("pass")}}()
 	x=walk(`+tc.start+`,&root)
 }`)
-			checkFourReleases(t, dir)
+			checkFourReleases(t, dir, tc.limit)
 		})
 	}
 }
@@ -331,10 +335,10 @@ func main(){
 	defer func(){if recover()!=nil&&x==42{println("pass")}}()
 	x=walk(2,0,&root)
 }`)
-	checkFourReleases(t, dir)
+	checkFourReleases(t, dir, ownershipabi.MaxStackGrowth)
 }
 
-func checkFourReleases(t *testing.T, dir string) {
+func checkFourReleases(t *testing.T, dir string, limit int) {
 	t.Helper()
 	compareOutputs(t, dir, "pass\n")
 	for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-l"}, {"-ownership", "-gcflags=all=-N -l"}} {
@@ -342,7 +346,7 @@ func checkFourReleases(t *testing.T, dir string) {
 			t.Fatalf("build %v: %v %s", flags, err, out)
 		}
 		const page = 16384
-		checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), "1 2 3 4 5 -5 -4 -3 -2 write -1", ownershipabi.MaxStackGrowth+ownershipabi.MinStackGrowth, page, page, page, page)
+		checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), "1 2 3 4 5 -5 -4 -3 -2 write -1", limit+ownershipabi.MinStackGrowth, page, page, page, page)
 	}
 }
 
