@@ -125,3 +125,61 @@ func main(){
 		})
 	}
 }
+
+const sizedFrames = `package leaf
+type Frame[T ~byte] struct { Input, Data, Spare []T; Seq *int }
+func New[T ~byte](p []T,n,m int)*Frame[T]{
+ return &Frame[T]{Input:p,Data:make([]T,n,m),Spare:make([]T,0,len(p)),Seq:new(n)}
+}
+type Pair struct { Input, Data []byte }
+func Match(p []byte)*Pair{return &Pair{Input:p,Data:make([]byte,len(p))}}
+`
+
+func TestRecordDimensions(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", sizedFrames)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+type digit byte
+func test(k int)bool{
+ if k<0||k>8{return false}
+ p:=make([]digit,5)
+ b:=leaf.New(p,k,8)
+ if len(b.Input)!=5||len(b.Data)!=k||cap(b.Data)!=8||cap(b.Spare)!=5||len(b.Spare)!=0||*b.Seq!=k{return false}
+ return true
+}
+func main(){
+ p:=make([]byte,4097)
+ p[0]=41
+ b:=leaf.Match(p)
+ n:=copy(b.Data,b.Input)
+ if n!=4097{return}
+ b.Data[0]++
+ if test(0)&&test(8)&&len(b.Data)==4097&&b.Data[0]==42&&p[0]==41{println("ok")}
+}`)
+	checkProfiles(t, dir, "ok\n")
+}
+
+func TestRecordDimensionsReject(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"negative", "b:=leaf.New(p,-1,8)"},
+		{"reversed", "b:=leaf.New(p,8,7)"},
+		{"oversized", "b:=leaf.New(p,0,1<<60)"},
+		{"unchecked", "b:=leaf.New(p,k,8)"},
+		{"stale", "if k<0||k>8{return};k++;b:=leaf.New(p,k,8)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "leaf/leaf.go", sizedFrames)
+			write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func size(k int){
+ p:=make([]byte,4097)
+ `+tc.body+`
+ println(len(b.Data))
+}
+func main(){size(8)}`)
+			rejectProfilesWith(t, dir, "cannot prove nonnegative slice length")
+		})
+	}
+}

@@ -145,20 +145,46 @@ func countLimit(n ir.Node) int64 {
 	return bound(n, -1)
 }
 
+// Recover one immutable count from its declaration, including a
+// simultaneous argument snapshot. A multi-result call is indivisible:
+// only an ordinary list has a distinct expression for each name.
+func (c *checker) savedCount(v ir.Node) ir.Node {
+	x, ok := v.(*ir.Name)
+	if !ok || x.Class != ir.PAUTO || x.Curfn != c.fn || x.IsClosureVar() || x.Type() != types.Types[types.TINT] {
+		return nil
+	}
+	var rhs ir.Node
+	switch as := x.Defn.(type) {
+	case *ir.AssignStmt:
+		if as.Def && as.X == x {
+			rhs = as.Y
+		}
+	case *ir.AssignListStmt:
+		if as.Def && as.Op() == ir.OAS2 && len(as.Lhs) == len(as.Rhs) {
+			if i := slices.Index(as.Lhs, ir.Node(x)); i >= 0 {
+				rhs = as.Rhs[i]
+			}
+		}
+	}
+	if rhs == nil || rhs.Type() != x.Type() || ir.Reassigned(x) {
+		return nil
+	}
+	return rhs
+}
+
 // After 0 <= n && n <= m && m <= limit, either name is a valid
 // allocation count on its own. Only import facts about immutable
 // integer endpoints. A comparison against a slice header can expire.
 func (c *checker) allocationRange(v ir.Node) (int64, int64) {
 	lo, hi := c.integerBounds(v)
-	if x, ok := v.(*ir.Name); ok && x.Class == ir.PAUTO && x.Curfn == c.fn && !x.IsClosureVar() {
-		if as, ok := x.Defn.(*ir.AssignStmt); ok && as.Def && as.X == x && as.Y != nil && !ir.Reassigned(x) {
-			if limit := countLimit(as.Y); limit >= 0 {
-				lo, hi = max(lo, 0), min(hi, limit)
-			} else if low, high := c.expressionBounds(as.Y); low >= 0 {
-				// As with a call argument, use only facts about
-				// immutable operands of the saved expression.
-				lo, hi = max(lo, low), min(hi, high)
-			}
+	if rhs := c.savedCount(v); rhs != nil {
+		if limit := countLimit(rhs); limit >= 0 {
+			lo, hi = max(lo, 0), min(hi, limit)
+		}
+		// A ceiling alone loses the lower bound of a saved capacity.
+		// Intersect it with facts about immutable operands.
+		if low, high := c.expressionBounds(rhs); low >= 0 {
+			lo, hi = max(lo, low), min(hi, high)
 		}
 	}
 	for _, pair := range c.limits {

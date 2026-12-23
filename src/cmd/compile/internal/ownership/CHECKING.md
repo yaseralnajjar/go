@@ -1351,7 +1351,9 @@ func Pair(v int) *Branch {
 }
 ```
 
-The constructor must return a single literal. Each new allocation is independent and the size of every slice allocation must be constant. Recursive types are allowed when the literal has a finite shape. An importer reads the typed body and checks the initializer again. Bind the result to a new local, for example `p := Pair(41)`. The compiler splits the local into fields. A move of `p.Value` leaves `p.Next.Value` live. Taking the address of the whole record or observing the identity of a node prevents splitting. [Tests](recordtree_test.go) cover multiple calls, arguments with side effects, stale archives and slice growth after a subtree moves.
+The constructor must return a single literal. Each allocation has its own lifetime. Recursive types are allowed when the literal has a finite shape. An importer reads the typed body and checks the initializer again. Bind the result to a new local, for example `p := Pair(41)`. The compiler splits the local into fields. A move of `p.Value` leaves `p.Next.Value` live. Taking the address of the whole record or observing the identity of a node prevents splitting. [Tests](recordtree_test.go) cover multiple calls, arguments with side effects, stale archives and slice growth after a subtree moves.
+
+Slice fields can use constant dimensions, saved integer arguments or the length of an input. For example, a constructor can allocate `make([]byte, n, capacity)` and `make([]byte, 0, len(src))` in the same literal. The compiler binds dimensions to the saved arguments at the call site. The [allocation check](sized.go) must still establish nonnegative lengths, sufficient capacity and a byte count that fits for the actual element type. A simultaneous declaration keeps a separate bound for each immutable count. A multi-result call cannot be split into independent expressions this way.
 
 The same literal can [combine references and allocations](recordrole_test.go). For example, the input of this block comes from the caller and the output is freshly allocated.
 

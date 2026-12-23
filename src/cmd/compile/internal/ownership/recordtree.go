@@ -52,13 +52,19 @@ func treeConstructor(fn *ir.Func) *ir.AddrExpr {
 			}
 			return false
 		case ir.OMAKESLICE:
-			// The header is local to each caller. Only literal bounds
-			// can be copied without a new evaluation obligation.
+			// Check the form here. The caller must still prove the
+			// size and byte product for each concrete allocation.
 			m := n.(*ir.MakeExpr)
 			if !fixedSlice(m.Type()) {
 				return false
 			}
 			buffers++
+			if src := sizedSource(m); src != nil {
+				return valid(src)
+			}
+			if length, capacity := variableSlice(m); length != nil {
+				return valid(length) && valid(capacity)
+			}
 			_, _, ok := fixedDimensions(m)
 			return ok
 		case ir.ONEW:
@@ -203,9 +209,20 @@ func (b *treeBinder) bind(n ir.Node, t *types.Type) ir.Node {
 		if !fixedSlice(t) {
 			return nil
 		}
-		m := ir.DeepCopy(pos, n).(*ir.MakeExpr)
+		m := ir.Copy(n).(*ir.MakeExpr)
+		m.SetPos(pos)
 		m.SetType(t)
 		m.RType = nil
+		m.Len = b.dimension(m.Len)
+		if m.Len == nil {
+			return nil
+		}
+		if m.Cap != nil {
+			m.Cap = b.dimension(m.Cap)
+			if m.Cap == nil {
+				return nil
+			}
+		}
 		return m
 	case ir.ONEW:
 		if !pointer(t) && !recordType(t.Elem()) {
@@ -228,6 +245,22 @@ func (b *treeBinder) bind(n ir.Node, t *types.Type) ir.Node {
 		return b.initializer(n, t)
 	}
 	return nil
+}
+
+// Rebuild dimensions from the saved arguments. Never copy the
+// constructor's parameter names or evaluate a call argument twice.
+// A length reads the caller's saved header, including its concrete
+// element type for the allocation width check.
+func (b *treeBinder) dimension(n ir.Node) ir.Node {
+	if n.Op() == ir.OLEN {
+		src := n.(*ir.UnaryExpr).X
+		x, ok := src.(*ir.Name)
+		if !ok || b.values[x] == nil || !types.Identical(src.Type(), b.values[x].Type()) {
+			return nil
+		}
+		return typecheck.Expr(ir.NewUnaryExpr(b.call.Pos(), ir.OLEN, b.values[x]))
+	}
+	return b.bind(n, n.Type())
 }
 
 // Struct keys refer to fields of the original instantiation. Rebind
