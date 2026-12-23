@@ -17,27 +17,23 @@ type indexUse struct {
 	site, index ir.Node
 }
 
-// Resolve the original subscript before rewriting, and the assignment
-// that replaced it on each subsequent audit. Never take the bounded bit
-// or a previous assignment's interval as evidence for the current IR.
-func selectionAt(n ir.Node, saved map[*ir.Name]ir.OwnershipCellIndex) (ir.Node, int64) {
-	if saved == nil {
-		if at, ok := n.(*ir.IndexExpr); ok && at.Op() == ir.OINDEX && at.X.Type().IsArray() {
-			return at.Index, at.X.Type().NumElem()
-		}
-	} else if as, ok := n.(*ir.AssignStmt); ok && as.Def {
-		if x, ok := as.X.(*ir.Name); ok && as.Y != nil && x.Defn == as && saved[x].Origin == x {
-			return as.Y, saved[x].Length
-		}
+// A selection describes the subscript and the length against which it
+// must be checked at this program point. Use the original coordinates
+// even when storage will later be shared with other views.
+type cellSelection func(ir.Node) (ir.Node, int64)
+
+func arraySelection(n ir.Node) (ir.Node, int64) {
+	if at, ok := n.(*ir.IndexExpr); ok && at.Op() == ir.OINDEX && at.X.Type().IsArray() {
+		return at.Index, at.X.Type().NumElem()
 	}
 	return nil, 0
 }
 
-func (r *reachingValues) selectionRanges(events map[ir.Node]*flowPoint, saved map[*ir.Name]ir.OwnershipCellIndex) map[ir.Node]indexInterval {
+func (r *reachingValues) selectionRanges(events map[ir.Node]*flowPoint, selection cellSelection) map[ir.Node]indexInterval {
 	uses := make(map[*flowPoint][]indexUse)
 	for site, point := range events {
 		if point != nil {
-			index, _ := selectionAt(site, saved)
+			index, _ := selection(site)
 			uses[point] = append(uses[point], indexUse{site, index})
 		}
 	}

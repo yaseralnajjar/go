@@ -775,7 +775,7 @@ func (c *checker) indexFacts(fn *ir.Func) {
 	// check. Re-derive regions from the current body before lending.
 	if len(events) != 0 {
 		if r := new(valueFlow).graph(fn, events); r != nil {
-			c.arrayIndices.sites = r.selectionRanges(events, nil)
+			c.arrayIndices.sites = r.selectionRanges(events, arraySelection)
 		}
 	}
 	// Only a truncation inside the range can invalidate the snapshot

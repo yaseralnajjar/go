@@ -19,7 +19,7 @@ type cellIndices map[ir.Node]indexInterval
 // Keep the exact progression for immutable indices, including range
 // keys and strides. For mutable indices, combine the possible selections
 // at the borrow. A bounds-only proof still permits the entire array.
-func proveCellIndices(fn *ir.Func, workers workerRoots, saved map[*ir.Name]ir.OwnershipCellIndex) cellIndices {
+func proveCellIndices(fn *ir.Func, workers workerRoots, selection cellSelection) cellIndices {
 	proved := make(cellIndices)
 	var facts indexIntervals
 	oracle := indexOracle(fn)
@@ -30,7 +30,7 @@ func proveCellIndices(fn *ir.Func, workers workerRoots, saved map[*ir.Name]ir.Ow
 			return
 		}
 		facts.recordDefinition(fn, n, oracle)
-		index, size := selectionAt(n, saved)
+		index, size := selection(n)
 		if size <= 0 || !stableOffset(index) || ir.Any(index, func(n ir.Node) bool {
 			x, ok := n.(*ir.Name)
 			if !ok {
@@ -62,13 +62,13 @@ func proveCellIndices(fn *ir.Func, workers workerRoots, saved map[*ir.Name]ir.Ow
 	if r == nil {
 		return proved
 	}
-	ranges := r.selectionRanges(events, saved)
+	ranges := r.selectionRanges(events, selection)
 	proofs := make(map[ir.Node]*valueProof)
 	for site, point := range events {
 		if point == nil {
 			continue
 		}
-		index, size := selectionAt(site, saved)
+		index, size := selection(site)
 		if b, ok := ranges[site]; ok && b.hi < uint64(size) {
 			proved[site] = b
 		} else if indexOperand(index, size) != nil {
@@ -78,7 +78,7 @@ func proveCellIndices(fn *ir.Func, workers workerRoots, saved map[*ir.Name]ir.Ow
 	r.solve()
 	for site, proof := range proofs {
 		if proof != nil && !proof.failed {
-			_, size := selectionAt(site, saved)
+			_, size := selection(site)
 			proved[site] = interval(0, uint64(size-1))
 		}
 	}
@@ -93,7 +93,16 @@ func verifyCellIndices(pkg *ir.Package, fn *ir.Func) bool {
 	if len(keys) == 0 {
 		return true
 	}
-	proved := proveCellIndices(fn, nil, pkg.OwnershipCellIndices)
+	// Reconstruct the selection from its defining store. Neither the
+	// bounded bit nor the saved interval proves anything about the new IR.
+	proved := proveCellIndices(fn, nil, func(n ir.Node) (ir.Node, int64) {
+		if as, ok := n.(*ir.AssignStmt); ok && as.Def && as.Y != nil {
+			if x, ok := as.X.(*ir.Name); ok && x.Defn == as && pkg.OwnershipCellIndices[x].Origin == x {
+				return as.Y, pkg.OwnershipCellIndices[x].Length
+			}
+		}
+		return nil, 0
+	})
 	writes := indexOracle(fn)()
 	for _, key := range keys {
 		saved := pkg.OwnershipCellIndices[key]

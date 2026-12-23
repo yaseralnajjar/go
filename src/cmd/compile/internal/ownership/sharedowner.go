@@ -21,13 +21,16 @@ type cellOwner struct {
 	root              *ir.Name
 	init              ir.Node
 	storage           *ir.Name
-	dimensions        extent // fixed slice header, zero for a pointer
+	dimensions        extent // original slice header, zero for a pointer
+	elements          int64  // largest end visible to a subscript
+	checkLength       bool   // an index still needs the original bounds check
 	written, invalid  bool
 	captured, changed bool
 }
 
 type cellBinding struct {
 	owner   *cellOwner
+	window  *cellWindow // nil for the original header
 	indices cellIndices
 	path    ir.Node // projection through an earlier binding, nil for the whole object
 }
@@ -42,7 +45,7 @@ func (bindings cellBindings) collect(fn *ir.Func, workers workerRoots, allowRoot
 	var indices cellIndices
 	checkIndex := func(at *ir.IndexExpr) (indexInterval, bool) {
 		if indices == nil {
-			indices = proveCellIndices(fn, workers, nil)
+			indices = proveCellIndices(fn, workers, arraySelection)
 		}
 		r, ok := indices[at]
 		return r, ok
@@ -78,6 +81,8 @@ func (bindings cellBindings) source(rhs ir.Node, checkIndex func(*ir.IndexExpr) 
 	switch v := rhs.(type) {
 	case *ir.Name:
 		return bindings[v.Canonical()]
+	case *ir.SliceExpr:
+		return bindings.slice(v)
 	case *ir.AddrExpr:
 		if v.Op() != ir.OADDR || v.Prealloc != nil {
 			break
@@ -116,10 +121,11 @@ func localCell(fn *ir.Func, x *ir.Name, rhs ir.Node) *cellOwner {
 			return nil
 		}
 		length, capacity, ok := fixedDimensions(m)
-		if !ok || length == 0 || capacity*x.Type().Elem().Size() > ir.MaxStackVarSize {
+		if !ok || capacity*x.Type().Elem().Size() > ir.MaxStackVarSize {
 			return nil
 		}
 		b.dimensions = extent{length, capacity}
+		b.elements = length
 		return b
 	}
 	if n, ok := rhs.(*ir.UnaryExpr); ok && n.Op() == ir.ONEW && n.X.Op() == ir.OTYPE && len(n.Init()) == 0 {
@@ -146,41 +152,52 @@ func (bindings cellBindings) check(pkg *ir.Package, workers workerRoots) {
 				}
 			}
 		}
-		bindings.inspect(fn)
+		bindings.inspect(fn, workers)
 	}
 }
 
-// For a slice, only indexing and header queries stop the search for
-// aliases. A reslice, append, conversion or call still exposes the name
-// to inspect, disqualifying every alias of the same allocation.
 func sharedProjection(n ir.Node) *ir.Name {
-	var base ir.Node
-	switch v := n.(type) {
-	case *ir.IndexExpr:
-		if v.Op() == ir.OINDEX && v.RType == nil {
-			base = v.X
-		}
-	case *ir.UnaryExpr:
-		if v.Op() == ir.OLEN || v.Op() == ir.OCAP {
-			base = v.X
-		}
-	default:
-		return cellProjection(n)
+	if v := sharedSliceOperand(n); v != nil {
+		x, _ := unslice(v).(*ir.Name)
+		return x
 	}
-	x, _ := base.(*ir.Name)
-	if x == nil || !x.Type().IsSlice() || len(n.Init()) != 0 {
-		return nil
+	return cellProjection(n)
+}
+
+// Resolve the same validated path for both inspection and rewriting.
+func (bindings cellBindings) projection(n ir.Node) cellBinding {
+	if x := cellProjection(n); x != nil {
+		return bindings[x.Canonical()]
 	}
-	return x
+	if operand := sharedSliceOperand(n); operand != nil {
+		return bindings.slice(operand)
+	}
+	return cellBinding{}
+}
+
+// The flow proof is local to one function. Build it lazily, only for
+// windows whose subscripts need more than a local range check.
+type cellInspector struct {
+	bindings cellBindings
+	fn       *ir.Func
+	workers  workerRoots
+	indices  cellIndices
+}
+
+func (bindings cellBindings) inspect(fn *ir.Func, workers workerRoots) {
+	c := cellInspector{bindings: bindings, fn: fn, workers: workers}
+	c.visit(fn)
 }
 
 // Check every occurrence before editing. A write to a binding, an
 // address observation or an untracked alias invalidates the whole owner.
 // The initializer of a root can itself read another candidate.
-func (bindings cellBindings) inspect(n ir.Node) bool {
-	if sharedProjection(n) != nil {
+func (c *cellInspector) visit(n ir.Node) bool {
+	bindings := c.bindings
+	if b := bindings.projection(n); b.owner != nil {
 		if idx, ok := n.(*ir.IndexExpr); ok {
-			return bindings.inspect(idx.Index)
+			c.index(b, idx)
+			return c.visit(idx.Index)
 		}
 		return false
 	}
@@ -190,7 +207,7 @@ func (bindings cellBindings) inspect(n ir.Node) bool {
 		if x, ok := v.X.(*ir.Name); ok && x.Defn == v {
 			if b := bindings[x].owner; b != nil {
 				if b.root == x && b.init != nil {
-					bindings.inspect(b.init)
+					c.visit(b.init)
 				}
 				return false
 			}
@@ -222,7 +239,7 @@ func (bindings cellBindings) inspect(n ir.Node) bool {
 			}
 		}
 	})
-	return ir.DoChildrenWithHidden(n, bindings.inspect)
+	return ir.DoChildrenWithHidden(n, c.visit)
 }
 
 func normalizeSharedOwners(pkg *ir.Package, main *ir.Func, workers workerRoots, order []*ir.Func, indirect ir.NameSet, written map[*ir.Name]bool) {
@@ -261,12 +278,12 @@ func normalizeSharedOwners(pkg *ir.Package, main *ir.Func, workers workerRoots, 
 		// through a parent that never reads the value itself.
 		t := x.Type().Elem()
 		if x.Type().IsSlice() {
-			// Only the prefix visible through the original length can
-			// be addressed. Preserve cap separately for header queries.
-			if !b.written {
+			// An extended view can expose spare capacity. Never
+			// widen a dynamic check on the original slice.
+			if !b.written || b.elements == 0 || b.checkLength && b.elements != b.dimensions.length {
 				continue
 			}
-			t = types.NewArray(t, b.dimensions.length)
+			t = types.NewArray(t, b.elements)
 			types.CalcSize(t)
 		}
 		if !b.written && (!b.captured || b.changed || !childValue(t)) {
@@ -310,26 +327,30 @@ func (bindings cellBindings) rewrite(fn *ir.Func) {
 				return typecheck.Stmt(ir.NewBlockStmt(as.Pos(), saves))
 			}
 		}
-		x := sharedProjection(n)
-		if x == nil || !bindings.replaced(x) {
+		b := bindings.projection(n)
+		if b.owner == nil || b.owner.storage == nil {
 			ir.EditChildrenWithHidden(n, edit)
 			return n
 		}
-		b := bindings[x.Canonical()]
 		if b.path != nil {
 			return projectCell(n, edit(ir.DeepCopy(n.Pos(), b.path)))
 		}
-		if x.Type().IsSlice() {
+		if b.owner.root.Type().IsSlice() {
+			w := b.bounds()
 			switch v := n.(type) {
 			case *ir.UnaryExpr:
-				size := b.owner.dimensions.length
+				size := w.length
 				if n.Op() == ir.OCAP {
-					size = b.owner.dimensions.capacity
+					size = w.capacity
 				}
 				return ir.NewBasicLit(n.Pos(), n.Type(), constant.MakeInt64(size))
 			case *ir.IndexExpr:
 				v.X = captureLocal(fn, b.owner.storage)
 				v.Index = edit(v.Index)
+				if w.start != 0 {
+					i := typecheck.Conv(v.Index, types.Types[types.TINT])
+					v.Index = typecheck.Expr(ir.NewBinaryExpr(v.Pos(), ir.OADD, i, ir.NewInt(v.Pos(), w.start)))
+				}
 				return v
 			}
 		}

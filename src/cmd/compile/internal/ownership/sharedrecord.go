@@ -39,10 +39,18 @@ func sharedRecordNames(main *ir.Func, workers workerRoots) ir.NameSet {
 			work = append(work, x)
 		}
 	}
+	// A worker may capture a saved leaf without capturing the parent.
+	// Follow declaration copies and slices to discover its record. The
+	// alias check later verifies that these bindings remain stable.
+	var traced ir.NameSet
 	for fn := range workers {
 		for _, v := range fn.ClosureVars {
-			if x := v.Canonical(); x.Curfn == main && recordOperand(x.Type()) {
-				add(x)
+			for x := v.Canonical(); x != nil && x.Curfn == main && !traced.Has(x); x = leafSource(x) {
+				traced.Add(x)
+				if recordOperand(x.Type()) {
+					add(x)
+					break
+				}
 			}
 		}
 	}
@@ -99,6 +107,27 @@ func sharedRecordNames(main *ir.Func, workers workerRoots) ir.NameSet {
 		}
 	}
 	return seen
+}
+
+func leafSource(x *ir.Name) *ir.Name {
+	if !view(x.Type()) && !pointer(x.Type()) {
+		return nil
+	}
+	as, ok := x.Defn.(*ir.AssignStmt)
+	if !ok || !as.Def || as.X != x {
+		return nil
+	}
+	return recordBase(unslice(as.Y))
+}
+
+func unslice(n ir.Node) ir.Node {
+	for {
+		s, ok := n.(*ir.SliceExpr)
+		if !ok {
+			return n
+		}
+		n = s.X
+	}
 }
 
 func recordBase(x ir.Node) *ir.Name {

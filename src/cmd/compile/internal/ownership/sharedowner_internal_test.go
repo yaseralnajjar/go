@@ -88,17 +88,18 @@ func FuzzCellBindings(f *testing.F) {
 		}
 		ret := ir.NewReturnStmt(pos, []ir.Node{load(names[len(names)-1])})
 		fn.Body = ir.Nodes{ret}
-		bindings.inspect(fn)
+		check := cellInspector{bindings: bindings, fn: fn}
+		check.visit(fn)
 		if root.invalid || root.changed {
 			t.Fatal("reading a value exposed its address or marked it mutable")
 		}
 		dst := load(names[int(mode>>4)%len(names)])
-		bindings.inspect(ir.NewAssignStmt(pos, dst, dst))
+		check.visit(ir.NewAssignStmt(pos, dst, dst))
 		if !root.changed {
 			t.Fatal("write through a projected alias did not reach the owner")
 		}
 		if mode&8 != 0 {
-			bindings.inspect(names[int(mode>>4)%len(names)])
+			check.visit(names[int(mode>>4)%len(names)])
 			if !root.invalid {
 				t.Fatal("pointer use did not invalidate the owner")
 			}
@@ -160,7 +161,7 @@ func FuzzCellSelection(f *testing.F) {
 		fn.Body = ir.Nodes{ir.NewIfStmt(pos, branch, ir.Nodes{set(left)}, ir.Nodes{set(right)}), def, set(later)}
 		root := &cellOwner{root: p}
 		names := cellBindings{p: {owner: root}}
-		indices := proveCellIndices(fn, nil, nil)
+		indices := proveCellIndices(fn, nil, arraySelection)
 		b := names.source(addr, func(at *ir.IndexExpr) (indexInterval, bool) {
 			r, ok := indices[at]
 			return r, ok
@@ -273,17 +274,18 @@ func FuzzCellSlices(f *testing.F) {
 		store := ir.NewAssignStmt(pos, dst, query(ir.OLEN, y))
 		ret := ir.NewReturnStmt(pos, []ir.Node{query(ir.OCAP, x)})
 		fn.Body = ir.Nodes{store, ret}
-		bindings.inspect(fn)
+		check := cellInspector{bindings: bindings, fn: fn}
+		check.visit(fn)
 		if b.invalid || !b.changed {
 			t.Fatal("lost a store through a stable header")
 		}
 		switch mode & 3 {
 		case 1:
-			bindings.inspect(ir.NewAddrExpr(pos, dst))
+			check.visit(ir.NewAddrExpr(pos, dst))
 		case 2:
-			bindings.inspect(ir.NewAssignStmt(pos, y, x))
+			check.visit(ir.NewAssignStmt(pos, y, x))
 		case 3:
-			bindings.inspect(ir.NewSliceExpr(pos, ir.OSLICE, x, nil, nil, nil))
+			check.visit(ir.NewSliceExpr(pos, ir.OSLICE, x, nil, nil, nil))
 		}
 		if mode&3 != 0 {
 			if !b.invalid {
@@ -300,6 +302,66 @@ func FuzzCellSlices(f *testing.F) {
 		}
 		if b.storage.Type().NumElem() != int64(len(buf)) || ir.Int64Val(store.Y) != int64(len(buf)) || ir.Int64Val(ret.Results[0]) != int64(cap(buf)) {
 			t.Fatal("rewritten bounds or header disagree with Go")
+		}
+	})
+}
+
+// FuzzCellWindows uses Go's own two- and three-index slicing as the
+// oracle. Check capacity as well as length, including empty views which
+// may expose more of the original array through a subsequent slice.
+func FuzzCellWindows(f *testing.F) {
+	initReleaseTestTypes()
+	f.Add([]byte{0, 2, 10, 12, 2, 1, 4, 5, 1, 2, 0, 0})
+	f.Add([]byte{2, 2, 2, 4, 0, 0, 2, 0})
+	f.Add([]byte{2, 2, 6, 8, 0, 0, 7, 0})
+	f.Add([]byte{0, 255, 1, 0})
+	f.Fuzz(func(t *testing.T, steps []byte) {
+		var a [12]int
+		buf := a[:4]
+		w := cellWindow{extent: extent{int64(len(buf)), int64(cap(buf))}}
+		for len(steps) >= 4 {
+			mode := steps[0] % 4
+			lo, hi, limit := int(int8(steps[1])), int(int8(steps[2])), int(int8(steps[3]))
+			steps = steps[4:]
+			op := ir.OSLICE
+			var low, high, max ir.Node
+			low = ir.NewInt(src.NoXPos, int64(lo))
+			high = ir.NewInt(src.NoXPos, int64(hi))
+			switch mode {
+			case 1:
+				high = nil
+			case 2:
+				op = ir.OSLICE3
+				max = ir.NewInt(src.NoXPos, int64(limit))
+			case 3:
+				low = nil
+			}
+			s := ir.NewSliceExpr(src.NoXPos, op, nil, low, high, max)
+			next, ok := w.sub(s)
+			valid := func() (valid bool) {
+				defer func() { recover() }()
+				switch mode {
+				case 0:
+					buf = buf[lo:hi]
+				case 1:
+					buf = buf[lo:]
+				case 2:
+					buf = buf[lo:hi:limit]
+				case 3:
+					buf = buf[:hi]
+				}
+				return true
+			}()
+			if ok != valid {
+				t.Fatalf("window %+v mode %d bounds %d %d %d: accepted %t, Go %t", w, mode, lo, hi, limit, ok, valid)
+			}
+			if !ok {
+				return
+			}
+			if next.length != int64(len(buf)) || next.capacity != int64(cap(buf)) || cap(buf) > 0 && &buf[:cap(buf)][0] != &a[next.start] {
+				t.Fatalf("window %+v disagrees with Go (len %d cap %d)", next, len(buf), cap(buf))
+			}
+			w = next
 		}
 	})
 }
