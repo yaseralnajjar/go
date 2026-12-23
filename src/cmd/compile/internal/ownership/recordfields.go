@@ -56,11 +56,11 @@ func recordTemplate(fn *ir.Func) bool {
 
 func initializedRecordSignature(fn *ir.Func) bool {
 	if fn.Type().HasShape() || !types.IsExported(fn.Sym().Name) || fn.Sym().Linkname != "" || ir.IsIntrinsicSym(fn.Sym()) ||
-		fn.Pragma&^ir.Noinline != 0 || !fixedHeader(fn) && chainParam(fn) < 0 {
+		fn.Pragma&^ir.Noinline != 0 {
 		return false
 	}
-	t := fn.Type().Result(0).Type
-	return t.IsPtr() && t.Sym() == nil && t.Elem().IsStruct() && recordType(t.Elem())
+	_, ok := constructorParams(fn)
+	return ok
 }
 
 // A private record constructor may copy scalar parameters into fields
@@ -142,9 +142,16 @@ func recordArguments(fn *ir.Func, call *ir.CallExpr) bool {
 	return true
 }
 
-// A constructor can move the old head into the sole recursive field.
-// All other inputs are copied by value. The body is rechecked at each
-// package boundary, so a signature alone never authorizes the transfer.
+// A tree can combine fresh storage with caller-supplied references.
+// Keep the referent type explicit. A bare pointer shape could stand for
+// unrelated pointer types with different ownership obligations.
+func referenceInput(t *types.Type) bool {
+	return !t.IsShape() && (pointer(t) || view(t) || t.IsString())
+}
+
+// A constructor can instead move the old head into the sole recursive
+// field. A chain must own every link, with no other reference inputs.
+// The typed body is rechecked independently in every consumer.
 func constructorParams(fn *ir.Func) (link int, ok bool) {
 	sig := fn.Type()
 	if sig.Recv() != nil || sig.IsVariadic() || sig.NumResults() != 1 || sig.Result(0).Sym != nil ||
@@ -165,11 +172,16 @@ func constructorParams(fn *ir.Func) (link int, ok bool) {
 		return -1, false
 	}
 	link = -1
+	hasRefs := false
 	for i, p := range sig.Params() {
 		if i == 0 && sig.HasShape() || scalar(p.Type) {
 			continue
 		}
-		if link >= 0 || !types.IdenticalStrict(p.Type, t) {
+		if referenceInput(p.Type) && link < 0 {
+			hasRefs = true
+			continue
+		}
+		if hasRefs || link >= 0 || !types.IdenticalStrict(p.Type, t) {
 			return -1, false
 		}
 		link = i
@@ -207,6 +219,18 @@ func constructorCall(fn *ir.Func, as *ir.AssignStmt, target *ir.Func, link int) 
 			if !types.Identical(v.Type(), target.Type().Param(i+1).Type) {
 				return nil
 			}
+		}
+	}
+	// bindFactory evaluates the scalar arguments together before
+	// binding references. Only stable names and literals can commute
+	// with those evaluations. The resulting declarations still have
+	// to pass the ordinary borrow, transfer and cleanup checks.
+	for i, arg := range call.Args {
+		if i == link || i == 0 && target.Type().HasShape() || !referenceInput(target.Type().Param(i).Type) {
+			continue
+		}
+		if len(arg.Init()) != 0 || arg.Op() != ir.ONAME && arg.Op() != ir.OLITERAL || !stableInput(arg) {
+			return nil
 		}
 	}
 	if link < 0 {

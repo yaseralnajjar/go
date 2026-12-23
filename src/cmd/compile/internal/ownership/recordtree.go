@@ -13,9 +13,9 @@ import (
 )
 
 // A constructor builds a finite tree even when its result type is
-// recursive. The only edges are fresh allocations. In particular, a
-// second reference to the same scalar parameter never aliases the
-// storage created by the first new expression.
+// recursive. Distinguish independent allocations from references to
+// the caller's storage. Each reference retains the argument identity
+// through substitution and ordinary field lowering.
 func treeConstructor(fn *ir.Func) *ir.AddrExpr {
 	link, ok := constructorParams(fn)
 	if !ok || link >= 0 || !fn.Type().HasShape() && !concreteBody(fn) {
@@ -26,6 +26,7 @@ func treeConstructor(fn *ir.Func) *ir.AddrExpr {
 		return nil
 	}
 	var pointers, buffers int
+	var references bool
 	var valid func(ir.Node) bool
 	valid = func(n ir.Node) bool {
 		if init := newInitializer(fn, n); init != nil {
@@ -40,11 +41,12 @@ func treeConstructor(fn *ir.Func) *ir.AddrExpr {
 			return scalar(n.Type())
 		case ir.ONAME:
 			x := n.(*ir.Name)
-			if x.Class != ir.PPARAM || x.Curfn != fn || x.Addrtaken() || x.IsClosureVar() || !scalar(x.Type()) {
+			if x.Class != ir.PPARAM || x.Curfn != fn || x.Addrtaken() || x.IsClosureVar() || !scalar(x.Type()) && !referenceInput(x.Type()) {
 				return false
 			}
-			for _, p := range fn.Type().Params() {
-				if p.Nname == x {
+			for i, p := range fn.Type().Params() {
+				if p.Nname == x && (i != 0 || !fn.Type().HasShape()) {
+					references = references || referenceInput(x.Type())
 					return true
 				}
 			}
@@ -101,7 +103,7 @@ func treeConstructor(fn *ir.Func) *ir.AddrExpr {
 	// Leave a single buffer to the record factory pass, which can
 	// also transfer the whole record over a channel. Separate owners
 	// need the field-by-field proof even without a scalar pointer.
-	if !valid(addr) || pointers+buffers == 0 || pointers == 0 && buffers == 1 && !fn.Type().HasShape() {
+	if !valid(addr) || pointers+buffers == 0 || pointers == 0 && buffers == 1 && !references && !fn.Type().HasShape() {
 		return nil
 	}
 	return addr

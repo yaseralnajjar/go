@@ -89,21 +89,25 @@ type countUse struct {
 	reverse *valueProof
 }
 
-func (c countProofs) recordUses(funcs []*ir.Func) {
-	for _, fn := range funcs {
-		// A local count can be established entirely by assignments
-		// and guards. Start from uses even when no call returns a count.
-		sites := &countSites{countProofs: c, points: make(map[ir.Node]*flowPoint)}
-		ir.Visit(fn, func(n ir.Node) {
-			if x, goal := countOperand(n); x != nil && (x.Class == ir.PAUTO || x.Class == ir.PPARAM && goal.header != nil) {
-				sites.points[n] = nil
-			}
-		})
-		if len(sites.points) != 0 {
-			values := valueFlow{counts: sites}
-			values.analyze(fn)
-			sites.mark()
+// A local count can be established entirely by assignments and guards.
+// Start from uses even when no call returns a count. After a record is
+// split, revisit accesses to promoted fields. The original selector
+// did not have a header name to identify its reaching definitions.
+func (c countProofs) recordUses(fn *ir.Func, fields promotedSlices) {
+	sites := &countSites{countProofs: c, points: make(map[ir.Node]*flowPoint)}
+	ir.Visit(fn, func(n ir.Node) {
+		x, goal := countOperand(n)
+		if fields != nil && fields[goal.header] != recordFieldSlice {
+			return
 		}
+		if x != nil && (x.Class == ir.PAUTO || x.Class == ir.PPARAM && goal.header != nil) {
+			sites.points[n] = nil
+		}
+	})
+	if len(sites.points) != 0 {
+		values := valueFlow{counts: sites}
+		values.analyze(fn)
+		sites.mark()
 	}
 }
 

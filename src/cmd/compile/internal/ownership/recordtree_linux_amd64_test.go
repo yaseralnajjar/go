@@ -141,3 +141,60 @@ func main(){
 }`)
 	checkProfiles(t, dir, "ok\n")
 }
+
+// Each worker keeps its source across suspension. Only the fresh output
+// becomes the receiver's responsibility, even if main stops early.
+func TestRecordRoleTransfer(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", roleSource)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func emit(c chan []byte){
+ defer close(c)
+ p:=make([]byte,2)
+ for i:=range 64{
+  p[0]=byte(i)
+  b:=leaf.New(p,i)
+  b.Result[0]=b.Source[0]
+  c<-b.Result
+  if int(b.Source[0])!=*b.Count{println("bad")}
+ }
+}
+func main(){
+ c:=make(chan []byte,3)
+ go emit(c)
+ total:=0
+ for p:=range c{total+=int(p[0])}
+ if total==2016{println("ok")}
+}`)
+	checkProjection(t, dir, 4097, 64)
+}
+
+// A queued output and an unfinished send have different owners. The
+// worker still needs its input after the second send, so cancellation
+// must retire the in-flight result without releasing a borrowed view.
+func TestRecordRoleCancellation(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", roleSource)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func emit(out chan []byte, ready chan int){
+ p:=make([]byte,2)
+ p[0]=21
+ for i:=range 2{
+  b:=leaf.New(p,i)
+  b.Result[0]=b.Source[0]
+  if i==1{ready<-len(out)}
+  out<-b.Result
+  if int(b.Source[0])!=21{println("bad")}
+ }
+ println("unexpected")
+}
+func main(){
+ out:=make(chan []byte,1)
+ ready:=make(chan int)
+ go emit(out,ready)
+ if <-ready==1{println("ok")}
+}`)
+	checkProjection(t, dir, 4097, 2)
+}

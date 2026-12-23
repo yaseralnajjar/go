@@ -116,7 +116,9 @@ func lowerErrorResults(pkg *ir.Package, matches errorMatches, counts countProofs
 	}
 	// All method and function counts are now available. Inspect their
 	// original tuples before changing any signature or result temporary.
-	counts.recordUses(pkg.Funcs)
+	for _, fn := range pkg.Funcs {
+		counts.recordUses(fn, nil)
+	}
 	for fn := range changed {
 		replaceResults(fn, 1, types.TSTRING, types.TSTRING)
 		if named[fn] != nil && base.Errors() == 0 {

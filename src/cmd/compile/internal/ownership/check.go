@@ -259,7 +259,11 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 			bindByteArguments(fn)
 			lowerLocalClones(fn, privateCaps)
 			lowerReduction(&reductions, fn)
+			beforeFields := len(promoted)
 			recordSelection(nil).lowerLocalRecords(fn, promoted, plan)
+			if len(promoted) != beforeFields && base.Errors() == 0 {
+				counts.recordUses(fn, promoted)
+			}
 			// Splitting a record can expose a header copied into a
 			// field. Check those aliases before allocation lowering
 			// adds its own capacity queries for cleanup.

@@ -412,7 +412,19 @@ func TestLocalCountStates(t *testing.T) {
 			ir.NewAssignStmt(pos, local("s", slice), window),
 		}
 		c := countProofs{windows: make(lengthWindows)}
-		c.recordUses([]*ir.Func{fn})
+		c.recordUses(fn, promotedSlices{})
+		if at.Bounded() || window.Bounded() || len(c.windows) != 0 {
+			t.Fatal("field pass marked an unrelated header")
+		}
+		c.recordUses(fn, promotedSlices{buf: recordFieldSlice})
+		indexOK, windowOK := at.Bounded(), window.Bounded()
+		at.SetBounded(false)
+		window.SetBounded(false)
+		c.windows = make(lengthWindows)
+		c.recordUses(fn, nil)
+		if at.Bounded() != indexOK || window.Bounded() != windowOK {
+			t.Fatal("field and local proofs disagree")
+		}
 		if window.Bounded() != (c.windows[window] == buf) {
 			t.Fatal("window proof lost its header")
 		}

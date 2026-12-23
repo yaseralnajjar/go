@@ -1325,7 +1325,23 @@ func Pair(v int) *Branch {
 }
 ```
 
-The constructor must return a single literal. Pointers in the initializer must be fresh and the size of every slice allocation must be constant. Recursive types are allowed when the literal has a finite shape. An importer reads the typed body and checks the initializer again. Bind the result to a new local, for example `p := Pair(41)`. The compiler splits the local into fields. A move of `p.Value` leaves `p.Next.Value` live. Taking the address of the whole record or observing the identity of a node prevents splitting. [Tests](recordtree_test.go) cover multiple calls, arguments with side effects, stale archives and slice growth after a subtree moves.
+The constructor must return a single literal. Each new allocation is independent and the size of every slice allocation must be constant. Recursive types are allowed when the literal has a finite shape. An importer reads the typed body and checks the initializer again. Bind the result to a new local, for example `p := Pair(41)`. The compiler splits the local into fields. A move of `p.Value` leaves `p.Next.Value` live. Taking the address of the whole record or observing the identity of a node prevents splitting. [Tests](recordtree_test.go) cover multiple calls, arguments with side effects, stale archives and slice growth after a subtree moves.
+
+The same literal can [combine references and allocations](recordrole_test.go). For example, the input of this block comes from the caller and the output is freshly allocated.
+
+```go
+type Block[T any] struct {
+    Input, Output []T
+}
+
+func New[T any](p []T) *Block[T] {
+    return &Block[T]{Input: p, Output: make([]T, 4097)}
+}
+```
+
+At a direct call each reference input must be a stable local name, a parameter or a literal. This keeps its evaluation independent of effectful scalar arguments. A field can receive an explicit pointer to pointer-free data, a slice of such data or a string. The compiler binds the inputs once and checks the ordinary local assignments that initialize the fields. The typed body determines which field gets which input. Changing that mapping without changing the signature still invalidates a stale caller. Recursive chain construction keeps its separate requirement for a unique head.
+
+For `n := copy(b.Output, b.Input)`, either field can bound n. After splitting the record, the [count analysis](readcount.go) revisits accesses to the new headers, checking every write between the copy and its use. Shortening one header leaves the other proof intact. A count can be an endpoint without being a valid index. In a [worker](recordtree_linux_amd64_test.go), sending the fresh output leaves the input available. A pending transfer on shutdown has a different release path from a queued output.
 
 A [generic constructor](recordtree_linux_amd64_test.go) can use a scalar type parameter in several fields, including elements of nested arrays, pointers and slices. At each direct call the compiler checks the dictionary argument, then walks the constructor and the caller's result type together. It resolves each struct key by position and name and creates fresh storage for every allocation. Two named types sharing the same compiled function body can therefore use different field types. The caller never inherits a runtime dictionary lookup from the constructor.
 
