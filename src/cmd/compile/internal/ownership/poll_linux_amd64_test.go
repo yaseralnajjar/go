@@ -311,7 +311,8 @@ func main(){
 
 // Span several worker blocks and poll above FD_SETSIZE. A level-triggered
 // event stays readable while every waiter checks its own event buffer.
-func TestReadinessVector(t *testing.T) {
+func readinessVector(t testing.TB, messages int) (string, int) {
+	t.Helper()
 	var limit syscall.Rlimit
 	if err := syscall.Getrlimit(syscall.RLIMIT_NOFILE, &limit); err != nil {
 		t.Fatal(err)
@@ -327,6 +328,8 @@ func TestReadinessVector(t *testing.T) {
 	write(t, dir, "main.go", fmt.Sprintf(`package main
 import ("syscall";"time")
 const high=%d
+const messages=%d
+func sender(c chan int){for i:=range messages{c<-i}}
 func worker(ep int,ready,c chan int){
  events:=make([]syscall.EpollEvent,2)
  events[1].Fd=37
@@ -350,6 +353,9 @@ func main(){
  for range 257{go worker(high,ready,c)}
  for range 257{<-ready}
  time.Sleep(10*time.Millisecond)
+ traffic:=make(chan int)
+ go sender(traffic)
+ for i:=range messages{if <-traffic!=i{return}}
  var event syscall.EpollEvent
  event.Events=syscall.EPOLLOUT
  event.Fd=41
@@ -360,8 +366,30 @@ func main(){
  syscall.Close(pair[0])
  syscall.Close(pair[1])
  println(total)
-}`, fd))
+}`, fd, messages))
 	t.Setenv("GOMAXPROCS", "1")
+	return dir, fd
+}
+
+// Keep the vector full while unrelated channel transfers force the
+// scheduler to probe it. Include startup and the final wake in each run.
+func BenchmarkReadinessVector(b *testing.B) {
+	const messages = 12000
+	dir, _ := readinessVector(b, messages)
+	if out, err := build(b, dir, "-ownership"); err != nil {
+		b.Fatalf("build: %v\n%s", err, out)
+	}
+	app := filepath.Join(dir, "app")
+	for b.Loop() {
+		if out, err := testenv.Command(b, app).CombinedOutput(); err != nil || string(out) != "257\n" {
+			b.Fatalf("run: %v %q", err, out)
+		}
+	}
+	b.ReportMetric(float64(b.Elapsed().Nanoseconds())/(float64(b.N)*messages), "ns/message")
+}
+
+func TestReadinessVector(t *testing.T) {
+	dir, fd := readinessVector(t, 8)
 	checkProfiles(t, dir, "257\n")
 	t.Run("trace", func(t *testing.T) {
 		requireWorkerTrace(t)

@@ -1285,6 +1285,61 @@ func TestCallbackLedger(t *testing.T) {
 	checkAllocationFreeBenchmarks(t, "boundfn", "searchfn", "reversefn", "filterfn")
 }
 
+// The caller owns an allocation from another package. Passing a copy of
+// its stored interface through a helper cannot add a release. The ledger
+// must see the final write even when control leaves via panic.
+func TestStoredReceiverLedger(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "source/source.go", `package source
+import "io"
+type Counter struct{ Value int }
+func New(n int)*Counter{c:=new(Counter);c.Value=n;return c}
+func(c *Counter) Read(b []byte)(int,error){
+ if len(b)==0{return 0,io.ErrShortBuffer}
+ b[0]=byte(c.Value)
+ c.Value++
+ return 1,nil
+}
+type Source struct{Reader io.Reader}
+func Take(r io.Reader,b []byte)(int,error){return r.Read(b)}
+`)
+	write(t, dir, "main.go", `package main
+import "example.org/check/source"
+type record struct{Stream source.Source}
+func step(n int)(result int){
+ defer func(){if recover()!=nil{result=1}}()
+ c:=source.New(n)
+ row:=record{Stream:source.Source{Reader:c}}
+ r:=row.Stream.Reader
+ b:=make([]byte,1)
+ k,e:=source.Take(r,b)
+ if e!=nil||k!=1||b[0]!=byte(n){return}
+ if n%2==0{panic("stop")}
+ m,x:=row.Stream.Reader.Read(b)
+ if x!=nil||m!=1||b[0]!=byte(n+1){return}
+ return 2
+}
+func main(){
+ for i:=range 256{if step(i)!=1+i%2{return}}
+ println("ok")
+}
+`)
+	checkProfiles(t, dir, "ok\n")
+	checkLedgerProfiles(t, dir, func(pipe io.Reader) error {
+		var count uint64
+		stats, err := readLedger(pipe, "ok\n", func(g generation, v uint64) {
+			if !t.Failed() && (g.size != 8 || g.id != count+1 || v != count+1+count%2) {
+				t.Errorf("iteration %d retired %+v with value %d", count, g, v)
+			}
+			count++
+		})
+		if err != nil || count != 256 || stats.peakObjects != 1 || stats.peakBytes != 8 {
+			return fmt.Errorf("retired %d objects, ledger %+v: %v", count, stats, err)
+		}
+		return nil
+	})
+}
+
 func TestCopyIOLedger(t *testing.T) {
 	checkAllocationFreeBenchmarks(t, "copyio", "copybuffer", "discardio", "fillworker", "readtext", "readbytes")
 }
