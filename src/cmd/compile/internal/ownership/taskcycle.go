@@ -5,7 +5,6 @@
 package ownership
 
 import (
-	"internal/abi/ownershipabi"
 	"iter"
 	"slices"
 
@@ -261,7 +260,10 @@ func (p taskCycle) valid(r *ir.RangeStmt, checks *taskChecks, bounds *checker) b
 				b.done == p.done && b.tail == p.wait && b.validDrains(loop, p.count, trips != nil, checks)
 		}
 	}
-	return count.limit == p.count && (tree || p.count <= ownershipabi.InlineWorkers) &&
+	// Unsplit launches use the growable worker directory. The inline
+	// width limits only a split batch, never a dependency between
+	// workers on opposite sides of a directory growth boundary.
+	return count.limit == p.count &&
 		p.validDrain(checks) && count.matches(p.wait.X, nil)
 }
 

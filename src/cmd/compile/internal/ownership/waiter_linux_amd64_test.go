@@ -189,6 +189,47 @@ func main(){
 	checkWaiterStream(t, dir)
 }
 
+// The queue, not the capture record or a retired worker's stack,
+// retains the previous generation. Always leave one group buffered.
+func TestCycleChannelLedger(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "sync"
+func main(){
+ var wg sync.WaitGroup
+ q:=make(chan *int,6)
+ total:=0
+ for r:=range 8192{
+  for i:=range 2{wg.Go(func(){p:=new(2*r+i+1);q<-p})}
+  wg.Wait()
+  if r>0{for range 2{p:=<-q;total+=*p}}
+ }
+ close(q)
+ for p:=range q{total+=*p}
+ if total==16384*16385/2{println("ok")}
+}`)
+	checkWaiterStream(t, dir)
+}
+
+// Shutdown must reclaim messages held across joins, including the
+// last generation's payload when the parent leaves without a drain.
+func TestCycleChannelExit(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "sync"
+func main(){
+ var wg sync.WaitGroup
+ q:=make(chan *int,5)
+ for i:=range 10{
+  wg.Go(func(){p:=new(i);q<-p})
+  wg.Wait()
+  if i==4{println("ok");return}
+ }
+}`)
+	checkProfiles(t, dir, "ok\n")
+	checkFiveMessages(t, dir, 8)
+}
+
 func checkWaiterStream(t *testing.T, dir string) {
 	t.Helper()
 	checkProfiles(t, dir, "ok\n")

@@ -266,6 +266,14 @@ func (g *taskGroup) add(delta ir.Node, body ir.Nodes, i int, bounds *checker) bo
 	if g.pending != 0 || i+1 >= len(body) {
 		return false
 	}
+	// Add takes an int even when the range has a narrower or
+	// unsigned index. Compare the source binding, not a converted
+	// copy. The checks below prove 0 <= delta <= maxTasks, so this
+	// final conversion to int preserves every possible count.
+	if conv, ok := delta.(*ir.ConvExpr); ok && (conv.Op() == ir.OCONV || conv.Op() == ir.OCONVNOP) &&
+		conv.Type() == types.Types[types.TINT] && conv.X.Type().IsInteger() && len(conv.X.Init()) == 0 {
+		delta = conv.X
+	}
 	r, ok := body[i+1].(*ir.RangeStmt)
 	if !ok || workerTrips(r) != delta {
 		return false
@@ -274,7 +282,7 @@ func (g *taskGroup) add(delta ir.Node, body ir.Nodes, i int, bounds *checker) bo
 	if x == nil {
 		return false
 	}
-	if lo, _ := bounds.integerBounds(delta); lo < 0 {
+	if lo, _ := bounds.integerBounds(delta); lo < 0 && delta.Type().IsSigned() {
 		v := ir.StaticValue(delta)
 		if !types.Identical(v.Type(), delta.Type()) || bound(v, -1) < 0 {
 			return false

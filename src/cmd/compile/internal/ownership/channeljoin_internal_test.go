@@ -32,6 +32,78 @@ func testChannelJoin(pkg *types.Pkg, typ *types.Type, launch, capacity, drain in
 	return main, spawn, checks
 }
 
+// A drain inside a range is a boundary only at the exit of that
+// exact range. The public handle must outlive every invocation.
+func TestCycleChannelAudit(t *testing.T) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	pkg := types.NewPkg("channel.cycle", "cycle")
+	typ := types.NewChan(types.Types[types.TINT], types.Cboth)
+	for _, change := range []string{
+		"definition after loop", "local definition", "reassigned", "addressed",
+		"foreign private", "hidden signal", "short drain", "different range", "wrong index",
+	} {
+		t.Run(change, func(t *testing.T) {
+			main, spawn, c := testChannelJoin(pkg, typ, 129, 129, 129)
+			q := ir.NewNameAt(pos, pkg.Lookup("q"), typ)
+			decl := ir.NewAssignStmt(pos, q, ir.NewMakeExpr(pos, ir.OMAKECHAN, ir.NewInt(pos, 129), nil))
+			decl.SetInit(ir.Nodes{ir.NewDecl(pos, ir.ODCL, q)})
+			decl.Def, q.Class, q.Curfn, q.Defn = true, ir.PAUTO, main, decl
+			call := spawn.Call.(*ir.CallExpr)
+			fn := directTarget(call)
+			x := ir.NewNameAt(pos, pkg.Lookup("out"), typ)
+			x.Class, x.Curfn = ir.PPARAM, fn
+			field := types.NewField(pos, x.Sym(), typ)
+			field.Nname = x
+			fn.Nname.SetType(types.NewSignature(nil, []*types.Field{fn.Type().Param(0), field}, nil))
+			call.Args = append(call.Args, q)
+			outer := ir.NewRangeStmt(pos, nil, nil, ir.NewInt(pos, 2), main.Body[1:], true)
+			wait := outer.Body[1].(*ir.RangeStmt)
+			done := c.waits[wait]
+			c.cycles = map[*ir.RangeStmt]taskCycle{outer: {
+				launches: ir.Nodes{outer.Body[0]}, wait: wait, done: done, count: 129,
+			}}
+			close := ir.NewUnaryExpr(pos, ir.OCLOSE, q)
+			main.Body = ir.Nodes{main.Body[0], decl, outer, close}
+			joins := c.channelJoins(main)
+			end := joins.end(spawn, 2, main.Body)
+			if !c.verifyCycleChannels(main, joins) || end.before(2, outer) || !end.before(3, close) {
+				t.Fatal("missing or premature cycle boundary")
+			}
+			switch change {
+			case "definition after loop":
+				main.Body[1], main.Body[2] = outer, decl
+			case "local definition":
+				main.Body[1] = ir.NewBlockStmt(pos, ir.Nodes{decl})
+			case "reassigned":
+				main.Body = append(main.Body, ir.NewAssignStmt(pos, q, decl.Y))
+			case "addressed":
+				q.SetAddrtaken(true)
+			case "foreign private":
+				c.waits[ir.NewRangeStmt(pos, nil, nil, ir.NewInt(pos, 1), nil, false)] = q
+			case "hidden signal":
+				outer.RType = done
+			case "short drain":
+				wait.X = ir.NewInt(pos, 128)
+			case "different range":
+				main.Body[2] = ir.NewRangeStmt(pos, nil, nil, outer.X, outer.Body, true)
+				if joins.end(spawn, 2, main.Body).before(3, close) {
+					t.Fatal("join applied to another range")
+				}
+				return
+			case "wrong index":
+				if joins.end(spawn, 1, main.Body).before(3, close) {
+					t.Fatal("join applied to another launch position")
+				}
+				return
+			}
+			if c.verifyCycleChannels(main, c.channelJoins(main)) {
+				t.Fatal("accepted altered channel lifetime")
+			}
+		})
+	}
+}
+
 func TestChannelJoinAudit(t *testing.T) {
 	initReleaseTestTypes()
 	pos := src.NoXPos
@@ -45,7 +117,7 @@ func TestChannelJoinAudit(t *testing.T) {
 			recv := wait.Body[0]
 			other := ir.NewNameAt(pos, pkg.Lookup("other"), typ)
 			fn := directTarget(spawn.Call)
-			if got := c.channelJoins(main).end(spawn, 1, len(body)).at; got != 2 {
+			if got := c.channelJoins(main).end(spawn, 1, body).at; got != 2 {
 				t.Fatalf("original join ended at %d", got)
 			}
 			switch which {
@@ -104,11 +176,11 @@ func FuzzChannelJoins(f *testing.F) {
 		if launch >= 1 && launch <= maxTasks && launch == capacity && launch == drain {
 			want = 2
 		}
-		if got := c.channelJoins(main).end(spawn, 1, len(main.Body)).at; got != want {
+		if got := c.channelJoins(main).end(spawn, 1, main.Body).at; got != want {
 			t.Fatalf("launch %d, capacity %d, drain %d: end %d, want %d", launch, capacity, drain, got, want)
 		}
 		waiter := testWaiter(pkg, main, &c)
-		point := c.channelJoins(main).end(spawn, 1, len(main.Body))
+		point := c.channelJoins(main).end(spawn, 1, main.Body)
 		if point.before(2, waiter) != (want == 2) || point.before(3, spawn) || point.before(3, waiter) {
 			t.Fatalf("launch %d, capacity %d, drain %d: unexpected waiter ordering %+v", launch, capacity, drain, point)
 		}
@@ -144,7 +216,7 @@ func TestChannelWaiterAudit(t *testing.T) {
 		t.Run(which, func(t *testing.T) {
 			main, producer, c := testChannelJoin(pkg, typ, 129, 129, 129)
 			launch := testWaiter(pkg, main, &c)
-			point := c.channelJoins(main).end(producer, 1, len(main.Body))
+			point := c.channelJoins(main).end(producer, 1, main.Body)
 			if !point.before(2, launch) || point.before(2, producer) || point.before(3, launch) || point.before(3, producer) {
 				t.Fatal("join must order only this waiter")
 			}
@@ -244,7 +316,7 @@ func FuzzWaiterCount(f *testing.F) {
 		if mutate {
 			main.Body = append(main.Body, ir.NewAssignStmt(pos, original, locals[(launch+1)%4]))
 		}
-		point := c.channelJoins(main).end(producer, 1, len(main.Body))
+		point := c.channelJoins(main).end(producer, 1, main.Body)
 		want := !mutate && capacity == limit && launch%4 == (argument+receive)%4
 		if point.before(2, waiter) != want || point.before(2, producer) || point.before(3, waiter) {
 			t.Fatalf("capacity %d, launch %d, rotation %d, receiver %d, signed %t, changed %t: got %+v, want ordered %t", capacity, launch, argument, receive, signed, mutate, point, want)
@@ -305,7 +377,7 @@ func FuzzWaiterGroups(f *testing.F) {
 			main.Body[3], main.Body[4] = launch, main.Body[3]
 		}
 		joins := c.channelJoins(main)
-		ordered := joins.end(a, 1, 5).before(4, launch) && joins.end(b, 3, 5).before(4, launch)
+		ordered := joins.end(a, 1, main.Body).before(4, launch) && joins.end(b, 3, main.Body).before(4, launch)
 		if ordered != (count == drain && change%8 == 0) {
 			t.Fatalf("count %d, drain %d, change %d: ordered %t", count, drain, change%8, ordered)
 		}

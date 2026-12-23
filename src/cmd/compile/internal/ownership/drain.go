@@ -101,6 +101,10 @@ func (flows channelFlows) workerEndpoint(fn *ir.Func, param *types.Field) (chann
 
 func mainProtocol(main *ir.Func, tasks *taskChecks, children map[*ir.Func]childLaunch) channelProtocol {
 	joins := tasks.channelJoins(main)
+	if !tasks.verifyCycleChannels(main, joins) {
+		reject(main, "repeated workers require stable channels made by main and a private completion drain")
+		return channelProtocol{}
+	}
 	if !tasks.verifyRecordWaits(main, joins) {
 		reject(main, "cannot verify shared record replacement after join")
 		return channelProtocol{}
@@ -140,7 +144,7 @@ func mainProtocol(main *ir.Func, tasks *taskChecks, children map[*ir.Func]childL
 			if len(args) != worker.Type().NumParams() {
 				return true
 			}
-			last := joins.end(launch, index, len(main.Body))
+			last := joins.end(launch, index, main.Body)
 			params := WorkerParams(worker)
 			args = args[len(args)-len(params):]
 			for i, param := range params {

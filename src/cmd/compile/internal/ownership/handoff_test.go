@@ -462,13 +462,20 @@ func main(){n:=2;_=n;c:=make(chan int,`+capExpr+`);go w(c);c<-1;c<-2}`)
 	}
 }
 
+func TestEliminatedLaunch(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func w(c chan int){<-c;println("unexpected worker")}
+func main(){c:=make(chan int);x:=1;if x==1{println("ok");return};go w(c)}`)
+	checkProfiles(t, dir, "ok\n")
+}
+
 func TestWorkerCallEdges(t *testing.T) {
 	dir := setup(t)
 	for _, tc := range []struct{ name, code, want string }{
 		{"nil helper", `func w(c chan int){<-c};func h(){w(nil)};func main(){c:=make(chan int);go w(c);h()}`, "channel arguments require a direct worker launch"},
 		{"reenter main", `func w(c chan int){c<-1;main()};func main(){c:=make(chan int);go w(c);<-c}`, "worker may not call main.main"},
 		{"public spin", `func w(c chan int){println("worker started")};func Spin(){for{}};func main(){c:=make(chan int);go w(c);Spin()}`, "main reaches potentially unbounded function main.Spin"},
-		{"unused spawn", `func w(c chan int){<-c};func main(){c:=make(chan int);x:=1;if x==1{return};go w(c)}`, "no reachable worker launch in main"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			write(t, dir, "main.go", "package main\n"+tc.code)

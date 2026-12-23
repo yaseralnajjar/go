@@ -91,7 +91,7 @@ def sample(binary, decode=False):
                 proc.kill()
 
 
-def build(directory, profile, flags, decode=False, frames=False, groups=False):
+def build(directory, profile, flags, decode=False, frames=False, groups=False, queued=False):
     target = directory / profile
     root = Path(os.environ["STOCK" if profile == "stock" else "GOROOT"]).resolve()
     go = root / "bin" / "go"
@@ -108,6 +108,8 @@ def build(directory, profile, flags, decode=False, frames=False, groups=False):
         tags.append("tcpdecode")
     if groups:
         tags.append("tcpgroups")
+    if queued:
+        tags.append("tcpqueued")
     if tags:
         cmd.insert(-1, "-tags=" + ",".join(tags))
     start = time.monotonic_ns()
@@ -130,7 +132,9 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--frames", action="store_true", help="cross-check the decoder against per-frame histograms")
     mode.add_argument("--decode", action="store_true", help="count packed runs with a recursive generic decoder")
-    parser.add_argument("--groups", action="store_true", help="join 32 successive groups of four workers")
+    workers = parser.add_mutually_exclusive_group()
+    workers.add_argument("--queued", action="store_true", help="retain owned worker results across 32 joins")
+    workers.add_argument("--groups", action="store_true", help="join 32 successive groups of four workers")
     parser.add_argument("--rounds", type=int, default=9, help="randomized blocks of all four profiles")
     parser.add_argument("--rebuild", action="store_true", help="time warm builds in a separate shuffle each round")
     parser.add_argument("--seed", type=int, default=582, help="seed for profile order")
@@ -139,7 +143,7 @@ def main():
         parser.error("--rounds must be positive")
     with tempfile.TemporaryDirectory() as tmp:
         directory = Path(tmp)
-        binaries = {name: build(directory, name, flags, args.decode, args.frames, args.groups) for name, flags in PROFILES.items()}
+        binaries = {name: build(directory, name, flags, args.decode, args.frames, args.groups, args.queued) for name, flags in PROFILES.items()}
         if binaries["stock"]["sha256"] != binaries["ordinary"]["sha256"]:
             raise RuntimeError("ordinary binary differs from stock Go")
         rng = random.Random(args.seed)
@@ -152,7 +156,7 @@ def main():
                 rng.shuffle(order)
                 for profile in order:
                     (directory / profile).unlink()
-                    result = build(directory, profile, PROFILES[profile], args.decode, args.frames, args.groups)
+                    result = build(directory, profile, PROFILES[profile], args.decode, args.frames, args.groups, args.queued)
                     if result["sha256"] != binaries[profile]["sha256"]:
                         raise RuntimeError(f"build changed during measurement: {profile}")
                     binaries[profile] = result

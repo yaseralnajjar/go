@@ -296,7 +296,7 @@ func (c *checker) initHandoff(tasks *taskChecks) {
 					if tasks.joinsDescendants(s) {
 						signals = 1
 					}
-					if done != cycle.done || site.count*signals > remaining || len(site.slots) != 1 {
+					if done != cycle.done || site.count*signals > remaining {
 						reject(s, "repeated WaitGroup requires a private completion channel")
 						return
 					}

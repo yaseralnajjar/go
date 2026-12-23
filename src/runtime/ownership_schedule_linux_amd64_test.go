@@ -23,16 +23,17 @@ const (
 	scheduleRecv
 	scheduleSelectSend
 	scheduleSelectRecv
+	scheduleJoin
 )
 
 // The oracle needs neither links nor a ring. The first nonzero waiter
 // with the desired operation is the oldest. Direct operations take
 // precedence over selectors in the scheduler's current queue policy.
 type scheduleModel struct {
-	closed            bool
-	capacity, arrived int
-	wait              [4]int
-	queue             []int
+	closed                  bool
+	capacity, arrived, base int
+	wait                    [4]int
+	queue                   []int
 }
 
 func (m *scheduleModel) first(op int) int {
@@ -66,12 +67,12 @@ func (m *scheduleModel) advance(op int) (peer, value int) {
 	if send {
 		peer = m.first(scheduleRecv)
 		if peer == 0 {
-			m.queue = append(m.queue, id)
+			m.queue = append(m.queue, m.base+id)
 		}
 	} else {
 		peer = m.first(scheduleSend)
 		if peer != 0 {
-			m.queue = append(m.queue, peer)
+			m.queue = append(m.queue, m.base+peer)
 		}
 		value = m.queue[0]
 		m.queue = m.queue[1:]
@@ -109,6 +110,11 @@ func checkSchedule(capacity int, pointers bool, steps []int) (scheduleModel, err
 				return m, fmt.Errorf("cancel %d left offers", -op)
 			}
 			m.wait[-op-1] = 0
+		case op == scheduleJoin:
+			if m.wait != [4]int{} || !runtime.OwnershipScheduleJoin() {
+				return m, fmt.Errorf("join left outstanding workers")
+			}
+			m.base, m.arrived = m.base+m.arrived, 0
 		case op == scheduleClose:
 			m.closed = true
 			runtime.OwnershipScheduleClose()
@@ -151,6 +157,40 @@ func checkSchedule(capacity int, pointers bool, steps []int) (scheduleModel, err
 		return m, fmt.Errorf("stranded registration or message")
 	}
 	return m, nil
+}
+
+// Enumerate two generations of the same four worker slots. Keep all
+// complete first generations, including those that fill the buffer.
+// The second can park or cancel, rotate old messages or drain them.
+func TestOwnershipJoinedSchedules(t *testing.T) {
+	decode := func(steps []int, code int) {
+		for i := range steps {
+			steps[i] = scheduleSend + code%4
+			code /= 4
+		}
+	}
+	for capacity := range 3 {
+		var steps [9]int
+		steps[4] = scheduleJoin
+		for first := range 1 << 8 {
+			decode(steps[:4], first)
+			m := scheduleModel{capacity: capacity}
+			for _, op := range steps[:4] {
+				m.advance(op)
+			}
+			if m.wait != [4]int{} {
+				continue
+			}
+			for second := range 1 << 8 {
+				decode(steps[5:], second)
+				for _, pointers := range []bool{false, true} {
+					if _, err := checkSchedule(capacity, pointers, steps[:]); err != nil {
+						t.Fatalf("capacity=%d pointers=%t %v: %v", capacity, pointers, steps, err)
+					}
+				}
+			}
+		}
+	}
 }
 
 func TestOwnershipSchedules(t *testing.T) {

@@ -57,6 +57,7 @@ func TestTaskBatchResults(t *testing.T) {
 // inline directory. An early drain or a missed poll would deadlock.
 func TestTaskBatchDependency(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
+		{"repeated spin", `for range 4{count.Store(0);for i:=range 65{wg.Go(func(){if i==0{for count.Load()==0{}}else if i==64{count.Store(1)}})};wg.Wait()}`},
 		{"atomic spin", `for i:=range 65{wg.Go(func(){if i==0{for count.Load()==0{}}else if i==64{count.Store(1)}})};wg.Wait()`},
 		{"helper spin", `for i:=range 65{wg.Go(func(){if i==0{spin()}else if i==64{count.Store(1)}})};wg.Wait()`},
 	} {

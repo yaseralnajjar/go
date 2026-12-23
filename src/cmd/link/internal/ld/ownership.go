@@ -892,10 +892,15 @@ func (ctxt *Link) checkOwnershipText() {
 	if handoff && (puts != 1 || gets != 1) {
 		Exitf("ownership: native run queue requires one direct publisher and consumer")
 	}
-	// Dead code elimination can remove both the last launch and its
-	// storage helpers. Diagnose the missing launch first.
+	// Dead-code elimination can erase every launch, for example
+	// when a range has zero trips. Only the private growth edge can
+	// disappear with it. A reachable child launcher or growth helper
+	// without a main launch is still an inconsistent scheduler.
 	if handoff && spawnCalls == 0 {
-		Exitf("ownership: no reachable worker launch in main")
+		if spawn != 0 && ldr.AttrReachable(spawn) || growWorkers != 0 && ldr.AttrReachable(growWorkers) {
+			Exitf("ownership: no reachable worker launch in main")
+		}
+		delete(requiredCalls, [2]loader.Sym{spawn, growWorkers})
 	}
 	for edge, seen := range requiredCalls {
 		if !seen {

@@ -13,6 +13,10 @@ import "unsafe"
 // the primary M. No G is actually parked or put on a run queue.
 var ownershipScheduleSlot ownershipChannelSlot
 
+// Keep the message identities distinct even when the next four
+// workers reuse exactly the same slots, wait nodes and selectors.
+var ownershipScheduleBase int
+
 func OwnershipScheduleInit(capacity int, pointers bool) {
 	ch := &ownershipScheduleSlot.state
 	size := uintptr(0)
@@ -23,6 +27,11 @@ func OwnershipScheduleInit(capacity int, pointers bool) {
 	ownershipChannels.count = 1
 	ownershipBufferInit(ch, uintptr(capacity), size, &ownershipHandoff.inline[0])
 	ownershipHandoff.selectState = 1
+	ownershipScheduleBase = 0
+	ownershipScheduleWorkers()
+}
+
+func ownershipScheduleWorkers() {
 	for i := range 4 {
 		ownershipWorkerG[i].goid = uint64(i + 1)
 		ownershipWorkerG[i].selection = ownershipSelectionAt(uint64(i))
@@ -45,9 +54,9 @@ func OwnershipSchedulePark(id int, send bool) {
 		s.recv, s.send = 0, arms
 		if ownershipScheduleSlot.state.elemBytes != 0 {
 			s.offered = arms
-			s.offers[0], s.offers[63] = &ownershipTestOffers[id][0].header, &ownershipTestOffers[id][1].header
+			s.offers[0], s.offers[63] = &ownershipTestOffers[ownershipScheduleBase+id][0].header, &ownershipTestOffers[ownershipScheduleBase+id][1].header
 		} else {
-			s.values[0], s.values[63] = uint64(id), uint64(id)|1<<63
+			s.values[0], s.values[63] = uint64(ownershipScheduleBase+id), uint64(ownershipScheduleBase+id)|1<<63
 		}
 	}
 	w.box.state = ownershipSelecting
@@ -58,7 +67,7 @@ func ownershipScheduleValue(msg *ownershipMailbox) int {
 	if ownershipScheduleSlot.state.elemBytes == 0 {
 		return int(msg.word &^ (1 << 63))
 	}
-	for id := 1; id <= 4; id++ {
+	for id := 1; id <= ownershipScheduleBase+4; id++ {
 		if msg.payload == &ownershipTestOffers[id][0].header || msg.payload == &ownershipTestOffers[id][1].header {
 			return id
 		}
@@ -105,7 +114,7 @@ func OwnershipScheduleMatch(id int, send bool) (peer, value int) {
 					offer = &ch.inline.slots[head]
 				}
 				if ch.elemBytes != 0 {
-					if offer.payload != &ownershipTestOffers[peer][s.winner/63].header {
+					if offer.payload != &ownershipTestOffers[ownershipScheduleBase+peer][s.winner/63].header {
 						return -2, 0
 					}
 				} else if offer.word != s.values[s.winner] {
@@ -119,9 +128,9 @@ func OwnershipScheduleMatch(id int, send bool) (peer, value int) {
 		msg.closed = true
 	} else if send {
 		if ownershipScheduleSlot.state.elemBytes != 0 {
-			msg.payload = &ownershipTestOffers[id][0].header
+			msg.payload = &ownershipTestOffers[ownershipScheduleBase+id][0].header
 		} else {
-			msg.word = uint64(id)
+			msg.word = uint64(ownershipScheduleBase + id)
 		}
 	} else if msg != nil {
 		value = ownershipScheduleValue(msg)
@@ -138,7 +147,7 @@ func OwnershipScheduleCancel(id int) bool {
 		ownershipUnselect(uint32(id), w.selection)
 		w.selection.clearOffers()
 	}
-	if w.box.state == ownershipSending && ownershipScheduleValue(&w.box) != id {
+	if w.box.state == ownershipSending && ownershipScheduleValue(&w.box) != ownershipScheduleBase+id {
 		return false
 	}
 	w.box.state = ownershipCancelled
@@ -153,7 +162,7 @@ func OwnershipScheduleClose() {
 // value. Leave no queue links or G pointers for the next execution.
 func OwnershipScheduleFinish() bool {
 	h := &ownershipScheduleSlot
-	if h.state.count != 0 || h.state.selectArms != 0 || ownershipHandoff.selectors != (ownershipSelectorQueue{}) {
+	if h.state.count != 0 {
 		return false
 	}
 	if h.state.closed {
@@ -169,6 +178,31 @@ func OwnershipScheduleFinish() bool {
 		if h.state.inline.slots[i].payload != nil {
 			return false
 		}
+	}
+	if !ownershipScheduleRetire() {
+		return false
+	}
+	ownershipBufferRelease(&h.state)
+	ownershipChannels.base, ownershipChannels.count = nil, 0
+	ownershipHandoff.selectState = 0
+	return true
+}
+
+// Only a complete join permits worker reuse. Leave the channel
+// state and every queued message intact across the boundary.
+func OwnershipScheduleJoin() bool {
+	if ownershipScheduleBase != 0 || !ownershipScheduleRetire() {
+		return false
+	}
+	ownershipScheduleBase = 4
+	ownershipScheduleWorkers()
+	return true
+}
+
+func ownershipScheduleRetire() bool {
+	h := &ownershipScheduleSlot
+	if h.state.selectArms != 0 || ownershipHandoff.selectors != (ownershipSelectorQueue{}) {
+		return false
 	}
 	for _, send := range []bool{false, true} {
 		if !ownershipWaitLinks(ownershipWaitQueue(&h.native, send), nil, nil) {
@@ -186,9 +220,6 @@ func OwnershipScheduleFinish() bool {
 		*w.selection = ownershipSelection{}
 		w.selection = nil
 	}
-	ownershipBufferRelease(&h.state)
-	ownershipChannels.base, ownershipChannels.count = nil, 0
-	ownershipHandoff.selectState = 0
 	return true
 }
 

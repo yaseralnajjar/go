@@ -79,6 +79,10 @@ python3 testdata/tcpbench/measure.py --groups --frames --rebuild --seed 596 --ro
 
 Omit `--frames` for raw echo or use `--decode` for the recursive decoder. Compare the same mode across toolchains. The default server includes timed result receives. The grouped server uses a private completion channel and the client enforces timeouts. A comparison between these servers would change both the number of launches and the completion protocol.
 
+### Owned reports across joins
+
+Run `python3 testdata/tcpbench/measure.py --frames --queued --rebuild` with `GOROOT` pointing at this build and `STOCK` at the matching release. The [service](testdata/tcpbench/queued.go) varies the split of four workers between two launch sites over 32 rounds. It checks a mutex-protected cyclic graph after each wait and keeps 128 individual reports in a channel until the last join. The final drain independently checks the count and decoded total. The TCP client checks the echoed bytes. Keep these results separate from `--groups`, which consumes each round's counters immediately.
+
 ### Concurrent returns from blocking calls
 
 Run `python3 testdata/tcpbench/measure.py --frames --rebuild --seed 593 --rounds 21` with GOROOT and STOCK set as above. Four workers serve eight loopback clients on four processors. For every read the [frame constructor](testdata/tcpbench/frame/batch.go) takes a borrowed input and a size, then returns the input beside a fresh output buffer and counter. Two generic traversals of the output must agree on its decoded size. Each build served 1,024 connections, echoed 12,092,160 bytes and reported 30,188,160 decoded units per round. The client checked every response against its request.

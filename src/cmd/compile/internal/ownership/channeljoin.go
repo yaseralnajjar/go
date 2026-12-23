@@ -12,8 +12,9 @@ import (
 // A complete drain orders the waiter after the producers. If another
 // goroutine waits, only that goroutine can use the ordering.
 type joinPoint struct {
-	tree bool // includes the effects of all descendant workers
-	at   int
+	cycle *ir.RangeStmt // a synchronous drain inside this enclosing range
+	tree  bool          // includes the effects of all descendant workers
+	at    int
 	// A drain split over several statements also needs every earlier
 	// receive to establish the last event as a lifetime boundary.
 	earlier []int
@@ -22,11 +23,17 @@ type joinPoint struct {
 
 type channelJoins map[*ir.GoDeferStmt]joinPoint
 
-func (joins channelJoins) end(site *ir.GoDeferStmt, launch, exit int) joinPoint {
-	if wait, ok := joins[site]; ok && wait.at > launch {
-		return wait
+func (joins channelJoins) end(site *ir.GoDeferStmt, launch int, body ir.Nodes) joinPoint {
+	if wait, ok := joins[site]; ok {
+		// Only the enclosing range can summarize a launch and its
+		// drain at the same index. Its exit orders later statements,
+		// never another operation in this iteration.
+		if wait.cycle == nil && wait.at > launch ||
+			wait.cycle != nil && wait.at == launch && body[launch] == wait.cycle {
+			return wait
+		}
 	}
-	return joinPoint{at: exit}
+	return joinPoint{at: len(body)}
 }
 
 func (j joinPoint) before(at int, stmt ir.Node) bool {
@@ -66,7 +73,7 @@ func channelReferences(fn *ir.Func) map[*ir.Name]int {
 // lifetime. The private name may occur only in its declaration and
 // definition, once per launch site, and once in the final receive or
 // the argument of the unique waiter.
-// Batches, nested cycles and result messages have different protocols
+// Batches and result messages have different protocols
 // and cannot establish a close right here.
 func (tasks *taskChecks) channelJoins(main *ir.Func) channelJoins {
 	if len(tasks.waits) == 0 {
@@ -126,7 +133,7 @@ func (tasks *taskChecks) channelJoins(main *ir.Func) channelJoins {
 					}
 				}
 			}
-			p.wait, p.receiver, p.end = cycle.wait, cycle.done, joinPoint{at: i}
+			p.wait, p.receiver, p.end = cycle.wait, cycle.done, joinPoint{at: i, cycle: loop}
 			continue
 		}
 		for spawn, loop := range tasks.launchesIn(n) {
@@ -167,6 +174,56 @@ func (tasks *taskChecks) channelJoins(main *ir.Func) channelJoins {
 		}
 	}
 	return joins
+}
+
+// A queue can own messages across iterations. Its storage belongs to
+// main, independent of the workers and their reusable capture slots.
+// Require a dominating, immutable construction and a verified private
+// drain for each launch using such a queue. No group's completion
+// channel may double as a data channel. finishChannels checks all other
+// uses, and validChannels checks slot identity after lowering.
+func (tasks *taskChecks) verifyCycleChannels(main *ir.Func, joins channelJoins) bool {
+	if len(tasks.cycles) == 0 {
+		return true
+	}
+	var private ir.NameSet
+	for _, done := range tasks.waits {
+		private.Add(done)
+	}
+	writes := indexOracle(main)
+	var queues ir.NameSet
+	for at, stmt := range main.Body {
+		if as, ok := stmt.(*ir.AssignStmt); ok && as.Def && as.Y != nil && as.Y.Op() == ir.OMAKECHAN {
+			if x, ok := as.X.(*ir.Name); ok && x.Curfn == main && x.Class == ir.PAUTO &&
+				x.Defn == as && !private.Has(x) && !x.Addrtaken() && !x.IsClosureVar() &&
+				simpleDefinition(as, x) && !writes().Reassigned(x) {
+				queues.Add(x)
+			}
+		}
+		outer, _ := stmt.(*ir.RangeStmt)
+		cycle, ok := tasks.cycles[outer]
+		if !ok {
+			continue
+		}
+		for _, n := range cycle.launches {
+			for site := range tasks.launchesIn(n) {
+				call, ok := site.Call.(*ir.CallExpr)
+				if !ok {
+					return false
+				}
+				for _, arg := range call.Args {
+					if arg.Type() == nil || !arg.Type().IsChan() || arg == cycle.done {
+						continue
+					}
+					end := joins[site]
+					if end.cycle != outer || end.at != at || !queues.Has(workerChannel(arg)) {
+						return false
+					}
+				}
+			}
+		}
+	}
+	return true
 }
 
 // Match a single argument to the exact parameter of a direct launch.

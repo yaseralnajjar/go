@@ -201,8 +201,9 @@ func (p *receivePlan) call(call *ir.CallExpr) bool {
 	switch call.Op() {
 	case ir.OPRINT, ir.OPRINTLN:
 	case ir.OCALLFUNC:
-		name, ok := call.Fun.(*ir.Name)
-		if !ok || name.Class != ir.PFUNC || call.IsDDD {
+		// A static method's receiver is the first operand. Apply the
+		// same ordering checks to it as to explicit arguments.
+		if call.IsDDD || len(call.Fun.Init()) != 0 || staticTarget(call) == nil {
 			return false
 		}
 	default:
@@ -217,7 +218,7 @@ func (p *receivePlan) call(call *ir.CallExpr) bool {
 // receive. Leave lists without receives on the ordinary lowering path.
 func (p *receivePlan) list(values ir.Nodes) bool {
 	for i, v := range values {
-		if call, ok := v.(*ir.CallExpr); ok && directTarget(call) != nil {
+		if call, ok := v.(*ir.CallExpr); ok && staticTarget(call) != nil {
 			if call.GoDefer || call.IsDDD || len(call.Init()) != 0 || call.Type() == nil || !scalar(call.Type()) {
 				return false
 			}
@@ -252,6 +253,11 @@ func (p *receivePlan) operand(slot *ir.Node) bool {
 		return true
 	case *ir.Name:
 		return scalar(n.Type()) && stableInput(n)
+	case *ir.AddrExpr:
+		// Taking the address of a variable neither reads its contents
+		// nor faults. Leave it at the call, where the normal borrow
+		// checks still apply. Do not defer a field or index evaluation.
+		return n.Op() == ir.OADDR && n.X.Op() == ir.ONAME && len(n.X.Init()) == 0
 	case *ir.UnaryExpr:
 		switch n.Op() {
 		case ir.ORECV:

@@ -5,7 +5,6 @@
 package ownership
 
 import (
-	"internal/abi/ownershipabi"
 	"strings"
 	"testing"
 
@@ -130,7 +129,7 @@ func TestCycleAudit(t *testing.T) {
 // a launch still writing into the next generation.
 func FuzzCycleAccounting(f *testing.F) {
 	initReleaseTestTypes()
-	for _, n := range []int64{-1, 0, 1, 2, 63, 64, 65, 1 << 62} {
+	for _, n := range []int64{-1, 0, 1, 2, 63, 64, 65, maxTasks, maxTasks + 1, 1 << 62} {
 		f.Add(n, n, n, n)
 		f.Add(n, n-1, n, n)
 		f.Add(n, n, n+1, n)
@@ -141,7 +140,7 @@ func FuzzCycleAccounting(f *testing.F) {
 	typ := types.NewChan(types.Types[types.TINT], types.Cboth)
 	f.Fuzz(func(t *testing.T, plan, launch, capacity, drain int64) {
 		c, outer, checks := testCycle(sym, typ, plan, launch, capacity, drain)
-		want := plan >= 1 && plan <= ownershipabi.InlineWorkers && launch == plan && capacity == launch && drain == launch
+		want := plan >= 1 && plan <= maxTasks && launch == plan && capacity == launch && drain == launch
 		if got := c.valid(outer, &checks, &checker{}); got != want {
 			t.Fatalf("plan=%d launch=%d capacity=%d drain=%d: got %t", plan, launch, capacity, drain, got)
 		}

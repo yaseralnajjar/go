@@ -11,6 +11,75 @@ import (
 
 func TestWaitGroupCycle(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
+		{"durable queue", `
+ c:=make(chan int,4)
+ for i:=range 4{wg.Go(func(){c<-i+1});wg.Wait()}
+ close(c)
+ n:=0
+ for x:=range c{n=10*n+x}
+ if n==1234{println("pass")}`},
+		{"wide rendezvous", `
+ c:=make(chan int)
+ for r:=range 8{
+  for i:=range 129{wg.Go(func(){
+   if i==128{c<-r+1}else if i==0{count.Add(int64(<-c))}
+  })}
+  wg.Wait()
+ }
+ close(c)
+ if count.Load()==36{println("pass")}`},
+		{"independent widths", `
+ a:=make(chan int,256)
+ b:=make(chan int,256)
+ for _,n:=range [5]int{-1,65,0,128,63}{
+  m:=uint8(4)
+  if n>128||m>8{return}
+  for i:=range n{wg.Go(func(){a<-i+1})}
+  wg.Add(int(m))
+  for i:=range m{go func(){defer wg.Done();b<-int(i)+1}()}
+  wg.Wait()
+ }
+ close(a)
+ close(b)
+ sum:=0
+ for x:=range a{sum+=x}
+ for x:=range b{sum+=x}
+ if sum==65*33+128*129/2+63*32+50{println("pass")}`},
+		{"descendant", `
+ c:=make(chan int,12)
+ for r:=range 4{
+  for i:=range 3{wg.Go(func(){wg.Go(func(){c<-3*r+i})})}
+  wg.Wait()
+ }
+ close(c)
+ n:=0
+ for x:=range c{n+=x}
+ if n==66{println("pass")}`},
+		{"backedge", `
+ c:=make(chan int,1)
+ c<-7
+ for i:=range 10{
+  if i==3{continue}
+  wg.Go(func(){x:=<-c;c<-x+1})
+  wg.Wait()
+  if i==6{break}
+ }
+ close(c)
+ if <-c==13{println("pass")}`},
+		{"select generations", `
+ c:=make(chan int,1)
+ for i:=range 20{
+  wg.Go(func(){select{case c<-i+1:default:}})
+  wg.Wait()
+  if i%2==1{count.Add(int64(<-c))}
+ }
+ close(c)
+ if count.Load()==100{println("pass")}`},
+		{"empty generation", `
+ c:=make(chan int)
+ for range 0{wg.Go(func(){c<-1});wg.Wait()}
+ close(c)
+ if _,ok:=<-c;!ok{println("pass")}`},
 		{"independent ranges", `
  var mu sync.Mutex
  total:=0
@@ -219,6 +288,9 @@ func TestWaitGroupCycleReject(t *testing.T) {
 		{"tree mutable capture", `for r:=range 4{for range 3{wg.Go(func(){wg.Go(func(){r++})})};wg.Wait()}`},
 		{"local escape", `wg.Wait();for range 4{var jobs sync.WaitGroup;ptr:=&jobs;jobs.Go(add);ptr.Wait()}`},
 		{"wrong local group", `for range 4{var jobs sync.WaitGroup;jobs.Go(add);wg.Wait()}`},
+		{"negative conversion", `n:=int8(count.Load())-1;if n>8{return};for range 4{wg.Add(int(n));for range n{go func(){defer wg.Done();add()}()};wg.Wait()}`},
+		{"narrowed registration", `n:=int16(count.Load())+257;if n<0||n>258{return};for range 4{wg.Add(int(uint8(n)));for range n{go func(){defer wg.Done();add()}()};wg.Wait()}`},
+		{"converted different range", `n,m:=uint8(2),uint8(3);for range 4{wg.Add(int(n));for range m{go func(){defer wg.Done();add()}()};wg.Wait()}`},
 		{"negative registration", `n:=int(count.Load())-1;if n>8{return};for range 4{wg.Add(n);for range n{go func(){defer wg.Done();add()}()};wg.Wait()}`},
 		{"changed registration", `n:=int(count.Load());if n<0||n>8{return};m:=n;if m<0||m>8{return};for range 4{wg.Add(n);for range m{go func(){defer wg.Done();add()}()};wg.Wait()}`},
 		{"worker count mutation", `n:=int(count.Load());if n<0||n>8{return};for range 4{for range n{wg.Go(func(){n--})};wg.Wait()}`},
@@ -235,10 +307,16 @@ func TestWaitGroupCycleReject(t *testing.T) {
 		{"prior launch", `wg.Go(add);for range 4{wg.Go(add);wg.Wait()}`},
 		{"other live group", `var other sync.WaitGroup;other.Go(add);for range 4{wg.Go(add);wg.Wait()};other.Wait()`},
 		{"unjoined", `c:=make(chan int);go func(){c<-1}();for range 4{wg.Go(add);wg.Wait()};<-c`},
-		{"external channel", `c:=make(chan int,4);for range 4{wg.Go(func(){c<-1});wg.Wait()};<-c`},
+		{"reassigned queue", `c:=make(chan int,4);for range 4{wg.Go(func(){c<-1});wg.Wait();c=make(chan int,1)}`},
+		{"local queue", `for range 4{c:=make(chan int,1);wg.Go(func(){c<-1});wg.Wait();<-c}`},
+		{"premature close", `c:=make(chan int,4);close(c);for range 4{wg.Go(func(){c<-1});wg.Wait()}`},
+		{"repeated close", `c:=make(chan int,4);for range 4{wg.Go(func(){c<-1});wg.Wait();close(c)}`},
+		{"worker close", `c:=make(chan int,4);for range 4{wg.Go(func(){close(c)});wg.Wait()}`},
+		{"descendant after close", `c:=make(chan int,4);close(c);for range 4{wg.Go(func(){wg.Go(func(){c<-1})});wg.Wait()}`},
+		{"unjoined after cycle", `c:=make(chan int,5);for range 4{wg.Go(func(){c<-1});wg.Wait()};go func(){c<-5}();close(c)`},
+		{"owner reuse", `c:=make(chan *int,4);for range 4{wg.Go(func(){p:=new(1);c<-p;println(*p)});wg.Wait()}`},
 		{"extra ticket", `for range 4{wg.Add(2);go func(){defer wg.Done();add()}();wg.Wait()}`},
 		{"missing ticket", `for range 4{wg.Add(1);for range 2{go func(){defer wg.Done();add()}()};wg.Wait()}`},
-		{"batch spin", `for range 4{for i:=range 65{wg.Go(func(){if i==0{for count.Load()==0{}}else if i==64{count.Store(1)}})};wg.Wait()}`},
 		{"batch pending", `wg.Go(add);for range 4{for range 65{wg.Go(add)};wg.Wait()}`},
 		{"batch incomplete", `for range 4{wg.Add(128);for range 129{go func(){defer wg.Done();add()}()};wg.Wait()}`},
 		{"batch alias", `var a [65]int;for range 4{for i:=range 65{wg.Go(func(){a[i]=i})};wg.Wait();p:=&a[64];_=*p}`},
