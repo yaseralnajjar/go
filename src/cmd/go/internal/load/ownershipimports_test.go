@@ -11,6 +11,35 @@ import (
 	"testing"
 )
 
+// A type-only path can lead to a package with compiler-provided
+// operations. Preserve the checked archive and its live dependencies
+// without treating it as a package initializer.
+func TestOwnershipSourceContract(t *testing.T) {
+	for _, path := range []string{"sync/atomic", "time", "os", "strings", "unicode/utf8"} {
+		t.Run(path, func(t *testing.T) {
+			var leaf, lib, bridge, app Package
+			lib.Standard, lib.ImportPath = true, path
+			lib.Internal.Imports = []*Package{&leaf}
+			bridge.Internal.Imports = []*Package{&lib}
+			app.Internal.Imports = []*Package{&bridge}
+			all := []*Package{&leaf, &lib, &bridge, &app}
+			checked := make(map[*Package]bool)
+			imports := make(map[*Package]*ownershipImports)
+			for _, p := range all {
+				p.GoFiles = []string{"p.go"}
+				checked[p] = true
+				imports[p] = new(ownershipImports)
+			}
+			imports[&app].dead = map[*Package]bool{&bridge: true}
+			ownershipTypeOnly(all, checked, map[*Package]bool{&app: true}, imports)
+			want := path != "unicode/utf8"
+			if checked[&bridge] || checked[&lib] != want || checked[&leaf] != want {
+				t.Fatalf("checked bridge=%t lib=%t leaf=%t, want false %t %t", checked[&bridge], checked[&lib], checked[&leaf], want, want)
+			}
+		})
+	}
+}
+
 func TestOwnershipHasInit(t *testing.T) {
 	for _, tc := range []struct {
 		decl string

@@ -67,7 +67,9 @@ func (pw *pkgWriter) selectOwnershipDecls(noders []*noder, roots map[string]bool
 		}
 	}
 	// A call through an interface or type parameter may use any local
-	// method of that name. Follow all matching bodies once.
+	// method of that name. Follow all matching bodies once. For a
+	// concrete selection, Uses already identifies the declaring method,
+	// including when the receiver embeds the declaring type.
 	methods := make(map[string][]*types2.Func)
 	for fn, decl := range pw.funDecls {
 		if decl.Recv != nil {
@@ -83,7 +85,7 @@ func (pw *pkgWriter) selectOwnershipDecls(noders []*noder, roots map[string]bool
 				}
 				switch obj := obj.(type) {
 				case *types2.Func:
-					if obj.Signature().Recv() != nil {
+					if recv := obj.Signature().Recv(); recv != nil && types2.IsInterface(recv.Type()) {
 						for _, method := range methods[obj.Name()] {
 							add(method)
 						}

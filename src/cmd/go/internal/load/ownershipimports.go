@@ -83,7 +83,11 @@ func ownershipTypeOnly(all []*Package, checked, explicit map[*Package]bool, impo
 		if !checked[p] {
 			continue
 		}
-		if !live[p] {
+		// A selected source set can declare operations supplied by the
+		// ownership compiler. It cannot be compiled as an ordinary
+		// archive, even below a type-only edge. Its dependencies still
+		// participate in the same traversal.
+		if !live[p] && !(p.Standard && ownershipSources(p.ImportPath) != nil) {
 			delete(checked, p)
 			continue
 		}

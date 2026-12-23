@@ -25,7 +25,7 @@ func implicitOwnershipUses(c cache.Cache, p *Package, deps map[string]*Package, 
 	// Index by raw import path, preserving which paths share a Package.
 	// Never retain a package pointer across builds.
 	h := cache.NewHash("ownership roots " + p.ImportPath)
-	fmt.Fprintf(h, "ownership implicit roots v1 %q\n", p.ImportPath)
+	fmt.Fprintf(h, "ownership implicit roots v2 %q\n", p.ImportPath)
 	var order []*Package
 	indices := make(map[*Package]int)
 	for _, path := range slices.Sorted(maps.Keys(deps)) {
@@ -72,7 +72,7 @@ func implicitOwnershipUses(c cache.Cache, p *Package, deps map[string]*Package, 
 		if err != nil {
 			return false
 		}
-		ownershipUses(p, f, deps, uses, methods, nil, nil, nil)
+		ownershipUses(p, f, deps, uses, methods, nil)
 	}
 	roots := make([][]string, len(order))
 	for i, dep := range order {

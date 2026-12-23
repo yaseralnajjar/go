@@ -169,7 +169,8 @@ func FuzzOwnershipBodies(f *testing.F) {
 				live |= reach[i]
 			}
 		}
-		unused := unusedOwnershipBodies([]*ast.File{file}, nil, selected)
+		var syntax ownershipSyntax
+		unused := syntax.unusedBodies([]ownershipFile{{File: file}}, selected)
 		for i, body := range bodies {
 			sig := file.Decls[i].(*ast.FuncDecl).Type
 			if unused[sig] != ((live|signatures)>>i&1 == 0) {
@@ -280,7 +281,8 @@ func FuzzOwnershipMethodBodies(f *testing.F) {
 				live |= reach[i]
 			}
 		}
-		unused := unusedOwnershipBodies([]*ast.File{file}, nil, selected)
+		var syntax ownershipSyntax
+		unused := syntax.unusedBodies([]ownershipFile{{File: file}}, selected)
 		for i, body := range bodies {
 			if unused[body] != (live>>i&1 == 0) {
 				t.Fatalf("edges %x roots %08b: wrong reachability for %d, live %08b", data, roots, i, live)
@@ -365,5 +367,34 @@ func TestOwnershipDirectives(t *testing.T) {
 		if ownershipDirectives([]byte(tc.src)) != tc.keep {
 			t.Errorf("%q: want keep %t", tc.src, tc.keep)
 		}
+	}
+}
+
+func TestOwnershipDeclarationScopes(t *testing.T) {
+	for _, tc := range []struct{ name, extra, want string }{
+		{"alias", "", "Live"},
+		{"sibling", "func F(v int){ x:=S(v); x.Load() }", "Live"},
+		{"shadow", "func init(){ x:=S(0); x.Load() }", ".Load Hidden Live"},
+		{"parameter", "//go:noinline\nfunc F(x S){ x.Load() }", ".Load Hidden Live"},
+		{"literal", `const text = "//go:noinline"`, "Live"},
+		{"directive", "//go:noinline\n\nfunc F(){ leaf.Extra() }", "Extra Live"},
+		{"line", "//go:noinline\n//line generated.go:200\nfunc F(){ leaf.Extra() }", "Extra Live"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			file := ownershipTestFile(t)
+			leaf := file("leaf", "")
+			source := file("source", "")
+			bridge := file("bridge", `import ("leaf"; x "source")
+type S int
+func (S) Load(){ leaf.Hidden() }
+//go:noinline
+func Use(){ x.Load(); leaf.Live() }
+`+tc.extra, leaf, source)
+			app := file("main", `import "bridge";func main(){bridge.Use()}`, bridge)
+			ownershipRoots([]*Package{app}, map[*Package]bool{app: true, bridge: true, leaf: true, source: true})
+			if got, want := leaf.Internal.OwnershipRoots, "ownershiproots "+tc.want+"\n"; got != want {
+				t.Errorf("leaf roots %q, want %q", got, want)
+			}
+		})
 	}
 }

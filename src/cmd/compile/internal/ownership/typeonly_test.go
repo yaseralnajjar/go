@@ -211,3 +211,74 @@ func Count(p *int)int{return bridge.Count(p)}
 		t.Fatalf("missing source type check: %v %s", err, out)
 	}
 }
+
+// Keep the same import paths and build cache while changing which
+// declarations can reach the unchecked package.
+func TestOwnershipDeclarationGraph(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", `package leaf
+import "unsafe"
+type Header struct{ Data unsafe.Pointer }
+func Load() int { return int(unsafe.Sizeof(Header{})) }
+`)
+	write(t, dir, "values/values.go", `package values
+func Load[T ~int](p *T) T { return *p }
+`)
+	const bridge = `package bridge
+import (
+ "example.org/check/leaf"
+ storage "example.org/check/values"
+)
+type Disk int
+func (Disk) Load() int { return leaf.Load() }
+//go:noinline
+func Read(p *int) int { return storage.Load(p) }
+`
+	const main = `package main
+import "example.org/check/bridge"
+func main(){ n:=42; println(bridge.Read(&n)) }
+`
+	write(t, dir, "main.go", main)
+	write(t, dir, "bridge/bridge.go", bridge)
+	checkProfiles(t, dir, "42\n")
+	for _, extra := range []string{
+		"func init(){ storage:=Disk(0); println(storage.Load()) }",
+		"//go:noinline\n\nfunc readDisk() int { return leaf.Load() }",
+		"func init(){ var r interface{Load() int} = Disk(0); println(r.Load()) }",
+		"var use = Disk.Load",
+	} {
+		write(t, dir, "bridge/bridge.go", bridge+extra)
+		rejectSelectedImport(t, dir)
+	}
+	write(t, dir, "bridge/bridge.go", bridge)
+	write(t, dir, "main.go", strings.Replace(main, "bridge.Read(&n)", "bridge.Disk(n).Load()", 1))
+	rejectSelectedImport(t, dir)
+	write(t, dir, "main.go", main)
+	checkProfiles(t, dir, "42\n")
+}
+
+// A concrete method refers to one implementation. Substituting an
+// interface or a type parameter can make a second implementation live.
+func TestOwnershipConcreteDispatch(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "example.org/check/reader"
+func main(){ println(reader.Run()) }`)
+	const source = `package reader
+import "unsafe"
+type Word int
+type Raw int
+func (w Word) Load() int { return int(w) }
+func (r Raw) Load() int { return int(unsafe.Sizeof(r)) }
+`
+	write(t, dir, "reader/reader.go", source+"func Run() int { return Word(42).Load() }")
+	checkProfiles(t, dir, "42\n")
+	for _, body := range []string{
+		"func Run() int { return Raw(42).Load() }",
+		"func Run() int { var w interface{Load() int} = Raw(42); return w.Load() }",
+		"func call[T interface{Load() int}](v T) int {return v.Load()}; func Run() int {return call(Raw(42))}",
+	} {
+		write(t, dir, "reader/reader.go", source+body)
+		rejectSelectedImport(t, dir)
+	}
+}

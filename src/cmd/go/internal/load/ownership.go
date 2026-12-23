@@ -260,8 +260,8 @@ func ownershipPackageUses(p *Package, explicit bool, checked map[*Package]bool, 
 	methods := make(map[string]bool)
 	// Keep at most one package of syntax. Collect all its files
 	// if local calls can affect the selected imports.
-	var files []*ast.File
-	var directives map[*ast.File]bool
+	var files []ownershipFile
+	var syntax ownershipSyntax
 	var linked map[string]bool
 	prune := !explicit && roots != nil && len(deps) != 0
 	for _, file := range p.mkAbs(slices.Clone(p.GoFiles)) {
@@ -269,7 +269,11 @@ func ownershipPackageUses(p *Package, explicit bool, checked map[*Package]bool, 
 		if err != nil {
 			return nil, false
 		}
-		f, err := parser.ParseFile(token.NewFileSet(), file, src, parser.SkipObjectResolution)
+		mode := parser.SkipObjectResolution
+		if prune && ownershipDirectives(src) {
+			mode |= parser.ParseComments
+		}
+		f, err := parser.ParseFile(token.NewFileSet(), file, src, mode)
 		if err != nil {
 			return nil, false
 		}
@@ -277,21 +281,18 @@ func ownershipPackageUses(p *Package, explicit bool, checked map[*Package]bool, 
 			edges.init = ownershipHasInit(f)
 		}
 		if !prune && len(files) == 0 {
-			ownershipUses(p, f, deps, uses, methods, templates, nil, nil)
+			ownershipUses(p, f, deps, uses, methods, templates)
 			continue
 		}
-		files = append(files, f)
-		if prune && ownershipDirectives(src) {
+		files = append(files, syntax.index(f, deps))
+		if mode&parser.ParseComments != 0 {
 			if bytes.Contains(src, []byte("//go:linkname")) {
 				if linked == nil {
 					linked = make(map[string]bool)
 				}
 				prune = ownershipLinknames(src, linked)
 			}
-			if directives == nil {
-				directives = make(map[*ast.File]bool)
-			}
-			directives[f] = true
+			syntax.directives(f)
 		}
 	}
 	var unused map[ast.Node]bool
@@ -300,7 +301,7 @@ func ownershipPackageUses(p *Package, explicit bool, checked map[*Package]bool, 
 			roots = maps.Clone(roots)
 			maps.Copy(roots, linked)
 		}
-		unused = unusedOwnershipBodies(files, directives, roots)
+		unused = syntax.unusedBodies(files, roots)
 		if len(unused) != 0 {
 			edges.dead = make(map[*Package]bool)
 			for _, dep := range deps {
@@ -310,7 +311,7 @@ func ownershipPackageUses(p *Package, explicit bool, checked map[*Package]bool, 
 	}
 	var pending []string
 	for _, f := range files {
-		ownershipUses(p, f, deps, uses, methods, templates, unused, edges.dead)
+		syntax.uses(p, f, uses, methods, templates, unused, edges.dead)
 		if len(unused) == 0 {
 			continue
 		}
@@ -372,50 +373,18 @@ func ownershipMethodUses(file string, src []byte, deps map[string]*Package, meth
 // A reference to an exported function is a selector on a file-local import
 // name or an identifier supplied by a dot import. Overestimate shadowed
 // references. Only the compiler can decide which bodies may be omitted.
-func ownershipUses(p *Package, f *ast.File, deps map[string]*Package, uses map[*Package]map[string]bool, methods map[string]bool, templates templateGraph, unused map[ast.Node]bool, dead map[*Package]bool) {
-	names := make(map[string]*Package)
-	var dots []*Package
-	for _, spec := range f.Imports {
-		path, _ := strconv.Unquote(spec.Path.Value)
-		dep := deps[path]
-		if dep == nil {
-			continue
-		}
-		name := dep.Name
-		if spec.Name != nil {
-			name = spec.Name.Name
-		}
-		switch name {
-		case "_":
-			delete(dead, dep)
-		case ".":
-			delete(dead, dep)
-			dots = append(dots, dep)
-		default:
-			names[name] = dep
-		}
+func ownershipUses(p *Package, f *ast.File, deps map[string]*Package, uses map[*Package]map[string]bool, methods map[string]bool, templates templateGraph) {
+	var syntax ownershipSyntax
+	syntax.uses(p, syntax.index(f, deps), uses, methods, templates, nil, nil)
+}
+
+func (s *ownershipSyntax) uses(p *Package, f ownershipFile, uses map[*Package]map[string]bool, methods map[string]bool, templates templateGraph, unused map[ast.Node]bool, dead map[*Package]bool) {
+	for _, dep := range f.required {
+		delete(dead, dep)
 	}
 	if templates != nil && p.Name != "main" {
-		templates.record(p, f, names, dots)
+		templates.record(p, f.File, f.names, f.dots)
 	}
-	// A selector on an unshadowed import cannot be a method call.
-	// A binding would need an identifier outside selectors and imports.
-	// Count any such occurrence as possible shadowing, even when the
-	// declaration would only affect part of the file.
-	unshadowed := maps.Clone(names)
-	ast.PreorderStack(f, nil, func(n ast.Node, stack []ast.Node) bool {
-		if unused[n] {
-			return false
-		}
-		if id, ok := n.(*ast.Ident); ok && unshadowed[id.Name] != nil {
-			switch stack[len(stack)-1].(type) {
-			case *ast.ImportSpec, *ast.SelectorExpr:
-			default:
-				delete(unshadowed, id.Name)
-			}
-		}
-		return len(unshadowed) != 0
-	})
 
 	// Only the compiler can prune declarations. Collect references
 	// from dead bodies separately until the final import graph is known.
@@ -432,10 +401,10 @@ func ownershipUses(p *Package, f *ast.File, deps map[string]*Package, uses map[*
 	record := func(n ast.Node, live bool) {
 		switch n := n.(type) {
 		case *ast.SelectorExpr:
-			if x, ok := n.X.(*ast.Ident); ok && names[x.Name] != nil {
-				dep := names[x.Name]
+			if x, ok := n.X.(*ast.Ident); ok && f.names[x.Name] != nil {
+				dep := f.names[x.Name]
 				request(dep, n.Sel.Name, live)
-				if unshadowed[x.Name] != nil {
+				if s.qualified[n] {
 					return
 				}
 			}
@@ -443,16 +412,16 @@ func ownershipUses(p *Package, f *ast.File, deps map[string]*Package, uses map[*
 				methods["."+n.Sel.Name] = true
 			}
 		case *ast.Ident:
-			if len(dots) != 0 && n.IsExported() {
-				for _, dep := range dots {
+			if len(f.dots) != 0 && n.IsExported() {
+				for _, dep := range f.dots {
 					request(dep, n.Name, live)
 				}
 			}
 		}
 	}
-	ast.Inspect(f, func(n ast.Node) bool {
+	ast.Inspect(f.File, func(n ast.Node) bool {
 		if unused[n] {
-			if len(names)+len(dots) != 0 {
+			if len(f.names)+len(f.dots) != 0 {
 				for node := range ast.Preorder(n) {
 					record(node, false)
 				}

@@ -8,6 +8,8 @@ import (
 	"bytes"
 	"go/ast"
 	"go/token"
+	"strconv"
+	"strings"
 )
 
 // File selection has already evaluated build constraints. Only a
@@ -51,12 +53,116 @@ func ownershipLinknames(src []byte, linked map[string]bool) bool {
 	return true
 }
 
-// unusedOwnershipBodies identifies syntax that needs type checking but
+// The body walk and import walk must agree about which selectors
+// denote package members. Index them before following local references.
+type ownershipSyntax struct {
+	qualified map[*ast.SelectorExpr]bool
+	protected map[*ast.FuncDecl]bool
+}
+
+type ownershipFile struct {
+	*ast.File
+	names          map[string]*Package
+	dots, required []*Package
+}
+
+func (s *ownershipSyntax) index(f *ast.File, deps map[string]*Package) ownershipFile {
+	file := ownershipFile{File: f}
+	for _, spec := range f.Imports {
+		path, _ := strconv.Unquote(spec.Path.Value)
+		dep := deps[path]
+		if dep == nil {
+			continue
+		}
+		name := dep.Name
+		if spec.Name != nil {
+			name = spec.Name.Name
+		}
+		switch name {
+		case "_", ".":
+			file.required = append(file.required, dep)
+			if name == "." {
+				file.dots = append(file.dots, dep)
+			}
+		default:
+			if file.names == nil {
+				file.names = make(map[string]*Package)
+			}
+			file.names[name] = dep
+		}
+	}
+	if len(file.names) == 0 {
+		return file
+	}
+
+	// Treat an identifier outside a selector as possible shadowing.
+	// This can affect any selector in the same declaration but cannot
+	// affect a sibling. Ambiguous selectors keep both candidates.
+	var selectors []*ast.SelectorExpr
+	shadow := make(map[string]bool)
+	for _, d := range f.Decls {
+		selectors = selectors[:0]
+		clear(shadow)
+		ast.PreorderStack(d, nil, func(n ast.Node, stack []ast.Node) bool {
+			switch x := n.(type) {
+			case *ast.SelectorExpr:
+				if id, ok := x.X.(*ast.Ident); ok && file.names[id.Name] != nil {
+					selectors = append(selectors, x)
+				}
+			case *ast.Ident:
+				if _, sel := stack[len(stack)-1].(*ast.SelectorExpr); !sel && file.names[x.Name] != nil {
+					shadow[x.Name] = true
+				}
+			}
+			return true
+		})
+		for _, sel := range selectors {
+			if shadow[sel.X.(*ast.Ident).Name] {
+				continue
+			}
+			if s.qualified == nil {
+				s.qualified = make(map[*ast.SelectorExpr]bool)
+			}
+			s.qualified[sel] = true
+		}
+	}
+	return file
+}
+
+// A pragma can be separated from its declaration by blank lines.
+// Use token positions, independent of documentation and line directives.
+// Cross-file linknames are accounted for separately in the root set.
+func (s *ownershipSyntax) directives(f *ast.File) {
+	decls := f.Decls
+	for _, group := range f.Comments {
+		for len(decls) > 0 && decls[0].End() <= group.Pos() {
+			decls = decls[1:]
+		}
+		if len(decls) == 0 {
+			return
+		}
+		fn, ok := decls[0].(*ast.FuncDecl)
+		if !ok {
+			continue
+		}
+		for _, c := range group.List {
+			if strings.HasPrefix(c.Text, "//go:") {
+				if s.protected == nil {
+					s.protected = make(map[*ast.FuncDecl]bool)
+				}
+				s.protected[fn] = true
+				break
+			}
+		}
+	}
+}
+
+// unusedBodies identifies syntax that needs type checking but
 // does not contribute executable dependencies. Bodies and signatures
 // have separate uses. Always keep method signatures, and keep a free
 // function's signature if any importer needs its declaration. The
 // compiler rechecks every removal against the typed package.
-func unusedOwnershipBodies(files []*ast.File, directives map[*ast.File]bool, roots map[string]bool) map[ast.Node]bool {
+func (s *ownershipSyntax) unusedBodies(files []ownershipFile, roots map[string]bool) map[ast.Node]bool {
 	// A bare name refers to a package function. A selector can reach
 	// methods on several receiver types, but never a package function
 	// declared in this package. Keep those namespaces distinct.
@@ -65,12 +171,9 @@ func unusedOwnershipBodies(files []*ast.File, directives map[*ast.File]bool, roo
 	// to the next declaration in the group.
 	var next map[*ast.FuncDecl]*ast.FuncDecl
 	for _, file := range files {
-		if directives[file] {
-			continue
-		}
 		for _, decl := range file.Decls {
 			fn, ok := decl.(*ast.FuncDecl)
-			if !ok || fn.Body == nil {
+			if !ok || fn.Body == nil || s.protected[fn] {
 				continue
 			}
 			name := fn.Name.Name
@@ -132,6 +235,8 @@ func unusedOwnershipBodies(files []*ast.File, directives map[*ast.File]bool, roo
 	visit := func(n ast.Node) {
 		ast.PreorderStack(n, nil, func(n ast.Node, stack []ast.Node) bool {
 			switch n := n.(type) {
+			case *ast.SelectorExpr:
+				return !s.qualified[n]
 			case *ast.Ident:
 				// A selector's operand can itself be a package name,
 				// variable, function or nested selector.
