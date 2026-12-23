@@ -92,6 +92,49 @@ func main(){
 	checkSharedReports(t, dir, []uint64{19, 42})
 }
 
+// Each phase produces an owned result while the input aliases remain
+// borrowed. A swap must neither retire a queued result nor redirect
+// a previously copied header to the new input.
+func TestSharedBindingGroupLedger(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "sync"
+
+func main() {
+ var mu sync.Mutex
+ var wg sync.WaitGroup
+ results := make(chan *int, 2)
+ s := make([]int, 8)
+ a,b := s[:4],s[4:]
+ x,y := &a[1],&b[1]
+ saved := a
+ wg.Go(func() {
+  mu.Lock()
+  a[0] = 5
+  *x = 7
+  sum := a[0]+*x
+  mu.Unlock()
+  results <- new(sum)
+ })
+ wg.Wait()
+ a,b,x,y = b,a,y,x
+ wg.Go(func() {
+  mu.Lock()
+  a[0] = 11
+  *x = 13
+  sum := a[0]+*x
+  mu.Unlock()
+  results <- new(sum)
+ })
+ wg.Wait()
+ close(results)
+ total:=0
+ for report:=range results { total+=*report }
+ if total==36 && saved[0]==5 && b[0]==5 && *y==7 && s[4]==11 && s[5]==13 { println("ok") }
+}`)
+	checkSharedReports(t, dir, []uint64{12, 24})
+}
+
 // Only the independently owned reports need heap storage. All of
 // them must remain live until main drains the queue.
 func checkSharedReports(t *testing.T, dir string, want []uint64) {

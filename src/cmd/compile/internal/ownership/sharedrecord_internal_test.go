@@ -534,3 +534,56 @@ func testBorrowOrder(t *testing.T) {
 		}
 	}
 }
+
+// Exhaust the undirected store graphs on four names. Repeatedly
+// propagating each capture and exclusion across edges gives a reference
+// independent of the compiler's component walk and traversal order.
+func TestSharedBindingAudit(t *testing.T) {
+	names := [...]*ir.Name{new(ir.Name), new(ir.Name), new(ir.Name), new(ir.Name)}
+	edges := [...][2]int{{0, 1}, {0, 2}, {0, 3}, {1, 2}, {1, 3}, {2, 3}}
+	for graph := range 1 << len(edges) {
+		p := sharedBindings{peers: make(map[*ir.Name][]*ir.Name)}
+		for i, e := range edges {
+			if graph&(1<<i) != 0 {
+				a, b := names[e[0]], names[e[1]]
+				p.peers[a] = append(p.peers[a], b)
+				p.peers[b] = append(p.peers[b], a)
+			}
+		}
+		spread := func(mask int) int {
+			for range len(names) - 1 {
+				for i, e := range edges {
+					bits := 1<<e[0] | 1<<e[1]
+					if graph&(1<<i) != 0 && mask&bits != 0 {
+						mask |= bits
+					}
+				}
+			}
+			return mask
+		}
+		for excluded := range 1 << len(names) {
+			p.targets = nil
+			for i, x := range names {
+				if excluded&(1<<i) == 0 {
+					p.targets.Add(x)
+				}
+			}
+			for captured := range 1 << len(names) {
+				var roots []*ir.Name
+				for i, x := range names {
+					if captured&(1<<i) != 0 {
+						roots = append(roots, x)
+					}
+				}
+				want := spread(captured) &^ spread(excluded)
+				slots := p.components(roots)
+				for i, x := range names {
+					b := slots[x]
+					if (b != nil) != (want&(1<<i) != 0) || b != nil && b.current != x {
+						t.Fatalf("graph %06b, excluded %04b, captured %04b: wrong binding for %d, want set %04b", graph, excluded, captured, i, want)
+					}
+				}
+			}
+		}
+	}
+}

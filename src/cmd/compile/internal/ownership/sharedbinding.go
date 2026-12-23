@@ -17,28 +17,12 @@ type sharedBinding struct {
 }
 
 func (tasks *taskChecks) splitSharedBindings(pkg *ir.Package, main *ir.Func, workers workerRoots) bool {
-	slots := make(sharedBindings)
-	for _, stmt := range main.Body {
-		as, ok := stmt.(*ir.AssignStmt)
-		if !ok || as.Def {
-			continue
-		}
-		x := recordLocal(main, as)
-		if x == nil || !sharedReborrow(as, x) || !view(x.Type()) && !pointer(x.Type()) || !sharedField(x.Type().Elem()) {
-			continue
-		}
-		def, ok := x.Defn.(*ir.AssignStmt)
-		if !ok || !def.Def || def.X != x || !recordDecl(def, x) || def.Y == nil {
-			continue
-		}
-		slots[x] = &sharedBinding{current: x}
-	}
-	if len(slots) == 0 {
+	plan := planSharedBindings(main)
+	if len(plan.stores) == 0 {
 		return true
 	}
-
-	uses := slots.captures(pkg, main, workers)
-	if len(uses) == 0 {
+	slots, uses := plan.captures(pkg, main, workers)
+	if len(slots) == 0 {
 		return true
 	}
 	var edit func(ir.Node) ir.Node
@@ -53,6 +37,7 @@ func (tasks *taskChecks) splitSharedBindings(pkg *ir.Package, main *ir.Func, wor
 		return n
 	}
 	order := tasks.borrowOrder(main)
+	body := make(ir.Nodes, 0, len(main.Body))
 	for i, stmt := range main.Body {
 		for _, w := range order.advance(i, stmt) {
 			for _, v := range uses[w.site] {
@@ -73,22 +58,49 @@ func (tasks *taskChecks) splitSharedBindings(pkg *ir.Package, main *ir.Func, wor
 			}
 			delete(uses, w.site)
 		}
-		if as, ok := stmt.(*ir.AssignStmt); ok && !as.Def {
-			x, _ := as.X.(*ir.Name)
-			if b := slots[x]; b != nil {
-				if !order.release(b.readers) {
-					reject(as, "cannot reassign a captured borrow before its workers join")
-					return false
-				}
-				b.readers = nil
-				// The RHS, including a reslice of x, reads the old version.
-				as.Y = edit(as.Y)
-				b.current = bindOwnerSlot(main, as, x.Type())
-				continue
-			}
+		decls, planned := plan.stores[stmt]
+		if !planned {
+			body.Append(edit(stmt))
+			continue
 		}
-		main.Body[i] = edit(stmt)
+		lhs, rhs := recordBindings(stmt)
+		if slots[lhs[0].(*ir.Name)] == nil {
+			body.Append(edit(stmt))
+			continue
+		}
+
+		// A store group has only direct local destinations. Resolve all
+		// operands against the incoming versions before publishing any
+		// replacement, even for repeated destinations and cycles.
+		for i, dst := range lhs {
+			b := slots[dst.(*ir.Name)]
+			if !order.release(b.readers) {
+				reject(stmt, "cannot reassign a captured borrow before its workers join")
+				return false
+			}
+			rhs[i] = edit(rhs[i])
+		}
+		for i, dst := range lhs {
+			x := dst.(*ir.Name)
+			as, ok := stmt.(*ir.AssignStmt)
+			if ok {
+				as.Y = rhs[i]
+			} else {
+				as = ir.NewAssignStmt(stmt.Pos(), x, rhs[i])
+				as.SetTypecheck(1)
+			}
+			if decl := decls[x]; decl != nil {
+				as.Def, x.Defn = true, as
+				as.SetInit(ir.Nodes{decl})
+			} else {
+				b := slots[x]
+				b.readers = nil
+				b.current = bindOwnerSlot(main, as, x.Type())
+			}
+			body.Append(as)
+		}
 	}
+	main.Body = body
 	if len(uses) != 0 {
 		reject(main, "cannot identify the launch of a captured borrow")
 		return false
@@ -96,41 +108,81 @@ func (tasks *taskChecks) splitSharedBindings(pkg *ir.Package, main *ir.Func, wor
 	return true
 }
 
-type sharedBindings map[*ir.Name]*sharedBinding
+// Co-assigned names must be versioned together. In particular, a
+// captured header can trade places with an uncaptured one and the
+// latter may in turn participate in another parallel assignment.
+type sharedBindings struct {
+	targets ir.NameSet
+	stores  map[ir.Node]map[*ir.Name]*ir.Decl
+	peers   map[*ir.Name][]*ir.Name
+}
+
+func planSharedBindings(fn *ir.Func) *sharedBindings {
+	p := &sharedBindings{
+		stores: make(map[ir.Node]map[*ir.Name]*ir.Decl),
+		peers:  make(map[*ir.Name][]*ir.Name),
+	}
+	for _, stmt := range fn.Body {
+		var decls map[*ir.Name]*ir.Decl
+		switch as := stmt.(type) {
+		case *ir.AssignStmt:
+			if as.Op() != ir.OAS || as.Def || len(as.Init()) != 0 {
+				continue
+			}
+		case *ir.AssignListStmt:
+			var ok bool
+			if decls, ok = assignmentDecls(fn, as); !ok {
+				continue
+			}
+		default:
+			continue
+		}
+		lhs, rhs := recordBindings(stmt)
+		if !reborrowGroup(fn, lhs, rhs) {
+			continue
+		}
+		p.stores[stmt] = decls
+		first := lhs[0].(*ir.Name)
+		for i, dst := range lhs {
+			x := dst.(*ir.Name)
+			p.targets.Add(x)
+			if i != 0 {
+				p.peers[first] = append(p.peers[first], x)
+				p.peers[x] = append(p.peers[x], first)
+			}
+		}
+	}
+	return p
+}
 
 // Keep only bindings whose complete set of uses can be versioned.
-func (slots sharedBindings) captures(pkg *ir.Package, main *ir.Func, workers workerRoots) map[*ir.GoDeferStmt][]*ir.Name {
+func (p *sharedBindings) captures(pkg *ir.Package, main *ir.Func, workers workerRoots) (map[*ir.Name]*sharedBinding, map[*ir.GoDeferStmt][]*ir.Name) {
 	// A closure outside the registered tree can observe a future
 	// assignment. Every descendant of a root sees the same binding.
 	uses := make(map[*ir.GoDeferStmt][]*ir.Name)
-	var captured ir.NameSet
+	var captured []*ir.Name
 	for _, fn := range pkg.Funcs {
 		for _, v := range fn.ClosureVars {
 			x := v.Canonical()
-			if slots[x] == nil {
+			if !p.targets.Has(x) {
 				continue
 			}
 			if !workers.captures(fn, v) || v.Addrtaken() {
-				delete(slots, x)
+				delete(p.targets, x)
 				continue
 			}
-			captured.Add(x)
+			captured = append(captured, x)
 			site := workers[fn].root
 			uses[site] = append(uses[site], v)
 		}
 	}
-	for x := range slots {
-		if !captured.Has(x) {
-			delete(slots, x)
-		}
-	}
-	if len(slots) == 0 {
-		return nil
+	if len(captured) == 0 {
+		return nil, nil
 	}
 
-	// Between top-level stores one definition must reach every use.
-	// Exclude jumps, nested stores, parallel assignment and any write
-	// by a worker. Writing through a binding is a separate operation.
+	// Each use must have a unique reaching definition. Exclude jumps,
+	// nested stores and writes by workers. Writing through a binding
+	// is a separate operation.
 	var top ir.Node
 	var check func(ir.Node) bool
 	check = func(n ir.Node) bool {
@@ -139,46 +191,74 @@ func (slots sharedBindings) captures(pkg *ir.Package, main *ir.Func, workers wor
 		}
 		storageTargets(n, func(dst ir.Node) {
 			x, ok := dst.(*ir.Name)
-			if !ok || slots[x.Canonical()] == nil {
+			if !ok || !p.targets.Has(x.Canonical()) {
 				return
 			}
-			as, ok := n.(*ir.AssignStmt)
-			if ok && n == top && (x.Defn == as || sharedReborrow(as, x)) {
-				return
+			if n == top {
+				if _, ok := p.stores[n]; ok {
+					return
+				}
+				if as, ok := n.(*ir.AssignStmt); ok && as.Def && x.Defn == as && as.X == x && as.Y != nil && recordDecl(as, x) {
+					return
+				}
 			}
-			delete(slots, x.Canonical())
+			delete(p.targets, x.Canonical())
 		})
 		return ir.DoChildrenWithHidden(n, check)
 	}
 	for _, top = range main.Body {
 		if check(top) {
-			return nil
+			return nil, nil
 		}
 	}
 	top = nil
 	for fn := range workers {
 		if check(fn) {
-			return nil
+			return nil, nil
 		}
 	}
-	if len(slots) == 0 {
-		return nil
-	}
-
-	return uses
+	return p.components(captured), uses
 }
 
-// Only split assignments that can denote a reborrow. A replacement
-// allocation or transfer must retain its original cleanup obligations.
-func sharedReborrow(as *ir.AssignStmt, x *ir.Name) bool {
-	if as.Op() != ir.OAS || as.Def || len(as.Init()) != 0 || as.Y == nil || as.Y.Type() != x.Type() {
-		return false
+func (p *sharedBindings) components(captured []*ir.Name) map[*ir.Name]*sharedBinding {
+	// The edges are symmetric. A single excluded name disqualifies
+	// the whole connected component, including its other stores.
+	slots := make(map[*ir.Name]*sharedBinding)
+	visitComponents(captured, p.peers, func(x *ir.Name) *ir.Name { return x }, func(group []*ir.Name, _ bool) {
+		for _, x := range group {
+			if !p.targets.Has(x) {
+				return
+			}
+		}
+		for _, x := range group {
+			slots[x] = &sharedBinding{current: x}
+		}
+	})
+	return slots
+}
+
+// Keep allocations and transfers on their original cleanup paths.
+// A tuple call must also retain its single evaluation.
+func reborrowGroup(fn *ir.Func, lhs, rhs ir.Nodes) bool {
+	for i, dst := range lhs {
+		x, ok := dst.(*ir.Name)
+		if !ok || x.Class != ir.PAUTO || !assignmentName(fn, x) || x.Addrtaken() ||
+			!view(x.Type()) && !pointer(x.Type()) || !sharedField(x.Type().Elem()) {
+			return false
+		}
+		v := rhs[i]
+		if v == nil || v.Type() != x.Type() {
+			return false
+		}
+		switch v.Op() {
+		case ir.OADDR:
+			if sharedProjection(ir.OuterValue(v.(*ir.AddrExpr).X)) == nil {
+				return false
+			}
+		case ir.ONAME, ir.OSLICE, ir.OSLICE3:
+		default:
+			return false
+		}
 	}
-	switch as.Y.Op() {
-	case ir.OADDR:
-		return sharedProjection(ir.OuterValue(as.Y.(*ir.AddrExpr).X)) != nil
-	case ir.ONAME, ir.OSLICE, ir.OSLICE3:
-		return true
-	}
-	return false
+	return len(lhs) != 0
 }

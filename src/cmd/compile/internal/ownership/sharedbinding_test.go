@@ -19,6 +19,59 @@ func main() {
 
 func TestSharedBindings(t *testing.T) {
 	for _, tc := range []struct{ name, program, want string }{
+		{"parallel", `package main
+import "sync"
+func main(){
+ var mu sync.Mutex
+ var wg sync.WaitGroup
+ s:=make([]int,12)
+ v,w:=s[:6],s[6:]
+ p,q:=&v[1],&w[1]
+ wg.Go(func(){mu.Lock();v[0]++;*q+=7;mu.Unlock()})
+ wg.Wait()
+ v,w,p,q=w,v,q,p
+ wg.Go(func(){mu.Lock();v[0]+=3;*q+=9;mu.Unlock()})
+ wg.Wait()
+ println(s[0],s[1],s[6],s[7],*p,w[0])
+}`, "1 9 3 7 7 1\n"},
+		{"generic import", workerMain + `
+ a:=&leaf.List[int]{Data:make([]int,12)}
+ x,y:=bridge.Data(a)[:6],bridge.Data(a)[6:]
+ saved:=x
+ wg.Go(func(){mu.Lock();x[1]++;mu.Unlock()})
+ wg.Wait()
+ x,y=y[1:],x[1:]
+ wg.Go(func(){mu.Lock();x[0]+=7;y[0]+=3;mu.Unlock()})
+ wg.Wait()
+ println(saved[1],a.Data[1],a.Data[7],len(x),cap(y))
+}`, "4 4 7 5 11\n"},
+		{"transitive", bindingStart + `
+ a:=s[:2]
+ b:=s[9:]
+ old:=v
+ wg.Go(func(){mu.Lock();v[0]++;mu.Unlock()})
+ wg.Wait()
+ a,b=b,a
+ v,a=a,v
+ wg.Go(func(){mu.Lock();v[1]+=2;mu.Unlock()})
+ wg.Wait()
+ println(len(v),len(a),len(b),old[0],a[0],s[10])
+}`, "3 6 2 1 1 2\n"},
+		{"mixed declaration", bindingStart + `
+ wg.Go(func(){mu.Lock();v[2]++;mu.Unlock()})
+ wg.Wait()
+ v,old:=v[2:5],v
+ wg.Go(func(){mu.Lock();v[0]++;mu.Unlock()})
+ wg.Wait()
+ println(old[2],len(old),len(v),s[4])
+}`, "2 6 3 2\n"},
+		{"repeated target", bindingStart + `
+ old:=v
+ v,v=v[1:3],v[2:5]
+ wg.Go(func(){mu.Lock();v[0]++;mu.Unlock()})
+ wg.Wait()
+ println(len(v),old[2],s[4])
+}`, "3 1 1\n"},
 		{"alias", `package main
 import "sync"
 type Box struct{ a [2]int }
@@ -92,9 +145,41 @@ func main(){
 	}
 }
 
+// Only the second launch reaches the imported record. The record
+// itself is never captured, and the first definition of x is unrelated.
+func TestSharedBindingSources(t *testing.T) {
+	const start = workerMain + `
+ a:=&leaf.List[int]{Data:make([]int,12)}
+ x:=make([]int,4)
+ first:=x[:]
+ y:=bridge.Data(a)[2:6]
+ wg.Go(func(){mu.Lock();x[0]++;mu.Unlock()})
+ wg.Wait()
+ x,y=y,first
+ wg.Go(func(){mu.Lock();x[0]+=7;mu.Unlock()})
+`
+	checkProfiles(t, projectionProgram(t, start+`
+ wg.Wait()
+ println(a.Data[2],y[0],first[0])
+}`), "7 1 1\n")
+	for _, body := range []string{
+		"println(a.Data[2])",
+		"a.Data[2]++",
+		"x,y=y,x",
+	} {
+		rejectProfiles(t, projectionProgram(t, start+body+";wg.Wait()}"))
+	}
+}
+
 func TestSharedBindingReject(t *testing.T) {
 	const launch = "wg.Go(func(){mu.Lock();v[1]++;mu.Unlock()});"
 	for _, tc := range []struct{ name, body string }{
+		{"parallel live", "a:=s[:6];" + launch + "a,v=v,a;wg.Wait()"},
+		{"parallel overlap", "a:=s[:6];var other sync.WaitGroup;other.Go(func(){mu.Lock();a[0]++;mu.Unlock()});" + launch + "wg.Wait();v,a=a,v;other.Wait()"},
+		{"parallel bounds", "a:=s[:1];v,a=a,v;" + launch + "wg.Wait()"},
+		{"parallel race", "a:=s[:6];saved:=a;v,a=a,v;" + launch + "println(saved[1]);wg.Wait()"},
+		{"parallel escape", "a:=s[:6];p:=&a;v,a=a,v;" + launch + "wg.Wait();println(len(*p))"},
+		{"parallel worker store", "a:=s[:6];v,a=a,v;wg.Go(func(){mu.Lock();a=v;v[1]++;mu.Unlock()});wg.Wait()"},
 		{"live", launch + "v=s[:5];wg.Wait()"},
 		{"earlier generation", launch + "wg.Wait();" + launch + "v=v[1:];wg.Wait()"},
 		{"overlap", "var other sync.WaitGroup;other.Go(func(){mu.Lock();v[2]++;mu.Unlock()});" + launch + "wg.Wait();v=v[1:];other.Wait()"},

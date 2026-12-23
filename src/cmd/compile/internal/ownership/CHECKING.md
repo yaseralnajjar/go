@@ -1519,6 +1519,26 @@ println(old[1], len(v), cap(v)) // 3 3 5
 
 The [launch order](borroworder.go) associates each registered launch with its own completion drain. A new launch using the same synchronization object cannot inherit a previous wait. A nested worker shares the lifetime of its root. Both record paths and local borrows require the channel audit to find the same drain in the lifted program. The compiler gives a qualifying unconditional store in the entry frame a new local name after evaluating its right-hand side against the previous binding. Writes through a pointer or slice still refer to the original storage. An address of the variable itself, an unregistered capture, a jump or a store in a worker or branch prevents this transformation. Independent aliases still need a common guard whenever their accesses conflict.
 
+The same rule applies to a group of direct local destinations. For example, two processing buffers can trade roles after a join. The pointer on the right still refers to the incoming buffer.
+
+```go
+incoming, outgoing := buf[:4], buf[4:]
+wg.Go(func() {
+	mu.Lock()
+	incoming[0]++
+	mu.Unlock()
+})
+wg.Wait()
+incoming, outgoing, first := outgoing, incoming, &incoming[0]
+println(*first, outgoing[0])
+```
+
+A saved leaf can be the only path from a worker to a record, even when the capture first pointed into an unrelated allocation. [Record discovery](sharedrecord.go) indexes the possible sources of each direct local store by destination, pairing each left operand with the corresponding right operand. Starting at captures, it visits each reachable local once and follows copies, address projections and slices back to the records that require checking. A cycle of swaps terminates when the walk reaches a previously visited name. This walk only selects records for analysis. The launch and storage checks still have to validate each use.
+
+The [planner](sharedbinding.go) connects names written by the same statement, including new names in a short declaration. It follows these connections from every capture. An excluded name rules out rewriting the whole connected group. Otherwise the compiler checks the readers of every destination against the original launch order. All right-hand sides use the versions in force on entry. In source order, the compiler emits one private declaration per right-hand side, retaining the original declaration for each new name. No operand can observe a store to these private names. For a repeated destination the last declaration supplies the next version.
+
+This transformation requires a separate borrow expression for each local destination. It does not split calls returning multiple values, move allocations into borrow slots or change the checks on the underlying storage. A conditional store still needs a proof of which binding reaches each later use.
+
 The [index analysis](indexpaths.go) can bound a value such as `i := read() & 3` even if `i` is reassigned later. It evaluates the range of an effectful expression without assuming anything about mutable inputs. The original assignment still executes, including its calls and possible faults. An endpoint that reads `i` must use the definition reaching that particular read. [Tests](sharedbinding_test.go) observe call order and count and reject a later wider assignment.
 
 [Shared storage analysis](sharedowner.go) treats copies and checked subslices of a fresh, fixed-size slice as views of the same allocation. A worker can capture a leaf directly or reach it through a record. The compiler traces both paths and checks every use before replacing any declaration. Publication, locking and joining still apply to the underlying array.

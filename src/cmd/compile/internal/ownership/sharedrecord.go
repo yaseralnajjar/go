@@ -31,19 +31,45 @@ type recordGraph struct {
 // A later store can connect two earlier declarations. Find the connected
 // component of each captured name before projecting any of the uses.
 func sharedRecordNames(main *ir.Func, workers workerRoots) ir.NameSet {
-	var seen ir.NameSet
-	// A worker may capture a saved leaf without capturing the parent.
-	// Follow declaration copies and slices to discover its record. The
-	// alias check later verifies that these bindings remain stable.
-	var traced ir.NameSet
+	var seen, traced ir.NameSet
+	var work []*ir.Name
+	trace := func(x *ir.Name) {
+		if x == nil || x.Curfn != main || traced.Has(x) {
+			return
+		}
+		traced.Add(x)
+		if recordOperand(x.Type()) {
+			seen.Add(x)
+		} else if view(x.Type()) || pointer(x.Type()) {
+			work = append(work, x)
+		}
+	}
 	for fn := range workers {
 		for _, v := range fn.ClosureVars {
-			for x := v.Canonical(); x != nil && x.Curfn == main && !traced.Has(x); x = leafSource(x) {
-				traced.Add(x)
-				if recordOperand(x.Type()) {
-					seen.Add(x)
-					break
+			trace(v.Canonical())
+		}
+	}
+	// A captured leaf may come from any store, including one through
+	// a parallel assignment. Follow each operand back to its sources.
+	// This discovers records to project. It does not authorize a store
+	// or establish which version a particular launch observes.
+	if len(work) != 0 {
+		sources := make(map[*ir.Name][]*ir.Name)
+		ir.Visit(main, func(n ir.Node) {
+			lhs, rhs := recordBindings(n)
+			for i, dst := range lhs {
+				x, ok := dst.(*ir.Name)
+				if !ok || x.Curfn != main || !view(x.Type()) && !pointer(x.Type()) {
+					continue
 				}
+				if y := leafSource(rhs[i]); y != nil {
+					sources[x] = append(sources[x], y)
+				}
+			}
+		})
+		for i := 0; i < len(work); i++ {
+			for _, y := range sources[work[i]] {
+				trace(y)
 			}
 		}
 	}
@@ -113,22 +139,15 @@ func connectedRecords(main *ir.Func, seen ir.NameSet) ir.NameSet {
 	return seen
 }
 
-func leafSource(x *ir.Name) *ir.Name {
-	if !view(x.Type()) && !pointer(x.Type()) {
-		return nil
-	}
-	as, ok := x.Defn.(*ir.AssignStmt)
-	if !ok || !as.Def || as.X != x {
-		return nil
-	}
-	if addr, ok := as.Y.(*ir.AddrExpr); ok && addr.Op() == ir.OADDR {
+func leafSource(value ir.Node) *ir.Name {
+	if addr, ok := value.(*ir.AddrExpr); ok && addr.Op() == ir.OADDR {
 		outer := ir.OuterValue(addr.X)
 		if s := sharedSliceOperand(outer); s != nil {
 			return recordBase(unslice(s))
 		}
 		return cellProjection(outer)
 	}
-	return recordBase(unslice(as.Y))
+	return recordBase(unslice(value))
 }
 
 func unslice(n ir.Node) ir.Node {
