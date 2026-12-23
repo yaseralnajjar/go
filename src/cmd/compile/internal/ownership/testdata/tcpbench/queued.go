@@ -25,9 +25,9 @@ func main() {
 	}
 	defer syscall.Close(fd)
 
-	stats := &frame.Stats{Processed: new([4]int), Finished: new(int)}
+	stats := &frame.Stats{Processed: make([]int, 4), Finished: new(int)}
 	stats.Next = stats
-	service := frame.Service{Reads: stats, Writes: stats}
+	service := &frame.Service{Reads: stats, Writes: stats}
 	var mu sync.Mutex
 	var wg sync.WaitGroup
 	const rounds = 32
@@ -42,7 +42,7 @@ func main() {
 			wg.Go(func() {
 				n := serve(fd)
 				mu.Lock()
-				service.Reads.Next.Processed[(2*i)&3] += n
+				service.PreviousCounts()[(2*i)&3] += n
 				*service.Writes.Next.Finished++
 				mu.Unlock()
 				completed <- new(n)
@@ -54,7 +54,7 @@ func main() {
 				defer wg.Done()
 				n := serve(fd)
 				mu.Lock()
-				service.Writes.Processed[(2*i+1)&3] += n
+				service.Writes.Counts()[(2*i+1)&3] += n
 				*service.Reads.Finished++
 				mu.Unlock()
 				completed <- new(n)
@@ -76,10 +76,10 @@ func main() {
 		workers++
 	}
 	old := service.Reads
-	service.Reads = &frame.Stats{Processed: new([4]int), Finished: new(int), Next: old}
+	service.Reads = &frame.Stats{Processed: make([]int, 4), Finished: new(int), Next: old}
 	var total int
 	for i := range 4 {
-		total += service.Reads.Next.Processed[i]
+		total += service.PreviousCounts()[i]
 	}
 	if total == reported && workers == 4*rounds {
 		println(total)

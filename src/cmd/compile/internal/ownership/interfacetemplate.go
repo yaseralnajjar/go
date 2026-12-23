@@ -216,6 +216,12 @@ func verifyTemplates(pkg *ir.Package) {
 				return true
 			}
 		}
+		// A shared generic name points at its declaration. Report the
+		// competing operands at the call site that can separate them.
+		if fn := directTarget(n); fn != nil && pkg.OwnershipTemplates[fn] && (linkSignature(fn) || linkShape(fn.Type())) {
+			reject(n, "bind the record projection to a local before evaluating competing effects")
+			return true
+		}
 		if x, ok := n.(*ir.Name); ok && x.Class == ir.PFUNC && pkg.OwnershipTemplates[x.Func] {
 			if LaunchTemplate(pkg, x.Func) {
 				reject(x, "launch helper requires a synchronous call on the entry path")

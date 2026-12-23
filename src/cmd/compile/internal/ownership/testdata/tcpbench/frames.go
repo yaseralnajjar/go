@@ -13,9 +13,9 @@ import (
 
 func payloadSize(p []byte) int {
 	b := frame.New(p, bufferSize)
-	n := copy(b.Output, b.Input)
-	*b.Processed = codec.Size(b.Output[:n], 0)
-	symbols, width := codec.Histogram(b.Output[:n])
+	n := copy(frame.Destination(b), frame.Source(b))
+	*b.Processed = codec.Size(frame.Destination(b)[:n], 0)
+	symbols, width := codec.Histogram(frame.Destination(b)[:n])
 	if symbols != n || width != *b.Processed {
 		return -7
 	}

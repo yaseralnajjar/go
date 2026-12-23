@@ -226,15 +226,20 @@ func TestProjectionConsumers(t *testing.T) {
 	dir := projectionProgram(t, `package main
 import ("example.org/check/leaf"; "example.org/check/bridge")
 func ends(x []int)(int,int){if len(x)<2{return 0,0};return x[0],x[1]}
+func size(x []int)int{return len(x)}
 func main(){
  a:=&leaf.List[int]{Data:make([]int,2)}
  b:=&leaf.List[int]{Data:make([]int,2)}
  a.Data[0],a.Data[1]=3,7
  n:=copy(bridge.Data(b),bridge.Data(a))
  x,y:=ends(bridge.Data(b))
- println(n,x,y)
+ p:=new(int)
+ var result [2]int
+ *p=size(bridge.Data(a))
+ result[1]=copy(bridge.Data(a),bridge.Data(b))
+ println(n,x,y,*p,result[1])
 }`)
-	checkProfiles(t, dir, "2 3 7\n")
+	checkProfiles(t, dir, "2 3 7 2 2\n")
 }
 
 func TestProjectionProof(t *testing.T) {
@@ -285,4 +290,29 @@ func change(p *Node)*Node{p.Next.Value=new(7);return p.Next}`},
 		write(t, dir, "main.go", source.String())
 		rejectProfilesWith(t, dir, "record projection graph exceeds")
 	})
+}
+
+// A call or receive on the left is ordered with the call on the right.
+// The tuple form has an implicit assignment in the first result's Init.
+func TestProjectionDestinationReject(t *testing.T) {
+	const head = `package main
+import ("example.org/check/leaf"; "example.org/check/bridge")
+func index(x *int)int{*x++;return 1}
+func size(b []int)int{return len(b)}
+func bounds(b []int)(int,int){return len(b),cap(b)}
+func main(){
+ b:=&leaf.List[int]{Data:make([]int,2)}
+ calls:=new(int)
+ var a [2]int
+`
+	for _, tc := range []struct{ name, assignment string }{
+		{"call", "a[index(calls)] = size(bridge.Data(b))"},
+		{"tuple", "a[index(calls)],a[0] = bounds(bridge.Data(b))"},
+		{"receive", "ch:=make(chan int,1); ch<-1; a[<-ch] = size(bridge.Data(b))"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := projectionProgram(t, head+tc.assignment+";println(a[1],*calls)}")
+			rejectProfilesWith(t, dir, "bind the record projection to a local")
+		})
+	}
 }

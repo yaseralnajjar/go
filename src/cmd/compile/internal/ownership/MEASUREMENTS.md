@@ -83,6 +83,8 @@ Omit `--frames` for raw echo or use `--decode` for the recursive decoder. Compar
 
 Run `python3 testdata/tcpbench/measure.py --frames --queued --rebuild` with `GOROOT` pointing at this build and `STOCK` at the matching release. The [service](testdata/tcpbench/queued.go) varies the split of four workers between two launch sites over 32 rounds. It checks a mutex-protected cyclic graph after each wait and keeps 128 individual reports in a channel until the last join. The final drain independently checks the count and decoded total. The TCP client checks the echoed bytes. Keep these results separate from `--groups`, which consumes each round's counters immediately.
 
+The current workload shares a slice of counters through two aliases. One launch site reaches it through the reader's previous link and the other uses the writer directly. After the final join, rotating the reader must preserve access to the original counters through the new link. With `--frames` each worker copies between the borrowed and owned fields of a generic batch through imported accessors. The decoder stores one result through a pointer and returns another pair through a tuple assignment.
+
 At `3bb2d30c`, 21 randomized blocks used eight loopback clients and `GOMAXPROCS=4` on Linux AMD64. Each trial echoed 12,092,160 bytes over 1,024 connections and reported 30,188,160 decoded units. Stock and ordinary builds produced identical executables. Each row gives profile medians and the median of the paired changes relative to stock. The interval is the central 95% of 4,000 bootstrap samples of the paired median.
 
 | Measure | Stock | Ordinary | Ownership | Ownership debug | Paired change |

@@ -24,6 +24,15 @@ func linkSignature(fn *ir.Func) bool {
 		t.NumResults() == 1 && linkResult(t.Result(0).Type)
 }
 
+// Keep the dictionary out of the data path. Check only the signature
+// here so diagnostics can still identify a projection after its
+// template body has been removed.
+func linkShape(t *types.Type) bool {
+	return shapeFunction(t) && !t.IsVariadic() && t.NumParams() == 2 &&
+		t.Param(1).Type.IsPtr() && recordType(t.Param(1).Type.Elem()) &&
+		t.NumResults() == 1 && linkResult(t.Result(0).Type)
+}
+
 func linkResult(t *types.Type) bool { return t.IsPtr() || view(t) }
 
 type linkPaths map[*ir.Func][]recordKey
@@ -34,7 +43,7 @@ func linkParam(fn *ir.Func) *ir.Name {
 	}
 	sig := fn.Type()
 	if shapeBody(fn) {
-		if sig.IsVariadic() || sig.NumParams() != 2 || sig.NumResults() != 1 || !linkResult(sig.Result(0).Type) {
+		if !linkShape(sig) {
 			return nil
 		}
 	} else if !concreteDeclaration(fn) || !linkSignature(fn) {
@@ -163,14 +172,21 @@ func (paths linkPaths) project(fn *ir.Func, call *ir.CallExpr) ir.Node {
 // An enclosing operation consumes all operands before it can change
 // any link. Check the operands together, including those in a tuple
 // call that the front end has moved to a temporary assignment.
+// Require the same simple destination paths as shared record stores.
+// No call or receive on the left may compete with the projected reads.
 func (paths linkPaths) consumer(fn *ir.Func, stmt ir.Node) ir.Node {
 	var rhs ir.Node
 	switch as := stmt.(type) {
 	case *ir.AssignStmt:
-		if _, ok := as.X.(*ir.Name); ok {
+		if snapshotPlace(as.X) {
 			rhs = as.Y
 		}
 	case *ir.AssignListStmt:
+		for _, dst := range as.Lhs {
+			if !snapshotPlace(dst) {
+				return stmt
+			}
+		}
 		if len(as.Rhs) > 0 {
 			if inner := resultCallInit(as.Rhs[0]); inner != nil && len(inner.Rhs) == 1 {
 				call, ok := inner.Rhs[0].(*ir.CallExpr)

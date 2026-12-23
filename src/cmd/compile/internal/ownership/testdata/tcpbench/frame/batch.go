@@ -14,3 +14,6 @@ type Batch[T any] struct {
 func New[T any](input []T, size int) *Batch[T] {
 	return &Batch[T]{Input: input, Output: make([]T, size), Processed: new(int)}
 }
+
+func Source[T any](b *Batch[T]) []T      { return b.Input }
+func Destination[T any](b *Batch[T]) []T { return b.Output }

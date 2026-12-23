@@ -7,9 +7,18 @@
 package frame
 
 type Stats struct {
-	Processed *[4]int
+	Processed []int
 	Finished  *int
 	Next      *Stats
 }
 
 type Service struct{ Reads, Writes *Stats }
+
+// Both sets of workers contribute to the same storage. Follow the
+// reader link again after rotation to recover the previous counters.
+func (s *Service) PreviousCounts() []int {
+	previous := s.Reads.Next
+	return previous.Counts()
+}
+
+func (s *Stats) Counts() []int { return s.Processed }
