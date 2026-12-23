@@ -131,6 +131,7 @@ func FuzzOwnershipPollMasks(f *testing.F) {
 			}
 		}
 		var result [1024]int16
+		count := 0
 		for k, fd := range order {
 			got, events := p.Entry(k)
 			if int(got) != fd || events != want[0][fd]|want[1][fd] {
@@ -138,7 +139,11 @@ func FuzzOwnershipPollMasks(f *testing.F) {
 			}
 			result[fd] = (int16(next()) | int16(next())<<8) & (events | 0x38)
 			p.Notify(k, result[fd])
+			if result[fd] != 0 {
+				count++
+			}
 		}
+		p.Dispatch(count)
 		for i := range masks {
 			var ready, direct bool
 			for fd, events := range want[i] {
@@ -153,4 +158,74 @@ func FuzzOwnershipPollMasks(f *testing.F) {
 			}
 		}
 	})
+}
+
+// Reuse one scheduler across dispatches. The second result overwrites
+// one word and leaves another inactive. Neither old notification can
+// survive. A descriptor above FD_SETSIZE is visible only to epoll.
+func TestOwnershipPollReuse(t *testing.T) {
+	var p runtime.OwnershipTestPoll
+	var m [48]uint64
+	m[0], m[1] = 1, 3
+	p.Pack(&m, 66)
+	high := p.Add(1 << 30)
+	p.Notify(0, 8)
+	p.Notify(1, 1)
+	p.Dispatch(2)
+	if ready, direct := p.Wake(&m, 66); !ready || !direct {
+		t.Fatal("missing terminal event")
+	}
+	p.Notify(0, 0)
+	p.Notify(1, 0)
+	p.Notify(2, 1)
+	p.Notify(high, 8)
+	p.Dispatch(2)
+	if ready, _ := p.Wake(&m, 65); ready {
+		t.Fatal("stale event or unmasked tail")
+	}
+	if ready, direct := p.Wake(&m, 66); !ready || direct {
+		t.Fatal("lost new event")
+	}
+	p.Notify(2, 0)
+	p.Dispatch(1)
+	if ready, _ := p.Wake(&m, 66); ready {
+		t.Fatal("epoll event reached select")
+	}
+}
+
+// Measure one dispatch after a successful poll. Vary which descriptor is
+// ready and how many callers share it. The request masks remain private to each G.
+func BenchmarkOwnershipPollMasks(b *testing.B) {
+	for _, tc := range []struct {
+		name                string
+		width, count, ready int
+	}{
+		{"single", 1, 1, 0},
+		{"shared", 1, 128, 0},
+		{"medium", 64, 32, 63},
+		{"first", 1024, 1, 0},
+		{"last", 1024, 1, 1023},
+		{"wideFirst", 1024, 128, 0},
+		{"wideLast", 1024, 128, 1023},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			var p runtime.OwnershipTestPoll
+			masks := make([][48]uint64, tc.count)
+			for i := range masks {
+				for fd := 0; fd < tc.width; fd++ {
+					masks[i][fd/64] |= 1 << uint(fd%64)
+				}
+				p.Pack(&masks[i], tc.width)
+			}
+			p.Notify(tc.ready, 1)
+			for b.Loop() {
+				p.Dispatch(1)
+				for i := range masks {
+					if ready, direct := p.Wake(&masks[i], tc.width); !ready || direct {
+						b.Fatal("lost ready descriptor")
+					}
+				}
+			}
+		})
+	}
 }

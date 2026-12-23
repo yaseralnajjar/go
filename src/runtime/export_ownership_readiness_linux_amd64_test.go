@@ -12,6 +12,7 @@ type OwnershipTestPoll struct {
 	entries [ownershipFDSetSize]ownershipPollFD
 	links   [ownershipFDSetSize]ownershipPollLinks
 	used    int
+	result  ownershipPollResult
 }
 
 func (p *OwnershipTestPoll) Reset() { p.used = 0 }
@@ -38,7 +39,7 @@ func (r *OwnershipTestPollRetry) Miss(n int, now, deadline uint64) {
 func (r *OwnershipTestPollRetry) Skip(now uint64) bool { return r.skip(now) }
 
 func (p *OwnershipTestPoll) Pack(m *[48]uint64, width int) int {
-	p.used, _, _ = ownershipPollGroup((*ownershipMasks)(m), width, &p.entries[0], &p.links[0], p.used, true)
+	p.used = ownershipPollGroup((*ownershipMasks)(m), width, &p.entries[0], &p.links[0], p.used)
 	return p.used
 }
 
@@ -46,9 +47,12 @@ func (p *OwnershipTestPoll) Notify(i int, events int16) {
 	p.entries[i].revents = events
 }
 
-func (p *OwnershipTestPoll) Wake(m *[48]uint64, width int) (ready, direct bool) {
-	_, ready, direct = ownershipPollGroup((*ownershipMasks)(m), width, &p.entries[0], &p.links[0], p.used, false)
-	return
+func (p *OwnershipTestPoll) Dispatch(ready int) {
+	ownershipPollProject(&p.result, &p.entries[0], p.used, ready)
+}
+
+func (p *OwnershipTestPoll) Wake(m *[48]uint64, width int) (bool, bool) {
+	return ownershipPollMatch(&p.result, (*ownershipMasks)(m), width)
 }
 
 func (r *OwnershipTestPollRetry) Idle(now uint64) uint64 {

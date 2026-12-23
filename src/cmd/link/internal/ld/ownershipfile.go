@@ -153,7 +153,7 @@ func (ctxt *Link) ownershipFilePaths() ownershipPaths {
 	p.add("runtime.ownershipPollFiles",
 		"runtime.ownershipPollSlot", "runtime.ownershipPollMasks", "runtime.ownershipPollGroup", "runtime.ownershipPollIndex",
 		"runtime.ownershipSysPpoll",
-		"runtime.ownershipPollSlot", "runtime.ownershipPollMasks", "runtime.ownershipPollGroup")
+		"runtime.ownershipPollSlot", "runtime.ownershipPollProject", "runtime.ownershipPollMasks", "runtime.ownershipPollMatch")
 	p.add("runtime.ownershipPollGroup", "runtime.ownershipPollIndex")
 	p.add("runtime.ownershipIgnorePipe", "runtime.rt_sigaction")
 	p.add("syscall.errnoText", "runtime.ownershipErrnoText")
