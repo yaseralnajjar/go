@@ -6,6 +6,7 @@
 package main
 
 import (
+	"os"
 	"syscall"
 	"time"
 )
@@ -21,10 +22,15 @@ func work(out chan int, key int) {
 }
 
 func main() {
-	b := make([]byte, 1)
-	println("ready")
-	if n, e := syscall.Read(0, b); n != 1 || e != nil {
-		return
+	// Only the interval sampler supplies an argument and a start pipe.
+	// Standalone runs must execute the same workload without waiting on stdin.
+	sample := len(os.Args) > 1
+	if sample {
+		b := make([]byte, 1)
+		println("ready")
+		if n, e := syscall.Read(0, b); n != 1 || e != nil {
+			return
+		}
 	}
 	done := make(chan int, 4)
 	for i := range 4 {
@@ -32,7 +38,9 @@ func main() {
 	}
 	for range 16 {
 		time.Sleep(time.Millisecond)
-		println("tick")
+		if sample {
+			println("tick")
+		}
 	}
 	sum := 0
 	for range 4 {
@@ -40,6 +48,10 @@ func main() {
 		sum += n
 	}
 	if sum == 4*rounds*(rounds-1)/2 {
-		println("pass")
+		if sample {
+			println("pass")
+		} else {
+			println("ok")
+		}
 	}
 }

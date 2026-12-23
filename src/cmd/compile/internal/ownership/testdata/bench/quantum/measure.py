@@ -25,7 +25,7 @@ MODES = {
 
 def sample(binary, procs):
     env = dict(os.environ, GOMAXPROCS=str(procs))
-    with subprocess.Popen([binary], env=env, stdin=subprocess.PIPE,
+    with subprocess.Popen([binary, "--sample"], env=env, stdin=subprocess.PIPE,
                           stdout=subprocess.DEVNULL, stderr=subprocess.PIPE) as proc:
         def expect(marker):
             line = proc.stderr.readline()

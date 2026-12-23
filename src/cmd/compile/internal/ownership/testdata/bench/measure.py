@@ -136,6 +136,7 @@ WORKLOADS = (
     ("treeleaf", 1 << 16),
     ("treepipe", 1 << 15),
     ("stackpause", 64),
+    ("quantum", 4 * (1 << 26)),
     ("stackburst", 1024),
     ("prefixinit", 1 << 16),
     ("listborrow", 1 << 18),
