@@ -84,6 +84,19 @@ The [frame reuse pass](tail.go) converts both recursive calls into jumps after c
 
 For each metric, divide each ownership observation by the stock observation in the same round and subtract one. The median paired CPU change was −59.2% (95% bootstrap interval −60.5% to −57.6%). Throughput was inconclusive at −0.2% (−2.6% to +4.0%). The median paired p50 increased by 12.8% (+9.4% to +17.6%), while p95 decreased by 14.9% and p99 by 21.3%. Each interval uses 20,000 resamples of 39 paired changes with replacement, Python `random.Random(591).choices` and the 2.5th and 97.5th percentiles of the medians. An earlier nine-round run had a wide throughput interval (−52.5% to +85.3%). Both runs included outliers. Even the byte-identical ordinary and stock executables had a 4.3% paired p50 difference in the longer run. Investigate dispatch and queueing under controlled client load before attributing the latency gap to any one cause.
 
+#### Parallel recursive work
+
+The [compute workload](testdata/tcpbench/compute/main.go) isolates four concurrent calls to the same generic decoder without socket waits. Each worker allocates a private 4 MiB slice and sets its first byte to the worker index. A successful process prints `pass` after checking the sum of the four decoded lengths. From `testdata/tcpbench`, build `./compute` with `go build -ownership -o /tmp/decode ./compute`. Compare compilers from before and after [scheduling recursive work](compute.go) on this same source. Both compilers reuse the recursive frame.
+
+The comparison used 25 rounds of the four configurations in shuffled order (Python seed 592). Times are medians in milliseconds for a whole process, including startup. The baseline compiler used the sources at `aebf459d`.
+
+| GOMAXPROCS | Baseline wall | Scheduled wall | Baseline CPU | Scheduled CPU |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 44.97 | 45.16 | 44.60 | 44.77 |
+| 4 | 44.12 | 16.55 | 43.73 | 52.96 |
+
+With four processors the median paired wall time fell 65.9% (95% bootstrap interval 57.7% to 68.2% lower). CPU use rose 21.2% (8.6% to 28.6% higher). With one processor the wall and CPU intervals both include zero. The intervals use the same paired procedure as the TCP run with seed 592 and 25 observations per resample. This measures the cost of running workers in parallel on large inputs. The ordinary TCP service reads at most 4,097 bytes at once, far below the threshold for a single decode.
+
 #### Before frame reuse
 
 The earlier Linux/amd64 run at `a4008fac` used four logical processors and nine rounds in randomized order. Entries are medians, except the last column, which gives the largest observed RSS across seven samples per process. Sampling after each group of 128 completed connections can miss short peaks.

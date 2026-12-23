@@ -43,7 +43,7 @@ func directTarget(n ir.Node) *ir.Func {
 func protectedHelpers(pkg *ir.Package, handlers recoverySites, local map[*ir.Func]bool, recursive recursionPlan) map[*ir.Func]bool {
 	allowed := make(map[*ir.Func]bool)
 	for _, fn := range pkg.Funcs {
-		if guarded, cyclic := recursive[fn]; cyclic && !guarded {
+		if m, cyclic := recursive[fn]; cyclic && m.param == nil {
 			continue
 		}
 		if local[fn] && privateHelper(fn) && (pkg.OwnershipSummaries[fn].Result == 0 || sliceSignal(fn)) {

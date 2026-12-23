@@ -13,9 +13,10 @@ import (
 	"cmd/compile/internal/types"
 )
 
-// A missing entry is acyclic. A false entry belongs to a cycle for which
-// no safe descent was found. Only a true entry can grow the stack.
-type recursionPlan map[*ir.Func]bool
+// An acyclic function has no entry. For each recursive component, keep
+// its leading measure only after proving descent on all remaining cycles.
+// A nil parameter marks an unproved cycle and cannot authorize stack growth.
+type recursionPlan map[*ir.Func]recursionMeasure
 
 // A measure is an immutable integer parameter or the length of an
 // immutable header. The lower bound belongs to a particular call edge.
@@ -35,9 +36,9 @@ func recursiveEntries(funcs []*ir.Func) recursionPlan {
 		if guarded == nil {
 			guarded = make(recursionPlan)
 		}
-		ok := idx.descends(group)
+		rank := idx.descends(group)
 		for _, fn := range group {
-			guarded[fn] = ok
+			guarded[fn] = rank[fn]
 		}
 	})
 	return guarded
@@ -51,12 +52,12 @@ type recursiveBody struct {
 	bounds map[recursionInput]map[*flowPoint]recursionBound
 }
 
-func (idx *recursionIndex) descends(group []*ir.Func) bool {
+func (idx *recursionIndex) descends(group []*ir.Func) recursionPlan {
 	bodies := make(map[*ir.Func]*recursiveBody, len(group))
 	calls := make(recursiveCalls)
 	for _, fn := range group {
 		if !concreteBody(fn) && !recoveryShape(fn) {
-			return false
+			return nil
 		}
 		bodies[fn] = new(recursiveBody)
 	}
@@ -76,11 +77,11 @@ func (idx *recursionIndex) descends(group []*ir.Func) bool {
 			calls[dst] = append(calls[dst], recursionSite{fn, call})
 			return false
 		}) || len(events) == 0 {
-			return false
+			return nil
 		}
 		r := new(valueFlow).graph(fn, events)
 		if r == nil {
-			return false
+			return nil
 		}
 		body.graph = r
 		writes := indexOracle(fn)
@@ -94,7 +95,7 @@ func (idx *recursionIndex) descends(group []*ir.Func) bool {
 			body.params = append(body.params, recursionMeasure{param: x, index: i})
 		}
 		if len(body.params) == 0 {
-			return false
+			return nil
 		}
 	}
 	return idx.rank(bodies, group, calls)
@@ -107,30 +108,29 @@ func (idx *recursionIndex) descends(group []*ir.Func) bool {
 //
 // No backtracking is needed. Each successful round removes at least one
 // call and preserves every proof available for the remaining cycles.
-func (idx *recursionIndex) rank(bodies map[*ir.Func]*recursiveBody, group []*ir.Func, calls recursiveCalls) bool {
+func (idx *recursionIndex) rank(bodies map[*ir.Func]*recursiveBody, group []*ir.Func, calls recursiveCalls) recursionPlan {
 	for _, first := range bodies[group[0]].params {
-		level := idx.checkCycle(bodies, group, calls, first)
+		chosen := recursionPlan{group[0]: first}
+		level := idx.checkCycle(bodies, group, calls, chosen)
 		if level == nil {
 			continue
 		}
 		for _, part := range level.cycles(group) {
-			if !idx.rank(bodies, part, level.internal(part)) {
-				return false
+			if idx.rank(bodies, part, level.internal(part)) == nil {
+				return nil
 			}
 		}
-		return true
+		return chosen
 	}
-	return false
+	return nil
 }
 
 // Once a callee parameter is chosen, its argument at each incoming call
 // determines the caller's parameter. All paths back to the same function
 // must agree. This permits different parameter positions and unrelated
 // guards without searching the product of all the parameter lists.
-func (idx *recursionIndex) checkCycle(bodies map[*ir.Func]*recursiveBody, group []*ir.Func, calls recursiveCalls, start recursionMeasure) recursiveCalls {
-	first := group[0]
-	chosen := map[*ir.Func]recursionMeasure{first: start}
-	work := []*ir.Func{first}
+func (idx *recursionIndex) checkCycle(bodies map[*ir.Func]*recursiveBody, group []*ir.Func, calls recursiveCalls, chosen recursionPlan) recursiveCalls {
+	work := []*ir.Func{group[0]}
 	level := make(recursiveCalls)
 	strict := false
 	relays := make(map[*ir.Func][]*ir.Func)

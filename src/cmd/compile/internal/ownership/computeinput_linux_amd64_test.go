@@ -112,14 +112,20 @@ func checkInputWorkers(t *testing.T, dir string, helpers int) {
 // wins the race to shut down after the worker publishes its first value.
 func TestCancelInputDispatch(t *testing.T) {
 	requireWorkerTrace(t)
-	dir := setup(t)
-	write(t, dir, "main.go", `package main
+	for _, tc := range []struct{ name, helper, body string }{
+		{"range", "", "for i:=range n{p[1]+=i}"},
+		{"recursive", "func count(x,n int)int{if n<=0{return x};return count(x+1,n-1)}", "v:=count(p[1],n);p[1]=v"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+`+tc.helper+`
 type block [2048]int
 func run(in <-chan *block,out chan<- int){
  p:= <-in
  n:=p[0]
  out<-n
- for i:=range n{p[1]+=i}
+ `+tc.body+`
  println("unexpected",p[1])
 }
 func main(){
@@ -132,10 +138,87 @@ func main(){
  x:= <-out
  if x==1<<20{println("pass")}
 }`)
-	for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
-		if out, err := build(t, dir, flags...); err != nil {
-			t.Fatalf("%v: %v %s", flags, err, out)
-		}
-		checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), "A 1 B write -1 -B -A", 16384)
+			for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+				if out, err := build(t, dir, flags...); err != nil {
+					t.Fatalf("%v: %v %s", flags, err, out)
+				}
+				checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), "A 1 B write -1 -B -A", 16384)
+			}
+		})
+	}
+}
+
+// The slice follows a hidden dictionary and changes position twice
+// across packages. The seed grows at every step.
+func TestRecursiveDispatch(t *testing.T) {
+	requireWorkerTrace(t)
+	for _, tc := range []struct {
+		name       string
+		n, helpers int
+	}{
+		{"below", 1<<20 - 1, 0},
+		{"threshold", 1 << 20, 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "leaf/leaf.go", `package leaf
+func count[T any](seed int, p []T) int {
+	if len(p)==0 { return seed }
+	return count(seed+1,p[1:])
+}
+func Size(p []byte, seed int) int { return count(seed,p) }`)
+			write(t, dir, "mid/mid.go", `package mid
+import "example.org/check/leaf"
+func Total(seed int,p []byte) int { return leaf.Size(p,seed) }`)
+			write(t, dir, "main.go", fmt.Sprintf(`package main
+import "example.org/check/mid"
+func run(c chan<-int,x int){
+ p:=make([]byte,%d)
+ x=mid.Total(x,p)
+ println("worker")
+ c<-x
+}
+func main(){
+ c:=make(chan int)
+ for i:=range 4{go run(c,i)}
+ total:=0
+ for range 4{v:= <-c;total+=v}
+ if total==%d{println("pass")}
+}`, tc.n, 4*tc.n+6))
+			checkInputWorkers(t, dir, tc.helpers)
+		})
+	}
+}
+
+func TestRecursiveDispatchRate(t *testing.T) {
+	requireWorkerTrace(t)
+	for _, tc := range []struct {
+		step          string
+		want, helpers int
+	}{
+		{"n-1", 1 << 20, 3},
+		{"n>>1", 21, 0},
+	} {
+		t.Run(tc.step, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", fmt.Sprintf(`package main
+func walk(seed int,n uint)int{
+ if n==0{return seed}
+ return walk(seed+1,%s)
+}
+func run(c chan<-int,x int,n uint){
+ x=walk(x,n)
+ println("worker")
+ c<-x
+}
+func main(){
+ c:=make(chan int)
+ for i:=range 4{go run(c,i,1<<20)}
+ total:=0
+ for range 4{v:= <-c;total+=v}
+ if total==%d{println("pass")}
+}`, tc.step, 4*tc.want+6))
+			checkInputWorkers(t, dir, tc.helpers)
+		})
 	}
 }

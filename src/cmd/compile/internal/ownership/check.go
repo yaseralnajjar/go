@@ -429,7 +429,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 	}
 
 	writers.declare(pkg)
-	phases := planCompute(checked, functions)
+	phases := planCompute(checked, functions, recursive)
 	children := planChildren(checked, functions, &tasks)
 	protocol := planChannel(checked, &tasks, children)
 	cancellation := make(cancellationProof)
@@ -798,7 +798,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 			}
 			pkg.OwnershipLocalBorrows[fn] = c.localBorrows
 		}
-		if recursive[fn] && base.Errors() == 0 {
+		if recursive[fn].param != nil && base.Errors() == 0 {
 			guardRecursion(fn)
 		}
 		fn.Pragma |= ir.Nosplit

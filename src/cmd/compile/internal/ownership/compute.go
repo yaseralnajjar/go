@@ -200,11 +200,12 @@ func (p computePhases) dispatch(fn *ir.Func, f *forwardFlow, entry *flowPoint, j
 // Estimate the largest computation before a helper's first known
 // scheduling boundary. Work propagates through direct calls in the same order
 // as other package summaries. A cycle cannot amplify its own cost.
-func planCompute(funcs []*ir.Func, local map[*ir.Func]bool) computePhases {
+func planCompute(funcs []*ir.Func, local map[*ir.Func]bool, descent recursionPlan) computePhases {
 	var phases computePhases
 	phases.work = make(workEstimates)
 	ir.VisitFuncsBottomUp(funcs, func(group []*ir.Func, recursive bool) {
 		if recursive {
+			phases.work.recursive(group, local, descent)
 			return
 		}
 		for _, fn := range group {
@@ -238,6 +239,48 @@ func planCompute(funcs []*ir.Func, local map[*ir.Func]bool) computePhases {
 }
 
 type workEstimates map[*ir.Func]ir.OwnershipWork
+
+// Estimate one unit per element of the leading measure, as for a range
+// loop. A call can forward the input unchanged or consume one element.
+// Ignore logarithmic descents and resets of secondary measures. Never
+// feed a cost back into its own component or infer scheduling safety here.
+func (cost workEstimates) recursive(group []*ir.Func, local map[*ir.Func]bool, descent recursionPlan) {
+	members := make(map[*ir.Func]bool, len(group))
+	for _, fn := range group {
+		x := descent[fn].param
+		if !local[fn] || x == nil || !workType(x.Type()) || fn.Type().NumRecvs() != 0 {
+			return
+		}
+		members[fn] = true
+	}
+	for _, fn := range group {
+		x := descent[fn].param
+		if ir.Any(fn, func(n ir.Node) bool {
+			if schedulingBoundary(n) {
+				return true
+			}
+			to := directTarget(n)
+			if !members[to] {
+				return false
+			}
+			args, i := n.(*ir.CallExpr).Args, descent[to].index
+			if i >= len(args) {
+				return true
+			}
+			v := args[i]
+			if v == x || unitStep(v, x, ir.OSUB) {
+				return false
+			}
+			s, ok := v.(*ir.SliceExpr)
+			return !ok || s.X != x || s.Low == nil || !integerLiteral(s.Low, 1) || s.High != nil || s.Max != nil
+		}) {
+			return
+		}
+	}
+	for _, fn := range group {
+		cost[fn] = ir.OwnershipWork{WorkParam: descent[fn].index + 1, WorkScale: 1}
+	}
+}
 
 // Attach scheduling information only to independently checked functions.
 // Computing a cost must never manufacture a missing borrow summary.
