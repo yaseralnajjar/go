@@ -458,6 +458,10 @@ The [control-flow check](flowguard.go) records repeated boolean tests and intege
 
 For each possible source, the forward walk carries the decisions that led to it. The backward walk starts at a use. A conflicting assignment can be on the wrong arm of a branch that precedes the assignment, so the walk checks the prefix leading to it. Both walks retain separate outcomes for the most recent repeated test. Where paths with the same state and outcome meet, only facts common to all of them survive. The analysis can lose information about combinations of earlier conditions. When a conflicting path remains possible, the borrow fails.
 
+A decision stops contributing facts once the walk has passed every comparison that could use it. The compiler numbers [strongly connected components](components.go) in reverse topological order. Each decision spans an interval from its first component to its last. Both walks can drop a previously seen fact outside this interval because a path cannot return to a component it left. A loop stays within one component, including its backedges. The same traversal groups mutually recursive callers.
+
+[Integer bounds](boundinputs.go) use a separate check. A function can compare a parameter or local integer hundreds of times. The checker takes a snapshot of single definitions with the compiler's reassignment oracle and shares the result across branches. Each inequality still belongs only to the edge that established it. The checker records which bindings contributed to bounds and verifies their definitions and writes again after lowering. [Tests](boundinputs_test.go) introduce new writes and addresses between the two checks.
+
 ### Visiting the operands of a loan
 
 A pointer can appear at several places in a function's intermediate representation. In `q[2+(p[0]&1)]++` the outer access may write through `q`, while the subscript reads through `p`. Each occurrence needs its own enclosing expression and statement. The [rustc use classifier](https://github.com/rust-lang/rust/blob/26ea3e3a208cb505e3e070165ac6ce744dbd37b5/compiler/rustc_borrowck/src/def_use.rs) also distinguishes uses by their context.

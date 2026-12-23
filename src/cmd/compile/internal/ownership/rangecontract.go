@@ -219,10 +219,10 @@ func (c *checker) excludeZero(v ir.Node) {
 // counts the range assignment too. The oracle instead checks writes
 // against the defining node, including writes through closure captures.
 // The enclosing block discards these limits at the backedge.
-func stableIntegerBinding(x *ir.Name) bool {
+func stableIntegerBinding(x *ir.Name, inputs *boundInputs) bool {
 	r, ok := x.Defn.(*ir.RangeStmt)
 	if !ok {
-		return !ir.Reassigned(x)
+		return inputs.unchanged(x)
 	}
 	if !r.Def || !r.DistinctVars || r.Key != x && r.Value != x ||
 		x.Class != ir.PAUTO || x.Curfn == nil || x.Addrtaken() || x.IsClosureVar() || !x.Type().IsInteger() {
@@ -247,7 +247,7 @@ func (c *checker) intLimit(v ir.Node, k int64, lower, strict bool) {
 	// A validated induction variable is stable in the loop body even
 	// though the post statement changes it on the next iteration.
 	x, ok := v.(*ir.Name)
-	if !ok || x.Curfn != c.fn || x.IsClosureVar() || !x.Type().IsInteger() || !slices.Contains(c.indices, indexFact{x, nil}) && !stableIntegerBinding(x) {
+	if !ok || x.Curfn != c.fn || x.IsClosureVar() || !x.Type().IsInteger() || !slices.Contains(c.indices, indexFact{x, nil}) && !stableIntegerBinding(x, c.boundInputs) {
 		return
 	}
 	f := intLimit{x: x, low: -1, high: math.MaxInt64}

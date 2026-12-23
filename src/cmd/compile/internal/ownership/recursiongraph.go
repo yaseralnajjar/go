@@ -35,34 +35,10 @@ func (calls recursiveCalls) internal(group []*ir.Func) recursiveCalls {
 // incoming edges instead of outgoing edges preserves the components.
 func (calls recursiveCalls) cycles(group []*ir.Func) [][]*ir.Func {
 	var parts [][]*ir.Func
-	var stack []*ir.Func
-	id := make(map[*ir.Func]int, len(group))
-	var visit func(*ir.Func) int
-	visit = func(fn *ir.Func) int {
-		if n := id[fn]; n != 0 {
-			return n
+	visitComponents(group, calls, func(site recursionSite) *ir.Func { return site.caller }, func(part []*ir.Func, cyclic bool) {
+		if cyclic {
+			parts = append(parts, slices.Clone(part))
 		}
-		n := len(id) + 1
-		id[fn] = n
-		base := len(stack)
-		stack = append(stack, fn)
-		low := n + 1
-		for _, site := range calls[fn] {
-			low = min(low, visit(site.caller))
-		}
-		if low >= n {
-			if low == n {
-				parts = append(parts, slices.Clone(stack[base:]))
-			}
-			for _, x := range stack[base:] {
-				id[x] = len(group) + 1
-			}
-			stack = stack[:base]
-		}
-		return low
-	}
-	for _, fn := range group {
-		visit(fn)
-	}
+	})
 	return parts
 }

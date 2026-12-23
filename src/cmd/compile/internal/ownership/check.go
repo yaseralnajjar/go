@@ -669,7 +669,13 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 			if c.canSuspend() {
 				c.charged = quantumLoops(fn)
 			}
+			var inputs boundInputs
+			c.boundInputs = &inputs
 			fn.Body = c.block(fn.Body)
+			c.boundInputs = nil
+			if base.Errors() == 0 && !inputs.verify(fn) {
+				reject(fn, "integer binding changed while lowering a bounds proof")
+			}
 			if c.quantum != nil {
 				guards.Append(typecheck.Stmt(ir.NewAssignStmt(fn.Pos(), c.quantum, ir.NewInt(fn.Pos(), parallelWork))))
 			}
@@ -1009,6 +1015,7 @@ type checker struct {
 	indices         []indexFact
 	limits          []sliceLimit
 	intLimits       []intLimit
+	boundInputs     *boundInputs
 	windows         []windowBound
 	lengthOrder     []lengthPair          // stable rate*len(short)+extra <= len(long) in the current scope
 	rangeBounds     map[*ir.Name]ir.Node  // fresh range index to its header or stable trip count

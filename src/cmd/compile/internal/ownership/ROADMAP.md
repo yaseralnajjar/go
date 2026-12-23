@@ -284,6 +284,18 @@ The TCP replay with conditional exchange passed 7,674 connections per profile. A
 
 ### Performance evidence
 
+A [compiler benchmark](flowguard_bench_test.go) checks disjoint loans across a sequence of independent decisions. At `78daf99a` the checker propagated each old decision through later joins and repeatedly traversed the function to prove the comparison input had no writes. [Guard intervals](flowguard.go) bound how far decisions propagate, and [binding snapshots](boundinputs.go) share reassignment checks across comparisons. Run `go test -run '^$' -bench '^BenchmarkGuardedLoans$' cmd/compile/internal/ownership` to compare ordinary and ownership builds at three sizes. Conditions inside a single strongly connected component can still overlap for the full loop. The linear sequence alone does not establish an overall complexity bound.
+
+The original 512-decision case took 33.4 s on a single diagnostic run. After both changes, seven randomized direct compiler trials per configuration on Linux AMD64 gave the following medians. The driver used a single processor and compiled the same main package with `-complete`. The Go benchmark above also includes tool startup. All ordinary objects matched stock Go 1.27.5 byte for byte. Programs built in ordinary, ownership and debug ownership mode returned the expected sums.
+
+| Decisions | Stock wall time | Ordinary wall time | Ownership wall time | Ownership peak RSS |
+| ---: | ---: | ---: | ---: | ---: |
+| 32 | 16.4 ms | 12.3 ms | 18.3 ms | 25,632 KiB |
+| 128 | 32.8 ms | 28.2 ms | 45.1 ms | 31,008 KiB |
+| 512 | 95.8 ms | 90.1 ms | 144.0 ms | 43,360 KiB |
+
+The remaining compile-time overhead on the largest case is substantial. Compare repeated builds of whole applications as well as overlapping decisions in long loops before closing the performance gate.
+
 The bounded retry experiment used the same 257-waiter workload below and the checked linker for each runtime. Compared with `fa473841`, the median paired changes in 31 randomized pairs were as follows. Intervals are 95% bootstrap estimates.
 
 | Descriptor layout | Process CPU | Elapsed time |

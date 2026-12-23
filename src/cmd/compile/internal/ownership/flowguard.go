@@ -20,10 +20,18 @@ type flowTest struct {
 	value int64
 }
 
+// All occurrences of a decision share one interval of components.
+// A path can traverse it in either direction during a lifetime check.
+type guardSpan struct {
+	count       int
+	first, last int
+}
+
 type flowGuard struct {
-	test flowTest
-	arm  int        // opposite signs distinguish the two outcomes
-	yes  *flowPoint // successor on which the canonical comparison holds
+	test  *guardSpan
+	arm   int // opposite signs distinguish the two outcomes
+	order int
+	yes   *flowPoint // successor on which the canonical comparison holds
 }
 
 // guardTest puts a literal on the right and pairs complementary tests.
@@ -86,7 +94,7 @@ func (g *flowGraph) guardedBody(fn *ir.Func, exit *flowPoint) *flowPoint {
 		})
 	}
 	writes := indexOracle(fn)
-	repeated := make(map[flowTest]bool)
+	spans := make(map[flowTest]*guardSpan)
 	for p, cond := range f.predicate {
 		next := f.next[p]
 		if len(next) != 2 || next[0] == next[1] {
@@ -102,16 +110,50 @@ func (g *flowGraph) guardedBody(fn *ir.Func, exit *flowPoint) *flowPoint {
 		if !positive {
 			yes = next[1]
 		}
-		f.guards[p] = flowGuard{test, len(f.guards) + 1, yes}
-		_, prior := repeated[test]
-		repeated[test] = prior
+		span := spans[test]
+		if span == nil {
+			span = new(guardSpan)
+			spans[test] = span
+		}
+		span.count++
+		f.guards[p] = flowGuard{test: span, arm: len(f.guards) + 1, yes: yes}
+	}
+	for test, span := range spans {
+		if span.count > 1 && writes().Reassigned(test.name) {
+			span.count = 0
+		}
 	}
 	for p, guard := range f.guards {
-		if !repeated[guard.test] || writes().Reassigned(guard.test.name) {
+		if guard.test.count < 2 {
 			delete(f.guards, p)
 		}
 	}
+	f.orderGuards(entry)
 	return entry
+}
+
+// Component numbers are monotone on every path, including through
+// nested loops. Once outside a decision's interval no remaining test
+// can use its fact. Keeping it would force every subsequent join to
+// replay when a second predecessor loses that fact.
+func (f *forwardFlow) orderGuards(entry *flowPoint) {
+	if len(f.guards) == 0 {
+		return
+	}
+	order := 0
+	visitComponents([]*flowPoint{entry}, f.next, func(p *flowPoint) *flowPoint { return p }, func(part []*flowPoint, _ bool) {
+		order++
+		for _, p := range part {
+			if guard, ok := f.guards[p]; ok {
+				guard.order = order
+				f.guards[p] = guard
+				if guard.test.first == 0 {
+					guard.test.first = order
+				}
+				guard.test.last = order
+			}
+		}
+	})
 }
 
 // pathFacts are immutable. Forward propagation and backward demand both
@@ -119,7 +161,7 @@ func (g *flowGraph) guardedBody(fn *ir.Func, exit *flowPoint) *flowPoint {
 // an edge unless it contradicts a fact on every represented path.
 type pathFacts struct {
 	arm   int
-	known map[flowTest]bool
+	known map[*guardSpan]bool
 }
 
 func (in pathFacts) edge(f *forwardFlow, from, to *flowPoint) (pathFacts, bool) {
@@ -138,8 +180,12 @@ func (in pathFacts) edge(f *forwardFlow, from, to *flowPoint) (pathFacts, bool) 
 	if value, known := in.known[guard.test]; known {
 		return in, value == yes
 	}
-	out := make(map[flowTest]bool, len(in.known)+1)
-	maps.Copy(out, in.known)
+	out := make(map[*guardSpan]bool)
+	for test, value := range in.known {
+		if test.first <= guard.order && guard.order <= test.last {
+			out[test] = value
+		}
+	}
 	out[guard.test] = yes
 	return pathFacts{in.arm, out}, true
 }
@@ -153,7 +199,7 @@ type guardedState[K comparable] struct {
 	arm   int
 }
 
-type pathTable[K comparable] map[guardedState[K]]map[flowTest]bool
+type pathTable[K comparable] map[guardedState[K]]map[*guardSpan]bool
 
 func (seen pathTable[K]) merge(state K, in pathFacts) (pathFacts, bool) {
 	key := guardedState[K]{state, in.arm}
@@ -162,7 +208,7 @@ func (seen pathTable[K]) merge(state K, in pathFacts) (pathFacts, bool) {
 		seen[key] = in.known
 		return in, true
 	}
-	var common map[flowTest]bool
+	var common map[*guardSpan]bool
 	for test, v := range old {
 		if w, ok := in.known[test]; !ok || w != v {
 			if common == nil {

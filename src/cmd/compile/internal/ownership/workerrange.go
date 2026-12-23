@@ -128,7 +128,7 @@ func workerValue(r *ir.RangeStmt) bool {
 }
 
 func stableWorkerLocal(x *ir.Name) bool {
-	return x.Class == ir.PAUTO && x.Curfn != nil && !x.Addrtaken() && !x.IsClosureVar() && !x.AutoTemp() && stableIntegerBinding(x)
+	return x.Class == ir.PAUTO && x.Curfn != nil && !x.Addrtaken() && !x.IsClosureVar() && !x.AutoTemp() && stableIntegerBinding(x, nil)
 }
 
 // workerTrips identifies the integer that determines the number of

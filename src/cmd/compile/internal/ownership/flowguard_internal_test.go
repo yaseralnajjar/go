@@ -25,7 +25,7 @@ func FuzzGuardedLoans(f *testing.F) {
 		if n == 0 {
 			return
 		}
-		var keys [3]ir.Name
+		var keys [3]guardSpan
 		x, a, b := new(ir.Name), new(ir.Name), new(ir.Name)
 		places := [...]loan{{root: a, hi: 1}, {root: b, hi: 1}}
 		plan := joinedLoan{decl: new(ir.AssignStmt), sources: make(map[*ir.AssignStmt]loan)}
@@ -41,7 +41,7 @@ func FuzzGuardedLoans(f *testing.F) {
 			if other != i+1 {
 				g.edge(p, &points[other])
 				k := int(data[3*i+1]) % len(keys)
-				f.guards[p] = flowGuard{flowTest{name: &keys[k]}, i + 1, &points[i+1]}
+				f.guards[p] = flowGuard{test: &keys[k], arm: i + 1, yes: &points[i+1]}
 			}
 			switch op := data[3*i] % 6; op {
 			case 1, 2:
@@ -55,6 +55,7 @@ func FuzzGuardedLoans(f *testing.F) {
 			}
 		}
 		entry := &points[0]
+		f.orderGuards(entry)
 		forward := plan.safe(f, entry, x, nil)
 		backward := plan.verify(g, entry, x, places[0], nil) && plan.verify(g, entry, x, places[1], nil)
 		for bits := range 1 << len(keys) {
@@ -83,4 +84,37 @@ func FuzzGuardedLoans(f *testing.F) {
 			}
 		}
 	})
+}
+
+// Independent decisions must not retain the history of an entire
+// function in either the forward or the reverse walk.
+func TestGuardLifetime(t *testing.T) {
+	var points [257]flowPoint
+	g := newForwardGraph()
+	flow := g.forward
+	flow.guards = make(map[*flowPoint]flowGuard)
+	for i := 0; i < len(points)-1; i += 2 {
+		span := new(guardSpan)
+		for j := i; j <= i+1; j++ {
+			p, next := &points[j], &points[j+1]
+			g.edge(p, next)
+			flow.guards[p] = flowGuard{test: span, arm: j + 1, yes: next}
+		}
+	}
+	flow.orderGuards(&points[0])
+	for _, reverse := range []bool{false, true} {
+		var facts pathFacts
+		for i := range len(points) - 1 {
+			j := i
+			if reverse {
+				j = len(points) - 2 - i
+			}
+			p := &points[j]
+			var ok bool
+			facts, ok = facts.edge(flow, p, &points[j+1])
+			if !ok || len(facts.known) != 1 || !facts.known[flow.guards[p].test] {
+				t.Fatalf("at %d, reverse=%t: %v", j, reverse, facts)
+			}
+		}
+	}
 }

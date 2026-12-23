@@ -429,7 +429,7 @@ type indexFact struct{ index, header *ir.Name }
 
 func (c *checker) stableIndex(v ir.Node) *ir.Name {
 	x, ok := v.(*ir.Name)
-	if !ok || x.Curfn != c.fn || x.IsClosureVar() || !x.Type().IsKind(types.TINT) || c.rangeBounds[x] == nil && !slices.Contains(c.indices, indexFact{x, nil}) && ir.Reassigned(x) {
+	if !ok || x.Curfn != c.fn || x.IsClosureVar() || !x.Type().IsKind(types.TINT) || c.rangeBounds[x] == nil && !slices.Contains(c.indices, indexFact{x, nil}) && !c.boundInputs.unchanged(x) {
 		return nil
 	}
 	return x
@@ -440,7 +440,7 @@ func (c *checker) stableIndex(v ir.Node) *ir.Name {
 // operand contributing to the bound is unchanged at this use.
 func (c *checker) boundExpr(v ir.Node, op ir.Op) ir.Node {
 	if n, ok := v.(*ir.Name); ok && n.Curfn == c.fn && n.Class == ir.PAUTO && !n.IsClosureVar() && n.Type().IsKind(types.TINT) {
-		if def, ok := n.Defn.(*ir.AssignStmt); ok && def.X == n && def.Def && def.Y != nil && def.Y.Op() == op && !ir.Reassigned(n) {
+		if def, ok := n.Defn.(*ir.AssignStmt); ok && def.X == n && def.Def && def.Y != nil && def.Y.Op() == op && c.boundInputs.unchanged(n) {
 			return def.Y
 		}
 	}
