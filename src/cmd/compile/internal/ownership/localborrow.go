@@ -237,6 +237,14 @@ func localBorrows(fn *ir.Func, joined map[*ir.Name]*joinedLoan) map[*ir.Name]ir.
 	captured := make(map[*ir.Name]*ir.ClosureExpr)
 	var visit func(n, parent, grand ir.Node)
 	visit = func(n, parent, grand ir.Node) {
+		// The complete path to a scalar cannot expose an intermediate
+		// aggregate. Use the same proof as closure captures, keeping
+		// address-taking under the separate derivation rules.
+		if parent == nil || parent.Op() != ir.OADDR {
+			if b, ok := borrows[scalarBorrowRoot(n)]; ok && b.Slots == nil {
+				return
+			}
+		}
 		switch n := n.(type) {
 		case *ir.AddrExpr, *ir.ConvExpr:
 			// A direct argument can select the same stack location as

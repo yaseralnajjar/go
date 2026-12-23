@@ -168,7 +168,7 @@ func staticErrorSignal(fn *ir.Func, fact ir.OwnershipSummary) bool {
 		sig.Recv() != nil || sig.IsVariadic() || fn.Wrapper() || fn.OClosure != nil {
 		return false
 	}
-	if errorSignature(sig) {
+	if errorSignature(sig) || socketResult(sig) {
 		return true
 	}
 	fields := sig.Results()

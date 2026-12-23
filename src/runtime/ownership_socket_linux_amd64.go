@@ -207,3 +207,69 @@ func ownershipConnectInet6FD(fd int, addr unsafe.Pointer, table string) (string,
 	_, text, tag := ownershipFileResult(n, 0, table)
 	return text, tag
 }
+
+// The kernel borrows a private RawSockaddrAny and a socklen_t until
+// the synchronous call finishes. Each assembly leaf initializes the
+// length immediately before entering the kernel. The linker verifies
+// that bound. Neither address escapes to the calling package.
+//
+//go:noescape
+func ownershipSysAccept4(fd int, addr *[112]byte, size *uint32, flags int) int
+
+//go:noescape
+func ownershipSysGetsockname(fd int, addr *[112]byte, size *uint32) int
+
+//go:noescape
+func ownershipSysGetpeername(fd int, addr *[112]byte, size *uint32) int
+
+// Mirror syscall.anyToSockaddr on Linux. Only these families yield
+// non-nil interfaces. Keep the full payload for checked projections,
+// even when the caller only tests for nil.
+//
+//go:nosplit
+//go:noinline
+func ownershipSocketAddress(n int, addr *[112]byte) {
+	if n >= 0 && addr[1] == 0 {
+		switch addr[0] {
+		case 1, 2, 10, 16, 17: // UNIX, INET, INET6, NETLINK, PACKET
+			return
+		}
+	}
+	*addr = [112]byte{}
+}
+
+//go:nosplit
+func ownershipAccept4FD(fd, flags int, table string) (int, uint32, [112]byte, string, string) {
+	var addr [112]byte
+	var size uint32
+	ownershipWaitFile()
+	n := ownershipSysAccept4(fd, &addr, &size, flags)
+	ownershipEndFile()
+	fd, text, tag := ownershipFileResult(n, ownershipMaxFD, table)
+	ownershipSocketAddress(n, &addr)
+	return fd, size, addr, text, tag
+}
+
+//go:nosplit
+func ownershipGetsocknameFD(fd int, table string) ([112]byte, string, string) {
+	var addr [112]byte
+	var size uint32
+	ownershipWaitFile()
+	n := ownershipSysGetsockname(fd, &addr, &size)
+	ownershipEndFile()
+	_, text, tag := ownershipFileResult(n, 0, table)
+	ownershipSocketAddress(n, &addr)
+	return addr, text, tag
+}
+
+//go:nosplit
+func ownershipGetpeernameFD(fd int, table string) ([112]byte, string, string) {
+	var addr [112]byte
+	var size uint32
+	ownershipWaitFile()
+	n := ownershipSysGetpeername(fd, &addr, &size)
+	ownershipEndFile()
+	_, text, tag := ownershipFileResult(n, 0, table)
+	ownershipSocketAddress(n, &addr)
+	return addr, text, tag
+}

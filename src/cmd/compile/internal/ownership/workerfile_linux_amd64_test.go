@@ -810,3 +810,148 @@ func main(){
 		}
 	}
 }
+
+// The checked process owns both endpoints. Main must let the dialing
+// worker run while accept is blocked. Compare ephemeral ports across
+// packages and check that successive type assertions alias one object.
+func TestWorkerTCPListener(t *testing.T) {
+	for _, network := range []string{"tcp4", "tcp6"} {
+		t.Run(network, func(t *testing.T) {
+			dir := setup(t)
+			endpoint := `package endpoint
+import "syscall"
+func Accept(fd int)(int,syscall.Sockaddr,error){return syscall.Accept4(fd,syscall.SOCK_CLOEXEC)}
+func Port(fd int)int{
+ a,e:=syscall.Getsockname(fd)
+ if e!=nil{return -1}
+ if ip,ok:=a.(*syscall.SockaddrInet4);ok{
+  if ip.Addr[0]==127 && ip.Addr[3]==1{return ip.Port}
+ }
+ return -2
+}
+`
+			program := `package main
+import ("syscall";"example.org/check/endpoint";"time")
+func client(port int,done chan int){
+ fd,e:=syscall.Socket(syscall.AF_INET,syscall.SOCK_STREAM,0)
+ if e!=nil{done<- -1;return}
+ var dst syscall.SockaddrInet4
+ dst.Port=port
+ dst.Addr=[4]byte{127,0,0,1}
+ time.Sleep(time.Millisecond)
+ if e:=syscall.Connect(fd,&dst);e!=nil{done<- -2;return}
+ port=endpoint.Port(fd)
+ p:=make([]byte,17)
+ p[0]=42
+ n,err:=syscall.Write(fd,p)
+ if err!=nil || n!=17{done<- -3;return}
+ syscall.Close(fd)
+ done<-port
+}
+func accept(listener int)int{
+ defer func(){if recover()!=nil{println("panic")}}()
+ fd,peer,err:=endpoint.Accept(listener)
+ if err!=nil || peer==nil{return -1}
+ p:=make([]byte,17)
+ n,e:=syscall.Read(fd,p)
+ if e!=nil||n<1||p[0]!=42{return -2}
+ other,f:=syscall.Getpeername(fd)
+ syscall.Close(fd)
+ if f!=nil{return -3}
+ port:=0
+ if x,ok:=peer.(*syscall.SockaddrInet4);ok{
+  port=x.Port
+  x.Port=123
+ }
+ if x,ok:=peer.(*syscall.SockaddrInet4);ok{
+  if x.Port!=123{return -4}
+ }
+ if a,ok:=other.(*syscall.SockaddrInet4);ok{
+  if a.Port==port && a.Addr[0]==127{return port}
+ }
+ return -5
+}
+func main(){
+ fd,e:=syscall.Socket(syscall.AF_INET,syscall.SOCK_STREAM,0)
+ if e!=nil{return}
+ var addr syscall.SockaddrInet4
+ addr.Addr=[4]byte{127,0,0,1}
+ if e:=syscall.Bind(fd,&addr);e!=nil{return}
+ var timeout syscall.Timeval
+ timeout.Sec=10
+ if e:=syscall.SetsockoptTimeval(fd,syscall.SOL_SOCKET,syscall.SO_RCVTIMEO,&timeout);e!=nil{return}
+ if e:=syscall.Listen(fd,8);e!=nil{return}
+ port:=endpoint.Port(fd)
+ if port<1{return}
+ done:=make(chan int)
+ go client(port,done)
+ remote:=accept(fd)
+ local:= <-done
+ syscall.Close(fd)
+ println(local>0,local==remote)
+}
+`
+			if network == "tcp6" {
+				probe, err := net.ListenTCP("tcp6", &net.TCPAddr{IP: net.IPv6loopback})
+				if err != nil {
+					if errors.Is(err, syscall.EAFNOSUPPORT) || errors.Is(err, syscall.EADDRNOTAVAIL) || errors.Is(err, syscall.EPROTONOSUPPORT) {
+						t.Skipf("no loopback IPv6: %v", err)
+					}
+					t.Fatal(err)
+				}
+				probe.Close()
+				v6 := strings.NewReplacer("AF_INET", "AF_INET6", "SockaddrInet4", "SockaddrInet6", "[4]byte{127,0,0,1}", "[16]byte{15:1}", "ip.Addr[0]==127 && ip.Addr[3]==1", "ip.Addr[15]==1 && ip.ZoneId==0", "a.Addr[0]==127", "a.Addr[15]==1")
+				endpoint, program = v6.Replace(endpoint), v6.Replace(program)
+			}
+			write(t, dir, "endpoint/endpoint.go", endpoint)
+			write(t, dir, "main.go", program)
+			checkProfiles(t, dir, "true true\n")
+		})
+	}
+}
+
+// Supply a real accepted descriptor but model a family unknown to Go.
+// The low byte is still AF_INET, so checking only it would leak the
+// descriptor and publish the wrong concrete type. The lowest available
+// descriptor must be available again after conversion fails.
+func TestWorkerTCPUnknownFamily(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "syscall"
+func main(){
+ defer func(){if recover()!=nil{println("panic")}}()
+ next,e:=syscall.Dup(3)
+ if e!=nil{return}
+ syscall.Close(next)
+ fd,a,err:=syscall.Accept(3)
+ check,f:=syscall.Dup(3)
+ println(fd,a==nil,err==syscall.EAFNOSUPPORT,check==next,f==nil)
+ syscall.Close(check)
+ syscall.Close(3)
+}`)
+	const call = "n := ownershipSysAccept4(fd, &addr, &size, flags)"
+	overlay := packageSourceOverlay(t, "runtime", "ownership_socket_linux_amd64.go", [2]string{call, call + "\n\taddr[1] = 1"})
+	if out, err := build(t, dir, "-ownership", overlay); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	listener, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	file, err := listener.File()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	peer, err := net.DialTCP("tcp4", nil, listener.Addr().(*net.TCPAddr))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peer.Close()
+	cmd := testenv.Command(t, filepath.Join(dir, "app"))
+	cmd.ExtraFiles = []*os.File{file}
+	if out, err := cmd.CombinedOutput(); err != nil || string(out) != "0 true true true true\n" {
+		t.Fatalf("%v: %q", err, out)
+	}
+}

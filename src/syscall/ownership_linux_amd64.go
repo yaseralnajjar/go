@@ -120,6 +120,57 @@ func Select(nfd int, r, w, e *FdSet, timeout *Timeval) (int, error)
 //go:noescape
 func SetsockoptTimeval(fd, level, opt int, tv *Timeval) error
 
+// Accept accepts a connection on a listening socket.
+func Accept(fd int) (int, Sockaddr, error) {
+	return Accept4(fd, 0)
+}
+
+// Accept4 accepts a connection with the specified socket flags.
+func Accept4(fd, flags int) (int, Sockaddr, error) {
+	nfd, size, sa, err := accept4(fd, flags)
+	if err != nil {
+		return nfd, sa, err
+	}
+	if size > SizeofSockaddrAny {
+		panic("RawSockaddrAny too small")
+	}
+	if sa == nil {
+		Close(nfd)
+		return 0, sa, EAFNOSUPPORT
+	}
+	return nfd, sa, nil
+}
+
+// Getsockname returns the local address of a socket.
+func Getsockname(fd int) (Sockaddr, error) {
+	sa, err := getsockname(fd)
+	if err == nil && sa == nil {
+		return sa, EAFNOSUPPORT
+	}
+	return sa, err
+}
+
+// Getpeername returns the remote address of a socket.
+func Getpeername(fd int) (Sockaddr, error) {
+	sa, err := getpeername(fd)
+	if err == nil && sa == nil {
+		return sa, EAFNOSUPPORT
+	}
+	return sa, err
+}
+
+// A nil address with a nil error denotes an unknown address family.
+// The caller must close a newly acquired descriptor in that case.
+//
+//go:noescape
+func accept4(fd, flags int) (int, uint32, Sockaddr, error)
+
+//go:noescape
+func getsockname(fd int) (Sockaddr, error)
+
+//go:noescape
+func getpeername(fd int) (Sockaddr, error)
+
 // Listen marks a socket as accepting incoming connections.
 //
 //go:noescape

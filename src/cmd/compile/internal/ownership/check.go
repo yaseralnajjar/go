@@ -67,6 +67,9 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 	droppedAliases := selectFunctions(pkg, base.Flag.Cfg.OwnershipRoots)
 	intrinsic := takeIntrinsicStub(pkg)
 	files := planFileOperations(pkg, errnoTable)
+	if base.Errors() == 0 {
+		lowerSocketResults(pkg)
+	}
 	if base.Errors() != 0 {
 		return
 	}

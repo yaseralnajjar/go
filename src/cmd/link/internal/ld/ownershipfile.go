@@ -122,6 +122,9 @@ func (ctxt *Link) ownershipFilePaths() ownershipPaths {
 			p.share(wrapper, "runtime.ownershipFree")
 		}
 		p.add(wrapper, "runtime.ownershipFileResult")
+		if fd.Result == objabi.FDAccept || fd.Result == objabi.FDAddress {
+			p.add(wrapper, "runtime.ownershipSocketAddress")
+		}
 	}
 	p.add("runtime.ownershipIgnorePipe", "runtime.rt_sigaction")
 	p.add("syscall.errnoText", "runtime.ownershipErrnoText")
@@ -174,6 +177,7 @@ func ownershipFileLeafAMD64(op string, code []byte) bool {
 		four       = "\x49\x89\xfa" + three                 // MOVQ DI, R10 before overwriting DI
 		five       = "\x49\x89\xf0" + four                  // MOVQ SI, R8
 		six        = "\x4d\x89\xc1" + five                  // MOVQ R8, R9
+		socklen    = "\xc7\x01\x70\x00\x00\x00"             // MOVL $112, (CX)
 		inet4      = two + "\xba\x10\x00\x00\x00"           // MOVL $16, DX
 		inet6      = two + "\xba\x1c\x00\x00\x00"           // MOVL $28, DX
 		buffer     = three + "\x48\x85\xd2\x48\x0f\x44\xf4" // TESTQ DX, DX; CMOVQEQ SP, SI
@@ -240,6 +244,12 @@ func ownershipFileLeafAMD64(op string, code []byte) bool {
 		args, number = inet6, 49
 	case "ConnectInet6":
 		args, number = inet6, 42
+	case "Accept4":
+		args, number = socklen+four, 288
+	case "Getsockname":
+		args, number = socklen+three, 51
+	case "Getpeername":
+		args, number = socklen+three, 52
 	case "Listen":
 		args, number = two, 50
 	case "Socketpair":

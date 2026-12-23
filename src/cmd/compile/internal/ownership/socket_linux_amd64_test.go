@@ -104,6 +104,10 @@ func TestSocketContract(t *testing.T) {
 		{"mask size", "syscall", "ztypes_linux_amd64.go", "Bits [16]int64", "Bits [15]int64", "invalid file buffer or result type for syscall.Select"},
 		{"timeout layout", "syscall", "ztypes_linux_amd64.go", "Sec  int64\n\tUsec int64", "Sec  int64\n\tUsec uint64", "invalid file buffer or result type"},
 		{"timeout address", "runtime", "ownership_socket_linux_amd64.s", "MOVQ SI, R8 // select timeout", "MOVQ DI, R8", "runtime.ownershipSysSelect"},
+		{"address size", "runtime", "ownership_socket_linux_amd64.s", "$112, (CX) // sizeof(RawSockaddrAny)\n\tMOVQ DI, R10", "$128, (CX)\n\tMOVQ DI, R10", "runtime.ownershipSysAccept4"},
+		{"accept flags", "runtime", "ownership_socket_linux_amd64.s", "$288, AX // accept4", "$43, AX // accept", "runtime.ownershipSysAccept4"},
+		{"swapped query", "runtime", "ownership_socket_linux_amd64.s", "$51, AX // getsockname", "$52, AX // getpeername", "runtime.ownershipSysGetsockname"},
+		{"unchecked family", "runtime", "ownership_socket_linux_amd64.go", "n := ownershipSysGetpeername(fd, &addr, &size)\n\townershipEndFile()\n\t_, text, tag := ownershipFileResult(n, 0, table)\n\townershipSocketAddress(n, &addr)", "n := ownershipSysGetpeername(fd, &addr, &size)\n\townershipEndFile()\n\t_, text, tag := ownershipFileResult(n, 0, table)", "runtime.ownershipSocketAddress"},
 		{"short address", "runtime", "ownership_socket_linux_amd64.s", "$16, DX // sizeof(sockaddr_in4)\n\tMOVL $49", "$8, DX\n\tMOVL $49", "runtime.ownershipSysBindInet4"},
 		{"long address", "runtime", "ownership_socket_linux_amd64.s", "$28, DX // sizeof(sockaddr_in6)\n\tMOVL $42", "$32, DX\n\tMOVL $42", "runtime.ownershipSysConnectInet6"},
 		{"address layout", "syscall", "ztypes_linux_amd64.go", "Zero   [8]uint8", "Zero   [7]uint8", "invalid file buffer or result type"},
@@ -136,6 +140,10 @@ func main(){
  syscall.Select(1,&r,nil,nil,&tv)
  syscall.SetsockoptTimeval(0,syscall.SOL_SOCKET,syscall.SO_RCVTIMEO,&tv)
  syscall.Socketpair(1,1,0)
+ defer func(){if recover()!=nil{}}()
+ _,_,_ = syscall.Accept4(0,0)
+ _,_ = syscall.Getsockname(0)
+ _,_ = syscall.Getpeername(0)
  syscall.Listen(0,1)
  syscall.Shutdown(0,1)
  syscall.GetsockoptInt(0,1,2)
@@ -407,4 +415,66 @@ func main(){
  if len(v)==1&&cap(v)==513&&v[0].Fd==-123&&v[0].Pad==314&&v[0].Events==syscall.EPOLLIN{println("ok")}
 }`)
 	checkProjection(t, dir, 513*12, 1)
+}
+
+func TestSocketResult(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "syscall"
+func main(){
+ defer func(){if recover()!=nil{println("panic")}}()
+ n,a,e:=syscall.Accept(-1)
+ println(n,a==nil,e==syscall.EBADF)
+ fd,err:=syscall.Socket(syscall.AF_INET,syscall.SOCK_STREAM|syscall.SOCK_NONBLOCK,0)
+ if err!=nil{return}
+ var local syscall.SockaddrInet4
+ local.Addr=[4]byte{127,0,0,1}
+ if err:=syscall.Bind(fd,&local);err!=nil{return}
+ if err:=syscall.Listen(fd,1);err!=nil{return}
+ x,b,f:=syscall.Accept4(fd,syscall.SOCK_CLOEXEC)
+ println(x,nil==b,f==syscall.EAGAIN)
+ p,g:=syscall.Getpeername(fd)
+ println(p==nil,g==syscall.ENOTCONN)
+ if addr,ok:=p.(*syscall.SockaddrInet4);ok{println(addr.Port)}
+ syscall.Close(fd)
+ pair,h:=syscall.Socketpair(syscall.AF_UNIX,syscall.SOCK_STREAM,0)
+ if h!=nil{return}
+ peer,pe:=syscall.Getpeername(pair[0])
+ query:=syscall.Getsockname
+ self,se:=query(pair[1])
+ println(peer!=nil,pe==nil,self!=nil,se==nil)
+ if ip,ok:=peer.(*syscall.SockaddrInet6);ok{println(ip.Port)}
+ syscall.Close(pair[0])
+ syscall.Close(pair[1])
+}`)
+	checkProfiles(t, dir, "-1 true true\n-1 true true\ntrue true\ntrue true true true\n")
+}
+
+func TestSocketResultReject(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"indirect", "query:=syscall.Getsockname;if fd<0{query=syscall.Getpeername};b,f:=query(fd);println(b==nil,f==nil)"},
+		{"compare", "b,f:=syscall.Getpeername(fd);println(a==b,f==nil)"},
+		{"rebind", "a,e=syscall.Getsockname(fd);println(a==nil)"},
+		{"capture", "show:=func(){println(a==nil)};show()"},
+		{"escape", "if p,ok:=a.(*syscall.SockaddrInet4);ok{return p,nil}"},
+		{"mutated return", "if p,ok:=a.(*syscall.SockaddrInet4);ok{p.Port++}"},
+		{"else use", "if p,ok:=a.(*syscall.SockaddrInet4);ok{}else{println(p.Port)}"},
+		{"rebox", "return &syscall.SockaddrInet4{},e"},
+		{"unchecked", "p:=a.(*syscall.SockaddrInet4);println(p.Port)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+import "syscall"
+func addr(fd int)(syscall.Sockaddr,error){
+ a,e:=syscall.Getsockname(fd)
+ `+tc.body+`
+ return a,e
+}
+func main(){a,e:=addr(-1);println(a==nil,e==nil)}`)
+			if out, err := build(t, dir, "-ownership"); err == nil || !strings.Contains(out, "ownership:") || strings.Contains(out, "internal compiler error") {
+				t.Fatalf("expected checked rejection: %v %s", err, out)
+			}
+		})
+	}
 }

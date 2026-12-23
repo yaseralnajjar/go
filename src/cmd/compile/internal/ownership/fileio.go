@@ -244,6 +244,14 @@ func validDescriptorSignature(op *objabi.OwnershipFD, sig *types.Type) bool {
 		if sig.NumResults() != 2 || sig.Result(0).Type != types.Types[types.TINT64] {
 			return false
 		}
+	case objabi.FDAddress:
+		if sig.NumResults() != 2 || !socketResult(sig) {
+			return false
+		}
+	case objabi.FDAccept:
+		if sig.NumResults() != 4 || sig.Result(0).Type != integer || sig.Result(1).Type != types.Types[types.TUINT32] || !socketResult(sig) {
+			return false
+		}
 	case objabi.FDPair:
 		if sig.NumResults() != 2 || !types.IdenticalStrict(sig.Result(0).Type, types.NewArray(integer, 2)) {
 			return false

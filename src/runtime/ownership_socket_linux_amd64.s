@@ -47,6 +47,34 @@ TEXT runtime·ownershipSysSocketpair<ABIInternal>(SB),NOSPLIT|NOFRAME,$0
 	SYSCALL
 	RET
 
+TEXT runtime·ownershipSysAccept4<ABIInternal>(SB),NOSPLIT|NOFRAME,$0
+	MOVL $112, (CX) // sizeof(RawSockaddrAny)
+	MOVQ DI, R10
+	MOVQ AX, DI
+	MOVQ BX, SI
+	MOVQ CX, DX
+	MOVL $288, AX // accept4
+	SYSCALL
+	RET
+
+TEXT runtime·ownershipSysGetsockname<ABIInternal>(SB),NOSPLIT|NOFRAME,$0
+	MOVL $112, (CX) // sizeof(RawSockaddrAny)
+	MOVQ AX, DI
+	MOVQ BX, SI
+	MOVQ CX, DX
+	MOVL $51, AX // getsockname
+	SYSCALL
+	RET
+
+TEXT runtime·ownershipSysGetpeername<ABIInternal>(SB),NOSPLIT|NOFRAME,$0
+	MOVL $112, (CX) // sizeof(RawSockaddrAny)
+	MOVQ AX, DI
+	MOVQ BX, SI
+	MOVQ CX, DX
+	MOVL $52, AX // getpeername
+	SYSCALL
+	RET
+
 TEXT runtime·ownershipSysListen<ABIInternal>(SB),NOSPLIT|NOFRAME,$0
 	MOVQ AX, DI
 	MOVQ BX, SI

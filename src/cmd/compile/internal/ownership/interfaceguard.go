@@ -51,17 +51,8 @@ func (plan *interfacePlan) guard(fn *ir.Func, stmt ir.Node) *interfaceGuard {
 	if !ok || as.Op() != ir.OAS2 || len(as.Rhs) != 2 || !guardPair(fn, as, false) || branch.Cond != as.Lhs[1] {
 		return nil
 	}
-	holder, ok := as.Rhs[0].(*ir.ConvExpr)
-	if !ok || holder.Op() != ir.OCONVNOP || holder.Type() != holder.X.Type() || len(holder.Init()) != 1 {
-		return nil
-	}
-	inner, ok := holder.Init()[0].(*ir.AssignListStmt)
-	if !ok || inner.Op() != ir.OAS2DOTTYPE || !guardPair(fn, inner, true) || len(inner.Rhs) != 1 || inner.Lhs[0] != holder.X || inner.Lhs[1] != as.Rhs[1] {
-		return nil
-	}
-	test, ok := inner.Rhs[0].(*ir.TypeAssertExpr)
-	if !ok || test.Op() != ir.ODOTTYPE2 || test.ITab != nil || test.Descriptor != nil || test.UseNilPanic || len(test.Init()) != 0 ||
-		!test.Type().IsInterface() || test.Type().HasShape() || test.Type().IsFullyInstantiated() || test.Type() != holder.Type() || !types.Identical(test.Type(), as.Lhs[0].Type()) {
+	test := guardedAssertion(fn, as)
+	if test == nil || !test.Type().IsInterface() {
 		return nil
 	}
 	source, _ := test.X.(*ir.Name)
@@ -116,6 +107,26 @@ func (plan *interfacePlan) guard(fn *ir.Func, stmt ir.Node) *interfaceGuard {
 		g.forward = x
 	}
 	return g
+}
+
+// guardedAssertion recovers the comma-ok assertion from the nested
+// assignments emitted by the unified reader. The caller checks the
+// outer declaration, condition and every use of its two bindings.
+func guardedAssertion(fn *ir.Func, as *ir.AssignListStmt) *ir.TypeAssertExpr {
+	holder, ok := as.Rhs[0].(*ir.ConvExpr)
+	if !ok || holder.Op() != ir.OCONVNOP || holder.Type() != holder.X.Type() || len(holder.Init()) != 1 {
+		return nil
+	}
+	inner, ok := holder.Init()[0].(*ir.AssignListStmt)
+	if !ok || inner.Op() != ir.OAS2DOTTYPE || !guardPair(fn, inner, true) || len(inner.Rhs) != 1 || inner.Lhs[0] != holder.X || inner.Lhs[1] != as.Rhs[1] {
+		return nil
+	}
+	test, ok := inner.Rhs[0].(*ir.TypeAssertExpr)
+	if !ok || test.Op() != ir.ODOTTYPE2 || test.ITab != nil || test.Descriptor != nil || test.UseNilPanic || len(test.Init()) != 0 ||
+		test.Type().HasShape() || test.Type().IsFullyInstantiated() || test.Type() != holder.Type() || !types.Identical(test.Type(), as.Lhs[0].Type()) {
+		return nil
+	}
+	return test
 }
 
 func guardPair(fn *ir.Func, as *ir.AssignListStmt, temp bool) bool {

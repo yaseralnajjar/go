@@ -10,6 +10,8 @@ import "testing"
 // overlap with later arguments, even when the original pointer is dead.
 func TestLocalPointerCopy(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
+		{"array field", "var x struct{a [2]pair};p:=&x;q:=p;p.a[1].b=40;q.a[1].b+=2;return x.a[1].b"},
+		{"field array", "var x struct{a [2][3]int};p:=&x;p.a[1][2]=42;return p.a[1][2]"},
 		{"address of dereference", "x:=40;p:=&x;q:=&*p;*q+=2;return x"},
 		{"named address", "type ref *int;x:=40;var p ref=&x;*p+=2;return x"},
 		{"named indexed address", "type ref *int;var x [2]pair;i:=n&1;var p ref=&x[i].a;*p=42;return x[n&1].a"},
@@ -58,6 +60,7 @@ func main(){x:=run(0);if leaf.Read(&x)==42&&run(1)==42{println("ok")}}
 
 func TestLocalPointerCopyReject(t *testing.T) {
 	for _, tc := range []struct{ name, body, want string }{
+		{"nested array escape", "var x struct{a [2]pair};p:=&x;return &p.a[1].b", "local pointer borrow"},
 		{"nested overlap", "var x struct{a,b pair};p:=&x.b;q:=&p.a;r:=q;leaf.Update(r,&x.b.a)", "overlapping exclusive borrows"},
 		{"array overlap", "var x [2][3]int;p:=&x[1];q:=&p[2];r:=q;leaf.Update(r,&x[1][2])", "overlapping exclusive borrows"},
 		{"uncertain column", "var x [2][3]int;i:=n&1;p:=&x[1];q:=&p[i];r:=q;leaf.Update(r,&x[1][1])", "overlapping exclusive borrows"},

@@ -26,22 +26,29 @@ func initializedPointer(v *ir.Name) bool {
 // Recognize the complete path to a scalar location. An aggregate encountered
 // on the way may never be taken by address, passed or copied as a value.
 func borrowProjection(n ir.Node, borrowed map[*ir.Name]bool) bool {
+	return borrowed[scalarBorrowRoot(n)]
+}
+
+func scalarBorrowRoot(n ir.Node) *ir.Name {
 	if n.Type() == nil || !scalar(n.Type()) {
-		return false
+		return nil
 	}
 	for len(n.Init()) == 0 {
 		switch x := n.(type) {
 		case *ir.StarExpr:
 			v, _ := x.X.(*ir.Name)
-			return x.Op() == ir.ODEREF && borrowed[v]
+			if x.Op() == ir.ODEREF {
+				return v
+			}
+			return nil
 		case *ir.SelectorExpr:
 			if x.Selection == nil || x.Prealloc != nil {
-				return false
+				return nil
 			}
 			switch x.Op() {
 			case ir.ODOTPTR:
 				v, _ := x.X.(*ir.Name)
-				return borrowed[v]
+				return v
 			case ir.ODOT:
 				n = x.X
 				continue
@@ -56,7 +63,7 @@ func borrowProjection(n ir.Node, borrowed map[*ir.Name]bool) bool {
 		}
 		break
 	}
-	return false
+	return nil
 }
 
 func readOnlyCaptures(fn *ir.Func, borrowed map[*ir.Name]bool) bool {

@@ -524,6 +524,9 @@ func ReadSummary(r *strings.Reader, fn *ir.Func) error {
 	validResult := fact.Result == 0 && copyResults(sig)
 	if fact.ErrorResult {
 		validResult = errorSignature(sig) && validCountParam(sig, fact.CountParam, 2)
+		if socketResult(sig) {
+			validResult = fact.Result == 0 && fact.CountParam == 0 && fact.ErrorMode == ir.ErrorFull
+		}
 		if fact.View.Dynamic {
 			validResult = !sig.HasShape() && !fn.Wrapper() && viewSignatureFor(fn, fact.View, errorViewType(sig, false)) && !readsParam(fact.ReadOnly, fact.View.Source)
 		}
