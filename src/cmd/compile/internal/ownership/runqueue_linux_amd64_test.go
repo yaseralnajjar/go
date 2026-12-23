@@ -383,10 +383,12 @@ func TestNativeHandoffQueueFailures(t *testing.T) {
 	const start = "ownershipPublish(wp)"
 	const put = "runqputbatch(&ownershipP, &q)"
 	const get = "func runqget(pp *p) (gp *g, inheritTime bool) {"
-	for _, tc := range []struct{ name, file, old, replacement, diagnostic, output string }{
+	const project = "ownershipPollProject(&q.bits, fds, used, n)"
+	const group = "ownershipPollGroup(&q.bits, ownershipPollMasks(gp), int(slot.fd-ownershipSelectBase), fds, links, used)"
+	cases := []struct{ name, file, old, replacement, diagnostic, output string }{
 		{"duplicate poll buffer", readiness, "fds, links, first := ownershipPollBuffer(count)", "fds, links, first := ownershipPollBuffer(count);ownershipPollBuffer(count)", "duplicate scheduler call", ""},
-		{"duplicate poll projection", readiness, "ownershipPollProject(&q.result, fds, used, n)", "ownershipPollProject(&q.result, fds, used, n); ownershipPollProject(&q.result, fds, used, n)", "unexpected file operation runtime.ownershipPollProject from runtime.ownershipPollFiles", ""},
-		{"duplicate poll mask", readiness, "ownershipPollGroup(ownershipPollMasks(gp), int(slot.fd-ownershipSelectBase), fds, links, used)", "ownershipPollGroup(ownershipPollMasks(gp), int(slot.fd-ownershipSelectBase), fds, links, used); ownershipPollMasks(gp)", "unexpected file operation runtime.ownershipPollMasks from runtime.ownershipPollFiles", ""},
+		{"duplicate poll projection", readiness, project, project + "; " + project, "unexpected file operation runtime.ownershipPollProject from runtime.ownershipPollFiles", ""},
+		{"duplicate poll mask", readiness, group, group + "; ownershipPollMasks(gp)", "unexpected file operation runtime.ownershipPollMasks from runtime.ownershipPollFiles", ""},
 		{"duplicate poll index", readiness, "index := ownershipPollIndex(fds, links, used, int32(slot.fd-1), 1)", "index := ownershipPollIndex(fds, links, used, int32(slot.fd-1), 1); ownershipPollIndex(fds, links, used, int32(slot.fd-1), 1)", "unexpected file operation runtime.ownershipPollIndex from runtime.ownershipPollFiles", ""},
 		{"missing poll syscall", readiness, "n := ownershipSysPpoll(fds, used, timeout)", "_ = timeout; n := 0", "unexpected file operation runtime.ownershipPollSlot from runtime.ownershipPollFiles", ""},
 		{"missing poll deadline", readiness, "deadline := ownershipWaitDeadline()", "deadline := ownershipHandoff.polls.deadline", "missing scheduler call from runtime.ownershipPollFiles to runtime.ownershipWaitDeadline", ""},
@@ -504,7 +506,28 @@ func TestNativeHandoffQueueFailures(t *testing.T) {
 		{"inlined queue read", handoff, put, "if !runqempty(&ownershipP) { ownershipFatal() }\n\t" + put, "inlines private native queue operation runtime.runqempty", ""},
 		{"changed leaf", "proc.go", get, get + "\n\tif pp == nil { return nil, false }", "unverified native run queue entry runtime.runqget", ""},
 		{"slow path", handoff, put, "runqput(&ownershipP, gp, false)\n" + put, "unsupported function runtime.runqput", ""},
-	} {
+	}
+
+	// Check all edits before rebuilding the runtime. Even a focused
+	// scheduler run should flag stale or ambiguous mutation sites.
+	runtimeDir := filepath.Join(testenv.GOROOT(t), "src", "runtime")
+	sources := make(map[string]string)
+	for _, tc := range cases {
+		if _, ok := sources[tc.file]; !ok {
+			src, err := os.ReadFile(filepath.Join(runtimeDir, tc.file))
+			if err != nil {
+				t.Fatal(err)
+			}
+			sources[tc.file] = string(src)
+		}
+		if n := strings.Count(sources[tc.file], tc.old); n != 1 {
+			t.Errorf("%s: found %d occurrences of %q in %s, want 1", tc.name, n, tc.old, tc.file)
+		}
+	}
+	if t.Failed() {
+		return
+	}
+	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := setup(t)
 			program := `package main
@@ -536,15 +559,8 @@ func main(){c:=make(chan int);go worker(c,46);v:=<-c;if v==47{println("pass")}}`
 func main(){c:=make(chan int);go worker(c);if <-c==totalWork{println("pass")}}`
 			}
 			write(t, dir, "main.go", program)
-			original := filepath.Join(testenv.GOROOT(t), "src", "runtime", tc.file)
-			source, err := os.ReadFile(original)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if strings.Count(string(source), tc.old) != 1 {
-				t.Fatalf("cannot identify %q", tc.old)
-			}
-			write(t, dir, "replacement.txt", strings.Replace(string(source), tc.old, tc.replacement, 1))
+			original := filepath.Join(runtimeDir, tc.file)
+			write(t, dir, "replacement.txt", strings.Replace(sources[tc.file], tc.old, tc.replacement, 1))
 			overlay, err := json.Marshal(map[string]map[string]string{"Replace": {original: filepath.Join(dir, "replacement.txt")}})
 			if err != nil {
 				t.Fatal(err)
