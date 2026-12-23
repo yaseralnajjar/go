@@ -232,7 +232,8 @@ type PackageInternal struct {
 	ExeName           string              // desired name for temporary executable
 	Ownership         bool                // the driver requires a checked object for this package
 	InheritFlags      bool                // use the checked tool flags inherited from the package under test
-	OwnershipRoots    string              // optional importcfg directive for a checked dependency
+	OwnershipRoots    string              // ownership importcfg directives
+	BootstrapImports  []*Package          // compile-only imports of the implicit runtime, if different from Imports
 	FuzzInstrument    bool                // package should be instrumented for fuzzing
 	Cover             CoverSetup          // coverage mode and other setup info of -cover is being applied to this package
 	OmitDebug         bool                // tell linker not to write debug information
@@ -3285,6 +3286,7 @@ func setToolFlags(ld *modload.Loader, pkgs ...*Package) {
 	normalizedRuntime := false
 	all := PackageList(pkgs)
 	for _, p := range all {
+		p.Internal.BootstrapImports = nil
 		if cfg.BuildOwnership && p.Internal.InheritFlags {
 			// Matching patterns against the generated name would
 			// discard the flags selected for the package under test.

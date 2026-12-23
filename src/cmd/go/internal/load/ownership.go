@@ -116,15 +116,15 @@ func ownershipRoots(pkgs []*Package, checked map[*Package]bool) {
 	uses := make(map[*Package]map[string]bool)
 	imports := make(map[*Package]*ownershipImports)
 	templates := make(templateGraph)
-	// A standard package can be shared by the application and the
-	// implicit runtime dependency tree. Those importers need the same
-	// archive, including escape information for every function they use.
-	// Only add roots to checked packages.
+	// Include the runtime's own imports and escape contracts. Where a
+	// bootstrap archive is possible its imports still contribute roots.
 	all := PackageList(pkgs)
 	explicit := make(map[*Package]bool)
 	for _, p := range pkgs {
 		explicit[p] = true
 	}
+	bootstrap, variants := ownershipBootstrap(all, checked, explicit)
+	all = append(all, variants...)
 	// Visit importers first, then resolve indirect method selections in
 	// dependency order. A template can select a method after its package
 	// has been scanned. Its body may in turn request more imports. Rescan
@@ -150,7 +150,7 @@ func ownershipRoots(pkgs []*Package, checked map[*Package]bool) {
 				record = templates
 			}
 			direct := make(map[*Package]map[string]bool)
-			edges := new(ownershipImports)
+			edges := &ownershipImports{bootstrap: bootstrap[p]}
 			imports[p] = edges
 			names, ok := ownershipPackageUses(p, explicit[p], checked, uses[p], direct, record, edges)
 			if !ok {
@@ -179,6 +179,7 @@ func ownershipRoots(pkgs []*Package, checked map[*Package]bool) {
 		}
 	}
 	ownershipTypeOnly(all, checked, explicit, imports)
+	bootstrap.apply(checked)
 	// A library can be both an explicit target and a dependency.
 	// Keep its full archive even when another target imports it.
 	for _, p := range pkgs {
@@ -224,7 +225,7 @@ func ownershipPackageUses(p *Package, explicit bool, checked map[*Package]bool, 
 	}
 	deps := make(map[string]*Package)
 	add := func(path string, dep *Package) {
-		if checked[dep] && dep.Name != "main" {
+		if checked[dep] && dep.Name != "main" && edges.bootstrap[dep] == nil {
 			deps[path] = dep
 			if uses[dep] == nil {
 				uses[dep] = make(map[string]bool)

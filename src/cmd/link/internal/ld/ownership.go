@@ -466,6 +466,9 @@ func (ctxt *Link) checkOwnershipText() {
 		if !ldr.AttrReachable(s) || ldr.SymType(s).IsDWARF() {
 			continue
 		}
+		if unit := ldr.SymUnit(s); unit != nil && !unit.Lib.Ownership && strings.HasPrefix(unit.Lib.Pkg, objabi.OwnershipBootstrapPrefix) {
+			Exitf("ownership: bootstrap-only symbol %s is reachable", ldr.SymName(s))
+		}
 		isText := ldr.SymType(s).IsText()
 		cancel := cancelHelper(s)
 		if cancel {

@@ -653,7 +653,11 @@ func (b *Builder) CompileAction(mode, depMode BuildMode, p *load.Package) *Actio
 		}
 
 		if p.Error == nil || !p.Error.IsImportCycle {
-			for _, p1 := range p.Internal.Imports {
+			imports := p.Internal.Imports
+			if p.Internal.BootstrapImports != nil {
+				imports = p.Internal.BootstrapImports
+			}
+			for _, p1 := range imports {
 				a.Deps = append(a.Deps, b.CompileAction(depMode, depMode, p1))
 			}
 		}

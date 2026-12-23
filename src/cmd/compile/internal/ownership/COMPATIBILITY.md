@@ -85,7 +85,7 @@ The [time subset](../../../../time/ownership_linux_amd64.go) includes Duration, 
 
 The checked [syscall package](../../../../syscall/ownership_linux_amd64.go) provides descriptor variables, file I/O, Seek, Ftruncate, Fallocate, Fsync, Fdatasync, SyncFileRange, Pipe, Pipe2, Sendfile, Splice, Tee, descriptor duplication, socket pairs, integer options, socket timeouts, readiness waits with syscall.Select, IPv4 and IPv6 Bind and Connect with concrete address pointers, Listen, [Accept, Accept4, Getsockname and Getpeername](RUNTIME.md#returning-socket-addresses), half-close and the Error, Timeout and Temporary methods on Errno. The [descriptor operations](RUNTIME.md#file-descriptor-io) work in main and workers. Processes manage the lifetime of integer descriptors explicitly. General net and net/http applications remain unsupported. The [copy example](testdata/compat/filecopy.go) converts syscall counts and EOF to io.Reader and io.Writer results. The [io/fs subset](../../../../io/fs/ownership.go) covers ValidPath, FileMode, its flags and methods, and package errors. The [file system tests](filesystem_test.go) compare paths containing invalid UTF-8, every defined flag combination and system error matching against ordinary Go.
 
-The [parser source test](errorcode_test.go) runs the upstream integer and Boolean parsers in isolation. This establishes support for their control flow and typed errors. The shared runtime archive and the public `strconv.NumError` API have separate requirements.
+The [parser integration test](errorcode_test.go) imports the complete upstream `internal/strconv` package. Checked callers can use its integer and Boolean parsers with typed scalar errors. This does not cover floating-point conversions or the public `strconv.NumError` API.
 
 The [decimal formatter](../../../../internal/strconv/decimal/decimal.go) is shared by syscall and strconv. This keeps the dependency graph acyclic and avoids importing floating-point and unsafe operations. The formatter uses unsigned arithmetic to handle the most negative signed value.
 
@@ -119,7 +119,7 @@ A [length contract](prefixcontract.go) recognizes an exported function or suppor
 
 A decoder returning a fresh pointer can inherit the input requirement of its first unconditional read or record initializer. For a read on `b[k:]`, the compiler adds the constant offset to the required width and takes the maximum across fields. The [archive](summary.go) carries both the length and the fresh result. For example, a record initialized with `binary.BigEndian.Uint32(b)` and `binary.BigEndian.Uint16(b[4:])` requires six bytes. A [guarded decoder](prefixcontract_test.go) can handle shorter inputs separately.
 
-The [driver](../../../go/internal/load/ownership.go) collects possible uses of each dependency across all importers. File-local import names, dot imports and build overlays participate. When a package is shared with the runtime, the driver includes uses from its implicit importers so they can consume the same archive. The sorted requests enter both the build cache key and the compiler import configuration. A method name may occur in a file that does not import its receiver type. The driver collects exported selectors across the calling package and records possible method names separately from package identifiers. This can conservatively select unrelated methods of the same name. Standalone libraries keep all their functions.
+The [driver](../../../go/internal/load/ownership.go) collects possible uses of each dependency across all importers. File-local import names, dot imports and build overlays participate. When an archive is shared with the runtime, its request set includes uses from implicit importers. The sorted requests enter both the build cache key and the compiler import configuration. A method name may occur in a file that does not import its receiver type. The driver collects exported selectors across the calling package and records possible method names separately from package identifiers. This can conservatively select unrelated methods of the same name. Standalone libraries keep all their functions.
 
 The driver visits importers first. In a checked dependency it [follows local references](../../../go/internal/load/ownershipbody.go) from requested functions and methods, signatures and initializers. A package function and a method with the same name have distinct roots. The [syntax index](../../../go/internal/load/ownershipbody.go) separates package selectors from potential method calls. A local binding can make a selector ambiguous inside its declaration. The driver then keeps both the package reference and every possible method with that name. A binding in another function cannot change this decision. Methods on generic receivers and possible implementations of the built-in error interface stay live. A [helper in another package](../../../go/internal/load/ownershiptemplate.go) can select a method indirectly. When a new selection reaches a previously unused body, the driver follows its imports and repeats until there are no more bodies to visit. It keeps syntax for at most one package at a time. [Driver tests](../../../go/internal/load/ownership_test.go) cover method calls that add further requests through other helpers.
 
@@ -135,7 +135,23 @@ For a dependency with an unsupported import, [declaration selection](../noder/ow
 
 ### Sharing an archive with an implicit importer
 
-When a checked package also serves the runtime, the driver must retain every declaration the runtime can use. A method can be selected in a different file from the import that supplies its receiver. The [driver](../../../go/internal/load/ownershipimplicit.go) caches these unconditional requests as sorted names in the Go build cache. The key includes the selected source bytes, file boundaries, raw imports, resolved package paths and names, and which paths refer to the same package. The scan reads through Go's overlay filesystem. A miss or undecodable entry triggers a fresh scan. Incomplete input disables pruning.
+The runtime can require code that the ownership entry point never executes.
+For example, compiling the standard runtime requires float formatting,
+even when a checked caller only parses integers. The [build plan](../../../go/internal/load/ownershipbootstrap.go)
+can give implicit runtime importers a private copy of a standard Go package
+that imports `unsafe`. The compiler keeps runtime restrictions and disables
+inline exports from that copy. The import map and archive identities participate
+in the build cache. Application imports still name the original checked package.
+Explicit library builds, selected source sets, assembly and linkname dependencies
+keep a single archive.
+
+The private archive must disappear during dead code elimination. The
+[linker](../../../link/internal/ld/ownership.go) rejects surviving code and
+data references. The [integration test](errorcode_test.go) adds a live
+runtime call and a read of mutable state in separate overlays and requires
+both links to fail. No code in a checked package may use the private copy.
+
+When a single checked archive also serves the runtime, the driver must retain every declaration the runtime can use. A method can be selected in a different file from the import that supplies its receiver. The [driver](../../../go/internal/load/ownershipimplicit.go) caches these unconditional requests as sorted names in the Go build cache. The key includes the selected source bytes, file boundaries, raw imports, resolved package paths and names, and which paths refer to the same package. The scan reads through Go's overlay filesystem. A miss or undecodable entry triggers a fresh scan. Incomplete input disables pruning.
 
 Only implicit importers have an unconditional set of requests. The driver still recomputes live bodies, method selections and initialization effects for checked packages in the current build. The compiler checks each proposed omission. The [cache tests](../../../go/internal/load/ownershipimplicit_test.go) change package identities and same-size sources between calls.
 

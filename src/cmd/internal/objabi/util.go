@@ -32,6 +32,10 @@ func HeaderString() string {
 		strings.Join(buildcfg.Experiment.Enabled(), ","))
 }
 
+// OwnershipBootstrapPrefix identifies private archives used solely to
+// compile the runtime. No code or state from them may survive deadcode.
+const OwnershipBootstrapPrefix = "runtime/ownershipbootstrap/"
+
 // CheckOwnershipTarget checks the target of the executable, which may
 // differ from the host running the tools. The driver must check before
 // selecting runtime sources. Direct tool invocations check independently.

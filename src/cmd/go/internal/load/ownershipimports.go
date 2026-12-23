@@ -13,8 +13,9 @@ import (
 
 // Recompute the edge classification whenever a new root makes a body live.
 type ownershipImports struct {
-	dead map[*Package]bool // named imports seen only in unused bodies
-	init bool              // a possible initialization effect
+	bootstrap map[*Package]*Package // imports redirected to private runtime archives
+	dead      map[*Package]bool     // named imports seen only in unused bodies
+	init      bool                  // a possible initialization effect
 }
 
 // The driver can rule out executable code for literal expressions
