@@ -94,3 +94,49 @@ func Read()int{return 42}`)
 	must(tool, "tool", "compile", "-p", "leaf", "-pack", "-importcfg", "start.cfg", "-o", "leaf.a", "leaf.go")
 	check(`import "leaf";func Unused()int{return leaf.Read()}`, "requires initialization")
 }
+
+// The checked package needs Read, but the two generic bodies leading to
+// native access are otherwise unreferenced. Keep the import whenever a
+// real instantiation, a signature request or initialization requires it.
+func TestGenericDependencyGraph(t *testing.T) {
+	dir := setup(t)
+	const leaf = `package leaf
+import "unsafe"
+type Header struct{Data unsafe.Pointer}
+func Double(n int)int{return n*2}
+`
+	const api = `package api
+import "example.org/check/leaf"
+func Read[T ~int](p *T)T{return *p}
+func Double[T ~int](p *T)T{return inner(p)}
+func inner[T ~int](p *T)T{return T(leaf.Double(int(*p)))}
+`
+	const main = `package main
+import "example.org/check/api"
+func main(){n:=42;println(api.Read(&n))}`
+	write(t, dir, "leaf/leaf.go", leaf)
+	write(t, dir, "api/api.go", api)
+	write(t, dir, "main.go", main)
+	checkProfiles(t, dir, "42\n")
+
+	write(t, dir, "main.go", strings.Replace(main, "api.Read", "api.Double", 1))
+	rejectSelectedImport(t, dir)
+	write(t, dir, "main.go", main)
+	write(t, dir, "api/api.go", api+"var fn=Double[int]")
+	rejectSelectedImport(t, dir)
+	write(t, dir, "api/api.go", api)
+	write(t, dir, "leaf/leaf.go", leaf+"func init(){println(10)}")
+	rejectSelectedImport(t, dir)
+	write(t, dir, "leaf/leaf.go", leaf)
+
+	// Even an unused importer body has to type-check its generic
+	// instance. A signature request must keep the instantiated body.
+	write(t, dir, "bridge/bridge.go", `package bridge
+import "example.org/check/api"
+func Read(p *int)int{return api.Read(p)}
+func Unused(p *int)int{return api.Double(p)}`)
+	write(t, dir, "main.go", strings.ReplaceAll(main, "api", "bridge"))
+	rejectSelectedImport(t, dir)
+	write(t, dir, "main.go", main)
+	checkProfiles(t, dir, "42\n")
+}

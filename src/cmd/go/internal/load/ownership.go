@@ -295,6 +295,9 @@ func ownershipPackageUses(p *Package, explicit bool, checked map[*Package]bool, 
 				key = "." + key
 			}
 			pending = append(pending, key)
+			if fn.Type.TypeParams != nil {
+				pending = append(pending, "@"+key)
+			}
 		}
 	}
 	for _, dep := range deps {

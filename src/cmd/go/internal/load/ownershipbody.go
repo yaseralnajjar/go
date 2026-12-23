@@ -69,7 +69,7 @@ func unusedOwnershipBodies(files []*ast.File, directives map[*ast.File]bool, roo
 		}
 		for _, decl := range file.Decls {
 			fn, ok := decl.(*ast.FuncDecl)
-			if !ok || fn.Body == nil || fn.Type.TypeParams != nil {
+			if !ok || fn.Body == nil {
 				continue
 			}
 			name := fn.Name.Name
@@ -91,7 +91,11 @@ func unusedOwnershipBodies(files []*ast.File, directives map[*ast.File]bool, roo
 				}
 				name = "." + name
 			}
-			if roots[name] {
+			// An importer can instantiate a generic function while
+			// type-checking an otherwise unused declaration. Match
+			// noder.selectOwnershipDecls: a signature request for
+			// such a function still needs its complete body.
+			if roots[name] || fn.Type.TypeParams != nil && roots["@"+name] {
 				continue
 			}
 			if prev := candidates[name]; prev != nil {

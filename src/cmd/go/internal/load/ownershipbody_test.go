@@ -38,7 +38,9 @@ func TestOwnershipBodyRoots(t *testing.T) {
 		{"unused exported method", "type S int;func(S) M()int{return hidden()}", false},
 		{"selected method", "type S int;func(S) M()int{return hidden()}", true},
 		{"error method", "type S int;func(S) Error()string{hidden();return \"error\"}", true},
-		{"generic", "func F[T any](x T)int{return hidden()}", true},
+		{"unused generic", "func F[T any](x T)int{return hidden()}", false},
+		{"generic instance", "func F[T any](x T)int{return hidden()}", true},
+		{"generic value", "func F[T any](x T)int{return hidden()};var callback=F[int]", true},
 		{"indirect", "func Indirect()func()int{return hidden}", true},
 		{"other file directive", "//go:linkname hidden other.hidden", true},
 		{"compiler directive", "//go:noinline\nfunc other()int{return hidden()}", true},
@@ -51,6 +53,9 @@ func TestOwnershipBodyRoots(t *testing.T) {
 			}
 			if tc.name == "selected method" {
 				use += ";bridge.S(0).M()"
+			}
+			if tc.name == "generic instance" {
+				use += ";bridge.F(1)"
 			}
 			if tc.name == "indirect" {
 				use += ";_=bridge.Indirect"
@@ -100,6 +105,7 @@ func helper()int{return y.Answer()}
 func FuzzOwnershipBodies(f *testing.F) {
 	f.Add([]byte{1, 2, 3, 0, 5, 4}, byte(1))
 	f.Add([]byte{2, 0, 1}, byte(0))
+	f.Add([]byte{0xc1, 0x82, 0x42, 0x84}, byte(0))
 	f.Add([]byte{0, 0, 0, 0, 0, 0, 0, 1}, byte(128))
 	f.Fuzz(func(t *testing.T, edges []byte, roots byte) {
 		const n = 8
@@ -117,7 +123,19 @@ func FuzzOwnershipBodies(f *testing.F) {
 				selected[name(i)] = true
 			}
 			bodies[i] = new(ast.BlockStmt)
-			file.Decls = append(file.Decls, &ast.FuncDecl{Name: ast.NewIdent(name(i)), Type: &ast.FuncType{Params: new(ast.FieldList)}, Body: bodies[i]})
+			typ := &ast.FuncType{Params: new(ast.FieldList)}
+			if i < len(edges) {
+				if edges[i]&0x80 != 0 {
+					typ.TypeParams = &ast.FieldList{List: []*ast.Field{{Names: []*ast.Ident{ast.NewIdent("T")}, Type: ast.NewIdent("any")}}}
+				}
+				if edges[i]&0x40 != 0 {
+					selected["@"+name(i)] = true
+					if typ.TypeParams != nil {
+						roots |= 1 << i
+					}
+				}
+			}
+			file.Decls = append(file.Decls, &ast.FuncDecl{Name: ast.NewIdent(name(i)), Type: typ, Body: bodies[i]})
 		}
 		for j, b := range edges {
 			x, y := j%n, int(b%n)
