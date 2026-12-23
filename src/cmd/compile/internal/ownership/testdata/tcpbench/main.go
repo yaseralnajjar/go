@@ -29,6 +29,8 @@ func accept(listener int) (accepted, remotePort int) {
 	return fd, port
 }
 
+const bufferSize = 4097
+
 func echo(fd, port int) int {
 	sa, err := syscall.Getpeername(fd)
 	if err != nil || port == 0 {
@@ -41,7 +43,7 @@ func echo(fd, port int) int {
 	} else {
 		return -3
 	}
-	p := make([]byte, 4097)
+	p := make([]byte, bufferSize)
 	total := 0
 	for {
 		n, e := syscall.Read(fd, p)

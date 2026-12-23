@@ -69,6 +69,26 @@ A separate run verified all 1,024 connections at each combination of GOAMD64 v1 
 
 Separate traces recorded 22,248 futex calls before recall and 20,149 after. Both runs created four threads. Tracing changes the timing of the handoff. The [continuation test](workerfile_linux_amd64_test.go) checks thread reuse directly. Each blocked worker still needs an M. The timeout bounds the wait for a result and does not cancel an individual socket operation.
 
+### Concurrent returns from blocking calls
+
+Run `python3 testdata/tcpbench/measure.py --frames --rebuild --seed 593 --rounds 21` with GOROOT and STOCK set as above. Four workers serve eight loopback clients on four processors. For every read the [frame constructor](testdata/tcpbench/frame/batch.go) takes a borrowed input and a size, then returns the input beside a fresh output buffer and counter. Two generic traversals of the output must agree on its decoded size. Each build served 1,024 connections, echoed 12,092,160 bytes and reported 30,188,160 decoded units per round. The client checked every response against its request.
+
+The following Linux/amd64 v1 measurements used the compiler and runtime at `6314bf92` and stock Go 1.27.5. The ordinary and stock executables were byte-identical. Server CPU excludes the clients. RSS is the largest of seven samples per process and can miss short peaks. Build time measures a warm build after removing the output file, with a separate cache for stock. It does not measure a clean toolchain build.
+
+| Metric | Stock | Ordinary | Ownership | Ownership -N -l | Paired change vs stock (95% interval) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Server CPU ms | 381.12 | 383.95 | 123.79 | 216.52 | −67.5% (−68.5 to −66.6) |
+| Connections/s | 3,667 | 3,670 | 3,921 | 4,229 | +6.7% (+1.2 to +13.8) |
+| p50 ms | 1.518 | 1.519 | 1.620 | 1.520 | +4.5% (+2.1 to +9.0) |
+| p95 ms | 4.621 | 4.636 | 3.533 | 3.654 | −19.4% (−27.6 to −12.1) |
+| p99 ms | 6.570 | 7.039 | 5.190 | 5.012 | −18.9% (−32.3 to −8.7) |
+| Sampled RSS KiB | 7,572 | 7,772 | 248 | 256 | −96.8% (−96.9 to −96.7) |
+| Warm build ms | 124.53 | 118.83 | 89.21 | 89.89 | −31.5% (−44.4 to −19.3) |
+
+Columns show medians. The last column uses the median of 21 within-round percentage changes for optimized ownership against stock. The measurement driver used Python seed 593, shuffled build and execution order independently and resampled the paired changes 4,000 times. The harness checks that rebuilt executables match their warmup hashes. It reuses each executable when run without `--rebuild`. In separate syscall traces of the same optimized and debug executables, each released six mappings, closed 1,025 sockets and joined four helpers. Both ownership profiles also served the same stream with 1, 8 and 24 clients at GOMAXPROCS 1, 2, 4, 8 and 10000. The server still has four workers. These observations cover one workload.
+
+To isolate the scheduler change, an earlier version of this service used a constant output size so that both compilers accepted it. Against `354ddf67`, concurrent descriptor returns reduced median paired CPU by 29.1% and p50 by 10.8% across 21 shuffled rounds. Throughput rose 12.6%. The p99 interval included zero. With no decoding, CPU fell 10.0% and the latency and throughput intervals included zero. The frame workload above still shows a p50 regression against stock. Measure time waiting for peer parks and the distribution of small requests separately before attributing the difference to the scheduler.
+
 ### Recursive TCP decoding
 
 Run `python3 testdata/tcpbench/measure.py --decode` with the same two toolchains. The [decoder](testdata/tcpbench/codec/run.go) counts one to four repetitions of each six-bit symbol according to the two low bits. It borrows the received slice from the worker, resets a counter on each shorter suffix and returns before the worker writes the echo. The clients check the echo byte for byte and compute the expanded length using a translation table. Each process handled 1,024 connections, read 12,092,160 bytes and reported 30,188,160 symbols. The ordinary and stock binaries had identical hashes.

@@ -91,7 +91,7 @@ def sample(binary, decode=False):
                 proc.kill()
 
 
-def build(directory, profile, flags, decode=False):
+def build(directory, profile, flags, decode=False, frames=False):
     target = directory / profile
     root = Path(os.environ["STOCK" if profile == "stock" else "GOROOT"]).resolve()
     go = root / "bin" / "go"
@@ -101,40 +101,58 @@ def build(directory, profile, flags, decode=False):
         env["GOCACHE"] = str(directory / "stock-cache")
     cmd = [go, "build", "-buildvcs=false", "-trimpath", "-ldflags=-buildid=",
            *flags, "-o", target, "."]
-    if decode:
+    if frames:
+        cmd.insert(-1, "-tags=tcpframes")
+    elif decode:
         cmd.insert(-1, "-tags=tcpdecode")
+    start = time.monotonic_ns()
     subprocess.run(cmd, cwd=Path(__file__).resolve().parent, env=env, check=True)
+    elapsed = (time.monotonic_ns() - start) / 1e6
     if flags:
         output = subprocess.check_output([go, "tool", "nm", target], env=env, text=True)
         names = {line.split()[-1] for line in output.splitlines() if line.split()}
         gc = ("runtime.mallocgc", "runtime.gcStart", "runtime.gcBgMarkWorker", "runtime.gcWriteBarrier")
         if any(n.startswith(gc) for n in names) or "_rt0_amd64_linux_ownership_handoff" not in names:
             raise RuntimeError(f"unexpected runtime for {target}")
-        if decode and "runtime.ownershipStackCheck" in names:
+        if (decode or frames) and "runtime.ownershipStackCheck" in names:
             raise RuntimeError(f"{target} still needs a recursive stack")
-    return dict(profile=profile, sha256=hashlib.sha256(target.read_bytes()).hexdigest(),
+    return dict(profile=profile, build_ms=elapsed, sha256=hashlib.sha256(target.read_bytes()).hexdigest(),
                 executable_bytes=target.stat().st_size)
 
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--decode", action="store_true", help="count packed runs with a recursive generic decoder")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--frames", action="store_true", help="cross-check the decoder against per-frame histograms")
+    mode.add_argument("--decode", action="store_true", help="count packed runs with a recursive generic decoder")
     parser.add_argument("--rounds", type=int, default=9, help="randomized blocks of all four profiles")
+    parser.add_argument("--rebuild", action="store_true", help="time warm builds in a separate shuffle each round")
+    parser.add_argument("--seed", type=int, default=582, help="seed for profile order")
     args = parser.parse_args()
     if args.rounds < 1:
         parser.error("--rounds must be positive")
-    decode = args.decode
     with tempfile.TemporaryDirectory() as tmp:
         directory = Path(tmp)
-        binaries = {name: build(directory, name, flags, decode) for name, flags in PROFILES.items()}
+        binaries = {name: build(directory, name, flags, args.decode, args.frames) for name, flags in PROFILES.items()}
         if binaries["stock"]["sha256"] != binaries["ordinary"]["sha256"]:
             raise RuntimeError("ordinary binary differs from stock Go")
-        rng = random.Random(582)
+        rng = random.Random(args.seed)
+        if args.rebuild:
+            for profile in binaries:
+                sample(directory / profile, args.decode or args.frames)
         order = list(binaries)
         for trial in range(args.rounds):
+            if args.rebuild:
+                rng.shuffle(order)
+                for profile in order:
+                    (directory / profile).unlink()
+                    result = build(directory, profile, PROFILES[profile], args.decode, args.frames)
+                    if result["sha256"] != binaries[profile]["sha256"]:
+                        raise RuntimeError(f"build changed during measurement: {profile}")
+                    binaries[profile] = result
             rng.shuffle(order)
             for profile in order:
-                record = dict(**binaries[profile], trial=trial, **sample(directory / profile, decode))
+                record = dict(**binaries[profile], trial=trial, **sample(directory / profile, args.decode or args.frames))
                 print(json.dumps(record), flush=True)
 
 
