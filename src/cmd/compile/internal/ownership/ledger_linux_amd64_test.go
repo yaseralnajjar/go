@@ -449,9 +449,9 @@ func testTaskOwnerLedger(t *testing.T, name string) {
 	}
 }
 
-// The parent owns each new object only after the workers have joined.
-// Continue, break and return must all retire exactly that iteration's
-// allocation. Compact indexed results do not allocate.
+// One parent allocation spans the worker phase. Each worker receives
+// only a scalar snapshot. After the join a second allocation holds the
+// result. Continue, break and return must each retire both owners.
 func TestJoinedParentDrops(t *testing.T) {
 	for _, exit := range []string{"break", "return"} {
 		t.Run(exit, func(t *testing.T) {
@@ -468,10 +468,12 @@ func main(){
 	var wg sync.WaitGroup
 	var a [4]int32
 	for r:=range 7 {
-		for i:=range a {wg.Go(func(){a[i]=int32(4*r+i)})}
+		before:=cell(4*r+1)
+		base:=before[0]-1
+		for i:=range a {wg.Go(func(){a[i]=int32(base+i)})}
 		wg.Wait()
 		p:=cell(int(a[3]))
-		if p[0]!=4*r+3{return}
+		if p[0]!=4*r+3||before[0]+2!=p[0]{return}
 		if r<4{continue}
 		println("ok")
 		`+exit+`
@@ -487,11 +489,11 @@ func main(){
 					t.Fatalf("run %v: %v", flags, err)
 				}
 				stats, err := readLedger(bytes.NewReader(out), "ok\n", func(g generation, v uint64) {
-					if g.size != 2050*8 || v != 4*g.id-1 {
+					if g.size != 2050*8 || v != 2*g.id-1 {
 						t.Fatalf("bad parent release %+v value %d", g, v)
 					}
 				})
-				if err != nil || stats.acquired != 5 || stats.released != 5 || stats.peakObjects != 1 {
+				if err != nil || stats.acquired != 10 || stats.released != 10 || stats.peakObjects != 2 {
 					t.Fatalf("parent lifetimes %v: %+v %v", flags, stats, err)
 				}
 			}

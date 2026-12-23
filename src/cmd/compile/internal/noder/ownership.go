@@ -154,19 +154,13 @@ func (pw *pkgWriter) workerLaunch(stmt syntax.Stmt, allowJoin bool) syntax.Stmt 
 			return call
 		}
 	}
-	joined := false
-	if allowJoin && len(body) > 1 {
-		prefix := body
-		if pw.groupDeclaration(prefix[0]) {
-			prefix = prefix[1:]
-		}
-		i := 1
-		if pw.groupCall(prefix[0], "Add", 1) {
-			i++
-		}
-		if i < len(prefix) && pw.groupCall(prefix[i], "Wait", 0) {
-			body = prefix[:i]
-			joined = true
+	// The typed pass identifies the matching registration, if any,
+	// and verifies all parent work outside the launch and drain.
+	if allowJoin {
+		for i := 1; i < len(body); i++ {
+			if pw.groupCall(body[i], "Wait", 0) {
+				return pw.workerLaunch(body[i-1], false)
+			}
 		}
 	}
 	if len(body) == 2 && pw.groupCall(body[0], "Add", 1) {
@@ -175,41 +169,7 @@ func (pw *pkgWriter) workerLaunch(stmt syntax.Stmt, allowJoin bool) syntax.Stmt 
 	if len(body) != 1 {
 		return nil
 	}
-	if joined {
-		return pw.workerLaunch(body[0], false)
-	}
 	return body[0]
-}
-
-// Recognize a local group by identity. The typed IR pass also checks
-// that the initializer is empty and that Wait uses this exact variable.
-func (pw *pkgWriter) groupDeclaration(stmt syntax.Stmt) bool {
-	var name *syntax.Name
-	switch d := stmt.(type) {
-	case *syntax.DeclStmt:
-		if len(d.DeclList) != 1 {
-			return false
-		}
-		v, ok := d.DeclList[0].(*syntax.VarDecl)
-		if !ok || len(v.NameList) != 1 {
-			return false
-		}
-		name = v.NameList[0]
-	case *syntax.AssignStmt:
-		if d.Op != syntax.Def {
-			return false
-		}
-		name, _ = d.Lhs.(*syntax.Name)
-	}
-	if name == nil {
-		return false
-	}
-	x, ok := pw.info.Defs[name].(*types2.Var)
-	if !ok {
-		return false
-	}
-	t, ok := types2.Unalias(x.Type()).(*types2.Named)
-	return ok && t.Obj().Pkg() != nil && t.Obj().Pkg().Path() == "sync" && t.Obj() == t.Obj().Pkg().Scope().Lookup("WaitGroup")
 }
 
 func (pw *pkgWriter) groupCall(stmt syntax.Stmt, method string, arity int) bool {

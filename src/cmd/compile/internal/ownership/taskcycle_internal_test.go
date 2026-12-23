@@ -6,6 +6,7 @@ package ownership
 
 import (
 	"internal/abi/ownershipabi"
+	"strings"
 	"testing"
 
 	"cmd/compile/internal/ir"
@@ -37,6 +38,7 @@ func TestCycleAudit(t *testing.T) {
 	pkg := types.NewPkg("task.cycle", "cycle")
 	typ := types.NewChan(types.Types[types.TINT], types.Cboth)
 	for _, which := range []string{
+		"before launch", "before channel", "before changed", "before hidden",
 		"after launch", "after channel", "after changed", "after hidden",
 		"launch count", "wait count", "buffer size", "wrong channel", "empty drain", "extra receive",
 		"missing wait", "skipped wait", "unrelated worker", "wrong launch", "wrong wait", "foreign buffer",
@@ -54,21 +56,29 @@ func TestCycleAudit(t *testing.T) {
 				t.Fatal("original cycle rejected")
 			}
 			switch which {
-			case "after launch", "after channel", "after changed", "after hidden":
+			case "before launch", "before channel", "before changed", "before hidden",
+				"after launch", "after channel", "after changed", "after hidden":
+				side, change, _ := strings.Cut(which, " ")
 				child := ir.NewBlockStmt(pos, nil)
-				c.after = ir.Nodes{child}
-				outer.Body = append(outer.Body, child)
+				index := 0
+				if side == "before" {
+					c.before = ir.Nodes{child}
+				} else {
+					c.after = ir.Nodes{child}
+					index = 2
+				}
+				outer.Body = c.body()
 				if !c.valid(outer, &checks, &checker{}) {
 					t.Fatal("valid parent work rejected")
 				}
-				switch which {
-				case "after launch":
+				switch change {
+				case "launch":
 					child.List = ir.Nodes{spawn}
-				case "after channel":
+				case "channel":
 					child.List = ir.Nodes{recv}
-				case "after changed":
-					outer.Body[2] = ir.NewBlockStmt(pos, nil)
-				case "after hidden":
+				case "changed":
+					outer.Body[index] = ir.NewBlockStmt(pos, nil)
+				case "hidden":
 					child.SetInit(ir.Nodes{recv})
 				}
 			case "launch count":

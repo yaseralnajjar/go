@@ -11,6 +11,55 @@ import (
 
 func TestWaitGroupCycle(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
+		{"skip generation", `for _,n:=range [6]int{99,2,-1,3,0,65}{
+			if n>3{continue}
+			for range n{wg.Go(add)}
+			wg.Wait()
+		};if count.Load()==5*42{println("pass")}`},
+		{"stop generation", `for _,n:=range [5]int{2,3,99,1,1}{
+			if n>3{break}
+			for range n{wg.Go(add)}
+			wg.Wait()
+		};if count.Load()==5*42{println("pass")}`},
+		{"guarded tree", `for _,n:=range [5]int{0,3,2,0,1}{
+			if n<0||n>3{return}
+			for i:=range n{wg.Go(func(){for j:=range 2{wg.Go(func(){count.Add(int64(i+j+1))})}})}
+			wg.Wait()
+		};if count.Load()==26{println("pass")}`},
+		{"parent captures", `for r:=range 8{
+			if r%2==0{continue}
+			next:=r*2
+			var jobs sync.WaitGroup
+			for range 3{jobs.Go(func(){count.Add(int64(next))})}
+			jobs.Wait()
+			if count.Load()!=int64(6*((r+1)/2)*((r+1)/2)){return}
+		};wg.Wait();println("pass")`},
+		{"registered input", `for r:=range 5{
+			n:=int(count.Load())+1
+			if n<0||n>16{return}
+			wg.Add(n)
+			for range n{go func(){defer wg.Done();count.Add(1)}()}
+			wg.Wait()
+			if count.Load()!=1<<uint(r+1)-1{return}
+		};println("pass")`},
+		{"guarded batch", `for _,n:=range [4]int{129,0,65,64}{
+			if n>129{return}
+			for range n{wg.Go(add)}
+			wg.Wait()
+		};if count.Load()==258*42{println("pass")}`},
+		{"read previous", `var a [4]int;for r:=range 6{
+			v:=a[3]+r
+			for i:=range 4{wg.Go(func(){a[i]=v+i})}
+			wg.Wait()
+			if a[0]!=v{return}
+		};if a[3]==33{println("pass")}`},
+		{"guarded publication", `var mu sync.Mutex;var a [2]int
+		for r:=range 4{
+			a[1]=a[0]+1
+			for range 3{wg.Go(func(){mu.Lock();a[0]+=a[1];mu.Unlock()})}
+			wg.Wait()
+			if a[0]!=1<<(2*uint(r+1))-1{return}
+		};println("pass")`},
 		{"narrow roots", `n:=uint8(count.Load())+65;for range 3{for range n{wg.Go(func(){for range 4{wg.Go(add)}})};wg.Wait()};if count.Load()==3*65*4*42{println("pass")}`},
 		{"named roots", `type tasks int8;n:=tasks(count.Load())+7;for r:=range 4{for i:=range n{wg.Go(func(){wg.Go(func(){count.Add(int64(i)+int64(r))})})};wg.Wait()};if count.Load()==126{println("pass")}`},
 		{"tree single", `for r:=range 7{wg.Go(func(){wg.Go(func(){count.Add(int64(r))});wg.Go(add)});wg.Wait();if count.Load()!=int64((r+1)*42+r*(r+1)/2){return}};println("pass")`},
@@ -68,6 +117,20 @@ func TestWaitGroupCycle(t *testing.T) {
 
 func TestWaitGroupCycleReject(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
+		{"mutated range length", `for _,n:=range [3]int{1,2,3}{if n>3{return};n++;for range n{wg.Go(add)};wg.Wait()}`},
+		{"captured range length", `for _,n:=range [3]int{1,2,3}{if n>3{return};for range n{wg.Go(func(){n++})};wg.Wait()}`},
+		{"aliased range length", `for _,n:=range [3]int{1,2,3}{p:=&n;if n>3{return};*p=8;for range n{wg.Go(add)};wg.Wait()}`},
+		{"narrowed range length", `for _,n:=range [3]int{1,258,3}{if uint8(n)>3{return};for range n{wg.Go(add)};wg.Wait()}`},
+		{"unmatched registration", `for _,n:=range [3]int{1,2,3}{if n<0||n>3{return};m:=n+1;wg.Add(n);for range m{go func(){defer wg.Done();add()}()};wg.Wait()}`},
+		{"before launch", `for range 4{go add();wg.Go(add);wg.Wait()}`},
+		{"before second group", `var other sync.WaitGroup;for range 4{other.Go(add);wg.Go(add);wg.Wait()};other.Wait()`},
+		{"before alias", `var a [2]int;for range 3{p:=&a[0];for i:=range 2{wg.Go(func(){a[i]=i})};wg.Wait();_=*p}`},
+		{"before reslice", `a:=make([]int,2);for range 3{a=a[:1];for i:=range 2{wg.Go(func(){a[i]=i})};wg.Wait()}`},
+		{"before split registration", `for i:=range 4{wg.Add(1);if i==0{continue};go func(){defer wg.Done();add()}();wg.Wait()}`},
+		{"before conditional bound", `for r:=range 4{n:=int(count.Load());if r==1{if n>4{return}};for range n{wg.Go(add)};wg.Wait()}`},
+		{"before changed bound", `for range 4{n:=int(count.Load());if n>4{return};n++;for range n{wg.Go(add)};wg.Wait()}`},
+		{"before stale bound", `n:=int(count.Load());for range 0{if n>4{return};for range n{wg.Go(add)};wg.Wait()};for range n{wg.Go(add)};wg.Wait()`},
+		{"before unsynchronized", `var a [2]int;for r:=range 4{a[1]=r;for range 3{wg.Go(func(){a[0]+=a[1]})};wg.Wait()}`},
 		{"tree conditional", `for r:=range 4{wg.Go(func(){if r>0{wg.Go(add)}});wg.Wait()}`},
 		{"tree overflow", `for range 4{for range 65536{wg.Go(func(){for range 65536{wg.Go(add)}})};wg.Wait()}`},
 		{"tree wrong group", `var other sync.WaitGroup;for range 4{wg.Go(func(){other.Go(add)});wg.Wait()};other.Wait()`},

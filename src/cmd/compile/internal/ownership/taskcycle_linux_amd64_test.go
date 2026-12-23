@@ -15,6 +15,7 @@ func TestJoinedStackLifetime(t *testing.T) {
 		{"one", `for range 1024{wg.Go(add);wg.Wait()};if count.Load()==42*1024{println("pass")}`, "A B -B write -A"},
 		{"wide", `for range 2048{wg.Go(add)};wg.Wait();if count.Load()==42*2048{println("pass")}`, "A B -B write -A"},
 		{"nested", `for range 32{for range 129{wg.Go(add)};wg.Wait()};if count.Load()==42*32*129{println("pass")}`, "A B -B write -A"},
+		{"parent exit before launch", `for _,n:=range [5]int{64,0,1,129,130}{if n>129{if count.Load()==194*42{println("pass")};return};for range n{wg.Go(add)};wg.Wait()}`, "A B write -B -A"},
 		{"nested return", `for i:=range 8{for range 129{wg.Go(add)};wg.Wait();if i==3&&count.Load()==42*4*129{println("pass");return}}`, "A B write -B -A"},
 		{"many", `for range 32{for range 64{wg.Go(add)};wg.Wait()};if count.Load()==42*32*64{println("pass")}`, "A B -B write -A"},
 		{"return", `for i:=range 8{wg.Go(add);wg.Wait();if i==3&&count.Load()==168{println("pass");return}}`, "A B write -B -A"},
@@ -78,6 +79,36 @@ for r:=range 256 {
  wg.Wait()
  if total.Load()!=int64((r+1)*(1600*r+1168)){return}
  if r==127{break}
+}
+println("pass")}`)
+	compareOutputs(t, dir, "pass\n")
+	for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("build %v: %v %s", flags, err, out)
+		}
+		checkWorkerPools(t, filepath.Join(dir, "app"), 0, 0)
+	}
+}
+
+// Vary the number of roots across zero, partial and full generations.
+// Count each descendant independently. A short drain can leave snapshots
+// from the previous generation live on a later backedge.
+func TestVariableTreeLifetime(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", waitGroupSource+`
+var total atomic.Int64
+var expected int64
+for r:=range 128{
+ n:=(r*7)%9
+ if n<0||n>8{return}
+ expected+=int64(n*(4*r+6)+2*n*(n-1))
+ for i:=range n{
+  wg.Go(func(){
+   for j:=range 4{wg.Go(func(){total.Add(int64(r+i+j))})}
+  })
+ }
+ wg.Wait()
+ if total.Load()!=expected{return}
 }
 println("pass")}`)
 	compareOutputs(t, dir, "pass\n")

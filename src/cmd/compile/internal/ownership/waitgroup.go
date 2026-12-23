@@ -349,22 +349,25 @@ func (c *taskChecks) lowerTasks(pkg *ir.Package, fn *ir.Func) {
 			continue
 		}
 		slot := &fn.Body[i]
-		var after ir.Nodes
-		outer, phase, join := groups.cycle(n)
+		var parent ir.Nodes
+		limits := &bounds
+		outer, phase, span := groups.cycle(n)
 		if phase != nil {
 			if phase.pending != 0 || phase.launched != 0 {
 				reject(outer, "repeated WaitGroup requires a fresh phase")
 				return
 			}
-			if join == 2 {
-				delta := outer.Body[0].(*ir.CallExpr).Args[1]
-				if !phase.add(delta, outer.Body, 0, &bounds) {
+			before := outer.Body[:span.first]
+			limits = bounds.cycleBounds(before)
+			if span.wait-span.first == 2 {
+				delta := outer.Body[span.first].(*ir.CallExpr).Args[1]
+				if !phase.add(delta, outer.Body, span.first, limits) {
 					reject(outer, "repeated WaitGroup requires a bounded registration count")
 					return
 				}
 			}
-			after = outer.Body[join+1:]
-			slot = &outer.Body[join-1]
+			parent = slices.Concat(before, outer.Body[span.wait+1:])
+			slot = &outer.Body[span.wait-1]
 			n = *slot
 		}
 		count := int64(1)
@@ -374,7 +377,7 @@ func (c *taskChecks) lowerTasks(pkg *ir.Package, fn *ir.Func) {
 		if repeated {
 			count = workerIterations(loop)
 			if count < 0 {
-				repeat, count = bounds.taskLimit(workerTrips(loop))
+				repeat, count = limits.taskLimit(workerTrips(loop))
 			}
 			if count < 0 && groups.launchLoop(loop, fn) {
 				if loop.X.Type().IsSlice() {
@@ -473,7 +476,7 @@ func (c *taskChecks) lowerTasks(pkg *ir.Package, fn *ir.Func) {
 			c.capture(pkg, task)
 		}
 		ir.WithFunc(task, func() {
-			if !joined || !g.result(fn, task, i, loop, count, after) {
+			if !joined || !g.result(fn, task, i, loop, count, parent) {
 				if c.completion == nil {
 					c.completion = make(map[*ir.Func]*ir.Name)
 				}
@@ -497,7 +500,7 @@ func (c *taskChecks) lowerTasks(pkg *ir.Package, fn *ir.Func) {
 			}
 		})
 		if phase != nil {
-			c.finishCycle(outer, phase, join)
+			c.finishCycle(outer, phase, span)
 		}
 	}
 	maps.Copy(groups, delegated)

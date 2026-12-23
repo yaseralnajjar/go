@@ -612,11 +612,30 @@ for range 5 {
 }
 ```
 
-The outer range can use integers, strings or scalar arrays and slices. Each iteration must begin with one launch site, possibly in an inner range, followed immediately by an unconditional wait on the same group. An explicit registration can precede the launch. When an independent flat range exceeds 64 tasks, each full batch drains before the next launch. The final wait drains the remainder before the parent can inspect results. One stack pool serves the entire outer loop. No other launch may be outstanding. Workers can use the private completion handle. Sharing an additional channel with the next iteration requires a separate lifetime proof and is currently rejected. A runtime count of zero needs no worker stack. If the only launch disappears during constant folding, the linker can still reject the program for having no reachable worker launch.
+The outer range can use integers, strings or scalar arrays and slices. Each iteration may do parent work before and after one joined group. A parent can read a request, reject it, inspect earlier results or update guarded storage before publication. Once registration starts, the launch site (possibly an inner range) and unconditional wait on the same group must follow with no intervening statement. A branch may skip the entire group. It must never skip part of the group.
 
-A cycle can also join [worker trees](#joining-a-tree-of-workers) with a bounded number of roots and a fixed set of descendants per root. The capture array has one slot per possible root. The completion buffer and wait count cover the roots and all descendants, even when more than 64 workers can run in one generation. No batch boundary splits the tree. The compiler checks the source counts, the lifted child calls and the actual receive loop before allowing reuse. The private signal proves completion at the loop backedge. It grants no right to close a channel inside that iteration. The root count must remain stable across iterations. Per-root changes to the descendant count remain unsupported.
+The [planner](taskcycle.go) scopes integer guards to the launch they dominate. A fresh range binding can supply the count if the reassignment oracle confirms that only the range writes it. The compiler checks the same bound during channel accounting, capture layout and lowering. For example, this loop takes a different number of snapshots on each iteration.
 
-After the wait, the [parent](taskcycle_test.go) can check results, change individual elements, continue, break or return. It may not start another worker in that iteration, retain an alias of the output or change its slice header. A [release test](ledger_linux_amd64_test.go) follows parent owners across these exits. [Stack traces](taskcycle_linux_amd64_test.go) check that a return still releases the cached worker stacks.
+```go
+var wg sync.WaitGroup
+for _, n := range []int{3, 0, 5, 2} {
+    if n > 4 {
+        continue
+    }
+    for i := range n {
+        wg.Go(func() { println(i) })
+    }
+    wg.Wait()
+}
+```
+
+[Shared captures](sharedcapture.go) publish after the parent finishes its preparation and return to the parent after the drain. The [output check](taskresult.go) allows direct reads and scalar updates on either side of the group. It rejects retained aliases and changes to the slice header even before launch.
+
+When an independent flat range exceeds 64 tasks, each full batch drains before the next launch. The final wait drains the remainder before the parent can inspect results. One stack pool serves the entire outer loop. No other launch may be outstanding. Workers can use the private completion handle. Sharing an additional channel with the next iteration requires a separate lifetime proof and is currently rejected. A runtime count of zero needs no worker stack. If the only launch disappears during constant folding, the linker can still reject the program for having no reachable worker launch.
+
+A cycle can also join [worker trees](#joining-a-tree-of-workers) with a bounded number of roots and a fixed set of descendants per root. The capture array has one slot per possible root. The completion buffer and wait count cover the roots and all descendants, even when more than 64 workers can run in one generation. No batch boundary splits the tree. The compiler checks the source counts, the lifted child calls and the actual receive loop before allowing reuse. The private signal proves completion at the loop backedge. It grants no right to close a channel inside that iteration. The root count can change between iterations, including from or to zero. Each iteration must use the same immutable count for registration, launch and drain. Per-root changes to the descendant count remain unsupported.
+
+After the wait, the [parent](taskcycle_test.go) can check results, change individual elements, continue, break or return. It may not start another worker in that iteration, retain an alias of the output or change its slice header. A [release test](ledger_linux_amd64_test.go) checks a parent allocation spanning the launch together with a second allocation acquired after the drain, including on early exits. [Stack traces](taskcycle_linux_amd64_test.go) check that a return still releases the cached worker stacks.
 
 The [compiler check](taskcycle.go) matches the launch, drain, registration and channel capacity before it lets a backedge reuse any storage. A dynamic launch bound has to be the same immutable name at the wait. The [range proof](extent.go) also carries incoming integer limits into reads through a fresh, unmodified range key. [Tests](rangecontract_test.go) cover nested induction variables, oversized counts and assignments that invalidate a bound.
 

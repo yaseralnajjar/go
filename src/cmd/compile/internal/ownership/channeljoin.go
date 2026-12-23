@@ -113,7 +113,8 @@ func (tasks *taskChecks) channelJoins(main *ir.Func) channelJoins {
 			if p == nil {
 				continue
 			}
-			if !cycle.valid(loop, tasks, &bounds) || !p.add(tasks, cycle.done, site, roots, &bounds) {
+			limits := bounds.cycleBounds(cycle.before)
+			if !cycle.valid(loop, tasks, limits) || !p.add(tasks, cycle.done, site, roots, limits) {
 				p.invalid = true
 				continue
 			}

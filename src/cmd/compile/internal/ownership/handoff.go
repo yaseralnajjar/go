@@ -145,9 +145,11 @@ func (c *checker) initHandoff(tasks *taskChecks) {
 			continue
 		}
 		outer, _ := n.(*ir.RangeStmt)
+		limits := &bounds
 		cycle, cyclic := tasks.cycles[outer]
 		if cyclic {
-			if len(unjoined) != 0 || !cycle.valid(outer, tasks, &bounds) {
+			limits = bounds.cycleBounds(cycle.before)
+			if len(unjoined) != 0 || !cycle.valid(outer, tasks, limits) {
 				reject(outer, "repeated WaitGroup requires an isolated launch and complete join")
 				return
 			}
@@ -161,7 +163,7 @@ func (c *checker) initHandoff(tasks *taskChecks) {
 		if loop != nil {
 			site.count = workerIterations(loop)
 			if site.count < 0 {
-				site.count = bounds.workerLimit(workerTrips(loop))
+				site.count = limits.workerLimit(workerTrips(loop))
 				site.dynamic = loop
 			}
 			if site.count < 1 {

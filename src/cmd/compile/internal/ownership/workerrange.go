@@ -99,7 +99,7 @@ func workerValue(r *ir.RangeStmt) bool {
 }
 
 func stableWorkerLocal(x *ir.Name) bool {
-	return x.Class == ir.PAUTO && x.Curfn != nil && !x.Addrtaken() && !x.IsClosureVar() && !x.AutoTemp() && !ir.Reassigned(x)
+	return x.Class == ir.PAUTO && x.Curfn != nil && !x.Addrtaken() && !x.IsClosureVar() && !x.AutoTemp() && stableIntegerBinding(x)
 }
 
 // workerTrips identifies the integer that determines the number of
@@ -153,14 +153,18 @@ func taskSliceLength(n ir.Node) int64 {
 	return -1
 }
 
-// Only a fallthrough past an unconditional return dominates later
-// launches. Record the same integer comparisons used in ordinary bodies.
+// The sole continuing arm dominates subsequent launches in this
+// block. Replay its comparisons during planning. The body checker
+// independently verifies them before indexing the capture array.
 func (c *checker) launchGuard(n ir.Node) {
 	guard, ok := n.(*ir.IfStmt)
-	if !ok || len(guard.Init()) != 0 || len(guard.Body) != 1 || guard.Body[0].Op() != ir.ORETURN || len(guard.Else) != 0 {
+	if !ok || len(guard.Init()) != 0 {
 		return
 	}
-	edgeComparisons(guard.Cond, false, c.compareBounds)
+	thenExits, elseExits := exitsArm(guard.Body), exitsArm(guard.Else)
+	if thenExits != elseExits {
+		edgeComparisons(guard.Cond, elseExits, c.compareBounds)
+	}
 }
 
 // A direct launch needs space for at most this many snapshots. Unlike

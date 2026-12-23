@@ -303,7 +303,8 @@ func (tasks *taskChecks) transferShares(pkg *ir.Package, shares []*sharedCapture
 						return
 					}
 					s.Loop = loop
-					body, at, end.at = loop.Body, 0, 1
+					body, at = loop.Body, len(cycle.before)
+					end.at = at + 1
 				} else if end.at <= at {
 					reject(site, "shared capture requires a join after launch")
 					return
@@ -329,7 +330,8 @@ func (tasks *taskChecks) transferShares(pkg *ir.Package, shares []*sharedCapture
 			}
 			interval := main.Body[first : last+1]
 			if repeated {
-				interval = loop.Body[:2]
+				start := len(cycle.before)
+				interval = loop.Body[start : start+2]
 			}
 			bindShare(interval, s)
 			pkg.OwnershipShares = append(pkg.OwnershipShares, s)

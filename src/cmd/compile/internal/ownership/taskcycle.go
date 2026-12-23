@@ -15,12 +15,12 @@ import (
 // A cycle reuses the same capture slots and private completion channel.
 // The launch and its complete drain must be inseparable on every backedge.
 type taskCycle struct {
-	launch ir.Node
-	wait   *ir.RangeStmt
-	done   *ir.Name
-	count  int64
-	shares []*ir.OwnershipShare
-	after  ir.Nodes // original parent statements following the join
+	launch        ir.Node
+	wait          *ir.RangeStmt
+	done          *ir.Name
+	count         int64
+	shares        []*ir.OwnershipShare
+	before, after ir.Nodes // parent work outside the publication interval
 }
 
 // workerRoot identifies the same launch and its two possible range
@@ -59,56 +59,79 @@ func liftCycleGroups(fn *ir.Func) {
 		if !ok || !cycleRange(r) || len(r.Body) < 3 {
 			continue
 		}
-		x := groupDecl(fn, r.Body[0])
+		x, span := cycleJoin(r.Body)
 		if x == nil {
 			continue
 		}
-		if y, _ := cycleJoin(r.Body[1:]); x != y {
-			continue
+		for j, stmt := range r.Body[:span.first] {
+			if groupDecl(fn, stmt) == x {
+				body = append(body, fn.Body[start:i]...)
+				body = append(body, stmt)
+				r.Body = slices.Delete(r.Body, j, j+1)
+				start = i
+				break
+			}
 		}
-		body = append(body, fn.Body[start:i]...)
-		body = append(body, r.Body[0])
-		r.Body = r.Body[1:]
-		start = i
 	}
 	if body != nil {
 		fn.Body = append(body, fn.Body[start:]...)
 	}
 }
 
-// The registration (if present), launch and join are an unconditional
-// prefix. The next iteration cannot start until the join completes.
-func cycleJoin(body ir.Nodes) (*ir.Name, int) {
-	if len(body) < 2 {
-		return nil, 0
-	}
-	i := 1
-	first, op := waitCall(body[0])
-	if op == ".Add" {
-		i++
-	}
-	if i >= len(body) {
-		return nil, 0
-	}
-	x, op := waitCall(body[i])
-	if op != ".Wait" || i == 2 && x != first {
-		return nil, 0
-	}
-	return x, i
+// A generation starts at registration (if present) or launch and ends at
+// the immediately following Wait. Parent statements on either side can
+// exit or skip an iteration without stranding a registration or a loan.
+type cycleSpan struct {
+	first, wait int
 }
 
-func (groups taskGroups) cycle(n ir.Node) (*ir.RangeStmt, *taskGroup, int) {
+func cycleJoin(body ir.Nodes) (*ir.Name, cycleSpan) {
+	for i := 1; i < len(body); i++ {
+		x, op := waitCall(body[i])
+		if op != ".Wait" {
+			continue
+		}
+		first := i - 1
+		if first > 0 {
+			if y, op := waitCall(body[first-1]); op == ".Add" && y == x {
+				first--
+			}
+		}
+		return x, cycleSpan{first, i}
+	}
+	return nil, cycleSpan{}
+}
+
+func (groups taskGroups) cycle(n ir.Node) (*ir.RangeStmt, *taskGroup, cycleSpan) {
 	r, ok := n.(*ir.RangeStmt)
 	if !ok || !cycleRange(r) {
-		return nil, nil, 0
+		return nil, nil, cycleSpan{}
 	}
-	x, i := cycleJoin(r.Body)
-	return r, groups[x], i
+	x, span := cycleJoin(r.Body)
+	return r, groups[x], span
 }
 
-func (c *taskChecks) finishCycle(r *ir.RangeStmt, g *taskGroup, i int) {
-	phase := taskCycle{launch: r.Body[i-1], done: g.done, count: g.launched, after: slices.Clone(r.Body[i+1:])}
-	wait, ok := g.wait(r.Body[i], c).(*ir.RangeStmt)
+// Only integer limits on stable names contribute to launch counts.
+// Guard facts from this iteration must not reach another loop or a
+// later statement in main, even if no iteration actually ran.
+func (c *checker) cycleBounds(before ir.Nodes) *checker {
+	if len(before) == 0 {
+		return c
+	}
+	local := &checker{fn: c.fn, intLimits: slices.Clip(c.intLimits)}
+	for _, stmt := range before {
+		local.launchGuard(stmt)
+	}
+	return local
+}
+
+func (c *taskChecks) finishCycle(r *ir.RangeStmt, g *taskGroup, span cycleSpan) {
+	phase := taskCycle{
+		launch: r.Body[span.wait-1], done: g.done, count: g.launched,
+		before: slices.Clone(r.Body[:span.first]),
+		after:  slices.Clone(r.Body[span.wait+1:]),
+	}
+	wait, ok := g.wait(r.Body[span.wait], c).(*ir.RangeStmt)
 	if !ok {
 		return
 	}
@@ -123,7 +146,8 @@ func (c *taskChecks) finishCycle(r *ir.RangeStmt, g *taskGroup, i int) {
 // Every generation publishes the current parent values. No parent
 // continuation or loop backedge can precede the matching acquisitions.
 func (p taskCycle) body() ir.Nodes {
-	body := make(ir.Nodes, 0, 2*len(p.shares)+2+len(p.after))
+	body := make(ir.Nodes, 0, len(p.before)+2*len(p.shares)+2+len(p.after))
+	body = append(body, p.before...)
 	for _, s := range p.shares {
 		body = append(body, s.Publish)
 	}
@@ -143,12 +167,14 @@ func (p taskCycle) valid(r *ir.RangeStmt, checks *taskChecks, bounds *checker) b
 		p.count < 1 || p.count > maxTasks {
 		return false
 	}
-	// Only the parent may run this continuation. It cannot introduce
-	// another launch or access the private completion channel.
-	for _, stmt := range p.after {
-		if ir.Any(stmt, func(n ir.Node) bool { return n == p.done || n.Op() == ir.OGO || n.Op() == ir.OCLOSURE }) {
-			return false
-		}
+	// Neither side of the interval can add another launch, bypass
+	// the join or access the private completion channel.
+	var invalid func(ir.Node) bool
+	invalid = func(n ir.Node) bool {
+		return n == p.done || n.Op() == ir.OGO || n.Op() == ir.OCLOSURE || n.Op() == ir.OGOTO || ir.DoChildrenWithHidden(n, invalid)
+	}
+	if slices.ContainsFunc(p.before, invalid) || slices.ContainsFunc(p.after, invalid) {
+		return false
 	}
 	stmt := p.launch
 	loop, ranged := stmt.(*ir.RangeStmt)

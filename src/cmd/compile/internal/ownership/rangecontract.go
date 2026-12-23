@@ -214,6 +214,25 @@ func (c *checker) excludeZero(v ir.Node) {
 	c.intLimits = append(c.intLimits, intLimit{x: x, low: -1, high: math.MaxInt64, nonzero: true})
 }
 
+// A fresh range binding is stable within one iteration if the range
+// itself is its only definition. The general ir.Reassigned predicate
+// counts the range assignment too. The oracle instead checks writes
+// against the defining node, including writes through closure captures.
+// The enclosing block discards these limits at the backedge.
+func stableIntegerBinding(x *ir.Name) bool {
+	r, ok := x.Defn.(*ir.RangeStmt)
+	if !ok {
+		return !ir.Reassigned(x)
+	}
+	if !r.Def || !r.DistinctVars || r.Key != x && r.Value != x ||
+		x.Class != ir.PAUTO || x.Curfn == nil || x.Addrtaken() || x.IsClosureVar() || !x.Type().IsInteger() {
+		return false
+	}
+	var writes ir.ReassignOracle
+	writes.Init(x.Curfn)
+	return !writes.Reassigned(x)
+}
+
 // ordered has already normalized the direction of the comparison.
 // Facts expire at the same branch join as the slice bounds.
 func (c *checker) intLimit(v ir.Node, k int64, lower, strict bool) {
@@ -228,7 +247,7 @@ func (c *checker) intLimit(v ir.Node, k int64, lower, strict bool) {
 	// A validated induction variable is stable in the loop body even
 	// though the post statement changes it on the next iteration.
 	x, ok := v.(*ir.Name)
-	if !ok || x.Curfn != c.fn || x.IsClosureVar() || !x.Type().IsInteger() || !slices.Contains(c.indices, indexFact{x, nil}) && ir.Reassigned(x) {
+	if !ok || x.Curfn != c.fn || x.IsClosureVar() || !x.Type().IsInteger() || !slices.Contains(c.indices, indexFact{x, nil}) && !stableIntegerBinding(x) {
 		return
 	}
 	f := intLimit{x: x, low: -1, high: math.MaxInt64}
