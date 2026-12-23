@@ -4,6 +4,29 @@
 
 Measurements refer to the revision identified by each linked result file. Older tables use different workloads and sampling methods. Compare toolchains within a run.
 
+## Packing descriptor interests
+
+The [runtime benchmark](../../../../runtime/ownership_readiness_linux_amd64_test.go) measures construction of a poll vector from private select masks. It excludes kernel time and dispatch. Run from the source tree with the matching toolchain.
+
+```sh
+GOMAXPROCS=1 go test -tags=goownership -run '^$' -bench '^BenchmarkOwnershipPollPack$' -benchmem -benchtime=130ms -count=5 runtime
+```
+
+The table compares the scheduler at `a438644c` with the packed prefix union, on Linux AMD64 (AMD EPYC 9V74). Both builds used the same benchmark. Five alternating runs gave the following medians in nanoseconds per vector. Neither build allocated on the heap in the benchmark.
+
+| Input | Before | With union | Change |
+| --- | ---: | ---: | ---: |
+| single | 12.07 | 15.57 | +29.0% |
+| sparse | 54.14 | 36.41 | -32.7% |
+| disjoint | 8,835.00 | 5,792.00 | -34.4% |
+| shared | 155,143.00 | 65,715.00 | -57.6% |
+| dense | 18,837.00 | 18,274.00 | -3.0% |
+| overlap | 2,634,695.00 | 66,470.00 | -97.5% |
+
+The single case requests one descriptor with a width of one. Sparse and dense use one caller at width 1,024 with one and 1,024 bits respectively. The other cases have 128 callers rotating through three event classes. Disjoint uses one descriptor per caller, shared uses every sixteenth descriptor with shifting offsets, and overlap requests every descriptor.
+
+The extra bitmap work costs about 3.5 ns for a single descriptor. Bypassing the union for one-bit words increased that case from 15.75 to 25.97 ns in a separate comparison against the original code. Keeping a single rule also bounds repeated sparse lookups. These timings came from a shared host. Repeat on an idle release machine before drawing conclusions about small differences or end-to-end service performance.
+
 ## Concurrent TCP echo
 
 The [default server](testdata/tcpbench/workers.go) starts four accepting workers on one IPv4 loopback listener. Each accepts 256 connections, validates the peer port against a second kernel query and echoes the stream through a 4,097-byte buffer. The [driver](testdata/tcpbench/measure.py) uses eight client threads and verifies all 12,092,160 bytes per process, including empty requests and writes crossing the buffer boundary. It compares ordinary executable hashes with stock Go and checks the ownership entry point and selected GC symbols. Run it on Linux/amd64 with absolute paths to built trees in `GOROOT` and `STOCK`.

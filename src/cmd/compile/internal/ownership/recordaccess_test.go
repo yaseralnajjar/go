@@ -4,7 +4,11 @@
 
 package ownership_test
 
-import "testing"
+import (
+	"fmt"
+	"strings"
+	"testing"
+)
 
 const errorState = `
 type State struct{ Count int; err, saved error }
@@ -692,4 +696,165 @@ func TestRecordNamedResultReject(t *testing.T) {
 			rejectProfiles(t, dir)
 		})
 	}
+}
+
+// Record roots remain separate from copied arguments. When two formals
+// name the same object the second store observes the first, while a
+// parallel assignment still evaluates all its sources before either store.
+const exchangeRecords = `
+type State struct{ Count int; Err error }
+type Log struct{ Last error; Calls int }
+func Replace(dst *State, n int, src *State, e error) error {
+ old:=dst.Err
+ dst.Err=src.Err
+ src.Err=e
+ dst.Count=n
+ src.Count+=dst.Count
+ return old
+}
+func (src *State) Send(n int,dst *State,e error) error {
+ return Replace(dst,n,src,e)
+}
+func Rotate(a,b,c *State){
+ a.Count,b.Count,c.Count=b.Count,c.Count,a.Count
+ a.Err,b.Err,c.Err=b.Err,c.Err,a.Err
+}
+func Move(dst *State, log *Log, src *State, ok bool)(int,error){
+ if !ok {return dst.Count,log.Last}
+ log.Calls++
+ log.Last=dst.Err
+ dst.Count,dst.Err=src.Count,src.Err
+ src.Count,src.Err=0,nil
+ return dst.Count,log.Last
+}
+`
+
+func TestRecordRoots(t *testing.T) {
+	for _, tc := range []struct{ name, body, want string }{
+		{"distinct", `
+ var a,b State
+ a.Count=3
+ a.Err=io.EOF
+ b.Err=io.ErrClosedPipe
+ old:=a.Send(5,&b,nil)
+ println(a.Count,b.Count,a.Err==nil,b.Err==io.EOF,old==io.ErrClosedPipe)`, "8 5 true true true\n"},
+		{"same", `
+ a:=new(State)
+ a.Err=io.ErrClosedPipe
+ old:=a.Send(5,a,io.EOF)
+ println(a.Count,a.Err==io.EOF,old==io.ErrClosedPipe)`, "10 true true\n"},
+		{"parallel", `
+ var a,b State
+ a.Count=1
+ a.Err=io.EOF
+ b.Count=2
+ b.Err=io.ErrClosedPipe
+ Rotate(&a,&b,&a)
+ println(a.Count,b.Count,a.Err==io.EOF,b.Err==io.EOF)`, "1 1 true true\n"},
+		{"different types", `
+ var a State
+ b:=new(State)
+ var log Log
+ a.Count=9
+ b.Err=io.ErrClosedPipe
+ a.Err=io.EOF
+ n,e:=Move(b,&log,&a,false)
+ println(n,e==nil,log.Calls)
+ k,err:=Move(b,&log,&a,true)
+ println(k,err==io.ErrClosedPipe,log.Calls,b.Err==io.EOF,a.Err==nil)`, "0 true 0\n9 true 1 true true\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, imported := range []bool{false, true} {
+				dir := setup(t)
+				src := "package main\nimport \"io\"\n"
+				if imported {
+					write(t, dir, "leaf/leaf.go", "package leaf\n"+exchangeRecords)
+					src += "import . \"example.org/check/leaf\"\n"
+				} else {
+					src += exchangeRecords
+				}
+				write(t, dir, "main.go", src+"func main(){"+tc.body+"}")
+				checkProfiles(t, dir, tc.want)
+			}
+		})
+	}
+}
+
+func TestRecordRootsForwarded(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", "package leaf\n"+exchangeRecords)
+	write(t, dir, "bridge/bridge.go", `package bridge
+import "example.org/check/leaf"
+func Transfer(n int,src,dst *leaf.State,e error) error {
+ return src.Send(n,dst,e)
+}
+func Repeat(x *leaf.State,e error) error {return Transfer(7,x,x,e)}
+`)
+	write(t, dir, "main.go", `package main
+import ("io";"example.org/check/leaf";"example.org/check/bridge")
+func main(){
+ var a,b leaf.State
+ a.Err=io.EOF
+ old:=bridge.Transfer(3,&a,&b,nil)
+ if old!=nil||b.Err!=io.EOF||a.Err!=nil{return}
+ if bridge.Repeat(&b,io.ErrClosedPipe)!=io.EOF{return}
+ println(a.Count,b.Count,b.Err==io.ErrClosedPipe)
+}`)
+	checkProfiles(t, dir, "3 14 true\n")
+}
+
+func TestRecordRootsReject(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"retained", "p:=&b;Replace(&a,1,&b,nil);p.Err=io.EOF"},
+		{"stale", "a.Err=io.EOF;if a.Err!=nil{Replace(&b,1,&a,nil);println(a.Err.Error())}"},
+		{"same guard", "a.Err=io.EOF;if a.Err!=nil{Replace(&a,1,&a,nil);println(a.Err.Error())}"},
+		{"reassigned", "p:=new(State);if a.Count!=0{p=&b};Replace(&a,1,p,nil)"},
+		{"deferred", "defer Replace(&a,1,&b,nil)"},
+		{"escaping", "go Replace(&a,1,&b,nil)"},
+		{"nil", "Replace(&a,1,nil,nil)"},
+		{"method value", "transfer:=a.Send;transfer(1,&b,nil)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", "package main\nimport \"io\"\n"+exchangeRecords+"func main(){var a,b State;b.Err=io.EOF;"+tc.body+";println(b.Err==nil)}")
+			rejectProfiles(t, dir)
+		})
+	}
+}
+
+// Compare every placement of three arguments over three distinct storage
+// locations with a simultaneous assignment in the host Go compiler. Reset
+// the fields for each placement so no permutation starts with equal data.
+func TestRecordRootsAliases(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", "package leaf\n"+exchangeRecords)
+	var src, want strings.Builder
+	src.WriteString(`package main
+import("io"; "example.org/check/leaf")
+func main(){
+ var a, c leaf.State
+ b:=new(leaf.State)
+`)
+	roots := [...]string{"&a", "b", "&c"}
+	for i, x := range roots {
+		for j, y := range roots {
+			for k, z := range roots {
+				src.WriteString(`
+ a.Count,b.Count,c.Count=1,2,3
+ a.Err,b.Err,c.Err=io.EOF,io.ErrClosedPipe,nil
+`)
+				fmt.Fprintf(&src, "leaf.Rotate(%s,%s,%s)\n", x, y, z)
+				state := [...]int{1, 2, 3}
+				state[i], state[j], state[k] = state[j], state[k], state[i]
+				for l, v := range state {
+					name := strings.TrimPrefix(roots[l], "&")
+					fmt.Fprintf(&src, "println(%s.Count,%s.Err==io.EOF,%s.Err==io.ErrClosedPipe,%s.Err==nil)\n", name, name, name, name)
+					fmt.Fprintln(&want, v, v == 1, v == 2, v == 3)
+				}
+			}
+		}
+	}
+	src.WriteString("}")
+	write(t, dir, "main.go", src.String())
+	checkProfiles(t, dir, want.String())
 }

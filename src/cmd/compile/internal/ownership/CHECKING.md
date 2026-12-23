@@ -2960,16 +2960,30 @@ func (p *Progress) Take() (int, error) {
 }
 ```
 
-A function can take the record pointer in any argument position.
-For instance, a package can define `func Record(n int, p *Progress, err error)`
-with the same body as the method above. The compiler identifies the
-single record parameter from the signature. It checks the body before
-expansion and again at an import boundary. A signature alone gives
-no permission to change a field.
+A function or method can work on several private records. For example,
+a reader and a writer can have separate counters and share a pending
+error when they refer to the same stream.
 
-The record must be a local value or a fresh local pointer. During
-expansion the record binding stays fixed and the remaining arguments
-keep their original order. The caller evaluates a tuple producer once. All inputs are saved before the first
+```go
+func Transfer(dst, src *Progress) {
+	dst.Last, src.Last = src.Last, 0
+	dst.Err, src.Err = src.Err, nil
+}
+```
+
+The signature identifies the record pointers. Each must refer to a
+local value or a fresh local allocation. A forwarding helper can repeat
+or reorder its record arguments. The compiler checks the body before
+expansion and checks imported bodies again. Each field access must
+start at one of the original parameters. The verifier permits scalar
+and error fields here. At least one operation must access an error
+field. A signature alone gives no permission to change a field.
+
+Two parameters can refer to the same storage. In `Transfer(&s, &s)`
+the second write of each pair wins, leaving both fields clear. Each
+record binding stays fixed throughout expansion and the remaining
+arguments keep their original order. The caller evaluates a tuple
+producer once. All inputs are saved before the first
 field change. If an earlier read could observe a later argument's side
 effects, evaluate the arguments into locals first. The method may use
 field assignments, snapshots, integer updates that cannot trap and an

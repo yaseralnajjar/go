@@ -229,3 +229,76 @@ func BenchmarkOwnershipPollMasks(b *testing.B) {
 		})
 	}
 }
+
+// Measure building the interest vector, independent of kernel wait time.
+// Reuse dirty storage as the scheduler does after every wakeup.
+func BenchmarkOwnershipPollPack(b *testing.B) {
+	for _, tc := range []struct {
+		name                   string
+		width, stride, waiters int
+	}{
+		{"single", 1, 1, 1},
+		{"sparse", 1024, 1024, 1},
+		{"disjoint", 1024, 1024, 128},
+		{"shared", 1024, 16, 128},
+		{"dense", 1024, 1, 1},
+		{"overlap", 1024, 1, 128},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			var p runtime.OwnershipTestPoll
+			masks := make([][48]uint64, tc.waiters)
+			for i := range masks {
+				for fd := i % tc.stride; fd < tc.width; fd += tc.stride {
+					masks[i][16*(i%3)+fd/64] |= 1 << uint(fd%64)
+				}
+			}
+			for b.Loop() {
+				p.Reset()
+				for i := range masks {
+					p.Pack(&masks[i], tc.width)
+				}
+			}
+		})
+	}
+}
+
+// Pack successive waiters into the same prefix. A narrower caller must
+// neither publish out-of-range bits nor hide later interest in a new class.
+func TestOwnershipPollInterests(t *testing.T) {
+	var p runtime.OwnershipTestPoll
+	var m [48]uint64
+	m[1] = 3
+	for round := range 3 {
+		p.Reset()
+		if round != 0 && p.Add(64) != 0 {
+			t.Fatal("epoll index")
+		}
+		if n := p.Pack(&m, 65); n != 1 {
+			t.Fatalf("narrow prefix has %d entries", n)
+		}
+		if n := p.Pack(&m, 66); n != 2 {
+			t.Fatalf("wide prefix has %d entries", n)
+		}
+		var w [48]uint64
+		w[17], w[33] = 1, 2
+		for range 3 {
+			if n := p.Pack(&w, 66); n != 2 {
+				t.Fatalf("duplicate prefix has %d entries", n)
+			}
+		}
+		for i, want := range [...]int16{0xc1 | 0x304, 0xc1 | 2} {
+			if fd, events := p.Entry(i); int(fd) != 64+i || events != want {
+				t.Fatalf("entry %d: fd %d events %#x, want %#x", i, fd, events, want)
+			}
+		}
+		p.Notify(0, 4)
+		p.Notify(1, 2)
+		p.Dispatch(2)
+		if ready, _ := p.Wake(&m, 66); ready {
+			t.Fatal("read waiter woke on write or priority")
+		}
+		if ready, direct := p.Wake(&w, 66); !ready || direct {
+			t.Fatal("missing write or priority")
+		}
+	}
+}

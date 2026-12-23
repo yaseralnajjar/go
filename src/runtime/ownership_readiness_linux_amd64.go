@@ -43,7 +43,7 @@ type ownershipPollSet struct {
 	used   int // distinct descriptors among the packed waiters
 	last   guintptr
 	retry  ownershipPollRetry
-	result ownershipPollResult
+	bits   ownershipPollBits
 	inline [ownershipInlinePoll]ownershipPollFD
 	links  [ownershipInlinePoll]ownershipPollLinks
 }
@@ -192,19 +192,46 @@ const (
 	ownershipPollErrors   = 0x008 | 0x010 | 0x020
 )
 
+// While packing, bits records the union of the select masks already
+// in the vector. Once the prefix is discarded the same storage can
+// describe readiness for this dispatch. In either phase only active
+// words belong to the current set. No suspended frame is referenced.
+type ownershipPollBits struct {
+	active uint64
+	words  [ownershipSetWords]struct{ read, write, except, terminal uint64 }
+}
+
 // Pack only requested bits. Each descriptor occurs once in the
 // kernel vector, even if many callers wait for different events.
 //
 //go:nosplit
 //go:noinline
-func ownershipPollGroup(m *ownershipMasks, nfd int, fds *ownershipPollFD, links *ownershipPollLinks, used int) int {
+func ownershipPollGroup(seen *ownershipPollBits, m *ownershipMasks, nfd int, fds *ownershipPollFD, links *ownershipPollLinks, used int) int {
 	for i := 0; i < (nfd+63)/64; i++ {
 		j := i & (ownershipSetWords - 1)
 		r, w, e := m[j], m[j+ownershipSetWords], m[j+2*ownershipSetWords]
-		bits := r | w | e
-		if left := nfd - i*64; left < 64 {
-			bits &= (uint64(1) << uint(left)) - 1
+		if r|w|e == 0 {
+			continue
 		}
+		// Clip before recording the union. A later waiter may have
+		// the same last word but a larger descriptor limit.
+		if left := nfd - i*64; left < 64 {
+			mask := (uint64(1) << uint(left)) - 1
+			r, w, e = r&mask, w&mask, e&mask
+		}
+		word := uint64(1) << uint(j)
+		prior := &seen.words[j]
+		if seen.active&word == 0 {
+			seen.active |= word
+			prior.read, prior.write, prior.except = r, w, e
+		} else {
+			// Each descriptor can add each event class only once.
+			r, w, e = r&^prior.read, w&^prior.write, e&^prior.except
+			prior.read |= r
+			prior.write |= w
+			prior.except |= e
+		}
+		bits := r | w | e
 		for ; bits != 0; bits &= bits - 1 {
 			bit := sys.TrailingZeros64(bits)
 			mask := uint64(1) << uint(bit)
@@ -226,18 +253,12 @@ func ownershipPollGroup(m *ownershipMasks, nfd int, fds *ownershipPollFD, links 
 	return used
 }
 
-// A successful poll describes one instant for all select waiters.
-// Transpose it once into the same bit positions as the callers' masks.
-// Only words marked active belong to this dispatch. Retain no pointer
-// to a waiter, the kernel vector or a suspended frame.
-type ownershipPollResult struct {
-	active uint64
-	words  [ownershipSetWords]struct{ read, write, except, terminal uint64 }
-}
-
+// Transpose a successful poll once into the callers' bit positions.
+// The packed prefix has been invalidated before this point.
+//
 //go:nosplit
 //go:noinline
-func ownershipPollProject(r *ownershipPollResult, fds *ownershipPollFD, used, remaining int) {
+func ownershipPollProject(r *ownershipPollBits, fds *ownershipPollFD, used, remaining int) {
 	r.active = 0
 	// Linux counts pollfd entries with nonzero revents, including
 	// terminal events and epoll descriptors outside FD_SETSIZE.
@@ -284,7 +305,7 @@ func ownershipPollProject(r *ownershipPollResult, fds *ownershipPollFD, used, re
 //
 //go:nosplit
 //go:noinline
-func ownershipPollMatch(r *ownershipPollResult, m *ownershipMasks, nfd int) (bool, bool) {
+func ownershipPollMatch(r *ownershipPollBits, m *ownershipMasks, nfd int) (bool, bool) {
 	for active := r.active; active != 0; active &= active - 1 {
 		j := sys.TrailingZeros64(active) & (ownershipSetWords - 1)
 		left := nfd - j*64
@@ -356,6 +377,8 @@ func ownershipPollFiles(idle, mixed bool) {
 	if q.packed >= first {
 		start, link = q.packed, q.last.ptr().schedlink
 		used = q.used
+	} else {
+		q.bits.active = 0
 	}
 	for i := start; i < count; i++ {
 		gp := link.ptr()
@@ -364,7 +387,7 @@ func ownershipPollFiles(idle, mixed bool) {
 		}
 		slot := ownershipPollSlot(gp)
 		if slot.fd >= ownershipSelectBase {
-			used = ownershipPollGroup(ownershipPollMasks(gp), int(slot.fd-ownershipSelectBase), fds, links, used)
+			used = ownershipPollGroup(&q.bits, ownershipPollMasks(gp), int(slot.fd-ownershipSelectBase), fds, links, used)
 		} else {
 			index := ownershipPollIndex(fds, links, used, int32(slot.fd-1), 1)
 			slot.entry = int32(index)
@@ -423,10 +446,10 @@ func ownershipPollFiles(idle, mixed bool) {
 			if slot.fd >= ownershipSelectBase {
 				if n > 0 {
 					if !projected {
-						ownershipPollProject(&q.result, fds, used, n)
+						ownershipPollProject(&q.bits, fds, used, n)
 						projected = true
 					}
-					ready, handoff = ownershipPollMatch(&q.result, ownershipPollMasks(gp), int(slot.fd-ownershipSelectBase))
+					ready, handoff = ownershipPollMatch(&q.bits, ownershipPollMasks(gp), int(slot.fd-ownershipSelectBase))
 				}
 			} else {
 				if uint(slot.entry) >= uint(used) {

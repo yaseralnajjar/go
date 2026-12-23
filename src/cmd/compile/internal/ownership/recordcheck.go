@@ -12,36 +12,34 @@ import (
 	"cmd/compile/internal/types"
 )
 
-// Each path may update the receiver and return different results.
+// Each path may update several records and return different results.
 // After expansion the ordinary flow checks decide which error
 // identities and guards reach the caller.
 type recordVerifier struct {
 	fn        *ir.Func
-	recv      *ir.Name
+	roots     ir.NameSet
 	locals    ir.NameSet
 	usedError bool
 }
 
-func recordAccessBody(fn *ir.Func, param int) bool {
-	if !concreteDeclaration(fn) || uint(param) >= uint(len(fn.Type().RecvParams())) {
+func recordAccessBody(fn *ir.Func) bool {
+	if !concreteDeclaration(fn) {
 		return false
 	}
-	recv := fn.Type().RecvParams()[param]
-	x, ok := recv.Nname.(*ir.Name)
-	if !ok || x.Curfn != fn || x.Class != ir.PPARAM || !recordReceiver(recv.Type) {
-		return false
-	}
-	v := recordVerifier{fn: fn, recv: x}
-	for i, p := range fn.Type().RecvParams() {
-		if i == param {
-			continue
-		}
+	v := recordVerifier{fn: fn}
+	for _, p := range fn.Type().RecvParams() {
 		x, ok := p.Nname.(*ir.Name)
-		if !ok || x.Class != ir.PPARAM || x.Curfn != fn || x.Addrtaken() || x.IsClosureVar() ||
-			x.Type() != p.Type || !scalar(p.Type) && p.Type != types.ErrorType {
+		if !ok || x.Class != ir.PPARAM || x.Curfn != fn || x.Addrtaken() || x.IsClosureVar() || x.Type() != p.Type {
 			return false
 		}
-		v.locals.Add(x)
+		switch {
+		case recordReceiver(p.Type):
+			v.roots.Add(x)
+		case scalar(p.Type) || p.Type == types.ErrorType:
+			v.locals.Add(x)
+		default:
+			return false
+		}
 	}
 	for _, f := range fn.Type().Results() {
 		if f.Sym == nil {
@@ -59,8 +57,12 @@ func recordAccessBody(fn *ir.Func, param int) bool {
 
 func (v *recordVerifier) field(n ir.Node) bool {
 	s, ok := n.(*ir.SelectorExpr)
-	if !ok || s.Op() != ir.ODOTPTR || s.X != v.recv || len(s.Init()) != 0 || s.Prealloc != nil ||
-		s.Selection == nil || s.Selection.Type != s.Type() || !slices.Contains(v.recv.Type().Elem().Fields(), s.Selection) {
+	if !ok || s.Op() != ir.ODOTPTR || len(s.Init()) != 0 || s.Prealloc != nil ||
+		s.Selection == nil || s.Selection.Type != s.Type() || len(s.X.Init()) != 0 {
+		return false
+	}
+	x, ok := s.X.(*ir.Name)
+	if !ok || !v.roots.Has(x) || !slices.Contains(x.Type().Elem().Fields(), s.Selection) {
 		return false
 	}
 	if s.Type() == types.ErrorType {
@@ -71,7 +73,7 @@ func (v *recordVerifier) field(n ir.Node) bool {
 }
 
 // Inputs, named outputs and local definitions all have private
-// bindings in the expansion. A receiver field is the only other
+// bindings in the expansion. A bound record field is the only other
 // location a transfer may update.
 func (v *recordVerifier) destination(n ir.Node) bool {
 	if x, ok := n.(*ir.Name); ok {
