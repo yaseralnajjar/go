@@ -15,12 +15,14 @@ import (
 // A projection returns an existing link, possibly through other links.
 // The referent has no fixed offset from the argument. Keep the typed
 // path until the caller can resolve the actual objects and their loans.
+// A private builder owns its backing store. Its view operation has
+// a distinct lifetime contract and must keep its own method summary.
 // This signature only requests a body. It never certifies a borrow.
 func linkSignature(fn *ir.Func) bool {
 	t := fn.Type()
 	args := t.RecvParams()
 	return len(args) == 1 && !t.HasShape() && !t.IsVariadic() &&
-		args[0].Type.IsPtr() && args[0].Type.Elem().IsStruct() &&
+		args[0].Type.IsPtr() && args[0].Type.Elem().IsStruct() && !builderType(args[0].Type.Elem()) &&
 		t.NumResults() == 1 && linkResult(t.Result(0).Type)
 }
 
