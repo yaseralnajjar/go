@@ -40,9 +40,12 @@ type ownershipThread struct {
 	backoff uint8
 	skip    uint8
 
-	// Scheduler-only links. No helper reads or writes these fields.
-	// A batch holds the exact G through acknowledgment and dispatch.
+	// Only the scheduler touches the inventory and batch links.
+	// An inline M borrowed for I/O stays in the inventory. The batch
+	// lists just the submitted compute jobs, in dispatch order.
+	shared   bool // inline slot available for either kind of work
 	more     *ownershipThread
+	batch    *ownershipThread
 	pending  guintptr
 	finished bool
 }
@@ -126,7 +129,7 @@ const (
 //go:nowritebarrierrec
 func ownershipSubmit(t *ownershipThread, id uint32, kind ownershipJob) bool {
 	file := kind != ownershipComputeJob
-	if kind > ownershipRequiredFileJob || t == nil || t.pending != 0 || file && (t != &ownershipAux[ownershipFileThread] || id != 1) {
+	if kind > ownershipRequiredFileJob || t == nil || t.pending != 0 || t.batch != nil || file && (t != &ownershipAux[ownershipFileThread] || id != 1) {
 		ownershipFatal()
 	}
 	// Even a completed descriptor job owns this slot until the
@@ -357,14 +360,27 @@ func ownershipWaitThread(t *ownershipThread, old uint32) uint32 {
 //go:nosplit
 //go:noinline
 //go:nowritebarrierrec
-func ownershipStopThreads(activeFiles uint64) {
+func ownershipStopThreads(p *ownershipFilePool) {
 	ownershipTrimThreads()
-	ownershipTrimFiles(activeFiles)
+	ownershipTrimFiles(p.active)
+	borrowed := p.borrowed
 	for i := range ownershipAux {
 		t := &ownershipAux[i]
+		if t.file != 0 {
+			// An outstanding descriptor call keeps its G and M alive
+			// until process exit. Its kernel wait may never finish.
+			if !t.shared || borrowed == 0 {
+				ownershipFatal()
+			}
+			borrowed--
+			continue
+		}
 		if t.tid != 0 {
 			ownershipStopThread(t)
 		}
+	}
+	if borrowed != 0 {
+		ownershipFatal()
 	}
 }
 
@@ -393,7 +409,7 @@ func ownershipTrimThreads() {
 //go:nosplit
 //go:noinline
 func ownershipReleaseThread(t *ownershipThread) {
-	if t.pending != 0 || t.file != 0 {
+	if t.shared || t.pending != 0 || t.batch != nil || t.file != 0 {
 		ownershipFatal()
 	}
 	if t.tid != 0 {

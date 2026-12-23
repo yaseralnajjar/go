@@ -4,6 +4,23 @@
 
 Measurements refer to the revision identified by each linked result file. Older tables use different workloads and sampling methods. Compare toolchains within a run.
 
+## Sharing helpers across compute and descriptor jobs
+
+On Linux/amd64 with an AMD EPYC 9V74 and `GOMAXPROCS=4`, two joined root workers each launched four TCP clients for each of 256 batches. Clients exchanged either zero or 16 KiB with a local Python peer, covering every subset of eight active payloads once. Each process verified 2,048 connections and the joined counters. The [scheduler](RUNTIME.md#parallel-computation-and-communication) can now lend idle compute helpers to worker descriptor calls.
+
+After one warmup per build, sixteen rounds varied the order of the four builds. The table gives medians across processes. CPU includes only the Go child. Wall time and batch latency include the peer. RSS and thread counts are the largest of sixteen observations per process and can miss short peaks.
+
+| Go 1.27.5 build | Connections/s | CPU ms | Wall ms | Batch p50 ms | Batch p95 ms | RSS KiB | Threads |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Stock | 8,918 | 226 | 230 | 0.760 | 1.335 | 7,274 | 14 |
+| Ownership b7be2391 | 6,688 | 449 | 306 | 1.120 | 1.581 | 276 | 7 |
+| Ownership with shared helpers | 8,070 | 390 | 254 | 0.953 | 1.333 | 252 | 8 |
+| Shared helpers with -N -l | 7,691 | 386 | 266 | 0.941 | 1.423 | 264 | 9 |
+
+Against b7be2391 the optimized build used less CPU in 13 of 16 rounds, with a median paired reduction of 10.9%. A separate syscall trace saw 409 clone calls fall to 103, while futex calls changed from 51,733 to 51,543. Keeping helpers alive reduced thread creation but still required a handoff for each blocking call. CPU remained about 72% above stock. These local observations do not establish a release budget or a general speedup.
+
+The first comparison stopped during the stock run in round ten when the peer timed out accepting a connection. Its cause remains unresolved. The table uses a complete rerun with distinct listener ports outside the client ephemeral range.
+
 ## Shared counter groups
 
 The [shards workload](testdata/bench/shards/main.go) selects a group from a 32 KiB record and updates it under a mutex. Each of four phases publishes the record, launches eight workers, joins them and checks the counts. The workers perform a total of 32,768 locked updates. The compiler copies the entire record at both boundaries of each phase. This benchmark includes that cost.

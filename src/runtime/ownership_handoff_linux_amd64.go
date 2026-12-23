@@ -673,6 +673,7 @@ func ownershipSchedule(envp **byte) bool {
 	ownershipPrimary.set(getg().m)
 	for i := 1; i < len(ownershipAux); i++ {
 		ownershipAux[i-1].more = &ownershipAux[i]
+		ownershipAux[i].shared = true
 	}
 	ownershipFileState = ownershipFileScheduled
 	ownershipStartMain()
@@ -745,10 +746,7 @@ func ownershipSchedule(envp **byte) bool {
 			t := pending
 			gp, completed = t.pending.ptr(), t.finished
 			t.pending, t.finished = 0, false
-			pending = t.more
-			if pending != nil && pending.pending == 0 {
-				pending = nil
-			}
+			pending, t.batch = t.batch, nil
 		} else {
 			gp, retry = retry, nil
 		}
@@ -811,22 +809,23 @@ func ownershipSchedule(envp **byte) bool {
 			if compute && !queued && helpers != 0 {
 				ownershipBatchActive = true
 				first := &ownershipAux[0]
-				if ownershipFileState == ownershipFileActive {
-					first = &ownershipAux[ownershipFileThread+1]
-				}
-				slot := &first
+				slot, tail := &first, &pending
 				for parallel < helpers {
 					next := ownershipNext()
 					if next == nil {
 						break
 					}
+					// A completed file job still owns its M until the
+					// scheduler has detached the completion list.
+					for *slot != nil && (*slot).file != 0 {
+						slot = &(*slot).more
+					}
 					if !ownershipTryParallel(gp, next, launched, slot) {
 						retry = next
 						break
 					}
-					if parallel == 0 {
-						pending = first
-					}
+					*tail = *slot
+					tail = &(*slot).batch
 					parallel++
 					slot = &(*slot).more
 				}
@@ -843,9 +842,9 @@ func ownershipSchedule(envp **byte) bool {
 			if parallel == 0 {
 				break
 			}
-			for t := pending; t != nil && t.pending != 0; t = t.more {
+			for t := pending; t != nil; t = t.batch {
 				next := t.pending.ptr()
-				if t.file != 0 || ownershipWaitThread(t, uint32(next.goid)) != 0 {
+				if next == nil || t.file != 0 || ownershipWaitThread(t, uint32(next.goid)) != 0 {
 					ownershipFatal()
 				}
 				status := atomic.Load(ownershipStatus(next))
@@ -921,7 +920,7 @@ func ownershipSchedule(envp **byte) bool {
 			own.ownershipWait = ownershipWait{}
 			retired++
 			if h.files.total > ownershipInlineThreads-1 {
-				ownershipTrimFiles(max(launched-retired, ownershipInlineThreads-1))
+				ownershipTrimFiles(max(launched-retired, h.files.borrowed+ownershipInlineThreads-1))
 			}
 			// Completion sends use enough buffer space for all launches.
 			// They finish on this M before the awakened main can run.
@@ -992,7 +991,7 @@ func ownershipSchedule(envp **byte) bool {
 		}
 	}
 
-	ownershipStopThreads(h.files.active)
+	ownershipStopThreads(&h.files)
 
 	// Discard the timer heap before resuming the cancelled frames.
 	h.timers = ownershipTimers{}

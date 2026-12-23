@@ -681,3 +681,91 @@ func main(){
 		})
 	}
 }
+
+// Warm four compute helpers, then withhold input from a worker in the
+// middle of the inventory. Its M must stay out of the next compute batch.
+// The final batch can reuse it after the scheduler collects the read.
+func TestWorkerFileBatch(t *testing.T) {
+	requireWorkerTrace(t)
+	t.Setenv("GOMAXPROCS", "5")
+	dir := setup(t)
+	const phase = `
+ for i:=range 5{go compute(out,i)}
+ total=0
+ for range 5{v:=<-out;total+=v}
+ if total!=5*iterations*(iterations-1)/2+10{return}
+`
+	write(t, dir, "main.go", `package main
+import "syscall"
+const iterations=1<<20
+func compute(out chan int,i int){
+ for j:=range iterations{i+=j}
+ println("compute")
+ out<-i
+}
+func read(ready,done chan int){
+ p:=make([]byte,1)
+ ready<-1
+ n,e:=syscall.Read(0,p)
+ if e!=nil||n!=1{return}
+ done<-int(p[0])
+}
+func main(){
+ out:=make(chan int,5)
+ ready:=make(chan int,1)
+ done:=make(chan int)
+ var total int
+`+phase+`
+ go read(ready,done)
+ <-ready
+`+phase+`
+ println("ready")
+ v:=<-done
+ if v!=42{return}
+`+phase+`
+ println("ok")
+}`)
+	for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("%v: %v %s", flags, err, out)
+		}
+		for _, deny := range []bool{false, true} {
+			trace := filepath.Join(t.TempDir(), "events")
+			args := []string{"-ff", "-qq", "-o", trace, "-e", "trace=clone,read,write"}
+			// After warmup refuse all new threads. A failed compute start
+			// must rejoin earlier jobs and retry on the scheduler M.
+			if deny {
+				args = append(args, "-e", "inject=clone:error=EAGAIN:when=5+")
+			}
+			args = append(args, filepath.Join(dir, "app"))
+			out, tail := inputAfter(t, strings.Repeat("compute\n", 10)+"ready\n", 42, "strace", args...)
+			if out != "" || tail != strings.Repeat("compute\n", 5)+"ok\n" {
+				t.Fatalf("%v deny=%v: stdout %q stderr %q", flags, deny, out, tail)
+			}
+			files, err := filepath.Glob(trace + ".*")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var reads, starts, failures int
+			for _, file := range files {
+				data, err := os.ReadFile(file)
+				if err != nil {
+					t.Fatal(err)
+				}
+				log := string(data)
+				starts += strings.Count(log, "clone(")
+				failures += strings.Count(log, "EAGAIN")
+				if strings.Contains(log, "read(0,") {
+					reads++
+					before, after, _ := strings.Cut(log, "read(0,")
+					if strings.Count(before, "compute") != 1 || strings.Count(after, "compute") != 1 || strings.Contains(log, "clone(") {
+						t.Fatalf("expected compute, read, compute on a single helper: %s", log)
+					}
+				}
+			}
+			if reads != 1 || starts != 5 || failures != 0 && !deny || failures != 1 && deny {
+				t.Fatalf("%v deny=%v: %d readers, %d clone attempts, %d failures", flags, deny, reads, starts, failures)
+			}
+		}
+	}
+}

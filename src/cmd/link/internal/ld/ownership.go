@@ -370,7 +370,7 @@ func (ctxt *Link) checkOwnershipText() {
 		// Keep data references separate from direct calls. Only these
 		// routines may address the scheduler's private storage.
 		dataUsers = map[loader.Sym][]loader.Sym{
-			aux:          {submit, serve, schedule, stop, trimThreads, collectFiles},
+			aux:          {submit, serve, schedule, stop, trimThreads, startFile, collectFiles},
 			primary:      {schedule, lookupChannel, spawnChild, compute, sleep, yield},
 			fileDone:     {finishFile, fileReady},
 			queue:        {publish, take, schedule},
