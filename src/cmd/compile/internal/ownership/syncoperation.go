@@ -17,17 +17,28 @@ func waitGroupType(t *types.Type) bool {
 	return t != nil && t.IsStruct() && t.Sym() != nil && t.Sym().Pkg.Path == "sync" && t.Sym().Name == "WaitGroup"
 }
 
-// WaitGroup methods are compiler operations in the checked sync
+func onceType(t *types.Type) bool {
+	return t != nil && t.IsStruct() && t.Sym() != nil && t.Sym().Pkg.Path == "sync" && t.Sym().Name == "Once"
+}
+
+// WaitGroup and Once methods are compiler operations in the checked sync
 // package. Retain their ordinary signatures and verify each use against
 // the declaration exported with the checked archive.
-func waitMethod(fn *ir.Func) string {
+func syncOperation(fn *ir.Func) string {
 	sig := fn.Type()
 	r := sig.Recv()
-	if r == nil || !r.Type.IsPtr() || !waitGroupType(r.Type.Elem()) || sig.HasShape() || sig.IsVariadic() ||
+	if r == nil || !r.Type.IsPtr() || sig.HasShape() || sig.IsVariadic() ||
 		sig.NumResults() != 0 || fn.Wrapper() || fn.ABIWrapper() {
 		return ""
 	}
+	t := r.Type.Elem()
+	if !waitGroupType(t) && !onceType(t) {
+		return ""
+	}
 	_, name := types.SplitMethSuffix(fn.Sym().Name)
+	if onceType(t) != (name == ".Do") {
+		return ""
+	}
 	switch name {
 	case ".Wait", ".Done":
 		if sig.NumParams() == 0 {
@@ -37,7 +48,7 @@ func waitMethod(fn *ir.Func) string {
 		if sig.NumParams() == 1 && sig.Param(0).Type == types.Types[types.TINT] {
 			return name
 		}
-	case ".Go":
+	case ".Go", ".Do":
 		if sig.NumParams() == 1 && types.Identical(sig.Param(0).Type, types.NewSignature(nil, nil, nil)) {
 			return name
 		}
@@ -45,11 +56,21 @@ func waitMethod(fn *ir.Func) string {
 	return ""
 }
 
-func checkWaitMethod(pkg *ir.Package, fn *ir.Func) {
+func syncLayout(t *types.Type) bool {
+	if t.NumFields() != 2 {
+		return false
+	}
+	if onceType(t) {
+		lock := t.Field(1).Type
+		return t.Field(0).Type == types.Types[types.TUINT32] && mutexType(lock) && lock.Sym().Name == "Mutex"
+	}
+	return waitGroupType(t) && t.Field(0).Type == types.Types[types.TUINT64] && t.Field(1).Type == types.Types[types.TUINT32]
+}
+
+func checkSyncOperation(pkg *ir.Package, fn *ir.Func) {
 	t := fn.Type().Recv().Type.Elem()
-	if !base.Flag.Std || fn.Sym().Pkg != types.LocalPkg || fn.Sym().Linkname != "" || fn.Pragma != 0 || fn.Body != nil ||
-		t.NumFields() != 2 || t.Field(0).Type != types.Types[types.TUINT64] || t.Field(1).Type != types.Types[types.TUINT32] {
-		reject(fn, "invalid WaitGroup operation")
+	if !base.Flag.Std || fn.Sym().Pkg != types.LocalPkg || fn.Sym().Linkname != "" || fn.Pragma != 0 || fn.Body != nil || !syncLayout(t) {
+		reject(fn, "invalid "+t.Sym().Name+" operation")
 		return
 	}
 	fact := pkg.OwnershipSummaries[fn]
@@ -57,23 +78,27 @@ func checkWaitMethod(pkg *ir.Package, fn *ir.Func) {
 	saveSummary(pkg, fn, fact)
 }
 
-// waitCall accepts only a direct method on an addressable group. A
-// wrapper, promoted receiver or missing export proof cannot supply it.
 func waitCall(n ir.Node) (*ir.Name, string) {
+	return syncOperationCall(n, waitGroupType)
+}
+
+// syncOperationCall accepts only a direct method on a named cell. A
+// wrapper, promoted receiver or missing export proof cannot supply it.
+func syncOperationCall(n ir.Node, matches func(*types.Type) bool) (*ir.Name, string) {
 	call, ok := n.(*ir.CallExpr)
 	if !ok || call.IsDDD ||
 		call.DeferAt != nil || call.RType != nil || len(call.Init()) != 0 || len(call.KeepAlive) != 0 {
 		return nil, ""
 	}
 	x, sel := directSyncCall(call)
-	if x == nil || !waitGroupType(x.Type()) {
+	if x == nil || !matches(x.Type()) {
 		return nil, ""
 	}
 	name := ir.MethodExprName(sel)
 	if name == nil || name.Func == nil {
 		return nil, ""
 	}
-	op := waitMethod(name.Func)
+	op := syncOperation(name.Func)
 	if op == "" || !types.Identical(sel.X.Type(), name.Func.Type().Recv().Type) ||
 		!types.Identical(call.Args[0].Type(), sel.X.Type()) || len(call.Args) != 1+name.Func.Type().NumParams() {
 		return nil, ""
@@ -84,4 +109,26 @@ func waitCall(n ir.Node) (*ir.Name, string) {
 		return nil, ""
 	}
 	return x, op
+}
+
+func syncDecl(fn *ir.Func, n ir.Node, matches func(*types.Type) bool) *ir.Name {
+	as, ok := n.(*ir.AssignStmt)
+	if !ok || len(as.Init()) != 1 {
+		return nil
+	}
+	x, ok := as.X.(*ir.Name)
+	if !ok || !matches(x.Type()) || x.Class != ir.PAUTO || x.Curfn != fn || x.IsClosureVar() || x.AutoTemp() {
+		return nil
+	}
+	d, ok := as.Init()[0].(*ir.Decl)
+	if !ok || d.X != x || d.Op() != ir.ODCL {
+		return nil
+	}
+	if as.Y != nil {
+		lit, ok := as.Y.(*ir.CompLitExpr)
+		if !ok || lit.Op() != ir.OSTRUCTLIT || len(lit.List) != 0 || len(lit.Init()) != 0 {
+			return nil
+		}
+	}
+	return x
 }

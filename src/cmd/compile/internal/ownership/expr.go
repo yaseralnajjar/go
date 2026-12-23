@@ -318,7 +318,7 @@ func sharedField(t *types.Type) bool {
 	if t.IsArray() {
 		return sharedField(t.Elem())
 	}
-	if mutexType(t) || waitGroupType(t) || atomicType(t) {
+	if mutexType(t) || waitGroupType(t) || onceType(t) || atomicType(t) {
 		return false
 	}
 	for _, f := range t.Fields() {

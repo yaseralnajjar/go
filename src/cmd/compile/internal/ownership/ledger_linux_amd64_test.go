@@ -3166,3 +3166,46 @@ func TestCountWorkerLifetime(t *testing.T) {
 		return nil
 	})
 }
+
+// A wide result owns its index and value until main consumes it. The
+// same receive orders the parent after the worker's last shared access.
+func TestSharedTaskResultLedger(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "sync"
+func main(){
+	var once sync.Once
+	var wg sync.WaitGroup
+	var values [64]int
+	n:=0
+	for i:=range values{
+		wg.Go(func(){
+			once.Do(func(){n++})
+			values[i]=n+i
+		})
+	}
+	wg.Wait()
+	if n!=1{return}
+	for i,v:=range values{if v!=i+1{return}}
+	println("ok")
+}`)
+	checkLedgerProfiles(t, dir, func(pipe io.Reader) error {
+		var seen [64]bool
+		var invalid bool
+		stats, err := readLedger(pipe, "ok\n", func(g generation, index uint64) {
+			if g.size != 16 || index >= uint64(len(seen)) || seen[index] {
+				invalid = true
+				return
+			}
+			seen[index] = true
+		})
+		if err != nil {
+			return err
+		}
+		if invalid || stats.acquired != uint64(len(seen)) || stats.resizes != 0 || stats.peakBytes > 16*uint64(len(seen)) {
+			return fmt.Errorf("unexpected result storage %+v, indices %v", stats, seen)
+		}
+		t.Logf("retired %d results, peak %d bytes", stats.acquired, stats.peakBytes)
+		return nil
+	})
+}

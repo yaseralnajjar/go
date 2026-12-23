@@ -30,7 +30,7 @@ func wordFields(t *types.Type) bool {
 	if !t.IsStruct() {
 		return scalar(t)
 	}
-	if mutexType(t) || waitGroupType(t) || atomicType(t) {
+	if mutexType(t) || waitGroupType(t) || onceType(t) || atomicType(t) {
 		return false
 	}
 	for _, f := range t.Fields() {

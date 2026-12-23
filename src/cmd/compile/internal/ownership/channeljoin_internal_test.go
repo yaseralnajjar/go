@@ -130,9 +130,22 @@ func TestResultJoinAudit(t *testing.T) {
 			delete(c.completion, fn)
 			send := ir.NewSendStmt(pos, signal, ir.NewInt(pos, 1))
 			fn.Body = ir.Nodes{send}
-			if end, ok := c.channelJoins(main)[spawn]; !ok || end.at != 2 {
+			end, ok := c.channelJoins(main)[spawn]
+			if !ok || end.at != 2 {
 				t.Fatal("rejected terminal result")
 			}
+			group, ok := sharedJoin(main.Body, end)
+			if !ok || group.Channel != done || len(group.Receives) != 1 || group.Receives[0].Op != store || group.Receives[0].Trips != wait.X {
+				t.Fatal("lost the checked result exchange")
+			}
+			if _, ok := sharedJoin(main.Body, joinPoint{at: 2}); ok {
+				t.Fatal("accepted an assignment without the result proof")
+			}
+			wait.Body[0] = ir.NewAssignStmt(pos, dst, recv)
+			if _, ok := sharedJoin(main.Body, end); ok {
+				t.Fatal("accepted a replacement result assignment")
+			}
+			wait.Body[0] = store
 			switch change {
 			case "missing send":
 				fn.Body = nil

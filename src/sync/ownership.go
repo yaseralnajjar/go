@@ -33,6 +33,17 @@ func lock(state *uint32)
 //go:noescape
 func unlock(state *uint32)
 
+// Once performs exactly one action. It must not be copied after first use.
+// The compiler lowers Do to a guarded initializer and proves that every
+// path through the action reaches publication before unlocking.
+type Once struct {
+	done uint32
+	m    Mutex
+}
+
+// Do runs f on the first call. Concurrent callers wait until f completes.
+func (o *Once) Do(f func())
+
 // A WaitGroup waits for a collection of tasks to finish.
 // A WaitGroup must not be copied after first use.
 //

@@ -12,11 +12,12 @@ import (
 // A complete drain orders the waiter after the producers. If another
 // goroutine waits, only that goroutine can use the ordering.
 type joinPoint struct {
-	cycle *ir.RangeStmt // a synchronous drain inside this enclosing range
-	first int           // first launch within the cycle
-	phase *taskCycle    // exact publication interval within the enclosing range
-	tree  bool          // includes the effects of all descendant workers
-	at    int
+	result *ir.AssignStmt // checked receive carrying both a task result and its completion
+	cycle  *ir.RangeStmt  // a synchronous drain inside this enclosing range
+	first  int            // first launch within the cycle
+	phase  *taskCycle     // exact publication interval within the enclosing range
+	tree   bool           // includes the effects of all descendant workers
+	at     int
 	// A drain split over several statements also needs every earlier
 	// receive to establish the last event as a lifetime boundary.
 	earlier []int
@@ -347,5 +348,11 @@ func (p *joinPhase) complete(tasks *taskChecks, done *ir.Name) bool {
 	if p.receiver == nil || !d.validReceiver(tasks, p.receiver) {
 		return false
 	}
-	return p.count.matches(p.wait.X, p.end.waiter)
+	if !p.count.matches(p.wait.X, p.end.waiter) {
+		return false
+	}
+	// validReceiver checked the entire drain, including any indexed
+	// store. The exchange is lowered from the assignment, not its RHS.
+	p.end.result, _ = p.wait.Body[0].(*ir.AssignStmt)
+	return true
 }

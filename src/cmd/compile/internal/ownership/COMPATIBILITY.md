@@ -29,6 +29,22 @@ printf 'a\na\nb' | /tmp/uniqcount
 
 [Tests](recordbuffer_linux_amd64_test.go) compare output in ordinary, optimized ownership and unoptimized ownership builds. They exercise read and write errors and track live allocation sizes while processing repeated long lines. The program prints a diagnostic and returns normally on I/O errors.
 
+## Shared initialization
+
+The checked `sync` package supports [direct Once.Do calls](CHECKING.md#lazy-initialization-and-worker-results)
+on a stable local or private package variable. The [cross-package test](once_test.go)
+calls the same lazy accessor from multiple workers. The [storage test](ledger_linux_amd64_test.go)
+tracks each owned result from publication through reclamation. Both can be
+run with a bootstrapped fork on Linux/amd64.
+
+```sh
+go test -count=1 -run '^Test(Once|SharedTaskResult|JoinReceive|ResultJoinAudit)' cmd/compile/internal/ownership
+```
+
+The standard HTTP dependency graph also needs initialization that can panic,
+stored callbacks, `OnceFunc`, `OnceValue` and pools with verified retention
+and handoff. These remain open in the [service gate](ROADMAP.md#standard-http-service).
+
 ## Dependency compatibility
 
 At `d168db8e`, the v157 dependency comparison reproduced the [v156 report](testdata/compat/linux-amd64-v156-results.json) byte for byte. The ordinary builds of all 185 executables matched Go 1.27.5. The checked builds ran 184 examples and rejected `uuid.MustParse`.

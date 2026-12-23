@@ -2140,6 +2140,50 @@ go test -count=1 -run '^Test(StringSnapshot|StaleStringBorrow|ShortCircuitLength
 go test -tags=goownership -run '^$' -fuzz '^FuzzOwnershipStrings$' -fuzztime 35s runtime
 ```
 
+## Lazy initialization and worker results
+
+A private, zero-valued `sync.Once` can publish a value to concurrent readers.
+For example, a package can initialize a record the first time a worker calls
+an exported accessor.
+
+```go
+var once sync.Once
+var settings struct{ limit int }
+
+func Limit() int {
+	once.Do(func() { settings.limit = 42 })
+	return settings.limit
+}
+```
+
+The [initialization pass](once.go) gives each declaration its own mutex and
+completion bit. Reentering a local declaration starts a new lifetime.
+The initializer runs synchronously in its caller with the original captured
+bindings. Every caller acquires the guard, tests completion and releases
+the guard after any initialization. The [mutex checker](mutex.go) must
+prove that every path through the critical section reaches the unlock.
+
+A value read after `Do` may be copied under the lock when all writes are
+inside initializers for that same guard. A field update counts as a write
+to the whole record. An alias, another writer or a jump around the call
+prevents that proof. A caller can read the snapshot in the rest of the same
+statement list. The compiler checks the generated reads again after lowering.
+
+Only direct calls with a synchronous function literal and checked fallthrough
+are covered. The checker rejects copies, escaping aliases, blocking operations
+and potentially panicking initializers. General callbacks require a proof of
+publication and release on exceptional exits. Go considers a panicking
+initializer complete even when a caller recovers.
+
+A worker can also return a value through its final assignment while sharing
+guarded state. The [join check](channeljoin.go) requires a terminal send
+and a complete drain on the matching private channel. For an indexed result
+the receive carries both the index and the value. The [transfer check](sharedcapture.go)
+follows that exact assignment to its runtime exchange and checks the channel,
+direction, iteration count and ordering again. A wide result owns a record
+until the receiver consumes it. The ordinary pointer transfer and cancellation
+checks still apply.
+
 ## Publishing package values to workers
 
 Checked packages can share unaddressed integers, booleans, floating-point values and small records by value, including across imports. Records and exported arrays may contain nested records and arrays with scalar leaves. The complete value must occupy 1 to 128 bytes. Zero-size members, synchronization cells and pointer fields are excluded. Private arrays retain their separate read-only table rules.

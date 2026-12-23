@@ -10,6 +10,7 @@ import (
 
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/typecheck"
+	"cmd/compile/internal/types"
 )
 
 // A captured synchronization variable needs one stable address. A captured
@@ -431,10 +432,22 @@ func sharedJoin(body ir.Nodes, end joinPoint) (ir.OwnershipJoin, bool) {
 			at = end.earlier[i]
 		}
 		wait := ir.OwnershipEvent{Op: body[at]}
-		if loop, ok := wait.Op.(*ir.RangeStmt); ok && len(loop.Body) == 1 {
+		source := wait.Op
+		if end.result != nil {
+			// Only a proven task drain can use a value receive as a
+			// completion signal. Keep the assignment for bindShareEvent
+			// and check the generated exchange again in shareOrder.
+			loop, ok := wait.Op.(*ir.RangeStmt)
+			if !ok || len(end.earlier) != 0 || len(loop.Body) == 0 || loop.Body[0] != end.result {
+				return ir.OwnershipJoin{}, false
+			}
+			wait.Trips, wait.Op = loop.X, end.result
+			source = end.result.Y
+		} else if loop, ok := wait.Op.(*ir.RangeStmt); ok && len(loop.Body) == 1 {
 			wait.Trips, wait.Op = loop.X, loop.Body[0]
+			source = wait.Op
 		}
-		recv, ok := wait.Op.(*ir.UnaryExpr)
+		recv, ok := source.(*ir.UnaryExpr)
 		if !ok || recv.Op() != ir.ORECV || recv.X.Op() != ir.ONAME || group.Channel != nil && recv.X != group.Channel {
 			return ir.OwnershipJoin{}, false
 		}
@@ -458,6 +471,29 @@ func bindShareEvent(source, call ir.Node) {
 			}
 		}
 	}
+}
+
+// A result carries the completion signal in the same exchange as the
+// value. A wide indexed result moves an owned record. The pointer
+// transfer audit checks its drop slot and the cancellation edge.
+func joinReceive(fn *ir.Func, call *ir.CallExpr, ch *ir.Name) bool {
+	if !frameMain(fn) || !ch.Type().IsChan() || !ch.Type().ChanDir().CanRecv() {
+		return false
+	}
+	elem := ch.Type().Elem()
+	switch {
+	case wordValue(elem):
+		if !plainRuntimeCall(call, "ownershipExchange", 3) {
+			return false
+		}
+	case pointer(elem):
+		if !plainRuntimeCall(call, "ownershipExchangePointer", 3) || !ir.IsNil(call.Args[1]) || !types.Identical(call.Args[1].Type(), elem) {
+			return false
+		}
+	default:
+		return false
+	}
+	return ir.IsConst(call.Args[2], constant.Bool) && !ir.BoolVal(call.Args[2]) && schedulerChannel(fn, call.Args[0]) == ch
 }
 
 // Verify the actual calls and their order on the successful path.
@@ -484,8 +520,7 @@ func shareOrder(fn *ir.Func, s *ir.OwnershipShare, body ir.Nodes, first, last in
 		}
 		for _, recv := range group.Receives {
 			call, ok := recv.Op.(*ir.CallExpr)
-			if !ok || !plainRuntimeCall(call, "ownershipExchange", 3) || !ir.IsConst(call.Args[2], constant.Bool) || ir.BoolVal(call.Args[2]) ||
-				frameChannel(fn, call.Args[0]) != group.Channel || events[call].at != 0 {
+			if !ok || !joinReceive(fn, call, group.Channel) || events[call].at != 0 {
 				return false
 			}
 			events[call] = event{-1, recv.Trips}

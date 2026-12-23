@@ -142,3 +142,52 @@ func FuzzSharedTransfers(f *testing.F) {
 		}
 	})
 }
+
+// A pointer channel cannot use the word ABI, even when its handle and
+// direction match. Check the payload, nil argument and transfer mode.
+func TestJoinReceive(t *testing.T) {
+	initReleaseTestTypes()
+	old := base.Ctxt.Pkgpath
+	base.Ctxt.Pkgpath = "main"
+	defer func() { base.Ctxt.Pkgpath = old }()
+	pos := src.NoXPos
+	pkg := types.NewPkg("ownership.join", "main")
+	sig := types.NewSignature(nil, nil, nil)
+	fn := ir.NewFunc(pos, pos, pkg.Lookup("main"), sig)
+	shared := ir.NewFunc(pos, pos, ir.Pkgs.Runtime.Lookup("ownershipSharedChan"), sig)
+	exchange := ir.NewFunc(pos, pos, ir.Pkgs.Runtime.Lookup("ownershipExchangePointer"), sig)
+	word := ir.NewFunc(pos, pos, ir.Pkgs.Runtime.Lookup("ownershipExchange"), sig)
+	elem := types.NewPtr(types.Types[types.TINT])
+	typ := types.NewChan(elem, types.Cboth)
+	ch := ir.NewNameAt(pos, pkg.Lookup("results"), typ)
+	ch.Class, ch.Curfn = ir.PAUTO, fn
+	width := ir.NewUintptr(pos, elem.Elem().Size())
+	handle := ir.NewCallExpr(pos, ir.OCALLFUNC, shared.Nname, ir.Nodes{ir.NewUintptr(pos, 0), ir.NewUintptr(pos, 1), ir.NewUintptr(pos, 4), width})
+	as := ir.NewAssignStmt(pos, ch, ir.NewConvExpr(pos, ir.OCONVNOP, typ, handle))
+	as.Def, ch.Defn = true, as
+	fn.Body = ir.Nodes{as}
+	arg := ir.NewConvExpr(pos, ir.OCONVNOP, types.Types[types.TUNSAFEPTR], ch)
+	call := ir.NewCallExpr(pos, ir.OCALLFUNC, exchange.Nname, ir.Nodes{arg, ir.NewNilExpr(pos, elem), ir.NewBool(pos, false)})
+	if !joinReceive(fn, call, ch) || frameChannel(fn, arg) != nil {
+		t.Fatal("lost distinction between pointer and word exchanges")
+	}
+	check := func(name string) {
+		t.Helper()
+		if joinReceive(fn, call, ch) {
+			t.Fatalf("accepted %s", name)
+		}
+	}
+	handle.Args[3] = ir.NewUintptr(pos, 0)
+	check("wrong payload size")
+	handle.Args[3] = width
+	call.Args[2] = ir.NewBool(pos, true)
+	check("send")
+	call.Args[2] = ir.NewBool(pos, false)
+	call.Args[1] = ir.NewNilExpr(pos, types.NewPtr(types.Types[types.TBOOL]))
+	check("wrong pointer type")
+	call.Args[1] = ir.NewNameAt(pos, pkg.Lookup("owner"), elem)
+	check("non-nil payload")
+	call.Args[1] = ir.NewNilExpr(pos, elem)
+	call.Fun = word.Nname
+	check("word exchange")
+}

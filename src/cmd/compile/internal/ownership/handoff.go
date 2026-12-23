@@ -671,6 +671,9 @@ func (c *checker) exchangePointer(n, channel ir.Node, p *ir.Name, sending bool) 
 		init = append(init, ir.NewIfStmt(pos, empty, ir.Nodes{ir.NewBranchStmt(pos, ir.OBREAK, nil)}, nil))
 	} else {
 		call := typecheck.Call(pos, typecheck.LookupRuntime(name, elem, elem), args, false)
+		if !sending && frameMain(c.fn) {
+			bindShareEvent(n, call)
+		}
 		init = append(init, c.checkedExchange(pos, slot, call)...)
 	}
 	if !sending && slot != p {

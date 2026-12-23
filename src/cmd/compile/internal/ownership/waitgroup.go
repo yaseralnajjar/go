@@ -116,25 +116,7 @@ func (c *taskCount) finish() (int64, bool) {
 type taskGroups map[*ir.Name]*taskGroup
 
 func groupDecl(fn *ir.Func, n ir.Node) *ir.Name {
-	as, ok := n.(*ir.AssignStmt)
-	if !ok || len(as.Init()) != 1 {
-		return nil
-	}
-	x, ok := as.X.(*ir.Name)
-	if !ok || !waitGroupType(x.Type()) || x.Class != ir.PAUTO || x.Curfn != fn || x.IsClosureVar() || x.AutoTemp() {
-		return nil
-	}
-	d, ok := as.Init()[0].(*ir.Decl)
-	if !ok || d.X != x || d.Op() != ir.ODCL {
-		return nil
-	}
-	if as.Y != nil {
-		lit, ok := as.Y.(*ir.CompLitExpr)
-		if !ok || lit.Op() != ir.OSTRUCTLIT || len(lit.List) != 0 || len(lit.Init()) != 0 {
-			return nil
-		}
-	}
-	return x
+	return syncDecl(fn, n, waitGroupType)
 }
 
 // Replace each declaration in source order. Each completed phase has

@@ -188,7 +188,12 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 	checkLocks := types.PkgMap()["sync"] != nil && base.Ctxt.Pkgpath != "sync"
 	checkAtomics := types.PkgMap()["sync/atomic"] != nil && base.Ctxt.Pkgpath != "sync/atomic"
 	var tasks taskChecks
+	var initializations initializationSites
 	if checkLocks {
+		initializations = lowerInitializations(pkg)
+		if base.Errors() != 0 {
+			return
+		}
 		tasks.lowerWaitGroups(pkg)
 		// A failed lowering can leave sync calls in the body. They are
 		// not mutex operations and cannot be audited as critical sections.
@@ -222,6 +227,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 		for _, fn := range pkg.Funcs {
 			ir.WithFunc(fn, func() { lowerDeferredUnlock(fn) })
 		}
+		initializations.publish(pkg)
 		tasks.auditMutexes(pkg)
 	}
 	if base.Errors() != 0 {
@@ -490,8 +496,8 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 			}
 			continue
 		}
-		if base.Ctxt.Pkgpath == "sync" && waitMethod(fn) != "" {
-			checkWaitMethod(pkg, fn)
+		if base.Ctxt.Pkgpath == "sync" && syncOperation(fn) != "" {
+			checkSyncOperation(pkg, fn)
 			continue
 		}
 		if base.Ctxt.Pkgpath == "sync" && len(fn.Body) == 0 && !fn.IsPackageInit() {

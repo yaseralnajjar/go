@@ -443,3 +443,19 @@ func main(){
 		})
 	}
 }
+
+func TestSharedTaskResults(t *testing.T) {
+	for _, tc := range []struct{ name, body, want string }{
+		{"single", `var v int; wg.Go(func(){mu.Lock(); n++; mu.Unlock(); v=41}); wg.Wait(); println(n+v)`, "42"},
+		{"packed", `var a [8]int32; for i:=range 8 {wg.Go(func(){mu.Lock(); n++; mu.Unlock(); a[i]=int32(i-4)})};wg.Wait();println(n,a[0],a[7])`, "8 -4 3"},
+		{"owned", `var a [8]int; for i:=range 8 {wg.Go(func(){mu.Lock(); n++; mu.Unlock(); a[i]=i+1})};wg.Wait();println(n,a[0],a[7])`, "8 1 8"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+import "sync"
+func main(){var mu sync.Mutex;var wg sync.WaitGroup;n:=0;`+tc.body+"}")
+			checkProfiles(t, dir, tc.want+"\n")
+		})
+	}
+}

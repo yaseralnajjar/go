@@ -28,8 +28,14 @@ func frameScheduler(fn *ir.Func) bool {
 // once from a channel table slot. Recheck the lowered handle here, in
 // addition to checking slot identity across launches in validChannels.
 func frameHandle(v ir.Node) bool {
+	return schedulerHandle(v) && frameElement(v.Type().Elem())
+}
+
+// Check the channel table and payload independently of the exchange
+// protocol. Pointer transfers have a separate cleanup proof.
+func schedulerHandle(v ir.Node) bool {
 	conv, ok := v.(*ir.ConvExpr)
-	if !ok || !conv.Type().IsChan() || !frameElement(conv.Type().Elem()) {
+	if !ok || !conv.Type().IsChan() {
 		return false
 	}
 	call, ok := conv.X.(*ir.CallExpr)
@@ -42,17 +48,25 @@ func frameHandle(v ir.Node) bool {
 }
 
 func frameChannel(fn *ir.Func, handle ir.Node) *ir.Name {
+	ch := schedulerChannel(fn, handle)
+	if ch == nil || !frameElement(ch.Type().Elem()) {
+		return nil
+	}
+	return ch
+}
+
+func schedulerChannel(fn *ir.Func, handle ir.Node) *ir.Name {
 	conv, ok := handle.(*ir.ConvExpr)
 	if !ok || conv.Op() != ir.OCONVNOP || conv.Type() != types.Types[types.TUNSAFEPTR] || len(conv.Init()) != 0 {
 		return nil
 	}
 	ch, ok := conv.X.(*ir.Name)
-	if !ok || ch.Curfn != fn || !ch.Type().IsChan() || !frameElement(ch.Type().Elem()) {
+	if !ok || ch.Curfn != fn || !ch.Type().IsChan() {
 		return nil
 	}
 	if ch.Class == ir.PAUTO && frameMain(fn) {
 		as, ok := ch.Defn.(*ir.AssignStmt)
-		if !ok || !as.Def || as.X != ch || !frameHandle(as.Y) || !types.Identical(as.Y.Type(), ch.Type()) ||
+		if !ok || !as.Def || as.X != ch || !schedulerHandle(as.Y) || !types.Identical(as.Y.Type(), ch.Type()) ||
 			ch.Addrtaken() || ch.IsClosureVar() || ir.Reassigned(ch) {
 			return nil
 		}
