@@ -99,7 +99,7 @@ func methodTemplateSignature(fn *ir.Func) bool {
 // StandaloneTemplate reports whether a caller can validate a
 // body without information from the final executable.
 func StandaloneTemplate(fn *ir.Func) bool {
-	return fn != nil && (recordFactorySignature(fn) || builderMethod(fn) || scalarStringMethod(fn) || resetMethod(fn) || recordAccessMethod(fn) || linkSignature(fn))
+	return fn != nil && (recordFactorySignature(fn) || builderMethod(fn) || scalarStringMethod(fn) || resetMethod(fn) || recordParameter(fn) >= 0 || linkSignature(fn))
 }
 
 // MethodTemplateBody identifies local methods whose calls need a
@@ -108,7 +108,7 @@ func MethodTemplateBody(fn *ir.Func) bool {
 	if builderMethod(fn) {
 		return builderOperation(fn) != ir.OXXX
 	}
-	if recordAccessMethod(fn) && recordAccessBody(fn) {
+	if recordAccessMethod(fn) && recordAccessBody(fn, 0) {
 		return true
 	}
 	if resetMethod(fn) {
@@ -221,7 +221,7 @@ func verifyTemplates(pkg *ir.Package) {
 				reject(x, "launch helper requires a synchronous call on the entry path")
 				return true
 			}
-			if linkSignature(x.Func) {
+			if linkSignature(x.Func) || recordParameter(x.Func) >= 0 {
 				reject(x, "record projection requires a direct call without competing effects")
 				return true
 			}

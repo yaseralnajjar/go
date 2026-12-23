@@ -32,7 +32,7 @@ func (methods recordMethods) errorOperand(slot *ir.Node) *ir.Node {
 				x, y = y, x
 			}
 			call, ok := (*x).(*ir.CallExpr)
-			if !ok || call.Type() != types.ErrorType || !directErrorCall(call) || methods[errorTarget(call)] == 0 || len((*y).Init()) != 0 {
+			if !ok || call.Type() != types.ErrorType || !directErrorCall(call) || methods[errorTarget(call)].cost == 0 || len((*y).Init()) != 0 {
 				return nil
 			}
 			if ir.IsNil(*y) {

@@ -95,6 +95,69 @@ func TestRecordAccess(t *testing.T) {
 	}
 }
 
+// The same storage flows through functions and methods in either
+// direction. A helper can move the record to another argument
+// position, but may never substitute a different binding.
+const stateTransfers = `
+func Replace(n int,s *State,e error) error {
+ old:=s.err
+ s.Count=n
+ s.err=e
+ return old
+}
+func Clear(s *State)error{return s.Take()}
+func(s *State) Reset(n int)error{return Replace(n,s,nil)}
+func Set(n int,e error,s *State)error{return Replace(n,s,e)}
+`
+
+func TestRecordParameters(t *testing.T) {
+	for _, imported := range []bool{false, true} {
+		dir := setup(t)
+		src := "package main\nimport \"io\"\n"
+		defs := errorState + stateTransfers
+		if imported {
+			write(t, dir, "leaf/leaf.go", "package leaf\nimport \"io\"\n"+defs)
+			src += "import . \"example.org/check/leaf\"\n"
+		} else {
+			src += defs
+		}
+		write(t, dir, "main.go", src+`
+func main(){
+ var a State
+ b:=new(State)
+ for i:=range 12{
+  if Replace(i,&a,io.EOF)!=nil{return}
+  if Set(i+1,io.ErrClosedPipe,b)!=nil{return}
+  if i%2==0{
+   if a.Reset(4)!=io.EOF||a.Count!=4{return}
+  }else{
+   e:=Clear(&a)
+   if e!=io.EOF||a.Count!=i{return}
+  }
+  if b.Count!=i+1||Clear(b)!=io.ErrClosedPipe{return}
+ }
+ println("ok")
+}`)
+		checkProfiles(t, dir, "ok\n")
+	}
+}
+
+func TestRecordParameterReject(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"alias", "p:=&s;Replace(1,&s,nil);p.err=io.EOF"},
+		{"deferred", "defer Clear(&s)"},
+		{"stale", "s.Stop();if s.err!=nil{Clear(&s);println(s.err.Error())}"},
+		{"reassigned", "p:=new(State);if s.Count!=0{p=new(State)};Clear(p)"},
+		{"indirect", "f:=Clear;println(f(&s)==nil)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", "package main\nimport \"io\"\n"+errorState+stateTransfers+"func main(){var s State;"+tc.body+"}")
+			rejectProfiles(t, dir)
+		})
+	}
+}
+
 func TestRecordAccessReject(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
 		{"retained address", "p:=&s;s.Stop();p.err=nil"},

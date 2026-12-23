@@ -2898,8 +2898,8 @@ and package errors. It cannot distinguish two fresh objects, so the
 compiler rejects comparisons that might require that distinction.
 This equality rule does not authorize a dynamic target for `errors.Is`.
 
-A private record can use [methods](recordaccess.go) to save, replace
-and return its error and scalar fields. For example, a worker can pass
+A private record can use [functions and methods](recordaccess.go)
+to save, replace and return its error and scalar fields. For example, a worker can pass
 a single read directly to `p.Record(io.ReadFull(r, buf))`.
 
 ```go
@@ -2915,18 +2915,26 @@ func (p *Progress) Take() (int, error) {
 }
 ```
 
-The receiver must be a local value or a fresh local pointer. The caller
-evaluates a tuple producer once. All inputs are saved before the first
+A function can take the record pointer in any argument position.
+For instance, a package can define `func Record(n int, p *Progress, err error)`
+with the same body as the method above. The compiler identifies the
+single record parameter from the signature. It checks the body before
+expansion and again at an import boundary. A signature alone gives
+no permission to change a field.
+
+The record must be a local value or a fresh local pointer. During
+expansion the record binding stays fixed and the remaining arguments
+keep their original order. The caller evaluates a tuple producer once. All inputs are saved before the first
 field change. If an earlier read could observe a later argument's side
 effects, evaluate the arguments into locals first. The method may use
 field assignments, snapshots, integer updates that cannot trap and an
 optional return. A parallel store saves every incoming value before
 committing the writes from left to right. Callers can bind fresh names,
 discard results or forward them. [Tests](recordaccess_test.go) cover
-local and imported methods.
+local and imported methods, explicit arguments and alias rejection.
 
 A field transfer can call another transfer on the same unchanged
-receiver. The compiler checks callees first using Go's call graph.
+record, even at a different argument position. The compiler checks callees first using Go's call graph.
 It snapshots arguments, expands each direct call, then checks the
 resulting body again. The importer repeats this process on its
 private copies. Recursive calls cannot justify expansion. A size

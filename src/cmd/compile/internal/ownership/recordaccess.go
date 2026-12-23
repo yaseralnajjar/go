@@ -17,25 +17,42 @@ import (
 // text and identity. Expose field transfers before splitting the record
 // so a method sees exactly the same bindings as its caller.
 func recordAccessMethod(fn *ir.Func) bool {
+	return fn.Type().Recv() != nil && recordParameter(fn) == 0
+}
+
+// A transfer operates on one record, passed either as the receiver
+// or as an explicit argument. The position comes from the signature
+// alone. The body must separately prove every access to the record.
+func recordParameter(fn *ir.Func) int {
 	t := fn.Type()
-	if t.Recv() == nil || !recordReceiver(t.Recv().Type) || t.HasShape() || t.IsVariadic() || fn.Wrapper() || fn.ABIWrapper() ||
+	if t.HasShape() || t.IsVariadic() || fn.Wrapper() || fn.ABIWrapper() ||
 		fn.Sym().Linkname != "" || fn.Pragma&^ir.Noinline != 0 || ir.IsIntrinsicSym(fn.Sym()) {
-		return false
+		return -1
 	}
-	for _, p := range t.Params() {
-		if !scalar(p.Type) && p.Type != types.ErrorType {
-			return false
+	index := -1
+	for i, p := range t.RecvParams() {
+		if scalar(p.Type) || p.Type == types.ErrorType {
+			continue
 		}
+		if index >= 0 || !recordReceiver(p.Type) || t.Recv() != nil && i != 0 {
+			return -1
+		}
+		index = i
 	}
-	if !scalarResults(t) && !errorSignature(t) {
-		return false
+	if index < 0 || !scalarResults(t) && !errorSignature(t) {
+		return -1
 	}
 	for _, r := range t.Results() {
 		if r.Sym != nil && r.Sym.IsBlank() || !scalar(r.Type) && r.Type != types.ErrorType {
-			return false
+			return -1
 		}
 	}
-	return slices.ContainsFunc(t.Recv().Type.Elem().Fields(), func(f *types.Field) bool { return f.Type == types.ErrorType })
+	for _, f := range t.RecvParams()[index].Type.Elem().Fields() {
+		if f.Type == types.ErrorType {
+			return index
+		}
+	}
+	return -1
 }
 
 // The front end represents a tuple call with a temporary assignment
@@ -98,17 +115,20 @@ func recordAccessCall(fn *ir.Func, stmt ir.Node) *ir.CallExpr {
 // Check callees first. A private copy from the unified reader has an
 // explicit receiver and must earn exactly the same proof as its source.
 func recordTransfers(pkg *ir.Package) recordMethods {
-	origins := make(map[*ir.Func]*ir.Func)
+	params := make(map[*ir.Func]int)
 	var candidates []*ir.Func
 	var size int
 	for _, fn := range pkg.Funcs {
+		if !concreteDeclaration(fn) {
+			continue
+		}
 		method := pkg.OwnershipMethodOrigins[fn]
 		if method == nil {
 			method = fn
 		}
-		if concreteDeclaration(fn) && recordAccessMethod(method) {
+		if p := recordParameter(method); p >= 0 {
 			candidates = append(candidates, fn)
-			origins[fn] = method
+			params[fn] = p
 			size += recordCost(fn)
 		}
 	}
@@ -121,36 +141,41 @@ func recordTransfers(pkg *ir.Package) recordMethods {
 	methods := make(recordMethods)
 	ir.VisitFuncsBottomUp(candidates, func(group []*ir.Func, recursive bool) {
 		for _, fn := range group {
-			original := origins[fn]
-			if original == nil {
+			param, ok := params[fn]
+			if !ok {
 				continue // a callee outside the candidate set
 			}
 			composed := false
 			if !recursive && len(methods) != 0 {
 				ir.WithFunc(fn, func() {
 					methods.bindErrorOperands(fn)
-					composed = methods.compose(fn, &budget)
+					composed = methods.compose(fn, param, &budget)
 				})
 			}
-			if !recordAccessBody(fn) {
-				if composed || fn != original {
+			if !recordAccessBody(fn, param) {
+				if composed || pkg.OwnershipMethodOrigins[fn] != nil {
 					reject(fn, "invalid record field transfer template")
 				}
 				continue
 			}
 			ir.WithFunc(fn, func() {
-				if joinRecordReturns(fn) && !recordAccessBody(fn) {
+				if joinRecordReturns(fn) && !recordAccessBody(fn, param) {
 					reject(fn, "invalid record field transfer after joining returns")
 				}
 			})
-			methods[fn] = recordCost(fn)
+			methods[fn] = recordTransfer{fn, param, recordCost(fn)}
 			markTemplate(pkg, fn)
 		}
 	})
 	return methods
 }
 
-type recordMethods map[*ir.Func]int // node count after composition
+type recordTransfer struct {
+	target *ir.Func
+	param  int // position in RecvParams and the direct call
+	cost   int // node count after composition
+}
+type recordMethods map[*ir.Func]recordTransfer
 
 func recordCost(n ir.Node) int {
 	size := 0
@@ -158,17 +183,20 @@ func recordCost(n ir.Node) int {
 	return size
 }
 
-func (methods recordMethods) call(fn *ir.Func, stmt ir.Node) (*ir.CallExpr, *ir.Func) {
+func (methods recordMethods) call(fn *ir.Func, stmt ir.Node) (*ir.CallExpr, recordTransfer) {
 	call := recordAccessCall(fn, stmt)
-	if call == nil || !directErrorCall(call) || call.RType != nil {
-		return nil, nil
+	if !directErrorCall(call) || call.RType != nil {
+		return nil, recordTransfer{}
 	}
-	target := errorTarget(call)
-	if methods[target] == 0 || len(call.Args) != len(target.Type().RecvParams()) ||
-		!types.Identical(call.Args[0].Type(), target.Type().RecvParams()[0].Type) {
-		return nil, nil
+	plan, ok := methods[errorTarget(call)]
+	if !ok {
+		return nil, recordTransfer{}
 	}
-	return call, target
+	params := plan.target.Type().RecvParams()
+	if len(call.Args) != len(params) || !types.Identical(call.Args[plan.param].Type(), params[plan.param].Type) {
+		return nil, recordTransfer{}
+	}
+	return call, plan
 }
 
 // A call in an if initializer runs once before the test. Keep the
@@ -189,24 +217,24 @@ func rewriteRecordCalls(fn *ir.Func, expand func(ir.Node) ir.Nodes) {
 // Only substitute direct calls through the original, unchanged receiver.
 // The resulting body must still pass recordAccessBody. No callable
 // implementation or permission to borrow an arbitrary pointer is added.
-func (methods recordMethods) compose(fn *ir.Func, budget *int) bool {
-	recv, ok := fn.Type().RecvParams()[0].Nname.(*ir.Name)
+func (methods recordMethods) compose(fn *ir.Func, param int, budget *int) bool {
+	recv, ok := fn.Type().RecvParams()[param].Nname.(*ir.Name)
 	if !ok || recv.Class != ir.PPARAM || recv.Curfn != fn || recv.IsClosureVar() || ir.Reassigned(recv) {
 		return false
 	}
 	composed := false
 	rewriteRecordCalls(fn, func(stmt ir.Node) ir.Nodes {
-		call, target := methods.call(fn, stmt)
-		if call == nil || call.Args[0] != recv {
+		call, plan := methods.call(fn, stmt)
+		if call == nil || call.Args[plan.param] != recv {
 			return nil
 		}
-		if methods[target] > *budget {
+		if plan.cost > *budget {
 			reject(call, "record method graph exceeds the checked expansion budget")
 			return nil
 		}
-		body := expandRecordAccess(fn, target, stmt, call, recv)
+		body := plan.expand(fn, stmt, call, recv)
 		if len(body) != 0 {
-			*budget -= methods[target]
+			*budget -= plan.cost
 			composed = true
 		}
 		return body
@@ -220,22 +248,22 @@ func lowerRecordAccesses(pkg *ir.Package) {
 		return
 	}
 	for _, fn := range pkg.Funcs {
-		if methods[fn] != 0 || !concreteDeclaration(fn) {
+		if _, ok := methods[fn]; ok || !concreteDeclaration(fn) {
 			continue
 		}
 		ir.WithFunc(fn, func() {
 			methods.bindErrorOperands(fn)
 			var addressed ir.NameSet
 			expand := func(stmt ir.Node) ir.Nodes {
-				call, target := methods.call(fn, stmt)
+				call, plan := methods.call(fn, stmt)
 				if call == nil {
 					return nil
 				}
-				x := localRecordReceiver(fn, call.Args[0], &addressed)
+				x := localRecordReceiver(fn, call.Args[plan.param], &addressed)
 				if x == nil {
 					return nil
 				}
-				return expandRecordAccess(fn, target, stmt, call, x)
+				return plan.expand(fn, stmt, call, x)
 			}
 			rewriteRecordCalls(fn, expand)
 			checkRecordAddresses(fn, addressed)
@@ -262,12 +290,13 @@ func localRecordReceiver(fn *ir.Func, arg ir.Node, addressed *ir.NameSet) *ir.Na
 	return x
 }
 
-func expandRecordAccess(fn, target *ir.Func, stmt ir.Node, call *ir.CallExpr, x *ir.Name) ir.Nodes {
+func (plan recordTransfer) expand(fn *ir.Func, stmt ir.Node, call *ir.CallExpr, x *ir.Name) ir.Nodes {
+	target, param := plan.target, plan.param
 	pos := call.Pos()
-	fields := target.Type().RecvParams()[0].Type.Elem().Fields()
+	fields := target.Type().RecvParams()[param].Type.Elem().Fields()
 	var inputs ir.Nodes
 	locals := make(map[*ir.Name]*ir.Name)
-	if !bindRecordInputs(fn, target, call, locals, &inputs) {
+	if !bindRecordInputs(fn, target, param, call, locals, &inputs) {
 		return nil
 	}
 	// Each invocation owns its result variables from entry. Keep
@@ -398,9 +427,9 @@ func checkRecordAddresses(fn *ir.Func, candidates ir.NameSet) {
 
 // Snapshot every input before committing any field write. A tuple
 // producer must remain one call, with the original result temporaries.
-func bindRecordInputs(fn, target *ir.Func, call *ir.CallExpr, locals map[*ir.Name]*ir.Name, body *ir.Nodes) bool {
-	params, args := target.Type().RecvParams()[1:], call.Args[1:]
-	if len(args) == 0 {
+func bindRecordInputs(fn, target *ir.Func, param int, call *ir.CallExpr, locals map[*ir.Name]*ir.Name, body *ir.Nodes) bool {
+	params, args := target.Type().RecvParams(), call.Args
+	if len(args) == 1 {
 		return true
 	}
 	for i, arg := range args {
@@ -408,7 +437,10 @@ func bindRecordInputs(fn, target *ir.Func, call *ir.CallExpr, locals map[*ir.Nam
 			return false
 		}
 	}
-	if inner := resultCallInit(args[0]); inner != nil {
+	// A tuple producer supplies every explicit argument. Only the
+	// implicit receiver can precede it.
+	if inner := resultCallInit(args[1]); param == 0 && inner != nil {
+		params, args := params[1:], args[1:]
 		if !inner.Def || len(inner.Rhs) != 1 {
 			return false
 		}
@@ -430,6 +462,9 @@ func bindRecordInputs(fn, target *ir.Func, call *ir.CallExpr, locals map[*ir.Nam
 	// Split only when that read cannot observe the distinction.
 	effect := false
 	for i := len(args) - 1; i >= 0; i-- {
+		if i == param {
+			continue
+		}
 		arg := args[i]
 		if len(arg.Init()) != 0 {
 			return false
@@ -441,12 +476,15 @@ func bindRecordInputs(fn, target *ir.Func, call *ir.CallExpr, locals map[*ir.Nam
 		// The caller has already proved a pointer receiver is a
 		// stable fresh allocation. Reading its field cannot fault.
 		if field, ok := arg.(*ir.SelectorExpr); ok && field.Op() == ir.ODOTPTR &&
-			field.X == call.Args[0] && field.Prealloc == nil {
+			field.X == call.Args[param] && field.Prealloc == nil {
 			continue
 		}
 		effect = effect || staticinit.AnySideEffects(arg)
 	}
 	for i, arg := range args {
+		if i == param {
+			continue
+		}
 		as := ir.NewAssignStmt(arg.Pos(), nil, arg)
 		locals[params[i].Nname.(*ir.Name)] = bindOwnerSlot(fn, as, arg.Type())
 		body.Append(typecheck.Stmt(as))

@@ -22,17 +22,20 @@ type recordVerifier struct {
 	usedError bool
 }
 
-func recordAccessBody(fn *ir.Func) bool {
-	if !concreteDeclaration(fn) || len(fn.Type().RecvParams()) == 0 {
+func recordAccessBody(fn *ir.Func, param int) bool {
+	if !concreteDeclaration(fn) || uint(param) >= uint(len(fn.Type().RecvParams())) {
 		return false
 	}
-	recv := fn.Type().RecvParams()[0]
+	recv := fn.Type().RecvParams()[param]
 	x, ok := recv.Nname.(*ir.Name)
 	if !ok || x.Curfn != fn || x.Class != ir.PPARAM || !recordReceiver(recv.Type) {
 		return false
 	}
 	v := recordVerifier{fn: fn, recv: x}
-	for _, p := range fn.Type().RecvParams()[1:] {
+	for i, p := range fn.Type().RecvParams() {
+		if i == param {
+			continue
+		}
 		x, ok := p.Nname.(*ir.Name)
 		if !ok || x.Class != ir.PPARAM || x.Curfn != fn || x.Addrtaken() || x.IsClosureVar() ||
 			x.Type() != p.Type || !scalar(p.Type) && p.Type != types.ErrorType {
