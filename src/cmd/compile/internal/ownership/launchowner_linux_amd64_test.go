@@ -242,21 +242,30 @@ func TestLaunchHistogramLedger(t *testing.T) {
 	})
 }
 
-// A task can take the owner when a scalar snapshot is unavailable.
-// The caller evaluates the scalar argument before publishing the pointer.
-// Wait joins the task but does not transfer ownership back to the caller.
+// An immutable owner can be passed by value through an alias or
+// alongside an explicit argument. A write in the task instead requires
+// transfer. The argument must see the value before that write, and the
+// task must release exactly one allocation containing the final value.
 func TestTaskOwnerTransfer(t *testing.T) {
 	for _, tc := range []struct {
 		name, body string
 		want       int
+		retired    []uint64
 	}{
-		{"alias", `p:=new(21);q:=p;wg.Go(func(){count.Add(int64(*q))});wg.Wait()`, 21},
-		{"pointer argument", `p:=new(21);wg.Add(1);go func(x int){defer wg.Done();count.Add(int64(*p+x))}(*p);wg.Wait()`, 42},
+		{"alias", `p:=new(21);q:=p;wg.Go(func(){count.Add(int64(*q))});wg.Wait()`, 21, nil},
+		{"pointer argument", `p:=new(21);wg.Add(1);go func(x int){defer wg.Done();count.Add(int64(*p+x))}(*p);wg.Wait()`, 42, nil},
+		{"mutable alias", `p:=new(21);q:=p;wg.Go(func(){*q++;count.Add(int64(*q))});wg.Wait()`, 22, []uint64{22}},
+		{"mutable argument", `p:=new(21);wg.Add(1);go func(x int){defer wg.Done();*p++;count.Add(int64(*p+x))}(*p);wg.Wait()`, 43, []uint64{22}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := setup(t)
 			write(t, dir, "main.go", waitGroupSource+tc.body+fmt.Sprintf(`;if count.Load()==%d{println("ok")}}`, tc.want))
-			checkReplacementLedger(t, dir, 8, []uint64{21}, 1)
+			if tc.retired == nil {
+				checkProfiles(t, dir, "ok\n")
+				checkNoAllocations(t, dir, []byte("ok\n"))
+			} else {
+				checkReplacementLedger(t, dir, 8, tc.retired, 1)
+			}
 		})
 	}
 }

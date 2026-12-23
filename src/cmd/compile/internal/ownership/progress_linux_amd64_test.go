@@ -257,7 +257,30 @@ func main(){
 	for range 65 {<-ready}
 	println("ok")
 }`)
-	checkSuspendedOwners(t, dir)
+	checkSuspendedOwners(t, dir, 8)
+}
+
+// Reslicing to the current length is in bounds but proves no progress.
+// Every worker must yield with its original backing array still live.
+// Force main and all the workers to share one processor.
+func TestLoopPollReslice(t *testing.T) {
+	t.Setenv("GOMAXPROCS", "1")
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func work(ready chan<- int,i int){
+	s:=make([]int,8193)
+	s[0]=i+1
+	ready<-len(s)
+	for len(s)!=0{s=s[:len(s)]}
+	println("late")
+}
+func main(){
+	ready:=make(chan int,65)
+	for i:=range 65 {go work(ready,i)}
+	for range 65 {<-ready}
+	println("ok")
+}`)
+	checkSuspendedOwners(t, dir, 8193*8)
 }
 
 // The first poll sees both allocations. On the next trip p is empty,

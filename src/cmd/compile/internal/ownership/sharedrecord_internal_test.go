@@ -140,24 +140,33 @@ func FuzzSharedRecordLoans(f *testing.F) {
 			sel.SetTypecheck(1)
 			expr = sel
 		}
-		// The high 16 bits choose which links are redirected on the
-		// true arm. Walk each numbered graph without using the compiler's
-		// resolver. Both paths must remain protected at the same launch.
+		// The high 16 bits select edges to redirect. Three independent
+		// decisions control disjoint groups of nodes. Enumerate all
+		// assignments and accumulate the union at one launch.
 		var want [8][3]bool
 		site := ir.NewGoDeferStmt(pos, ir.OGO, nil)
-		check := func(test *ir.Name, yes bool) {
+		tests := [3]*ir.Name{
+			ir.NewNameAt(pos, pkg.Lookup("a"), types.Types[types.TBOOL]),
+			ir.NewNameAt(pos, pkg.Lookup("b"), types.Types[types.TBOOL]),
+			ir.NewNameAt(pos, pkg.Lookup("c"), types.Types[types.TBOOL]),
+		}
+		check := func(mask int) {
+			view := recordProjection{roots: g.roots, choices: make(map[*ir.Name]bool)}
+			for i, test := range tests {
+				view.choices[test] = mask&(1<<i) != 0
+			}
 			t.Helper()
 			i := int(root & 7)
 			for step := 0; step < int(depth%33); step++ {
 				j := int(bits>>step) & 1
 				want[i][j] = true
-				if yes && links>>(48+2*i+j)&1 != 0 {
+				if mask&(1<<(i%len(tests))) != 0 && links>>(48+2*i+j)&1 != 0 {
 					j ^= 1
 				}
 				i = next(i, j)
 			}
 			want[i][2] = true
-			g.borrow(recordProjection{roots: g.roots, test: test, yes: yes}, expr, site)
+			g.borrow(view, expr, site)
 			if !g.loans[recordPlace{root: x}][site] {
 				t.Fatal("root left unprotected")
 			}
@@ -165,25 +174,25 @@ func FuzzSharedRecordLoans(f *testing.F) {
 				for j, field := range fields {
 					p := recordPlace{parent: r, key: recordKey{field: field}}
 					if got := g.loans[p][site]; got != want[i][j] {
-						t.Fatalf("arm %t node %d edge %d: loan=%t, want %t", yes, i, j, got, want[i][j])
+						t.Fatalf("choices %03b node %d edge %d: loan=%t, want %t", mask, i, j, got, want[i][j])
 					}
 				}
 			}
 		}
-		check(nil, false)
-		test := ir.NewNameAt(pos, pkg.Lookup("choose"), types.Types[types.TBOOL])
+		check(0)
 		for i, r := range nodes {
 			for j := range 2 {
 				if links>>(48+2*i+j)&1 != 0 {
-					c := &recordChoice{test: test, yes: nodes[next(i, j^1)], no: nodes[next(i, j)]}
+					c := &recordChoice{test: tests[i%len(tests)], yes: nodes[next(i, j^1)], no: nodes[next(i, j)]}
 					r.children[recordKey{field: fields[j]}] = &localRecord{choice: c}
 				}
 			}
 		}
 		g.loans = make(map[recordPlace]map[*ir.GoDeferStmt]bool)
 		want = [8][3]bool{}
-		check(test, true)
-		check(test, false)
+		for mask := range 1 << len(tests) {
+			check(mask)
+		}
 	})
 }
 

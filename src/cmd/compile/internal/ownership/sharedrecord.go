@@ -22,6 +22,7 @@ type recordGraph struct {
 	tasks       *taskChecks
 	jumps       bool
 	conditional bool
+	budget      int // remaining IR nodes for projecting conditional paths
 	roots       localRecords
 	loans       map[recordPlace]map[*ir.GoDeferStmt]bool
 	waits       map[*ir.Name]ir.Node
@@ -121,12 +122,13 @@ func (tasks *taskChecks) splitSharedRecords(pkg *ir.Package, main *ir.Func, work
 	}
 	roots := make(localRecords)
 	g := recordGraph{
-		main:  main,
-		tasks: tasks,
-		jumps: ir.Any(main, func(n ir.Node) bool { return n.Op() == ir.OGOTO }),
-		roots: roots,
-		loans: make(map[recordPlace]map[*ir.GoDeferStmt]bool),
-		waits: make(map[*ir.Name]ir.Node),
+		main:   main,
+		budget: 8 * recordCost(main),
+		tasks:  tasks,
+		jumps:  ir.Any(main, func(n ir.Node) bool { return n.Op() == ir.OGOTO }),
+		roots:  roots,
+		loans:  make(map[recordPlace]map[*ir.GoDeferStmt]bool),
+		waits:  make(map[*ir.Name]ir.Node),
 	}
 	uses := make(map[*ir.GoDeferStmt][]*ir.Func)
 	for _, fn := range pkg.Funcs {
@@ -142,6 +144,7 @@ func (tasks *taskChecks) splitSharedRecords(pkg *ir.Package, main *ir.Func, work
 			captured = true
 		}
 		if captured {
+			g.budget += 8 * recordCost(fn)
 			site := workers[fn].root
 			uses[site] = append(uses[site], fn)
 		}
@@ -254,11 +257,12 @@ func sharedLeaf(fn *ir.Func, v ir.Node, body *ir.Nodes) *ir.Name {
 }
 
 func (roots localRecords) sharedRecord(fn *ir.Func, v ir.Node, body *ir.Nodes) *localRecord {
-	if r := roots.receiver(v); r != nil {
-		if !v.Type().IsPtr() {
-			return r.snapshot()
+	if v.Type().IsPtr() {
+		if r := roots.get(roots.place(v)); r != nil {
+			return r
 		}
-		return r
+	} else if r := roots.receiver(v); r != nil {
+		return r.snapshot()
 	}
 	if !recordLiteralValue(v) && !recordAllocation(fn, v) {
 		reject(v, "shared record requires a literal or a known record")
@@ -292,8 +296,8 @@ func (g *recordGraph) project(fn *ir.Func, site *ir.GoDeferStmt, view recordProj
 	replaced := func(x *ir.Name) bool { return roots[x] != nil }
 	var edit func(ir.Node) ir.Node
 	edit = func(n ir.Node) ir.Node {
-		if g.conditional && view.test == nil {
-			if test := roots.choiceTest(n); test != nil {
+		if g.conditional && view.choices == nil {
+			if test := view.choiceTest(n); test != nil {
 				return g.dispatch(fn, site, n, test)
 			}
 		}

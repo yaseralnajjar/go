@@ -89,8 +89,13 @@ func FuzzCellBindings(f *testing.F) {
 		ret := ir.NewReturnStmt(pos, []ir.Node{load(names[len(names)-1])})
 		fn.Body = ir.Nodes{ret}
 		bindings.inspect(fn)
-		if root.invalid {
-			t.Fatal("reading a value exposed its address")
+		if root.invalid || root.changed {
+			t.Fatal("reading a value exposed its address or marked it mutable")
+		}
+		dst := load(names[int(mode>>4)%len(names)])
+		bindings.inspect(ir.NewAssignStmt(pos, dst, dst))
+		if !root.changed {
+			t.Fatal("write through a projected alias did not reach the owner")
 		}
 		if mode&8 != 0 {
 			bindings.inspect(names[int(mode>>4)%len(names)])

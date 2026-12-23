@@ -16,10 +16,11 @@ import (
 // guard and join proofs for a captured value. No worker receives an
 // address into the parent's stack.
 type cellOwner struct {
-	root             *ir.Name
-	init             ir.Node
-	storage          *ir.Name
-	written, invalid bool
+	root              *ir.Name
+	init              ir.Node
+	storage           *ir.Name
+	written, invalid  bool
+	captured, changed bool
 }
 
 type cellBinding struct {
@@ -122,8 +123,11 @@ func (bindings cellBindings) check(pkg *ir.Package, workers workerRoots) {
 	for _, fn := range pkg.Funcs {
 		for _, v := range fn.ClosureVars {
 			x := v.Canonical()
-			if b := bindings[x].owner; b != nil && (!workers.captures(fn, v) || v.Addrtaken()) {
-				b.invalid = true
+			if b := bindings[x].owner; b != nil {
+				b.captured = true
+				if !workers.captures(fn, v) || v.Addrtaken() {
+					b.invalid = true
+				}
 			}
 		}
 		bindings.inspect(fn)
@@ -165,6 +169,16 @@ func (bindings cellBindings) inspect(n ir.Node) bool {
 			}
 		}
 	}
+	// A read-only worker may take a value snapshot only if the whole
+	// allocation is immutable through every alias, including in main.
+	// Checked reborrow declarations above introduce no stores.
+	storageTargets(n, func(dst ir.Node) {
+		if x := cellProjection(ir.OuterValue(dst)); x != nil {
+			if b := bindings[x.Canonical()].owner; b != nil {
+				b.changed = true
+			}
+		}
+	})
 	return ir.DoChildrenWithHidden(n, bindings.inspect)
 }
 
@@ -196,14 +210,22 @@ func normalizeSharedOwners(pkg *ir.Package, main *ir.Func, workers workerRoots, 
 			continue
 		}
 		b := bindings[x].owner
-		if b == nil || b.root != x || !b.written || b.invalid {
+		if b == nil || b.root != x || b.invalid {
+			continue
+		}
+		// Writes use the guarded publication protocol. Immutable
+		// inputs use ordinary worker parameters, including forwarding
+		// through a parent that never reads the value itself.
+		if !b.written && (!b.captured || b.changed || !childValue(x.Type().Elem())) {
 			continue
 		}
 		b.storage = main.NewLocal(as.Pos(), typecheck.LookupNum(".ownershipShared", len(main.Dcl)), x.Type().Elem())
 		b.storage.Defn = as
 		as.X, as.Y = b.storage, b.init
 		as.Init()[0].(*ir.Decl).X = b.storage
-		written[b.storage] = true
+		if b.written {
+			written[b.storage] = true
+		}
 	}
 	bindings.rewrite(main)
 	for _, fn := range order {
@@ -249,7 +271,7 @@ func (bindings cellBindings) rewrite(fn *ir.Func) {
 			return projectCell(n, local)
 		}
 		if captures[b.owner] == nil {
-			captures[b.owner] = ir.NewClosureVar(x.Pos(), fn, local)
+			captures[b.owner] = captureLocal(fn, local)
 		}
 		return projectCell(n, captures[b.owner])
 	}

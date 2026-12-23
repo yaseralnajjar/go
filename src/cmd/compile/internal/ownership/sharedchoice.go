@@ -18,32 +18,43 @@ type recordChoice struct {
 	yes, no *localRecord
 }
 
-// A projection resolves all links selected by one decision together. The
-// default view deliberately cannot follow an unresolved link, including
-// when computing an assignment address or projecting a later store.
+// A projection records either the stores made along a branch or the
+// decisions already taken while projecting a use. A saved test selects
+// all its links together, including repeated visits through a cycle.
 type recordProjection struct {
-	roots  localRecords
-	writes map[recordPlace]*localRecord // stores so far on one arm
-	test   *ir.Name
-	yes    bool
+	roots   localRecords
+	writes  map[recordPlace]*localRecord
+	choices map[*ir.Name]bool
+}
+
+// Copying a link can preserve unresolved choices. Dereferencing one
+// requires a concrete receiver. Each choice references only earlier
+// links, even when the underlying records point back to one another.
+func (v recordProjection) value(p recordPlace) *localRecord {
+	r := v.writes[p]
+	if r == nil {
+		r = v.roots.get(p)
+	}
+	for r != nil && r.choice != nil {
+		c := r.choice
+		yes, ok := v.choices[c.test]
+		if !ok {
+			break
+		}
+		r = c.no
+		if yes {
+			r = c.yes
+		}
+	}
+	return r
 }
 
 func (v recordProjection) link(p recordPlace) *localRecord {
-	if r := v.writes[p]; r != nil {
-		return r
-	}
-	r := v.roots.get(p)
-	if r == nil || r.choice == nil {
-		return r
-	}
-	c := r.choice
-	if c.test != v.test {
+	r := v.value(p)
+	if r != nil && r.choice != nil {
 		return nil
 	}
-	if v.yes {
-		return c.yes
-	}
-	return c.no
+	return r
 }
 
 // An explicit else arm may still be enclosed by its lexical block.
@@ -85,8 +96,8 @@ func (v recordProjection) redirect(as ir.Node, needed ir.NameSet, note func(reco
 			}
 		}
 		p := v.place(dst)
-		next := v.receiver(src)
-		if v.link(p) == nil || next == nil {
+		next := v.value(v.place(src))
+		if v.value(p) == nil || next == nil {
 			return false
 		}
 		stores[i] = store{p, next}
@@ -135,7 +146,7 @@ func (g *recordGraph) join(stmt ir.Node, needed ir.NameSet, body *ir.Nodes) bool
 	test := bindOwnerSlot(g.main, save, n.Cond.Type())
 	body.Append(typecheck.Stmt(save))
 	for _, p := range order {
-		yes, no := arms[0].link(p), arms[1].link(p)
+		yes, no := arms[0].value(p), arms[1].value(p)
 		r := yes
 		if yes != no {
 			r = &localRecord{choice: &recordChoice{test: test, yes: yes, no: no}}
@@ -152,9 +163,9 @@ func (g *recordGraph) join(stmt ir.Node, needed ir.NameSet, body *ir.Nodes) bool
 
 // Dispatch at a statement boundary so operand evaluation stays in its
 // original order. Never duplicate declarations, control flow, hidden
-// initializers or launch sites. A second independent choice on the same
-// path stays unresolved instead of producing exponential code.
-func (roots localRecords) choiceTest(stmt ir.Node) *ir.Name {
+// initializers or launch sites. Only branch on a decision
+// needed to reach a remaining operand in this projection.
+func (v recordProjection) choiceTest(stmt ir.Node) *ir.Name {
 	switch n := stmt.(type) {
 	case *ir.AssignStmt:
 		if n.Def || n.Op() != ir.OAS {
@@ -179,8 +190,8 @@ func (roots localRecords) choiceTest(stmt ir.Node) *ir.Name {
 		}
 		switch x.Op() {
 		case ir.ONAME, ir.ODOT, ir.ODOTPTR, ir.OINDEX:
-			if x.Type() != nil && x.Type().IsPtr() && recordOperand(x.Type()) {
-				if r := roots.get(roots.place(x)); r != nil && r.choice != nil {
+			if test == nil && x.Type() != nil && x.Type().IsPtr() && recordOperand(x.Type()) {
+				if r := v.value(v.place(x)); r != nil && r.choice != nil {
 					test = r.choice.test
 				}
 			}
@@ -192,10 +203,38 @@ func (roots localRecords) choiceTest(stmt ir.Node) *ir.Name {
 	return test
 }
 
+// Walk the reachable alternatives depth first. A split adds one copy
+// of the original statement. Charge it before descending, so independent
+// decisions cannot expand the program exponentially. The ordinary guard
+// checks see every leaf and borrow records the union of the paths.
 func (g *recordGraph) dispatch(fn *ir.Func, site *ir.GoDeferStmt, n ir.Node, test *ir.Name) ir.Node {
-	arm := func(yes bool) ir.Nodes {
-		edit := g.project(fn, site, recordProjection{roots: g.roots, test: test, yes: yes})
-		return ir.Nodes{edit(ir.DeepCopy(src.NoXPos, n))}
+	cost := recordCost(n)
+	view := recordProjection{roots: g.roots, choices: make(map[*ir.Name]bool)}
+	edit := g.project(fn, site, view)
+	var split func(*ir.Name) ir.Node
+	split = func(test *ir.Name) ir.Node {
+		if test == nil {
+			return edit(ir.DeepCopy(src.NoXPos, n))
+		}
+		if g.budget < cost {
+			return nil
+		}
+		g.budget -= cost
+		var arms [2]ir.Nodes
+		for i := range arms {
+			view.choices[test] = i == 0
+			arm := split(view.choiceTest(n))
+			if arm == nil {
+				return nil
+			}
+			arms[i] = ir.Nodes{arm}
+		}
+		delete(view.choices, test)
+		return typecheck.Stmt(ir.NewIfStmt(n.Pos(), captureLocal(fn, test), arms[0], arms[1]))
 	}
-	return typecheck.Stmt(ir.NewIfStmt(n.Pos(), captureLocal(fn, test), arm(true), arm(false)))
+	if result := split(test); result != nil {
+		return result
+	}
+	reject(n, "shared record choices exceed the checked expansion budget")
+	return n
 }

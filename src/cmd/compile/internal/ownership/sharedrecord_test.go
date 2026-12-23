@@ -4,7 +4,11 @@
 
 package ownership_test
 
-import "testing"
+import (
+	"fmt"
+	"strings"
+	"testing"
+)
 
 const sharedGraphSource = `package leaf
 type Counts struct { Total, Written int }
@@ -19,6 +23,34 @@ func New[T ~int](parent *int, v T)*Box[T]{
 
 func TestSharedRecordPaths(t *testing.T) {
 	for _, tc := range []struct{ name, body, want string }{
+		{"independent decisions", `
+ a,b:=&leaf.State{Bytes:new(1)},&leaf.State{Bytes:new(4)}
+ p:=&leaf.Pair{A:a,B:b}
+ calls:=0
+ if decide(&calls){p.A=b}
+ if decide(&calls){p.B=a}
+ wg.Go(func(){mu.Lock();*p.A.Bytes+=*p.B.Bytes;mu.Unlock()})
+ wg.Wait()
+ println(calls,*a.Bytes,*b.Bytes,*p.A.Bytes,*p.B.Bytes)`, "2 1 8 8 8\n"},
+		{"successive decisions", `
+ a,b,c:=&leaf.Link{Value:new(1)},&leaf.Link{Value:new(2)},&leaf.Link{Value:new(3)}
+ p:=a
+ calls:=0
+ if decide(&calls){p=b}
+ q:=p
+ if decide(&calls){p=c}
+ wg.Go(func(){mu.Lock();*p.Value+=*q.Value;mu.Unlock()})
+ wg.Wait()
+ println(*a.Value,*b.Value,*p.Value,*q.Value,calls)`, "1 4 4 4 2\n"},
+		{"conditional cycles", `
+ a,b,c:=&leaf.Link{Value:new(1)},&leaf.Link{Value:new(2)},&leaf.Link{Value:new(3)}
+ a.Next,b.Next,c.Next=a,b,c
+ if flag(){a.Next=b}
+ if flag(){b.Next=c}
+ if flag(){c.Next=a}
+ wg.Go(func(){mu.Lock();*a.Next.Next.Next.Value+=*a.Next.Next.Value;mu.Unlock()})
+ wg.Wait()
+ println(*a.Value,*b.Value,*c.Value)`, "4 2 3\n"},
 		{"conditional identical targets", `
  c:=new(leaf.Counts)
  s:=&leaf.State{Counters:c,Bytes:&c.Total}
@@ -313,6 +345,39 @@ func main(){
 	}
 }
 
+// The graph has two immutable inputs and one mutable accumulator.
+// Project every distinct decision once per path. A large product of
+// choices must fail before it can exhaust compiler memory.
+func TestSharedRecordExpansion(t *testing.T) {
+	for _, count := range []int{3, 12} {
+		t.Run(fmt.Sprint(count), func(t *testing.T) {
+			var src strings.Builder
+			src.WriteString(`package main
+import "sync"
+type Node struct{ Value *int }
+func main(){
+ var wg sync.WaitGroup
+ var mu sync.Mutex
+ a,b:=&Node{Value:new(1)},&Node{Value:new(2)}
+ total:=new(int)
+`)
+			var terms []string
+			for i := range count {
+				fmt.Fprintf(&src, "p%d:=a; if *a.Value>%d {p%d=b}\n", i, i, i)
+				terms = append(terms, fmt.Sprintf("*p%d.Value", i))
+			}
+			fmt.Fprintf(&src, "wg.Go(func(){mu.Lock();*total=%s;mu.Unlock()});wg.Wait();println(*total)}", strings.Join(terms, "+"))
+			dir := setup(t)
+			write(t, dir, "main.go", src.String())
+			if count == 3 {
+				checkProfiles(t, dir, "4\n")
+			} else {
+				rejectProfilesWith(t, dir, "shared record choices exceed the checked expansion budget")
+			}
+		})
+	}
+}
+
 func TestSharedRecordReject(t *testing.T) {
 	const start = `package main
 import("sync";"example.org/check/leaf")
@@ -338,7 +403,9 @@ func main(){
 		{"conditional second borrowed", "d:=&leaf.State{Bytes:new(1)};if c.Written==1{p.A=d};" + writeA + "d.Bytes=new(2);wg.Wait()"},
 		{"conditional first borrowed", "d:=&leaf.State{Bytes:new(1)};if c.Written==1{p.A=d};" + writeA + "s.Bytes=new(2);wg.Wait()"},
 		{"conditional restored", "d:=&leaf.State{Bytes:new(1)};" + writeA + "if c.Written==1{p.A=d;p.A=s};wg.Wait()"},
-		{"conditional independent decisions", "d:=&leaf.State{Bytes:new(1)};if c.Written==1{p.A=d};if c.Written==2{p.B=d};" + writeA + "wg.Wait();println(*p.A.Bytes,*p.B.Bytes)"},
+		{"independent borrowed path", "d:=&leaf.State{Bytes:new(1)};if c.Written==1{p.A=d};if c.Written==2{p.B=d};wg.Go(func(){mu.Lock();*p.A.Bytes+=*p.B.Bytes;mu.Unlock()});d.Bytes=new(4);wg.Wait()"},
+		{"overwritten decision still live", "d:=&leaf.State{Bytes:new(1)};if c.Written==1{p.A=d};if c.Written==2{p.A=s};" + writeA + "d.Bytes=new(4);wg.Wait()"},
+		{"copied decision still live", "d:=&leaf.State{Bytes:new(1)};if c.Written==1{p.B=d};p.A=p.B;p.B=s;" + writeA + "d.Bytes=new(4);wg.Wait()"},
 		{"conditional empty", "d:=&leaf.State{};if c.Written==1{p.A=d};" + writeA + "wg.Wait()"},
 		{"conditional conflicting guards", "d:=&leaf.State{Bytes:new(1)};if c.Written==1{p.A=d};" + writeA + "var other sync.Mutex;wg.Go(func(){other.Lock();*d.Bytes++;other.Unlock()});wg.Wait()"},
 		{"parallel uninitialized", writeA + "wg.Wait();p.A,p.B=p.B,&leaf.State{};println(*p.B.Bytes)"},

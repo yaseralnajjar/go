@@ -18,7 +18,7 @@ func TestWorkerTruncation(t *testing.T) {
 		{"regrow", "for len(s)>0{s=s[:len(s)-1];s=append(s,1)}", ""},
 		{"skip cut", "for len(s)!=0{if n==0{continue};s=s[:0]}", ""},
 		{"labeled", "outer:for len(s)!=0{for range 2{if n==0{continue outer}};s=s[:0]}", ""},
-		{"unchanged", "for len(s)!=0{s=s[:len(s)]}", "reject"},
+		{"unchanged", "for len(s)!=0{s=s[:len(s)]}", ""},
 		{"wrong step", "for len(s)>0{s=s[:len(s)-2]}", "reject"},
 		{"other header", "var q []int;q=append(q,1);for len(s)>0{q=q[:0]}", ""},
 		{"zero allowed", "for len(s)>=0{s=s[:0]}", ""},

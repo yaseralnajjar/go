@@ -405,3 +405,41 @@ func main(){
 		})
 	}
 }
+
+// A snapshot is legal only when all aliases observe a single value.
+// The parent worker may merely forward that value to a child.
+func TestSharedOwnerInputs(t *testing.T) {
+	const start = `package main
+import "sync"
+type Pair struct{ Left, Right int }
+func main(){
+ var wg sync.WaitGroup
+ p:=&Pair{Left:13,Right:29}
+ q:=&p.Right
+ c:=make(chan int,1)
+`
+	const finish = "wg.Wait();println(<-c)}"
+	const read = "wg.Go(func(){c<-p.Left+*q});"
+	for _, tc := range []struct {
+		name, body string
+		ok         bool
+	}{
+		{"direct", read, true},
+		{"forwarded", "wg.Go(func(){" + read + "});", true},
+		{"parent store", read + "p.Left=0;", false},
+		{"parent alias", read + "*q=0;", false},
+		{"sibling store", read + "wg.Go(func(){*q=0});", false},
+		{"child store", read + "wg.Go(func(){wg.Go(func(){p.Right=0})});", false},
+		{"rebind", read + "q=&p.Left;", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", start+tc.body+finish)
+			if tc.ok {
+				checkProfiles(t, dir, "42\n")
+			} else {
+				rejectProfiles(t, dir)
+			}
+		})
+	}
+}

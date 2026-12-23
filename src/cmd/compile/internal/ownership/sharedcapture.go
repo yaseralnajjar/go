@@ -108,7 +108,14 @@ func (tasks *taskChecks) shareWorkers(pkg *ir.Package, main *ir.Func) []*sharedC
 	}
 	written := make(map[*ir.Name]bool)
 	var indirect ir.NameSet
+	var inputs bool
 	for fn := range workers {
+		for _, v := range fn.ClosureVars {
+			if pointer(v.Type()) && childValue(v.Type().Elem()) {
+				inputs = true
+				break
+			}
+		}
 		// A captured input still uses the ordinary snapshot path.
 		// Only a writer needs to establish shared storage.
 		if ir.Any(fn, func(n ir.Node) bool {
@@ -134,7 +141,7 @@ func (tasks *taskChecks) shareWorkers(pkg *ir.Package, main *ir.Func) []*sharedC
 	}
 	ir.WithFunc(main, func() { tasks.lowerSharedSequences(pkg, main, workers, written) })
 	normalizeSharedVersions(pkg, main, workers, written)
-	if len(indirect) != 0 {
+	if inputs || len(indirect) != 0 {
 		normalizeSharedOwners(pkg, main, workers, order, indirect, written)
 	}
 	// All captures of one storage location must participate. A

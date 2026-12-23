@@ -147,9 +147,9 @@ func recordTransfers(pkg *ir.Package) recordMethods {
 
 type recordMethods map[*ir.Func]int // node count after composition
 
-func recordCost(fn *ir.Func) int {
+func recordCost(n ir.Node) int {
 	size := 0
-	ir.Visit(fn, func(ir.Node) { size++ })
+	ir.Visit(n, func(ir.Node) { size++ })
 	return size
 }
 
