@@ -1338,6 +1338,33 @@ p.right = q
 
 [Local records](recordscope_test.go) can belong to an arm, a loop body or the initializer of an `if`, `switch` or `for`. The compiler splits inner scopes first. This keeps moves of a whole subtree within its own scope and leaves accesses to an enclosing record visible for checking. An initializer lives through the whole statement. A record built inside a loop body starts fresh on each iteration. A later field initializer can panic after earlier fields acquired storage. The [ledger](discard_linux_amd64_test.go) checks that only the acquired fields are released on that path.
 
+### Sharing an immutable record graph
+
+Two workers can reach the same counter through different fields. In the following example both paths to the counter need the same lock. After the wait the parent can use either path without the lock.
+
+```go
+type State struct { Total *int }
+type Service struct { Reader, Writer *State }
+
+s := &State{Total: new(int)}
+service := Service{Reader: s, Writer: s}
+var mu sync.Mutex
+var wg sync.WaitGroup
+for range 4 {
+    wg.Go(func() {
+        mu.Lock()
+        *service.Writer.Total++
+        mu.Unlock()
+    })
+}
+wg.Wait()
+println(*service.Reader.Total)
+```
+
+The [compiler](sharedrecord.go) follows the declarations of captured records backwards through earlier declarations in main. It then evaluates literal fields in source order. Each record has one table of initialized fields. Two edges to the same record reuse the table, even in a nested worker. The [ordinary sharing checks](sharedcapture.go) see the original storage behind each pointer, including aliases of subobjects. They still require a join and consistent guards for overlapping writes.
+
+The graph must be finite and acyclic. Each use must select an initialized leaf through fields or constant array indices. Replacing links, taking their addresses or comparing node identities prevents splitting. A pointer leaf can refer to mutable data. [Tests](sharedrecord_test.go) cover imported constructors, recursive types, saved indices, conflicting guards and unjoined reads. An [independent walk](sharedrecord_internal_test.go) follows numbered edges to check which leaf reaches a worker.
+
 A [record constructor](recordtree.go) can allocate several independent owners. For example, the two calls to `new(v)` below produce different storage. The argument supplying `v` is evaluated once, even when it appears in both leaves. A failure in an earlier argument prevents evaluation of the later arguments and construction of the tree.
 
 ```go

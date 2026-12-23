@@ -159,9 +159,10 @@ func (b cellBinding) saveIndices(fn *ir.Func, as *ir.AssignStmt) ir.Nodes {
 	return saves
 }
 
-// Forward a selector through the same registered closure chain as
-// the original pointer. Only the scalar crosses a stack boundary.
-func captureIndex(fn *ir.Func, key *ir.Name) *ir.Name {
+// Thread a local through the same registered closure chain as the
+// original capture. Pointer bindings still have to pass the shared
+// owner checks before the compiler can lift a worker.
+func captureLocal(fn *ir.Func, key *ir.Name) *ir.Name {
 	if fn == key.Curfn {
 		return key
 	}
@@ -170,5 +171,5 @@ func captureIndex(fn *ir.Func, key *ir.Name) *ir.Name {
 			return v
 		}
 	}
-	return ir.NewClosureVar(key.Pos(), fn, captureIndex(fn.ClosureParent, key))
+	return ir.NewClosureVar(key.Pos(), fn, captureLocal(fn.ClosureParent, key))
 }

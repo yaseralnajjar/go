@@ -225,7 +225,7 @@ func (bindings cellBindings) rewrite(fn *ir.Func) {
 	var edit func(ir.Node) ir.Node
 	edit = func(n ir.Node) ir.Node {
 		if i, ok := n.(*ir.Name); ok && i.Curfn != fn && !i.IsClosureVar() && i.Class == ir.PAUTO && typecheck.Target.OwnershipCellIndices[i].Origin != nil {
-			return captureIndex(fn, i)
+			return captureLocal(fn, i)
 		}
 		// All root declarations now initialize their backing storage.
 		// Only the proved, side-effect-free alias declarations remain.

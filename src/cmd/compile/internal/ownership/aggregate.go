@@ -5,6 +5,7 @@
 package ownership
 
 import (
+	"iter"
 	"slices"
 
 	"cmd/compile/internal/ir"
@@ -728,55 +729,68 @@ func (sel recordSelection) lowerRecordScope(fn *ir.Func, list *ir.Nodes, roots l
 	}
 }
 
+// Walk explicit record fields in evaluation order. Both private moves
+// and shared projections must use the same paths, including the implicit
+// index following a keyed array element.
+func recordElements(fn *ir.Func, v ir.Node) iter.Seq2[recordKey, ir.Node] {
+	return func(yield func(recordKey, ir.Node) bool) {
+		if v == nil || v.Op() == ir.ONEW {
+			return
+		}
+		if v.Op() == ir.OPTRLIT {
+			v = v.(*ir.AddrExpr).X
+		}
+		lit, ok := v.(*ir.CompLitExpr)
+		if !ok || len(lit.Init()) != 0 || lit.Op() != ir.OARRAYLIT && lit.Op() != ir.OSTRUCTLIT {
+			reject(v, "unsupported record literal")
+			return
+		}
+		var next int64
+		for _, elt := range lit.List {
+			if len(elt.Init()) != 0 && newInitializer(fn, elt) == nil {
+				reject(elt, "unsupported record element initializer")
+				return
+			}
+			var key recordKey
+			if lit.Op() == ir.OSTRUCTLIT {
+				f, ok := elt.(*ir.StructKeyExpr)
+				if !ok {
+					reject(elt, "expected a field initializer")
+					return
+				}
+				key.field, elt = f.Field, f.Value
+			} else {
+				if pair, ok := elt.(*ir.KeyExpr); ok {
+					if pair.Key.Op() != ir.OLITERAL || len(pair.Key.Init()) != 0 {
+						reject(pair, "expected constant array index")
+						return
+					}
+					next, elt = bound(pair.Key, -1), pair.Value
+				}
+				if next < 0 || next >= lit.Type().NumElem() {
+					reject(elt, "array element outside its bounds")
+					return
+				}
+				key.index = next
+				next++
+			}
+			if elt.Type() == nil || len(elt.Init()) != 0 && newInitializer(fn, elt) == nil {
+				reject(elt, "unsupported record element")
+				return
+			}
+			if !yield(key, elt) {
+				return
+			}
+		}
+	}
+}
+
 // Give each initialized string its own declaration, like other
 // potentially owning leaves. The ordinary string analysis distinguishes
 // static headers, borrows and snapshots and follows copies through the
 // same declaration, even if the enclosing record moves.
 func (p *localRecord) initialize(fn *ir.Func, v ir.Node, body *ir.Nodes, edit func(ir.Node) ir.Node, promoted promotedSlices) {
-	if v == nil || v.Op() == ir.ONEW {
-		return
-	}
-	if v.Op() == ir.OPTRLIT {
-		v = v.(*ir.AddrExpr).X
-	}
-	lit, ok := v.(*ir.CompLitExpr)
-	if !ok || len(lit.Init()) != 0 || lit.Op() != ir.OARRAYLIT && lit.Op() != ir.OSTRUCTLIT {
-		reject(v, "unsupported record literal")
-		return
-	}
-	var next int64
-	for _, elt := range lit.List {
-		if len(elt.Init()) != 0 && newInitializer(fn, elt) == nil {
-			reject(elt, "unsupported record element initializer")
-			return
-		}
-		var key recordKey
-		if lit.Op() == ir.OSTRUCTLIT {
-			f, ok := elt.(*ir.StructKeyExpr)
-			if !ok {
-				reject(elt, "expected a field initializer")
-				return
-			}
-			key.field, elt = f.Field, f.Value
-		} else {
-			if pair, ok := elt.(*ir.KeyExpr); ok {
-				if pair.Key.Op() != ir.OLITERAL || len(pair.Key.Init()) != 0 {
-					reject(pair, "expected constant array index")
-					return
-				}
-				next, elt = bound(pair.Key, -1), pair.Value
-			}
-			if next < 0 || next >= lit.Type().NumElem() {
-				reject(elt, "array element outside its bounds")
-				return
-			}
-			key.index = next
-			next++
-		}
-		if elt.Type() == nil || len(elt.Init()) != 0 && newInitializer(fn, elt) == nil {
-			reject(elt, "unsupported record element")
-			return
-		}
+	for key, elt := range recordElements(fn, v) {
 		switch {
 		case recordType(elt.Type()) || recordAllocation(fn, elt):
 			child := newRecord(p, p.birth)

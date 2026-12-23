@@ -106,6 +106,9 @@ func (tasks *taskChecks) shareWorkers(pkg *ir.Package, main *ir.Func) []*sharedC
 	if !ok || len(workers) == 0 || functionReferences(pkg)[main] != 0 {
 		return nil
 	}
+	if !splitSharedRecords(pkg, main, workers) {
+		return nil
+	}
 	written := make(map[*ir.Name]bool)
 	var indirect ir.NameSet
 	for fn := range workers {
