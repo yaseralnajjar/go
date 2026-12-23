@@ -79,9 +79,9 @@ type ownershipChannel struct {
 
 var ownershipHandoff ownershipScheduler
 
-// Written only by the scheduler before publishing the first job or
-// after the last helper has acknowledged its return. Keep this flag
-// separate from the queues and mailboxes it protects.
+// Only the scheduler changes this flag. Publish it before submitting
+// work or offering processors to descriptor helpers. Clear it after
+// the last acknowledgment or return of the last borrowed processor.
 var ownershipBatchActive bool
 
 // One M at a time owns this P and its local run queue. No syscall,
@@ -663,6 +663,7 @@ func ownershipNext() *g {
 func ownershipSchedule(envp **byte) bool {
 	helpers := ownershipComputeLimit(envp)
 	h := &ownershipHandoff
+	h.files.limit = uint32(helpers + 1)
 	var launched, retired uint64
 	var mainDelay uint16
 	var deadlocked, overlap bool
@@ -671,6 +672,9 @@ func ownershipSchedule(envp **byte) bool {
 	// submitted. Process it after all successful submissions.
 	var pending *ownershipThread
 	var retry *g
+	// Returned workers are detached from their helpers. Drain all
+	// their parks before main or another worker can use the queues.
+	var parks guintptr
 	ownershipPrimary.set(getg().m)
 	for i := 1; i < len(ownershipAux); i++ {
 		ownershipAux[i-1].more = &ownershipAux[i]
@@ -682,14 +686,20 @@ func ownershipSchedule(envp **byte) bool {
 	for {
 		var gp *g
 		completed := false
-		queued := pending != nil || retry != nil
+		queued := pending != nil || retry != nil || parks != 0
 		if !queued {
 			gp = ownershipNext()
 			// Drain completed calls before deciding whether main needs a
 			// helper. A pending call on main is itself runnable work and
 			// may be needed to unblock a worker, so never wait for it.
 			if ownershipFileState == ownershipFileActive || h.files.active != 0 {
-				mainReady, returned := ownershipFileReady(gp == nil && ownershipFileState != ownershipFileWaiting)
+				idle := gp == nil && ownershipFileState != ownershipFileWaiting
+				// Only worker calls may borrow. When at most one can
+				// do so, preserve exclusive access to the P and its poll
+				// allowance. Otherwise every borrower is a batch worker.
+				ownershipBatchActive = idle && helpers != 0 && h.files.active > 1
+				mainReady, returned := ownershipFileReady(idle)
+				ownershipBatchActive = false
 				if returned != nil {
 					if gp != nil || ownershipFileState == ownershipFileWaiting {
 						ownershipFatal()
@@ -752,6 +762,8 @@ func ownershipSchedule(envp **byte) bool {
 					gp = ownershipNext()
 				}
 			}
+		} else if parks != 0 {
+			gp, completed = parks.ptr(), true
 		} else if pending != nil {
 			t := pending
 			gp, completed = t.pending.ptr(), t.finished
@@ -785,6 +797,9 @@ func ownershipSchedule(envp **byte) bool {
 			deadlocked = true
 			break
 		}
+		if completed {
+			parks, gp.schedlink = gp.schedlink, 0
+		}
 		if gp == &ownershipMainG && ownershipIdleStacks.run.retired.size != 0 {
 			ownershipFlushStacks(&ownershipIdleStacks.run, false)
 		}
@@ -803,6 +818,11 @@ func ownershipSchedule(envp **byte) bool {
 					ownershipFatal()
 				}
 				own.state = ownershipIdle
+			}
+			// A helper can park before touching the scheduler's queues.
+			// Retry that operation here, after every peer has returned.
+			if completed && own.state == ownershipIdle && atomic.Load(ownershipStatus(gp)) == _Grunnable {
+				completed = false
 			}
 			compute := own.state == ownershipComputing
 			if gp.stack.lo == 0 {
@@ -888,9 +908,9 @@ func ownershipSchedule(envp **byte) bool {
 		}
 		// A descriptor job is itself the only source of progress if
 		// all other Gs are blocked and no timer or helper can wake them.
-		// Include dequeued work and launches awaiting publication. The
+		// Include returned parks, dequeued work and pending launches. The
 		// run queue always drains its overflow before the ring empties.
-		if status == _Gsyscall && gp != &ownershipMainG && pending == nil && retry == nil && h.requested == launched &&
+		if status == _Gsyscall && gp != &ownershipMainG && pending == nil && retry == nil && parks == 0 && h.requested == launched &&
 			ownershipFileState == ownershipFileScheduled && h.files.active == 0 && h.timers.root == 0 &&
 			ownershipP.runqhead == ownershipP.runqtail {
 			if own.state != ownershipIdle || own.payload != nil || gp.m != nil {

@@ -236,8 +236,8 @@ func OwnershipTreeStep(step, next int) (live [2]int, wake int) {
 const (
 	OwnershipFileThreads  = ownershipInlineThreads
 	OwnershipFileOffered  = ownershipFileOffered
-	OwnershipFileBorrowed = ownershipFileBorrowed
-	OwnershipFileRecalled = ownershipFileRecalled
+	OwnershipFileBorrowed = ownershipFileLoan | ownershipFileOffered
+	OwnershipFileRecalled = ownershipFileLoan
 )
 
 func OwnershipFileReset(state uint32) {
@@ -264,5 +264,52 @@ func OwnershipFileRecall() {
 }
 
 func OwnershipFileReoffer() bool {
-	return ownershipFileDone.CompareAndSwap(ownershipFileBorrowed, ownershipFileOffered)
+	return ownershipReofferFile()
+}
+
+func OwnershipFileBorrow(limit uint32) bool { return ownershipBorrowFile(limit) }
+
+// Model a mixed completion list in publication order. Ordinary
+// completions go to the run queue. Borrowers have already dispatched
+// and must stay off that queue until the scheduler commits their parks.
+func OwnershipFileCollect(holders int) (ready, parks []int, ok bool) {
+	const n = OwnershipFileThreads
+	p := &ownershipHandoff.files
+	*p = ownershipFilePool{active: n, total: n, borrowed: n}
+	for i := range n {
+		w, t := &ownershipWorkerG[i], &ownershipAux[i]
+		w.goid, w.file = uint64(i+1), t
+		t.file, t.shared, t.next = w.g.guintptr(), true, uint32(i)
+		w.atomicstatus.Store(_Grunnable)
+		t.finished = holders&(1<<i) != 0
+		if !t.finished {
+			w.box.state = ownershipInFile
+		} else {
+			switch i % 4 {
+			case 1:
+				w.box.state = ownershipComputing
+			case 2:
+				w.atomicstatus.Store(_Gsyscall)
+			case 3:
+				w.atomicstatus.Store(_Gdead)
+			}
+		}
+	}
+	main, returned := ownershipCollectFiles(n)
+	for returned != nil && len(parks) < n {
+		parks = append(parks, int(returned.goid))
+		returned, returned.schedlink = returned.schedlink.ptr(), 0
+	}
+	for gp := ownershipNext(); gp != nil; gp = ownershipNext() {
+		ready = append(ready, int(gp.goid))
+	}
+	ok = !main && returned == nil && *p == (ownershipFilePool{})
+	for i := range n {
+		w, t := &ownershipWorkerG[i], &ownershipAux[i]
+		ok = ok && w.file == nil && w.schedlink == 0 && t.file == 0 && !t.finished
+		t.next, t.shared = 0, false
+		w.goid, w.box.state = 0, ownershipIdle
+		w.atomicstatus.Store(_Gidle)
+	}
+	return
 }

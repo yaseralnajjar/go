@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -1068,7 +1069,7 @@ func traceFileContinuation(t *testing.T, app, timeout string) {
 		t.Fatal(err)
 	}
 	// strace -ff flushes a syscall's arguments on entry. The low
-	// word of ownershipFileDone is 2 while the scheduler offers the P.
+	// word of ownershipFileDone is 1 on an offer with no borrowers.
 	var reader string
 	offered := false
 	for ctx.Err() == nil && (!offered || reader == "") {
@@ -1078,7 +1079,7 @@ func traceFileContinuation(t *testing.T, app, timeout string) {
 			if err != nil {
 				continue
 			}
-			if bytes.Contains(data, []byte("FUTEX_WAIT_PRIVATE, 2, "+timeout)) {
+			if bytes.Contains(data, []byte("FUTEX_WAIT_PRIVATE, 1, "+timeout)) {
 				offered = true
 			}
 			if bytes.Contains(data, []byte("read(0,")) {
@@ -1160,6 +1161,58 @@ func main(){
 		if firstErr != nil || readErr != nil || lastErr != nil || waitErr != nil ||
 			first != "drain\n" || string(last) != "1\n" || n != 512*4096 {
 			t.Fatalf("%v: stderr %q %q, wrote %d bytes, errors %v %v %v %v", flags, first, last, n, firstErr, readErr, lastErr, waitErr)
+		}
+	}
+}
+
+// Closing stdin releases more readers than there are inline slots.
+// A worker can return at another syscall, a timer or a channel retry.
+// Check transfer of each buffer after a second descriptor operation.
+func TestWorkerFileReturns(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import ("syscall";"time")
+const count=12
+func worker(ready chan int, done chan []byte, id int) {
+ p:=make([]byte,2)
+ p[1]=byte(id)
+ ready<-1
+ n,err:=syscall.Read(0,p[:1])
+ if err!=nil||n<0||n>1{return}
+ if id%2==0 {
+  m,e:=syscall.Write(1,p[1:])
+  if e!=nil||m!=1{return}
+ }
+ if id%3==0 {time.Sleep(1)}
+ done<-p
+}
+func main(){
+ ready:=make(chan int,count)
+ done:=make(chan []byte)
+ for i:=range count {go worker(ready,done,i)}
+ for range count {<-ready}
+ println("ready")
+ var total,mask int
+ for range count {
+  p:=<-done
+  if len(p)!=2{return}
+  total+=int(p[0])
+  mask|=1<<p[1]
+ }
+ println(total,mask)
+}`)
+	for _, flags := range [][]string{nil, {"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("%v: %v %s", flags, err, out)
+		}
+		for _, procs := range []string{"1", "2", "4", "8"} {
+			t.Setenv("GOMAXPROCS", procs)
+			out, tail := inputAfter(t, "ready\n", 42, filepath.Join(dir, "app"))
+			ids := []byte(out)
+			slices.Sort(ids)
+			if string(ids) != "\x00\x02\x04\x06\x08\x0a" || tail != "42 4095\n" {
+				t.Fatalf("%v GOMAXPROCS=%s: stdout %q stderr %q", flags, procs, out, tail)
+			}
 		}
 	}
 }

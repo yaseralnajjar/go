@@ -9,6 +9,7 @@ package runtime_test
 import (
 	"fmt"
 	"runtime"
+	"slices"
 	"sync"
 	"testing"
 )
@@ -255,12 +256,12 @@ func TestOwnershipTreeSchedules(t *testing.T) {
 }
 
 // All possible completion orders must produce the same wake obligation.
-// During a loan only the holder may return the P, even if a peer finished
-// first. An unclaimed offer must wake on the first completion.
+// Only the last borrower can wake the scheduler while a loan is
+// outstanding. An unclaimed offer must wake on the first completion.
 func TestOwnershipFileSchedules(t *testing.T) {
 	const n = runtime.OwnershipFileThreads
 	defer runtime.OwnershipFileReset(0)
-	for _, state := range []uint32{0, runtime.OwnershipFileRecalled, runtime.OwnershipFileOffered, runtime.OwnershipFileBorrowed} {
+	for state := range uint32(2*n + 2) {
 		var order [n]int
 		var permute func(int, int)
 		permute = func(i, used int) {
@@ -275,13 +276,19 @@ func TestOwnershipFileSchedules(t *testing.T) {
 			}
 			runtime.OwnershipFileReset(state)
 			var previous uint32
-			held := state == runtime.OwnershipFileBorrowed || state == runtime.OwnershipFileRecalled
+			holders := int(state >> 1)
+			left := holders
 			for _, id := range order {
-				link := runtime.OwnershipFileComplete(id, held && id == 0)
-				held = held && id != 0
+				link := runtime.OwnershipFileComplete(id, id < holders)
+				if id < holders {
+					left--
+				}
 				var want uint32
-				if held {
-					want = state
+				if left > 0 {
+					want = uint32(left)<<1 | state&1
+				}
+				if runtime.OwnershipFileBorrow(n) {
+					t.Fatalf("state %d order %v: admitted a borrower after publication", state, order)
 				}
 				gate, head := runtime.OwnershipFileSnapshot()
 				if link != previous || gate != want || head != uint32(id+1) {
@@ -300,14 +307,20 @@ func TestOwnershipFilePublish(t *testing.T) {
 	const n = runtime.OwnershipFileThreads
 	defer runtime.OwnershipFileReset(0)
 	for trial := range 1024 {
-		runtime.OwnershipFileReset(runtime.OwnershipFileBorrowed)
+		holders := 1 + trial%n
+		runtime.OwnershipFileReset(runtime.OwnershipFileOffered)
+		for range holders {
+			if !runtime.OwnershipFileBorrow(n) {
+				t.Fatal("failed to borrow an available processor")
+			}
+		}
 		var links [n]uint32
 		var group sync.WaitGroup
 		start := make(chan struct{})
 		for i := range n {
 			group.Go(func() {
 				<-start
-				links[i] = runtime.OwnershipFileComplete(i, i == trial%n)
+				links[i] = runtime.OwnershipFileComplete(i, (i+trial/n)%n < holders)
 			})
 		}
 		group.Go(func() {
@@ -379,4 +392,149 @@ func TestOwnershipFileRecall(t *testing.T) {
 			t.Fatalf("trial %d: return state %d, head %d, link %d", trial, state, head, link)
 		}
 	}
+}
+
+// Reentry to the kernel returns a processor independently of other
+// borrowers. After recall each remaining holder must publish a park.
+func TestOwnershipFileAdmission(t *testing.T) {
+	const n = runtime.OwnershipFileThreads
+	defer runtime.OwnershipFileReset(0)
+	for trial := range 1024 {
+		limit := uint32(trial%n + 1)
+		runtime.OwnershipFileReset(runtime.OwnershipFileOffered)
+		var group sync.WaitGroup
+		var acquired, parked [n]bool
+		var links [n]uint32
+		start := make(chan struct{})
+		for i := range n {
+			group.Go(func() { <-start; acquired[i] = runtime.OwnershipFileBorrow(limit) })
+		}
+		close(start)
+		group.Wait()
+		var count uint32
+		for _, ok := range acquired {
+			if ok {
+				count++
+			}
+		}
+		if state, head := runtime.OwnershipFileSnapshot(); count != limit || state != limit*2+1 || head != 0 {
+			t.Fatalf("limit %d: admissions %v, state %d head %d", limit, acquired, state, head)
+		}
+		start = make(chan struct{})
+		for i, ok := range acquired {
+			if !ok {
+				continue
+			}
+			group.Go(func() {
+				<-start
+				if !runtime.OwnershipFileReoffer() {
+					parked[i] = true
+					links[i] = runtime.OwnershipFileComplete(i, true)
+				}
+			})
+		}
+		group.Go(func() { <-start; runtime.OwnershipFileRecall() })
+		close(start)
+		group.Wait()
+		state, head := runtime.OwnershipFileSnapshot()
+		if state != 0 || runtime.OwnershipFileBorrow(limit) {
+			t.Fatalf("trial %d: admission remained open after recall, state %d", trial, state)
+		}
+		var seen [n]bool
+		for id := head; id != 0; id = links[id-1] {
+			if id > n || seen[id-1] {
+				t.Fatalf("trial %d: invalid completion list from %d: %v", trial, head, links)
+			}
+			seen[id-1] = true
+		}
+		if seen != parked {
+			t.Fatalf("trial %d: returned %v, want %v", trial, seen, parked)
+		}
+	}
+}
+
+func TestOwnershipFileCollect(t *testing.T) {
+	const n = runtime.OwnershipFileThreads
+	for holders := range 1 << n {
+		var wantReady, wantParks []int
+		for i := range n {
+			if holders&(1<<i) != 0 {
+				wantParks = append(wantParks, i+1)
+			} else {
+				wantReady = append(wantReady, i+1)
+			}
+		}
+		slices.Reverse(wantReady)
+		ready, parks, ok := runtime.OwnershipFileCollect(holders)
+		if !ok || !slices.Equal(ready, wantReady) || !slices.Equal(parks, wantParks) {
+			t.Fatalf("holders %b: detached %t, ready %v, parks %v, want %v and %v", holders, ok, ready, parks, wantReady, wantParks)
+		}
+	}
+}
+
+// Compare the runtime word with separate admission, inventory and
+// publication state. Each helper owns one record until collection.
+func FuzzOwnershipFileLoans(f *testing.F) {
+	f.Add(uint8(2), []byte{0, 0, 0, 1, 0, 2, 1, 3, 3})
+	f.Add(uint8(1), []byte{0, 0, 4, 1, 2, 3, 3})
+	f.Fuzz(func(t *testing.T, capacity uint8, steps []byte) {
+		const n = runtime.OwnershipFileThreads
+		limit := int(capacity)%n + 1
+		runtime.OwnershipFileReset(runtime.OwnershipFileOffered)
+		defer runtime.OwnershipFileReset(0)
+		open := true
+		held, done := 0, 0
+		for i, step := range steps {
+			if i >= 128 || done == n {
+				break
+			}
+			switch step % 5 {
+			case 0:
+				want := open && done == 0 && held < limit
+				if runtime.OwnershipFileBorrow(uint32(limit)) != want {
+					t.Fatalf("step %d: want admission %t", i, want)
+				}
+				if want {
+					held++
+				}
+			case 1:
+				if held == 0 {
+					continue
+				}
+				want := open && done == 0
+				if runtime.OwnershipFileReoffer() != want {
+					t.Fatalf("step %d: want reoffer %t", i, want)
+				}
+				if want {
+					held--
+				}
+			case 2:
+				runtime.OwnershipFileRecall()
+				if done == 0 {
+					open = false
+				}
+			case 3, 4:
+				holder := step%5 == 3
+				if holder {
+					if held == 0 {
+						continue
+					}
+					held--
+				} else if held+done == n {
+					continue
+				}
+				if link := runtime.OwnershipFileComplete(done, holder); link != uint32(done) {
+					t.Fatalf("step %d: link %d, want %d", i, link, done)
+				}
+				done++
+				if held == 0 {
+					open = false
+				}
+			}
+			state, head := runtime.OwnershipFileSnapshot()
+			if int(head) != done || int(state>>1) != held || (state&1 != 0) != open {
+				t.Fatalf("step %d: state %d head %d, want open %t held %d done %d", i, state, head, open, held, done)
+			}
+		}
+	})
 }

@@ -22,6 +22,7 @@ type ownershipFilePool struct {
 	total    uint64 // active plus idle
 	borrowed uint64 // active inline slots
 	idle     *ownershipThread
+	limit    uint32 // processor limit, immutable after startup
 }
 
 //go:nosplit
@@ -82,11 +83,14 @@ func ownershipStartFile(w *ownershipWorker) {
 // borrow the idle P only when no other completion is already pending.
 const ownershipMainFile = ownershipStop
 
+// The low bit opens the offer. Each borrower adds one unit above
+// that bit. The scheduler can detach the list only when the entire
+// low word is zero. The processor ceiling fits in 31 bits.
 const (
-	ownershipFileRunning  = iota // scheduler owns the P
-	ownershipFileRecalled        // holder must return the P at the next park
-	ownershipFileOffered         // waiting with an empty run queue
-	ownershipFileBorrowed        // one helper owns the P until its next park
+	ownershipFileRunning        = 0
+	ownershipFileOffered        = 1
+	ownershipFileLoan           = 2
+	_                    uint32 = ownershipComputeCeiling*ownershipFileLoan + ownershipFileOffered
 )
 
 // Linux waits on the low four bytes. The aligned atomic must contain
@@ -95,32 +99,69 @@ var ownershipFileDone atomic.Uint64
 
 var _ [8]byte = [unsafe.Sizeof(ownershipFileDone)]byte{}
 
-// The descriptor call has parked at ownershipEndFile. If the scheduler
-// is idle we can resume that G right here. The primary M cannot run
-// another G until the P returns. Other helpers can still finish their
-// system calls and queue completions.
+// An open offer and an empty completion list are both necessary.
+// A pending completion closes admission even before the final borrower
+// has released its processor. The limit includes the primary M, which
+// cannot run a G while the offer is outstanding.
 //
-// A new system call may keep this M, but must first return the P.
-// Reoffer only if the dispatch has created no work and the completion
-// list is still empty. Otherwise the scheduler processes the park in
-// exactly the same way as a dispatch on its own M.
+//go:nosplit
+//go:noinline
+func ownershipBorrowFile(limit uint32) bool {
+	for {
+		old := ownershipFileDone.Load()
+		if old>>32 != 0 || old&ownershipFileOffered == 0 || uint32(old)/ownershipFileLoan >= limit {
+			return false
+		}
+		if ownershipFileDone.CompareAndSwap(old, old+ownershipFileLoan) {
+			return true
+		}
+	}
+}
+
+// Return one processor before reentering the kernel. Losing a race
+// to another borrower only changes the count. A recall or published
+// completion requires the caller to publish its own park instead.
+//
+//go:nosplit
+//go:noinline
+func ownershipReofferFile() bool {
+	for {
+		old := ownershipFileDone.Load()
+		if old>>32 != 0 || old&ownershipFileOffered == 0 {
+			return false
+		}
+		if old < ownershipFileLoan {
+			ownershipFatal()
+		}
+		if ownershipFileDone.CompareAndSwap(old, old-ownershipFileLoan) {
+			return true
+		}
+	}
+}
+
+// The worker parked at ownershipEndFile. Its M can resume it directly
+// while the scheduler waits. A single borrower can use the P. When the
+// scheduler permits concurrent borrowers, each runs under the same
+// restrictions as a compute batch and parks before touching the queues.
 //
 //go:nosplit
 //go:noinline
 //go:nowritebarrierrec
 func ownershipContinueFile(t *ownershipThread, w *ownershipWorker) bool {
-	if !ownershipFileDone.CompareAndSwap(ownershipFileOffered, ownershipFileBorrowed) {
+	h := &ownershipHandoff
+	if !ownershipBorrowFile(h.files.limit) {
 		return false
 	}
 	if w.file != t || t.finished || w.box.state != ownershipInFile || w.box.payload != nil || w.m != nil || atomic.Load(ownershipStatus(&w.g)) != _Grunnable {
 		ownershipFatal()
 	}
-	h := &ownershipHandoff
 	// A queued timer's deadline is immutable until it is removed.
 	// Reusing the offer must preserve the scheduler's first deadline.
 	launched, first := h.requested, h.timers.root
 	w.box.state = ownershipIdle
-	ownershipPollBudget = 0
+	if !ownershipBatchActive {
+		ownershipPollBudget = 0
+	}
 	ownershipDispatch(&w.g)
 	if w.m != nil {
 		ownershipFatal()
@@ -132,11 +173,10 @@ func ownershipContinueFile(t *ownershipThread, w *ownershipWorker) bool {
 		}
 		w.box.state = ownershipInFile
 		atomic.Store(ownershipStatus(&w.g), _Grunnable)
-		if ownershipFileDone.CompareAndSwap(ownershipFileBorrowed, ownershipFileOffered) {
+		if ownershipReofferFile() {
 			return true
 		}
-		// A completion or recall raced with the return. Keep the P until the
-		// scheduler can observe this dispatch's original syscall park.
+		// Preserve the original syscall park for the scheduler.
 		atomic.Store(ownershipStatus(&w.g), _Gsyscall)
 		w.box.state = ownershipIdle
 	}
@@ -144,10 +184,9 @@ func ownershipContinueFile(t *ownershipThread, w *ownershipWorker) bool {
 	return false
 }
 
-// A helper owns its link until the successful CAS. While another
-// helper holds the P, append without waking the scheduler. The holder
-// must then publish its own park and wake the scheduler, since the
-// list is no longer empty.
+// A helper owns its link until publication. A borrower returns its
+// processor in that same exchange. The last borrower wakes the
+// scheduler, or the first completion if no processor was borrowed.
 //
 //go:nosplit
 //go:noinline
@@ -157,15 +196,17 @@ func ownershipFinishFile(t *ownershipThread, id uint32) {
 		t.next = uint32(old >> 32)
 		state := uint32(old)
 		next := uint64(id) << 32
-		held := state == ownershipFileBorrowed || state == ownershipFileRecalled
-		if t.finished && !held {
-			ownershipFatal()
+		if t.finished {
+			if state < ownershipFileLoan {
+				ownershipFatal()
+			}
+			state -= ownershipFileLoan
 		}
-		if held && !t.finished {
+		if state >= ownershipFileLoan {
 			next |= uint64(state)
 		}
 		if ownershipFileDone.CompareAndSwap(old, next) {
-			if state != ownershipFileRunning && uint32(next) == ownershipFileRunning && futex(unsafe.Pointer(&ownershipFileDone), _FUTEX_WAKE_PRIVATE, 1, nil, nil, 0) < 0 {
+			if uint32(old) != ownershipFileRunning && uint32(next) == ownershipFileRunning && futex(unsafe.Pointer(&ownershipFileDone), _FUTEX_WAKE_PRIVATE, 1, nil, nil, 0) < 0 {
 				ownershipFatal()
 			}
 			return
@@ -175,9 +216,9 @@ func ownershipFinishFile(t *ownershipThread, id uint32) {
 
 // Detach the whole list in one exchange. A job acknowledgment alone
 // is insufficient since the helper might still be publishing its link.
-// Return a borrowed dispatch directly so its park is processed before
-// any queue or timer it changed. Other workers enter the runnable FIFO.
-// Main returns to the caller's scheduling decision.
+// Borrowers have already run. Link their detached Gs in publication
+// order for the scheduler to commit each park before dispatching new
+// work. Ordinary completions enter the runnable FIFO as before.
 //
 //go:nosplit
 //go:noinline
@@ -220,9 +261,10 @@ func ownershipCollectFiles(id uint32) (bool, *g) {
 		}
 		status := atomic.Load(ownershipStatus(&w.g))
 		if t.finished {
-			if returned != nil || w.box.state == ownershipInFile || status != _Grunnable && status != _Gsyscall && status != _Gdead {
+			if w.schedlink != 0 || w.box.state == ownershipInFile || status != _Grunnable && status != _Gsyscall && status != _Gdead {
 				ownershipFatal()
 			}
+			w.schedlink = returned.guintptr()
 			returned = &w.g
 			t.finished = false
 		} else {
@@ -261,35 +303,24 @@ func ownershipTrimFiles(keep uint64) {
 	}
 }
 
-// A timed futex wait has ended. Withdraw an unclaimed offer or stop
-// its holder from offering the P again. In either case the scheduler
-// must recompute the first deadline before sleeping again. A published
-// completion already prevents both acquisition and reoffer, since both
-// CAS operations require an empty list.
+// A timed wait ended. Close admission without taking a processor
+// away from a running worker. A nonempty list already prevents both
+// borrowing and reoffering until the scheduler collects it.
 //
 //go:nosplit
 //go:noinline
 func ownershipRecallFile() {
 	for {
 		old := ownershipFileDone.Load()
-		var next uint64
-		switch old {
-		case ownershipFileOffered:
-			next = ownershipFileRunning
-		case ownershipFileBorrowed:
-			next = ownershipFileRecalled
-		default:
-			return
-		}
-		if ownershipFileDone.CompareAndSwap(old, next) {
+		if old>>32 != 0 || old&ownershipFileOffered == 0 || ownershipFileDone.CompareAndSwap(old, old&^ownershipFileOffered) {
 			return
 		}
 	}
 }
 
-// While a helper owns the P, only inspect the atomic word, even
-// after timeout or interruption. Recall never transfers the P until
-// the holder publishes its park and wakes the scheduler.
+// While the offer is outstanding only inspect the atomic word, even
+// after timeout or interruption. A recall preserves every running
+// borrower until it publishes its park.
 //
 //go:nosplit
 //go:noinline
@@ -324,7 +355,7 @@ func ownershipFileReady(idle bool) (bool, *g) {
 			if !ownershipFileDone.CompareAndSwap(0, uint64(state)) {
 				continue
 			}
-		} else if !idle || state != ownershipFileOffered && state != ownershipFileBorrowed && state != ownershipFileRecalled {
+		} else if !idle || state/ownershipFileLoan > ownershipHandoff.files.limit {
 			ownershipFatal()
 		}
 		const timedOut = 110 // Linux amd64 ETIMEDOUT
