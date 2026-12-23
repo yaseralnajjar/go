@@ -431,3 +431,58 @@ func TestTaskTreeAudit(t *testing.T) {
 		})
 	}
 }
+
+// A conditional child has the same private handle as its root but
+// never sends on it. Only the root can signal, after runtime retirement.
+func TestDescendantJoinAudit(t *testing.T) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	pkg := types.NewPkg("channel.conditional", "conditional")
+	typ := types.NewChan(types.Types[types.TINT], types.Cboth)
+	for _, change := range []string{"valid", "premature child", "wrong root", "unjoined root", "count bound", "wrong edge", "missing launch", "wrong multiplier", "missing wait", "short drain", "hidden receive"} {
+		t.Run(change, func(t *testing.T) {
+			main, site, c := testChannelJoin(pkg, typ, 3, 3, 3)
+			root := directTarget(site.Call)
+			handle := c.completion[root]
+			signal := ir.NewNameAt(pos, pkg.Lookup("childSignal"), typ)
+			field := types.NewField(pos, signal.Sym(), typ)
+			field.Nname = signal
+			child := ir.NewFunc(pos, pos, pkg.Lookup("child"), types.NewSignature(nil, []*types.Field{field}, nil))
+			signal.Class, signal.Curfn = ir.PPARAM, child
+			c.completion[child] = signal
+			c.trees = map[*ir.GoDeferStmt]int64{site: 1}
+			c.joinRoot = map[*ir.Func]*ir.Func{root: root, child: root}
+			call := ir.NewCallExpr(pos, ir.OCALLFUNC, child.Nname, ir.Nodes{handle})
+			launch := ir.NewGoDeferStmt(pos, ir.OGO, call)
+			branch := ir.NewIfStmt(pos, ir.NewBool(pos, true), ir.Nodes{launch}, nil)
+			root.Body = ir.Nodes{branch}
+			c.registrations = map[*ir.Func][]registration{root: {{site: launch, limit: 1}}}
+			plan := childLaunch{signal: true, count: 1, sites: []childSite{{stmt: launch, target: child.Nname}}}
+			switch change {
+			case "premature child":
+				delete(c.joinRoot, child)
+			case "wrong root":
+				c.joinRoot[child] = child
+			case "unjoined root":
+				delete(c.joinRoot, root)
+			case "count bound":
+				plan.count++
+			case "wrong edge":
+				c.registrations[root][0].site = site
+			case "missing launch":
+				branch.Body = nil
+			case "wrong multiplier":
+				c.registrations[root][0].limit++
+			case "missing wait":
+				main.Body = main.Body[:2]
+			case "short drain":
+				main.Body[2].(*ir.RangeStmt).X = ir.NewInt(pos, 2)
+			case "hidden receive":
+				branch.SetInit(ir.Nodes{ir.NewUnaryExpr(pos, ir.ORECV, handle)})
+			}
+			if got := c.verifyTrees(c.channelJoins(main), map[*ir.Func]childLaunch{root: plan}); got != (change == "valid") {
+				t.Fatalf("accepted = %v", got)
+			}
+		})
+	}
+}

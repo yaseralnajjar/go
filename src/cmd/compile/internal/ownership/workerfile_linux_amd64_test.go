@@ -769,3 +769,44 @@ func main(){
 		}
 	}
 }
+
+// A child can register more work after its root reaches the join. Keep
+// the last leaf blocked in the kernel until it announces the read.
+// Neither the returning intermediate task nor a skipped sibling can
+// discharge that leaf's obligation.
+func TestWorkerFileTreeJoin(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import ("sync";"sync/atomic";"syscall";"time")
+func main(){
+ var wg sync.WaitGroup
+ var total atomic.Int64
+ for i:=range 4{
+  wg.Go(func(){
+   if i!=2{return}
+   wg.Go(func(){
+    time.Sleep(time.Millisecond)
+    wg.Go(func(){
+     buf:=make([]byte,1)
+     println("ready")
+     n,e:=syscall.Read(0,buf)
+     if e==nil&&n==1{total.Add(int64(buf[0]))}
+    })
+   })
+  })
+ }
+ wg.Wait()
+ println(total.Load())
+}`)
+	for _, flags := range [][]string{nil, {"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("%v: %v %s", flags, err, out)
+		}
+		for range 5 {
+			out, tail := inputAfter(t, "ready\n", 42, filepath.Join(dir, "app"))
+			if out != "" || tail != "42\n" {
+				t.Fatalf("%v: stdout %q stderr %q", flags, out, tail)
+			}
+		}
+	}
+}

@@ -290,7 +290,11 @@ func (c *checker) initHandoff(tasks *taskChecks) {
 			if site.batch != nil {
 				expected = ownershipabi.InlineWorkers
 			}
-			if done != cycle.done || site.count*(1+w.children[target].count) != expected || len(site.slots) != 1 {
+			signals := 1 + w.children[target].count
+			if tasks.joinsDescendants(s) {
+				signals = 1
+			}
+			if done != cycle.done || site.count*signals != expected || len(site.slots) != 1 {
 				reject(s, "repeated WaitGroup requires a private completion channel")
 				return
 			}

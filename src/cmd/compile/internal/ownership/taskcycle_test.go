@@ -21,6 +21,27 @@ func TestWaitGroupCycle(t *testing.T) {
 			for range n{wg.Go(add)}
 			wg.Wait()
 		};if count.Load()==5*42{println("pass")}`},
+		{"tree conditional", `for r:=range 4{wg.Go(func(){if r>0{wg.Go(add)}});wg.Wait()};if count.Load()==126{println("pass")}`},
+		{"variable descendants", `var mu sync.Mutex; total:=0; expected:=0
+		for r:=range 32 {
+			n:=r%5
+			if n>4{return}
+			for i:=range n {
+				wg.Go(func(){
+					for j:=range 4{
+						if (i+j+r)%2==0{
+							wg.Go(func(){
+								if i!=j{wg.Go(func(){mu.Lock();total+=i+j+r;mu.Unlock()})}
+							})
+						}
+					}
+				})
+			}
+			wg.Wait()
+			for i:=range n{for j:=range 4{if (i+j+r)%2==0&&i!=j{expected+=i+j+r}}}
+			if expected!=total{return}
+		}
+		println("pass")`},
 		{"guarded tree", `for _,n:=range [5]int{0,3,2,0,1}{
 			if n<0||n>3{return}
 			for i:=range n{wg.Go(func(){for j:=range 2{wg.Go(func(){count.Add(int64(i+j+1))})}})}
@@ -131,7 +152,6 @@ func TestWaitGroupCycleReject(t *testing.T) {
 		{"before changed bound", `for range 4{n:=int(count.Load());if n>4{return};n++;for range n{wg.Go(add)};wg.Wait()}`},
 		{"before stale bound", `n:=int(count.Load());for range 0{if n>4{return};for range n{wg.Go(add)};wg.Wait()};for range n{wg.Go(add)};wg.Wait()`},
 		{"before unsynchronized", `var a [2]int;for r:=range 4{a[1]=r;for range 3{wg.Go(func(){a[0]+=a[1]})};wg.Wait()}`},
-		{"tree conditional", `for r:=range 4{wg.Go(func(){if r>0{wg.Go(add)}});wg.Wait()}`},
 		{"tree overflow", `for range 4{for range 65536{wg.Go(func(){for range 65536{wg.Go(add)}})};wg.Wait()}`},
 		{"tree wrong group", `var other sync.WaitGroup;for range 4{wg.Go(func(){other.Go(add)});wg.Wait()};other.Wait()`},
 		{"tree mutable capture", `for r:=range 4{for range 3{wg.Go(func(){wg.Go(func(){r++})})};wg.Wait()}`},

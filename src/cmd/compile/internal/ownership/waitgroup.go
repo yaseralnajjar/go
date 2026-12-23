@@ -31,16 +31,18 @@ type taskGroup struct {
 }
 
 type taskChecks struct {
-	trees      map[*ir.GoDeferStmt]int64 // invocations per root, including the root
-	loads      map[ir.Node]*ir.Func      // scalar projections created for this task
-	batches    map[*ir.RangeStmt]*taskBatch
-	cycles     map[*ir.RangeStmt]taskCycle
-	launches   map[*ir.GoDeferStmt]*ir.Name        // private completion channel
-	waits      map[ir.Node]*ir.Name                // matching complete drain
-	waiters    map[*ir.GoDeferStmt][]*ir.RangeStmt // drains in a separate goroutine
-	completion map[*ir.Func]*ir.Name
-	stores     []*ir.AssignStmt
-	snapshots  map[*ir.Name]bool
+	trees         map[*ir.GoDeferStmt]int64 // completion signals per root
+	registrations map[*ir.Func][]registration
+	joinRoot      map[*ir.Func]*ir.Func // runtime-joined trees only
+	loads         map[ir.Node]*ir.Func  // scalar projections created for this task
+	batches       map[*ir.RangeStmt]*taskBatch
+	cycles        map[*ir.RangeStmt]taskCycle
+	launches      map[*ir.GoDeferStmt]*ir.Name        // private completion channel
+	waits         map[ir.Node]*ir.Name                // matching complete drain
+	waiters       map[*ir.GoDeferStmt][]*ir.RangeStmt // drains in a separate goroutine
+	completion    map[*ir.Func]*ir.Name
+	stores        []*ir.AssignStmt
+	snapshots     map[*ir.Name]bool
 }
 
 func (c *taskChecks) lowerWaitGroups(pkg *ir.Package) {
@@ -482,12 +484,18 @@ func (c *taskChecks) lowerTasks(pkg *ir.Package, fn *ir.Func) {
 				}
 				c.completion[task] = ir.NewClosureVar(task.Pos(), task, g.done)
 				if op == ".Go" {
-					size := c.expandTree(pkg, task, x, c.completion[task])
-					if size == 0 || size > maxTasks/count || size > 1 && (g.batch != nil || !g.launch((size-1)*count, false)) {
-						reject(n, "nested WaitGroup requires unconditional bounded launches on the same group")
+					size := c.expandTree(pkg, task, x)
+					if size == 0 || size > maxTasks/count || size > 1 && g.batch != nil {
+						reject(n, "nested WaitGroup requires bounded registrations on the same group")
 						return
 					}
 					if size > 1 {
+						if c.joinRoot[task] != nil {
+							size = 1
+						} else if !g.launch((size-1)*count, false) {
+							reject(n, "too many nested WaitGroup registrations")
+							return
+						}
 						if repeat != nil {
 							g.treeSize = size
 						}

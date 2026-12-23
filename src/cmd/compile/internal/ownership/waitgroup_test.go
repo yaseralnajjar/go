@@ -21,6 +21,19 @@ func main() {
 
 func TestWaitGroup(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
+		{"nested switch", `for i:=range 4{wg.Go(func(){switch i{case 0:wg.Go(add);case 3:return}})};wg.Wait()`},
+		{"nested conditional", `wg.Go(func(){if count.Load()==0{wg.Go(add)}});wg.Wait()`},
+		{"nested empty", `count.Store(42);wg.Go(func(){if count.Load()==0{wg.Go(add)}});wg.Wait()`},
+		{"nested early return", `for i:=range 42{wg.Go(func(){if i!=9{return};wg.Go(add)})};wg.Wait()`},
+		{"nested branches", `for i:=range 4{wg.Go(func(){
+			if i==0{wg.Go(func(){count.Add(6)})}else{wg.Go(func(){count.Add(12)})}
+		})};wg.Wait()`},
+		{"nested runtime width", `n:=uint8(count.Load())+6;wg.Go(func(){for range n{wg.Go(func(){count.Add(7)})}});wg.Wait()`},
+		{"deferred parent", `wg.Go(func(){defer add();if count.Load()==0{wg.Go(func(){count.Add(0)})}});wg.Wait()`},
+		{"mixed schedules", `wg.Go(func(){if count.Load()>=0{wg.Go(func(){count.Add(14)})}});wg.Go(func(){wg.Go(func(){count.Add(28)})});wg.Wait()`},
+		{"nested owner close", `c:=make(chan *int,3);for i:=range 6{wg.Go(func(){
+			if i%2==0{wg.Go(func(){x:=new(int);*x=i+12;c<-x})}
+		})};wg.Wait();close(c);for p:=range c{count.Add(int64(*p))}`},
 		{"nested", `wg.Go(func(){wg.Go(add)});wg.Wait()`},
 		{"nested deferred", `wg.Go(func(){wg.Go(func(){wg.Go(func(){defer add();return})})});wg.Wait()`},
 		{"nested siblings", `wg.Go(func(){wg.Go(func(){count.Add(14)});wg.Go(func(){count.Add(28)})});wg.Wait()`},
@@ -106,7 +119,11 @@ func TestWaitGroupReject(t *testing.T) {
 		{"conditional", `if count.Load()==0{wg.Go(add)};wg.Wait()`},
 		{"changed count", `n:=4;wg.Add(n);n--;for range n{go func(){defer wg.Done();add()}()};wg.Wait()`},
 		{"other group", `var other sync.WaitGroup;wg.Add(1);go func(){defer other.Done();add()}();wg.Wait()`},
-		{"nested conditional", `wg.Go(func(){if count.Load()==0{wg.Go(add)}});wg.Wait()`},
+		{"conditional early close", `c:=make(chan int,1);wg.Go(func(){if count.Load()==0{wg.Go(func(){c<-1})}});close(c);wg.Wait()`},
+		{"conditional unguarded", `v:=0;for i:=range 4{wg.Go(func(){if i<3{wg.Go(func(){v++})}})};wg.Wait();println(v)`},
+		{"conditional mixed group", `var other sync.WaitGroup;wg.Go(func(){if count.Load()==0{other.Go(add)};wg.Go(add)});wg.Wait();other.Wait()`},
+		{"conditional self wait", `wg.Go(func(){if count.Load()==0{wg.Go(add)};wg.Wait()});wg.Wait()`},
+		{"conditional overflow", `for range 65536{wg.Go(func(){if count.Load()>0{for range 65536{wg.Go(add)}}})};wg.Wait()`},
 		{"nested cross group", `var other sync.WaitGroup;wg.Go(func(){other.Go(add)});wg.Wait();other.Wait()`},
 		{"nested dynamic", `n:=count.Load();wg.Go(func(){for range n{wg.Go(add)}});wg.Wait()`},
 		{"nested write", `for i:=range 4{wg.Go(func(){wg.Go(func(){i++})})};wg.Wait()`},

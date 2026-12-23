@@ -4,6 +4,23 @@
 
 Measurements refer to the revision identified by each linked result file. Older tables use different workloads and sampling methods. Compare toolchains within a run.
 
+## Conditional worker trees
+
+On Linux/amd64 with an AMD EPYC 9V74 and `GOMAXPROCS=4`, two roots checked four launch bits each. A Python peer selected each of the 256 subsets once. Each process joined 1,024 loopback connections and checked the payloads and counters after every batch. Each client allocated a 131,073-byte buffer and echoed 16 KiB. A separate functional run varied the number of roots and included empty payloads.
+
+These are medians across sixteen rounds with balanced build order after one warmup per build. CPU includes only the Go child. Wall time and batch latency include the peer. RSS is the maximum of sixteen samples in each run and may miss peaks.
+
+| Go 1.27.5 build | Connections/s | CPU ms | Wall ms | Batch p50 ms | Batch p95 ms | RSS KiB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Stock | 5,307 | 152 | 193 | 0.536 | 1.114 | 7,176 |
+| Ordinary fork | 5,698 | 152 | 180 | 0.523 | 1.049 | 7,222 |
+| Ownership | 4,949 | 237 | 207 | 0.712 | 1.155 | 228 |
+| Ownership with -N -l | 5,286 | 226 | 194 | 0.676 | 1.076 | 236 |
+
+Optimized ownership used more CPU than stock in all sixteen rounds. The median paired CPU increase was 50.6%. In separate traces, ownership issued 29,869 futex calls and 1,546 mmap calls against 3,680 and 32 in stock Go. The [scheduler](RUNTIME.md#file-descriptor-io) hands blocking calls to helper threads. The buffer exceeds the pooled allocation limit. The traces identify work to investigate but cannot apportion the CPU difference.
+
+In a separate comparison with fixed groups and 1,536 connections, ownership used less CPU than 2999d6e1 in eight of sixteen rounds. The median paired changes were −1.0% CPU, +1.7% wall time and +4.2% batch p95. Neither comparison establishes a general speedup.
+
 ## Sharing helpers across compute and descriptor jobs
 
 On Linux/amd64 with an AMD EPYC 9V74 and `GOMAXPROCS=4`, two joined root workers each launched four TCP clients for each of 256 batches. Clients exchanged either zero or 16 KiB with a local Python peer, covering every subset of eight active payloads once. Each process verified 2,048 connections and the joined counters. The [scheduler](RUNTIME.md#parallel-computation-and-communication) can now lend idle compute helpers to worker descriptor calls.

@@ -576,7 +576,11 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 			if !c.shared[ch] {
 				reject(fn, "missing WaitGroup completion channel")
 			}
-			c.completion = ch
+			root := tasks.joinRoot[fn]
+			if root == nil || root == fn {
+				c.completion = ch
+				c.joinChildren = root != nil
+			}
 		}
 		if base.Errors() != before {
 			continue
@@ -917,6 +921,7 @@ type checker struct {
 	captureDrops map[*ir.Name]*ir.Name
 
 	completion      *ir.Name // private WaitGroup channel, signaled last
+	joinChildren    bool
 	protocol        channelProtocol
 	rangeReceive    *ir.AssignStmt // synthetic receive of the innermost pointer drain
 	receiveGuards   map[*ir.IfStmt]receiveGuard

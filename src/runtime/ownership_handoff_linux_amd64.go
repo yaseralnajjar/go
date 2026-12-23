@@ -32,6 +32,7 @@ const (
 	ownershipSelectedSend
 	ownershipSelectedRecv
 	ownershipSleeping
+	ownershipJoining   // a root waiting for its last descendant
 	ownershipComputing // queued independently, with no channel operation in flight
 	ownershipYielding  // runnable at a loop boundary on the scheduler thread
 	ownershipInFile    // in a descriptor call until the scheduler resumes the caller
@@ -310,7 +311,7 @@ func ownershipSpawn(compute bool, entry, mask int) {
 				ownershipGrowWorkers(slot)
 			}
 			w := ownershipWorkerAt(slot)
-			if w.argc != 0 || w.extra != nil {
+			if w.argc != 0 || w.extra != nil || w.treeRoot != 0 || w.descendants != 0 {
 				ownershipFatal()
 			}
 			w.entry, w.compute, w.lastChild = entry, compute, 0
@@ -907,6 +908,9 @@ func ownershipSchedule(envp **byte) bool {
 			worker := ownershipWorkerAt(gp.goid - 1)
 			ownershipDropArgs(worker)
 			worker.trimDelay = 0
+			if worker.treeRoot != 0 {
+				ownershipRetireChild(worker)
+			}
 			node := &worker.wait.link
 			if !ownershipWaitNodeOK(node, nil) || node.next != nil || node.prev != nil {
 				ownershipFatal()
@@ -973,7 +977,7 @@ func ownershipSchedule(envp **byte) bool {
 			}
 			ownershipPublish(gp)
 		} else {
-			if own.state != ownershipSleeping && own.state != ownershipSending && own.state != ownershipReceiving && own.state != ownershipSelecting {
+			if own.state != ownershipJoining && own.state != ownershipSleeping && own.state != ownershipSending && own.state != ownershipReceiving && own.state != ownershipSelecting {
 				ownershipFatal()
 			}
 			atomic.Store(ownershipStatus(gp), _Gwaiting)
@@ -1274,7 +1278,7 @@ func ownershipWaitCancel(gp *g, state uint8, channel uint32) {
 	if gp != &ownershipMainG {
 		w = &ownershipWorkerAt(gp.goid - 1).wait
 	}
-	if state == ownershipSleeping || state == ownershipMatched || state == ownershipSelecting || state == ownershipComputing || state == ownershipYielding {
+	if state == ownershipJoining || state == ownershipSleeping || state == ownershipMatched || state == ownershipSelecting || state == ownershipComputing || state == ownershipYielding {
 		if !ownershipWaitNodeOK(&w.link, nil) || w.link.next != nil || w.link.prev != nil {
 			ownershipFatal()
 		}

@@ -190,3 +190,65 @@ func TestOwnershipSchedules(t *testing.T) {
 		}
 	}
 }
+
+// Enumerate registration and exit orders for two roots and up to four
+// descendants. The oracle follows parent links from each live worker,
+// including through workers that have already exited.
+func TestOwnershipTreeSchedules(t *testing.T) {
+	const maxID = 6
+	check := func(trace []int) {
+		var parent [maxID + 1]int
+		var done [maxID + 1]bool
+		root := func(id int) int {
+			for id > 2 {
+				id = parent[id]
+			}
+			return id
+		}
+		next := 3
+		for i, step := range trace {
+			live, wake := runtime.OwnershipTreeStep(step, next)
+			if step > 0 {
+				parent[next] = step
+				next++
+			} else {
+				done[-step] = true
+			}
+			var want [2]int
+			for id := 3; id < next; id++ {
+				if !done[id] {
+					want[root(id)-1]++
+				}
+			}
+			wantWake := 0
+			if step < -2 {
+				if r := root(-step); done[r] && want[r-1] == 0 {
+					wantWake = r
+				}
+			}
+			if live != want || wake != wantWake {
+				t.Fatalf("steps %v: live %v, woke %d, want %v, %d", trace[:i+1], live, wake, want, wantWake)
+			}
+		}
+	}
+
+	// A live worker can register a child or finish. An exited worker
+	// cannot act again, even if its descendants are still running.
+	var walk func(live, next int, trace []int)
+	walk = func(live, next int, trace []int) {
+		if live == 0 {
+			check(trace)
+			return
+		}
+		for id := 1; id < next; id++ {
+			if live&(1<<id) == 0 {
+				continue
+			}
+			if next <= maxID {
+				walk(live|1<<next, next+1, append(trace, id))
+			}
+			walk(live&^(1<<id), next, append(trace, -id))
+		}
+	}
+	walk(1<<1|1<<2, 3, nil)
+}

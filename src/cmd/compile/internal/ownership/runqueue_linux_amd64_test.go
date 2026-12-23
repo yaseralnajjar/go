@@ -365,6 +365,11 @@ func TestNativeHandoffQueueFailures(t *testing.T) {
 	const shutdown = "CALL runtime·ownershipShutdown<ABIInternal>(SB)"
 	const handoff = "ownership_handoff_linux_amd64.go"
 	const child = "ownership_workers_linux_amd64.go"
+	const join = "ownership_join_linux_amd64.go"
+	const tree = "incomplete or duplicate descendant join transitions"
+	const parkRoot = "w.box.state = ownershipJoining\n\t\townershipPark(_Grunnable)"
+	const rootSignal = "_, cancelled := ownershipWorkerExchange(channel, 0, true)"
+	const register = "ownershipRegisterChild(w, child)"
 	const spawn = "ownershipSpawn(false, tag*ownershipabi.ChildOffset+record, 1)"
 	const compute = "own.state = ownershipComputing"
 	const dispatch = "ownershipPollBudget = 0\n\t\t\townershipDispatch(gp)"
@@ -398,6 +403,14 @@ func TestNativeHandoffQueueFailures(t *testing.T) {
 		{"wrong snapshot arity", child, readChild, "count++;" + readChild, "", ""},
 		{"missing argument retirement", handoff, "ownershipDropArgs(worker)", "", "missing scheduler call from runtime.ownershipSchedule to runtime.ownershipDropArgs", ""},
 		{"missing argument shutdown", handoff, "ownershipDropArgs(ownershipWorkerAt(i))", "", "missing scheduler call from runtime.ownershipShutdown to runtime.ownershipDropArgs", ""},
+		{"missing descendant park", join, parkRoot, "w.box.state = ownershipJoining", tree, ""},
+		{"missing descendant retirement", handoff, "ownershipRetireChild(worker)", "", tree, ""},
+		{"missing descendant wake", join, "ownershipReady(&root.g)", "", tree, ""},
+		{"duplicate descendant wake", join, "ownershipReady(&root.g)", "ownershipReady(&root.g);ownershipReady(&root.g)", tree, ""},
+		{"missing descendant signal", join, rootSignal, "cancelled := false", tree, ""},
+		{"duplicate descendant signal", join, rootSignal, "ownershipWorkerExchange(channel,0,true);" + rootSignal, tree, ""},
+		{"missing descendant registration", child, register, "", nested, ""},
+		{"duplicate descendant registration", child, register, register + ";" + register, nested, ""},
 		{"missing child park", child, "ownershipPark(_Grunnable)", "", nested, ""},
 		{"missing child spawn", child, spawn, "", nested, ""},
 		{"duplicate child spawn", child, spawn, spawn + ";" + spawn, nested, ""},
@@ -486,6 +499,9 @@ func main(){c:=make(chan int);go worker(c,47);v:=<-c;if v==47{println("pass")}}`
 func leaf(c chan int,n int){c<-n}
 func worker(c chan int,n int){go leaf(c,n+1)}
 func main(){c:=make(chan int);go worker(c,46);v:=<-c;if v==47{println("pass")}}`
+			}
+			if tc.file == join {
+				program = waitGroupSource + `wg.Go(func(){if count.Load()==0{wg.Go(add)}});wg.Wait();println(count.Load())}`
 			}
 			if tc.file == "ownership_parallel_linux_amd64.go" {
 				program = parallelProgram + `func worker(c chan int){

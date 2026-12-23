@@ -188,6 +188,8 @@ func (ctxt *Link) checkOwnershipText() {
 	tryBuffer, transfer, bufferSlot := lookup("TryBuffer"), lookup("Transfer"), lookup("BufferSlot")
 	lookupChannel, compute := lookup("LookupChannel"), lookup("Compute")
 	spawnChild, childArg := lookup("SpawnChild"), lookup("ChildArg")
+	registerChild, retireChild := lookup("RegisterChild"), lookup("RetireChild")
+	joinChildren := lookup("JoinChildren")
 	caller, receive, closeChan := lookup("Caller"), lookup("Receive"), lookup("Close")
 	workerExchange, core := lookup("WorkerExchange"), lookup("ExchangeCore")
 	drainPointer := lookup("DrainPointer")
@@ -261,8 +263,11 @@ func (ctxt *Link) checkOwnershipText() {
 		callers[workerID] = []loader.Sym{adapter}
 		callers[childArg] = []loader.Sym{adapter}
 		callers[spawnChild] = workers
+		callers[joinChildren] = workers
+		callers[registerChild] = []loader.Sym{spawnChild}
+		callers[retireChild] = []loader.Sym{schedule}
 		callers[compute] = append(slices.Clone(workers), spawnChild)
-		callers[workerExchange] = workers
+		callers[workerExchange] = append(slices.Clone(workers), joinChildren)
 		callers[exchange] = []loader.Sym{main}
 		callers[core] = []loader.Sym{exchange, workerExchange, receive}
 		callers[receive] = callers[info]
@@ -317,7 +322,7 @@ func (ctxt *Link) checkOwnershipText() {
 		callers[timerUp] = []loader.Sym{setTimer, popTimer}
 		callers[timerSlot] = []loader.Sym{sleep, setTimer, timerUp, wakeTimers, popTimer, fileReady}
 		callers[timerCell] = []loader.Sym{timerUp, popTimer}
-		callers[park] = []loader.Sym{tramp, workerTramp, core, ptrCore, lookupChannel, await, compute, spawnChild, waitFile, endFile, sleep, yield}
+		callers[park] = []loader.Sym{tramp, workerTramp, core, ptrCore, lookupChannel, await, compute, spawnChild, joinChildren, waitFile, endFile, sleep, yield}
 		callers[allocStack] = []loader.Sym{startMain, startWorker}
 		callers[freeStack] = []loader.Sym{schedule, shutdown}
 		callers[shrink] = []loader.Sym{schedule}
@@ -328,12 +333,12 @@ func (ctxt *Link) checkOwnershipText() {
 		callers[cycleStacks] = []loader.Sym{main, shutdown}
 		callers[spawn] = []loader.Sym{main, spawnChild}
 		callers[shared] = []loader.Sym{main, adapter}
-		callers[ready] = []loader.Sym{core, ptrCore, schedule, closeChan, wakeTimers}
+		callers[ready] = []loader.Sym{core, ptrCore, schedule, closeChan, wakeTimers, retireChild}
 		callers[publish], callers[take] = []loader.Sym{schedule, ready, next, collectFiles}, []loader.Sym{next}
 		callers[next] = []loader.Sym{schedule}
 		callers[waitOwner] = []loader.Sym{waitMatch}
 		callers[links] = []loader.Sym{lookup("SelectPut"), lookup("Unselect"), findSelector}
-		callers[workerAt] = []loader.Sym{shutdown, stackLimit, selection, findSelector, links, schedule, parallel, serve, compute, spawnChild, workerExchange, ptrWorker, waitMatch, waitCancel, caller, spawn, workerID, childArg, timerSlot, timerCell, wakeTimers, yield, collectFiles}
+		callers[workerAt] = []loader.Sym{shutdown, stackLimit, selection, findSelector, links, schedule, parallel, serve, compute, spawnChild, joinChildren, registerChild, retireChild, workerExchange, ptrWorker, waitMatch, waitCancel, caller, spawn, workerID, childArg, timerSlot, timerCell, wakeTimers, yield, collectFiles}
 		callers[put], callers[get] = []loader.Sym{publish}, []loader.Sym{take}
 		ctxt.checkOwnershipQueueLeaf(get, "run", "67e45102cb6231610ca12a909a05bae313c774fa79728fc735ac4d891e3c91c3")
 		ctxt.checkOwnershipQueueLeaf(put, "run", "fef719527d52d8706283a255be7b641b3570b31ac9376dea22f4f9b336954941")
@@ -371,7 +376,7 @@ func (ctxt *Link) checkOwnershipText() {
 		// routines may address the scheduler's private storage.
 		dataUsers = map[loader.Sym][]loader.Sym{
 			aux:          {submit, serve, schedule, stop, trimThreads, startFile, collectFiles},
-			primary:      {schedule, lookupChannel, spawnChild, compute, sleep, yield},
+			primary:      {schedule, lookupChannel, spawnChild, joinChildren, compute, sleep, yield},
 			fileDone:     {finishFile, fileReady},
 			queue:        {publish, take, schedule},
 			waitState:    {waitMatch, waitCancel, schedule},
@@ -382,14 +387,15 @@ func (ctxt *Link) checkOwnershipText() {
 			selections:   {selectionAt},
 			overflow:     {publish, next},
 			pollBudget:   {schedule, publish, yield},
-			batchActive:  {schedule, lookupChannel, info, spawnChild, workerExchange, receive, ptrWorker, drainPointer, sendSlice, sleep, yield},
+			batchActive:  {schedule, lookupChannel, info, spawnChild, joinChildren, workerExchange, receive, ptrWorker, drainPointer, sendSlice, sleep, yield},
 			state:        {entry, links, lookup("Choose"), lookup("SelectPut"), lookup("Unselect"), register, await, selection, findSelector, schedule, shutdown, parallel, spawn, spawnChild, workerID, compute, lookupChannel, shared, probe, info, waitMatch, core, ptrCore, caller, closeChan, timerSlot, setTimer, timerUp, wakeTimers, timerCell, popTimer, yield, fileReady, startFile, collectFiles, trimFiles},
 		}
 		mainGUsers = []loader.Sym{cycleStacks, allocStack, freeStack, stackCheck, stackLimit, shrink, schedule, shutdown, parallel, startMain, spawn, shared, exchange, ptrExchange, sendSlice, waitMatch, waitCancel, caller, selection, findSelector, timerSlot, sleep, yield, serve, submit, collectFiles, endFile}
 	}
 	var clears, reuses, pops, scrubs int
 	var takes, retirements, retryFlushes, rangeFlushes, schedulerFlushes int
-	var childParks, childSpawns, childYields int
+	var childParks, childSpawns, childRegisters, childYields int
+	var treeParks, treeRetires, treeWakes, treeSignals int
 	var reentry loader.Sym
 	var mainCalls, spawnCalls, adapterCalls, puts, gets, waitPuts, waitTakes, waitRemoves int
 	var matchWakes, cancelWakes, launchPuts, wakePuts, refills int
@@ -768,9 +774,21 @@ func (ctxt *Link) checkOwnershipText() {
 						yields++
 					case spawnChild:
 						childParks++
+					case joinChildren:
+						treeParks++
 					}
+				case workerExchange:
+					if s == joinChildren {
+						treeSignals++
+					}
+				case registerChild:
+					childRegisters++
+				case retireChild:
+					treeRetires++
 				case ready:
-					if s == wakeTimers {
+					if s == retireChild {
+						treeWakes++
+					} else if s == wakeTimers {
 						timerWakes++
 					} else if s == schedule {
 						cancelWakes++
@@ -845,8 +863,11 @@ func (ctxt *Link) checkOwnershipText() {
 	if handoff && tryBuffer != 0 && ldr.AttrReachable(tryBuffer) && (claims != 1 || reservations != 1) {
 		Exitf("ownership: incomplete or duplicate parallel buffer transfer")
 	}
+	if handoff && (treeRetires != 1 || treeWakes != 1 || joinChildren != 0 && ldr.AttrReachable(joinChildren) && (treeParks != 2 || treeSignals != 1)) {
+		Exitf("ownership: incomplete or duplicate descendant join transitions")
+	}
 	if handoff && spawnChild != 0 && ldr.AttrReachable(spawnChild) &&
-		(childParks != 1 || childSpawns != 1 || childYields != 1) {
+		(childParks != 1 || childSpawns != 1 || childRegisters != 1 || childYields != 1) {
 		Exitf("ownership: incomplete or duplicate nested worker transitions")
 	}
 	if handoff && (computeJobs != 1 || fileJobs != 1 || fileChecks != 1 || fileWaits != 1 || fileWakes != 1 || filePuts != 1) {
@@ -1096,7 +1117,7 @@ func (ctxt *Link) checkOwnershipGoroutine(root loader.Sym, role string, globals 
 				"runtime.ownershipRWMutexLock", "runtime.ownershipRWMutexUnlock",
 				"runtime.ownershipRWMutexRLock", "runtime.ownershipRWMutexRUnlock":
 				// The compiler forbids suspension in a critical section.
-			case "runtime.ownershipYield", "runtime.ownershipSleep", "runtime.ownershipDeadline", "runtime.ownershipSpawnChild", "runtime.ownershipCompute", "runtime.ownershipStackCheck", "runtime.ownershipClose", "runtime.ownershipReceive", "runtime.ownershipChanReady", "runtime.ownershipChoose", "runtime.ownershipRegister", "runtime.ownershipAwait", "runtime.ownershipChanInfo", "runtime.ownershipWorkerExchange", "runtime.ownershipWorkerExchangePointer", "runtime.ownershipDrainPointer", "runtime.ownershipSendSlice", "runtime.ownershipOfferSlice", "runtime.ownershipReceiveSlice", "runtime.ownershipAlloc", "runtime.ownershipFree", "runtime.ownershipReturnSlice", "runtime.ownershipMoveSlice", "runtime.ownershipMakeSlice", "runtime.ownershipCloneSlice", "runtime.ownershipReplacePointer", "runtime.ownershipSwapPointers", "runtime.ownershipTakePointer", "runtime.ownershipDropPointers", "runtime.ownershipAppendSlice", "runtime.ownershipGrowSlice":
+			case "runtime.ownershipYield", "runtime.ownershipSleep", "runtime.ownershipDeadline", "runtime.ownershipSpawnChild", "runtime.ownershipJoinChildren", "runtime.ownershipCompute", "runtime.ownershipStackCheck", "runtime.ownershipClose", "runtime.ownershipReceive", "runtime.ownershipChanReady", "runtime.ownershipChoose", "runtime.ownershipRegister", "runtime.ownershipAwait", "runtime.ownershipChanInfo", "runtime.ownershipWorkerExchange", "runtime.ownershipWorkerExchangePointer", "runtime.ownershipDrainPointer", "runtime.ownershipSendSlice", "runtime.ownershipOfferSlice", "runtime.ownershipReceiveSlice", "runtime.ownershipAlloc", "runtime.ownershipFree", "runtime.ownershipReturnSlice", "runtime.ownershipMoveSlice", "runtime.ownershipMakeSlice", "runtime.ownershipCloneSlice", "runtime.ownershipReplacePointer", "runtime.ownershipSwapPointers", "runtime.ownershipTakePointer", "runtime.ownershipDropPointers", "runtime.ownershipAppendSlice", "runtime.ownershipGrowSlice":
 				// Compiler-generated operations on the worker's own storage.
 			default:
 				Exitf("ownership: worker reaches unsupported operation %s from %s", name, ldr.SymName(fn))
@@ -1290,7 +1311,7 @@ func (ctxt *Link) ownershipTextOK(s loader.Sym) bool {
 		"runtime.ownershipCycleStacks", "runtime.ownershipBufferInit", "runtime.ownershipBufferRelease", "runtime.ownershipBufferSlot", "runtime.ownershipTryBuffer", "runtime.ownershipTryCount", "runtime.ownershipTransfer",
 		"runtime.ownershipStartThread", "runtime.ownershipStopThread", "runtime.ownershipStartFile", "runtime.ownershipReleaseThread", "runtime.ownershipFinishFile", "runtime.ownershipCollectFiles",
 		"runtime.ownershipSubmit", "runtime.ownershipFileReady", "runtime.ownershipServe", "runtime.ownershipStopThreads", "runtime.ownershipTrimThreads", "runtime.ownershipTrimFiles", "runtime.ownershipWaitThread", "runtime.ownershipSignalThread",
-		"runtime.ownershipSpawnChild", "runtime.ownershipCompute", "runtime.ownershipTryParallel", "runtime.ownershipLookupChannel", "runtime.ownershipCaller", "runtime.ownershipClose", "runtime.ownershipReceive", "runtime.ownershipSchedule", "runtime.ownershipShutdown", "runtime.ownershipWorkerID", "runtime.ownershipChildArg", "runtime.ownershipChanReady", "runtime.ownershipChoose", "runtime.ownershipRegister", "runtime.ownershipAwait", "runtime.ownershipChanInfo", "runtime.ownershipSpawn", "runtime.ownershipReady", "runtime.ownershipSharedChan", "runtime.ownershipExchange", "runtime.ownershipWorkerExchange", "runtime.ownershipExchangeCore",
+		"runtime.ownershipSpawnChild", "runtime.ownershipJoinChildren", "runtime.ownershipCompute", "runtime.ownershipRegisterChild", "runtime.ownershipRetireChild", "runtime.ownershipTryParallel", "runtime.ownershipLookupChannel", "runtime.ownershipCaller", "runtime.ownershipClose", "runtime.ownershipReceive", "runtime.ownershipSchedule", "runtime.ownershipShutdown", "runtime.ownershipWorkerID", "runtime.ownershipChildArg", "runtime.ownershipChanReady", "runtime.ownershipChoose", "runtime.ownershipRegister", "runtime.ownershipAwait", "runtime.ownershipChanInfo", "runtime.ownershipSpawn", "runtime.ownershipReady", "runtime.ownershipSharedChan", "runtime.ownershipExchange", "runtime.ownershipWorkerExchange", "runtime.ownershipExchangeCore",
 		"runtime.ownershipExchangePointer", "runtime.ownershipWorkerExchangePointer", "runtime.ownershipDrainPointer", "runtime.ownershipExchangePointerCore",
 		"runtime.ownershipSendSlice", "runtime.ownershipOfferSlice", "runtime.ownershipReceiveSlice", "runtime.ownershipOpenMessage", "runtime.ownershipCheckSliceChannel":
 		return *flagEntrySymbol == ownershipHandoffEntry && !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal

@@ -390,8 +390,13 @@ func (c *checker) replay(unwinding bool) (ir.Nodes, bool) {
 	// process exit takes the existing cleanup path without signaling.
 	if ch := c.completion; ch != nil {
 		pos := c.fn.Endlineno
-		send := ir.NewSendStmt(pos, ch, ir.NewZero(pos, ch.Type().Elem()))
-		calls = append(calls, c.exchange(send, ch, send.Value, nil))
+		if c.joinChildren {
+			handle := typecheck.ConvNop(ch, types.Types[types.TUNSAFEPTR])
+			calls = append(calls, c.workerGuard(pos, "ownershipJoinChildren", handle))
+		} else {
+			send := ir.NewSendStmt(pos, ch, ir.NewZero(pos, ch.Type().Elem()))
+			calls = append(calls, c.exchange(send, ch, send.Value, nil))
+		}
 	}
 	return calls, false
 }

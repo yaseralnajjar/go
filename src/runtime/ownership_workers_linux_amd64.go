@@ -17,19 +17,21 @@ import (
 // queues. Growing a slice by copying those records would invalidate them.
 type ownershipWorker struct {
 	g
-	box       ownershipMailbox
-	file      *ownershipThread // scheduler only, until completion
-	wait      ownershipWaitNode
-	selection *ownershipSelection
-	limit     uintptr
-	entry     int
-	compute   bool
-	argc      int
-	extra     *ownershipArg // private overflow words, released by the scheduler
-	trimDelay uint16        // scheduler only, reset before reuse
-	lastChild uint32        // last source ordinal launched by this worker
-	timer     uint32        // one cell in the scheduler's timer heap, independent of this worker
-	args      [2]uint64     // private scalar snapshots, immutable after launch
+	box         ownershipMailbox
+	file        *ownershipThread // scheduler only, until completion
+	wait        ownershipWaitNode
+	selection   *ownershipSelection
+	limit       uintptr
+	entry       int
+	compute     bool
+	argc        int
+	extra       *ownershipArg // private overflow words, released by the scheduler
+	trimDelay   uint16        // scheduler only, reset before reuse
+	lastChild   uint32        // last source ordinal launched by this worker
+	treeRoot    uint32        // root worker ID, zero for roots
+	descendants uint32        // live descendants, high bit set while root waits
+	timer       uint32        // one cell in the scheduler's timer heap, independent of this worker
+	args        [2]uint64     // private scalar snapshots, immutable after launch
 }
 
 // The allocation is outside the Go heap and contains only packed words.
@@ -227,8 +229,9 @@ func ownershipSpawnChild(tag, ordinal, count int, first, second uint64, terminal
 	ownershipSpawn(false, tag*ownershipabi.ChildOffset+record, 1)
 	// The scheduler cannot dispatch this slot until we yield or return.
 	// No pointer to a parent frame crosses this publication.
+	child := ownershipWorkerAt(slot)
+	ownershipRegisterChild(w, child)
 	if count != 0 {
-		child := ownershipWorkerAt(slot)
 		child.args[0], child.args[1] = first, second
 		child.extra = (*ownershipArg)(extra)
 		child.argc = count

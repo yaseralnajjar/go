@@ -102,7 +102,7 @@ func (p *sequencePlan) collect(pkg *ir.Package, main *ir.Func, decl int, tasks *
 		}
 		root := workers[fn].root
 		trips := roots[root]
-		if trips == 0 {
+		if trips == 0 || tasks.joinRoot[fn] != nil {
 			return false
 		}
 		for _, v := range fn.ClosureVars {

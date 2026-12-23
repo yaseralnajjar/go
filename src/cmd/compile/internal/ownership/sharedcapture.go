@@ -47,34 +47,33 @@ func (tasks *taskChecks) walkWorkers(main *ir.Func, visit func(*ir.Func, *ir.Ran
 		parent *ir.Func
 		origin workerOrigin
 	}
-	work := []scope{{parent: main}}
+	var work []scope
+	for _, stmt := range main.Body {
+		site, loop, outer := tasks.workerRoot(stmt)
+		if site == nil {
+			continue
+		}
+		fn := taskLiteral(site, main)
+		if fn == nil {
+			continue
+		}
+		origin := workerOrigin{site, 1}
+		visit(fn, loop, outer, origin)
+		if tasks.trees[site] != 0 {
+			work = append(work, scope{fn, origin})
+		}
+	}
 	for len(work) > 0 {
 		cur := work[0]
 		work = work[1:]
-		for _, stmt := range cur.parent.Body {
-			site, loop, outer := tasks.workerRoot(stmt)
-			if site == nil {
-				continue
+		for _, edge := range tasks.registrations[cur.parent] {
+			fn := taskLiteral(edge.site, cur.parent)
+			if fn == nil || tasks.completion[fn] == nil || edge.limit < 1 || edge.limit > maxTasks/cur.origin.repeat {
+				return false
 			}
-			fn := taskLiteral(site, cur.parent)
-			if fn == nil {
-				continue
-			}
-			origin := workerOrigin{site, 1}
-			if cur.parent != main {
-				if tasks.completion[fn] == nil {
-					continue
-				}
-				_, n := signalOperation(stmt)
-				if n < 1 || n > maxTasks/cur.origin.repeat {
-					return false
-				}
-				origin = workerOrigin{cur.origin.root, n * cur.origin.repeat}
-			}
-			visit(fn, loop, outer, origin)
-			if tasks.trees[origin.root] != 0 {
-				work = append(work, scope{fn, origin})
-			}
+			origin := workerOrigin{cur.origin.root, edge.limit * cur.origin.repeat}
+			visit(fn, edge.loop, nil, origin)
+			work = append(work, scope{fn, origin})
 		}
 	}
 	return true

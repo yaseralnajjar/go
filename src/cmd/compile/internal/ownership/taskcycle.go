@@ -204,7 +204,7 @@ func (p taskCycle) valid(r *ir.RangeStmt, checks *taskChecks, bounds *checker) b
 	size := checks.trees[spawn]
 	b := checks.batches[loop]
 	if size != 0 {
-		if size < 2 || b != nil || roots < 1 || roots > maxTasks/size || roots*size != p.count {
+		if size < 1 || size == 1 && !checks.joinsDescendants(spawn) || b != nil || roots < 1 || roots > maxTasks/size || roots*size != p.count {
 			return false
 		}
 	} else if roots != p.count {

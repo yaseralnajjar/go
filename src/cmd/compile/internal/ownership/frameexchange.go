@@ -166,12 +166,18 @@ func (a *fixedAudit) frameWordCall(call *ir.CallExpr, name string, parent ir.Nod
 	case "ownershipSpawn":
 		return frameMain(a.viewCaller) && parent != nil && a.statements[call] == parent &&
 			frameOperation(call) && len(call.Args) == 3 && scalarArguments(call, call.Fun.Type())
-	case "ownershipYield", "ownershipSleep", "ownershipCompute", "ownershipSpawnChild":
+	case "ownershipYield", "ownershipSleep", "ownershipCompute", "ownershipJoinChildren", "ownershipSpawnChild":
 		guard, ok := parent.(*ir.IfStmt)
 		if !ok || guard.Cond != call || a.statements[guard] == nil || !frameScheduler(a.viewCaller) || !frameOperation(call) || !frameShutdown(guard) {
 			return false
 		}
 		switch name {
+		case "ownershipJoinChildren":
+			if !handoffWorker(a.viewCaller) || len(call.Args) != 1 {
+				return false
+			}
+			ch := frameChannel(a.viewCaller, call.Args[0])
+			return ch != nil && ch.Type().Elem() == types.Types[types.TINT] && ch.Type().ChanDir().CanSend()
 		case "ownershipCompute":
 			return handoffWorker(a.viewCaller) && len(call.Args) == 0
 		case "ownershipSpawnChild":

@@ -191,3 +191,41 @@ func OwnershipScheduleFinish() bool {
 	ownershipHandoff.selectState = 0
 	return true
 }
+
+// Exercise the scheduler's dormant worker records. Positive steps register
+// the next child, negative steps finish the named worker. Only the two
+// roots can park. A wake must pass through the actual run queue.
+func OwnershipTreeStep(step, next int) (live [2]int, wake int) {
+	w := &ownershipWorkerG[max(step, -step)-1]
+	if step > 0 {
+		w.goid = uint64(step)
+		child := &ownershipWorkerG[next-1]
+		child.goid = uint64(next)
+		ownershipRegisterChild(w, child)
+	} else if step < -2 {
+		ownershipRetireChild(w)
+		w.goid = 0
+	} else if w.descendants != 0 {
+		w.descendants |= ownershipWaiting
+		w.box.state = ownershipJoining
+		w.sched.sp, w.sched.pc = 1, 1
+		w.atomicstatus.Store(_Gwaiting)
+	} else {
+		w.goid = 0
+	}
+	if gp := ownershipNext(); gp != nil {
+		wake = int(gp.goid)
+		if wake < 1 || wake > 2 || gp != &ownershipWorkerG[wake-1].g ||
+			ownershipWorkerG[wake-1].box.state != ownershipMatched ||
+			gp.atomicstatus.Load() != _Grunnable || ownershipNext() != nil {
+			return live, -1
+		}
+		ownershipWorkerG[wake-1].box.state = ownershipIdle
+		gp.sched.sp, gp.sched.pc, gp.goid = 0, 0, 0
+		gp.atomicstatus.Store(_Gidle)
+	}
+	for i := range live {
+		live[i] = int(ownershipWorkerG[i].descendants &^ ownershipWaiting)
+	}
+	return live, wake
+}

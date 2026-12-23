@@ -431,3 +431,26 @@ func main(){
 }`)
 	checkProfiles(t, dir, "2\nok\n")
 }
+
+// Main can return while both a root and its independent waiter are
+// parked. A cancelled root must release its owners without sending.
+func TestCancelTreeJoin(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import ("sync";"time")
+func main(){
+ var wg sync.WaitGroup
+ ready:=make(chan int)
+ blocked:=make(chan int)
+ wg.Go(func(){
+  if len(ready)==0{
+   wg.Go(func(){ready<-1; <-blocked})
+  }
+ })
+ go func(){wg.Wait();println("unexpected completion")}()
+ <-ready
+ time.Sleep(time.Millisecond)
+ println("pass")
+}`)
+	checkProfiles(t, dir, "pass\n")
+}

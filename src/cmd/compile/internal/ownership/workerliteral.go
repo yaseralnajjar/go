@@ -90,14 +90,11 @@ func liftWorker(call *ir.CallExpr, fn *ir.Func, loop, outer *ir.RangeStmt, write
 	// Lift registered children first so that forwarding a capture
 	// becomes a direct reference in the enclosing worker.
 	if tasks.completion[fn] != nil {
-		for _, stmt := range fn.Body {
-			site, r := workerLaunch(stmt)
-			if site == nil {
-				continue
-			}
+		for _, edge := range tasks.registrations[fn] {
+			site, r := edge.site, edge.loop
 			child := taskLiteral(site, fn)
 			if child == nil || tasks.completion[child] == nil {
-				continue
+				return false
 			}
 			var local ir.ReassignOracle
 			local.Init(fn)
