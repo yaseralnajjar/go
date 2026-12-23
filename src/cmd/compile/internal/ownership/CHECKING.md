@@ -852,7 +852,22 @@ In the first arm only `q.b` is still needed when the program writes `p.a`. In th
 
 Like [rustc's place conflict check](https://github.com/rust-lang/rust/blob/26ea3e3a208cb505e3e070165ac6ce744dbd37b5/compiler/rustc_borrowck/src/places_conflict.rs), the checker distinguishes disjoint projections from potentially overlapping ones. Go's [analysis](projectionlive.go) reuses the byte offsets of fields and fixed array elements. It propagates sets of intervals backwards to the binding, taking the union at joins and including operands used in the same statement. A write between two live elements need not touch either one.
 
-The analysis keeps at most 64 distinct intervals per binding. If that limit is exceeded or the base offset is uncertain, it checks the original loan as a whole. A use of the entire pointer also needs the whole loan. This refinement only affects conflicts. The allocation must remain live through the last use of every derived pointer, even when the accessed fields are disjoint.
+For up to 64 intervals, one bit per interval answers all queries on
+the binding. For wider bindings the compiler asks a narrower question
+at each point. Can any reachable use conflict with this access? It
+classifies each projected use before propagating the answers. The
+union at a join retains a conflict from either incoming set. A missing
+fact still cannot prove separation. This keeps one word per point
+without truncating a large record or losing the last use in a copy chain.
+
+The first query at a given base also collects and merges the bounding
+intervals. A gap in their union proves disjointness for any live use.
+An unknown interval disables the index. For an access inside the union,
+the compiler checks the actual patterns and control flow. Repeated
+queries for different overlapping ranges can still require repeated
+walks. An uncertain base or a whole-value replacement retains the
+original conflict check. The allocation stays live until the final
+use of every derived pointer.
 
 #### Writing through separate copies
 

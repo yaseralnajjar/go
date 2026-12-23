@@ -20,9 +20,9 @@ func FuzzProjectionLiveness(f *testing.F) {
 	initReleaseTestTypes()
 	pkg := types.NewPkg("projection.live", "live")
 	word := types.Types[types.TINT64]
-	root := ir.NewNameAt(src.NoXPos, pkg.Lookup("p"), types.NewPtr(types.NewArray(word, 6)))
-	x := ir.NewNameAt(src.NoXPos, pkg.Lookup("q"), types.NewPtr(types.NewArray(word, 4)))
-	base := loan{root: root, lo: 8, hi: 40}
+	root := ir.NewNameAt(src.NoXPos, pkg.Lookup("p"), types.NewPtr(types.NewArray(word, 130)))
+	x := ir.NewNameAt(src.NoXPos, pkg.Lookup("q"), types.NewPtr(types.NewArray(word, 128)))
+	base := loan{root: root, lo: 8, hi: 1032}
 	f.Add([]byte{1, 2, 0, 3, 3, 1, 3, 3, 4, 4, 4, 8})
 	f.Add([]byte{1, 2, 1, 2, 0, 2, 0, 1, 8})
 	f.Add([]byte{1, 3, 1, 2, 3, 16, 0, 3, 4})
@@ -55,6 +55,14 @@ func FuzzProjectionLiveness(f *testing.F) {
 				}
 			}
 		}
+		// A disconnected block can make the binding wide without
+		// changing any answer in the independently explored graph.
+		if data[0]&1 != 0 {
+			extra := new(flowPoint)
+			for j := int64(4); j < 80; j++ {
+				g.access(extra, flowAccess{loan: loan{root: x, lo: j * 8, hi: (j + 1) * 8}})
+			}
+		}
 		var live liveProjections
 		for i := range points {
 			var seen uint32
@@ -83,9 +91,9 @@ func FuzzProjectionLiveness(f *testing.F) {
 	})
 }
 
-// Exceeding the precision budget must discard partial results, even
-// when the conflicting access was encountered last. Reuse the scratch
-// storage for a shorter loan to check isolation between bindings.
+// Compare both representations at the word boundary, then reuse the
+// scratch space for a smaller binding. Alternate the translated base
+// to check that a cached answer cannot follow a different origin.
 func TestProjectionLimit(t *testing.T) {
 	initReleaseTestTypes()
 	pkg := types.NewPkg("projection.limit", "limit")
@@ -94,15 +102,22 @@ func TestProjectionLimit(t *testing.T) {
 	base := loan{root: p, hi: 128}
 	access := loan{root: p, lo: 64, hi: 65}
 	var live liveProjections
-	for _, n := range []int{64, 65, 1} {
+	for _, n := range []int{64, 65, 96, 1} {
 		q := ir.NewNameAt(src.NoXPos, pkg.Lookup("q"), ptr)
 		g := flowGraph{uses: map[*ir.Name][]*flowPoint{q: nil}}
 		at := new(flowPoint)
 		for i := range n {
 			g.access(at, flowAccess{loan: loan{root: q, lo: int64(i), hi: int64(i + 1)}})
 		}
-		if live.disjoint(&g, q, at, base, access) != (n <= 64) {
-			t.Fatalf("incorrect decision for %d parts", n)
+		for _, offset := range []int64{0, 64, 0} {
+			translated := loan{root: p, lo: offset, hi: offset + 128}
+			want := offset == 0 && n <= 64
+			if live.disjoint(&g, q, at, translated, access) != want {
+				t.Fatalf("%d parts at %d: want disjoint %v", n, offset, want)
+			}
+		}
+		if !live.disjoint(&g, q, at, base, loan{root: p, lo: 127, hi: 128}) {
+			t.Fatalf("lost disjoint access with %d parts", n)
 		}
 		for _, b := range []loan{base.unknown(), {root: p, hi: 128, ranged: true}, {root: p, hi: 128, viaRelay: true}} {
 			if live.disjoint(&g, q, at, b, access) {
@@ -227,9 +242,8 @@ func FuzzProjectionCopies(f *testing.F) {
 	})
 }
 
-// Discard the entire child summary on overflow, even if a non-overlapping
-// part was recorded first. A missing use or broken edge must have the same
-// effect as observing the whole array.
+// A copy must account for every child interval, including the last.
+// A missing use or broken edge must still reserve the whole array.
 func TestProjectionCopyLimit(t *testing.T) {
 	initReleaseTestTypes()
 	pkg := types.NewPkg("projection.child", "child")
@@ -253,6 +267,9 @@ func TestProjectionCopyLimit(t *testing.T) {
 				b.parent = nil
 			}
 			s := liveProjections{chain: []pointerCopy{{x, y}}, copies: copies}
+			if s.disjoint(&g, x, at, whole(root), loan{root: root, lo: 127, hi: 128}) != (intact && n > 0) {
+				t.Fatalf("lost child summary for %d parts, intact %v", n, intact)
+			}
 			want := intact && n > 0 && n <= 64
 			if s.disjoint(&g, x, at, whole(root), access) != want {
 				t.Fatalf("%d parts, intact %v: want disjoint %v", n, intact, want)

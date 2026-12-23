@@ -5,8 +5,10 @@
 package ownership
 
 import (
+	"cmp"
 	"math/bits"
 	"slices"
+	"sort"
 
 	"cmd/compile/internal/ir"
 )
@@ -23,6 +25,7 @@ type liveProjections struct {
 	parts projectionSet
 	live  map[*flowPoint]uint64
 	work  []*flowPoint
+	wide  *projectionQuery // non-nil when the binding needs more than one word
 
 	chain   []pointerCopy
 	copies  map[*ir.Name]*reborrow
@@ -45,6 +48,25 @@ func (s *liveProjections) disjoint(g *flowGraph, x *ir.Name, at *flowPoint, base
 		}
 		s.name = x
 		s.compute(x, g.uses[x])
+	}
+	if q := s.wide; q != nil {
+		// Projecting a union onto "may conflict with this access"
+		// distributes over every join. Keep one word per point even
+		// for large records, and reuse the answer at other points.
+		switch {
+		case q.base != base:
+			q.base, q.access = base, access
+			q.ranges = q.ranges[:0]
+			s.propagate(x, g.uses[x], q.index)
+			q.finish()
+		case q.access == access:
+		case q.excludes(access):
+			return s.live[at] != 0
+		default:
+			q.access = access
+			s.propagate(x, g.uses[x], q.classify)
+		}
+		return s.live[at] == projectionSeparate
 	}
 	mask := s.live[at]
 	if mask == 0 {
@@ -81,8 +103,27 @@ func (s *liveProjections) indexCopies(g *flowGraph) {
 
 func (s *liveProjections) summarize(g *flowGraph, x *ir.Name) projectionSet {
 	var parts projectionSet
+	// Copy summaries outlive the current query and must contain
+	// every interval. Index wide summaries to avoid quadratic scans.
+	var seen map[loan]bool
+	add := func(l loan) uint64 {
+		if len(parts) < 64 {
+			return parts.add(l)
+		}
+		if seen == nil {
+			seen = make(map[loan]bool, len(parts))
+			for _, part := range parts {
+				seen[part] = true
+			}
+		}
+		if !seen[l] {
+			seen[l] = true
+			parts = append(parts, l)
+		}
+		return 1
+	}
 	for _, p := range g.uses[x] {
-		if parts.seed(p, x, s.through) == 0 {
+		if s.seed(p, x, add) == 0 {
 			parts = nil
 			break
 		}
@@ -115,8 +156,67 @@ func (s *liveProjections) separate(g *flowGraph, x *ir.Name, p *flowPoint, base 
 	return len(parts) != 0
 }
 
-// Each bit denotes one distinct interval relative to the same pointer.
-// A zero mask means we cannot represent the entire access.
+// A query uses two bits, distinguishing an unreachable use from a
+// known disjoint use. A conflicting use wins over every disjoint use.
+type projectionQuery struct {
+	base, access loan
+	ranges       []projectionSpan
+}
+
+// Index the bounding intervals during the first solve for a base.
+// A gap proves separation at every point. Inside the union we still
+// need the precise pattern and the flow graph, including backedges.
+type projectionSpan struct{ lo, hi int64 }
+
+func (q *projectionQuery) index(l loan) uint64 {
+	part := l.relativeTo(q.base)
+	q.ranges = append(q.ranges, projectionSpan{part.lo, part.hi})
+	return q.compare(part)
+}
+
+func (q *projectionQuery) finish() {
+	slices.SortFunc(q.ranges, func(a, b projectionSpan) int { return cmp.Compare(a.lo, b.lo) })
+	n := 0
+	for _, r := range q.ranges {
+		if r.hi < 0 {
+			q.ranges = nil
+			return
+		}
+		if n > 0 && r.lo <= q.ranges[n-1].hi {
+			q.ranges[n-1].hi = max(r.hi, q.ranges[n-1].hi)
+		} else {
+			q.ranges[n] = r
+			n++
+		}
+	}
+	q.ranges = q.ranges[:n]
+}
+
+func (q *projectionQuery) excludes(access loan) bool {
+	if len(q.ranges) == 0 {
+		return false
+	}
+	i := sort.Search(len(q.ranges), func(i int) bool { return q.ranges[i].hi > access.lo })
+	return i == len(q.ranges) || q.ranges[i].lo >= access.hi
+}
+
+const (
+	projectionSeparate uint64 = 1 << iota
+	projectionConflict
+)
+
+func (q *projectionQuery) classify(l loan) uint64 {
+	return q.compare(l.relativeTo(q.base))
+}
+
+func (q *projectionQuery) compare(part loan) uint64 {
+	if q.access.overlaps(part) {
+		return projectionConflict
+	}
+	return projectionSeparate
+}
+
+// The common case encodes every distinct interval in one word.
 type projectionSet []loan
 
 func (parts *projectionSet) add(l loan) uint64 {
@@ -134,13 +234,13 @@ func (parts *projectionSet) add(l loan) uint64 {
 // Replace only the sole use in a direct copy. All other operations
 // retain their original ranges, including a whole use for an unknown
 // subscript. A partial result must never be used after overflow.
-func (parts *projectionSet) seed(p *flowPoint, x *ir.Name, through map[*ir.Name]projectionSet) uint64 {
+func (s *liveProjections) seed(p *flowPoint, x *ir.Name, encode func(loan) uint64) uint64 {
 	var mask uint64
 	if p.def != nil && len(p.uses) == 1 && p.uses[0].root == x {
-		if child := through[p.def]; child != nil {
+		if child := s.through[p.def]; child != nil {
 			for _, l := range child {
 				l.root = x
-				bit := parts.add(l)
+				bit := encode(l)
 				if bit == 0 {
 					return 0
 				}
@@ -151,7 +251,7 @@ func (parts *projectionSet) seed(p *flowPoint, x *ir.Name, through map[*ir.Name]
 	}
 	for _, u := range p.uses {
 		if u.root == x {
-			bit := parts.add(u.loan)
+			bit := encode(u.loan)
 			if bit == 0 {
 				return 0
 			}
@@ -161,21 +261,30 @@ func (parts *projectionSet) seed(p *flowPoint, x *ir.Name, through map[*ir.Name]
 	return mask
 }
 
+// Most bindings can answer every conflict query from one fixed
+// point. For wider bindings defer the solve until the access is known.
+func (s *liveProjections) compute(x *ir.Name, uses []*flowPoint) {
+	s.parts = s.parts[:0]
+	s.wide = nil
+	if !s.propagate(x, uses, s.parts.add) {
+		s.wide = new(projectionQuery)
+	}
+}
+
 // Seed the actual use points too, since operands of one statement
 // may coexist. An unknown projection or a call uses the entire place.
-// If a set would exceed one word, retain the original whole-loan check.
-func (s *liveProjections) compute(x *ir.Name, uses []*flowPoint) {
+// Never expose a partial set if the encoding overflows.
+func (s *liveProjections) propagate(x *ir.Name, uses []*flowPoint, encode func(loan) uint64) bool {
 	clear(s.live)
-	s.parts = s.parts[:0]
 	s.work = s.work[:0]
 	if s.live == nil {
 		s.live = make(map[*flowPoint]uint64)
 	}
 	for _, p := range uses {
-		mask := s.parts.seed(p, x, s.through)
+		mask := s.seed(p, x, encode)
 		if mask == 0 {
 			clear(s.live)
-			return
+			return false
 		}
 		s.live[p] = mask
 		s.work = append(s.work, p)
@@ -193,4 +302,5 @@ func (s *liveProjections) compute(x *ir.Name, uses []*flowPoint) {
 			s.work = append(s.work, prev)
 		}
 	}
+	return true
 }

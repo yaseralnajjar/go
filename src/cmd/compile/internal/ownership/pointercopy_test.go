@@ -4,7 +4,11 @@
 
 package ownership_test
 
-import "testing"
+import (
+	"fmt"
+	"strings"
+	"testing"
+)
 
 const copyHelpers = `
 type pair struct{a,b int}
@@ -204,6 +208,41 @@ func TestProjectionLoanReject(t *testing.T) {
 			dir := setup(t)
 			write(t, dir, "main.go", "package main\n"+copyHelpers+"func total(p *pair)int{return p.a+p.b}\nfunc run(flag bool){"+tc.body+"}\nfunc main(){run(true);run(false)}")
 			rejectProfiles(t, dir)
+		})
+	}
+}
+
+// Exercise the last word of a large borrow through a second pointer
+// copy. The earlier write is legal only if no later use can observe
+// that element. An unknown index reserves the whole array.
+func TestWideProjection(t *testing.T) {
+	var writes strings.Builder
+	for i := range 129 {
+		fmt.Fprintf(&writes, "r[%d]=%d\n", i, i)
+	}
+	for _, tc := range []struct {
+		name, body string
+		ok         bool
+	}{
+		{"separate", "p[200]=3;r:=q;" + writes.String(), true},
+		{"tail", "p[128]=3;r:=q;" + writes.String(), false},
+		{"whole", "p[200]=3;r:=q;" + writes.String() + "r[i]=1", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+func update(p *[256]int,i int)int{
+ q:=p
+ `+tc.body+`
+ return p[128]+p[200]
+}
+func main(){p:=new([256]int);println(update(p,17))}
+`)
+			if tc.ok {
+				checkProfiles(t, dir, "131\n")
+			} else {
+				rejectProfiles(t, dir)
+			}
 		})
 	}
 }
