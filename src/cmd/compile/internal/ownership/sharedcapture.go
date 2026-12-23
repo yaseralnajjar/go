@@ -103,7 +103,7 @@ func (tasks *taskChecks) shareWorkers(pkg *ir.Package, main *ir.Func) []*sharedC
 	if !ok || len(workers) == 0 || functionReferences(pkg)[main] != 0 {
 		return nil
 	}
-	if !tasks.splitSharedRecords(pkg, main, workers) {
+	if !tasks.splitSharedRecords(pkg, main, workers) || !tasks.splitSharedBindings(pkg, main, workers) {
 		return nil
 	}
 	written := make(map[*ir.Name]bool)

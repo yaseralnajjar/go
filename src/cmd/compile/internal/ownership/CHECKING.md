@@ -1495,6 +1495,32 @@ In `n := copy(dst.Data(), src.Data())` both operands are read before the copy. T
 
 Every worker borrows the bindings from its captured name through each selected field or array element. This includes every link used by its descendants. Main can still change an unrelated field. Replacing a borrowed link through any alias requires a completed join. The [join audit](drain.go) checks the exact drain again after lifting. A delegated wait in another goroutine cannot restore access in main.
 
+A [captured local](sharedbinding.go) and an ordinary copy have different lifetimes. In this example the first worker must finish before the assignment to `v`. The copy `old` keeps its original bounds. The second worker observes the new header but updates the same element.
+
+```go
+s := make([]int, 8)
+v := s[1:5:7]
+old := v
+wg.Go(func() {
+	mu.Lock()
+	v[1]++
+	mu.Unlock()
+})
+wg.Wait()
+v = v[1:4]
+wg.Go(func() {
+	mu.Lock()
+	v[0] += 2
+	mu.Unlock()
+})
+wg.Wait()
+println(old[1], len(v), cap(v)) // 3 3 5
+```
+
+The [launch order](borroworder.go) associates each registered launch with its own completion drain. A new launch using the same synchronization object cannot inherit a previous wait. A nested worker shares the lifetime of its root. Both record paths and local borrows require the channel audit to find the same drain in the lifted program. The compiler gives a qualifying unconditional store in the entry frame a new local name after evaluating its right-hand side against the previous binding. Writes through a pointer or slice still refer to the original storage. An address of the variable itself, an unregistered capture, a jump or a store in a worker or branch prevents this transformation. Independent aliases still need a common guard whenever their accesses conflict.
+
+The [index analysis](indexpaths.go) can bound a value such as `i := read() & 3` even if `i` is reassigned later. It evaluates the range of an effectful expression without assuming anything about mutable inputs. The original assignment still executes, including its calls and possible faults. An endpoint that reads `i` must use the definition reaching that particular read. [Tests](sharedbinding_test.go) observe call order and count and reject a later wider assignment.
+
 [Shared storage analysis](sharedowner.go) treats copies and checked subslices of a fresh, fixed-size slice as views of the same allocation. A worker can capture a leaf directly or reach it through a record. The compiler traces both paths and checks every use before replacing any declaration. Publication, locking and joining still apply to the underlying array.
 
 Each [view](cellwindow.go) has an absolute starting position and its own length and capacity. For example, given `s := make([]int, 2, 12)`, the view `v := s[1:5:6]` exposes four elements and has capacity five. Element `v[3]` aliases `s[:5][4]`. Neither `v[4]` nor `s[4]` is valid. Every slice operation must fit the preceding view, including omitted bounds and explicit capacity limits. The checker proves each shifted subscript against the visible length before widening it to `int` and adding the offset. It uses the same [control-flow analysis](cellindex.go) as an array selection. A remaining dynamic bounds check requires a zero offset and a backing array with exactly the original length. This prevents a reslice exposing spare capacity from widening another view's check.
@@ -1509,7 +1535,7 @@ A saved view may have run-time bounds. Each explicit endpoint must be a pure, no
 
 For element access, the compiler checks the subscript against the minimum length of the view. The maximum start plus that length bounds the storage needed by the proved accesses. For an unproved subscript, retaining a bounds check requires both a zero start and an exact length equal to the backing array length. A view that can reach further on some executions cannot use the shorter check. The [header fuzzer](sharedowner_internal_test.go) compares successive slices and their concrete offsets, lengths and capacities against Go and checks when an array bounds check is valid.
 
-The compiler keeps the prefix needed by all subscripted views and reconstructs length and capacity from the snapshots. A reassigned header, an unproved endpoint, an escaping address or an unverified consumer prevents this replacement. Each rejected replacement must still satisfy the usual ownership checks. [Integration tests](cellwindow_test.go) exercise overlapping views, narrow indices, range bindings, stale aliases and invalid accesses across joins.
+The compiler keeps the prefix needed by all subscripted views and reconstructs length and capacity from the snapshots. An unproved endpoint, an escaping address or an unverified consumer prevents this replacement. Each rejected replacement must still satisfy the usual ownership checks. [Integration tests](cellwindow_test.go) exercise overlapping views, narrow indices, range bindings, stale aliases and invalid accesses across joins.
 
 ```go
 old := service.Reader

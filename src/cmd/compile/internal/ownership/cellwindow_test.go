@@ -282,6 +282,14 @@ func main(){
  s:=make([]int,0,16)
 `
 	for _, tc := range []struct{ name, program, want string }{
+		{"rebind", start + `
+ i:=choose()
+ v:=s[i&3:8]
+ v=s[2:8]
+ wg.Go(func(){mu.Lock();v[2]++;mu.Unlock()})
+ wg.Wait()
+ println(s[:8][5],s[:8][4],len(v),cap(v))
+}`, "0 1 6 14\n"},
 		{"three bounds", start + `
  i:=choose()
  v:=s[i&3:8+(i&1):12+(i&3)]
@@ -368,7 +376,7 @@ func main(){
 		{"narrow", "k:=i&3;v:=s[k:k+4:k+5][:6]"},
 		{"call", "v:=s[(i+choose())&3:8]"},
 		{"trap", "v:=s[(1/i)&3:8]"},
-		{"rebind", "v:=s[i&3:8];v=s[2:8]"},
+		{"rebind before join", "v:=s[i&3:8];wg.Go(func(){mu.Lock();v[0]++;mu.Unlock()});v=s[2:8]"},
 		{"escape", "v:=s[i&3:8];println(v)"},
 		{"guard", "v:=s[i&3:8];wg.Go(func(){s[:8][5]++})"},
 	} {

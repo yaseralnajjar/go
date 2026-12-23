@@ -25,7 +25,7 @@ type recordGraph struct {
 	budget      int // remaining IR nodes for projecting conditional paths
 	roots       localRecords
 	loans       map[recordPlace]*recordLoan
-	waits       map[*ir.Name]ir.Node
+	order       *borrowOrder
 }
 
 // A later store can connect two earlier declarations. Find the connected
@@ -170,7 +170,7 @@ func (tasks *taskChecks) splitSharedRecords(pkg *ir.Package, main *ir.Func, work
 		jumps:  ir.Any(main, func(n ir.Node) bool { return n.Op() == ir.OGOTO }),
 		roots:  roots,
 		loans:  make(map[recordPlace]*recordLoan),
-		waits:  make(map[*ir.Name]ir.Node),
+		order:  tasks.borrowOrder(main),
 	}
 	uses := make(map[*ir.GoDeferStmt][]*ir.Func)
 	for _, fn := range pkg.Funcs {
@@ -191,14 +191,8 @@ func (tasks *taskChecks) splitSharedRecords(pkg *ir.Package, main *ir.Func, work
 			uses[site] = append(uses[site], fn)
 		}
 	}
-	starts := make(map[int][]workerStart)
-	for i, w := range tasks.workerStarts(main.Body) {
-		if len(uses[w.site]) != 0 {
-			starts[i] = append(starts[i], w)
-		}
-	}
 	return g.lower(needed, func(i int, stmt ir.Node) {
-		for _, w := range starts[i] {
+		for _, w := range g.order.advance(i, stmt) {
 			for _, fn := range uses[w.site] {
 				for _, v := range fn.ClosureVars {
 					if r := roots[v.Canonical()]; r != nil {
@@ -207,12 +201,6 @@ func (tasks *taskChecks) splitSharedRecords(pkg *ir.Package, main *ir.Func, work
 				}
 				g.projectShared(fn, w.site)
 			}
-			if w.outer != nil {
-				g.waits[tasks.launches[w.site]] = w.outer
-			}
-		}
-		if ch := tasks.waits[stmt]; ch != nil {
-			g.waits[ch] = stmt
 		}
 	})
 }
@@ -385,32 +373,11 @@ func (g *recordGraph) release(loan *recordLoan, at ir.Node) bool {
 	if loan == nil {
 		return true
 	}
-	tasks := g.tasks
-	for site := range loan.sites {
-		done := tasks.launches[site]
-		wait := g.waits[done]
-		if done == nil || wait == nil {
-			reject(at, "cannot replace a shared record path before its workers join")
-			return false
-		}
-		if tasks.recordWaits == nil {
-			tasks.recordWaits = make(map[*ir.GoDeferStmt]ir.Node)
-		}
-		tasks.recordWaits[site] = wait
+	if !g.order.release(loan.sites) {
+		reject(at, "cannot replace a shared record path before its workers join")
+		return false
 	}
 	*loan = recordLoan{}
-	return true
-}
-
-// Verify the exact drain again after lifting. A delegated wait does
-// not restore access in main, even if the channel is the same.
-func (tasks *taskChecks) verifyRecordWaits(main *ir.Func, joins channelJoins) bool {
-	for site, wait := range tasks.recordWaits {
-		end, ok := joins[site]
-		if !ok || end.waiter != nil || end.at < 0 || end.at >= len(main.Body) || main.Body[end.at] != wait {
-			return false
-		}
-	}
 	return true
 }
 

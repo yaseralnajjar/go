@@ -31,7 +31,7 @@ type taskGroup struct {
 type taskChecks struct {
 	virtual       ir.NameSet                  // conditional borrows that must be eliminated
 	inputs        map[*ir.RangeStmt]int       // number of bindings preceding a run of launches
-	recordWaits   map[*ir.GoDeferStmt]ir.Node // drains required for a graph replacement
+	borrowWaits   map[*ir.GoDeferStmt]ir.Node // drains required for a shared replacement
 	trees         map[*ir.GoDeferStmt]int64   // completion signals per root
 	registrations map[*ir.Func][]registration
 	joinRoot      map[*ir.Func]*ir.Func // runtime-joined trees only

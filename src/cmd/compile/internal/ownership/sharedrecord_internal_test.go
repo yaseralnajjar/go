@@ -194,16 +194,17 @@ func FuzzSharedRecordLoans(f *testing.F) {
 }
 
 func TestSharedRecordWaitAudit(t *testing.T) {
+	t.Run("generation", testBorrowOrder)
 	pos := src.NoXPos
 	site := ir.NewGoDeferStmt(pos, ir.OGO, nil)
 	wait := new(ir.RangeStmt)
 	main := &ir.Func{Body: ir.Nodes{site, wait, new(ir.RangeStmt)}}
-	tasks := taskChecks{recordWaits: map[*ir.GoDeferStmt]ir.Node{site: wait}}
-	if !tasks.verifyRecordWaits(main, channelJoins{site: {at: 1}}) {
+	tasks := taskChecks{borrowWaits: map[*ir.GoDeferStmt]ir.Node{site: wait}}
+	if !tasks.verifyBorrowWaits(main, channelJoins{site: {at: 1}}) {
 		t.Fatal("lost original join")
 	}
 	for _, joins := range []channelJoins{nil, {site: {at: 0}}, {site: {at: 2}}, {site: {at: 3}}, {site: {at: 1, waiter: site}}} {
-		if tasks.verifyRecordWaits(main, joins) {
+		if tasks.verifyBorrowWaits(main, joins) {
 			t.Fatal("accepted a missing, replaced or delegated wait")
 		}
 	}
@@ -485,4 +486,51 @@ func FuzzSharedRecordIndirect(f *testing.F) {
 			}
 		}
 	})
+}
+
+// Enumerate six launches or drains on two reusable groups. For each
+// prefix, scan forward from every launch for its first matching wait.
+// This model does not use the compiler's pending lists or join table.
+func testBorrowOrder(t *testing.T) {
+	var groups [2]ir.Name
+	for trace := range 1 << 12 {
+		tasks := taskChecks{
+			launches: make(map[*ir.GoDeferStmt]*ir.Name),
+			waits:    make(map[ir.Node]*ir.Name),
+		}
+		main := new(ir.Func)
+		for i := range 6 {
+			op := trace >> (2 * i) & 3
+			if op < 2 {
+				site := ir.NewGoDeferStmt(src.NoXPos, ir.OGO, nil)
+				tasks.launches[site] = &groups[op]
+				main.Body.Append(site)
+			} else {
+				wait := new(ir.RangeStmt)
+				tasks.waits[wait] = &groups[op-2]
+				main.Body.Append(wait)
+			}
+		}
+		order := tasks.borrowOrder(main)
+		for i, stmt := range main.Body {
+			order.advance(i, stmt)
+			for j, n := range main.Body[:i+1] {
+				site, ok := n.(*ir.GoDeferStmt)
+				if !ok {
+					continue
+				}
+				var want ir.Node
+				for _, next := range main.Body[j+1 : i+1] {
+					if tasks.waits[next] == tasks.launches[site] {
+						want = next
+						break
+					}
+				}
+				ok = order.release(map[*ir.GoDeferStmt]bool{site: true})
+				if ok != (want != nil) || tasks.borrowWaits[site] != want {
+					t.Fatalf("trace %03x at %d: wrong join for launch %d", trace, i, j)
+				}
+			}
+		}
+	}
 }

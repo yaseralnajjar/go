@@ -109,8 +109,8 @@ func mainProtocol(main *ir.Func, tasks *taskChecks, children map[*ir.Func]childL
 		reject(main, "repeated workers require stable channels made by main and a private completion drain")
 		return channelProtocol{}
 	}
-	if !tasks.verifyRecordWaits(main, joins) {
-		reject(main, "cannot verify shared record replacement after join")
+	if !tasks.verifyBorrowWaits(main, joins) {
+		reject(main, "cannot verify shared replacement after join")
 		return channelProtocol{}
 	}
 	if !tasks.verifyTrees(joins, children) {

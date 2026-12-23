@@ -39,23 +39,78 @@ func main() {
  for p:=range q{sum+=*p}
  if sum==64 && *a.Value==5 && *b.Value==14 {println("ok")}
 }`)
+	checkSharedReports(t, dir, []uint64{11, 12, 13, 14, 2, 3, 4, 5})
+}
+
+// Reuse a captured view for two batches. A worker can park on a
+// descriptor before touching the view. The report in the queue must
+// survive both the join and the overlapping write by the next worker.
+func TestSharedBindingSocketLedger(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "source/read.go", `package source
+import "syscall"
+func Read(fd int) int {
+ var data [1]byte
+ n,err:=syscall.Read(fd,data[:])
+ if err!=nil || n!=1 {return -1}
+ return int(data[0])
+}`)
+	write(t, dir, "main.go", `package main
+import ("sync";"syscall";"example.org/check/source")
+func main(){
+ pair,err:=syscall.Socketpair(syscall.AF_UNIX,syscall.SOCK_STREAM,0)
+ if err!=nil{return}
+ fd:=pair[0]
+ var mu sync.Mutex
+ var wg sync.WaitGroup
+ q:=make(chan *int,2)
+ s:=make([]int,8)
+ v:=s[1:5:7]
+ saved:=v
+ wg.Go(func(){
+  n:=source.Read(fd)
+  mu.Lock();v[1]=n;x:=v[1];mu.Unlock()
+  q<-new(x)
+ })
+ syscall.Write(pair[1],[]byte{19})
+ wg.Wait()
+ v=v[1:4]
+ wg.Go(func(){
+  n:=source.Read(fd)
+  mu.Lock();v[0]+=n;x:=v[0];mu.Unlock()
+  q<-new(x)
+ })
+ syscall.Write(pair[1],[]byte{23})
+ wg.Wait()
+ syscall.Close(pair[0])
+ syscall.Close(pair[1])
+ close(q)
+ total:=0
+ for p:=range q{total+=*p}
+ if total==61 && saved[1]==42 && s[2]==42 {println("ok")}
+}`)
+	checkSharedReports(t, dir, []uint64{19, 42})
+}
+
+// Only the independently owned reports need heap storage. All of
+// them must remain live until main drains the queue.
+func checkSharedReports(t *testing.T, dir string, want []uint64) {
+	t.Helper()
 	checkProfiles(t, dir, "ok\n")
 	checkLedgerOverlay(t, dir, runtimeLedger(t, true), func(input io.Reader) error {
+		count := uint64(len(want))
 		moves := newChannelMoves(8)
-		// The two guarded leaves are promoted to shared cells. Only
-		// the eight independently owned reports need heap storage.
-		want := [...]uint64{0, 11, 12, 13, 14, 2, 3, 4, 5}
 		stats, err := readLifetimeEvents(input, "ok\n", func(g generation, v uint64) {
-			if g.id == 0 || g.id >= uint64(len(want)) || v != want[g.id] {
+			if g.id == 0 || g.id > count || v != want[g.id-1] {
 				t.Errorf("unexpected value %d in generation %d", v, g.id)
 			}
 		}, moves)
 		if err != nil {
 			return err
 		}
-		if stats.acquired != 8 || stats.released != 8 || stats.peakObjects != 8 {
+		if stats.acquired != count || stats.released != count || stats.peakObjects != count {
 			return fmt.Errorf("unexpected graph queue ledger %+v", stats)
 		}
-		return moves.check(8)
+		return moves.check(count)
 	})
 }

@@ -140,10 +140,16 @@ func (in indexIntervals) branch(x *ir.Name, op ir.Op, k int64, yes bool) (indexI
 	return out, true
 }
 
-// Record transfers once. An entry with a nil value kills a fact. Each
-// RHS, including the old operand of a compound update, reads the state
-// before any destination changes.
-type indexWrites map[*ir.Name]ir.Node
+// A stable operand reads the incoming state before any destination
+// changes. An effectful expression may still bound its result on every
+// normal return (for example, f() & 3). Infer that bound with no local
+// facts. Never move or repeat the expression. An empty entry kills a fact.
+type indexWrite struct {
+	operand ir.Node
+	result  *indexInterval
+}
+
+type indexWrites map[*ir.Name]indexWrite
 
 func (r *reachingValues) indexWrites(stmt ir.Node) indexWrites {
 	var writes indexWrites
@@ -160,10 +166,15 @@ func (r *reachingValues) indexWrites(stmt ir.Node) indexWrites {
 			b.SetType(x.Type())
 			v = b
 		}
-		if v == nil || v.Type() == nil || !types.Identical(x.Type(), v.Type()) || !stableOffset(v) {
-			v = nil
+		var w indexWrite
+		if v != nil && v.Type() != nil && types.Identical(x.Type(), v.Type()) {
+			if stableOffset(v) {
+				w.operand = v
+			} else if b := indexIntervals(nil).interval(v); b.hi < indexTypeMax(x.Type()) {
+				w.result = &b
+			}
 		}
-		writes[x] = v
+		writes[x] = w
 	})
 	return writes
 }
@@ -190,8 +201,10 @@ func (in indexIntervals) advance(writes indexWrites, live ir.NameSet) indexInter
 			if b, ok := in[x]; ok {
 				out[x] = b
 			}
-		} else if v != nil {
-			if b := in.interval(v); b.hi <= indexTypeMax(x.Type()) {
+		} else if v.result != nil {
+			out[x] = *v.result
+		} else if v.operand != nil {
+			if b := in.interval(v.operand); b.hi <= indexTypeMax(x.Type()) {
 				out[x] = b
 			}
 		}
@@ -233,7 +246,8 @@ func (r *reachingValues) indexInputs(uses map[*flowPoint][]indexUse, writes map[
 			names.Add(u.x)
 			live[u.p] = names
 			for _, p := range u.p.pred {
-				v, written := writes[p][u.x]
+				w, written := writes[p][u.x]
+				v := w.operand
 				switch {
 				case !written:
 					work = append(work, input{p, u.x})
