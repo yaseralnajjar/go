@@ -142,6 +142,10 @@ type PackageOwnership struct {
 	// OwnershipTemplates identifies source bodies requiring specialization and a new ownership proof in the consuming package.
 	OwnershipTemplates map[*Func]bool
 
+	// OwnershipNextTemplate is independent of Funcs. Passes may
+	// discard declarations between reads of different templates.
+	OwnershipNextTemplate int
+
 	// OwnershipInstances contains private interface specializations in
 	// libraries. Only the original source template may be re-exported.
 	OwnershipInstances map[*Func]bool

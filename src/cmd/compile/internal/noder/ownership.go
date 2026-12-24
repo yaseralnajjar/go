@@ -38,11 +38,11 @@ func (pw *pkgWriter) checkOwnershipSyntax(noders []*noder) {
 					pw.errorf(n, "ownership: import of %q is unsupported", path)
 				}
 			case *syntax.FuncDecl:
-				if n.Recv == nil && n.Body != nil {
+				if n.Body != nil {
 					main := pw.curpkg.Path() == "main"
 					fn := pw.info.Defs[n.Name]
-					entry := main && (n.Name.Value == "main" || launchers[fn])
-					if !main && base.Flag.Cfg.OwnershipRoots != nil && fn != nil && fn.Exported() && len(n.TParamList) == 0 {
+					entry := n.Recv == nil && main && (n.Name.Value == "main" || launchers[fn])
+					if n.Recv == nil && !main && base.Flag.Cfg.OwnershipRoots != nil && fn != nil && fn.Exported() && len(n.TParamList) == 0 {
 						// A selected dependency may supply a typed launch body.
 						// Only the executable can verify its worker graph.
 						entry = true
@@ -107,6 +107,13 @@ func (pw *pkgWriter) workerParent(decl *syntax.FuncDecl) bool {
 	sig := fn.Signature()
 	if sig.TypeParams().Len() != 0 || sig.Results().Len() != 0 {
 		return false
+	}
+	// A fixed pointer receiver can become a plain worker after
+	// binding. Only the typed pass can prove its storage identity.
+	if sig.Recv() != nil {
+		if _, ok := types2.Unalias(sig.Recv().Type()).(*types2.Pointer); !ok || sig.RecvTypeParams().Len() != 0 {
+			return false
+		}
 	}
 	for i := range sig.Params().Len() {
 		if _, ok := sig.Params().At(i).Type().Underlying().(*types2.Chan); ok {

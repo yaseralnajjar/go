@@ -2293,8 +2293,52 @@ function-local declarations, including fresh pointers created with
 order, even for unused fields. [Allocation tracing](ledger_linux_amd64_test.go)
 checks cleanup if a later initializer panics. Whole-record copies,
 observable aliases, moving a lock and uncertain indices prevent this
-projection. In particular, a general pointer receiver still needs a
-proof of which storage it can access.
+projection.
+
+A [pointer method](syncmethod.go) can refer to the same storage as a
+direct field access. For example, the caller can bind a method before
+starting its workers.
+
+```go
+type counter struct {
+	mu sync.Mutex
+	n  int
+}
+
+func (c *counter) add(n int) {
+	c.mu.Lock()
+	c.n += n
+	c.mu.Unlock()
+}
+
+func main() {
+	var c counter
+	add := c.add
+	var w sync.WaitGroup
+	for range 16 {
+		w.Go(func() { add(2) })
+	}
+	w.Wait()
+	c.mu.Lock()
+	n := c.n
+	c.mu.Unlock()
+	println(n)
+}
+```
+
+The compiler binds the receiver only when it can identify one private
+zero-initialized package record or a top-level zero declaration in a
+single invocation of main. For the latter, `new(counter)` and
+`&counter{}` also provide fresh storage. A saved method value must keep
+the same target. The compiler verifies one body per method and record,
+including recursive calls, so two counters of the same type keep distinct
+locks and data. The [TCP example](testdata/tcpbench/handlers.go) binds a
+handler once and starts it with different connections.
+
+Reassigning the receiver, returning its address or keeping an alias
+prevents this proof. Dynamic receiver sets and arbitrary escaping method
+values still need a lifetime analysis. The [tests](syncmethod_test.go)
+also exercise an unguarded child write and nested lock acquisition.
 
 ## Sharing scalar state
 

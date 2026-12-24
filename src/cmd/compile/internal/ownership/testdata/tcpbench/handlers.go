@@ -23,32 +23,45 @@ type report struct {
 
 // Handlers update the service counters independently of the order
 // in which the main goroutine receives completion notifications.
-var service struct {
+type service struct {
 	mu            sync.Mutex
 	active, total int
 }
 
-func handle(fd, port int, results chan<- *report) {
-	service.mu.Lock()
-	service.active++
-	service.mu.Unlock()
+func (s *service) start() {
+	s.mu.Lock()
+	s.active++
+	s.mu.Unlock()
+}
 
+func (s *service) finish(n int) {
+	s.mu.Lock()
+	s.total += n
+	s.active--
+	s.mu.Unlock()
+}
+
+func (s *service) snapshot() (int, int) {
+	s.mu.Lock()
+	active, total := s.active, s.total
+	s.mu.Unlock()
+	return active, total
+}
+
+func (s *service) handle(fd, port int, results chan<- *report) {
+	s.start()
 	n := echo(fd, port)
 	if err := syscall.Close(fd); err != nil {
 		n = -6
 	}
-
-	service.mu.Lock()
-	service.total += n
-	service.active--
-	service.mu.Unlock()
-
+	s.finish(n)
 	r := new(report)
 	r.count = n
 	results <- r
 }
 
-func acceptAll(listener int, results chan<- *report) {
+func (s *service) acceptAll(listener int, results chan<- *report) {
+	handle := s.handle
 	accepted := 0
 	for {
 		fd, port := accept(listener)
@@ -92,7 +105,8 @@ func main() {
 	defer syscall.Close(listener)
 	results := make(chan *report, 8)
 	stopped := make(chan bool)
-	go acceptAll(listener, results)
+	s := &service{}
+	go s.acceptAll(listener, results)
 	go shutdown(listener, stopped)
 
 	accepted, completed := -1, 0
@@ -119,10 +133,7 @@ func main() {
 			}
 		}
 	}
-	service.mu.Lock()
-	active, total := service.active, service.total
-	service.mu.Unlock()
-	if active == 0 {
+	if active, total := s.snapshot(); active == 0 {
 		println(total)
 	}
 }

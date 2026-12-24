@@ -212,7 +212,8 @@ func ReadOwnershipTemplate(pkg *ir.Package, original *ir.Func) *ir.Func {
 		return nil
 	}
 	sig := original.Type()
-	sym := typecheck.LookupNum(".ownershipTemplate.", len(pkg.Funcs))
+	sym := typecheck.LookupNum(".ownershipTemplate.", pkg.OwnershipNextTemplate)
+	pkg.OwnershipNextTemplate++
 	pos := original.Nname.Pos()
 	fn := ir.NewFunc(pos, pos, sym, types.NewSignature(nil, templateFields(sig.RecvParams()), templateFields(sig.Results())))
 	if sig.Recv() != nil {
