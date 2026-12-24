@@ -88,6 +88,28 @@ func main(){work(false);work(true)}
 	checkProfiles(t, dir, "ok\nok\nok\nok\n")
 }
 
+// Replacing a pointer leaves the old scalar live through its loan.
+// Storing into the pointee must instead update the same scalar.
+func TestRecordProjectedLoan(t *testing.T) {
+	for _, tc := range []struct{ name, store, want string }{
+		{"replace", "p.left=new(node)", "2 0\n"},
+		{"overwrite", "*p.left=node{value:3}", "4 4\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", tree+`func main(){
+                p:=new(node)
+                p.left=&node{value:1}
+                q:=&p.left.value
+                `+tc.store+`
+                add(q)
+                println(*q,p.left.value)
+            }`)
+			checkProfiles(t, dir, tc.want)
+		})
+	}
+}
+
 func TestRecordReject(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
 		{"cycle", "p.left=p"},
@@ -113,7 +135,7 @@ func TestRecordReject(t *testing.T) {
 		{"defer after parent replacement", "p.left=&node{data:cell(1)};defer add(p.left.data);p=new(node);defer add(p.left.data)"},
 		{"lost leaf", "p.left=&node{data:cell(1)};p.left=new(node);_=*p.left.data"},
 		{"overwritten path", "p.left=&node{data:cell(1)};p=p.left;_=p.left.value"},
-		{"projected loan", "p.left=&node{value:1};q:=&p.left.value;p.left=new(node);add(q)"},
+		{"concurrent projected loan", "p.left=&node{value:1};q:=&p.left.value;p.left=new(node);go add(q);add(q)"},
 		{"late field read", "p.left=new(node);p.left.data=cell(1);q:=p.left.data;p.left=new(node);add(q);_=*p.left.data"},
 		{"double move", "p.data=cell(1);p=&node{data:p.data,left:&node{data:p.data}};add(p.data);add(p.left.data)"},
 		{"transfer", "p.data=cell(1);c:=make(chan *int,1);c<-p.data;_=*p.data"},

@@ -57,7 +57,7 @@ func TestPacketReceiveReject(t *testing.T) {
 		{"wrong status", "p,ok:= <-in;other:=ok;if other{_=p.Data[0]}", "close(in)"},
 		{"guard fallthrough", "p,ok:= <-in;if !ok{println(1)};_=p.Data[0]", "close(in)"},
 		{"existing", "var p *leaf.Item;select{case p= <-in:_=p.Seq;default:}", ""},
-		{"alias", "p:= <-in;q:=p;_=q.Data[0]", ""},
+		{"alias after guard", "p,ok:= <-in;q:=p;if ok{_=p.Seq};_=q.Data[0]", "close(in)"},
 		{"grown view", "p:= <-in;p.Data=append(p.Data,1,2,3);b:=p.Data;p.Data=append(p.Data,4);_=b[0]", ""},
 		{"capture", "p:= <-in;f:=func(){_=p.Data[0]};f()", ""},
 		{"retained", "var s []byte;select{case p:= <-in:s=p.Data;default:};_=len(s)", ""},
@@ -84,6 +84,11 @@ func main(){
 // must drop any later allocation before dropping the enclosing packet.
 func TestPacketSelectedRelease(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
+		// Stable pointer copies denote the same packet. A write and a
+		// header replacement through either name must be visible through
+		// the other, with one retirement per allocation.
+		{"copy", `p:= <-in;q:=p;q.Data=append(q.Data,2);out<-q.Seq+int(p.Data[65537])`},
+		{"range copy", `for p:=range in{q:=p;p.Data=append(p.Data,2);out<-p.Seq+int(q.Data[65537])}`},
 		{"single", `p:= <-in;p.Data=append(p.Data,2);out<-p.Seq+int(p.Data[65537])`},
 		{"pair", `p,ok:= <-in;if ok{p.Data=append(p.Data,2);out<-p.Seq+int(p.Data[65537])}`},
 		{"selected", `select{case p:= <-in:p.Data=append(p.Data,2);out<-p.Seq+int(p.Data[65537]);case <-stop:}`},
@@ -95,7 +100,7 @@ func TestPacketSelectedRelease(t *testing.T) {
 			dir := setup(t)
 			write(t, dir, "leaf/item.go", strings.Replace(packetLeaf, "2,4", "65537", 1))
 			end := ""
-			if tc.name == "selected loop" || tc.name == "pair" {
+			if tc.name == "selected loop" || tc.name == "pair" || tc.name == "range copy" {
 				end = "close(in)"
 			}
 			write(t, dir, "main.go", `package main

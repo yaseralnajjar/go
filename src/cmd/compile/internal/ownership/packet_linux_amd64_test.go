@@ -240,7 +240,7 @@ func TestPacketWorkerReject(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
 		{"valid", "_=p.Data[0]"},
 		{"rebind", "p=leaf.New();_=p.Seq"},
-		{"move", "q:=p;_=q.Seq"},
+		{"transfer through copy", "q:=p;other:=make(chan *leaf.Item,1);other<-q;_=p.Seq"},
 		{"capture", "f:=func()int{return int(p.Data[0])};_=f()"},
 		{"store", "saved=p.Data"},
 		{"address", "q:=&p.Data;_=len(*q)"},
