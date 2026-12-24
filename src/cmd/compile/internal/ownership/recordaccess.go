@@ -23,7 +23,7 @@ func recordAccessMethod(fn *ir.Func) bool {
 // The signature determines which inputs name records and which are
 // passed by value. Only the body can prove the operations on each root.
 // Only dispatch and error fields require caller-side specialization.
-func recordTransferSignature(fn *ir.Func) bool {
+func recordTransferInputs(fn *ir.Func) bool {
 	t := fn.Type()
 	if t.HasShape() || t.IsVariadic() || fn.Wrapper() || fn.ABIWrapper() ||
 		fn.Sym().Linkname != "" || fn.Pragma&^ir.Noinline != 0 || ir.IsIntrinsicSym(fn.Sym()) ||
@@ -47,9 +47,14 @@ func recordTransferSignature(fn *ir.Func) bool {
 			}
 		}
 	}
-	if !found {
+	return found
+}
+
+func recordTransferSignature(fn *ir.Func) bool {
+	if !recordTransferInputs(fn) {
 		return false
 	}
+	t := fn.Type()
 	// A returned view remains a borrow at the call site. Keep the
 	// ordinary result convention for scalar fields and a trailing error.
 	results := t.Results()
@@ -83,7 +88,7 @@ func recordAccessCall(fn *ir.Func, stmt ir.Node) *ir.CallExpr {
 		}
 		values = ir.Nodes{n.Y}
 	case *ir.AssignListStmt:
-		if !freshBindings(fn, n) {
+		if !recordResultBindings(fn, n) {
 			return nil
 		}
 		values = n.Rhs
@@ -116,6 +121,96 @@ func recordAccessCall(fn *ir.Func, stmt ir.Node) *ir.CallExpr {
 		return nil
 	}
 	return call
+}
+
+// A tuple can replace existing locals as well as introduce new ones.
+// No destination may evaluate an address or retain a hidden alias.
+// An update must snapshot all results before its first store.
+func recordResultBindings(fn *ir.Func, as *ir.AssignListStmt) bool {
+	if freshBindings(fn, as) {
+		return true
+	}
+	if _, ok := assignmentDecls(fn, as); !ok || len(as.Lhs) < 2 {
+		return false
+	}
+	for _, dst := range as.Lhs {
+		if ir.IsBlank(dst) {
+			continue
+		}
+		x, ok := dst.(*ir.Name)
+		if !ok || x.Class != ir.PAUTO || !sourceName(fn, x) || x.Addrtaken() {
+			return false
+		}
+	}
+	return true
+}
+
+// A private named result may write directly to an existing local when
+// the call cannot observe the old destination and every path overwrites
+// the result before reading it. This keeps the selected backing store
+// visible across a loop instead of manufacturing an owner transfer.
+func recordOutput(fn *ir.Func, stmt ir.Node, call *ir.CallExpr, i int, result *ir.Name) *ir.Name {
+	as, ok := stmt.(*ir.AssignListStmt)
+	if !ok || len(as.Lhs) != fn.Type().NumResults() || !view(result.Type()) {
+		return nil
+	}
+	x, ok := as.Lhs[i].(*ir.Name)
+	if !ok || !zeroSliceLocal(x) || ir.IsBlank(x) || !types.IdenticalStrict(x.Type(), result.Type()) ||
+		ir.Any(call, func(n ir.Node) bool { return n == x }) {
+		return nil
+	}
+	for j, dst := range as.Lhs {
+		if j != i && dst == x {
+			return nil
+		}
+	}
+	ret, ok := fn.Body[len(fn.Body)-1].(*ir.ReturnStmt)
+	if !ok {
+		return nil
+	}
+	if values := recordReturnValues(fn, ret); len(values) != len(as.Lhs) || values[i] != result || !writtenBeforeRead(fn, result) {
+		return nil
+	}
+	return x
+}
+
+func writtenBeforeRead(fn *ir.Func, result *ir.Name) bool {
+	g := newForwardGraph()
+	f := g.forward
+	reads := make(map[*flowPoint]bool)
+	f.operand = func(n ir.Node, p *flowPoint) {
+		if n == result {
+			reads[p] = true
+		}
+	}
+	end := new(flowPoint)
+	entry := g.list(fn.Body, end, flowTargets{})
+	if !g.valid || entry == nil {
+		return false
+	}
+	seen := make(map[*flowPoint]bool)
+	work := []*flowPoint{entry}
+	for len(work) != 0 {
+		i := len(work) - 1
+		p := work[i]
+		work = work[:i]
+		if seen[p] {
+			continue
+		}
+		seen[p] = true
+		n := f.stmt[p]
+		if as, ok := n.(*ir.AssignStmt); ok && as.X == result && as.Y != nil {
+			if ir.Any(as.Y, func(v ir.Node) bool { return v == result }) {
+				return false
+			}
+			continue
+		}
+		if reads[p] || p == end || n != nil && n.Op() == ir.ORETURN {
+			return false
+		}
+		work = append(work, f.next[p]...)
+	}
+	return true
 }
 
 // A trailing call can update the receiver. Earlier operands must be
@@ -346,11 +441,17 @@ func (plan recordTransfer) expand(fn *ir.Func, stmt ir.Node, call *ir.CallExpr, 
 	if !bindRecordInputs(fn, target, call, resolve, locals, &inputs) {
 		return nil
 	}
-	// Each invocation owns its result variables from entry. Keep
-	// these distinct from both the receiver and the caller's
-	// destinations, even when a result is discarded by the caller.
-	for _, f := range target.Type().Results() {
+	// Named outputs start at zero on every invocation, even for a
+	// discarded result. Reuse only a destination whose old value is dead.
+	var placed ir.NameSet
+	for i, f := range target.Type().Results() {
 		if f.Sym != nil {
+			r := f.Nname.(*ir.Name)
+			if dst := recordOutput(target, stmt, call, i, r); dst != nil {
+				locals[r] = dst
+				placed.Add(dst)
+				continue
+			}
 			as := ir.NewAssignStmt(pos, nil, nil)
 			if view(f.Type) {
 				locals[f.Nname.(*ir.Name)] = emptySliceSlot(fn, as, f.Type)
@@ -454,8 +555,33 @@ func (plan recordTransfer) expand(fn *ir.Func, stmt ir.Node, call *ir.CallExpr, 
 					}
 					body.Append(dst)
 				case *ir.AssignListStmt:
+					if freshBindings(fn, dst) {
+						replace(dst.Rhs)
+						body.Append(splitDecls(dst)...)
+						continue
+					}
+					decls, _ := assignmentDecls(fn, dst)
 					replace(dst.Rhs)
-					body.Append(splitDecls(dst)...)
+					for i, v := range dst.Rhs {
+						if placed.Has(dst.Lhs[i].(*ir.Name)) {
+							continue
+						}
+						as := ir.NewAssignStmt(pos, nil, v)
+						dst.Rhs[i] = bindOwnerSlot(fn, as, v.Type())
+						body.Append(typecheck.Stmt(as))
+					}
+					for i, lhs := range dst.Lhs {
+						x := lhs.(*ir.Name)
+						if placed.Has(x) {
+							continue
+						}
+						as := ir.NewAssignStmt(pos, x, dst.Rhs[i])
+						if d := decls[x]; d != nil {
+							as.Def, x.Defn = true, as
+							as.PtrInit().Append(d)
+						}
+						body.Append(typecheck.Stmt(as))
+					}
 				case *ir.ReturnStmt:
 					replace(dst.Results)
 					body.Append(dst)

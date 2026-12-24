@@ -247,7 +247,7 @@ func checkFixedConsumers(pkg *ir.Package, optimize bool, report func(ir.Node, st
 		a.findSelections(fn, pkg.OwnershipSelections[fn])
 		a.containersIn(pkg, fn, calls)
 		for as, p := range a.containers {
-			if a.zeroSliceDecl(as, p) {
+			if a.zeroSliceDecl(as, p) || rowSlice(p.Type()) && emptyPointerSlice(as, p) {
 				if transferred.Has(p) {
 					// The zero record is the complete acquisition. Only
 					// checked appends can install a backing array.
@@ -534,6 +534,13 @@ func (a *fixedAudit) statementUses(n ir.Node, lists ...ir.Nodes) bool {
 					a.fail(stmt, "invalid early map release")
 					return false
 				}
+			} else if p != nil && rowSlice(p.Type()) {
+				def := a.localSlices[p]
+				if !a.defined[p] || def == nil || a.containers[def] != p || a.statements[def] != n || i+1 >= len(list) || !a.rowRelease(p, stmt, list[i+1]) {
+					a.fail(stmt, "invalid early row release")
+					return false
+				}
+				a.defined[p] = false
 			} else if p != nil && !p.Type().IsString() {
 				def := a.owners[p].def
 				if def == nil {
@@ -653,6 +660,20 @@ func (a *fixedAudit) uses(n, parent ir.Node) bool {
 		}
 		if name == "ownershipFatal" && (a.rangeDeferFailure(n, parent) || a.rangeFailure(n, parent)) {
 			return true
+		}
+		if name == "ownershipDropRows" && a.statements[n] == parent {
+			call := n.(*ir.CallExpr)
+			if len(call.Args) == 2 {
+				p, _ := call.Args[0].(*ir.Name)
+				if p != nil && rowSlice(p.Type()) && a.storage[p] != nil && elementRelease(n, p) {
+					return true
+				}
+			}
+		}
+		if name == "ownershipCloneSlice" {
+			if app, ok := parent.(*ir.CallExpr); ok && verifiedRowAppend(app, typecheck.Target.OwnershipAppends[app]) && app.Args[1] == n {
+				return a.usesChildren(n)
+			}
 		}
 		if name == "ownershipFreeString" && releasedString(n) != nil && a.statements[n] == parent {
 			return true
@@ -1157,7 +1178,8 @@ func (a *fixedAudit) flow(body ir.Nodes, live []*ir.Name, top bool) bool {
 	// Explicit map clears can precede compiler-generated cleanup. Only
 	// the suffix immediately before an edge discharges live owners.
 	firstFree := -1
-	for i, n := range body {
+	for i := 0; i < len(body); i++ {
+		n := body[i]
 		if a.problem != "" {
 			return false
 		}
@@ -1165,9 +1187,13 @@ func (a *fixedAudit) flow(body ir.Nodes, live []*ir.Name, top bool) bool {
 		// live. Preserve their relative order and their move slots.
 		if p := a.early[n]; p != nil {
 			slot := slices.Index(live, p)
-			if firstFree >= 0 || slot < entry || !a.free(n, p) {
+			rows := rowSlice(p.Type())
+			if firstFree >= 0 || slot < entry || rows && (i+1 == len(body) || !a.rowRelease(p, n, body[i+1])) || !rows && !a.free(n, p) {
 				a.fail(n, "early release outside its live interval")
 				return false
+			}
+			if rows {
+				i++ // Elements and backing storage form a single obligation.
 			}
 			delete(a.early, n)
 			live = slices.Delete(live, slot, slot+1)
@@ -1187,7 +1213,7 @@ func (a *fixedAudit) flow(body ir.Nodes, live []*ir.Name, top bool) bool {
 			live = live[:len(live)-1]
 			continue
 		}
-		if str != nil || borrowRuntimeCall(n) == "ownershipFree" || sliceRelease(n) != nil {
+		if str != nil || borrowRuntimeCall(n) == "ownershipFree" || borrowRuntimeCall(n) == "ownershipDropRows" || sliceRelease(n) != nil {
 			if firstFree < 0 {
 				firstFree = i
 			}
@@ -1401,6 +1427,11 @@ func (a *fixedAudit) loop(label *types.Sym, body ir.Nodes, live []*ir.Name) {
 	a.targets = a.targets[:len(a.targets)-1]
 }
 
+// The row headers must remain readable until all elements are freed.
+func (a *fixedAudit) rowRelease(p *ir.Name, first, second ir.Node) bool {
+	return a.storage[p] != nil && elementRelease(first, p) && sliceRelease(second) == a.storage[p]
+}
+
 // releases matches an edge against the exact reverse order of outstanding
 // obligations. firstFree prevents skipping a duplicate release before the
 // matched suffix. An ordinary clear may be repeated and reused by the user.
@@ -1427,6 +1458,13 @@ func (a *fixedAudit) releases(body ir.Nodes, live []*ir.Name, firstFree int, at 
 		if !a.free(body[end], p) {
 			a.fail(body[end], "incorrect release address, order or size")
 			return
+		}
+		if rowSlice(p.Type()) {
+			if end == 0 || !elementRelease(body[end-1], p) {
+				a.fail(at, "missing element release before row storage")
+				return
+			}
+			end--
 		}
 	}
 	skipSaved()

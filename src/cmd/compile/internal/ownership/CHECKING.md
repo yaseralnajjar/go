@@ -1350,21 +1350,39 @@ for {
 }
 ```
 
-A private function or method can return the collection, including
-alongside another collection, a scalar, a borrowed slice or an error.
-The [compiler](collectionresult.go) places each owner in a fresh caller
-binding before specializing calls on the receiver. For example, the
-relay can use `parts, err := fragments(r)`. The helper still calls the
-standard reader and the caller still checks the error.
+A function or method can return the collection alongside another
+collection, a scalar, a borrowed slice or an error. For a closed build
+graph, the [compiler](collectionresult.go) can also import the typed
+body of a collection builder. The archive supplies no callable entry
+or trusted lifetime facts. The caller needs a direct call with fresh
+bindings. The compiler places each owner in the caller's frame before
+specializing calls on the receiver.
 
 Every structured exit must identify the same distinct root for each
-owning result. The declaration in the helper initializes the caller's
-slot. A named result starts at zero on each invocation. Other results
-are plain reads saved in order before control resumes in the caller.
-The existing checks must still establish the provenance and last use of
-every view. No new collection calling convention is exported. Recursive
-expansion, competing writes to the destination, and a choice of different
-roots for one result still require separate proofs.
+owning result. A named output starts at zero on each invocation.
+On a single exit, a local buffer can use its destination throughout
+construction. A leading string conversion or call must run before
+the remaining plain reads. Recursive expansion, competing writes to
+the destination and a choice between owning roots still need proofs.
+
+A [record method](recordaccess.go) can update several existing
+locals in a single assignment. Snapshot the results before committing
+stores from left to right, including repeated destinations. A private
+named slice result may reuse a local only if the call cannot observe
+its old value and every path overwrites the output before reading it
+or returning. A replacement window invalidates earlier length facts.
+
+For example, [buffered input](placement_linux_amd64_test.go) can
+select a different window into a reader's storage on each refill.
+Clones of completed fragments belong to the outer slice. On normal
+and exceptional exits, [frame verification](fixedaudit.go) requires
+element destruction immediately before backing storage release.
+The independent result buffer has its own cleanup obligation. In
+`i += copy(dst[i:], src)`, the copy advances by at most
+`len(dst)-i` once the incoming offset is in bounds. This proves the
+next offset is valid. It does not bound the total size requested
+before the loop. An unproved allocation size still requires a
+checked failure path.
 
 The outer header starts empty and may reserve stack space. Each committed
 element owns a complete allocation of pointer-free elements or an empty

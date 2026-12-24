@@ -5,6 +5,9 @@
 package ownership
 
 import (
+	"slices"
+
+	"cmd/compile/internal/base"
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/types"
@@ -33,17 +36,17 @@ func PlaceCollections(pkg *ir.Package, read func(*ir.Package, *ir.Func) *ir.Func
 			p.budget += 8 * p.costs[fn]
 		}
 	})
-	if p.budget == 0 {
+	if p.budget == 0 && len(pkg.OwnershipTemplates) == 0 {
 		return
 	}
 	for _, fn := range pkg.Funcs {
-		if concreteDeclaration(fn) && tailFrame(fn) {
+		if concreteDeclaration(fn) && !exportCollection(fn) {
 			ir.WithFunc(fn, func() { p.expand(fn, fn) })
 		}
 	}
 	// Method retention belongs to selectFunctions. A method may still
 	// be needed for an interface even with no direct references.
-	discardUnreferenced(pkg, func(fn *ir.Func) bool { return p.used[fn] })
+	discardUnreferenced(pkg, func(fn *ir.Func) bool { return p.used[fn] && !exportCollection(fn) })
 }
 
 type collectionPlacement struct {
@@ -54,20 +57,11 @@ type collectionPlacement struct {
 	budget int
 }
 
-func collectionBuilder(fn *ir.Func) bool {
+// Collections have no callable owner ABI. The caller needs the
+// construction paths to prove the lifetime of each element.
+func collectionSignature(fn *ir.Func) bool {
 	sig := fn.Type()
-	if !concreteDeclaration(fn) || sig.IsVariadic() || fn.Pragma != 0 || fn.Nname.Addrtaken() {
-		return false
-	}
-	name := fn.Sym().Name
-	if sig.Recv() != nil {
-		_, suffix := types.SplitMethSuffix(name)
-		if len(suffix) < 2 {
-			return false
-		}
-		name = suffix[1:]
-	}
-	if types.IsExported(name) {
+	if sig.IsVariadic() || sig.HasShape() || fn.Sym().Linkname != "" || fn.Wrapper() || fn.ABIWrapper() || ir.IsIntrinsicSym(fn.Sym()) {
 		return false
 	}
 	owner := false
@@ -80,7 +74,72 @@ func collectionBuilder(fn *ir.Func) bool {
 			return false
 		}
 	}
-	return owner && tailFrame(fn)
+	return owner
+}
+
+// CollectionTemplate identifies a body that requires caller result slots.
+// It must never be materialized as a callable interface instance.
+func CollectionTemplate(pkg *ir.Package, fn *ir.Func) bool {
+	return pkg.OwnershipTemplates[fn] && collectionSignature(fn)
+}
+
+func collectionBuilder(fn *ir.Func) bool {
+	return concreteDeclaration(fn) && fn.Pragma == 0 && !fn.Nname.Addrtaken() &&
+		collectionSignature(fn) && tailFrame(fn)
+}
+
+// A receiver can build a collection to assemble a single result.
+// Its private builder and the receiver must be checked in the same
+// frame, where the concrete interface fields are known.
+func collectionMethod(fn *ir.Func) bool {
+	sig := fn.Type()
+	if sig.Recv() == nil || !recordTransferInputs(fn) {
+		return false
+	}
+	return sig.NumResults() == 2 && sig.Result(1).Type == types.ErrorType &&
+		(fixedSlice(sig.Result(0).Type) || sig.Result(0).Type.IsString())
+}
+
+func usesCollection(fn *ir.Func) bool {
+	return ir.Any(fn, func(n ir.Node) bool {
+		call, ok := n.(*ir.CallExpr)
+		if !ok {
+			return false
+		}
+		target := collectionTarget(call)
+		return target != nil && collectionSignature(target)
+	})
+}
+
+func exportCollection(fn *ir.Func) bool {
+	return base.Ctxt.Pkgpath != "main" && base.Flag.Cfg.OwnershipRoots != nil &&
+		(collectionBuilder(fn) || collectionMethod(fn) && fn.Pragma == 0 && tailFrame(fn) && usesCollection(fn))
+}
+
+// Select dependencies first. A checked archive carries a typed body,
+// never executable code or a trusted effect for a placement template.
+func exportCollections(pkg *ir.Package) {
+	pkg.Funcs = slices.DeleteFunc(pkg.Funcs, func(fn *ir.Func) bool {
+		if !concreteDeclaration(fn) || !exportCollection(fn) {
+			return false
+		}
+		markTemplate(pkg, fn)
+		fn.Body = nil
+		return true
+	})
+}
+
+func collectionTarget(call *ir.CallExpr) *ir.Func {
+	if call.Op() != ir.OCALLFUNC {
+		return nil
+	}
+	if sel, ok := call.Fun.(*ir.SelectorExpr); ok && sel.Op() == ir.OMETHEXPR && sel.Selection != nil {
+		if name := ir.MethodExprName(sel); name != nil && name.Func != nil && name.Func.Type().Recv() != nil && types.IdenticalStrict(sel.X.Type(), name.Func.Type().Recv().Type) {
+			return name.Func
+		}
+		return nil
+	}
+	return directTarget(call)
 }
 
 // Only fresh destinations can be initialized before the call returns.
@@ -110,19 +169,25 @@ func (p *collectionPlacement) expand(caller, body *ir.Func) {
 		if call == nil || call.Op() != ir.OCALLFUNC {
 			return nil
 		}
-		target := directTarget(call)
-		if sel, ok := call.Fun.(*ir.SelectorExpr); ok && sel.Op() == ir.OMETHEXPR && sel.Selection != nil {
-			if name := ir.MethodExprName(sel); name != nil && name.Func != nil && name.Func.Type().Recv() != nil && types.IdenticalStrict(sel.X.Type(), name.Func.Type().Recv().Type) {
-				target = name.Func
-			}
-		}
+		target := collectionTarget(call)
 		cost := p.costs[target]
-		if cost == 0 || cost > p.budget || len(lhs) != target.Type().NumResults() {
+		imported := p.pkg.OwnershipTemplates[target] && (collectionSignature(target) || collectionMethod(target))
+		if cost == 0 && !imported || cost > p.budget || len(lhs) != target.Type().NumResults() {
 			return nil
 		}
 		frame := readFrame(p.pkg, target, p.read)
 		if frame == nil || !tailFrame(frame) || !recordReturns(frame.Body) {
 			return nil
+		}
+		if imported {
+			if !collectionSignature(target) && !usesCollection(frame) {
+				return nil
+			}
+			if cost == 0 {
+				cost = recordCost(frame)
+				p.costs[target] = cost
+				p.budget += 8 * cost
+			}
 		}
 		copies := sliceFrameBindings(caller, frame, call, false)
 		if copies == nil {
@@ -131,6 +196,9 @@ func (p *collectionPlacement) expand(caller, body *ir.Func) {
 		results := collectionResults{lhs: lhs, copies: copies}
 		if !results.bind(frame) {
 			return nil
+		}
+		if imported {
+			recordTemplateCalls(p.pkg, frame)
 		}
 		p.used[target] = true
 		p.budget -= cost
@@ -173,6 +241,9 @@ func (r *collectionResults) bind(fn *ir.Func) bool {
 				}
 				x, ok := v.(*ir.Name)
 				if !ok {
+					if i == 0 && t.IsString() && v.Op() == ir.OCALLFUNC && !ir.IsBlank(r.lhs[i]) && !r.early {
+						continue
+					}
 					if ownsElements(t) || v.Op() != ir.OLITERAL && !plainNil(v) {
 						return true
 					}
@@ -182,6 +253,16 @@ func (r *collectionResults) bind(fn *ir.Func) bool {
 					return true
 				}
 				if !ownsElements(t) {
+					// A top-level local returned on the only exit can use
+					// the fresh destination throughout construction.
+					if fixedSlice(t) && !r.early && x.Class == ir.PAUTO && r.copies[x] == nil &&
+						!ir.IsBlank(r.lhs[i]) && types.IdenticalStrict(t, r.lhs[i].Type()) {
+						for _, op := range fn.Body {
+							if as, ok := op.(*ir.AssignStmt); ok && as.X == x && recordDecl(as, x) {
+								r.copies[x] = r.lhs[i].(*ir.Name)
+							}
+						}
+					}
 					continue
 				}
 				dst := r.lhs[i].(*ir.Name)
@@ -244,7 +325,7 @@ func (r *collectionResults) place(caller, frame *ir.Func, call *ir.CallExpr) {
 	}
 	lowerFrameExits(caller, frame, r.early, func(ret *ir.ReturnStmt, out ir.Nodes) ir.Nodes {
 		for i, v := range ret.Results {
-			if ownsElements(v.Type()) || ir.IsBlank(r.lhs[i]) {
+			if ownsElements(v.Type()) || ir.IsBlank(r.lhs[i]) || v == r.lhs[i] {
 				continue
 			}
 			x := r.lhs[i].(*ir.Name)

@@ -373,6 +373,26 @@ func (a *cursorAnalysis) measure(o cursorOrder, x *ir.Name, args ...ir.Node) {
 	o.add(nil, x, positive)
 }
 
+// In i += copy(buf[i:end], src), the measured width never exceeds
+// end-i. Prove the interval first so the addition cannot overflow.
+// The same bound applies when the window is the source of the copy.
+func (a *cursorAnalysis) advanceCopy(o cursorOrder, dst *ir.Name, rhs ir.Node) bool {
+	cp, ok := rhs.(*ir.BinaryExpr)
+	if !ok || cp.Op() != ir.OCOPY || len(cp.Init()) != 0 || !o.holds(nil, dst, false) {
+		return false
+	}
+	for _, arg := range []ir.Node{cp.X, cp.Y} {
+		lo, hi, ok := a.window(arg)
+		if ok && lo == dst && hi != dst && o.holds(lo, hi, false) {
+			o.forget(dst)
+			o.add(nil, dst, false)
+			o.add(dst, hi, false)
+			return true
+		}
+	}
+	return false
+}
+
 // Check the pre-state before killing the old cursor. Retain lower
 // bounds on an increasing cursor only after proving that the sum
 // fits in int. The upper endpoint is itself an int or a slice length.

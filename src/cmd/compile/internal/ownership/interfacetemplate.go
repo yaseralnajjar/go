@@ -211,6 +211,10 @@ func verifyTemplates(pkg *ir.Package) {
 	visit = func(n ir.Node) bool {
 		if sel, ok := n.(*ir.SelectorExpr); ok && (sel.Op() == ir.OMETHEXPR || sel.Op() == ir.ODOTMETH || sel.Op() == ir.OMETHVALUE) {
 			if name := ir.MethodExprName(sel); name != nil && pkg.OwnershipTemplates[name.Func] {
+				if collectionSignature(name.Func) {
+					reject(n, "bind collection results to fresh locals at a direct method call")
+					return true
+				}
 				if linkSignature(name.Func) {
 					reject(n, "record projection requires a direct method call without competing effects")
 					return true
@@ -226,6 +230,10 @@ func verifyTemplates(pkg *ir.Package) {
 			return true
 		}
 		if x, ok := n.(*ir.Name); ok && x.Class == ir.PFUNC && pkg.OwnershipTemplates[x.Func] {
+			if CollectionTemplate(pkg, x.Func) {
+				reject(x, "bind collection results to fresh locals at a direct call")
+				return true
+			}
 			if SliceUpdateTemplate(pkg, x.Func) {
 				reject(x, "slice update requires a direct assignment to its first argument or a fresh buffer")
 				return true

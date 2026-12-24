@@ -116,7 +116,7 @@ func (a *cursorAnalysis) transfer(path *cursorPath, o cursorOrder, n ir.Node) {
 		return
 	}
 	op, compound := n.(*ir.AssignOpStmt)
-	if compound && op.AsOp == ir.OADD && a.advanceIndex(o, dst, op.Y) {
+	if compound && op.AsOp == ir.OADD && (a.advanceIndex(o, dst, op.Y) || a.advanceCopy(o, dst, op.Y)) {
 		return
 	}
 	one := compound && op.AsOp == ir.OADD && integerLiteral(op.Y, 1)
@@ -165,6 +165,9 @@ func (a *cursorAnalysis) transfer(path *cursorPath, o cursorOrder, n ir.Node) {
 	}
 	if as != nil {
 		if expr, ok := as.Y.(*ir.BinaryExpr); ok && (a.difference(o, dst, expr) || a.sum(o, dst, expr)) {
+			return
+		}
+		if add, ok := intSum(as.Y); ok && (add.X == dst && a.advanceCopy(o, dst, add.Y) || add.Y == dst && a.advanceCopy(o, dst, add.X)) {
 			return
 		}
 		if src, ok := a.operand(as.Y); ok && src != dst {

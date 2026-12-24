@@ -295,8 +295,7 @@ func verifyHeaderSlices(fn *ir.Func, storage map[*ir.Name]*ir.Name, takes pointe
 					if list && !freshList(as) {
 						return "invalid initial list storage"
 					}
-					next, _ := following(p).(*ir.AssignStmt)
-					if !live.push(order, s) || next == nil || next.X != record || next.Y != nil || len(next.Init()) != 0 {
+					if !live.push(order, s) || !initialRecord(as, record, following(p)) {
 						return "invalid acquisition"
 					}
 				} else if list {

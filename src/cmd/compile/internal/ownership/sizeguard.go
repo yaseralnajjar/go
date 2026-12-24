@@ -225,3 +225,26 @@ func verifiedSizeGuard(g *ir.IfStmt, m *ir.MakeExpr) bool {
 	return ok && bytes.Op() == ir.OGT && len(bytes.Init()) == 0 && matches(bytes.X, k) &&
 		len(bytes.Y.Init()) == 0 && bytes.Y.Type() == types.Types[types.TUINT64] && bound(bytes.Y, -1) == maxOwnedBytes/m.Type().Elem().Size()
 }
+
+// A size check must be the last operation before the extension.
+// takeFrameGuards may expose it to the frame audit as a sibling.
+func verifyExtensionGuards(fn *ir.Func, guards map[*ir.AssignStmt]*ir.IfStmt) {
+	if len(guards) == 0 {
+		return
+	}
+	ir.Visit(fn, func(n ir.Node) {
+		statementLists(n, func(body *ir.Nodes) {
+			for i, stmt := range *body {
+				as, _ := stmt.(*ir.AssignStmt)
+				if g := guards[as]; g != nil && len(as.Init()) == 0 && i > 0 && (*body)[i-1] == g && verifiedSizeGuard(g, assignedMake(as)) {
+					delete(guards, as)
+				}
+			}
+		})
+	})
+	for as, guard := range guards {
+		if init := as.Init(); len(init) == 0 || init[len(init)-1] != guard || !verifiedSizeGuard(guard, assignedMake(as)) {
+			reject(as, "invalid slice extension guard")
+		}
+	}
+}

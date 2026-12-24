@@ -37,7 +37,7 @@ func (c *checker) pointerSliceOwner(n ir.Node) *ir.Name {
 
 func (c *checker) pointerSliceAssign(n *ir.AssignStmt, direct bool) ir.Node {
 	s, ok := n.X.(*ir.Name)
-	if !direct || !ok || s.Class != ir.PAUTO || s.AutoTemp() || s.Addrtaken() || s.Curfn != c.fn || s.IsClosureVar() || s.Type().Sym() != nil || c.frame != nil {
+	if !direct || !ok || s.Class != ir.PAUTO || s.AutoTemp() || s.Addrtaken() || s.Curfn != c.fn || s.IsClosureVar() || s.Type().Sym() != nil || c.frame != nil && !rowSlice(s.Type()) {
 		reject(n, "pointer slice requires a private local header")
 		return n
 	}
@@ -49,7 +49,12 @@ func (c *checker) pointerSliceAssign(n *ir.AssignStmt, direct bool) ir.Node {
 		}
 		record := c.sliceRecord(s)
 		c.heap = append(c.heap, s)
-		return typecheck.Stmt(ir.NewBlockStmt(pos, ir.Nodes{n, ir.NewAssignStmt(pos, record, nil)}))
+		zero := typecheck.Stmt(ir.NewAssignStmt(pos, record, nil))
+		if c.frame != nil {
+			n.PtrInit().Append(zero)
+			return n
+		}
+		return typecheck.Stmt(ir.NewBlockStmt(pos, ir.Nodes{n, zero}))
 	}
 	if rowSlice(s.Type()) {
 		return c.appendRow(n, s)

@@ -67,6 +67,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 	omitRegistrations(pkg)
 	droppedAliases := selectFunctions(pkg, base.Flag.Cfg.OwnershipRoots)
 	exportLaunchers(pkg)
+	exportCollections(pkg)
 	intrinsic := takeIntrinsicStub(pkg)
 	files := planFileOperations(pkg, errnoTable)
 	if base.Errors() == 0 {
@@ -854,11 +855,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 				}
 				pkg.OwnershipEarlyDrops[fn] = c.earlyDrops
 			}
-			for as, guard := range c.extensions {
-				if init := as.Init(); len(init) == 0 || init[len(init)-1] != guard || !verifiedSizeGuard(guard, assignedMake(as)) {
-					reject(as, "invalid slice extension guard")
-				}
-			}
+			verifyExtensionGuards(fn, c.extensions)
 			if len(c.localLife.drops) != 0 && base.Errors() == 0 {
 				if problem := c.localLife.verify(fn.Body); problem != "" {
 					reject(fn, "local lifetime verification failed: "+problem)

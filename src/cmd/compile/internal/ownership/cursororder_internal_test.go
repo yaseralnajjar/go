@@ -23,7 +23,7 @@ func FuzzCursorOrder(f *testing.F) {
 	word := types.Types[types.TINT]
 	buf := types.NewSlice(word)
 	sig := types.NewSignature(nil, nil, nil)
-	const ops = 22
+	const ops = 25
 	for i := range uint8(ops) {
 		f.Add(i, ops-1-i, uint8(0))
 		f.Add(uint8(1), i, uint8(5))
@@ -58,11 +58,23 @@ func FuzzCursorOrder(f *testing.F) {
 			switch k % ops {
 			case 0:
 				return set(i, indexInt(0))
-			case 1:
+			case 1, 22, 23, 24:
 				v := win()
 				copies = append(copies, v)
 				cp := ir.NewBinaryExpr(pos, ir.OCOPY, v, q)
 				cp.SetType(word)
+				switch k % ops {
+				case 22:
+					return ir.NewAssignOpStmt(pos, ir.OADD, i, cp)
+				case 23, 24:
+					cp.X, cp.Y = cp.Y, cp.X
+					sum := ir.NewBinaryExpr(pos, ir.OADD, i, cp)
+					if k%ops == 24 {
+						sum.X, sum.Y = sum.Y, sum.X
+					}
+					sum.SetType(word)
+					return set(i, sum)
+				}
 				return set(n, cp)
 			case 2:
 				return set(i, j)
@@ -147,11 +159,15 @@ func FuzzCursorOrder(f *testing.F) {
 				switch k % ops {
 				case 0:
 					s.i = 0
-				case 1:
+				case 1, 22, 23, 24:
 					if !valid(s) {
 						return s, false
 					}
-					s.n = min(s.j-s.i, qlen)
+					if k%ops == 1 {
+						s.n = min(s.j-s.i, qlen)
+					} else {
+						s.i += min(s.j-s.i, qlen)
+					}
 				case 2:
 					s.i = s.j
 				case 3:
@@ -233,7 +249,7 @@ func FuzzCursorOrder(f *testing.F) {
 				index := 0
 				for arm, k := range []uint8{left, right, post} {
 					u, ok := step(s, k)
-					if k%ops == 1 {
+					if k%ops == 1 || k%ops >= 22 {
 						if !ok && copies[index].Bounded() {
 							t.Fatalf("invalid copy %+v, q=%d", s, qlen)
 						}

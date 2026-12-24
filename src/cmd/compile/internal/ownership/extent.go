@@ -893,7 +893,9 @@ func shorterHeader(n ir.Node) *ir.Name {
 		x, _ := as.X.(*ir.Name)
 		// Direct header replacements include borrowed and named slices
 		// even when no allocation record moves.
-		if _, direct := as.Y.(*ir.Name); direct && x != nil && x.Type() != nil && view(x.Type()) ||
+		_, direct := as.Y.(*ir.Name)
+		_, window := as.Y.(*ir.SliceExpr)
+		if (direct || window) && x != nil && x.Type() != nil && view(x.Type()) ||
 			sliceStoreSource(as) != nil || sliceMoveCall(as) != nil {
 			return x
 		}

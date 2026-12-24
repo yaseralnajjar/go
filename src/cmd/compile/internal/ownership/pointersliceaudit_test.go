@@ -58,6 +58,21 @@ func TestPointerSliceAudit(t *testing.T) {
 			}
 		}
 	})
+	t.Run("row frame", func(t *testing.T) {
+		rows := local("rows", types.NewSlice(types.NewSlice(types.Types[types.TUINT8])))
+		drop := call("ownershipDropRows", rows, ir.NewUintptr(pos, 1))
+		size := call("ownershipDropRows", rows, ir.NewUintptr(pos, 2))
+		a := fixedAudit{storage: map[*ir.Name]*ir.Name{rows: record}}
+		for i, body := range []ir.Nodes{
+			{drop, backing}, {drop}, {backing}, {backing, drop}, {drop, drop, backing}, {size, backing}, {drain, backing},
+		} {
+			a.problem = ""
+			a.releases(body, []*ir.Name{rows}, 0, rows)
+			if (a.problem == "") != (i == 0) {
+				t.Fatalf("cleanup %d: %q", i, a.problem)
+			}
+		}
+	})
 	t.Run("retained backing", func(t *testing.T) {
 		prev := local("prev", s.Type())
 		c := checker{heap: []*ir.Name{prev, s}, growing: map[*ir.Name]*ir.Name{s: record, prev: record}}

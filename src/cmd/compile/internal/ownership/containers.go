@@ -85,7 +85,8 @@ func (a *fixedAudit) containersIn(pkg *ir.Package, fn *ir.Func, calls map[ir.Own
 		a.storage[p] = record
 		records[record] = p
 	}
-	ir.VisitList(fn.Body, func(n ir.Node) {
+	var walk nodeWalk
+	walk.visit = func(n ir.Node) bool {
 		if as, ok := n.(*ir.AssignStmt); ok {
 			if call := sliceMoveCall(as); call != nil {
 				dst, _ := as.X.(*ir.Name)
@@ -100,11 +101,16 @@ func (a *fixedAudit) containersIn(pkg *ir.Package, fn *ir.Func, calls map[ir.Own
 					}
 				}
 			}
-			return
+			return walk.children(n)
 		}
 		call, ok := n.(*ir.CallExpr)
 		if !ok || borrowRuntimeCall(call) == "ownershipMoveSlice" || call.Op() != ir.OAPPEND && !cloneCallee(call) && !ownedSliceCall(call) && pkg.OwnershipSliceMakes[call] == nil && pkg.OwnershipAppends[call] == nil {
-			return
+			return walk.children(n)
+		}
+		// A direct clone transfers its storage to the row append.
+		// The clone itself has no independent slot in the frame.
+		if app, ok := walk.parent.(*ir.CallExpr); ok && verifiedRowAppend(app, pkg.OwnershipAppends[app]) && app.Args[1] == call {
+			return walk.children(n)
 		}
 		if call.Type() != nil && call.Type().IsFuncArgStruct() && ownedSliceCall(call) {
 			for i, f := range call.Fun.Type().Results() {
@@ -113,7 +119,7 @@ func (a *fixedAudit) containersIn(pkg *ir.Package, fn *ir.Func, calls map[ir.Own
 					register(call, fact.Owner, fact.Storage)
 				}
 			}
-			return
+			return walk.children(n)
 		}
 		p := calls[ir.OwnershipResult{Call: call}].Owner
 		if borrowRuntimeCall(call) == "ownershipSendSlice" && len(call.Args) == 4 {
@@ -122,12 +128,16 @@ func (a *fixedAudit) containersIn(pkg *ir.Package, fn *ir.Func, calls map[ir.Own
 		} else if call.Op() == ir.OAPPEND {
 			if len(call.Args) == 0 {
 				a.fail(call, "missing append owner")
-				return
+				return walk.children(n)
 			}
 			p, _ = call.Args[0].(*ir.Name)
 		}
 		register(call, p, pkg.OwnershipAppends[call])
-	})
+		return walk.children(n)
+	}
+	for _, stmt := range fn.Body {
+		walk.visit(stmt)
+	}
 	var saved map[*ir.AssignStmt]bool
 	ir.VisitList(fn.Body, func(n ir.Node) {
 		if as, ok := n.(*ir.AssignListStmt); ok {

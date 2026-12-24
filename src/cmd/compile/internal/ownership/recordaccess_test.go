@@ -146,13 +146,28 @@ func main(){
 	}
 }
 
+// A local function value with a single reaching target is resolved
+// before record expansion. The call must update the original receiver.
+func TestRecordParameterBinding(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", "package main\nimport \"io\"\n"+errorState+stateTransfers+`func main(){
+ var s State
+ f:=Clear
+ println(f(&s)==nil)
+ s.Stop()
+ e:=f(&s)
+ println(e==io.EOF,s.err==nil)
+}`)
+	checkProfiles(t, dir, "true\ntrue true\n")
+}
+
 func TestRecordParameterReject(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
 		{"alias", "p:=&s;Replace(1,&s,nil);p.err=io.EOF"},
 		{"deferred", "defer Clear(&s)"},
 		{"stale", "s.Stop();if s.err!=nil{Clear(&s);println(s.err.Error())}"},
 		{"reassigned", "p:=new(State);if s.Count!=0{p=new(State)};Clear(p)"},
-		{"indirect", "f:=Clear;println(f(&s)==nil)"},
+		{"indirect", "f:=Clear;if s.Count!=0{f=nil};println(f(&s)==nil)"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := setup(t)

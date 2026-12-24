@@ -8,6 +8,7 @@ import (
 	"slices"
 
 	"cmd/compile/internal/ir"
+	"cmd/compile/internal/types"
 )
 
 // A pointer or slice can select a borrow from several independent owners.
@@ -112,7 +113,7 @@ func inferJoinedLoans(fn *ir.Func, packets map[*ir.AssignStmt]packetView, slots 
 		// In a fixed frame every source must have an independently
 		// verified acquisition and a stable storage generation.
 		for root := range owners {
-			if frame[root] == nil || !view(root.Type()) || root.Addrtaken() {
+			if !view(root.Type()) || root.Addrtaken() || frame[root] == nil && stackSliceDef(root) == nil {
 				delete(owners, root)
 			}
 		}
@@ -511,6 +512,11 @@ func joinedUse(x *ir.Name, decl *ir.AssignStmt, parent, grand ir.Node) bool {
 			return false
 		}
 	case *ir.CallExpr:
+		// A variadic append copies the elements of its source before
+		// returning. The destination must remain independently owned.
+		if n.Op() == ir.OAPPEND && n.IsDDD && len(n.Args) == 2 && n.Args[1] == x && n.Args[0] != x && fixedSlice(x.Type()) && types.IdenticalStrict(x.Type(), n.Args[0].Type()) {
+			return true
+		}
 		fn := staticTarget(n)
 		if fn == nil || !copyResults(fn.Type()) && !cloneCallee(n) {
 			return false
