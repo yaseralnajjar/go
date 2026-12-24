@@ -45,6 +45,23 @@ func main(){if stack(0)&&stack(3)&&stack(1<<17)&&other(16){println("ok")}}`)
 	checkProfiles(t, dir, "ok\n")
 }
 
+// The same decision guards both iterations. A shortened slice always
+// continues and a read always has the original two elements.
+func TestSlicePrefixContinue(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func run(flag bool) int {
+	s:=make([]int,2)
+	for range 2 {
+		if flag { s=s[:0]; continue }
+		_=s[0]
+	}
+	return len(s)
+}
+func main(){println(run(true),run(false))}`)
+	checkProfiles(t, dir, "0 2\n")
+}
+
 func TestSlicePrefixReject(t *testing.T) {
 	for _, tc := range []struct{ name, code string }{
 		{"short", "s=s[:len(s)-3]"},
@@ -57,7 +74,8 @@ func TestSlicePrefixReject(t *testing.T) {
 		{"range", "for i:=range s{s=s[:0];_=s[i]}"},
 		{"integer range", "for i:=range len(s){s=s[:0];_=s[i]}"},
 		{"nested", "for len(s)>0{for flag{s=s[:0]};_=s[len(s)-1]}"},
-		{"continue", "for range 2{if flag{s=s[:0];continue};_=s[0]}"},
+		{"continue", "for range 2{if flag{s=s[:0];flag=false;continue};_=s[0]}"},
+		{"continue index", "for i:=range 2{if i==0{s=s[:0];continue};_=s[0]}"},
 		{"switch", "switch flag{case true:s=s[:0]};_=s[0]"},
 		{"different", "v:=make([]int,5);s=s[:len(v)-1]"},
 		{"wrong width", "s=s[:uint8(len(s))-3]"},
