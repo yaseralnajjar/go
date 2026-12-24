@@ -189,7 +189,7 @@ func (e *launchExpander) instance(target *ir.Func, frame *launchFrame) *ir.Func 
 		}
 	}
 	if original != nil {
-		recordLaunchCalls(e.pkg, fn)
+		recordTemplateCalls(e.pkg, fn)
 	}
 	if len(frame.callees) != 0 {
 		e.expand(fn)

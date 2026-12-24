@@ -226,6 +226,10 @@ func verifyTemplates(pkg *ir.Package) {
 			return true
 		}
 		if x, ok := n.(*ir.Name); ok && x.Class == ir.PFUNC && pkg.OwnershipTemplates[x.Func] {
+			if SliceUpdateTemplate(pkg, x.Func) {
+				reject(x, "slice update requires a direct assignment to its first argument or a fresh buffer")
+				return true
+			}
 			if LaunchTemplate(pkg, x.Func) {
 				reject(x, "launch helper requires a synchronous call on the entry path")
 				return true

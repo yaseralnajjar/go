@@ -325,7 +325,7 @@ type contractProof struct {
 	target   *ir.Func
 	argument ir.Node
 	source   ir.Node
-	integer  ir.Node
+	operand  ir.Node
 	text     ir.Node
 	window   [2]ir.Node
 	controls ir.Nodes
@@ -380,8 +380,8 @@ func (calls contractCalls) verify(pkg *ir.Package) {
 }
 
 // Every checked operand must survive lowering. A fixed-rate writer
-// needs both slice headers. A bounded encoder may also require an
-// integer argument within a specified interval.
+// needs both slice headers. A bounded encoder may require an integer
+// argument or a string length within a specified interval.
 func (p contractProof) matches(fn *ir.Func, fact ir.OwnershipSummary, args ir.Nodes) bool {
 	if limits := descriptorLimits(fn); len(limits) != 0 || len(p.controls) != 0 {
 		if p.target != fn || len(limits) != len(p.controls) || !fact.ErrorResult || requiresContract(fact) {
@@ -398,7 +398,7 @@ func (p contractProof) matches(fn *ir.Func, fact ir.OwnershipSummary, args ir.No
 		return p.target == fn && fact.Result == viewResult && fact.MinLength == 0 && fact.Stride == 0 && fact.IntRange == nil &&
 			matchesInterval(fn, v, args, p.window) && p.argument == args[v.Source]
 	}
-	if p.target != fn || (fact.IntRange == nil) != (p.integer == nil) || (fact.IntRange != nil && fact.IntRange.Length != 0) != (p.text != nil) {
+	if p.target != fn || (fact.IntRange == nil) != (p.operand == nil) || (fact.IntRange != nil && fact.IntRange.Length != 0) != (p.text != nil) {
 		return false
 	}
 	if fact.Stride != 0 {
@@ -409,7 +409,7 @@ func (p contractProof) matches(fn *ir.Func, fact ir.OwnershipSummary, args ir.No
 		if r.Length < 0 || r.Length > len(args) || r.Length > 0 && p.text != args[r.Length-1] {
 			return false
 		}
-		if r.Param < 0 || r.Param >= len(args) || p.integer != args[r.Param] {
+		if r.Param < 0 || r.Param >= len(args) || p.operand != args[r.Param] {
 			return false
 		}
 	}

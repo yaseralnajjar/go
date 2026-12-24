@@ -178,6 +178,9 @@ func (c *checker) savedCount(v ir.Node) ir.Node {
 func (c *checker) allocationRange(v ir.Node) (int64, int64) {
 	lo, hi := c.integerBounds(v)
 	if rhs := c.savedCount(v); rhs != nil {
+		if k := c.initialCounts.bounds(rhs); k.high >= 0 {
+			return k.low, k.high
+		}
 		if limit := countLimit(rhs); limit >= 0 {
 			lo, hi = max(lo, 0), min(hi, limit)
 		}

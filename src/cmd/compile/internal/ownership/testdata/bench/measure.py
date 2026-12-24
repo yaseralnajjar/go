@@ -220,6 +220,7 @@ WORKLOADS = (
     ("casefold", 1 << 18),
     ("encode", 0x110000),
     ("appendrune", 0x110000),
+    ("quotetext", 3 * 32768),
     ("appendencoded", 0x110000),
     ("caseconvert", 3 << 16),
     ("maptrim", 1 << 16),
@@ -302,6 +303,7 @@ WORKLOADS = (
     ("wideselect", 6 * 16384),
     ("discard", 200_000),
     ("channel", 1_000_000),
+    ("broadcast", 3 * 64),
     ("handoff", 200_000),
     ("multiselect", 100_000),
     ("pointerselect", 200_000),
@@ -576,6 +578,23 @@ def check_output(app, source):
         raise RuntimeError(f"{app.name} produced incorrect output for {source}")
 
 
+def build_for_link(go, flags, app, source, module):
+    # go list exposes source import paths. The driver can also build
+    # private archives for runtime-only edges, so replay its link graph.
+    # Keep the work directory until the last sample has finished.
+    work = app.with_suffix(".work")
+    work.mkdir()
+    result = subprocess.run([go, "build", "-work", *flags, "-o", app, source],
+                            cwd=module, env=dict(os.environ, GOTMPDIR=str(work)),
+                            stderr=subprocess.PIPE, text=True)
+    if result.returncode:
+        raise RuntimeError(result.stderr)
+    configs = list(work.glob("*/*/importcfg.link"))
+    if len(configs) != 1:
+        raise RuntimeError(f"expected one link configuration for {source}, got {len(configs)}")
+    return configs[0]
+
+
 def measure(tools, source, samples, count, *, sampler_cpu=None):
     report = {}
     with tempfile.TemporaryDirectory() as tmp:
@@ -593,7 +612,10 @@ def measure(tools, source, samples, count, *, sampler_cpu=None):
                 build_flags = flags + ["-trimpath", "-ldflags=-buildid="]
             if mode == "fresh_stacks":
                 build_flags = build_flags + [fresh_stacks(go, directory)]
-            subprocess.run([go, "build", *build_flags, "-o", app, source], cwd=module, check=True)
+            if qualify:
+                link_config = build_for_link(go, build_flags, app, source, module)
+            else:
+                subprocess.run([go, "build", *build_flags, "-o", app, source], cwd=module, check=True)
             check_output(app, source)
             compiles[mode] = [compiler, "-complete", "-p", "main",
                               *flags, "-o", directory / f"{mode}.o", source]
@@ -609,7 +631,7 @@ def measure(tools, source, samples, count, *, sampler_cpu=None):
                 # Use the actual package graph, including the selected runtime.
                 # Do not charge recompilation of the dependencies to the linker.
                 linked = directory / f"{mode}.linked"
-                links[mode] = [compiler.with_name("link"), "-importcfg", config, "-o", linked,
+                links[mode] = [compiler.with_name("link"), "-importcfg", link_config, "-o", linked,
                                directory / f"{mode}.o"]
                 subprocess.run(compiles[mode], check=True)
                 subprocess.run(links[mode], check=True)

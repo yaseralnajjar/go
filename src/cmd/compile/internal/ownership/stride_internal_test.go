@@ -76,7 +76,7 @@ func TestBoundedWriterProofOperands(t *testing.T) {
 	value := ir.NewNameAt(pos, pkg.Lookup("value"), types.Types[types.TINT])
 	fn := ir.NewFunc(pos, pos, pkg.Lookup("encode"), types.NewSignature(nil, nil, nil))
 	fact := ir.OwnershipSummary{AppendWriter: true, MinLength: 65, IntRange: &ir.OwnershipRange{Param: 2, Low: 2, High: 36}}
-	p := contractProof{target: fn, argument: dst, integer: base}
+	p := contractProof{target: fn, argument: dst, operand: base}
 	args := ir.Nodes{dst, value, base}
 	if !p.matches(fn, fact, args) {
 		t.Fatal("lost valid combined proof")

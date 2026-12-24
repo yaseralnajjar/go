@@ -46,7 +46,7 @@ func TestProductSummary(t *testing.T) {
 				return
 			}
 			s, n := fn.Dcl[0], fn.Dcl[1]
-			proof := contractProof{target: fn, text: s, integer: n}
+			proof := contractProof{target: fn, text: s, operand: n}
 			if !proof.matches(fn, *fact, ir.Nodes{s, n}) || proof.matches(fn, *fact, ir.Nodes{s, ir.NewInt(pos, 1)}) ||
 				proof.matches(fn, *fact, ir.Nodes{ir.NewString(pos, "other"), n}) || proof.matches(fn, *fact, ir.Nodes{n, s}) {
 				t.Fatal("lost identity of product operands")

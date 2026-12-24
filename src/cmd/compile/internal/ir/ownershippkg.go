@@ -361,7 +361,7 @@ type OwnershipSummary struct {
 	ProgressRead                  bool                   // a nonempty buffer receives a positive count or a non-nil error
 	Result                        uint64
 	WordOrder                     uint8           // byte order of a checked fixed-width decoder, or zero
-	IntRange                      *OwnershipRange // required interval for one integer parameter
+	IntRange                      *OwnershipRange // required interval for an integer or string length
 	Stride                        uint64          // minimum destination elements per input element
 	MinLength                     uint64          // required length of the first slice parameter
 	ViewWithinLen                 bool            // only the returned headers can expose spare capacity
@@ -374,11 +374,13 @@ type OwnershipSummary struct {
 	RetainedKeys                  map[int][]int // writable pointer-key map parameter to retained key parameters
 }
 
-// OwnershipRange is a closed, positive interval. Param counts from zero.
+// OwnershipRange is a closed interval on an argument or its byte length.
+// Param counts from zero.
 type OwnershipRange struct {
-	Length    int // one plus the string parameter whose length scales the upper bound, or zero
-	Param     int
-	Low, High int64
+	StringBytes bool // apply the interval to len of a string argument
+	Length      int  // one plus the string parameter whose length scales the upper bound, or zero
+	Param       int
+	Low, High   int64
 }
 
 // OwnershipView describes a borrow of one parameter. Constant views

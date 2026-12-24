@@ -174,7 +174,7 @@ func (f *capacityFlow) propagate() {
 // A checked call keeps its own frame, so its cap can agree on the first
 // invocation and differ on the next one. Inlining a borrower can also
 // change which growth strategy the ordinary slice optimizer selects.
-func (lengths lengthWindows) checkAppendCapacity(fn *ir.Func, privateCap map[*ir.Name]bool) *capacityFlow {
+func (lengths lengthWindows) checkAppendCapacity(fn *ir.Func, privateCap map[*ir.Name]bool, converted ir.NameSet) *capacityFlow {
 	checked := lengths.capacityProofs()
 	stableFrame := SourcePragmas(fn)&ir.Noinline != 0 || entryFrame(fn)
 	var candidates []*ir.CallExpr
@@ -237,7 +237,7 @@ func (lengths lengthWindows) checkAppendCapacity(fn *ir.Func, privateCap map[*ir
 			}
 		case *ir.UnaryExpr:
 			if x.Op() == ir.OCAP && x.X.Type().IsSlice() && typecheck.Target.OwnershipStorageCaps[x] != x.X {
-				if p, ok := x.X.(*ir.Name); ok && privateCap[p] && initialMake(p, fn) != nil {
+				if p, ok := x.X.(*ir.Name); ok && privateCap[p] && !converted.Has(p) && (initialMake(p, fn) != nil || zeroSliceLocal(p) && p.Curfn == fn) {
 					if reads == nil {
 						reads = make(map[ir.Node]*flowPoint)
 					}
@@ -639,7 +639,7 @@ func (checked capacityProofs) bufferElements(fn *ir.Func, p *ir.Name) bool {
 	return !w.visit(fn)
 }
 
-// A capacity read that still sees the original make cannot observe
+// A capacity read that still sees a source make or nil cannot observe
 // the storage policy of later growth. Follow every incoming path back
 // to the declaration, including loop backedges and branch joins.
 func initialMake(p *ir.Name, fn *ir.Func) *ir.AssignStmt {
@@ -683,7 +683,11 @@ func (r *reachingValues) initialHeader(at *flowPoint, x *ir.Name, decl *ir.Assig
 		}
 		for _, prev := range p.pred {
 			stmt := r.flow.stmt[prev]
-			if stmt == decl {
+			if decl != nil && stmt == decl {
+				found = true
+				continue
+			}
+			if as, ok := stmt.(*ir.AssignStmt); ok && decl == nil && as.X == x && as.Y == nil && recordDecl(as, x) {
 				found = true
 				continue
 			}

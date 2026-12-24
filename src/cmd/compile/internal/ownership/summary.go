@@ -55,7 +55,8 @@ const (
 	elementsSliceResult   = 27 // fresh array from capacity-independent reads
 	fallibleSliceResult   = 28 // owned slices and copies followed by a failure bit
 	elementResult         = 29 // nullable borrow of an element of the slice parameter
-	firstParamResult      = 30
+	boundedStringResult   = 30 // fresh string with a maximum input byte length
+	firstParamResult      = 31
 	// The maximum allocation size on the checked linux/amd64 runtime.
 	maxOwnedBytes = 1 << 48
 )
@@ -396,9 +397,13 @@ func WriteSummary(w *bytes.Buffer, fn *ir.Func) {
 		data = binary.AppendUvarint(data, fact.MinLength)
 	} else if r := fact.IntRange; r != nil {
 		if !validRange(fn, fact) {
-			base.FatalfAt(fn.Pos(), "invalid integer contract for %v", fn)
+			base.FatalfAt(fn.Pos(), "invalid argument range for %v", fn)
 		}
-		if r.Length != 0 {
+		if r.StringBytes {
+			data = binary.AppendUvarint(data, boundedStringResult)
+			data = binary.AppendUvarint(data, uint64(r.Param))
+			data = binary.AppendUvarint(data, uint64(r.High))
+		} else if r.Length != 0 {
 			data = binary.AppendUvarint(data, productStringResult)
 			data = binary.AppendUvarint(data, uint64(r.Param))
 			data = binary.AppendUvarint(data, uint64(r.Length-1))
@@ -496,7 +501,7 @@ func ReadSummary(r *strings.Reader, fn *ir.Func) error {
 		if err != nil {
 			return err
 		}
-		if !interfaceTemplate(fn) && !launchSignature(fn) && !linkSignature(fn) && !recordFactorySignature(fn) && !recordTransferSignature(fn) && !initializedRecordSignature(fn) && !closureFactorySignature(fn) && CallbackIndex(fn) < 0 {
+		if !interfaceTemplate(fn) && !launchSignature(fn) && !sliceUpdateSignature(fn) && !linkSignature(fn) && !recordFactorySignature(fn) && !recordTransferSignature(fn) && !initializedRecordSignature(fn) && !closureFactorySignature(fn) && CallbackIndex(fn) < 0 {
 			return errors.New("invalid interface template signature")
 		}
 		markTemplate(typecheck.Target, fn)
@@ -883,6 +888,15 @@ func readSummary(r *strings.Reader, arity int) (*ir.OwnershipSummary, error) {
 	if result == fallibleOwnerResult {
 		fact.Result = freshResult
 		fact.Unwinds = true
+	}
+	if result == boundedStringResult {
+		i, okI := summaryUint(r)
+		hi, okHigh := summaryUint(r)
+		if !okI || !okHigh || i >= count || hi >= maxOwnedBytes {
+			return nil, errors.New("invalid string byte limit")
+		}
+		fact.Result = freshResult
+		fact.IntRange = &ir.OwnershipRange{Param: int(i), High: int64(hi), StringBytes: true}
 	}
 	if result == productStringResult {
 		n, okN := summaryUint(r)

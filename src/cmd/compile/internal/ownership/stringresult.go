@@ -230,6 +230,28 @@ func lowerStringTemps(fn *ir.Func) {
 // checks in front of each allocation. Do not move an ordinary read
 // ahead of a later call, receive or initializer.
 func printOperands(args ir.Nodes) []*ir.Node {
+	// Direct string producers run in source order. Other arguments may
+	// stay in place when they are constants or unaddressed local names,
+	// since no intervening call can change their value.
+	var calls []*ir.Node
+	for i, v := range args {
+		if ownsString(directTarget(v)) && len(v.Init()) == 0 {
+			calls = append(calls, &args[i])
+			continue
+		}
+		if v.Op() == ir.OLITERAL && len(v.Init()) == 0 {
+			continue
+		}
+		if x, ok := v.(*ir.Name); ok && (x.Class == ir.PAUTO || x.Class == ir.PPARAM) && !x.Addrtaken() && !x.IsClosureVar() {
+			continue
+		}
+		calls = nil
+		break
+	}
+	if len(calls) != 0 {
+		return calls
+	}
+
 	for _, v := range args {
 		if v.Op() != ir.OBYTES2STR && v.Op() != ir.ORUNES2STR && v.Op() != ir.OADDSTR && !ownsString(directTarget(v)) {
 			continue

@@ -30,6 +30,9 @@ func recordRanges(pkg *ir.Package, funcs []*ir.Func) {
 				continue
 			}
 			r := entryRange(fn)
+			if r == nil && ownsString(fn) {
+				r = builderInputRange(fn)
+			}
 			if r == nil {
 				continue
 			}
@@ -37,7 +40,7 @@ func recordRanges(pkg *ir.Package, funcs []*ir.Func) {
 			if !validRange(fn, fact) && !(fact.AppendWriter && validAppendWriter(fn, fact, true)) {
 				continue
 			}
-			if fn.Body[0].Op() == ir.OIF {
+			if !r.StringBytes && fn.Body[0].Op() == ir.OIF {
 				fn.Body = fn.Body[1:]
 			}
 			saveSummary(pkg, fn, fact)
@@ -51,6 +54,9 @@ func validRange(fn *ir.Func, fact ir.OwnershipSummary) bool {
 	if fact.Result != freshResult || fact.MinLength != 0 || !freshStringType(sig) || sig.HasShape() {
 		return false
 	}
+	if r != nil && r.StringBytes {
+		return r.Length == 0 && r.Low == 0 && r.High >= 0 && r.High < maxOwnedBytes && r.Param >= 0 && r.Param < sig.NumParams() && sig.Param(r.Param).Type.IsString()
+	}
 	if r != nil && r.Length != 0 {
 		return r.Low == 0 && r.High == math.MaxInt64 && r.Length > 0 && r.Length <= sig.NumParams() && sig.Param(r.Length-1).Type.IsString() &&
 			r.Param >= 0 && r.Param < sig.NumParams() && sig.Param(r.Param).Type == types.Types[types.TINT]
@@ -59,7 +65,7 @@ func validRange(fn *ir.Func, fact ir.OwnershipSummary) bool {
 }
 
 func validIntRange(sig *types.Type, r *ir.OwnershipRange) bool {
-	return r != nil && r.Length == 0 && r.Param >= 0 && r.Param < sig.NumParams() && sig.Param(r.Param).Type == types.Types[types.TINT] &&
+	return r != nil && !r.StringBytes && r.Length == 0 && r.Param >= 0 && r.Param < sig.NumParams() && sig.Param(r.Param).Type == types.Types[types.TINT] &&
 		r.Low > 0 && r.Low <= r.High
 }
 
@@ -115,6 +121,12 @@ func entryRange(fn *ir.Func) *ir.OwnershipRange {
 				return nil
 			}
 			return productRange(n, s)
+		}
+		if r.StringBytes {
+			if i := rangeParam(fn, call.Args[r.Param]); i >= 0 {
+				return &ir.OwnershipRange{Param: i, High: r.High, StringBytes: true}
+			}
+			return nil
 		}
 		param, lo, hi = call.Args[r.Param], r.Low, r.High
 	default:
@@ -181,6 +193,11 @@ func productRange(n, s int) *ir.OwnershipRange {
 func rangeGuard(fn *ir.Func, r *ir.OwnershipRange) ir.Node {
 	p := fn.Type().Param(r.Param).Nname.(*ir.Name)
 	pos := p.Pos()
+	if r.StringBytes {
+		invalid := ir.NewBinaryExpr(pos, ir.OGT, ir.NewUnaryExpr(pos, ir.OLEN, p), ir.NewInt(pos, r.High))
+		trap := typecheck.Call(pos, typecheck.LookupRuntime("ownershipFatal"), nil, false)
+		return typecheck.Stmt(ir.NewIfStmt(pos, invalid, ir.Nodes{trap}, nil))
+	}
 	low := ir.NewBinaryExpr(pos, ir.OLT, p, ir.NewInt(pos, r.Low))
 	var high ir.Node = ir.NewBinaryExpr(pos, ir.OGT, p, ir.NewInt(pos, r.High))
 	if r.Length != 0 {
@@ -350,6 +367,15 @@ func (c *checker) checkRange(call *ir.CallExpr, fn *ir.Func, r *ir.OwnershipRang
 	if !deferred && r.Param < len(call.Args) {
 		arg := call.Args[r.Param]
 		proof := c.contractCalls[call]
+		if r.StringBytes {
+			if size := stringSize(c.fn, arg); size.high >= 0 && size.high <= r.High {
+				proof.target, proof.operand = fn, arg
+				c.contractCalls[call] = proof
+			} else {
+				reject(call, "cannot prove the required upper bound on string length")
+			}
+			return
+		}
 		allowed := *r
 		if r.Length != 0 {
 			if r.Length < 1 || r.Length > len(call.Args) {
@@ -366,7 +392,7 @@ func (c *checker) checkRange(call *ir.CallExpr, fn *ir.Func, r *ir.OwnershipRang
 			allowed.High /= max(1, size)
 		}
 		if c.provesRange(arg, &allowed) || c.provesRange(ir.StaticValue(arg), &allowed) || c.forwardsProduct(proof.text, arg) {
-			proof.target, proof.integer = fn, arg
+			proof.target, proof.operand = fn, arg
 			c.contractCalls[call] = proof
 			return
 		}
@@ -386,7 +412,7 @@ func (c *checker) forwardsProduct(text, count ir.Node) bool {
 
 // A failed entry contract cannot abandon an allocation. Check the
 // complete guard again after inlining, including both parameter ordinals.
-func (a *fixedAudit) productFailure(n, parent ir.Node) bool {
+func (a *fixedAudit) rangeFailure(n, parent ir.Node) bool {
 	fn := a.viewCaller
 	if fn == nil || len(fn.Body) == 0 || fn.Body[0] != parent || a.statements[n] != parent {
 		return false
@@ -399,11 +425,25 @@ func (a *fixedAudit) productFailure(n, parent ir.Node) bool {
 	if !ok || borrowRuntimeCall(call) != "ownershipFatal" || len(call.Args) != 0 || len(call.Init()) != 0 || call.GoDefer || call.IsDDD {
 		return false
 	}
+	r := typecheck.Target.OwnershipSummaries[fn].IntRange
+	if r != nil && r.StringBytes {
+		return matchesStringLimit(fn, guard.Cond, r)
+	}
 	cond, ok := guard.Cond.(*ir.LogicalExpr)
 	if !ok || cond.Op() != ir.OOROR || len(cond.Init()) != 0 {
 		return false
 	}
-	r := typecheck.Target.OwnershipSummaries[fn].IntRange
 	observed := entryProduct(fn, cond)
 	return observed != nil && r != nil && *observed == *r
+}
+
+// A requirement on one immutable input cannot justify a check on a
+// different parameter, a different byte limit or a later header.
+func matchesStringLimit(fn *ir.Func, cond ir.Node, r *ir.OwnershipRange) bool {
+	cmp, ok := cond.(*ir.BinaryExpr)
+	if !ok || cmp.Op() != ir.OGT || len(cmp.Init()) != 0 || len(cmp.Y.Init()) != 0 || bound(cmp.Y, -1) != r.High {
+		return false
+	}
+	length, ok := cmp.X.(*ir.UnaryExpr)
+	return ok && length.Op() == ir.OLEN && len(length.Init()) == 0 && length.X.Type().IsString() && r.Param >= 0 && rangeParam(fn, length.X) == r.Param
 }

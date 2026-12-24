@@ -381,3 +381,13 @@ func replayedTemplateCall(pkg *ir.Package, call *ir.CallExpr, target *ir.Func) b
 	_, checked := pkg.OwnershipSummaries[target]
 	return checked
 }
+
+// Record only the edges copied from an imported body. Its helpers
+// can be transitive imports of the caller.
+func recordTemplateCalls(pkg *ir.Package, fn *ir.Func) {
+	ir.Visit(fn, func(n ir.Node) {
+		if call, ok := n.(*ir.CallExpr); ok {
+			recordTemplateCall(pkg, call)
+		}
+	})
+}

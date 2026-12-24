@@ -5,6 +5,7 @@
 package ownership
 
 import (
+	"cmd/compile/internal/base"
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/types"
@@ -22,16 +23,26 @@ func expandSliceUpdates(pkg *ir.Package, read func(*ir.Package, *ir.Func) *ir.Fu
 			return
 		}
 		for _, fn := range group {
-			if !concreteBody(fn) || fn.Pragma != 0 || types.IsExported(fn.Sym().Name) || fn.Nname.Addrtaken() ||
-				pkg.OwnershipTemplates[fn] || pkg.OwnershipMethodOrigins[fn] != nil || !sliceUpdateFrame(fn) {
+			if !concreteBody(fn) || fn.Pragma != 0 || fn.Nname.Addrtaken() || ir.IsIntrinsicSym(fn.Sym()) ||
+				pkg.OwnershipTemplates[fn] || pkg.OwnershipMethodOrigins[fn] != nil || !u.frame(fn) {
 				continue
 			}
 			u.costs[fn] = recordCost(fn)
 			u.budget += 8 * u.costs[fn]
 		}
 	})
-	if len(u.costs) == 0 {
+	if len(u.costs) == 0 && len(pkg.OwnershipTemplates) == 0 {
 		return
+	}
+	// A library retains the typed body, including private dependencies,
+	// only when building for a closed import graph. The body has no
+	// callable ABI. Every live reference must be expanded and checked.
+	if base.Ctxt.Pkgpath != "main" && base.Flag.Cfg.OwnershipRoots != nil {
+		for _, fn := range pkg.Funcs {
+			if u.costs[fn] != 0 && types.IsExported(fn.Sym().Name) {
+				u.export(fn)
+			}
+		}
 	}
 	for _, caller := range pkg.Funcs {
 		if u.costs[caller] != 0 || !concreteDeclaration(caller) || !tailFrame(caller) {
@@ -39,7 +50,9 @@ func expandSliceUpdates(pkg *ir.Package, read func(*ir.Package, *ir.Func) *ir.Fu
 		}
 		ir.WithFunc(caller, func() { u.expand(caller, caller) })
 	}
-	discardUnreferenced(pkg, func(fn *ir.Func) bool { return u.used[fn] })
+	discardUnreferenced(pkg, func(fn *ir.Func) bool {
+		return u.used[fn] && !pkg.OwnershipTemplates[fn] && !types.IsExported(fn.Sym().Name)
+	})
 }
 
 type sliceUpdates struct {
@@ -51,6 +64,28 @@ type sliceUpdates struct {
 	budget      int
 }
 
+// SliceUpdateTemplate distinguishes a growth template from the
+// checked, bounded writer ABI. Only a direct call can consume it.
+func SliceUpdateTemplate(pkg *ir.Package, fn *ir.Func) bool {
+	return pkg.OwnershipTemplates[fn] && sliceUpdateSignature(fn)
+}
+
+func (u *sliceUpdates) export(fn *ir.Func) {
+	if u.costs[fn] == 0 || u.pkg.OwnershipTemplates[fn] {
+		return
+	}
+	markTemplate(u.pkg, fn)
+	ir.Visit(fn, func(n ir.Node) {
+		if target := directTarget(n); target != nil {
+			u.export(target)
+		}
+	})
+}
+
+func (u *sliceUpdates) candidate(fn *ir.Func) bool {
+	return u.costs[fn] != 0 || SliceUpdateTemplate(u.pkg, fn)
+}
+
 // Bind each invocation to fresh locals. Re-read nested callees from
 // their original body so two callers never share mutable IR.
 func (u *sliceUpdates) expand(caller, body *ir.Func) {
@@ -60,8 +95,7 @@ func (u *sliceUpdates) expand(caller, body *ir.Func) {
 			return nil
 		}
 		target := directTarget(*slot)
-		cost := u.costs[target]
-		if cost == 0 || cost > u.budget {
+		if !u.candidate(target) || u.costs[target] > u.budget {
 			return nil
 		}
 		call := (*slot).(*ir.CallExpr)
@@ -84,10 +118,19 @@ func (u *sliceUpdates) expand(caller, body *ir.Func) {
 			return nil
 		}
 		frame := readFrame(u.pkg, target, u.read)
-		if frame == nil || !sliceUpdateFrame(frame) {
+		if frame == nil || !u.frame(frame) {
 			return nil
 		}
-		u.budget -= cost
+		if target.Sym().Pkg != types.LocalPkg {
+			// Private callees can first become visible while reading a body.
+			// Charge the same duplication budget as for local declarations.
+			if u.costs[target] == 0 {
+				u.costs[target] = recordCost(frame)
+				u.budget += 8 * u.costs[target]
+			}
+			recordTemplateCalls(u.pkg, frame)
+		}
+		u.budget -= u.costs[target]
 		u.used[target] = true
 		var prefix, suffix ir.Nodes
 		if dst == nil {
@@ -139,9 +182,9 @@ func sliceUpdateResult(n ir.Node) *ir.Node {
 	return slot
 }
 
-func sliceUpdateFrame(fn *ir.Func) bool {
+func sliceUpdateSignature(fn *ir.Func) bool {
 	sig := fn.Type()
-	if sig.IsVariadic() || sig.NumParams() == 0 || sig.NumResults() != 1 || sig.Result(0).Sym != nil ||
+	if fn.Sym().Linkname != "" || sig.Recv() != nil || sig.HasShape() || sig.IsVariadic() || sig.NumParams() == 0 || sig.NumResults() != 1 || sig.Result(0).Sym != nil ||
 		!fixedSlice(sig.Param(0).Type) || !types.IdenticalStrict(sig.Param(0).Type, sig.Result(0).Type) {
 		return false
 	}
@@ -150,20 +193,29 @@ func sliceUpdateFrame(fn *ir.Func) bool {
 			return false
 		}
 	}
-	if !frameParameters(fn) || !tailFrame(fn) || !recordReturns(fn.Body) {
+	return true
+}
+
+func (u *sliceUpdates) frame(fn *ir.Func) bool {
+	if !sliceUpdateSignature(fn) || !frameParameters(fn) || !tailFrame(fn) || !recordReturns(fn.Body) {
 		return false
 	}
-	p := sig.Param(0).Nname.(*ir.Name)
+	p := fn.Type().Param(0).Nname.(*ir.Name)
+	forwards := func(v ir.Node) bool {
+		call, ok := v.(*ir.CallExpr)
+		return ok && len(call.Args) > 0 && call.Args[0] == p && u.candidate(directTarget(call))
+	}
 	updates := false
 	invalid := ir.Any(fn, func(n ir.Node) bool {
 		switch n := n.(type) {
 		case *ir.AssignStmt:
-			updates = updates || selfAppend(n, p)
+			updates = updates || selfAppend(n, p) || n.X == p && forwards(n.Y)
 		case *ir.ReturnStmt:
 			result := singleReturn(n)
 			if result == p {
 				return false
 			}
+			updates = updates || forwards(result)
 			call, ok := result.(*ir.CallExpr)
 			return !ok || len(call.Args) == 0 || call.Args[0] != p || call.Op() != ir.OAPPEND && directTarget(call) == nil
 		case *ir.SwitchStmt, *ir.RangeStmt, *ir.SelectStmt:

@@ -100,6 +100,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 		pkg.OwnershipSourceNoInline[fn] = fn.Pragma&ir.Noinline != 0
 	}
 	privateCaps := make(map[*ir.Name]bool)
+	var converted ir.NameSet
 	expandSliceUpdates(pkg, readTemplate, privateCaps)
 	joinSliceTails(pkg)
 	if base.Ctxt.Pkgpath == "main" {
@@ -311,7 +312,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 			}
 			factoryCalls = append(factoryCalls, lowerInitializers(fn, captures, plan)...)
 			bindByteArguments(fn)
-			lowerLocalClones(fn, privateCaps)
+			lowerLocalClones(fn, privateCaps, &converted)
 			lowerReduction(&reductions, fn)
 			beforeFields := len(promoted)
 			recordSelection{keep: resetReceivers}.lowerLocalRecords(fn, promoted, plan)
@@ -324,7 +325,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 			if len(privateCaps) != 0 {
 				for _, p := range fn.Dcl {
 					if privateCaps[p] {
-						if flow := windows.checkAppendCapacity(fn, privateCaps); flow != nil {
+						if flow := windows.checkAppendCapacity(fn, privateCaps, converted); flow != nil {
 							capacityChecks = append(capacityChecks, flow)
 						}
 						break
@@ -470,7 +471,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 	for _, fn := range checked {
 		// Include owners introduced for immediate arguments and discarded results.
 		if sliceResultCaps(fn, privateCaps, &resultSlices, parallelStores[fn], &channelCaps) {
-			if flow := windows.checkAppendCapacity(fn, privateCaps); flow != nil {
+			if flow := windows.checkAppendCapacity(fn, privateCaps, converted); flow != nil {
 				capacityChecks = append(capacityChecks, flow)
 			}
 		}
@@ -733,6 +734,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 			}
 			var inputs boundInputs
 			c.boundInputs = &inputs
+			c.initialCounts = initialAllocationCounts(fn, converted)
 			c.timers.plan(fn)
 			fn.Body = c.block(fn.Body)
 			if base.Errors() == 0 {
@@ -947,7 +949,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 	}
 	if base.Errors() == 0 && base.Flag.LowerL != 0 && len(pkg.OwnershipAppends) != 0 {
 		for _, fn := range pkg.Funcs {
-			windows.checkAppendCapacity(fn, nil)
+			windows.checkAppendCapacity(fn, nil, nil)
 		}
 	}
 	base.Ctxt.Ownership = base.Errors() == 0
@@ -990,6 +992,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 }
 
 type checker struct {
+	initialCounts initialCounts
 	ownerState
 	orders       callOrders
 	takes        pointerTakes

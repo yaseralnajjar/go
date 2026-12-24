@@ -651,7 +651,7 @@ func (a *fixedAudit) uses(n, parent ir.Node) bool {
 		if a.frameWordCall(n.(*ir.CallExpr), name, parent) {
 			return a.usesChildren(n)
 		}
-		if name == "ownershipFatal" && (a.rangeDeferFailure(n, parent) || a.productFailure(n, parent)) {
+		if name == "ownershipFatal" && (a.rangeDeferFailure(n, parent) || a.rangeFailure(n, parent)) {
 			return true
 		}
 		if name == "ownershipFreeString" && releasedString(n) != nil && a.statements[n] == parent {

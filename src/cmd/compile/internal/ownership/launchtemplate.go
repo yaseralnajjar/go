@@ -117,14 +117,3 @@ func importLaunchers(pkg *ir.Package, read func(*ir.Package, *ir.Func) *ir.Func)
 	}
 	return imports
 }
-
-// The package that defines a worker or a synchronous helper may be a
-// transitive import of main. Remember the original edge, never grant
-// permission to all symbols in that package.
-func recordLaunchCalls(pkg *ir.Package, fn *ir.Func) {
-	ir.Visit(fn, func(n ir.Node) {
-		if call, ok := n.(*ir.CallExpr); ok {
-			recordTemplateCall(pkg, call)
-		}
-	})
-}
