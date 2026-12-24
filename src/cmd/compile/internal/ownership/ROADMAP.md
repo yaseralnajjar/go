@@ -8,7 +8,7 @@ Keep the area table below and these cross-cutting release gates together. Update
 
 | Gate | Evidence and present boundary | Required demonstration |
 | --- | --- | --- |
-| Lifetime inference and cleanup | **Partial.** The compiler tracks aliases, partial moves and conditional cleanup for checked paths. [Cursor order](cursororder.go) survives checked loop backedges and the last use of intermediate bounds. [Count proofs](readcount.go) cover repeated copies into a suffix and consumption of a prefix through a checked call. [Stable pointer copies](stablealias.go) share receiver loans across [input replacement](recordreset_test.go). Field liveness extends beyond one word of distinct intervals through direct pointer copies. Repeated tests of an invariant can distinguish the selected owner at a join. Correlations between changing values and combinations of earlier tests can still be lost. [Evidence](#ownership-and-lifetime-evidence) | One path model for initialization, partial moves, aliases, last uses, recursion and cleanup through all exits. Compare inferred and lowered obligations, including interrupting each assignment operand. |
+| Lifetime inference and cleanup | **Partial.** [Closed queues](buffer_linux_amd64_test.go) release allocated rings after the last transfer. The channel slot outlives the ring. The compiler tracks aliases, partial moves and conditional cleanup for checked paths. [Cursor order](cursororder.go) survives checked loop backedges and the last use of intermediate bounds. [Count proofs](readcount.go) cover repeated copies into a suffix and consumption of a prefix through a checked call. [Stable pointer copies](stablealias.go) share receiver loans across [input replacement](recordreset_test.go). Field liveness extends beyond one word of distinct intervals through direct pointer copies. Repeated tests of an invariant can distinguish the selected owner at a join. Correlations between changing values and combinations of earlier tests can still be lost. [Evidence](#ownership-and-lifetime-evidence) | One path model for initialization, partial moves, aliases, last uses, recursion and cleanup through all exits. Compare inferred and lowered obligations, including interrupting each assignment operand. |
 | Package and generic effects | **Partial.** [Private whole-record initializers](constructorinit.go) are checked in each consumer. [Forwarded constructors](recordinput_test.go) carry stored receivers across public and private calls. Private buffer views keep their own method summaries. The driver separates signature, body and initialization dependencies. Package selectors and compiler pragmas have declaration-local scope in the reachability analysis. The compiler resolves concrete methods individually. Both compiler walks check interface method signatures and retain uncertain generic candidates. Driver requests for method names can still include unrelated receivers. Imported methods and generic functions can return several independently borrowed pointers and slices through multiple packages. Tuple calls require simple record arguments and a verified declaration or forwarding return. Methods and helpers can forward several private records, including repeated arguments, and transfer errors and scalars between them. Method summaries relate returned counts to explicit slice arguments across package boundaries. A signed result still requires a lower bound. Direct interface calls through imported helpers can specialize type switches and concrete comma-ok declarations. General interface and container effects remain incomplete. [Evidence](#package-boundary-evidence) | Validate the owning field and borrowed view of a generic container through two packages, concrete and interface calls, incompatible roles, changed dictionaries and stale archives. |
 | Exceptional control flow | **Partial.** Checked panic, recovery and cancellation paths release staged values, including [owners in partially initialized synchronization records](ledger_linux_amd64_test.go). Worker panics still require a checked recovery path. [Evidence](#unwind-evidence) | Exercise named results, implicit faults, nested panic, recover, panic during Goexit and range function defers. Compare code size and execution cost. Account for main return, abrupt exit and live process roots separately. |
 | Shared graphs | **Open.** [Synchronization fields](CHECKING.md#synchronization-fields) retain one identity across [bound pointer methods](syncmethod.go), nested captures and matching worker joins. Private and joined records share a binding graph for named links. Paths can cross cycles and method boundaries. Workers can keep conditionally selected pointer and slice fields in local bindings. Overlapping subslices can share guarded storage through repeated joins, including a leaf captured independently of its record. A worker can borrow a run-time selected element through conditional links in a fixed window. Saved views retain proven run-time endpoints across repeated launches, including an exact width relative to a variable start. Unconditional pointer and header reborrows in main preserve earlier aliases across verified joins. Parallel assignments and mixed short declarations share one check for connected groups of destinations. Captures can reach records through later stores and imported generic projections. Conditional rebinding, worker-side reassignment and arbitrary relationships between endpoints remain open. Conditional stores preserve nested value copies and pointer aliases. A joined path can be replaced while workers still use disjoint fields. Parent and worker can traverse guarded arrays and shifted views using bounded integer ranges. Each interval proof ends with its loop. Independent reads, scalar writes and link replacements can follow several selected paths without enumerating all combinations of destinations. Joined workers can follow the resulting paths and forward immutable inputs. Dynamic traversal and arbitrary graph mutation remain open. [Evidence](#graph-evidence) | Prove publication, lifetime and synchronization independently for contexts, connection sets and idle lists. Force address reuse while old readers are live. Remove a lock, a wait and a release in separate negative controls. |
@@ -29,7 +29,7 @@ Each row describes a checked subset. A successful build of one example does not 
 | --- | --- | --- |
 | Build and test | [One flag](README.md) for build, run, install, list and sequential package tests | Integrate test harnesses, instrumentation, module workflows and editor diagnostics. |
 | GC-free execution | Checked packages linked with a [freestanding runtime](RUNTIME.md#lifetimes-and-code-generation) | Establish lifetime contracts for additional runtime services and verify every dependency. |
-| Reclamation | [Checked exits](unwind.go), deferred cleanup and worker exit signals | Handle interrupted transfers through borrowed and partially initialized storage, arbitrary deferred calls and goroutine exits. |
+| Reclamation | [Backing storage at channel drain](RUNTIME.md#channel-handles-and-buffer-lifetimes), [checked exits](unwind.go), deferred cleanup and worker exit signals | Handle interrupted transfers through borrowed and partially initialized storage, arbitrary deferred calls and goroutine exits. |
 | Ownership inference | [Control flow](flow.go), [wide projections](projectionlive.go), [parallel declarations](CHECKING.md#borrows-in-short-declarations), [storage generations](flow.go), conditional moves, [paths through nested captures](CHECKING.md#extending-a-shared-path-in-a-worker), loop checks and summaries for imported calls | Carry one model of moves, escapes and initialization across nested values and packages. |
 | Borrowing | [Repeated decisions](CHECKING.md#repeating-a-decision-about-a-borrow), [imported path projections](linkpath.go), [field and element loans in shared graphs](sharedrecord.go), [Mutable subscripts](CHECKING.md#following-a-mutable-subscript), [scoped shared aliases](CHECKING.md#extending-a-shared-path-in-a-worker), [last use](CHECKING.md#local-borrows-and-slice-views), [local pointer copies](CHECKING.md#copies-of-local-addresses), [live fields of a pointer copy](CHECKING.md#live-fields-of-a-pointer-copy), [writes through separate copies](CHECKING.md#writing-through-separate-copies), [bounded array borrows](CHECKING.md#borrowing-from-disjoint-array-ranges), [range keys](CHECKING.md#borrowing-in-a-range-loop), [computed offsets](CHECKING.md#computing-offsets-from-saved-indices), [interleaved elements and fields](CHECKING.md#borrowing-interleaved-elements-and-fields), [shared reads through calls](CHECKING.md#sharing-a-pointer-for-reads), [fresh arguments](CHECKING.md#borrowing-a-fresh-call-argument), [derived addresses](CHECKING.md#selecting-a-field-through-a-local-pointer), [reassigned indices](CHECKING.md#reassigning-an-array-index), [fields at variable indices](CHECKING.md#borrowing-separate-fields-at-variable-indices), [disjoint ranges](CHECKING.md#borrowing-from-separate-parts-of-an-array), [calls on disjoint paths](CHECKING.md#calls-on-different-paths) and selected returned references | Track relationships between changing indices beyond [fixed array projections](arrayloan_test.go) and follow aliases across containers, indirect calls and returned views. |
 | Pointer assignment | [Rebinding after the final reader joins](sharedbinding_test.go), [parallel stores through aliases and conditionally selected receivers](sharedrecord_test.go), [replacement after a verified partial join](sharedrecord_test.go), [Simultaneous replacement](CHECKING.md#replacing-an-owned-pointer), [mixed writes](CHECKING.md#mixing-owners-and-scalars), [interrupted rotations](CHECKING.md#interrupting-a-pointer-rotation) and selected field and element stores | Check partial moves and reinitialization at arbitrary destinations and joins. |
@@ -264,6 +264,56 @@ The [linker](../../../link/internal/ld/ownershipfile.go) checks the order of sel
 ### Application evidence
 
 #### Standard HTTP service
+
+**Checkpoint `18a9424d`, Linux/amd64.** Closing a shared channel
+and receiving its last message now [end the buffer lifetime](RUNTIME.md#channel-handles-and-buffer-lifetimes)
+as soon as both events have occurred. Handles remain observable.
+The allocation ledger checked two successive empty, scalar and pointer
+queues. Each pair needed at most one allocated ring at a time. Removing
+or duplicating the scalar release or wakeup site failed the checked link.
+
+A separate process test filled and drained 16 successive queues of
+65,537 integers with one worker per queue, then queried all 16 handles.
+Each of seven trials per profile checked the sum of 1,048,592 messages.
+Median peak RSS from Linux `VmHWM` was 24,788 KiB with the previous
+ownership runtime, 1,600 KiB with either new ownership profile and
+10,616 KiB with stock. This measures a finite queue workload. Unbounded
+replacement under a lock still requires safe reclamation of the handle
+slots and waiter registrations themselves.
+
+The [broadcast benchmark](testdata/bench/broadcast/main.go) now checks
+its final count internally and prints the standard success marker.
+The stress run repeated the processor and race detector matrix below.
+The [ordinary and checked benchmark comparison](testdata/compat/measure.py)
+passed for all 248 programs, including 247 benchmark directories.
+Both ownership HTTP builds still report the same initial package
+failures as `d57579e0`. The ordinary and stock HTTP binaries matched
+their previous digests.
+
+An 8,192-connection [buffered TCP run](testdata/tcpbench/measure.py)
+measured 3,390 connections/s and 8.425 ms p99 on ownership, compared
+with 5,151 and 3.982 ms on stock. The byte-identical ordinary executable
+measured 3,930 and 7.067 ms. To check sensitivity to run order, a
+second comparison prebuilt all three binaries and ran each permutation
+three times with 2,048 connections per trial. The ordinary binary
+matched stock and the previous binary matched the `d57579e0` hash.
+The table gives medians across 18 runs of each binary.
+
+| Buffered server | Connections/s | CPU ms | p99 ms |
+| --- | ---: | ---: | ---: |
+| Stock | 4,558.5 | 348.88 | 5.094 |
+| Previous ownership | 4,102.5 | 374.84 | 6.014 |
+| Current ownership | 4,361.5 | 308.89 | 4.870 |
+
+Across paired trials the median CPU change against stock was −7.09%.
+A 10,000-resample percentile bootstrap of paired percentage changes
+(seed 669) gave a 95% interval from −20.79% to −0.91%. The intervals
+for throughput (−16.67% to +6.19%) and p99 (−18.02% to +62.18%) include
+zero. These exploratory intervals describe one host and workload.
+
+This server uses small inline queues. It tests the cost of the
+changed exchange paths without allocating a large ring. Scheduling,
+system time, and sustained service latency remain open release gates.
 
 **Checkpoint `d57579e0`, Linux/amd64.** The [broadcast service](testdata/bench/broadcast/main.go)
 runs 192 readers across three notification channels. It replaces one
