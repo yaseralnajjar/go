@@ -57,7 +57,7 @@ const (
 	fallibleSliceResult   = 28 // owned slices and copies followed by a failure bit
 	elementResult         = 29 // nullable borrow of an element of the slice parameter
 	boundedStringResult   = 30 // fresh string with a maximum input byte length
-	textErrorResult       = 31 // independent strings followed by a checked error
+	textErrorResult       = 31 // strings followed by a checked error
 	firstParamResult      = 32
 	// The maximum allocation size on the checked linux/amd64 runtime.
 	maxOwnedBytes = 1 << 48
@@ -266,7 +266,7 @@ func WriteSummary(w *bytes.Buffer, fn *ir.Func) {
 	if fact.Result == messageResult && (!messageSignature(fn.Type()) || readsParam(fact.ReadOnly, 0)) {
 		base.FatalfAt(fn.Pos(), "invalid error message summary for %v", fn)
 	}
-	if fact.Result == stringViewResult && (!stringViewType(fn.Type(), fact.View.Source) || readsParam(fact.ReadOnly, fact.View.Source)) {
+	if fact.Result == stringViewResult && (fn.Type().HasShape() || !validStringView(fn, fact) || readsParam(fact.ReadOnly, fact.View.Source)) {
 		base.FatalfAt(fn.Pos(), "invalid string view summary for %v", fn)
 	}
 	if fact.Result == ownedSliceResult && !ownedSliceSignature(fn) {
@@ -358,6 +358,9 @@ func WriteSummary(w *bytes.Buffer, fn *ir.Func) {
 		if fact.Result == ownedSliceResult {
 			valid = ownedSliceSignature(fn) && fact.CountParam == 0 && !fact.View.Dynamic
 		}
+		if fact.Result == stringViewResult {
+			valid = !fact.Unwinds && !fact.ElementsOnly && fact.CountParam == 0 && !fact.View.Dynamic
+		}
 		if fact.Result == freshResult {
 			valid = tupleText(fn.Type(), true, true) != nil && !fact.Unwinds && fact.CountParam == 0 && !fact.View.Dynamic
 		}
@@ -371,12 +374,14 @@ func WriteSummary(w *bytes.Buffer, fn *ir.Func) {
 			base.FatalfAt(fn.Pos(), "invalid slice capacity summary for %v", fn)
 		}
 		tag := uint64(staticErrorResult)
-		if fact.Result == freshResult {
+		if fact.Result == freshResult || fact.Result == stringViewResult {
 			tag = textErrorResult
 		}
 		data = binary.AppendUvarint(data, tag)
 		data = append(data, errorEffects(fact))
-		if fact.View.Dynamic {
+		if fact.Result == stringViewResult {
+			data = binary.AppendUvarint(data, uint64(fact.View.Source))
+		} else if fact.View.Dynamic {
 			data = appendViewSource(data, fact)
 		}
 		if fact.CountParam != 0 {
@@ -553,6 +558,9 @@ func ReadSummary(r *strings.Reader, fn *ir.Func) error {
 	validResult := fact.Result == 0 && copyResults(sig)
 	if fact.ErrorResult {
 		validResult = errorSignature(sig) && validCountParam(sig, fact.CountParam, 2)
+		if fact.Result == stringViewResult {
+			validResult = errorStringView(sig, fact.View.Source, false) && !readsParam(fact.ReadOnly, fact.View.Source)
+		}
 		if fact.Result == freshResult {
 			validResult = tupleText(sig, true, false) != nil
 		}
@@ -729,7 +737,7 @@ func errorEffects(fact ir.OwnershipSummary) byte {
 			flags |= errorNonnegative
 		}
 	}
-	if fact.View.Dynamic {
+	if fact.View.Dynamic || fact.Result == stringViewResult {
 		flags |= errorView
 		if fact.WritesView {
 			flags |= errorViewWrite
@@ -871,7 +879,7 @@ func readSummary(r *strings.Reader, arity int) (*ir.OwnershipSummary, error) {
 		}
 		fact.Result = 0
 		if result == textErrorResult {
-			if flags & ^(errorElements|errorSchedules) != 0 {
+			if flags & ^(errorElements|errorSchedules|errorView) != 0 {
 				return nil, errors.New("conflicting text ownership effects")
 			}
 			fact.Result = freshResult
@@ -895,7 +903,14 @@ func readSummary(r *strings.Reader, arity int) (*ir.OwnershipSummary, error) {
 			if flags&(errorElements|errorCount) != 0 {
 				return nil, errors.New("conflicting error result effects")
 			}
-			if err := readViewSource(r, arity, &fact); err != nil {
+			if result == textErrorResult {
+				source, ok := summaryUint(r)
+				if !ok || source >= uint64(arity) {
+					return nil, errors.New("invalid string view source")
+				}
+				fact.Result = stringViewResult
+				fact.View.Source = int(source)
+			} else if err := readViewSource(r, arity, &fact); err != nil {
 				return nil, err
 			}
 			fact.WritesView = flags&errorViewWrite != 0

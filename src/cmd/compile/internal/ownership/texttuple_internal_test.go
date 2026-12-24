@@ -130,3 +130,57 @@ func FuzzSplitViewSummary(f *testing.F) {
 		}
 	})
 }
+
+// A text result followed by error is either independent or a projection.
+// Check the complete flag space with both a valid source and a truncated
+// trailer. The error pair has no source position of its own.
+func TestTextViewEffects(t *testing.T) {
+	for i := range 256 {
+		flags := byte(i)
+		for _, source := range []byte{0, 1, 2, 127, 128, 255} {
+			data := trailer(2, textErrorResult, []byte{flags, source, 0})
+			fact, err := readSummary(strings.NewReader(data), 2)
+			want := flags & ^errorSchedules == errorView && source < 2
+			if (err == nil) != want || (fact != nil) != want || want && (!fact.ErrorResult || fact.Result != stringViewResult || fact.View.Source != int(source) || fact.View.Dynamic || errorEffects(*fact) != flags) {
+				t.Fatalf("flags %#02x source %d: %+v, %v, want valid %v", flags, source, fact, err, want)
+			}
+		}
+	}
+}
+
+// Derive valid result positions independently of the archive reader.
+// Neither the lowered status strings nor a pointer may count as text.
+func FuzzErrorStringView(f *testing.F) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	pkg := types.NewPkg("text.status", "status")
+	str, integer := types.Types[types.TSTRING], types.Types[types.TINT]
+	in := []*types.Field{types.NewField(pos, pkg.Lookup("n"), integer), types.NewField(pos, pkg.Lookup("s"), str)}
+	kinds := []*types.Type{str, integer, types.Types[types.TBOOL], types.NewPtr(str), types.ErrorType}
+	for _, fields := range [][]byte{{0}, {1, 0, 2}, {0, 2, 0}, {2}, {0, 3}, {0, 4}} {
+		f.Add(fields, byte(1), byte(0))
+	}
+	f.Fuzz(func(t *testing.T, data []byte, source, mask byte) {
+		if len(data) > 16 {
+			return
+		}
+		old := typecheck.Target
+		typecheck.Target = ir.NewPackage(true)
+		defer func() { typecheck.Target = old }()
+		var out []*types.Field
+		valid, hasString := source == 1 && mask == 0, false
+		for _, b := range data {
+			k := int(b) % len(kinds)
+			hasString = hasString || k == 0
+			valid = valid && k <= 2
+			out = append(out, types.NewField(pos, nil, kinds[k]))
+		}
+		out = append(out, types.NewField(pos, nil, types.ErrorType))
+		fn := ir.NewFunc(pos, pos, pkg.Lookup("Decode"), types.NewSignature(nil, in, out))
+		wire := trailer(2, textErrorResult, []byte{errorView, source, mask})
+		err := ReadSummary(strings.NewReader(wire), fn)
+		if (err == nil) != (valid && hasString) {
+			t.Fatalf("results %v, source %d mask %d: %v, want valid %v", data, source, mask, err, valid && hasString)
+		}
+	})
+}

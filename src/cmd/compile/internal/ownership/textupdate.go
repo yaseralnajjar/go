@@ -138,8 +138,29 @@ func (b *textBindings) planTextTransfers() {
 	views := make(map[*ir.Name]*ir.Name)
 	var donors ir.NameSet
 	moves := make(map[ir.Node]bool)
+	// Follow a projection to its original storage even when the
+	// intermediate header is dead at the next write or transfer.
+	track := func(x, src *ir.Name) {
+		if x == nil || src == nil || names.Has(x) {
+			return
+		}
+		if root := views[src]; root != nil {
+			src = root
+		}
+		views[x] = src
+	}
 	var scope lexicalScope
 	scope.walk(fn.Body, func(n ir.Node, _ *lexicalScope) {
+		if tuple, ok := n.(*ir.AssignListStmt); ok {
+			if call := splitSource(tuple); call != nil {
+				for i, field := range stringViewFields(directTarget(call)) {
+					if field.Type.IsString() {
+						track(privateText(fn, tuple.Lhs[i]), borrowedStringArg(call))
+					}
+				}
+			}
+			return
+		}
 		as, ok := n.(*ir.AssignStmt)
 		if !ok || as.Y == nil || len(as.Y.Init()) != 0 || !as.Y.Type().IsString() {
 			return
@@ -160,14 +181,13 @@ func (b *textBindings) planTextTransfers() {
 		if names.Has(x) || x.Class != ir.PAUTO || x.Defn != as || !recordDecl(as, x) {
 			return
 		}
-		root := stringSource(as.Y)
-		if parent := views[root]; parent != nil {
-			root = parent
-		}
-		if names.Has(root) {
-			views[x] = root
-		}
+		track(x, stringSource(as.Y))
 	})
+	for x, root := range views {
+		if !names.Has(root) && !donors.Has(root) {
+			delete(views, x)
+		}
+	}
 	if len(views) == 0 && len(donors) == 0 {
 		return
 	}
@@ -195,16 +215,26 @@ func (b *textBindings) planTextTransfers() {
 	b.moves = moves
 	var keep ir.NameSet
 	for x, root := range views {
-		g.liveOut(x, func(p *flowPoint) {
-			if overwritesHeader(g.forward.stmt[p], nil, root) {
-				keep.Add(x)
+		g.liveGeneration(x, func(n ir.Node) bool { return n == x.Defn }, func(n ir.Node) bool {
+			// A transfer is optional. Leave storage with its original
+			// owner when any view still needs it after the assignment.
+			if moves[n] && n.(*ir.AssignStmt).Y == root {
+				delete(moves, n)
 			}
+			if names.Has(root) && overwritesHeader(n, nil, root) {
+				keep.Add(x)
+				return false
+			}
+			return true
 		})
 	}
 	if len(keep) == 0 {
 		return
 	}
 	rewriteStatements(fn, func(n ir.Node) ir.Nodes {
+		if tuple, ok := n.(*ir.AssignListStmt); ok {
+			return snapshotTuple(fn, tuple, keep)
+		}
 		as, ok := n.(*ir.AssignStmt)
 		if !ok || !as.Def {
 			return nil
@@ -220,4 +250,36 @@ func (b *textBindings) planTextTransfers() {
 		as.Y = copyString(as.Y)
 		return append(before, as)
 	})
+}
+
+// Preserve just the projections that survive a change of owner. Keep
+// the call in place and bind each copy after all results are available.
+func snapshotTuple(fn *ir.Func, as *ir.AssignListStmt, keep ir.NameSet) ir.Nodes {
+	if splitSource(as) == nil {
+		return nil
+	}
+	body := ir.Nodes{as}
+	for i, v := range as.Lhs {
+		x, _ := v.(*ir.Name)
+		if !keep.Has(x) || x.Defn != as {
+			continue
+		}
+		for _, init := range as.Init() {
+			d, ok := init.(*ir.Decl)
+			if !ok || d.X != x {
+				continue
+			}
+			tmp := fn.NewLocal(x.Pos(), typecheck.LookupNum(".ownershipSlot", len(fn.Dcl)), x.Type())
+			d.X, tmp.Defn, as.Lhs[i] = tmp, as, tmp
+			save := ir.NewAssignStmt(as.Pos(), x, copyString(tmp))
+			save.Def, x.Defn = true, save
+			save.PtrInit().Append(ir.NewDecl(x.Pos(), ir.ODCL, x))
+			body.Append(typecheck.Stmt(save))
+			break
+		}
+	}
+	if len(body) == 1 {
+		return nil
+	}
+	return body
 }

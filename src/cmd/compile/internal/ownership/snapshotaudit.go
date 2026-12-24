@@ -49,8 +49,8 @@ func (defs snapshotDefs) origins() (map[*ir.Name]*ir.Name, string) {
 				if slices.Contains(tupleTextOwners(as), root) {
 					break
 				}
-				call := splitSource(as)
-				if call == nil || !slices.Contains(as.Lhs, ir.Node(root)) {
+				call := stringProjection(as, root)
+				if call == nil {
 					return nil, "invalid string view assignment"
 				}
 				src = borrowedStringArg(call)

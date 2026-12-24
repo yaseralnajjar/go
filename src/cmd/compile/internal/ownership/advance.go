@@ -43,9 +43,9 @@ func cursorPrefix(as *ir.AssignStmt, x *ir.Name) int64 {
 	return bound(as.Y.(*ir.SliceExpr).High, -1)
 }
 
-// A string cursor may only discard a prefix of its current value.
-// A mix of cursor movement and arbitrary replacement cannot preserve
-// the length facts that dominate reads in a later iteration.
+// A string cursor stays within one parameter's immutable storage.
+// A direct slice can preserve a lower bound. Rebinding to a returned
+// view discards all length facts about the preceding generation.
 func stringCursor(x *ir.Name) bool {
 	if x.Class != ir.PPARAM || x.IsClosureVar() || x.Curfn == nil || x.Addrtaken() || !x.Type().IsString() {
 		return false
@@ -62,8 +62,25 @@ func stringCursor(x *ir.Name) bool {
 			return false
 		}
 		as, ok := n.(*ir.AssignStmt)
-		return !ok || advanceStep(as, x) == 0
+		return !ok || advanceStep(as, x) == 0 && !stringRebind(as, x)
 	})
+}
+
+// Replacing the caller's private header with a returned view cannot
+// change the backing owner. It can change both the offset and length,
+// including restoring an earlier view. It proves no loop progress.
+func stringRebind(as *ir.AssignStmt, x *ir.Name) bool {
+	if as.X != x || as.Def || len(as.Init()) != 0 || x.Class != ir.PPARAM ||
+		!x.Type().IsString() || x.Addrtaken() || x.IsClosureVar() {
+		return false
+	}
+	y, ok := as.Y.(*ir.Name)
+	if !ok || y.Curfn != x.Curfn || y.Addrtaken() {
+		return false
+	}
+	def, _ := y.Defn.(*ir.AssignListStmt)
+	call := stringProjection(def, y)
+	return call != nil && borrowedStringArg(call) == x && !ir.Reassigned(y)
 }
 
 // A suffix ends at the current length. It may also discard spare
@@ -142,6 +159,9 @@ func trimStep(s *ir.SliceExpr, x *ir.Name) int64 {
 // cursorUpdate recognizes writes that keep the same storage. A zero
 // decrement means a clamp or a prefix. Neither proves loop progress.
 func cursorUpdate(as *ir.AssignStmt, x *ir.Name) (int64, bool) {
+	if stringRebind(as, x) {
+		return variableAdvance, true
+	}
 	step := advanceStep(as, x)
 	return step, step != 0 || clampCapacity(as, x) || cursorPrefix(as, x) >= 0
 }
@@ -246,7 +266,7 @@ func (c *checker) verifyAdvances() bool {
 		if actual, valid := cursorUpdate(as, x); !valid || actual != step {
 			return false
 		}
-		if step == variableAdvance {
+		if step == variableAdvance && !stringRebind(as, x) {
 			if lo, _ := intervalCut(as.Y.(*ir.SliceExpr), x); lo != nil {
 				if !c.intervals[as.Y.(*ir.SliceExpr)].Visible {
 					return false
@@ -288,7 +308,10 @@ func (c *checker) verifyAdvances() bool {
 		}
 	}
 	for as := range seen {
-		window := as.Y.(*ir.SliceExpr)
+		window, ok := as.Y.(*ir.SliceExpr)
+		if !ok {
+			continue // a returned string view has no new slice operation
+		}
 		window.SetBounded(true)
 		if c.lengthWindows != nil && window.Type().IsSlice() {
 			c.lengthWindows[window] = as.X.(*ir.Name)

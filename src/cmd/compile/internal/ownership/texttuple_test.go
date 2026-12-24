@@ -334,3 +334,98 @@ func main(){println(crop("a:abcdef"))}
 `)
 	rejectProfiles(t, dir)
 }
+
+// The scalar between two views and the lowered error pair do not
+// borrow storage. Both data headers refer to argument one.
+const textViewLibrary = `package leaf
+
+func Split(n int, s string) (string, int, string, error) {
+	if n < 0 || n > len(s) { return "", 0, s, nil }
+	return s[:n], n, s[n:], nil
+}
+
+func Next(s string) (string, error) {
+	if len(s) == 0 { return "", nil }
+	return s[1:], nil
+}
+
+func Choose(a, b string, first bool) (string, error) {
+	if first { return a, nil }
+	return b, nil
+}
+`
+
+func TestTextViewTransfer(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", textViewLibrary)
+	write(t, dir, "relay/relay.go", `package relay
+import "example.org/check/leaf"
+func Cut(s string) (string, int, string, error) { return leaf.Split(1, s) }
+`)
+	write(t, dir, "main.go", `package main
+
+import (
+	"example.org/check/leaf"
+	"example.org/check/relay"
+)
+
+func consume(s string) {
+	initial := s
+	for len(s)>0 {
+		head,n,tail,err := relay.Cut(s)
+		if err!=nil { return }
+		s=tail
+		println(head,n,len(s),initial)
+	}
+}
+
+func replace(s string) {
+	initial,n,rest,err := leaf.Split(1,s)
+	alias := rest
+	s+="!"
+	println(initial,n,rest,alias,s,err==nil)
+}
+
+func keep(s string) {
+	dst:=s+"!"
+	next:=s+s
+	_,_,tail,err:=leaf.Split(1,next)
+	dst=next
+	println(dst,tail,err==nil)
+}
+
+func main(){
+	a:="ab"
+	b:=a+a
+	consume(b)
+	replace(b)
+	keep(b)
+	x,n,y,e:=leaf.Split(2,a+a)
+	println(x,n,y,e==nil)
+	leaf.Split(1,b)
+	_,m,_,err:=leaf.Split(2,b)
+	println(m,err==nil)
+	p,ok:=leaf.Choose(a,b,false)
+	println(p,ok==nil)
+}`)
+	checkProfiles(t, dir, "a 1 3 abab\nb 1 2 abab\na 1 1 abab\nb 1 0 abab\na 1 bab bab abab! true\nabababab bababab true\nab 2 ab true\n2 true\nabab true\n")
+}
+
+func TestTextViewBounds(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"old length", "if len(s)>0{t,e:=leaf.Next(s);if e==nil{s=t;println(s[0])}}"},
+		{"intervening write", "if len(s)>0{t,e:=leaf.Next(s);if e==nil{t=\"\";s=t;println(s[0])}}"},
+		{"different source", "if len(s)>0{t,e:=leaf.Next(other);if e==nil{s=t;println(s[0])}}"},
+		{"other projection", "if len(s)>0{h,_,t,e:=leaf.Split(1,s);if e==nil && len(h)>0{s=t;println(s[0])}}"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "leaf/leaf.go", textViewLibrary)
+			write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func f(s,other string){`+tc.body+`}
+func main(){f("x","")}`)
+			rejectProfiles(t, dir)
+		})
+	}
+}

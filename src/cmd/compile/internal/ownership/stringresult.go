@@ -94,7 +94,19 @@ func recordStringResults(pkg *ir.Package, funcs []*ir.Func) {
 			return false
 		}
 		seen[fn] = true
-		ir.WithFunc(fn, func() { bindTextUpdates(fn, fresh) })
+		// A caller must know whether a tuple returns loans before
+		// deciding which bindings require independent drop slots.
+		ir.VisitList(fn.Body, func(n ir.Node) {
+			if call, ok := n.(*ir.CallExpr); ok {
+				if target := directTarget(call); target != nil && pkg.OwnershipSummaries[target].ErrorResult && tupleText(target.Type(), true, true) != nil {
+					fresh(target)
+				}
+			}
+		})
+		ir.WithFunc(fn, func() {
+			bindTextInputs(fn)
+			bindTextUpdates(fn, fresh)
+		})
 		fact := pkg.OwnershipSummaries[fn]
 		text := textResults(fn.Type().Results())
 		if !freshStringType(fn.Type()) {
@@ -104,7 +116,7 @@ func recordStringResults(pkg *ir.Package, funcs []*ir.Func) {
 				return false
 			}
 		}
-		if len(text) > 1 && !fact.ErrorResult {
+		if fn.Type().NumResults() > 1 {
 			ir.WithFunc(fn, func() { bindBorrowedReturns(fn) })
 		}
 		var returns []*ir.ReturnStmt
@@ -116,6 +128,14 @@ func recordStringResults(pkg *ir.Package, funcs []*ir.Func) {
 		ir.WithFunc(fn, func() { bindTextResults(fn, text, returns, fresh) })
 		if !explicitHeaderResults(fn, text, (*types.Type).IsString) {
 			return false
+		}
+		if fact.ErrorResult {
+			if i := errorStringSource(fn, returns); i >= 0 {
+				fact.Result = stringViewResult
+				fact.View = ir.OwnershipView{Source: i}
+				saveSummary(pkg, fn, fact)
+				return false
+			}
 		}
 		// Don't edit any operand until every return has a proof. A failed
 		// candidate may still have a valid borrowed result contract.
@@ -175,7 +195,9 @@ func recordStringResults(pkg *ir.Package, funcs []*ir.Func) {
 		return true
 	}
 	for _, fn := range funcs {
-		if !fresh(fn) && pkg.OwnershipSummaries[fn].ErrorResult && tupleText(fn.Type(), true, true) != nil {
+		fresh(fn)
+		fact := pkg.OwnershipSummaries[fn]
+		if fact.ErrorResult && fact.Result != freshResult && fact.Result != stringViewResult && tupleText(fn.Type(), true, true) != nil {
 			reject(fn, "cannot establish independent storage for string results preceding error")
 		}
 	}

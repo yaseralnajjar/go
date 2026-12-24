@@ -778,6 +778,16 @@ func validViewReturns(fn *ir.Func, v ir.OwnershipView) bool {
 			if !writesIndex(n, source, nil) {
 				return false
 			}
+			if source.Type().IsString() {
+				as, ok := n.(*ir.AssignStmt)
+				if ok && stringRebind(as, source) {
+					return !defs[as.Y.(*ir.Name).Defn]
+				}
+				if !ok || advanceStep(as, source) == 0 {
+					return true
+				}
+				return !as.Y.(*ir.SliceExpr).Bounded()
+			}
 			step := viewCursorStep(n, source)
 			return v.BoundedTrim || step == nil || !step.Bounded()
 		}) {

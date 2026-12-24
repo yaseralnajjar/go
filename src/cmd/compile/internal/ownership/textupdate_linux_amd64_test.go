@@ -219,3 +219,40 @@ func main(){
 }`)
 	checkProfiles(t, dir, "0 3 2 -1\n")
 }
+
+// No suffix may be allocated. The original concatenation must remain
+// live until both the parser and the caller have finished reading it.
+func TestTextViewDecoderLifetime(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", fmt.Sprintf(`package main
+import "strconv"
+func parse(s string) int {
+	n:=0
+	for len(s)>0 {
+		_,_,rest,err:=strconv.UnquoteChar(s,'"')
+		if err!=nil{return -1}
+		s=rest
+		n++
+	}
+	return n
+}
+func main(){
+	x:=%q
+	for range 16{
+		s:=x+x
+		if parse(s)!=8192 || len(s)!=16384{return}
+	}
+	println("done")
+}`, strings.Repeat("aπz\\x41", 1024)))
+	checkLedgerProfiles(t, dir, func(in io.Reader) error {
+		stats, err := readLedger(in, "done\n", func(generation, uint64) {})
+		if err != nil {
+			return err
+		}
+		if stats.acquired != 16 || stats.released != 16 || stats.peakObjects != 1 || stats.peakBytes != 16384 {
+			return fmt.Errorf("unexpected parser allocations: %+v", stats)
+		}
+		t.Logf("parser allocations: %+v", stats)
+		return nil
+	})
+}

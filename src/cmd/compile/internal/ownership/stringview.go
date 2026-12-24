@@ -52,6 +52,121 @@ func stringViewSignature(sig *types.Type, index int) bool {
 	return true
 }
 
+// A checked error is lowered to a pair of static strings. Neither is
+// a projection, even if the caller names both fields. Use the same
+// boundary for source inference, binding and the post-escape audit.
+func stringViewFields(fn *ir.Func) []*types.Field {
+	fields := fn.Type().Results()
+	if typecheck.Target.OwnershipSummaries[fn].ErrorResult {
+		return errorPrefix(fields, true)
+	}
+	return fields
+}
+
+func stringProjection(as *ir.AssignListStmt, x *ir.Name) *ir.CallExpr {
+	if call := splitSource(as); call != nil && x.Type().IsString() &&
+		slices.Contains(as.Lhs[:len(stringViewFields(directTarget(call)))], ir.Node(x)) {
+		return call
+	}
+	return nil
+}
+
+// Plain results may be interleaved with views. The source error and
+// the lowered pair must describe the same data and borrowing argument.
+func errorStringView(sig *types.Type, index int, lowered bool) bool {
+	data := tupleText(sig, true, lowered)
+	if data == nil || index < 0 || index >= sig.NumParams() {
+		return false
+	}
+	source := sig.Param(index)
+	if !source.Type.IsString() || !borrowFormal(source) {
+		return false
+	}
+	for _, f := range data {
+		if f.Type.IsString() && !types.Identical(f.Type, source.Type) {
+			return false
+		}
+	}
+	for _, f := range sig.Params() {
+		if !copyResult(f.Type) {
+			return false
+		}
+	}
+	return true
+}
+
+// Named results have already been split into definitions. Follow all
+// returned headers to one parameter, including an advancing cursor.
+// An empty literal borrows nothing. Ambiguous origins still require
+// independent storage on every return.
+func errorStringSource(fn *ir.Func, returns []*ir.ReturnStmt) int {
+	var origins viewOrigins
+	for _, ret := range returns {
+		root, ok := viewResults(fn, ret, nil)
+		if !ok || !origins.add(root) {
+			return -1
+		}
+	}
+	if origins.root == nil {
+		return -1
+	}
+	i, x := origins.parameter(fn)
+	if x == nil || !errorStringView(fn.Type(), i, true) || !stringCursor(x) {
+		return -1
+	}
+	return i
+}
+
+func validStringView(fn *ir.Func, fact ir.OwnershipSummary) bool {
+	if fact.ErrorResult {
+		return errorStringView(fn.Type(), fact.View.Source, true)
+	}
+	return stringViewSignature(fn.Type(), fact.View.Source)
+}
+
+// A temporary source must live through all uses of the returned
+// headers. Expose it at the original tuple evaluation point, observing
+// the same call and bounds ordering as other arguments.
+func bindTextInputs(fn *ir.Func) {
+	rewriteStatements(fn, func(n ir.Node) ir.Nodes {
+		as, ok := n.(*ir.AssignListStmt)
+		if !ok {
+			return nil
+		}
+		call := splitSource(as)
+		if call == nil {
+			return nil
+		}
+		input := stringViewInput(call)
+		if input.Op() == ir.ONAME || input.Op() == ir.OLITERAL || len(input.Init()) != 0 {
+			return nil
+		}
+		for _, init := range as.Init() {
+			if init.Op() != ir.ODCL || len(init.Init()) != 0 {
+				return nil
+			}
+		}
+		slots := printOperands(call.Args)
+		if input.Op() == ir.OSLICESTR {
+			slots = orderedArguments(call)
+			if len(slots) == 0 {
+				for i, arg := range call.Args {
+					if arg != input && (arg.Op() != ir.ONAME && arg.Op() != ir.OLITERAL || len(arg.Init()) != 0) {
+						return nil
+					}
+					if arg == input {
+						slots = append(slots, &call.Args[i])
+					}
+				}
+			}
+		}
+		if len(slots) == 0 {
+			return nil
+		}
+		return append(stageSlots(fn, slots, nil), as)
+	})
+}
+
 // Each local header must name one earlier source. An allocation or a
 // string computed from multiple inputs ends the path at a local root.
 func stringViewParent(x *ir.Name) *ir.Name {
@@ -64,7 +179,7 @@ func stringViewParent(x *ir.Name) *ir.Name {
 			return stringSource(as.Y)
 		}
 	case *ir.AssignListStmt:
-		if call := splitSource(as); call != nil && x.Type().IsString() && slices.Contains(as.Lhs, ir.Node(x)) {
+		if call := stringProjection(as, x); call != nil {
 			return borrowedStringArg(call)
 		}
 	}
@@ -215,11 +330,11 @@ func borrowedStringArg(call *ir.CallExpr) *ir.Name {
 	return stringRelay(call)
 }
 
-// splitSource recognizes a short declaration whose strings are all
-// fresh bindings. The ordinary multiple-result check verifies the
+// splitSource recognizes a tuple whose string views are all fresh
+// bindings or discarded. The ordinary multiple-result check verifies the
 // temporary tuple, its types and its evaluation point.
 func splitSource(as *ir.AssignListStmt) *ir.CallExpr {
-	if as == nil || !as.Def || as.Op() != ir.OAS2 || len(as.Lhs) < 2 || len(as.Lhs) != len(as.Rhs) {
+	if as == nil || as.Op() != ir.OAS2 || len(as.Lhs) < 2 || len(as.Lhs) != len(as.Rhs) {
 		return nil
 	}
 	inner := resultCallInit(as.Rhs[0])
@@ -230,12 +345,13 @@ func splitSource(as *ir.AssignListStmt) *ir.CallExpr {
 	if !ok || stringViewInput(call) == nil || directTarget(call).Type().NumResults() != len(as.Lhs) {
 		return nil
 	}
-	for i, dst := range as.Lhs {
-		if ir.IsBlank(dst) || !directTarget(call).Type().Result(i).Type.IsString() {
+	data := stringViewFields(directTarget(call))
+	for i, dst := range as.Lhs[:len(data)] {
+		if ir.IsBlank(dst) || !data[i].Type.IsString() {
 			continue
 		}
 		x, ok := dst.(*ir.Name)
-		if !ok || x.Class != ir.PAUTO || x.IsClosureVar() || x.AutoTemp() || !x.Type().IsString() || x.Defn != as {
+		if !ok || !as.Def || x.Class != ir.PAUTO || x.IsClosureVar() || x.AutoTemp() || !x.Type().IsString() || x.Defn != as {
 			return nil
 		}
 	}

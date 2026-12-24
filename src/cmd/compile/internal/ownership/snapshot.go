@@ -53,12 +53,8 @@ func (c *checker) localStrings() snapshotDefs {
 				roots = append(roots, p)
 				continue
 			}
-			if call := splitSource(as); call != nil {
+			if call := stringProjection(as, p); call != nil {
 				if src := borrowedStringArg(call); src != nil {
-					if splits == nil {
-						splits = make(map[*ir.CallExpr]*ir.AssignListStmt)
-					}
-					splits[call] = as
 					copies[src] = append(copies[src], p)
 				}
 			}
@@ -119,6 +115,14 @@ func (c *checker) localStrings() snapshotDefs {
 	visit = func(n, parent, grand ir.Node) bool {
 		switch x := n.(type) {
 		case *ir.AssignListStmt:
+			// The call still borrows its source when all view results
+			// are discarded. No destination needs a lifetime in that case.
+			if call := splitSource(x); call != nil {
+				if splits == nil {
+					splits = make(map[*ir.CallExpr]*ir.AssignListStmt)
+				}
+				splits[call] = x
+			}
 			// An exchange of complete, unaliased headers moves each drop
 			// obligation to another live slot. No header leaves the set.
 			// The flow audit below checks for outstanding views.
@@ -354,6 +358,9 @@ func (c *checker) snapshotUse(owners snapshotDefs, x *ir.Name, parent, grand ir.
 	case *ir.AssignListStmt:
 		return owners[x] == n && slices.Contains(n.Lhs, ir.Node(x))
 	case *ir.AssignStmt:
+		if dst, ok := n.X.(*ir.Name); ok && c.cursors[dst] && (x == dst || x == n.Y) && stringRebind(n, dst) {
+			return true
+		}
 		return n == owners[x] && n.X == x || listStore(n, x) || copyToLocal(n, x) || c.cursors[x] && advanceStep(n, x) != 0
 	case *ir.SliceExpr:
 		if n.Op() == ir.OSLICESTR && n.X == x && grand != nil {
