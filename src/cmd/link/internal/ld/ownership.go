@@ -323,7 +323,8 @@ func (ctxt *Link) checkOwnershipText() {
 			finishFile: {serve}, collectFiles: {fileReady}, continueFile: {serve}, recallFile: {fileReady},
 			borrowFile: {continueFile}, reofferFile: {continueFile},
 			startThread: {submit, startFile}, stopThread: {stop, releaseThread},
-			trimThreads: {schedule, stop}, trimFiles: {schedule, stop},
+			threadSignal: {serve, startThread, stopThread, fileReady},
+			trimThreads:  {schedule, stop}, trimFiles: {schedule, stop},
 			growWorkers: {spawn}, releaseWorkers: {schedule, shutdown}, lookup("DropArgs"): {schedule, shutdown},
 			lookup("RecycleWorker"): {schedule, retireChild},
 			releaseChannels:         {shutdown},
@@ -340,7 +341,6 @@ func (ctxt *Link) checkOwnershipText() {
 		requiredCalls[[2]loader.Sym{shutdown, cycleStacks}] = false
 		callers[serve], callers[stop] = []loader.Sym{fork}, []loader.Sym{schedule}
 		callers[threadWait] = []loader.Sym{serve, schedule}
-		callers[threadSignal] = []loader.Sym{serve, startThread, stopThread}
 		callers[dispatch] = []loader.Sym{schedule, serve, continueFile}
 		requiredCalls[[2]loader.Sym{continueFile, dispatch}] = false
 		if reachable(delay) {
@@ -431,7 +431,7 @@ func (ctxt *Link) checkOwnershipText() {
 	var matchWakes, cancelWakes, launchPuts, wakePuts, refills int
 	var claims, reservations int
 	var forks, joins, childCalls, returns, yields int
-	var serves, stops, requests, waits, completions, acknowledgments, shutdowns int
+	var serves, stops, waits, completions int
 	cpuCheck := lookup("CheckCPU")
 	var pollWakes, timerParks, timerWakes, yieldParks, quantumParks int
 	var computeJobs, fileJobs, fileChecks, fileWaits, fileWakes, filePuts int
@@ -787,15 +787,6 @@ func (ctxt *Link) checkOwnershipText() {
 					} else {
 						completions++
 					}
-				case threadSignal:
-					switch s {
-					case startThread:
-						requests++
-					case serve:
-						acknowledgments++
-					case stopThread:
-						shutdowns++
-					}
 				case dispatch:
 					if s == serve {
 						childCalls++
@@ -916,8 +907,7 @@ func (ctxt *Link) checkOwnershipText() {
 		Exitf("ownership: incomplete helper submission or file completion")
 	}
 	if handoff && (forks != 1 || joins != 1 || childCalls != 1 ||
-		serves != 1 || stops != 1 || requests != 1 || waits != 1 ||
-		completions != 1 || acknowledgments != 1 || shutdowns != 1 ||
+		serves != 1 || stops != 1 || waits != 1 || completions != 1 ||
 		lookupChannel != 0 && ldr.AttrReachable(lookupChannel) && returns != 1 ||
 		compute != 0 && ldr.AttrReachable(compute) && yields != 1) {
 		Exitf("ownership: incomplete or duplicate parallel worker transitions")

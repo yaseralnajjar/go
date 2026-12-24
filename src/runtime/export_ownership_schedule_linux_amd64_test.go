@@ -314,6 +314,69 @@ func OwnershipFileReoffer() bool {
 
 func OwnershipFileBorrow(limit uint32) bool { return ownershipBorrowFile(limit) }
 
+// Reserve warm descriptor slots without starting OS threads. The test
+// observes the actual job words before supplying the acknowledgments.
+func OwnershipFileStage(n int, turns uint32, stage bool) {
+	h := &ownershipHandoff
+	h.slots = uint64(n)
+	for i := range n {
+		t := &ownershipAux[i+1]
+		t.tid, t.shared = uint32(i+1), true
+		w := &ownershipWorkerG[i]
+		w.goid = uint64(i + 1)
+		w.atomicstatus.Store(_Grunnable)
+		ownershipStartFile(w, stage, turns)
+		// Later submissions must not renew the first submission's budget.
+		if turns != 0 {
+			turns++
+		}
+	}
+}
+
+func OwnershipFileSubmitted(n int) (jobs int, valid bool) {
+	p := &ownershipHandoff.files
+	valid = p.active == uint64(n) && p.total == p.active && p.borrowed == p.active
+	for i := range n {
+		w, t := &ownershipWorkerG[i], &ownershipAux[i+1]
+		valid = valid && w.file == t && t.file == w.g.guintptr() && w.box.state == ownershipInFile
+		if t.job != 0 {
+			valid = valid && t.job == uint32(i+1) && t.batch == nil
+			jobs++
+		}
+	}
+	return
+}
+
+// An expired deadline must submit every job without sleeping. An active
+// scheduler can instead encounter another descriptor continuation.
+func OwnershipFileAdvance(continuation, expired bool) bool {
+	if expired {
+		ownershipHandoff.polls.deadline = 1
+	}
+	main, parks := ownershipFileReady(expired, continuation)
+	ownershipHandoff.polls.deadline = 0
+	return !main && parks == nil && ownershipFileDone.Load() == 0
+}
+
+func OwnershipFileDrain(n int) bool {
+	for i := range n {
+		t := &ownershipAux[i+1]
+		ownershipSignalThread(t, uint32(i+1), 0)
+		ownershipFinishFile(t, uint32(i+1))
+	}
+	ok := OwnershipFileAdvance(false, false)
+	for i := n - 1; i >= 0; i-- {
+		w, t := &ownershipWorkerG[i], &ownershipAux[i+1]
+		gp := ownershipNext()
+		ok = ok && gp == &w.g && w.file == nil && t.file == 0 && t.batch == nil
+		w.goid, w.box.state = 0, ownershipIdle
+		w.atomicstatus.Store(_Gidle)
+		t.tid, t.shared, t.next = 0, false, 0
+	}
+	ownershipHandoff.slots = 0
+	return ok && ownershipNext() == nil && ownershipHandoff.files == (ownershipFilePool{})
+}
+
 // Model a mixed completion list in publication order. Ordinary
 // completions go to the run queue. Borrowers have already dispatched
 // and must stay off that queue until the scheduler commits their parks.

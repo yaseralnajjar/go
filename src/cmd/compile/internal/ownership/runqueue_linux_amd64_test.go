@@ -368,6 +368,10 @@ func TestNativeHandoffQueueFailures(t *testing.T) {
 	const match = wake + "\n\t\t} else if h.closed && h.count == 0 && h.ring != nil {\n\t\t\t" + retire + "\n\t\t}\n\t\treturn value, false"
 	const handoff = "ownership_handoff_linux_amd64.go"
 	const readiness = "ownership_readiness_linux_amd64.go"
+	const filewait = "ownership_filewait_linux_amd64.go"
+	const startFile = "ownershipStartFile(ownershipWorkerAt(gp.goid-1), stage, ownershipP.runqtail-ownershipP.runqhead)"
+	const fileReady = "ownershipFileReady(idle, continuation)"
+	const signal = "ownershipSignalThread(t, 0, uint32(t.file.ptr().goid))"
 	const child = "ownership_workers_linux_amd64.go"
 	const join = "ownership_join_linux_amd64.go"
 	const tree = "incomplete or duplicate descendant join transitions"
@@ -395,7 +399,7 @@ func TestNativeHandoffQueueFailures(t *testing.T) {
 		{"duplicate poll index", readiness, "index := ownershipPollIndex(fds, links, used, int32(slot.fd-1), 1)", "index := ownershipPollIndex(fds, links, used, int32(slot.fd-1), 1); ownershipPollIndex(fds, links, used, int32(slot.fd-1), 1)", "unexpected file operation runtime.ownershipPollIndex from runtime.ownershipPollFiles", ""},
 		{"missing poll syscall", readiness, "n := ownershipSysPpoll(fds, used, timeout)", "_ = timeout; n := 0", "unexpected file operation runtime.ownershipPollSlot from runtime.ownershipPollFiles", ""},
 		{"missing poll deadline", readiness, "deadline := ownershipWaitDeadline()", "deadline := ownershipHandoff.polls.deadline", "missing scheduler call from runtime.ownershipPollFiles to runtime.ownershipWaitDeadline", ""},
-		{"missing completion deadline", "ownership_filewait_linux_amd64.go", "deadline := ownershipWaitDeadline()", "deadline := ownershipHandoff.polls.deadline", "missing scheduler call from runtime.ownershipFileReady to runtime.ownershipWaitDeadline", ""},
+		{"missing completion deadline", filewait, "deadline := ownershipWaitDeadline()", "deadline := ownershipHandoff.polls.deadline", "missing scheduler call from runtime.ownershipFileReady to runtime.ownershipWaitDeadline", ""},
 		{"missing readiness wait", handoff, "ownershipPollFiles(gp == nil, mixed)", "_ = mixed", "unexpected file operation runtime.ownershipPollSlot from runtime.ownershipSchedule", ""},
 		{"duplicate readiness registration", handoff, "ownershipQueuePoll(gp, interest)", "ownershipQueuePoll(gp, interest);ownershipQueuePoll(gp, interest)", "duplicate scheduler call", ""},
 		{"missing readiness requeue", readiness, "ownershipQueuePoll(gp, *slot)", "", "missing scheduler call from runtime.ownershipPollFiles to runtime.ownershipQueuePoll", ""},
@@ -437,30 +441,32 @@ func TestNativeHandoffQueueFailures(t *testing.T) {
 		{"missing child yield", child, "return ownershipCompute()", "return false", nested, ""},
 		{"missing join", "ownership_parallel_linux_amd64.go", "ownershipJoin(t)", "", "incomplete or duplicate parallel worker transitions", ""},
 		{"missing completion signal", "ownership_parallel_linux_amd64.go", "ownershipFinishFile(t, id)", "", "incomplete helper submission or file completion", ""},
-		{"duplicate file submission", handoff, "ownershipStartFile(ownershipWorkerAt(gp.goid - 1))", "ownershipStartFile(ownershipWorkerAt(gp.goid - 1)); ownershipStartFile(ownershipWorkerAt(gp.goid - 1))", "duplicate scheduler call", ""},
+		{"duplicate file submission", handoff, startFile, startFile + "; " + startFile, "duplicate scheduler call", ""},
 		{"foreign spin", handoff, "ownershipHandoff.requested++", "procyieldAsm(mutexActiveSpinSize); ownershipHandoff.requested++", "invalid spin delay", ""},
 		{"foreign file completion", handoff, "ownershipHandoff.requested++", "ownershipFileDone.Store(1); ownershipHandoff.requested++", "references private worker state runtime.ownershipFileDone", ""},
-		{"missing deadline recall", "ownership_filewait_linux_amd64.go", "\t\townershipRecallFile()\n", "", "missing scheduler call", ""},
+		{"missing deadline recall", filewait, "\t\townershipRecallFile()\n", "", "missing scheduler call", ""},
 		{"missing continuation", "ownership_parallel_linux_amd64.go", "!ownershipContinueFile(t, worker)", "true", "missing scheduler call", ""},
-		{"missing borrowed dispatch", "ownership_filewait_linux_amd64.go", "ownershipDispatch(&w.g)", "", "missing scheduler call", ""},
-		{"duplicate borrowed dispatch", "ownership_filewait_linux_amd64.go", "ownershipDispatch(&w.g)", "ownershipDispatch(&w.g);ownershipDispatch(&w.g)", "duplicate scheduler call", ""},
-		{"missing file publication", "ownership_filewait_linux_amd64.go", "ownershipPublish(&w.g)", "", "incomplete helper submission or file completion", ""},
+		{"missing borrowed dispatch", filewait, "ownershipDispatch(&w.g)", "", "missing scheduler call", ""},
+		{"duplicate borrowed dispatch", filewait, "ownershipDispatch(&w.g)", "ownershipDispatch(&w.g);ownershipDispatch(&w.g)", "duplicate scheduler call", ""},
+		{"missing file publication", filewait, "ownershipPublish(&w.g)", "", "incomplete helper submission or file completion", ""},
 		{"missing file submission", handoff, "!ownershipSubmit(&ownershipAux[ownershipFileThread], 1, kind)", "false", "incomplete helper submission or file completion", ""},
-		{"missing file completion", handoff, "ownershipFileReady(idle)", "true, (*g)(nil)", "incomplete helper submission or file completion", ""},
-		{"duplicate file completion", handoff, "mainReady, returned := ownershipFileReady(idle)", "ownershipFileReady(idle);mainReady, returned := ownershipFileReady(idle)", "incomplete helper submission or file completion", ""},
+		{"missing file completion", handoff, fileReady, "continuation, (*g)(nil)", "incomplete helper submission or file completion", ""},
+		{"duplicate file completion", handoff, "mainReady, returned := " + fileReady, fileReady + ";mainReady, returned := " + fileReady, "incomplete helper submission or file completion", ""},
+		{"missing staged submission", filewait, signal, "", "missing scheduler call from runtime.ownershipFileReady to runtime.ownershipSignalThread", ""},
+		{"duplicate staged submission", filewait, signal, signal + "; " + signal, "duplicate scheduler call", ""},
 		{"missing batch wait", handoff, "ownershipWaitThread(t, uint32(next.goid))", "0", "incomplete or duplicate parallel worker transitions", ""},
-		{"missing acknowledgment", "ownership_parallel_linux_amd64.go", "ownershipSignalThread(t, id, 0)", "", "incomplete or duplicate parallel worker transitions", ""},
+		{"missing acknowledgment", "ownership_parallel_linux_amd64.go", "ownershipSignalThread(t, id, 0)", "", "missing scheduler call from runtime.ownershipServe to runtime.ownershipSignalThread", ""},
 		{"missing stop", handoff, "ownershipStopThreads(&h.files)", "", "incomplete or duplicate parallel worker transitions", ""},
-		{"duplicate assignment", "ownership_parallel_linux_amd64.go", "ownershipSignalThread(t, 0, id)", "ownershipSignalThread(t, 0, id); ownershipSignalThread(t, 0, id)", "incomplete or duplicate parallel worker transitions", ""},
+		{"duplicate assignment", "ownership_parallel_linux_amd64.go", "ownershipSignalThread(t, 0, id)", "ownershipSignalThread(t, 0, id); ownershipSignalThread(t, 0, id)", "duplicate scheduler call", ""},
 		{"missing ring claim", "ownership_buffer_linux_amd64.go", "return ownershipTransfer(h, word, payload, sending)", "return 0, nil, false", "incomplete or duplicate parallel buffer transfer", ""},
 		{"repeated reservation", "ownership_buffer_linux_amd64.go", "m := ownershipBufferSlot(h, op)", "ownershipBufferSlot(h,op); m := ownershipBufferSlot(h, op)", "incomplete or duplicate parallel buffer transfer", ""},
 		{"foreign batch state", handoff, "ownershipHandoff.requested++", "if ownershipBatchActive { ownershipFatal() };ownershipHandoff.requested++", "references private worker state runtime.ownershipBatchActive", ""},
 		{"missing channel handoff", handoff, "\t\townershipPark(_Grunnable)\n", "", "incomplete or duplicate parallel worker transitions", ""},
 		{"foreign primary", handoff, "ownershipHandoff.requested++", "if ownershipPrimary != 0 { ownershipFatal() }; ownershipHandoff.requested++", "references private worker state runtime.ownershipPrimary", ""},
 		{"missing compute inventory", "ownership_parallel_linux_amd64.go", "*slot = ownershipTakeThread(false)", "*slot = nil", "missing scheduler call from runtime.ownershipTryParallel to runtime.ownershipTakeThread", ""},
-		{"missing file inventory", "ownership_filewait_linux_amd64.go", "t = ownershipTakeThread(true)", "t = nil", "missing scheduler call from runtime.ownershipStartFile to runtime.ownershipTakeThread", ""},
+		{"missing file inventory", filewait, "t = ownershipTakeThread(true)", "t = nil", "missing scheduler call from runtime.ownershipStartFile to runtime.ownershipTakeThread", ""},
 		{"missing thread release", "ownership_parallel_linux_amd64.go", "ownershipReleaseThread(t)", "", "missing scheduler call from runtime.ownershipTrimThreads to runtime.ownershipReleaseThread", ""},
-		{"missing file thread release", "ownership_filewait_linux_amd64.go", "ownershipReleaseThread(t)", "", "missing scheduler call from runtime.ownershipTrimFiles to runtime.ownershipReleaseThread", ""},
+		{"missing file thread release", filewait, "ownershipReleaseThread(t)", "", "missing scheduler call from runtime.ownershipTrimFiles to runtime.ownershipReleaseThread", ""},
 		{"missing file pool trim", handoff, "ownershipTrimFiles(max(launched-retired, h.files.borrowed+ownershipInlineThreads-1))", "", "missing scheduler call from runtime.ownershipSchedule to runtime.ownershipTrimFiles", ""},
 		{"missing file pool shutdown", "ownership_parallel_linux_amd64.go", "ownershipTrimFiles(p.active)", "", "missing scheduler call from runtime.ownershipStopThreads to runtime.ownershipTrimFiles", ""},
 		{"missing overflow join", handoff, "ownershipTrimThreads()", "", "missing scheduler call from runtime.ownershipSchedule to runtime.ownershipTrimThreads", ""},

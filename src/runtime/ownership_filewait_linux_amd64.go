@@ -23,12 +23,17 @@ type ownershipFilePool struct {
 	borrowed uint64 // active inline slots
 	idle     *ownershipThread
 	limit    uint32 // processor limit, immutable after startup
+
+	// Warm helpers reserved for the next submission. Only the scheduler
+	// can touch these slots until it publishes their job words.
+	staged *ownershipThread
+	turns  uint32 // remaining turns from the original runnable ring
 }
 
 //go:nosplit
 //go:noinline
 //go:nowritebarrierrec
-func ownershipStartFile(w *ownershipWorker) {
+func ownershipStartFile(w *ownershipWorker, stage bool, queued uint32) {
 	p := &ownershipHandoff.files
 	if w.file != nil || w.goid == 0 || w.goid > ownershipHandoff.slots || w.box.state != ownershipIdle || w.box.payload != nil {
 		ownershipFatal()
@@ -61,6 +66,17 @@ func ownershipStartFile(w *ownershipWorker) {
 	w.file = t
 	w.box.state = ownershipInFile
 	p.active++
+	// Finish the current round of descriptor continuations together.
+	// A new M must start immediately. An existing one can stay asleep
+	// until its G has a chance to borrow a processor on return.
+	if stage && t.tid != 0 && (queued != 0 || p.staged != nil) {
+		if p.staged == nil {
+			p.turns = queued
+		}
+		t.file = w.g.guintptr()
+		t.batch, p.staged = p.staged, t
+		return
+	}
 	if !ownershipStartThread(t, &w.g, uint32(w.goid), ownershipRequiredFileJob) {
 		ownershipFatal()
 	}
@@ -338,56 +354,72 @@ func ownershipRecallFile() {
 	}
 }
 
-// While the offer is outstanding only inspect the atomic word, even
-// after timeout or interruption. A recall preserves every running
-// borrower until it publishes its park.
+// Publish the offer before waking the staged helpers. Otherwise a fast
+// syscall can close admission for all of its peers while the scheduler
+// is still issuing their jobs. A completion racing the offer wins.
 //
 //go:nosplit
 //go:noinline
 //go:nowritebarrierrec
-func ownershipFileReady(idle bool) (bool, *g) {
+func ownershipFileReady(idle, continuation bool) (bool, *g) {
+	p := &ownershipHandoff.files
+	if p.staged != nil && continuation && p.turns != 0 {
+		// Charge the dispatch even if it produces no new call. Never
+		// extend the round for arrivals or a requeued immediate probe.
+		p.turns--
+		return false, nil
+	}
+	staged := p.staged
+	p.staged, p.turns = nil, 0
+
+	var ts timespec
+	var timeout *timespec
+	op := int32(_FUTEX_WAIT_PRIVATE)
+	if idle && ownershipFileDone.Load() == 0 {
+		if deadline := ownershipWaitDeadline(); deadline != 0 {
+			// Keep the absolute deadline across wakeups and interruptions.
+			const waitBitset = 9
+			op = waitBitset | _FUTEX_PRIVATE_FLAG
+			ts.tv_sec, ts.tv_nsec = int64(deadline/1e9), int64(deadline%1e9)
+			timeout = &ts
+			idle = deadline > ownershipNow()
+		}
+		if idle {
+			ownershipFileDone.CompareAndSwap(0, ownershipFileOffered)
+		}
+	}
+	// Each unsubmitted slot is private. Detach it before the helper
+	// can observe its job. The scheduler holds no P during an offer.
+	for staged != nil {
+		t := staged
+		staged, t.batch = t.batch, nil
+		ownershipSignalThread(t, 0, uint32(t.file.ptr().goid))
+	}
 	for {
 		done := ownershipFileDone.Load()
 		state := uint32(done)
-		var ts timespec
-		var timeout *timespec
-		op := int32(_FUTEX_WAIT_PRIVATE)
 		if state == ownershipFileRunning {
-			if head := uint32(done >> 32); head != 0 {
-				if !ownershipFileDone.CompareAndSwap(done, 0) {
-					continue
-				}
-				return ownershipCollectFiles(head)
-			}
-			if !idle {
+			head := uint32(done >> 32)
+			if head == 0 {
 				return false, nil
 			}
-			state = ownershipFileOffered
-			if deadline := ownershipWaitDeadline(); deadline != 0 {
-				if deadline <= ownershipNow() {
-					return false, nil
-				}
-				// A relative timeout would restart the elapsed part of
-				// the wait if this M were descheduled before futex.
-				// WAIT_BITSET uses an absolute CLOCK_MONOTONIC time.
-				const waitBitset = 9
-				op = waitBitset | _FUTEX_PRIVATE_FLAG
-				ts.tv_sec, ts.tv_nsec = int64(deadline/1e9), int64(deadline%1e9)
-				timeout = &ts
+			if ownershipFileDone.CompareAndSwap(done, 0) {
+				return ownershipCollectFiles(head)
 			}
-			if !ownershipFileDone.CompareAndSwap(0, uint64(state)) {
-				continue
-			}
-		} else if !idle || state/ownershipFileLoan > ownershipHandoff.files.limit {
+			continue
+		}
+		if !idle || state/ownershipFileLoan > p.limit {
 			ownershipFatal()
 		}
 		const timedOut = 110 // Linux amd64 ETIMEDOUT
 		r := futex(unsafe.Pointer(&ownershipFileDone), op, state, timeout, nil, ^uint32(0))
-		if r != 0 && r != -_EINTR && r != -_EAGAIN && r != -timedOut {
-			ownershipFatal()
-		}
-		if timeout != nil {
+		if r == -timedOut {
+			// Recall closes admission. Wait for current borrowers to
+			// publish their parks without retrying an expired timeout.
 			ownershipRecallFile()
+			op, timeout = _FUTEX_WAIT_PRIVATE, nil
+		} else if r != 0 && r != -_EINTR && r != -_EAGAIN {
+			ownershipFatal()
 		}
 	}
 }

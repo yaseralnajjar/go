@@ -161,6 +161,32 @@ If a worker begins another call while main waits, the scheduler
 reserves a helper for main even when the new call finishes immediately.
 This keeps a stream of short calls from postponing main indefinitely.
 
+### Submitting descriptor calls
+
+A worker that parks for a system call has already lent its frame to
+the runtime. The scheduler reserves a helper for that G. A new thread
+starts immediately. When more work is already runnable, the scheduler
+can reserve several existing helpers before waking them. Each slot is
+busy from reservation through collection. A reserved slot cannot run
+a compute job or be trimmed, and its G cannot be dispatched elsewhere.
+
+The first reservation records the number of runnable entries in the
+P's ring. Only a worker returning from descriptor I/O can take one of
+these turns. Neither a new arrival nor an immediate probe replenishes
+the count. The scheduler submits all reserved calls before dispatching
+main, starting a compute batch or sleeping. A pending batch or retry
+that could bypass this check requires immediate submission.
+
+If the ring drains, the scheduler can offer processors before signaling
+the helpers. A short syscall can then return directly to its caller
+even while other helpers are still waking up. Each unsubmitted slot
+is private. The scheduler removes it from the list before publishing
+the job and never reads it again until acknowledgment. A concurrent
+completion closes admission. An expired deadline prevents an offer
+without losing a submission. The [linker tests](runqueue_linux_amd64_test.go)
+remove and duplicate the publication to check that the linker requires
+exactly one call site.
+
 ### Borrowing the idle P
 
 When runnable work, pending dispatches and earlier completions have drained, the scheduler can [offer its processor budget to descriptor helpers](../../../../runtime/ownership_filewait_linux_amd64.go). A worker finishing a blocking call can then resume on the same M. A call waiting to start on main prevents an offer. Main itself never borrows a processor.
@@ -179,7 +205,7 @@ An aligned eight-byte atomic holds the completion list head in its high half. Th
 | Publish | Acknowledge the helper job, link the completion and return any borrowed processor in one list update. Wake the scheduler when the low word becomes zero. |
 | Collect | Only the scheduler detaches the list, and only with a zero low word. |
 
-While any loan is outstanding the scheduler waits without inspecting mutable worker or queue state. A pending completion prevents a stream of short syscalls from delaying collection. The last borrower must publish its park, including after a deadline or an interrupted wait. The linker restricts access to the completion word and checks the private admission, reentry and recall calls.
+Once the scheduler has signaled the reserved helpers it waits for outstanding loans without inspecting mutable worker or queue state. A pending completion prevents a stream of short syscalls from delaying collection. The last borrower must publish its park, including after a deadline. An interrupted wait retains its original absolute deadline. The linker restricts access to the completion word and checks the private admission, reentry and recall calls.
 
 The scheduler verifies every acknowledgment before reusing the corresponding helper. Ordinary completions enter the runnable queue. Workers that already dispatched use their detached G links to return their parks in publication order. The scheduler processes those parks before taking new work. A queue operation that stopped at the batch boundary resumes on the primary M. A new blocking call cannot occupy the last scheduler thread while a peer's park still awaits processing. The kernel must clear the thread ID before the runtime releases a helper's mappings.
 

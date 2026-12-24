@@ -552,6 +552,49 @@ func TestOwnershipFileAdmission(t *testing.T) {
 	}
 }
 
+// A round may cover only the descriptor continuations already in the
+// ring. Other work and expired deadlines both force submission.
+func TestOwnershipFileStage(t *testing.T) {
+	for n := 1; n < runtime.OwnershipFileThreads; n++ {
+		for _, turns := range []int{0, 1, 2, 8, 256} {
+			testFileRound(t, n, turns, 0, false, false)
+			for _, steps := range []int{0, turns / 2, turns, turns + 1} {
+				testFileRound(t, n, turns, steps, true, false)
+				testFileRound(t, n, turns, steps, true, true)
+			}
+		}
+	}
+}
+
+func testFileRound(t *testing.T, n, turns, steps int, stage, expired bool) {
+	t.Helper()
+	check := func(want int) {
+		t.Helper()
+		got, valid := runtime.OwnershipFileSubmitted(n)
+		if !valid || got != want {
+			t.Fatalf("n=%d stage=%v turns=%d steps=%d expired=%v: submitted %d, want %d, valid=%v", n, stage, turns, steps, expired, got, want, valid)
+		}
+	}
+	runtime.OwnershipFileStage(n, uint32(turns), stage)
+	for step := 0; step <= steps; step++ {
+		if stage && turns > 0 && step <= turns {
+			check(0)
+		} else {
+			check(n)
+		}
+		if step < steps && !runtime.OwnershipFileAdvance(true, false) {
+			t.Fatal("unexpected completion")
+		}
+	}
+	if !runtime.OwnershipFileAdvance(false, expired) {
+		t.Fatal("unexpected completion at end of round")
+	}
+	check(n)
+	if !runtime.OwnershipFileDrain(n) {
+		t.Fatal("job links or slots survived collection")
+	}
+}
+
 func TestOwnershipFileCollect(t *testing.T) {
 	const n = runtime.OwnershipFileThreads
 	for holders := range 1 << n {

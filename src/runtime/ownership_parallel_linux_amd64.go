@@ -43,7 +43,8 @@ type ownershipThread struct {
 	// Only the scheduler touches the inventory and batch links.
 	// A file helper can set finished before publishing its completion.
 	// An inline M borrowed for I/O stays in the inventory. The batch
-	// lists just the submitted compute jobs, in dispatch order.
+	// links compute jobs in dispatch order or reserved file helpers
+	// awaiting submission. A slot belongs to at most one list.
 	shared   bool  // inline slot available for either kind of work
 	polls    uint8 // private to one concurrent descriptor continuation
 	more     *ownershipThread
@@ -468,6 +469,9 @@ func ownershipWaitThread(t *ownershipThread, old uint32) uint32 {
 //go:noinline
 //go:nowritebarrierrec
 func ownershipStopThreads(p *ownershipFilePool) {
+	if p.staged != nil {
+		ownershipFatal()
+	}
 	ownershipTrimThreads()
 	ownershipTrimFiles(p.active)
 	borrowed := p.borrowed

@@ -730,11 +730,16 @@ func ownershipSchedule(envp **byte) bool {
 			// may be needed to unblock a worker, so never wait for it.
 			if ownershipFileState == ownershipFileActive || h.files.active != 0 {
 				idle := gp == nil && ownershipFileState != ownershipFileWaiting
+				// Only a worker returning from a descriptor call may
+				// precede a staged submission. Run main, start a compute
+				// batch or block only after submitting every pending call.
+				continuation := h.files.staged != nil && gp != nil && gp != &ownershipMainG && ownershipFileState != ownershipFileWaiting &&
+					ownershipWorkerAt(gp.goid-1).box.state == ownershipInFile
 				// Only worker calls may borrow. When at most one can
 				// do so, preserve exclusive access to the P and its poll
 				// allowance. Otherwise every borrower is a batch worker.
 				ownershipBatchActive = idle && helpers != 0 && h.files.active > 1
-				mainReady, returned := ownershipFileReady(idle)
+				mainReady, returned := ownershipFileReady(idle, continuation)
 				ownershipBatchActive = false
 				if returned != nil {
 					if gp != nil || ownershipFileState == ownershipFileWaiting {
@@ -1073,7 +1078,10 @@ func ownershipSchedule(envp **byte) bool {
 				if ownershipFileState == ownershipFileWaiting {
 					overlap = true
 				}
-				ownershipStartFile(ownershipWorkerAt(gp.goid - 1))
+				// Staging requires a trip through ownershipFileReady
+				// before the next dispatch, including a retry of main.
+				stage := pending == nil && retry == nil && parks == 0
+				ownershipStartFile(ownershipWorkerAt(gp.goid-1), stage, ownershipP.runqtail-ownershipP.runqhead)
 			}
 		} else if runnable {
 			// Neither boundary has a wait node or an unmatched payload.
