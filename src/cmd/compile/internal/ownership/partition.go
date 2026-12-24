@@ -28,7 +28,19 @@ func partitionLiteral(n ir.Node) (int64, bool) {
 	return constant.Int64Val(n.Val())
 }
 
-func (p *intPartition) test(n ir.Node, x *ir.Name) (bool, bool) {
+// Every value in the retained interval has this ordering with k.
+func (p *intPartition) compare(k int64) int {
+	order := cmp.Compare(p.lo, k)
+	switch order {
+	case -1:
+		p.hi = min(p.hi, k-1)
+	case 0:
+		p.hi = k
+	}
+	return order
+}
+
+func (p *intPartition) test(n, x ir.Node) (bool, bool) {
 	if len(n.Init()) != 0 {
 		return false, false
 	}
@@ -51,13 +63,7 @@ func (p *intPartition) test(n ir.Node, x *ir.Name) (bool, bool) {
 	if !ok || a != x {
 		return false, false
 	}
-	order := cmp.Compare(p.lo, k)
-	switch order {
-	case -1:
-		p.hi = min(p.hi, k-1)
-	case 0:
-		p.hi = k
-	}
+	order := p.compare(k)
 	if b.Y == x {
 		order = -order
 	}
@@ -81,7 +87,7 @@ func (p *intPartition) test(n ir.Node, x *ir.Name) (bool, bool) {
 // branch selects a body whose execution is guaranteed throughout p.
 // A tagged switch may dispatch on a local, side-effect-free classifier.
 // Do not follow calls in the classifier itself.
-func (p *intPartition) branch(n ir.Node, x *ir.Name, classify bool) (ir.Nodes, bool) {
+func (p *intPartition) branch(n, x ir.Node, classify bool) (ir.Nodes, bool) {
 	if len(n.Init()) != 0 {
 		return nil, false
 	}
@@ -103,11 +109,12 @@ func (p *intPartition) branch(n ir.Node, x *ir.Name, classify bool) (ir.Nodes, b
 		return b.Else, true
 	case *ir.SwitchStmt:
 		var tag int64
-		if b.Tag != nil {
-			if !classify {
+		if b.Tag != nil && b.Tag != x {
+			name, ok := x.(*ir.Name)
+			if !classify || !ok {
 				return nil, false
 			}
-			v, ok := p.classify(b.Tag, x)
+			v, ok := p.classify(b.Tag, name)
 			if !ok {
 				return nil, false
 			}
@@ -127,7 +134,11 @@ func (p *intPartition) branch(n ir.Node, x *ir.Name, classify bool) (ir.Nodes, b
 					hit, ok = p.test(e, x)
 				} else {
 					k, valid := partitionLiteral(e)
-					hit, ok = k == tag, valid
+					if b.Tag == x {
+						hit, ok = p.compare(k) == 0, valid
+					} else {
+						hit, ok = k == tag, valid
+					}
 				}
 				if !ok {
 					return nil, false

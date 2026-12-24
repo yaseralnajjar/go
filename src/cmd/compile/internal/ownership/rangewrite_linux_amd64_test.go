@@ -5,6 +5,8 @@
 package ownership_test
 
 import (
+	"fmt"
+	"io"
 	"strings"
 	"testing"
 )
@@ -165,5 +167,28 @@ func main(){
 		s := strings.NewReplacer("pair(x int64)(byte,byte){", "pair(x int64,s []int64)(byte,byte){if len(s)>1{s[1]=-9};", "pair(v)", "pair(v,s)").Replace(source)
 		write(t, dir, "main.go", s)
 		rejectProfiles(t, dir)
+	})
+}
+
+func TestDecodeScanLifetime(t *testing.T) {
+	dir := setup(t)
+	decoder, _, _ := strings.Cut(decodeProgram, "func show")
+	write(t, dir, "main.go", decoder+fmt.Sprintf(`
+func main(){
+ for range 64 {
+  v,ok:=decode(%q)
+  if !ok || len(v)!=131072 || v[0]!='b' || v[131071]!='a' {return}
+  _,valid:=decode("!ab#")
+  if valid {return}
+ }
+ println("done")
+}`, strings.Repeat("!ab", 65536)))
+	checkLedgerProfiles(t, dir, func(in io.Reader) error {
+		stats, err := readLedger(in, "done\n", func(generation, uint64) {})
+		if err == nil && (stats.acquired < 128 || stats.peakObjects < 2 || stats.peakObjects > 3) {
+			return fmt.Errorf("unexpected decoder lifetimes: %+v", stats)
+		}
+		t.Logf("decoded buffers: %+v", stats)
+		return err
 	})
 }
