@@ -17,7 +17,7 @@ func TestSnapshotAudit(t *testing.T) {
 	pos := src.NoXPos
 	str := types.Types[types.TSTRING]
 	pkg := types.NewPkg("snapshot.test", "snapshot")
-	fn := ir.NewFunc(pos, pos, pkg.Lookup("check"), types.NewSignature(nil, nil, nil))
+	fn := ir.NewFunc(pos, pos, pkg.Lookup("check"), types.NewSignature(nil, nil, []*types.Field{types.NewField(pos, nil, str)}))
 	defs := make(snapshotDefs)
 	name := func(s string) *ir.Name {
 		x := ir.NewNameAt(pos, pkg.Lookup(s), str)
@@ -125,8 +125,42 @@ func TestSnapshotAudit(t *testing.T) {
 			{"foreign storage", ir.Nodes{ir.NewAssignStmt(pos, tmp, c)}, nil},
 			{"overwritten", ir.Nodes{save, ir.NewAssignStmt(pos, tmp, ir.NewString(pos, ""))}, nil},
 		} {
-			if got := audit.returnedSnapshot(ret, tc.body); got != tc.want {
+			if got := audit.returnedSnapshot(ret, tc.body, 0); got != tc.want {
 				t.Errorf("%s: got %v, want %v", tc.name, got, tc.want)
+			}
+		}
+	})
+
+	t.Run("independent results", func(t *testing.T) {
+		original := fn.Type()
+		defer fn.Nname.SetType(original)
+		fields := textResults{types.NewField(pos, nil, str), types.NewField(pos, nil, str)}
+		fn.Nname.SetType(types.NewSignature(nil, nil, fields))
+		second := name("second")
+		second.SetAutoTemp(true)
+		saveA := ir.NewAssignStmt(pos, tmp, a)
+		saveB := ir.NewAssignStmt(pos, second, b)
+		pair := ir.NewReturnStmt(pos, ir.Nodes{tmp, second})
+		for _, tc := range []struct {
+			name  string
+			body  ir.Nodes
+			valid bool
+		}{
+			{"pair", ir.Nodes{saveA, saveB, pair}, true},
+			{"same allocation", ir.Nodes{saveA, ir.NewAssignStmt(pos, second, a), drop(b), pair}, false},
+			{"same destination", ir.Nodes{saveA, ir.NewAssignStmt(pos, tmp, b), pair}, false},
+			{"repeated result", ir.Nodes{saveA, saveB, ir.NewReturnStmt(pos, ir.Nodes{tmp, tmp})}, false},
+			{"missing result", ir.Nodes{saveA, saveB, ret}, false},
+			{"lost store", ir.Nodes{saveA, saveB, ir.NewReturnStmt(pos, ir.Nodes{tmp, ir.NewString(pos, "")})}, false},
+			{"replaced first", ir.Nodes{saveA, saveB, overwrite(tmp), pair}, false},
+			{"replaced second", ir.Nodes{saveA, saveB, overwrite(second), pair}, false},
+			{"freed first", ir.Nodes{saveA, saveB, drop(a), pair}, false},
+			{"freed second", ir.Nodes{saveA, saveB, drop(b), pair}, false},
+			{"branch", ir.Nodes{saveA, branch(ir.Nodes{saveB}, nil), pair}, false},
+		} {
+			fn.Body = append(ir.Nodes{defs[a], defs[b]}, tc.body...)
+			if problem := verifySnapshots(fn, defs, nil, fields); (problem == "") != tc.valid {
+				t.Errorf("%s: %q, want valid %v", tc.name, problem, tc.valid)
 			}
 		}
 	})
@@ -239,7 +273,11 @@ func TestSnapshotAudit(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fn.Body = tc.body
-			if problem := verifySnapshots(fn, defs, drops, tc.returns); (problem == "") != tc.valid {
+			var text textResults
+			if tc.returns {
+				text = fn.Type().Results()
+			}
+			if problem := verifySnapshots(fn, defs, drops, text); (problem == "") != tc.valid {
 				t.Errorf("valid=%v, got %q", tc.valid, problem)
 			}
 		})
@@ -346,7 +384,7 @@ func FuzzTextRecordLifetimes(f *testing.F) {
 				fn.Body = append(fn.Body, ir.NewCallExpr(pos, ir.OCALLFUNC, free.Nname, ir.Nodes{roots[i-1]}))
 			}
 		}
-		if problem := verifySnapshots(fn, defs, nil, false); (problem == "") != (live >= required) {
+		if problem := verifySnapshots(fn, defs, nil, nil); (problem == "") != (live >= required) {
 			t.Fatalf("live=%d, required=%d, verification=%q", live, required, problem)
 		}
 	})

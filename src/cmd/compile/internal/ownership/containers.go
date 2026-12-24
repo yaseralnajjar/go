@@ -20,8 +20,13 @@ func (a *fixedAudit) containersIn(pkg *ir.Package, fn *ir.Func, calls map[ir.Own
 		if p.Class != ir.PAUTO || !p.Type().IsString() {
 			continue
 		}
-		if as, ok := p.Defn.(*ir.AssignListStmt); ok && tupleTextOwner(as) == p {
-			a.containers[as] = p
+		if as, ok := p.Defn.(*ir.AssignListStmt); ok {
+			if owners := tupleTextOwners(as); len(owners) > 0 && owners[0] == p {
+				if a.textTuples == nil {
+					a.textTuples = make(map[ir.Node][]*ir.Name)
+				}
+				a.textTuples[as] = owners
+			}
 			continue
 		}
 		as, ok := p.Defn.(*ir.AssignStmt)

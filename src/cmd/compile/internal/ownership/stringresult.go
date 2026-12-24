@@ -6,6 +6,7 @@ package ownership
 
 import (
 	"go/constant"
+	"slices"
 
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/typecheck"
@@ -82,24 +83,31 @@ func copyString(v ir.Node) ir.Node {
 // fresh storage or an input or literal, copy the latter on that path.
 // The caller always receives one transferable snapshot.
 func recordStringResults(pkg *ir.Package, funcs []*ir.Func) {
+	for _, fn := range funcs {
+		fact := pkg.OwnershipSummaries[fn]
+		if fact.Result == 0 && !fact.Unwinds && concreteBody(fn) {
+			if text := tupleText(fn.Type(), fact.ErrorResult, true); text != nil {
+				ir.WithFunc(fn, func() { bindTextResults(fn, text) })
+			}
+		}
+	}
 	// Prove callees before their callers. A cycle cannot certify itself.
 	seen := make(map[*ir.Func]bool)
 	var fresh func(*ir.Func) bool
 	fresh = func(fn *ir.Func) bool {
-		if ownedTextIndex(fn) >= 0 {
+		if ownedText(fn) != nil {
 			return true
 		}
 		if fn == nil || seen[fn] || !concreteBody(fn) {
 			return false
 		}
 		seen[fn] = true
-		index := 0
+		fact := pkg.OwnershipSummaries[fn]
+		text := textResults(fn.Type().Results())
 		if !freshStringType(fn.Type()) {
-			index = tupleStringIndex(fn.Type())
-			fact := pkg.OwnershipSummaries[fn]
-			if index < 0 || fn.Sym().Linkname != "" || ir.IsIntrinsicSym(fn.Sym()) ||
-				fact.Result != 0 || fact.ErrorResult || fact.Unwinds ||
-				!explicitHeaderResults(fn, (*types.Type).IsString) {
+			text = tupleText(fn.Type(), fact.ErrorResult, true)
+			if text == nil || fn.Sym().Linkname != "" || ir.IsIntrinsicSym(fn.Sym()) ||
+				fact.Result != 0 || fact.Unwinds || !explicitHeaderResults(fn, text, (*types.Type).IsString) {
 				return false
 			}
 		}
@@ -109,92 +117,118 @@ func recordStringResults(pkg *ir.Package, funcs []*ir.Func) {
 				returns = append(returns, r)
 			}
 		})
-		var copies []*ir.ReturnStmt
+		// Don't edit any operand until every return has a proof. A failed
+		// candidate may still have a valid borrowed result contract.
+		var copies []*ir.Node
+		owned := false
 		for _, r := range returns {
 			if len(r.Init()) != 0 || len(r.Results) != fn.Type().NumResults() {
 				return false
 			}
 			if call, _ := returnedCall(fn, r); call != nil {
-				if !fresh(directTarget(call)) {
+				target := directTarget(call)
+				if !fresh(target) || pkg.OwnershipSummaries[target].ErrorResult != fact.ErrorResult {
 					return false
 				}
+				owned = true
 				continue
 			}
-			// A computed string is bound immediately before the return.
-			// Do not hoist it across a call, a fault or a receive.
-			for _, v := range r.Results[:index] {
-				if len(v.Init()) != 0 || v.Op() != ir.ONAME && v.Op() != ir.OLITERAL {
-					return false
-				}
-			}
-			v := r.Results[index]
-			if len(v.Init()) != 0 {
-				return false
-			}
-			if x, ok := v.(*ir.Name); ok {
-				if x.Class == ir.PPARAM && x.Curfn == fn && !x.IsClosureVar() && !ir.Reassigned(x) {
-					copies = append(copies, r)
-					continue
-				}
-				if as, ok := x.Defn.(*ir.AssignListStmt); ok && len(as.Rhs) > 1 {
-					fresh(directTarget(resultInvocation(as.Rhs)))
-				}
-				root := stringOwner(fn, x)
-				if root == nil {
-					return false
-				}
-				if _, ok := root.Defn.(*ir.AssignListStmt); ok {
-					// stringOwner verified the exact tuple binding.
-					continue
-				}
-				v = root.Defn.(*ir.AssignStmt).Y
-			}
-			switch v.Op() {
-			case ir.OLITERAL:
-				copies = append(copies, r)
-			case ir.OADDSTR, ir.OBYTES2STR, ir.ORUNES2STR:
-			default:
-				// A checked, non-retaining function with only scalar
-				// arguments has no caller storage to lend. Its ordinary
-				// string result refers to program-lifetime data.
-				target := directTarget(v)
-				if literalStringFunction(target) {
-					copies = append(copies, r)
-					continue
-				}
-				if target != nil && target.Sym().Pkg != types.LocalPkg {
-					fact, ok := pkg.OwnershipSummaries[target]
-					if ok && fact.Result == 0 && !fact.ErrorResult && !fact.Unwinds && freshStringType(target.Type()) && scalarArguments(v.(*ir.CallExpr), target.Type()) {
-						copies = append(copies, r)
-						continue
+			var moved ir.NameSet
+			canStage := true
+			for i, v := range r.Results {
+				if !text.owns(i) {
+					// Never stage a string ahead of a call, fault or receive.
+					if len(v.Init()) != 0 || v.Op() != ir.ONAME && v.Op() != ir.OLITERAL && !scalar(v.Type()) {
+						canStage = false
 					}
+					continue
 				}
-				if !fresh(directTarget(v)) {
+				if !canStage || len(v.Init()) != 0 {
 					return false
 				}
+				root, copy, ok := textSource(pkg, fn, v, fresh)
+				if !ok {
+					return false
+				}
+				// A complete allocation can move once. Further aliases get
+				// distinct storage while the original is still live.
+				if copy || root != nil && moved.Has(root) {
+					copies = append(copies, &r.Results[i])
+					continue
+				}
+				if root != nil {
+					moved.Add(root)
+				}
+				owned = true
 			}
 		}
-		if len(copies) == len(returns) {
-			// No owned path. Preserve the existing result and its
-			// argument retention effects, including for a pure relay.
+		if !owned && (!fact.ErrorResult || len(returns) == 0) {
 			return false
 		}
-		for _, r := range copies {
-			r.Results[index] = copyString(r.Results[index])
+		for _, slot := range copies {
+			*slot = copyString(*slot)
 		}
-		fact := pkg.OwnershipSummaries[fn]
 		fact.Result = freshResult
 		saveSummary(pkg, fn, fact)
 		fn.Pragma |= ir.Noinline
 		return true
 	}
 	for _, fn := range funcs {
-		fresh(fn)
+		if !fresh(fn) && pkg.OwnershipSummaries[fn].ErrorResult && tupleText(fn.Type(), true, true) != nil {
+			reject(fn, "cannot establish independent storage for string results preceding error")
+		}
 	}
 	recordRanges(pkg, funcs)
 	for _, fn := range funcs {
 		ir.WithFunc(fn, func() { lowerStringTemps(fn) })
 	}
+}
+
+// textSource identifies complete snapshots that can be moved directly.
+// An unnamed producer is evaluated once into a new owner. Inputs and
+// static text must be copied if this function also returns owned storage.
+func textSource(pkg *ir.Package, fn *ir.Func, v ir.Node, fresh func(*ir.Func) bool) (root *ir.Name, copy, ok bool) {
+	if x, named := v.(*ir.Name); named {
+		if x.Class == ir.PPARAM && x.Curfn == fn && !x.IsClosureVar() && !ir.Reassigned(x) {
+			return nil, true, true
+		}
+		if as, ok := x.Defn.(*ir.AssignListStmt); ok && len(as.Rhs) > 1 {
+			fresh(directTarget(resultInvocation(as.Rhs)))
+		}
+		root = stringOwner(fn, x)
+		if root == nil {
+			return nil, true, stringViewParent(x) != nil
+		}
+		if _, ok := root.Defn.(*ir.AssignListStmt); ok {
+			return root, false, true
+		}
+		v = root.Defn.(*ir.AssignStmt).Y
+	}
+	switch v.Op() {
+	case ir.OLITERAL:
+		return nil, true, true
+	case ir.OADDSTR, ir.OBYTES2STR, ir.ORUNES2STR:
+		return root, false, true
+	}
+	// A substring can be read through its source but cannot be moved:
+	// its address and length may describe only part of the allocation.
+	// The ordinary view checker verifies its bounds and source lifetime.
+	if stringSource(v) != nil {
+		return nil, true, true
+	}
+	target := directTarget(v)
+	if literalStringFunction(target) {
+		return nil, true, true
+	}
+	// A non-retaining function with scalar arguments has no caller
+	// storage to lend. Its ordinary result refers to static storage.
+	if target != nil && target.Sym().Pkg != types.LocalPkg {
+		fact, ok := pkg.OwnershipSummaries[target]
+		if ok && fact.Result == 0 && !fact.ErrorResult && !fact.Unwinds && freshStringType(target.Type()) && scalarArguments(v.(*ir.CallExpr), target.Type()) {
+			return nil, true, true
+		}
+	}
+	return root, false, fresh(target)
 }
 
 // A helper returning only literals or their substrings has no dynamic
@@ -223,7 +257,7 @@ func literalStringFunction(fn *ir.Func) bool {
 // string, needs a separate proof of allocation base and size.
 func stringOwner(fn *ir.Func, x *ir.Name) *ir.Name {
 	for {
-		if tuple, ok := x.Defn.(*ir.AssignListStmt); ok && x.Curfn == fn && tupleTextOwner(tuple) == x {
+		if tuple, ok := x.Defn.(*ir.AssignListStmt); ok && x.Curfn == fn && slices.Contains(tupleTextOwners(tuple), x) {
 			return x
 		}
 		as, ok := x.Defn.(*ir.AssignStmt)
@@ -265,8 +299,36 @@ func lowerStringTemps(fn *ir.Func) {
 					return bindTextReturn(fn, x)
 				}
 			}
-			if i := ownedTextIndex(fn); i >= 0 && i < len(x.Results) && x.Results[i].Op() != ir.ONAME {
-				operand = &x.Results[i]
+			if text := ownedText(fn); text != nil {
+				var slots []*ir.Node
+				last := len(text) - 1
+				for !text.owns(last) {
+					last--
+				}
+				for i, v := range x.Results[:last+1] {
+					if !text.owns(i) {
+						if v.Op() != ir.ONAME && v.Op() != ir.OLITERAL {
+							slots = append(slots, &x.Results[i])
+						}
+						continue
+					}
+					if v.Op() == ir.ONAME {
+						continue
+					}
+					// Expose the borrow feeding a snapshot to the same
+					// lifetime analysis as an explicit local declaration.
+					if add, ok := v.(*ir.AddStringExpr); ok && len(add.List) == 2 && ir.IsConst(add.List[1], constant.String) {
+						for j, arg := range add.List {
+							if arg.Op() != ir.ONAME && stringSource(arg) != nil {
+								slots = append(slots, &add.List[j])
+							}
+						}
+					}
+					slots = append(slots, &x.Results[i])
+				}
+				if len(slots) != 0 {
+					return ir.NewBlockStmt(n.Pos(), append(stageSlots(fn, slots, nil), n))
+				}
 			} else if len(x.Results) == 1 && returnsList(fn) && listCall(x.Results[0]) != nil && len(x.Init()) == 0 {
 				operand = &x.Results[0]
 			}

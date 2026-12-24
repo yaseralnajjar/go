@@ -882,7 +882,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 				}
 			}
 			if len(c.strings) != 0 && base.Errors() == 0 {
-				if problem := verifySnapshots(fn, c.strings, c.earlyDrops, ownedTextIndex(fn) >= 0); problem != "" {
+				if problem := verifySnapshots(fn, c.strings, c.earlyDrops, ownedText(fn)); problem != "" {
 					reject(fn, "string lifetime verification failed: "+problem)
 				}
 			}

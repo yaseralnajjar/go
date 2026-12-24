@@ -2394,27 +2394,36 @@ func format(b []byte) string {
 }
 ```
 
-The same ownership contract can cover a [string returned with plain
-values](texttuple.go). For example, the HTTP ASCII helper returns
-`(lower string, ok bool)`. It returns an empty string for invalid
-input and the result of `strings.ToLower` otherwise. The string can
-occupy any position in the tuple. Every other result must be a value
-that carries no storage obligation. Named string results require
-explicit returns and cannot be read or written separately.
+A [multiple-result function](texttuple.go) can return independent
+strings in any position alongside plain values and a checked final
+error. For example, a [header parser](texttuple_test.go) returns a
+normalized key, a trimmed value and an error. The compiler identifies
+the data fields from the signature. The two private fields carrying
+the error message and identity always refer to static data. The export
+format distinguishes this convention from a borrowed view, an ordinary
+tuple and an error with only plain results.
 
-The compiler checks the complete result list and identifies the
-unique string slot from the signature. It preserves a single evaluation
-of the call and checks the temporary for each result. A forwarder
-transfers the whole allocation. A caller binds a fresh local or
-discards the string. A discarded result still needs a release.
-The [lifetime audit](snapshotaudit.go) tracks views to their final
-read and checks that each path releases the storage or hands it to
-the next caller. The [mapping traces](snapshot_linux_amd64_test.go)
-cover partial use, loops, panic cleanup and forwarding.
-The [export tests](texttuple_internal_test.go) reject ambiguous
-signatures, including a second string or an additional pointer.
+A complete snapshot can move once. When a return uses the same owner
+twice, the compiler copies the additional result before releasing the
+frame. Inputs, literals and verified views also need independent storage
+on a path that promises owned results. Only the selected bytes of a
+substring are copied. A function that only returns literals or relays
+one argument can retain its existing contract.
 
-A function can return a fresh snapshot on one path and an unchanged input or a literal on another. In that case the compiler copies the input or literal on the path that returns it. This keeps the ordinary string header and gives the caller a single release rule. A function that only returns literals or only relays its sole input needs no allocation. A transfer can follow full header copies but cannot start at a substring. Bind a fresh result to a new local, forward it as a fresh result or print it directly. Discarding it or assigning it to a previously declared string is unsupported.
+[Named results](textbindings.go) can use successive local bindings
+when each assignment dominates subsequent reads. A bare return uses
+the binding in effect at that point, or the zero value before the
+first write. A captured result or a conditional assignment with
+multiple reaching definitions still needs a separate proof.
+
+The caller evaluates the call once, binds each owner to a fresh local
+and releases discarded results. The [snapshot audit](snapshotaudit.go)
+checks the individual saved headers and the set of allocations that
+remain live on every path. The [frame audit](fixedaudit.go) checks
+their order relative to other allocations. [Mapping traces](snapshot_linux_amd64_test.go)
+cover forwarding, independent copies, loops and panic cleanup.
+[Export tests](texttuple_internal_test.go) check the exact ownership
+positions and reject conflicting error effects.
 
 A generic function such as `func Relay[T ~string](s T) T { return s }` preserves the full header. Each importing package checks the instantiated body and the compiler-generated dictionary argument. A fresh local receiving the result borrows the original bytes, including when the input is a substring. Only a chain of full copies starting at a complete snapshot can transfer storage to the caller. A function with additional statements or a different return expression needs its own lifetime proof.
 

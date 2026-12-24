@@ -115,11 +115,13 @@ func (c *checker) assignCallResults(n, inner *ir.AssignListStmt) {
 		return
 	}
 	tuple := viewTuple(n)
-	text := tupleTextOwner(n)
+	text := tupleTextOwners(n)
 	if text != nil {
-		if c.strings[text] != n || c.live[text] != 0 || text.Curfn != c.fn {
-			reject(n, "invalid owned string result binding")
-			return
+		for _, x := range text {
+			if c.strings[x] != n || c.live[x] != 0 || x.Curfn != c.fn {
+				reject(n, "invalid owned string result binding")
+				return
+			}
 		}
 		tuple = inner.Rhs[0].(*ir.CallExpr)
 		tuple.NoInline = true
@@ -142,7 +144,7 @@ func (c *checker) assignCallResults(n, inner *ir.AssignListStmt) {
 		if tuple != nil && view(name.Type()) {
 			continue
 		}
-		if name == text {
+		if slices.Contains(text, name) {
 			c.declare(name)
 			c.heap = append(c.heap, name)
 		} else if c.strings[name] == n {
@@ -315,14 +317,27 @@ func (c *checker) currentResults(pos src.XPos, success bool) ir.Nodes {
 // operands together before running any deferred calls or releasing storage.
 // A deferred callee may read or change a named result.
 func (c *checker) tupleReturn(ret *ir.ReturnStmt) ir.Node {
-	text := ownedTextIndex(c.fn)
-	var moved *ir.Name
-	if text >= 0 {
+	text := ownedText(c.fn)
+	exit := frameExit(nil)
+	if text != nil {
 		if len(ret.Results) != c.fn.Type().NumResults() {
 			reject(ret, "missing owned string result")
 			return ret
 		}
-		moved = c.transferText(ret.Results[text])
+		for i := range text {
+			if !text.owns(i) {
+				continue
+			}
+			root := c.transferText(ret.Results[i])
+			if root == nil {
+				return ret
+			}
+			if exit.moved.Has(root) {
+				reject(ret.Results[i], "string allocation transferred twice")
+				return ret
+			}
+			exit.moved.Add(root)
+		}
 	}
 	if len(ret.Results) > 0 && resultCallInit(ret.Results[0]) != nil {
 		// As in a short declaration, noder attached the call and all
@@ -336,7 +351,7 @@ func (c *checker) tupleReturn(ret *ir.ReturnStmt) ir.Node {
 		c.forwardResults(ret, inner, 0)
 	} else {
 		for i, v := range ret.Results {
-			if i == text {
+			if text.owns(i) {
 				continue
 			}
 			if typecheck.Target.OwnershipSummaries[c.fn].View.Dynamic && v.Type().IsSlice() {
@@ -382,7 +397,7 @@ func (c *checker) tupleReturn(ret *ir.ReturnStmt) ir.Node {
 			} else {
 				ret.Results[i] = typecheck.TempAt(pos, c.fn, result.Type)
 			}
-			if i == text {
+			if text.owns(i) {
 				// A full, immutable header has no side effects. Save it
 				// independently so the drop audit can follow the move.
 				body.Append(typecheck.Stmt(ir.NewAssignStmt(pos, ret.Results[i], v)))
@@ -401,7 +416,7 @@ func (c *checker) tupleReturn(ret *ir.ReturnStmt) ir.Node {
 		ret.Results.Append(ir.NewBool(pos, false))
 	}
 	body = append(body, c.deferredCalls()...)
-	body = append(body, c.cleanup(pos, frameExit(moved))...)
+	body = append(body, c.cleanup(pos, exit)...)
 	return typecheck.Stmt(ir.NewBlockStmt(pos, append(body, ret)))
 }
 

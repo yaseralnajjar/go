@@ -124,9 +124,9 @@ func (t *temporaryOwners) statement(stmt ir.Node) ir.Nodes {
 // A blank owner lasts through its defining statement. Scalar blanks
 // need no temporary and named destinations keep their original identity.
 func bindDiscardedResults(fn *ir.Func, as *ir.AssignListStmt) {
-	text := ownedTextIndex(directTarget(resultInvocation(as.Rhs)))
+	text := ownedText(directTarget(resultInvocation(as.Rhs)))
 	for i, v := range as.Rhs {
-		if (v.Type().IsSlice() || i == text) && ir.IsBlank(as.Lhs[i]) {
+		if (v.Type().IsSlice() || text.owns(i)) && ir.IsBlank(as.Lhs[i]) {
 			as.Def = true
 			as.Lhs[i] = declareOwnerSlot(fn, as, v.Type())
 		}

@@ -62,7 +62,7 @@ func validErrorResults(sig *types.Type, lowered bool) bool {
 	if plainPrefix(fields) {
 		return true
 	}
-	return sig.Recv() == nil && !sig.IsVariadic() && (ownedSliceResults(fields) || sliceResultType(fields) != nil)
+	return sig.Recv() == nil && !sig.IsVariadic() && (ownedSliceResults(fields) || sliceResultType(fields) != nil || tupleText(sig, true, lowered) != nil)
 }
 
 func plainPrefix(fields []*types.Field) bool {

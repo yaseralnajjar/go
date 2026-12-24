@@ -246,6 +246,9 @@ func TestReturnedStringTrace(t *testing.T) {
 		name, body, events string
 		sizes              []int
 	}{
+		{"tuple siblings", `x,n,y:=leaf.Both(input);if n==1 && len(x)==8194 && len(y)==8195{println("pass")}`, "1 2 write -2 -1", []int{8194, 8195}},
+		{"tuple aliases", `x,y:=leaf.Twice(input);if x==y && len(y)==8194{println("pass")}`, "1 2 write -2 -1", []int{8194, 8194}},
+		{"tuple error", `x,y,err:=leaf.Read(input);if err==nil && len(x)==8193 && len(y)==8194{println("pass")}`, "1 2 write -2 -1", []int{8193, 8194}},
 		{"tuple", `x,ok:=leaf.Pair(input,2);if ok && len(x)==8194{println("pass")}`, "1 write -1", []int{8194}},
 		{"tuple copy", `x,ok:=leaf.Pair(input,1);if ok && x==input{println("pass")}`, "1 write -1", []int{8193}},
 		{"tuple loop", `for range 2{n,x,ok:=leaf.Middle(input);if !ok || n!=1 || len(x)!=8194{return}};println("pass")`, "1 -1 2 -2 write", []int{8194, 8194}},

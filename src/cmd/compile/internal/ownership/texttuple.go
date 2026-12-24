@@ -12,45 +12,56 @@ import (
 	"cmd/compile/internal/types"
 )
 
-// A fresh result describes a single allocation. Plain siblings can
-// precede or follow the string, so the signature identifies its slot
-// without an additional export field. A second header needs its own
-// provenance and drop obligation.
-func tupleStringIndex(sig *types.Type) int {
-	if sig.NumResults() < 2 || sig.Recv() != nil || sig.IsVariadic() || sig.HasShape() {
-		return -1
-	}
-	index := -1
-	for i, f := range sig.Results() {
-		if plainResult(f.Type) {
-			continue
-		}
-		if index != -1 || !f.Type.IsString() {
-			return -1
-		}
-		index = i
-	}
-	return index
+// A fresh text contract applies to every string in the data results.
+// The two private fields of a checked error are static metadata. Neither
+// is an allocation, even when the caller binds or discards the error.
+type textResults []*types.Field
+
+func (r textResults) owns(i int) bool {
+	return i >= 0 && i < len(r) && r[i].Type.IsString()
 }
 
-func ownedTextIndex(fn *ir.Func) int {
-	if fn == nil || typecheck.Target.OwnershipSummaries[fn].Result != freshResult {
-		return -1
+func tupleText(sig *types.Type, hasError, lowered bool) textResults {
+	if sig.NumResults() < 2 || sig.Recv() != nil || sig.IsVariadic() || sig.HasShape() {
+		return nil
 	}
-	if freshStringType(fn.Type()) {
-		return 0
+	fields := sig.Results()
+	if hasError {
+		fields = errorPrefix(fields, lowered)
 	}
-	return tupleStringIndex(fn.Type())
+	var text textResults
+	for _, f := range fields {
+		if f.Type.IsString() {
+			text = fields
+		} else if !plainResult(f.Type) {
+			return nil
+		}
+	}
+	return text
+}
+
+func ownedText(fn *ir.Func) textResults {
+	if fn == nil {
+		return nil
+	}
+	fact := typecheck.Target.OwnershipSummaries[fn]
+	if fact.Result != freshResult {
+		return nil
+	}
+	if freshStringType(fn.Type()) && !fact.ErrorResult {
+		return fn.Type().Results()
+	}
+	return tupleText(fn.Type(), fact.ErrorResult, true)
 }
 
 func ownedTextTuple(fn *ir.Func) bool {
-	return fn != nil && fn.Type().NumResults() > 1 && ownedTextIndex(fn) >= 0
+	return fn != nil && fn.Type().NumResults() > 1 && ownedText(fn) != nil
 }
 
-// Bind the header only after one verified evaluation of the call.
+// Bind all headers only after one verified evaluation of the call.
 // Reading a temporary from another slot, reusing a live destination
 // or forgetting a discard would lose the unique cleanup obligation.
-func tupleTextOwner(as *ir.AssignListStmt) *ir.Name {
+func tupleTextOwners(as *ir.AssignListStmt) []*ir.Name {
 	if as == nil || as.Op() != ir.OAS2 || !as.Def || len(as.Rhs) < 2 || len(as.Rhs) != len(as.Lhs) {
 		return nil
 	}
@@ -66,12 +77,27 @@ func tupleTextOwner(as *ir.AssignListStmt) *ir.Name {
 	if !ownedTextTuple(fn) || call.Fun != fn.Nname || call.Type() != fn.Type().ResultsTuple() || len(as.Rhs) != fn.Type().NumResults() {
 		return nil
 	}
-	i := ownedTextIndex(fn)
-	x, ok := as.Lhs[i].(*ir.Name)
-	if !ok || ir.IsBlank(x) || x.Class != ir.PAUTO || x.Defn != as || x.Curfn == nil || x.IsClosureVar() || x.Addrtaken() || !types.Identical(x.Type(), fn.Type().Result(i).Type) || !verifiedAssignmentTemps(x.Curfn, fn.Type(), inner, as) {
-		return nil
+	text := ownedText(fn)
+	var owners []*ir.Name
+	for i := range text {
+		if !text.owns(i) {
+			continue
+		}
+		x, ok := as.Lhs[i].(*ir.Name)
+		if !ok || ir.IsBlank(x) || x.Class != ir.PAUTO || x.Defn != as || x.Curfn == nil || x.IsClosureVar() || x.Addrtaken() ||
+			!types.Identical(x.Type(), text[i].Type) || slices.Contains(owners, x) {
+			return nil
+		}
+		if len(owners) == 0 {
+			if !verifiedAssignmentTemps(x.Curfn, fn.Type(), inner, as) {
+				return nil
+			}
+		} else if x.Curfn != owners[0].Curfn {
+			return nil
+		}
+		owners = append(owners, x)
 	}
-	return x
+	return owners
 }
 
 // A full header copy preserves both the allocation base and the byte

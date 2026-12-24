@@ -147,7 +147,7 @@ func fixedCallee(call *ir.CallExpr) (ir.OwnershipSummary, bool) {
 
 func fixedHost(fn *ir.Func) bool {
 	if fn.OClosure != nil || fn.Wrapper() || fn.IsPackageInit() || fn.RangeParent != nil ||
-		len(fn.Body) == 0 || !scalarResults(fn.Type()) && ownedTextIndex(fn) < 0 && !returnsOwnedSlice(fn) && !frameErrorResults(fn) && !returnsBorrowedViews(fn) {
+		len(fn.Body) == 0 || !scalarResults(fn.Type()) && ownedText(fn) == nil && !returnsOwnedSlice(fn) && !frameErrorResults(fn) && !returnsBorrowedViews(fn) {
 		return false
 	}
 	for _, f := range fn.Type().RecvParams() {

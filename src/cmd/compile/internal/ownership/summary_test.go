@@ -289,6 +289,8 @@ func FuzzReadSummary(f *testing.F) {
 		f.Add(uint16(2), trailer(2, staticErrorResult, []byte{flags | errorCount, 2, 0}))
 		f.Add(uint16(2), trailer(2, staticErrorResult, []byte{flags | errorCount | errorNonnegative, 2, 0}))
 	}
+	f.Add(uint16(0), trailer(0, textErrorResult, []byte{0}))
+	f.Add(uint16(1), trailer(1, textErrorResult, []byte{errorElements | errorSchedules, 1}))
 	f.Add(uint16(0), trailer(0, fallibleValuesResult, nil))
 	f.Add(uint16(0), faultMagic+string([]byte{faultDivide})+trailer(0, fallibleValuesResult, nil))
 	f.Add(uint16(1), trailer(1, fallibleOwnerResult, []byte{0}))
@@ -351,6 +353,9 @@ func FuzzReadSummary(f *testing.F) {
 		}
 		if fact.ErrorResult {
 			tag = staticErrorResult
+			if fact.Result == freshResult {
+				tag = textErrorResult
+			}
 			if fact.CountParam != 0 {
 				tail = append(binary.AppendUvarint(nil, uint64(fact.CountParam)), tail...)
 			}

@@ -11,6 +11,15 @@ import (
 
 const textTupleLibrary = "package leaf" + textTupleFunctions
 const textTupleFunctions = `
+func Both(s string)(string,int,string){return s+"a",1,s+"bb"}
+func Twice(s string)(string,string){x:=s+"!"; y:=x; return x,y}
+func Read(s string)(string,string,error){return s,s+"!",nil}
+func Named(s string, ok bool)(a,b string,err error){
+	if !ok{return}
+	a,b=Twice(s)
+	a=a+"?"
+	return
+}
 func RelayPair(s string)(string,bool){return Pair(s,2)}
 func Pair(s string,n int)(text string,ok bool){
 	if n==0{return "",false}
@@ -23,6 +32,35 @@ func Last(b []byte)(bool,string){return true,string(b)}
 
 func TestTextTuple(t *testing.T) {
 	for _, tc := range []struct{ name, body, want string }{
+		{"siblings", `
+func relay(s string)(string,int,string){return leaf.Both(s)}
+func main(){
+	a,n,b:=relay("go")
+	c,d:=leaf.Twice(b)
+	println(a,n,b,c,d)
+}`, "goa 1 gobb gobb! gobb!\n"},
+		{"error", `
+func relay(s string)(string,string,error){return leaf.Read(s)}
+func main(){
+	a,b,err:=relay("go")
+	println(a,b,err==nil)
+}`, "go go! true\n"},
+		{"named", `
+func main(){
+	a,b,err:=leaf.Named("go",true)
+	println(a,b,err==nil)
+	c,d,failure:=leaf.Named("go",false)
+	println(len(c),len(d),failure==nil)
+}`, "go!? go! true\n0 0 true\n"},
+		{"discard siblings", `
+func main(){
+	for range 2{
+		_,_,s:=leaf.Both("ok")
+		x,_,_:=leaf.Read(s)
+		println(x)
+	}
+	leaf.Read("unused")
+}`, "okbb\nokbb\n"},
 		{"order", `
 func run(s string,n int){
 	text,ok:=leaf.Pair(s,n)
@@ -89,6 +127,9 @@ func TestTextTupleReject(t *testing.T) {
 		{"alias", `func main(){s,ok:=leaf.Pair("a",2);p:=&s;*p="new";println(s,ok)}`},
 		{"view", `func bad()(string,bool){s,ok:=leaf.Pair("a",2);return s[1:],ok}
 func main(){s,ok:=bad();println(s,ok)}`},
+		{"named capture", `func escape(s string)(a,b string,err error){a,b=leaf.Twice(s);defer func(){a=b}();return}
+func main(){a,b,err:=escape("x");println(a,b,err==nil)}`},
+		{"overwrite sibling", `func main(){a,b:=leaf.Twice("x");b=a;println(a,b)}`},
 		{"late", `func main(){defer leaf.Pair("a",2)}`},
 		{"capture", `func main(){s,ok:=leaf.Pair("a",2);f:=func(){println(s)};f();println(ok)}`},
 		{"short", `func main(){var t string; {s,_:=leaf.Pair("a",2); t=s[1:]};println(t)}`},
@@ -106,4 +147,45 @@ func main(){s,ok:=bad();println(s,ok)}`},
 			}
 		})
 	}
+}
+
+func TestTextHeader(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "header/header.go", `package header
+
+import (
+	"errors"
+	"strings"
+)
+
+var ErrSeparator = errors.New("missing header separator")
+
+func Split(line string) (string, string, error) {
+	key, value, ok := strings.Cut(line, ":")
+	if !ok {
+		return "", "", ErrSeparator
+	}
+	return strings.ToLower(strings.TrimSpace(key)), strings.TrimSpace(value), nil
+}
+`)
+	write(t, dir, "main.go", `package main
+
+import "example.org/check/header"
+
+func show(line string) {
+	key, value, err := header.Split(line)
+	if err != nil {
+		println(err == header.ErrSeparator, err.Error())
+		return
+	}
+	println(key, value)
+}
+
+func main() {
+	show("Content-Type: application/json ")
+	show("bad")
+	show("Date: 12:00")
+}
+`)
+	checkProfiles(t, dir, "content-type application/json\ntrue missing header separator\ndate 12:00\n")
 }

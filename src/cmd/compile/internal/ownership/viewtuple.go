@@ -42,30 +42,30 @@ func sliceResultType(fields []*types.Field) *types.Type {
 // establish a view. Check hidden operands as well as visible reads and
 // stores, both before lowering and again after escape analysis.
 func explicitViewResults(fn *ir.Func) bool {
-	return explicitHeaderResults(fn, (*types.Type).IsSlice)
+	return explicitHeaderResults(fn, fn.Type().Results(), (*types.Type).IsSlice)
 }
 
 // A deferred write or a bare return could substitute a different
 // header. Check the result slots as well as the return operands.
-func explicitHeaderResults(fn *ir.Func, header func(*types.Type) bool) bool {
-	named := false
-	for _, f := range fn.Type().Results() {
+func explicitHeaderResults(fn *ir.Func, fields []*types.Field, header func(*types.Type) bool) bool {
+	var named ir.NameSet
+	for _, f := range fields {
 		if f.Sym == nil || !header(f.Type) {
 			continue
 		}
-		named = true
 		x, ok := f.Nname.(*ir.Name)
 		if !ok || x.Class != ir.PPARAMOUT || x.Curfn != fn || x.Addrtaken() || x.Esc() == ir.EscHeap {
 			return false
 		}
+		named.Add(x)
 	}
-	if !named {
+	if len(named) == 0 {
 		return true
 	}
 	var usesResult func(ir.Node) bool
 	usesResult = func(n ir.Node) bool {
 		if x, ok := n.(*ir.Name); ok {
-			return x.Class == ir.PPARAMOUT && header(x.Type())
+			return named.Has(x)
 		}
 		return ir.DoChildrenWithHidden(n, usesResult)
 	}

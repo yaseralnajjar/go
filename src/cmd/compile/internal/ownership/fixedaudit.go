@@ -36,6 +36,7 @@ type fixedAudit struct {
 	returning    *ir.ReturnStmt
 	returns      []ir.OwnershipEpilogue
 	owners       map[*ir.Name]frameOwner
+	textTuples   map[ir.Node][]*ir.Name             // independent snapshots in result order
 	containers   map[ir.Node]*ir.Name               // map, string or growing slice declaration
 	storage      map[*ir.Name]*ir.Name              // growing slice to allocation record
 	saves        map[*ir.Name]ir.OwnershipSliceSave // saved argument to verified allocation
@@ -338,6 +339,12 @@ func (a *fixedAudit) verifyLifetimes(fn *ir.Func) {
 	}
 	if !a.uses(fn, nil) {
 		return
+	}
+	for as := range a.textTuples {
+		if a.statements[as] == nil {
+			a.fail(as, "missing string result declaration")
+			return
+		}
 	}
 	for as := range a.containers {
 		if a.statements[as] == nil {
@@ -1124,13 +1131,9 @@ func (a *fixedAudit) free(n ir.Node, p *ir.Name) bool {
 // Reconstruct the full snapshot saved before cleanup. The separate
 // snapshot verifier checks that the result is never overwritten and
 // no alias escapes on any path. Never transfer the source byte slice.
-func (a *fixedAudit) returnedSnapshot(ret *ir.ReturnStmt, body ir.Nodes) *ir.Name {
-	index := 0
-	if len(ret.Results) != 1 {
-		index = tupleStringIndex(a.viewCaller.Type())
-		if index < 0 || len(ret.Results) != a.viewCaller.Type().NumResults() {
-			return nil
-		}
+func (a *fixedAudit) returnedSnapshot(ret *ir.ReturnStmt, body ir.Nodes, index int) *ir.Name {
+	if len(ret.Results) != a.viewCaller.Type().NumResults() {
+		return nil
 	}
 	if len(ret.Init()) != 0 {
 		return nil
@@ -1152,7 +1155,7 @@ func (a *fixedAudit) returnedSnapshot(ret *ir.ReturnStmt, body ir.Nodes) *ir.Nam
 		if root == nil {
 			return nil
 		}
-		if a.containers[root.Defn] != root {
+		if a.containers[root.Defn] != root && !slices.Contains(a.textTuples[root.Defn], root) {
 			return nil
 		}
 		return root
@@ -1308,6 +1311,7 @@ func (a *fixedAudit) flow(body ir.Nodes, live []*ir.Name, top bool) bool {
 			if container := a.containers[s]; container != nil {
 				live = append(live, container)
 			}
+			live = append(live, a.textTuples[s]...)
 			if block := sliceGuardBlock(s); block != nil && ownedSliceTuple(s) != nil {
 				guard := block.List[1].(*ir.IfStmt)
 				if a.flow(guard.Body, live, false) {
@@ -1348,13 +1352,18 @@ func (a *fixedAudit) flow(body ir.Nodes, live []*ir.Name, top bool) bool {
 					a.fail(s, "unverified slice result")
 					return false
 				}
-			} else if ownedTextIndex(a.viewCaller) >= 0 {
-				p := a.returnedSnapshot(s, body[:i])
-				if p == nil {
-					a.fail(s, "unverified snapshot transfer")
-					return false
+			} else if text := ownedText(a.viewCaller); text != nil {
+				for j := range text {
+					if !text.owns(j) {
+						continue
+					}
+					p := a.returnedSnapshot(s, body[:i], j)
+					if p == nil || transferred.Has(p) {
+						a.fail(s, "unverified snapshot transfer")
+						return false
+					}
+					transferred.Add(p)
 				}
-				transferred.Add(p)
 			}
 			if len(transferred) > 0 {
 				// Other paths share the live prefix. Remove all transferred roots
@@ -1367,7 +1376,7 @@ func (a *fixedAudit) flow(body ir.Nodes, live []*ir.Name, top bool) bool {
 				}
 			}
 			a.releases(body[:i], live, firstFree, n)
-			if len(live) >= 2 && len(a.containers) == 0 && len(a.storage) == 0 && len(s.Results) == 1 && i == len(body)-1 {
+			if len(live) >= 2 && len(a.containers) == 0 && len(a.textTuples) == 0 && len(a.storage) == 0 && len(s.Results) == 1 && i == len(body)-1 {
 				if block, ok := a.statements[s].(*ir.BlockStmt); ok {
 					a.recordReturn(block, s.Results[0], live)
 				}

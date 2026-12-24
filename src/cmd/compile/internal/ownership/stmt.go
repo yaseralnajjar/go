@@ -159,8 +159,10 @@ func (c *checker) lastUses(list ir.Nodes) map[int][]*ir.Name {
 	}
 	for i, n := range list {
 		if as, ok := n.(*ir.AssignListStmt); ok && len(c.strings) != 0 {
-			if x := tupleTextOwner(as); x != nil && c.strings[x] == as && c.stringRoots[x] == x {
-				record(x, i)
+			for _, x := range tupleTextOwners(as) {
+				if c.strings[x] == as && c.stringRoots[x] == x {
+					record(x, i)
+				}
 			}
 		}
 		for _, src := range frameSources(n) {
@@ -934,7 +936,7 @@ func (c *checker) lowerStmt(n ir.Node, allowOwner bool) ir.Node {
 		}
 		if n.Op() == ir.OAS2 && len(n.Rhs) != 0 {
 			if inner := resultCallInit(n.Rhs[0]); inner != nil {
-				if !allowOwner && tupleTextOwner(n) != nil {
+				if !allowOwner && tupleTextOwners(n) != nil {
 					reject(n, "owned string result requires a direct assignment")
 					return n
 				}

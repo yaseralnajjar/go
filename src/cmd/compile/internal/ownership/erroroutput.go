@@ -31,7 +31,7 @@ func errorDestinations(as *ir.AssignListStmt) bool {
 		return false
 	}
 	for _, dst := range as.Lhs[:n-1] {
-		if x, ok := dst.(*ir.Name); ok && !ir.IsBlank(x) && view(x.Type()) && as.Def && x.Defn == as {
+		if x, ok := dst.(*ir.Name); ok && !ir.IsBlank(x) && (view(x.Type()) || x.Type().IsString()) && as.Def && x.Defn == as {
 			continue
 		}
 		if dst.Op() != ir.ONAME || !ir.IsBlank(dst) && !plainResult(dst.Type()) {

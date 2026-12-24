@@ -57,7 +57,8 @@ const (
 	fallibleSliceResult   = 28 // owned slices and copies followed by a failure bit
 	elementResult         = 29 // nullable borrow of an element of the slice parameter
 	boundedStringResult   = 30 // fresh string with a maximum input byte length
-	firstParamResult      = 31
+	textErrorResult       = 31 // independent strings followed by a checked error
+	firstParamResult      = 32
 	// The maximum allocation size on the checked linux/amd64 runtime.
 	maxOwnedBytes = 1 << 48
 )
@@ -123,7 +124,7 @@ func scalarFactory(fn *ir.Func) bool {
 }
 
 func validFreshResult(sig *types.Type, readOnly []byte) bool {
-	return freshPointerType(sig) || freshStringType(sig) || tupleStringIndex(sig) >= 0 || listResultType(sig) && !readsParam(readOnly, 0) ||
+	return freshPointerType(sig) || freshStringType(sig) || tupleText(sig, false, false) != nil || listResultType(sig) && !readsParam(readOnly, 0) ||
 		!sig.HasShape() && cloneSignature(sig) && readsParam(readOnly, 0)
 }
 
@@ -357,6 +358,9 @@ func WriteSummary(w *bytes.Buffer, fn *ir.Func) {
 		if fact.Result == ownedSliceResult {
 			valid = ownedSliceSignature(fn) && fact.CountParam == 0 && !fact.View.Dynamic
 		}
+		if fact.Result == freshResult {
+			valid = tupleText(fn.Type(), true, true) != nil && !fact.Unwinds && fact.CountParam == 0 && !fact.View.Dynamic
+		}
 		if fact.Unwinds && fact.Result == 0 {
 			valid = staticErrorSignal(fn, fact)
 		}
@@ -366,7 +370,11 @@ func WriteSummary(w *bytes.Buffer, fn *ir.Func) {
 		if fact.ElementsOnly && !validElementsSignature(fn, fact) {
 			base.FatalfAt(fn.Pos(), "invalid slice capacity summary for %v", fn)
 		}
-		data = binary.AppendUvarint(data, staticErrorResult)
+		tag := uint64(staticErrorResult)
+		if fact.Result == freshResult {
+			tag = textErrorResult
+		}
+		data = binary.AppendUvarint(data, tag)
 		data = append(data, errorEffects(fact))
 		if fact.View.Dynamic {
 			data = appendViewSource(data, fact)
@@ -545,6 +553,9 @@ func ReadSummary(r *strings.Reader, fn *ir.Func) error {
 	validResult := fact.Result == 0 && copyResults(sig)
 	if fact.ErrorResult {
 		validResult = errorSignature(sig) && validCountParam(sig, fact.CountParam, 2)
+		if fact.Result == freshResult {
+			validResult = tupleText(sig, true, false) != nil
+		}
 		if socketResult(sig) {
 			validResult = fact.Result == 0 && fact.CountParam == 0 && fact.ErrorMode == ir.ErrorFull
 		}
@@ -853,12 +864,18 @@ func readSummary(r *strings.Reader, arity int) (*ir.OwnershipSummary, error) {
 		}
 		fact.FieldOffset = offset
 	}
-	if result == staticErrorResult {
+	if result == staticErrorResult || result == textErrorResult {
 		flags, err := r.ReadByte()
 		if err != nil || arity == 0 && flags&errorElements != 0 {
 			return nil, errors.New("invalid error result effects")
 		}
 		fact.Result = 0
+		if result == textErrorResult {
+			if flags & ^(errorElements|errorSchedules) != 0 {
+				return nil, errors.New("conflicting text ownership effects")
+			}
+			fact.Result = freshResult
+		}
 		fact.ErrorResult = true
 		fact.ElementsOnly = flags&errorElements != 0
 		fact.Schedules = flags&errorSchedules != 0

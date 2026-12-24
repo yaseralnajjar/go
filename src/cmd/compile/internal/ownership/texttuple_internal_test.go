@@ -14,8 +14,8 @@ import (
 	"cmd/internal/src"
 )
 
-// The data identifies a fresh allocation but does not encode its index.
-// Independently reconstruct the expected unique slot from source types.
+// The data identifies a fresh result contract without encoding indices.
+// Independently reconstruct the expected slots from source types.
 func FuzzTextTupleSummary(f *testing.F) {
 	initReleaseTestTypes()
 	pos := src.NoXPos
@@ -32,7 +32,7 @@ func FuzzTextTupleSummary(f *testing.F) {
 		typecheck.Target = ir.NewPackage(true)
 		defer func() { typecheck.Target = old }()
 		var out []*types.Field
-		index, count := -1, 0
+		count := 0
 		plain := true
 		for i, k := range data {
 			var sym *types.Sym
@@ -42,7 +42,6 @@ func FuzzTextTupleSummary(f *testing.F) {
 			j := int(k) % len(choices)
 			switch j {
 			case 0:
-				index = i
 				count++
 			case 1, 2:
 			default:
@@ -50,11 +49,43 @@ func FuzzTextTupleSummary(f *testing.F) {
 			}
 			out = append(out, types.NewField(pos, sym, choices[j]))
 		}
-		fn := ir.NewFunc(pos, pos, pkg.Lookup("Read"), types.NewSignature(nil, nil, out))
-		err := ReadSummary(strings.NewReader(trailer(0, freshResult, nil)), fn)
-		want := count == 1 && plain
-		if got := ownedTextIndex(fn); (err == nil) != want || (got >= 0) != want || want && got != index {
-			t.Fatalf("fields %v: slot %d, error %v, want valid %t at %d", data, got, err, want, index)
+		for _, checked := range []bool{false, true} {
+			fields := out
+			tag := uint64(freshResult)
+			var tail []byte
+			if checked {
+				fields = append(fields, types.NewField(pos, nil, types.ErrorType))
+				tag, tail = textErrorResult, []byte{0}
+			}
+			fn := ir.NewFunc(pos, pos, pkg.Lookup("Read"), types.NewSignature(nil, nil, fields))
+			err := ReadSummary(strings.NewReader(trailer(0, tag, tail)), fn)
+			want := count > 0 && plain
+			if (err == nil) != want {
+				t.Fatalf("fields %v checked %t: error %v, want valid %t", data, checked, err, want)
+			}
+			if checked {
+				static := types.NewField(pos, nil, types.Types[types.TSTRING])
+				fn.Nname.SetType(types.NewSignature(nil, nil, append(out, static, static)))
+			}
+			got := ownedText(fn)
+			for i := range fn.Type().Results() {
+				owns := want && i < len(data) && int(data[i])%len(choices) == 0
+				if got.owns(i) != owns {
+					t.Fatalf("fields %v checked %t: slot %d, want owned %t", data, checked, i, owns)
+				}
+			}
 		}
 	})
+}
+
+func TestTextErrorEffects(t *testing.T) {
+	for i := range 256 {
+		flags := byte(i)
+		data := trailer(1, textErrorResult, []byte{flags, 0})
+		fact, err := readSummary(strings.NewReader(data), 1)
+		want := flags & ^(errorElements|errorSchedules) == 0
+		if (err == nil) != want || (fact != nil) != want || want && (!fact.ErrorResult || fact.Result != freshResult || errorEffects(*fact) != flags) {
+			t.Fatalf("flags %#02x: %+v, %v, want valid %v", flags, fact, err, want)
+		}
+	}
 }

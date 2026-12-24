@@ -46,7 +46,7 @@ func (defs snapshotDefs) origins() (map[*ir.Name]*ir.Name, string) {
 					return nil, "unknown acquisition"
 				}
 			case *ir.AssignListStmt:
-				if tupleTextOwner(as) == root {
+				if slices.Contains(tupleTextOwners(as), root) {
 					break
 				}
 				call := splitSource(as)
@@ -72,10 +72,35 @@ func (defs snapshotDefs) origins() (map[*ir.Name]*ir.Name, string) {
 	return roots, ""
 }
 
+// A return may save several independent snapshots. Keep their storage
+// readable for deferred calls but remove it from the release order.
+// Each edge shares its predecessor's saved prefix without mutating it.
+type savedSnapshot struct {
+	root, result *ir.Name
+}
+
+type snapshotState struct {
+	dropState
+	saved []savedSnapshot
+}
+
+func (s snapshotState) equal(t snapshotState) bool {
+	return s.dropState.equal(t.dropState) && slices.Equal(s.saved, t.saved)
+}
+
+func (s snapshotState) borrowed(root *ir.Name) bool {
+	for _, v := range s.saved {
+		if v.root == root {
+			return true
+		}
+	}
+	return false
+}
+
 // verifySnapshots reads the lowered control flow, independently of the
 // checker's heap list. Require the same obligations on every incoming
 // edge. A loop must restore its entry state before the next iteration.
-func verifySnapshots(fn *ir.Func, defs snapshotDefs, early map[ir.Node]*ir.Name, returns bool) string {
+func verifySnapshots(fn *ir.Func, defs snapshotDefs, early map[ir.Node]*ir.Name, text textResults) string {
 	g := newForwardGraph()
 	f := g.forward
 	f.rangeInputs = make(map[*flowPoint]*flowPoint)
@@ -104,12 +129,12 @@ func verifySnapshots(fn *ir.Func, defs snapshotDefs, early map[ir.Node]*ir.Name,
 	// No reference to the checker's declaration order is needed. Recover
 	// it from the order in which the generated program acquires storage.
 	order := make(dropOrder)
-	return verifyObligationsFunc(f, entry, "outstanding snapshot at exit", dropState.equal, func(p *flowPoint, s *dropState) string {
+	return verifyObligationsFunc(f, entry, "outstanding snapshot at exit", snapshotState.equal, func(p *flowPoint, s *snapshotState) string {
 		for _, use := range p.uses {
 			// The graph records every parallel destination as an
 			// access. The verified owner slot is being initialized
 			// here, after the argument and call points have run.
-			if as, ok := f.stmt[p].(*ir.AssignListStmt); ok && defs[use.root] == as && tupleTextOwner(as) == use.root {
+			if as, ok := f.stmt[p].(*ir.AssignListStmt); ok && defs[use.root] == as && slices.Contains(tupleTextOwners(as), use.root) {
 				continue
 			}
 			// A list of literals or caller-owned strings has an empty
@@ -119,14 +144,19 @@ func verifySnapshots(fn *ir.Func, defs snapshotDefs, early map[ir.Node]*ir.Name,
 				wants = []*ir.Name{roots[use.root]}
 			}
 			for _, want := range wants {
-				if !s.contains(order, want) {
+				if !s.contains(order, want) && !s.borrowed(want) {
 					return "use outside lifetime"
 				}
 			}
 		}
-		if overwritesHeader(f.stmt[p], roots, s.result) {
+		for _, v := range s.saved {
+			if overwritesHeader(f.stmt[p], nil, v.result) {
+				return "overwritten result"
+			}
+		}
+		if overwritesHeader(f.stmt[p], roots, nil) {
 			as, ok := f.stmt[p].(*ir.AssignListStmt)
-			if !ok || !s.snapshotRotation(as, order, roots) {
+			if !ok || len(s.saved) != 0 || !s.snapshotRotation(as, order, roots) {
 				return "overwritten snapshot or result"
 			}
 		}
@@ -137,45 +167,49 @@ func verifySnapshots(fn *ir.Func, defs snapshotDefs, early map[ir.Node]*ir.Name,
 				if defs[x] != n || p.def != x {
 					return "unexpected assignment"
 				}
-				if roots[x] == x && !s.push(order, x) {
+				if roots[x] == x && (len(s.saved) != 0 || !s.push(order, x)) {
 					return "duplicate acquisition"
 				}
 			} else if src, ok := n.Y.(*ir.Name); ok && roots[src] != nil {
-				if !returns || !s.contains(order, roots[src]) || s.result != nil || x == nil || !x.AutoTemp() && x.Class != ir.PPARAMOUT ||
+				if text == nil || !s.contains(order, roots[src]) || x == nil || x.Curfn != fn || !x.AutoTemp() && x.Class != ir.PPARAMOUT ||
 					stringOwner(fn, src) != roots[src] {
 					return "invalid transfer"
 				}
-				s.moved, s.result = roots[src], x
+				s.live.Delete(order[roots[src]])
+				s.saved = append(slices.Clip(s.saved), savedSnapshot{roots[src], x})
 			}
 		case *ir.AssignListStmt:
-			if x := tupleTextOwner(n); x != nil {
-				if defs[x] != n || roots[x] != x || !s.push(order, x) {
+			for _, x := range tupleTextOwners(n) {
+				if defs[x] != n || roots[x] != x || len(s.saved) != 0 || !s.push(order, x) {
 					return "invalid tuple acquisition"
 				}
 			}
 		case *ir.CallExpr:
-			if borrowRuntimeCall(n) == "ownershipFreeString" && !s.release(order, releasedString(n), early[n]) {
+			if borrowRuntimeCall(n) == "ownershipFreeString" && (len(s.saved) != 0 && early[n] != nil || !s.release(order, releasedString(n), early[n])) {
 				return "wrong release"
 			}
 		case *ir.ReturnStmt:
-			if returns {
-				i := 0
-				if len(n.Results) != 1 {
-					i = tupleStringIndex(fn.Type())
-					if i < 0 || len(n.Results) != fn.Type().NumResults() {
-						return "missing result"
-					}
+			if text != nil {
+				if len(n.Results) < len(text) || len(n.Results) != fn.Type().NumResults() {
+					return "missing result"
 				}
-				v := n.Results[i]
-				if s.result != nil {
-					if v != s.result {
-						return "wrong result"
+				for i := range text {
+					if !text.owns(i) {
+						continue
 					}
-				} else if !ir.IsConst(v, constant.String) || ir.StringVal(v) != "" {
-					return "unverified result"
+					v := n.Results[i]
+					if ir.IsConst(v, constant.String) && ir.StringVal(v) == "" {
+						continue
+					}
+					if len(s.saved) == 0 || s.saved[0].result != v {
+						return "unverified result"
+					}
+					s.saved = s.saved[1:]
+				}
+				if len(s.saved) != 0 {
+					return "unused transfer"
 				}
 			}
-			s.finish()
 		}
 		return ""
 	})
