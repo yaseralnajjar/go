@@ -96,17 +96,48 @@ A parked G cannot change its descriptor or interest. Linux overwrites only the r
 
 An empty nonblocking probe of a large set still costs a kernel scan. While there is runnable work, the scheduler spreads that cost over one turn per eight distinct descriptors in the last probe, rounded up and capped at 16 turns. New arrivals have each just missed a private probe. They can use the remaining turns without restarting the interval. It checks the monotonic clock before skipping a probe. It retries at the first scheduling opportunity after 16 microseconds or the earliest finite deadline, whichever comes first. This bounds skipped opportunities, not the time taken by a running goroutine. The clock check uses the current earliest deadline, including new arrivals. The scheduler checks helper completions independently on every turn and always probes before sleeping. The two bounds use 16 bytes per scheduler. [Clock and turn checks](../../../../runtime/ownership_readiness_linux_amd64_test.go) and [progress under load](poll_linux_amd64_test.go) exercise both limits.
 
-A [blocking file job](../../../../runtime/ownership_filewait_linux_amd64.go) completes on a futex. With both kinds of work pending the scheduler probes readiness before collecting completions. It keeps main off the scheduler thread during a blocking call if a readiness waiter depends on it. An idle scheduler sleeps on the completion word so a helper can wake it immediately. Both sleep paths consult the same earliest timer and descriptor deadline. The linker checks one call from each path.
+### Waiting for descriptor readiness and blocking calls together
 
-For a timed wait the scheduler passes the original monotonic deadline
-to Linux with `FUTEX_WAIT_BITSET_PRIVATE` and all bits selected. A
-descheduled thread cannot extend the wait by submitting an old relative
-duration. An untimed wait still uses `FUTEX_WAIT_PRIVATE`. Either wait
-ends on the same completion signal. A deadline closes admission before
-the scheduler collects the outstanding processors. A worker that still
-holds a processor must reach its next scheduling point first.
+The scheduler probes the [readiness vector](../../../../runtime/ownership_readiness_linux_amd64.go)
+before collecting [blocking file jobs](../../../../runtime/ownership_filewait_linux_amd64.go).
+A blocking call from main runs on a helper if a readiness waiter depends
+on it. Both paths use the earliest application timer or descriptor deadline.
 
-When the vector contains descriptors a mixed wait also sets a retry time. Consecutive empty idle probes double the interval from 16 microseconds to at most one millisecond. A change in membership, readiness or runnable work resets the interval. Empty descriptor masks alone require no retries. The retry uses an absolute time across interruptions and processor recall. This trades wakeups and possible latency for a thread count independent of the number of readiness waiters. The interval does not bound dispatch latency. Linux rechecks each caller's own descriptor before returning a result. Concurrent close and descriptor reuse still require synchronization by the application.
+If the probe found no events, the idle scheduler can wait for either
+kind of work in one `ppoll`. It snapshots the vector before offering
+processors to helpers. Only the scheduler can edit the queue, rebuild
+the vector or release its storage. A wake recalls the offer and joins
+outstanding borrowers. The scheduler probes again before using a result.
+Each waiter still checks its own descriptor. Applications must synchronize
+concurrent close and descriptor reuse.
+
+The [notification protocol](../../../../runtime/ownership_pollwake_linux_amd64.go)
+uses the same signal as Go's asynchronous preemption. Before starting
+helpers, the initial thread blocks `SIGURG` and checks directed delivery.
+Every helper inherits the blocked mask. Only the scheduler temporarily
+restores the inherited mask, atomically with entering `ppoll`. The handler
+returns directly through the Linux signal restorer on the initial thread's
+system stack. The [linker](../../../link/internal/ld/ownership.go) checks
+both entry points, the installation site and the private syscall paths.
+
+The scheduler publishes its thread ID and then checks the completion
+word. A helper publishes the last processor return before loading the ID.
+An earlier completion prevents sleep. A later notification either remains
+pending until the mask changes or interrupts the wait. After disarming,
+the scheduler checks the word again before a futex wait. A late or
+unrelated signal can cause an extra probe. It cannot complete a call,
+restart a deadline or change a returned event.
+
+Without descriptors, the scheduler sleeps directly on the completion
+word. A timed futex wait uses the absolute monotonic deadline with
+`FUTEX_WAIT_BITSET_PRIVATE`. Untimed waits use `FUTEX_WAIT_PRIVATE`.
+If the inherited signal policy or the host prevents directed wakeups,
+the scheduler also uses that futex for mixed waits. Empty idle probes
+then back off from 16 microseconds to one millisecond. Readiness, a
+membership change or runnable work resets the interval. The interval
+does not bound dispatch latency. A borrowed processor must still reach
+its next scheduling point. [Tests for both wake orders](poll_linux_amd64_test.go)
+keep one side blocked until the other reports completion.
 
 A positive timeout becomes one monotonic deadline before the initial probe. A stale wake never resets it. A waiter reaching its deadline makes one final nonblocking probe so an event racing the timeout can still be delivered. If a helper takes over, it computes the remaining milliseconds after acquiring the call and rounds up a partial millisecond. The [timeout trace](poll_linux_amd64_test.go) checks nine overlapping deadlines on a single epoll instance.
 
