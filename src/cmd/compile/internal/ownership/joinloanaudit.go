@@ -73,7 +73,7 @@ func verifyJoinedLoans(fn *ir.Func, plans map[*ir.Name]*joinedLoan, reads callRe
 			descendants.Add(child)
 			work = append(work, children[child]...)
 		}
-		if !bindings[plan.decl] {
+		if !bindings[plan.decl] || plan.empty && !plan.zeroHeader(x) {
 			return false
 		}
 		places := make(map[loan]bool)
@@ -90,7 +90,7 @@ func verifyJoinedLoans(fn *ir.Func, plans map[*ir.Name]*joinedLoan, reads callRe
 				if as != plan.decl || !ok || !v.borrowed() || !v.valid(s) || v.loan() != place {
 					return false
 				}
-			} else if joinedSource(as.Y) != place {
+			} else if !plan.validSource(as, place) {
 				return false
 			}
 			if plan.parent == nil && !plan.roots[place.root] {
@@ -107,10 +107,23 @@ func verifyJoinedLoans(fn *ir.Func, plans map[*ir.Name]*joinedLoan, reads callRe
 	return true
 }
 
+// Recheck the original owner and all three coordinates after lowering.
+// A whole-header copy cannot be substituted for a slice or vice versa.
+func (plan *joinedLoan) validSource(as *ir.AssignStmt, place loan) bool {
+	window, saved := plan.windows[as]
+	s, sliced := as.Y.(*ir.SliceExpr)
+	if !saved {
+		return !sliced && joinedSource(as.Y) == place
+	}
+	return sliced && s.Bounded() && place.root != nil && copySource(s) == place.root &&
+		place == whole(place.root) && window == savedWindow(s)
+}
+
 func (plan *joinedLoan) verify(g *flowGraph, entry *flowPoint, x *ir.Name, origin loan, descendants ir.NameSet) bool {
 	type demand struct {
 		point               *flowPoint
 		exclusive, conflict bool
+		projection          bool // the use requires one particular source
 		invalid             bool // an invalid binding still needs a feasible prefix
 	}
 	type item struct {
@@ -135,7 +148,7 @@ func (plan *joinedLoan) verify(g *flowGraph, entry *flowPoint, x *ir.Name, origi
 			return false
 		}
 		if root != origin.root {
-			work = append(work, item{demand: demand{point: p, conflict: true}})
+			work = append(work, item{demand: demand{point: p, conflict: true, projection: true}})
 		}
 	}
 	demandUses(x)
@@ -159,6 +172,11 @@ func (plan *joinedLoan) verify(g *flowGraph, entry *flowPoint, x *ir.Name, origi
 				}
 				d.invalid = true
 			} else if as == plan.decl {
+				// A zero header borrows no storage. It cannot justify
+				// a projection proved for a particular nonempty root.
+				if plan.empty && plan.zeroHeader(x) && !d.projection {
+					continue
+				}
 				d.invalid = true
 			} else {
 				for _, use := range p.uses {

@@ -14,11 +14,13 @@ import (
 // Each assignment starts a new loan. Ownership and cleanup stay with the
 // sources. Every selected origin must outlive the borrowing variable.
 type joinedLoan struct {
-	window       *loanWindow          // endpoints of a slice derived from a selector
-	origins      map[ir.Node]*ir.Name // unique source reaching a particular projection
-	minimum      extent               // bounds common to every binding, including backedges
-	fixedHeaders bool                 // every possible slice source has an unchanged header
-	parent       *ir.Name             // immediate source of a direct copy
+	windows      map[*ir.AssignStmt]loanWindow // exact coordinates of each borrowed source
+	empty        bool                          // a use can observe the zero value of a declared slice
+	window       *loanWindow                   // endpoints of a slice derived from a selector
+	origins      map[ir.Node]*ir.Name          // unique source reaching a particular projection
+	minimum      extent                        // bounds common to every binding, including backedges
+	fixedHeaders bool                          // every possible slice source has an unchanged header
+	parent       *ir.Name                      // immediate source of a direct copy
 	scope        *lexicalScope
 	depth        int         // checker depth at the declaration
 	packet       *packetView // single binding to a record before transfer
@@ -185,7 +187,11 @@ func inferJoinedLoans(fn *ir.Func, packets map[*ir.AssignStmt]packetView, slots 
 					// The frame audit matches the exact storage record
 					// or free and rejects every other OSPTR.
 				case !directSliceUse(x, parent, grand):
-					track(x, x, parent)
+					if s, ok := parent.(*ir.SliceExpr); ok && copySource(s) == x {
+						track(x, s, grand)
+					} else {
+						track(x, x, parent)
+					}
 				case frame[x] != nil:
 					// No replacement or growth in a selected frame slot.
 					if as, ok := parent.(*ir.AssignStmt); ok && as.X == x && as != frame[x] {
@@ -216,7 +222,18 @@ func inferJoinedLoans(fn *ir.Func, packets map[*ir.AssignStmt]packetView, slots 
 						plan.window = &window
 					}
 					plan.sources[as] = whole(from)
-				} else if !owners[origin.root].contains(plan.scope) || as != plan.decl && len(as.Init()) != 0 {
+					return false
+				}
+				// An interior header borrows the whole owner. Its offsets
+				// affect the bounds proof, never the cleanup identity.
+				if s, ok := as.Y.(*ir.SliceExpr); ok && from != nil && view(from.Type()) {
+					origin = whole(from)
+					if plan.windows == nil {
+						plan.windows = make(map[*ir.AssignStmt]loanWindow)
+					}
+					plan.windows[as] = savedWindow(s)
+				}
+				if !owners[origin.root].contains(plan.scope) || as != plan.decl && len(as.Init()) != 0 {
 					delete(candidates, x)
 				} else {
 					plan.sources[as] = origin
@@ -409,11 +426,14 @@ func joinedSlot(n ir.Node) ir.OwnershipSlotBorrow {
 // source. Keep it visible to the stability check because the bounds
 // may depend on the current header.
 func windowArgument(x *ir.Name, s *ir.SliceExpr, parent ir.Node) bool {
+	if cp, ok := parent.(*ir.BinaryExpr); ok && cp.Op() == ir.OCOPY {
+		return s.X == x && len(s.Init()) == 0 && (cp.X == s || cp.Y == s)
+	}
 	call, ok := parent.(*ir.CallExpr)
 	if !ok || s.X != x || len(s.Init()) != 0 || !slices.Contains(call.Args, ir.Node(s)) || !localBorrowCall(s, call, nil) {
 		return false
 	}
-	fn := directTarget(call)
+	fn := staticTarget(call)
 	return fn != nil && !fn.Type().IsVariadic() && copyResults(fn.Type())
 }
 
@@ -434,7 +454,7 @@ func directSliceUse(x *ir.Name, parent, grand ir.Node) bool {
 	case *ir.UnaryExpr:
 		return n.Op() == ir.OLEN || n.Op() == ir.OCAP || n.Op() == ir.OCLEAR
 	case *ir.BinaryExpr:
-		return n.Op() == ir.OCOPY
+		return n.Op() == ir.OCOPY || nilOperand(n) == x
 	case *ir.RangeStmt:
 		return n.X == x
 	case *ir.CallExpr:
@@ -443,7 +463,7 @@ func directSliceUse(x *ir.Name, parent, grand ir.Node) bool {
 			return ok && as.X == x && as.Y == n
 		}
 		if _, deferred := grand.(*ir.GoDeferStmt); !deferred && !n.GoDefer {
-			fn := directTarget(n)
+			fn := staticTarget(n)
 			return fn != nil && copyResults(fn.Type())
 		}
 	}
@@ -474,7 +494,7 @@ func joinedUse(x *ir.Name, decl *ir.AssignStmt, parent, grand ir.Node) bool {
 		case *ir.RangeStmt:
 			return n.X == x
 		case *ir.BinaryExpr:
-			return n.Op() == ir.OCOPY || (n.Op() == ir.OEQ || n.Op() == ir.ONE) && (ir.IsNil(n.X) || ir.IsNil(n.Y))
+			return n.Op() == ir.OCOPY || nilOperand(n) == x
 		case *ir.Decl, *ir.CallExpr:
 		default:
 			return false
@@ -539,8 +559,8 @@ func (p *flowPoint) loanAccess(place loan) (used, exclusive bool) {
 	return used, false
 }
 
-// Propagate the selected source along each edge. A nil source means
-// uninitialized or invalidated by a conflicting access. Keep that path
+// Propagate the selected source along each edge. Distinguish a valid
+// empty slice from an uninitialized or invalidated loan. Keep that path
 // at a join even when another predecessor has a live owner. A conflict
 // after the last use is harmless and rebinding starts a new lifetime.
 // Each derived copy has its own check with the parent as its source.
@@ -550,6 +570,7 @@ func (plan *joinedLoan) safe(f *forwardFlow, entry *flowPoint, x *ir.Name, copie
 	type state struct {
 		source loan
 		shared bool
+		empty  bool
 	}
 	// Record projections by occurrence, since all references to a
 	// variable share one Name. A second incoming source removes the
@@ -567,7 +588,7 @@ func (plan *joinedLoan) safe(f *forwardFlow, entry *flowPoint, x *ir.Name, copie
 		if src := plan.sources[as]; src.root != nil {
 			s = state{source: src}
 		} else if as == plan.decl {
-			s = state{}
+			s = state{empty: plan.zeroHeader(x)}
 		} else {
 			// A scalar read through the owner leaves a shared loan. Only
 			// reads may use the selected pointer until the next definition.
@@ -591,6 +612,10 @@ func (plan *joinedLoan) safe(f *forwardFlow, entry *flowPoint, x *ir.Name, copie
 				if !copies.includes(x, use.root) {
 					continue
 				}
+				if s.empty {
+					plan.empty = true
+					continue
+				}
 				if s.source.root == nil || s.shared && !use.read {
 					return s, false
 				}
@@ -598,6 +623,13 @@ func (plan *joinedLoan) safe(f *forwardFlow, entry *flowPoint, x *ir.Name, copie
 		}
 		return s, true
 	})
+}
+
+// A declaration without an initializer starts with Go's nil header.
+// A conflicting write to an owner never restores this state.
+func (plan *joinedLoan) zeroHeader(x *ir.Name) bool {
+	as := plan.decl
+	return as != nil && as.X == x && as.Y == nil && !as.Def && zeroSliceLocal(x) && recordDecl(as, x)
 }
 
 // Only a direct selection of unchanged headers can inherit the
@@ -630,7 +662,7 @@ func (c *checker) selectedExtent(plan *joinedLoan) extent {
 		// A copy takes the current header. It cannot be rebound.
 		return c.extents[plan.parent]
 	}
-	if !plan.fixedHeaders {
+	if !plan.fixedHeaders || plan.empty {
 		return extent{}
 	}
 	var common extent
@@ -710,6 +742,13 @@ func (c *checker) bindJoined(as *ir.AssignStmt, x *ir.Name, plan *joinedLoan) {
 	if plan.parent != nil {
 		if copySource(as.Y) != plan.parent || c.borrow(plan.parent) != origin {
 			reject(as, "invalid copy of a joined borrow")
+		}
+		return
+	}
+	if _, ok := plan.windows[as]; ok {
+		s, ok := as.Y.(*ir.SliceExpr)
+		if !ok || c.borrow(s).root != origin.root || !plan.validSource(as, origin) {
+			reject(as, "cannot prove bounds or origin of selected window")
 		}
 		return
 	}

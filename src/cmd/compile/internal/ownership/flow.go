@@ -278,10 +278,10 @@ func (g *flowGraph) recordNode(n ir.Node) bool {
 					g.bindCall(use.call, x, p)
 				}
 			} else if g.reads != nil {
-				// A length or capacity observation needs this generation
+				// A length, capacity or nil test needs this generation
 				// of the header, but touches no element of its storage.
 				// Keep it visible to the lifetime check.
-				if q, ok := parent.(*ir.UnaryExpr); ok && (q.Op() == ir.OLEN || q.Op() == ir.OCAP) && view(x.Type()) {
+				if parent != nil && (parent.Op() == ir.OLEN || parent.Op() == ir.OCAP || nilOperand(parent) == x) && view(x.Type()) {
 					use.hi = use.lo
 					use.read = true
 				}

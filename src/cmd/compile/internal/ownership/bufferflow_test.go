@@ -322,3 +322,81 @@ func (b *Buffer) Window() []byte { return b.Data[:1:1][:2] }
 func main(){ b:=Buffer{Data:make([]byte,4)}; v:=b.Window(); println(v[0]) }`)
 	rejectProfiles(t, dir)
 }
+
+// A successful peek proves a nonempty result through the error test.
+// The other paths return a shorter window, an empty window or nil.
+func TestBufferedLookahead(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import ("bufio";"io";"strings")
+func read(n int) {
+	r:=bufio.NewReaderSize(strings.NewReader("hello"),16)
+	p,err:=r.Peek(n)
+	println(p==nil,len(p),cap(p),err==nil,err==io.EOF,err==bufio.ErrBufferFull,err==bufio.ErrNegativeCount)
+}
+func main(){
+	read(-1);read(0);read(1);read(5);read(6);read(17)
+	r:=bufio.NewReader(strings.NewReader("hello"))
+	p,err:=r.Peek(1)
+	if err==nil {println(p[0])}
+}`)
+	checkProfiles(t, dir, `true 0 0 false false false true
+false 0 16 true false false false
+false 1 16 true false false false
+false 5 16 true false false false
+false 5 16 false true false false
+false 5 16 false false true false
+104
+`)
+}
+
+func TestBufferedWindowSlide(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import ("bufio";"io";"strings")
+func main() {
+	r:=bufio.NewReaderSize(strings.NewReader("0123456789abcdefghijklmnopqrstuvwxyz"),16)
+	for range 9 {
+		p,e:=r.Peek(13)
+		if len(p)>0 {println(p[0])}
+		n,f:=r.Discard(5)
+		println(n,e==io.EOF,f==io.EOF)
+	}
+}`)
+	checkProfiles(t, dir, `48
+5 false false
+53
+5 false false
+97
+5 false false
+102
+5 false false
+107
+5 false false
+112
+5 true false
+117
+5 true false
+122
+1 true true
+0 true true
+`)
+}
+
+func TestBufferedWindowReject(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"reset error", "p,e:=r.Peek(1);e=nil;if e==nil{println(p[0])}"},
+		{"empty success", "p,e:=r.Peek(0);if e==nil{println(p[0])}"},
+		{"past end", "p,e:=r.Peek(1);if e==nil{println(p[1])}"},
+		{"other error", "p,_:=r.Peek(1);var e error;if e==nil{println(p[0])}"},
+		{"refill while borrowed", "p,_:=r.Peek(4);_,_=r.Discard(4);_,_=r.Peek(16);println(len(p))"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+import ("bufio";"strings")
+func main(){r:=bufio.NewReaderSize(strings.NewReader(""),16);`+tc.body+`}`)
+			rejectProfiles(t, dir)
+		})
+	}
+}

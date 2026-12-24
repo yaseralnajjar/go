@@ -244,7 +244,7 @@ func checkFixedConsumers(pkg *ir.Package, optimize bool, report func(ir.Node, st
 		if a.oracle != nil {
 			a.findMoves(fn, a.oracle)
 		}
-		a.findSelections(fn)
+		a.findSelections(fn, pkg.OwnershipSelections[fn])
 		a.containersIn(pkg, fn, calls)
 		for as, p := range a.containers {
 			if a.zeroSliceDecl(as, p) {

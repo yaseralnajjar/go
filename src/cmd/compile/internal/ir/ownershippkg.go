@@ -43,6 +43,7 @@ type PackageOwnership struct {
 	OwnershipCallTemps     []OwnershipCallTemp
 	OwnershipLocalBorrows  map[*Func]map[*Name]OwnershipLocalBorrow
 	OwnershipCursors       map[*Func]map[*Name]OwnershipCursor
+	OwnershipSelections    map[*Func]map[*Name]OwnershipSelection
 	OwnershipIntervals     map[*Func]map[*SliceExpr]OwnershipInterval
 	OwnershipSubdicts      map[*CallExpr]OwnershipSubdict
 	OwnershipClosures      map[*Func][]*OwnershipClosure
@@ -238,6 +239,14 @@ type OwnershipInterval struct {
 	Source    *Name
 	Low, High Node
 	Visible   bool
+}
+
+// OwnershipSelection preserves the original bindings of a slice whose
+// zero value can reach a use or whose window changes along different paths.
+type OwnershipSelection struct {
+	Decl    *AssignStmt
+	Empty   bool
+	Sources map[*AssignStmt]Node
 }
 
 // OwnershipCursor records the source and checked changes to a borrowed

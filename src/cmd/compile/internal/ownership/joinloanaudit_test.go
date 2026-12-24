@@ -87,9 +87,15 @@ func FuzzJoinedLoans(f *testing.F) {
 			}
 		}
 		entry := &points[0]
-		want, onlyA, onlyZ := selectionModel(b[:2*n])
 		for _, typ := range []*types.Type{ptr, slice} {
 			x.SetType(typ)
+			zero := typ == slice && plan.sources[plan.decl].root == nil
+			if zero {
+				x.Class = ir.PAUTO
+				plan.decl.X = x
+				plan.decl.SetInit(ir.Nodes{ir.NewDecl(src.NoXPos, ir.ODCL, x)})
+			}
+			want, onlyA, onlyZ := selectionModel(b[:2*n], zero)
 			if typ == slice {
 				plan.fixedHeaders = true
 				plan.roots = map[*ir.Name]bool{a: true, z: true}
@@ -138,7 +144,7 @@ func FuzzJoinedLoans(f *testing.F) {
 // selectionModel computes transitive closure directly from the input
 // bytes. Cut edges into a new binding. The remaining paths describe the
 // lifetime of one selection. Each row fits in a word.
-func selectionModel(b []byte) (safe bool, onlyA, onlyZ uint64) {
+func selectionModel(b []byte, zero bool) (safe bool, onlyA, onlyZ uint64) {
 	n := len(b) / 2
 	var reaches [64]uint64
 	var uses, writes uint64
@@ -169,7 +175,8 @@ func selectionModel(b []byte) (safe bool, onlyA, onlyZ uint64) {
 		}
 	}
 
-	// Zero means uninitialized. The other three entries stand for
+	// An unbound declaration can supply only a nil slice header.
+	// The other three entries stand for
 	// the first and second byte of a, and the only byte of z.
 	var active [4]uint64
 	if b[1]&3 == 0 {
@@ -184,7 +191,7 @@ func selectionModel(b []byte) (safe bool, onlyA, onlyZ uint64) {
 			active[source] |= reaches[i]
 		}
 	}
-	safe = active[0]&uses == 0
+	safe = zero || active[0]&uses == 0
 	for i := range n {
 		flags := b[2*i+1]
 		if flags&3 != 0 {
@@ -211,7 +218,7 @@ func selectionModel(b []byte) (safe bool, onlyA, onlyZ uint64) {
 	// Both projections of a have the same header. Keep only uses
 	// reached by exactly one of the two underlying names.
 	a, z := active[1]|active[2], active[3]
-	return safe, uses & a &^ z, uses & z &^ a
+	return safe, uses & a &^ (z | active[0]), uses & z &^ (a | active[0])
 }
 
 // Use a bit matrix to compute all connected borrowers independently
@@ -402,5 +409,73 @@ func TestJoinedOriginAudit(t *testing.T) {
 	fn.Body = ir.Nodes{left, right, decl, long, ir.NewRangeStmt(pos, nil, nil, ir.NewInt(pos, 2), ir.Nodes{store, short}, false)}
 	if valid() {
 		t.Error("accepted shorter source across backedge")
+	}
+}
+
+// A late pass can change the origin or a single endpoint without
+// changing the set of selected names. A fresh proof of the rewritten
+// program alone cannot validate the earlier bounds decisions.
+func TestFrameWindowAudit(t *testing.T) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	pkg := types.NewPkg("audit.windows", "windows")
+	typ := types.NewSlice(types.Types[types.TINT])
+	fn := ir.NewFunc(pos, pos, pkg.Lookup("read"), types.NewSignature(nil, nil, nil))
+	slot := func(name string) (*ir.Name, *ir.AssignStmt) {
+		x := ir.NewNameAt(pos, pkg.Lookup(name), typ)
+		x.Class, x.Curfn = ir.PAUTO, fn
+		as := ir.NewAssignStmt(pos, x, nil)
+		as.SetInit(ir.Nodes{ir.NewDecl(pos, ir.ODCL, x)})
+		fn.Dcl = append(fn.Dcl, x)
+		return x, as
+	}
+	a, left := slot("a")
+	b, right := slot("b")
+	x, decl := slot("x")
+	w := ir.NewSliceExpr(pos, ir.OSLICE3, a, nil, ir.NewInt(pos, 1), ir.NewInt(pos, 2))
+	w.SetType(typ)
+	w.SetBounded(true)
+	as := ir.NewAssignStmt(pos, x, w)
+	other := ir.NewAssignStmt(pos, x, b)
+	use := ir.NewUnaryExpr(pos, ir.OCLEAR, x)
+	fn.Body = ir.Nodes{left, right, decl, as, use, other, ir.NewUnaryExpr(pos, ir.OCLEAR, x)}
+	plans := inferJoinedLoans(fn, nil, nil, frameDefs{a: left, b: right})
+	facts := ir.Package{PackageOwnership: new(ir.PackageOwnership)}
+	recordSelections(&facts, fn, plans)
+	saved := facts.OwnershipSelections[fn]
+	if saved[x].Decl != decl {
+		t.Fatal("missing checked window")
+	}
+	valid := func() bool {
+		audit := fixedAudit{owners: map[*ir.Name]frameOwner{a: {def: left}, b: {def: right}}}
+		audit.findSelections(fn, saved)
+		return audit.problem == "" && audit.selections[x] != nil
+	}
+	if !valid() {
+		t.Fatal("rejected original window")
+	}
+	w.X = b
+	if valid() {
+		t.Error("accepted changed source")
+	}
+	w.X = a
+	limit := w.Max
+	w.Max = ir.NewInt(pos, 3)
+	if valid() {
+		t.Error("accepted changed capacity")
+	}
+	w.Max = limit
+	w.SetBounded(false)
+	if valid() {
+		t.Error("accepted missing bounds proof")
+	}
+	w.SetBounded(true)
+	fn.Body[3] = ir.NewBlockStmt(pos, nil)
+	if valid() {
+		t.Error("accepted removed window")
+	}
+	fn.Body[3] = as
+	if !valid() {
+		t.Error("did not restore original proof")
 	}
 }

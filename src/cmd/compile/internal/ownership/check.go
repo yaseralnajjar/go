@@ -579,13 +579,20 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 				c.buffers.bind(x, c.frame)
 			}
 		}
+		var pending []*ir.AssignStmt
 		if c.frame != nil {
 			recordFrame(fn)
 			// Complete the frame's set of owners before inferring loans.
-			checkFrameUses(fn, c.frame, c.buffers.inputs)
+			pending = checkFrameUses(fn, c.frame, c.buffers.inputs)
 		}
 		before := base.Errors()
 		c.joined = inferJoinedLoans(fn, packets, c.ownerSlots, c.frame)
+		for _, as := range pending {
+			dst, _ := as.X.(*ir.Name)
+			if plan := c.joined[dst]; plan == nil || plan.sources[as].root != copySource(as.Y) {
+				reject(as.Y, "a view of an owned allocation must be borrowed immediately")
+			}
+		}
 		if c.ownerSlots != nil {
 			c.ownerSlots.checkLookups(c.joined)
 		}
@@ -816,6 +823,9 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 					joinedLoans = make(map[*ir.Func]map[*ir.Name]*joinedLoan)
 				}
 				joinedLoans[fn] = c.joined
+				if c.frame != nil {
+					recordSelections(pkg, fn, c.joined)
+				}
 			}
 			if len(c.reservations) != 0 && base.Errors() == 0 {
 				if problem := c.reservations.verify(fn.Body); problem != "" {

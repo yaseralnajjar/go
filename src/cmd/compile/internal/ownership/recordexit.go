@@ -60,8 +60,14 @@ func joinRecordReturns(fn *ir.Func) bool {
 	pos := fn.Pos()
 	var body, results ir.Nodes
 	slot := func(t *types.Type) *ir.Name {
-		as := ir.NewAssignStmt(pos, nil, ir.NewZero(pos, t))
-		x := bindOwnerSlot(fn, as, t)
+		as := ir.NewAssignStmt(pos, nil, nil)
+		var x *ir.Name
+		if view(t) {
+			x = emptySliceSlot(fn, as, t)
+		} else {
+			as.Y = ir.NewZero(pos, t)
+			x = bindOwnerSlot(fn, as, t)
+		}
 		body.Append(typecheck.Stmt(as))
 		return x
 	}
@@ -81,6 +87,10 @@ func joinRecordReturns(fn *ir.Func) bool {
 					values = bindRecordCall(fn, call, &out)
 				}
 				for j, result := range values {
+					// The private slot starts nil and only one exit runs.
+					if view(result.Type()) && plainNil(result) {
+						continue
+					}
 					out.Append(typecheck.Stmt(ir.NewAssignStmt(n.Pos(), results[j], result)))
 				}
 				out.Append(typecheck.Stmt(ir.NewAssignStmt(n.Pos(), done, ir.NewBool(n.Pos(), true))))

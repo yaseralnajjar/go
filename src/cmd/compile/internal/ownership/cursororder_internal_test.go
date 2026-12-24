@@ -22,7 +22,7 @@ func FuzzCursorOrder(f *testing.F) {
 	word := types.Types[types.TINT]
 	buf := types.NewSlice(word)
 	sig := types.NewSignature(nil, nil, nil)
-	const ops = 18
+	const ops = 22
 	for i := range uint8(ops) {
 		f.Add(i, ops-1-i, uint8(0))
 		f.Add(uint8(1), i, uint8(5))
@@ -97,10 +97,27 @@ func FuzzCursorOrder(f *testing.F) {
 				test := ir.NewBinaryExpr(pos, ir.OEQ, n, indexInt(0))
 				test.SetType(gate.Type())
 				return ir.NewIfStmt(pos, test, ir.Nodes{set(j, i)}, nil)
-			default:
+			case 17:
 				diff := ir.NewBinaryExpr(pos, ir.OSUB, j, i)
 				diff.SetType(word)
 				return guard(j, length(p), guard(i, j, set(n, diff)))
+			case 18, 19:
+				diff := ir.NewBinaryExpr(pos, ir.OSUB, j, i)
+				diff.SetType(word)
+				var slide ir.Node = ir.NewAssignOpStmt(pos, ir.OSUB, j, i)
+				if k%ops == 19 {
+					slide = set(j, i)
+				}
+				return guard(diff, length(p), guard(indexInt(0), i, guard(i, j, slide)))
+			default:
+				diff := ir.NewBinaryExpr(pos, ir.OSUB, j, i)
+				diff.SetType(word)
+				sum := ir.NewBinaryExpr(pos, ir.OADD, i, n)
+				sum.SetType(word)
+				if k%ops == 20 {
+					return guard(n, diff, set(j, sum))
+				}
+				return guard(diff, n, set(j, i))
 			}
 		}
 		before, after := win(), win()
@@ -174,9 +191,25 @@ func FuzzCursorOrder(f *testing.F) {
 					if s.n == 0 {
 						s.j = s.i
 					}
-				default:
+				case 17:
 					if s.j < s.p && s.i < s.j {
 						s.n = s.j - s.i
+					}
+				case 18, 19:
+					if s.j-s.i < s.p && 0 < s.i && s.i < s.j {
+						if k%ops == 18 {
+							s.j -= s.i
+						} else {
+							s.j = s.i
+						}
+					}
+				case 20:
+					if s.n < s.j-s.i {
+						s.j = s.i + s.n
+					}
+				default:
+					if s.j-s.i < s.n {
+						s.j = s.i
 					}
 				}
 				return s, true
@@ -228,4 +261,23 @@ func FuzzCursorOrder(f *testing.F) {
 			}
 		}
 	})
+}
+
+// An empty first interval makes the origin of the second interval
+// zero. Its upper bound then applies to the absolute endpoint.
+func TestCursorDistanceClosure(t *testing.T) {
+	origin, mid, end := new(ir.Name), new(ir.Name), new(ir.Name)
+	count, limit := new(ir.Name), new(ir.Name)
+	for _, exact := range []bool{false, true} {
+		o := cursorOrder{
+			{lo: origin, hi: mid, width: count}:           exact,
+			{lo: mid, hi: end, width: limit, upper: true}: true,
+		}
+		o.equal(origin, nil)
+		o.equal(count, nil)
+		o.closeDistances()
+		if o.holds(end, limit, true) != exact {
+			t.Errorf("exact = %t, wrong endpoint bound", exact)
+		}
+	}
 }

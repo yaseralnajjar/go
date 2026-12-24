@@ -1025,7 +1025,7 @@ func TestFrameSelectionAudit(t *testing.T) {
 			case "outlives":
 				fn.Body = ir.Nodes{left, decl, first, ir.NewBlockStmt(pos, ir.Nodes{right, second}), use}
 			}
-			audit.findSelections(fn)
+			audit.findSelections(fn, nil)
 			// Reconstruct the origins independently of the release
 			// schedule, then check that both remain live at the read.
 			early := name == "early left" || name == "early right"

@@ -132,9 +132,9 @@ func (v *recordVerifier) condition(n ir.Node) bool {
 func (v *recordVerifier) block(body ir.Nodes, outer bool) bool {
 	if !outer && len(body) != 0 {
 		// Branch locals cannot establish facts for a sibling.
-		parent := v.locals
-		v.locals = maps.Clone(parent)
-		defer func() { v.locals = parent }()
+		parent, buffers := v.locals, v.buffers
+		v.locals, v.buffers = maps.Clone(parent), maps.Clone(buffers)
+		defer func() { v.locals, v.buffers = parent, buffers }()
 	}
 	for i, stmt := range body {
 		switch n := stmt.(type) {
@@ -197,10 +197,9 @@ func (v *recordVerifier) block(body ir.Nodes, outer bool) bool {
 			dispatch := v.dispatch(results)
 			for i, result := range results {
 				t := v.fn.Type().Result(i).Type
-				// Project a returned header at the original exit. The caller
-				// must still prove its bounds, root and last use. Multiple
-				// exits need a common lifetime before they can be joined.
-				if view(t) && outer && v.buffer(result) && types.Identical(result.Type(), t) {
+				// Each exit can return a different header. After projection
+				// the caller must prove all of their bounds and lifetimes.
+				if view(t) && types.Identical(result.Type(), t) && (v.buffer(result) || plainNil(result)) {
 					v.specialized = true
 					continue
 				}
@@ -219,7 +218,14 @@ func (v *recordVerifier) block(body ir.Nodes, outer bool) bool {
 func (v *recordVerifier) assign(n *ir.AssignStmt) bool {
 	if n.Y == nil {
 		x := recordLocal(v.fn, n)
-		if x == nil || n.Def || x.Defn != nil || !recordDecl(n, x) || !scalar(x.Type()) && x.Type() != types.ErrorType {
+		if x == nil || n.Def || x.Defn != nil || !recordDecl(n, x) {
+			return false
+		}
+		if view(x.Type()) {
+			v.buffers.Add(x)
+			return true
+		}
+		if !scalar(x.Type()) && x.Type() != types.ErrorType {
 			return false
 		}
 		v.locals.Add(x)
@@ -235,6 +241,9 @@ func (v *recordVerifier) assign(n *ir.AssignStmt) bool {
 		return false
 	}
 	if x, ok := n.X.(*ir.Name); ok && v.buffers.Has(x) {
+		if x.Class == ir.PAUTO {
+			return !n.Def && len(n.Init()) == 0 && v.buffer(n.Y)
+		}
 		// Re-slicing changes the private parameter header only.
 		s, ok := n.Y.(*ir.SliceExpr)
 		if n.Def || len(n.Init()) != 0 || !ok || s.X != x || !v.buffer(s) {

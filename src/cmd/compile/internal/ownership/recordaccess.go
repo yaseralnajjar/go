@@ -259,6 +259,17 @@ func (methods recordMethods) compose(fn *ir.Func, budget *int) bool {
 		return x
 	}
 	methods.projectReads(fn, resolve, budget)
+	// Keep an initializer in the scope of both arms. Verify it like
+	// any other statement, including after composing a nested call.
+	rewriteStatements(fn, func(stmt ir.Node) ir.Nodes {
+		branch, ok := stmt.(*ir.IfStmt)
+		if !ok || len(branch.Init()) == 0 {
+			return nil
+		}
+		init := branch.Init()
+		branch.SetInit(nil)
+		return ir.Nodes{typecheck.Stmt(ir.NewBlockStmt(branch.Pos(), append(init, branch)))}
+	})
 	composed := false
 	rewriteRecordCalls(fn, func(stmt ir.Node) ir.Nodes {
 		call, plan := methods.call(fn, stmt)
@@ -378,12 +389,20 @@ func (plan recordTransfer) expand(fn *ir.Func, stmt ir.Node, call *ir.CallExpr, 
 			case *ir.AssignOpStmt:
 				body.Append(typecheck.Stmt(ir.NewAssignOpStmt(pos, n.AsOp, project(n.X), project(n.Y))))
 			case *ir.AssignStmt:
-				if n.Y == nil {
+				if n.Y == nil && view(n.X.Type()) {
+					as := ir.NewAssignStmt(pos, nil, nil)
+					locals[n.X.(*ir.Name)] = emptySliceSlot(fn, as, n.X.Type())
+					body.Append(typecheck.Stmt(as))
+				} else if n.Y == nil {
 					locals[n.X.(*ir.Name)] = snapshot(ir.NewZero(pos, n.X.Type()))
 				} else if n.Def {
 					locals[n.X.(*ir.Name)] = snapshot(n.Y)
 				} else {
-					body.Append(typecheck.Stmt(ir.NewAssignStmt(pos, project(n.X), project(n.Y))))
+					rhs := project(n.Y)
+					if s, ok := rhs.(*ir.SliceExpr); ok {
+						bindViewBases(fn, s, &body)
+					}
+					body.Append(typecheck.Stmt(ir.NewAssignStmt(pos, project(n.X), rhs)))
 				}
 			case *ir.AssignListStmt:
 				// Snapshot the whole right side before changing any
@@ -450,14 +469,23 @@ func (plan recordTransfer) expand(fn *ir.Func, stmt ir.Node, call *ir.CallExpr, 
 // allow a high endpoint to exceed a three-index slice's capacity.
 // The verifier has excluded effects and the projection is private.
 func bindViewBases(fn *ir.Func, s *ir.SliceExpr, body *ir.Nodes) {
-	base, ok := s.X.(*ir.SliceExpr)
-	if !ok {
-		return
+	bind := func(n ir.Node) *ir.Name {
+		as := ir.NewAssignStmt(n.Pos(), nil, n)
+		x := bindOwnerSlot(fn, as, n.Type())
+		body.Append(typecheck.Stmt(as))
+		return x
 	}
-	bindViewBases(fn, base, body)
-	as := ir.NewAssignStmt(base.Pos(), nil, base)
-	s.X = bindOwnerSlot(fn, as, base.Type())
-	body.Append(typecheck.Stmt(as))
+	if base, ok := s.X.(*ir.SliceExpr); ok {
+		bindViewBases(fn, base, body)
+		s.X = bind(base)
+	}
+	// Capture calculated offsets once. Each reaching window then
+	// has explicit coordinates that survive projection and auditing.
+	for _, bound := range []*ir.Node{&s.Low, &s.High, &s.Max} {
+		if _, ok := (*bound).(*ir.BinaryExpr); ok {
+			*bound = bind(*bound)
+		}
+	}
 }
 
 // An implicit &x used only by the expanded calls no longer takes the

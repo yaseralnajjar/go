@@ -419,7 +419,11 @@ func frameViewUse(n, parent ir.Node) bool {
 	return false
 }
 
-func checkFrameUses(fn *ir.Func, defs frameDefs, inputs map[*ir.StructKeyExpr]*ir.Name) {
+// Some windows are assigned to a selector on different incoming
+// edges. Collect them until all owners are known and the borrow
+// analysis can check the complete set of reaching assignments.
+func checkFrameUses(fn *ir.Func, defs frameDefs, inputs map[*ir.StructKeyExpr]*ir.Name) []*ir.AssignStmt {
+	var pending []*ir.AssignStmt
 	bindSnapshotWindows(fn, defs)
 	var visit func(ir.Node, ir.Node)
 	visit = func(n, parent ir.Node) {
@@ -441,6 +445,10 @@ func checkFrameUses(fn *ir.Func, defs frameDefs, inputs map[*ir.StructKeyExpr]*i
 			var root *ir.Name
 			if as, ok := parent.(*ir.AssignStmt); ok && as.Y == n {
 				_, root = frameViewBinding(as)
+				if root == nil && !as.Def && copySource(n) != nil {
+					pending = append(pending, as)
+					root = copySource(n)
+				}
 			}
 			if root == nil {
 				reject(n, "a view of an owned allocation must be borrowed immediately")
@@ -461,4 +469,5 @@ func checkFrameUses(fn *ir.Func, defs frameDefs, inputs map[*ir.StructKeyExpr]*i
 		ir.DoChildrenWithHidden(n, func(child ir.Node) bool { visit(child, n); return false })
 	}
 	visit(fn, nil)
+	return pending
 }

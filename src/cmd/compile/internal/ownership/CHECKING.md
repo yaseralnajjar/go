@@ -355,9 +355,11 @@ For heap borrows the containing allocation still has a single owner. [Release tr
 
 A direct checked [method](method.go) can borrow a local pointer or a saved view in any argument position. The overlap check includes the receiver. Two mutable arguments must have disjoint storage. A borrow cannot escape the call in its result, a goroutine or a deferred call. This includes [named slice and string receivers](namedreceiver_test.go). Calling a method copies the header and borrows the bytes. Passing a converted string to another call checks whether that call could retain the original storage. A [method summary](methodsummary.go) records when a slice receiver with scalar arguments and results only needs its elements and length. The permission to modify those elements remains separate. The [method tests](method_test.go) cover a view of the original stack array across growth and reject a view of replaceable storage across a later append.
 
-A [selected slice](joinloan.go) can borrow different backing arrays on different paths. Each path to a use must establish a binding. The [second check](joinloanaudit.go) traces the possible sources back from each use. The same lifetime check applies to pointers and slices. A binding can change after its last use, including a use through a copy or a completed range. A value range reads the original backing array on every iteration, so its source must stay bound through the loop.
+A [selected slice](joinloan.go) can borrow different backing arrays or windows on different paths. A slice declared without an initializer has a nil header until its first binding. It can be queried and passed to a function that accepts an empty input. A conflicting access invalidates a borrow. It cannot restore this initial state. The [second check](joinloanaudit.go) traces the possible sources back from each use. The same lifetime check applies to pointers and slices. A binding can change after its last use, including a use through a copy or a completed range. A value range reads the original backing array on every iteration, so its source must stay bound through the loop.
 
 The [bounds check](extent.go) treats each assignment as a new header. Guards on the old header expire at that assignment and at loops that can reach their next iteration with a different header. Only lower bounds common to all stable sources survive. At an index or slice expression, the forward analysis also records a source when every incoming path selects the same unchanged header. The checker can use that source's length and capacity at this occurrence alone. The backward audit rejects the proof if another binding can reach the expression after lowering.
+
+A window borrows its entire source for conflict checking. This conservative choice keeps the release attached to the original owner even when the header moves past the first element. A [fixed allocation frame](frameview.go) retains the checked assignments and their original endpoints. After escape analysis the compiler rediscovers the sources from the acquisitions, compares them with those assignments and repeats the backward check. A missing store cannot turn an established loan into a nil slice. [Mutation tests](joinloanaudit_test.go) change the source, the capacity and the set of stores independently.
 
 A saved length remains an ordinary integer. An index into the new slice needs a proof for that slice.
 
@@ -3515,6 +3517,14 @@ does not imply an empty buffer. A prefix `buf[:w-n]` requires
 `0 <= n <= w <= len(buf)`. Starting that slice at `r` also requires
 `0 <= r` and `r+n <= w`.
 
+A test on the distance between cursors has two uses. If
+`w-r < len(buf)`, moving the unread bytes to the beginning leaves
+room to read more. If `n <= w-r` and `n` is nonnegative, the sum
+`r+n` fits in an int and is at most `w`. A successful slice with
+strictly ordered endpoints has positive length. The checker saves
+calculated endpoints at the assignment so a later cursor update
+cannot change them.
+
 At a join, keep only relations true on every incoming path. Track
 the last live boolean decision and an error test independently. A
 projected method can join its exits on a boolean, then use a copied
@@ -3532,18 +3542,24 @@ that makes no progress and a transfer that bypasses the internal buffer.
 [Buffered output tests](recordbuffer_test.go) check `bufio.Writer.Write`
 and `Flush`, including partial writes and persistent errors. These tests
 use concrete sources and sinks. The [combined tests](bufferflow_test.go)
-also exercise `Discard`, `WriteByte` and `AvailableBuffer`. A returned
-window retains its original owner. Each intermediate slice gets a
-separate header so a subsequent reslice respects its capacity. A result
-joined from different backing stores, or from a mixture of nil and
-borrowed windows as in `Peek`, still needs a lifetime proof.
+also exercise `Peek`, `Discard`, `WriteByte` and `AvailableBuffer`.
+A returned window retains its original owner. Each intermediate
+slice gets a separate header so a subsequent reslice respects its
+capacity. For `Peek`, the successful path, short read and negative
+request may supply different headers. A known package error on a
+short read separates that path from success. A new assignment to the
+tested error discards that fact. Reusing the backing buffer requires
+the last use of every borrowed window, including copies, to be over.
 
 For a loopback comparison on Linux/amd64, export the fork root as
 `GOROOT` and an unmodified matching toolchain root as `STOCK`. Run
 `python3 measure.py --buffered --rounds 7 --rebuild` in
 [testdata/tcpbench](testdata/tcpbench). The workload uses `syscall`
 socket descriptors with standard buffered I/O. It tests concurrent
-byte streams and half-closes. HTTP framing, request cancellation and
+byte streams and half-closes. Use `--peek --handlers` to start a
+goroutine per connection and acknowledge each complete 13-byte frame.
+The client checks the tags and every possible length of a truncated
+last frame. HTTP framing, request cancellation and
 graceful shutdown need separate service tests.
 
 A method can also forward a [caller-supplied buffer](recordinput_test.go) to a stored reader. For example, `return b.Input.Read(dst[off:])` borrows the caller’s backing array for the synchronous call. The slice bounds are evaluated in the method. The caller must establish safe bounds or a checked unwind path. This proof does not cover retaining the header, deferring the read or starting it in a goroutine.

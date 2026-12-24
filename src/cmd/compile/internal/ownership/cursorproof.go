@@ -63,7 +63,7 @@ func (a *cursorAnalysis) remaining(o cursorOrder, s *ir.SliceExpr) bool {
 	if !ok || !o.holds(nil, start, false) {
 		return false
 	}
-	_, fits := o[cursorRelation{start, end, used}]
+	_, fits := o[cursorRelation{lo: start, hi: end, width: used}]
 	return fits || o.holds(start, nil, false)
 }
 

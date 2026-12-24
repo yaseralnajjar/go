@@ -168,11 +168,61 @@ type viewBinding struct {
 	source, first, owner *ir.Name
 }
 
+// Allow an empty header only where the original flow analysis saw it.
+// A deleted assignment must never turn a previously nonempty loan into
+// a valid nil slice after bounds checks have been removed.
+func recordSelections(pkg *ir.Package, fn *ir.Func, plans map[*ir.Name]*joinedLoan) {
+	var saved map[*ir.Name]ir.OwnershipSelection
+	for x, plan := range plans {
+		if !plan.empty && len(plan.windows) == 0 {
+			continue
+		}
+		sources := make(map[*ir.AssignStmt]ir.Node, len(plan.sources))
+		for as := range plan.sources {
+			source := as.Y
+			if _, ok := source.(*ir.SliceExpr); ok {
+				source = ir.Copy(source)
+			}
+			sources[as] = source
+		}
+		if saved == nil {
+			saved = make(map[*ir.Name]ir.OwnershipSelection)
+		}
+		saved[x] = ir.OwnershipSelection{Decl: plan.decl, Empty: plan.empty, Sources: sources}
+	}
+	if saved != nil {
+		if pkg.OwnershipSelections == nil {
+			pkg.OwnershipSelections = make(map[*ir.Func]map[*ir.Name]ir.OwnershipSelection)
+		}
+		pkg.OwnershipSelections[fn] = saved
+	}
+}
+
+func (plan *joinedLoan) matchesSelection(saved ir.OwnershipSelection) bool {
+	if saved.Decl == nil {
+		return !plan.empty && len(plan.windows) == 0
+	}
+	if plan.decl != saved.Decl || plan.empty != saved.Empty || len(plan.sources) != len(saved.Sources) {
+		return false
+	}
+	for as := range plan.sources {
+		old := saved.Sources[as]
+		if window, ok := old.(*ir.SliceExpr); ok {
+			if !sameProjection(as.Y, window) {
+				return false
+			}
+		} else if old == nil || old != as.Y {
+			return false
+		}
+	}
+	return true
+}
+
 // Reconstruct selections from the certified acquisitions after escape
 // analysis. Require the backward proof without assuming that any call
 // is read-only. The use audit also checks for a release before the
 // selector's last use, which lexical containment alone cannot detect.
-func (a *fixedAudit) findSelections(fn *ir.Func) {
+func (a *fixedAudit) findSelections(fn *ir.Func, saved map[*ir.Name]ir.OwnershipSelection) {
 	frame := make(frameDefs)
 	for p, owner := range a.owners {
 		if view(p.Type()) {
@@ -183,6 +233,18 @@ func (a *fixedAudit) findSelections(fn *ir.Func) {
 		return
 	}
 	plans := inferJoinedLoans(fn, nil, nil, frame)
+	for x := range saved {
+		if plans[x] == nil {
+			a.fail(x, "missing slice selection")
+			return
+		}
+	}
+	for x, plan := range plans {
+		if !plan.matchesSelection(saved[x]) {
+			a.fail(x, "changed slice selection")
+			return
+		}
+	}
 	if len(plans) > 0 && verifyJoinedLoans(fn, plans, func(*ir.CallExpr, *ir.Name) bool { return false }) {
 		a.selections = plans
 	}
@@ -262,7 +324,8 @@ func (a *fixedAudit) viewSource(n, parent ir.Node) bool {
 		return false
 	}
 	if x, ok := as.X.(*ir.Name); ok && a.selections[x] != nil {
-		return a.selections[x].sources[as].root == n
+		plan := a.selections[x]
+		return plan.sources[as].root != nil && plan.validSource(as, plan.sources[as])
 	}
 	p, root := frameViewBinding(as)
 	return root != nil && a.views[p].source == root

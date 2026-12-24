@@ -19,6 +19,9 @@ import (
 // Addition is mathematical, never machine arithmetic.
 type cursorRelation struct {
 	lo, hi, width *ir.Name
+	// An upper bound on the difference, hi-lo <= width, points
+	// the other way. A true value makes that inequality strict.
+	upper bool
 }
 type cursorOrder map[cursorRelation]bool
 
@@ -128,14 +131,19 @@ func (a *cursorAnalysis) assume(o cursorOrder, test *ir.BinaryExpr, yes bool) bo
 	}
 	op := test.Op()
 	left, right := test.X, test.Y
-	// Compare an interval with zero without manufacturing a temporary.
-	// Both endpoints must be nonnegative so subtraction cannot wrap.
+	// Subtracting nonnegative endpoints cannot wrap. A comparison
+	// with zero is then a direct comparison of the endpoints.
 	if sub, ok := left.(*ir.BinaryExpr); ok && sub.Op() == ir.OSUB && sub.RType == nil &&
-		len(sub.Init()) == 0 && sub.Type() == types.Types[types.TINT] && integerLiteral(right, 0) {
-		x, xok := a.operand(sub.X)
-		y, yok := a.operand(sub.Y)
-		if xok && yok && o.holds(nil, x, false) && o.holds(nil, y, false) {
-			left, right = sub.X, sub.Y
+		len(sub.Init()) == 0 && sub.Type() == types.Types[types.TINT] {
+		hi, hok := a.operand(sub.X)
+		lo, lok := a.operand(sub.Y)
+		if hok && lok && o.holds(nil, hi, false) && o.holds(nil, lo, false) {
+			if integerLiteral(right, 0) {
+				left, right = sub.X, sub.Y
+			} else if width, ok := a.operand(right); ok && width != nil && o.holds(lo, hi, false) {
+				o.compareDistance(lo, hi, width, op, yes)
+				return true
+			}
 		}
 	}
 	x, ok := a.operand(left)
@@ -161,19 +169,23 @@ func (a *cursorAnalysis) assume(o cursorOrder, test *ir.BinaryExpr, yes bool) bo
 			return false
 		}
 		o.add(x, y, strict)
+		o.closeDistances()
+		// If x is no greater than an available width, the
+		// resulting window fits even after that width dies.
+		if x != nil && y != nil && x != y {
+			for span := range o {
+				if !span.upper && span.width == y {
+					o.fit(span.lo, span.hi, x)
+				}
+			}
+		}
 	case ir.OEQ, ir.ONE:
 		if yes == (op == ir.OEQ) {
 			if o.holds(x, y, true) || o.holds(y, x, true) {
 				return false
 			}
 			o.equal(x, y)
-			// An empty measured span has coincident endpoints. The
-			// upper bound from a short read alone cannot prove this.
-			for span, exact := range o {
-				if exact && span.width != nil && o.holds(span.width, nil, false) {
-					o.add(span.hi, span.lo, false)
-				}
-			}
+			o.closeDistances()
 		} else if o.holds(x, y, false) {
 			if o.holds(y, x, false) {
 				return false
@@ -181,6 +193,99 @@ func (a *cursorAnalysis) assume(o cursorOrder, test *ir.BinaryExpr, yes bool) bo
 			o.add(x, y, true)
 		} else if o.holds(y, x, false) {
 			o.add(y, x, true)
+		}
+	}
+	return true
+}
+
+// A zero origin turns an upper bound on a distance into one on
+// the endpoint. An exact zero width makes the endpoints equal.
+// Either rule can enable the other, so close the order before using
+// it to infer new widths. The result must not depend on map order.
+func (o cursorOrder) closeDistances() {
+	for changed := true; changed; {
+		changed = false
+		for span, strong := range o {
+			if span.width == nil {
+				continue
+			}
+			var end *ir.Name
+			var strict bool
+			switch {
+			case span.upper && o.holds(span.lo, nil, false):
+				end, strict = span.width, strong
+			case !span.upper && strong && o.holds(span.width, nil, false):
+				end = span.lo
+			default:
+				continue
+			}
+			if span.hi != end && !o.holds(span.hi, end, strict) {
+				o.add(span.hi, end, strict)
+				changed = true
+			}
+		}
+	}
+}
+
+// compareDistance records a bound on hi-lo. On the lower-bound
+// edge width bytes fit at lo. On the other edge a subsequent slide
+// to the beginning of the buffer has a known upper bound.
+func (o cursorOrder) compareDistance(lo, hi, width *ir.Name, op ir.Op, yes bool) {
+	var strict bool
+	switch op {
+	case ir.OLT, ir.OLE:
+		strict = op == ir.OLT
+	case ir.OGT, ir.OGE:
+		yes = !yes
+		strict = op == ir.OGE
+	default:
+		return
+	}
+	if !yes {
+		o.fit(lo, hi, width)
+		return
+	}
+	key := cursorRelation{lo: lo, hi: hi, width: width, upper: true}
+	o[key] = o[key] || strict
+	if o.holds(lo, nil, false) {
+		o.add(hi, width, o[key])
+	}
+}
+
+// fit records lo+width <= hi, including the bounds that survive
+// when hi is dead at the next statement. Keep any known equalities.
+func (o cursorOrder) fit(lo, hi, width *ir.Name) {
+	record := func(end *ir.Name) {
+		key := cursorRelation{lo: lo, hi: end, width: width}
+		if _, ok := o[key]; !ok {
+			o[key] = false
+		}
+	}
+	record(hi)
+	for p := range o {
+		if p.width == nil && p.lo == hi {
+			record(p.hi)
+		}
+	}
+}
+
+// A checked sum can become a new endpoint without changing either
+// operand. A bound on the mathematical sum also excludes overflow.
+func (a *cursorAnalysis) sum(o cursorOrder, dst *ir.Name, add *ir.BinaryExpr) bool {
+	if add.Op() != ir.OADD || add.Type() != types.Types[types.TINT] || len(add.Init()) != 0 || add.RType != nil {
+		return false
+	}
+	lo, lok := a.operand(add.X)
+	width, wok := a.operand(add.Y)
+	if !lok || !wok || width == nil || dst == lo || dst == width || !o.holds(nil, lo, false) || !o.holds(nil, width, false) {
+		return false
+	}
+	o.forget(dst)
+	for span := range o {
+		if !span.upper && span.lo == lo && span.width == width {
+			o.add(lo, dst, o.holds(nil, width, true))
+			o.add(width, dst, o.holds(nil, lo, true))
+			o.add(dst, span.hi, false)
 		}
 	}
 	return true
@@ -235,7 +340,8 @@ func (a *cursorAnalysis) difference(o cursorOrder, dst *ir.Name, sub *ir.BinaryE
 	if o.holds(hi, lo, false) {
 		o.equal(dst, nil)
 	}
-	o[cursorRelation{lo, hi, dst}] = true
+	o.fit(lo, hi, dst)
+	o[cursorRelation{lo: lo, hi: hi, width: dst}] = true
 	return true
 }
 
@@ -254,12 +360,7 @@ func (a *cursorAnalysis) measure(o cursorOrder, x *ir.Name, args ...ir.Node) {
 		// The original high endpoint can die at this copy. Keep
 		// bounds such as lo + x <= len(buf) for a later advance
 		// even when the intervening high cursor is no longer live.
-		o[cursorRelation{lo, hi, x}] = false
-		for pair := range o {
-			if pair.width == nil && pair.lo == hi {
-				o[cursorRelation{lo, pair.hi, x}] = false
-			}
-		}
+		o.fit(lo, hi, x)
 	}
 	o.add(nil, x, positive)
 }
@@ -280,7 +381,7 @@ func (o cursorOrder) advance(x, width *ir.Name, one bool) bool {
 			upper = append(upper, width)
 		}
 		for p := range o {
-			if p.lo == x && p.width == width {
+			if !p.upper && p.lo == x && p.width == width {
 				upper = append(upper, p.hi)
 			}
 		}

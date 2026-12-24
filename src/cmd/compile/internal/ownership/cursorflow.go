@@ -68,11 +68,17 @@ func (a *cursorAnalysis) transfer(path *cursorPath, o cursorOrder, n ir.Node) {
 		// Only a plain copy can carry a test to the next binding.
 		// A conversion can change the nilness of an interface.
 		o.forget(dst)
-		if as != nil {
+		if as != nil && as.Y != nil && len(as.Y.Init()) == 0 {
 			if src, ok := as.Y.(*ir.Name); ok && src.Type() == types.ErrorType && a.names.Has(src) {
 				o.equal(dst, src)
 				if o.sameError(path.err, src) {
 					path.err = dst
+				}
+			} else if a.live[path.at].Has(dst) {
+				// A package sentinel is immutable and non-nil. No
+				// such inference is valid for an arbitrary interface.
+				if _, known := sentinelName(as.Y); known || ir.IsNil(as.Y) {
+					path.err, path.failed = dst, known
 				}
 			}
 		}
@@ -85,6 +91,16 @@ func (a *cursorAnalysis) transfer(path *cursorPath, o cursorOrder, n ir.Node) {
 		return
 	}
 	if view(dst.Type()) {
+		// Evaluate both endpoints before replacing the destination.
+		// A successful slice has positive length exactly when the
+		// high endpoint is strictly greater than the low endpoint.
+		var nonempty bool
+		if as != nil {
+			if s, ok := as.Y.(*ir.SliceExpr); ok {
+				lo, hi, known := a.window(s)
+				nonempty = known && o.holds(lo, hi, true)
+			}
+		}
 		o.forget(dst)
 		if as != nil {
 			switch v := as.Y.(type) {
@@ -96,7 +112,7 @@ func (a *cursorAnalysis) transfer(path *cursorPath, o cursorOrder, n ir.Node) {
 				}
 			}
 		}
-		o.add(nil, dst, false)
+		o.add(nil, dst, nonempty)
 		return
 	}
 	op, compound := n.(*ir.AssignOpStmt)
@@ -109,6 +125,18 @@ func (a *cursorAnalysis) transfer(path *cursorPath, o cursorOrder, n ir.Node) {
 	if width := cursorDelta(n, dst, ir.OSUB); width != nil && a.names.Has(width) && o.holds(nil, width, false) && o.holds(width, dst, false) {
 		zero := o.holds(dst, width, false)
 		positive := o.holds(width, dst, true)
+		// A slide consumes the measured prefix. Remember any
+		// stricter bounds on the distance before killing its endpoints.
+		type bound struct {
+			end    *ir.Name
+			strict bool
+		}
+		var limits []bound
+		for p, strict := range o {
+			if p.upper && p.lo == width && p.hi == dst && p.width != dst {
+				limits = append(limits, bound{p.width, strict})
+			}
+		}
 		// Decreasing the cursor preserves all its old upper bounds.
 		for pair := range o {
 			if pair.width == dst || pair.hi == dst || pair.lo == dst && pair.width != nil {
@@ -116,13 +144,16 @@ func (a *cursorAnalysis) transfer(path *cursorPath, o cursorOrder, n ir.Node) {
 			}
 		}
 		o.add(nil, dst, positive)
+		for _, limit := range limits {
+			o.add(dst, limit.end, limit.strict)
+		}
 		if zero {
 			o.equal(nil, dst)
 		}
 		return
 	}
 	if as != nil {
-		if sub, ok := as.Y.(*ir.BinaryExpr); ok && a.difference(o, dst, sub) {
+		if expr, ok := as.Y.(*ir.BinaryExpr); ok && (a.difference(o, dst, expr) || a.sum(o, dst, expr)) {
 			return
 		}
 		if src, ok := a.operand(as.Y); ok && src != dst {
@@ -133,6 +164,9 @@ func (a *cursorAnalysis) transfer(path *cursorPath, o cursorOrder, n ir.Node) {
 	o.forget(dst)
 	if as == nil || as.Y == nil {
 		return
+	}
+	if as.Y.Type() == types.Types[types.TINT] && ir.IsConst(as.Y, constant.Int) && ir.Int64Val(as.Y) > 0 {
+		o.add(nil, dst, true)
 	}
 	if cp, ok := as.Y.(*ir.BinaryExpr); ok && cp.Op() == ir.OCOPY {
 		a.measure(o, dst, cp.X, cp.Y)
@@ -146,7 +180,7 @@ func (a *cursorAnalysis) transfer(path *cursorPath, o cursorOrder, n ir.Node) {
 func (o cursorOrder) assignCursor(dst, src *ir.Name) {
 	var saved cursorOrder
 	for span, exact := range o {
-		if span.width == nil || span.lo == dst || span.hi == dst || !o.holds(src, span.width, false) {
+		if span.upper || span.width == nil || span.lo == dst || span.hi == dst || !o.holds(src, span.width, false) {
 			continue
 		}
 		exact = exact && o.holds(span.width, src, false)

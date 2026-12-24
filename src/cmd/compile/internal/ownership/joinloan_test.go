@@ -366,7 +366,7 @@ func TestJoinedSliceReject(t *testing.T) {
 		{"old length", "s=a;n:=len(s);if flag{s=b};if n>2{s[2]=9}"},
 		{"old capacity", "s=a;if cap(s)>2{s=b;s[2]=9}"},
 		{"range header", "s=a;for i:=range s{s=b;s[i]=1}"},
-		{"empty", "if flag{s=a}else if len(b)>0{s=b};touch(s)"},
+		{"unguarded empty", "if flag{s=a}else if len(b)>1{s=b};s[0]++"},
 		{"later_header", "if flag{s=a}else{s=b};if len(s)>2{s=b;s[2]=1}"},
 		{"loop_header", "for i:=range 2{if i==0{s=a}else{s=b};if len(s)>2{touch(s);s=b;s[2]=9}}"},
 		{"growth", "if flag{s=a}else{s=b};a=append(a,9);touch(s)"},
@@ -873,4 +873,86 @@ func main(){
 		write(t, dir, "main.go", src+call+"}")
 		rejectJoined(t, dir, call, "overlapping exclusive borrows")
 	}
+}
+
+// A nil header and a valid zero-length window have different identity
+// and capacity. Neither owns its backing store.
+func TestJoinedWindow(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", `package leaf
+
+type Buffer struct {
+	A, B []byte
+	Err error
+}
+func (b *Buffer) Window(n int) ([]byte, error) {
+	if n < 0 {
+		return nil, b.Err
+	}
+	if n == 0 {
+		return b.A[1:1:4], nil
+	}
+	return b.B[:3], nil
+}
+`)
+	write(t, dir, "main.go", `package main
+import ("example.org/check/leaf"; "io")
+
+func read(n int) {
+	b := leaf.Buffer{A: make([]byte,16), B: make([]byte,8), Err: io.EOF}
+	p, err := b.Window(n)
+	println(p == nil, len(p), cap(p), err == io.EOF)
+	if len(p)>0 { p[0] = 42 }
+	println(b.B[0])
+}
+func main(){read(-1);read(0);read(1)}`)
+	checkProfiles(t, dir, "true 0 0 true\n0\nfalse 0 3 false\n0\nfalse 3 8 false\n42\n")
+}
+
+func TestJoinedWindowReject(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"short capacity", "i:=2;if flag{p=a[1:3:i]}else{p=b[:1]};println(len(p))"},
+		{"past end", "if flag{p=a[1:3]}else{p=b[:2]};println(len(p))"},
+		{"stale length", "p=a[:2];if len(p)>1{p=b[:1];p[1]=1}"},
+		{"stale copy", "p=a[1:3];q:=p;p=b[:1];println(len(q))"},
+		{"lost origin", "if flag{p=a[1:3]}else{p=b[:1]};clear(a);println(len(p))"},
+		{"nil does not restore loan", "if flag{p=a[1:3];clear(a)};println(len(p))"},
+		{"invalidated by copy", "p=a[1:3];copy(a[1:],b);println(len(p))"},
+		{"window alias", "if flag{p=a[:2]}else{p=b[:1]};q:=a[1:2];clear(q);clear(p)"},
+		{"old index", "if flag{p=a[1:3]};if len(p)>0{p=b[:0];p[0]=1}"},
+		{"window capture", "p=a[1:3];f:=func(){println(len(p))};p=b[:1];f()"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+func run(a,b []byte, flag bool) {
+	if len(a)<3 || len(b)!=1 {return}
+	var p []byte
+	`+tc.body+`
+}
+func main(){a:=make([]byte,3);b:=make([]byte,1);run(a,b,true);run(a,b,false)}`)
+			rejectProfiles(t, dir)
+		})
+	}
+}
+
+func TestJoinedEmptyHeader(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func touch(s []int){if len(s)>0{s[0]++}}
+func choose(flag bool, b []int){
+	a:=[]int{1,2,3}
+	var s []int
+	if flag{s=a}else if len(b)>0{s=b}
+	touch(s)
+	println(s==nil,len(s),a[0])
+}
+func main(){
+	b:=[]int{4}
+	choose(true,b)
+	choose(false,b)
+	choose(false,nil)
+	println(b[0])
+}`)
+	checkProfiles(t, dir, "false 3 2\nfalse 1 1\ntrue 0 1\n5\n")
 }

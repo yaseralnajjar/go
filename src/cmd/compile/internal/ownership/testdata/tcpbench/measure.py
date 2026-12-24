@@ -28,12 +28,19 @@ SIZES = (0, 1, 257, 4096, 4097, 4098, 16384, 65537)
 RUNS = bytes([1, 2, 3, 4] * 64)
 
 
-def request(port, i, decode):
-    # Straddle both sides of the server buffer size. Give each client
-    # a distinct byte pattern so crossed streams don't go unnoticed.
-    size = SIZES[i % len(SIZES)]
-    data = ((i & 0xffff).to_bytes(2, "little") + bytes(range(254))) * (size // 256 + 1)
-    data = data[:size]
+def request(port, i, decode, peek):
+    if peek:
+        # Exercise every possible length of a partial final frame.
+        size = 13 * ((i * 17) % 129) + i % 13
+        data = random.Random(i).randbytes(size)
+        expected = data[:size - size % 13:13]
+    else:
+        # Straddle both sides of the server buffer size. Give each client
+        # a distinct byte pattern so crossed streams don't go unnoticed.
+        size = SIZES[i % len(SIZES)]
+        data = ((i & 0xffff).to_bytes(2, "little") + bytes(range(254))) * (size // 256 + 1)
+        data = data[:size]
+        expected = data
     start = time.monotonic_ns()
     with socket.create_connection(("127.0.0.1", port), timeout=10) as conn:
         conn.sendall(data)
@@ -41,12 +48,12 @@ def request(port, i, decode):
         reply = bytearray()
         while chunk := conn.recv(32768):
             reply.extend(chunk)
-            if len(reply) > size:
+            if len(reply) > len(expected):
                 raise RuntimeError(f"excess data for request {i}")
-        if reply != data:
+        if reply != expected:
             raise RuntimeError(f"incorrect response for request {i}")
     latency = (time.monotonic_ns() - start) / 1e6
-    return size, latency, sum(data.translate(RUNS)) if decode else size
+    return size, latency, sum(data.translate(RUNS)) if decode else len(expected)
 
 
 def snapshot(pid, count):
@@ -56,7 +63,7 @@ def snapshot(pid, count):
     return dict(after=count, rss_kib=rss, fds=len(list((root / "fd").iterdir())))
 
 
-def sample(binary, decode=False, connections=1024):
+def sample(binary, decode=False, connections=1024, peek=False):
     env = dict(os.environ, GOMAXPROCS="4")
     with subprocess.Popen([binary], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env) as proc:
         try:
@@ -68,7 +75,7 @@ def sample(binary, decode=False, connections=1024):
             with concurrent.futures.ThreadPoolExecutor(8) as pool:
                 start = time.monotonic()
                 for i in range(0, connections, 128):
-                    records.extend(pool.map(lambda j: request(port, j, decode), range(i, min(i + 128, connections))))
+                    records.extend(pool.map(lambda j: request(port, j, decode, peek), range(i, min(i + 128, connections))))
                     if len(records) < connections:
                         snapshots.append(snapshot(proc.pid, len(records)))
                 wall = time.monotonic() - start
@@ -125,6 +132,7 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--frames", action="store_true", help="cross-check the decoder against per-frame histograms")
     mode.add_argument("--decode", action="store_true", help="count packed runs with a recursive generic decoder")
+    mode.add_argument("--peek", action="store_true", help="acknowledge complete frames with buffered lookahead")
     workers = parser.add_mutually_exclusive_group()
     workers.add_argument("--handlers", action="store_true", help="start a separate goroutine for each accepted connection")
     workers.add_argument("--queued", action="store_true", help="retain owned worker results across 32 joins")
@@ -139,7 +147,7 @@ def main():
         parser.error("a custom connection count must be positive and requires --handlers")
     if args.rounds < 1:
         parser.error("--rounds must be positive")
-    options = ("frames", "decode", "groups", "queued", "handlers", "buffered")
+    options = ("frames", "decode", "groups", "queued", "handlers", "buffered", "peek")
     tags = ["tcp" + name for name in options if getattr(args, name)]
     with tempfile.TemporaryDirectory() as tmp:
         directory = Path(tmp)
@@ -149,7 +157,7 @@ def main():
         rng = random.Random(args.seed)
         if args.rebuild:
             for profile in binaries:
-                sample(directory / profile, args.decode or args.frames, args.connections)
+                sample(directory / profile, args.decode or args.frames, args.connections, args.peek)
         order = list(binaries)
         for trial in range(args.rounds):
             if args.rebuild:
@@ -162,7 +170,7 @@ def main():
                     binaries[profile] = result
             rng.shuffle(order)
             for profile in order:
-                record = dict(**binaries[profile], trial=trial, **sample(directory / profile, args.decode or args.frames, args.connections))
+                record = dict(**binaries[profile], trial=trial, **sample(directory / profile, args.decode or args.frames, args.connections, args.peek))
                 print(json.dumps(record), flush=True)
 
 

@@ -5,7 +5,10 @@
 package ownership_test
 
 import (
+	"fmt"
+	"io"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -157,5 +160,44 @@ func main(){
 			t.Fatalf("%v: %v %s", flags, err, out)
 		}
 		checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), "1 2 -2 -1 3 4 -4 -3 write", 131073, 147457, 131073, 147457)
+	}
+}
+
+// Compare release accounting for a pooled source with the kernel
+// mapping order when both sources exceed the page pool's span limit.
+func TestJoinedWindowRelease(t *testing.T) {
+	dir := setup(t)
+	const program = `package main
+func read(n int) bool {
+	a:=make([]byte,131073)
+	b:=make([]byte,65537)
+	var p []byte
+	if n>0 {p=a[1:5:6]}else if n<0{p=b[:3]}
+	q:=p
+	if len(q)>0{q[0]=42}
+	if n < 0 {return b[0]==42}
+	if n > 0 {return a[1]==42}
+	return q==nil
+}
+func main(){if read(-1)&&read(0)&&read(1){println("pass")}}`
+
+	write(t, dir, "main.go", program)
+	checkLedgerProfiles(t, dir, func(input io.Reader) error {
+		stats, err := readLedger(input, "pass\n", func(generation, uint64) {})
+		if err != nil {
+			return err
+		}
+		if stats.acquired != 6 || stats.released != 6 || stats.peakObjects != 2 || stats.peakBytes != 131073+65537 {
+			return fmt.Errorf("joined windows: %+v", stats)
+		}
+		return nil
+	})
+
+	write(t, dir, "main.go", strings.Replace(program, "65537", "147457", 1))
+	for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("%v: %v %s", flags, err, out)
+		}
+		checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), "1 2 -2 -1 3 4 -4 -3 5 6 -6 -5 write", 131073, 147457, 131073, 147457, 131073, 147457)
 	}
 }
