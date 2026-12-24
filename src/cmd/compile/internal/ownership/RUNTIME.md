@@ -42,6 +42,37 @@ Environment lookup scans entries in order and matches a nonempty key before the 
 
 [Argument tests](processargs_linux_amd64_test.go) compare byte sequences, capacity, worker reads and errors at mapping and release. [Environment tests](processenv_linux_amd64_test.go) supply synthetic vectors and simulate the secure startup indication. They trace all four combinations of reachable tables.
 
+## Process and resource queries
+
+The [kernel operation table](../../../internal/objabi/ownershipfd.go)
+specifies a result convention and the direction of each buffer borrow.
+The compiler checks the public declaration before lowering the call.
+The linker checks the exact path to a [Linux/amd64 entry](../../../../runtime/ownership_system_linux_amd64.s),
+including the argument registers and system call number.
+
+A parameterless process, thread or user ID query returns the raw integer
+on the current thread. It borrows no storage, does not decode an errno
+and cannot establish scheduler progress. The other queries use the
+[checked wrappers](../../../../runtime/ownership_system_linux_amd64.go).
+As in the upstream syscall bindings, Getpriority can release the
+processor. The remaining queries use immediate calls.
+
+For Uname, Sysinfo, Getrusage and Getrlimit, the [record check](system.go)
+matches the generated target fields, including arrays, nested time
+values and padding. The caller lends a writable record for the duration
+of the call. The private resource limit setter reads its argument.
+Both prlimit64 entries fix the process argument to zero and clear the
+unused pointer register. Initialization follows [syscall/rlimit.go](../../../../syscall/rlimit.go)
+for open files. A soft limit below the hard limit minus one is raised to
+that value if the kernel permits. Launching child processes and restoring
+their previous limits remain unsupported.
+
+[Tests](system_linux_amd64_test.go) compare a child process's observations
+with its parent's, check limits at startup and exercise failed calls and
+concurrent readers. The [linker tests](../../../link/internal/ld/ownershipfile_test.go)
+compare scheduling conventions with the upstream syscall generator
+output and reject altered entry code.
+
 ## File descriptor I/O
 
 On Linux/amd64 the checked [syscall package](../../../../syscall/ownership_linux_amd64.go) supports Open, Openat, Fstat, Close, Read, Write, Pread, Pwrite, Dup, Dup2 and Dup3. The [compiler](fileio.go) verifies the raw declarations and records their effects before checking Go wrappers. Open delegates to Openat. A descriptor is an ordinary integer. Programs coordinate its use and closure explicitly, including when several workers share it. The [filelines command](testdata/filelines/main.go) uses `defer syscall.Close(fd)` and one reusable buffer per file.

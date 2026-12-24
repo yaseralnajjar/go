@@ -42,7 +42,7 @@ func schedulingBoundary(n ir.Node) bool {
 	}
 	pkg := typecheck.Target
 	return pkg.OwnershipCancel[callee] || pkg.OwnershipSummaries[callee].Schedules ||
-		sleepFunction(callee) || descriptorOperation(callee)
+		sleepFunction(callee) || schedulesDescriptor(callee)
 }
 
 // Find the first large computation from entry or after each possible

@@ -93,11 +93,14 @@ func (p ownershipPaths) finish() {
 	}
 }
 
-// Recognize only exact wrappers for declared operations. The path
+// Recognize only the runtime entry for a declared syscall. The path
 // audit below checks who can call each one.
-func ownershipFileWrapper(name string) bool {
+func ownershipFileEntry(name string) *objabi.OwnershipFD {
 	symbol, ok := strings.CutPrefix(name, "runtime.")
-	return ok && objabi.OwnershipFDWrapper(symbol) != nil
+	if !ok {
+		return nil
+	}
+	return objabi.OwnershipFDEntry(symbol)
 }
 
 // Keep the nonblocking set in sync with the Linux/amd64 syscall
@@ -105,7 +108,7 @@ func ownershipFileWrapper(name string) bool {
 // Every other operation must park before entering the kernel.
 func ownershipFileStart(op string) string {
 	switch op {
-	case "EpollCreate1", "EpollCtl", "Pipe2", "Socket", "Socketpair", "Getpeername", "Getsockname":
+	case "Getpgid", "Getrusage", "Getrlimit", "Setrlimit", "Sysinfo", "Uname", "EpollCreate1", "EpollCtl", "Pipe2", "Socket", "Socketpair", "Getpeername", "Getsockname":
 		return "runtime.ownershipImmediateFile"
 	case "EpollWait", "Select":
 		return "runtime.ownershipWaitPoll"
@@ -120,8 +123,11 @@ func (ctxt *Link) ownershipFilePaths() ownershipPaths {
 	p := ctxt.ownershipPaths("file")
 	for _, fd := range objabi.OwnershipFDs {
 		op := fd.Op
-		wrapper := "runtime.ownership" + op + "FD"
+		wrapper := "runtime." + fd.Runtime()
 		p.add("syscall."+fd.Name, wrapper)
+		if fd.Result == objabi.FDRawInt {
+			continue
+		}
 		if op == "Open" {
 			p.share(wrapper, "runtime.ownershipAlloc", "runtime.memmove")
 		}
@@ -246,21 +252,52 @@ func ownershipClockLeafAMD64(name string, code []byte) bool {
 // lifetime proof in the caller. Use target encodings even on other hosts.
 func ownershipFileLeafAMD64(op string, code []byte) bool {
 	const (
-		one        = "\x48\x89\xc7"                         // MOVQ AX, DI
-		two        = one + "\x48\x89\xde"                   // MOVQ BX, SI
-		three      = two + "\x48\x89\xca"                   // MOVQ CX, DX
-		four       = "\x49\x89\xfa" + three                 // MOVQ DI, R10 before overwriting DI
-		five       = "\x49\x89\xf0" + four                  // MOVQ SI, R8
-		six        = "\x4d\x89\xc1" + five                  // MOVQ R8, R9
-		socklen    = "\xc7\x01\x70\x00\x00\x00"             // MOVL $112, (CX)
-		inet4      = two + "\xba\x10\x00\x00\x00"           // MOVL $16, DX
-		inet6      = two + "\xba\x1c\x00\x00\x00"           // MOVL $28, DX
-		buffer     = three + "\x48\x85\xd2\x48\x0f\x44\xf4" // TESTQ DX, DX; CMOVQEQ SP, SI
-		positioned = "\x49\x89\xf2" + buffer                // MOVQ SI, R10
+		noArgs     = "\x31\xff\x31\xf6\x31\xd2"                 // Zero DI, SI and DX as in rawSyscallNoError.
+		prlimit    = "\x49\x89\xda\x48\x89\xc6\x31\xff\x31\xd2" // old in R10, resource in SI, zero pid and new.
+		one        = "\x48\x89\xc7"                             // MOVQ AX, DI
+		two        = one + "\x48\x89\xde"                       // MOVQ BX, SI
+		three      = two + "\x48\x89\xca"                       // MOVQ CX, DX
+		four       = "\x49\x89\xfa" + three                     // MOVQ DI, R10 before overwriting DI
+		five       = "\x49\x89\xf0" + four                      // MOVQ SI, R8
+		six        = "\x4d\x89\xc1" + five                      // MOVQ R8, R9
+		socklen    = "\xc7\x01\x70\x00\x00\x00"                 // MOVL $112, (CX)
+		inet4      = two + "\xba\x10\x00\x00\x00"               // MOVL $16, DX
+		inet6      = two + "\xba\x1c\x00\x00\x00"               // MOVL $28, DX
+		buffer     = three + "\x48\x85\xd2\x48\x0f\x44\xf4"     // TESTQ DX, DX; CMOVQEQ SP, SI
+		positioned = "\x49\x89\xf2" + buffer                    // MOVQ SI, R10
 	)
 	var args string
 	var number uint32
 	switch op {
+	case "Getpid":
+		args, number = noArgs, 39
+	case "Getppid":
+		args, number = noArgs, 110
+	case "Gettid":
+		args, number = noArgs, 186
+	case "Getuid":
+		args, number = noArgs, 102
+	case "Geteuid":
+		args, number = noArgs, 107
+	case "Getgid":
+		args, number = noArgs, 104
+	case "Getegid":
+		args, number = noArgs, 108
+	case "Getpgid":
+		args, number = one, 121
+	case "Getpriority":
+		args, number = two, 140
+	case "Getrlimit":
+		args, number = prlimit, 302
+	case "Setrlimit":
+		// new in DX, resource in SI, zero pid and old.
+		args, number = "\x48\x89\xda\x48\x89\xc6\x31\xff\x45\x31\xd2", 302
+	case "Getrusage":
+		args, number = two, 98
+	case "Sysinfo":
+		args, number = one, 99
+	case "Uname":
+		args, number = one, 63
 	case "Read":
 		args = buffer
 	case "Write":

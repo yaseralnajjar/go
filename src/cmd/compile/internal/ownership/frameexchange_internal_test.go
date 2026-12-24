@@ -7,11 +7,55 @@ package ownership
 import (
 	"testing"
 
+	"cmd/compile/internal/base"
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/types"
 	"cmd/internal/src"
 	"internal/abi/ownershipabi"
 )
+
+// The initializer runner may appear only at entry to main. It cannot
+// borrow an operand or follow the acquisition of a frame owner.
+func TestFrameInit(t *testing.T) {
+	initReleaseTestTypes()
+	old := base.Ctxt.Pkgpath
+	base.Ctxt.Pkgpath = "main"
+	defer func() { base.Ctxt.Pkgpath = old }()
+	pos := src.NoXPos
+	pkg := types.NewPkg("audit.init", "main")
+	sig := types.NewSignature(nil, nil, nil)
+	const name = "ownershipRunInits"
+	runner := ir.NewFunc(pos, pos, ir.Pkgs.Runtime.Lookup(name), sig)
+	for _, tc := range []string{"entry", "nested", "late", "argument", "deferred", "hidden", "other function", "duplicate"} {
+		fn := ir.NewFunc(pos, pos, pkg.Lookup("main"), sig)
+		call := ir.NewCallExpr(pos, ir.OCALLFUNC, runner.Nname, nil)
+		body := ir.Nodes{call}
+		block := ir.NewBlockStmt(pos, nil)
+		switch tc {
+		case "nested":
+			block.List = body
+			body = ir.Nodes{block}
+		case "late":
+			body.Prepend(block)
+		case "argument":
+			call.Args = ir.Nodes{ir.NewInt(pos, 1)}
+		case "deferred":
+			call.GoDefer = true
+		case "hidden":
+			call.SetInit(ir.Nodes{block})
+		case "other function":
+			fn = ir.NewFunc(pos, pos, pkg.Lookup("helper"), sig)
+		case "duplicate":
+			body.Append(call)
+		}
+		fn.Body = body
+		a := fixedAudit{viewCaller: fn}
+		ok := a.registerStatements(fn, body) && a.frameWordCall(call, name, fn)
+		if ok != (tc == "entry") {
+			t.Errorf("%s: accepted=%t", tc, ok)
+		}
+	}
+}
 
 // Corrupt the assignment, channel, cancellation flag and successor
 // independently. A matched send discards its payload result. A receive

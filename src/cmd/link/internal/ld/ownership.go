@@ -1204,7 +1204,7 @@ func (ctxt *Link) checkOwnershipGoroutine(root loader.Sym, role string, globals 
 			if role != "worker" || ownershipWorkerLeaf(name) || ownershipMapEntry(name) || ownershipStringEntryPoint(name) {
 				continue
 			}
-			if ownershipFileWrapper(name) || name == "runtime.ownershipErrnoText" {
+			if ownershipFileEntry(name) != nil || name == "runtime.ownershipErrnoText" {
 				// Checked descriptor wrappers retain the caller's frame until return.
 				continue
 			}
@@ -1363,13 +1363,15 @@ func (ctxt *Link) ownershipTextOK(s loader.Sym) bool {
 		return !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
 	}
 	name := ldr.SymName(s)
+	// The Sys prefix alone cannot distinguish SysinfoFD from a
+	// kernel entry. Direct queries must pass the leaf audit below.
+	if fd := ownershipFileEntry(name); fd != nil && fd.Result != objabi.FDRawInt {
+		return !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
+	}
 	if op, ok := strings.CutPrefix(name, "runtime.ownershipSys"); ok {
 		relocs := ldr.Relocs(s)
 		return ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal && relocs.Count() == 0 &&
 			ownershipFileLeafAMD64(op, ldr.Data(s))
-	}
-	if ownershipFileWrapper(name) {
-		return !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
 	}
 	switch ldr.SymName(s) {
 	case "runtime.sigreturn__sigaction":

@@ -354,3 +354,66 @@ func Splice(rfd int, roff *int64, wfd int, woff *int64, length, flags int) (n in
 //
 //go:noescape
 func Tee(rfd, wfd, length, flags int) (n int64, err error)
+
+// Process queries use the kernel result directly, including for values
+// that would be interpreted as an errno by an ordinary syscall wrapper.
+
+//go:noescape
+func Getpid() int
+
+//go:noescape
+func Getppid() int
+
+//go:noescape
+func Gettid() int
+
+//go:noescape
+func Getuid() int
+
+//go:noescape
+func Geteuid() int
+
+//go:noescape
+func Getgid() int
+
+//go:noescape
+func Getegid() int
+
+// Getpgrp returns the process group ID of the calling process.
+func Getpgrp() int {
+	pid, _ := Getpgid(0)
+	return pid
+}
+
+//go:noescape
+func Getpgid(pid int) (int, error)
+
+//go:noescape
+func Getpriority(which, who int) (int, error)
+
+//go:noescape
+func Getrlimit(resource int, rlim *Rlimit) error
+
+//go:noescape
+func Getrusage(who int, rusage *Rusage) error
+
+//go:noescape
+func Sysinfo(info *Sysinfo_t) error
+
+//go:noescape
+func Uname(buf *Utsname) error
+
+//go:noescape
+func setrlimit(resource int, rlim *Rlimit) error
+
+// Follow rlimit.go at startup, before any package opens its files.
+// The original soft limit is only needed for starting child processes,
+// which the checked syscall package does not yet support.
+func init() {
+	var lim Rlimit
+	if err := Getrlimit(RLIMIT_NOFILE, &lim); err == nil && lim.Max > 0 && lim.Cur < lim.Max-1 {
+		lim.Cur = lim.Max - 1
+		adjustFileLimit(&lim)
+		setrlimit(RLIMIT_NOFILE, &lim)
+	}
+}

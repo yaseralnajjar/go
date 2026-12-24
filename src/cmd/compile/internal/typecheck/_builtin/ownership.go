@@ -152,3 +152,18 @@ func ownershipTimerWait(signal unsafe.Pointer, deadline uint64) bool
 func ownershipSignalLink(parent, child unsafe.Pointer)
 func ownershipSignalDeadline(signal unsafe.Pointer, ns int64, inherited bool) uint64
 func ownershipSignalCause(signal unsafe.Pointer) int
+
+func ownershipSysGetpid() int
+func ownershipSysGetppid() int
+func ownershipSysGettid() int
+func ownershipSysGetuid() int
+func ownershipSysGeteuid() int
+func ownershipSysGetgid() int
+func ownershipSysGetegid() int
+func ownershipGetpgidFD(pid int, table string) (int, string, string)
+func ownershipGetpriorityFD(which, who int, table string) (int, string, string)
+func ownershipSetrlimitFD(resource int, rlim *any, table string) (string, string)
+func ownershipGetrlimitFD(resource int, rlim *any, table string) (string, string)
+func ownershipGetrusageFD(who int, rusage *any, table string) (string, string)
+func ownershipSysinfoFD(info *any, table string) (string, string)
+func ownershipUnameFD(buf *any, table string) (string, string)

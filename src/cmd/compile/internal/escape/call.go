@@ -410,7 +410,7 @@ func (e *escape) tagHole(ks []hole, fn *ir.Name, param *types.Field) hole {
 			// Both helpers finish copying the input before returning.
 			return e.discardHole()
 		}
-		if fd := objabi.OwnershipFDWrapper(fn.Sym().Name); fd != nil {
+		if fd := objabi.OwnershipFDEntry(fn.Sym().Name); fd != nil {
 			i := slices.Index(fn.Type().Params(), param)
 			if i < 0 || i >= len(fd.Params) {
 				return e.heapHole()

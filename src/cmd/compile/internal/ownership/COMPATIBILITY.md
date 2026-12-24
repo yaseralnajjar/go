@@ -297,6 +297,19 @@ A direct [time.AfterFunc](callbacktimer_linux_amd64_test.go) in the entry frame 
 
 For an absolute deadline, compute `deadline := time.Now().Add(timeout)` and use `time.Until(deadline)` on each retry. [Monotonic clock readings](RUNTIME.md#sleep-and-cancellation) survive copies and in-range additions. `Time` supports subtraction, comparison, `IsZero`, `Nanosecond`, Unix conversions, `UTC` and `Local`. Reading the timer timestamp, sharing or copying timer handles, selecting among multiple timers without any shared channel, tickers, timer callbacks, named locations and date formatting remain unsupported.
 
+The checked Linux/amd64 [process queries](RUNTIME.md#process-and-resource-queries)
+include `os.Getpid`, `Getppid`, `Getuid`, `Geteuid`, `Getgid` and `Getegid`.
+Their syscall counterparts are available along with `syscall.Gettid`,
+`Getpgrp`, `Getpgid`, `Getpriority`, `Getrlimit`, `Getrusage`, `Sysinfo` and
+`Uname`. The [metrics server](testdata/tcpbench/metrics.go) handles
+concurrent TCP requests with a buffered reader and a JSON encoder.
+Each line requests a new snapshot of the process ID, group, peak RSS
+and soft descriptor limit. Try the workload with
+
+```sh
+python3 testdata/tcpbench/measure.py --metrics --handlers --snapshots --rounds 7 --procs 4 --clients 8 --rebuild
+```
+
 The checked [syscall package](../../../../syscall/ownership_linux_amd64.go) provides descriptor variables, file I/O, Seek, Ftruncate, Fallocate, Fsync, Fdatasync, SyncFileRange, Pipe, Pipe2, Sendfile, Splice, Tee, descriptor duplication, socket pairs, integer options, socket timeouts, readiness waits with syscall.Select, IPv4 and IPv6 Bind and Connect with concrete address pointers, Listen, [Accept, Accept4, Getsockname and Getpeername](RUNTIME.md#returning-socket-addresses), half-close and the Error, Timeout and Temporary methods on Errno. The [descriptor operations](RUNTIME.md#file-descriptor-io) work in main and workers. Processes manage the lifetime of integer descriptors explicitly. General net and net/http applications remain unsupported. The [copy example](testdata/compat/filecopy.go) converts syscall counts and EOF to io.Reader and io.Writer results. The [io/fs subset](../../../../io/fs/ownership.go) covers ValidPath, FileMode, its flags and methods, and package errors. The [file system tests](filesystem_test.go) compare paths containing invalid UTF-8, every defined flag combination and system error matching against ordinary Go.
 
 The [parser integration test](errorcode_test.go) imports the complete upstream `internal/strconv` package. Checked callers can use its integer and Boolean parsers with typed scalar errors. The [public parser checks](errortail_test.go) cover `Atoi`, `ParseBool`, `ParseInt` and `ParseUint`. They use Go's usual saturating results and preserve the difference between direct equality and matching `ErrRange` or `ErrSyntax` with `errors.Is`. The supported error representation carries presence and cause. Retrieving the concrete `*strconv.NumError`, reading its diagnostic text, general quoting and float conversions remain open. The [lifetime test](ledger_linux_amd64_test.go) compares peak allocations across repeated successful and failing calls.

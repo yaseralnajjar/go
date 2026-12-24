@@ -28,6 +28,7 @@ func checkDescriptorScheduling(t *testing.T, root string) {
 		t.Fatal(err)
 	}
 	raw := make(map[string]bool)
+	queries := make(map[string]bool)
 	for _, decl := range file.Decls {
 		fn, ok := decl.(*ast.FuncDecl)
 		if !ok || fn.Body == nil {
@@ -39,14 +40,33 @@ func checkDescriptorScheduling(t *testing.T, root string) {
 				continue
 			}
 			id, ok := call.Fun.(*ast.Ident)
-			if ok && (id.Name == "RawSyscall" || id.Name == "RawSyscall6") {
-				raw[strings.ToLower(fn.Name.Name)] = true
+			if !ok {
+				continue
+			}
+			name := strings.ToLower(fn.Name.Name)
+			switch id.Name {
+			case "RawSyscall", "RawSyscall6":
+				raw[name] = true
+			case "rawSyscallNoError":
+				if fn.Type.Params.NumFields() == 0 {
+					queries[name] = true
+				}
 			}
 		}
 	}
 	for _, fd := range objabi.OwnershipFDs {
+		name := strings.ToLower(fd.Op)
+		if fd.Name == "Getrlimit" || fd.Name == "setrlimit" {
+			name = "prlimit1"
+		}
+		if (fd.Result == objabi.FDRawInt) != queries[name] {
+			t.Errorf("%s: raw query contract differs from syscall", fd.Name)
+		}
+		if fd.Result == objabi.FDRawInt {
+			continue
+		}
 		got := ownershipFileStart(fd.Op) == "runtime.ownershipImmediateFile"
-		if want := raw[strings.ToLower(fd.Op)]; got != want {
+		if want := raw[name]; got != want {
 			t.Errorf("%s: immediate=%t, upstream RawSyscall=%t", fd.Op, got, want)
 		}
 	}
@@ -60,7 +80,7 @@ func TestOwnershipDescriptorABI(t *testing.T) {
 	root := testenv.GOROOT(t)
 	checkDescriptorScheduling(t, root)
 	leaves := make(map[string][]byte)
-	for _, file := range []string{"ownership_file_linux_amd64.s", "ownership_socket_linux_amd64.s", "ownership_transfer_linux_amd64.s"} {
+	for _, file := range []string{"ownership_file_linux_amd64.s", "ownership_socket_linux_amd64.s", "ownership_transfer_linux_amd64.s", "ownership_system_linux_amd64.s"} {
 		path := filepath.Join(t.TempDir(), "descriptor.o")
 		cmd := testenv.Command(t, testenv.GoToolPath(t), "tool", "asm", "-p", "runtime", "-I", filepath.Join(root, "pkg", "include"), "-o", path, filepath.Join(root, "src", "runtime", file))
 		cmd.Env = append(os.Environ(), "GOOS=linux", "GOARCH=amd64", "GOAMD64=v1")
@@ -94,8 +114,21 @@ func TestOwnershipDescriptorABI(t *testing.T) {
 	}
 	// Scheduler waits and their wakeup operations have no application wrappers.
 	ops := []string{"Ppoll", "PollPID", "PollInterrupt", "BlockPoll", "NotifyPoll", "WaitPoll"}
-	for _, fd := range objabi.OwnershipFDs {
+	for i := range objabi.OwnershipFDs {
+		fd := &objabi.OwnershipFDs[i]
 		ops = append(ops, fd.Op)
+		if ownershipFileEntry("runtime."+fd.Runtime()) != fd {
+			t.Errorf("entry does not identify %s", fd.Name)
+		}
+		// A caller cannot substitute the raw leaf for a Go wrapper
+		// or route a direct query through an unchecked wrapper.
+		other := "runtime.ownershipSys" + fd.Op
+		if fd.Result == objabi.FDRawInt {
+			other = "runtime.ownership" + fd.Op + "FD"
+		}
+		if ownershipFileEntry(other) != nil {
+			t.Errorf("unexpected alternate entry for %s: %s", fd.Name, other)
+		}
 	}
 	for _, op := range ops {
 		code := leaves[op]

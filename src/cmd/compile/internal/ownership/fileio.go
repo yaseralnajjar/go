@@ -142,6 +142,16 @@ func descriptorABI(name string) *objabi.OwnershipFD {
 	return nil
 }
 
+// Raw integer queries stay on the calling thread. Their presence
+// cannot establish progress or split a computation into shorter phases.
+func schedulesDescriptor(fn *ir.Func) bool {
+	if fn.Sym().Pkg.Path != "syscall" {
+		return false
+	}
+	op := descriptorABI(fn.Sym().Name)
+	return op != nil && op.Result != objabi.FDRawInt
+}
+
 func descriptorOperation(fn *ir.Func) bool {
 	return fn.Sym().Pkg.Path == "syscall" && DescriptorOperation(fn.Sym().Name)
 }
@@ -179,7 +189,7 @@ func fileOperation(fn *ir.Func, table string) (string, ir.OwnershipSummary) {
 	sig := fn.Type()
 	if fn.Sym().Linkname != "" || len(fn.Body) != 0 ||
 		fn.Pragma != ir.Noescape || sig.Recv() != nil || sig.IsVariadic() || sig.HasShape() ||
-		sig.NumParams() == 0 || sig.Param(0).Type != types.Types[types.TINT] || table == "" {
+		table == "" {
 		reject(fn, "invalid file operation declaration or error table")
 		return "", fact
 	}
@@ -193,7 +203,7 @@ func fileOperation(fn *ir.Func, table string) (string, ir.OwnershipSummary) {
 
 	name := fn.Sym().Name
 	if name == "errnoText" {
-		if sig.NumParams() != 1 || sig.NumResults() != 1 || sig.Result(0).Type != types.Types[types.TSTRING] {
+		if sig.NumParams() != 1 || sig.Param(0).Type != types.Types[types.TINT] || sig.NumResults() != 1 || sig.Result(0).Type != types.Types[types.TSTRING] {
 			reject(fn, "invalid system error declaration")
 			return "", fact
 		}
@@ -212,6 +222,9 @@ func fileOperation(fn *ir.Func, table string) (string, ir.OwnershipSummary) {
 		reject(fn, "invalid file buffer or result type for syscall."+name)
 		return "", fact
 	}
+	if op.Result == objabi.FDRawInt {
+		return op.Runtime(), fact
+	}
 	switch name {
 	case "Read", "Write", "Pread", "Pwrite", "EpollWait":
 		fact.ElementsOnly = true
@@ -221,12 +234,15 @@ func fileOperation(fn *ir.Func, table string) (string, ir.OwnershipSummary) {
 	// Progress analysis relies on a scheduling boundary before every
 	// return, including local conversion failures and immediate polls.
 	fact.Schedules = true
-	return "ownership" + op.Op + "FD", fact
+	return op.Runtime(), fact
 }
 
 // Only the explicitly typed buffer, path and stat arguments can
 // reference memory. All endpoint control arguments are plain integers.
 func validDescriptorSignature(op *objabi.OwnershipFD, sig *types.Type) bool {
+	if op.Result == objabi.FDRawInt {
+		return len(op.Params) == 0 && sig.NumParams() == 0 && sig.NumResults() == 1 && sig.Result(0).Type == types.Types[types.TINT]
+	}
 	if sig.NumParams() != len(op.Params) || sig.NumResults() == 0 || sig.Result(sig.NumResults()-1).Type != types.ErrorType {
 		return false
 	}
@@ -283,6 +299,8 @@ func validDescriptorParam(param objabi.OwnershipFDParam, t *types.Type) bool {
 		return types.IdenticalStrict(t, types.NewSlice(types.Types[types.TUINT8]))
 	case objabi.FDStat:
 		return statPointer(t)
+	case objabi.FDRlimit, objabi.FDRlimitIn, objabi.FDRusage, objabi.FDSysinfo, objabi.FDUtsname:
+		return systemRecord(param, t)
 	case objabi.FDInet4, objabi.FDInet6:
 		return socketAddress(t, param == objabi.FDInet6)
 	case objabi.FDEvent, objabi.FDEvents:
@@ -455,7 +473,7 @@ func installFileOperation(fn *ir.Func, target string, e *effects, table string) 
 	// Specialize each *any or []any to the checked target layout. Escape
 	// analysis uses the same borrow contract for the runtime call.
 	var subst []*types.Type
-	op := objabi.OwnershipFDWrapper(target)
+	op := objabi.OwnershipFDEntry(target)
 	for i, a := range args {
 		if !a.Type().IsPtr() && !a.Type().IsSlice() {
 			continue
@@ -472,7 +490,9 @@ func installFileOperation(fn *ir.Func, target string, e *effects, table string) 
 	ir.WithFunc(fn, func() {
 		fn.Pragma = ir.Nosplit | ir.Noinline
 		pos := fn.Pos()
-		args.Append(ir.NewString(pos, table))
+		if op == nil || op.Result != objabi.FDRawInt {
+			args.Append(ir.NewString(pos, table))
+		}
 		call := typecheck.Call(pos, typecheck.LookupRuntime(target, subst...), args, false)
 		fn.Body = ir.Nodes{typecheck.Stmt(ir.NewReturnStmt(pos, ir.Nodes{call}))}
 	})

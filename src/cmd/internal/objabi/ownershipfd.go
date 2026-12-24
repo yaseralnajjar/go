@@ -6,9 +6,9 @@ package objabi
 
 import "strings"
 
-// OwnershipFD identifies one synchronous descriptor operation. Its
-// public Go result ends in error. The compiler checks the argument types
-// and the linker checks the private calls from the wrapper to the kernel.
+// OwnershipFD identifies a synchronous kernel operation. Except for raw
+// integer queries, its public Go result ends in error. The compiler checks
+// argument types and the linker checks the path to the kernel.
 type OwnershipFD struct {
 	Name   string // declaration in syscall
 	Op     string // runtime symbol stem
@@ -20,6 +20,7 @@ type OwnershipFDResult uint8
 
 const (
 	FDStatus  OwnershipFDResult = iota // error only
+	FDRawInt                           // no arguments, no errno conversion or scheduling boundary
 	FDInt                              // count, descriptor or option value
 	FDPair                             // two descriptors, returned together
 	FDInt64                            // file offset or transfer count
@@ -53,6 +54,11 @@ const (
 	FDSource                              // []byte
 	FDDestination                         // []byte
 	FDStat                                // *Stat_t
+	FDRlimit                              // *Rlimit written by prlimit64
+	FDRlimitIn                            // *Rlimit read by prlimit64
+	FDRusage                              // *Rusage
+	FDSysinfo                             // *Sysinfo_t
+	FDUtsname                             // *Utsname
 	FDEvent                               // *EpollEvent
 	FDEvents                              // []EpollEvent
 	FDSet                                 // *FdSet
@@ -64,28 +70,40 @@ const (
 
 func (p OwnershipFDParam) Borrow() OwnershipFDBorrow {
 	switch p {
-	case FDSource, FDEvent, FDDuration, FDInet4, FDInet6:
+	case FDSource, FDRlimitIn, FDEvent, FDDuration, FDInet4, FDInet6:
 		return FDReadOnly
-	case FDPosition, FDDestination, FDStat, FDEvents, FDSet, FDTimeout:
+	case FDPosition, FDDestination, FDStat, FDRlimit, FDRusage, FDSysinfo, FDUtsname, FDEvents, FDSet, FDTimeout:
 		return FDWritable
 	}
 	return FDNoBorrow
 }
 
-// OwnershipFDWrapper accepts an unqualified runtime symbol name.
+// Runtime returns the exact ABIInternal entry the compiler can call.
+// A parameterless query needs no Go shim or references into a user frame.
+func (fd *OwnershipFD) Runtime() string {
+	if fd.Result == FDRawInt {
+		return "ownershipSys" + fd.Op
+	}
+	return "ownership" + fd.Op + "FD"
+}
+
+// OwnershipFDEntry accepts an unqualified runtime symbol name.
 // Callers must verify the package identity before using its effects.
-func OwnershipFDWrapper(name string) *OwnershipFD {
+func OwnershipFDEntry(name string) *OwnershipFD {
 	op, ok := strings.CutPrefix(name, "ownership")
 	if !ok {
 		return nil
 	}
-	op, ok = strings.CutSuffix(op, "FD")
-	if !ok {
+	if wrapped, ok := strings.CutSuffix(op, "FD"); ok {
+		op = wrapped
+	} else if direct, ok := strings.CutPrefix(op, "Sys"); ok {
+		op = direct
+	} else {
 		return nil
 	}
 	for i := range OwnershipFDs {
 		fd := &OwnershipFDs[i]
-		if fd.Op == op {
+		if fd.Op == op && fd.Runtime() == name {
 			return fd
 		}
 	}
@@ -95,6 +113,20 @@ func OwnershipFDWrapper(name string) *OwnershipFD {
 // Keep this list closed. In particular there is no indirect syscall
 // entry that accepts an operation number or an address from user code.
 var OwnershipFDs = [...]OwnershipFD{
+	{"Getpid", "Getpid", nil, FDRawInt},
+	{"Getppid", "Getppid", nil, FDRawInt},
+	{"Gettid", "Gettid", nil, FDRawInt},
+	{"Getuid", "Getuid", nil, FDRawInt},
+	{"Geteuid", "Geteuid", nil, FDRawInt},
+	{"Getgid", "Getgid", nil, FDRawInt},
+	{"Getegid", "Getegid", nil, FDRawInt},
+	{"Getpgid", "Getpgid", fdParams{FDWord}, FDInt},
+	{"Getpriority", "Getpriority", fdParams{FDWord, FDWord}, FDInt},
+	{"Getrlimit", "Getrlimit", fdParams{FDWord, FDRlimit}, FDStatus},
+	{"setrlimit", "Setrlimit", fdParams{FDWord, FDRlimitIn}, FDStatus},
+	{"Getrusage", "Getrusage", fdParams{FDWord, FDRusage}, FDStatus},
+	{"Sysinfo", "Sysinfo", fdParams{FDSysinfo}, FDStatus},
+	{"Uname", "Uname", fdParams{FDUtsname}, FDStatus},
 	{"Read", "Read", fdParams{FDWord, FDDestination}, FDInt},
 	{"Write", "Write", fdParams{FDWord, FDSource}, FDInt},
 	{"Pread", "Pread", fdParams{FDWord, FDDestination, FDOffset}, FDInt},

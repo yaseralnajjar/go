@@ -200,6 +200,12 @@ func exchangeTemp(fn *ir.Func, v ir.Node, kind types.Kind) bool {
 // The caller visits every operand, including packing initializers.
 func (a *fixedAudit) frameWordCall(call *ir.CallExpr, name string, parent ir.Node) bool {
 	switch name {
+	case "ownershipRunInits":
+		// pkginit.MakeTask prepends the initializer runner after the
+		// ownership pass. It must still precede every acquisition.
+		fn := a.viewCaller
+		return frameMain(fn) && parent == fn && a.statements[call] == fn &&
+			len(fn.Body) != 0 && fn.Body[0] == call && plainRuntimeCall(call, name, 0)
 	case "ownershipSignalLink":
 		p, _ := signalLink(a.viewCaller, call)
 		return p != nil
