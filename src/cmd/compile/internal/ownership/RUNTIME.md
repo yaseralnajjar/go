@@ -786,7 +786,7 @@ for i := range 64 {
 
 #### Task groups and results
 
-A local [sync.WaitGroup](../../../../sync/ownership.go) in main can join named tasks and direct literals. Main can issue a constant positive `Add` before launching tasks that begin with `defer wg.Done()`. It can also put `wg.Add(1)` immediately before a repeated launch. A completed group can start another batch. Waiting on an empty group returns immediately.
+A local [sync.WaitGroup](../../../../sync/ownership.go) in main can join named tasks and direct literals. Main can issue a constant positive `Add` before launching tasks that begin with `defer wg.Done()`. An unconditional final `wg.Done()` also works if no return, jump, nested launch or deferred call can bypass the completion or run after it. It can also put `wg.Add(1)` immediately before a repeated launch. A completed group can start another batch. Waiting on an empty group returns immediately.
 
 ```go
 var wg sync.WaitGroup
@@ -854,7 +854,22 @@ With `n == -2` and `m == 3`, four workers must finish. Clamping after addition c
 
 When no previous launch is outstanding, an [isolated range](taskbatch.go) followed immediately by its wait can reuse worker slots in batches. The maximum task count must fit the signed 32-bit group counter. The compiler preserves the input range and the original result index, and drains the private completion channel every 64 launches. It receives any remainder at the source wait. Empty ranges perform no receives. The [launch verifier](workeraudit.go) checks that the saved slot used for each capture also selects the worker and triggers the drain.
 
-When the task's final assignment to a private result becomes a [result message](taskresult.go), its send also signals completion. To authorize a later close the [join check](channeljoin.go) requires exactly one use of the lifted completion parameter, an unconditional final send. An early return, a defer, or a nested launch invalidates that proof. The receiver must write the original scalar destination or the original indexed output. The [tests](channeljoin_internal_test.go) change the order, inject a hidden alias, and redirect or discard the result. Ordinary task completions still run after deferred calls.
+When the task's final assignment to a private result becomes a [result message](taskresult.go), its send also signals completion. To authorize a later close the [join check](channeljoin.go) requires exactly one use of the lifted completion parameter, an unconditional final send. An early return, a defer, or a nested launch invalidates that proof. The receiver must restore the original destinations in declaration order or write the original indexed output. The [tests](channeljoin_internal_test.go) change the order, inject a hidden alias, and redirect or discard the result. Ordinary task completions still run after deferred calls.
+
+A single task followed immediately by its wait can take [private copies](taskcapture.go) of mutable scalars and small pointer-free records or arrays. The parent cannot observe the mutations until the join. The worker receives the original values, can update fields or assign several variables together, and returns the final values in one message.
+
+```go
+var wg sync.WaitGroup
+state := struct{ completed, pending int }{pending: 1}
+wg.Go(func() {
+    state.completed++
+    state.pending--
+})
+wg.Wait()
+println(state.completed, state.pending)
+```
+
+One word travels directly. A wider result uses the existing owned pointer transfer and release protocol. The [drain check](taskcycle.go) verifies every destination and field identity, even when two fields have the same type. Each successive worker needs a complete join. Addresses, competing captures, delayed user callbacks and pointer-bearing results require different lifetime proofs. A parent holding a slice of a captured array, for example, cannot use this transfer.
 
 A [joined task](taskread.go) can read scalars through an owner or a fixed stack borrow. A read may traverse nested pointer-free records and constant array indices. Use a direct closure with no parameters and an immediate wait. The compiler checks the owner at launch, copies each distinct field once and passes the value to the task. The closure cannot write through the pointer, take an address, pass the pointer to a function or retain it. This also works in independent task batches.
 

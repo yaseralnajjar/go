@@ -124,7 +124,7 @@ func TestResultJoinAudit(t *testing.T) {
 			recv := wait.Body[0]
 			store := ir.NewAssignStmt(pos, dst, recv)
 			wait.Body[0] = store
-			c.results = map[*ir.Name]*ir.Name{done: dst}
+			c.results = map[*ir.Name]*taskResult{done: {locals: []*ir.Name{dst}}}
 			fn := directTarget(spawn.Call)
 			signal := c.completion[fn]
 			delete(c.completion, fn)
@@ -625,6 +625,62 @@ func TestDescendantJoinAudit(t *testing.T) {
 			}
 			if got := c.verifyTrees(c.channelJoins(main), map[*ir.Func]childLaunch{root: plan}); got != (change == "valid") {
 				t.Fatalf("accepted = %v", got)
+			}
+		})
+	}
+}
+
+// Construct the worker result independently of taskResult.restore.
+// Even two identically typed fields are not interchangeable. A second
+// receive hidden on a declaration or projection must not join the task.
+func TestTaskRestoreAudit(t *testing.T) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	pkg := types.NewPkg("task.restore", "restore")
+	word := types.Types[types.TINT]
+	row := types.NewStruct([]*types.Field{types.NewField(pos, pkg.Lookup("a"), word), types.NewField(pos, pkg.Lookup("b"), word)})
+	typ := types.NewChan(types.NewPtr(row), types.Cboth)
+	for _, change := range []string{"truncated", "extra", "permuted", "repeated", "other message", "other destination", "declaration", "projection", "store", "second definition"} {
+		t.Run(change, func(t *testing.T) {
+			p, _, checks := testCycle(pkg.Lookup("done"), typ, 1, 1, 1, 1)
+			a, b := ir.NewNameAt(pos, pkg.Lookup("first"), word), ir.NewNameAt(pos, pkg.Lookup("second"), word)
+			checks.results = map[*ir.Name]*taskResult{p.done: {locals: []*ir.Name{a, b}}}
+			msg := ir.NewNameAt(pos, pkg.Lookup("packet"), typ.Elem())
+			decl := ir.NewDecl(pos, ir.ODCL, msg)
+			recv := p.wait.Body[0]
+			bind := ir.NewAssignStmt(pos, msg, recv)
+			bind.Def, msg.Defn = true, bind
+			bind.SetInit(ir.Nodes{decl})
+			left, right := typecheck.DotField(pos, msg, 0), typecheck.DotField(pos, msg, 1)
+			x, y := ir.NewAssignStmt(pos, a, left), ir.NewAssignStmt(pos, b, right)
+			p.wait.Body = ir.Nodes{bind, x, y}
+			if !p.validDrain(&checks) {
+				t.Fatal("valid record delivery rejected")
+			}
+			switch change {
+			case "truncated":
+				p.wait.Body = p.wait.Body[:2]
+			case "extra":
+				p.wait.Body = append(p.wait.Body, recv)
+			case "permuted":
+				x.Y, y.Y = y.Y, x.Y
+			case "repeated":
+				y.Y = x.Y
+			case "other message":
+				right.X = ir.NewNameAt(pos, pkg.Lookup("other"), typ.Elem())
+			case "other destination":
+				y.X = a
+			case "declaration":
+				bind.SetInit(ir.Nodes{decl, recv})
+			case "projection":
+				left.SetInit(ir.Nodes{recv})
+			case "store":
+				y.SetInit(ir.Nodes{recv})
+			case "second definition":
+				x.Def = true
+			}
+			if p.validDrain(&checks) {
+				t.Fatal("accepted altered record delivery")
 			}
 		})
 	}

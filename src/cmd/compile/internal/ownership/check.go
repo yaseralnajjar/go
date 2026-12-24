@@ -113,6 +113,9 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 		for _, fn := range pkg.Funcs {
 			if concreteBody(fn) {
 				normalizeLaunchLoops(fn)
+				if frameMain(fn) {
+					lowerValueChannels(pkg, fn)
+				}
 			}
 		}
 	}

@@ -16,7 +16,7 @@ import (
 type interfaceRecordTypes map[*types.Type]bool
 
 func (m interfaceRecordTypes) contains(t *types.Type) bool {
-	if t == types.ErrorType || interfaceParameterType(t) {
+	if t == types.ErrorType || templateParameter(t) {
 		return true
 	}
 	if !t.IsStruct() && !t.IsArray() {

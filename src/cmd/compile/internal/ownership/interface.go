@@ -52,7 +52,12 @@ func lowerLocalInterfaces(fn *ir.Func, traps map[*ir.Func]ir.Node, plan *ownerSl
 	origins := make(receiverOrigins)
 	var sets []*receiverSet
 	for i, name := range fn.Dcl {
-		if name.Curfn != fn || !name.Type().IsInterface() || !localInterfaceType(name.Type(), errorResults) {
+		if name.Curfn != fn || !name.Type().IsInterface() {
+			continue
+		}
+		// Handle empty interfaces in the second pass, after publication
+		// and interface argument specialization have consumed their inputs.
+		if !localInterfaceType(name.Type(), errorResults) && (errorResults || !name.Type().IsEmptyInterface()) {
 			continue
 		}
 		if t := origins.lookup(name); t != nil {
@@ -126,11 +131,29 @@ func lowerLocalInterfaces(fn *ir.Func, traps map[*ir.Func]ir.Node, plan *ownerSl
 			}
 		}
 	}
+	var dead discardedLocals
 	var edit func(ir.Node) ir.Node
 	edit = func(n ir.Node) ir.Node {
 		switch n := n.(type) {
 		case *ir.GoDeferStmt:
 			return n // the receiver must not be evaluated at a different call boundary
+		case *ir.SwitchStmt:
+			if tag, ok := n.Tag.(*ir.TypeSwitchGuard); ok {
+				x, _ := tag.X.(*ir.Name)
+				if v := locals[x]; v != nil {
+					v.selectCases(fn, n, tag, &dead)
+				}
+			}
+		case *ir.AssignListStmt:
+			if v := locals[assertionSource(n)]; v != nil {
+				return v.assertion(n, &dead)
+			}
+		case *ir.TypeAssertExpr:
+			x, _ := n.X.(*ir.Name)
+			if v := locals[x]; v != nil && v.tag == nil && n.Op() == ir.ODOTTYPE && len(n.Init()) == 0 && n.ITab == nil && n.Descriptor == nil && !n.UseNilPanic &&
+				packageField(n.Type()) && types.IdenticalStrict(n.Type(), v.slots[0].Type()) {
+				return v.slots[0]
+			}
 		case *ir.Decl:
 			if v := locals[n.X]; v != nil {
 				// The first slot inherits the source declaration. The remaining
@@ -208,6 +231,7 @@ func lowerLocalInterfaces(fn *ir.Func, traps map[*ir.Func]ir.Node, plan *ownerSl
 			return
 		}
 	}
+	dead.remove(fn)
 	fn.Dcl = slices.DeleteFunc(fn.Dcl, func(n *ir.Name) bool { return locals[n] != nil })
 }
 
@@ -358,10 +382,7 @@ func interfaceSource(n ir.Node, iface *types.Type) ir.Node {
 // Discard only the frontend's static conversion metadata for this exact pair
 // of types. In particular, no dictionary load or initializer disappears.
 func concreteArgument(n ir.Node, iface *types.Type, immediate bool) ir.Node {
-	if iface.IsEmptyInterface() && !immediate {
-		return nil
-	}
-	if v := singletonValue(n); v != nil && types.Identical(n.Type(), iface) {
+	if v := singletonValue(n); v != nil && types.Identical(n.Type(), iface) && (!iface.IsEmptyInterface() || immediate) {
 		return v
 	}
 	conv, ok := n.(*ir.ConvExpr)
@@ -370,6 +391,11 @@ func concreteArgument(n ir.Node, iface *types.Type, immediate bool) ir.Node {
 		return nil
 	}
 	t := conv.X.Type()
+	// A stored any may outlive the expression that produced it. Exclude
+	// every reference and synchronization field, even in nested records.
+	if iface.IsEmptyInterface() && !immediate && !packageField(t) {
+		return nil
+	}
 	base := t
 	if pointer(t) || borrowedRecord(t) {
 		base = t.Elem()

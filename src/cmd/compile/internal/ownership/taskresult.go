@@ -75,7 +75,12 @@ func (g *taskGroup) result(main, task *ir.Func, site int, loop *ir.RangeStmt, co
 		return false
 	}
 	task.ClosureVars = slices.DeleteFunc(task.ClosureVars, func(x *ir.Name) bool { return x == v })
-	g.output = dst
+	g.output = &taskResult{}
+	if repeated {
+		g.output.indexed = dst
+	} else {
+		g.output.locals = []*ir.Name{dst}
+	}
 	pos := as.Pos()
 	t := as.X.Type()
 	task.Body = task.Body[:len(task.Body)-1]
@@ -97,7 +102,7 @@ func (g *taskGroup) result(main, task *ir.Func, site int, loop *ir.RangeStmt, co
 			types.NewField(pos, typecheck.Lookup("index"), key.Type()),
 			types.NewField(pos, typecheck.Lookup("value"), t),
 		})
-		p, bind := taskMessage(task, pos, typecheck.Expr(ir.NewUnaryExpr(pos, ir.ONEW, ir.TypeNode(row))))
+		p, bind := bindValue(task, pos, typecheck.Expr(ir.NewUnaryExpr(pos, ir.ONEW, ir.TypeNode(row))))
 		task.Body = append(task.Body, bind,
 			typecheck.Stmt(ir.NewAssignStmt(pos, typecheck.DotField(pos, p, 0), key)),
 			typecheck.Stmt(ir.NewAssignStmt(pos, typecheck.DotField(pos, p, 1), value)))
@@ -205,11 +210,9 @@ func compactTaskResult(t *types.Type) bool {
 	return wordScalar(t) && t.Size() <= 4
 }
 
-func taskMessage(fn *ir.Func, pos src.XPos, value ir.Node) (*ir.Name, ir.Node) {
-	p := fn.NewLocal(pos, typecheck.LookupNum(".taskResult", len(fn.Dcl)), value.Type())
-	as := ir.NewAssignStmt(pos, p, value)
-	as.Def, p.Defn = true, as
-	as.PtrInit().Append(ir.NewDecl(pos, ir.ODCL, p))
+func bindValue(fn *ir.Func, pos src.XPos, value ir.Node) (*ir.Name, ir.Node) {
+	as := ir.NewAssignStmt(pos, nil, value)
+	p := bindOwnerSlot(fn, as, value.Type())
 	return p, typecheck.Stmt(as)
 }
 
@@ -218,12 +221,13 @@ func (g *taskGroup) receive(pos src.XPos, checks *taskChecks, count int64) ir.No
 	if g.output == nil {
 		return ir.Nodes{typecheck.Stmt(recv)}
 	}
-	if scalar(g.output.Type()) {
-		return ir.Nodes{typecheck.Stmt(ir.NewAssignStmt(pos, g.output, recv))}
+	out := g.output.indexed
+	if out == nil {
+		return g.output.restore(pos, recv)
 	}
-	p, bind := taskMessage(g.output.Curfn, pos, typecheck.Expr(recv))
+	p, bind := bindValue(out.Curfn, pos, typecheck.Expr(recv))
 	var index, value ir.Node
-	if t := g.output.Type().Elem(); count == 1 {
+	if t := out.Type().Elem(); count == 1 {
 		index, value = ir.NewInt(pos, 0), p
 	} else if compactTaskResult(t) {
 		index = typecheck.Expr(ir.NewBinaryExpr(pos, ir.ORSH, p, ir.NewInt(pos, 32)))
@@ -232,7 +236,7 @@ func (g *taskGroup) receive(pos src.XPos, checks *taskChecks, count int64) ir.No
 		index = typecheck.DotField(pos, p, 0)
 		value = typecheck.DotField(pos, p, 1)
 	}
-	dst := ir.NewIndexExpr(pos, g.output, index)
+	dst := ir.NewIndexExpr(pos, out, index)
 	store := ir.NewAssignStmt(pos, dst, value)
 	checks.stores = append(checks.stores, store)
 	return ir.Nodes{bind, typecheck.Stmt(store)}

@@ -62,7 +62,7 @@ func TestLocalScalarInterfaceRejections(t *testing.T) {
 		{"method_value", "func main(){var x I=N(1);f:=x.M;_=f()}"},
 		{"defer", "func main(){var x I=N(1);defer x.M()}"},
 		{"go", "func main(){var x I=N(1);go x.M()}"},
-		{"assert", "func main(){var x I=N(1);_=x.(N)}"},
+		{"wrong assertion", "type K int;func(k K)M()int{return int(k)};func main(){var x I=N(1);_=x.(K)}"},
 		{"compare", "func main(){var x I=N(1);_=x==nil}"},
 		{"result", "func f()I{var x I=N(1);return x};func main(){_=f().M()}"},
 		{"tagged_argument", "type K int;func(k K)M()int{return int(k)};func f(x I)int{return x.M()};func main(){var x I=N(1);x=K(2);_=f(x)}"},

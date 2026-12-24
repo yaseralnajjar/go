@@ -3569,3 +3569,87 @@ func main(){
 		return nil
 	})
 }
+
+// A completed task publishes both locals together. A new launch
+// cannot observe the preceding task's storage, even on a backedge.
+func TestJoinedValueLedger(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "sync"
+func main(){
+ var w sync.WaitGroup
+ n,m:=0,0
+ for range 1024{
+  w.Go(func(){n,m=n+1,m+2})
+  w.Wait()
+  if m!=2*n{return}
+ }
+ if n==1024{println("ok")}
+}`)
+	overlay := ledgerOverlay(t)
+	for _, flags := range [][]string{{"-ownership", overlay}, {"-ownership", overlay, "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("build %v: %v %s", flags, err, out)
+		}
+		out, err := testenv.Command(t, filepath.Join(dir, "app")).CombinedOutput()
+		if err != nil {
+			t.Fatalf("run: %v %q", err, out[:min(len(out), 100)])
+		}
+		var retired uint64
+		stats, err := readLedger(bytes.NewReader(out), "ok\n", func(g generation, value uint64) {
+			retired++
+			if g.id != retired || g.size != 16 || value != retired {
+				t.Fatalf("retirement %d got %+v with first word %d", retired, g, value)
+			}
+		})
+		if err != nil || retired != 1024 || stats.acquired != retired || stats.peakObjects != 1 || stats.peakBytes != 16 || stats.resizes != 0 {
+			t.Fatalf("joined values %+v: %v", stats, err)
+		}
+		t.Logf("%d completions, peak %d bytes", retired, stats.peakBytes)
+	}
+}
+
+// Messages carry a concrete record. Each receiver needs only the
+// copied fields after unboxing. Pending messages must also be reclaimed
+// when the service exits with its input queue partially drained.
+func TestInterfaceDeliveryLedger(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+type reply struct{code,size int}
+func main(){
+ ch:=make(chan any,16)
+ ready:=make(chan bool)
+ go func(){
+  for i:=range 16 {ch<-reply{i+1,2*i}}
+  ready<-true
+ }()
+ <-ready
+ for i:=range 9{
+  v:=<-ch
+  r,ok:=v.(reply)
+  if !ok||r.code!=i+1||r.size!=2*i{return}
+ }
+ println("ok")
+}`)
+	overlay := ledgerOverlay(t)
+	for _, flags := range [][]string{{"-ownership", overlay}, {"-ownership", overlay, "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("build %v: %v %s", flags, err, out)
+		}
+		out, err := testenv.Command(t, filepath.Join(dir, "app")).CombinedOutput()
+		if err != nil {
+			t.Fatalf("run: %v %q", err, out[:min(len(out), 100)])
+		}
+		var seen [16]bool
+		stats, err := readLedger(bytes.NewReader(out), "ok\n", func(g generation, value uint64) {
+			if g.size != 16 || value < 1 || value > 16 || seen[value-1] {
+				t.Fatalf("retired %+v with value %d", g, value)
+			}
+			seen[value-1] = true
+		})
+		if err != nil || stats.acquired != 16 || stats.peakObjects != 16 || stats.peakBytes != 256 || stats.resizes != 0 {
+			t.Fatalf("interface delivery %+v: %v", stats, err)
+		}
+		t.Logf("%d deliveries, peak %d bytes", stats.acquired, stats.peakBytes)
+	}
+}

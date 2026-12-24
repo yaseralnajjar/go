@@ -125,7 +125,7 @@ func (plan *interfacePlan) invalid(n, parent, grand ir.Node) bool {
 	case *ir.AssignListStmt:
 		// A checked assertion declaration contains only four declarations,
 		// the parameter read, and copies of the two internal temporaries.
-		if plan.assertion(x) != nil {
+		if plan.formals[assertionSource(x)] != nil {
 			return false
 		}
 	case *ir.Name:
@@ -299,8 +299,7 @@ func interfaceParameterType(t *types.Type) bool {
 	return t.IsInterface() && t != types.ErrorType && (localInterfaceType(t, false) || localInterfaceType(t, true))
 }
 
-// Empty interfaces may be specialized at synchronous call sites. They
-// do not provide a receiver set for local dispatch or stored fields.
+// An empty interface may be specialized even without a method set.
 func templateParameter(t *types.Type) bool {
 	return t.IsEmptyInterface() || interfaceParameterType(t)
 }

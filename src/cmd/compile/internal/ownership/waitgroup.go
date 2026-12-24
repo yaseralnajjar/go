@@ -21,11 +21,12 @@ import (
 type taskGroup struct {
 	batch *ir.RangeStmt
 	taskCount
-	decl         *ir.AssignStmt
-	inits        ir.Nodes
-	done, output *ir.Name
-	reserved     *ir.Name // immutable argument of a dynamic Add
-	completions  completionCount
+	decl        *ir.AssignStmt
+	inits       ir.Nodes
+	done        *ir.Name
+	output      *taskResult
+	reserved    *ir.Name // immutable argument of a dynamic Add
+	completions completionCount
 }
 
 type taskChecks struct {
@@ -42,9 +43,10 @@ type taskChecks struct {
 	waits         map[ir.Node]*ir.Name                // matching complete drain
 	waiters       map[*ir.GoDeferStmt][]*ir.RangeStmt // drains in a separate goroutine
 	completion    map[*ir.Func]*ir.Name
-	results       map[*ir.Name]*ir.Name // private completion channel to exclusive destination
+	results       map[*ir.Name]*taskResult // destinations of a private completion channel
 	stores        []*ir.AssignStmt
 	snapshots     map[*ir.Name]bool
+	returned      ir.NameSet // roots and captures with a private round trip
 }
 
 func (c *taskChecks) lowerWaitGroups(pkg *ir.Package) {
@@ -63,6 +65,14 @@ func (c *taskChecks) lowerWaitGroups(pkg *ir.Package) {
 	// No unaccounted read of a group (including copies, pointer aliases,
 	// method values and extra Done calls) may survive the transformation.
 	for _, fn := range pkg.Funcs {
+		// A second writer may take the same value after a complete
+		// join. Every capture of the root must have its own proof.
+		for _, v := range fn.ClosureVars {
+			if c.returned.Has(v.Canonical()) && !c.returned.Has(v) {
+				reject(v, "a mutable task result cannot overlap another capture")
+				return
+			}
+		}
 		var visit func(ir.Node) bool
 		visit = func(n ir.Node) bool {
 			if x, ok := n.(*ir.Name); ok && x.Op() == ir.ONAME && waitGroupType(x.Type()) {
@@ -175,7 +185,7 @@ func (g *taskGroup) wait(call ir.Node, checks *taskChecks) ir.Node {
 	var wait ir.Node
 	if g.output != nil {
 		if checks.results == nil {
-			checks.results = make(map[*ir.Name]*ir.Name)
+			checks.results = make(map[*ir.Name]*taskResult)
 		}
 		checks.results[g.done] = g.output
 	}
@@ -524,7 +534,11 @@ func (l *taskLowering) lowerLaunch(i int, slots ir.Nodes, limits *checker, phase
 			if paired != nil {
 				loop.Body = loop.Body[1:]
 			}
-			task.Body = task.Body[1:]
+			if task.Body[0].Op() == ir.ODEFER {
+				task.Body = task.Body[1:]
+			} else {
+				task.Body = task.Body[:len(task.Body)-1]
+			}
 			task.ClosureVars = slices.DeleteFunc(task.ClosureVars, func(v *ir.Name) bool { return v == x })
 		}
 		if phase != nil && g != phase {
@@ -565,33 +579,33 @@ func (l *taskLowering) lowerLaunch(i int, slots ir.Nodes, limits *checker, phase
 			c.capture(pkg, task)
 		}
 		ir.WithFunc(task, func() {
-			if !joined || !g.result(fn, task, i, loop, count, parent) {
-				if c.completion == nil {
-					c.completion = make(map[*ir.Func]*ir.Name)
+			if joined && g.deliver(task, c, i, loop, count, parent) {
+				return
+			}
+			if c.completion == nil {
+				c.completion = make(map[*ir.Func]*ir.Name)
+			}
+			c.completion[task] = ir.NewClosureVar(task.Pos(), task, g.done)
+			if op == ".Go" {
+				size := c.expandTree(pkg, task, x)
+				if size == 0 || size > maxTasks/count || size > 1 && g.batch != nil {
+					reject(n, "nested WaitGroup requires bounded registrations on the same group")
+					return
 				}
-				c.completion[task] = ir.NewClosureVar(task.Pos(), task, g.done)
-				if op == ".Go" {
-					size := c.expandTree(pkg, task, x)
-					if size == 0 || size > maxTasks/count || size > 1 && g.batch != nil {
-						reject(n, "nested WaitGroup requires bounded registrations on the same group")
+				if size > 1 {
+					if c.joinRoot[task] != nil {
+						size = 1
+					} else if !g.launch((size-1)*count, false) || !g.completions.add(repeat, count, size-1) {
+						reject(n, "too many nested WaitGroup registrations")
 						return
 					}
-					if size > 1 {
-						if c.joinRoot[task] != nil {
-							size = 1
-						} else if !g.launch((size-1)*count, false) || !g.completions.add(repeat, count, size-1) {
-							reject(n, "too many nested WaitGroup registrations")
-							return
-						}
-						if c.trees == nil {
-							c.trees = make(map[*ir.GoDeferStmt]int64)
-						}
-						c.trees[(*slot).(*ir.GoDeferStmt)] = size
+					if c.trees == nil {
+						c.trees = make(map[*ir.GoDeferStmt]int64)
 					}
+					c.trees[(*slot).(*ir.GoDeferStmt)] = size
 				}
 			}
 		})
-
 	}
 }
 
@@ -634,17 +648,24 @@ func taskLiteral(n ir.Node, fn *ir.Func) *ir.Func {
 	return lit.Func
 }
 
-// An explicit goroutine must register its Done before any user code.
+// Either register Done on entry or prove it is the last operation.
+// Moving a trailing Done across a defer or an early exit would change
+// which effects happen before Wait returns.
 func doneTask(n ir.Node, fn *ir.Func) (*ir.Func, *ir.Name) {
 	task := taskLiteral(n, fn)
 	if task == nil {
 		return nil, nil
 	}
-	d, ok := task.Body[0].(*ir.GoDeferStmt)
-	if !ok || d.Op() != ir.ODEFER || d.DeferAt != nil || len(d.Init()) != 0 {
+	last := task.Body[len(task.Body)-1]
+	if d, ok := task.Body[0].(*ir.GoDeferStmt); ok && d.Op() == ir.ODEFER {
+		if d.DeferAt != nil || len(d.Init()) != 0 {
+			return nil, nil
+		}
+		last = d.Call
+	} else if ir.Any(task, invalidResultControl) {
 		return nil, nil
 	}
-	v, op := waitCall(d.Call)
+	v, op := waitCall(last)
 	if op != ".Done" || !v.IsClosureVar() || v.Outer == nil || v.Canonical() != v.Outer {
 		return nil, nil
 	}

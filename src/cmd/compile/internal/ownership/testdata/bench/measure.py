@@ -342,6 +342,7 @@ WORKLOADS = (
     ("versions", 12 << 12),
     ("publication", 12 << 12),
     ("casupdate", 4 << 17),
+    ("responses", 4 << 14),
     ("guardindex", 12 << 12),
     ("shards", 4 * 8 * 1024),
     ("sequence", 16),

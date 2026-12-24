@@ -3900,6 +3900,44 @@ A [paired writer](rangewrite.go) must also fit each store and the final cursor i
 
 The counting and writing loops must leave the source unchanged. The destination is fresh, the cursor is reset to zero and each store must precede the corresponding increment and fit within it. Consequently, after every prefix of input elements, the cursor is at most the sum reserved for that prefix. The [encoder tests](rangewrite_linux_amd64_test.go) include variable-width code, changing the input through a helper and a complete Unicode round trip using the standard UTF-16 package. Invalid values can leave unused capacity. The shorter returned prefix still owns the full allocation.
 
+## Passing values through interfaces and channels
+
+A nonescaping `any` binding can store a scalar or a small pointer-free
+record or array. A copy reads the current value. Reassignment leaves
+the copy unchanged. The compiler [propagates concrete types](interfaceflow.go)
+through the assignments and uses a private tag for multiple possibilities.
+A two-result assertion checks the tag and returns the target type's zero
+value on failure. A one-result assertion requires an exact proven type.
+A [type switch](interfaceswitch.go) chooses the first matching case in
+source order and preserves the value at case entry.
+
+```go
+type reply struct {
+    value any
+    err   error
+}
+ch := make(chan reply, 1)
+go func() { ch <- reply{value: 42} }()
+r := <-ch
+n, ok := r.value.(int)
+println(r.err == nil, ok, n)
+```
+
+For a [private channel](interfacechannel.go), the compiler checks every
+reference before changing the representation. All sends must agree on
+the concrete type of each interface field, including which fields are
+always nil. It retains field evaluation order and copies the payload
+using a channel word or a single owned message. Direct receive
+declarations unpack the value into local storage. The same mechanism
+handles wide pointer-free values. The [tests](interfacechannel_test.go)
+exercise aliasing, mixed shapes, omitted fields and side effects.
+
+This proof excludes unresolved aliases, arbitrary senders, select
+operations and close. A closed receive could introduce a zero value
+with a different dynamic type. Pointer-containing interface payloads
+still need a separate ownership or borrowing proof. These checks do
+not establish general reflection or dynamic JSON serialization.
+
 ## Type tests on interface arguments
 
 A synchronous helper can take `any` when each specialization has one proven concrete argument type. The compiler follows direct forwarding calls across packages. It keeps the original expression, including any side effects, even when the callee ignores its parameter. An untyped nil supplies no concrete type. A typed nil slice still has a dynamic type.

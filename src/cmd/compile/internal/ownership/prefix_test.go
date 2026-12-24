@@ -62,6 +62,24 @@ func main(){println(run(true),run(false))}`)
 	checkProfiles(t, dir, "0 2\n")
 }
 
+// If the guard is invariant, either the inner loop never returns
+// or the slice still has its original length at the access.
+func TestSlicePrefixNested(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func last(flag bool) int {
+ s:=make([]int,2)
+ s[1]=42
+ for len(s)>0 {
+  for flag{s=s[:0]}
+  return s[len(s)-1]
+ }
+ return 0
+}
+func main(){println(last(false))}`)
+	checkProfiles(t, dir, "42\n")
+}
+
 func TestSlicePrefixReject(t *testing.T) {
 	for _, tc := range []struct{ name, code string }{
 		{"short", "s=s[:len(s)-3]"},
@@ -73,7 +91,9 @@ func TestSlicePrefixReject(t *testing.T) {
 		{"loop condition", "for s[0]==0{s=s[:0]}"},
 		{"range", "for i:=range s{s=s[:0];_=s[i]}"},
 		{"integer range", "for i:=range len(s){s=s[:0];_=s[i]}"},
-		{"nested", "for len(s)>0{for flag{s=s[:0]};_=s[len(s)-1]}"},
+		{"nested guard", "for len(s)>0{for flag{s=s[:0];flag=false};_=s[len(s)-1]}"},
+		{"nested break", "for len(s)>0{for flag{s=s[:0];break};_=s[len(s)-1]}"},
+		{"nested length", "for len(s)>0{for len(s)>0{s=s[:0]};_=s[len(s)-1]}"},
 		{"continue", "for range 2{if flag{s=s[:0];flag=false;continue};_=s[0]}"},
 		{"continue index", "for i:=range 2{if i==0{s=s[:0];continue};_=s[0]}"},
 		{"switch", "switch flag{case true:s=s[:0]};_=s[0]"},

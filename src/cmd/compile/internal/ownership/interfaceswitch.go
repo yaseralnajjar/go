@@ -12,9 +12,9 @@ import (
 	"cmd/compile/internal/types"
 )
 
-// assertion recognizes v, ok := x.(T) for a concrete T. Verify both
+// assertionSource recognizes v, ok := x.(T) for a concrete T. Verify both
 // assignments from the unified reader before replacing either one.
-func (plan *interfacePlan) assertion(as *ir.AssignListStmt) *interfaceParam {
+func assertionSource(as *ir.AssignListStmt) *ir.Name {
 	if as.Op() != ir.OAS2 || !as.Def || len(as.Rhs) != 2 || len(as.Lhs) != 2 {
 		return nil
 	}
@@ -30,7 +30,44 @@ func (plan *interfacePlan) assertion(as *ir.AssignListStmt) *interfaceParam {
 	if !ok || x.Curfn != v.Curfn || len(x.Init()) != 0 {
 		return nil
 	}
-	return plan.formals[x]
+	return x
+}
+
+// Keep both declarations. A failed test produces the zero value, even
+// when the two types have identical representations.
+func selectAssertion(as *ir.AssignListStmt, slot *ir.Name, dead *discardedLocals) {
+	t := as.Lhs[0].Type()
+	match := slot != nil && types.IdenticalStrict(t, slot.Type())
+	var value ir.Node = slot
+	if !match {
+		value = typecheck.Expr(ir.NewZero(as.Pos(), t))
+	}
+	success := ir.NewBool(as.Pos(), match)
+	success.SetType(as.Lhs[1].Type())
+	ir.Visit(as.Rhs[0], dead.collect)
+	as.Rhs = ir.Nodes{value, success}
+}
+
+// The tag and slots are private to this binding. A successful test
+// copies the current value. An inactive slot may still hold an older
+// value and must never supply the result of a failed assertion.
+func (v *interfaceLocal) assertion(as *ir.AssignListStmt, dead *discardedLocals) ir.Node {
+	if v.tag == nil {
+		selectAssertion(as, v.slots[0], dead)
+		return as
+	}
+	selectAssertion(as, nil, dead)
+	i := v.slot(as.Lhs[0].Type())
+	if i < 0 || !types.IdenticalStrict(as.Lhs[0].Type(), v.slots[i].Type()) {
+		return as
+	}
+	pos := as.Pos()
+	test := typecheck.Expr(ir.NewBinaryExpr(pos, ir.OEQ, v.tag, ir.NewInt(pos, int64(i+1))))
+	test.SetType(as.Lhs[1].Type())
+	as.Rhs[1] = test
+	store := ir.NewAssignStmt(pos, as.Lhs[0], v.slots[i])
+	take := ir.NewIfStmt(pos, as.Lhs[1], ir.Nodes{store}, nil)
+	return typecheck.Stmt(ir.NewBlockStmt(pos, ir.Nodes{as, take}))
 }
 
 // Every actual argument was verified before the signature changed.
@@ -41,19 +78,8 @@ func (plan *interfacePlan) selectTypeTests(fn *ir.Func) {
 	var dead discardedLocals
 	ir.VisitList(fn.Body, func(n ir.Node) {
 		if as, ok := n.(*ir.AssignListStmt); ok {
-			if p := plan.assertion(as); p != nil {
-				// A failed assertion produces the zero value, even if another
-				// type has the same layout. Keep both source declarations.
-				t := as.Lhs[0].Type()
-				match := types.IdenticalStrict(t, p.concrete)
-				var value ir.Node = p.name
-				if !match {
-					value = ir.NewZero(as.Pos(), t)
-				}
-				success := ir.NewBool(as.Pos(), match)
-				success.SetType(as.Lhs[1].Type())
-				ir.Visit(as.Rhs[0], dead.collect)
-				as.Rhs = ir.Nodes{value, success}
+			if p := plan.formals[assertionSource(as)]; p != nil {
+				selectAssertion(as, p.name, &dead)
 			}
 			return
 		}
@@ -70,48 +96,91 @@ func (plan *interfacePlan) selectTypeTests(fn *ir.Func) {
 		if p == nil || x.Curfn != fn {
 			return
 		}
-		selected, ok := concreteCase(sw, p.concrete)
+		slot := interfaceLocal{slots: []*ir.Name{p.name}}
+		slot.selectCases(fn, sw, tag, &dead)
+	})
+	dead.remove(fn)
+}
+
+// Classify every possible receiver using the original case order.
+// A single type needs no runtime test. With multiple types, switch on
+// the saved tag and keep the original case bodies and break targets.
+func (v *interfaceLocal) selectCases(fn *ir.Func, sw *ir.SwitchStmt, tag *ir.TypeSwitchGuard, dead *discardedLocals) {
+	if len(sw.Compiled) != 0 || len(tag.Init()) != 0 {
+		reject(sw, "type switch requires a direct local binding")
+		return
+	}
+	matches := make(map[*ir.CaseClause][]int)
+	for i, x := range v.slots {
+		cl, ok := concreteCase(sw, x.Type())
 		if !ok {
 			reject(sw, "type switch requires static case types")
 			return
 		}
-		for _, cl := range sw.Cases {
-			if cl != selected {
-				ir.Visit(cl, dead.collect)
-			}
+		if cl != nil {
+			matches[cl] = append(matches[cl], i)
 		}
-		sw.Tag = nil
-		sw.Cases = nil
-		if selected == nil {
-			return
+	}
+	sw.Tag = nil
+	if v.tag != nil {
+		sw.Tag = v.tag
+	}
+	var live []*ir.CaseClause
+	for _, cl := range sw.Cases {
+		ids := matches[cl]
+		if len(ids) == 0 {
+			ir.Visit(cl, dead.collect)
+			continue
 		}
-		if v := selected.Var; v != nil {
-			if v.Curfn != fn || v.Class != ir.PAUTO || v.Defn != tag || v.Addrtaken() || v.IsClosureVar() {
-				reject(v, "type switch needs a local case binding")
+		if name := cl.Var; name != nil {
+			if name.Curfn != fn || name.Class != ir.PAUTO || name.Defn != tag || name.Addrtaken() || name.IsClosureVar() || ir.Any(cl, func(n ir.Node) bool {
+				lit, ok := n.(*ir.ClosureExpr)
+				return ok && capturesLocal(lit.Func, name)
+			}) {
+				reject(name, "type switch needs a local case binding")
 				return
 			}
-			if v.Type().IsInterface() {
-				if !caseMethods(selected.Body, v, x) {
-					reject(v, "type switch interface binding requires an immediate method call")
+			x := v.slots[ids[0]]
+			if name.Type().IsInterface() {
+				// One method target is only valid when a unique slot reaches
+				// the clause. A common default may leave the binding unused.
+				if len(ids) > 1 {
+					x = nil
+				} else if v.name != nil && !x.Type().IsPtr() {
+					// A case variable retains the value at switch entry.
+					// Reassigning the interface may replace the same slot.
+					snapshot, bind := bindValue(fn, name.Pos(), x)
+					cl.Body = append(ir.Nodes{bind}, cl.Body...)
+					x = snapshot
+				}
+				if !caseMethods(cl.Body, name, x) {
+					reject(name, "type switch interface binding requires a unique method target")
 					return
 				}
-				dead.Add(v)
-			} else if !types.IdenticalStrict(v.Type(), p.concrete) {
-				reject(v, "type switch binding does not match the argument type")
+				dead.Add(name)
+			} else if len(ids) != 1 || !types.IdenticalStrict(name.Type(), x.Type()) {
+				reject(name, "type switch binding does not match the argument type")
 				return
 			} else {
-				as := ir.NewAssignStmt(v.Pos(), v, x)
+				as := ir.NewAssignStmt(name.Pos(), name, x)
 				as.Def = true
-				v.Defn = as
-				as.PtrInit().Append(ir.NewDecl(v.Pos(), ir.ODCL, v))
-				selected.Body = append(ir.Nodes{typecheck.Stmt(as)}, selected.Body...)
+				name.Defn = as
+				as.PtrInit().Append(ir.NewDecl(name.Pos(), ir.ODCL, name))
+				cl.Body = append(ir.Nodes{typecheck.Stmt(as)}, cl.Body...)
 			}
-			selected.Var = nil
+			cl.Var = nil
 		}
-		selected.List = nil
-		sw.Cases = []*ir.CaseClause{selected}
-	})
-	dead.remove(fn)
+		cl.List = nil
+		if v.tag != nil {
+			for _, i := range ids {
+				key := ir.NewInt(cl.Pos(), int64(i+1))
+				key.SetType(v.tag.Type())
+				cl.List = append(cl.List, key)
+			}
+		}
+		live = append(live, cl)
+	}
+	sw.Cases = live
 }
 
 // Both type switches and optional method guards can discard entire
@@ -143,7 +212,7 @@ func caseMethods(body ir.Nodes, v, x *ir.Name) bool {
 			return w.children(n)
 		}
 		call := receiverCall(v, w.parent, w.grand)
-		if call == nil || !interfaceParameterType(v.Type()) {
+		if x == nil || call == nil || !interfaceParameterType(v.Type()) {
 			return true
 		}
 		calls = append(calls, call)
