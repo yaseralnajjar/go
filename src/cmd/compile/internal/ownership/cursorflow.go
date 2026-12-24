@@ -125,6 +125,11 @@ func (a *cursorAnalysis) transfer(path *cursorPath, o cursorOrder, n ir.Node) {
 			return
 		}
 	}
+	if compound && op.AsOp == ir.OSUB && len(op.Y.Init()) == 0 && o.covers(dst, bound(op.Y, -1)) {
+		o.decrease(dst)
+		o.add(nil, dst, false)
+		return
+	}
 	if width := cursorDelta(n, dst, ir.OSUB); width != nil && a.names.Has(width) && o.holds(nil, width, false) && o.holds(width, dst, false) {
 		zero := o.holds(dst, width, false)
 		positive := o.holds(width, dst, true)
@@ -145,12 +150,7 @@ func (a *cursorAnalysis) transfer(path *cursorPath, o cursorOrder, n ir.Node) {
 				limits = append(limits, bound{p.width, strict})
 			}
 		}
-		// Decreasing the cursor preserves all its old upper bounds.
-		for pair := range o {
-			if pair.width == dst || pair.offset == dst || pair.hi == dst || pair.lo == dst && pair.width != nil {
-				delete(o, pair)
-			}
-		}
+		o.decrease(dst)
 		o.add(nil, dst, positive)
 		for _, start := range lower {
 			o.add(start, dst, false)
@@ -185,6 +185,16 @@ func (a *cursorAnalysis) transfer(path *cursorPath, o cursorOrder, n ir.Node) {
 	}
 	if cp, ok := as.Y.(*ir.BinaryExpr); ok && cp.Op() == ir.OCOPY {
 		a.measure(o, dst, cp.X, cp.Y)
+	}
+}
+
+// Decreasing a cursor preserves its upper bounds. Exact widths,
+// offsets and lower bounds describe the old position and must die.
+func (o cursorOrder) decrease(dst *ir.Name) {
+	for pair := range o {
+		if pair.width == dst || pair.offset == dst || pair.hi == dst || pair.lo == dst && pair.width != nil {
+			delete(o, pair)
+		}
 	}
 }
 

@@ -22,8 +22,9 @@ func (a *cursorAnalysis) proves(o cursorOrder, site ir.Node) bool {
 		if !ok || !a.names.Has(buf) || !view(buf.Type()) {
 			return false
 		}
-		if x := beforeCursor(s.Index); x != nil {
-			return a.names.Has(x) && o.holds(nil, x, true) && o.holds(x, buf, false)
+		if sub, ok := s.Index.(*ir.BinaryExpr); ok && sub.Op() == ir.OSUB && sub.Type() == types.Types[types.TINT] && sub.RType == nil && len(sub.Init()) == 0 && len(sub.Y.Init()) == 0 {
+			x, ok := a.operand(sub.X)
+			return ok && x != nil && o.covers(x, bound(sub.Y, -1)) && o.holds(x, buf, false)
 		}
 		x, ok := a.operand(s.Index)
 		return ok && o.holds(nil, x, false) && o.holds(x, buf, true)
@@ -38,6 +39,19 @@ func (a *cursorAnalysis) proves(o cursorOrder, site ir.Node) bool {
 	case *ir.BinaryExpr:
 		// Test impossibility without changing any incoming facts.
 		return !a.assume(maps.Clone(o), s, true)
+	}
+	return false
+}
+
+// covers reports whether x-k is nonnegative and strictly below x.
+func (o cursorOrder) covers(x *ir.Name, k int64) bool {
+	if k <= 1 {
+		return k == 1 && o.holds(nil, x, true)
+	}
+	for p := range o {
+		if p.kind == cursorFloor && p.width == x && p.floor >= k {
+			return true
+		}
 	}
 	return false
 }

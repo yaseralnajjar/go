@@ -68,6 +68,10 @@ func (facts indexIntervals) span(index ir.Node) (low, high uint64) {
 // unsigned values the full type range is safe, even after truncation
 // or wraparound. Neither fallback preserves a stride.
 func (facts indexIntervals) interval(index ir.Node) indexInterval {
+	return facts.evaluate(index, nil)
+}
+
+func (facts indexIntervals) evaluate(index ir.Node, calls *indexCalls) indexInterval {
 	if x, ok := index.(*ir.Name); ok {
 		if r, known := facts[x]; known {
 			return r
@@ -84,12 +88,18 @@ func (facts indexIntervals) interval(index ir.Node) indexInterval {
 	switch n := index.(type) {
 	case *ir.ConvExpr:
 		if (n.Op() == ir.OCONV || n.Op() == ir.OCONVNOP) && n.X.Type().IsInteger() {
-			if x := facts.interval(n.X); x.hi <= limit {
+			if x := facts.evaluate(n.X, calls); x.hi <= limit {
 				return x
 			}
 		}
+	case *ir.CallExpr:
+		if calls != nil {
+			if r, ok := calls.result(facts, n); ok && r.hi <= limit {
+				return r
+			}
+		}
 	case *ir.BinaryExpr:
-		if r, ok := facts.arithmetic(n, limit); ok {
+		if r, ok := facts.arithmetic(n, limit, calls); ok {
 			return r
 		}
 	}
@@ -102,19 +112,19 @@ func (facts indexIntervals) interval(index ir.Node) indexInterval {
 // Compute endpoints and steps only after ruling out overflow. A mask
 // or remainder can give an upper bound without being monotone. The
 // checker still visits both operands and handles any possible trap.
-func (facts indexIntervals) arithmetic(n *ir.BinaryExpr, limit uint64) (indexInterval, bool) {
+func (facts indexIntervals) arithmetic(n *ir.BinaryExpr, limit uint64, calls *indexCalls) (indexInterval, bool) {
 	switch n.Op() {
 	case ir.OAND:
 		// A nonnegative operand clears the sign bit. A constant
 		// mask also clears every bit below its lowest set bit.
-		x, y := facts.interval(n.X), facts.interval(n.Y)
+		x, y := facts.evaluate(n.X, calls), facts.evaluate(n.Y, calls)
 		r := interval(0, min(x.hi, y.hi))
 		if x.step == 0 && r.hi == x.hi || y.step == 0 && r.hi == y.hi {
 			r.step = r.hi & -r.hi
 		}
 		return r, true
 	case ir.ORSH, ir.OLSH:
-		x := facts.interval(n.X)
+		x := facts.evaluate(n.X, calls)
 		if x.hi > limit {
 			break
 		}
@@ -129,7 +139,7 @@ func (facts indexIntervals) arithmetic(n *ir.BinaryExpr, limit uint64) (indexInt
 			return indexInterval{x.lo << k, x.hi << k, x.step << k}, true
 		}
 	case ir.OADD, ir.OSUB, ir.OMUL, ir.ODIV, ir.OMOD:
-		x, y := facts.interval(n.X), facts.interval(n.Y)
+		x, y := facts.evaluate(n.X, calls), facts.evaluate(n.Y, calls)
 		if x.hi > limit || y.hi > limit {
 			break
 		}

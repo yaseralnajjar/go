@@ -278,6 +278,10 @@ func (r *reachingValues) indexInputs(uses map[*flowPoint][]indexUse, writes map[
 // propagate the full type domains once. This covers every remaining
 // visit, without discarding proofs in unrelated parts of the function.
 func (r *reachingValues) indexPaths(uses map[*flowPoint][]indexUse) map[ir.Node]indexInterval {
+	return r.indexPathsFrom(uses, make(indexIntervals))
+}
+
+func (r *reachingValues) indexPathsFrom(uses map[*flowPoint][]indexUse, entry indexIntervals) map[ir.Node]indexInterval {
 	if len(uses) == 0 {
 		return nil
 	}
@@ -294,7 +298,7 @@ func (r *reachingValues) indexPaths(uses map[*flowPoint][]indexUse) map[ir.Node]
 	live := r.indexInputs(uses, writes)
 	out := make(map[ir.Node]indexInterval)
 	seen := make(map[*flowPoint][]indexIntervals)
-	work := []path{{r.entry, make(indexIntervals)}}
+	work := []path{{r.entry, entry}}
 	for len(work) > 0 {
 		in := work[len(work)-1]
 		work = work[:len(work)-1]

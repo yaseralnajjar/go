@@ -230,6 +230,10 @@ func verifyTemplates(pkg *ir.Package) {
 			return true
 		}
 		if x, ok := n.(*ir.Name); ok && x.Class == ir.PFUNC && pkg.OwnershipTemplates[x.Func] {
+			if ResultPathTemplate(pkg, x.Func) {
+				reject(x, "select a single owned result at a direct call with a constant choice")
+				return true
+			}
 			if CollectionTemplate(pkg, x.Func) {
 				reject(x, "bind collection results to fresh locals at a direct call")
 				return true

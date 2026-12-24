@@ -739,8 +739,9 @@ func (c *checker) indexFacts(fn *ir.Func) {
 		}
 	}
 	var events map[ir.Node]*flowPoint
+	calls := indexCalls{remaining: len(fn.Body) + len(fn.Dcl)}
 	ir.VisitList(fn.Body, func(n ir.Node) {
-		c.arrayIndices.recordDefinition(fn, n, oracle)
+		c.arrayIndices.recordValue(fn, n, oracle, &calls)
 		if at, ok := n.(*ir.IndexExpr); ok && at.Op() == ir.OINDEX && at.RType == nil && len(at.Init()) == 0 {
 			if t := at.X.Type(); t.IsArray() && !t.HasPointers() && t.NumElem() > 0 && stableOffset(at.Index) && !c.arrayIndices.fits(at.Index, t.NumElem()) {
 				if events == nil {

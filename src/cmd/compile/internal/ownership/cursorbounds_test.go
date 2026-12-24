@@ -29,6 +29,10 @@ func main(){p:=make([]byte,9);copy(p,"aπ水\xffxy");for i:=range 10{if read(p[:
 
 func TestRejectCursorBounds(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
+		{"short guard", "n:=len(p);if n>=2{return int(p[n-3])};return 0"},
+		{"short decrement", "n:=len(p);if n>=2{n-=3;return len(p[:n])};return 0"},
+		{"replaced counter", "n:=len(p);if n>=2{n=1;return int(p[n-2])};return 0"},
+		{"other buffer", "n:=len(q);if n>=2{return int(p[n-2])};return 0"},
 		{"wrong input", "i:=0;_,w:=decode(q[i:]);i+=w;return len(p[:i])"},
 		{"stale literal", "i:=0;for i<len(p){_,w:=decode(p[0:]);i+=w};return len(p[:i])"},
 		{"whole input", "i:=0;for i<len(p){_,w:=decode(p);i+=w};return len(p[:i])"},

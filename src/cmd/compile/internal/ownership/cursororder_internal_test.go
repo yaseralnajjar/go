@@ -23,7 +23,7 @@ func FuzzCursorOrder(f *testing.F) {
 	word := types.Types[types.TINT]
 	buf := types.NewSlice(word)
 	sig := types.NewSignature(nil, nil, nil)
-	const ops = 25
+	const ops = 27
 	for i := range uint8(ops) {
 		f.Add(i, ops-1-i, uint8(0))
 		f.Add(uint8(1), i, uint8(5))
@@ -114,6 +114,12 @@ func FuzzCursorOrder(f *testing.F) {
 				diff := ir.NewBinaryExpr(pos, ir.OSUB, j, i)
 				diff.SetType(word)
 				return guard(j, length(p), guard(i, j, set(n, diff)))
+			case 25, 26:
+				x := j
+				if k%ops == 26 {
+					x = i
+				}
+				return guard(indexInt(2), x, ir.NewAssignOpStmt(pos, ir.OSUB, x, indexInt(2)))
 			case 18, 19:
 				diff := ir.NewBinaryExpr(pos, ir.OSUB, j, i)
 				diff.SetType(word)
@@ -142,12 +148,16 @@ func FuzzCursorOrder(f *testing.F) {
 		middle.SetType(buf)
 		access := ir.NewIndexExpr(pos, p, i)
 		access.SetType(word)
+		sub := ir.NewBinaryExpr(pos, ir.OSUB, j, indexInt(2))
+		sub.SetType(word)
+		behind := ir.NewIndexExpr(pos, p, sub)
+		behind.SetType(word)
 		arms := ir.NewIfStmt(pos, gate, ir.Nodes{operation(left)}, ir.Nodes{operation(right)})
 		loop := ir.NewForStmt(pos, nil, gate, nil, ir.Nodes{arms}, false)
 		fn.Body = ir.Nodes{
 			set(i, indexInt(0)), set(j, length(p)), set(n, indexInt(0)),
 			loop, set(ir.BlankNode, before), operation(post),
-			set(ir.BlankNode, prefix), set(ir.BlankNode, middle),
+			guard(indexInt(2), j, set(ir.BlankNode, behind)), set(ir.BlankNode, prefix), set(ir.BlankNode, middle),
 			set(ir.BlankNode, after), set(ir.BlankNode, access),
 		}
 		counts := countProofs{windows: make(lengthWindows)}
@@ -212,6 +222,14 @@ func FuzzCursorOrder(f *testing.F) {
 					if s.j < s.p && s.i < s.j {
 						s.n = s.j - s.i
 					}
+				case 25:
+					if s.j > 2 {
+						s.j -= 2
+					}
+				case 26:
+					if s.i > 2 {
+						s.i -= 2
+					}
 				case 18, 19:
 					if s.j-s.i < s.p && 0 < s.i && s.i < s.j {
 						if k%ops == 18 {
@@ -249,7 +267,7 @@ func FuzzCursorOrder(f *testing.F) {
 				index := 0
 				for arm, k := range []uint8{left, right, post} {
 					u, ok := step(s, k)
-					if k%ops == 1 || k%ops >= 22 {
+					if k%ops == 1 || k%ops >= 22 && k%ops <= 24 {
 						if !ok && copies[index].Bounded() {
 							t.Fatalf("invalid copy %+v, q=%d", s, qlen)
 						}
@@ -261,6 +279,9 @@ func FuzzCursorOrder(f *testing.F) {
 					if arm < 2 {
 						work = append(work, u)
 						continue
+					}
+					if behind.Bounded() && u.j > 2 && (u.j-2 < 0 || u.j-2 >= u.p) {
+						t.Fatalf("invalid cursor displacement %+v, q=%d", u, qlen)
 					}
 					if prefix.Bounded() && (u.j-u.n < 0 || u.j-u.n > u.p) {
 						t.Fatalf("invalid prefix %+v, q=%d", u, qlen)

@@ -17,6 +17,7 @@ import (
 type cursorRelation struct {
 	lo, hi, width, offset *ir.Name
 	kind                  cursorKind
+	floor                 int64
 }
 
 type cursorKind uint8
@@ -27,6 +28,7 @@ const (
 	// and the second to an exact measurement.
 	cursorBound cursorKind = iota
 	cursorLimit            // hi - lo <= width, strict when the map value is true
+	cursorFloor            // floor <= width, from an integer comparison
 	cursorIndex            // lo + offset + width < hi, width is a signed result
 )
 
@@ -137,6 +139,18 @@ func (a *cursorAnalysis) assume(o cursorOrder, test *ir.BinaryExpr, yes bool) bo
 	if len(test.Init()) != 0 || test.RType != nil {
 		return true
 	}
+	// Track explicit lower bounds separately from the order on names.
+	// Store only constants present in the program so the domain stays
+	// finite even for loop-carried counters.
+	if v, cmp, k := limitOperands(test); k > 0 && len(test.X.Init()) == 0 && len(test.Y.Init()) == 0 {
+		if x, ok := a.operand(v); ok && x != nil && x.Type() == types.Types[types.TINT] {
+			if (yes && (cmp == ir.OGE || cmp == ir.OGT || cmp == ir.OEQ)) ||
+				(!yes && (cmp == ir.OLT || cmp == ir.OLE || cmp == ir.ONE)) {
+				o.add(nil, x, true)
+				o[cursorRelation{kind: cursorFloor, width: x, floor: k}] = false
+			}
+		}
+	}
 	op := test.Op()
 	left, right := test.X, test.Y
 	// Subtracting nonnegative endpoints cannot wrap. A comparison
@@ -214,7 +228,7 @@ func (o cursorOrder) closeDistances() {
 	for changed := true; changed; {
 		changed = false
 		for span, strong := range o {
-			if span.width == nil || span.kind == cursorIndex {
+			if span.width == nil || span.kind == cursorIndex || span.kind == cursorFloor {
 				continue
 			}
 			var end *ir.Name

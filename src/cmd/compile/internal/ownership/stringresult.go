@@ -5,6 +5,8 @@
 package ownership
 
 import (
+	"go/constant"
+
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/types"
@@ -126,6 +128,10 @@ func recordStringResults(pkg *ir.Package, funcs []*ir.Func) {
 				// arguments has no caller storage to lend. Its ordinary
 				// string result refers to program-lifetime data.
 				target := directTarget(v)
+				if literalStringFunction(target) {
+					copies = append(copies, r)
+					continue
+				}
 				if target != nil && target.Sym().Pkg != types.LocalPkg {
 					fact, ok := pkg.OwnershipSummaries[target]
 					if ok && fact.Result == 0 && !fact.ErrorResult && !fact.Unwinds && freshStringType(target.Type()) && scalarArguments(v.(*ir.CallExpr), target.Type()) {
@@ -159,6 +165,28 @@ func recordStringResults(pkg *ir.Package, funcs []*ir.Func) {
 	for _, fn := range funcs {
 		ir.WithFunc(fn, func() { lowerStringTemps(fn) })
 	}
+}
+
+// A helper returning only literals or their substrings has no dynamic
+// storage to transfer. Its own checker still verifies all slice bounds.
+func literalStringFunction(fn *ir.Func) bool {
+	if fn == nil || !concreteBody(fn) || !freshStringType(fn.Type()) {
+		return false
+	}
+	return !ir.Any(fn, func(n ir.Node) bool {
+		ret, ok := n.(*ir.ReturnStmt)
+		if !ok {
+			return false
+		}
+		if len(ret.Results) != 1 || len(ret.Init()) != 0 {
+			return true
+		}
+		v := ret.Results[0]
+		if s, ok := v.(*ir.SliceExpr); ok && s.Op() == ir.OSLICESTR {
+			v = s.X
+		}
+		return !ir.IsConst(v, constant.String)
+	})
 }
 
 // Follow only immutable full-header copies. A view, even of the entire

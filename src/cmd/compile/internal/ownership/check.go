@@ -65,6 +65,10 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 		errnoTable = takeErrnos(pkg)
 	}
 	omitRegistrations(pkg)
+	if base.Flag.Cfg.OwnershipRoots != nil && base.Ctxt.Pkgpath != "main" {
+		specializeForwarders(pkg, readTemplate)
+		specializeWindows(pkg, readTemplate)
+	}
 	droppedAliases := selectFunctions(pkg, base.Flag.Cfg.OwnershipRoots)
 	exportLaunchers(pkg)
 	exportCollections(pkg)
@@ -102,6 +106,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 	}
 	privateCaps := make(map[*ir.Name]bool)
 	var converted ir.NameSet
+	selectResultPaths(pkg, readTemplate, privateCaps)
 	expandSliceUpdates(pkg, readTemplate, privateCaps)
 	joinSliceTails(pkg)
 	if base.Ctxt.Pkgpath == "main" {

@@ -149,10 +149,7 @@ func (u *sliceUpdates) expand(caller, body *ir.Func) {
 		// the source call. Preserve the capacity and alias checks
 		// used for bounded writers.
 		u.privateCaps[dst] = true
-		p := frame.Type().Param(0).Nname.(*ir.Name)
-		adoptFrameLocals(caller, frame)
-		frame.Body = bindFrame(caller, frame, call, frame.Body, map[*ir.Name]*ir.Name{p: dst})
-		lowerSliceExits(caller, frame, dst)
+		placeSliceUpdate(caller, frame, call, dst)
 		u.expand(caller, frame)
 		prefix.Append(frame.Body...)
 		prefix.Append(suffix...)
@@ -225,6 +222,13 @@ func (u *sliceUpdates) frame(fn *ir.Func) bool {
 	})
 	// Leave single append expressions to the bounded writer ABI.
 	return updates && !invalid
+}
+
+func placeSliceUpdate(caller, frame *ir.Func, call *ir.CallExpr, dst *ir.Name) {
+	p := frame.Type().Param(0).Nname.(*ir.Name)
+	adoptFrameLocals(caller, frame)
+	frame.Body = bindFrame(caller, frame, call, frame.Body, map[*ir.Name]*ir.Name{p: dst})
+	lowerSliceExits(caller, frame, dst)
 }
 
 func lowerSliceExits(caller, frame *ir.Func, dst *ir.Name) {

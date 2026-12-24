@@ -199,6 +199,10 @@ func (facts *indexIntervals) set(x *ir.Name, r indexInterval) {
 // index itself. In a parallel declaration the new names are not in
 // scope on the right. Ignore existing names and all later writes.
 func (facts *indexIntervals) recordDefinition(fn *ir.Func, n ir.Node, oracle func() *ir.ReassignOracle) {
+	facts.recordValue(fn, n, oracle, nil)
+}
+
+func (facts *indexIntervals) recordValue(fn *ir.Func, n ir.Node, oracle func() *ir.ReassignOracle, calls *indexCalls) {
 	record := func(dst, value ir.Node) {
 		x, ok := dst.(*ir.Name)
 		if !ok || x.Defn != n || x.Class != ir.PAUTO || x.Curfn != fn ||
@@ -206,7 +210,7 @@ func (facts *indexIntervals) recordDefinition(fn *ir.Func, n ir.Node, oracle fun
 			value == nil || len(value.Init()) != 0 || !types.Identical(value.Type(), x.Type()) {
 			return
 		}
-		r := facts.interval(value)
+		r := facts.evaluate(value, calls)
 		if r.hi < math.MaxInt64 && !oracle().Reassigned(x) {
 			facts.set(x, r)
 		}
