@@ -9,42 +9,79 @@ import (
 	"go/token"
 )
 
-// The package containing a selected method need not be a direct
-// import. Record names only, so a result can be followed through
-// aliases and further method calls without retaining the syntax tree.
-// These edges can request bodies. Only the compiler can certify them.
+// A method on a result may be declared several imports away. Keep
+// the selector that exposes each type. Embedded fields, indexing and
+// aliases expose their targets without a named field selection.
+type resultEdge struct {
+	selector string
+	target   templateFunc
+}
+
+// Record names only. The caller may discover a new selector through a
+// template after following the result. Only the compiler can validate
+// the actual receiver and its effects.
 func (g templateGraph) recordResults(p *Package, d ast.Decl, imports map[string]*Package, dots []*Package) {
-	connect := func(key templateFunc, expr ast.Expr) {
-		u := g[key]
-		for {
-			switch t := ast.Unparen(expr).(type) {
-			case *ast.StarExpr:
-				expr = t.X
-				continue
-			case *ast.IndexExpr:
-				expr = t.X
-				continue
-			case *ast.IndexListExpr:
-				expr = t.X
-				continue
-			case *ast.Ident:
-				u.results = append(u.results, templateFunc{p, t.Name})
-				if t.IsExported() {
-					for _, dep := range dots {
-						u.results = append(u.results, templateFunc{dep, t.Name})
+	add := func(from templateFunc, selector string, to templateFunc) {
+		u := g[from]
+		u.results = append(u.results, resultEdge{selector, to})
+		g[from] = u
+	}
+	var connect func(templateFunc, string, ast.Expr)
+	connect = func(key templateFunc, selector string, expr ast.Expr) {
+		// Walk only the type positions from which the caller can
+		// obtain a value. In particular an array length, a struct tag
+		// or a function parameter cannot supply the result receiver.
+		next := func(x ast.Expr) { connect(key, selector, x) }
+		switch t := ast.Unparen(expr).(type) {
+		case *ast.Ident:
+			add(key, selector, templateFunc{p, t.Name})
+			if t.IsExported() {
+				for _, dep := range dots {
+					add(key, selector, templateFunc{dep, t.Name})
+				}
+			}
+		case *ast.SelectorExpr:
+			if id, ok := ast.Unparen(t.X).(*ast.Ident); ok && imports[id.Name] != nil {
+				add(key, selector, templateFunc{imports[id.Name], t.Sel.Name})
+			}
+		case *ast.StarExpr:
+			next(t.X)
+		case *ast.IndexExpr:
+			next(t.X)
+			next(t.Index)
+		case *ast.IndexListExpr:
+			next(t.X)
+			for _, arg := range t.Indices {
+				next(arg)
+			}
+		case *ast.ArrayType:
+			next(t.Elt)
+		case *ast.MapType:
+			next(t.Key)
+			next(t.Value)
+		case *ast.ChanType:
+			if t.Dir&ast.RECV != 0 {
+				next(t.Value)
+			}
+		case *ast.FuncType:
+			if t.Results != nil {
+				for _, f := range t.Results.List {
+					next(f.Type)
+				}
+			}
+		case *ast.StructType:
+			for _, field := range t.Fields.List {
+				if len(field.Names) == 0 {
+					next(field.Type)
+				}
+				// For nested anonymous records the innermost selector
+				// suffices as a conservative filter.
+				for _, name := range field.Names {
+					if name.IsExported() {
+						connect(key, "."+name.Name, field.Type)
 					}
 				}
-			case *ast.SelectorExpr:
-				id, ok := ast.Unparen(t.X).(*ast.Ident)
-				if !ok || imports[id.Name] == nil {
-					return
-				}
-				u.results = append(u.results, templateFunc{imports[id.Name], t.Sel.Name})
-			default:
-				return
 			}
-			g[key] = u
-			return
 		}
 	}
 	switch d := d.(type) {
@@ -53,9 +90,8 @@ func (g templateGraph) recordResults(p *Package, d ast.Decl, imports map[string]
 			return
 		}
 		for _, spec := range d.Specs {
-			if t, ok := spec.(*ast.TypeSpec); ok && t.Assign.IsValid() {
-				connect(templateFunc{p, t.Name.Name}, t.Type)
-			}
+			t := spec.(*ast.TypeSpec)
+			connect(templateFunc{p, t.Name.Name}, "", t.Type)
 		}
 	case *ast.FuncDecl:
 		if !d.Name.IsExported() {
@@ -64,22 +100,30 @@ func (g templateGraph) recordResults(p *Package, d ast.Decl, imports map[string]
 		key := templateFunc{p, d.Name.Name}
 		if d.Recv != nil {
 			key.name = "." + key.name
+			// Include even bodyless methods and methods with no
+			// results. The graph also indexes declared method names.
+			if _, ok := g[key]; !ok {
+				g[key] = templateUses{}
+			}
 			if len(d.Recv.List) == 1 {
 				recv := ast.Unparen(d.Recv.List[0].Type)
 				if ptr, ok := recv.(*ast.StarExpr); ok {
 					recv = ast.Unparen(ptr.X)
 				}
-				if id, ok := recv.(*ast.Ident); ok {
-					t := templateFunc{p, id.Name}
-					u := g[t]
-					u.declares = append(u.declares, key.name)
-					g[t] = u
+				switch t := recv.(type) {
+				case *ast.IndexExpr:
+					recv = t.X
+				case *ast.IndexListExpr:
+					recv = t.X
+				}
+				if id, ok := ast.Unparen(recv).(*ast.Ident); ok {
+					add(templateFunc{p, id.Name}, key.name, key)
 				}
 			}
 		}
 		if d.Type.Results != nil {
 			for _, result := range d.Type.Results.List {
-				connect(key, result.Type)
+				connect(key, "", result.Type)
 			}
 		}
 	}

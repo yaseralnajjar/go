@@ -340,7 +340,7 @@ func TestOwnershipBodyNamespaces(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			file := ownershipTestFile(t)
-			leaf := file("leaf", "")
+			leaf := file("leaf", "type T int;func(T) Read(){}")
 			bridge := file("bridge", `import "leaf"
 type S int
 type T int
@@ -388,7 +388,7 @@ func TestOwnershipDeclarationScopes(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			file := ownershipTestFile(t)
-			leaf := file("leaf", "")
+			leaf := file("leaf", "type T int;func(T) Load(){}")
 			source := file("source", "")
 			bridge := file("bridge", `import ("leaf"; x "source")
 type S int

@@ -150,6 +150,12 @@ func Inner(x R){if s,ok:=x.(Fast);ok{return s.ReadString()};if r,ok:=x.(Next);ok
 func Unused(r R){r.Omit()}`)
 			reader := pkg("reader", `type Source int
 type Other int
+func (Source) FromPrivate(){}
+func (Source) SourceStep(){}
+func (Source) Read(){}
+func (Source) ReadString(){}
+func (Source) Dead(){}
+func (Source) Omit(){}
 func (Source) Step(r R){r.SourceStep()}
 func (Other) Step(r R){r.OtherStep()}
 func (Other) OtherStep(r R){r.Step()}
@@ -211,7 +217,12 @@ func ownershipTestFile(t *testing.T) func(string, string, ...*Package) *Package 
 
 func TestOwnershipTypeTestRoots(t *testing.T) {
 	pkg := ownershipTestFile(t)
-	source := pkg("source", "type Number int")
+	source := pkg("source", `type Number int
+func(Number) Read(){}
+func(Number) Count(){}
+func(Number) Write(){}
+func(Number) Unrelated(){}
+func(Number) Omit(){}`)
 	leaf := pkg("leaf", `
 func Read(x any) {
  if v,ok:=x.(Reader);ok { v.Read() }
@@ -239,8 +250,8 @@ func TestOwnershipSiblingTemplates(t *testing.T) {
 	file := ownershipTestFile(t)
 	common := file("common", `func Read(r R){r.Read(nil)}
 func Write(w W){w.Write(nil)}`)
-	source := file("source", "var In R")
-	sink := file("sink", "var Out W")
+	source := file("source", "type R int;var In R;func(R) Read(){};func(R) Write(){}")
+	sink := file("sink", "type W int;var Out W;func(W) Read(){};func(W) Write(){}")
 	left := file("left", `import("source";"common")
 func Run(){common.Read(source.In)}`, source, common)
 	right := file("right", `import("sink";"common")
@@ -250,7 +261,7 @@ func main(){left.Run();right.Run()}`, left, right)
 	checked := map[*Package]bool{common: true, source: true, sink: true, left: true, right: true, app: true}
 	ownershipRoots([]*Package{app}, checked)
 	for p, want := range map[*Package]string{
-		common: "ownershiproots .Read .Write Read Write\n",
+		common: "ownershiproots Read Write\n",
 		source: "ownershiproots .Read In\n",
 		sink:   "ownershiproots .Write Out\n",
 	} {
@@ -262,7 +273,11 @@ func main(){left.Run();right.Run()}`, left, right)
 
 func TestOwnershipIndirectReceiver(t *testing.T) {
 	file := ownershipTestFile(t)
-	sink := file("sink", "var Writer W = private{}")
+	sink := file("sink", `type private struct{}
+var Writer W = private{}
+func(private) Write(){}
+func(private) WriteString(){}
+func(private) Other(){}`)
 	helper := file("helper", `func Send(w W) {
  if sw,ok:=w.(StringWriter);ok {sw.WriteString("text");return}
  w.Write(nil)
@@ -349,7 +364,7 @@ func Get() *Local{return nil}`, mid)
 	app := file("main", `import "bridge"
 func main(){x:=bridge.Get().Next();println(x.Value())}`, bridge)
 	ownershipRoots([]*Package{app}, map[*Package]bool{app: true, bridge: true, mid: true, leaf: true, dep: true})
-	for p, want := range map[*Package]string{leaf: ".Next .Value N", mid: "Alias", bridge: ".Next .Value Get", dep: "Live"} {
+	for p, want := range map[*Package]string{leaf: ".Next .Value N", mid: "Alias", bridge: "Get", dep: "Live"} {
 		if got := p.Internal.OwnershipRoots; got != "ownershiproots "+want+"\n" {
 			t.Errorf("%s roots = %q, want %q", p.Name, got, want)
 		}
@@ -475,7 +490,10 @@ func FuzzOwnershipMethodUses(f *testing.F) {
 
 func TestOwnershipStoredMethodRoots(t *testing.T) {
 	file := ownershipTestFile(t)
-	reader := file("reader", "type Source int")
+	reader := file("reader", `type Source int
+func(Source) Read(){}
+func(Source) Write(){}
+func(Source) Flush(){}`)
 	stream := file("stream", `
 type Pair struct { Input Reader; Output Writer }
 func (s *Pair) pump(){s.Input.Read(nil)}
@@ -490,7 +508,7 @@ func main(){
  stream.Drain(&b)
 }`, reader, stream)
 	ownershipRoots([]*Package{app}, map[*Package]bool{app: true, reader: true, stream: true})
-	if got, want := reader.Internal.OwnershipRoots, "ownershiproots .Fill .Flush .Read Source\n"; got != want {
+	if got, want := reader.Internal.OwnershipRoots, "ownershiproots .Flush .Read Source\n"; got != want {
 		t.Fatalf("reader roots = %q, want %q", got, want)
 	}
 }

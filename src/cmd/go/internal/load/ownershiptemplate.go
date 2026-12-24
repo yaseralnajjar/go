@@ -20,10 +20,9 @@ type templateFunc struct {
 }
 
 type templateUses struct {
-	methods  []string
-	forward  []templateFunc
-	results  []templateFunc // named result types or alias targets
-	declares []string       // exported methods of a named type
+	methods []string
+	forward []templateFunc
+	results []resultEdge
 }
 
 type templateGraph map[templateFunc]templateUses
@@ -171,11 +170,18 @@ func (g templateGraph) retainMethods(caller *Package, calls []templateFunc, uses
 	}
 	// A result type might be reached before a template selects one of
 	// its methods. Hold such candidates until the selector is known.
-	waiting := make(map[string][]*Package)
+	waiting := make(map[string][]templateFunc)
 	retain := func(p *Package, name string) {
 		if uses[p] != nil {
 			uses[p][name] = true
 			work = append(work, templateFunc{p, name})
+		}
+	}
+	follow := func(target templateFunc) {
+		if strings.HasPrefix(target.name, ".") {
+			retain(target.pkg, target.name)
+		} else {
+			work = append(work, target)
 		}
 	}
 	for len(work) > 0 {
@@ -187,12 +193,11 @@ func (g templateGraph) retainMethods(caller *Package, calls []templateFunc, uses
 		seen[f] = true
 		u := g[f]
 		work = append(work, u.forward...)
-		work = append(work, u.results...)
-		for _, name := range u.declares {
-			if selected[name] {
-				retain(f.pkg, name)
+		for _, edge := range u.results {
+			if edge.selector == "" || selected[edge.selector] {
+				follow(edge.target)
 			} else {
-				waiting[name] = append(waiting[name], f.pkg)
+				waiting[edge.selector] = append(waiting[edge.selector], edge.target)
 			}
 		}
 		for _, name := range u.methods {
@@ -203,8 +208,8 @@ func (g templateGraph) retainMethods(caller *Package, calls []templateFunc, uses
 			for _, dep := range caller.Internal.Imports {
 				retain(dep, name)
 			}
-			for _, dep := range waiting[name] {
-				retain(dep, name)
+			for _, target := range waiting[name] {
+				follow(target)
 			}
 		}
 	}

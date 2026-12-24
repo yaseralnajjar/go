@@ -139,7 +139,20 @@ The [driver](../../../go/internal/load/ownership.go) collects possible uses of e
 
 The driver visits importers first. In a checked dependency it [follows local references](../../../go/internal/load/ownershipbody.go) from requested functions and methods, signatures and initializers. A package function and a method with the same name have distinct roots. The [syntax index](../../../go/internal/load/ownershipbody.go) separates package selectors from potential method calls. A local binding can make a selector ambiguous inside its declaration. The driver then keeps both the package reference and every possible method with that name. A binding in another function cannot change this decision. Methods on generic receivers and possible implementations of the built-in error interface stay live. A [helper in another package](../../../go/internal/load/ownershiptemplate.go) can select a method indirectly. When a new selection reaches a previously unused body, the driver follows its imports and repeats until there are no more bodies to visit. It keeps syntax for at most one package at a time. [Driver tests](../../../go/internal/load/ownership_test.go) cover method calls that add further requests through other helpers.
 
-A call such as `bridge.Get().Read()` can select a method in a package imported only by `bridge`. The [loader](../../../go/internal/load/ownershipresult.go) follows named results and aliases back to possible receiver declarations. It combines selectors from each caller with those reached by forwarding arguments to other functions. Selecting a body only makes it available for checking. The [compiler](method.go) verifies the original receiver, method declaration, checked signature and ownership summary before calling it.
+A call such as `bridge.Get().Read()` can select a method in a package imported only by `bridge`. The [loader](../../../go/internal/load/ownershipresult.go) follows named results, aliases, embedded fields, exported field selections and container elements back to possible receiver declarations. It combines selectors from each caller with those reached by forwarding arguments to other functions. Selecting a body only makes it available for checking. The [compiler](method.go) verifies the original receiver, method declaration, checked signature and ownership summary before calling it.
+
+For example, the caller of `bridge.Get().Delay.Milliseconds()` can
+use the method without importing the package that declares `Delay`'s
+type. The driver keeps a pending dependency for the field until it
+sees a possible selection of `Delay`. A later method request can reach
+an earlier result, even across a cycle. Once requests stop changing,
+the driver removes method names that a package does not declare from
+its archive key. This allows a change to a caller's local method name
+to reuse unrelated dependencies. [Graph tests](../../../go/internal/load/ownershipresult_test.go)
+check selector propagation independently of type checking. An
+[executable test](exposure_test.go) changes an indirectly selected
+method to introduce overlapping mutable borrows and requires rejection
+without clearing the build cache.
 
 An instantiated generic function can also name a dependency of its declaring package. Each importing package checks the body against the original function and its exported effects. An inferred borrow of a field still needs a live source and a matching offset in the actual layout. A final static error after plain values uses the same text and identity slots in each copy. [Cross-package tests](transitive_test.go) change a read to a write without changing the API and verify that a cached caller with aliased arguments is rejected.
 

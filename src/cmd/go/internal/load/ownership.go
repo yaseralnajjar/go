@@ -197,6 +197,15 @@ func ownershipRoots(pkgs []*Package, checked map[*Package]bool) {
 		// requests. A request for a body includes its signature.
 		omit := len(typeOnly) != 0 || ownershipMayOmitDecls(p)
 		for name := range names {
+			// Selectors are shared across the caller's imports during
+			// dispatch. Only declared methods can affect this archive.
+			// Filter after convergence so a selector can still cross
+			// an intermediate package on its way to a returned type.
+			if strings.HasPrefix(name, ".") && len(p.GoFiles) != 0 {
+				if _, declared := templates[templateFunc{p, name}]; !declared {
+					delete(names, name)
+				}
+			}
 			if id, sig := strings.CutPrefix(name, "@"); sig && (!omit || names[id]) {
 				delete(names, name)
 			}
