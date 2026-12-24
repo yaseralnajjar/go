@@ -2356,6 +2356,57 @@ allocation can have unrelated lengths.
 
 [Concatenation](../../../../runtime/ownership_string_linux_amd64.go) copies operands into a single allocation even when only one operand is nonempty. Empty results require no storage. The compiler attributes reads of every local view to the original storage. After each statement it releases the most recently acquired snapshot if no later statement can read it, repeating while the next pending release is also a dead snapshot. A live owner above a snapshot delays its release. A loop counts as a single statement for storage acquired outside it. An exit from the loop body still has its own cleanup. [System call traces](snapshot_linux_amd64_test.go) cover views, early return, loop exits, handled panic and cancellation. Snapshot reassignment, capture, deferred use of the header, return of a substring as an owner and channel transfer are unsupported. Each operand of an `&&` or `||` chain inherits length bounds from the preceding conditions on the path to that operand. The bounds expire at the join.
 
+### Replacing a string while an earlier view is live
+
+A parser can use the same name for the input and its remaining suffix.
+For example, each successful call here consumes at least one byte.
+
+```go
+func count(s string) int {
+	n := 0
+	for len(s) > 0 {
+		_, _, tail, err := strconv.UnquoteChar(s, '"')
+		if err != nil {
+			return -1
+		}
+		s = tail
+		n++
+	}
+	return n
+}
+```
+
+The [binding pass](textupdate.go) finds private string variables that
+receive owned storage. A parameter gets an independent initial snapshot.
+A local keeps its declaration and scope. Ordinary assignment and `+=`
+use the same [exchange](textbindings.go) as a named result. Each
+replacement finishes before the displaced header changes hands.
+
+The compiler walks backwards from uses of the source, stopping at its
+declaration, including a multiple-result binding. An exchange with a
+source that still has a possible reader would change what that reader
+sees. In that case the destination gets a copy. A loop backedge counts
+as a path to a reader unless a new definition intervenes. Conversely,
+a view that survives a replacement needs its own bytes. The compiler
+stages its expression once at the declaration and copies the view
+there. The [snapshot verifier](snapshotaudit.go) then reconstructs the
+roots and checks the resulting transfers and releases on each path.
+
+This preserves ordinary string values, including earlier observations
+of the input. Repeated copies of successively shorter suffixes can
+still take quadratic time. The external result contract for a fresh
+string does not describe a borrowed suffix. Passing that provenance
+between packages without copying remains open. Captured variables,
+unproven deferred reads and arbitrary aliased stores remain outside
+this transformation.
+
+The [order analysis](orderflow.go) combines a known ordering with a
+comparison that excludes equality. A nonzero string length must be
+positive. Two unequal signed indices alone give no ordering. A write
+to the header invalidates the previous length relation.
+[Transfer and lifetime cases](textupdate_linux_amd64_test.go) ·
+[Ordering and rejection cases](orderflow_test.go)
+
 ### Building a string
 
 A local zero-value [strings.Builder](../../../../strings/ownership_builder.go) or [bytes.Buffer](../../../../bytes/ownership_buffer.go) owns one private byte slice. The types remain distinct. Each [checked method](builder.go) must match its typed body in both the original package and the caller. For example, the UTF-8 encoder needs a checked append summary. The method name alone cannot authorize a write.
