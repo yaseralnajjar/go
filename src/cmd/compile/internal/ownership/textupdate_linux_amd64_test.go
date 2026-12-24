@@ -256,3 +256,77 @@ func main(){
 		return nil
 	})
 }
+
+// A parser can return a view of caller storage while retiring its
+// scratch allocation. Its caller may in turn own a buffer while calling
+// the parser. Exercise the same frame with both borrowed and fresh text.
+func TestTextFrame(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", `package leaf
+import (
+	"strconv"
+	"unicode/utf8"
+)
+
+func Cut(s string, n int) (string, int, string, error) {
+	if n < 0 || n > 1<<20 { return "", 0, "", strconv.ErrSyntax }
+	b := make([]byte, n)
+	if len(s) == 0 { return "", len(b), s, nil }
+	count := copy(b, s)
+	return s[:1], count, s[1:], nil
+}
+
+func Decode(s string, n int) (string, error) {
+	if n < 0 || n > 1<<20 { return "", strconv.ErrSyntax }
+	b := make([]byte, 0, n)
+	for len(s) > 0 {
+		r, multi, rest, err := strconv.UnquoteChar(s, '"')
+		if err != nil { return "", err }
+		if r < utf8.RuneSelf || !multi {
+			b = append(b, byte(r))
+		} else {
+			b = utf8.AppendRune(b, r)
+		}
+		s = rest
+	}
+	return string(b), nil
+}
+`)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+
+func check(input string, n int) bool {
+	if n < 0 || n > 1<<20 { return false }
+	b := make([]byte, n)
+	first, copied, tail, err := leaf.Cut(input, n)
+	if err != nil || first != "!" || copied != min(n, len(input)) { return false }
+	text, parseErr := leaf.Decode(tail, n)
+	if parseErr != nil || text != "GO!î世界" { return false }
+	count := copy(b, text)
+	return count == min(len(text), n) && len(first) == 1
+}
+
+func main() {
+	x := "!"
+	for i := range 32 {
+		input := x + "GO\\x21\\u00ee世界"
+		if !check(input, i) { return }
+		s, err := leaf.Decode("unfinished\\", i)
+		if len(s)!=0 || err==nil { return }
+	}
+	if !check("!GO\\x21\\u00ee世界", 131073) { return }
+	println("done")
+}`)
+	checkProfiles(t, dir, "done\n")
+	checkLedgerProfiles(t, dir, func(in io.Reader) error {
+		stats, err := readLedger(in, "done\n", func(generation, uint64) {})
+		if err != nil {
+			return err
+		}
+		if stats.acquired == 0 || stats.acquired != stats.released || stats.peakObjects > 6 || stats.peakBytes < 2*131073 {
+			return fmt.Errorf("unexpected frame lifetimes: %+v", stats)
+		}
+		t.Logf("frame lifetimes: %+v", stats)
+		return nil
+	})
+}

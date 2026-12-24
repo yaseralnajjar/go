@@ -444,6 +444,9 @@ func (a *fixedAudit) frameInitializer(n, holder, parent ir.Node) bool {
 		}
 		if as.Op() == ir.OAS2FUNC && len(as.Rhs) == 1 {
 			call, _ := as.Rhs[0].(*ir.CallExpr)
+			if call != nil && a.textInitializer(call, as, holder, parent) {
+				return true
+			}
 			if directErrorCall(call) && frameErrorResults(errorTarget(call)) {
 				if resultCallInit(holder) == as && verifiedErrorTest(a.viewCaller, call, as, holder, parent) {
 					return true
@@ -459,6 +462,41 @@ func (a *fixedAudit) frameInitializer(n, holder, parent ir.Node) bool {
 		return true
 	}
 	return false
+}
+
+// Only the final message and identity may use the error certificate.
+// A borrowed data field needs its own caller-storage proof.
+func (a *fixedAudit) staticErrorPair(ret *ir.ReturnStmt) bool {
+	fn := a.viewCaller
+	if fn == nil || len(ret.Results) != fn.Type().NumResults() {
+		return false
+	}
+	fact := typecheck.Target.OwnershipSummaries[fn]
+	return frameErrorResults(fn) || fact.Result == stringViewResult && fact.ErrorResult
+}
+
+// A tuple can carry string headers through an allocation frame. Its
+// snapshot audit already checked aliases and transfers. Reconstruct the
+// exact result slots after escape analysis, including the static error
+// pair, and match fresh acquisitions against the frame's cleanup list.
+func (a *fixedAudit) textInitializer(call *ir.CallExpr, inner *ir.AssignListStmt, holder, parent ir.Node) bool {
+	as := a.tuple
+	if as == nil || parent != as || len(as.Rhs) == 0 || holder != as.Rhs[0] || resultCallInit(holder) != inner {
+		return false
+	}
+	target := directTarget(call)
+	if target == nil || call.Fun != target.Nname || len(call.Args) != target.Type().NumParams() || call.Type() != target.Type().ResultsTuple() ||
+		call.GoDefer || call.IsDDD || call.DeferAt != nil || len(call.KeepAlive) != 0 {
+		return false
+	}
+	if owners := a.textTuples[as]; len(owners) != 0 {
+		if !slices.Equal(owners, tupleTextOwners(as)) {
+			return false
+		}
+	} else if splitSource(as) != call {
+		return false
+	}
+	return verifiedAssignmentTemps(a.viewCaller, target.Type(), inner, as)
 }
 
 // Visit each branch in its own lexical scope. Check non-body operands,
@@ -1388,12 +1426,11 @@ func (a *fixedAudit) flow(body ir.Nodes, live []*ir.Name, top bool) bool {
 				for i, v := range s.Results {
 					// A failure edge returns zero values and a failure
 					// bit. Literal scalars cannot read released storage.
-					if v.Op() == ir.OLITERAL && scalar(v.Type()) && len(v.Init()) == 0 || borrowedResultHeader(a.viewCaller, v) {
+					if v.Op() == ir.OLITERAL && scalar(v.Type()) && len(v.Init()) == 0 || borrowedResultHeader(a.viewCaller, i, v) {
 						continue
 					}
 					p, ok := v.(*ir.Name)
-					static := frameErrorResults(a.viewCaller) && len(s.Results) == a.viewCaller.Type().NumResults() &&
-						i >= len(s.Results)-2 && v.Type() == types.Types[types.TSTRING]
+					static := i >= len(s.Results)-2 && v.Type() == types.Types[types.TSTRING] && a.staticErrorPair(s)
 					if !ok || (!p.AutoTemp() && p.Class != ir.PPARAMOUT) || !scalar(p.Type()) && transferred == nil && !static {
 						a.fail(s, "return reads storage after release")
 					}

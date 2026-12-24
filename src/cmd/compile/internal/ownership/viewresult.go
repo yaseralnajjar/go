@@ -491,14 +491,37 @@ func viewParameter(fn *ir.Func) *ir.Name {
 
 func returnsBorrowedViews(fn *ir.Func) bool {
 	fact := typecheck.Target.OwnershipSummaries[fn]
-	return fact.Result == viewResult && fact.View.Dynamic
+	return fact.Result == viewResult && fact.View.Dynamic || fact.Result == stringViewResult
+}
+
+// Error lowering appends two static strings to the data results. Only
+// a string in the original data prefix can borrow from the caller.
+func returnedTextView(fn *ir.Func, i int) bool {
+	if typecheck.Target.OwnershipSummaries[fn].Result != stringViewResult {
+		return false
+	}
+	fields := stringViewFields(fn)
+	return i < len(fields) && fields[i].Type.IsString()
 }
 
 // Only the header itself can be read after the frame releases its
 // owners. validViewReturns independently follows every definition
 // to the inferred input, including any computed return operands.
-func borrowedResultHeader(fn *ir.Func, v ir.Node) bool {
-	if !v.Type().IsSlice() || len(v.Init()) != 0 || !returnsBorrowedViews(fn) {
+func borrowedResultHeader(fn *ir.Func, i int, v ir.Node) bool {
+	if fn == nil || len(v.Init()) != 0 || !v.Type().IsString() && !v.Type().IsSlice() {
+		return false
+	}
+	if v.Type().IsString() {
+		if !returnedTextView(fn, i) {
+			return false
+		}
+		if emptyView(v) {
+			return true
+		}
+		x, ok := v.(*ir.Name)
+		return ok && x.Curfn == fn && !x.Addrtaken() && !x.IsClosureVar() && stableViewSource(fn, x) == viewParameter(fn)
+	}
+	if !returnsBorrowedViews(fn) {
 		return false
 	}
 	if ir.IsNil(v) {
@@ -530,13 +553,14 @@ func bindReturnViews(fn *ir.Func) {
 		var order operandOrder
 		last := 0
 		for i, v := range ret.Results {
-			if !v.Type().IsSlice() {
+			text := v.Type().IsString() && returnedTextView(fn, i)
+			if !v.Type().IsSlice() && !text {
 				if !order.collect(&ret.Results[i]) {
 					break
 				}
 				continue
 			}
-			if ir.IsNil(v) || v.Op() == ir.ONAME {
+			if ir.IsNil(v) || v.Op() == ir.ONAME || text && emptyView(v) {
 				continue
 			}
 			order.early = append(order.early, &ret.Results[i])

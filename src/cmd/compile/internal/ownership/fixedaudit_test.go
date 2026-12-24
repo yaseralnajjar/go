@@ -1518,3 +1518,73 @@ func TestResultCapacityAudit(t *testing.T) {
 		t.Fatal("accepted two-index slice")
 	}
 }
+
+// The data and both static error fields have identical Go types. Only
+// the original projections of this call may supply these bindings.
+func TestTextFrameInitializer(t *testing.T) {
+	initReleaseTestTypes()
+	saved := typecheck.Target
+	defer func() { typecheck.Target = saved }()
+	typecheck.Target = ir.NewPackage(true)
+	pos := src.NoXPos
+	pkg := types.NewPkg("text.frame", "frame")
+	str := types.Types[types.TSTRING]
+	arg := types.NewField(pos, pkg.Lookup("input"), str)
+	fields := []*types.Field{types.NewField(pos, nil, str), types.NewField(pos, nil, str), types.NewField(pos, nil, str)}
+	sig := types.NewSignature(nil, []*types.Field{arg}, fields)
+	leaf := ir.NewFunc(pos, pos, pkg.Lookup("Next"), sig)
+	caller := ir.NewFunc(pos, pos, pkg.Lookup("caller"), types.NewSignature(nil, nil, nil))
+	for _, change := range []string{"borrow", "owner", "missing owner", "status", "defer", "destination", "parent", "escaped", "missing source"} {
+		t.Run(change, func(t *testing.T) {
+			fact := ir.OwnershipSummary{Result: stringViewResult, ErrorResult: true}
+			input := ir.NewNameAt(pos, pkg.Lookup("s"), str)
+			input.Class, input.Curfn = ir.PAUTO, caller
+			call := ir.NewCallExpr(pos, ir.OCALLFUNC, leaf.Nname, ir.Nodes{input})
+			call.SetType(sig.ResultsTuple())
+			inner := ir.NewAssignListStmt(pos, ir.OAS2FUNC, nil, ir.Nodes{call})
+			inner.Def = true
+			outer := ir.NewAssignListStmt(pos, ir.OAS2, nil, nil)
+			outer.Def = true
+			for i := range fields {
+				tmp := ir.NewNameAt(pos, pkg.LookupNum("tmp", i), str)
+				tmp.SetAutoTemp(true)
+				tmp.Class, tmp.Curfn, tmp.Defn = ir.PAUTO, caller, inner
+				inner.PtrInit().Append(ir.NewDecl(pos, ir.ODCL, tmp))
+				inner.Lhs.Append(tmp)
+				dst := ir.NewNameAt(pos, pkg.LookupNum("dst", i), str)
+				dst.Class, dst.Curfn, dst.Defn = ir.PAUTO, caller, outer
+				outer.Lhs.Append(dst)
+				outer.Rhs.Append(tmp)
+			}
+			holder := ir.InitExpr(ir.Nodes{inner}, inner.Lhs[0])
+			outer.Rhs[0] = holder
+			a := fixedAudit{viewCaller: caller, tuple: outer}
+			parent := outer
+			data := outer.Lhs[0].(*ir.Name)
+			switch change {
+			case "owner", "missing owner":
+				fact.Result = freshResult
+				if change == "owner" {
+					a.textTuples = map[ir.Node][]*ir.Name{outer: {data}}
+				}
+			case "status":
+				outer.Rhs[1], outer.Rhs[2] = outer.Rhs[2], outer.Rhs[1]
+			case "defer":
+				call.GoDefer = true
+			case "destination":
+				data.Defn = nil
+			case "parent":
+				parent = inner
+			case "escaped":
+				inner.Lhs[0].(*ir.Name).SetEsc(ir.EscHeap)
+			case "missing source":
+				call.Args = nil
+			}
+			saveSummary(typecheck.Target, leaf, fact)
+			want := change == "borrow" || change == "owner"
+			if a.frameInitializer(inner, holder, parent) != want {
+				t.Fatalf("wrong frame initializer verdict, want %t", want)
+			}
+		})
+	}
+}

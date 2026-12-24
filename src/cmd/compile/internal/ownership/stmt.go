@@ -1184,7 +1184,7 @@ func (c *checker) lowerStmt(n ir.Node, allowOwner bool) ir.Node {
 				result := c.fn.Type().Result(i).Nname.(*ir.Name)
 				prefix = append(prefix, typecheck.Stmt(ir.NewAssignStmt(v.Pos(), result, v)))
 				n.Results[i] = result
-			} else if len(c.heap) != 0 && !borrowedResultHeader(c.fn, v) {
+			} else if len(c.heap) != 0 && !borrowedResultHeader(c.fn, i, v) {
 				tmp := typecheck.TempAt(v.Pos(), c.fn, v.Type())
 				prefix = append(prefix, typecheck.Stmt(ir.NewAssignStmt(v.Pos(), tmp, v)))
 				n.Results[i] = tmp

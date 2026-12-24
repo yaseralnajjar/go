@@ -388,7 +388,7 @@ func (c *checker) tupleReturn(ret *ir.ReturnStmt) ir.Node {
 		dst := make(ir.Nodes, 0, len(ret.Results))
 		src := make(ir.Nodes, 0, len(ret.Results))
 		for i, v := range ret.Results {
-			if len(c.defers) == 0 && borrowedResultHeader(c.fn, v) {
+			if len(c.defers) == 0 && borrowedResultHeader(c.fn, i, v) {
 				continue
 			}
 			result := c.fn.Type().Result(i)
