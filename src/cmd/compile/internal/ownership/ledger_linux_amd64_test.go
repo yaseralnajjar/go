@@ -1177,6 +1177,34 @@ func TestEntryUpdateLedger(t *testing.T) {
 	})
 }
 
+// The second initializer can fail after the first owner is acquired.
+// The implicit lock and the outer record require no heap storage.
+func TestSyncRecordLedger(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "sync"
+type state struct {mu sync.Mutex; a,b *int}
+func cell(n int)*int{return new(n)}
+func main(){
+	defer func(){if recover()!=nil{println("ok")}}()
+	d:=0
+	s:=&state{b:cell(22),a:cell(11/d)}
+	println(*s.a,*s.b)
+}`)
+	compareOutputs(t, dir, "ok\n")
+	checkLedgerProfiles(t, dir, func(pipe io.Reader) error {
+		stats, err := readLedger(pipe, "ok\n", func(g generation, v uint64) {
+			if g.size != 8 || v != 22 {
+				t.Errorf("retired %+v with value %d", g, v)
+			}
+		})
+		if err != nil || stats.acquired != 1 || stats.peakBytes != 8 {
+			return fmt.Errorf("ledger %+v: %v", stats, err)
+		}
+		return nil
+	})
+}
+
 func TestFieldSplitLedger(t *testing.T) {
 	dir := setup(t)
 	src, err := os.ReadFile(filepath.Join("testdata", "bench", "fields", "main.go"))

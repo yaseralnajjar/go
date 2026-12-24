@@ -194,6 +194,9 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 	checkAtomics := types.PkgMap()["sync/atomic"] != nil && base.Ctxt.Pkgpath != "sync/atomic"
 	var tasks taskChecks
 	var initializations initializationSites
+	if checkLocks || checkAtomics {
+		lowerSyncRecords(pkg)
+	}
 	if checkLocks {
 		initializations = lowerInitializations(pkg)
 		if base.Errors() != 0 {

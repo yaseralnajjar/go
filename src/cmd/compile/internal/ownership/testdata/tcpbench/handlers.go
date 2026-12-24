@@ -7,6 +7,7 @@
 package main
 
 import (
+	"sync"
 	"syscall"
 	"time"
 )
@@ -20,11 +21,28 @@ type report struct {
 	count int
 }
 
+// Handlers update the service counters independently of the order
+// in which the main goroutine receives completion notifications.
+var service struct {
+	mu            sync.Mutex
+	active, total int
+}
+
 func handle(fd, port int, results chan<- *report) {
+	service.mu.Lock()
+	service.active++
+	service.mu.Unlock()
+
 	n := echo(fd, port)
 	if err := syscall.Close(fd); err != nil {
 		n = -6
 	}
+
+	service.mu.Lock()
+	service.total += n
+	service.active--
+	service.mu.Unlock()
+
 	r := new(report)
 	r.count = n
 	results <- r
@@ -77,7 +95,7 @@ func main() {
 	go acceptAll(listener, results)
 	go shutdown(listener, stopped)
 
-	accepted, completed, total := -1, 0, 0
+	accepted, completed := -1, 0
 	closing := false
 	for !closing || completed != accepted {
 		select {
@@ -94,7 +112,6 @@ func main() {
 				accepted = r.count
 			} else {
 				completed++
-				total += r.count
 			}
 		case <-time.After(10 * time.Second):
 			if closing {
@@ -102,5 +119,10 @@ func main() {
 			}
 		}
 	}
-	println(total)
+	service.mu.Lock()
+	active, total := service.active, service.total
+	service.mu.Unlock()
+	if active == 0 {
+		println(total)
+	}
 }

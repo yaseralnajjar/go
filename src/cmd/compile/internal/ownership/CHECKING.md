@@ -2256,6 +2256,46 @@ An unsupported base would panic. The compiler proves the base lies between 2 and
 
 The proof accepts constants, stable bindings, branch guards, and sums whose operands and result fit in the interval analysis. A comparison stops applying when the paths join unless the other path terminates. A narrower conversion can lose a nonzero fact. The [tests](strconv_test.go) cover every supported base and both signed and unsigned extremes. Unknown bases, indirect calls and unsupported formatting or parsing APIs remain rejected.
 
+## Synchronization fields
+
+A shared record can keep its lock beside the data it protects.
+
+```go
+var requests struct {
+	mu    sync.RWMutex
+	total int
+}
+
+func record(n int) {
+	requests.mu.Lock()
+	requests.total += n
+	requests.mu.Unlock()
+}
+
+func total() int {
+	requests.mu.RLock()
+	defer requests.mu.RUnlock()
+	return requests.total
+}
+```
+
+The [compiler](syncrecord.go) checks how the entire record is used before
+assigning storage to a field. A field path consists of direct selectors
+and constant, in-bounds array indices. Each path to a synchronization
+cell keeps one identity across calls and nested captures. Ordinary data
+subrecords stay intact so copying a subrecord observes all its updates.
+Each lock, atomic, Once and WaitGroup operation still needs its own
+synchronization proof. Adjacency alone gives no permission to read data.
+
+This applies to private zero-initialized package storage and to checked
+function-local declarations, including fresh pointers created with
+`new` or an address of a literal. Explicit data initializers run in source
+order, even for unused fields. [Allocation tracing](ledger_linux_amd64_test.go)
+checks cleanup if a later initializer panics. Whole-record copies,
+observable aliases, moving a lock and uncertain indices prevent this
+projection. In particular, a general pointer receiver still needs a
+proof of which storage it can access.
+
 ## Sharing scalar state
 
 A private package counter can be shared by workers when every access is a direct integer [atomic operation](atomic.go). For example, declare `var hits uint64` and use `atomic.AddUint64(&hits, 1)` and `atomic.LoadUint64(&hits)`. The compiler checks the signature and requires an intrinsic at the call site. It rejects a plain read, even after receiving a completion message, and rejects a saved pointer to the counter. A load borrows shared storage for one call. Mutating operations on a local variable require exclusive access for the call.
