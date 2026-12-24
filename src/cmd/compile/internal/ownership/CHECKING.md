@@ -2409,6 +2409,21 @@ package or keep several views while advancing. A temporary input
 lives through the last use of its views. The [allocation log](textupdate_linux_amd64_test.go)
 checks that each input allocation is released exactly once.
 
+A function can own a scratch buffer while it returns views into its
+caller's input. The [return pass](viewresult.go) evaluates computed
+headers in Go operand order before releasing the scratch buffer.
+Only a header traced to the input or the empty string can survive as
+a loan. Only the final two positions of a lowered error result may
+use the static error proof.
+
+A caller with live allocations can also receive borrowed or freshly
+allocated text from separate calls. After escape analysis the
+[frame verifier](fixedaudit.go) matches each temporary to its exact
+result slot, checks the enclosing assignment and verifies the
+borrowed source or the list of fresh owners. The [mutation tests](fixedaudit_test.go)
+change the destination, result order, parent, escape, defer, source
+and cleanup facts independently.
+
 Multiple possible sources and results that mix fresh and borrowed
 storage still require independent copies. For those calls, a loop
 can still copy successively shorter suffixes in quadratic time.
