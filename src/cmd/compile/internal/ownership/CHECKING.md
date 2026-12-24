@@ -2392,13 +2392,28 @@ stages its expression once at the declaration and copies the view
 there. The [snapshot verifier](snapshotaudit.go) then reconstructs the
 roots and checks the resulting transfers and releases on each path.
 
-This preserves ordinary string values, including earlier observations
-of the input. Repeated copies of successively shorter suffixes can
-still take quadratic time. The external result contract for a fresh
-string does not describe a borrowed suffix. Passing that provenance
-between packages without copying remains open. Captured variables,
-unproven deferred reads and arbitrary aliased stores remain outside
-this transformation.
+When all nonempty string results of a checked error tuple refer to
+one input, the [compiler](stringview.go) records its parameter index.
+An empty literal needs no storage. Pointer-free values can occur
+between the views. The two strings representing a checked error carry
+static metadata and never borrow the input. The [archive reader](summary.go)
+checks the source, result types and retention mask against the original
+signature. The [frame audit](viewresult.go) reconstructs the origins
+and checks the projections on the lowered body.
+
+In the parser above, the caller owns the bytes. Assigning `tail` back
+to `s` changes a private header. It invalidates the previous length
+and proves no progress by itself. A later read must still fit the
+new view. A caller can discard all views, forward them through another
+package or keep several views while advancing. A temporary input
+lives through the last use of its views. The [allocation log](textupdate_linux_amd64_test.go)
+checks that each input allocation is released exactly once.
+
+Multiple possible sources and results that mix fresh and borrowed
+storage still require independent copies. For those calls, a loop
+can still copy successively shorter suffixes in quadratic time.
+Captured variables, unproven deferred reads and arbitrary aliased
+stores remain outside this transformation.
 
 The [order analysis](orderflow.go) combines a known ordering with a
 comparison that excludes equality. A nonzero string length must be
