@@ -60,22 +60,29 @@ func lengthTuple(fn *ir.Func, values ir.Nodes) *ir.CallExpr {
 
 // All right-hand sides precede the stores. If x occurs twice, only
 // its last destination determines the outgoing value.
-func lengthAssignment(stmt ir.Node, x *ir.Name, pkg *ir.Package) (ir.Node, *ir.OwnershipLength) {
+func assignedCallResult(stmt ir.Node, x *ir.Name) (*ir.CallExpr, int) {
 	switch as := stmt.(type) {
 	case *ir.AssignStmt:
 		if call, ok := as.Y.(*ir.CallExpr); ok && as.Op() == ir.OAS && as.X == x {
-			return lengthArgument(call, pkg, 0)
+			return call, 0
 		}
 	case *ir.AssignListStmt:
 		if as.Op() == ir.OAS2 && len(as.Lhs) == len(as.Rhs) {
 			if call := lengthTuple(x.Curfn, as.Rhs); call != nil {
 				for i := len(as.Lhs) - 1; i >= 0; i-- {
 					if as.Lhs[i] == x {
-						return lengthArgument(call, pkg, i)
+						return call, i
 					}
 				}
 			}
 		}
+	}
+	return nil, -1
+}
+
+func lengthAssignment(stmt ir.Node, x *ir.Name, pkg *ir.Package) (ir.Node, *ir.OwnershipLength) {
+	if call, i := assignedCallResult(stmt, x); call != nil {
+		return lengthArgument(call, pkg, i)
 	}
 	return nil, nil
 }

@@ -95,6 +95,30 @@ func joinRecordReturns(fn *ir.Func) bool {
 	for _, f := range fn.Type().Results() {
 		results.Append(slot(f.Type))
 	}
+	stmts := joinFrameExits(fn.Body, done, func(n *ir.ReturnStmt, out ir.Nodes) ir.Nodes {
+		values := recordReturnValues(fn, n)
+		if call := resultInvocation(values); call != nil {
+			values = bindRecordCall(fn, call, &out)
+		}
+		for j, result := range values {
+			// The private slot starts nil and only one exit runs.
+			if view(result.Type()) && plainNil(result) {
+				continue
+			}
+			out.Append(typecheck.Stmt(ir.NewAssignStmt(n.Pos(), results[j], result)))
+		}
+		return out
+	})
+	body.Append(stmts...)
+	body.Append(typecheck.Stmt(ir.NewReturnStmt(fn.Endlineno, results)))
+	fn.Body = body
+	return true
+}
+
+// joinFrameExits replaces returns in a structured frame with stores and
+// continues at the end of the frame. The caller supplies a fresh false
+// flag and checks that all returns are in blocks, conditionals or loops.
+func joinFrameExits(body ir.Nodes, done *ir.Name, save func(*ir.ReturnStmt, ir.Nodes) ir.Nodes) ir.Nodes {
 	var rewrite func(ir.Nodes) (ir.Nodes, bool)
 	rewrite = func(list ir.Nodes) (ir.Nodes, bool) {
 		for i, stmt := range list {
@@ -102,17 +126,7 @@ func joinRecordReturns(fn *ir.Func) bool {
 			switch n := stmt.(type) {
 			case *ir.ReturnStmt:
 				out := list[:i:i]
-				values := recordReturnValues(fn, n)
-				if call := resultInvocation(values); call != nil {
-					values = bindRecordCall(fn, call, &out)
-				}
-				for j, result := range values {
-					// The private slot starts nil and only one exit runs.
-					if view(result.Type()) && plainNil(result) {
-						continue
-					}
-					out.Append(typecheck.Stmt(ir.NewAssignStmt(n.Pos(), results[j], result)))
-				}
+				out = save(n, out)
 				out.Append(typecheck.Stmt(ir.NewAssignStmt(n.Pos(), done, ir.NewBool(n.Pos(), true))))
 				return out, true
 			case *ir.BlockStmt:
@@ -152,9 +166,6 @@ func joinRecordReturns(fn *ir.Func) bool {
 		}
 		return list, false
 	}
-	stmts, _ := rewrite(fn.Body)
-	body.Append(stmts...)
-	body.Append(typecheck.Stmt(ir.NewReturnStmt(fn.Endlineno, results)))
-	fn.Body = body
-	return true
+	stmts, _ := rewrite(body)
+	return stmts
 }

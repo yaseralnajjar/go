@@ -247,7 +247,11 @@ func (t frozenTables) global(n ir.Node) bool {
 // or an ordinary slice. Propagate writes through the formal parameter
 // so that even an indirect mutation of static storage is rejected.
 func (c *checker) lendTable(table *ir.Name, fn *ir.Func, i int) bool {
-	if !c.functions[fn] || !concreteBody(fn) || !copyResults(fn.Type()) && !elementLookup(fn) {
+	// Shape bodies are shared across instantiations. Only propagate
+	// effects from a body checked here. Never specialize the shape to
+	// this table or assume its length in another instantiation.
+	shape := fn.Type().HasShape() && fn.Type().Recv() == nil && plainResults(fn.Type()) && len(fn.Body) > 0
+	if !c.functions[fn] || !shape && (!concreteBody(fn) || !copyResults(fn.Type()) && !elementLookup(fn)) {
 		return false
 	}
 	params := fn.Type().RecvParams()
@@ -456,4 +460,39 @@ func (t frozenTables) suffix(n *ir.SliceExpr, x *ir.Name) (extent, bool) {
 	}
 	n.SetBounded(true)
 	return extent{length, length}, true
+}
+
+// A private table header cannot change after static initialization.
+// Forward a local copy to the table so every use, including a call,
+// must pass the same read-only checks as a direct reference.
+func (t frozenTables) foldAliases(fn *ir.Func) {
+	var aliases map[*ir.Name]*ir.Name
+	rewriteStatements(fn, func(n ir.Node) ir.Nodes {
+		as, ok := n.(*ir.AssignListStmt)
+		if !ok || !slices.ContainsFunc(as.Rhs, t.global) || !independentDecls(fn, as, t) {
+			return nil
+		}
+		return splitDecls(as)
+	})
+	writes := indexOracle(fn)
+	for _, x := range fn.Dcl {
+		if x.Class != ir.PAUTO || !sourceName(fn, x) || x.Addrtaken() {
+			continue
+		}
+		as, ok := x.Defn.(*ir.AssignStmt)
+		if !ok || !as.Def || as.X != x || !t.global(as.Y) || len(as.Init()) != 1 || !types.IdenticalStrict(x.Type(), as.Y.Type()) {
+			continue
+		}
+		decl, ok := as.Init()[0].(*ir.Decl)
+		if !ok || decl.X != x || len(decl.Init()) != 0 || writes().Reassigned(x) {
+			continue
+		}
+		if aliases == nil {
+			aliases = make(map[*ir.Name]*ir.Name)
+		}
+		aliases[x] = as.Y.(*ir.Name)
+	}
+	if len(aliases) > 0 && !ir.Any(fn, func(n ir.Node) bool { return n.Op() == ir.OCLOSURE }) {
+		substituteAliases(fn, aliases)
+	}
 }

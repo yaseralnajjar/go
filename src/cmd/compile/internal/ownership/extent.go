@@ -672,7 +672,7 @@ func (c *checker) proveIndex(n *ir.IndexExpr) {
 	if x == nil {
 		return
 	}
-	if c.strideBounded(x, n.Index) || c.reverseIndex(n.Index, x) {
+	if c.strideBounded(x, n.Index) || c.reverseIndex(n.Index, x) || c.maskedIndex(x, n.Index) {
 		n.SetBounded(true)
 		return
 	}
@@ -986,4 +986,28 @@ func headerOrder(cond ir.Node) (bool, bool) {
 		return n.Op() == ir.OEQ, a.Op() == b.Op()
 	}
 	return false, false
+}
+
+// Clearing bits of a nonnegative index can only decrease it. Setting
+// or toggling bits also stays within the table if those bits select
+// within a power-of-two group and the final group is complete. A lower
+// bound on the length is insufficient for this alignment test.
+func (c *checker) maskedIndex(x *ir.Name, index ir.Node) bool {
+	op, ok := index.(*ir.BinaryExpr)
+	if !ok || len(op.Init()) != 0 || op.Op() != ir.OANDNOT && op.Op() != ir.OOR && op.Op() != ir.OXOR {
+		return false
+	}
+	i, ok := op.X.(*ir.Name)
+	if !ok || !slices.Contains(c.indices, indexFact{i, nil}) || !slices.Contains(c.indices, indexFact{i, x}) {
+		return false
+	}
+	if op.Op() == ir.OANDNOT {
+		return true
+	}
+	mask := bound(op.Y, -1)
+	if mask < 0 || !c.tables.global(x) {
+		return false
+	}
+	length := rowCount(c.tables[x][0])
+	return mask < length&-length
 }

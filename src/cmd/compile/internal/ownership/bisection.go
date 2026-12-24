@@ -160,6 +160,16 @@ func (c *checker) endpoint(v ir.Node) (*ir.Name, ir.Node) {
 // signed sum wraps. The unsigned sum fits because both operands are
 // nonnegative ints. For lo < hi, the result is in [lo, hi).
 func midpoint(v ir.Node, lo, hi *ir.Name) bool {
+	// lo + ((hi-lo) >> 1) also stays in [lo, hi). The nonnegative
+	// distance fits in int, as does the sum, which is smaller than hi.
+	if sum, ok := v.(*ir.BinaryExpr); ok && sum.Op() == ir.OADD && len(sum.Init()) == 0 && sum.X == lo {
+		shift, ok := sum.Y.(*ir.BinaryExpr)
+		if !ok || shift.Op() != ir.ORSH || len(shift.Init()) != 0 || !integerLiteral(shift.Y, 1) {
+			return false
+		}
+		diff, ok := shift.X.(*ir.BinaryExpr)
+		return ok && diff.Op() == ir.OSUB && len(diff.Init()) == 0 && diff.X == hi && diff.Y == lo
+	}
 	out, ok := v.(*ir.ConvExpr)
 	if !ok || out.Op() != ir.OCONV || !out.Type().IsKind(types.TINT) || len(out.Init()) != 0 {
 		return false
@@ -193,4 +203,76 @@ func singleAssignment(body ir.Nodes) *ir.AssignStmt {
 		}
 	}
 	return nil
+}
+
+// A search may return an insertion point equal to the input length.
+// Only propagate its lower bound. The caller must still check the upper
+// bound against the precise header it indexes. Check all exits before
+// any body is rewritten and keep this evidence local to the package.
+func searchResults(funcs []*ir.Func) map[*ir.Func]int {
+	results := make(map[*ir.Func]int)
+	for _, fn := range funcs {
+		sig := fn.Type()
+		if sig.Recv() != nil || sig.NumResults() == 0 || !scalarResults(sig) || len(fn.Body) == 0 || fn.Sym().Linkname != "" {
+			continue
+		}
+		ret, ok := fn.Body[len(fn.Body)-1].(*ir.ReturnStmt)
+		if !ok || len(ret.Results) != sig.NumResults() {
+			continue
+		}
+		var candidates ir.NameSet
+		for _, v := range ret.Results {
+			if x, ok := v.(*ir.Name); ok && x.Type() == types.Types[types.TINT] && x.Class == ir.PAUTO {
+				candidates.Add(x)
+			}
+		}
+		if len(candidates) == 0 || ir.Any(fn, func(n ir.Node) bool {
+			switch n.Op() {
+			case ir.ORETURN:
+				return n != ret
+			case ir.ODEFER, ir.OCLOSURE, ir.ORECOVER:
+				return true
+			}
+			return false
+		}) {
+			continue
+		}
+		c := checker{fn: fn}
+		for _, stmt := range fn.Body {
+			loop, ok := stmt.(*ir.ForStmt)
+			if !ok {
+				continue
+			}
+			lo, _, _ := c.bisection(loop)
+			if lo == nil || !candidates.Has(lo) {
+				continue
+			}
+			for i, v := range ret.Results {
+				if v == lo {
+					results[fn] = i
+				}
+			}
+		}
+	}
+	return results
+}
+
+// Record the result only at an immutable binding of the matching slot.
+func (c *checker) searchIndices(results map[*ir.Func]int) {
+	if len(results) == 0 {
+		return
+	}
+	writes := indexOracle(c.fn)
+	for _, x := range c.fn.Dcl {
+		if x.Class != ir.PAUTO || !sourceName(c.fn, x) || x.Addrtaken() || x.Type() != types.Types[types.TINT] {
+			continue
+		}
+		call, i := assignedCallResult(x.Defn, x)
+		if call == nil || call.GoDefer {
+			continue
+		}
+		if j, ok := results[directTarget(call)]; ok && i == j && !writes().Reassigned(x) {
+			c.indices = append(c.indices, indexFact{x, nil})
+		}
+	}
 }

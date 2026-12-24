@@ -99,6 +99,8 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 	for _, fn := range pkg.Funcs {
 		pkg.OwnershipSourceNoInline[fn] = fn.Pragma&ir.Noinline != 0
 	}
+	privateCaps := make(map[*ir.Name]bool)
+	expandSliceUpdates(pkg, readTemplate, privateCaps)
 	joinSliceTails(pkg)
 	if base.Ctxt.Pkgpath == "main" {
 		for _, fn := range pkg.Funcs {
@@ -116,7 +118,6 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 	// Lowering a buffer, append or byte conversion can change spare capacity.
 	// Keep the source restrictions through borrow inference, when an
 	// otherwise invisible difference can become observable via an alias.
-	privateCaps := make(map[*ir.Name]bool)
 	var resultSlices ir.NameSet
 	var capacityChecks []*capacityFlow
 	windows := make(lengthWindows)
@@ -190,6 +191,11 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 	lowerMessages(pkg, messages, counts)
 	verifySentinels(pkg)
 	tables, lengths := collectTables(pkg, base.Flag.Cfg.OwnershipRoots)
+	if len(tables) != 0 {
+		for _, fn := range pkg.Funcs {
+			tables.foldAliases(fn)
+		}
+	}
 	checkRegistrations(pkg)
 	if base.Errors() != 0 {
 		return
@@ -385,6 +391,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 	effects := effects{tables: tables, encoders: encoders, callers: make(map[*ir.Name][]*ir.Name)}
 	contracts := make(contractCalls)
 	fields := fieldResults(pkg, checked)
+	searches := searchResults(checked)
 	functions := make(map[*ir.Func]bool)
 	for _, fn := range checked {
 		functions[fn] = true
@@ -568,6 +575,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 				bindViewWindows(fn)
 			})
 		}
+		c.searchIndices(searches)
 		c.indexFacts(fn)
 		c.late = late
 		c.protocol = protocol

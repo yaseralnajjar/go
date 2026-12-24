@@ -182,6 +182,7 @@ func (lengths lengthWindows) checkAppendCapacity(fn *ir.Func, privateCap map[*ir
 	prefix := make(map[*ir.SliceExpr]bool)
 	shortens := make(map[*ir.Name]bool)
 	flow := capacityFlow{lengths: lengths}
+	var reads map[ir.Node]*flowPoint
 	windows := make(map[*ir.Name]*capacityWindows)
 	// Even without cap, a write after append can reveal whether
 	// the old and new headers still refer to the same array.
@@ -236,7 +237,14 @@ func (lengths lengthWindows) checkAppendCapacity(fn *ir.Func, privateCap map[*ir
 			}
 		case *ir.UnaryExpr:
 			if x.Op() == ir.OCAP && x.X.Type().IsSlice() && typecheck.Target.OwnershipStorageCaps[x] != x.X {
-				flow.mark(capacitySource(x.X), capacityUse{observed: true})
+				if p, ok := x.X.(*ir.Name); ok && privateCap[p] && initialMake(p, fn) != nil {
+					if reads == nil {
+						reads = make(map[ir.Node]*flowPoint)
+					}
+					reads[x] = nil
+				} else {
+					flow.mark(capacitySource(x.X), capacityUse{observed: true})
+				}
 			}
 		case *ir.SliceExpr:
 			// A view within len(s) cannot read spare capacity. Any later
@@ -305,6 +313,7 @@ func (lengths lengthWindows) checkAppendCapacity(fn *ir.Func, privateCap map[*ir
 			}
 		}
 	})
+	flow.checkInitialCaps(fn, reads)
 	flow.checkWindows(fn, windows)
 	// Keep the original declarations even if lowering will remove
 	// them from fn.Dcl. Delay checks that need a view summary or local length proof.
@@ -628,4 +637,61 @@ func (checked capacityProofs) bufferElements(fn *ir.Func, p *ir.Name) bool {
 		return true
 	}
 	return !w.visit(fn)
+}
+
+// A capacity read that still sees the original make cannot observe
+// the storage policy of later growth. Follow every incoming path back
+// to the declaration, including loop backedges and branch joins.
+func initialMake(p *ir.Name, fn *ir.Func) *ir.AssignStmt {
+	if p.Class != ir.PAUTO || p.Curfn != fn || p.Addrtaken() || p.IsClosureVar() {
+		return nil
+	}
+	as, ok := p.Defn.(*ir.AssignStmt)
+	if !ok || !as.Def || as.X != p || as.Y == nil || as.Y.Op() != ir.OMAKESLICE {
+		return nil
+	}
+	return as
+}
+
+func (f *capacityFlow) checkInitialCaps(fn *ir.Func, reads map[ir.Node]*flowPoint) {
+	if len(reads) == 0 {
+		return
+	}
+	r := new(valueFlow).graph(fn, reads)
+	for n, at := range reads {
+		x := n.(*ir.UnaryExpr).X.(*ir.Name)
+		if r == nil || at == nil || r.blocked[x] || !r.initialHeader(at, x, initialMake(x, fn)) {
+			f.mark(x, capacityUse{observed: true})
+		}
+	}
+}
+
+func (r *reachingValues) initialHeader(at *flowPoint, x *ir.Name, decl *ir.AssignStmt) bool {
+	seen := make(map[*flowPoint]bool)
+	work := []*flowPoint{at}
+	found := false
+	for len(work) > 0 {
+		i := len(work) - 1
+		p := work[i]
+		work = work[:i]
+		if seen[p] {
+			continue
+		}
+		seen[p] = true
+		if p == r.entry || len(p.pred) == 0 {
+			return false
+		}
+		for _, prev := range p.pred {
+			stmt := r.flow.stmt[prev]
+			if stmt == decl {
+				found = true
+				continue
+			}
+			if writesIndex(stmt, x, nil) {
+				return false
+			}
+			work = append(work, prev)
+		}
+	}
+	return found
 }

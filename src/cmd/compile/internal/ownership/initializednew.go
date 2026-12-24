@@ -52,7 +52,7 @@ func lowerInitializers(fn *ir.Func, captures map[*ir.Name]bool, slots *ownerSlot
 	rewriteStatements(fn, func(stmt ir.Node) ir.Nodes {
 		stores.header(stmt)
 		if as, ok := stmt.(*ir.AssignListStmt); ok {
-			if independentDecls(fn, as) {
+			if independentDecls(fn, as, nil) {
 				return splitDecls(as)
 			}
 			if body := stores.mixed(as); len(body) != 0 {

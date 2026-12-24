@@ -96,7 +96,7 @@ func declaredBindings(fn *ir.Func, as *ir.AssignListStmt, valid func(*ir.Func, *
 // order and expose the bindings one at a time only if no operand can
 // observe a store, invoke user code or trap. The ordinary analysis still
 // checks each allocation, move, loan and lifetime.
-func independentDecls(fn *ir.Func, as *ir.AssignListStmt) bool {
+func independentDecls(fn *ir.Func, as *ir.AssignListStmt, tables frozenTables) bool {
 	if !freshDecls(fn, as) {
 		return false
 	}
@@ -107,12 +107,20 @@ func independentDecls(fn *ir.Func, as *ir.AssignListStmt) bool {
 		}
 		switch v := v.(type) {
 		case *ir.Name:
+			if tables.global(v) {
+				split = true
+				continue
+			}
 			if v.Class != ir.PAUTO && v.Class != ir.PPARAM || v.Defn == as || !sourceName(fn, v) {
 				return false
 			}
 			if pointer(v.Type()) || view(v.Type()) {
 				split = true
 			} else if !scalar(v.Type()) {
+				return false
+			}
+		case *ir.ConvExpr:
+			if v.Op() != ir.OCONV && v.Op() != ir.OCONVNOP || !scalar(v.Type()) || !scalar(v.X.Type()) || !(initializerScope{fn: fn, decl: as}).value(v.X) {
 				return false
 			}
 		case *ir.AddrExpr:
