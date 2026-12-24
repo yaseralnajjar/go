@@ -23,8 +23,9 @@ var summaryPrefix = "GoOB" + string([]byte{objabi.OwnershipVersion})
 // Independently pin the boundary between fixed result tags and
 // parameter ordinals for both valid and malformed archive tests.
 const (
-	wireElementResult = 29
-	wireFirstFormal   = wireElementResult + 1
+	wireElementResult       = 29
+	wireBoundedStringResult = 30
+	wireFirstFormal         = 31
 )
 
 func TestOwnershipLinkHeader(t *testing.T) {
