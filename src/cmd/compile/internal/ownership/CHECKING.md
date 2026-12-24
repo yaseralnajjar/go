@@ -158,9 +158,10 @@ The [parallel workload](testdata/bench/publication/main.go) checks consistency o
 
 ### Atomic snapshots
 
-A direct `sync/atomic.Value` call can publish a scalar, a small record
-or array of scalars, or a channel with a stable identity. The compiler infers one concrete type across the
-operations on that cell, including expectations for CompareAndSwap.
+Direct `sync/atomic.Value` calls can publish scalars, small records
+and arrays, stable channels, immutable pointers, constant strings and
+verified error messages. The compiler infers one concrete type across
+the operations on each cell, including expectations for CompareAndSwap.
 Use a private package variable, a local in the single entry frame or
 a field with the same [stable identity](#synchronization-fields).
 
@@ -196,6 +197,68 @@ branches, joins and loop exits against concrete choices. The compiler
 rejects nil stores, inconsistent dynamic types, unproved assertions,
 untracked aliases and payloads without a lifetime proof.
 
+### Pointer publication and retries
+
+A pointer stored in `atomic.Value` joins the [version graph](publication.go)
+of `atomic.Pointer[T]`. After checking the assertion and dynamic type,
+the compiler follows aliases through both APIs. A reader can retain a
+previous generation across replacement, even if another cell publishes
+it again. A write through any alias invalidates the proof. Pointer cells
+require a non-nil first Store before readers start. Neither initial
+absence nor typed nil pointers have this representation.
+
+```go
+var current atomic.Value
+current.Store(new(0))
+for {
+    old := current.Load().(*int)
+    if current.CompareAndSwap(old, new(*old + 1)) {
+        break
+    }
+}
+```
+
+The number of attempts can be unbounded. A fresh replacement passed
+directly to CompareAndSwap becomes observable only on success. The
+[compiler](versioncommit.go) checks whether the true edge can lead back
+to the exchange within the outermost loop without an iteration number.
+It computes strongly connected components once for that loop. If the
+edge leaves the component, only one attempt can publish a replacement
+and all attempts can share an identity. Enclosing numbered iterations
+and workers still have separate reservations.
+
+This argument fails when another alias can retain a losing candidate,
+when success can continue the loop, or when an enclosing loop can
+repeat the exchange with the same identity. A [control-flow test](versioncommit_internal_test.go)
+checks concrete outcomes through negation and short-circuit conditions.
+[Execution tests](publicationvalue_test.go) cover competing writers,
+cross-API identity, nested swaps and retained aliases.
+
+### Immutable text and error snapshots
+
+For [constant strings](atomicvaluetext.go), the compiler assigns a
+number to each distinct byte sequence in a cell, including comparison
+operands. Zero denotes the empty string. The presence bit distinguishes
+it from an empty cell. A record can combine these numbers with scalar
+fields that change at run time. The reader takes one copy under the
+guard. Field reads use that same copy, resolving each number to the
+original literal after unlocking.
+
+A [verified message constructor](errormessage.go) returns a fresh
+non-nil error whose Error method returns its string unchanged. The
+compiler keeps the constructor identity separate from the encoded
+message. Readers can inspect the message through Error. A string
+assertion, mixed constructors or a comparison of error identities
+cannot use this representation. Two errors with the same message
+may still be distinct. A dynamically allocated string also needs a
+proof that its bytes survive the last reader.
+
+[Cancellation tests](atomicvaluetext_test.go) combine a deadline
+callback, a published signal channel, an immutable configuration,
+a status record and a cancellation error. The callback publishes the
+new state before closing the signal. Each waiting worker must read the
+new state while the controller retains its original configuration.
+
 ### Published channels
 
 A [channel snapshot](atomicvaluechannel.go) names one of the channels
@@ -218,10 +281,9 @@ rejects a rewrite that would move the load ahead of an earlier effectful
 operand. [Tests](atomicvaluechannel_test.go) cover replacement during a
 broadcast, channel direction, late creation and conflicting operations.
 
-This proof does not cover a fresh channel on each call, a typed nil
-channel or an interface carrying a dynamically allocated error. Those
-lifetimes remain open for `context`. Rebuild ownership archives for
-contract v200.
+A fresh channel on each call, typed nil channels and dynamically
+allocated error payloads still need lifetime proofs for `context`.
+The calling and reclamation contract remains v200.
 
 ### Invariants across versions
 
