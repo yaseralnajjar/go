@@ -65,7 +65,7 @@ func recordType(t *types.Type) bool {
 			return false
 		}
 	}
-	return t.IsStruct() || t.IsPtr() || t == types.ErrorType || templateParameter(t)
+	return t.IsStruct() || t.IsPtr() || t == types.ErrorType || templateParameter(t) || t.Kind() == types.TFUNC
 }
 
 func recordShape(t *types.Type) bool {
@@ -554,7 +554,7 @@ func (sel recordSelection) lowerRecordScope(fn *ir.Func, list *ir.Nodes, roots l
 				delete(roots, x)
 			}
 		}
-		if call.Fun.Op() != ir.OMETHEXPR {
+		if call.Fun.Op() != ir.OMETHEXPR && typecheck.Target.OwnershipMethodOrigins[directTarget(call)] == nil {
 			return
 		}
 		if x, ok := call.Args[0].(*ir.Name); ok {
@@ -625,7 +625,7 @@ func (sel recordSelection) lowerRecordScope(fn *ir.Func, list *ir.Nodes, roots l
 			return n
 		case *ir.SelectorExpr, *ir.IndexExpr:
 			if p, f := roots.parent(n); p != nil {
-				if copyValue(n.Type()) || view(n.Type()) || n.Type() == types.ErrorType {
+				if copyValue(n.Type()) || view(n.Type()) || n.Type() == types.ErrorType || n.Type().Kind() == types.TFUNC {
 					return p.zeroField(fn, f, n.Type(), promoted)
 				}
 				if slot := p.fields[f]; slot != nil {
@@ -844,9 +844,24 @@ func (p *localRecord) initialize(fn *ir.Func, v ir.Node, body *ir.Nodes, edit fu
 		case elt.Type() == types.ErrorType:
 			slot := p.zeroField(fn, key, elt.Type(), promoted)
 			body.Append(edit(typecheck.Stmt(ir.NewAssignStmt(elt.Pos(), slot, elt))))
-		case pointer(elt.Type()), view(elt.Type()), copyValue(elt.Type()), templateParameter(elt.Type()):
+		case pointer(elt.Type()), view(elt.Type()), copyValue(elt.Type()), templateParameter(elt.Type()), elt.Type().Kind() == types.TFUNC:
 			as := ir.NewAssignStmt(elt.Pos(), nil, elt)
-			p.fields[key] = promoted.bind(fn, as, elt.Type())
+			t := elt.Type()
+			if t.Kind() == types.TFUNC {
+				// A function literal and its destination can have identical
+				// signatures with distinct result tuples. Calls still refer
+				// to the declared tuple until their target is proved.
+				if key.field != nil {
+					t = key.field.Type
+				} else {
+					t = v.Type()
+					if t.IsPtr() {
+						t = t.Elem()
+					}
+					t = t.Elem()
+				}
+			}
+			p.fields[key] = promoted.bind(fn, as, t)
 			// Only now does a nested new(value) have a standalone
 			// destination. Evaluate it before the next field, just
 			// like a declaration in the enclosing block.

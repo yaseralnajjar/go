@@ -45,7 +45,7 @@ func recordForwardingInputs(fn *ir.Func) bool {
 	return !invalid(fn)
 }
 
-// A method can use a stored interface without passing the surrounding
+// A method can use a stored interface or function without passing the surrounding
 // record across the call. Project the receiver and arguments together.
 // Later passes still have to resolve every concrete target, validate
 // the borrow of each buffer, and infer the error convention.
@@ -55,6 +55,7 @@ func (v *recordVerifier) dispatchCall(call *ir.CallExpr) bool {
 		return false
 	}
 	sig := call.Fun.Type()
+	field := call.Op() == ir.OCALLFUNC && v.boundField(call.Fun)
 	switch call.Op() {
 	case ir.OCALLINTER:
 		sel, ok := call.Fun.(*ir.SelectorExpr)
@@ -64,6 +65,14 @@ func (v *recordVerifier) dispatchCall(call *ir.CallExpr) bool {
 			return false
 		}
 	case ir.OCALLFUNC:
+		if field {
+			// The caller resolves the field only after projection. Require
+			// the argument and result convention of the original call.
+			if !callbackContract(sig) || sig.NumResults() > 1 && call.Type() != sig.ResultsTuple() {
+				return false
+			}
+			break
+		}
 		// A helper may combine stored receivers with interface inputs.
 		// Preserve the call until all fields and arguments are bound.
 		fn := directTarget(call)
@@ -73,7 +82,7 @@ func (v *recordVerifier) dispatchCall(call *ir.CallExpr) bool {
 	default:
 		return false
 	}
-	if sig.IsVariadic() || sig.NumParams() != len(call.Args) || !scalarResults(sig) && !errorSignature(sig) {
+	if sig.IsVariadic() || sig.NumParams() != len(call.Args) || !field && !scalarResults(sig) && !errorSignature(sig) {
 		return false
 	}
 	for i, arg := range call.Args {
@@ -88,7 +97,7 @@ func (v *recordVerifier) dispatchCall(call *ir.CallExpr) bool {
 			if !v.boundField(arg) {
 				return false
 			}
-		} else if !v.value(arg, t) && !v.buffer(arg) {
+		} else if !v.value(arg, t) && !v.buffer(arg) && !(t.IsBoolean() && v.condition(arg)) {
 			return false
 		}
 	}

@@ -208,7 +208,7 @@ func (v *recordVerifier) block(body ir.Nodes, outer bool) bool {
 			}
 			if n.Def {
 				for _, x := range n.Lhs {
-					v.locals.Add(x.(*ir.Name))
+					v.bindResult(x.(*ir.Name))
 				}
 			}
 		case *ir.CallExpr:
@@ -239,6 +239,14 @@ func (v *recordVerifier) block(body ir.Nodes, outer bool) bool {
 		}
 	}
 	return !outer || v.fn.Type().NumResults() == 0 || recordReturns(body)
+}
+
+func (v *recordVerifier) bindResult(x *ir.Name) {
+	if view(x.Type()) {
+		v.buffers.Add(x)
+	} else {
+		v.locals.Add(x)
+	}
 }
 
 func (v *recordVerifier) assign(n *ir.AssignStmt) bool {
@@ -302,7 +310,7 @@ func (v *recordVerifier) assign(n *ir.AssignStmt) bool {
 		if x == nil || x.Defn != n || !recordDecl(n, x) {
 			return false
 		}
-		v.locals.Add(x)
+		v.bindResult(x)
 	} else if len(n.Init()) != 0 || !v.destination(n.X) {
 		return false
 	}

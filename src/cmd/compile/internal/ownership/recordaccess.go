@@ -40,7 +40,7 @@ func recordTransferInputs(fn *ir.Func) bool {
 		}
 		if !found {
 			for _, f := range p.Type.Elem().Fields() {
-				if f.Type == types.ErrorType || interfaceParameterType(f.Type) {
+				if f.Type == types.ErrorType || interfaceParameterType(f.Type) || callbackContract(f.Type) {
 					found = true
 					break
 				}

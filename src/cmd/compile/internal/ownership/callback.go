@@ -26,7 +26,7 @@ func CallbackIndex(fn *ir.Func) int {
 	index := -1
 	for i, p := range t.Params() {
 		if p.Type.Kind() == types.TFUNC {
-			if index != -1 || p.Type.Sym() != nil || !callbackParameters(p.Type) || p.Sym == nil || p.Sym.IsBlank() {
+			if index != -1 || !callbackContract(p.Type) || p.Sym == nil || p.Sym.IsBlank() {
 				return -1
 			}
 			index = i
@@ -39,7 +39,7 @@ func CallbackIndex(fn *ir.Func) int {
 	// A string signature permits specialization only. Infer the result's
 	// ownership and retention effects from the rewritten body, including
 	// all arguments introduced for captures.
-	if !plainResults(t) && !callbackView(t) && !freshStringType(t) {
+	if !callbackResults(t) && !freshStringType(t) {
 		return -1
 	}
 	for i, p := range t.Params() {
@@ -50,19 +50,60 @@ func CallbackIndex(fn *ir.Func) int {
 	return index
 }
 
-// A matching slice makes the template a candidate. Infer the actual
-// source on the specialized body after replacing the callback argument
-// with its captures, which can change the parameter positions.
-func callbackView(sig *types.Type) bool {
-	if sig.NumResults() != 1 || !view(sig.Result(0).Type) {
+// The template pass replaces every use with a direct call. Unlike
+// a stored closure, the callback can therefore use the full borrow and
+// result checks of the target. The signature alone implies no effects.
+func callbackContract(t *types.Type) bool {
+	if t.Kind() != types.TFUNC || t.Recv() != nil || t.IsVariadic() || !callbackResults(t) {
+		return false
+	}
+	for _, p := range t.Params() {
+		if !copyResult(p.Type) && !view(p.Type) {
+			return false
+		}
+	}
+	return true
+}
+
+// A slice in a result tuple may borrow from an input, even when
+// accompanied by a trailing error. Infer its source after lifting
+// captures and specializing the body. All exits must agree.
+func callbackResults(sig *types.Type) bool {
+	fields := sig.Results()
+	if prefix := errorPrefix(fields, false); prefix != nil {
+		fields = prefix
+	}
+	if len(fields) == 0 || plainPrefix(fields) {
+		return true
+	}
+	t := sliceResultType(fields)
+	if t == nil {
 		return false
 	}
 	for _, p := range sig.Params() {
-		if types.Identical(p.Type, sig.Result(0).Type) {
+		if types.Identical(p.Type, t) {
 			return true
 		}
 	}
 	return false
+}
+
+func callbackTarget(fn *ir.Func) bool {
+	return fn.RangeParent == nil && !fn.Type().HasShape() && callbackContract(fn.Type())
+}
+
+// Assigning a function to a defined function type can introduce a
+// representation-preserving conversion. Keep any evaluation or type
+// change other than the name visible to the ordinary checker.
+func callbackValue(arg ir.Node) ir.Node {
+	for {
+		c, ok := arg.(*ir.ConvExpr)
+		if !ok || c.Op() != ir.OCONVNOP || len(c.Init()) != 0 || len(c.X.Init()) != 0 || c.TypeWord != nil || c.SrcRType != nil || c.ElemRType != nil || c.ElemElemRType != nil ||
+			c.Type().Kind() != types.TFUNC || c.X.Type().Kind() != types.TFUNC || !types.IdenticalStrict(c.Type().Underlying(), c.X.Type().Underlying()) {
+			return arg
+		}
+		arg = c.X
+	}
 }
 
 // Shape bodies are available in the importing package. Never change
@@ -87,7 +128,7 @@ func callbackBody(fn *ir.Func, index int) *ir.Name {
 		if n.Op() == ir.OCLOSURE {
 			return true
 		}
-		if n == param {
+		if callbackValue(n) == param {
 			c, ok := parent.(*ir.CallExpr)
 			if !ok || c.Op() != ir.OCALLFUNC || !synchronousCallback(c, grand) {
 				return true
@@ -97,7 +138,7 @@ func callbackBody(fn *ir.Func, index int) *ir.Name {
 				return false
 			}
 			i := CallbackIndex(directTarget(c))
-			return i < 0 || c.Args[i] != param
+			return i < 0 || callbackValue(c.Args[i]) != param
 		}
 		return ir.DoChildrenWithHidden(n, func(child ir.Node) bool { return invalid(child, n, parent) })
 	}
@@ -148,17 +189,17 @@ type callbackHost struct {
 }
 
 func (h *callbackHost) bind(arg ir.Node, closed bool) *callbackBinding {
-	switch x := arg.(type) {
+	switch x := callbackValue(arg).(type) {
 	case *ir.Name:
 		if b := h.locals[x]; b != nil {
 			return b
 		}
-		if x.Class == ir.PFUNC && x.Func != nil && x.Func.Nname == x && x.Func.OClosure == nil && callbackSignature(x.Func) {
+		if x.Class == ir.PFUNC && x.Func != nil && x.Func.Nname == x && x.Func.OClosure == nil && callbackTarget(x.Func) {
 			return &callbackBinding{entry: x.Func, signature: x.Type()}
 		}
 	case *ir.ClosureExpr:
 		fn := x.Func
-		if len(x.Init()) != 0 || fn.ClosureParent != h.fn || !closed && !callbackSignature(fn) || ir.Any(fn, func(n ir.Node) bool { return n.Op() == ir.OCLOSURE }) {
+		if len(x.Init()) != 0 || fn.ClosureParent != h.fn || !closed && !callbackTarget(fn) || ir.Any(fn, func(n ir.Node) bool { return n.Op() == ir.OCLOSURE }) {
 			return nil
 		}
 		if len(fn.ClosureVars) != 0 && h.assignments == nil {
@@ -196,7 +237,7 @@ func (h *callbackHost) bind(arg ir.Node, closed bool) *callbackBinding {
 // parameter order in both the declaration list and the signature.
 func (b *callbackBinding) specialize(fn *ir.Func, i int) *callbackBinding {
 	p := callbackBody(fn, i)
-	if p == nil || !types.Identical(p.Type(), b.signature) {
+	if p == nil || !types.Identical(p.Type().Underlying(), b.signature.Underlying()) {
 		return nil
 	}
 	out := &callbackBinding{param: p, entry: b.entry, signature: b.signature}
@@ -248,7 +289,7 @@ func (h *callbackHost) collect() {
 		if i >= len(c.Args) {
 			return
 		}
-		x, ok := c.Args[i].(*ir.Name)
+		x, ok := callbackValue(c.Args[i]).(*ir.Name)
 		if !ok || x.Class != ir.PAUTO || x.Curfn != h.fn || x.IsClosureVar() || x.Addrtaken() || x.AutoTemp() {
 			return
 		}
@@ -274,7 +315,7 @@ func (h *callbackHost) collect() {
 		if !ok || decl.X != x || len(decl.Init()) != 0 {
 			continue
 		}
-		if f, ok := as.Y.(*ir.Name); ok && f.Class != ir.PFUNC {
+		if f, ok := callbackValue(as.Y).(*ir.Name); ok && f.Class != ir.PFUNC {
 			continue
 		}
 		if b := h.bind(as.Y, closed); b != nil {
@@ -308,7 +349,7 @@ type callbackPlan struct {
 	bindings  map[*ir.Func]*callbackBinding
 }
 
-func expandCallbacks(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) {
+func expandCallbacks(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func, records *dispatchRecords) {
 	discardUnusedWrappers(pkg, func(fn *ir.Func) bool {
 		return ir.Any(fn, func(n ir.Node) bool {
 			f := directTarget(n)
@@ -320,6 +361,13 @@ func expandCallbacks(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *
 		fn := pkg.Funcs[k]
 		if CallbackIndex(fn) >= 0 {
 			continue
+		}
+		// A projected function is an ordinary local. Prove that one
+		// target reaches the call on every path before binding its effects.
+		if ir.Any(fn, func(n ir.Node) bool {
+			return CallbackIndex(directTarget(n)) >= 0
+		}) && records.split(fn, functionField) != 0 {
+			resolveLocalFunctions(fn)
 		}
 		host := callbackHost{fn: fn}
 		host.collect()
@@ -374,28 +422,31 @@ func (h *callbackHost) arguments(dst *ir.Func, b *callbackBinding, call *ir.Call
 
 func (plan *callbackPlan) call(h *callbackHost, env *callbackBinding, c *ir.CallExpr, parent ir.Node) bool {
 	name, _ := c.Fun.(*ir.Name)
+	binding := h.locals[name]
 	if env != nil && name == env.param {
-		c.Fun = env.entry.Nname
-		c.Args = slices.Concat(env.args, c.Args)
-		return true
+		binding = env
 	}
-	if b := h.locals[name]; b != nil {
+	if b := binding; b != nil {
 		if !synchronousCallback(c, parent) {
 			reject(c, "callback requires a synchronous call")
 			return false
 		}
-		// A local function type can have distinct result fields from
-		// the declaration. Keep the original evaluation and temporaries,
-		// but use the direct target's fields for the tuple proof.
+		// Result temporaries refer to a tuple owned by the old signature.
+		// Validate it before changing the target. Lifting an environment
+		// prepends arguments but never changes the declared results.
 		if sig := b.entry.Type(); sig.NumResults() > 1 {
-			if !types.Identical(c.Fun.Type(), sig) || c.Type() != c.Fun.Type().ResultsTuple() {
-				reject(c, "local function result tuple does not match its binding")
+			if !types.Identical(c.Fun.Type().Underlying(), b.signature.Underlying()) || c.Type() != c.Fun.Type().ResultsTuple() {
+				reject(c, "callback result tuple does not match its binding")
 				return false
 			}
 			c.SetType(sig.ResultsTuple())
 		}
+		args := b.args
+		if b != env {
+			args = h.arguments(b.entry, b, c)
+		}
 		c.Fun = b.entry.Nname
-		c.Args = slices.Concat(h.arguments(b.entry, b, c), c.Args)
+		c.Args = slices.Concat(args, c.Args)
 		return true
 	}
 	target := directTarget(c)
@@ -408,7 +459,7 @@ func (plan *callbackPlan) call(h *callbackHost, env *callbackBinding, c *ir.Call
 		return false
 	}
 	b := env
-	if b == nil || c.Args[i] != b.param {
+	if b == nil || callbackValue(c.Args[i]) != b.param {
 		b = h.bind(c.Args[i], false)
 	}
 	if b == nil {

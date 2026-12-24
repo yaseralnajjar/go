@@ -73,6 +73,27 @@ After escape and ownership checks the compiler can substitute [small integer clo
 
 ## Passing a callback
 
+A synchronous callback can borrow a slice and return one or more
+views into it, optionally with scalar results and a trailing error.
+For example, the caller can use a named function type from another
+package and pass it through a helper.
+
+```go
+func next(data []byte, split bufio.SplitFunc) (int, []byte, error) {
+	return split(data, true)
+}
+```
+
+With `next(data, bufio.ScanLines)`, the token aliases the input. The
+[checker](callback.go) specializes the helper and checks the actual
+callee and each return path. A matching signature alone does not
+establish the lifetime. The same proof applies when the callback
+is a field of a private record. For each call, [reaching definitions](functionflow.go)
+must agree on one target. Copying a function field before a new
+assignment preserves the value at the copy. A possibly unset field,
+different callees at a join, or a delayed use of the parameter
+prevents specialization. See the [cross-package tests](callbackview_test.go).
+
 A [local function](callback.go) with no captured environment can use
 the same result convention as a named function. Its definition must
 be stable and every use must resolve to a direct synchronous call.

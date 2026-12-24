@@ -540,7 +540,15 @@ func assignmentValue(n ir.Node, x *ir.Name) ir.Node {
 }
 
 func copiedName(stmt ir.Node, x *ir.Name) *ir.Name {
-	y, _ := assignmentValue(stmt, x).(*ir.Name)
+	v := assignmentValue(stmt, x)
+	if x.Type().Kind() == types.TFUNC {
+		y, _ := callbackValue(v).(*ir.Name)
+		if y == nil || y.Type().Kind() != types.TFUNC || !types.IdenticalStrict(x.Type().Underlying(), y.Type().Underlying()) {
+			return nil
+		}
+		return y
+	}
+	y, _ := v.(*ir.Name)
 	if y == nil || !types.Identical(y.Type(), x.Type()) {
 		return nil
 	}

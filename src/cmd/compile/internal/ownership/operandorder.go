@@ -357,6 +357,23 @@ func scalarOperandsInOrder(stmt ir.Node) []*ir.Node {
 	return append(order.early, order.late...)
 }
 
+// Selecting inline fields of a named value evaluates no calls, bounds
+// checks or dereferences. Keep the read and store at the original
+// assignment, after evaluating the right-hand calls.
+func directDestination(n ir.Node) bool {
+	for n != nil && len(n.Init()) == 0 {
+		switch n.Op() {
+		case ir.ONAME:
+			return true
+		case ir.ODOT:
+			n = n.(*ir.SelectorExpr).X
+		default:
+			return false
+		}
+	}
+	return false
+}
+
 func (order *operandOrder) collectScalarStatement(stmt ir.Node) bool {
 	collect := func(slot *ir.Node) bool {
 		v := *slot
@@ -369,15 +386,17 @@ func (order *operandOrder) collectScalarStatement(stmt ir.Node) bool {
 			return false
 		}
 		for _, x := range n.Lhs {
-			if x.Op() != ir.ONAME || len(x.Init()) != 0 {
+			if !directDestination(x) {
 				return false
 			}
 		}
 		values = n.Rhs
 	case *ir.ReturnStmt:
 		values = n.Results
+	case *ir.AssignStmt:
+		return directDestination(n.X) && collect(&n.Y)
 	case *ir.AssignOpStmt:
-		if n.X.Op() != ir.ONAME || len(n.X.Init()) != 0 || !n.X.Type().IsInteger() || !collect(&n.Y) {
+		if !directDestination(n.X) || !n.X.Type().IsInteger() || !collect(&n.Y) {
 			return false
 		}
 	default:

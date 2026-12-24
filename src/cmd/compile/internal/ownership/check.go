@@ -112,7 +112,10 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 	}
 	// Expand only retained callers. A library can invoke a local or
 	// imported callback template even when other callers were omitted.
-	expandCallbacks(pkg, readTemplate)
+	promoted := make(promotedSlices)
+	ownerSlots := make(map[*ir.Func]*ownerSlotPlan)
+	dispatch := dispatchRecords{fields: make(map[*types.Type]dispatchKind), promoted: promoted, slots: ownerSlots}
+	expandCallbacks(pkg, readTemplate, &dispatch)
 	expandRecordInitializers(pkg, readTemplate)
 	if base.Errors() != 0 {
 		return
@@ -151,16 +154,11 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 	// Expose interface fields before specializing calls to imported bodies.
 	// Keep the same slice origins and retirements for sibling fields
 	// when the remaining records are split after factory lowering.
-	promoted := make(promotedSlices)
-	ownerSlots := make(map[*ir.Func]*ownerSlotPlan)
-	interfaceFields := make(interfaceRecordTypes)
 	for _, fn := range pkg.Funcs {
-		if roots := interfaceFields.selectRoots(fn); len(roots) != 0 {
-			plan := new(ownerSlotPlan)
-			ir.WithFunc(fn, func() { recordSelection{only: roots}.lowerLocalRecords(fn, promoted, plan) })
-			if plan.drops != nil {
-				ownerSlots[fn] = plan
-			}
+		// Calls through a record receiver can expose function fields
+		// only after the method has been projected into the caller.
+		if dispatch.split(fn, interfaceField|functionField)&functionField != 0 {
+			resolveLocalFunctions(fn)
 		}
 	}
 	if base.Errors() != 0 {

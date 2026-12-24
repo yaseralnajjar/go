@@ -62,7 +62,7 @@ func resolveLocalFunctions(fn *ir.Func) {
 func localFunction(n ir.Node, fn *ir.Func) bool {
 	x, ok := n.(*ir.Name)
 	return ok && x.Class == ir.PAUTO && x.Curfn == fn && !x.AutoTemp() && !x.IsClosureVar() && !x.Addrtaken() &&
-		x.Type() != nil && x.Type().Kind() == types.TFUNC && x.Type().Sym() == nil
+		x.Type() != nil && x.Type().Kind() == types.TFUNC && !x.Type().HasShape()
 }
 
 // Only erase stores whose inputs are inert and whose destinations
@@ -88,6 +88,7 @@ func (s *functionSites) store(lhs, rhs ir.Nodes, init ir.Nodes) bool {
 		if len(y.Init()) != 0 || !types.Identical(x.Type(), y.Type()) {
 			return false
 		}
+		y = callbackValue(y)
 		if ir.IsNil(y) || y == s.callback || localFunction(y, s.fn) {
 			continue
 		}
@@ -165,11 +166,15 @@ func (s *functionSites) resolve(r *reachingValues) {
 	}
 	r.solve()
 	for _, use := range s.uses {
-		if use.proof.failed {
+		if use.proof.failed || use.slot == &use.call.Fun && use.target.Type().NumResults() > 1 &&
+			use.call.Type() != use.x.Type().ResultsTuple() {
 			return
 		}
 	}
 	for _, use := range s.uses {
+		if use.slot == &use.call.Fun && use.target.Type().NumResults() > 1 {
+			use.call.SetType(use.target.Type().ResultsTuple())
+		}
 		*use.slot = use.target
 	}
 	eraseBindingStores(s.fn, s.writes)

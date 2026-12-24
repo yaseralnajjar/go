@@ -9,38 +9,48 @@ import (
 	"cmd/compile/internal/types"
 )
 
-// Interface specialization and error inference both operate on local
-// names. Expose their slots before either pass builds its forwarding
-// graph. Follow inline fields only. Pointer edges lead to independent
-// allocations and can point back to this same record type.
-type interfaceRecordTypes map[*types.Type]bool
+// Expose dispatch fields before their consumers are specialized.
+// Both passes share the same projections and drop obligations. Follow
+// inline paths only: a pointer may lead back to the same record type.
+type dispatchKind uint8
 
-func (m interfaceRecordTypes) contains(t *types.Type) bool {
-	if t == types.ErrorType || templateParameter(t) {
-		return true
-	}
-	if !t.IsStruct() && !t.IsArray() {
-		return false
-	}
-	if found, ok := m[t]; ok {
-		return found
-	}
-	var found bool
-	if t.IsArray() {
-		found = m.contains(t.Elem())
-	} else {
-		for _, f := range t.Fields() {
-			if m.contains(f.Type) {
-				found = true
-				break
-			}
-		}
-	}
-	m[t] = found
-	return found
+const (
+	functionField dispatchKind = 1 << iota
+	interfaceField
+)
+
+type dispatchRecords struct {
+	fields   map[*types.Type]dispatchKind
+	promoted promotedSlices
+	slots    map[*ir.Func]*ownerSlotPlan
 }
 
-func (m interfaceRecordTypes) selectRoots(fn *ir.Func) ir.NameSet {
+func (d *dispatchRecords) kind(t *types.Type) dispatchKind {
+	switch {
+	case t.Kind() == types.TFUNC:
+		return functionField
+	case t == types.ErrorType || templateParameter(t):
+		return interfaceField
+	case !t.IsStruct() && !t.IsArray():
+		return 0
+	}
+	if k, ok := d.fields[t]; ok {
+		return k
+	}
+	var k dispatchKind
+	if t.IsArray() {
+		k = d.kind(t.Elem())
+	} else {
+		for _, f := range t.Fields() {
+			k |= d.kind(f.Type)
+		}
+	}
+	d.fields[t] = k
+	return k
+}
+
+func (d *dispatchRecords) split(fn *ir.Func, want dispatchKind) dispatchKind {
+	var found dispatchKind
 	var roots ir.NameSet
 	for _, x := range fn.Dcl {
 		if x.Class != ir.PAUTO || x.AutoTemp() || x.Addrtaken() || x.IsClosureVar() {
@@ -50,11 +60,25 @@ func (m interfaceRecordTypes) selectRoots(fn *ir.Func) ir.NameSet {
 		if t.IsPtr() {
 			t = t.Elem()
 		}
-		if (t.IsStruct() || t.IsArray()) && m.contains(t) {
-			roots.Add(x)
+		if t.IsStruct() || t.IsArray() {
+			if k := d.kind(t); k&want != 0 {
+				found |= k
+				roots.Add(x)
+			}
 		}
 	}
-	return roots
+	if len(roots) == 0 {
+		return 0
+	}
+	plan := d.slots[fn]
+	if plan == nil {
+		plan = new(ownerSlotPlan)
+	}
+	ir.WithFunc(fn, func() { recordSelection{only: roots}.lowerLocalRecords(fn, d.promoted, plan) })
+	if plan.drops != nil {
+		d.slots[fn] = plan
+	}
+	return found
 }
 
 // TemplateOrigins selects candidate receivers while the unified reader
