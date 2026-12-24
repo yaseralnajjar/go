@@ -1226,7 +1226,7 @@ func (w *writer) funcExt(obj *types2.Func) {
 				decl.Recv == nil && ownership.FloatOperation(decl.Name.Value)
 			fieldOp := base.Flag.Ownership && base.Flag.Std && base.Ctxt.Pkgpath == "internal/ownership" &&
 				decl.Recv == nil && (decl.Name.Value == "Field" || decl.Name.Value == "NumField")
-			if _, ok := w.p.linknames[obj]; !ok && wi == nil && !atomic && !syncOp && !fileOp && !timeOp && !testOp && !contextOp && !floatOp && !fieldOp {
+			if _, ok := w.p.linknames[obj]; !ok && wi == nil && !atomic && !syncOp && !fileOp && !timeOp && !testOp && !contextOp && !floatOp && !fieldOp && !reflectionDeclarations() {
 				w.p.errorf(decl, "missing function body")
 			}
 		}

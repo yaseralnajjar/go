@@ -49,6 +49,12 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 	if base.Errors() != 0 {
 		return
 	}
+	if base.Flag.Std && base.Ctxt.Pkgpath == "reflect" {
+		checkReflectionDecls(pkg)
+		if base.Errors() != 0 {
+			return
+		}
+	}
 	validateSingletons(pkg)
 	if base.Errors() != 0 {
 		return
@@ -163,6 +169,9 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 	// Resolve optional methods and concrete argument types before
 	// checking whether a helper forwards a private builder write.
 	buffers := lowerInterfaceParams(pkg)
+	if base.Errors() == 0 {
+		lowerReflection(pkg)
+	}
 	if base.Errors() == 0 {
 		lowerFieldLookups(pkg)
 	}

@@ -195,13 +195,8 @@ func (l fieldLookup) declare(pos src.XPos, fields []fieldInfo, id int) *ir.Func 
 		fn.Body = ir.Nodes{missing()}
 		return fn
 	}
-	var build func(int, int) ir.Node
-	build = func(lo, hi int) ir.Node {
-		if hi-lo > 1 {
-			mid := lo + (hi-lo)/2
-			return typecheck.Stmt(ir.NewIfStmt(pos, test(ir.OLT, mid), ir.Nodes{build(lo, mid)}, ir.Nodes{build(mid, hi)}))
-		}
-		f := fields[lo]
+	leaf := func(i int) ir.Node {
+		f := fields[i]
 		x := typecheck.DotField(pos, v, f.index)
 		if x.Type().IsBoolean() {
 			yes := ret(f, fieldBoolean, ir.NewInt(pos, 1))
@@ -214,8 +209,23 @@ func (l fieldLookup) declare(pos src.XPos, fields []fieldInfo, id int) *ir.Func 
 		return ret(f, fieldUnsigned, x)
 	}
 	outside := ir.NewLogicalExpr(pos, ir.OOROR, test(ir.OLT, 0), test(ir.OGE, len(fields)))
-	fn.Body = ir.Nodes{typecheck.Stmt(ir.NewIfStmt(pos, outside, ir.Nodes{missing()}, nil)), build(0, len(fields))}
+	fn.Body = ir.Nodes{typecheck.Stmt(ir.NewIfStmt(pos, outside, ir.Nodes{missing()}, nil)), fieldTree(pos, index, len(fields), leaf)}
 	return fn
+}
+
+// fieldTree selects a leaf in logarithmic depth. The caller must guard
+// the index or prove it lies in [0, count) before calling the helper.
+func fieldTree(pos src.XPos, index ir.Node, count int, leaf func(int) ir.Node) ir.Node {
+	var build func(int, int) ir.Node
+	build = func(lo, hi int) ir.Node {
+		if hi-lo == 1 {
+			return leaf(lo)
+		}
+		mid := lo + (hi-lo)/2
+		test := ir.NewBinaryExpr(pos, ir.OLT, index, ir.NewInt(pos, int64(mid)))
+		return typecheck.Stmt(ir.NewIfStmt(pos, test, ir.Nodes{build(lo, mid)}, ir.Nodes{build(mid, hi)}))
+	}
+	return build(0, count)
 }
 
 // Share one selection and one balanced lookup per concrete layout

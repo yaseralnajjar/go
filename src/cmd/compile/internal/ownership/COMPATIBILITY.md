@@ -79,6 +79,44 @@ function values, registration of new contexts inside helpers and
 calls in conditional operands still need separate lifetime and control
 flow proofs.
 
+## Static reflection
+
+The [telemetry service](testdata/tcpbench/telemetry.go) decodes network
+frames, sums unsigned counters by a struct tag and streams JSON totals.
+Its [aggregation package](testdata/tcpbench/telemetry/sum.go) uses
+`reflect.TypeOf` and `reflect.ValueOf` with an ordinary `any` parameter.
+The caller supplies the concrete layout. The requested unit remains a
+runtime string.
+
+The [declaration generator](../../../../reflect/genownership.go) reads
+the upstream types and method signatures. Run `go run genownership.go`
+in `src/reflect` after updating those declarations. The checked archive
+can contain no package storage, initialization, linknames or function
+bodies. Only its type declarations refer to the private ABI and map
+layouts. The compiler must resolve each executed operation before
+ownership checking. The availability of a signature for type checking
+does not guarantee support for a call.
+
+[Static queries](reflection.go) preserve the operand evaluation point.
+An immutable local Value can hold a private snapshot of a checked
+pointer-free record. Changing the source after ValueOf leaves the
+snapshot unchanged. A projected field has its original declared type,
+name, offset and tag. A literal tag key uses Go's StructTag.Get rules.
+
+For [indexed fields](reflectionfield.go), induction analysis must prove
+the loop counter stays within the record. The compiler checks the
+operation against every reachable field before emitting typed
+selectors. For example, Uint requires unsigned fields throughout
+the selected range. The compiler rejects unsupported dynamic types,
+mutable or escaping descriptors, unproved indices and getters that
+could panic. General map iteration through reflection, dynamic method
+calls and mutation through addressable values remain open.
+
+Run `go test cmd/compile/internal/ownership -run 'Test(Reflection|RecordDecoderPrefix|WorkerTCPDrain)'`
+from the source tree with the rebuilt toolchain. For network measurements
+use [measure.py](testdata/tcpbench/measure.py) with
+`--telemetry --handlers --snapshots` and set STOCK to the stock GOROOT.
+
 ## Encoding JSON values
 
 [json.Marshal](../../../../encoding/json/ownership_encode.go) accepts

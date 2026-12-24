@@ -83,6 +83,17 @@ def endpoint_exchange(i):
     return data.encode(), expected.encode()
 
 
+def telemetry_exchange(i):
+    rng = random.Random(i)
+    frames = [rng.randbytes(16) for _ in range(6)] + [b"\xff" * 16]
+    replies = []
+    for frame in frames:
+        received, requests, sent, retries = struct.unpack(">IIII", frame)
+        row = {"bytes": received + sent, "requests": requests + retries}
+        replies.append(json.dumps(row, separators=(",", ":")).encode() + b"\n")
+    return b"".join(frames) + frames[0][:i % 16], b"".join(replies)
+
+
 def vector_exchange(i):
     # Include ties, special values, results outside int32 and all
     # possible lengths of a truncated final frame.
@@ -111,13 +122,20 @@ def check_metrics(reply, pid, lengths):
             raise RuntimeError(f"unexpected process snapshot: {row}")
 
 
-def request(port, i, decode, peek, receipts=False, text=False, metrics_pid=None, paths=False, vectors=False, endpoints=False):
+def request(port, i, decode, peek, receipts=False, text=False, metrics_pid=None, paths=False, vectors=False, endpoints=False, telemetry=False):
     if metrics_pid is not None:
         lines = [b"stats " + b"x" * (i % 4096) + b"\n", b"stats\n", b"stats"]
         data = b"".join(lines)
         size = len(data)
-    elif paths or vectors or endpoints:
-        exchange = path_exchange if paths else vector_exchange if vectors else endpoint_exchange
+    elif paths or vectors or endpoints or telemetry:
+        if paths:
+            exchange = path_exchange
+        elif vectors:
+            exchange = vector_exchange
+        elif telemetry:
+            exchange = telemetry_exchange
+        else:
+            exchange = endpoint_exchange
         data, expected = exchange(i)
         size = len(data)
     elif receipts or text:
@@ -149,7 +167,7 @@ def request(port, i, decode, peek, receipts=False, text=False, metrics_pid=None,
         elif reply != expected:
             raise RuntimeError(f"incorrect response for request {i}")
     latency = (time.monotonic_ns() - start) / 1e6
-    if metrics_pid is not None or receipts or text or paths or vectors or endpoints:
+    if metrics_pid is not None or receipts or text or paths or vectors or endpoints or telemetry:
         return size, latency, size
     return size, latency, sum(data.translate(RUNS)) if decode else len(expected)
 
@@ -163,7 +181,7 @@ def snapshot(pid, count):
                 threads=fields["Threads:"], fds=len(list((root / "fd").iterdir())))
 
 
-def sample(binary, decode=False, connections=1024, peek=False, *, receipts=False, text=False, metrics=False, paths=False, vectors=False, endpoints=False, procs=4, clients=8):
+def sample(binary, decode=False, connections=1024, peek=False, *, receipts=False, text=False, metrics=False, paths=False, vectors=False, endpoints=False, telemetry=False, procs=4, clients=8):
     env = dict(os.environ, GOMAXPROCS=str(procs))
     with subprocess.Popen([binary], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env) as proc:
         try:
@@ -176,7 +194,7 @@ def sample(binary, decode=False, connections=1024, peek=False, *, receipts=False
             with concurrent.futures.ThreadPoolExecutor(clients) as pool:
                 start = time.monotonic()
                 for i in range(0, connections, 128):
-                    records.extend(pool.map(lambda j: request(port, j, decode, peek, receipts, text, metrics_pid, paths, vectors, endpoints), range(i, min(i + 128, connections))))
+                    records.extend(pool.map(lambda j: request(port, j, decode, peek, receipts, text, metrics_pid, paths, vectors, endpoints, telemetry), range(i, min(i + 128, connections))))
                     if len(records) < connections:
                         snapshots.append(snapshot(proc.pid, len(records)))
                 wall = time.monotonic() - start
@@ -241,6 +259,7 @@ def main():
     mode.add_argument("--records", action="store_true", help="relay complete records using bufio.Reader.ReadBytes")
     mode.add_argument("--json", action="store_true", help="validate JSON lines and stream receipts with json.Encoder")
     mode.add_argument("--endpoints", action="store_true", help="normalize network endpoints and serve JSON strings")
+    mode.add_argument("--telemetry", action="store_true", help="group tagged counters by unit and stream JSON totals")
     mode.add_argument("--vectors", action="store_true", help="measure binary64 coordinate pairs and serve JSON distances")
     mode.add_argument("--paths", action="store_true", help="split line-delimited paths and serve JSON offsets")
     mode.add_argument("--metrics", action="store_true", help="sample process resource use and stream JSON snapshots")
@@ -265,7 +284,7 @@ def main():
         parser.error("a custom connection count must be positive and requires --handlers")
     if args.rounds < 1:
         parser.error("--rounds must be positive")
-    options = ("frames", "decode", "groups", "queued", "handlers", "buffered", "peek", "lines", "collect", "records", "json", "text", "metrics", "paths", "vectors", "endpoints", "snapshots")
+    options = ("frames", "decode", "groups", "queued", "handlers", "buffered", "peek", "lines", "collect", "records", "json", "text", "metrics", "paths", "vectors", "telemetry", "endpoints", "snapshots")
     tags = ["tcp" + name for name in options if getattr(args, name)]
     with tempfile.TemporaryDirectory() as tmp:
         directory = Path(tmp)
@@ -276,7 +295,7 @@ def main():
 
         def run(profile):
             return sample(directory / profile, args.decode or args.frames, args.connections, args.peek,
-                          receipts=args.json, text=args.text, metrics=args.metrics, paths=args.paths, vectors=args.vectors, endpoints=args.endpoints,
+                          receipts=args.json, text=args.text, metrics=args.metrics, paths=args.paths, vectors=args.vectors, endpoints=args.endpoints, telemetry=args.telemetry,
                           procs=args.procs, clients=args.clients)
 
         if args.rebuild:

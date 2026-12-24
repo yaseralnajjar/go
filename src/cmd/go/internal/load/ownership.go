@@ -71,6 +71,8 @@ func ownershipSources(path string) []string {
 		}
 	case "net":
 		return []string{"mac.go", "port.go", "zownership.go"}
+	case "reflect":
+		return []string{"zownership.go"}
 	case "os", "time":
 		return []string{"ownership_linux_amd64.go"}
 	case "slices":

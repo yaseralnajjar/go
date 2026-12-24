@@ -13,9 +13,44 @@ import (
 	"cmd/compile/internal/types2"
 )
 
+// The checked reflect declarations retain the upstream method sets
+// and private field layouts. The unsafe.Pointer occurrences here are
+// types only. No code, initialization or linkname can accompany them.
+func reflectionDeclarations() bool {
+	return base.Flag.Ownership && base.Flag.Std && base.Ctxt.Pkgpath == "reflect"
+}
+
+func (pw *pkgWriter) checkReflectionDecls(noders []*noder) {
+	for _, p := range noders {
+		for _, decl := range p.file.DeclList {
+			switch d := decl.(type) {
+			case *syntax.ImportDecl:
+				switch ownershipImportPath(d) {
+				case "unsafe", "iter", "internal/abi", "internal/runtime/maps":
+					continue
+				}
+			case *syntax.ConstDecl, *syntax.TypeDecl:
+				continue
+			case *syntax.FuncDecl:
+				if d.Body == nil && d.Name.Value != "init" && d.Pragma == nil {
+					continue
+				}
+			}
+			pw.errorf(decl, "ownership: static reflection requires declarations only")
+		}
+	}
+	if len(pw.linknames) != 0 {
+		base.Errorf("ownership: static reflection cannot use linkname")
+	}
+}
+
 // Check imports and direct spawns before constant folding can erase a
 // reference. The ownership pass checks the typed call later.
 func (pw *pkgWriter) checkOwnershipSyntax(noders []*noder) {
+	if reflectionDeclarations() {
+		pw.checkReflectionDecls(noders)
+		return
+	}
 	allowed := make(map[*syntax.CallStmt]bool)
 	asserted := make(map[*syntax.Name]bool)
 	launchers := pw.entryLaunchers(allowed)

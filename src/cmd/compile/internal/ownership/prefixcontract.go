@@ -122,8 +122,8 @@ func forwardPrefixes(pkg *ir.Package, local, protected map[*ir.Func]bool) {
 			if sig.NumParams() != first+1 || sig.NumResults() != 1 {
 				continue
 			}
-			if ownerPrefixSignature(fn) {
-				recordOwnerPrefix(pkg, fn)
+			if decoderSignature(fn) {
+				recordDecoderPrefix(pkg, fn)
 				continue
 			}
 			if len(fn.Body) != 1 || !prefixSignature(fn) {
@@ -157,12 +157,14 @@ func forwardPrefixes(pkg *ir.Package, local, protected map[*ir.Func]bool) {
 	})
 }
 
-// A decoder can return a fresh allocation while borrowing a single
-// input slice. The length contract and the return obligation must both
-// survive export. There is no input pointer to relay to the caller.
-func ownerPrefixSignature(fn *ir.Func) bool {
+// A decoder returns a fresh allocation or a pointer-free record while
+// borrowing a single input slice. Neither can relay the input pointer.
+func decoderSignature(fn *ir.Func) bool {
 	sig := fn.Type()
-	if sig.Recv() != nil || sig.IsVariadic() || sig.HasShape() || sig.NumParams() != 1 || !freshPointerType(sig) {
+	if sig.Recv() != nil || sig.IsVariadic() || sig.HasShape() || sig.NumParams() != 1 || sig.NumResults() != 1 {
+		return false
+	}
+	if !freshPointerType(sig) && !smallAggregate(sig.Result(0).Type) {
 		return false
 	}
 	x := sig.Param(0)
@@ -172,7 +174,7 @@ func ownerPrefixSignature(fn *ir.Func) bool {
 // Infer a precondition only from an unconditional leading expression.
 // In particular, a conditional read must not require a longer input on
 // the other branch. Normal call checking still verifies every operand.
-func recordOwnerPrefix(pkg *ir.Package, fn *ir.Func) {
+func recordDecoderPrefix(pkg *ir.Package, fn *ir.Func) {
 	fact := pkg.OwnershipSummaries[fn]
 	if fact.Result != 0 || fact.MinLength != 0 || fact.Stride != 0 || fact.Unwinds || fact.FrozenRow {
 		return
@@ -234,17 +236,23 @@ func decoderPrefix(pkg *ir.Package, x *ir.Name, value ir.Node) uint64 {
 		}
 		return need
 	case *ir.CallExpr:
-		if v.Op() != ir.OCALLFUNC {
+		if v.Op() != ir.OCALLFUNC || v.GoDefer || len(v.Fun.Init()) != 0 {
 			return 0
 		}
 		name := ir.StaticCalleeName(v.Fun)
-		if name == nil || name.Func == nil || !wordCall(v, name.Func) {
+		if name == nil || name.Func == nil {
 			return 0
+		}
+		// Every argument of a direct call is evaluated, including
+		// nested decoders whose results are passed on by value.
+		if !wordCall(v, name.Func) || pkg.OwnershipSummaries[name.Func].MinLength == 0 {
+			var need uint64
+			for _, arg := range v.Args {
+				need = max(need, decoderPrefix(pkg, x, arg))
+			}
+			return need
 		}
 		need := pkg.OwnershipSummaries[name.Func].MinLength
-		if need == 0 {
-			return 0
-		}
 		arg := v.Args[name.Func.Type().NumRecvs()]
 		if arg == x {
 			return need
@@ -263,8 +271,18 @@ func decoderPrefix(pkg *ir.Package, x *ir.Name, value ir.Node) uint64 {
 }
 
 func validPrefix(fn *ir.Func, fact ir.OwnershipSummary) bool {
+	if decoderSignature(fn) {
+		if freshPointerType(fn.Type()) {
+			if fact.Result != freshResult {
+				return false
+			}
+		} else if fact.Result != 0 {
+			return false
+		}
+		return fact.WordOrder == 0 && fact.MinLength <= uint64(maxOwnedBytes/fn.Type().Param(0).Type.Elem().Size())
+	}
 	if fact.Result == freshResult {
-		return fact.WordOrder == 0 && ownerPrefixSignature(fn) && fact.MinLength <= uint64(maxOwnedBytes/fn.Type().Param(0).Type.Elem().Size())
+		return false
 	}
 	if fact.WordOrder != 0 && (fact.WordOrder > bigEndian || !wordSignature(fn, fact.MinLength) || !readsParam(fact.ReadOnly, fn.Type().NumRecvs())) {
 		return false

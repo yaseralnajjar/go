@@ -1374,7 +1374,7 @@ func main(){
 // Keep several handlers busy across listener shutdown. Only release
 // their final input after the kernel has stopped admitting connections.
 func TestWorkerTCPDrain(t *testing.T) {
-	for _, mode := range []string{"tcpbuffered", "tcpcollect", "tcpcollect,tcpsnapshots", "tcprecords,tcpsnapshots", "tcptext,tcpsnapshots", "tcpjson,tcpsnapshots", "tcppaths,tcpsnapshots", "tcpvectors,tcpsnapshots", "tcpendpoints,tcpsnapshots"} {
+	for _, mode := range []string{"tcpbuffered", "tcpcollect", "tcpcollect,tcpsnapshots", "tcprecords,tcpsnapshots", "tcptext,tcpsnapshots", "tcpjson,tcpsnapshots", "tcppaths,tcpsnapshots", "tcpvectors,tcpsnapshots", "tcptelemetry,tcpsnapshots", "tcpendpoints,tcpsnapshots"} {
 		t.Run(mode, func(t *testing.T) { testWorkerTCPMode(t, mode) })
 	}
 }
@@ -1408,6 +1408,7 @@ func testWorkerTCPDrain(t *testing.T, app string, procs int, mode string) {
 	receipts := strings.HasPrefix(mode, "tcpjson")
 	paths := strings.HasPrefix(mode, "tcppaths")
 	vectors := strings.HasPrefix(mode, "tcpvectors")
+	telemetry := strings.HasPrefix(mode, "tcptelemetry")
 	endpoints := strings.HasPrefix(mode, "tcpendpoints")
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
@@ -1450,6 +1451,15 @@ func testWorkerTCPDrain(t *testing.T, app string, procs int, mode string) {
 			b[0] = '['
 			copy(b[size-5:], "]:80")
 		}
+		if telemetry {
+			for j := 0; j+16 <= len(b); j += 16 {
+				binary.BigEndian.PutUint32(b[j:], math.MaxUint32)
+				binary.BigEndian.PutUint32(b[j+4:], uint32(3*i))
+				binary.BigEndian.PutUint32(b[j+8:], uint32(i+1))
+				binary.BigEndian.PutUint32(b[j+12:], 1)
+			}
+			return b
+		}
 		if vectors {
 			// Leave two bytes of an incomplete frame buffered across
 			// shutdown. The final byte must not trigger a response.
@@ -1479,6 +1489,10 @@ func testWorkerTCPDrain(t *testing.T, app string, procs int, mode string) {
 		if endpoints {
 			return fmt.Appendf(nil, "%q\n", strings.Repeat(string(rune('a'+i)), size-6)+":80")
 		}
+		if telemetry {
+			row := fmt.Appendf(nil, `{"bytes":%d,"requests":%d}`+"\n", uint64(math.MaxUint32)+uint64(i+1), 3*i+1)
+			return bytes.Repeat(row, size/16)
+		}
 		if vectors {
 			row := fmt.Appendf(nil, "{\"magnitude\":%d,\"valid\":true}\n", 5*(i+1))
 			return bytes.Repeat(row, size/16)
@@ -1496,7 +1510,7 @@ func testWorkerTCPDrain(t *testing.T, app string, procs int, mode string) {
 	if endpoints {
 		final = []byte("\"\"\n")
 	}
-	if vectors {
+	if vectors || telemetry {
 		final = nil
 	}
 	if paths {
