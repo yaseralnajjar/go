@@ -198,7 +198,7 @@ func (p *collectionPlacement) expand(caller, body *ir.Func) {
 			return nil
 		}
 		if imported {
-			recordTemplateCalls(p.pkg, frame)
+			RecordTemplateCalls(p.pkg, frame)
 		}
 		p.used[target] = true
 		p.budget -= cost

@@ -331,7 +331,7 @@ func (p *syncMethods) attach(fn *ir.Func, key syncMethodKey) bool {
 	fn.Dcl = fn.Dcl[1:]
 	fn.Nname.SetType(types.NewSignature(nil, sig.Params()[1:], sig.Results()))
 	if key.method.Sym().Pkg != types.LocalPkg {
-		recordTemplateCalls(p.pkg, fn)
+		RecordTemplateCalls(p.pkg, fn)
 	}
 	return true
 }

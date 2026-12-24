@@ -17,6 +17,8 @@ func Space(p []byte)int{return cap(p)}
 
 func TestCapacityWindows(t *testing.T) {
 	for _, tc := range []struct{ name, body, want string }{
+		{"copy", `q:=p;r:=q;return leaf.Sum(r)`, "15"},
+		{"project copy", `q:=p;if len(q)<2{return 0};r:=q[1:];return leaf.Sum(r)`, "14"},
 		{"partition", `n:=len(p); k:=n/2; return leaf.Sum(p[:k])+leaf.Sum(p[k:])`, "15"},
 		{"blocks", `n:=0;for len(p)>=4{n+=leaf.Sum(p[:4]);p=p[4:]};return n+leaf.Sum(p)`, "15"},
 		{"suffix", `if len(p)>1{return leaf.Sum(p[1:])};return 0`, "14"},
@@ -60,6 +62,10 @@ func TestCapacityWindowReject(t *testing.T) {
 		{"short join", `if len(p)<5{return 0};if len(p)==5{p=p[2:]}else{p=p[1:]};return leaf.Sum(p[:4])`},
 		{"branch advance", `if len(p)<3{return 0};if p[0]==0{p=p[1:]};return leaf.Sum(p[:3])`},
 		{"clipped regrow", `if len(p)<3{return 0};p=p[:1];p=p[:len(p):len(p)];p=p[:2];return leaf.Sum(p)`},
+		{"copy capacity", `q:=p;r:=q;return cap(r)+leaf.Sum(r)`},
+		{"copy forward", `q:=p;r:=q;return leaf.Space(r)`},
+		{"copy extend", `q:=p;r:=q;return leaf.Sum(r[:6])`},
+		{"copy backedge", `q:=p;for len(q)>0{if len(q)==1{return cap(q)+leaf.Sum(q)};q=q[1:]};return 0`},
 		{"prefix space", `if len(p)<3{return 0};p=p[:3];return leaf.Space(p)`},
 		{"short loop", `n:=0;for len(p)>0{n+=leaf.Sum(p[:4]);p=p[1:]};return n`},
 	} {

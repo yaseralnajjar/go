@@ -128,7 +128,7 @@ func (u *sliceUpdates) expand(caller, body *ir.Func) {
 				u.costs[target] = recordCost(frame)
 				u.budget += 8 * u.costs[target]
 			}
-			recordTemplateCalls(u.pkg, frame)
+			RecordTemplateCalls(u.pkg, frame)
 		}
 		u.budget -= u.costs[target]
 		u.used[target] = true

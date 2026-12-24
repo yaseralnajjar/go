@@ -4175,6 +4175,24 @@ not establish general reflection or dynamic JSON serialization.
 
 ## Type tests on interface arguments
 
+A library can forward an interface to another package that calls
+private helpers. The [reader](../noder/ownershiptemplate.go) records
+the exact imported call and its callee before rebinding the template.
+The [call check](dependency.go) still requires the same target and
+its verified summary. Other calls in the importing package gain no
+access to transitive helpers. If a case binding copies a slice
+header, [capacity analysis](capacitywindow.go) follows that copy
+and its projections, including uses along backedges.
+
+A checked standard library implementation can use
+`panic(ownership.Unsupported("reason"))` to mark a branch that
+requires an unavailable operation. After type selection and before
+panic lowering, the [compiler](intrinsic.go) rejects any surviving
+conversion of this internal marker to an interface. The marker is
+a distinct type, so ordinary string panics retain their semantics.
+The [JSON encoder](COMPATIBILITY.md#encoding-json-values) uses this
+check to require a proven encoder for each concrete argument.
+
 A synchronous helper can take `any` when each specialization has one proven concrete argument type. The compiler follows direct forwarding calls across packages. It keeps the original expression, including any side effects, even when the callee ignores its parameter. An untyped nil supplies no concrete type. A typed nil slice still has a dynamic type.
 
 ```go

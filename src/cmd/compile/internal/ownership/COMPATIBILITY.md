@@ -2,9 +2,42 @@
 
 [Ownership mode](README.md) · [Checks](CHECKING.md) · [Measurements](MEASUREMENTS.md)
 
+## Encoding JSON values
+
+[json.Marshal](../../../../encoding/json/ownership_encode.go) accepts
+a concrete built-in boolean, integer, string or byte slice when the
+compiler can resolve its dynamic type. This includes aliases of those
+types. For example, a handler can encode a sequence number and send
+the returned bytes to a writer.
+
+```go
+data, err := json.Marshal(sequence)
+if err != nil {
+    return err
+}
+```
+
+Each successful call transfers an independent byte slice to the
+caller. Mutating the original input after the call cannot change
+those bytes. A nil byte slice encodes as `null`. A non-nil empty
+slice encodes as `""`. The encoder uses the standard padded Base64
+alphabet. String escaping follows the configured Go JSON experiment,
+including its choice of output bytes for malformed UTF-8.
+
+The [type switch](CHECKING.md#type-tests-on-interface-arguments)
+matches the exact dynamic type. A distinct named type can have a
+custom marshaler. Substituting its underlying type could silently
+change the output. Such values, floating-point numbers, records,
+maps, pointers and general interface dispatch remain unsupported.
+Capacity observations on the result also require proof that lowering
+preserves the observable capacity. The [tests](marshal_linux_amd64_test.go)
+cover forwarding, escaping, rejected dispatch and release of the
+result. The [benchmark](testdata/bench/jsonwire/main.go) encodes
+an event ID, a label and a binary payload.
+
 ## Validating JSON
 
-The checked [encoding/json](../../../../encoding/json/ownership_scan.go) package provides `Valid`. It uses `encoding/binary` to scan ordinary quoted bytes a word at a time. The caller keeps the input. The scanner keeps only a stack of closing delimiters, including for nested objects and arrays. It limits nesting to 10,000 containers and accepts duplicate member names, unpaired escaped surrogates and invalid UTF-8 in quoted strings, as ordinary `encoding/json.Valid` does. The checked package does not yet provide marshaling, unmarshaling or streaming decoders.
+The checked [encoding/json](../../../../encoding/json/ownership_scan.go) package provides `Valid`. It uses `encoding/binary` to scan ordinary quoted bytes a word at a time. The caller keeps the input. The scanner keeps only a stack of closing delimiters, including for nested objects and arrays. It limits nesting to 10,000 containers and accepts duplicate member names, unpaired escaped surrogates and invalid UTF-8 in quoted strings, as ordinary `encoding/json.Valid` does. Unmarshaling, streaming encoders and streaming decoders remain unavailable.
 
 [jsonvalid](testdata/jsonvalid/main.go) reads named files or one document from standard input. File failures distinguish missing paths, permission errors, directories and other read errors through checked error causes. The [differential test](descent_linux_amd64_test.go) compares the scanner and a [recursive parser](testdata/jsoncheck/main.go) with the ordinary library. It checks the allocation ledger after success and early returns, including errors at the nesting limit.
 

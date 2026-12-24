@@ -85,14 +85,9 @@ func (w *capacityWindows) borrow(checked capacityProofs, p *ir.Name, v *ir.Slice
 			_, ok := cursorUpdate(use, p)
 			return ok
 		}
-		x, ok := use.X.(*ir.Name)
-		if !ok || x.Class != ir.PAUTO || x.Curfn != p.Curfn || x.Addrtaken() || x.IsClosureVar() || w.copies[x] != nil {
+		if !w.copyHeader(p, use) {
 			return false
 		}
-		if w.copies == nil {
-			w.copies = make(map[*ir.Name]*ir.AssignStmt)
-		}
-		w.copies[x] = use
 	case *ir.CallExpr:
 		if cappedAtLength(v) {
 			return true
@@ -116,6 +111,22 @@ func (w *capacityWindows) borrow(checked capacityProofs, p *ir.Name, v *ir.Slice
 		return false
 	}
 	return checked.lengths.withinLength(v) || w.record(v)
+}
+
+// A direct assignment and a projection both transfer the dependency
+// on the source capacity. Follow only a unique, local destination.
+// checkUses visits the entire body for each copy, including accesses
+// on loop backedges.
+func (w *capacityWindows) copyHeader(p *ir.Name, as *ir.AssignStmt) bool {
+	x, ok := as.X.(*ir.Name)
+	if !ok || !x.Type().IsSlice() || x.Class != ir.PAUTO || x.Curfn != p.Curfn || x.Addrtaken() || x.IsClosureVar() || w.copies[x] != nil {
+		return false
+	}
+	if w.copies == nil {
+		w.copies = make(map[*ir.Name]*ir.AssignStmt)
+	}
+	w.copies[x] = as
+	return true
 }
 
 // record defers a constant high bound to the length proof at the use.

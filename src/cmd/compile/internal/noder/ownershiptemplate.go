@@ -141,6 +141,12 @@ func instantiateOwnershipTemplates(pkg *ir.Package) {
 			base.ErrorfAt(site.Pos(), 0, "ownership: empty interface template for %v", key.fn)
 			return nil
 		}
+		// An interface template may reach a private helper through
+		// multiple forwarding packages. Preserve the original call
+		// before any call site is rebound to a local instance.
+		if key.fn.Sym().Pkg != types.LocalPkg && key.fn.Type().Recv() == nil {
+			ownership.RecordTemplateCalls(pkg, fn)
+		}
 		copies[key] = fn
 		for _, r := range key.receivers {
 			if r.typ != nil {

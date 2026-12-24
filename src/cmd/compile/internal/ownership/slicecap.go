@@ -572,6 +572,9 @@ func (windows *capacityWindows) checkUses(checked capacityProofs, fn *ir.Func, p
 				if n == projection {
 					return false
 				}
+				if n.Y == p && n.X != p {
+					return !windows.copyHeader(p, n)
+				}
 				_, ok := cursorUpdate(n, p)
 				return !ok
 			case *ir.SliceExpr:

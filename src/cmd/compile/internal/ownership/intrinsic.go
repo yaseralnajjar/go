@@ -104,3 +104,31 @@ func directConversion(fn *ir.Func, name *ir.Name, parent ir.Node) bool {
 		len(call.Args) == 1 && call.Args[0] != nil && call.Args[0].Type() == types.Types[types.TBOOL] &&
 		call.Type() == types.Types[types.TUINT8] && ir.IsIntrinsicCall(call)
 }
+
+// An ownership library can require an exhaustive type switch even when
+// the public signature accepts any. Check the surviving IR after type
+// selection, before panic lowering. A named string keeps the diagnostic
+// in the typed body across package boundaries. An ordinary panic with
+// the same text must retain its normal behavior.
+func checkSpecializations(pkg *ir.Package) {
+	marker := types.PkgMap()["internal/ownership"]
+	if marker == nil {
+		return
+	}
+	for _, fn := range pkg.Funcs {
+		ir.VisitList(fn.Body, func(n ir.Node) {
+			if n.Op() != ir.OCONVIFACE {
+				return
+			}
+			arg := n.(*ir.ConvExpr).X
+			if sym := arg.Type().Sym(); sym == nil || sym.Pkg != marker || sym.Name != "Unsupported" {
+				return
+			}
+			message := "unresolved standard library specialization"
+			if ir.IsConst(arg, constant.String) {
+				message = ir.StringVal(arg)
+			}
+			reject(arg, message)
+		})
+	}
+}

@@ -145,7 +145,7 @@ func (p *resultPaths) project(caller *ir.Func, n ir.Node) ir.Nodes {
 			return nil
 		}
 		if ResultPathTemplate(p.pkg, target) {
-			recordTemplateCalls(p.pkg, fn)
+			RecordTemplateCalls(p.pkg, fn)
 		}
 	} else if fn == nil {
 		return nil
