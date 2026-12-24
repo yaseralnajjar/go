@@ -20,6 +20,13 @@ import (
 // The wire version is a single byte, even for versions above 127.
 var summaryPrefix = "GoOB" + string([]byte{objabi.OwnershipVersion})
 
+// Independently pin the boundary between fixed result tags and
+// parameter ordinals for both valid and malformed archive tests.
+const (
+	wireElementResult = 29
+	wireFirstFormal   = wireElementResult + 1
+)
+
 func TestOwnershipLinkHeader(t *testing.T) {
 	dir := setup(t)
 	goTool := testenv.GoToolPath(t)

@@ -66,8 +66,7 @@ func TestImportedResultRecord(t *testing.T) {
 	// Pin the archive format independently of the compiler. Pick has
 	// three parameters. Its result aliases parameter 1.
 	formal := func(index, readOnly byte) string {
-		const firstFormal = 29
-		return summaryPrefix + string([]byte{3, firstFormal + index, readOnly})
+		return summaryPrefix + string([]byte{3, wireFirstFormal + index, readOnly})
 	}
 	proof := formal(1, 0)
 	if bytes.Count(archive, []byte(proof)) != 1 {
@@ -90,6 +89,7 @@ func TestImportedResultRecord(t *testing.T) {
 		{"truncated mutable source", summaryPrefix + string([]byte{3, 23, 128}), "invalid view source"},
 		{"static row with pointer inputs", summaryPrefix + string([]byte{3, 25, 0}), "result kind does not match signature"},
 		{"previous formal numbering", "GoOB" + string([]byte{143, 3, 26, 0}), "missing ownership summary"},
+		{"element without slice", summaryPrefix + string([]byte{3, wireElementResult, 0}), "result kind does not match signature"},
 		{"scalar formal", formal(0, 0), "invalid returned formal"},
 		{"wrong pointer type", formal(2, 0), "invalid returned formal"},
 		{"past last formal", formal(3, 0), "invalid result ordinal"},
