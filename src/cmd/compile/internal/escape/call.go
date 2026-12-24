@@ -406,8 +406,8 @@ func (e *escape) tagHole(ks []hole, fn *ir.Name, param *types.Field) hole {
 	// operation. Only the checked descriptor wrappers can pass their
 	// caller's storage directly to the kernel.
 	if base.Flag.Ownership && fn.Sym().Pkg == ir.Pkgs.Runtime && (param.Type.IsPtr() || param.Type.IsSlice()) {
-		if fn.Sym().Name == "ownershipSpawnChild" && param.Type.IsSlice() {
-			// Scalar tail words are copied before publication.
+		if param.Type.IsSlice() && (fn.Sym().Name == "ownershipSpawnChild" || fn.Sym().Name == "ownershipCloneSlice") {
+			// Both helpers finish copying the input before returning.
 			return e.discardHole()
 		}
 		if fd := objabi.OwnershipFDWrapper(fn.Sym().Name); fd != nil {

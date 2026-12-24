@@ -367,3 +367,7 @@ func OwnershipReturnSlice(p unsafe.Pointer, size uintptr, length, capacity int, 
 	s := ownershipReturnSlice(slice{p, length, capacity}, &rec, width)
 	return s.array, s.len, s.cap
 }
+
+func OwnershipDropRows(rows [][]byte) {
+	ownershipDropRows(*(*slice)(unsafe.Pointer(&rows)), 1)
+}

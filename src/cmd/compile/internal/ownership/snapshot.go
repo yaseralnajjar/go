@@ -491,7 +491,12 @@ func (c *checker) bindString(p *ir.Name, n *ir.AssignStmt) {
 			return
 		}
 		b, ok := src.X.(*ir.Name)
-		if !ok {
+		if c.rowRead(src.X) {
+			// The conversion owns a copy, never the collection's storage.
+			b = typecheck.TempAt(src.Pos(), c.fn, t)
+			n.PtrInit().Append(typecheck.Stmt(ir.NewAssignStmt(src.Pos(), b, src.X)))
+			src.X = b
+		} else if !ok {
 			// A direct slice expression lends its elements only to this copy.
 			// Evaluate bounds once, at the conversion, and give walk the
 			// same checked header even after expression ordering.

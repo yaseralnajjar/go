@@ -33,7 +33,7 @@ func (c *checker) checkCleanup(body ir.Nodes, exit cleanupExit) bool {
 			return false
 		}
 		body = body[:len(body)-1]
-		if pointerSlice(p.Type()) {
+		if ownsElements(p.Type()) {
 			// The elements must be retired before the backing store.
 			if len(body) == 0 || !elementRelease(body[len(body)-1], p) {
 				return false
@@ -116,7 +116,7 @@ func (c *checker) checkRelease(n ir.Node, p *ir.Name) bool {
 
 func elementRelease(n ir.Node, p *ir.Name) bool {
 	call, ok := n.(*ir.CallExpr)
-	return ok && plainRuntimeCall(call, "ownershipDropPointers", 2) && call.Args[0] == p && len(call.Args[1].Init()) == 0 &&
+	return ok && p != nil && ownsElements(p.Type()) && plainRuntimeCall(call, elementDestructor(p.Type()), 2) && call.Args[0] == p && len(call.Args[1].Init()) == 0 &&
 		bound(call.Args[1], -1) == p.Type().Elem().Elem().Size()
 }
 

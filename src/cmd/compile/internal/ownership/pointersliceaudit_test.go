@@ -98,6 +98,49 @@ func TestPointerSliceAudit(t *testing.T) {
 	defer func() { typecheck.Target = previous }()
 	typecheck.Target = ir.NewPackage(true)
 	typecheck.Target.OwnershipAppends = map[*ir.CallExpr]*ir.Name{app: record}
+	t.Run("row obligations", func(t *testing.T) {
+		saved := fn.Body
+		defer func() { fn.Body = saved }()
+		row := types.NewSlice(types.Types[types.TUINT16])
+		rows := local("rows", types.NewSlice(row))
+		birth := ir.NewAssignStmt(pos, rows, nil)
+		input := local("input", row)
+		clone := call("ownershipCloneSlice", input, ir.NewUintptr(pos, 2), ir.NewBool(pos, true))
+		clone.SetType(row)
+		app := ir.NewCallExpr(pos, ir.OAPPEND, nil, ir.Nodes{rows, clone})
+		app.SetType(rows.Type())
+		typecheck.Target.OwnershipAppends[app] = record
+		push := ir.NewAssignStmt(pos, rows, app)
+		drain := call("ownershipDropRows", rows, ir.NewUintptr(pos, 2))
+		item := ir.NewIndexExpr(pos, rows, index)
+		item.SetType(row)
+		size := ir.NewAssignStmt(pos, local("n", index.Type()), ir.NewUnaryExpr(pos, ir.OLEN, item))
+		check := func(want bool, body ...ir.Node) {
+			t.Helper()
+			fn.Body = append(ir.Nodes{birth, seed, push}, body...)
+			problem := verifyHeaderSlices(fn, map[*ir.Name]*ir.Name{rows: record}, nil, nil)
+			if (problem == "") != want {
+				t.Fatalf("row audit accepted = %v, want %v (%s)", problem == "", want, problem)
+			}
+		}
+		check(true, size, drain, backing)
+		check(false, backing)
+		check(false, drain, drain, backing)
+		check(false, backing, drain)
+		check(false, drain, backing, size)
+		check(false, call("ownershipDropRows", rows, ir.NewUintptr(pos, 1)), backing)
+		check(false, call("ownershipDropPointers", rows, ir.NewUintptr(pos, 2)), backing)
+		check(false, ir.NewAssignStmt(pos, input, item), drain, backing)
+		check(false, ir.NewAssignStmt(pos, item, input), drain, backing)
+		clone.Args[1] = ir.NewUintptr(pos, 1)
+		check(false, drain, backing)
+		clone.Args[1] = ir.NewUintptr(pos, 2)
+		app.Args[1] = input
+		check(false, drain, backing)
+		app.Args[1] = clone
+		delete(typecheck.Target.OwnershipAppends, app)
+		check(false, drain, backing)
+	})
 	temp := local("temp", ptr)
 	temp.SetAutoTemp(true)
 	acquire := func(size int64) ir.Node {

@@ -1372,6 +1372,12 @@ func main(){
 // Keep several handlers busy across listener shutdown. Only release
 // their final input after the kernel has stopped admitting connections.
 func TestWorkerTCPDrain(t *testing.T) {
+	for _, mode := range []string{"tcpbuffered", "tcpcollect"} {
+		t.Run(mode, func(t *testing.T) { testWorkerTCPMode(t, mode) })
+	}
+}
+
+func testWorkerTCPMode(t *testing.T, mode string) {
 	for _, profile := range []struct {
 		name  string
 		flags []string
@@ -1382,7 +1388,7 @@ func TestWorkerTCPDrain(t *testing.T) {
 	} {
 		t.Run(profile.name, func(t *testing.T) {
 			app := filepath.Join(t.TempDir(), "server")
-			args := []string{"build", "-buildvcs=false", "-tags=tcphandlers,tcpbuffered", "-o", app}
+			args := []string{"build", "-buildvcs=false", "-tags=tcphandlers," + mode, "-o", app}
 			cmd := testenv.Command(t, testenv.GoToolPath(t), append(args, profile.flags...)...)
 			cmd.Dir = filepath.Join("testdata", "tcpbench")
 			cmd.Env = append(cmd.Environ(), "GOFLAGS=", "CGO_ENABLED=0", "GOWORK=off")
@@ -1427,6 +1433,13 @@ func testWorkerTCPDrain(t *testing.T, app string, procs int) {
 	dial := func() (net.Conn, error) { return new(net.Dialer).DialContext(ctx, "tcp4", addr) }
 	var clients []net.Conn
 	const size = 8194
+	// Terminate the first record so even a line-buffered handler can
+	// acknowledge it before shutdown. Leave the final record unterminated.
+	record := func(i int) []byte {
+		b := bytes.Repeat([]byte{byte(i)}, size)
+		b[size-1] = '\n'
+		return b
+	}
 	for i := range 8 {
 		c, err := dial()
 		if err != nil {
@@ -1437,7 +1450,7 @@ func testWorkerTCPDrain(t *testing.T, app string, procs int) {
 		if err := c.SetDeadline(deadline); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := c.Write(bytes.Repeat([]byte{byte(i)}, size)); err != nil {
+		if _, err := c.Write(record(i)); err != nil {
 			t.Fatal(err)
 		}
 		// A response proves the connection left the listen backlog.
@@ -1472,7 +1485,7 @@ func testWorkerTCPDrain(t *testing.T, app string, procs int) {
 			t.Fatal(err)
 		}
 		got, err := io.ReadAll(io.LimitReader(c, size+1))
-		want := append(bytes.Repeat([]byte{byte(i)}, size-1), 42)
+		want := append(record(i)[1:], 42)
 		if err != nil || !bytes.Equal(got, want) {
 			t.Fatalf("handler %d: %d bytes, %v", i, len(got), err)
 		}

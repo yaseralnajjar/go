@@ -482,6 +482,7 @@ var ownershipDecls = [...]builtinDecl{
 	{"ownershipFloat64Value", funcTag, 55},
 	{"ownershipReplacePointer", funcTag, 57},
 	{"ownershipDropPointers", funcTag, 58},
+	{"ownershipDropRows", funcTag, 58},
 	{"ownershipAppendSlice", funcTag, 59},
 	{"ownershipMakeSlice", funcTag, 60},
 	{"ownershipCloneSlice", funcTag, 61},

@@ -7,13 +7,13 @@ package ir
 import "cmd/compile/internal/types"
 
 // IsOwnershipSliceMutator reports whether sym changes elements of a
-// checked pointer slice without retaining its header or exposing capacity.
+// checked owning slice without retaining its header or exposing capacity.
 func IsOwnershipSliceMutator(sym *types.Sym) bool {
 	if sym == nil || sym.Pkg != Pkgs.Runtime {
 		return false
 	}
 	switch sym.Name {
-	case "ownershipDropPointers", "ownershipReplacePointer", "ownershipSwapPointers", "ownershipTakePointer":
+	case "ownershipDropPointers", "ownershipDropRows", "ownershipReplacePointer", "ownershipSwapPointers", "ownershipTakePointer":
 		return true
 	}
 	return false

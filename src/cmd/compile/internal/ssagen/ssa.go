@@ -4170,7 +4170,7 @@ func (s *state) append(n *ir.CallExpr, inplace bool) *ssa.Value {
 		addr := s.newValue2(ssa.OpPtrIndex, pt, p2, s.constInt(types.Types[types.TINT], int64(i)))
 		if record != nil && et.HasPointers() {
 			// The nonmoving backing store is outside the GC heap. Only
-			// checked pointer transfers and immutable string loans can
+			// checked owner transfers and immutable string loans can
 			// put addresses there. Emit the address word without a barrier.
 			if !arg.store || n.IsDDD || !types.Identical(et, arg.v.Type) {
 				base.FatalfAt(n.Pos(), "invalid ownership pointer append")
@@ -4182,6 +4182,12 @@ func (s *state) append(n *ir.CallExpr, inplace bool) *ssa.Value {
 				size := s.newValue1(ssa.OpStringLen, types.Types[types.TINT], arg.v)
 				length := s.newValue1I(ssa.OpOffPtr, s.f.Config.Types.IntPtr, int64(types.PtrSize), addr)
 				s.store(types.Types[types.TINT], length, size)
+			case et.IsSlice():
+				ptr = s.newValue1(ssa.OpSlicePtr, types.NewPtr(et.Elem()), arg.v)
+				for j, op := range [...]ssa.Op{ssa.OpSliceLen, ssa.OpSliceCap} {
+					field := s.newValue1I(ssa.OpOffPtr, s.f.Config.Types.IntPtr, int64((j+1)*types.PtrSize), addr)
+					s.store(types.Types[types.TINT], field, s.newValue1(op, types.Types[types.TINT], arg.v))
+				}
 			case !et.IsPtr():
 				base.FatalfAt(n.Pos(), "invalid ownership append element")
 			}

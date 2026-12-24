@@ -86,7 +86,14 @@ func byteViewSource(conv *ir.ConvExpr) (ir.OwnershipByteView, bool) {
 		!types.Identical(x.Type().Elem(), types.Types[types.TUINT8]) || len(x.Init()) != 0 {
 		return v, false
 	}
-	if s, ok := x.(*ir.SliceExpr); ok {
+	if idx, ok := x.(*ir.IndexExpr); ok {
+		if idx.Op() != ir.OINDEX || !rowSlice(idx.X.Type()) || len(idx.Index.Init()) != 0 ||
+			idx.Index.Op() != ir.ONAME && idx.Index.Op() != ir.OLITERAL {
+			return v, false
+		}
+		v.Element = idx.Index
+		x = idx.X
+	} else if s, ok := x.(*ir.SliceExpr); ok {
 		if s.Op() != ir.OSLICE && s.Op() != ir.OSLICE3 {
 			return v, false
 		}
@@ -104,7 +111,7 @@ func byteViewSource(conv *ir.ConvExpr) (ir.OwnershipByteView, bool) {
 
 func (c *checker) byteView(use ir.Node, i int, conv *ir.ConvExpr) {
 	v, ok := byteViewSource(conv)
-	if !ok || c.borrow(v.Source).root == nil {
+	if !ok || !c.rowRead(v.Source) && c.borrow(v.Source).root == nil {
 		reject(conv, "string view requires a live byte slice")
 		return
 	}
@@ -131,7 +138,7 @@ func validByteView(fn *ir.Func, v ir.OwnershipByteView, summary ir.OwnershipSumm
 		return false
 	}
 	got, ok := byteViewSource(v.Conv)
-	if !ok || got.Base != v.Base || got.Source != v.Source || got.Low != v.Low || got.High != v.High || got.Max != v.Max {
+	if !ok || got.Base != v.Base || got.Element != v.Element || got.Source != v.Source || got.Low != v.Low || got.High != v.High || got.Max != v.Max {
 		return false
 	}
 	switch n := v.Use.(type) {

@@ -1328,6 +1328,59 @@ The [clone workload](testdata/bench/clone/main.go) clones 4,096 bytes, checks eq
 
 The comparison loop accounts for much of the difference. Before bulk equality lowering, a separate run measured 11.42 ms checked and 10.36 ms ordinary. These timings cannot isolate the cost of reclamation or predict results for other workloads.
 
+### Owning a collection of slices
+
+A [private slice of slices](rows.go) can collect independent copies of
+temporary data. For example, each call to a buffered reader can overwrite
+the bytes returned by the preceding call. The [TCP relay](testdata/tcpbench/collect.go)
+keeps a complete record alive across reads and writes it after finding
+a delimiter or reaching EOF.
+
+```go
+var parts [][]byte
+for {
+	part, err := r.ReadSlice('\n')
+	parts = append(parts, bytes.Clone(part))
+	if err == nil || err == io.EOF {
+		break
+	}
+	if err != bufio.ErrBufferFull {
+		return err
+	}
+}
+```
+
+The outer header starts empty and may reserve stack space. Each committed
+element owns a complete allocation of pointer-free elements or an empty
+slice without storage. The compiler verifies the clone contract through
+the function summary. It also recognizes an append to an empty slice
+literal or nil slice with a spread operand. Moving a named clone into
+the immediately following append requires checking every use of the
+name. A later length read uses a saved length from before the transfer,
+even if the input has since changed.
+
+Indexing and range lend a row for a length read, bulk copy, spread
+append or checked string conversion. A comparison can borrow the bytes
+for the duration of the operation. A surviving string gets a separate
+snapshot. For a loop with a proven first iteration, a direct append
+before any jump can establish a nonempty private header after the loop.
+The [bounds check](extent.go) inspects the whole loop for other uses
+that could shorten the slice.
+
+Growth moves the initialized headers to the new backing array. On
+retirement the [runtime](../../../../runtime/ownership_linux_amd64.go)
+clears those headers in reverse order and releases each allocation using
+its capacity and element width. The [post-escape audit](rowaudit.go)
+checks the acquisitions and consumers again. The [flow audit](pointersliceaudit.go)
+requires element release immediately before backing release on each
+exit. The [allocation ledger](rows_linux_amd64_test.go) checks repeated
+batches and early returns.
+
+Replacing or deleting rows, retaining a borrowed row and growing the
+collection while ranging over it remain unsupported. A function that
+returns owned fragments together with a borrowed final window also needs
+a cross-call lifetime contract.
+
 ### Bulk operations on slices
 
 A [bulk operation](slice.go) borrows its operands for the operation. Go permits overlapping ranges inside a single `copy`. A function writing through its destination must still obtain an exclusive borrow from its caller. The [write summary](effects.go) crosses package boundaries. An immutable string can supply bytes to `copy` or `append`. [Release checks](fixedaudit.go) enforce reverse acquisition order when a function holds both an owned string and a slice returned by a factory.

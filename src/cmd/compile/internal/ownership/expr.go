@@ -84,7 +84,7 @@ func (c *checker) value(v ir.Node) {
 			c.channelQuery(v, x)
 		} else if v.Op() == ir.OLEN && x.Type().IsMap() {
 			c.localMap(x)
-		} else if c.tables.global(x) || c.pointerSliceOwner(x) != nil {
+		} else if c.tables.global(x) || c.pointerSliceOwner(x) != nil || c.rowOwner(x) != nil || v.Op() == ir.OLEN && c.rowRead(x) {
 			return
 		} else if view(x.Type()) {
 			c.borrow(x)

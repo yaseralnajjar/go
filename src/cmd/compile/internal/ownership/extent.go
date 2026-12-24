@@ -6,6 +6,7 @@ package ownership
 
 import (
 	"cmd/compile/internal/ir"
+	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/types"
 	"go/constant"
 	"math"
@@ -353,7 +354,7 @@ func lengthBounds(n ir.Node) (x *ir.Name, yes, no int64) {
 		return nil, 0, 0
 	}
 	x, ok = length.X.(*ir.Name)
-	if !ok || !view(x.Type()) && !pointerSlice(x.Type()) && !stringList(x.Type()) && !immutableTable(x) && !(x.Type().IsString() && !x.IsClosureVar()) {
+	if !ok || !view(x.Type()) && !ownsElements(x.Type()) && !stringList(x.Type()) && !immutableTable(x) && !(x.Type().IsString() && !x.IsClosureVar()) {
 		return nil, 0, 0
 	}
 	return lengthLimit(x, op, k)
@@ -771,7 +772,7 @@ func (c *checker) indexFacts(fn *ir.Func) {
 			source = length.X
 		}
 		x, ok := source.(*ir.Name)
-		if bound(source, -1) <= 0 && (!ok || !x.Type().IsInteger() && !view(x.Type()) && !pointerSlice(x.Type()) && !stringList(x.Type()) && !immutableTable(x) && !x.Type().IsArray() && !x.Type().IsString()) {
+		if bound(source, -1) <= 0 && (!ok || !x.Type().IsInteger() && !view(x.Type()) && !ownsElements(x.Type()) && !stringList(x.Type()) && !immutableTable(x) && !x.Type().IsArray() && !x.Type().IsString()) {
 			return
 		}
 		if c.rangeBounds == nil {
@@ -1010,4 +1011,71 @@ func (c *checker) maskedIndex(x *ir.Name, index ir.Node) bool {
 	}
 	length := rowCount(c.tables[x][0])
 	return mask < length&-length
+}
+
+// loopAppends is called only for loops that execute at least once.
+// A direct append before the first possible jump establishes a minimum
+// length on every exit. The header must remain private and can only grow,
+// including on subsequent iterations and in the post statement.
+func (c *checker) loopAppends(loop ir.Node) {
+	var body ir.Nodes
+	switch l := loop.(type) {
+	case *ir.ForStmt:
+		body = l.Body
+	case *ir.RangeStmt:
+		body = l.Body
+	}
+	var grown ir.NameSet
+	for _, stmt := range body {
+		if ir.Any(stmt, func(n ir.Node) bool {
+			return n.Op() == ir.OBREAK || n.Op() == ir.OCONTINUE || n.Op() == ir.OGOTO
+		}) {
+			break
+		}
+		as, ok := stmt.(*ir.AssignStmt)
+		if !ok {
+			continue
+		}
+		x, ok := as.X.(*ir.Name)
+		if !ok || x.Class != ir.PAUTO || x.Addrtaken() || x.IsClosureVar() || c.live[x] != c.depth || c.growing[x] == nil || !selfAppend(as, x) {
+			continue
+		}
+		app := as.Y.(*ir.CallExpr)
+		if !app.IsDDD && len(app.Args) > 1 && typecheck.Target.OwnershipAppends[app] == c.growing[x] {
+			grown.Add(x)
+		}
+	}
+	if len(grown) == 0 {
+		return
+	}
+	var w nodeWalk
+	w.visit = func(n ir.Node) bool {
+		x, ok := n.(*ir.Name)
+		if !ok {
+			return w.children(n)
+		}
+		if !grown.Has(x) {
+			return false
+		}
+		switch p := w.parent.(type) {
+		case *ir.AssignStmt:
+			if selfAppend(p, x) {
+				return false
+			}
+		case *ir.CallExpr:
+			if as, ok := w.grand.(*ir.AssignStmt); ok && as.Y == p && selfAppend(as, x) {
+				return false
+			}
+		case *ir.UnaryExpr:
+			if p.Op() == ir.OLEN || p.Op() == ir.OCAP {
+				return false
+			}
+		}
+		delete(grown, x)
+		return len(grown) == 0
+	}
+	w.children(loop)
+	for x := range grown {
+		c.requireLength(x, 1)
+	}
 }

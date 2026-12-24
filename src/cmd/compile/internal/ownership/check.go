@@ -298,6 +298,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 			lowerChains(fn)
 			lowerReceiveValues(fn)
 			lowerPointerBatches(fn)
+			foldRowTransfers(fn)
 			plan := ownerSlots[fn]
 			if plan == nil {
 				plan = new(ownerSlotPlan)

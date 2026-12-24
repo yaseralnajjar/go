@@ -127,7 +127,7 @@ func checkedPointerStore(fn *ir.Func, f *forwardFlow, p *flowPoint, next ir.Node
 // assignment must keep the complementary prefix of that same array.
 func pointerCut(fn *ir.Func, f *forwardFlow, p *flowPoint, next ir.Node) ir.Node {
 	call := f.stmt[p].(*ir.CallExpr)
-	if len(call.Args) != 2 || len(call.Init()) != 0 || len(p.pred) != 1 {
+	if !plainRuntimeCall(call, "ownershipDropPointers", 2) || len(p.pred) != 1 {
 		return nil
 	}
 	tail, ok := call.Args[0].(*ir.SliceExpr)
@@ -200,7 +200,7 @@ func verifyHeaderSlices(fn *ir.Func, storage map[*ir.Name]*ir.Name, takes pointe
 		}
 	}
 	for x, record := range storage {
-		if !pointerSlice(x.Type()) && !stringList(x.Type()) && !private.Has(x) {
+		if !ownsElements(x.Type()) && !stringList(x.Type()) && !private.Has(x) {
 			continue
 		}
 		if record == nil || records[record] != nil || record.Curfn != fn || !record.AutoTemp() {
@@ -210,6 +210,9 @@ func verifyHeaderSlices(fn *ir.Func, storage map[*ir.Name]*ir.Name, takes pointe
 			records = make(map[*ir.Name]*ir.Name)
 		}
 		records[record] = x
+	}
+	if !validRowUses(fn, storage) {
+		return "invalid row use"
 	}
 	if len(records) == 0 && len(takes) != 0 {
 		return "missing pointer slice backing record"
@@ -300,6 +303,11 @@ func verifyHeaderSlices(fn *ir.Func, storage map[*ir.Name]*ir.Name, takes pointe
 					if !validListAppend(as, s, record) {
 						return "invalid string append"
 					}
+				} else if rowSlice(s.Type()) {
+					call, _ := as.Y.(*ir.CallExpr)
+					if as.Def || len(as.Init()) != 0 || !verifiedRowAppend(call, record) || call.Args[0] != s {
+						return "invalid row transfer"
+					}
 				} else if _, cut := as.Y.(*ir.SliceExpr); cut {
 					if len(p.pred) != 1 || borrowRuntimeCall(f.stmt[p.pred[0]]) != "ownershipDropPointers" {
 						load := takes.valid(fn, f, p)
@@ -355,7 +363,7 @@ func verifyHeaderSlices(fn *ir.Func, storage map[*ir.Name]*ir.Name, takes pointe
 			if !checkedPointerStore(fn, f, p, following(p), storage) {
 				return "invalid pointer replacement"
 			}
-		case "ownershipDropPointers":
+		case "ownershipDropRows", "ownershipDropPointers":
 			args := node.(*ir.CallExpr).Args
 			next := following(p)
 			if high := pointerCut(fn, f, p, next); high != nil {
@@ -370,17 +378,17 @@ func verifyHeaderSlices(fn *ir.Func, storage map[*ir.Name]*ir.Name, takes pointe
 				return "invalid element release"
 			}
 			s, _ := args[0].(*ir.Name)
-			if s == nil || !pointerSlice(s.Type()) || !elementRelease(node, s) || !live.release(order, s, early[node]) ||
+			if s == nil || !ownsElements(s.Type()) || !elementRelease(node, s) || !live.release(order, s, early[node]) ||
 				next == nil || sliceRelease(next) != storage[s] {
 				return "invalid element release"
 			}
 		}
 		if owner := records[sliceRelease(node)]; owner != nil {
-			if !pointerSlice(owner.Type()) {
+			if !ownsElements(owner.Type()) {
 				if !live.release(order, owner, early[node]) {
 					return "unexpected backing release"
 				}
-			} else if len(p.pred) != 1 || borrowRuntimeCall(f.stmt[p.pred[0]]) != "ownershipDropPointers" {
+			} else if len(p.pred) != 1 || borrowRuntimeCall(f.stmt[p.pred[0]]) != elementDestructor(owner.Type()) {
 				return "unpaired backing release"
 			}
 		}

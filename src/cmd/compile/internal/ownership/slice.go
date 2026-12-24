@@ -362,6 +362,9 @@ func (c *checker) bulkSlice(x ir.Node, write bool) {
 	if nilSlice(x) {
 		return
 	}
+	if !write && c.rowRead(x) {
+		return
+	}
 	if c.temporarySlice(x, false) {
 		return
 	}

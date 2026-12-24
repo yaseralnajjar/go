@@ -747,7 +747,7 @@ func ownershipSliceCount(size, width uintptr) int {
 
 //go:nosplit
 func ownershipGrowSlice(old unsafe.Pointer, newLen, oldCap, num int, width uintptr, storage *ownershipSliceStorage, pointers bool, bufferLimit int) slice {
-	if pointers && width != goarch.PtrSize && width != 2*goarch.PtrSize || num <= 0 || newLen < num || newLen-num > oldCap || newLen <= oldCap {
+	if pointers && width != goarch.PtrSize && width != 2*goarch.PtrSize && width != unsafe.Sizeof(slice{}) || num <= 0 || newLen < num || newLen-num > oldCap || newLen <= oldCap {
 		ownershipFatal()
 	}
 	capacity := nextslicecap(newLen, oldCap)
@@ -896,6 +896,28 @@ func ownershipDropPointers(s slice, size uintptr) {
 		p := *slot
 		*slot = nil
 		ownershipFree(unsafe.Pointer(p), size)
+	}
+}
+
+// Each committed row is either empty without storage or owns exactly
+// cap*width bytes, the same contract as a returned slice. Never follow
+// stale copies in the unused tail of a grown backing array.
+//
+//go:nosplit
+func ownershipDropRows(s slice, width uintptr) {
+	if uint(s.len) > uint(s.cap) || width == 0 || width > 128 {
+		ownershipFatal()
+	}
+	for i := s.len; i > 0; i-- {
+		slot := (*notInHeapSlice)(add(s.array, uintptr(i-1)*unsafe.Sizeof(slice{})))
+		row := *slot
+		if uint(row.len) > uint(row.cap) {
+			ownershipFatal()
+		}
+		*slot = notInHeapSlice{}
+		if row.cap != 0 {
+			ownershipFree(unsafe.Pointer(row.array), ownershipSliceSize(row.cap, width))
+		}
 	}
 }
 

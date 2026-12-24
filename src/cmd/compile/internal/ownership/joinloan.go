@@ -437,7 +437,7 @@ func windowArgument(x *ir.Name, s *ir.SliceExpr, parent ir.Node) bool {
 		return false
 	}
 	fn := staticTarget(call)
-	return fn != nil && !fn.Type().IsVariadic() && copyResults(fn.Type())
+	return fn != nil && !fn.Type().IsVariadic() && (copyResults(fn.Type()) || cloneCallee(call))
 }
 
 // A copied slice header could hide an overlapping write from the flow
@@ -467,7 +467,7 @@ func directSliceUse(x *ir.Name, parent, grand ir.Node) bool {
 		}
 		if _, deferred := grand.(*ir.GoDeferStmt); !deferred && !n.GoDefer {
 			fn := staticTarget(n)
-			return fn != nil && copyResults(fn.Type())
+			return fn != nil && (copyResults(fn.Type()) || cloneCallee(n))
 		}
 	}
 	return false
@@ -512,7 +512,7 @@ func joinedUse(x *ir.Name, decl *ir.AssignStmt, parent, grand ir.Node) bool {
 		}
 	case *ir.CallExpr:
 		fn := staticTarget(n)
-		if fn == nil || !copyResults(fn.Type()) {
+		if fn == nil || !copyResults(fn.Type()) && !cloneCallee(n) {
 			return false
 		}
 	}

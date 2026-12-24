@@ -821,6 +821,13 @@ func (a *fixedAudit) uses(n, parent ir.Node) bool {
 			return false
 		}
 	}
+	if call, ok := n.(*ir.CallExpr); ok && call.Op() == ir.OAPPEND && rowSlice(call.Type()) {
+		as, ok := parent.(*ir.AssignStmt)
+		if !ok || as.Y != call || !verifiedRowAppend(call, typecheck.Target.OwnershipAppends[call]) || as.X != call.Args[0] {
+			a.fail(n, "invalid row transfer")
+			return false
+		}
+	}
 	if call, ok := n.(*ir.CallExpr); ok && call.Op() == ir.OAPPEND && pointerSlice(call.Type()) {
 		as, _ := parent.(*ir.AssignStmt)
 		if pointerAppend(a.viewCaller, as, typecheck.Target.OwnershipAppends[call]) == nil || as.Y != call {
@@ -870,7 +877,9 @@ func (a *fixedAudit) uses(n, parent ir.Node) bool {
 		}
 		needsOwner := n.Type().IsSlice()
 		if call, ok := n.(*ir.CallExpr); ok && a.viewCaller != nil && (needsOwner || n.Type().IsFuncArgStruct()) {
-			if proof, ok := typecheck.Target.OwnershipViews[call]; ok {
+			if app, ok := parent.(*ir.CallExpr); ok && verifiedRowAppend(app, typecheck.Target.OwnershipAppends[app]) && app.Args[1] == n {
+				needsOwner = false
+			} else if proof, ok := typecheck.Target.OwnershipViews[call]; ok {
 				delete(typecheck.Target.OwnershipViews, call)
 				if !a.validViewCall(proof, a.viewCaller, call, parent) {
 					a.fail(call, "invalid returned view binding")

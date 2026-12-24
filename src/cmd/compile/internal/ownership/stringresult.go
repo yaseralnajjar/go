@@ -204,10 +204,11 @@ func lowerStringTemps(fn *ir.Func) {
 				operand = &x.Results[0]
 			}
 		case *ir.CallExpr:
-			if (x.Op() == ir.OPRINT || x.Op() == ir.OPRINTLN) && len(x.Args) == 1 && len(x.Init()) == 0 && !x.GoDefer {
-				v := x.Args[0]
-				if v.Op() == ir.OBYTES2STR || v.Op() == ir.ORUNES2STR || v.Op() == ir.OADDSTR || ownsString(directTarget(v)) {
-					operand = &x.Args[0]
+			if (x.Op() == ir.OPRINT || x.Op() == ir.OPRINTLN) && len(x.Init()) == 0 && !x.GoDefer {
+				if slots := printOperands(x.Args); len(slots) == 1 {
+					operand = slots[0]
+				} else if len(slots) > 1 {
+					return ir.NewBlockStmt(n.Pos(), append(stageSlots(fn, slots, nil), n))
 				}
 			}
 		}
@@ -223,4 +224,32 @@ func lowerStringTemps(fn *ir.Func) {
 	for i, n := range fn.Body {
 		fn.Body[i] = edit(n)
 	}
+}
+
+// Bind temporary strings in argument order, keeping preceding index
+// checks in front of each allocation. Do not move an ordinary read
+// ahead of a later call, receive or initializer.
+func printOperands(args ir.Nodes) []*ir.Node {
+	for _, v := range args {
+		if v.Op() != ir.OBYTES2STR && v.Op() != ir.ORUNES2STR && v.Op() != ir.OADDSTR && !ownsString(directTarget(v)) {
+			continue
+		}
+		if len(args) == 1 {
+			return []*ir.Node{&args[0]}
+		}
+		var slots []*ir.Node
+		for i, arg := range args {
+			if ir.Any(arg, func(n ir.Node) bool {
+				_, call := n.(*ir.CallExpr)
+				return call || n.Op() == ir.ORECV || n.Op() == ir.OCOPY || len(n.Init()) != 0
+			}) {
+				return nil
+			}
+			if arg.Op() != ir.ONAME && arg.Op() != ir.OLITERAL {
+				slots = append(slots, &args[i])
+			}
+		}
+		return slots
+	}
+	return nil
 }

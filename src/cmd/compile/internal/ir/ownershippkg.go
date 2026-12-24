@@ -475,6 +475,7 @@ type OwnershipByteView struct {
 	Conv           *ConvExpr
 	Source         Node
 	Base           *Name
+	Element        Node // index of a privately owned slice, if any
 	Low, High, Max Node
 }
 

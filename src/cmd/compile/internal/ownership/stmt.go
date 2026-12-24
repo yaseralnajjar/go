@@ -114,9 +114,9 @@ func (c *checker) appendDrop(list ir.Nodes, pos src.XPos, p *ir.Name) ir.Nodes {
 	case p.Type().IsMap():
 		return append(list, c.dropMap(pos, p))
 	case c.growing[p] != nil:
-		if pointerSlice(p.Type()) {
+		if ownsElements(p.Type()) {
 			elem := p.Type().Elem()
-			drain := typecheck.LookupRuntime("ownershipDropPointers", elem)
+			drain := typecheck.LookupRuntime(elementDestructor(p.Type()), elem)
 			args := ir.Nodes{p, ir.NewUintptr(pos, elem.Elem().Size())}
 			list = append(list, typecheck.Call(pos, drain, args, false))
 		}
@@ -158,7 +158,7 @@ func (c *checker) lastUses(list ir.Nodes) map[int][]*ir.Name {
 				buffer := x != nil && c.buffers.owned[x] == x && x.Defn == as
 				_, grows := c.growing[x]
 				array := x != nil && stringList(x.Type()) && listDefinition(as, x) && (grows || c.listRoots[x] == x)
-				elements := x != nil && grows && pointerSlice(x.Type()) && emptyPointerSlice(as, x)
+				elements := x != nil && grows && ownsElements(x.Type()) && emptyPointerSlice(as, x)
 				private := x != nil && grows && c.promoted[x] == localSlice && c.frame[x] == nil && privateSliceDecl(as, x)
 				track = c.localLife.defs[x] == as || private || buffer || array || elements || c.strings[x] == as && c.stringRoots[x] == x
 			}
@@ -219,7 +219,7 @@ func (c *checker) lastUses(list ir.Nodes) map[int][]*ir.Name {
 // the relative order of all surviving acquisitions.
 func (c *checker) retireLocal(out ir.Nodes, at ir.Node, p *ir.Name, start int) ir.Nodes {
 	private := view(p.Type()) && (c.frame[p] == nil || zeroSliceLocal(p)) && c.promoted[p] == localSlice && c.growing[p] != nil && c.buffers.owned[p] != p
-	if !private && !p.Type().IsString() && !stringList(p.Type()) && !p.Type().IsMap() && !pointerSlice(p.Type()) {
+	if !private && !p.Type().IsString() && !stringList(p.Type()) && !p.Type().IsMap() && !ownsElements(p.Type()) {
 		return append(out, c.retireOwner(at, p))
 	}
 	i := slices.Index(c.heap, p)
@@ -429,6 +429,7 @@ func (c *checker) loop(n ir.Node, defers *rangeDefers, root *ir.Name) {
 		}
 	}
 	entry := c.ownerState.clone()
+	var entered bool
 	c.loops = append(c.loops, loopScope{depth: c.depth, firstOwner: len(c.heap), defers: defers, rangeRoot: root})
 	switch n := n.(type) {
 	case *ir.ForStmt:
@@ -441,6 +442,12 @@ func (c *checker) loop(n ir.Node, defers *rangeDefers, root *ir.Name) {
 			c.loopIndices(n)
 		}
 		counter, span := counterInterval(c.fn, n)
+		if counter != nil {
+			// An interval with a literal endpoint is nonempty on entry.
+			// A limit inferred from a length only bounds possible iterations.
+			_, end := counterBound(n.Cond.(*ir.BinaryExpr), true, counter)
+			entered = bound(end, -1) >= 0
+		}
 		if _, known := c.arrayIndices.indexIntervals[counter]; counter != nil && !known {
 			c.arrayIndices.set(counter, span)
 		} else {
@@ -465,6 +472,7 @@ func (c *checker) loop(n ir.Node, defers *rangeDefers, root *ir.Name) {
 	case *ir.RangeStmt:
 		c.loops[len(c.loops)-1].label = n.Label
 		c.loopLengths(n)
+		entered = bound(n.X, 0) > 0
 		mark := c.markBounds()
 		c.rangeLengths(n)
 		n.Body = c.block(n.Body)
@@ -475,6 +483,9 @@ func (c *checker) loop(n ir.Node, defers *rangeDefers, root *ir.Name) {
 		}
 	}
 	c.loopExit(n, entry)
+	if entered && !c.dead && len(c.growing) > 0 {
+		c.loopAppends(n)
+	}
 }
 
 // A direct transfer at the end of an arm leaves no path to the join.
@@ -734,7 +745,7 @@ func (c *checker) lowerStmt(n ir.Node, allowOwner bool) ir.Node {
 			}
 			return n
 		}
-		if !plain(n.X.Type()) && !stackRecord(n.X.Type()) && !recordReceiver(n.X.Type()) && !c.stringSlot(n.X) && !pointer(n.X.Type()) && !view(n.X.Type()) && !stringList(n.X.Type()) && !pointerSlice(n.X.Type()) && !localMapType(n.X.Type()) {
+		if !plain(n.X.Type()) && !stackRecord(n.X.Type()) && !recordReceiver(n.X.Type()) && !c.stringSlot(n.X) && !pointer(n.X.Type()) && !view(n.X.Type()) && !stringList(n.X.Type()) && !ownsElements(n.X.Type()) && !localMapType(n.X.Type()) {
 			reject(n, "unsupported local type")
 		}
 	case *ir.SendStmt:
@@ -868,7 +879,7 @@ func (c *checker) lowerStmt(n ir.Node, allowOwner bool) ir.Node {
 			}
 			c.bindList(n, allowOwner)
 			return n
-		} else if pointerSlice(n.X.Type()) {
+		} else if ownsElements(n.X.Type()) {
 			return c.pointerSliceAssign(n, allowOwner)
 		} else if n.X.Type() != nil && view(n.X.Type()) {
 			return c.sliceAssign(n, allowOwner)
@@ -1012,6 +1023,9 @@ func (c *checker) lowerStmt(n ir.Node, allowOwner bool) ir.Node {
 				return clear
 			}
 			c.rangeMap(n)
+			return n
+		case rowSlice(n.X.Type()):
+			c.rangeRows(n)
 			return n
 		case pointerSlice(n.X.Type()):
 			c.rangePointers(n)

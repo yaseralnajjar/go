@@ -70,6 +70,7 @@ func ownershipFloat32Value(bits uint64) float32
 func ownershipFloat64Value(bits uint64) float64
 func ownershipReplacePointer(dst []any, i int, value any, size uintptr)
 func ownershipDropPointers(dst []any, size uintptr)
+func ownershipDropRows(dst []any, width uintptr)
 func ownershipAppendSlice(dst []any, src *any, n int, width uintptr, storage *any) []any
 func ownershipMakeSlice(length, capacity int, width uintptr) []any
 func ownershipCloneSlice(s []any, width uintptr, nilBase bool) []any

@@ -51,6 +51,9 @@ func (c *checker) pointerSliceAssign(n *ir.AssignStmt, direct bool) ir.Node {
 		c.heap = append(c.heap, s)
 		return typecheck.Stmt(ir.NewBlockStmt(pos, ir.Nodes{n, ir.NewAssignStmt(pos, record, nil)}))
 	}
+	if rowSlice(s.Type()) {
+		return c.appendRow(n, s)
+	}
 	if v, ok := n.Y.(*ir.SliceExpr); ok {
 		return c.truncatePointers(n, s, v)
 	}

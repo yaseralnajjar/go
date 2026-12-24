@@ -669,3 +669,30 @@ func TestOwnershipTrimSlice(t *testing.T) {
 		}
 	}
 }
+
+// The logical prefix includes a zero-length row with storage. The spare
+// slot contains a live but unrelated allocation and must stay untouched.
+func TestOwnershipDropRows(t *testing.T) {
+	before, pages := runtime.OwnershipPoolBits()
+	allocate := func(size int) []byte {
+		p := runtime.OwnershipAlloc(uintptr(size))
+		return unsafe.Slice((*byte)(p), size)
+	}
+	spare := allocate(16)
+	spare[0] = 42
+	rows := [][]byte{nil, {}, allocate(12)[:0], allocate(1024)[:13], allocate(131073), spare}
+	prefix := rows[:len(rows)-1]
+	runtime.OwnershipDropRows(prefix)
+	for i, b := range prefix {
+		if b != nil {
+			t.Fatalf("row %d still holds a header", i)
+		}
+	}
+	if got := rows[len(prefix)]; len(got) != len(spare) || &got[0] != &spare[0] || got[0] != 42 {
+		t.Fatal("touched spare slot")
+	}
+	runtime.OwnershipFree(unsafe.Pointer(&spare[0]), uintptr(len(spare)))
+	if after, rest := runtime.OwnershipPoolBits(); after != before || rest != pages {
+		t.Fatal("row storage still live")
+	}
+}
