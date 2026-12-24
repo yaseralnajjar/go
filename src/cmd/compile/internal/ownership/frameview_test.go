@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"cmd/compile/internal/ir"
+	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/types"
 	"cmd/internal/src"
 )
@@ -73,6 +74,49 @@ func TestFrameViewAudit(t *testing.T) {
 			}
 		})
 	}
+	// A lookup may hide the index, but it cannot hide the generation.
+	// Feed the verifier lowered paths independently of source inference.
+	t.Run("returned element", func(t *testing.T) {
+		old := typecheck.Target
+		typecheck.Target = ir.NewPackage(true)
+		defer func() { typecheck.Target = old }()
+		ptr := types.NewPtr(slice.Elem())
+		lookup := ir.NewFunc(pos, pos, pkg.Lookup("Lookup"), types.NewSignature(nil,
+			[]*types.Field{types.NewField(pos, nil, slice)}, []*types.Field{types.NewField(pos, nil, ptr)}))
+		saveSummary(typecheck.Target, lookup, ir.OwnershipSummary{Result: elementResult})
+		call := ir.NewCallExpr(pos, ir.OCALLFUNC, lookup.Nname, ir.Nodes{s})
+		call.SetType(ptr)
+		p := ir.NewNameAt(pos, pkg.Lookup("p"), ptr)
+		p.Class, p.Curfn = ir.PAUTO, fn
+		assign := ir.NewAssignStmt(pos, p, call)
+		assign.Def, p.Defn = true, assign
+		use := ir.NewStarExpr(pos, p)
+		use.SetType(slice.Elem())
+		for _, tc := range []struct {
+			name  string
+			body  ir.Nodes
+			valid bool
+		}{
+			{"live", ir.Nodes{assign, use, drop}, true},
+			{"released", ir.Nodes{assign, drop, use}, false},
+			{"replaced", ir.Nodes{assign, arm(grow), use}, false},
+			{"backedge", ir.Nodes{assign, loop(use, grow)}, false},
+			{"renewed", ir.Nodes{loop(assign, use, grow)}, true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				fn.Body = tc.body
+				a := fixedAudit{
+					owners:     map[*ir.Name]frameOwner{s: {def: ir.NewAssignStmt(pos, s, nil), bytes: 256}},
+					statements: map[ir.Node]ir.Node{assign: fn},
+				}
+				a.findViews(fn)
+				a.verifyViews(fn)
+				if a.views[p].owner != s || (a.problem == "") != tc.valid {
+					t.Fatalf("unexpected element verdict: %q", a.problem)
+				}
+			})
+		}
+	})
 	// Re-entering a tuple declaration creates a new backing generation.
 	// A borrowed header from an earlier iteration cannot follow it.
 	other := local("other")

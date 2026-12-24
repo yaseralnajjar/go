@@ -80,6 +80,14 @@ func TestFrozenLookup(t *testing.T) {
 	checkProfiles(t, dir, "ok\n")
 }
 
+func TestMixedLookupOrigins(t *testing.T) {
+	dir := setup(t)
+	src := strings.Replace(lookupSource, "if p:=find", "local:=make([]row,1);local[0].id=4;if q:=find(local,key);q!=nil{return q.id};if p:=find", 1)
+	write(t, dir, "leaf/leaf.go", strings.ReplaceAll(src, "find", "Find"))
+	write(t, dir, "main.go", strings.Replace(lookupMain, "if leaf.Read", "if leaf.Read(4)==4&&leaf.Read", 1))
+	checkProfiles(t, dir, "ok\n")
+}
+
 func TestFrozenLookupReject(t *testing.T) {
 	for _, tc := range []struct{ name, from, to string }{
 		{"mutate rows", "if p:=find", "rows[0].value=0;if p:=find"},
@@ -93,10 +101,10 @@ func TestFrozenLookupReject(t *testing.T) {
 		{"inverted test", "p!=nil", "p==nil"},
 		{"unguarded", "if p:=find(alias,key);p!=nil{return value(p)}", "p:=find(alias,key);return p.id"},
 		{"captured result", "return value(p)", "return func()int{return p.value}()"},
-		{"mutable argument", "if p:=find", "local:=make([]row,1);if q:=find(local,key);q!=nil{return q.id};if p:=find"},
+		{"mutable argument overlap", "if p:=find", "local:=make([]row,1);if q:=find(local,key);q!=nil{local[0].id++;return q.id};if p:=find"},
 		{"indirect", "if p:=find", "f:=find;fp:=&f;if p:=(*fp)"},
 		{"owned result", "func Read", "func escape()*row{return find(rows,1)};func Read"},
-		{"exported lookup", "find", "Find"},
+		{"exported write", "func value(p *row) int{return", "func value(p *row) int{p.id++;return"},
 		{"local return", "return nil", "x:=row{};return &x"},
 		{"mixed owner", "return nil", "return new(row)"},
 		{"reset pointer", "if p.id", "p=new(row);if p.id"},
@@ -107,6 +115,9 @@ func TestFrozenLookupReject(t *testing.T) {
 			if source == lookupSource {
 				t.Fatal("unchanged source")
 			}
+			if tc.name == "exported write" {
+				source = strings.ReplaceAll(source, "find", "Find")
+			}
 			if tc.name == "owned result" {
 				source = strings.Replace(source, "if p:=find", "e:=escape();if e.id==key{return 1};if p:=find", 1)
 			}
@@ -115,4 +126,42 @@ func TestFrozenLookupReject(t *testing.T) {
 			rejectTable(t, dir)
 		})
 	}
+}
+
+// SpecialCase searches a caller-supplied slice and falls back to the
+// package tables. SimpleFold also calls the same lookup on static data.
+func TestUnicodeSpecialCase(t *testing.T) {
+	var src strings.Builder
+	src.WriteString(`package main
+import "unicode"
+func main() {
+`)
+	rules := unicode.TurkishCase
+	fmt.Fprintf(&src, "c := make(unicode.SpecialCase, %d)\n", len(rules))
+	for i, interval := range rules {
+		fmt.Fprintf(&src, "c[%d].Lo = %d; c[%d].Hi = %d\n", i, interval.Lo, i, interval.Hi)
+		for k, delta := range interval.Delta {
+			fmt.Fprintf(&src, "c[%d].Delta[%d] = %d\n", i, k, delta)
+		}
+	}
+	src.WriteString(`
+	var hash uint64
+	for r := rune(-1); r <= unicode.MaxRune+1; r++ {
+		hash = hash*1000003 + uint64(c.ToLower(r))
+		hash = hash*1000003 + uint64(c.ToUpper(r))
+		hash = hash*1000003 + uint64(c.ToTitle(r))
+		hash = hash*1000003 + uint64(unicode.SimpleFold(r))
+	}
+	println(hash)
+}`)
+	var hash uint64
+	for r := rune(-1); r <= unicode.MaxRune+1; r++ {
+		hash = hash*1000003 + uint64(rules.ToLower(r))
+		hash = hash*1000003 + uint64(rules.ToUpper(r))
+		hash = hash*1000003 + uint64(rules.ToTitle(r))
+		hash = hash*1000003 + uint64(unicode.SimpleFold(r))
+	}
+	dir := setup(t)
+	write(t, dir, "main.go", src.String())
+	checkProfiles(t, dir, fmt.Sprintln(hash))
 }

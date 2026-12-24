@@ -127,7 +127,7 @@ func TestFrozenLookupGuard(t *testing.T) {
 			cond := ir.NewBinaryExpr(pos, ir.ONE, p, ir.NewNilExpr(pos, ptr))
 			stmt := ir.NewIfStmt(pos, cond, nil, nil)
 			stmt.SetInit(ir.Nodes{as})
-			g := lookupGuard{stmt, p, fn}
+			g := lookupGuard{stmt: stmt, row: p, target: fn}
 			switch name {
 			case "detached":
 				as = ir.NewAssignStmt(pos, p, call)

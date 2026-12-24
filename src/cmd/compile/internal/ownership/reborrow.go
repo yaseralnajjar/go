@@ -151,7 +151,7 @@ func (ck *checker) inferReborrows() map[*ir.Name]loan {
 		}
 		// A projection or parameter never supplies an independent
 		// owner. Decide on ordinary copies after checking all uses.
-		projection := def.Y.Op() == ir.OADDR || place.viaRelay
+		projection := def.Y.Op() == ir.OADDR || place.viaRelay || lookupInput(def.Y) != nil
 		copies[q] = &reborrow{
 			place:      place,
 			projection: projection,
@@ -577,6 +577,9 @@ func (facts arrayFacts) address(v ir.Node) loan {
 // The forward check independently resolves the address using checker.borrow.
 // Index expressions without a static interval borrow the entire slice.
 func borrowSource(v ir.Node) loan {
+	if root := lookupInput(v); root != nil {
+		return whole(root).unknown()
+	}
 	// A field getter evaluates only a parameter name and forms a
 	// fixed address. It needs the same conflict check as an OADDR,
 	// including on each incoming edge of a selection.
@@ -684,5 +687,13 @@ func (w *nodeWalk) reborrowUse(q *ir.Name) bool {
 		return true
 	}
 	def, _ := q.Defn.(*ir.AssignStmt)
+	if def != nil && pointer(q.Type()) {
+		if parent != nil && parent.Op() == ir.ORETURN && elementLookup(q.Curfn) && lookupElement(q.Curfn, q) != nil {
+			return true
+		}
+		if nilOperand(parent) == q && lookupInput(def.Y) != nil {
+			return true
+		}
+	}
 	return localBorrowUse(q, def, parent, grand)
 }

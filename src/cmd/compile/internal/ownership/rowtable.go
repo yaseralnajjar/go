@@ -65,6 +65,10 @@ func copiedRowField(fn *ir.Func, n ir.Node) bool {
 // Addressing an element need not mark its slice header address-taken.
 func (reads *presenceReads) checkRowUse(fn *ir.Func, x *ir.Name, w *nodeWalk) bool {
 	if as := rowBinding(x); as != nil {
+		if elementLookup(directTarget(as.Y)) {
+			reads.checkElementUse(fn, x, as, w)
+			return true
+		}
 		if !rowBorrowUse(fn, x, as, w.parent, w.grand) {
 			reject(x, "lookup permits only reads of a present row")
 		} else if field, ok := w.parent.(*ir.SelectorExpr); ok {

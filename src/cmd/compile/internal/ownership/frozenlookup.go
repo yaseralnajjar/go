@@ -14,32 +14,12 @@ import (
 // pointer, including nil for a miss. The pointer confers neither write
 // permission nor a cleanup obligation.
 func (t frozenTables) row(fn *ir.Func, v ir.Node) frozenSet {
-	p, ok := v.(*ir.Name)
-	if !ok || p.Class != ir.PAUTO || p.Curfn != fn || p.IsClosureVar() || p.Addrtaken() || !pointer(p.Type()) {
-		return nil
-	}
-	as, ok := p.Defn.(*ir.AssignStmt)
-	if !ok || as.X != p || !as.Def || ir.Reassigned(p) {
-		return nil
-	}
-	a, ok := as.Y.(*ir.AddrExpr)
-	if !ok || a.Op() != ir.OADDR || len(a.Init()) != 0 {
-		return nil
-	}
-	idx, ok := a.X.(*ir.IndexExpr)
-	if !ok || idx.Op() != ir.OINDEX || len(idx.Init()) != 0 || !types.Identical(idx.Type(), p.Type().Elem()) {
-		return nil
-	}
-	rows, ok := idx.X.(*ir.Name)
-	if !ok || rows.Class != ir.PPARAM || rows.Curfn != fn || !view(rows.Type()) {
-		return nil
-	}
-	return t[rows]
+	return t[lookupElement(fn, v)]
 }
 
-// Both forms of lookup return nil or a borrow of static storage.
 // A private helper may depend on its closed set of callers. An
-// exported lookup must establish the lifetime from its own body.
+// exported lookup must establish a static or parameter-relative
+// lifetime from its own body.
 func (t frozenTables) recordLookups(pkg *ir.Package, checked []*ir.Func) {
 	for _, fn := range checked {
 		sig := fn.Type()
@@ -53,6 +33,8 @@ func (t frozenTables) recordLookups(pkg *ir.Package, checked []*ir.Func) {
 				continue
 			}
 			fact.FrozenRow = true
+		case !known && returnsElement(fn):
+			fact.Result = elementResult
 		case !known && rowLookupSignature(fn):
 			if !lookupReturns(fn, func(v ir.Node) bool { return returnedRow(fn, v) != nil }) {
 				continue
@@ -92,7 +74,7 @@ func guardedLookup(fn *ir.Func) bool {
 		return false
 	}
 	fact := typecheck.Target.OwnershipSummaries[fn]
-	return fact.FrozenRow || fact.Result == rowResult
+	return fact.FrozenRow || fact.Result == rowResult || fact.Result == elementResult
 }
 
 func frozenLookup(fn *ir.Func) bool {
@@ -170,10 +152,11 @@ type lookupGuard struct {
 	stmt   ir.Node
 	row    *ir.Name
 	target *ir.Func
+	input  *ir.Name // slice whose backing store supplies the returned element
 }
 
 func (g lookupGuard) valid(call *ir.CallExpr, use, guard ir.Node) bool {
-	if call.GoDefer || call.IsDDD || len(call.Init()) != 0 || directTarget(call) != g.target {
+	if call.GoDefer || call.IsDDD || len(call.Init()) != 0 || directTarget(call) != g.target || g.input != nil && lookupInput(call) != g.input {
 		return false
 	}
 	if test, ok := g.stmt.(*ir.BinaryExpr); ok {
@@ -201,7 +184,7 @@ func (e *effects) verifyLookups(pkg *ir.Package) {
 	if len(e.tables) == 0 && len(e.lookups) == 0 {
 		found := false
 		for _, fact := range pkg.OwnershipSummaries {
-			if fact.Result == rowResult {
+			if fact.Result == rowResult || fact.Result == elementResult {
 				found = true
 				break
 			}
@@ -226,7 +209,7 @@ func (e *effects) verifyLookups(pkg *ir.Package) {
 		case *ir.ClosureExpr:
 			for _, x := range v.Func.ClosureVars {
 				if p := x.Canonical(); e.tables[p] != nil && pointer(p.Type()) || rowBinding(p) != nil {
-					reject(n, "cannot capture a frozen table row")
+					reject(n, "cannot capture a borrowed table row")
 					return true
 				}
 			}

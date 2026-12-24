@@ -112,6 +112,46 @@ func TestUnsupportedSummaryResults(t *testing.T) {
 	}
 }
 
+func TestElementSummary(t *testing.T) {
+	old := typecheck.Target
+	typecheck.Target = ir.NewPackage(true)
+	defer func() { typecheck.Target = old }()
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	word := types.Types[types.TINT]
+	rows := types.NewSlice(word)
+	result := types.NewPtr(word)
+	for _, tc := range []struct {
+		name   string
+		args   []*types.Type
+		result *types.Type
+		mask   byte
+		valid  bool
+	}{
+		{"single", []*types.Type{rows}, result, 0, true},
+		{"after scalar", []*types.Type{word, rows}, result, 0, true},
+		{"no source", []*types.Type{word}, result, 0, false},
+		{"ambiguous", []*types.Type{rows, rows}, result, 0, false},
+		{"other input", []*types.Type{rows, result}, result, 0, false},
+		{"not a borrow", []*types.Type{rows}, word, 0, false},
+		{"wrong type", []*types.Type{rows}, types.NewPtr(types.Types[types.TINT64]), 0, false},
+		{"nonretaining", []*types.Type{rows}, result, 1, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var args []*types.Field
+			for _, typ := range tc.args {
+				args = append(args, types.NewField(pos, nil, typ))
+			}
+			sig := types.NewSignature(nil, args, []*types.Field{types.NewField(pos, nil, tc.result)})
+			fn := ir.NewFunc(pos, pos, &types.Sym{Name: "Find", Pkg: types.LocalPkg}, sig)
+			wire := strings.NewReader(trailer(len(args), elementResult, []byte{tc.mask}))
+			if err := ReadSummary(wire, fn); (err == nil) != tc.valid {
+				t.Fatalf("valid = %t, error = %v", tc.valid, err)
+			}
+		})
+	}
+}
+
 func TestFixedSliceSummarySize(t *testing.T) {
 	initReleaseTestTypes()
 	for width := uint64(1); width <= 129; width++ {

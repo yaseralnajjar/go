@@ -598,6 +598,9 @@ func (c *checker) checkedCall(n *ir.CallExpr, deferred bool) (result loan) {
 				continue
 			}
 		}
+		if !deferred && c.tables.global(a) && c.lendTable(a.(*ir.Name), fn, i) {
+			continue
+		}
 		if a.Op() == ir.OSTR2BYTES {
 			if deferred || method || stored != nil || !c.lendStringBytes(n, a.(*ir.ConvExpr)) {
 				reject(a, "temporary byte slice requires an immediate read-only call")

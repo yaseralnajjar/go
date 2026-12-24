@@ -1107,6 +1107,13 @@ func (c *checker) lowerStmt(n ir.Node, allowOwner bool) ir.Node {
 				moved = root
 			} else if v.Type().IsPtr() && rowLookup(c.fn) {
 				c.returnRow(v)
+			} else if v.Type().IsPtr() && elementLookup(c.fn) {
+				if !ir.IsNil(v) {
+					root := lookupElement(c.fn, v)
+					if root == nil || c.borrow(v).root != root {
+						reject(v, "expected an element borrowed from the slice parameter")
+					}
+				}
 			} else if v.Type().IsPtr() && frozenLookup(c.fn) {
 				if !ir.IsNil(v) {
 					if p, ok := v.(*ir.Name); !ok || c.live[p] != -1 || c.tables.row(c.fn, v) == nil || c.tables[p] == nil {

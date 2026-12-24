@@ -95,7 +95,7 @@ func frameBindings(fn *ir.Func, stable, transferred ir.NameSet) frameDefs {
 						continue
 					}
 					hasSlice = true
-				} else if !p.Type().IsPtr() || relaySource(v) != nil || fieldGetter(v) != nil {
+				} else if !p.Type().IsPtr() || relaySource(v) != nil || fieldGetter(v) != nil || elementLookup(directTarget(v)) {
 					continue
 				}
 			default:

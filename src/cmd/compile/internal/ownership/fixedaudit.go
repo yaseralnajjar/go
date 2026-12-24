@@ -788,7 +788,8 @@ func (a *fixedAudit) uses(n, parent ir.Node) bool {
 				call, ok := parent.(*ir.CallExpr)
 				valid = ok && recordArgument(call, p)
 			} else {
-				valid = localBorrowUse(p, p.Defn.(*ir.AssignStmt), parent, nil)
+				def := p.Defn.(*ir.AssignStmt)
+				valid = localBorrowUse(p, def, parent, nil) || nilOperand(parent) == p && lookupInput(def.Y) == a.views[p].source
 			}
 		}
 		if !a.defined[p] || !a.defined[a.views[p].source] || a.owners[a.views[p].owner].def != nil && !a.defined[a.views[p].owner] || parent != p.Defn && !valid {
@@ -893,7 +894,14 @@ func (a *fixedAudit) uses(n, parent ir.Node) bool {
 				a.fail(n, "unsupported pointer call")
 				return false
 			}
-			if relaySource(call) != nil {
+			if elementLookup(directTarget(call)) {
+				// The call must still define the view that the generation
+				// audit follows until its last use.
+				if !a.viewSource(call, parent) {
+					a.fail(n, "unverified element loan in allocation frame")
+					return false
+				}
+			} else if relaySource(call) != nil {
 				if root := relayRoot(call); a.owners[root].def != nil && !borrowedRelayUse(n, parent) {
 					if as, ok := parent.(*ir.AssignStmt); ok && movedPointer(as) == root && a.moves[as.X.(*ir.Name)] == root {
 						break

@@ -213,6 +213,47 @@ No caller can write through the pointer, capture it, give it to a mutating metho
 
 [Summary version 144](summary.go) assigns a separate result kind to these borrows and moves the first parameter ordinal from 25 to 26. Rebuild the compiler, driver, linker and checked archives together. The [archive test](rowlookup_test.go) changes a private constructor to a table lookup without changing its Go type. The linker rejects the stale caller and the compiler rejects the invalid write on rebuild.
 
+## Returning an element of a slice
+
+```go
+func Find(key int, rows []Row) *Row {
+    for i := range rows {
+        p := &rows[i]
+        if p.Key == key {
+            return p
+        }
+    }
+    return nil
+}
+```
+
+The [result proof](elementlookup.go) ties each non-nil return to an element
+of the same incoming slice. The function can return the address directly
+or through an immutable local. It must preserve the parameter's header.
+Currently the signature identifies a unique slice of pointer-free elements
+and any remaining parameters are scalars. A mixture of fresh and borrowed
+results would give the caller incompatible cleanup obligations.
+
+A caller can use `if p := Find(k, rows); p != nil { p.Value++ }` with an
+exclusive loan. The caller cannot tell which index was selected, so the
+loan covers every element until the last use of `p`. A guard also has to
+dominate calls that read through `p`. The [allocation audit](frameview.go)
+reconstructs the source from the lowered call and follows the backing
+storage through branches, growth, transfers and releases. Only the owner
+releases storage. The [ledger test](elementlookup_linux_amd64_test.go)
+checks that the release sees a write through the returned pointer even
+when the call was the last direct use of the slice.
+
+A helper may serve both caller-owned and static tables. A static argument
+keeps its read-only restriction through the helper and its result. The
+[Unicode test](frozenlookup_test.go) exercises both origins using the
+standard library's special casing and simple folding operations.
+
+[Summary version 189](summary.go) reserves result kind 29 and starts
+parameter ordinals at 30. Rebuild checked archives, the driver, compiler
+and linker together. A returned element keeps its input borrowed beyond
+the call, so it cannot carry the ordinary non-retaining read effect.
+
 ## Returning a borrow of a field
 
 ```go

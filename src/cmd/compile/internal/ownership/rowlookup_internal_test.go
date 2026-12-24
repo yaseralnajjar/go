@@ -167,8 +167,8 @@ func TestRowLookupGuard(t *testing.T) {
 	as.Def = true
 	x.Defn = as
 	test := ir.NewBinaryExpr(pos, ir.ONE, call, ir.NewNilExpr(pos, ptr))
-	binding := lookupGuard{as, x, fn}
-	direct := lookupGuard{test, nil, fn}
+	binding := lookupGuard{stmt: as, row: x, target: fn}
+	direct := lookupGuard{stmt: test, target: fn}
 	if !binding.valid(call, as, nil) || !direct.valid(call, test, nil) {
 		t.Fatal("lost original lookup")
 	}

@@ -54,7 +54,8 @@ const (
 	ownedSliceResult      = 26 // fresh array with a dynamic length and capacity
 	elementsSliceResult   = 27 // fresh array from capacity-independent reads
 	fallibleSliceResult   = 28 // owned slices and copies followed by a failure bit
-	firstParamResult      = 29
+	elementResult         = 29 // nullable borrow of an element of the slice parameter
+	firstParamResult      = 30
 	// The maximum allocation size on the checked linux/amd64 runtime.
 	maxOwnedBytes = 1 << 48
 )
@@ -130,6 +131,10 @@ func recordSummaries(pkg *ir.Package, checked []*ir.Func, writes map[*ir.Name]bo
 	fields := fieldResults(pkg, checked)
 	for _, fn := range checked {
 		fact := pkg.OwnershipSummaries[fn]
+		if fact.Result == elementResult && !returnsElement(fn) {
+			reject(fn, "cannot verify the origin of a returned element after lowering")
+			continue
+		}
 		if fact.Result == fieldResult {
 			if off, ok := fields[fn]; !ok || off != fact.FieldOffset {
 				reject(fn, "cannot verify returned field after lowering")
@@ -263,6 +268,9 @@ func WriteSummary(w *bytes.Buffer, fn *ir.Func) {
 	}
 	if fact.Result == ownedSliceResult && !ownedSliceSignature(fn) {
 		base.FatalfAt(fn.Pos(), "invalid fresh slice summary for %v", fn)
+	}
+	if fact.Result == elementResult && (elementParam(fn) < 0 || !allZero(fact.ReadOnly)) {
+		base.FatalfAt(fn.Pos(), "invalid element result summary for %v", fn)
 	}
 	if fact.Result == rowResult && !rowLookupSignature(fn) {
 		base.FatalfAt(fn.Pos(), "invalid record lookup summary for %v", fn)
@@ -534,6 +542,8 @@ func ReadSummary(r *strings.Reader, fn *ir.Func) error {
 			validResult = !sig.HasShape() && validOwnedSliceSignature(fn, *fact, false)
 		}
 		validResult = validResult && (fact.ErrorMode == ir.ErrorFull || sig.Recv() == nil) && types.IsExported(fn.Sym().Name) && fn.Sym().Linkname == ""
+	} else if fact.Result == elementResult {
+		validResult = elementParam(fn) >= 0 && allZero(fact.ReadOnly)
 	} else if fact.Result == rowResult {
 		validResult = rowLookupSignature(fn)
 	} else if fact.Result == fieldResult {

@@ -236,11 +236,30 @@ func literalField(lit *ir.CompLitExpr, f *types.Field) ir.Node {
 }
 
 // A package slice with a static initializer has a fixed header. Only
-// allow reads and direct calls to helpers specialized to these rows.
+// allow reads and calls with verified effects.
 // In particular it must never enter the set of movable local owners.
 func (t frozenTables) global(n ir.Node) bool {
 	x, ok := n.(*ir.Name)
 	return ok && x.Class == ir.PEXTERN && view(x.Type()) && len(t[x]) == 1
+}
+
+// lendTable handles a helper that can receive either a package table
+// or an ordinary slice. Propagate writes through the formal parameter
+// so that even an indirect mutation of static storage is rejected.
+func (c *checker) lendTable(table *ir.Name, fn *ir.Func, i int) bool {
+	if !c.functions[fn] || !concreteBody(fn) || !copyResults(fn.Type()) && !elementLookup(fn) {
+		return false
+	}
+	params := fn.Type().RecvParams()
+	if i >= len(params) {
+		return false
+	}
+	p, _ := params[i].Nname.(*ir.Name)
+	if p == nil || p.Curfn != fn || p.Class != ir.PPARAM || !view(p.Type()) || !types.Identical(p.Type().Elem(), table.Type().Elem()) {
+		return false
+	}
+	c.effects.pass(table, p)
+	return true
 }
 
 func (t frozenTables) rows(n ir.Node) frozenSet {

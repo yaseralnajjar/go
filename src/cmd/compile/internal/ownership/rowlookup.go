@@ -65,7 +65,11 @@ func rowBinding(x *ir.Name) *ir.AssignStmt {
 		return nil
 	}
 	as, ok := x.Defn.(*ir.AssignStmt)
-	if !ok || as.X != x || !as.Def || !rowLookup(directTarget(as.Y)) {
+	if !ok || as.X != x || !as.Def {
+		return nil
+	}
+	target := directTarget(as.Y)
+	if !rowLookup(target) && !elementLookup(target) {
 		return nil
 	}
 	return as
@@ -91,9 +95,9 @@ func (c *checker) checkLookup(call *ir.CallExpr, use ir.Node, row *ir.Name) {
 		c.effects.lookups = make(map[*ir.CallExpr]lookupGuard)
 	}
 	target := directTarget(call)
-	c.effects.lookups[call] = lookupGuard{use, row, target}
+	c.effects.lookups[call] = lookupGuard{stmt: use, row: row, target: target, input: lookupInput(call)}
 	c.call(call, false)
-	if rowLookup(target) {
+	if rowLookup(target) || elementLookup(target) {
 		// Preserve the origin of the borrow for the pre-walk audit.
 		call.NoInline = true
 	}
@@ -106,15 +110,35 @@ func (c *checker) bindLookup(x *ir.Name, as *ir.AssignStmt) {
 		reject(as, "lookup requires a single immutable binding")
 		return
 	}
+	if elementLookup(directTarget(call)) {
+		root := lookupInput(call)
+		if root == nil {
+			reject(call, "element lookup requires a stable slice argument")
+			return
+		}
+		if c.tables.global(root) {
+			// This particular invocation borrows immutable static data.
+			c.tables[x] = frozenSet{}
+		} else {
+			l, ok := c.reborrows[x]
+			if !ok || l != whole(root).unknown() || c.borrow(root).root != root {
+				reject(call, "cannot establish the lifetime of the returned element")
+				return
+			}
+			c.borrowRoots[x] = root
+		}
+	}
 	c.checkLookup(call, as, x)
-	c.live[x] = -1
+	if c.borrowRoots[x] == nil {
+		c.live[x] = -1
+	}
 	c.bindings = append(c.bindings, x)
 }
 
 func (c *checker) testLookup(test *ir.BinaryExpr) bool {
 	switch x := nilOperand(test).(type) {
 	case *ir.Name:
-		return rowBinding(x) != nil && c.live[x] == -1
+		return rowBinding(x) != nil && (c.live[x] == -1 || c.borrowRoots[x] != nil)
 	case *ir.CallExpr:
 		if rowLookup(directTarget(x)) && !x.GoDefer && !x.IsDDD {
 			c.checkLookup(x, test, nil)

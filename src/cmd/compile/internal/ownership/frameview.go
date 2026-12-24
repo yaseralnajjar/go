@@ -26,6 +26,9 @@ func frameViewBinding(as *ir.AssignStmt) (dst, root *ir.Name) {
 		return v, src
 	}
 	if pointer(dst.Type()) {
+		if src := lookupInput(as.Y); src != nil && src.Curfn == dst.Curfn && types.Identical(as.Y.Type(), dst.Type()) {
+			return dst, src
+		}
 		addr, ok := as.Y.(*ir.AddrExpr)
 		if !ok || addr.Op() != ir.OADDR {
 			return nil, nil

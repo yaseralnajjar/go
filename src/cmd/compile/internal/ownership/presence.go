@@ -66,7 +66,7 @@ func (reads presenceReads) verify(fn *ir.Func, c *checker) {
 	a := g.forward.presence
 	for _, r := range reads {
 		points := a.sites[r.site]
-		if access, ok := r.site.(*ir.StarExpr); ok {
+		if access, ok := r.site.(*ir.StarExpr); ok && zeroSlot(access.X) == r.name {
 			if g.valid && len(points) == 1 && g.forward.provesPresent(entry, points[0], r.name) {
 				c.recordDerefs(expressionFaults{access})
 			}
