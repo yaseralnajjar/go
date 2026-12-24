@@ -35,32 +35,49 @@ func (g templateGraph) record(p *Package, f *ast.File, imports map[string]*Packa
 	for _, d := range f.Decls {
 		g.recordResults(p, d, imports, dots)
 		fn, ok := d.(*ast.FuncDecl)
-		if !ok || fn.Recv != nil && !fn.Name.IsExported() || fn.Body == nil || fn.Type.TypeParams != nil {
+		if !ok || fn.Body == nil || fn.Type.TypeParams != nil {
 			continue
 		}
 		key := templateFunc{p, fn.Name.Name}
-		if fn.Recv != nil {
-			// Only methods with a single named interface argument
-			// can be specialized. A type alias can hide that interface.
-			args := fn.Type.Params.List
-			if len(args) != 1 || len(args[0].Names) != 1 {
-				continue
-			}
-			switch ast.Unparen(args[0].Type).(type) {
-			case *ast.Ident, *ast.SelectorExpr:
-			default:
-				continue
-			}
-			key.name = "." + key.name
-		}
+		// A pointer receiver or parameter may carry the dispatched
+		// interface in a field. A private method can be the only place
+		// that calls it. Keep that edge separate from a direct call on
+		// an interface parameter, even when the method names coincide.
+		records := make(map[string]bool)
 		params := make(map[string]bool)
-		for _, field := range fn.Type.Params.List {
-			for _, name := range field.Names {
-				params[name.Name] = true
+		if fn.Recv != nil {
+			key.name = "." + key.name
+			for _, field := range fn.Recv.List {
+				if _, ok := ast.Unparen(field.Type).(*ast.StarExpr); ok {
+					for _, name := range field.Names {
+						records[name.Name] = true
+					}
+				}
 			}
 		}
-		if len(params) == 0 {
+		for _, field := range fn.Type.Params.List {
+			// A type alias can hide either a pointer or an interface.
+			_, ptr := ast.Unparen(field.Type).(*ast.StarExpr)
+			named := false
+			switch ast.Unparen(field.Type).(type) {
+			case *ast.Ident, *ast.SelectorExpr:
+				named = true
+			}
+			for _, name := range field.Names {
+				if ptr || named {
+					records[name.Name] = true
+				}
+				if fn.Recv == nil || named && len(fn.Type.Params.List) == 1 && len(field.Names) == 1 {
+					params[name.Name] = true
+				}
+			}
+		}
+		if len(params) == 0 && len(records) == 0 {
 			continue
+		}
+		record := func(e ast.Expr) bool {
+			id, ok := ast.Unparen(e).(*ast.Ident)
+			return ok && records[id.Name]
 		}
 		param := func(e ast.Expr) bool {
 			id, ok := ast.Unparen(e).(*ast.Ident)
@@ -75,11 +92,15 @@ func (g templateGraph) record(p *Package, f *ast.File, imports map[string]*Packa
 			}
 			switch fun := ast.Unparen(call.Fun).(type) {
 			case *ast.SelectorExpr:
+				if record(fun.X) {
+					u.forward = append(u.forward, templateFunc{p, "." + fun.Sel.Name})
+				}
 				if !fun.Sel.IsExported() {
 					return true
 				}
 				receiver, _ := ast.Unparen(fun.X).(*ast.Ident)
-				if param(fun.X) || receiver != nil && testedReceiver(stack, receiver.Name, param) {
+				field, _ := ast.Unparen(fun.X).(*ast.SelectorExpr)
+				if field != nil && record(field.X) || param(fun.X) || receiver != nil && testedReceiver(stack, receiver.Name, param) {
 					u.methods = append(u.methods, "."+fun.Sel.Name)
 				}
 				if id := receiver; id != nil && imports[id.Name] != nil && slices.ContainsFunc(call.Args, param) {

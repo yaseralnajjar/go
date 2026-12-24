@@ -472,3 +472,25 @@ func FuzzOwnershipMethodUses(f *testing.F) {
 		}
 	})
 }
+
+func TestOwnershipStoredMethodRoots(t *testing.T) {
+	file := ownershipTestFile(t)
+	reader := file("reader", "type Source int")
+	stream := file("stream", `
+type Pair struct { Input Reader; Output Writer }
+func (s *Pair) pump(){s.Input.Read(nil)}
+func (s *Pair) Fill(){s.pump()}
+func (s *Pair) Unused(){s.Output.Write(nil)}
+func Drain(s *Pair){s.Output.Flush()}
+`)
+	app := file("main", `import("reader";"stream")
+func main(){
+ b:=stream.Pair{Input:reader.Source(0)}
+ b.Fill()
+ stream.Drain(&b)
+}`, reader, stream)
+	ownershipRoots([]*Package{app}, map[*Package]bool{app: true, reader: true, stream: true})
+	if got, want := reader.Internal.OwnershipRoots, "ownershiproots .Fill .Flush .Read Source\n"; got != want {
+		t.Fatalf("reader roots = %q, want %q", got, want)
+	}
+}

@@ -240,6 +240,38 @@ func (v orderVars) transfer(s orderState, stmt ir.Node) orderState {
 	return out
 }
 
+// A successful range step assigns a nonnegative key strictly below
+// the count or length saved on entry. Relate it to the current local
+// only if every backedge preserves that local. A write to the key in
+// the body still kills the relation in transfer. The exit edge bypasses
+// the step, including when the count is zero or negative.
+type rangeOrder struct{ key, limit int }
+
+func (v orderVars) rangeOrders(f *forwardFlow) map[*flowPoint]rangeOrder {
+	var steps map[*flowPoint]rangeOrder
+	for p, stmt := range f.stmt {
+		r, ok := stmt.(*ir.RangeStmt)
+		if !ok || r.Key == nil || len(r.Key.Init()) != 0 || len(r.X.Init()) != 0 || r.Value != nil {
+			continue
+		}
+		limit := r.X
+		if n, ok := limit.(*ir.UnaryExpr); ok && n.Op() == ir.OLEN {
+			limit = n.X
+		}
+		x, ok := limit.(*ir.Name)
+		if !ok || len(x.Init()) != 0 || r.Key == x || v.id(x) < 0 || v.id(r.Key) < 0 ||
+			!r.Key.Type().IsKind(types.TINT) || !x.Type().IsKind(types.TINT) && !x.Type().IsSlice() && !x.Type().IsString() ||
+			writesIndices(r.Body, x, nil) {
+			continue
+		}
+		if steps == nil {
+			steps = make(map[*flowPoint]rangeOrder)
+		}
+		steps[p] = rangeOrder{v.id(r.Key), v.id(x)}
+	}
+	return steps
+}
+
 func (v orderVars) solve(r *reachingValues) map[*flowPoint]orderState {
 	n := len(v) + 1
 	initial := orderState{n, make([]int8, n*n)}
@@ -253,6 +285,7 @@ func (v orderVars) solve(r *reachingValues) map[*flowPoint]orderState {
 			initial.put(0, i, 0)
 		}
 	}
+	steps := v.rangeOrders(r.flow)
 	in := map[*flowPoint]orderState{r.entry: initial}
 	work := []*flowPoint{r.entry}
 	queued := make(map[*flowPoint]bool)
@@ -261,6 +294,9 @@ func (v orderVars) solve(r *reachingValues) map[*flowPoint]orderState {
 		work = work[1:]
 		queued[p] = false
 		out := v.transfer(in[p], r.flow.stmt[p])
+		if step, ok := steps[p]; ok {
+			out = out.constrain(0, step.key, 0).constrain(step.key, step.limit, -1)
+		}
 		next := r.flow.next[p]
 		for j, q := range next {
 			state := out

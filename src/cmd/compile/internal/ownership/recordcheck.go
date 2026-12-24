@@ -16,10 +16,10 @@ import (
 // After expansion the ordinary flow checks decide which error
 // identities and guards reach the caller.
 type recordVerifier struct {
-	fn        *ir.Func
-	roots     ir.NameSet
-	locals    ir.NameSet
-	usedError bool
+	fn          *ir.Func
+	roots       ir.NameSet
+	locals      ir.NameSet
+	specialized bool
 }
 
 func recordAccessBody(fn *ir.Func) bool {
@@ -52,21 +52,25 @@ func recordAccessBody(fn *ir.Func) bool {
 		}
 		v.locals.Add(x)
 	}
-	return v.block(fn.Body, true) && v.usedError
+	return v.block(fn.Body, true) && v.specialized
 }
 
-func (v *recordVerifier) field(n ir.Node) bool {
+func (v *recordVerifier) boundField(n ir.Node) bool {
 	s, ok := n.(*ir.SelectorExpr)
 	if !ok || s.Op() != ir.ODOTPTR || len(s.Init()) != 0 || s.Prealloc != nil ||
 		s.Selection == nil || s.Selection.Type != s.Type() || len(s.X.Init()) != 0 {
 		return false
 	}
 	x, ok := s.X.(*ir.Name)
-	if !ok || !v.roots.Has(x) || !slices.Contains(x.Type().Elem().Fields(), s.Selection) {
+	return ok && v.roots.Has(x) && slices.Contains(x.Type().Elem().Fields(), s.Selection)
+}
+
+func (v *recordVerifier) field(s ir.Node) bool {
+	if !v.boundField(s) {
 		return false
 	}
 	if s.Type() == types.ErrorType {
-		v.usedError = true
+		v.specialized = true
 		return true
 	}
 	return scalar(s.Type())
@@ -88,6 +92,9 @@ func (v *recordVerifier) value(n ir.Node, t *types.Type) bool {
 	}
 	if x, ok := n.(*ir.Name); ok {
 		return v.locals.Has(x) || t == types.ErrorType && x.Class == ir.PEXTERN
+	}
+	if e, ok := n.(*ir.UnaryExpr); ok {
+		return (e.Op() == ir.OLEN || e.Op() == ir.OCAP) && t == types.Types[types.TINT] && v.buffer(e.X)
 	}
 	if e, ok := n.(*ir.BinaryExpr); ok {
 		return t.IsInteger() && e.RType == nil && nonTrappingArithmetic(e.Op()) && v.value(e.X, t) && v.value(e.Y, t)
@@ -139,7 +146,7 @@ func (v *recordVerifier) block(body ir.Nodes, outer bool) bool {
 				return false
 			}
 		case *ir.AssignStmt:
-			if !v.value(n.Y, n.X.Type()) {
+			if n.Y == nil || !types.Identical(n.X.Type(), n.Y.Type()) || !v.value(n.Y, n.X.Type()) && !v.dispatch(ir.Nodes{n.Y}) {
 				return false
 			}
 			if n.Def {
@@ -152,11 +159,12 @@ func (v *recordVerifier) block(body ir.Nodes, outer bool) bool {
 				return false
 			}
 		case *ir.AssignListStmt:
-			if n.Op() != ir.OAS2 || len(n.Lhs) != len(n.Rhs) || n.Def && !freshDecls(v.fn, n) || !n.Def && len(n.Init()) != 0 {
+			if n.Op() != ir.OAS2 || len(n.Lhs) != len(n.Rhs) || n.Def && (len(n.Init()) != len(n.Lhs) || !declaredBindings(v.fn, n, assignmentName)) || !n.Def && len(n.Init()) != 0 {
 				return false
 			}
+			dispatch := v.dispatch(n.Rhs)
 			for i, rhs := range n.Rhs {
-				if !v.value(rhs, n.Lhs[i].Type()) || !n.Def && !v.destination(n.Lhs[i]) {
+				if !types.Identical(rhs.Type(), n.Lhs[i].Type()) || !dispatch && !v.value(rhs, n.Lhs[i].Type()) || !n.Def && !v.destination(n.Lhs[i]) {
 					return false
 				}
 			}
@@ -165,13 +173,19 @@ func (v *recordVerifier) block(body ir.Nodes, outer bool) bool {
 					v.locals.Add(x.(*ir.Name))
 				}
 			}
+		case *ir.CallExpr:
+			if !v.dispatchCall(n) {
+				return false
+			}
 		case *ir.ReturnStmt:
 			results := recordReturnValues(v.fn, n)
 			if i != len(body)-1 || len(n.Init()) != 0 || len(results) != v.fn.Type().NumResults() {
 				return false
 			}
+			dispatch := v.dispatch(results)
 			for i, result := range results {
-				if !v.value(result, v.fn.Type().Result(i).Type) {
+				t := v.fn.Type().Result(i).Type
+				if !types.Identical(result.Type(), t) || !dispatch && !v.value(result, t) {
 					return false
 				}
 			}

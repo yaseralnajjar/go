@@ -41,6 +41,10 @@ func main(){
 
 func TestOrderFlowReject(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
+		{"saved count", "for k:=range j {if k==0 {j=0;continue};if j<=len(s){_=s[k]}}"},
+		{"changed index", "if j<=len(s){for k:=range j {k=len(s);_=s[k]}}"},
+		{"empty range", "if j<=len(s){for k=range j{};_=s[k]}"},
+		{"shortened header", "if j<=len(s){for k:=range j{s=s[:0];_=s[k]}}"},
 		{"spare capacity", "if i>=0 && i<=k && k<j && j<=len(s){leaf.Both(s[:i:j],s[k:])}"},
 		{"unrelated paths", "if i>=0 && i<=len(s) && j>=0 && j<=len(s) { if i<=k || k<=j {leaf.Both(s[:i:i],s[j:])} }"},
 		{"negative", "if i<j && j<=len(s){_=s[i]}"},
@@ -188,4 +192,23 @@ func main(){
  println("ok")
 }`)
 	checkProfiles(t, dir, "ok\n")
+}
+
+// The guard ties an untrusted count to a specific slice. A successful
+// integer range step must preserve the strict bound even without SSA.
+func TestOrderFlowRange(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+//go:noinline
+func sum(s []byte,n int)int{
+ if n>len(s){return -1}
+ total:=0
+ for i:=range n {total+=int(s[i])}
+ return total
+}
+func main(){
+ p:=[]byte{10,20,12}
+ println(sum(p,-1),sum(p,0),sum(p,2),sum(p,3),sum(p,4))
+}`)
+	checkProfiles(t, dir, "0 0 30 42 -1\n")
 }

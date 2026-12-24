@@ -65,6 +65,12 @@ func freshDecls(fn *ir.Func, as *ir.AssignListStmt) bool {
 // Blanks consume results but introduce no declarations. Callers that
 // retain every right-hand side can still split the non-blank names.
 func freshBindings(fn *ir.Func, as *ir.AssignListStmt) bool {
+	return declaredBindings(fn, as, sourceName)
+}
+
+// An expanded call uses private result slots. Its verifier checks the
+// tuple as one operation and may rebind these slots during composition.
+func declaredBindings(fn *ir.Func, as *ir.AssignListStmt, valid func(*ir.Func, *ir.Name) bool) bool {
 	if as.Op() != ir.OAS2 || !as.Def || len(as.Lhs) < 2 || len(as.Lhs) != len(as.Rhs) || len(as.Init()) == 0 {
 		return false
 	}
@@ -74,7 +80,7 @@ func freshBindings(fn *ir.Func, as *ir.AssignListStmt) bool {
 			continue
 		}
 		x, ok := lhs.(*ir.Name)
-		if !ok || x.Class != ir.PAUTO || x.Defn != as || x.Addrtaken() || !sourceName(fn, x) || len(init) == 0 {
+		if !ok || x.Class != ir.PAUTO || x.Defn != as || x.Addrtaken() || !valid(fn, x) || len(init) == 0 {
 			return false
 		}
 		d, ok := init[0].(*ir.Decl)

@@ -128,7 +128,13 @@ func (r *localRecord) zeroField(fn *ir.Func, key recordKey, t *types.Type, promo
 	}
 	pos := r.birth.Pos()
 	zero := ir.NewAssignStmt(pos, nil, nil)
-	if copyValue(t) {
+	if scalar(t) {
+		// A scalar field is a mutable source variable. Its assignments
+		// and guards must participate in the same flow proofs as those
+		// of the sibling slice header.
+		zero.Y = ir.NewZero(pos, t)
+		promoted.bind(fn, zero, t)
+	} else if t.IsString() {
 		zero.X = typecheck.TempAt(pos, fn, t)
 	} else if fixedSlice(t) {
 		x := emptySliceSlot(fn, zero, t)
@@ -840,12 +846,7 @@ func (p *localRecord) initialize(fn *ir.Func, v ir.Node, body *ir.Nodes, edit fu
 			body.Append(edit(typecheck.Stmt(ir.NewAssignStmt(elt.Pos(), slot, elt))))
 		case pointer(elt.Type()), view(elt.Type()), copyValue(elt.Type()), interfaceParameterType(elt.Type()):
 			as := ir.NewAssignStmt(elt.Pos(), nil, elt)
-			if !scalar(elt.Type()) {
-				p.fields[key] = promoted.bind(fn, as, elt.Type())
-			} else {
-				as.X = typecheck.TempAt(elt.Pos(), fn, elt.Type())
-				p.fields[key] = as.X.(*ir.Name)
-			}
+			p.fields[key] = promoted.bind(fn, as, elt.Type())
 			// Only now does a nested new(value) have a standalone
 			// destination. Evaluate it before the next field, just
 			// like a declaration in the enclosing block.

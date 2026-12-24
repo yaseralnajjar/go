@@ -73,7 +73,11 @@ func joinRecordReturns(fn *ir.Func) bool {
 			switch n := stmt.(type) {
 			case *ir.ReturnStmt:
 				out := list[:i:i]
-				for j, result := range recordReturnValues(fn, n) {
+				values := recordReturnValues(fn, n)
+				if call := resultInvocation(values); call != nil {
+					values = bindRecordCall(fn, call, &out)
+				}
+				for j, result := range values {
 					out.Append(typecheck.Stmt(ir.NewAssignStmt(n.Pos(), results[j], result)))
 				}
 				out.Append(typecheck.Stmt(ir.NewAssignStmt(n.Pos(), done, ir.NewBool(n.Pos(), true))))
@@ -81,6 +85,14 @@ func joinRecordReturns(fn *ir.Func) bool {
 			case *ir.BlockStmt:
 				n.List, exits = rewrite(n.List)
 			case *ir.IfStmt:
+				// When one branch always exits, the other is the only
+				// predecessor of the suffix. Keep the condition on that
+				// edge so the ordinary flow analysis can use its bounds.
+				if len(n.Else) == 0 && i+1 < len(list) && recordReturns(n.Body) {
+					n.Body, _ = rewrite(n.Body)
+					n.Else, _ = rewrite(list[i+1:])
+					return list[: i+1 : i+1], true
+				}
 				var other bool
 				n.Body, exits = rewrite(n.Body)
 				n.Else, other = rewrite(n.Else)

@@ -22,7 +22,7 @@ func recordAccessMethod(fn *ir.Func) bool {
 
 // The signature determines which inputs name records and which are
 // passed by value. Only the body can prove the operations on each root.
-// Require an error field so ordinary record methods keep their ABI.
+// Only dispatch and error fields require caller-side specialization.
 func recordTransferSignature(fn *ir.Func) bool {
 	t := fn.Type()
 	if t.HasShape() || t.IsVariadic() || fn.Wrapper() || fn.ABIWrapper() ||
@@ -40,7 +40,7 @@ func recordTransferSignature(fn *ir.Func) bool {
 		}
 		if !found {
 			for _, f := range p.Type.Elem().Fields() {
-				if f.Type == types.ErrorType {
+				if f.Type == types.ErrorType || interfaceParameterType(f.Type) {
 					found = true
 					break
 				}
@@ -324,12 +324,17 @@ func (plan recordTransfer) expand(fn *ir.Func, stmt ir.Node, call *ir.CallExpr, 
 	var project func(ir.Node) ir.Node
 	project = func(n ir.Node) ir.Node {
 		switch n.(type) {
-		case *ir.BinaryExpr, *ir.UnaryExpr, *ir.LogicalExpr:
+		case *ir.BinaryExpr, *ir.UnaryExpr, *ir.LogicalExpr, *ir.CallExpr, *ir.SliceExpr:
 			expr := ir.Copy(n)
 			ir.EditChildren(expr, project)
 			return expr
 		}
 		if s, ok := n.(*ir.SelectorExpr); ok {
+			if s.Op() == ir.ODOTINTER {
+				sel := ir.Copy(s).(*ir.SelectorExpr)
+				sel.X = project(s.X)
+				return sel
+			}
 			// The verifier permits only a direct field of a bound record.
 			// Reusing the same actual for two formals preserves aliasing.
 			root := s.X.(*ir.Name)
@@ -367,21 +372,30 @@ func (plan recordTransfer) expand(fn *ir.Func, stmt ir.Node, call *ir.CallExpr, 
 			case *ir.AssignListStmt:
 				// Snapshot the whole right side before changing any
 				// field. Commit repeated destinations from left to right.
-				values := make([]*ir.Name, len(n.Rhs))
-				for i, v := range n.Rhs {
-					values[i] = snapshot(v)
+				var values ir.Nodes
+				if call := resultInvocation(n.Rhs); call != nil {
+					values = bindRecordCall(fn, project(call).(*ir.CallExpr), &body)
+				} else {
+					for _, v := range n.Rhs {
+						values.Append(snapshot(v))
+					}
 				}
 				for i, x := range n.Lhs {
 					if n.Def {
-						locals[x.(*ir.Name)] = values[i]
+						locals[x.(*ir.Name)] = values[i].(*ir.Name)
 					} else {
 						body.Append(typecheck.Stmt(ir.NewAssignStmt(pos, project(x), values[i])))
 					}
 				}
+			case *ir.CallExpr:
+				body.Append(project(n))
 			case *ir.ReturnStmt:
 				// A discarded call still executes every preceding store.
 				// Evaluate its results too, including package sentinels.
 				values := recordReturnValues(target, n)
+				if call := resultInvocation(values); call != nil {
+					values = bindRecordCall(fn, project(call).(*ir.CallExpr), &body)
+				}
 				if len(values) == 0 {
 					continue
 				}

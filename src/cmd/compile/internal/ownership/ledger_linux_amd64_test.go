@@ -3254,3 +3254,33 @@ func main(){
 		})
 	}
 }
+
+// The failed argument must unwind before Read runs. The next call uses
+// the same code with a valid window and must retire its buffer too.
+func TestRecordDispatchLifetime(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "io"
+type Reader int
+func(r Reader)Read(buf []byte)(int,error){if len(buf)==0{return 0,io.ErrShortBuffer};buf[0]=byte(r);return 1,nil}
+type Stream struct{Input io.Reader; Data []byte; Start int}
+func(s *Stream) Next()(int,error){return s.Input.Read(s.Data[s.Start:])}
+func exercise(offset int)(out int){
+    defer func(){if recover()!=nil{out=-1}}()
+    s:=Stream{Input:Reader(42),Data:make([]byte,131073),Start:offset}
+    n,err:=s.Next()
+    if err==nil && n==1{out=int(s.Data[0])};return
+}
+func main(){a:=exercise(-1);b:=exercise(0);c:=exercise(131074);if a==-1&&b==42&&c==-1{println("done")}}`)
+	checkProfiles(t, dir, "done\n")
+	checkLedgerProfiles(t, dir, func(input io.Reader) error {
+		stats, err := readLedger(input, "done\n", func(generation, uint64) {})
+		if err != nil {
+			return err
+		}
+		if stats.acquired != 3 || stats.released != 3 || stats.peakObjects != 1 || stats.peakBytes != 131073 {
+			return fmt.Errorf("dispatch lifetime: %+v", stats)
+		}
+		return nil
+	})
+}

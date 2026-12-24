@@ -85,6 +85,23 @@ func resultCallInit(v ir.Node) *ir.AssignListStmt {
 	return nil
 }
 
+// The first result of a tuple owns the call. Never copy its temporaries
+// into a different function or evaluate the call once per projection.
+func resultInvocation(values ir.Nodes) *ir.CallExpr {
+	if len(values) == 0 {
+		return nil
+	}
+	if len(values) == 1 {
+		call, _ := values[0].(*ir.CallExpr)
+		return call
+	}
+	if as := resultCallInit(values[0]); as != nil && as.Def && len(as.Rhs) == 1 {
+		call, _ := as.Rhs[0].(*ir.CallExpr)
+		return call
+	}
+	return nil
+}
+
 func (c *checker) assignCallResults(n, inner *ir.AssignListStmt) {
 	if len(n.Rhs) != len(n.Lhs) || !inner.Def {
 		reject(n, "invalid multiple-result assignment")

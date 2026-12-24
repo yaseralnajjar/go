@@ -113,9 +113,9 @@ func faultSites(stmt ir.Node) expressionFaults {
 				return nil
 			}
 		}
-		return eagerFaults(n.Rhs)
+		return resultFaults(n.Rhs)
 	case *ir.ReturnStmt:
-		return eagerFaults(n.Results)
+		return resultFaults(n.Results)
 	case *ir.CallExpr:
 		if !eagerCall(n) {
 			return nil
@@ -127,6 +127,29 @@ func faultSites(stmt ir.Node) expressionFaults {
 		}
 	}
 	return sites
+}
+
+// For a tuple the only execution before the stores is in the first
+// result's initializer. Guard arguments of that exact call as a unit.
+// Other initializers, dynamic callees and effectful operands are barriers.
+func resultFaults(values ir.Nodes) expressionFaults {
+	if len(values) < 2 {
+		return eagerFaults(values)
+	}
+	call := resultInvocation(values)
+	if call == nil {
+		return eagerFaults(values)
+	}
+	inner := resultCallInit(values[0])
+	if len(inner.Lhs) != len(values) || !directErrorCall(call) || call.RType != nil || call.Reshape ||
+		len(call.Fun.Init()) != 0 || call.Fun.Type().NumParams() != len(call.Args) {
+		return nil
+	}
+	tmp, ok := inner.Lhs[0].(*ir.Name)
+	if !ok || tmp.Curfn == nil || !verifiedResultTemps(tmp.Curfn, call.Fun.Type(), inner, values) {
+		return nil
+	}
+	return eagerFaults(call.Args)
 }
 
 // In s = append(s, ...), all arguments must succeed before growth

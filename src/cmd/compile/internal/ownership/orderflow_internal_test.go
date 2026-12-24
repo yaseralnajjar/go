@@ -76,6 +76,21 @@ func FuzzSliceOrder(f *testing.F) {
 				state = v.transfer(state, ir.NewAssignStmt(pos, s, nil))
 				values[3] = 0
 			case 7:
+				if x != 0 && values[3] > 0 {
+					// A successful range step overwrites the key. Check
+					// both ends of the interval and arbitrary interiors.
+					state = v.transfer(state, ir.NewAssignStmt(pos, i, nil))
+					state = state.constrain(0, 1, 0).constrain(1, 3, -1)
+					switch x {
+					case 1:
+						values[1] = 0
+					case 2:
+						values[1] = values[3] - 1
+					case 3:
+						values[1] = int(uint(values[2]) % uint(values[3]))
+					}
+					break
+				}
 				values[1] = int(y)*11 - 1
 				state = v.transfer(state, ir.NewAssignStmt(pos, i, indexInt(int64(values[1]))))
 			}

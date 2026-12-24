@@ -3214,6 +3214,31 @@ The [read loop](testdata/bench/readloop/main.go) switches between a byte reader 
 
 A checked local record may hold an interface in a field, a nested field or a constant array element. The [record pass](interfacerecord.go) exposes these bindings before the compiler specializes calls or chooses the error calling convention. Reading a field before initialization, keeping its address, or selecting a receiver with an unresolved index cannot establish a concrete binding.
 
+A [record method](recorddispatch_test.go) can make a synchronous call through a stored interface. For example, a method can fill a buffer from a reader supplied by its caller.
+
+```go
+type Buffer struct {
+    Input io.Reader
+    Data  []byte
+    Used  int
+    Err   error
+}
+
+func (b *Buffer) Fill() (int, error) {
+    if b.Used < 0 || b.Used > len(b.Data) {
+        return 0, io.ErrShortBuffer
+    }
+    n, err := b.Input.Read(b.Data[b.Used:])
+    b.Used += n
+    b.Err = err
+    return n, err
+}
+```
+
+The [loader](../../../go/internal/load/ownershiptemplate.go) follows method selectors through record fields and helper calls. This retains candidate implementations even when the concrete reader and the call to `Read` appear in different packages. The [compiler](recorddispatch.go) checks the projected receiver, evaluates the call once and binds the complete result before storing into any record. Two parameters can refer to the same record. The original access order still applies. Retaining the method value, deferring the call or starting it in another goroutine requires a separate lifetime proof.
+
+An early exit leaves the continuing branch with its original bounds. For an integer range over a validated count, [order analysis](orderflow.go) relates the key to that count on a successful step only. The key can be overwritten later. A changed count cannot describe the saved range limit. The [recovery tests](ledger_linux_amd64_test.go) also exercise a failing slice argument before a multi-result call and check buffer retirement on both exits.
+
 When an imported helper needs a concrete receiver, the unified reader follows local definitions into record literals. In a declaration such as `a, b := left, right`, it pairs each new name with its own initializer. It does not treat reassignment as a definition or unpack a tuple call this way. This identifies a candidate specialization only. The compiler still checks possible receiver types, moves and outstanding loans after it splits the record.
 
 For `dst := src`, the [receiver analysis](interfaceflow.go) propagates possible types from source to destination over assignment edges, including loop backedges. It reads the current value once at the copy. Each binding numbers its own slots, so the copy must translate the active tag. A later assignment to either binding leaves the other unchanged. Copying a pointer still refers to the same object. Its loans, moves and cleanup follow the concrete pointer rules, including at record replacement. A pointer binding has a single definition. Tagged value bindings cannot be passed as a single concrete parameter. [Examples and rejection tests](interfacerecord_test.go)
