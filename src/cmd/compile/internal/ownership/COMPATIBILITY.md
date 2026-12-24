@@ -159,7 +159,31 @@ Only implicit importers have an unconditional set of requests. The driver still 
 
 ### Imports used only for type checking
 
-A library may call another package only in functions that the command never uses. For example, a generic reader can live alongside a helper that depends on platform-specific memory layouts. The [driver](../../../go/internal/load/ownershipimports.go) waits for the union of caller and method requests to stabilize. It propagates possible initialization effects from dependencies to importers, then follows live imports from each build target. A blank or dot import, a reference in a retained signature, or any other live path keeps the dependency checked. The driver keeps dependencies with an explicit init function or a potentially executable variable initializer anywhere in their import graph. It can recognize literal expressions and a function literal stored without calling it. Calls, identifiers, indexing and receives still require a checked import. Even an identifier spelled `true` can be shadowed. [Initialization checks](../../../go/internal/load/ownershipimports_test.go) and [cache reuse](typeonly_test.go) cover these decisions.
+A library may call another package only in functions that the command never uses. For example, a generic reader can live alongside a helper that depends on platform-specific memory layouts. The [driver](../../../go/internal/load/ownershipimports.go) waits for the union of caller and method requests to stabilize. It propagates possible initialization effects from dependencies to importers, then follows live imports from each build target. A blank or dot import, a reference in a retained signature, or any other live path keeps the dependency checked. The driver keeps dependencies with an explicit init function or a potentially executable variable initializer anywhere in their import graph. It can recognize literal expressions, arrays and slices of static values, and a function literal stored without calling it. Array and slice keys must be constants in valid Go. Calls, identifiers used as values, indexing and receives still require a checked import. Even an identifier spelled `true` can be shadowed. [Initialization checks](../../../go/internal/load/ownershipimports_test.go) and [cache reuse](typeonly_test.go) cover these decisions.
+
+A private named interface can mention methods that would keep unrelated
+implementations live. The [body traversal](../../../go/internal/load/ownershipbody.go)
+requests those methods when a retained declaration first uses the
+interface name. Explicit selectors, interface conversions and embedded
+interfaces still contribute their own dependencies.
+
+An archive used only for type checking can have an initialization task
+solely because it depends on the bootstrap runtime. In that case the
+driver requests an initialization proof in the import configuration.
+After static initialization, the [compiler](../pkginit/init.go) verifies
+that the task has no function to execute and that each prerequisite is
+the standard library's direct runtime dependency or has the same proof.
+The ordinary task and its ordering edges remain intact. The compiler
+writes the proof to the private export data of the requested archive.
+A missing proof keeps the task mandatory. The importer independently
+checks the retained declarations before removing an import.
+
+For example, the complete upstream `sort` package imports
+`internal/reflectlite` in `slice.go`. Calls to `sort.Ints` and
+`sort.Search` can type-check that file without linking its reflection
+operations. A live call to `sort.Slice` still requires checked reflection.
+[Archive and cache tests](typeonly_test.go) cover that transition and
+the effect of adding a direct or transitive initializer.
 
 The driver tracks a free function’s signature and body separately. An unrequested free function can be the only declaration naming an import in a parameter, result or type constraint. Its signature still has to type-check. An importer that needs the declaration, even inside an omitted body, restores the signature and its dependencies. All method signatures remain live so the method set cannot change. [Tests](typeonly_test.go) switch between these cases with a shared build cache and check that an invalid parameter type still fails.
 

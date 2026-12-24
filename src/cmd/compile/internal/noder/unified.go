@@ -490,8 +490,18 @@ func readPackage(pr *pkgReader, importpkg *types.Pkg, localStub bool) {
 		}
 
 		r.Sync(pkgbits.SyncEOF)
+		if (base.Flag.Cfg.OwnershipMetadata || base.Flag.Cfg.OwnershipTypeOnly[importpkg.Path]) && r.Data.Len() == len(runtimeOnlyInit) {
+			var proof [len(runtimeOnlyInit)]byte
+			if _, err := io.ReadFull(&r.Data, proof[:]); err == nil && string(proof[:]) == runtimeOnlyInit {
+				importpkg.RuntimeOnlyInit = true
+			}
+		}
 	}
 }
+
+// Only archives requested for type checking can carry this optional
+// extension. Absence of the proof preserves the usual init obligation.
+const runtimeOnlyInit = "go:ownership.runtime-init.v1"
 
 // writeUnifiedExport writes to `out` the finalized, self-contained
 // Unified IR export data file for the current compilation unit.
@@ -605,6 +615,9 @@ func writeUnifiedExport(out io.Writer) {
 		}
 
 		w.Sync(pkgbits.SyncEOF)
+		if types.LocalPkg.RuntimeOnlyInit {
+			w.Data.WriteString(runtimeOnlyInit)
+		}
 		w.Flush()
 	}
 

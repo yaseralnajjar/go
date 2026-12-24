@@ -45,8 +45,6 @@ func ownershipSources(path string) []string {
 		return []string{"ownership_linux_amd64.go"}
 	case "slices":
 		return []string{"iter.go", "ownership.go", "slices.go", "zownership.go", "zsortanyfunc.go"}
-	case "sort":
-		return []string{"search.go", "sort.go", "zsortfunc.go", "zsortinterface.go"}
 	case "strconv":
 		return []string{"bytealg_bootstrap.go", "doc.go", "isprint.go", "ownership.go", "ownership_parse.go", "quote.go"}
 	case "strings":

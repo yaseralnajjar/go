@@ -136,6 +136,7 @@ type CmdFlags struct {
 			Patterns map[string][]string
 			Files    map[string]string
 		}
+		OwnershipMetadata   bool                     // report runtime-only initialization in a type-checking archive
 		OwnershipRoots      map[string]bool          // nil for complete packages
 		OwnershipTypeOnly   map[string]bool          // imports used only to check omitted bodies
 		OwnershipSignatures map[string]bool          // names required only for type checking
@@ -518,6 +519,7 @@ func readImportCfg(file string) {
 		Flag.Cfg.ImportMap = make(map[string]string)
 	}
 	Flag.Cfg.PackageFile = map[string]string{}
+	Flag.Cfg.OwnershipMetadata = false
 	Flag.Cfg.OwnershipRoots = nil
 	Flag.Cfg.OwnershipTypeOnly = nil
 	Flag.Cfg.OwnershipSignatures = nil
@@ -542,6 +544,11 @@ func readImportCfg(file string) {
 		switch verb {
 		default:
 			log.Fatalf("%s:%d: unknown directive %q", file, lineNum, verb)
+		case "ownershipmetadata":
+			if args != "" || Flag.Cfg.OwnershipMetadata || Flag.Cfg.OwnershipRoots != nil {
+				log.Fatalf("%s:%d: invalid ownershipmetadata directive", file, lineNum)
+			}
+			Flag.Cfg.OwnershipMetadata = true
 		case "ownershiptypeonly":
 			if args == "" || Flag.Cfg.OwnershipRoots == nil || Flag.Cfg.OwnershipTypeOnly[args] {
 				log.Fatalf("%s:%d: invalid ownershiptypeonly directive", file, lineNum)
@@ -551,7 +558,7 @@ func readImportCfg(file string) {
 			}
 			Flag.Cfg.OwnershipTypeOnly[args] = true
 		case "ownershiproots":
-			if Flag.Cfg.OwnershipRoots != nil {
+			if Flag.Cfg.OwnershipMetadata || Flag.Cfg.OwnershipRoots != nil {
 				log.Fatalf("%s:%d: duplicate ownershiproots directive", file, lineNum)
 			}
 			Flag.Cfg.OwnershipRoots = make(map[string]bool)

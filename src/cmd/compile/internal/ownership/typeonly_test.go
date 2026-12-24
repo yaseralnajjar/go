@@ -282,3 +282,119 @@ func (r Raw) Load() int { return int(unsafe.Sizeof(r)) }
 		rejectSelectedImport(t, dir)
 	}
 }
+
+// Reuse the same import graph across changes to the caller and initializer.
+// Only the unused implementation refers to the unchecked package.
+func TestPrivateInterfaceDependency(t *testing.T) {
+	dir := setup(t)
+	const leaf = `package leaf
+import "unsafe"
+type Header struct{ Data unsafe.Pointer }
+const key = 2
+var names = []string{key: "name"}
+func Read() int { return len(names) }
+`
+	const app = `package main
+import "example.org/check/bridge"
+func main(){ println(bridge.Answer()) }`
+	write(t, dir, "leaf/leaf.go", leaf)
+	write(t, dir, "bridge/bridge.go", `package bridge
+import "example.org/check/leaf"
+type reader interface{ Read() int }
+type Counter int
+func (Counter) Read() int { return leaf.Read() }
+func Answer() int { return 42 }
+`)
+	write(t, dir, "main.go", app)
+	checkProfiles(t, dir, "42\n")
+	write(t, dir, "main.go", strings.Replace(app, "bridge.Answer()", "bridge.Counter(0).Read()", 1))
+	rejectSelectedImport(t, dir)
+	write(t, dir, "main.go", app)
+	write(t, dir, "leaf/leaf.go", leaf+"func init(){println(7)}")
+	rejectSelectedImport(t, dir)
+	write(t, dir, "leaf/leaf.go", leaf)
+	checkProfiles(t, dir, "42\n")
+}
+
+// A request for metadata cannot stand in for a compiler proof. A task
+// with even one executable initializer must survive every importer.
+func TestTypeOnlyRuntimeInit(t *testing.T) {
+	dir := setup(t)
+	tool := testenv.GoToolPath(t)
+	run, must := archiveCommands(t, dir)
+	rt := strings.TrimSpace(must(tool, "list", "-export", "-f", "{{.Export}}", "runtime"))
+	write(t, dir, "use.cfg", "packagefile bridge=bridge.a\nownershiproots Read\nownershiptypeonly bridge\n")
+	write(t, dir, "use.go", `package use
+import "bridge"
+func Read() int {return 42}
+func Other() int {return bridge.Value()}
+`)
+	for _, tc := range []struct {
+		name                               string
+		std, request, leafInit, bridgeInit bool
+		want                               string
+	}{
+		{"runtime only", true, true, false, false, ""},
+		{"no request", true, false, false, false, "requires initialization"},
+		{"outside standard library", false, true, false, false, "requires initialization"},
+		{"transitive init", true, true, true, false, "requires initialization"},
+		{"direct init", true, true, false, true, "requires initialization"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			leaf := `package leaf
+import _ "runtime"
+func Value() int {return 7}
+`
+			bridge := `package bridge
+import "leaf"
+func Value() int {return leaf.Value()}
+`
+			if tc.leafInit {
+				leaf += "func init(){println(1)}"
+			}
+			if tc.bridgeInit {
+				bridge += "func init(){println(2)}"
+			}
+			cfg := "packagefile runtime=" + rt + "\n"
+			if tc.request {
+				cfg += "ownershipmetadata\n"
+			}
+			write(t, dir, "leaf.cfg", cfg)
+			write(t, dir, "leaf.go", leaf)
+			args := []string{"tool", "compile", "-p", "leaf", "-pack", "-importcfg", "leaf.cfg", "-o", "leaf.a"}
+			if tc.std {
+				args = append(args, "-std")
+			}
+			must(tool, append(args, "leaf.go")...)
+			write(t, dir, "bridge.cfg", "packagefile leaf=leaf.a\nownershipmetadata\n")
+			write(t, dir, "bridge.go", bridge)
+			must(tool, "tool", "compile", "-p", "bridge", "-pack", "-importcfg", "bridge.cfg", "-o", "bridge.a", "bridge.go")
+			out, err := run(tool, "tool", "compile", "-p", "use", "-complete", "-ownership", "-importcfg", "use.cfg", "-o", "use.a", "use.go")
+			if (err == nil) != (tc.want == "") || !strings.Contains(out, tc.want) || strings.Contains(out, "internal compiler error") {
+				t.Fatalf("want %q, got %v %s", tc.want, err, out)
+			}
+		})
+	}
+}
+
+// The full sort package includes reflection-dependent operations. Check
+// both directions of the cache transition between passive and live use.
+func TestSortDependencies(t *testing.T) {
+	dir := setup(t)
+	const main = `package main
+import "sort"
+func main(){
+	x := make([]int, 3)
+	x[0] = 15
+	x[1] = 2
+	x[2] = 6
+	sort.Ints(x)
+	println(x[0], x[1], x[2])
+}`
+	write(t, dir, "main.go", main)
+	checkProfiles(t, dir, "2 6 15\n")
+	write(t, dir, "main.go", strings.Replace(main, "sort.Ints(x)", "sort.Slice(x, func(i,j int)bool{return x[i]<x[j]})", 1))
+	rejectSelectedImport(t, dir)
+	write(t, dir, "main.go", main)
+	checkProfiles(t, dir, "2 6 15\n")
+}

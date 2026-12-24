@@ -170,8 +170,18 @@ func (s *ownershipSyntax) unusedBodies(files []ownershipFile, roots map[string]b
 	// Most names have just one body. Only repeated names need a link
 	// to the next declaration in the group.
 	var next map[*ast.FuncDecl]*ast.FuncDecl
+	private := make(map[string]*ast.InterfaceType)
 	for _, file := range files {
 		for _, decl := range file.Decls {
+			if group, ok := decl.(*ast.GenDecl); ok && group.Tok == token.TYPE {
+				for _, spec := range group.Specs {
+					t := spec.(*ast.TypeSpec)
+					if it, ok := t.Type.(*ast.InterfaceType); ok && !t.Name.IsExported() && t.Name.Name != "_" {
+						private[t.Name.Name] = it
+					}
+				}
+				continue
+			}
 			fn, ok := decl.(*ast.FuncDecl)
 			if !ok || fn.Body == nil || s.protected[fn] {
 				continue
@@ -232,6 +242,16 @@ func (s *ownershipSyntax) unusedBodies(files []ownershipFile, roots map[string]b
 			work = append(work, head)
 		}
 	}
+	// A conversion to an interface may require methods without a
+	// selector. Delay this step for a private interface until its name
+	// occurs in a retained declaration, keeping the signature intact.
+	keepMethods := func(it *ast.InterfaceType) {
+		for _, field := range it.Methods.List {
+			for _, id := range field.Names {
+				keep("." + id.Name)
+			}
+		}
+	}
 	visit := func(n ast.Node) {
 		ast.PreorderStack(n, nil, func(n ast.Node, stack []ast.Node) bool {
 			switch n := n.(type) {
@@ -242,6 +262,10 @@ func (s *ownershipSyntax) unusedBodies(files []ownershipFile, roots map[string]b
 				// variable, function or nested selector.
 				if len(stack) != 0 {
 					switch parent := stack[len(stack)-1].(type) {
+					case *ast.TypeSpec:
+						if parent.Name == n {
+							return false
+						}
 					case *ast.SelectorExpr:
 						if parent.Sel == n {
 							keep("." + n.Name)
@@ -254,14 +278,17 @@ func (s *ownershipSyntax) unusedBodies(files []ownershipFile, roots map[string]b
 					}
 				}
 				keep(n.Name)
+				if it := private[n.Name]; it != nil {
+					delete(private, n.Name)
+					keepMethods(it)
+				}
 			case *ast.InterfaceType:
-				// An implicit interface conversion can require a method
-				// without a selector in the current body.
-				for _, field := range n.Methods.List {
-					for _, id := range field.Names {
-						keep("." + id.Name)
+				if len(stack) != 0 {
+					if d, ok := stack[len(stack)-1].(*ast.TypeSpec); ok && private[d.Name.Name] == n {
+						return true
 					}
 				}
+				keepMethods(n)
 			}
 			return len(candidates) != 0
 		})

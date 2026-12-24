@@ -13,9 +13,10 @@ import (
 
 // Recompute the edge classification whenever a new root makes a body live.
 type ownershipImports struct {
-	bootstrap map[*Package]*Package // imports redirected to private runtime archives
-	dead      map[*Package]bool     // named imports seen only in unused bodies
-	init      bool                  // a possible initialization effect
+	bootstrap   map[*Package]*Package // imports redirected to private runtime archives
+	dead        map[*Package]bool     // named imports seen only in unused bodies
+	init        bool                  // a possible initialization effect
+	runtimeInit bool                  // a transitive runtime edge to verify in the archive
 }
 
 // The driver can rule out executable code for literal expressions
@@ -26,6 +27,22 @@ type ownershipImports struct {
 func ownershipStaticValue(x ast.Expr) bool {
 	switch x := ast.Unparen(x).(type) {
 	case *ast.BasicLit, *ast.FuncLit:
+		return true
+	case *ast.CompositeLit:
+		// An array or slice literal has constant indices, even when
+		// written as names. Check each value independently. A map
+		// literal, in contrast, can execute arbitrary key expressions.
+		if _, ok := x.Type.(*ast.ArrayType); !ok {
+			return false
+		}
+		for _, v := range x.Elts {
+			if kv, ok := v.(*ast.KeyValueExpr); ok {
+				v = kv.Value
+			}
+			if !ownershipStaticValue(v) {
+				return false
+			}
+		}
 		return true
 	case *ast.UnaryExpr:
 		switch x.Op {
@@ -72,6 +89,13 @@ func ownershipTypeOnly(all []*Package, checked, explicit map[*Package]bool, impo
 			e.init = true
 		}
 		for _, dep := range p.Internal.Imports {
+			if p.Standard && dep.Standard && dep.ImportPath == "runtime" {
+				e.runtimeInit = true
+				continue
+			}
+			if imports[dep].runtimeInit {
+				e.runtimeInit = true
+			}
 			if dep.ImportPath != "unsafe" && imports[dep].init {
 				e.init = true
 			}
@@ -89,6 +113,11 @@ func ownershipTypeOnly(all []*Package, checked, explicit map[*Package]bool, impo
 		// archive, even below a type-only edge. Its dependencies still
 		// participate in the same traversal.
 		if !live[p] && !(p.Standard && ownershipSources(p.ImportPath) != nil) {
+			// The compiler checks the actual init task after static
+			// initialization. This request alone cannot remove a task.
+			if imports[p].runtimeInit {
+				p.Internal.OwnershipRoots = "ownershipmetadata\n"
+			}
 			delete(checked, p)
 			continue
 		}

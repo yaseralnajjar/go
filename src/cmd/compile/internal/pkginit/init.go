@@ -27,6 +27,10 @@ func MakeTask() {
 	var deps []*obj.LSym // initTask records for packages the current package depends on
 	var fns []*obj.LSym  // functions to call for package initialization
 
+	// A type-checking archive can depend on the bootstrap runtime.
+	// Keep its real init task, and separately prove whether the task
+	// has any work beyond that already required by every program.
+	runtimeOnly := base.Flag.Cfg.OwnershipMetadata
 	// Find imported packages with init tasks.
 	for _, pkg := range typecheck.Target.Imports {
 		n, ok := pkg.Lookup(".inittask").Def.(*ir.Name)
@@ -37,6 +41,9 @@ func MakeTask() {
 			base.Fatalf("bad inittask: %v", n)
 		}
 		deps = append(deps, n.Linksym())
+		if runtimeOnly && !pkg.RuntimeOnlyInit && !(base.Flag.Std && pkg.Path == "runtime") {
+			runtimeOnly = false
+		}
 	}
 	if base.Flag.ASan {
 		// Make an initialization function to call runtime.asanregisterglobals to register an
@@ -119,6 +126,10 @@ func MakeTask() {
 
 	if len(deps) == 0 && len(fns) == 0 && types.LocalPkg.Path != "main" && types.LocalPkg.Path != "runtime" {
 		return // nothing to initialize
+	}
+
+	if runtimeOnly && len(deps) != 0 && len(fns) == 0 {
+		types.LocalPkg.RuntimeOnlyInit = true
 	}
 
 	// The ownership entry bypasses runtime.main. Use the ordinary task

@@ -186,7 +186,7 @@ func (pw *pkgWriter) selectOwnershipDecls(noders []*noder, roots map[string]bool
 		}
 		if !remove[imp.Path] {
 			base.Errorf("ownership: type-only import %q is required by a retained declaration", imp.Path)
-		} else if imp.Lookup(".inittask").Def != nil {
+		} else if imp.Lookup(".inittask").Def != nil && !imp.RuntimeOnlyInit {
 			base.Errorf("ownership: type-only import %q requires initialization", imp.Path)
 			delete(remove, imp.Path)
 		}
@@ -224,7 +224,8 @@ func (pw *pkgWriter) selectOwnershipDecls(noders []*noder, roots map[string]bool
 	// unsafe has no initializer. runtime and internal/race are already
 	// dependencies of the bootstrap runtime. They must supply neither
 	// data nor calls to the checked package. All other removed imports
-	// have no init task and no use in a retained declaration.
+	// have no use in a retained declaration and no initialization
+	// beyond the bootstrap runtime itself.
 	pw.curpkg.SetImports(slices.DeleteFunc(pw.curpkg.Imports(), func(p *types2.Package) bool { return remove[p.Path()] }))
 	typecheck.Target.Imports = slices.DeleteFunc(typecheck.Target.Imports, func(p *types.Pkg) bool { return remove[p.Path] })
 	base.Ctxt.Imports = slices.DeleteFunc(base.Ctxt.Imports, func(p goobj.ImportedPkg) bool { return remove[p.Pkg] })
