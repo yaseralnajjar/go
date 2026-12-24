@@ -221,3 +221,55 @@ func main(){out:=make(chan int);go worker(out);n:=<-out;if n==Left+Right{println
 		}
 	}
 }
+
+// The channel count alone cannot distinguish a worker without a handle
+// from an ordinary function. The linker needs a positive entry proof.
+func TestValueWorkerObject(t *testing.T) {
+	dir := setup(t)
+	goTool := testenv.GoToolPath(t)
+	run, must := archiveCommands(t, dir)
+	write(t, dir, "main.go", `package main
+func worker(k int){if k!=1{println("bad")}}
+func main(){go worker(1)}`)
+	must(goTool, "tool", "compile", "-p", "main", "-complete", "-ownership", "-linkobj", "machine.a", "-o", "exports.a", "main.go")
+	cfg := must(goTool, "list", "-export", "-deps", "-tags=goownership", "-f", "{{if .Export}}packagefile {{.ImportPath}}={{.Export}}{{end}}", "runtime")
+	write(t, dir, "cfg", cfg)
+	link := []string{"tool", "link", "-importcfg", "cfg", "-o", "app", "machine.a"}
+	must(goTool, link...)
+	data, err := os.ReadFile(filepath.Join(dir, "machine.a"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := bytes.Index(data, []byte(goobj.Magic))
+	if start < 0 {
+		t.Fatal("missing object header")
+	}
+	r := goobj.NewReaderFromBytes(data[start:], false)
+	var info []byte
+	for i := range uint32(r.NSym()) {
+		if r.Sym(i).Name(r) != "main.worker" {
+			continue
+		}
+		for j := range r.NAux(i) {
+			a := r.Aux(i, j)
+			if a.Type() != goobj.AuxFuncInfo {
+				continue
+			}
+			ref := a.Sym()
+			if ref.PkgIdx != goobj.PkgIdxSelf {
+				t.Fatalf("unexpected FuncInfo reference %+v", ref)
+			}
+			info = r.Data(ref.SymIdx)
+		}
+	}
+	if len(info) < 12 || info[10] != 1 {
+		t.Fatalf("missing worker proof in %x", info)
+	}
+	for _, marker := range []byte{0, 2} {
+		info[10] = marker
+		write(t, dir, "machine.a", string(data))
+		if out, err := run(goTool, link...); err == nil || !strings.Contains(out, "inconsistent shared channel arguments for main.worker") {
+			t.Fatalf("marker %d: %v %s", marker, err, out)
+		}
+	}
+}

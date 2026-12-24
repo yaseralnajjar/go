@@ -631,6 +631,22 @@ The [runtime](../../../../runtime/ownership_channels_linux_amd64.go) keeps up to
 
 Main can start a named worker with a statement such as `go leaf.Worker(c, next(&seed), next(&seed))`. The compiler evaluates both calls in the parent, stores their results in typed static fields and emits a direct call to publish the worker. A compiler-generated function passes the saved values and channel handles to the original Go function on the worker’s stack. Either direction of channel narrowing is supported. The worker receives no references to parent storage. [Compiler lowering](handoff.go) · [Cross-package example](testdata/handoff/main.go)
 
+A [local worker](valueworker.go) can also take no arguments or just
+pointer-free snapshots. For example, `go serve(fd)` copies an integer
+descriptor into the launch record. The copy does not extend the lifetime
+of the underlying file. The application remains responsible for closing
+it after the last operation. A [socket test](valueworker_linux_amd64_test.go)
+passes a record to a child after its parent returns.
+
+A worker may exit on a cancellation edge. An ordinary caller must never
+resume after such an exit. Without channel parameters the signature alone
+cannot identify a worker, so the compiler checks every reference, including
+hidden operands. Each must be a direct launch. The object writer records
+that proof in a previously unused byte of `FuncInfo`. Ordinary objects
+retain the zero byte. For a launch with zero channel handles, the linker
+requires exactly one in the worker marker and zero in the channel count.
+[Object tests](linkheader_test.go) withdraw and corrupt the marker.
+
 The [compiler](workerrange.go) can bound an integer launch range by a dominating comparison, a minimum or a nonnegative mask. It reserves a separate interval of argument slots for each site. The scheduler records the logical slot of each actual launch. For example, after `for i := range min(n, 8) { go send(c, i) }`, a later launch uses slot nine even when the loop ran only twice. An [independent check](workeraudit.go) compares the generated worker function, channel numbers, unsigned interval guard and argument loads with this layout. [Mutation tests](workeraudit_test.go) alter these instructions and require rejection.
 
 A launch can be the first statement of a bounded range with ordinary statements after it. The compiler snapshots the index before evaluating arguments. It reserves all possible slots even if some iterations break or return. A receive does not establish that a worker finished. If the loop communicates after the launch, the scheduler can reuse a retired worker stack. It detaches the stack from the previous worker and clears it before assigning it to a new worker. The capture slots and logical identities remain distinct. In the [cancellation trace](multiworker_linux_amd64_test.go), each iteration receives and releases one page while the sender continues to own another page until shutdown. The [range tests](workerrange_test.go) cover delayed receives, changed indices and per-iteration closures. Another launch in the same body or a statement before the launch still requires a different proof.
@@ -1022,7 +1038,24 @@ The [helper tests](progress_linux_amd64_test.go) exercise both ways out of a sus
 
 The [poll](../../../../runtime/ownership_parallel_linux_amd64.go) first finishes a parallel batch, if any. The scheduler requeues the goroutine once, behind its runnable peers. The queued goroutine retains its stack and owns no pending channel operation. At shutdown the scheduler resumes a cancelled worker directly into [checked cleanup](cancellation.go), without running user defers. [Tests](progress_linux_amd64_test.go) cover cancellation with live and moved owners, parallel dispatch, and missing or duplicated suspension calls.
 
-Each dispatch starts with a zero poll budget. The first poll yields. On successful resumption the next 63 polls can return directly on the primary thread. All callees and nested loops share the same budget. Publishing a runnable peer clears the balance, even if a channel operation completes without parking. The linker restricts access to the scheduler, queue publisher and poll. The [tests](progress_linux_amd64_test.go) count actual suspensions across calls and after a wakeup, and check rejection of an unrelated writer.
+An ordinary scheduler dispatch starts with a zero poll budget. Its first
+poll yields. Successful resumption grants the next 63 polls across all
+callees and nested loops. Publishing a runnable peer clears the balance,
+even if a channel operation completes without parking. The linker restricts
+access to the scheduler, queue publisher, descriptor continuation and poll.
+The [tests](progress_linux_amd64_test.go) count suspensions across calls
+and after a wakeup, and check rejection of an unrelated writer.
+
+A [descriptor continuation](../../../../runtime/ownership_filewait_linux_amd64.go)
+has already parked and acquired a processor offered by an idle scheduler.
+It receives the same bounded allowance. A sole borrower uses the processor's
+counter. Concurrent borrowers use separate thread-local counters that expire
+on return from dispatch. No compute job can spend this allowance. A new
+system call needs a new loan before the worker can resume, so a pending
+completion or a deadline recall stops renewal. The [trace
+test](workerfile_linux_amd64_test.go) runs two blocked reads with one and
+four processors. It verifies that 63 polls fit between writes and the
+64th hands control back.
 
 The [Mandelbrot renderer](testdata/mandelbrot/main.go) distributes rows to four workers that call a second package to compute pixel values. Each completed row transfers to main. Run `go build -ownership -o /tmp/mandelbrot .` from `testdata/mandelbrot` and redirect the executable's output to a PGM file. The test compares the entire image with ordinary Go. In a local Linux/amd64 comparison with 12 alternating runs per executable, median process time was 491 ms on 38a6afc8, 81 ms on f02d8d47 with the budget and 21 ms on stock Go 1.27.5. Repeating the comparison after proving the inner loop finite gave 75 ms on f02d8d47, 38 ms with the proof and 16 ms on stock Go. The nested work estimate lets this program use three helper threads. Two subsequent comparisons gave 38 and 40 ms on a25e4871, 19 and 28 ms with parallel dispatch, and 15 and 19 ms on stock Go. This measures one application including output through a pipe. The checked build still trails stock Go.
 

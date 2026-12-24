@@ -115,6 +115,7 @@ func prepareFunc(fn *ir.Func) {
 	// lowers bounded range loops to general for loops.
 	if base.Flag.Ownership {
 		fn.LSym.Func().OwnershipCancel = typecheck.Target.OwnershipCancel[fn]
+		fn.LSym.Func().OwnershipValueWorker = typecheck.Target.OwnershipValueWorkers[fn]
 		for _, param := range ownership.WorkerParams(fn) {
 			if !param.Type.IsChan() {
 				continue

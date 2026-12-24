@@ -181,6 +181,10 @@ type PackageOwnership struct {
 	// OwnershipFixedLengths holds source lengths until the post-escape factory audit.
 	OwnershipFixedLengths map[*Func]int64
 
+	// OwnershipValueWorkers marks direct launch targets with only
+	// by-value parameters and no ordinary callers.
+	OwnershipValueWorkers map[*Func]bool
+
 	// OwnershipCancel marks private helpers whose last result
 	// propagates scheduler cancellation to the calling frame.
 	OwnershipCancel map[*Func]bool

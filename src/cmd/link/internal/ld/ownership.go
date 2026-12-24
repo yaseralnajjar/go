@@ -1092,7 +1092,13 @@ func (ctxt *Link) ownershipWorkerTargets(adapter, main, shared, record, workerID
 			// The adapter constructs every handle immediately before its
 			// direct call. Require the checked arity at each entry.
 			fi := ldr.FuncInfo(target)
-			if !fi.Valid() || handles == 0 || handles > ownershipabi.MaxWorkerChannels ||
+			// No handle is ambiguous with an ordinary function. Require
+			// independent evidence that this is a launch-only entry.
+			var valueWorker uint8
+			if handles == 0 {
+				valueWorker = 1
+			}
+			if !fi.Valid() || fi.OwnershipValueWorker() != valueWorker || handles > ownershipabi.MaxWorkerChannels ||
 				int((fi.FuncFlag()&ownershipabi.WorkerChannelMask)/ownershipabi.WorkerChannelUnit) != handles {
 				Exitf("ownership: inconsistent shared channel arguments for %s", ldr.SymName(target))
 			}

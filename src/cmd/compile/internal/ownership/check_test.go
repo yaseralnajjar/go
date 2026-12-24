@@ -237,7 +237,7 @@ func TestRejections(t *testing.T) {
 		{"addressed_initializer", "func initValue() int {return 5}; var X = initValue(); func main(){p:=&X;_=*p}", "package variable X of type int"},
 		{"global", "var p *int; func main(){p=new(int)}", "package variable p of type *int"},
 		{"init", "func init(){panic(1)}; func main(){}", "ownership:"},
-		{"go", "func f(){}; func main(){go f()}", "ownership:"},
+		{"go", "func f(i int){}; func main(){go f(1); f(2)}", "unsupported for this worker signature"},
 		{"blocking_channel", "func main(){c:=make(chan int,1); c<-1;c<-2}", "channel send may block"},
 		{"map", "func main(){m:=make(map[string][]int); m[\"a\"]=nil}", "ownership:"},
 		{"interface_escape", "func f(x any)any{return x}; func main(){_ = f(1)}", "ownership:"},

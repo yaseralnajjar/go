@@ -5,6 +5,7 @@
 package noder
 
 import (
+	"maps"
 	"strconv"
 
 	"cmd/compile/internal/base"
@@ -16,7 +17,7 @@ import (
 // reference. The ownership pass checks the typed call later.
 func (pw *pkgWriter) checkOwnershipSyntax(noders []*noder) {
 	allowed := make(map[*syntax.CallStmt]bool)
-	launchers := pw.entryLaunchers()
+	launchers := pw.entryLaunchers(allowed)
 	for _, p := range noders {
 		syntax.Inspect(p.file, func(n syntax.Node) bool {
 			switch n := n.(type) {
@@ -46,11 +47,11 @@ func (pw *pkgWriter) checkOwnershipSyntax(noders []*noder) {
 						// Only the executable can verify its worker graph.
 						entry = true
 					}
-					if entry {
+					if entry && !main {
 						for _, stmt := range n.Body.List {
 							pw.allowEntryLaunch(stmt, allowed)
 						}
-					} else if main && pw.workerParent(n) {
+					} else if main && !entry && pw.workerParent(n) {
 						pw.allowChildLaunches(n.Body, allowed)
 					}
 				}
@@ -263,7 +264,7 @@ func (pw *pkgWriter) keepOwnershipHelpers(roots map[string]bool) map[string]bool
 // before folding, including aliases and references on dead edges.
 // Visit a body only when every incoming reference has been accounted
 // for. Neither an unreachable caller nor a cycle can unlock a body.
-func (pw *pkgWriter) entryLaunchers() map[types2.Object]bool {
+func (pw *pkgWriter) entryLaunchers(allowed map[*syntax.CallStmt]bool) map[types2.Object]bool {
 	if pw.curpkg.Path() != "main" {
 		return nil
 	}
@@ -277,6 +278,10 @@ func (pw *pkgWriter) entryLaunchers() map[types2.Object]bool {
 			remaining[fn]++
 		}
 	}
+	// Count ordinary calls and launches independently. A function
+	// referenced in both roles cannot become a worker entry or
+	// an ordinary launcher. The typed pass rechecks the final IR.
+	launches := maps.Clone(remaining)
 	sites := make(map[types2.Object]bool)
 	work := []*types2.Func{main}
 	for len(work) != 0 {
@@ -286,15 +291,39 @@ func (pw *pkgWriter) entryLaunchers() map[types2.Object]bool {
 		if d == nil || d.Body == nil {
 			continue
 		}
-		for _, stmt := range d.Body.List {
-			name := launchName(stmt)
-			target, _ := pw.info.Uses[name].(*types2.Func)
-			if target == nil || target == main || target.Exported() || pw.funDecls[target] == nil || target.Signature().TypeParams().Len() != 0 {
+		calls := make(map[*syntax.CallStmt]bool)
+		if fn == main || sites[fn] {
+			for _, stmt := range d.Body.List {
+				pw.allowEntryLaunch(stmt, calls)
+				name := launchName(stmt)
+				target, _ := pw.info.Uses[name].(*types2.Func)
+				if target == nil || target == main || target.Exported() || pw.funDecls[target] == nil || target.Signature().TypeParams().Len() != 0 {
+					continue
+				}
+				remaining[target]--
+				if remaining[target] == 0 {
+					sites[target] = true
+					work = append(work, target)
+				}
+			}
+		} else {
+			// The only references to this function are direct go
+			// statements in already admitted callers.
+			pw.allowChildLaunches(d.Body, calls)
+		}
+		for stmt := range calls {
+			allowed[stmt] = true
+			call, ok := syntax.Unparen(stmt.Call).(*syntax.CallExpr)
+			if !ok {
 				continue
 			}
-			remaining[target]--
-			if remaining[target] == 0 {
-				sites[target] = true
+			name, _ := syntax.Unparen(call.Fun).(*syntax.Name)
+			target, _ := pw.info.Uses[name].(*types2.Func)
+			if target == nil || target == main || pw.funDecls[target] == nil || target.Signature().TypeParams().Len() != 0 || target.Signature().Results().Len() != 0 {
+				continue
+			}
+			launches[target]--
+			if launches[target] == 0 {
 				work = append(work, target)
 			}
 		}

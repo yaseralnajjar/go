@@ -47,7 +47,7 @@ func TestLocalRecoveryReject(t *testing.T) {
 		{"closure boundary", "func fail(){panic(1)};func main(){" + guard + "func(){fail()}()}", "call to panicking helper requires"},
 		{"method boundary", "type I int;func fail(){panic(1)};func (I)f(){fail()};func main(){" + guard + "I(1).f()}", "call to panicking helper requires"},
 		{"conditional defer without local guard", "func fail(){panic(1)};func f(b bool){if b{defer fail()}};func main(){" + guard + "f(true)}", "direct checked call"},
-		{"goroutine", "func fail(){panic(1)};func main(){" + guard + "go fail()}", "goroutines are unsupported"},
+		{"goroutine", "func fail(){panic(1)};func main(){" + guard + "go fail()}", "panic requires"},
 		{"indirect", "func fail(){panic(1)};func main(){" + guard + "f:=fail;fp:=&f;(*fp)();fail()}", "ownership:"},
 		{"unused", "func fail(){panic(1)};func main(){}", "panic requires"},
 		{"deferred before guard", "func fail(){panic(1)};func f(){defer fail();" + guard + "};func main(){" + guard + "f()}", "direct checked call"},
@@ -260,7 +260,7 @@ func main(){
 	defer func(){if recover()!=nil{}}()
 `
 	for _, tc := range []struct{ name, tail, want string }{
-		{"call position", "go fail()}", "main.go:5:"},
+		{"worker panic position", "go fail()}", "main.go:2:"},
 		{"unrelated error", "fail()}\nvar g *int", "package variable g of type *int"},
 		{"invalid sibling", "fail()}\nfunc Bad(){panic(2)}", "main.go:6:"},
 	} {

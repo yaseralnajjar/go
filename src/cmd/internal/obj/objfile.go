@@ -785,6 +785,9 @@ func genFuncInfoSyms(ctxt *Link) {
 			FuncFlag:  fn.FuncFlag,
 			StartLine: fn.StartLine,
 		}
+		if fn.OwnershipValueWorker {
+			o.OwnershipValueWorker = 1
+		}
 		pc := &fn.Pcln
 		i := 0
 		o.File = make([]goobj.CUFileIndex, len(pc.UsedFiles))

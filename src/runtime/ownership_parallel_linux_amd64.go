@@ -44,7 +44,8 @@ type ownershipThread struct {
 	// A file helper can set finished before publishing its completion.
 	// An inline M borrowed for I/O stays in the inventory. The batch
 	// lists just the submitted compute jobs, in dispatch order.
-	shared   bool // inline slot available for either kind of work
+	shared   bool  // inline slot available for either kind of work
+	polls    uint8 // private to one concurrent descriptor continuation
 	more     *ownershipThread
 	batch    *ownershipThread
 	pending  guintptr
@@ -294,12 +295,12 @@ func ownershipQuantum() bool {
 
 // Charge every loop poll to the current dispatch, including polls
 // in nested loops and callees. This bounds progress in polls, not
-// wall time. The first poll always yields. After a successful resumption
-// amortize the stack switch over a bounded number of polls.
+// wall time. A scheduler dispatch starts empty. Resuming from a
+// yield or borrowing an idle processor buys one bounded interval.
 const ownershipPollInterval = 64
 
-// Only the M holding the P writes this counter. It starts each dispatch
-// empty and is refilled only on return from a successful yield.
+// Only the M holding the P writes this counter. Publishing runnable
+// work revokes any remaining allowance, including on a borrowed P.
 var ownershipPollBudget uint8
 
 // A loop without a finite bound must give runnable peers a turn, even
@@ -312,6 +313,21 @@ var ownershipPollBudget uint8
 //go:nowritebarrierrec
 func ownershipYield() bool {
 	if ownershipBatchActive {
+		// The scheduler offered idle processors after a file park.
+		// Concurrent borrowers cannot share the P's counter. Each
+		// charges its own M until it parks or exhausts the interval.
+		// Compute jobs have no file and must still rejoin the batch.
+		gp := getg()
+		if gp != &ownershipMainG {
+			w := ownershipWorkerAt(gp.goid - 1)
+			if t := w.file; t != nil && t.polls != 0 {
+				if gp != &w.g || t.file.ptr() != gp || gp.m != &t.thread {
+					ownershipFatal()
+				}
+				t.polls--
+				return false
+			}
+		}
 		ownershipPark(_Grunnable)
 		if ownershipBatchActive || ownershipOnHelper() {
 			ownershipFatal()

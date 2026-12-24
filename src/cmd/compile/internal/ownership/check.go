@@ -338,6 +338,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 	if base.Errors() != before {
 		return
 	}
+	pkg.OwnershipValueWorkers = valueWorkers(pkg)
 	packets.workerBuffers(pkg)
 	// Both forms of exit propagation need the final worker
 	// signatures. In particular, a channel carrying a slice is

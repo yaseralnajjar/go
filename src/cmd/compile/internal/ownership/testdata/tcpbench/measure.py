@@ -124,6 +124,7 @@ def main():
     mode.add_argument("--frames", action="store_true", help="cross-check the decoder against per-frame histograms")
     mode.add_argument("--decode", action="store_true", help="count packed runs with a recursive generic decoder")
     workers = parser.add_mutually_exclusive_group()
+    workers.add_argument("--handlers", action="store_true", help="start a separate goroutine for each accepted connection")
     workers.add_argument("--queued", action="store_true", help="retain owned worker results across 32 joins")
     workers.add_argument("--groups", action="store_true", help="join 32 successive groups of four workers")
     parser.add_argument("--buffered", action="store_true", help="relay data through standard bufio readers and writers")
@@ -133,7 +134,7 @@ def main():
     args = parser.parse_args()
     if args.rounds < 1:
         parser.error("--rounds must be positive")
-    options = ("frames", "decode", "groups", "queued", "buffered")
+    options = ("frames", "decode", "groups", "queued", "handlers", "buffered")
     tags = ["tcp" + name for name in options if getattr(args, name)]
     with tempfile.TemporaryDirectory() as tmp:
         directory = Path(tmp)

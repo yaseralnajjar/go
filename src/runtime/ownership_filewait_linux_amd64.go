@@ -146,10 +146,17 @@ func ownershipContinueFile(t *ownershipThread, w *ownershipWorker) bool {
 		// Reusing the offer must preserve the scheduler's first deadline.
 		launched, first := h.requested, h.timers.root
 		w.box.state = ownershipIdle
-		if !ownershipBatchActive {
-			ownershipPollBudget = 0
+		// Acquiring a processor is itself a scheduling point. A
+		// borrower must return within one polling interval or at
+		// the next park. Reentry after a syscall requires a fresh
+		// loan, so neither a completion nor a recall can be bypassed.
+		if ownershipBatchActive {
+			t.polls = ownershipPollInterval - 1
+		} else {
+			ownershipPollBudget = ownershipPollInterval - 1
 		}
 		ownershipDispatch(&w.g)
+		t.polls = 0
 		if w.m != nil {
 			ownershipFatal()
 		}

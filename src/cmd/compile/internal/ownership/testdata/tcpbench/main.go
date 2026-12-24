@@ -2,7 +2,7 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-// Four workers accept and echo a fixed number of connections each.
+// Exercise concurrent connections on a shared loopback listener.
 package main
 
 import (

@@ -2106,6 +2106,10 @@ func (fi *FuncInfo) FuncFlag() abi.FuncFlag {
 	return (*goobj.FuncInfo)(nil).ReadFuncFlag(fi.data)
 }
 
+func (fi *FuncInfo) OwnershipValueWorker() uint8 {
+	return (*goobj.FuncInfo)(nil).ReadOwnershipValueWorker(fi.data)
+}
+
 func (fi *FuncInfo) StartLine() int32 {
 	return (*goobj.FuncInfo)(nil).ReadStartLine(fi.data)
 }

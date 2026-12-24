@@ -1100,18 +1100,100 @@ func main(){
 				if out, err := build(t, dir, flags...); err != nil {
 					t.Fatalf("%v: %v %s", flags, err, out)
 				}
-				traceFileContinuation(t, filepath.Join(dir, "app"), tc.timeout)
+				traceFileContinuation(t, filepath.Join(dir, "app"), tc.timeout, false)
 			}
 		})
 	}
 }
 
-func traceFileContinuation(t *testing.T, app, timeout string) {
+// Two blocked readers let the scheduler offer more than one P.
+// Only stdin becomes ready. In each dispatch 63 loop polls fit
+// before the next write. The 64th must hand control back even if
+// the scheduler has not recalled the offer. Neither the bound nor
+// the step is known at the loop declaration.
+func TestWorkerFilePollInterval(t *testing.T) {
+	requireWorkerTrace(t)
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+
+import (
+	"syscall"
+	"time"
+)
+
+func wait() {
+	p := make([]byte, 1)
+	_, _ = syscall.Read(3, p)
+}
+func advance(n, step int) int {
+	for n > 0 {
+		n -= step
+	}
+	return n
+}
+func relay(done chan int) {
+	p := make([]byte, 1)
+	n, e := syscall.Read(0, p)
+	if e != nil || n != 1 {
+		return
+	}
+	for range 32 {
+		if advance(63, 1) != 0 {
+			return
+		}
+		m, err := syscall.Write(1, p)
+		if m != 1 || err != nil {
+			return
+		}
+	}
+	if advance(64, 1) != 0 {
+		return
+	}
+	m, err := syscall.Write(1, p)
+	if m != 1 || err != nil {
+		return
+	}
+	done <- int(p[0])
+}
+func main() {
+	done := make(chan int)
+	go wait()
+	go relay(done)
+	select {
+	case v := <-done:
+		println(v)
+	case <-time.After(time.Minute):
+		println("timeout")
+	}
+}`)
+	for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("%v: %v %s", flags, err, out)
+		}
+		for _, procs := range []string{"1", "4"} {
+			t.Setenv("GOMAXPROCS", procs)
+			traceFileContinuation(t, filepath.Join(dir, "app"), "{tv_sec=", true)
+		}
+	}
+}
+
+func traceFileContinuation(t *testing.T, app, timeout string, poll bool) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 	prefix := filepath.Join(t.TempDir(), "io")
 	cmd := testenv.CommandContext(t, ctx, "strace", "-qq", "-ff", "-e", "trace=futex,read,write,select", "-o", prefix, app)
+	writes, probes := 32, 32
+	if poll {
+		r, w, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer r.Close()
+		defer w.Close()
+		cmd.ExtraFiles = []*os.File{r}
+		writes, probes = 33, 0
+	}
 	input, err := cmd.StdinPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -1126,7 +1208,8 @@ func traceFileContinuation(t *testing.T, app, timeout string) {
 	// word of ownershipFileDone is 1 on an offer with no borrowers.
 	var reader string
 	offered := false
-	for ctx.Err() == nil && (!offered || reader == "") {
+	blocked := !poll
+	for ctx.Err() == nil && (!offered || reader == "" || !blocked) {
 		paths, _ := filepath.Glob(prefix + ".*")
 		for _, path := range paths {
 			data, err := os.ReadFile(path)
@@ -1136,29 +1219,31 @@ func traceFileContinuation(t *testing.T, app, timeout string) {
 			if bytes.Contains(data, []byte("FUTEX_WAIT_PRIVATE, 1, "+timeout)) {
 				offered = true
 			}
+			if bytes.Contains(data, []byte("read(3,")) {
+				blocked = true
+			}
 			if bytes.Contains(data, []byte("read(0,")) {
 				reader = path
 			}
 		}
-		if !offered || reader == "" {
+		if !offered || reader == "" || !blocked {
 			time.Sleep(time.Millisecond)
 		}
 	}
 	_, writeErr := io.WriteString(input, "*")
 	input.Close()
-	if err := cmd.Wait(); err != nil || writeErr != nil || out.String() != strings.Repeat("*", 32) || log.String() != "42\n" {
+	if err := cmd.Wait(); err != nil || writeErr != nil || out.String() != strings.Repeat("*", writes) || log.String() != "42\n" {
 		t.Fatalf("offer=%v reader=%q input=%v exit=%v stdout=%q stderr=%q", offered, reader, writeErr, err, out.String(), log.String())
 	}
 	data, err := os.ReadFile(reader)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Each probe finishes on the borrowed P. With no competing
-	// work the same M can borrow again and enter the next write.
-	// Only installing the new timer should wake the scheduler.
+	// With no competing work the same M can borrow again until
+	// a new timer or an exhausted poll interval forces a handoff.
 	_, afterRead, _ := bytes.Cut(data, []byte("read(0,"))
 	before, _, found := bytes.Cut(afterRead, []byte("futex("))
-	if !found || bytes.Count(before, []byte("write(1,")) != 32 || bytes.Count(before, []byte("select(0,")) != 32 {
+	if !found || bytes.Count(before, []byte("write(1,")) != 32 || bytes.Count(before, []byte("select(0,")) != probes {
 		t.Fatalf("unexpected handoff in read/write sequence:\n%s", data)
 	}
 }

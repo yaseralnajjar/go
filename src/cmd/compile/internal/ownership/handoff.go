@@ -41,12 +41,13 @@ func WorkerParams(fn *ir.Func) []*types.Field {
 	return params
 }
 
-// A worker takes one or more shared channels and pointer-free snapshots.
+// A worker takes shared channels and pointer-free snapshots. With no
+// channels, a direct launch and exclusive entry use must be proved.
 // Channel results, indirect calls and pointer captures have no transfer
 // contract in this mode.
 func handoffWorker(fn *ir.Func) bool {
 	if fn == nil || fn.OClosure != nil || fn.Type().Recv() != nil ||
-		fn.Type().IsVariadic() || fn.Type().NumResults() != 0 || fn.Type().NumParams() == 0 {
+		fn.Type().IsVariadic() || fn.Type().NumResults() != 0 {
 		return false
 	}
 	channels := 0
@@ -57,7 +58,10 @@ func handoffWorker(fn *ir.Func) bool {
 			return false
 		}
 	}
-	return channels >= 1 && channels <= ownershipabi.MaxWorkerChannels
+	if channels == 0 {
+		return typecheck.Target != nil && typecheck.Target.OwnershipValueWorkers[fn]
+	}
+	return channels <= ownershipabi.MaxWorkerChannels
 }
 
 // Each statement in main reserves a disjoint interval of logical IDs.

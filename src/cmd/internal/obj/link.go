@@ -475,17 +475,18 @@ type LSym struct {
 
 // A FuncInfo contains extra fields for STEXT symbols.
 type FuncInfo struct {
-	Args            int32
-	Locals          int32
-	FuncID          abi.FuncID
-	FuncFlag        abi.FuncFlag
-	OwnershipCancel bool
-	StartLine       int32
-	Text            *Prog
-	Autot           map[*LSym]struct{}
-	Pcln            Pcln
-	InlMarks        []InlMark
-	spills          []RegSpill
+	Args                 int32
+	Locals               int32
+	FuncID               abi.FuncID
+	FuncFlag             abi.FuncFlag
+	OwnershipCancel      bool
+	OwnershipValueWorker bool
+	StartLine            int32
+	Text                 *Prog
+	Autot                map[*LSym]struct{}
+	Pcln                 Pcln
+	InlMarks             []InlMark
+	spills               []RegSpill
 
 	dwarfInfoSym       *LSym
 	dwarfLocSym        *LSym
