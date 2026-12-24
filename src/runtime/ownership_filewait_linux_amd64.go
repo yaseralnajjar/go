@@ -242,8 +242,14 @@ func ownershipFinishFile(t *ownershipThread, id uint32) {
 			next |= uint64(state)
 		}
 		if ownershipFileDone.CompareAndSwap(old, next) {
-			if uint32(old) != ownershipFileRunning && uint32(next) == ownershipFileRunning && futex(unsafe.Pointer(&ownershipFileDone), _FUTEX_WAKE_PRIVATE, 1, nil, nil, 0) < 0 {
-				ownershipFatal()
+			if uint32(old) != ownershipFileRunning && uint32(next) == ownershipFileRunning {
+				if pid := ownershipPollWake.armed.Load(); pid != 0 {
+					if ownershipSysNotifyPoll(pid) != 0 {
+						ownershipFatal()
+					}
+				} else if futex(unsafe.Pointer(&ownershipFileDone), _FUTEX_WAKE_PRIVATE, 1, nil, nil, 0) < 0 {
+					ownershipFatal()
+				}
 			}
 			return
 		}
@@ -372,11 +378,15 @@ func ownershipFileReady(idle, continuation bool) (bool, *g) {
 	staged := p.staged
 	p.staged, p.turns = nil, 0
 
+	var fds *ownershipPollFD
+	var used int
+	var mixedDeadline uint64
 	var ts timespec
 	var timeout *timespec
 	op := int32(_FUTEX_WAIT_PRIVATE)
 	if idle && ownershipFileDone.Load() == 0 {
 		if deadline := ownershipWaitDeadline(); deadline != 0 {
+			mixedDeadline = deadline
 			// Keep the absolute deadline across wakeups and interruptions.
 			const waitBitset = 9
 			op = waitBitset | _FUTEX_PRIVATE_FLAG
@@ -385,6 +395,14 @@ func ownershipFileReady(idle, continuation bool) (bool, *g) {
 			idle = deadline > ownershipNow()
 		}
 		if idle {
+			// Snapshot the last empty probe before lending any processors.
+			if q := &ownershipHandoff.polls; ownershipPollWake.pid != 0 && q.used != 0 {
+				if q.packed != int(q.wait.size) {
+					ownershipFatal()
+				}
+				fds, _, _ = ownershipPollBuffer(q.packed)
+				used = q.used
+			}
 			ownershipFileDone.CompareAndSwap(0, ownershipFileOffered)
 		}
 	}
@@ -411,15 +429,22 @@ func ownershipFileReady(idle, continuation bool) (bool, *g) {
 		if !idle || state/ownershipFileLoan > p.limit {
 			ownershipFatal()
 		}
-		const timedOut = 110 // Linux amd64 ETIMEDOUT
-		r := futex(unsafe.Pointer(&ownershipFileDone), op, state, timeout, nil, ^uint32(0))
-		if r == -timedOut {
-			// Recall closes admission. Wait for current borrowers to
-			// publish their parks without retrying an expired timeout.
-			ownershipRecallFile()
-			op, timeout = _FUTEX_WAIT_PRIVATE, nil
-		} else if r != 0 && r != -_EINTR && r != -_EAGAIN {
-			ownershipFatal()
+		if fds != nil {
+			ownershipWaitMixed(fds, used, mixedDeadline)
+			fds = nil
+		} else {
+			const timedOut = 110 // Linux amd64 ETIMEDOUT
+			r := futex(unsafe.Pointer(&ownershipFileDone), op, state, timeout, nil, ^uint32(0))
+			if r != -timedOut {
+				if r != 0 && r != -_EINTR && r != -_EAGAIN {
+					ownershipFatal()
+				}
+				continue
+			}
 		}
+		// A descriptor event, interrupt or deadline recalls the offer.
+		// Join any outstanding borrowers before probing readiness again.
+		ownershipRecallFile()
+		op, timeout = _FUTEX_WAIT_PRIVATE, nil
 	}
 }

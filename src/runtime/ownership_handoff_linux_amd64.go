@@ -705,6 +705,9 @@ func ownershipSchedule(envp **byte) bool {
 	// their parks before main or another worker can use the queues.
 	var parks guintptr
 	ownershipPrimary.set(getg().m)
+	if ownershipWorkerFeatures&(ownershipabi.WorkerMasks|ownershipabi.WorkerEpoll) != 0 {
+		ownershipInitPollWake()
+	}
 	for i := 1; i < len(ownershipAux); i++ {
 		ownershipAux[i-1].more = &ownershipAux[i]
 		ownershipAux[i].shared = true

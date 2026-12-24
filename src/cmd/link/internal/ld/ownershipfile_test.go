@@ -92,8 +92,8 @@ func TestOwnershipDescriptorABI(t *testing.T) {
 			leaves[op] = data[start : start+uint64(s.Size)]
 		}
 	}
-	// Ppoll is private to the scheduler and has no application wrapper.
-	ops := []string{"Ppoll"}
+	// Scheduler waits and their wakeup operations have no application wrappers.
+	ops := []string{"Ppoll", "PollPID", "PollInterrupt", "BlockPoll", "NotifyPoll", "WaitPoll"}
 	for _, fd := range objabi.OwnershipFDs {
 		ops = append(ops, fd.Op)
 	}

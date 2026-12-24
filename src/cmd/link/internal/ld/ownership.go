@@ -167,6 +167,10 @@ func (ctxt *Link) checkOwnershipText() {
 	testArgs, testFail := lookup("TestArgs"), lookup("TestFail")
 	output := ldr.Lookup("runtime.ownershipOutput", 0)
 	pollBuffer := lookup("PollBuffer")
+	initPollWake, waitMixed := lookup("InitPollWake"), lookup("WaitMixed")
+	pollWake := ldr.Lookup("runtime.ownershipPollWake", 0)
+	pollInterrupt := lookup("SysPollInterrupt")
+	pollRestorer := ldr.Lookup("runtime.sigreturn__sigaction", sym.SymVerABI0)
 	pollSlot, pollFiles, queuePoll := lookup("PollSlot"), lookup("PollFiles"), lookup("QueuePoll")
 	epollWait, selectWait := lookup("EpollWaitFD"), lookup("SelectFD")
 	pollMasks, selectionAt := lookup("PollMasks"), lookup("SelectionAt")
@@ -317,7 +321,8 @@ func (ctxt *Link) checkOwnershipText() {
 			requiredCalls[[2]loader.Sym{timerWait, receive}] = false
 		}
 		for callee, users := range map[loader.Sym][]loader.Sym{
-			queuePoll: {schedule, pollFiles}, pollBuffer: {pollFiles},
+			queuePoll: {schedule, pollFiles}, pollBuffer: {pollFiles, fileReady},
+			initPollWake: {schedule}, waitMixed: {fileReady},
 			waitDeadline: {pollFiles, fileReady},
 			startFile:    {schedule}, takeThread: {parallel, startFile}, releaseThread: {trimFiles, trimThreads},
 			finishFile: {serve}, collectFiles: {fileReady}, continueFile: {serve}, recallFile: {fileReady},
@@ -406,7 +411,8 @@ func (ctxt *Link) checkOwnershipText() {
 		dataUsers = map[loader.Sym][]loader.Sym{
 			aux:          {submit, serve, schedule, stop, trimThreads, startFile, takeThread, collectFiles},
 			primary:      {schedule, lookupChannel, spawnChild, joinChildren, compute, sleep, yield},
-			fileDone:     {finishFile, fileReady, borrowFile, reofferFile, recallFile},
+			fileDone:     {finishFile, fileReady, borrowFile, reofferFile, recallFile, waitMixed},
+			pollWake:     {initPollWake, waitMixed, finishFile, pollFiles, fileReady},
 			queue:        {publish, take, schedule, continueFile},
 			waitState:    {waitMatch, waitCancel, schedule},
 			channelTable: append(slices.Clone(callers[channelAt]), reserveChannels, channelAt, findChannel, lookupChannel, tryBuffer, info, checkSliceChannel),
@@ -414,7 +420,7 @@ func (ctxt *Link) checkOwnershipText() {
 			workerG:      {workerAt, waitOwner},
 			blocks:       {pollBuffer, workerAt, growWorkers, releaseWorkers, waitOwner, scratchAt},
 			selections:   {scratchAt},
-			features:     {growWorkers, releaseWorkers, scratchAt, selectionAt, pollMasks, pollBuffer, queuePoll},
+			features:     {schedule, growWorkers, releaseWorkers, scratchAt, selectionAt, pollMasks, pollBuffer, queuePoll},
 			overflow:     {publish, next},
 			pollBudget:   {schedule, publish, yield, continueFile},
 			batchActive:  {schedule, continueFile, compute, lookupChannel, info, spawnChild, joinChildren, workerExchange, receive, ptrWorker, drainPointer, sendSlice, sleep, yield},
@@ -462,6 +468,10 @@ func (ctxt *Link) checkOwnershipText() {
 	}
 	canPark := ctxt.ownershipCanPark()
 	checkedCPU := false
+	var pollPCs []loader.Sym
+	if handoff {
+		pollPCs = []loader.Sym{pollInterrupt, pollRestorer}
+	}
 	// The cancellation result is private to the executable. No data
 	// reference, foreign caller or initializer can invoke a helper
 	// without an enclosing frame that handles its result.
@@ -571,6 +581,18 @@ func (ctxt *Link) checkOwnershipText() {
 			if target == varlen && (ldr.SymType(s) != sym.SRODATA || ldr.SymSize(s) != 16 ||
 				r.Type() != objabi.R_ADDR || r.Off() != 0 || r.Add() != 0 || r.Siz() != 8) {
 				Exitf("ownership: invalid variable-length equality reference in %s", ldr.SymName(s))
+			}
+			// Only the scheduler may install this handler and restorer.
+			// Require the two PC-relative LEAQs in sigaction field order.
+			if target == pollInterrupt || target == pollRestorer {
+				off := int(r.Off())
+				code := ldr.Data(s)
+				if s != initPollWake || len(pollPCs) == 0 || target != pollPCs[0] ||
+					r.Type() != objabi.R_PCREL || r.Add() != 0 || r.Siz() != 4 ||
+					off < 3 || off+4 > len(code) || code[off-3]&0xfb != 0x48 || code[off-2] != 0x8d || code[off-1]&0xc7 != 0x05 {
+					Exitf("ownership: invalid poll signal reference to %s in %s", ldr.SymName(target), ldr.SymName(s))
+				}
+				pollPCs = pollPCs[1:]
 			}
 			if target == cpuCheck {
 				if checkedCPU || s != entry || r.Off() != 1 || !ctxt.ownershipCall(s, r) {
@@ -886,6 +908,9 @@ func (ctxt *Link) checkOwnershipText() {
 	}
 	if len(entryCalls) != 0 {
 		Exitf("ownership: incomplete entry call sequence in %s", *flagEntrySymbol)
+	}
+	if len(pollPCs) != 0 {
+		Exitf("ownership: incomplete poll signal setup")
 	}
 	if checkedCPU != (buildcfg.GOAMD64 > 1) {
 		Exitf("ownership: startup CPU check does not match GOAMD64")
@@ -1342,7 +1367,11 @@ func (ctxt *Link) ownershipTextOK(s loader.Sym) bool {
 		return !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
 	}
 	switch ldr.SymName(s) {
-	case "runtime.ownershipWaitDeadline", "runtime.ownershipPollGroup", "runtime.ownershipPollProject", "runtime.ownershipPollMatch", "runtime.ownershipPollIndex", "runtime.ownershipPollBuffer", "runtime.ownershipQueuePoll", "runtime.ownershipPollFiles", "runtime.ownershipYield", "runtime.ownershipQuantum", "runtime.ownershipSleep", "runtime.ownershipSetTimer", "runtime.ownershipTimerSlot", "runtime.ownershipTimerCell", "runtime.ownershipTimerUp", "runtime.ownershipPopTimer", "runtime.ownershipWakeTimers":
+	case "runtime.sigreturn__sigaction":
+		relocs := ldr.Relocs(s)
+		return *flagEntrySymbol == ownershipHandoffEntry && ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABI0 && relocs.Count() == 0 &&
+			string(ldr.Data(s)) == "\x48\xc7\xc0\x0f\x00\x00\x00\x0f\x05\xcd\x03"
+	case "runtime.ownershipInitPollWake", "runtime.ownershipWaitMixed", "runtime.ownershipWaitDeadline", "runtime.ownershipPollGroup", "runtime.ownershipPollProject", "runtime.ownershipPollMatch", "runtime.ownershipPollIndex", "runtime.ownershipPollBuffer", "runtime.ownershipQueuePoll", "runtime.ownershipPollFiles", "runtime.ownershipYield", "runtime.ownershipQuantum", "runtime.ownershipSleep", "runtime.ownershipSetTimer", "runtime.ownershipTimerSlot", "runtime.ownershipTimerCell", "runtime.ownershipTimerUp", "runtime.ownershipPopTimer", "runtime.ownershipWakeTimers":
 		return *flagEntrySymbol == ownershipHandoffEntry && !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
 	case "runtime.ownershipReadTime", "runtime.ownershipDeadline", "runtime.ownershipNow", "runtime.ownershipWaitUntil", "runtime.ownershipDelay":
 		return !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal

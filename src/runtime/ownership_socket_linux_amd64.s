@@ -199,3 +199,40 @@ TEXT runtime·ownershipSysEpollWait<ABIInternal>(SB),NOSPLIT|NOFRAME,$0
 	MOVL $232, AX // epoll_wait
 	SYSCALL
 	RET
+
+// The interrupted scheduler needs no handler work. RET transfers to
+// the standard Linux signal restorer on the initial process stack.
+TEXT runtime·ownershipSysPollInterrupt<ABIInternal>(SB),NOSPLIT|NOFRAME,$0
+	RET
+
+TEXT runtime·ownershipSysPollPID<ABIInternal>(SB),NOSPLIT|NOFRAME,$0
+	MOVL $39, AX // getpid
+	SYSCALL
+	RET
+
+TEXT runtime·ownershipSysBlockPoll<ABIInternal>(SB),NOSPLIT|NOFRAME,$0
+	XORL DI, DI // SIG_BLOCK
+	MOVQ AX, SI
+	MOVQ BX, DX
+	MOVL $8, R10
+	MOVL $14, AX // rt_sigprocmask
+	SYSCALL
+	RET
+
+TEXT runtime·ownershipSysNotifyPoll<ABIInternal>(SB),NOSPLIT|NOFRAME,$0
+	MOVL AX, DI
+	MOVL AX, SI
+	MOVL $23, DX // SIGURG
+	MOVL $234, AX // tgkill
+	SYSCALL
+	RET
+
+TEXT runtime·ownershipSysWaitPoll<ABIInternal>(SB),NOSPLIT|NOFRAME,$0
+	MOVQ DI, R10
+	MOVQ AX, DI
+	MOVQ BX, SI
+	MOVQ CX, DX
+	MOVL $8, R8
+	MOVL $271, AX // ppoll
+	SYSCALL
+	RET

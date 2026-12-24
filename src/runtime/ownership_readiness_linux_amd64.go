@@ -76,7 +76,8 @@ func (r *ownershipPollRetry) skip(now, deadline uint64) bool {
 	return true
 }
 
-// Linux cannot wait on a futex and a set of descriptors together.
+// If directed signals are unavailable, Linux cannot atomically wait
+// on both the completion word and the readiness vector.
 // Sleep on the completion word so a helper can always recall the P.
 // Recheck the descriptors after 16 µs at first, backing off to 1 ms
 // while nothing changes. Keep one absolute time across interrupted
@@ -423,7 +424,7 @@ func ownershipPollFiles(idle, mixed bool) {
 	}
 	n := ownershipSysPpoll(fds, used, timeout)
 	batch := !idle && used > ownershipPollBatch && n == 0
-	recheck := idle && mixed && used != 0
+	recheck := idle && mixed && used != 0 && ownershipPollWake.pid == 0
 	var now uint64
 	if q.deadline != 0 || batch || recheck {
 		now = ownershipNow()

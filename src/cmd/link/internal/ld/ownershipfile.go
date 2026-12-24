@@ -156,6 +156,10 @@ func (ctxt *Link) ownershipFilePaths() ownershipPaths {
 		"runtime.ownershipPollSlot", "runtime.ownershipPollProject", "runtime.ownershipPollMasks", "runtime.ownershipPollMatch")
 	p.add("runtime.ownershipPollGroup", "runtime.ownershipPollIndex")
 	p.add("runtime.ownershipIgnorePipe", "runtime.rt_sigaction")
+	p.add("runtime.ownershipInitPollWake", "runtime.rt_sigaction", "runtime.ownershipSysBlockPoll",
+		"runtime.ownershipSysPollPID", "runtime.ownershipSysNotifyPoll", "runtime.rt_sigaction")
+	p.add("runtime.ownershipFinishFile", "runtime.ownershipSysNotifyPoll")
+	p.add("runtime.ownershipWaitMixed", "runtime.ownershipSysWaitPoll")
 	p.add("syscall.errnoText", "runtime.ownershipErrnoText")
 	p.add("runtime.ownershipErrnoText", "runtime.ownershipFileResult")
 	p.add("runtime.ownershipWaitPoll", "runtime.ownershipImmediateFile", "runtime.ownershipWaitFile")
@@ -189,6 +193,7 @@ func (ctxt *Link) ownershipTimerPaths() ownershipPaths {
 	p.add("runtime.ownershipSelectFD", "runtime.ownershipNow", "runtime.ownershipNow", "runtime.ownershipNow")
 	p.add("runtime.ownershipEpollWaitFD", "runtime.ownershipNow", "runtime.ownershipNow")
 	p.add("runtime.ownershipFileReady", "runtime.ownershipNow")
+	p.add("runtime.ownershipWaitMixed", "runtime.ownershipNow")
 	p.add("runtime.ownershipWaitUntil", "runtime.ownershipClockSleep")
 	p.add("runtime.ownershipSleep", "runtime.ownershipNow", "runtime.ownershipSetTimer")
 	p.add("runtime.ownershipSchedule", "runtime.ownershipWakeTimers")
@@ -291,6 +296,16 @@ func ownershipFileLeafAMD64(op string, code []byte) bool {
 		args, number = four, 233
 	case "EpollWait":
 		args, number = positioned, 232
+	case "PollPID":
+		number = 39
+	case "PollInterrupt":
+		return string(code) == "\xc3" // RET to the Linux signal restorer
+	case "BlockPoll":
+		args, number = "\x31\xff\x48\x89\xc6\x48\x89\xda\x41\xba\x08\x00\x00\x00", 14
+	case "NotifyPoll":
+		args, number = "\x89\xc7\x89\xc6\xba\x17\x00\x00\x00", 234
+	case "WaitPoll":
+		args, number = four+"\x41\xb8\x08\x00\x00\x00", 271
 	case "Ppoll":
 		args, number = three+"\x45\x31\xd2\x45\x31\xc0", 271 // clear R10 and R8
 	case "Select":

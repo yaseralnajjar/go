@@ -5,10 +5,12 @@
 package ownership_test
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"fmt"
 	"internal/testenv"
+	"io"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -785,4 +787,124 @@ func main(){
 			t.Fatalf("expected shared waits and at most two helpers:\n%s", data)
 		}
 	})
+}
+
+// Keep one descriptor wait and one independent blocking read pending.
+// Neither side can rescue a missed wake. The parent withholds each byte
+// until the other result has arrived, alternating the first event.
+func TestReadinessWake(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+
+import "syscall"
+
+func read(fd int) int {
+ b := make([]byte, 1)
+ for {
+  n, err := syscall.Read(fd, b)
+  if err == syscall.EINTR { continue }
+  if n != 1 || err != nil { return -1 }
+  return int(b[0])
+ }
+}
+
+func block(c chan int) {
+ for range 32 { c <- read(3) }
+}
+
+func wait(ep int, c chan int) {
+ events := make([]syscall.EpollEvent, 1)
+ for i := 0; i < 32; {
+  n, err := syscall.EpollWait(ep, events, -1)
+  if err == syscall.EINTR { continue }
+  if n != 1 || err != nil || events[0].Fd != 19 { c <- -2; return }
+  c <- read(0)
+  i++
+ }
+}
+
+func main() {
+ ep, err := syscall.EpollCreate(1)
+ if err != nil { return }
+ var event syscall.EpollEvent
+ event.Fd = 19
+ event.Events = syscall.EPOLLIN
+ if syscall.EpollCtl(ep, syscall.EPOLL_CTL_ADD, 0, &event) != nil { return }
+ c := make(chan int, 2)
+ go block(c)
+ go wait(ep, c)
+ for range 64 {
+  n := <-c
+  println(n)
+ }
+ syscall.Close(ep)
+}`)
+	for _, flags := range [][]string{nil, {"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("%v: %v %s", flags, err, out)
+		}
+		for _, procs := range []string{"1", "4"} {
+			t.Run(fmt.Sprintf("%v/P%s", flags, procs), func(t *testing.T) {
+				t.Setenv("GOMAXPROCS", procs)
+				checkReadinessWake(t, filepath.Join(dir, "app"))
+			})
+		}
+	}
+}
+
+func checkReadinessWake(t *testing.T, app string) {
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	cmd := testenv.CommandContext(t, ctx, app)
+	var writers [2]*os.File
+	for i := range writers {
+		r, w, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer r.Close()
+		defer w.Close()
+		if i == 0 {
+			cmd.Stdin = r
+		} else {
+			cmd.ExtraFiles = []*os.File{r}
+		}
+		writers[i] = w
+	}
+	pipe, err := cmd.StderrPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if t.Failed() {
+			cancel()
+		}
+		if err := cmd.Wait(); err != nil && !t.Failed() {
+			t.Fatal(err)
+		}
+	}()
+	lines := bufio.NewReader(pipe)
+	for i := range 32 {
+		// Let the scheduler sleep on some rounds and race entry on others.
+		if i%8 < 2 {
+			time.Sleep(5 * time.Millisecond)
+		}
+		for j := range 2 {
+			index := (i + j) % 2
+			value := byte(2*i + index + 1)
+			if _, err := writers[index].Write([]byte{value}); err != nil {
+				t.Fatal(err)
+			}
+			line, err := lines.ReadString('\n')
+			if err != nil || line != fmt.Sprintln(value) {
+				t.Fatalf("round %d pipe %d: got %q, %v, want %d", i, index, line, err, value)
+			}
+		}
+	}
+	if line, err := lines.ReadString('\n'); line != "" || err != io.EOF {
+		t.Fatalf("trailing output %q, %v", line, err)
+	}
 }
