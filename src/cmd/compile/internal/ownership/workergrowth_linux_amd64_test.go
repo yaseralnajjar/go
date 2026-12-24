@@ -391,6 +391,37 @@ func checkStackRuns(t *testing.T, path string, wantSlots int, wantRuns stackRuns
 	return releases
 }
 
+// Each child returns before main acknowledges the next launch. A long
+// stream needs just one guarded child stack, even when main runs between
+// launches. The producer and main each keep their own live stack.
+func TestWorkerStreamStacks(t *testing.T) {
+	requireWorkerTrace(t)
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func leaf(out, ack chan int, i int) { out <- i }
+func stream(out, ack chan int, n int) {
+	for i := range n {
+		go leaf(out, ack, i)
+		if <-ack != i { return }
+	}
+	out <- n
+}
+func main() {
+	out := make(chan int)
+	ack := make(chan int)
+	go stream(out, ack, 4096)
+	for i := range 4096 {
+		if <-out != i { return }
+		ack <- i
+	}
+	if <-out == 4096 { println("ok") }
+}`)
+	for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+		trace := traceWorkerStacks(t, dir, flags...)
+		checkStackRuns(t, trace, 3, stackRuns{}, 0, 0)
+	}
+}
+
 // Only a pure forwarding parent can disappear. Keep a separate
 // stack for every leaf, even when the same target is launched twice.
 func TestForwardedGroupStacks(t *testing.T) {

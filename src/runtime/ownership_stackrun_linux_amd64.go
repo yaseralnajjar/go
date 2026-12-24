@@ -24,6 +24,7 @@ const (
 type ownershipStackRun struct {
 	queued             uint64 // launches still waiting for their first dispatch
 	wide               bool   // at least one reservation succeeded in this group
+	stream             bool   // a worker in this group launched from a loop
 	next               *notInHeap
 	unused             uintptr // inaccessible bytes beginning at next
 	retired, alternate ownershipStackRange
@@ -42,7 +43,7 @@ func (r *ownershipStackRun) popRetired() uintptr {
 		return 0
 	}
 	s := &r.retired
-	if !r.wide || s.base == 0 || s.base%ownershipabi.StackPageSize != 0 ||
+	if !r.wide && !r.stream || s.base == 0 || s.base%ownershipabi.StackPageSize != 0 ||
 		s.size > ownershipStackRunBytes || s.size%ownershipStackStride != 0 || s.base > ^uintptr(0)-s.size {
 		ownershipFatal()
 	}

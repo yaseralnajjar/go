@@ -1451,10 +1451,13 @@ func testWorkerTCPDrain(t *testing.T, app string, procs int) {
 		if errors.Is(err, syscall.ECONNREFUSED) {
 			break
 		}
-		if err != nil {
+		// Shutdown can reset a handshake already in the backlog.
+		// Probe again until the listener refuses a new connection.
+		if err == nil {
+			c.Close()
+		} else if !errors.Is(err, syscall.ECONNRESET) {
 			t.Fatal(err)
 		}
-		c.Close()
 		time.Sleep(time.Millisecond)
 	}
 	for i, c := range clients {

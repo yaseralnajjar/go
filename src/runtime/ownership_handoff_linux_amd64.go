@@ -330,6 +330,7 @@ func ownershipSpawn(compute bool, entry, mask int) {
 				h.free = w.nextSlot
 			}
 			w.entry, w.compute, w.lastChild = entry, compute, 0
+			w.recurring = false
 			w.nextSlot = 0
 			if h.last == 0 {
 				h.first = id
@@ -831,7 +832,9 @@ func ownershipSchedule(envp **byte) bool {
 		if completed {
 			parks, gp.schedlink = gp.schedlink, 0
 		}
-		if gp == &ownershipMainG && ownershipIdleStacks.run.retired.size != 0 {
+		// Main can rendezvous with a producer between any two launches.
+		// Keep detached stacks across these handoffs until the group drains.
+		if gp == &ownershipMainG && !ownershipIdleStacks.run.stream && ownershipIdleStacks.run.retired.size != 0 {
 			ownershipFlushStacks(&ownershipIdleStacks.run, false)
 		}
 		own := &h.main
@@ -841,6 +844,11 @@ func ownershipSchedule(envp **byte) bool {
 			worker := ownershipWorkerAt(gp.goid - 1)
 			if gp.goid == 0 || gp.goid > h.slots || gp != &worker.g {
 				ownershipFatal()
+			}
+			// A loop marker can execute in parallel. Only the scheduler
+			// publishes the hint, after the worker has returned to it.
+			if worker.recurring {
+				ownershipIdleStacks.run.stream = true
 			}
 			own = &worker.box
 			delay = &worker.trimDelay
@@ -1029,6 +1037,7 @@ func ownershipSchedule(envp **byte) bool {
 					ownershipReleaseWorkers()
 				}
 				ownershipIdleStacks.run.wide = false
+				ownershipIdleStacks.run.stream = false
 				h.requested, h.slots, h.free = 0, 0, 0
 				launched, retired = 0, 0
 			}

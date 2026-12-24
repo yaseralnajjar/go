@@ -26,6 +26,7 @@ type ownershipWorker struct {
 	argc        int
 	extra       *ownershipArg // private overflow words, released by the scheduler
 	compute     bool
+	recurring   bool   // entered a loop containing child launches
 	trimDelay   uint16 // scheduler only, reset before reuse
 	nextSlot    uint32 // free list or pending launches, zero when published
 	lastChild   uint32 // last source ordinal launched by this worker
@@ -257,6 +258,7 @@ func ownershipChildLoop(first, last int) {
 		ownershipFatal()
 	}
 	w.lastChild = uint32(first - 1)
+	w.recurring = true
 }
 
 // A child can reuse the original immutable record or take a private

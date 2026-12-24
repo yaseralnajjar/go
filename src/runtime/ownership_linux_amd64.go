@@ -250,7 +250,7 @@ func ownershipStackFree(gp *g) {
 		idle.n++
 		return
 	}
-	if gp != &ownershipMainG && slot == nil && size == ownershipabi.StackSize && idle.run.wide && !idle.active {
+	if gp != &ownershipMainG && slot == nil && size == ownershipabi.StackSize && (idle.run.wide || idle.run.stream) && !idle.active {
 		ownershipRetireFixedStack(&idle.run, stk.hi-total)
 		return
 	}
