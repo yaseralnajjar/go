@@ -219,6 +219,10 @@ func verifyTemplates(pkg *ir.Package) {
 					reject(n, "record projection requires a direct method call without competing effects")
 					return true
 				}
+				if SyncMethodTemplate(pkg, name.Func) {
+					reject(n, "synchronization method requires a stable receiver with a known lifetime")
+					return true
+				}
 				reject(n, "method template requires a checked interface call")
 				return true
 			}

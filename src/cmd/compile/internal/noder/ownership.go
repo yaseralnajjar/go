@@ -42,17 +42,16 @@ func (pw *pkgWriter) checkOwnershipSyntax(noders []*noder) {
 					main := pw.curpkg.Path() == "main"
 					fn := pw.info.Defs[n.Name]
 					entry := n.Recv == nil && main && (n.Name.Value == "main" || launchers[fn])
-					if n.Recv == nil && !main && base.Flag.Cfg.OwnershipRoots != nil && fn != nil && fn.Exported() && len(n.TParamList) == 0 {
-						// A selected dependency may supply a typed launch body.
-						// Only the executable can verify its worker graph.
-						entry = true
-					}
-					if entry && !main {
+					dependency := !main && base.Flag.Cfg.OwnershipRoots != nil
+					if !entry && (main || dependency && n.Recv != nil) && pw.workerParent(n) {
+						pw.allowChildLaunches(n.Body, allowed)
+					} else if dependency && fn != nil && fn.Exported() && len(n.TParamList) == 0 {
+						// A selected dependency can supply a typed launch
+						// body. A method must first bind to a private record.
+						// Only the executable can verify the worker graph.
 						for _, stmt := range n.Body.List {
 							pw.allowEntryLaunch(stmt, allowed)
 						}
-					} else if main && !entry && pw.workerParent(n) {
-						pw.allowChildLaunches(n.Body, allowed)
 					}
 				}
 			case *syntax.CallStmt:

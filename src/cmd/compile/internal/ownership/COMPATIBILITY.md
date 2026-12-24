@@ -20,6 +20,15 @@ python3 testdata/bench/measure.py "$GOROOT/bin/go" --stock-go "$STOCK_GOROOT/bin
 
 The [event index](testdata/compat/eventindex.go) generates 100,000 JSON records in a reusable buffer. It validates each record, hashes it with `github.com/cespare/xxhash/v2` v2.3.0 and sorts the fingerprints with `sort.Ints`. A second pass uses `sort.SearchInts` to check membership. A fingerprint match alone cannot establish record identity.
 
+The [concurrent event stream](testdata/compat/observed.go) shares an
+[imported stream](testdata/compat/events/stream.go) among eight workers.
+Each worker reuses its own input buffer. The stream validates each
+record and hashes valid inputs before locking. After the workers join,
+the program checks the counts and the order-independent checksum of
+32,768 valid records and 2,048 truncated records. This workload exercises
+JSON validation only. HTTP request decoding and response encoding
+remain open.
+
 Run from this directory with the fork and the module dependencies available. The ownership build selects the pure Go implementation of xxhash.
 
 ```sh

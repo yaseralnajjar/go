@@ -9,6 +9,8 @@ package main
 import (
 	"syscall"
 	"time"
+
+	"example.org/tcpbench/stats"
 )
 
 const connectionsPerWorker = 1
@@ -27,16 +29,16 @@ type service struct {
 	results  chan *report
 	stopped  chan bool
 
-	counts counters
+	counts stats.Counters
 }
 
 func (s *service) handle(fd, port int) {
-	s.start()
+	s.counts.Start()
 	n := echo(fd, port)
 	if err := syscall.Close(fd); err != nil {
 		n = -6
 	}
-	s.finish(n)
+	s.counts.Finish(n)
 	r := new(report)
 	r.count = n
 	s.results <- r
@@ -117,7 +119,7 @@ func main() {
 			}
 		}
 	}
-	if active, total := s.snapshot(); active == 0 {
+	if active, total := s.counts.Snapshot(); active == 0 {
 		println(total)
 	}
 }

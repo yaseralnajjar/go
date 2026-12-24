@@ -225,6 +225,9 @@ func (a *mutexAudit) inspect(fn *ir.Func) {
 	a.writes = nil
 	a.checkSequenceWrites(fn)
 	a.list(fn.Body)
+	if frameMain(fn) {
+		a.initialStores(fn)
+	}
 	if a.fixed && frameMain(fn) {
 		a.transfers(fn, typecheck.Target.OwnershipShares)
 	}
@@ -290,6 +293,50 @@ func (a *mutexAudit) inspect(fn *ir.Func) {
 	}
 	if len(a.stores) != 0 {
 		a.fail(fn, "unguarded shared sequence store")
+	}
+}
+
+// Before the first call, branch or launch in a single-entry main,
+// a plain store to private storage cannot overlap another access.
+// Count just the destination, never the operands. Repeat the proof on
+// lowered IR so that no moved store can cross a publication point.
+func (a *mutexAudit) initialStores(fn *ir.Func) {
+	var checked bool
+	for _, stmt := range fn.Body {
+		if stmt.Op() != ir.OAS && stmt.Op() != ir.ODCL {
+			return
+		}
+		var impure func(ir.Node) bool
+		impure = func(n ir.Node) bool {
+			switch n.Op() {
+			case ir.ODCL, ir.ONAME, ir.OLITERAL, ir.ONIL:
+			case ir.OAS:
+				if n != stmt {
+					return true
+				}
+			default:
+				return true
+			}
+			return ir.DoChildrenWithHidden(n, impure)
+		}
+		if impure(stmt) {
+			return
+		}
+		as, ok := stmt.(*ir.AssignStmt)
+		if !ok || as.Y == nil || as.Def {
+			continue
+		}
+		x, ok := as.X.(*ir.Name)
+		if !ok || !scalar(x.Type()) || !guardableValue(x) {
+			continue
+		}
+		if !checked {
+			if !entryFrame(fn) {
+				return
+			}
+			checked = true
+		}
+		a.uses[x]--
 	}
 }
 

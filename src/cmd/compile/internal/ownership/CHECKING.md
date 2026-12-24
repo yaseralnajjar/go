@@ -2628,6 +2628,22 @@ invocation of main. A saved method value must keep the same target.
 Each method and record pair has its own checked body, including recursive
 calls. Two counters of the same type keep distinct locks and data.
 
+For an [imported method](syncimport_test.go), the compiler reads the
+typed body from unified export data and checks it in the calling
+program. Exporting the body grants no permission to call it. The
+receiver identity includes the declaration, field selections and
+constant array indices along the path. A dynamic index or a pointer
+field cannot identify a unique subobject this way. For synchronous
+calls the channel analysis follows the same method bodies with the
+actual channel arguments, so it sees waits inside imported helpers.
+
+The [service counters](testdata/tcpbench/stats/counters.go) illustrate
+how a nested record keeps its own synchronization state. Main can
+initialize protected scalar fields before the first call, branch or
+worker launch. The compiler [checks the stores again](syncimport_internal_test.go)
+after lowering. The exemption applies only to the destination.
+Reads on the right side still need the usual access checks.
+
 ### Channels and configuration on a receiver
 
 A receiver can also carry channels and fixed configuration alongside
@@ -2659,7 +2675,7 @@ parents. Only private instances with a known set of direct calls can
 change signature. Each worker goes through the usual channel, close,
 snapshot and cancellation checks.
 
-A field read by another frame must remain stable. Replacing a channel
+An input passed by value must remain stable. Replacing a channel
 through the receiver while a method reads the same field would change
 which handle the method sees. The [receiver tests](receiverinput_test.go)
 also check rejection of competing closers and sends racing with close.

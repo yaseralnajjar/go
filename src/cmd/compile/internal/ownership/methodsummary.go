@@ -60,7 +60,7 @@ func validMethodCount(sig *types.Type, fact ir.OwnershipSummary) bool {
 }
 
 func recordTemplateMethod(fn *ir.Func) bool {
-	return initializerMethod(fn) || recordAccessMethod(fn) || fn.Type().Recv() != nil && (linkSignature(fn) || collectionSignature(fn) || collectionMethod(fn))
+	return syncRecordMethod(fn) || initializerMethod(fn) || recordAccessMethod(fn) || fn.Type().Recv() != nil && (linkSignature(fn) || collectionSignature(fn) || collectionMethod(fn))
 }
 
 // methodContract reports whether the checked method directory has a

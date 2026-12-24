@@ -84,12 +84,12 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 	if base.Errors() != 0 {
 		return
 	}
-	bindSyncMethods(pkg, readTemplate)
+	frames := bindSyncMethods(pkg, readTemplate)
 	if base.Errors() != 0 {
 		return
 	}
 	resolveChannelBindings(pkg)
-	expandChannelCalls(pkg, readTemplate)
+	expandChannelCalls(pkg, readTemplate, frames)
 	if base.Errors() != 0 {
 		return
 	}

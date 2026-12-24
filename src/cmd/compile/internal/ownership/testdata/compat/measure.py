@@ -1827,6 +1827,8 @@ def main():
                 fork, official, here.parent / "bench" / "readtext" / "main.go", app, env)
             report["sorted index of JSON event fingerprints"] = compare(
                 fork, official, here / "eventindex.go", app, env)
+            report["concurrent JSON stream with imported counters and xxhash.Sum64"] = compare(
+                fork, official, here / "observed.go", app, env)
             report["xxhash.Sum64 over forwarded buffers"] = compare(
                 fork, official, here / "digest.go", app, env)
             report["xxhash.Sum64 over imported packet pairs"] = compare(

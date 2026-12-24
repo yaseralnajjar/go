@@ -14,7 +14,7 @@ import (
 // Find private helpers used exclusively as synchronous call statements.
 // Count references independently, including hidden operands, launches
 // and function values. Never expand a recursive component.
-func channelHelpers(pkg *ir.Package) (map[*ir.Func]int, int) {
+func channelHelpers(pkg *ir.Package, frames methodFrames) (map[*ir.Func]int, int) {
 	calls := make(map[*ir.Func]int)
 	sizes := make(map[*ir.Func]int)
 	total := 0
@@ -49,7 +49,7 @@ func channelHelpers(pkg *ir.Package) (map[*ir.Func]int, int) {
 			return
 		}
 		for _, fn := range group {
-			if calls[fn] != 0 && calls[fn] == refs[fn] && sizes[fn] != 0 && fn.Pragma == 0 &&
+			if calls[fn] != 0 && calls[fn] == refs[fn] && sizes[fn] != 0 && (fn.Pragma == 0 || frames[fn] != nil) &&
 				fn.Sym().Linkname == "" && !types.IsExported(fn.Sym().Name) && !fn.Nname.Addrtaken() {
 				helpers[fn] = sizes[fn]
 			}
@@ -62,11 +62,11 @@ func channelHelpers(pkg *ir.Package) (map[*ir.Func]int, int) {
 // channel operations before planning close permissions, packet layouts,
 // cancellation and frame storage. Each call needs a fresh body because
 // both declarations and cleanup records belong to the caller.
-func expandChannelCalls(pkg *ir.Package, read func(*ir.Package, *ir.Func) *ir.Func) {
+func expandChannelCalls(pkg *ir.Package, read func(*ir.Package, *ir.Func) *ir.Func, frames methodFrames) {
 	if base.Ctxt.Pkgpath != "main" || read == nil {
 		return
 	}
-	helpers, size := channelHelpers(pkg)
+	helpers, size := channelHelpers(pkg, frames)
 	if len(helpers) == 0 {
 		return
 	}
@@ -98,7 +98,12 @@ func expandChannelCalls(pkg *ir.Package, read func(*ir.Package, *ir.Func) *ir.Fu
 					reject(call, "channel helper requires distinct stable handles and scalar values")
 					return nil
 				}
-				fn := readFrame(pkg, target, read)
+				var fn *ir.Func
+				if fresh := frames[target]; fresh != nil {
+					fn = fresh()
+				} else {
+					fn = readFrame(pkg, target, read)
+				}
 				if fn == nil {
 					reject(call, "channel helper requires a self-contained body")
 					return nil

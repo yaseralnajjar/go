@@ -11,6 +11,7 @@ import (
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/types"
+	"cmd/internal/src"
 )
 
 // A method on a fixed synchronization record can name the same storage
@@ -19,7 +20,7 @@ import (
 // worker audits, including calls introduced by callback specialization.
 type syncMethodKey struct {
 	method *ir.Func
-	root   *ir.Name
+	root   ir.Node
 }
 
 type syncMethods struct {
@@ -28,28 +29,75 @@ type syncMethods struct {
 	methods   map[*ir.Func]bool
 	instances map[syncMethodKey]*ir.Func
 	locals    map[*ir.Name]*ir.AssignStmt
-	roots     map[*ir.Name]*ir.Name
+	roots     map[*ir.Name]ir.Node
+	paths     map[receiverStep]ir.Node
 	bound     map[*ir.Name]*ir.Name
 }
 
-func bindSyncMethods(pkg *ir.Package, read func(*ir.Package, *ir.Func) *ir.Func) {
+// A synchronization method needs the identity of its receiver. Its
+// directory entry requests a typed body, never permission to call it.
+// Derive the classification from the signature on both sides of the
+// archive boundary, including methods omitted by dependency selection.
+func syncRecordMethod(fn *ir.Func) bool {
+	sig := fn.Type()
+	r := sig.Recv()
+	if r == nil || !r.Type.IsPtr() || sig.IsVariadic() || sig.HasShape() || timerMethod(fn) {
+		return false
+	}
+	t := r.Type.Elem()
+	if t.Sym() == nil || t.IsFullyInstantiated() || !t.IsStruct() || methodTemplateSignature(fn) {
+		return false
+	}
+	records := syncRecords{channels: true, contains: make(map[*types.Type]bool)}
+	return records.aggregate(t)
+}
+
+// SyncMethodTemplate delays instantiation until the caller can bind
+// the method to storage. Two receivers of one type need separate bodies.
+func SyncMethodTemplate(pkg *ir.Package, fn *ir.Func) bool {
+	return pkg.OwnershipTemplates[fn] && syncRecordMethod(fn)
+}
+
+// Each synchronous expansion needs a private frame with the same
+// receiver binding and argument order as the selected instance.
+type methodFrames map[*ir.Func]func() *ir.Func
+
+func bindSyncMethods(pkg *ir.Package, read func(*ir.Package, *ir.Func) *ir.Func) methodFrames {
 	records := syncRecords{channels: true, contains: make(map[*types.Type]bool)}
 	p := syncMethods{pkg: pkg, read: read, methods: make(map[*ir.Func]bool)}
+	for fn := range pkg.OwnershipTemplates {
+		if syncRecordMethod(fn) {
+			p.methods[fn] = true
+		}
+	}
+	export := base.Ctxt.Pkgpath != "main" && base.Flag.Cfg.OwnershipRoots != nil
 	for _, fn := range pkg.Funcs {
-		r := fn.Type().Recv()
-		if r == nil || !r.Type.IsPtr() || !records.aggregate(r.Type.Elem()) ||
-			!concreteDeclaration(fn) || fn.Type().IsVariadic() || fn.Pragma&^ir.Noinline != 0 ||
-			fn.Sym().Linkname != "" || ir.IsIntrinsicSym(fn.Sym()) || methodTemplateSignature(fn) {
+		if !concreteDeclaration(fn) || fn.Pragma&^ir.Noinline != 0 ||
+			fn.Sym().Linkname != "" || ir.IsIntrinsicSym(fn.Sym()) || !syncRecordMethod(fn) {
 			continue
 		}
 		p.methods[fn] = true
+		if export {
+			markTemplate(pkg, fn)
+		}
+	}
+	// The syntax pass allows a structured launch in a selected
+	// dependency method. Only a checked instance in the caller can
+	// supply its worker graph. Never emit a callable method for it.
+	if export {
+		for _, fn := range pkg.Funcs {
+			if fn.Type().Recv() != nil && !p.methods[fn] && ir.Any(fn, func(n ir.Node) bool { return n.Op() == ir.OGO }) {
+				reject(fn, "method launch requires a fixed synchronization receiver")
+			}
+		}
 	}
 	if len(p.methods) == 0 {
-		return
+		return nil
 	}
 	p.instances = make(map[syncMethodKey]*ir.Func)
 	p.locals = make(map[*ir.Name]*ir.AssignStmt)
-	p.roots = make(map[*ir.Name]*ir.Name)
+	p.roots = make(map[*ir.Name]ir.Node)
+	p.paths = make(map[receiverStep]ir.Node)
 	p.bound = make(map[*ir.Name]*ir.Name)
 	for _, x := range pkg.Externs {
 		if x.Class == ir.PEXTERN && x.Sym().Pkg == types.LocalPkg && !types.IsExported(x.Sym().Name) &&
@@ -63,6 +111,7 @@ func bindSyncMethods(pkg *ir.Package, read func(*ir.Package, *ir.Func) *ir.Func)
 		if !frameMain(fn) || !entryFrame(fn) || ir.Any(fn, func(n ir.Node) bool { return n.Op() == ir.OGOTO }) {
 			continue
 		}
+		fn.Body = records.splitDeclarations(fn)
 		for _, stmt := range fn.Body {
 			x := records.declaration(fn, stmt)
 			if x == nil {
@@ -78,8 +127,8 @@ func bindSyncMethods(pkg *ir.Package, read func(*ir.Package, *ir.Func) *ir.Func)
 			}
 		}
 	}
-	if len(p.locals)+len(p.roots) == 0 {
-		return
+	if !export && len(p.locals)+len(p.roots) == 0 {
+		return nil
 	}
 
 	// The reader appends private copies and their nested closures. A
@@ -90,8 +139,8 @@ func bindSyncMethods(pkg *ir.Package, read func(*ir.Package, *ir.Func) *ir.Func)
 			ir.EditChildrenWithHidden(fn, p.bind)
 		}
 	}
-	if len(p.instances) == 0 {
-		return
+	if !export && len(p.instances) == 0 {
+		return nil
 	}
 	// The main package has no importers. Retire the entire method
 	// set for a specialized receiver, including unused methods that
@@ -117,6 +166,9 @@ func bindSyncMethods(pkg *ir.Package, read func(*ir.Package, *ir.Func) *ir.Func)
 		}
 		return false
 	})
+	if len(p.instances) == 0 {
+		return nil
+	}
 	var inputs receiverInputs
 	for _, fn := range pkg.Funcs {
 		if frameMain(fn) {
@@ -129,6 +181,38 @@ func bindSyncMethods(pkg *ir.Package, read func(*ir.Package, *ir.Func) *ir.Func)
 	if len(inputs.order) > 0 && base.Errors() == 0 {
 		inputs.lift(&p)
 	}
+	frames := make(methodFrames)
+	for key, fn := range p.instances {
+		if handoffWorker(fn) && key.method.Pragma == 0 {
+			frames[fn] = func() *ir.Func {
+				return p.frame(key, fn, &inputs)
+			}
+		}
+	}
+	return frames
+}
+
+// Expose fresh receiver bindings before specializing method calls.
+// Require independent operands, as in the later declaration pass.
+func (p syncRecords) splitDeclarations(fn *ir.Func) ir.Nodes {
+	var body ir.Nodes
+	start := 0
+	for i, stmt := range fn.Body {
+		as, ok := stmt.(*ir.AssignListStmt)
+		if !ok || !slices.ContainsFunc(as.Lhs, func(n ir.Node) bool {
+			t := n.Type()
+			return t.IsPtr() && p.aggregate(t.Elem())
+		}) || !independentDecls(fn, as, nil) {
+			continue
+		}
+		body = append(body, fn.Body[start:i]...)
+		body = append(body, splitDecls(as)...)
+		start = i + 1
+	}
+	if start == 0 {
+		return fn.Body
+	}
+	return append(body, fn.Body[start:]...)
 }
 
 func (p *syncMethods) original(fn *ir.Func) bool {
@@ -149,41 +233,131 @@ func (p *syncMethods) instance(sel *ir.SelectorExpr, recv ir.Node) *ir.Func {
 	if name == nil || !p.methods[name.Func] || !types.Identical(recv.Type(), name.Type().Recv().Type) {
 		return nil
 	}
-	x, _ := recv.(*ir.Name)
-	if addr, ok := recv.(*ir.AddrExpr); ok && addr.Op() == ir.OADDR && addr.Prealloc == nil {
-		x, _ = addr.X.(*ir.Name)
-	}
-	if x == nil {
-		return nil
-	}
-	x = x.Canonical()
-	root := p.roots[x]
-	if root == nil {
-		if p.locals[x] == nil {
-			return nil
+	var root ir.Node
+	switch x := recv.(type) {
+	case *ir.Name:
+		root = p.location(x)
+	case *ir.AddrExpr:
+		if x.Op() == ir.OADDR && x.Prealloc == nil {
+			root = p.location(x.X)
 		}
-		root = ir.NewNameAt(x.Pos(), typecheck.LookupNum(".syncReceiver", len(p.pkg.Externs)), recv.Type().Elem())
-		root.Class = ir.PEXTERN
-		p.pkg.Externs = append(p.pkg.Externs, root)
-		p.roots[x] = root
+	}
+	if root == nil || !types.Identical(root.Type(), recv.Type().Elem()) {
+		return nil
 	}
 	key := syncMethodKey{name.Func, root}
 	if fn := p.instances[key]; fn != nil {
 		return fn
 	}
 	fn := p.read(p.pkg, name.Func)
-	if fn == nil || len(fn.Dcl) == 0 || fn.Type().NumParams() != name.Type().NumParams()+1 || fn.Type().Param(0).Nname != fn.Dcl[0] ||
-		!types.Identical(fn.Dcl[0].Type(), recv.Type()) || fn.Dcl[0].Addrtaken() {
+	if !p.attach(fn, key) {
 		reject(sel, "cannot verify synchronization method receiver")
 		return nil
 	}
-	delete(p.pkg.OwnershipMethodOrigins, fn)
-	p.roots[fn.Dcl[0]] = root
-	fn.Dcl = fn.Dcl[1:]
-	sig := fn.Type()
-	fn.Nname.SetType(types.NewSignature(nil, sig.Params()[1:], sig.Results()))
+
 	p.instances[key] = fn
 	markTemplate(p.pkg, name.Func)
+	return fn
+}
+
+// A binding identifies storage by the declaration and every embedded
+// field or constant array index. Intern paths so that a recursive call
+// on the same subrecord sees the original instance. Never follow a
+// pointer stored in a field, even if its target type is the same.
+type receiverStep struct {
+	parent ir.Node
+	key    recordKey
+}
+
+func (p *syncMethods) location(n ir.Node) ir.Node {
+	if len(n.Init()) != 0 {
+		return nil
+	}
+	if x, ok := n.(*ir.Name); ok {
+		x = x.Canonical()
+		if root := p.roots[x]; root != nil {
+			return root
+		}
+		if p.locals[x] == nil {
+			return nil
+		}
+		t := x.Type()
+		if t.IsPtr() {
+			t = t.Elem()
+		}
+		root := ir.NewNameAt(x.Pos(), typecheck.LookupNum(".syncReceiver", len(p.pkg.Externs)), t)
+		root.Class = ir.PEXTERN
+		p.pkg.Externs = append(p.pkg.Externs, root)
+		p.roots[x] = root
+		return root
+	}
+	base, key := recordStep(n)
+	if base == nil || n.Type().IsPtr() {
+		return nil
+	}
+	parent := p.location(base)
+	if parent == nil {
+		return nil
+	}
+	step := receiverStep{parent, key}
+	if root := p.paths[step]; root != nil {
+		return root
+	}
+	node := ir.Copy(n)
+	if key.field != nil {
+		if !parent.Type().IsStruct() || !slices.Contains(parent.Type().Fields(), key.field) {
+			return nil
+		}
+		projectCell(node, parent)
+	} else {
+		node.(*ir.IndexExpr).X = parent
+	}
+	p.paths[step] = node
+	return node
+}
+
+func (p *syncMethods) attach(fn *ir.Func, key syncMethodKey) bool {
+	if fn == nil || len(fn.Dcl) == 0 || p.pkg.OwnershipMethodOrigins[fn] != key.method {
+		return false
+	}
+	sig := fn.Type()
+	recv := fn.Dcl[0]
+	if sig.NumParams() != key.method.Type().NumParams()+1 || sig.Param(0).Nname != recv || recv.Addrtaken() ||
+		!types.Identical(recv.Type(), key.method.Type().Recv().Type) || !types.Identical(recv.Type().Elem(), key.root.Type()) {
+		return false
+	}
+	delete(p.pkg.OwnershipMethodOrigins, fn)
+	p.roots[recv] = key.root
+	fn.Dcl = fn.Dcl[1:]
+	fn.Nname.SetType(types.NewSignature(nil, sig.Params()[1:], sig.Results()))
+	if key.method.Sym().Pkg != types.LocalPkg {
+		recordTemplateCalls(p.pkg, fn)
+	}
+	return true
+}
+
+// Read from the original declaration. A specialized symbol has no
+// serialized body of its own. Reuse the fixed receiver graph so that
+// nested calls and channel arguments keep their original identities.
+func (p *syncMethods) frame(key syncMethodKey, instance *ir.Func, in *receiverInputs) *ir.Func {
+	fn := readFrame(p.pkg, key.method, p.read)
+	if !p.attach(fn, key) {
+		return nil
+	}
+	ir.EditChildrenWithHidden(fn, p.bind)
+	p.rewrite(fn)
+	bindings := make(map[receiverUse]*ir.Name)
+	addReceiverParams(fn, in.arguments[instance], bindings)
+	if !types.Identical(fn.Type(), instance.Type()) {
+		return nil
+	}
+	in.rewrite(fn, nil, func(u receiverUse) *ir.Name {
+		if x := bindings[u]; x != nil {
+			return x
+		}
+		reject(fn, "missing input for synchronous receiver")
+		return u.source
+	})
 	return fn
 }
 
@@ -243,7 +417,7 @@ func (p *syncMethods) rewrite(fn *ir.Func) {
 		if sel, ok := n.(*ir.SelectorExpr); ok && (sel.Op() == ir.ODOT || sel.Op() == ir.ODOTPTR) && len(sel.Init()) == 0 && sel.Prealloc == nil {
 			if x, ok := sel.X.(*ir.Name); ok {
 				if root := p.roots[x.Canonical()]; root != nil {
-					return projectCell(sel, root)
+					return projectCell(sel, ir.DeepCopy(src.NoXPos, root))
 				}
 			}
 		}

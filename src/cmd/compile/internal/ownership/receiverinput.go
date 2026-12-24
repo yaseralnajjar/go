@@ -22,9 +22,10 @@ type receiverField struct {
 }
 
 type receiverInputs struct {
-	fields  map[receiverField]*ir.Name
-	private ir.NameSet // distinct bindings introduced for the receiver
-	order   []*ir.Name
+	fields    map[receiverField]*ir.Name
+	arguments map[*ir.Func][]*ir.Name
+	private   ir.NameSet // distinct bindings introduced for the receiver
+	order     []*ir.Name
 }
 
 func inputLiteral(n ir.Node) bool {
@@ -41,10 +42,36 @@ func inputLiteral(n ir.Node) bool {
 	return true
 }
 
+// Keep writes to a synchronized receiver on the shared storage path.
+// An explicit initial value alone does not make a field immutable.
+// Track each root separately, including writes in specialized methods
+// and closures. The lock audit must still account for every access.
+func (p *syncMethods) mutableFields() map[receiverField]bool {
+	written := make(map[receiverField]bool)
+	records := syncRecords{contains: make(map[*types.Type]bool)}
+	store := func(n ir.Node) bool {
+		sel, ok := n.(*ir.SelectorExpr)
+		if !ok || sel.Op() != ir.ODOT && sel.Op() != ir.ODOTPTR || !scalar(sel.Type()) {
+			return false
+		}
+		if x, ok := sel.X.(*ir.Name); ok {
+			if root, _ := p.roots[x.Canonical()].(*ir.Name); root != nil && records.aggregate(root.Type()) {
+				written[receiverField{root, sel.Selection}] = true
+			}
+		}
+		return false // visit every destination of a parallel assignment
+	}
+	for _, fn := range p.pkg.Funcs {
+		ir.Visit(fn, func(n ir.Node) { writesTarget(n, store) })
+	}
+	return written
+}
+
 // Evaluate the literal exactly once, at the original declaration. Even
 // an unused field can have side effects. A channel name must be the
 // original handle, never a second creation or a new ownership root.
 func (in *receiverInputs) declare(p *syncMethods, main *ir.Func) {
+	written := p.mutableFields()
 	rewriteStatements(main, func(n ir.Node) ir.Nodes {
 		as, ok := n.(*ir.AssignStmt)
 		if !ok {
@@ -56,6 +83,13 @@ func (in *receiverInputs) declare(p *syncMethods, main *ir.Func) {
 		}
 		var body ir.Nodes
 		for key, value := range recordElements(main, as.Y) {
+			field := receiverField{p.roots[x].(*ir.Name), key.field}
+			if written[field] {
+				pos := value.Pos()
+				dst := typecheck.Expr(ir.NewSelectorExpr(pos, ir.OXDOT, field.root, key.field.Sym))
+				body.Append(typecheck.Stmt(ir.NewAssignStmt(pos, dst, value)))
+				continue
+			}
 			if in.fields == nil {
 				in.fields = make(map[receiverField]*ir.Name)
 			}
@@ -70,7 +104,7 @@ func (in *receiverInputs) declare(p *syncMethods, main *ir.Func) {
 				init.PtrInit().Append(ir.NewDecl(value.Pos(), ir.ODCL, source))
 				body.Append(typecheck.Stmt(init))
 			}
-			in.fields[receiverField{p.roots[x], key.field}] = source
+			in.fields[field] = source
 			if !slices.Contains(in.order, source) {
 				in.order = append(in.order, source)
 			}
@@ -197,7 +231,7 @@ func (in *receiverInputs) lift(p *syncMethods) {
 	for field := range in.fields {
 		unused.Add(field.root)
 	}
-	arguments := make(map[*ir.Func][]*ir.Name)
+	in.arguments = make(map[*ir.Func][]*ir.Name)
 	instances := make(map[*ir.Func]bool)
 	for _, fn := range p.instances {
 		instances[fn] = true
@@ -223,8 +257,6 @@ func (in *receiverInputs) lift(p *syncMethods) {
 		if fn.ClosureParent != nil || frameMain(fn) {
 			continue
 		}
-		var args workerParams
-		sig := fn.Type()
 		for _, source := range in.order {
 			u := receiverUse{fn, source}
 			if !plan.needed[u] {
@@ -234,35 +266,49 @@ func (in *receiverInputs) lift(p *syncMethods) {
 				reject(fn, "receiver inputs require direct calls or worker launches")
 				return
 			}
-			arguments[fn] = append(arguments[fn], source)
-			bindings[u] = args.add(fn, sig.NumParams()+len(args.fields), source)
+			in.arguments[fn] = append(in.arguments[fn], source)
 		}
-		if len(args.fields) > 0 {
-			fn.Dcl = slices.Insert(fn.Dcl, sig.NumParams(), args.decls...)
-			fn.Nname.SetType(types.NewSignature(nil, slices.Concat(sig.Params(), args.fields), sig.Results()))
-		}
+		addReceiverParams(fn, in.arguments[fn], bindings)
 	}
 	for _, fn := range p.pkg.Funcs {
-		var edit func(ir.Node) ir.Node
-		edit = func(n ir.Node) ir.Node {
-			if x := in.field(n); x != nil {
-				return bind(receiverUse{fn, x})
-			}
-			if x, ok := n.(*ir.Name); ok {
-				delete(unused, x)
-			}
-			if target := directTarget(n); target != nil {
-				call := n.(*ir.CallExpr)
-				for _, source := range arguments[target] {
-					call.Args.Append(bind(receiverUse{fn, source}))
-				}
-			}
-			ir.EditChildrenWithHidden(n, edit)
-			return n
-		}
-		ir.EditChildrenWithHidden(fn, edit)
+		in.rewrite(fn, unused, bind)
 	}
 
 	// A record consisting entirely of inputs needs no shared cell.
 	p.pkg.Externs = slices.DeleteFunc(p.pkg.Externs, unused.Has)
+}
+
+// Keep the explicit and replayed signatures in the same field order.
+func addReceiverParams(fn *ir.Func, sources []*ir.Name, bindings map[receiverUse]*ir.Name) {
+	if len(sources) == 0 {
+		return
+	}
+	var args workerParams
+	sig := fn.Type()
+	for i, source := range sources {
+		bindings[receiverUse{fn, source}] = args.add(fn, sig.NumParams()+i, source)
+	}
+	fn.Dcl = slices.Insert(fn.Dcl, sig.NumParams(), args.decls...)
+	fn.Nname.SetType(types.NewSignature(nil, slices.Concat(sig.Params(), args.fields), sig.Results()))
+}
+
+func (in *receiverInputs) rewrite(fn *ir.Func, unused ir.NameSet, bind func(receiverUse) *ir.Name) {
+	var edit func(ir.Node) ir.Node
+	edit = func(n ir.Node) ir.Node {
+		if x := in.field(n); x != nil {
+			return bind(receiverUse{fn, x})
+		}
+		if x, ok := n.(*ir.Name); ok {
+			delete(unused, x)
+		}
+		if target := directTarget(n); target != nil {
+			call := n.(*ir.CallExpr)
+			for _, source := range in.arguments[target] {
+				call.Args.Append(bind(receiverUse{fn, source}))
+			}
+		}
+		ir.EditChildrenWithHidden(n, edit)
+		return n
+	}
+	ir.EditChildrenWithHidden(fn, edit)
 }
