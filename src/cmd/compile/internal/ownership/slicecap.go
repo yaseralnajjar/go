@@ -401,7 +401,7 @@ func entryFrame(fn *ir.Func) bool {
 func validElementsSignature(fn *ir.Func, fact ir.OwnershipSummary) bool {
 	sig := fn.Type()
 	scalarCall := fact.Result == 0 && scalarResults(sig)
-	stringCall := fact.Result == freshResult && freshStringType(sig)
+	stringCall := fact.Result == freshResult && (freshStringType(sig) || tupleStringIndex(sig) >= 0)
 	sliceCall := fact.Result == ownedSliceResult && (validOwnedSliceSignature(fn, fact, true) || validOwnedSliceSignature(fn, fact, false))
 	errorCall := fact.ErrorResult && fact.Result == 0 && (errorSignature(sig) || checkedErrorSignature(sig))
 	if !scalarCall && !stringCall && !sliceCall && !errorCall || requiresContract(fact) || fact.Unwinds || fact.Frozen || fact.AppendWriter ||

@@ -246,6 +246,14 @@ func TestReturnedStringTrace(t *testing.T) {
 		name, body, events string
 		sizes              []int
 	}{
+		{"tuple", `x,ok:=leaf.Pair(input,2);if ok && len(x)==8194{println("pass")}`, "1 write -1", []int{8194}},
+		{"tuple copy", `x,ok:=leaf.Pair(input,1);if ok && x==input{println("pass")}`, "1 write -1", []int{8193}},
+		{"tuple loop", `for range 2{n,x,ok:=leaf.Middle(input);if !ok || n!=1 || len(x)!=8194{return}};println("pass")`, "1 -1 2 -2 write", []int{8194, 8194}},
+		{"tuple unwind", `defer func(){if recover()!=nil{println("pass")}}();x,ok:=leaf.Pair(input,2);if ok && len(x)==8194{panic(1)}`, "1 write -1", []int{8194}},
+		{"tuple before unwind", `defer func(){if recover()!=nil{println("pass")}}();x,ok:=leaf.Pair(input,2);if !ok || len(x)!=8194{return};panic(1)`, "1 -1 write", []int{8194}},
+		{"tuple forward", `x,ok:=leaf.RelayPair(input);if ok && len(x)==8194{println("pass")}`, "1 write -1", []int{8194}},
+		{"tuple behind view", `x,ok:=leaf.Pair(input,2);if len(x)==0{return};v:=x[1:];if ok && len(v)==8193{println("pass")}`, "1 write -1", []int{8194}},
+		{"tuple discard", `leaf.Pair(input,2);println("pass")`, "1 -1 write", []int{8194}},
 		{"relay", `x:=leaf.Join(input,"");y:=leaf.Same(x);if leaf.Same(y)==input{println("pass")}`, "1 write -1", []int{8193}},
 		{"generic skip", `x:=leaf.Join(input,"");v:=leaf.Skip(x,1);if len(v)==8192{println("pass")}`, "1 write -1", []int{8193}},
 		{"generic split", `x:=leaf.Join(input,"");a,b,ok:=leaf.Split(x);if ok && a=="a" && len(b)==8192{println("pass")}`, "1 write -1", []int{8193}},
@@ -261,7 +269,7 @@ func TestReturnedStringTrace(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := setup(t)
-			write(t, dir, "leaf/leaf.go", stringFactories+genericStringViews)
+			write(t, dir, "leaf/leaf.go", stringFactories+genericStringViews+textTupleFunctions)
 			write(t, dir, "main.go", `package main
 import "example.org/check/leaf"
 const input="`+strings.Repeat("a", 8193)+`"

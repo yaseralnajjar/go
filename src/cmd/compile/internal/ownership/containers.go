@@ -12,12 +12,16 @@ import (
 // containersIn reconstructs allocation obligations from the local maps and
 // append sites that walk and SSA will lower, independently of checker.heap.
 func (a *fixedAudit) containersIn(pkg *ir.Package, fn *ir.Func, calls map[ir.OwnershipResult]ir.OwnershipFrameCall) {
-	a.containers = make(map[*ir.AssignStmt]*ir.Name)
+	a.containers = make(map[ir.Node]*ir.Name)
 	// The snapshot verifier checks all reads and transfers. Recover
 	// the storage owners here too so releases of strings, maps and
 	// fixed allocations must agree on a single acquisition order.
 	for _, p := range fn.Dcl {
 		if p.Class != ir.PAUTO || !p.Type().IsString() {
+			continue
+		}
+		if as, ok := p.Defn.(*ir.AssignListStmt); ok && tupleTextOwner(as) == p {
+			a.containers[as] = p
 			continue
 		}
 		as, ok := p.Defn.(*ir.AssignStmt)

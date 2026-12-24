@@ -86,13 +86,23 @@ func recordStringResults(pkg *ir.Package, funcs []*ir.Func) {
 	seen := make(map[*ir.Func]bool)
 	var fresh func(*ir.Func) bool
 	fresh = func(fn *ir.Func) bool {
-		if ownsString(fn) {
+		if ownedTextIndex(fn) >= 0 {
 			return true
 		}
-		if fn == nil || seen[fn] || !freshStringType(fn.Type()) || !concreteBody(fn) {
+		if fn == nil || seen[fn] || !concreteBody(fn) {
 			return false
 		}
 		seen[fn] = true
+		index := 0
+		if !freshStringType(fn.Type()) {
+			index = tupleStringIndex(fn.Type())
+			fact := pkg.OwnershipSummaries[fn]
+			if index < 0 || fn.Sym().Linkname != "" || ir.IsIntrinsicSym(fn.Sym()) ||
+				fact.Result != 0 || fact.ErrorResult || fact.Unwinds ||
+				!explicitHeaderResults(fn, (*types.Type).IsString) {
+				return false
+			}
+		}
 		var returns []*ir.ReturnStmt
 		ir.VisitList(fn.Body, func(n ir.Node) {
 			if r, ok := n.(*ir.ReturnStmt); ok {
@@ -101,10 +111,23 @@ func recordStringResults(pkg *ir.Package, funcs []*ir.Func) {
 		})
 		var copies []*ir.ReturnStmt
 		for _, r := range returns {
-			if len(r.Init()) != 0 || len(r.Results) != 1 {
+			if len(r.Init()) != 0 || len(r.Results) != fn.Type().NumResults() {
 				return false
 			}
-			v := r.Results[0]
+			if call, _ := returnedCall(fn, r); call != nil {
+				if !fresh(directTarget(call)) {
+					return false
+				}
+				continue
+			}
+			// A computed string is bound immediately before the return.
+			// Do not hoist it across a call, a fault or a receive.
+			for _, v := range r.Results[:index] {
+				if len(v.Init()) != 0 || v.Op() != ir.ONAME && v.Op() != ir.OLITERAL {
+					return false
+				}
+			}
+			v := r.Results[index]
 			if len(v.Init()) != 0 {
 				return false
 			}
@@ -113,9 +136,16 @@ func recordStringResults(pkg *ir.Package, funcs []*ir.Func) {
 					copies = append(copies, r)
 					continue
 				}
+				if as, ok := x.Defn.(*ir.AssignListStmt); ok && len(as.Rhs) > 1 {
+					fresh(directTarget(resultInvocation(as.Rhs)))
+				}
 				root := stringOwner(fn, x)
 				if root == nil {
 					return false
+				}
+				if _, ok := root.Defn.(*ir.AssignListStmt); ok {
+					// stringOwner verified the exact tuple binding.
+					continue
 				}
 				v = root.Defn.(*ir.AssignStmt).Y
 			}
@@ -150,7 +180,7 @@ func recordStringResults(pkg *ir.Package, funcs []*ir.Func) {
 			return false
 		}
 		for _, r := range copies {
-			r.Results[0] = copyString(r.Results[0])
+			r.Results[index] = copyString(r.Results[index])
 		}
 		fact := pkg.OwnershipSummaries[fn]
 		fact.Result = freshResult
@@ -193,6 +223,9 @@ func literalStringFunction(fn *ir.Func) bool {
 // string, needs a separate proof of allocation base and size.
 func stringOwner(fn *ir.Func, x *ir.Name) *ir.Name {
 	for {
+		if tuple, ok := x.Defn.(*ir.AssignListStmt); ok && x.Curfn == fn && tupleTextOwner(tuple) == x {
+			return x
+		}
 		as, ok := x.Defn.(*ir.AssignStmt)
 		if !ok || !as.Def || as.X != x || as.Y == nil || len(as.Y.Init()) != 0 || x.Curfn != fn ||
 			x.Class != ir.PAUTO || x.Addrtaken() || x.AutoTemp() || x.IsClosureVar() || !x.Type().IsString() {
@@ -227,8 +260,14 @@ func lowerStringTemps(fn *ir.Func) {
 				operand = &x.X
 			}
 		case *ir.ReturnStmt:
-			if len(x.Results) == 1 && (ownsString(fn) && x.Results[0].Op() != ir.ONAME ||
-				returnsList(fn) && listCall(x.Results[0]) != nil && len(x.Init()) == 0) {
+			if ownedTextTuple(fn) {
+				if call, _ := returnedCall(fn, x); call != nil && ownedTextTuple(directTarget(call)) {
+					return bindTextReturn(fn, x)
+				}
+			}
+			if i := ownedTextIndex(fn); i >= 0 && i < len(x.Results) && x.Results[i].Op() != ir.ONAME {
+				operand = &x.Results[i]
+			} else if len(x.Results) == 1 && returnsList(fn) && listCall(x.Results[0]) != nil && len(x.Init()) == 0 {
 				operand = &x.Results[0]
 			}
 		case *ir.CallExpr:

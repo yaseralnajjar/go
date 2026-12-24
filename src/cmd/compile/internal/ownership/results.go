@@ -115,10 +115,19 @@ func (c *checker) assignCallResults(n, inner *ir.AssignListStmt) {
 		return
 	}
 	tuple := viewTuple(n)
+	text := tupleTextOwner(n)
+	if text != nil {
+		if c.strings[text] != n || c.live[text] != 0 || text.Curfn != c.fn {
+			reject(n, "invalid owned string result binding")
+			return
+		}
+		tuple = inner.Rhs[0].(*ir.CallExpr)
+		tuple.NoInline = true
+	}
 	if !c.checkResultTemps(inner, n.Rhs, 0, tuple) {
 		return
 	}
-	if tuple != nil && !c.bindViewTuple(n, tuple) {
+	if text == nil && tuple != nil && !c.bindViewTuple(n, tuple) {
 		return
 	}
 	for i, dst := range n.Lhs {
@@ -133,7 +142,10 @@ func (c *checker) assignCallResults(n, inner *ir.AssignListStmt) {
 		if tuple != nil && view(name.Type()) {
 			continue
 		}
-		if c.strings[name] == n {
+		if name == text {
+			c.declare(name)
+			c.heap = append(c.heap, name)
+		} else if c.strings[name] == n {
 			if c.live[name] != 0 || splitSource(n) == nil {
 				reject(n, "invalid string view result binding")
 				return
@@ -202,6 +214,10 @@ func (c *checker) checkResultTemps(inner *ir.AssignListStmt, values ir.Nodes, ho
 		direct = fn.Op() == ir.OMETHEXPR && inner.Def
 	}
 	fn := directTarget(call)
+	if ownedTextTuple(fn) && call != tuple {
+		reject(call, "owned string result requires a fresh local or a discard")
+		return false
+	}
 	fallible := c.signals.value(fn) && !returnsOwnedSlice(fn)
 	matches := call.Type() == sig.ResultsTuple() && sig.NumResults() == count
 	if fallible {
@@ -299,6 +315,15 @@ func (c *checker) currentResults(pos src.XPos, success bool) ir.Nodes {
 // operands together before running any deferred calls or releasing storage.
 // A deferred callee may read or change a named result.
 func (c *checker) tupleReturn(ret *ir.ReturnStmt) ir.Node {
+	text := ownedTextIndex(c.fn)
+	var moved *ir.Name
+	if text >= 0 {
+		if len(ret.Results) != c.fn.Type().NumResults() {
+			reject(ret, "missing owned string result")
+			return ret
+		}
+		moved = c.transferText(ret.Results[text])
+	}
 	if len(ret.Results) > 0 && resultCallInit(ret.Results[0]) != nil {
 		// As in a short declaration, noder attached the call and all
 		// output temporaries to the first value.
@@ -310,7 +335,10 @@ func (c *checker) tupleReturn(ret *ir.ReturnStmt) ir.Node {
 		}
 		c.forwardResults(ret, inner, 0)
 	} else {
-		for _, v := range ret.Results {
+		for i, v := range ret.Results {
+			if i == text {
+				continue
+			}
 			if typecheck.Target.OwnershipSummaries[c.fn].View.Dynamic && v.Type().IsSlice() {
 				c.returnView(ret, v)
 			} else {
@@ -354,6 +382,12 @@ func (c *checker) tupleReturn(ret *ir.ReturnStmt) ir.Node {
 			} else {
 				ret.Results[i] = typecheck.TempAt(pos, c.fn, result.Type)
 			}
+			if i == text {
+				// A full, immutable header has no side effects. Save it
+				// independently so the drop audit can follow the move.
+				body.Append(typecheck.Stmt(ir.NewAssignStmt(pos, ret.Results[i], v)))
+				continue
+			}
 			dst.Append(ret.Results[i])
 			src.Append(v)
 		}
@@ -367,7 +401,7 @@ func (c *checker) tupleReturn(ret *ir.ReturnStmt) ir.Node {
 		ret.Results.Append(ir.NewBool(pos, false))
 	}
 	body = append(body, c.deferredCalls()...)
-	body = append(body, c.cleanup(pos, frameExit(nil))...)
+	body = append(body, c.cleanup(pos, frameExit(moved))...)
 	return typecheck.Stmt(ir.NewBlockStmt(pos, append(body, ret)))
 }
 

@@ -36,7 +36,7 @@ type fixedAudit struct {
 	returning    *ir.ReturnStmt
 	returns      []ir.OwnershipEpilogue
 	owners       map[*ir.Name]frameOwner
-	containers   map[*ir.AssignStmt]*ir.Name        // map or growing slice declaration
+	containers   map[ir.Node]*ir.Name               // map, string or growing slice declaration
 	storage      map[*ir.Name]*ir.Name              // growing slice to allocation record
 	saves        map[*ir.Name]ir.OwnershipSliceSave // saved argument to verified allocation
 	savedSlots   map[*ir.Name]*ir.Name              // slot to original backing record
@@ -246,7 +246,11 @@ func checkFixedConsumers(pkg *ir.Package, optimize bool, report func(ir.Node, st
 		}
 		a.findSelections(fn, pkg.OwnershipSelections[fn])
 		a.containersIn(pkg, fn, calls)
-		for as, p := range a.containers {
+		for decl, p := range a.containers {
+			as, ok := decl.(*ir.AssignStmt)
+			if !ok {
+				continue
+			}
 			if a.zeroSliceDecl(as, p) || rowSlice(p.Type()) && emptyPointerSlice(as, p) {
 				if transferred.Has(p) {
 					// The zero record is the complete acquisition. Only
@@ -1121,10 +1125,17 @@ func (a *fixedAudit) free(n ir.Node, p *ir.Name) bool {
 // snapshot verifier checks that the result is never overwritten and
 // no alias escapes on any path. Never transfer the source byte slice.
 func (a *fixedAudit) returnedSnapshot(ret *ir.ReturnStmt, body ir.Nodes) *ir.Name {
-	if len(ret.Results) != 1 || len(ret.Init()) != 0 {
+	index := 0
+	if len(ret.Results) != 1 {
+		index = tupleStringIndex(a.viewCaller.Type())
+		if index < 0 || len(ret.Results) != a.viewCaller.Type().NumResults() {
+			return nil
+		}
+	}
+	if len(ret.Init()) != 0 {
 		return nil
 	}
-	result, ok := ret.Results[0].(*ir.Name)
+	result, ok := ret.Results[index].(*ir.Name)
 	if !ok || result.Curfn != a.viewCaller || !result.Type().IsString() || !result.AutoTemp() && result.Class != ir.PPARAMOUT {
 		return nil
 	}
@@ -1141,8 +1152,7 @@ func (a *fixedAudit) returnedSnapshot(ret *ir.ReturnStmt, body ir.Nodes) *ir.Nam
 		if root == nil {
 			return nil
 		}
-		def, ok := root.Defn.(*ir.AssignStmt)
-		if !ok || a.containers[def] != root {
+		if a.containers[root.Defn] != root {
 			return nil
 		}
 		return root
@@ -1295,6 +1305,9 @@ func (a *fixedAudit) flow(body ir.Nodes, live []*ir.Name, top bool) bool {
 				delete(a.rotations, s)
 				continue
 			}
+			if container := a.containers[s]; container != nil {
+				live = append(live, container)
+			}
 			if block := sliceGuardBlock(s); block != nil && ownedSliceTuple(s) != nil {
 				guard := block.List[1].(*ir.IfStmt)
 				if a.flow(guard.Body, live, false) {
@@ -1335,7 +1348,7 @@ func (a *fixedAudit) flow(body ir.Nodes, live []*ir.Name, top bool) bool {
 					a.fail(s, "unverified slice result")
 					return false
 				}
-			} else if ownsString(a.viewCaller) {
+			} else if ownedTextIndex(a.viewCaller) >= 0 {
 				p := a.returnedSnapshot(s, body[:i])
 				if p == nil {
 					a.fail(s, "unverified snapshot transfer")

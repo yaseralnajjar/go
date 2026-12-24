@@ -113,7 +113,7 @@ func TestSnapshotAudit(t *testing.T) {
 	// Reconstruct just the outgoing transfer from the frame epilogue.
 	// Only storage with a known acquisition can leave this frame.
 	t.Run("frame result", func(t *testing.T) {
-		audit := fixedAudit{viewCaller: fn, containers: map[*ir.AssignStmt]*ir.Name{defs[b].(*ir.AssignStmt): b}}
+		audit := fixedAudit{viewCaller: fn, containers: map[ir.Node]*ir.Name{defs[b]: b}}
 		for _, tc := range []struct {
 			name string
 			body ir.Nodes

@@ -50,22 +50,22 @@ func (t *temporaryOwners) statement(stmt ir.Node) ir.Nodes {
 	}
 	switch n := stmt.(type) {
 	case *ir.CallExpr:
-		if n.Type() != nil && n.Type().IsFuncArgStruct() && ownedSliceCall(n) {
+		if n.Type() != nil && n.Type().IsFuncArgStruct() && (ownedSliceCall(n) || ownedTextTuple(directTarget(n))) {
 			values := callValues(t.fn, n)
 			dst := make(ir.Nodes, len(values))
 			for i := range dst {
 				dst[i] = ir.BlankNode
 			}
 			as := ir.NewAssignListStmt(n.Pos(), ir.OAS2, dst, values)
-			bindDiscardedSlice(t.fn, as)
+			bindDiscardedResults(t.fn, as)
 			return ir.Nodes{typecheck.Stmt(as)}
 		}
 	case *ir.AssignListStmt:
 		if n.Op() == ir.OAS2 && len(n.Lhs) > 1 && len(n.Lhs) == len(n.Rhs) {
 			inner := resultCallInit(n.Rhs[0])
 			if inner != nil && len(inner.Rhs) == 1 {
-				if call, ok := inner.Rhs[0].(*ir.CallExpr); ok && ownedSliceCall(call) {
-					bindDiscardedSlice(t.fn, n)
+				if call, ok := inner.Rhs[0].(*ir.CallExpr); ok && (ownedSliceCall(call) || ownedTextTuple(directTarget(call))) {
+					bindDiscardedResults(t.fn, n)
 				}
 			}
 		}
@@ -123,9 +123,10 @@ func (t *temporaryOwners) statement(stmt ir.Node) ir.Nodes {
 
 // A blank owner lasts through its defining statement. Scalar blanks
 // need no temporary and named destinations keep their original identity.
-func bindDiscardedSlice(fn *ir.Func, as *ir.AssignListStmt) {
+func bindDiscardedResults(fn *ir.Func, as *ir.AssignListStmt) {
+	text := ownedTextIndex(directTarget(resultInvocation(as.Rhs)))
 	for i, v := range as.Rhs {
-		if v.Type().IsSlice() && ir.IsBlank(as.Lhs[i]) {
+		if (v.Type().IsSlice() || i == text) && ir.IsBlank(as.Lhs[i]) {
 			as.Def = true
 			as.Lhs[i] = declareOwnerSlot(fn, as, v.Type())
 		}

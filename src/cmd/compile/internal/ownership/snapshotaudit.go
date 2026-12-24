@@ -46,6 +46,9 @@ func (defs snapshotDefs) origins() (map[*ir.Name]*ir.Name, string) {
 					return nil, "unknown acquisition"
 				}
 			case *ir.AssignListStmt:
+				if tupleTextOwner(as) == root {
+					break
+				}
 				call := splitSource(as)
 				if call == nil || !slices.Contains(as.Lhs, ir.Node(root)) {
 					return nil, "invalid string view assignment"
@@ -103,6 +106,12 @@ func verifySnapshots(fn *ir.Func, defs snapshotDefs, early map[ir.Node]*ir.Name,
 	order := make(dropOrder)
 	return verifyObligationsFunc(f, entry, "outstanding snapshot at exit", dropState.equal, func(p *flowPoint, s *dropState) string {
 		for _, use := range p.uses {
+			// The graph records every parallel destination as an
+			// access. The verified owner slot is being initialized
+			// here, after the argument and call points have run.
+			if as, ok := f.stmt[p].(*ir.AssignListStmt); ok && defs[use.root] == as && tupleTextOwner(as) == use.root {
+				continue
+			}
 			// A list of literals or caller-owned strings has an empty
 			// backing set. Only a scalar header needs its own root.
 			wants, container := lists[use.root]
@@ -138,16 +147,26 @@ func verifySnapshots(fn *ir.Func, defs snapshotDefs, early map[ir.Node]*ir.Name,
 				}
 				s.moved, s.result = roots[src], x
 			}
+		case *ir.AssignListStmt:
+			if x := tupleTextOwner(n); x != nil {
+				if defs[x] != n || roots[x] != x || !s.push(order, x) {
+					return "invalid tuple acquisition"
+				}
+			}
 		case *ir.CallExpr:
 			if borrowRuntimeCall(n) == "ownershipFreeString" && !s.release(order, releasedString(n), early[n]) {
 				return "wrong release"
 			}
 		case *ir.ReturnStmt:
 			if returns {
+				i := 0
 				if len(n.Results) != 1 {
-					return "missing result"
+					i = tupleStringIndex(fn.Type())
+					if i < 0 || len(n.Results) != fn.Type().NumResults() {
+						return "missing result"
+					}
 				}
-				v := n.Results[0]
+				v := n.Results[i]
 				if s.result != nil {
 					if v != s.result {
 						return "wrong result"

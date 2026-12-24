@@ -2394,6 +2394,26 @@ func format(b []byte) string {
 }
 ```
 
+The same ownership contract can cover a [string returned with plain
+values](texttuple.go). For example, the HTTP ASCII helper returns
+`(lower string, ok bool)`. It returns an empty string for invalid
+input and the result of `strings.ToLower` otherwise. The string can
+occupy any position in the tuple. Every other result must be a value
+that carries no storage obligation. Named string results require
+explicit returns and cannot be read or written separately.
+
+The compiler checks the complete result list and identifies the
+unique string slot from the signature. It preserves a single evaluation
+of the call and checks the temporary for each result. A forwarder
+transfers the whole allocation. A caller binds a fresh local or
+discards the string. A discarded result still needs a release.
+The [lifetime audit](snapshotaudit.go) tracks views to their final
+read and checks that each path releases the storage or hands it to
+the next caller. The [mapping traces](snapshot_linux_amd64_test.go)
+cover partial use, loops, panic cleanup and forwarding.
+The [export tests](texttuple_internal_test.go) reject ambiguous
+signatures, including a second string or an additional pointer.
+
 A function can return a fresh snapshot on one path and an unchanged input or a literal on another. In that case the compiler copies the input or literal on the path that returns it. This keeps the ordinary string header and gives the caller a single release rule. A function that only returns literals or only relays its sole input needs no allocation. A transfer can follow full header copies but cannot start at a substring. Bind a fresh result to a new local, forward it as a fresh result or print it directly. Discarding it or assigning it to a previously declared string is unsupported.
 
 A generic function such as `func Relay[T ~string](s T) T { return s }` preserves the full header. Each importing package checks the instantiated body and the compiler-generated dictionary argument. A fresh local receiving the result borrows the original bytes, including when the input is a substring. Only a chain of full copies starting at a complete snapshot can transfer storage to the caller. A function with additional statements or a different return expression needs its own lifetime proof.

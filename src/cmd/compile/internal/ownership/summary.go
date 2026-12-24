@@ -123,7 +123,7 @@ func scalarFactory(fn *ir.Func) bool {
 }
 
 func validFreshResult(sig *types.Type, readOnly []byte) bool {
-	return freshPointerType(sig) || freshStringType(sig) || listResultType(sig) && !readsParam(readOnly, 0) ||
+	return freshPointerType(sig) || freshStringType(sig) || tupleStringIndex(sig) >= 0 || listResultType(sig) && !readsParam(readOnly, 0) ||
 		!sig.HasShape() && cloneSignature(sig) && readsParam(readOnly, 0)
 }
 

@@ -49,6 +49,10 @@ func (c *checker) localStrings() snapshotDefs {
 			continue
 		}
 		if as, ok := p.Defn.(*ir.AssignListStmt); ok {
+			if tupleTextOwner(as) == p {
+				roots = append(roots, p)
+				continue
+			}
 			if call := splitSource(as); call != nil {
 				if src := borrowedStringArg(call); src != nil {
 					if splits == nil {
@@ -338,7 +342,8 @@ func (c *checker) snapshotUse(owners snapshotDefs, x *ir.Name, parent, grand ir.
 		// or a byte offset cannot carry that borrow out of the loop.
 		return n.X == x || n == x.Defn && (n.Key == x && n.X.Type().IsMap() || n.Value == x && stringList(n.X.Type()))
 	case *ir.ReturnStmt:
-		return stringViewReturn(x, x, n) || ownsString(x.Curfn) && len(n.Results) == 1 && n.Results[0] == x && owners[x] != nil
+		i := ownedTextIndex(x.Curfn)
+		return stringViewReturn(x, x, n) || i >= 0 && i < len(n.Results) && n.Results[i] == x && owners[x] != nil
 	case *ir.Decl:
 		return n.X == x
 	case *ir.AssignListStmt:

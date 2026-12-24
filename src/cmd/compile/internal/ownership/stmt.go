@@ -150,7 +150,19 @@ func (c *checker) lastUses(list ir.Nodes) map[int][]*ir.Name {
 	}
 	var last map[*ir.Name]int
 	var order []*ir.Name
+	record := func(x *ir.Name, i int) {
+		if last == nil {
+			last = make(map[*ir.Name]int)
+		}
+		order = append(order, x)
+		last[x] = i
+	}
 	for i, n := range list {
+		if as, ok := n.(*ir.AssignListStmt); ok && len(c.strings) != 0 {
+			if x := tupleTextOwner(as); x != nil && c.strings[x] == as && c.stringRoots[x] == x {
+				record(x, i)
+			}
+		}
 		for _, src := range frameSources(n) {
 			x := src.owner
 			track := x != nil && c.frame[x] == n && view(x.Type()) && c.promoted[x] == localSlice
@@ -163,11 +175,7 @@ func (c *checker) lastUses(list ir.Nodes) map[int][]*ir.Name {
 				track = c.localLife.defs[x] == as || private || buffer || array || elements || c.strings[x] == as && c.stringRoots[x] == x
 			}
 			if track {
-				order = append(order, x)
-				if last == nil {
-					last = make(map[*ir.Name]int)
-				}
-				last[x] = i
+				record(x, i)
 			}
 		}
 		if last == nil {
@@ -926,6 +934,10 @@ func (c *checker) lowerStmt(n ir.Node, allowOwner bool) ir.Node {
 		}
 		if n.Op() == ir.OAS2 && len(n.Rhs) != 0 {
 			if inner := resultCallInit(n.Rhs[0]); inner != nil {
+				if !allowOwner && tupleTextOwner(n) != nil {
+					reject(n, "owned string result requires a direct assignment")
+					return n
+				}
 				if call := ownedSliceTuple(n); call != nil {
 					c.adoptSliceTuple(n, inner, call, allowOwner)
 				} else {
@@ -1116,17 +1128,7 @@ func (c *checker) lowerStmt(n ir.Node, allowOwner bool) ir.Node {
 			} else if returnsList(c.fn) {
 				moved = c.transferList(v)
 			} else if ownsString(c.fn) {
-				p, ok := v.(*ir.Name)
-				if !ok || c.strings[p] == nil || c.live[p] <= 0 {
-					reject(v, "cannot return a borrowed string")
-					continue
-				}
-				root := stringOwner(c.fn, p)
-				if root == nil || c.live[root] <= 0 || !slices.Contains(c.heap, root) {
-					reject(v, "cannot transfer a borrowed or incomplete string")
-					continue
-				}
-				moved = root
+				moved = c.transferText(v)
 			} else if v.Type().IsPtr() && rowLookup(c.fn) {
 				c.returnRow(v)
 			} else if v.Type().IsPtr() && elementLookup(c.fn) {

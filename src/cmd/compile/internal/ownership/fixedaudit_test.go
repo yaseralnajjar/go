@@ -98,7 +98,7 @@ func TestFixedSliceDropAudit(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f.Body = tc.body
 			a := fixedAudit{owners: map[*ir.Name]frameOwner{p: {def: define, bytes: 19}}, defined: make(map[*ir.Name]bool)}
-			a.containers = map[*ir.AssignStmt]*ir.Name{snapshot: x}
+			a.containers = map[ir.Node]*ir.Name{snapshot: x}
 			if a.uses(f, nil) {
 				a.flow(f.Body, nil, true)
 			}
