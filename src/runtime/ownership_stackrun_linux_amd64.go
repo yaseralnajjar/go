@@ -38,17 +38,17 @@ type ownershipStackRange struct{ base, size uintptr }
 //
 //go:nosplit
 //go:noinline
-func (r *ownershipStackRun) popRetired() uintptr {
+func (r *ownershipStackRun) popRetired(stride uintptr) uintptr {
 	if r.retired.size == 0 || r.queued <= uint64(r.unused/ownershipStackStride) {
 		return 0
 	}
 	s := &r.retired
-	if !r.wide && !r.stream || s.base == 0 || s.base%ownershipabi.StackPageSize != 0 ||
-		s.size > ownershipStackRunBytes || s.size%ownershipStackStride != 0 || s.base > ^uintptr(0)-s.size {
+	if !r.wide && !r.stream || stride < ownershipStackStride || s.base == 0 || s.base%ownershipabi.StackPageSize != 0 ||
+		s.size > ownershipStackRunBytes || s.size%stride != 0 || s.base > ^uintptr(0)-s.size {
 		ownershipFatal()
 	}
 	hi := s.base + s.size
-	s.size -= ownershipStackStride
+	s.size -= stride
 	if s.size == 0 {
 		r.retired = r.alternate
 		r.alternate = ownershipStackRange{}
@@ -63,9 +63,14 @@ func (r *ownershipStackRun) popRetired() uintptr {
 //
 //go:nosplit
 //go:noinline
-func ownershipTakeFixedStack(r *ownershipStackRun) unsafe.Pointer {
-	if hi := r.popRetired(); hi != 0 {
+func ownershipTakeFixedStack(r *ownershipStackRun, stride uintptr) unsafe.Pointer {
+	if hi := r.popRetired(stride); hi != 0 {
 		return ownershipClearFixedStack(hi)
+	}
+	// Only minimum-size stacks use bulk reservations. Larger fixed
+	// stacks share the retirement ranges and their byte budget.
+	if stride != ownershipStackStride {
+		return nil
 	}
 	if r.unused == 0 {
 		size := uintptr(ownershipStackRunBytes)
@@ -104,35 +109,35 @@ func ownershipTakeFixedStack(r *ownershipStackRun) unsafe.Pointer {
 //
 //go:nosplit
 //go:noinline
-func ownershipRetireFixedStack(r *ownershipStackRun, base uintptr) {
-	if r.retired.size != 0 && r.retired.size+r.alternate.size < ownershipStackRunBytes {
-		if r.retired.extend(base) || r.alternate.extend(base) {
+func ownershipRetireFixedStack(r *ownershipStackRun, base, stride uintptr) {
+	if r.retired.size != 0 && r.retired.size+r.alternate.size+stride <= ownershipStackRunBytes {
+		if r.retired.extend(base, stride) || r.alternate.extend(base, stride) {
 			return
 		}
 		// A long run followed by a disjoint slot usually marks a new
 		// reservation. Flush at that boundary so the next run can
 		// reach full size. Interleaving starts with two single slots.
-		if r.retired.size == ownershipStackStride && r.alternate.size == 0 {
-			r.alternate = ownershipStackRange{base, ownershipStackStride}
+		if r.retired.size == stride && r.alternate.size == 0 {
+			r.alternate = ownershipStackRange{base, stride}
 			return
 		}
 	}
 	ownershipFlushStacks(r, false)
-	r.retired = ownershipStackRange{base, ownershipStackStride}
+	r.retired = ownershipStackRange{base, stride}
 }
 
 //go:nosplit
-func (s *ownershipStackRange) extend(base uintptr) bool {
-	if s.size == 0 || s.size >= ownershipStackRunBytes || s.size%ownershipStackStride != 0 ||
-		(base|s.base)%ownershipabi.StackPageSize != 0 || base > ^uintptr(0)-ownershipStackStride || s.base > ^uintptr(0)-s.size {
+func (s *ownershipStackRange) extend(base, stride uintptr) bool {
+	if stride < ownershipStackStride || stride > ownershipStackRunBytes || s.size == 0 || s.size > ownershipStackRunBytes-stride || s.size%stride != 0 ||
+		(base|s.base)%ownershipabi.StackPageSize != 0 || base > ^uintptr(0)-stride || s.base > ^uintptr(0)-s.size {
 		return false
 	}
-	if base+ownershipStackStride == s.base {
+	if base+stride == s.base {
 		s.base = base
 	} else if s.base+s.size != base {
 		return false
 	}
-	s.size += ownershipStackStride
+	s.size += stride
 	return true
 }
 

@@ -130,8 +130,8 @@ func ownershipStackAlloc(gp *g) unsafe.Pointer {
 	if gp != &ownershipMainG && idle.run.queued != 0 {
 		// Count this launch when checking whether a full reservation
 		// can be consumed, including exactly InlineWorkers launches.
-		if !idle.active && budget.step == 0 && size == ownershipabi.StackSize {
-			usable = ownershipTakeFixedStack(&idle.run)
+		if !idle.active && budget.step == 0 {
+			usable = ownershipTakeFixedStack(&idle.run, 2*size)
 		}
 		idle.run.queued--
 	}
@@ -194,12 +194,13 @@ func ownershipStackAlloc(gp *g) unsafe.Pointer {
 //go:nosplit
 //go:noinline
 func ownershipClearFixedStack(hi uintptr) unsafe.Pointer {
+	size := ownershipStackSizes.worker.initial
 	n := ownershipStackSizes.workerClear
-	if n == 0 || n > ownershipabi.StackSize || n%ownershipabi.StackClearAlign != 0 {
+	if n == 0 || n > size || n%ownershipabi.StackClearAlign != 0 {
 		ownershipFatal()
 	}
 	memclrNoHeapPointers(unsafe.Pointer(hi-n), n)
-	return unsafe.Pointer(hi - ownershipabi.StackSize)
+	return unsafe.Pointer(hi - size)
 }
 
 // ownershipStackFree runs on g0 after the caller has withdrawn gp from
@@ -250,8 +251,8 @@ func ownershipStackFree(gp *g) {
 		idle.n++
 		return
 	}
-	if gp != &ownershipMainG && slot == nil && size == ownershipabi.StackSize && (idle.run.wide || idle.run.stream) && !idle.active {
-		ownershipRetireFixedStack(&idle.run, stk.hi-total)
+	if gp != &ownershipMainG && slot == nil && total <= ownershipStackRunBytes && (idle.run.wide || idle.run.stream) && !idle.active {
+		ownershipRetireFixedStack(&idle.run, stk.hi-total, total)
 		return
 	}
 	ownershipUnmap(stk.hi-total, total)

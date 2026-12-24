@@ -215,7 +215,7 @@ func OwnershipTestStackPool(depth uintptr) (int, func()) {
 
 func OwnershipExtendStacks(base, size, slot uintptr) (uintptr, uintptr, bool) {
 	r := ownershipStackRange{base, size}
-	ok := r.extend(slot)
+	ok := r.extend(slot, ownershipStackStride)
 	return r.base, r.size, ok
 }
 
@@ -231,7 +231,7 @@ func OwnershipCancelStacks(width, n int, interleaved bool) bool {
 	r := ownershipStackRun{queued: uint64(width), wide: width < maxSlots}
 	var slots [maxSlots]uintptr
 	for i := 0; i < n; i++ {
-		p := ownershipTakeFixedStack(&r)
+		p := ownershipTakeFixedStack(&r, ownershipStackStride)
 		if p == nil {
 			return false
 		}
@@ -247,7 +247,7 @@ func OwnershipCancelStacks(width, n int, interleaved bool) bool {
 				j += (n + 1) / 2
 			}
 		}
-		ownershipRetireFixedStack(&r, slots[j])
+		ownershipRetireFixedStack(&r, slots[j], ownershipStackStride)
 	}
 	ownershipFlushStacks(&r, false)
 	ok := r.retired == (ownershipStackRange{}) && r.alternate == (ownershipStackRange{}) && r.unused == uintptr(width-n)*ownershipStackStride && (r.next == nil) == (r.unused == 0)
@@ -324,7 +324,7 @@ func (s *OwnershipTestStackRun) Take() []byte {
 	if s.run.queued == 0 {
 		return nil
 	}
-	p := ownershipTakeFixedStack(&s.run)
+	p := ownershipTakeFixedStack(&s.run, ownershipStackStride)
 	if p == nil {
 		return nil
 	}
@@ -333,7 +333,7 @@ func (s *OwnershipTestStackRun) Take() []byte {
 }
 
 func (s *OwnershipTestStackRun) Retire(b []byte) {
-	ownershipRetireFixedStack(&s.run, uintptr(unsafe.Pointer(&b[0]))-ownershipStackStride/2)
+	ownershipRetireFixedStack(&s.run, uintptr(unsafe.Pointer(&b[0]))-ownershipStackStride/2, ownershipStackStride)
 }
 
 func (s *OwnershipTestStackRun) Finish() {
@@ -352,7 +352,7 @@ func OwnershipPopRetired(queued uint64, unused, first, second uintptr, high []ui
 		r.alternate = ownershipStackRange{2 * ownershipStackRunBytes, second * stride}
 	}
 	for i := range high {
-		hi := r.popRetired()
+		hi := r.popRetired(stride)
 		if hi == 0 {
 			break
 		}

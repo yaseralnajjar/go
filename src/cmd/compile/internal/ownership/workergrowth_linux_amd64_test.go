@@ -276,13 +276,17 @@ type stackRuns struct {
 // until its slot has the expected guard.
 func checkStackRuns(t *testing.T, path string, wantSlots int, wantRuns stackRuns, wantOther, wantDenied int) int {
 	t.Helper()
+	return checkSizedStackRuns(t, path, ownershipabi.StackSize, wantSlots, wantRuns, wantOther, wantDenied)
+}
+
+func checkSizedStackRuns(t *testing.T, path string, size uint64, wantSlots int, wantRuns stackRuns, wantOther, wantDenied int) int {
+	t.Helper()
 	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	const size = ownershipabi.StackSize
-	const stride = 2 * size
-	const run = stride * ownershipabi.InlineWorkers
+	stride := 2 * size
+	run := stride * ownershipabi.InlineWorkers
 	mapping := regexp.MustCompile(`^mmap\(NULL, ([0-9]+), (PROT_NONE|PROT_READ\|PROT_WRITE), .* = (0x[0-9a-f]+)$`)
 	protect := regexp.MustCompile(`^mprotect\((0x[0-9a-f]+), ([0-9]+), (PROT_NONE|PROT_READ\|PROT_WRITE)\)\s+= 0$`)
 	release := regexp.MustCompile(`^munmap\((0x[0-9a-f]+), ([0-9]+)\)\s+= 0$`)
@@ -396,9 +400,12 @@ func checkStackRuns(t *testing.T, path string, wantSlots int, wantRuns stackRuns
 // launches. The producer and main each keep their own live stack.
 func TestWorkerStreamStacks(t *testing.T) {
 	requireWorkerTrace(t)
-	dir := setup(t)
-	write(t, dir, "main.go", `package main
-func leaf(out, ack chan int, i int) { out <- i }
+	for _, width := range []int{128, ownershipabi.StackSize, 64 << 10} {
+		t.Run(fmt.Sprint(width), func(t *testing.T) {
+			dir := setup(t)
+			prefix, _, _ := strings.Cut(ownedStackFixture(1, width), "func main()")
+			write(t, dir, "main.go", prefix+`
+func leaf(out, ack chan int, i int) { out <- f0(i) }
 func stream(out, ack chan int, n int) {
 	for i := range n {
 		go leaf(out, ack, i)
@@ -411,14 +418,18 @@ func main() {
 	ack := make(chan int)
 	go stream(out, ack, 4096)
 	for i := range 4096 {
-		if <-out != i { return }
+		if <-out != f0(i) { return }
 		ack <- i
 	}
 	if <-out == 4096 { println("ok") }
 }`)
-	for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
-		trace := traceWorkerStacks(t, dir, flags...)
-		checkStackRuns(t, trace, 3, stackRuns{}, 0, 0)
+			size := max(ownershipabi.StackSize, width+ownershipabi.StackPageSize)
+			for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+				trace := traceWorkerStacks(t, dir, flags...)
+				checkReservationTable(t, filepath.Join(dir, "app"), [2]int{size, size})
+				checkSizedStackRuns(t, trace, uint64(size), 3, stackRuns{}, 0, 0)
+			}
+		})
 	}
 }
 

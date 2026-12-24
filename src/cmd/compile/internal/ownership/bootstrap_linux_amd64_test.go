@@ -645,7 +645,6 @@ func TestProtectedWorkerStack(t *testing.T) {
 	`
 	const clearStack = "memclrNoHeapPointers(unsafe.Pointer(hi-n), n)"
 	const check = `
-		const size = ownershipabi.StackSize
 		for i := (size - n) &^ (ownershipabi.StackPageSize - 1); i < size-n; i++ {
 			if *(*byte)(unsafe.Pointer(hi-size+i)) != 0xa5 {
 				ownershipFatal()
