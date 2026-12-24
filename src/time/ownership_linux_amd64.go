@@ -342,6 +342,10 @@ type Timer struct {
 	initTimer bool
 }
 
+// AfterFunc waits for the duration to elapse and then calls f in its
+// own goroutine. Stop can prevent a pending callback from starting.
+func AfterFunc(d Duration, f func()) *Timer
+
 // NewTimer creates a timer that sends on C after at least d.
 //
 //go:noescape

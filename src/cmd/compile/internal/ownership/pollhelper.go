@@ -115,5 +115,5 @@ func PollBody(pkg *ir.Package, fn *ir.Func) bool {
 // the scheduler thread. Both the direct and scheduled conventions are
 // checked by the linker.
 func RequiresScheduler(fn *ir.Func) bool {
-	return sleepFunction(fn) && sleepSignature(fn) || afterFunction(fn) && afterSignature(fn) || newTimerFunction(fn)
+	return sleepFunction(fn) && sleepSignature(fn) || afterFunction(fn) && afterSignature(fn) || newTimerFunction(fn) || callbackTimer(fn)
 }

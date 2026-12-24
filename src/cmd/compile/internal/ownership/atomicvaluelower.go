@@ -71,8 +71,8 @@ func (p *valuePlan) rewrite(fn *ir.Func, stmt ir.Node) ir.Node {
 							v.Rhs = ir.Nodes{typecheck.Expr(ir.NewZero(v.Pos(), test.Type())), typecheck.Expr(ir.NewBool(v.Pos(), false))}
 							return v
 						}
-						if !types.IdenticalStrict(c.payload, test.Type()) {
-							reject(test, "atomic.Value assertion must match its stored type")
+						if len(c.channels) != 0 || !types.IdenticalStrict(c.payload, test.Type()) {
+							reject(test, "atomic.Value comma-ok assertion requires a matching value payload")
 							return v
 						}
 						as := ir.NewAssignStmt(v.Pos(), nil, source)
@@ -103,7 +103,11 @@ func (p *valuePlan) rewrite(fn *ir.Func, stmt ir.Node) ir.Node {
 					reject(v, "atomic.Value assertion requires the stored type and a published value on every incoming path")
 					return n
 				}
-				return versionPart(source, 0)
+				result := versionPart(source, 0)
+				if len(c.channels) != 0 {
+					p.handles[result] = c
+				}
+				return result
 			}
 		case *ir.CallExpr:
 			if a, ok := p.calls[v]; ok {

@@ -147,3 +147,5 @@ func ownershipJoinChildren(channel unsafe.Pointer) bool
 func ownershipReadTime() (int64, int64, int64)
 func ownershipNow() uint64
 func ownershipChildLoop(first, last int)
+func ownershipTimerClaim(signal unsafe.Pointer) bool
+func ownershipTimerWait(signal unsafe.Pointer, deadline uint64) bool

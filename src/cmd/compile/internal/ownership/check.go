@@ -211,6 +211,16 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 	checkLocks := types.PkgMap()["sync"] != nil && base.Ctxt.Pkgpath != "sync"
 	checkAtomics := types.PkgMap()["sync/atomic"] != nil && base.Ctxt.Pkgpath != "sync/atomic"
 	var tasks taskChecks
+	if types.PkgMap()["time"] != nil {
+		for _, fn := range pkg.Funcs {
+			if frameMain(fn) && concreteBody(fn) {
+				ir.WithFunc(fn, func() { lowerCallbackTimers(pkg, fn) })
+				if base.Errors() != 0 {
+					return
+				}
+			}
+		}
+	}
 	var initializations initializationSites
 	if checkLocks || checkAtomics {
 		lowerSyncRecords(pkg)

@@ -6,6 +6,65 @@
 
 package runtime
 
+import "unsafe"
+
+// A callback and its controller share one private signal. Both the
+// initial check and close run on the scheduler P. The first close
+// decides whether the callback starts. Ordinary channel closes still
+// require a statically unique closer.
+//
+//go:nosplit
+//go:noinline
+//go:nowritebarrierrec
+func ownershipTimerClaim(signal unsafe.Pointer) bool {
+	_, slot := ownershipLookupChannel(signal)
+	if slot.state.capacity != 0 || slot.state.elemBytes != 0 {
+		ownershipFatal()
+	}
+	if slot.state.closed {
+		return false
+	}
+	ownershipClose(signal, false)
+	return true
+}
+
+// A stopped callback must leave the timer heap promptly, even for a
+// deadline years away. Use the same queue withdrawal as a timed select.
+// Expiry only makes the worker runnable. Stop can still win before the
+// worker claims the callback, but never after it enters user code.
+//
+//go:nosplit
+//go:noinline
+//go:nowritebarrierrec
+func ownershipTimerWait(signal unsafe.Pointer, deadline uint64) bool {
+	_, slot := ownershipLookupChannel(signal)
+	if slot.state.capacity != 0 || slot.state.elemBytes != 0 || deadline == ownershipTimerOff {
+		ownershipFatal()
+	}
+	if slot.state.closed {
+		return false
+	}
+	if deadline != 0 {
+		ownershipRegister(signal, 0, false, 0, nil)
+		ownershipRegister(nil, 1, false, deadline, nil)
+		winner, cancelled := ownershipAwait()
+		if cancelled {
+			return false
+		}
+		if winner == 0 {
+			// Complete the selected receive before leaving the worker.
+			if _, _, ok := ownershipReceive(signal); ok {
+				ownershipFatal()
+			}
+			return false
+		}
+		if winner != 1 {
+			ownershipFatal()
+		}
+	}
+	return ownershipTimerClaim(signal)
+}
+
 // Read the two clocks in the same order as time.now on Linux.
 // A wall second may be negative. Check the nanosecond field for
 // failure before publishing either part of the reading.

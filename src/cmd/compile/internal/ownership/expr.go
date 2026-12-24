@@ -439,6 +439,17 @@ func (c *checker) temporarySlice(a ir.Node, deferred bool) bool {
 
 func (c *checker) call(n *ir.CallExpr, deferred bool) loan {
 	if !deferred {
+		switch name := borrowRuntimeCall(n); name {
+		case "ownershipDeadline":
+			if frameMain(c.fn) && plainRuntimeCall(n, name, 1) && n.Args[0].Type() == types.Types[types.TINT64] {
+				c.value(n.Args[0])
+				return loan{}
+			}
+		case "ownershipTimerClaim", "ownershipTimerWait":
+			if ch := callbackChannel(c.fn, n, name); ch != nil && c.shared[ch] {
+				return loan{}
+			}
+		}
 		if slot := c.changeTimer(n); slot != nil {
 			if c.timers.changes == nil {
 				c.timers.changes = make(map[*ir.CallExpr]*ir.Name)

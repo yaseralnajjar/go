@@ -83,6 +83,7 @@ type valueCell struct {
 	guardedPublication
 	payload, layout *types.Type
 	present         map[ir.Node]bool
+	channels        []*ir.Name // nonzero identity is the index plus one
 }
 
 type valueAccess struct {
@@ -92,10 +93,11 @@ type valueAccess struct {
 }
 
 type valuePlan struct {
-	cells map[*ir.Name]*valueCell
-	order []*ir.Name
-	calls map[*ir.CallExpr]valueAccess
-	saved map[*ir.Name]*valueCell
+	cells   map[*ir.Name]*valueCell
+	order   []*ir.Name
+	calls   map[*ir.CallExpr]valueAccess
+	saved   map[*ir.Name]*valueCell
+	handles map[ir.Node]*valueCell // asserted identities awaiting a checked channel use
 }
 
 func (p *valuePlan) record(call *ir.CallExpr) {
@@ -116,8 +118,8 @@ func (p *valuePlan) record(call *ir.CallExpr) {
 			continue
 		}
 		box, ok := arg.(*ir.ConvExpr)
-		if !ok || box.Op() != ir.OCONVIFACE || len(box.Init()) != 0 || !box.Type().IsEmptyInterface() || !packageField(box.X.Type()) || box.X.Type().HasShape() {
-			reject(arg, "atomic.Value requires a non-nil, pointer-free snapshot of known type")
+		if !ok || box.Op() != ir.OCONVIFACE || len(box.Init()) != 0 || !box.Type().IsEmptyInterface() || (!box.X.Type().IsChan() && !packageField(box.X.Type())) || box.X.Type().HasShape() {
+			reject(arg, "atomic.Value requires a non-nil snapshot with a known type and lifetime")
 			return
 		}
 		t := box.X.Type()
@@ -126,7 +128,16 @@ func (p *valuePlan) record(call *ir.CallExpr) {
 			return
 		}
 		c.payload = t
-		a.args = append(a.args, box.X)
+		value := box.X
+		if t.IsChan() {
+			ch := workerChannel(value)
+			if ch == nil || !ch.Type().IsChan() || !types.IdenticalStrict(t.Elem(), ch.Type().Elem()) {
+				reject(arg, "atomic.Value requires a stable channel identity")
+				return
+			}
+			value = c.identity(value, ch.Canonical())
+		}
+		a.args = append(a.args, value)
 	}
 	c.usesCAS = c.usesCAS || op == "CompareAndSwap"
 	p.calls[call] = a
@@ -139,8 +150,12 @@ func (c *valueCell) declare(pkg *ir.Package, x *ir.Name) {
 		return
 	}
 
+	payload := c.payload
+	if len(c.channels) != 0 {
+		payload = types.Types[types.TINT]
+	}
 	c.layout = types.NewStruct([]*types.Field{
-		types.NewField(x.Pos(), typecheck.Lookup("Payload"), c.payload),
+		types.NewField(x.Pos(), typecheck.Lookup("Payload"), payload),
 		types.NewField(x.Pos(), typecheck.Lookup("Present"), types.Types[types.TBOOL]),
 	})
 	types.CalcSize(c.layout)
@@ -219,6 +234,9 @@ func (tasks *taskChecks) lowerAtomicValues(pkg *ir.Package) bool {
 			return true
 		}
 	}
+	if !p.checkChannelRoots(main) {
+		return true
+	}
 	original := pkg.Funcs
 	for _, x := range p.order {
 		p.cells[x].declare(pkg, x)
@@ -243,8 +261,14 @@ func (tasks *taskChecks) lowerAtomicValues(pkg *ir.Package) bool {
 	remove := func(x *ir.Name) bool { return p.cells[x.Canonical()] != nil }
 	for _, fn := range original {
 		ir.WithFunc(fn, func() {
+			if p.handles != nil {
+				lowerReceiveValues(fn)
+			}
 			for i, stmt := range fn.Body {
 				fn.Body[i] = p.rewrite(fn, stmt)
+			}
+			if len(p.handles) != 0 && base.Errors() == 0 {
+				p.expandChannels(fn, main, workers[fn].root)
 			}
 		})
 		fn.ClosureVars = slices.DeleteFunc(fn.ClosureVars, remove)

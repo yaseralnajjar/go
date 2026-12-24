@@ -34,7 +34,7 @@ func durationType(t *types.Type, pkg *types.Pkg) bool {
 // TimeOperation reports which declarations in the checked time package
 // must be implemented by the compiler.
 func TimeOperation(name string) bool {
-	return name == "Sleep" || name == "After" || name == "NewTimer" || clockOperation(name) != ""
+	return name == "Sleep" || name == "After" || name == "NewTimer" || name == "AfterFunc" || clockOperation(name) != ""
 }
 
 func clockOperation(name string) string {
@@ -51,12 +51,18 @@ func clockOperation(name string) string {
 func installTimer(fn *ir.Func) {
 	clock := clockOperation(fn.Sym().Name)
 	valid := RequiresScheduler(fn) || timerMethod(fn)
+	pragma := ir.Noescape
+	// A callback may outlive registration. Its captures must pass the
+	// worker checks before this operation can be lowered.
+	if callbackTimer(fn) {
+		pragma = 0
+	}
 	if clock != "" {
 		valid = fn.Type().Recv() == nil && !fn.Type().HasShape() &&
 			types.Identical(fn.Type(), typecheck.LookupRuntime(clock).Type())
 	}
 	if !base.Flag.Std || fn.Sym().Pkg != types.LocalPkg || fn.Sym().Linkname != "" ||
-		len(fn.Body) != 0 || fn.Pragma != ir.Noescape || !valid {
+		len(fn.Body) != 0 || fn.Pragma != pragma || !valid {
 		reject(fn, "invalid time."+fn.Sym().Name+" declaration")
 		return
 	}
@@ -71,7 +77,7 @@ func installTimer(fn *ir.Func) {
 	}
 	// A fresh timer has no callable entry. Direct-entry programs use
 	// a blocking Sleep wrapper that the linker excludes from scheduled code.
-	if afterFunction(fn) || newTimerFunction(fn) || timerMethod(fn) {
+	if afterFunction(fn) || newTimerFunction(fn) || callbackTimer(fn) || timerMethod(fn) {
 		markIntrinsic(typecheck.Target, fn)
 		return
 	}

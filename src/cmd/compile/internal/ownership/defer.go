@@ -20,6 +20,15 @@ type deferredCall struct {
 }
 
 func (c *checker) deferCall(n *ir.GoDeferStmt) ir.Node {
+	// An AfterFunc worker can still be waiting at frame exit. Its
+	// immutable signal is already the saved receiver. Replay the claim
+	// in defer order on both normal and exceptional exits.
+	if call, ok := n.Call.(*ir.CallExpr); ok && n.DeferAt == nil && len(n.Init()) == 0 && c.depth == 1 {
+		if ch := callbackChannel(c.fn, call, "ownershipTimerClaim"); ch != nil && c.shared[ch] {
+			c.defers = append(c.defers, deferredCall{call: call})
+			return typecheck.Stmt(ir.NewBlockStmt(n.Pos(), nil))
+		}
+	}
 	// A private timer has no observers after its frame exits. No
 	// registration survives a park, so the frame exit itself performs
 	// the deferred Stop. Reset still needs argument evaluation.

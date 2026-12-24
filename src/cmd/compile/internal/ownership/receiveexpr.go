@@ -261,7 +261,7 @@ func (p *receivePlan) operand(slot *ir.Node) bool {
 	case *ir.UnaryExpr:
 		switch n.Op() {
 		case ir.ORECV:
-			if !scalar(n.Type()) && !fixedSlice(n.Type()) || n.X.Op() != ir.ONAME || n.X == p.sending {
+			if !wordValue(n.Type()) && !fixedSlice(n.Type()) || n.X.Op() != ir.ONAME && n.X.Op() != ir.ODOTTYPE || n.X == p.sending {
 				return false
 			}
 			p.hasReceive = true
@@ -272,6 +272,15 @@ func (p *receivePlan) operand(slot *ir.Node) bool {
 		case ir.ONOT, ir.ONEG, ir.OBITNOT:
 			return p.operand(&n.X)
 		}
+	case *ir.SelectorExpr:
+		// A value field is a projection of the received copy. Walking
+		// back to the receive never evaluates an implicit pointer load.
+		return n.Op() == ir.ODOT && aggregateWord(n.X.Type()) && p.operand(&n.X)
+	case *ir.IndexExpr:
+		// A constant in range cannot fault before a later receive.
+		t := n.X.Type()
+		return t.IsArray() && aggregateWord(t) && n.Index.Op() == ir.OLITERAL &&
+			len(n.Index.Init()) == 0 && ir.Int64Val(n.Index) >= 0 && ir.Int64Val(n.Index) < t.NumElem() && p.operand(&n.X)
 	case *ir.ConvExpr:
 		return (n.Op() == ir.OCONV || n.Op() == ir.OCONVNOP) && scalar(n.Type()) && scalar(n.X.Type()) && p.operand(&n.X)
 	case *ir.BinaryExpr:
