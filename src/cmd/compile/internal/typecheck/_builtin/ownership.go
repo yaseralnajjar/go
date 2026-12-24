@@ -89,8 +89,8 @@ func ownershipRWMutexRUnlock(state *uint32)
 func ownershipCompute() bool
 func ownershipYield() bool
 func ownershipQuantum() bool
-func ownershipDelay(ns int64)
-func ownershipSleep(ns int64) bool
+func ownershipDelay(ns int64, deadline uint64)
+func ownershipSleep(ns int64, deadline uint64) bool
 func ownershipSpawnChild(tag, ordinal, count int, first, second uint64, terminal bool, tail []uint64) bool
 func ownershipChildArg(i, count int) uint64
 func ownershipTakeString(b []byte, storage *any) string

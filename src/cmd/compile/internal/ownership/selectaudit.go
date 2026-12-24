@@ -20,7 +20,7 @@ func (c *checker) auditSelect(sel *ir.SelectStmt, register ir.Nodes, sw *ir.Swit
 		return
 	}
 	for i, cc := range sel.Cases {
-		if selectTimer(cc) != nil {
+		if selectTimer(cc) != nil || c.timers.selected(cc) != nil {
 			if !deadlineRegistration(c.fn, register[i], i) {
 				reject(cc, "cannot verify select deadline")
 			}

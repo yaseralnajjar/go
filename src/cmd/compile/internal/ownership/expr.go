@@ -438,6 +438,15 @@ func (c *checker) temporarySlice(a ir.Node, deferred bool) bool {
 }
 
 func (c *checker) call(n *ir.CallExpr, deferred bool) loan {
+	if !deferred {
+		if slot := c.changeTimer(n); slot != nil {
+			if c.timers.changes == nil {
+				c.timers.changes = make(map[*ir.CallExpr]*ir.Name)
+			}
+			c.timers.changes[n] = slot
+			return loan{}
+		}
+	}
 	if ownsString(directTarget(n)) {
 		reject(n, "an owned string result requires a defining local assignment")
 		return loan{}

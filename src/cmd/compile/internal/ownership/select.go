@@ -28,9 +28,7 @@ func selectTimer(cc *ir.CommClause) *ir.CallExpr {
 
 func (c *checker) startDeadline(dst *ir.Name, duration ir.Node) ir.Node {
 	c.value(duration)
-	ns := typecheck.Conv(duration, types.Types[types.TINT64])
-	start := typecheck.Call(dst.Pos(), typecheck.LookupRuntime("ownershipDeadline"), ir.Nodes{ns}, false)
-	return typecheck.Stmt(ir.NewAssignStmt(dst.Pos(), dst, start))
+	return timerStore(dst.Pos(), dst, timerDeadline(duration))
 }
 
 // A default case lets us choose without parking or registering a waiter.
@@ -52,7 +50,7 @@ func (c *checker) selectStmt(sel *ir.SelectStmt) ir.Node {
 		}
 		if cc.Comm == nil {
 			fallback = cc
-		} else if selectTimer(cc) != nil {
+		} else if selectTimer(cc) != nil || c.timers.selected(cc) != nil {
 			timers++
 		}
 	}
@@ -89,18 +87,23 @@ func (c *checker) selectStmt(sel *ir.SelectStmt) ir.Node {
 		}
 		var transfer, channel, value ir.Node
 		var deadline *ir.Name
-		if call := selectTimer(cc); call != nil {
+		if call, slot := selectTimer(cc), c.timers.selected(cc); call != nil || slot != nil {
 			if count == 1 && fallback == nil {
 				transfer = cc.Comm.(*ir.AssignListStmt).Rhs[0]
 			} else {
 				// Start the clock at operand evaluation. Probe all
 				// deadlines together after the channel probes have
 				// returned a parallel worker to the scheduler.
-				arg, _ := call.Args[0].(*ir.Name)
-				deadline = c.deadlines[arg]
-				if deadline == nil {
-					deadline = typecheck.TempAt(cc.Pos(), c.fn, types.Types[types.TUINT64])
-					body.Append(c.startDeadline(deadline, call.Args[0]))
+				if slot != nil {
+					deadline = slot
+					transfer = timerStore(cc.Pos(), slot, timerOff(cc.Pos()))
+				} else {
+					arg, _ := call.Args[0].(*ir.Name)
+					deadline = c.deadlines[arg]
+					if deadline == nil {
+						deadline = typecheck.TempAt(cc.Pos(), c.fn, types.Types[types.TUINT64])
+						body.Append(c.startDeadline(deadline, call.Args[0]))
+					}
 				}
 				if now == nil {
 					now = typecheck.TempAt(pos, c.fn, deadline.Type())

@@ -153,11 +153,14 @@ func ownershipRegister(channel unsafe.Pointer, index int, sending bool, value ui
 		ownershipFatal()
 	}
 	if channel == nil {
-		// A fresh timer has no other observers. Once parked, only
+		// A private timer has no other observers. Once parked, only
 		// the earliest deadline can win. Equal deadlines keep their
 		// individual ordinals, just like duplicate channel cases.
 		if sending || payload != nil || value == 0 {
 			ownershipFatal()
+		}
+		if value == ownershipTimerOff {
+			return
 		}
 		if s.timed == 0 || value < own.word {
 			own.word, s.timed = value, bit

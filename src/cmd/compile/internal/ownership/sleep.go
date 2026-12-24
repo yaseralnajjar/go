@@ -24,14 +24,17 @@ func durationParameter(fn *ir.Func) bool {
 	if sig.Recv() != nil || sig.HasShape() || sig.IsVariadic() || sig.NumParams() != 1 {
 		return false
 	}
-	t := sig.Param(0).Type
-	return t.IsKind(types.TINT64) && t.Sym() != nil && t.Sym().Pkg == fn.Sym().Pkg && t.Sym().Name == "Duration"
+	return durationType(sig.Param(0).Type, fn.Sym().Pkg)
+}
+
+func durationType(t *types.Type, pkg *types.Pkg) bool {
+	return t.IsKind(types.TINT64) && t.Sym() != nil && t.Sym().Pkg == pkg && t.Sym().Name == "Duration"
 }
 
 // TimeOperation reports which declarations in the checked time package
 // must be implemented by the compiler.
 func TimeOperation(name string) bool {
-	return name == "Sleep" || name == "After" || clockOperation(name) != ""
+	return name == "Sleep" || name == "After" || name == "NewTimer" || clockOperation(name) != ""
 }
 
 func clockOperation(name string) string {
@@ -47,7 +50,7 @@ func clockOperation(name string) string {
 // Only substitute bodyless declarations controlled by the toolchain.
 func installTimer(fn *ir.Func) {
 	clock := clockOperation(fn.Sym().Name)
-	valid := RequiresScheduler(fn)
+	valid := RequiresScheduler(fn) || timerMethod(fn)
 	if clock != "" {
 		valid = fn.Type().Recv() == nil && !fn.Type().HasShape() &&
 			types.Identical(fn.Type(), typecheck.LookupRuntime(clock).Type())
@@ -68,7 +71,7 @@ func installTimer(fn *ir.Func) {
 	}
 	// A fresh timer has no callable entry. Direct-entry programs use
 	// a blocking Sleep wrapper that the linker excludes from scheduled code.
-	if afterFunction(fn) {
+	if afterFunction(fn) || newTimerFunction(fn) || timerMethod(fn) {
 		markIntrinsic(typecheck.Target, fn)
 		return
 	}
@@ -79,8 +82,8 @@ func installTimer(fn *ir.Func) {
 	}
 	ir.WithFunc(fn, func() {
 		fn.Pragma = ir.Nosplit | ir.Noinline
-		ns := typecheck.Conv(d, types.Types[types.TINT64])
-		fn.Body = ir.Nodes{typecheck.Call(fn.Pos(), typecheck.LookupRuntime("ownershipDelay"), ir.Nodes{ns}, false)}
+		args := relativeWait(d)
+		fn.Body = ir.Nodes{typecheck.Call(fn.Pos(), typecheck.LookupRuntime("ownershipDelay"), args, false)}
 	})
 }
 
@@ -94,8 +97,8 @@ func (c *checker) sleep(call *ir.CallExpr, fn *ir.Func) ir.Node {
 	if !c.canSuspend() {
 		return call
 	}
-	ns := typecheck.Conv(call.Args[0], types.Types[types.TINT64])
-	return c.cancelGuard(typecheck.Call(call.Pos(), typecheck.LookupRuntime("ownershipSleep"), ir.Nodes{ns}, false))
+	args := relativeWait(call.Args[0])
+	return c.cancelGuard(typecheck.Call(call.Pos(), typecheck.LookupRuntime("ownershipSleep"), args, false))
 }
 
 func afterFunction(fn *ir.Func) bool {
@@ -107,9 +110,7 @@ func afterSignature(fn *ir.Func) bool {
 	if !durationParameter(fn) || sig.NumResults() != 1 {
 		return false
 	}
-	ch := sig.Result(0).Type
-	return ch.IsChan() && ch.ChanDir() == types.Crecv && ch.Elem().IsStruct() &&
-		ch.Elem().Sym() != nil && ch.Elem().Sym().Pkg == fn.Sym().Pkg && ch.Elem().Sym().Name == "Time"
+	return timerChannel(sig.Result(0).Type, fn.Sym().Pkg)
 }
 
 // A fresh timer consumed by one receive has no observable channel

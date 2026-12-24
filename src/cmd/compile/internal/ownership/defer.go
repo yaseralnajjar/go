@@ -20,6 +20,12 @@ type deferredCall struct {
 }
 
 func (c *checker) deferCall(n *ir.GoDeferStmt) ir.Node {
+	// A private timer has no observers after its frame exits. No
+	// registration survives a park, so the frame exit itself performs
+	// the deferred Stop. Reset still needs argument evaluation.
+	if call, ok := n.Call.(*ir.CallExpr); ok && n.DeferAt == nil && len(call.Args) == 1 && c.timers.receiver(call) != nil {
+		return typecheck.Stmt(ir.NewBlockStmt(n.Pos(), ir.TakeInit(n)))
+	}
 	if end, deferred := channelClose(n); deferred {
 		ch, ok := end.X.(*ir.Name)
 		if !ok || !c.shared[ch] || !c.protocol.closes[end] || c.depth != 1 ||

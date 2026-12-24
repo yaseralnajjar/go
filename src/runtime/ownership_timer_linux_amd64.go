@@ -54,11 +54,26 @@ func ownershipWaitUntil(deadline uint64) {
 	}
 }
 
+// A deadline is the sum of two nonnegative int64 values. Reserve
+// the one larger value for timers with no pending delivery.
+const ownershipTimerOff = ^uint64(0)
+
 //go:nosplit
 //go:noinline
-func ownershipDelay(ns int64) {
-	if ns > 0 {
-		ownershipWaitUntil(ownershipNow() + uint64(ns))
+func ownershipDelay(ns int64, deadline uint64) {
+	if ns <= 0 && deadline == 0 {
+		return
+	}
+	if deadline == ownershipTimerOff {
+		// With no scheduler there is no other source of progress.
+		ownershipFatal()
+	}
+	start := ownershipNow()
+	if deadline == 0 {
+		deadline = start + uint64(ns)
+	}
+	if deadline > start {
+		ownershipWaitUntil(deadline)
 	}
 }
 
@@ -190,11 +205,17 @@ func ownershipPopTimer(box *ownershipMailbox) {
 //go:nosplit
 //go:noinline
 //go:nowritebarrierrec
-func ownershipSleep(ns int64) bool {
-	if ns <= 0 {
+func ownershipSleep(ns int64, deadline uint64) bool {
+	if ns <= 0 && deadline == 0 {
 		return false
 	}
-	deadline := ownershipNow() + uint64(ns)
+	start := ownershipNow()
+	if deadline == 0 {
+		deadline = start + uint64(ns)
+	}
+	if deadline <= start {
+		return false
+	}
 	// The timer heap belongs to the P. Finish a parallel
 	// batch before accessing it, even on the primary M.
 	if ownershipBatchActive {
@@ -212,8 +233,17 @@ func ownershipSleep(ns int64) bool {
 	if gp != g {
 		ownershipFatal()
 	}
-	box.word = deadline
-	ownershipSetTimer(id, box)
+	// A stopped or drained private timer can only resume on
+	// shutdown. It must not keep the scheduler's heap alive.
+	if deadline == ownershipTimerOff {
+		if box.state != ownershipIdle || box.payload != nil {
+			ownershipFatal()
+		}
+		box.state = ownershipSleeping
+	} else {
+		box.word = deadline
+		ownershipSetTimer(id, box)
+	}
 	ownershipPark(_Grunnable)
 	if box.state == ownershipCancelled {
 		return true

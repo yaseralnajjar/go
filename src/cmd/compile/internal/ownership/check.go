@@ -494,7 +494,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 			installTestOperation(fn)
 			continue
 		}
-		if base.Ctxt.Pkgpath == "time" && !fn.IsPackageInit() && (len(fn.Body) == 0 || TimeOperation(fn.Sym().Name)) {
+		if base.Ctxt.Pkgpath == "time" && !fn.IsPackageInit() && (len(fn.Body) == 0 || TimeOperation(fn.Sym().Name) || timerMethod(fn)) {
 			installTimer(fn)
 			continue
 		}
@@ -717,7 +717,11 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 			}
 			var inputs boundInputs
 			c.boundInputs = &inputs
+			c.timers.plan(fn)
 			fn.Body = c.block(fn.Body)
+			if base.Errors() == 0 {
+				c.timers.finish(fn)
+			}
 			c.boundInputs = nil
 			if base.Errors() == 0 && !inputs.verify(fn) {
 				reject(fn, "integer binding changed while lowering a bounds proof")
@@ -972,6 +976,7 @@ type checker struct {
 	takes        pointerTakes
 	packetSlices map[*ir.AssignStmt]packetView
 	receives     sliceReceives
+	timers       localTimers
 	deadlines    selectDeadlines
 	promoted     promotedSlices
 	tables       frozenTables

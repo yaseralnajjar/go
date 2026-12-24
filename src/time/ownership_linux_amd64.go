@@ -329,8 +329,30 @@ func (t Time) UnixNano() int64 { return t.Unix()*1e9 + int64(t.nsec()) }
 func (t Time) Nanosecond() int { return int(t.nsec()) }
 
 // After waits for the duration to elapse and then sends the current
-// time on the returned channel. Ownership mode requires a fresh timer
+// time on the returned channel. Ownership mode requires a private channel
 // whose receive discards the timestamp, including in a select.
 //
 //go:noescape
 func After(d Duration) <-chan Time
+
+// A Timer represents a single event. A private timer's pending
+// delivery is kept in its owner's frame until a receiver parks.
+type Timer struct {
+	C         <-chan Time
+	initTimer bool
+}
+
+// NewTimer creates a timer that sends on C after at least d.
+//
+//go:noescape
+func NewTimer(d Duration) *Timer
+
+// Stop prevents the pending delivery and reports whether it was active.
+//
+//go:noescape
+func (t *Timer) Stop() bool
+
+// Reset schedules a new delivery and reports whether one was pending.
+//
+//go:noescape
+func (t *Timer) Reset(d Duration) bool

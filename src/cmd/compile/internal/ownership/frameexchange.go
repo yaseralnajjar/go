@@ -188,7 +188,7 @@ func (a *fixedAudit) frameWordCall(call *ir.CallExpr, name string, parent ir.Nod
 	case "ownershipDeadline":
 		return plainRuntimeCall(call, name, 1) && call.Args[0].Type() == types.Types[types.TINT64] && call.Type() == types.Types[types.TUINT64]
 	case "ownershipDelay":
-		return !handoffWorker(a.viewCaller) && plainRuntimeCall(call, name, 1) && call.Args[0].Type() == types.Types[types.TINT64]
+		return !handoffWorker(a.viewCaller) && plainRuntimeCall(call, name, 2) && timerWaitArgs(call)
 	case "ownershipSharedChan":
 		return frameMain(a.viewCaller) && frameHandle(parent)
 	case "ownershipSpawn":

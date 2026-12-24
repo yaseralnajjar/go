@@ -88,9 +88,11 @@ func selectFunctions(pkg *ir.Package, roots map[string]bool) bool {
 		}
 		// The unified writer retains signatures used by type checking.
 		// A later live reference must still have an implementation.
+		// Keep timer intrinsics even without a method contract. Their
+		// declarations must be checked before importers can lower them.
 		omitted := (fn.Type().Recv() != nil || base.Flag.Cfg.OwnershipSignatures[key]) && fn.Body == nil && !fn.Dupok() && !fn.Wrapper() && fn.Sym().Pkg == types.LocalPkg
 		if !omitted && !concreteDeclaration(fn) || fn.IsPackageInit() || fn.Sym().Linkname != "" ||
-			fn.Pragma&^ir.Noinline != 0 || key == "" || requested || static[fn] {
+			fn.Pragma&^ir.Noinline != 0 || key == "" || requested || static[fn] || timerMethod(fn) {
 			add(fn)
 		}
 	}
@@ -148,7 +150,7 @@ func selectFunctions(pkg *ir.Package, roots map[string]bool) bool {
 			reject(fn, "selected function has no implementation")
 			continue
 		}
-		if fn.Type().Recv() != nil && fn.Body == nil && syncOperation(fn) == "" {
+		if fn.Type().Recv() != nil && fn.Body == nil && syncOperation(fn) == "" && !timerMethod(fn) {
 			reject(fn, "selected method has no implementation")
 			continue
 		}

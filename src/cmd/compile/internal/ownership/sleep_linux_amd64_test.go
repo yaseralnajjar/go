@@ -174,7 +174,7 @@ func checkSuspendedOwners(t *testing.T, dir string, size uint64) {
 
 func TestSleepReject(t *testing.T) {
 	for _, tc := range []struct{ name, want, src string }{
-		{"retained channel", "ownership:", `func main(){c:=time.After(1);<-c}`},
+		{"aliased channel", "ownership:", `func main(){c:=time.After(1);d:=c;<-d}`},
 		{"used timestamp", "ownership:", `func main(){t:= <-time.After(1);println(t.Unix())}`},
 		{"timestamp select", "ownership:", `func main(){select{case t:= <-time.After(1):println(t.Unix())}}`},
 		{"winning send", "ownership:", `
@@ -248,9 +248,9 @@ func main(){c:=make(chan int);go wait(c);if <-c==1{println("ok")}}`},
 }
 
 func TestSleepTransitions(t *testing.T) {
-	const park = "ownershipSetTimer(id, box)\n\townershipPark(_Grunnable)"
+	const park = "ownershipSetTimer(id, box)\n\t}\n\townershipPark(_Grunnable)"
 	for _, tc := range []struct{ name, old, replacement, want string }{
-		{"missing park", park, "ownershipSetTimer(id,box)", "incomplete timer suspension or wakeup"},
+		{"missing park", park, "ownershipSetTimer(id,box)}", "incomplete timer suspension or wakeup"},
 		{"extra park", park, park + ";ownershipPark(_Grunnable)", "incomplete timer suspension or wakeup"},
 		{"missing wake", "ownershipReady(gp)", "_=gp", "incomplete timer suspension or wakeup"},
 		{"missing pop", "\t\townershipPopTimer(box)", "", "missing timer operation runtime.ownershipPopTimer"},
@@ -499,7 +499,7 @@ func delay(){time.Sleep(1)}
 func work(c chan int){delay();c<-1}
 func main(){c:=make(chan int);go work(c);if <-c==1{println("ok")}}`)
 	const marker = "func ownershipReady(gp *g) {"
-	overlay := runtimeSourceOverlay(t, "ownership_handoff_linux_amd64.go", [2]string{marker, marker + "\n ownershipSleep(1)"})
+	overlay := runtimeSourceOverlay(t, "ownership_handoff_linux_amd64.go", [2]string{marker, marker + "\n ownershipSleep(1,0)"})
 	if out, err := build(t, dir, "-ownership", overlay); err == nil || !strings.Contains(out, "runtime.ownershipReady cannot propagate cancellation from runtime.ownershipSleep") {
 		t.Fatalf("unexpected linker result: %v %s", err, out)
 	}

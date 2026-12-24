@@ -1217,7 +1217,7 @@ func (w *writer) funcExt(obj *types2.Func) {
 			fileOp := base.Flag.Ownership && base.Flag.Std && base.Ctxt.Pkgpath == "syscall" &&
 				decl.Recv == nil && (ownership.DescriptorOperation(decl.Name.Value) || decl.Name.Value == "errnoText")
 			timeOp := base.Flag.Ownership && base.Flag.Std && base.Ctxt.Pkgpath == "time" &&
-				decl.Recv == nil && ownership.TimeOperation(decl.Name.Value)
+				(decl.Recv == nil && ownership.TimeOperation(decl.Name.Value) || decl.Recv != nil && (decl.Name.Value == "Stop" || decl.Name.Value == "Reset"))
 			testOp := base.Flag.Ownership && base.Flag.Std && base.Ctxt.Pkgpath == "testing/internal/testdeps" &&
 				decl.Recv == nil && (decl.Name.Value == "HasArgs" || decl.Name.Value == "Fail")
 			if _, ok := w.p.linknames[obj]; !ok && wi == nil && !atomic && !syncOp && !fileOp && !timeOp && !testOp {

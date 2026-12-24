@@ -243,17 +243,21 @@ func (c *checker) compoundReceive(n *ir.AssignOpStmt, recv *ir.UnaryExpr, direct
 }
 
 func (c *checker) receiveLocal(n ir.Node, recv *ir.UnaryExpr, dst ir.Nodes, direct bool) ir.Node {
+	if slot := c.timers.receive(recv); slot != nil {
+		if n != recv && !discardedReceive(recv, n) {
+			reject(n, "time.Timer requires a discarded timestamp")
+			return n
+		}
+		pos := recv.Pos()
+		return typecheck.Stmt(ir.NewBlockStmt(pos, ir.Nodes{c.timerWait(pos, ir.Nodes{ir.NewZero(pos, types.Types[types.TINT64]), slot}), timerStore(pos, slot, timerOff(pos))}))
+	}
 	if call := afterReceive(recv); call != nil {
 		if n != recv && !discardedReceive(recv, n) {
 			reject(n, "time.After requires a discarded timestamp")
 			return n
 		}
 		c.value(call.Args[0])
-		ns := typecheck.Conv(call.Args[0], types.Types[types.TINT64])
-		if c.canSuspend() {
-			return c.cancelGuard(typecheck.Call(call.Pos(), typecheck.LookupRuntime("ownershipSleep"), ir.Nodes{ns}, false))
-		}
-		return typecheck.Call(call.Pos(), typecheck.LookupRuntime("ownershipDelay"), ir.Nodes{ns}, false)
+		return c.timerWait(call.Pos(), relativeWait(call.Args[0]))
 	}
 	if as, ok := n.(*ir.AssignStmt); ok && direct && receiveIndex(as) != nil {
 		return c.receiveStore(as, recv)
@@ -312,6 +316,9 @@ func (c *checker) receiveLocal(n ir.Node, recv *ir.UnaryExpr, dst ir.Nodes, dire
 }
 
 func (c *checker) channelQuery(n, x ir.Node) {
+	if c.timers.channel(x) != nil {
+		return
+	} // synchronous timer channels always have length and capacity zero
 	p, ok := x.(*ir.Name)
 	if ok && c.shared[p] {
 		// A worker can change the occupancy while the caller is parked.

@@ -254,7 +254,7 @@ func (edge cancelEdge) suspension() bool {
 	}
 	switch borrowRuntimeCall(call) {
 	case "ownershipSleep":
-		return len(call.Args) == 1 && call.Args[0].Type() == types.Types[types.TINT64]
+		return timerWaitArgs(call)
 	case "ownershipYield", "ownershipQuantum":
 		return len(call.Args) == 0
 	}

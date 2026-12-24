@@ -716,6 +716,10 @@ func (c *checker) lowerStmt(n ir.Node, allowOwner bool) ir.Node {
 		}
 		return c.spawn(n)
 	case *ir.Decl:
+		if slot := c.timers.slots[n.X]; slot != nil {
+			n.X = slot
+			return n
+		}
 		if len(c.loops) == 0 && n.X.Addrtaken() {
 			c.deferSlots.Add(n.X)
 		}
@@ -759,6 +763,10 @@ func (c *checker) lowerStmt(n ir.Node, allowOwner bool) ir.Node {
 		}
 		return c.sendLocal(n, allowOwner)
 	case *ir.AssignStmt:
+		if x, ok := n.X.(*ir.Name); ok && c.timers.slots[x] != nil && x.Defn == n {
+			call := n.Y.(*ir.CallExpr)
+			return ir.InitExpr(ir.TakeInit(n), c.startDeadline(c.timers.slots[x], call.Args[0]))
+		}
 		if x, ok := n.X.(*ir.Name); ok && c.deadlines[x] != nil {
 			return c.startDeadline(c.deadlines[x], n.Y)
 		}
@@ -1180,6 +1188,9 @@ func (c *checker) lowerStmt(n ir.Node, allowOwner bool) ir.Node {
 }
 
 func (c *checker) callStmt(n *ir.CallExpr) ir.Node {
+	if slot := c.changeTimer(n); slot != nil {
+		return timerChange(n, slot)
+	}
 	if n.Op() == ir.ODELETE {
 		c.mapMutation(n.Args[0])
 		c.localMap(n.Args[0])
