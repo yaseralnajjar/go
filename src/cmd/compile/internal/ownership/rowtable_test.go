@@ -137,15 +137,25 @@ func TestRowTableFunctionReject(t *testing.T) {
 		{"write", `leaf.Fixed[0].Test=nil`},
 		{"iteration", `for _,r:=range leaf.Rules{r.Test=nil}`},
 		{"method", `for _,r:=range leaf.Rules{println(r.Check())}`},
+		{"local method", `println(leaf.CheckFirst())`},
 		{"tuple", `leaf.Fixed[0].Test,leaf.Fixed[0].Name=nil,"x"`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			d := setup(t)
 			decl := functionTable
 			want := "function field of a read-only table"
-			if tc.name == "method" {
-				decl += `func (r Rule)Check()bool{return r.Test(r.Name)}`
-				want = "unsupported function declaration"
+			if tc.name == "method" || tc.name == "local method" {
+				decl += `func (r Rule)Check()bool{return r.Test(r.Name)}
+`
+				// An importer requests a method name, so selectFunctions
+				// omits receivers with no callable ownership contract.
+				// A local call retains the exact declaration.
+				if tc.name == "method" {
+					want = "range copy requires a direct field access"
+				} else {
+					decl += `func CheckFirst()bool{return Fixed[0].Check()}`
+					want = "unsupported function declaration"
+				}
 			}
 			write(t, d, "leaf/leaf.go", decl)
 			write(t, d, "main.go", `package main
