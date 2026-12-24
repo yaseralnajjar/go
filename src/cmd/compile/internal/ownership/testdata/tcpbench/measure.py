@@ -28,8 +28,25 @@ SIZES = (0, 1, 257, 4096, 4097, 4098, 16384, 65537)
 RUNS = bytes([1, 2, 3, 4] * 64)
 
 
-def request(port, i, decode, peek):
-    if peek:
+def json_exchange(i):
+    # Mix good and bad requests, short and multi-buffer records, and
+    # terminated and partial final lines. Check the exact wire format.
+    length = (0, 1, 57, 58, 59, 127, 4097)[i % 7]
+    value = json.dumps([i, "x" * length], separators=(",", ":")).encode()
+    lines = [(value + b"\n", True), (value[:-1] + b"\n", False),
+             (b"null" + (b"\n" if i % 2 else b""), True)]
+    data = b"".join(line for line, _ in lines)
+    expected = b"".join(json.dumps({"bytes": len(line), "valid": valid},
+                                   separators=(",", ":")).encode() + b"\n"
+                        for line, valid in lines)
+    return data, expected
+
+
+def request(port, i, decode, peek, receipts=False):
+    if receipts:
+        data, expected = json_exchange(i)
+        size = len(data)
+    elif peek:
         # Exercise every possible length of a partial final frame.
         size = 13 * ((i * 17) % 129) + i % 13
         data = random.Random(i).randbytes(size)
@@ -53,6 +70,8 @@ def request(port, i, decode, peek):
         if reply != expected:
             raise RuntimeError(f"incorrect response for request {i}")
     latency = (time.monotonic_ns() - start) / 1e6
+    if receipts:
+        return size, latency, size
     return size, latency, sum(data.translate(RUNS)) if decode else len(expected)
 
 
@@ -65,7 +84,7 @@ def snapshot(pid, count):
                 threads=fields["Threads:"], fds=len(list((root / "fd").iterdir())))
 
 
-def sample(binary, decode=False, connections=1024, peek=False, *, procs=4, clients=8):
+def sample(binary, decode=False, connections=1024, peek=False, *, receipts=False, procs=4, clients=8):
     env = dict(os.environ, GOMAXPROCS=str(procs))
     with subprocess.Popen([binary], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env) as proc:
         try:
@@ -77,7 +96,7 @@ def sample(binary, decode=False, connections=1024, peek=False, *, procs=4, clien
             with concurrent.futures.ThreadPoolExecutor(clients) as pool:
                 start = time.monotonic()
                 for i in range(0, connections, 128):
-                    records.extend(pool.map(lambda j: request(port, j, decode, peek), range(i, min(i + 128, connections))))
+                    records.extend(pool.map(lambda j: request(port, j, decode, peek, receipts), range(i, min(i + 128, connections))))
                     if len(records) < connections:
                         snapshots.append(snapshot(proc.pid, len(records)))
                 wall = time.monotonic() - start
@@ -139,6 +158,7 @@ def main():
     mode.add_argument("--lines", action="store_true", help="relay delimited records including full buffers and partial final lines")
     mode.add_argument("--collect", action="store_true", help="assemble each delimited record from owned buffered reads")
     mode.add_argument("--records", action="store_true", help="relay complete records using bufio.Reader.ReadBytes")
+    mode.add_argument("--json", action="store_true", help="validate JSON lines and stream receipts with json.Encoder")
     workers = parser.add_mutually_exclusive_group()
     workers.add_argument("--handlers", action="store_true", help="start a separate goroutine for each accepted connection")
     workers.add_argument("--queued", action="store_true", help="retain owned worker results across 32 joins")
@@ -160,7 +180,7 @@ def main():
         parser.error("a custom connection count must be positive and requires --handlers")
     if args.rounds < 1:
         parser.error("--rounds must be positive")
-    options = ("frames", "decode", "groups", "queued", "handlers", "buffered", "peek", "lines", "collect", "records", "snapshots")
+    options = ("frames", "decode", "groups", "queued", "handlers", "buffered", "peek", "lines", "collect", "records", "json", "snapshots")
     tags = ["tcp" + name for name in options if getattr(args, name)]
     with tempfile.TemporaryDirectory() as tmp:
         directory = Path(tmp)
@@ -171,7 +191,7 @@ def main():
 
         def run(profile):
             return sample(directory / profile, args.decode or args.frames, args.connections, args.peek,
-                          procs=args.procs, clients=args.clients)
+                          receipts=args.json, procs=args.procs, clients=args.clients)
 
         if args.rebuild:
             for profile in binaries:

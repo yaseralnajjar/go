@@ -9,9 +9,45 @@ package json
 import (
 	"internal/goexperiment"
 	"internal/ownership"
+	"io"
 	"strconv"
 	"unicode/utf8"
 )
+
+// An Encoder writes JSON values to an output stream.
+type Encoder struct {
+	w   io.Writer
+	err error
+}
+
+// NewEncoder returns a new encoder that writes to w.
+func NewEncoder(w io.Writer) *Encoder {
+	return &Encoder{w: w}
+}
+
+// Encode writes the JSON encoding of v followed by a newline.
+func (enc *Encoder) Encode(v any) error {
+	if enc.err != nil {
+		return enc.err
+	}
+	wrote, err := writeValue(enc.w, v)
+	if wrote {
+		enc.err = err
+	}
+	return err
+}
+
+// Only a writer error persists across calls. Keep the buffer in the
+// helper's frame until Write has finished borrowing it.
+func writeValue(w io.Writer, v any) (bool, error) {
+	b, err := Marshal(v)
+	if err != nil {
+		return false, err
+	}
+	b = append(b, '\n')
+	_, err = w.Write(b)
+	return true, err
+}
 
 // Marshal returns the JSON encoding of v.
 //

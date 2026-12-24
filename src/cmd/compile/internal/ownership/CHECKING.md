@@ -3904,6 +3904,21 @@ func (b *Buffer) Fill() (int, error) {
 }
 ```
 
+A method can also [forward a field and an interface argument](recorddispatch_test.go)
+to the same synchronous helper. The unified reader uses the concrete
+input of a constructor to distinguish candidate method instances. A
+candidate type is only a hint. The compiler projects the actual field
+initializers and rechecks every argument before dispatch. A projected
+call must still resolve each interface parameter to one concrete type.
+Type assertions and indirect calls require their own proofs.
+
+For `New(w).Send(v)`, bind the constructor at its original evaluation
+point before evaluating `v`. For an `if` initializer the binding belongs
+to that statement. A forwarded string or slice header is captured in
+a typed local before the method checks a saved error. Each synchronous
+use gets the original static interface conversion. The ordinary loan
+checker sees the header, and the caller still owns its storage.
+
 In `b := New(strings.NewReader("data"), 8)` the caller supplies the receiver and owns the new buffer. The [constructor](recordtree.go) saves arguments before allocating fields, even when the literal uses parameters several times or in a different order. A later allocation failure releases only the fields already initialized. A direct forwarding call can supply a default size. An imported wrapper may call a private constructor. The compiler checks the original typed bodies again in the caller.
 
 Some constructors reuse an existing object. For example, the standard

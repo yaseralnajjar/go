@@ -20,6 +20,7 @@ type recordVerifier struct {
 	fn          *ir.Func
 	roots       ir.NameSet
 	buffers     ir.NameSet
+	interfaces  ir.NameSet
 	locals      ir.NameSet
 	specialized bool
 	loops       int // unlabeled branches target the innermost projected loop
@@ -42,6 +43,10 @@ func recordAccessBody(fn *ir.Func) bool {
 			// The caller retains the backing store. Only buffer reads
 			// and synchronous method arguments may use this header.
 			v.buffers.Add(x)
+		case templateParameter(p.Type):
+			// Only a synchronous call may use an interface parameter.
+			// It cannot be stored, rebound or returned by the projection.
+			v.interfaces.Add(x)
 		case scalar(p.Type) || p.Type == types.ErrorType:
 			v.locals.Add(x)
 		default:

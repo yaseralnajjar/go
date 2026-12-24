@@ -32,7 +32,7 @@ func recordTransferInputs(fn *ir.Func) bool {
 	}
 	found := false
 	for _, p := range t.RecvParams() {
-		if scalar(p.Type) || p.Type == types.ErrorType || view(p.Type) {
+		if scalar(p.Type) || p.Type == types.ErrorType || view(p.Type) || templateParameter(p.Type) {
 			continue
 		}
 		if !recordReceiver(p.Type) {
@@ -245,7 +245,7 @@ func recordTransfers(pkg *ir.Package) recordMethods {
 		if method == nil {
 			method = fn
 		}
-		if recordTransferSignature(method) {
+		if recordTransferSignature(method) && recordForwardingInputs(fn) {
 			candidates = append(candidates, fn)
 			candidate[fn] = true
 			size += recordCost(fn)
@@ -437,7 +437,7 @@ func (plan recordTransfer) expand(fn *ir.Func, stmt ir.Node, call *ir.CallExpr, 
 	target := plan.target
 	pos := call.Pos()
 	var inputs ir.Nodes
-	locals := make(map[*ir.Name]*ir.Name)
+	locals := make(map[*ir.Name]ir.Node)
 	if !bindRecordInputs(fn, target, call, resolve, locals, &inputs) {
 		return nil
 	}
@@ -652,7 +652,7 @@ func checkRecordAddresses(fn *ir.Func, candidates ir.NameSet) {
 
 // Snapshot every input before committing any field write. A tuple
 // producer must remain one call, with the original result temporaries.
-func bindRecordInputs(fn, target *ir.Func, call *ir.CallExpr, resolve func(ir.Node) *ir.Name, locals map[*ir.Name]*ir.Name, body *ir.Nodes) bool {
+func bindRecordInputs(fn, target *ir.Func, call *ir.CallExpr, resolve func(ir.Node) *ir.Name, locals map[*ir.Name]ir.Node, body *ir.Nodes) bool {
 	params, args := target.Type().RecvParams(), call.Args
 	// Resolve all pointers before emitting any snapshots. The expression
 	// must identify storage without evaluating a call or an initializer.
@@ -705,8 +705,21 @@ func bindRecordInputs(fn, target *ir.Func, call *ir.CallExpr, resolve func(ir.No
 		if params[i].Type.IsPtr() {
 			continue
 		}
+		name := params[i].Nname.(*ir.Name)
+		// Keep a forwarded header visible to the ordinary loan checker.
+		// Snapshot it at the call, even if a guard skips the dispatch.
+		// Only the static conversion moves to each synchronous use.
+		if conv, ok := arg.(*ir.ConvExpr); ok && name.Type().IsEmptyInterface() &&
+			(view(conv.X.Type()) || conv.X.Type().IsString()) && concreteArgument(conv, name.Type(), true) != nil {
+			as := ir.NewAssignStmt(arg.Pos(), nil, conv.X)
+			box := ir.Copy(conv).(*ir.ConvExpr)
+			box.X = bindOwnerSlot(fn, as, conv.X.Type())
+			locals[name] = box
+			body.Append(typecheck.Stmt(as))
+			continue
+		}
 		as := ir.NewAssignStmt(arg.Pos(), nil, arg)
-		locals[params[i].Nname.(*ir.Name)] = bindOwnerSlot(fn, as, arg.Type())
+		locals[name] = bindOwnerSlot(fn, as, arg.Type())
 		body.Append(typecheck.Stmt(as))
 	}
 	return true
@@ -755,7 +768,7 @@ func stableRecordInput(n ir.Node) bool {
 	return stableInput(n) || ir.IsNil(n)
 }
 
-func recordProjector(call *ir.CallExpr, locals map[*ir.Name]*ir.Name) func(ir.Node) ir.Node {
+func recordProjector(call *ir.CallExpr, locals map[*ir.Name]ir.Node) func(ir.Node) ir.Node {
 	pos := call.Pos()
 	var project func(ir.Node) ir.Node
 	project = func(n ir.Node) ir.Node {
@@ -781,6 +794,9 @@ func recordProjector(call *ir.CallExpr, locals map[*ir.Name]*ir.Name) func(ir.No
 			return typecheck.DotField(pos, locals[root], field)
 		}
 		if v, ok := n.(*ir.Name); ok && locals[v] != nil {
+			if box, ok := locals[v].(*ir.ConvExpr); ok {
+				return ir.Copy(box)
+			}
 			return locals[v]
 		}
 		return n

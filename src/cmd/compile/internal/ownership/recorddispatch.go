@@ -13,28 +13,82 @@ import (
 	"cmd/compile/internal/types"
 )
 
+// Before composing any calls, distinguish forwarded inputs from
+// interfaces used for dispatch or type assertions inside a method.
+// Composition rewrites the body in place, so leave those other roles
+// to ordinary interface specialization. The verifier below checks
+// each operand and the full calling convention after composition.
+func recordForwardingInputs(fn *ir.Func) bool {
+	var inputs ir.NameSet
+	for _, p := range fn.Type().Params() {
+		if templateParameter(p.Type) {
+			x, ok := p.Nname.(*ir.Name)
+			if !ok {
+				return false
+			}
+			inputs.Add(x)
+		}
+	}
+	if len(inputs) == 0 {
+		return true
+	}
+	var invalid func(ir.Node) bool
+	invalid = func(n ir.Node) bool {
+		return ir.DoChildrenWithHidden(n, func(child ir.Node) bool {
+			if x, ok := child.(*ir.Name); ok && inputs.Has(x) {
+				call, ok := n.(*ir.CallExpr)
+				return !ok || call.Op() != ir.OCALLFUNC || !slices.Contains(call.Args, child)
+			}
+			return invalid(child)
+		})
+	}
+	return !invalid(fn)
+}
+
 // A method can use a stored interface without passing the surrounding
 // record across the call. Project the receiver and arguments together.
 // Later passes still have to resolve every concrete target, validate
 // the borrow of each buffer, and infer the error convention.
 func (v *recordVerifier) dispatchCall(call *ir.CallExpr) bool {
-	if call == nil || call.Op() != ir.OCALLINTER || call.GoDefer || call.IsDDD ||
-		call.DeferAt != nil || call.RType != nil || len(call.Init()) != 0 || len(call.KeepAlive) != 0 {
+	if call == nil || call.Fun == nil || call.GoDefer || call.IsDDD || call.DeferAt != nil ||
+		call.RType != nil || len(call.Init()) != 0 || len(call.KeepAlive) != 0 || len(call.Fun.Init()) != 0 {
 		return false
 	}
-	sel, ok := call.Fun.(*ir.SelectorExpr)
-	if !ok || sel.Op() != ir.ODOTINTER || sel.Selection == nil || sel.Prealloc != nil || len(sel.Init()) != 0 ||
-		!v.boundField(sel.X) || !interfaceParameterType(sel.X.Type()) ||
-		!slices.Contains(sel.X.Type().AllMethods(), sel.Selection) {
+	sig := call.Fun.Type()
+	switch call.Op() {
+	case ir.OCALLINTER:
+		sel, ok := call.Fun.(*ir.SelectorExpr)
+		if !ok || sel.Op() != ir.ODOTINTER || sel.Selection == nil || sel.Prealloc != nil ||
+			!v.boundField(sel.X) || !interfaceParameterType(sel.X.Type()) ||
+			!slices.Contains(sel.X.Type().AllMethods(), sel.Selection) {
+			return false
+		}
+	case ir.OCALLFUNC:
+		// A helper may combine stored receivers with interface inputs.
+		// Preserve the call until all fields and arguments are bound.
+		fn := directTarget(call)
+		if fn == nil || !interfaceTemplate(fn) || fn.Type() != sig {
+			return false
+		}
+	default:
 		return false
 	}
-	sig := sel.Type()
 	if sig.IsVariadic() || sig.NumParams() != len(call.Args) || !scalarResults(sig) && !errorSignature(sig) {
 		return false
 	}
 	for i, arg := range call.Args {
 		t := sig.Param(i).Type
-		if !types.Identical(t, arg.Type()) || !v.value(arg, t) && !v.buffer(arg) {
+		if !types.Identical(t, arg.Type()) {
+			return false
+		}
+		if templateParameter(t) {
+			if x, ok := arg.(*ir.Name); ok && v.interfaces.Has(x) && len(x.Init()) == 0 {
+				continue
+			}
+			if !v.boundField(arg) {
+				return false
+			}
+		} else if !v.value(arg, t) && !v.buffer(arg) {
 			return false
 		}
 	}

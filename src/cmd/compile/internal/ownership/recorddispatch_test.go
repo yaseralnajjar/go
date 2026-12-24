@@ -96,6 +96,7 @@ func main(){
 func TestRecordDispatchReject(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
 		{"method value", "saved:=s.Input.Read;return saved(s.Data)"},
+		{"builtin before deferred", "println(s.N);defer s.Input.Read(s.Data);return 0,nil"},
 		{"deferred", "defer s.Input.Read(s.Data);return 0,nil"},
 		{"concurrent", "go s.Input.Read(s.Data);return 0,nil"},
 		{"unverified bound", "return s.Input.Read(s.Data[s.N:])"},
@@ -115,4 +116,35 @@ func main(){run(2)}`)
 			rejectProfiles(t, dir)
 		})
 	}
+}
+
+// Both calls pass a stored receiver and an input with an independent
+// dynamic type. Forward only the current header. Mutating the source
+// after the first call must be visible to the next call.
+func TestRecordDispatchForward(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "io"
+type output int
+func (o output) Write(b []byte)(int,error){println(o,string(b));return len(b),nil}
+type stream struct{w io.Writer}
+func open(w io.Writer)*stream{return &stream{w:w}}
+func (s *stream) Add(v any) error {return publish(s.w,v)}
+func publish(w io.Writer,v any)error {
+	switch x:=v.(type){
+	case []byte: _,e:=w.Write(x);return e
+	case string:b:=[]byte(x);_,e:=w.Write(b);return e
+	default:return io.ErrShortWrite
+	}
+}
+func main(){
+	b:=[]byte("one")
+	if e:=open(output(1)).Add(b);e!=nil{return}
+	b[0]='O'
+	s:=open(output(2))
+	if e:=s.Add("two");e!=nil{return}
+	if e:=s.Add(b);e!=nil{return}
+	println("ok")
+}`)
+	checkProfiles(t, dir, "1 one\n2 two\n2 One\nok\n")
 }

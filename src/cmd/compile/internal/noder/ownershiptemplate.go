@@ -31,21 +31,40 @@ type templateReceiver struct {
 // reuse the original key. The ownership pass verifies type identity
 // independently before changing a signature.
 type templateTypes struct {
-	origins ownership.TemplateOrigins
-	unnamed map[string]*types.Type
+	origins   ownership.TemplateOrigins
+	unnamed   map[string]*types.Type
+	projected map[*ir.Name]*types.Type
 }
 
 func (m *templateTypes) key(fn *ir.Func, args ir.Nodes, bindings map[*ir.Name]*types.Type) templateInstance {
 	key := templateInstance{fn: fn}
 	n := 0
 	for i, p := range fn.Type().RecvParams() {
-		if !p.Type.IsInterface() {
-			continue
-		}
-		if n == len(key.receivers) || i >= len(args) {
+		if i >= len(args) {
 			return templateInstance{fn: fn}
 		}
-		t := receiverType(m.origins.Lookup(args[i]), bindings)
+		var t *types.Type
+		switch {
+		case p.Type.IsInterface():
+			if field, ok := args[i].(*ir.SelectorExpr); ok && field.Op() == ir.ODOTPTR {
+				if x, ok := field.X.(*ir.Name); ok {
+					t = m.projected[x]
+				}
+			}
+			if t == nil {
+				t = receiverType(m.origins.Lookup(args[i]), bindings)
+			}
+		case p == fn.Type().Recv() && p.Type.IsPtr() && p.Type.Elem().IsStruct():
+			t = m.recordReceiver(args[i], bindings)
+			if t == nil {
+				continue
+			}
+		default:
+			continue
+		}
+		if n == len(key.receivers) {
+			return templateInstance{fn: fn}
+		}
 		if t != nil && t.Sym() == nil {
 			if m.unnamed == nil {
 				m.unnamed = make(map[string]*types.Type)
@@ -61,6 +80,30 @@ func (m *templateTypes) key(fn *ir.Func, args ir.Nodes, bindings map[*ir.Name]*t
 		n++
 	}
 	return key
+}
+
+// A constructor may hide the concrete receiver of a subsequent
+// method call. Distinguish uses by its unique interface input so a
+// forwarded call can use the same key as a direct call. This is a
+// specialization hint only. The field pass replays the initializer
+// and the parameter pass checks the actual receiver after projection.
+func (m *templateTypes) recordReceiver(arg ir.Node, bindings map[*ir.Name]*types.Type) *types.Type {
+	switch x := m.origins.Lookup(arg).(type) {
+	case *ir.Name:
+		return m.projected[x]
+	case *ir.CallExpr:
+		var source ir.Node
+		for _, a := range x.Args {
+			if a.Type().IsInterface() && a.Type() != types.ErrorType {
+				if source != nil {
+					return nil
+				}
+				source = a
+			}
+		}
+		return receiverType(m.origins.Lookup(source), bindings)
+	}
+	return nil
 }
 
 // concrete reports whether the key accounts for every interface
@@ -150,7 +193,15 @@ func instantiateOwnershipTemplates(pkg *ir.Package) {
 		copies[key] = fn
 		for _, r := range key.receivers {
 			if r.typ != nil {
-				bindings[fn.Type().Param(r.index).Nname.(*ir.Name)] = r.typ
+				x := fn.Type().Param(r.index).Nname.(*ir.Name)
+				if x.Type().IsInterface() {
+					bindings[x] = r.typ
+				} else {
+					if receivers.projected == nil {
+						receivers.projected = make(map[*ir.Name]*types.Type)
+					}
+					receivers.projected[x] = r.typ
+				}
 			}
 		}
 		return fn

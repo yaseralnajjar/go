@@ -50,9 +50,34 @@ cover forwarding, escaping, rejected dispatch and release of the
 result. The [benchmark](testdata/bench/jsonwire/main.go) encodes
 an event ID, a label and a binary payload.
 
+## Writing JSON streams
+
+[json.NewEncoder](../../../../encoding/json/ownership_encode.go) accepts a
+writer whose concrete method and argument borrows the compiler can
+verify. For example, with the snapshot above and a checked descriptor
+adapter, a call can construct the encoder and send one response.
+
+```go
+if err := json.NewEncoder(descriptor(fd)).Encode(snapshot{43, 4}); err != nil {
+    return err
+}
+```
+
+The [TCP workload](testdata/tcpbench/json.go) reuses an encoder across
+many lines. Each successful encoding makes one synchronous write with
+a trailing newline. A failed write is sticky. Later calls still evaluate
+their arguments but return the first error without writing again.
+The buffer stays live until the write returns, including a short write.
+The writer must not retain the slice.
+
+The supported values are the same as for Marshal. Options such as
+SetIndent and SetEscapeHTML, general writer dispatch, nested buffered
+writers and storing a pointer to a bytes.Buffer in the encoder still
+need additional lifetime and method support.
+
 ## Validating JSON
 
-The checked [encoding/json](../../../../encoding/json/ownership_scan.go) package provides `Valid`. It uses `encoding/binary` to scan ordinary quoted bytes a word at a time. The caller keeps the input. The scanner keeps only a stack of closing delimiters, including for nested objects and arrays. It limits nesting to 10,000 containers and accepts duplicate member names, unpaired escaped surrogates and invalid UTF-8 in quoted strings, as ordinary `encoding/json.Valid` does. Unmarshaling, streaming encoders and streaming decoders remain unavailable.
+The checked [encoding/json](../../../../encoding/json/ownership_scan.go) package provides `Valid`. It uses `encoding/binary` to scan ordinary quoted bytes a word at a time. The caller keeps the input. The scanner keeps only a stack of closing delimiters, including for nested objects and arrays. It limits nesting to 10,000 containers and accepts duplicate member names, unpaired escaped surrogates and invalid UTF-8 in quoted strings, as ordinary `encoding/json.Valid` does. Unmarshaling and streaming decoders remain unavailable.
 
 [jsonvalid](testdata/jsonvalid/main.go) reads named files or one document from standard input. File failures distinguish missing paths, permission errors, directories and other read errors through checked error causes. The [differential test](descent_linux_amd64_test.go) compares the scanner and a [recursive parser](testdata/jsoncheck/main.go) with the ordinary library. It checks the allocation ledger after success and early returns, including errors at the nesting limit.
 

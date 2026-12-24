@@ -118,6 +118,15 @@ func lowerInterfaceParams(pkg *ir.Package) map[*ir.Name]bool {
 	return plan.bufferParams(pkg)
 }
 
+// A projected method can forward into a private instance that already
+// has a body in the consumer. Check its calls like other templates here.
+// The parameter pass must still establish every concrete
+// argument on the expanded calls before giving it a calling convention.
+func (plan *interfacePlan) forwarding(fn *ir.Func) bool {
+	return fn != nil && (plan.entries[fn] != nil || plan.templates[fn] ||
+		plan.templates != nil && LocalInterfaceTemplate(fn))
+}
+
 // Check all uses, including hidden operands, before editing the first
 // signature. No alias of a function or a receiver can retain its old type.
 func (plan *interfacePlan) invalid(n, parent, grand ir.Node) bool {
@@ -129,7 +138,7 @@ func (plan *interfacePlan) invalid(n, parent, grand ir.Node) bool {
 			return false
 		}
 	case *ir.Name:
-		if x.Class == ir.PFUNC && (plan.entries[x.Func] != nil || plan.templates[x.Func]) {
+		if x.Class == ir.PFUNC && plan.forwarding(x.Func) {
 			if directTarget(parent) != x.Func || x.Func.Nname != x || parent.(*ir.CallExpr).Fun != x {
 				reject(x, "interface parameter requires only direct calls")
 				return true
@@ -152,7 +161,7 @@ func (plan *interfacePlan) invalid(n, parent, grand ir.Node) bool {
 				return false
 			}
 			// Argument positions are checked at the enclosing call.
-			if fn := directTarget(parent); plan.entries[fn] != nil || plan.templates[fn] {
+			if plan.forwarding(directTarget(parent)) {
 				return false
 			}
 			call := receiverCall(x, parent, grand)
@@ -179,7 +188,7 @@ func (plan *interfacePlan) invalid(n, parent, grand ir.Node) bool {
 	case *ir.CallExpr:
 		fn := directTarget(x)
 		e := plan.entries[fn]
-		if (plan.templates[fn] || e != nil || fieldIntrinsic(fn)) && !interfaceCall(x, parent, fn.Type().NumParams()) {
+		if (plan.forwarding(fn) || fieldIntrinsic(fn)) && !interfaceCall(x, parent, fn.Type().NumParams()) {
 			return true
 		}
 		if e != nil && !e.collect(x, plan) {

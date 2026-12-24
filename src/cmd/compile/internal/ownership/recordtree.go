@@ -142,6 +142,7 @@ func lowerTreeConstructors(pkg *ir.Package) {
 	})
 	for _, fn := range pkg.Funcs {
 		ir.WithFunc(fn, func() {
+			bindRecordReceivers(fn, trees)
 			var aliases map[*ir.Name]*ir.Name
 			rewriteStatements(fn, func(node ir.Node) ir.Nodes {
 				as, ok := node.(*ir.AssignStmt)
@@ -184,6 +185,26 @@ func lowerTreeConstructors(pkg *ir.Package) {
 			}
 		})
 	}
+}
+
+// Bind the result of New(...).Method(...) exactly where the method
+// statement executes. The constructor is the first operand, so later
+// arguments cannot run before it. Keep if initializers in their scope.
+// The usual constructor and field passes must prove both calls.
+func bindRecordReceivers(fn *ir.Func, trees map[*ir.Func]*construction) {
+	rewriteRecordCalls(fn, func(stmt ir.Node) ir.Nodes {
+		call := recordAccessCall(fn, stmt)
+		if !directErrorCall(call) || call.RType != nil || len(call.Args) == 0 {
+			return nil
+		}
+		recv := call.Args[0]
+		if trees[directTarget(recv)] == nil || !recordTransferSignature(errorTarget(call)) {
+			return nil
+		}
+		as := ir.NewAssignStmt(recv.Pos(), nil, recv)
+		call.Args[0] = bindOwnerSlot(fn, as, recv.Type())
+		return ir.Nodes{typecheck.Stmt(as), stmt}
+	})
 }
 
 type treeBinder struct {

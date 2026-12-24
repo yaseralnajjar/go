@@ -44,7 +44,7 @@ stdout '^syscall .*zsyscall_linux_amd64.go '
 # Selecting a dependency explicitly must not reuse its reduced archive.
 go build -ownership strings bytes encoding/hex encoding/json
 go list -ownership -f '{{.Standard}} {{.GoFiles}} {{.Imports}}' encoding/json
-stdout '^true \[ownership_encode.go ownership_scan.go\] \[encoding/binary internal/goexperiment internal/ownership strconv unicode/utf8\]$'
+stdout '^true \[ownership_encode.go ownership_scan.go\] \[encoding/binary internal/goexperiment internal/ownership io strconv unicode/utf8\]$'
 go list -f '{{.GoFiles}}' encoding/json
 stdout 'scanner.go'
 ! stdout 'ownership_'

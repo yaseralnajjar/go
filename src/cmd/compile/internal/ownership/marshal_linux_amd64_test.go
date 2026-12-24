@@ -228,3 +228,101 @@ func main(){
 		return nil
 	})
 }
+
+func TestJSONEncoder(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import ("encoding/json";"io")
+type snapshot struct {
+	Value int64 "json:\"value\""
+	Waiting int "json:\"waiting\""
+}
+type output int
+func (w output) Write(b []byte)(int,error){
+	print("written ",string(b))
+	return len(b),nil
+}
+type broken bool
+func (w broken) Write(b []byte)(int,error){
+	print("failed ",string(b))
+	return 0,io.ErrClosedPipe
+}
+func state(n int) snapshot {println("state",n);return snapshot{42,n}}
+func main(){
+	if err:=json.NewEncoder(output(0)).Encode(snapshot{41,1});err!=nil{return}
+	w:=json.NewEncoder(output(1))
+	if err:=w.Encode(snapshot{42,2});err!=nil{return}
+	if err:=w.Encode("next");err!=nil{return}
+	p:=[]byte("data")
+	if err:=w.Encode(p);err!=nil{return}
+	if err:=w.Encode(false);err!=nil{return}
+	bad:=json.NewEncoder(broken(true))
+	if err:=bad.Encode(state(3));err!=io.ErrClosedPipe{return}
+	if err:=bad.Encode(state(4));err!=io.ErrClosedPipe{return}
+	if err:=w.Encode(state(5));err!=nil{return}
+	println("ok")
+}`)
+	checkProfiles(t, dir, `written {"value":41,"waiting":1}
+written {"value":42,"waiting":2}
+written "next"
+written "ZGF0YQ=="
+written false
+state 3
+failed {"value":42,"waiting":3}
+state 4
+state 5
+written {"value":42,"waiting":5}
+ok
+`)
+}
+
+func TestJSONEncoderRelease(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import ("encoding/json";"io")
+type sink bool
+func (s sink) Write(b []byte)(int,error){
+	if !s{return 0,io.ErrShortWrite}
+	return len(b),nil
+}
+type message struct{ Sequence int }
+func main(){
+	good:=json.NewEncoder(sink(true))
+	for i:=range 512{
+		v:=message{i}
+		if err:=good.Encode(v);err!=nil{return}
+		if err:=json.NewEncoder(sink(false)).Encode(v);err!=io.ErrShortWrite{return}
+	}
+	println("ok")
+}`)
+	checkProfiles(t, dir, "ok\n")
+	checkLedgerProfiles(t, dir, func(in io.Reader) error {
+		stats, err := readLedger(in, "ok\n", func(generation, uint64) {})
+		if err != nil {
+			return err
+		}
+		if stats.acquired == 0 || stats.acquired != stats.released || stats.peakObjects > 3 {
+			return fmt.Errorf("unexpected encoder lifetime: %+v", stats)
+		}
+		t.Logf("encoder buffers: %+v", stats)
+		return nil
+	})
+}
+
+func TestJSONEncoderReject(t *testing.T) {
+	for _, tc := range []struct{ name, decl, body string }{
+		{"unresolved", "", "e:=json.NewEncoder(io.Discard);e.Encode(make(chan int))"},
+		{"deferred", "", "defer json.NewEncoder(io.Discard).Encode(1)"},
+		{"method value", "", "e:=json.NewEncoder(io.Discard);f:=e.Encode;f(1)"},
+		{"retained buffer", `var saved []byte
+type sink int
+func(sink)Write(b []byte)(int,error){if len(b)==0{return 0,io.ErrShortWrite};saved=b;return len(b),nil}`, "json.NewEncoder(sink(0)).Encode(1);println(len(saved))"},
+		{"escaped payload", `type payload struct{ P *int }`, "p:=new(int);json.NewEncoder(io.Discard).Encode(payload{p})"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", "package main\nimport (\"encoding/json\";\"io\")\n"+tc.decl+"\nfunc main(){"+tc.body+"}")
+			rejectProfiles(t, dir)
+		})
+	}
+}

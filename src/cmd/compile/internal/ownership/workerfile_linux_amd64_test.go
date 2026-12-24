@@ -1372,7 +1372,7 @@ func main(){
 // Keep several handlers busy across listener shutdown. Only release
 // their final input after the kernel has stopped admitting connections.
 func TestWorkerTCPDrain(t *testing.T) {
-	for _, mode := range []string{"tcpbuffered", "tcpcollect", "tcpcollect,tcpsnapshots", "tcprecords,tcpsnapshots"} {
+	for _, mode := range []string{"tcpbuffered", "tcpcollect", "tcpcollect,tcpsnapshots", "tcprecords,tcpsnapshots", "tcpjson,tcpsnapshots"} {
 		t.Run(mode, func(t *testing.T) { testWorkerTCPMode(t, mode) })
 	}
 }
@@ -1396,13 +1396,13 @@ func testWorkerTCPMode(t *testing.T, mode string) {
 				t.Fatalf("build: %v\n%s", err, out)
 			}
 			for _, procs := range []int{1, 4} {
-				t.Run(fmt.Sprint(procs), func(t *testing.T) { testWorkerTCPDrain(t, app, procs) })
+				t.Run(fmt.Sprint(procs), func(t *testing.T) { testWorkerTCPDrain(t, app, procs, strings.HasPrefix(mode, "tcpjson")) })
 			}
 		})
 	}
 }
 
-func testWorkerTCPDrain(t *testing.T, app string, procs int) {
+func testWorkerTCPDrain(t *testing.T, app string, procs int, receipts bool) {
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
 	cmd := testenv.CommandContext(t, ctx, app)
@@ -1437,8 +1437,30 @@ func testWorkerTCPDrain(t *testing.T, app string, procs int) {
 	// acknowledge it before shutdown. Leave the final record unterminated.
 	record := func(i int) []byte {
 		b := bytes.Repeat([]byte{byte(i)}, size)
+		if receipts {
+			// Alternate complete strings and strings missing the opening quote.
+			for j := range b {
+				b[j] = byte('a' + i)
+			}
+			if i%2 == 0 {
+				b[0] = '"'
+			}
+			b[size-2] = '"'
+		}
 		b[size-1] = '\n'
 		return b
+	}
+	reply := func(i int) []byte {
+		if receipts {
+			return fmt.Appendf(nil, "{\"bytes\":%d,\"valid\":%t}\n", size, i%2 == 0)
+		}
+		return record(i)
+	}
+	last := byte(42)
+	final := []byte{last}
+	if receipts {
+		last = '7'
+		final = []byte("{\"bytes\":1,\"valid\":true}\n")
 	}
 	for i := range 8 {
 		c, err := dial()
@@ -1455,7 +1477,7 @@ func testWorkerTCPDrain(t *testing.T, app string, procs int) {
 		}
 		// A response proves the connection left the listen backlog.
 		var first [1]byte
-		if _, err := io.ReadFull(c, first[:]); err != nil || first[0] != byte(i) {
+		if _, err := io.ReadFull(c, first[:]); err != nil || first[0] != reply(i)[0] {
 			t.Fatalf("handler %d: %x, %v", i, first, err)
 		}
 		clients = append(clients, c)
@@ -1478,14 +1500,14 @@ func testWorkerTCPDrain(t *testing.T, app string, procs int) {
 		time.Sleep(time.Millisecond)
 	}
 	for i, c := range clients {
-		if _, err := c.Write([]byte{42}); err != nil {
+		if _, err := c.Write([]byte{last}); err != nil {
 			t.Fatal(err)
 		}
 		if err := c.(*net.TCPConn).CloseWrite(); err != nil {
 			t.Fatal(err)
 		}
-		got, err := io.ReadAll(io.LimitReader(c, size+1))
-		want := append(record(i)[1:], 42)
+		want := append(reply(i)[1:], final...)
+		got, err := io.ReadAll(io.LimitReader(c, int64(len(want)+1)))
 		if err != nil || !bytes.Equal(got, want) {
 			t.Fatalf("handler %d: %d bytes, %v", i, len(got), err)
 		}
