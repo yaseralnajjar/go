@@ -328,13 +328,13 @@ func TestOwnershipLinknames(t *testing.T) {
 }
 
 // A package function and a method can have the same spelling. Neither
-// requires the other's implementation. A method selection can still
-// reach every receiver with that method.
+// requires the other's implementation. The local body walk can retain multiple
+// receivers without requesting any method of the same name from leaf.
 func TestOwnershipBodyNamespaces(t *testing.T) {
 	for _, tc := range []struct{ name, call, want string }{
 		{"function", "bridge.Read()", "Function"},
 		{"selector", "bridge.S(0).Read()", "First"},
-		{"local selector", "bridge.Use()", ".Read First Second"},
+		{"local selector", "bridge.Use()", "First Second"},
 		{"unresolved", "x:=unknown();x.Read();_=bridge.S(0)", "First Second"},
 		{"two receivers", "var a bridge.S;var b bridge.T;a.Read();b.Read()", "First Second"},
 		{"method expression", "_=bridge.S.Read", "First"},
@@ -382,8 +382,8 @@ func TestOwnershipDeclarationScopes(t *testing.T) {
 	for _, tc := range []struct{ name, extra, want string }{
 		{"alias", "", "Live"},
 		{"sibling", "func F(v int){ x:=S(v); x.Load() }", "Live"},
-		{"shadow", "func init(){ x:=S(0); x.Load() }", ".Load Hidden Live"},
-		{"parameter", "//go:noinline\nfunc F(x S){ x.Load() }", ".Load Hidden Live"},
+		{"shadow", "func init(){ x:=S(0); x.Load() }", "Hidden Live"},
+		{"parameter", "//go:noinline\nfunc F(x S){ x.Load() }", "Hidden Live"},
 		{"literal", `const text = "//go:noinline"`, "Live"},
 		{"directive", "//go:noinline\n\nfunc F(){ leaf.Extra() }", "Extra Live"},
 		{"line", "//go:noinline\n//line generated.go:200\nfunc F(){ leaf.Extra() }", "Extra Live"},

@@ -78,6 +78,39 @@ func Copy[T any](v T)T{return v}`)
 // A method can reach code through another argument as well as its
 // result. Keep those paths separate even when a second receiver
 // declares a method with the same name.
+func TestOwnershipLocalReceivers(t *testing.T) {
+	for _, tc := range []struct {
+		name, src string
+		fallback  bool
+	}{
+		{"conversion", "func f(){local(1).Step()}", false},
+		{"expression", "func f(){_ = local.Step}", false},
+		{"factory", "func New() local {return 1};func f(){New().Step()}", false},
+		{"parameter", "func f(v *local){v.Step()}", false},
+		{"shadow", "func f(local func(int) a.A){local(1).Step()}", true},
+		{"alias", "type alias = a.A;func f(){alias(1).Step()}", true},
+		{"local type", "func f(){type local = a.A;local(1).Step()}", true},
+		{"type parameter", "func f[local interface{Step()}](x local){x.Step()}", true},
+		{"receiver parameter", "type r[T interface{Step()}] struct{};func(r[local]) f(x local){x.Step()}", true},
+		{"interface", "type it interface{Step()};func f(x it){x.Step()}", true},
+		{"indirect", "func f(){local(1).Next().Step()}", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pkg := ownershipTestFile(t)
+			a := pkg("a", "type A int;func(A)Step(){}")
+			app := pkg("main", `import "a"
+type local int
+func(local) Step(){}
+func(local) Next() a.A{return 1}
+`+tc.src, a)
+			ownershipRoots([]*Package{app}, map[*Package]bool{app: true, a: true})
+			if got := a.Internal.OwnershipRoots; strings.Contains(got, ".Step") != tc.fallback {
+				t.Errorf("dependency roots %q, want conservative selection %t", got, tc.fallback)
+			}
+		})
+	}
+}
+
 func TestOwnershipReceiverEffects(t *testing.T) {
 	pkg := ownershipTestFile(t)
 	arg := pkg("arg", "type V int; func(V) A(){}; func(V) B(){}")
@@ -133,19 +166,30 @@ func NewB() *B {return &B{}}`
 	dep.Name = "ports"
 	graph := make(templateGraph)
 	graph.record(dep, file, nil, nil)
-	for _, seed := range [][]byte{{0}, {1, 0, 1}, {2, 4, 5, 1}, {3, 2, 1, 3}, {5, 7, 9}, {6, 1, 4, 5}, {7, 2, 3}} {
+	client := new(Package)
+	client.Name = "client"
+	const local = `package client
+import p "ports"
+type A int
+func(A) Read(){}
+func New() A {return 0}
+`
+	localFile, err := parser.ParseFile(fset, "local.go", local, parser.SkipObjectResolution)
+	if err != nil {
+		f.Fatal(err)
+	}
+	graph.record(client, localFile, nil, nil)
+	for _, seed := range [][]byte{{0}, {1, 0, 1}, {2, 4, 5, 1}, {3, 2, 1, 3}, {5, 7, 9}, {6, 1, 4, 5}, {7, 2, 3}, {8, 10}, {9, 11, 12}, {10, 13}} {
 		f.Add(seed)
 	}
 	f.Fuzz(func(t *testing.T, steps []byte) {
 		if len(steps) == 0 || len(steps) > 32 {
 			return
 		}
-		const head = `package client
-import p "ports"
-var x p.A
+		const head = local + `var x p.A
 func use(){`
-		declarations := []string{"x:=p.NewA()", "var x p.B", "x:=p.NewB()", "var x p.Alias", "var x p.Embedded", "var x p.Reader=p.NewA()", "var x *p.B=p.NewB()", "x:=&p.B{}"}
-		actions := []string{"x.Read()", "_=x.Read", "p.NewA().Read()", "p.NewB().Read()", "func(){x.Read()}()", "{x:=p.NewB();x.Read()}", "for _,x:=range []p.A{{}}{x.Read()}", "func(x p.B){x.Read()}(p.B{})", "if x:=p.NewA();true{x.Read()}", "_=(*p.B).Read"}
+		declarations := []string{"x:=p.NewA()", "var x p.B", "x:=p.NewB()", "var x p.Alias", "var x p.Embedded", "var x p.Reader=p.NewA()", "var x *p.B=p.NewB()", "x:=&p.B{}", "x:=A(1)", "var x A", "x:=New()"}
+		actions := []string{"x.Read()", "_=x.Read", "p.NewA().Read()", "p.NewB().Read()", "func(){x.Read()}()", "{x:=p.NewB();x.Read()}", "for _,x:=range []p.A{{}}{x.Read()}", "func(x p.B){x.Read()}(p.B{})", "if x:=p.NewA();true{x.Read()}", "_=(*p.B).Read", "A(1).Read()", "{type A=p.B;var y A;y.Read()}", "func(A func()p.A){A().Read()}(p.NewA)", "New().Read()"}
 		src := head + declarations[int(steps[0])%len(declarations)] + ";x.Read();"
 		for _, step := range steps[1:] {
 			src += actions[int(step)%len(actions)] + ";"
@@ -158,10 +202,11 @@ func use(){`
 		}
 		info := types.Info{Selections: make(map[*ast.SelectorExpr]*types.Selection)}
 		cfg := types.Config{Importer: receiverImporter{target}}
-		if _, err := cfg.Check("client", fset, []*ast.File{file}, &info); err != nil {
+		checked, err := cfg.Check("client", fset, []*ast.File{file}, &info)
+		if err != nil {
 			t.Fatalf("%s: %v", src, err)
 		}
-		var syn ownershipSyntax
+		syn := ownershipSyntax{pkg: client}
 		syn.index(file, map[string]*Package{"ports": dep})
 		for site, source := range syn.receivers {
 			method, ok := graph.methodRoot(receiverRequest{source, "." + site.Sel.Name})
@@ -181,7 +226,8 @@ func use(){`
 				recv = ptr.Elem()
 			}
 			name := types.Unalias(recv).(*types.Named).Obj()
-			if name.Pkg() != target || method.pkg != dep || method.name != name.Name()+"."+fn.Name() {
+			owner := map[*types.Package]*Package{target: dep, checked: client}
+			if method.pkg != owner[name.Pkg()] || method.name != name.Name()+"."+fn.Name() {
 				t.Fatalf("request %s, selected %v in %s", method.name, fn, src)
 			}
 		}

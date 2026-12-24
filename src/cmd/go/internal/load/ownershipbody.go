@@ -56,6 +56,7 @@ func ownershipLinknames(src []byte, linked map[string]bool) bool {
 // The body walk and import walk must agree about which selectors
 // denote package members. Index them before following local references.
 type ownershipSyntax struct {
+	pkg       *Package
 	qualified map[*ast.SelectorExpr]bool
 	receivers map[*ast.SelectorExpr]templateFunc
 	protected map[*ast.FuncDecl]bool
@@ -92,7 +93,7 @@ func (s *ownershipSyntax) index(f *ast.File, deps map[string]*Package) ownership
 			file.names[name] = dep
 		}
 	}
-	if len(file.names) == 0 {
+	if len(file.names) == 0 && (s.pkg == nil || len(deps) == 0) {
 		return file
 	}
 

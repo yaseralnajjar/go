@@ -64,6 +64,20 @@ func (bindings receiverBindings) record(n ast.Node, stack []ast.Node) {
 		return stack[len(stack)-depth]
 	}
 	switch n := n.(type) {
+	case *ast.FuncDecl:
+		// Receiver type parameters are declarations too, even though
+		// the parser represents them as indices rather than fields.
+		if n.Recv != nil {
+			for _, field := range n.Recv.List {
+				if receiverName(field.Type) == "" {
+					for x := range ast.Preorder(field.Type) {
+						if id, ok := x.(*ast.Ident); ok {
+							bindings[id.Name] = receiverBinding{}
+						}
+					}
+				}
+			}
+		}
 	case *ast.Field:
 		fn, ok := parent(3).(*ast.FuncDecl)
 		for _, id := range n.Names {
@@ -115,11 +129,12 @@ func (bindings receiverBindings) record(n ast.Node, stack []ast.Node) {
 func (s *ownershipSyntax) receiver(f ownershipFile, bindings receiverBindings, sel *ast.SelectorExpr) templateFunc {
 	x := ast.Unparen(sel.X)
 	if id, ok := x.(*ast.Ident); ok {
-		binding := bindings[id.Name]
-		if binding.expr == nil || id.Pos() < binding.start || id.Pos() >= binding.end {
-			return templateFunc{}
+		if binding, bound := bindings[id.Name]; bound {
+			if binding.expr == nil || id.Pos() < binding.start || id.Pos() >= binding.end {
+				return templateFunc{}
+			}
+			x = ast.Unparen(binding.expr)
 		}
-		x = ast.Unparen(binding.expr)
 	}
 	if addr, ok := x.(*ast.UnaryExpr); ok && addr.Op == token.AND {
 		x = ast.Unparen(addr.X)
@@ -133,8 +148,18 @@ func (s *ownershipSyntax) receiver(f ownershipFile, bindings receiverBindings, s
 		x = v.X
 	}
 	if x != nil {
-		if ref, ok := ast.Unparen(x).(*ast.SelectorExpr); ok && s.qualified[ref] {
-			return templateFunc{f.names[ref.X.(*ast.Ident).Name], ref.Sel.Name}
+		switch ref := ast.Unparen(x).(type) {
+		case *ast.SelectorExpr:
+			if s.qualified[ref] {
+				return templateFunc{f.names[ref.X.(*ast.Ident).Name], ref.Sel.Name}
+			}
+		case *ast.Ident:
+			// A local type conversion, declaration or constructor can
+			// select a method unrelated to any imported receiver. Keep
+			// shadowed names and dot imports in the conservative set.
+			if _, bound := bindings[ref.Name]; !bound && f.names[ref.Name] == nil && len(f.dots) == 0 {
+				return templateFunc{s.pkg, ref.Name}
+			}
 		}
 	}
 	return templateFunc{}
@@ -155,10 +180,14 @@ func (g templateGraph) methodRoot(r receiverRequest) (templateFunc, bool) {
 
 // Keep an exact method out of the caller's unqualified selector set.
 // The method's own calls and results still participate in dispatch.
-func (g templateGraph) resolveReceivers(edges *ownershipImports, uses map[*Package]map[string]bool, calls []templateFunc) []templateFunc {
+func (g templateGraph) resolveReceivers(caller *Package, edges *ownershipImports, uses map[*Package]map[string]bool, calls []templateFunc) []templateFunc {
 	for r := range edges.receivers {
 		if target, ok := g.methodRoot(r); ok {
-			uses[target.pkg][target.name] = true
+			// The local body walk already retains the selected method.
+			// Its forwarding edges still matter to the import graph.
+			if target.pkg != caller {
+				uses[target.pkg][target.name] = true
+			}
 			calls = append(calls, target)
 			continue
 		}

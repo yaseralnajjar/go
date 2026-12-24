@@ -208,7 +208,7 @@ func ownershipRoots(pkgs []*Package, checked map[*Package]bool) {
 				// traversal. Resolve a caller only when its body set changes.
 				edges := imports[p]
 				if len(edges.receivers) != 0 {
-					calls[p] = templates.resolveReceivers(edges, uses, calls[p])
+					calls[p] = templates.resolveReceivers(p, edges, uses, calls[p])
 					edges.receivers = nil
 					edges.sources = nil
 				}
@@ -309,7 +309,7 @@ func ownershipPackageUses(p *Package, explicit bool, checked map[*Package]bool, 
 	// Keep at most one package of syntax. Collect all its files
 	// if local calls can affect the selected imports.
 	var files []ownershipFile
-	var syntax ownershipSyntax
+	syntax := ownershipSyntax{pkg: p}
 	edges.arguments = make(templateArguments)
 	edges.receivers = make(map[receiverRequest]bool)
 	var linked map[string]bool
@@ -441,7 +441,7 @@ func (s *ownershipSyntax) uses(p *Package, f ownershipFile, uses map[*Package]ma
 	for _, dep := range f.required {
 		delete(dead, dep)
 	}
-	if templates != nil && p.Name != "main" {
+	if templates != nil {
 		templates.record(p, f.File, f.names, f.dots)
 	}
 
