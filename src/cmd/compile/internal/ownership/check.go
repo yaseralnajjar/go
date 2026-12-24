@@ -227,6 +227,12 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 			return
 		}
 	}
+	if checkAtomics && tasks.lowerAtomicValues(pkg) {
+		if base.Errors() != 0 {
+			return
+		}
+		checkLocks = true
+	}
 	if checkAtomics && tasks.lowerPublications(pkg) {
 		if base.Errors() != 0 {
 			return
@@ -520,6 +526,8 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 		if base.Ctxt.Pkgpath == "sync/atomic" && len(fn.Body) == 0 && !fn.IsPackageInit() {
 			if fn.Sym().Name == "lock" || fn.Sym().Name == "unlock" {
 				installMutexOperation(fn, &effects)
+			} else if base.Flag.Std && fn.Pragma == 0 && valueMethod(fn) != "" {
+				markIntrinsic(pkg, fn)
 			} else {
 				checkAtomic(pkg, fn)
 			}

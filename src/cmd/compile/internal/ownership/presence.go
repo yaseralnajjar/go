@@ -98,6 +98,13 @@ func (f *forwardFlow) provesGuard(entry, read *flowPoint, x *ir.Name, proves fun
 
 // Independent facts about the same binding must bypass the per-name cache.
 func (f *forwardFlow) checkGuard(entry, read *flowPoint, x *ir.Name, cache bool, proves func(*ir.BinaryExpr, bool) bool) bool {
+	return f.guardSince(entry, read, x, cache, proves, nil)
+}
+
+// A definition can establish a fact itself. Stop only when walking
+// back across a completed statement, never at the read being checked:
+// arguments of a replacement read the previous value.
+func (f *forwardFlow) guardSince(entry, read *flowPoint, x *ir.Name, cache bool, proves func(*ir.BinaryExpr, bool) bool, establishes func(ir.Node) bool) bool {
 	// Cache only completed proofs. A failed query for a local
 	// slot must not establish presence for a subsequent query.
 	seen := make(map[*flowPoint]bool)
@@ -109,6 +116,9 @@ func (f *forwardFlow) checkGuard(entry, read *flowPoint, x *ir.Name, cache bool,
 			continue
 		}
 		seen[p] = true
+		if establishes != nil && p != read && establishes(f.stmt[p]) {
+			continue
+		}
 		if p == entry || p.def == x || x.Defn != nil && f.stmt[p] == x.Defn {
 			return false
 		}

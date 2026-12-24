@@ -7,7 +7,6 @@
 package main
 
 import (
-	"sync"
 	"syscall"
 	"time"
 )
@@ -28,28 +27,7 @@ type service struct {
 	results  chan *report
 	stopped  chan bool
 
-	mu            sync.Mutex
-	active, total int
-}
-
-func (s *service) start() {
-	s.mu.Lock()
-	s.active++
-	s.mu.Unlock()
-}
-
-func (s *service) finish(n int) {
-	s.mu.Lock()
-	s.total += n
-	s.active--
-	s.mu.Unlock()
-}
-
-func (s *service) snapshot() (int, int) {
-	s.mu.Lock()
-	active, total := s.active, s.total
-	s.mu.Unlock()
-	return active, total
+	counts counters
 }
 
 func (s *service) handle(fd, port int) {

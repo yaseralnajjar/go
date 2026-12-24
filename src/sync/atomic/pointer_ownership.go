@@ -41,3 +41,26 @@ func lock(state *uint32)
 
 //go:noescape
 func unlock(state *uint32)
+
+// A Value provides an atomic load and store of a consistently typed
+// value. Its zero value returns nil from Load. A Value must not be
+// copied after first use.
+//
+// The ownership compiler verifies the concrete type at each operation
+// and places its storage beside a private guard.
+type Value struct {
+	_     noCopy
+	guard pointerLock
+}
+
+// Load returns the most recently stored value, or nil before the first store.
+func (v *Value) Load() (val any)
+
+// Store sets the value to val.
+func (v *Value) Store(val any)
+
+// Swap stores new and returns the previous value.
+func (v *Value) Swap(new any) (old any)
+
+// CompareAndSwap replaces old with new if the current value equals old.
+func (v *Value) CompareAndSwap(old, new any) (swapped bool)

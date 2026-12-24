@@ -18,12 +18,11 @@ import (
 // never escapes the guard. Each Load makes a private copy at the point
 // of the call, even if another worker replaces the value immediately.
 type publication struct {
-	operations             []*ir.CallExpr
-	load, store, swap, cas *ir.Func
-	identity               versionIdentity
-	usesCAS                bool
-	first                  *ir.CallExpr
-	index                  int
+	operations []*ir.CallExpr
+	guardedPublication
+	identity versionIdentity
+	first    *ir.CallExpr
+	index    int
 }
 
 func publicationType(t *types.Type) bool {
@@ -276,15 +275,7 @@ func (p *publicationPlan) collect(fn, main *ir.Func, index int) {
 
 func (p *publicationPlan) lower(call *ir.CallExpr, op *publicationOp, edit func(ir.Node) ir.Node) ir.Node {
 	c := op.cell
-	target := c.load
-	switch op.method {
-	case "Store":
-		target = c.store
-	case "Swap":
-		target = c.swap
-	case "CompareAndSwap":
-		target = c.cas
-	}
+	target := c.method(op.method)
 	var args ir.Nodes
 	for _, arg := range op.inputs {
 		if arg.slot != nil {
@@ -308,19 +299,48 @@ func (p *publicationPlan) lower(call *ir.CallExpr, op *publicationOp, edit func(
 	return call
 }
 
-// Keep the critical section to typed copies. A call evaluates the
-// entire Store argument before acquiring the guard, and releases it
-// before evaluating any consumer of Load, including on short-circuit
-// paths. All helpers pass through the ordinary mutex and exit audits.
 func (c *publication) declare(pkg *ir.Package, x *ir.Name) {
-	pos := x.Pos()
-	id := len(pkg.Externs)
 	t := x.Type().Field(0).Type.Elem().Elem()
 	if c.identity.layout != nil {
 		t = c.identity.layout
 	}
-	value := ir.NewNameAt(pos, typecheck.LookupNum("ownership.value", id), t)
-	guard := ir.NewNameAt(pos, typecheck.LookupNum("ownership.guard", id), x.Type().Field(2).Type)
+	c.guardedPublication.declare(pkg, x, "ownership.", t, x.Type().Field(2).Type, func(a, b ir.Node) ir.Node {
+		return ir.NewBinaryExpr(a.Pos(), ir.OEQ, versionPart(a, 1), versionPart(b, 1))
+	})
+}
+
+// Pointer publications compare identities. Value publications compare
+// concrete values. Both protocols serialize a typed copy at one address.
+type guardedPublication struct {
+	load, store, swap, cas *ir.Func
+	usesCAS                bool
+}
+
+func (c *guardedPublication) method(op string) *ir.Func {
+	switch op {
+	case "Load":
+		return c.load
+	case "Store":
+		return c.store
+	case "Swap":
+		return c.swap
+	case "CompareAndSwap":
+		return c.cas
+	}
+	return nil
+}
+
+// Keep the critical section to typed copies. A call evaluates the
+// entire Store argument before acquiring the guard, and releases it
+// before evaluating any consumer of Load, including on short-circuit
+// paths. All helpers pass through the ordinary mutex and exit audits.
+func (c *guardedPublication) declare(pkg *ir.Package, x *ir.Name, prefix string, t, lock *types.Type, equal func(ir.Node, ir.Node) ir.Node) {
+	pos := x.Pos()
+	// Each publication pass can remove globals before the next one
+	// runs. Keep their synthesized symbols in distinct namespaces.
+	id := len(pkg.Externs)
+	value := ir.NewNameAt(pos, typecheck.LookupNum(prefix+"value", id), t)
+	guard := ir.NewNameAt(pos, typecheck.LookupNum(prefix+"guard", id), lock)
 	value.Class, guard.Class = ir.PEXTERN, ir.PEXTERN
 	guard.SetAddrtaken(true)
 	pkg.Externs = append(pkg.Externs, value, guard)
@@ -339,7 +359,7 @@ func (c *publication) declare(pkg *ir.Package, x *ir.Name) {
 		} else if op != "Store" {
 			results = []*types.Field{types.NewField(pos, typecheck.Lookup("old"), t)}
 		}
-		fn := ir.NewFunc(pos, pos, typecheck.LookupNum("ownership."+op, id), types.NewSignature(nil, params, results))
+		fn := ir.NewFunc(pos, pos, typecheck.LookupNum(prefix+op, id), types.NewSignature(nil, params, results))
 		typecheck.DeclFunc(fn)
 		defer typecheck.FinishFuncBody()
 		method := func(name string) ir.Node {
@@ -354,7 +374,7 @@ func (c *publication) declare(pkg *ir.Package, x *ir.Name) {
 		}
 		assign := func(x, y ir.Node) ir.Node { return typecheck.Stmt(ir.NewAssignStmt(pos, x, y)) }
 		if op == "CAS" {
-			same := ir.NewBinaryExpr(pos, ir.OEQ, versionPart(value, 1), versionPart(fn.Dcl[0], 1))
+			same := equal(value, fn.Dcl[0])
 			fn.Body.Append(assign(result, same))
 			fn.Body.Append(typecheck.Stmt(ir.NewIfStmt(pos, result, ir.Nodes{assign(value, fn.Dcl[1])}, nil)))
 		} else {

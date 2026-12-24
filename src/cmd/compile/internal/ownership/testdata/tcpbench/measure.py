@@ -142,6 +142,7 @@ def main():
     workers.add_argument("--handlers", action="store_true", help="start a separate goroutine for each accepted connection")
     workers.add_argument("--queued", action="store_true", help="retain owned worker results across 32 joins")
     workers.add_argument("--groups", action="store_true", help="join 32 successive groups of four workers")
+    parser.add_argument("--snapshots", action="store_true", help="publish connection and byte totals with atomic.Value")
     parser.add_argument("--buffered", action="store_true", help="relay data through standard bufio readers and writers")
     parser.add_argument("--rounds", type=int, default=9, help="randomized blocks of all four profiles")
     parser.add_argument("--rebuild", action="store_true", help="time warm builds in a separate shuffle each round")
@@ -150,13 +151,15 @@ def main():
     parser.add_argument("--procs", type=int, default=4, help="server GOMAXPROCS")
     parser.add_argument("--clients", type=int, default=8, help="maximum simultaneous client requests")
     args = parser.parse_args()
+    if args.snapshots and not args.handlers:
+        parser.error("--snapshots requires --handlers")
     if args.procs < 1 or args.clients < 1:
         parser.error("processor and client counts must be positive")
     if args.connections < 1 or args.connections != 1024 and not args.handlers:
         parser.error("a custom connection count must be positive and requires --handlers")
     if args.rounds < 1:
         parser.error("--rounds must be positive")
-    options = ("frames", "decode", "groups", "queued", "handlers", "buffered", "peek", "lines", "collect")
+    options = ("frames", "decode", "groups", "queued", "handlers", "buffered", "peek", "lines", "collect", "snapshots")
     tags = ["tcp" + name for name in options if getattr(args, name)]
     with tempfile.TemporaryDirectory() as tmp:
         directory = Path(tmp)

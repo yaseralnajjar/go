@@ -32,7 +32,7 @@ type syncRecord struct {
 }
 
 func syncLeaf(t *types.Type) bool {
-	return mutexType(t) || onceType(t) || waitGroupType(t) || atomicType(t) || publicationType(t)
+	return mutexType(t) || onceType(t) || waitGroupType(t) || atomicType(t) || publicationType(t) || atomicValueType(t)
 }
 
 // Stop at pointers. A field reached through a pointer belongs to a

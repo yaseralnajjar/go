@@ -156,6 +156,48 @@ Both arguments to CompareAndSwap are evaluated before acquiring the guard. Insid
 
 The [parallel workload](testdata/bench/publication/main.go) checks consistency of correlated fields and accounts for old and final values across exchanges. [Compiler tests](publication_test.go) also cover nested exchanges, retained aliases, concurrent readers, invalid initialization order and allocation accounting.
 
+### Atomic snapshots
+
+A direct `sync/atomic.Value` call can publish a scalar or a small record
+or array of scalars. The compiler infers one concrete type across the
+operations on that cell, including expectations for CompareAndSwap.
+Use a private package variable, a local in the single entry frame or
+a field with the same [stable identity](#synchronization-fields).
+
+```go
+var current atomic.Value
+first := current.CompareAndSwap(nil, Reading{N: 1})
+saved := current.Load().(Reading)
+current.Store(Reading{N: 2})
+println(first, saved.N)
+```
+
+The [compiler](atomicvalue.go) stores a presence bit alongside the
+payload. Both fit in the existing aggregate limit. A reader gets one
+copy under the [same lock protocol](publication.go) as atomic pointers.
+A comma-ok assertion takes both results from that copy. A saved result
+keeps its original generation even across another store. CompareAndSwap
+evaluates its arguments before locking, then compares the actual Go
+values field by field, skipping padding and blank fields. The presence
+bit distinguishes an empty cell from a published zero.
+
+[Presence analysis](atomicvalueflow.go) follows paths on which an
+empty cell can reach a read. Store, Swap and CompareAndSwap with a nil
+expectation establish presence on normal completion. If that comparison
+fails, the cell was already populated. A different expectation can fail
+on an empty cell. A worker inherits only facts proved at launch. A
+single-result assertion needs a proof for that read or saved result.
+Checking a later load cannot validate an earlier snapshot.
+
+[Tests](atomicvalue_test.go) exercise imported operations, saved reads,
+conditional initialization, concurrent replacement and allocation
+accounting. A [separate model](atomicvalueflow_internal_test.go) checks
+branches, joins and loop exits against concrete choices. The compiler
+rejects nil stores, inconsistent dynamic types, unproved assertions,
+untracked aliases and payloads that need reference lifetimes. In
+particular, the channel and error values in `context` still need lifetime
+and synchronization proofs. Rebuild ownership archives for contract v199.
+
 ### Invariants across versions
 
 A reader may keep a snapshot across many replacements. A comparison can rule out a control-flow edge only if it holds for every value the reader could have selected. The [range analysis](versionrange.go) follows assignments from a destination back to its possible sources. In `y := x`, a later replacement of `y` cannot change the value of `x`. Comparing pointers requires a common representation but adds no value flow. Different loads can observe different generations, even in the same condition.
