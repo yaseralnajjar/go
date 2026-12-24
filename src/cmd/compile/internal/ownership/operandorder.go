@@ -274,7 +274,14 @@ func stageOperands(fn *ir.Func, stmt ir.Node) ir.Nodes {
 			return stageIndexedStore(fn, idx, &n.Y, ir.OXXX, stmt)
 		}
 		if n.X != nil && n.X.Op() == ir.ONAME && len(n.X.Init()) == 0 {
-			if m := assignedMake(n); m != nil {
+			// A replacement becomes a fresh declaration only when the
+			// slice store is staged. Order its sizes here, before the
+			// old allocation can be retired.
+			m, _ := n.Y.(*ir.MakeExpr)
+			if m == nil {
+				m = assignedMake(n)
+			}
+			if m != nil {
 				if slots := sizeOperands(m); len(slots) != 0 {
 					return append(stageSlots(fn, slots, nil), stmt)
 				}

@@ -532,3 +532,64 @@ func TestIndexGuardFlow(t *testing.T) {
 		})
 	}
 }
+
+// Error lowering may leave a store after a return in an arm. Flipping
+// that return must make the same store invalidate the count.
+func TestCountReachability(t *testing.T) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	pkg := types.NewPkg("ownership.countreach", "countreach")
+	word := types.Types[types.TINT]
+	slice := types.NewSlice(word)
+	for _, tc := range []struct {
+		name                        string
+		stop, negative, replace, ok bool
+	}{
+		{"dead store", true, false, false, true},
+		{"live store", false, false, false, false},
+		{"negative input", true, true, false, false},
+		{"live replacement", false, false, true, false},
+		{"dead replacement", true, false, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fn := ir.NewFunc(pos, pos, pkg.Lookup("f"), types.NewSignature(nil, nil, nil))
+			local := func(name string, typ *types.Type) *ir.Name {
+				v := ir.NewNameAt(pos, pkg.Lookup(name), typ)
+				v.Class, v.Curfn = ir.PAUTO, fn
+				return v
+			}
+			x, buf := local("x", word), local("buf", slice)
+			flag := local("flag", types.Types[types.TBOOL])
+			k := int64(3)
+			if tc.negative {
+				k = -1
+			}
+			length := ir.NewUnaryExpr(pos, ir.OLEN, buf)
+			length.SetType(word)
+			short := ir.NewBinaryExpr(pos, ir.OLT, length, x)
+			short.SetType(types.Types[types.TBOOL])
+			var arm ir.Nodes
+			if tc.stop {
+				arm.Append(ir.NewReturnStmt(pos, nil))
+			}
+			if tc.replace {
+				arm.Append(ir.NewAssignStmt(pos, buf, ir.NewCompLitExpr(pos, ir.OSLICELIT, slice, nil)))
+			} else {
+				arm.Append(ir.NewAssignStmt(pos, x, indexInt(-1)))
+			}
+			window := ir.NewSliceExpr(pos, ir.OSLICE, buf, x, nil, nil)
+			window.SetType(slice)
+			fn.Body = ir.Nodes{
+				ir.NewAssignStmt(pos, x, indexInt(k)),
+				ir.NewIfStmt(pos, short, ir.Nodes{ir.NewReturnStmt(pos, nil)}, nil),
+				ir.NewIfStmt(pos, flag, arm, nil),
+				ir.NewAssignStmt(pos, local("v", slice), window),
+			}
+			c := countProofs{windows: make(lengthWindows)}
+			c.recordUses(fn, nil)
+			if window.Bounded() != tc.ok {
+				t.Fatalf("bounded = %v, want %v", window.Bounded(), tc.ok)
+			}
+		})
+	}
+}

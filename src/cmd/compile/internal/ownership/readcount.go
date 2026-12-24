@@ -606,6 +606,9 @@ func sizeAtLeast(n ir.Node, minimum int64) bool {
 	if n == nil || len(n.Init()) != 0 || n.Type() != types.Types[types.TINT] {
 		return false
 	}
+	if minimum == 0 && (n.Op() == ir.OLEN || n.Op() == ir.OCAP || n.Op() == ir.OCOPY) {
+		return true
+	}
 	if n.Op() == ir.OMIN || n.Op() == ir.OMAX {
 		all := n.Op() == ir.OMIN
 		for _, arg := range n.(*ir.CallExpr).Args {

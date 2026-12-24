@@ -197,3 +197,34 @@ func TestSliceExtensionReject(t *testing.T) {
 		})
 	}
 }
+
+func TestSliceSizeReplacement(t *testing.T) {
+	for _, tc := range []struct{ name, src, want string }{
+		{"conditional", `package main
+func run(s string,ok bool) {
+ var b []byte
+ if ok {b=make([]byte,0,len(s)/2)}
+ b=append(b,42)
+ println(len(b),b[0])
+}
+func main(){run("abcd",true);run("abcd",false)}
+`, "1 42\n1 42\n"},
+		{"recover", `package main
+func step(n int)int{print("step/");return n}
+func run(n int){
+ defer func(){if recover()!=nil{println("caught")}}()
+ b:=make([]int,9000)
+ b[0]=3
+ if n!=0{b=make([]int,n-1,step(n+1))}
+ println(len(b))
+}
+func main(){run(0);run(4);run(-2)}
+`, "9000\nstep/3\nstep/caught\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", tc.src)
+			checkProfiles(t, dir, tc.want)
+		})
+	}
+}

@@ -119,6 +119,11 @@ func (counts initialCounts) bounds(v ir.Node) sizeInterval {
 		return k
 	}
 	switch v.Op() {
+	case ir.OLEN, ir.OCAP:
+		// A changing header loses its initial length. Its physical
+		// size still bounds each individual read. Use the full int
+		// range when its element width supplies no tighter bound.
+		return sizeInterval{0, countLimit(v)}
 	case ir.OADD, ir.OSUB, ir.OMUL, ir.ODIV:
 		op := v.(*ir.BinaryExpr)
 		a, b := counts.bounds(op.X), counts.bounds(op.Y)

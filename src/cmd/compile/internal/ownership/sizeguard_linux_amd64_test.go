@@ -5,6 +5,8 @@
 package ownership_test
 
 import (
+	"fmt"
+	"io"
 	"path/filepath"
 	"testing"
 )
@@ -61,4 +63,27 @@ func main(){run(2);run(0);run(2)}`)
 		}
 		checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), "1 -1 write 2 3 -3 -2 write 4 -4 write", 131073, 131073, 131075, 131073)
 	}
+}
+
+// A computed capacity can fail after evaluating an operand. The old
+// allocation remains owned until the replacement succeeds or unwinds.
+func TestSliceSizeReplacementLifetime(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func run(n int) (length int){
+ defer func(){if recover()!=nil{length=-1}}()
+ b:=make([]byte,131073)
+ b[0]=9
+ b=make([]byte,n-1,n+1)
+ return len(b)
+}
+func main(){for range 32{if run(-1)!=-1 || run(131075)!=131074{return}};println("done")}`)
+	checkLedgerProfiles(t, dir, func(in io.Reader) error {
+		stats, err := readLedger(in, "done\n", func(generation, uint64) {})
+		if err == nil && (stats.acquired != 96 || stats.peakObjects != 2) {
+			return fmt.Errorf("unexpected replacement lifetimes: %+v", stats)
+		}
+		t.Logf("replacement: %+v", stats)
+		return err
+	})
 }

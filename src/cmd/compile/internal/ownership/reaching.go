@@ -328,12 +328,18 @@ func (r *reachingValues) solve() {
 		proof := r.proofs[q]
 		p, x := q.before, q.x
 		local := x.Class == ir.PAUTO || q.goal.limit != nil && x.Class == ir.PPARAMOUT || (q.goal.sizeAtLeast > 0 || q.goal.header != nil || q.goal.length > 0) && x.Class == ir.PPARAM
-		if p == r.entry || len(p.pred) == 0 || x.Curfn != r.fn || !local ||
+		if p == r.entry || len(p.pred) == 0 || r.parent != nil && r.parent[p] == nil || x.Curfn != r.fn || !local ||
 			x.IsClosureVar() || x.Addrtaken() || x.AutoTemp() || r.blocked[x] {
 			fail(proof)
 			continue
 		}
 		for _, prev := range p.pred {
+			// Lowering may leave a continuation after a terminating
+			// return. Only incoming paths from the entry contribute to
+			// a reachable use. The entry itself has a nil parent.
+			if _, reachable := r.parent[prev]; r.parent != nil && !reachable {
+				continue
+			}
 			goal := q.goal
 			if goal.sizeAtLeast > 0 && r.flow.sizeEdge(prev, p, x, goal.sizeAtLeast) {
 				continue
@@ -354,8 +360,16 @@ func (r *reachingValues) solve() {
 					continue
 				}
 				if goal.upper && writesIndex(stmt, x, nil) {
-					// The guard was about the result, not its operands.
-					goal.upper = false
+					// The comparison after this store proved the upper
+					// bound of its result. Only a lower bound remains.
+					// Copies preserve the tested value. Never pass the
+					// comparison through an arithmetic operation.
+					if sizeAtLeast(assignmentValue(stmt, x), goal.minimum) {
+						continue
+					}
+					if copiedName(stmt, x) == nil {
+						goal.upper = false
+					}
 				}
 			}
 			if goal.header != nil && goal.nonnegative && !goal.progress {

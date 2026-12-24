@@ -342,3 +342,26 @@ func main(){p:=make([]byte,2,8);q:=make([]byte,8);println(rest(p,q,3))}`)
 		})
 	}
 }
+
+// A switch chooses the width, a guard limits it to the remaining
+// input, and the decoder can return from the middle of the digit loop.
+func TestAdvanceEscapes(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "strconv"
+func show(s string){
+ r,m,rest,e:=strconv.UnquoteChar(s,'"')
+ println(r,m,rest,e==nil)
+}
+func main(){
+ show("\\u0041go")
+ show("\\xfF+")
+ show("\\U0001F642...")
+ show("\\400")
+ show("\\7")
+ show("Zed")
+ show("Äbc")
+}
+`)
+	checkProfiles(t, dir, "65 true go true\n255 false + true\n128578 true ... true\n0 false  false\n0 false  false\n90 false ed true\n196 true bc true\n")
+}
