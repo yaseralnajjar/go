@@ -18,11 +18,12 @@ import (
 // must end at an unconditional handler or a checked failure return.
 // A non-nil group value identifies the function forwarding the panic.
 type recoverySites struct {
-	lifted  map[*ir.Func]*ir.CallExpr // direct defer literals, including recovery
-	lengths map[*ir.Name]int64        // minimum lengths of saved arguments
-	source  map[ir.Node]bool
-	entries map[*ir.Func]bool
-	groups  map[*ir.BlockStmt]*ir.Func
+	lifted       map[*ir.Func]*ir.CallExpr // direct defer literals, including recovery
+	lengths      map[*ir.Name]int64        // minimum lengths of saved arguments
+	source       map[ir.Node]bool
+	entries      map[*ir.Func]bool
+	groups       map[*ir.BlockStmt]*ir.Func
+	observations *panicObservations
 }
 
 // Only an unconditional recovery handler protects subsequent statements.
@@ -31,11 +32,12 @@ type recoverySites struct {
 // Never treat a conditional registration as proof of protection.
 func deferredLiterals(funcs []*ir.Func, late map[*ir.CallExpr]int) recoverySites {
 	handlers := recoverySites{
-		lifted:  make(map[*ir.Func]*ir.CallExpr),
-		lengths: make(map[*ir.Name]int64),
-		source:  make(map[ir.Node]bool),
-		entries: make(map[*ir.Func]bool),
-		groups:  make(map[*ir.BlockStmt]*ir.Func),
+		lifted:       make(map[*ir.Func]*ir.CallExpr),
+		lengths:      make(map[*ir.Name]int64),
+		source:       make(map[ir.Node]bool),
+		entries:      make(map[*ir.Func]bool),
+		groups:       make(map[*ir.BlockStmt]*ir.Func),
+		observations: new(panicObservations),
 	}
 	for _, fn := range funcs {
 		handlers.discover(fn, fn.Body, late)
@@ -81,8 +83,16 @@ func (handlers recoverySites) register(fn *ir.Func, d *ir.GoDeferStmt, late map[
 	// the arguments before committing that rewrite.
 	var cond *ir.Node
 	var report bool
+	var assertion *recoveryAssertion
 	if recoveryArguments(fn, lit.Func.Type(), call.Args) {
 		cond, report = recoveryCondition(lit.Func)
+		if cond == nil && !report {
+			cond = recoveryValue(&lit.Func.Body[0])
+			if cond == nil {
+				assertion = assertedRecovery(lit.Func)
+			}
+			report = cond != nil || assertion != nil
+		}
 	}
 	if cond == nil && !report {
 		// Ordinary literals share the environment and registration
@@ -103,7 +113,7 @@ func (handlers recoverySites) register(fn *ir.Func, d *ir.GoDeferStmt, late map[
 		return
 	}
 	snapshots := len(call.Args)
-	ir.WithFunc(fn, func() { snapshots += lowerTerminalStore(fn, d, lit.Func, cond) })
+	ir.WithFunc(fn, func() { snapshots += handlers.observations.lowerTerminalStore(fn, d, lit.Func, cond) })
 	if lit.Func.IsClosure() {
 		if !checkRecoveryFrame(fn, lit) {
 			return
@@ -119,7 +129,12 @@ func (handlers recoverySites) register(fn *ir.Func, d *ir.GoDeferStmt, late map[
 	handlers.entries[lit.Func] = true
 	handlers.lifted[lit.Func] = call
 	if report {
-		addRecoveryStatus(lit, call, cond)
+		if assertion != nil {
+			assertion.lower(lit, call)
+			handlers.observations.add(lit.Func, assertion)
+		} else {
+			addRecoveryStatus(lit, call, cond)
+		}
 	} else {
 		// Only a pending panic can run this handler.
 		*cond = ir.NewBasicLit((*cond).Pos(), types.Types[types.TBOOL], constant.MakeBool(true))
@@ -242,6 +257,16 @@ func liftEnvironment(fn *ir.Func, indirect func(*ir.Name) bool) {
 
 // localPanic evaluates the payload exactly once before unwinding.
 func (c *checker) localPanic(n *ir.UnaryExpr) ir.Node {
+	if p := c.handlers.observations; p != nil && p.bounds[n] {
+		c.dead = true
+		return typecheck.Stmt(ir.NewBlockStmt(n.Pos(), c.unwind(n, panicOrigin{fault: faultRuntime})))
+	}
+	if src, ok := staticPanic(n); ok {
+		c.dead = true
+		body := ir.TakeInit(n)
+		body = append(body, c.unwind(n, src)...)
+		return typecheck.Stmt(ir.NewBlockStmt(n.Pos(), body))
+	}
 	conv, ok := n.X.(*ir.ConvExpr)
 	if !ok || conv.Op() != ir.OCONVIFACE || len(conv.Init()) != 0 || len(conv.X.Init()) != 0 ||
 		!copyValue(conv.X.Type()) {
@@ -255,13 +280,13 @@ func (c *checker) localPanic(n *ir.UnaryExpr) ir.Node {
 		body = append(body, typecheck.Stmt(ir.NewAssignStmt(n.Pos(), ir.BlankNode, conv.X)))
 	}
 	c.dead = true
-	body = append(body, c.unwind(n)...)
+	body = append(body, c.unwind(n, panicOrigin{payload: conv.X.Type()})...)
 	return typecheck.Stmt(ir.NewBlockStmt(n.Pos(), body))
 }
 
 // unwind exits one frame. Defers can still access the frame's owners and
 // modify named results. Only read those results after the last defer.
-func (c *checker) unwind(at ir.Node) ir.Nodes {
+func (c *checker) unwind(at ir.Node, origin panicOrigin) ir.Nodes {
 	owner := c.signals.owner(c.fn) && !c.canRecover
 	if !c.handlesFault() {
 		reject(at, "panic requires a recovery handler and copyable results")
@@ -284,7 +309,10 @@ func (c *checker) unwind(at ir.Node) ir.Nodes {
 			defer func() { c.heap = heap }()
 		}
 	}
-	calls, forwarded := c.replay(true)
+	if p := c.handlers.observations; p != nil && p.escaping != nil && !c.canRecover {
+		p.escaping[c.fn] = append(p.escaping[c.fn], origin)
+	}
+	calls, forwarded := c.replay(&origin)
 	body = append(body, calls...)
 	body = append(body, c.cleanup(pos, frameExit(nil))...)
 	var results ir.Nodes
@@ -383,6 +411,74 @@ func recoveryCondition(fn *ir.Func) (*ir.Node, bool) {
 	return cond, report
 }
 
+// recoveryValue follows only the first evaluation of a deferred body.
+// Its result can be used as data, including in arguments and assignments.
+// Never cross a call, a potentially failing operand or a short circuit.
+// A later recover cannot retroactively protect an earlier operation.
+func recoveryValue(slot *ir.Node) *ir.Node {
+	for *slot != nil {
+		node := *slot
+		if as, ok := node.(*ir.AssignStmt); ok {
+			if as.X.Op() != ir.ONAME || len(as.X.Init()) != 0 {
+				return nil
+			}
+			for _, n := range as.Init() {
+				decl, ok := n.(*ir.Decl)
+				if !ok || decl.X != as.X || len(decl.Init()) != 0 {
+					return nil
+				}
+			}
+			slot = &as.Y
+			continue
+		}
+		if len(node.Init()) != 0 {
+			return nil
+		}
+		switch n := node.(type) {
+		case *ir.BinaryExpr:
+			if n.Op() == ir.OEQ || n.Op() == ir.ONE {
+				x, y := n.X, n.Y
+				if ir.IsNil(x) {
+					x, y = y, x
+				}
+				if x.Op() == ir.ORECOVER && ir.IsNil(y) && len(x.Init()) == 0 && len(y.Init()) == 0 {
+					return slot
+				}
+			}
+			slot = &n.X
+		case *ir.IfStmt:
+			slot = &n.Cond
+		case *ir.LogicalExpr:
+			slot = &n.X
+		case *ir.UnaryExpr:
+			if n.Op() != ir.ONOT {
+				return nil
+			}
+			slot = &n.X
+		case *ir.ConvExpr:
+			if n.Op() != ir.OCONV && n.Op() != ir.OCONVNOP {
+				return nil
+			}
+			slot = &n.X
+		case *ir.CallExpr:
+			if n.GoDefer || n.Op() != ir.OPRINT && n.Op() != ir.OPRINTLN && directTarget(n) == nil {
+				return nil
+			}
+			i := 0
+			for i < len(n.Args) && n.Args[i].Op() == ir.OLITERAL && len(n.Args[i].Init()) == 0 {
+				i++
+			}
+			if i == len(n.Args) {
+				return nil
+			}
+			slot = &n.Args[i]
+		default:
+			return nil
+		}
+	}
+	return nil
+}
+
 // A bare recover or a discard assignment is unconditional. Do not
 // remove any initializer, conversion, or other evaluation with it.
 func discardsRecovery(n ir.Node) bool {
@@ -397,11 +493,11 @@ func discardsRecovery(n ir.Node) bool {
 
 // The first argument is supplied at exit, after every later defer.
 // No interface or pointer to the panicking frame crosses this boundary.
-func addRecoveryStatus(lit *ir.ClosureExpr, call *ir.CallExpr, cond *ir.Node) {
+func recoveryParam(lit *ir.ClosureExpr, call *ir.CallExpr, sym string, zero ir.Node) *ir.Name {
 	fn := lit.Func
 	pos := lit.Pos()
-	typ := types.Types[types.TBOOL]
-	name := ir.NewNameAt(pos, typecheck.Lookup(".panicking"), typ)
+	typ := zero.Type()
+	name := ir.NewNameAt(pos, typecheck.Lookup(sym), typ)
 	name.Class, name.Curfn = ir.PPARAM, fn
 	param := types.NewField(pos, name.Sym(), typ)
 	param.Nname = name
@@ -409,13 +505,22 @@ func addRecoveryStatus(lit *ir.ClosureExpr, call *ir.CallExpr, cond *ir.Node) {
 	params := append([]*types.Field{param}, fn.Type().Params()...)
 	fn.Nname.SetType(types.NewSignature(nil, params, nil))
 	lit.SetType(fn.Type())
-	call.Args = append(ir.Nodes{ir.NewBasicLit(pos, typ, constant.MakeBool(false))}, call.Args...)
+	call.Args = append(ir.Nodes{zero}, call.Args...)
+	return name
+}
+
+func recoveryBit(lit *ir.ClosureExpr, call *ir.CallExpr, sym string) *ir.Name {
+	return recoveryParam(lit, call, sym, ir.NewBasicLit(lit.Pos(), types.Types[types.TBOOL], constant.MakeBool(false)))
+}
+
+func addRecoveryStatus(lit *ir.ClosureExpr, call *ir.CallExpr, cond *ir.Node) {
+	name := recoveryBit(lit, call, ".panicking")
 	if cond == nil {
 		return
 	}
 	if (*cond).Op() == ir.OEQ {
-		not := ir.NewUnaryExpr(pos, ir.ONOT, name)
-		not.SetType(typ)
+		not := ir.NewUnaryExpr((*cond).Pos(), ir.ONOT, name)
+		not.SetType(name.Type())
 		not.SetTypecheck(1)
 		*cond = not
 	} else {

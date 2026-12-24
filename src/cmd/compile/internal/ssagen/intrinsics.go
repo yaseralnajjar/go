@@ -2431,6 +2431,11 @@ func IsIntrinsicCall(n *ir.CallExpr) bool {
 		}
 		return false
 	}
+	// Intrinsics implement the source ABI. A checked failure result
+	// must reach its caller before any ordinary result can be used.
+	if base.Flag.Ownership && typecheck.Target.OwnershipSummaries[name.Func].Unwinds {
+		return false
+	}
 	return IsIntrinsicSym(name.Sym())
 }
 

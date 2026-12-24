@@ -121,7 +121,7 @@ func guardedAssertion(fn *ir.Func, as *ir.AssignListStmt) *ir.TypeAssertExpr {
 	}
 	test, ok := inner.Rhs[0].(*ir.TypeAssertExpr)
 	if !ok || test.Op() != ir.ODOTTYPE2 || test.ITab != nil || test.Descriptor != nil || test.UseNilPanic || len(test.Init()) != 0 ||
-		test.Type().HasShape() || test.Type().IsFullyInstantiated() || test.Type() != holder.Type() || !types.Identical(test.Type(), as.Lhs[0].Type()) {
+		test.Type().HasShape() || test.Type().IsFullyInstantiated() || test.Type() != holder.Type() || !ir.IsBlank(as.Lhs[0]) && !types.Identical(test.Type(), as.Lhs[0].Type()) {
 		return nil
 	}
 	return test

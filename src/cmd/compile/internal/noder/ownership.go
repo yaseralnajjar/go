@@ -17,17 +17,31 @@ import (
 // reference. The ownership pass checks the typed call later.
 func (pw *pkgWriter) checkOwnershipSyntax(noders []*noder) {
 	allowed := make(map[*syntax.CallStmt]bool)
+	asserted := make(map[*syntax.Name]bool)
 	launchers := pw.entryLaunchers(allowed)
 	for _, p := range noders {
 		syntax.Inspect(p.file, func(n syntax.Node) bool {
 			switch n := n.(type) {
+			case *syntax.AssertExpr:
+				// Only an assertion can refer to runtime.Error. The IR
+				// checker must eliminate the assertion and its receiver.
+				sel, ok := n.Type.(*syntax.SelectorExpr)
+				if !ok || sel.Sel.Value != "Error" {
+					break
+				}
+				if call, ok := syntax.Unparen(n.X).(*syntax.CallExpr); ok {
+					name, _ := syntax.Unparen(call.Fun).(*syntax.Name)
+					if name != nil && pw.info.Uses[name] == types2.Universe.Lookup("recover") {
+						asserted[sel.Sel] = true
+					}
+				}
 			case *syntax.Name:
 				// Check the original source before folding constants or
 				// dropping type references. The IR pass separately checks
 				// every use of Goexit before eliminating the runtime import.
 				if pw.curpkg.Path() == "main" {
 					obj := pw.info.Uses[n]
-					if obj != nil && obj.Exported() && obj.Pkg() != nil && obj.Pkg().Path() == "runtime" && obj != obj.Pkg().Scope().Lookup("Goexit") {
+					if obj != nil && obj.Exported() && obj.Pkg() != nil && obj.Pkg().Path() == "runtime" && obj != obj.Pkg().Scope().Lookup("Goexit") && !asserted[n] {
 						pw.errorf(n, "ownership: runtime.%s is unsupported", obj.Name())
 					}
 				}

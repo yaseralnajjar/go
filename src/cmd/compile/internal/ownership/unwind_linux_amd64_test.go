@@ -740,3 +740,24 @@ func main(){
 		}
 	}
 }
+
+// The checked call fails before producing a quotient. The caller's
+// page stays live through the handler and is released once afterwards.
+func TestPanicObservationLifetime(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", relayLibrary+"\nfunc Div(n int) int {return 5/n}\n")
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func main(){
+	p:=leaf.New(1)
+	defer func(){
+		if e,ok:=recover().(error);ok{
+			if p[0]==1 && e.Error()=="runtime error: integer divide by zero"{println("pass")}
+		}
+	}()
+	q:=leaf.Div(0)
+	println(q)
+}`)
+	compareOutputs(t, dir, "pass\n")
+	checkUnwindTrace(t, dir, "1 write -1")
+}

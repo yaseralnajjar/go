@@ -346,6 +346,7 @@ type OwnershipSummary struct {
 	Frozen                        bool   // specialized to package-local immutable data
 	FrozenRow                     bool   // private lookup returning a row or nil
 	Unwinds                       bool   // propagates failure, via nil for a fresh pointer
+	RuntimeFault                  byte   // proven runtime panic kind on every failure edge, zero if unknown
 	ElementsOnly                  bool   // slice inputs expose only elements and length
 	ReceiverElementsOnly          bool   // the buffer in the receiver does not expose spare capacity
 	AppendWriter                  bool   // writes the suffix into caller scratch and returns its length

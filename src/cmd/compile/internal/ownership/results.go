@@ -43,10 +43,17 @@ func replaceResults(fn *ir.Func, drop int, extra ...types.Kind) {
 	replaceResultTypes(fn, drop, fields...)
 }
 
+func checkedIntrinsic(fn *ir.Func) bool {
+	fact := typecheck.Target.OwnershipSummaries[fn]
+	return fact.Unwinds && exportedSignal(fn, fact) &&
+		(fn.Sym().Pkg != types.LocalPkg || base.Flag.Std && concreteBody(fn))
+}
+
 func replaceResultTypes(fn *ir.Func, drop int, extra ...*types.Type) {
-	// SSA substitutes intrinsics by symbol and assumes their original
-	// result shape even when their fallback Go bodies contain a panic.
-	if ir.IsIntrinsicSym(fn.Sym()) {
+	// A checked, exported Go implementation can carry a failure
+	// result. Its summary disables SSA substitution on both sides of
+	// the package boundary. Intrinsic-only stubs have no such ABI.
+	if ir.IsIntrinsicSym(fn.Sym()) && !checkedIntrinsic(fn) {
 		reject(fn, "cannot change the result convention of an intrinsic")
 		return
 	}

@@ -4175,7 +4175,44 @@ The [frame reader](testdata/frames/main.go) sends two offsets and a buffer to a 
 
 A write invalidates facts for the affected input after right hand side evaluation. An unknown branch, a repeated program point or an intervening defer stops the walk. The compiler bounds the total number of walks by the size of the control-flow graph. Finding a failing input requests propagation. Failure to find one cannot establish safety. Separate range proofs can establish that a signed shift count is nonnegative or that a prefix fits in the byte length of a string literal.
 
-A [deferred literal](recovery.go) may start with a direct comparison to nil or name the result of `recover` in a short declaration. The comparison must be its only use. The handler can use either comparison order, a normal branch and statements following the guard.
+A [deferred literal](recovery.go) may start with a direct comparison to nil or name the result of `recover` in a short declaration. A named result may only be compared to nil. The comparison itself can produce a Boolean argument or local value. The compiler only follows an unconditional first evaluation. A call, a potentially failing operand or a skipped branch before recovery needs a separate proof.
+
+### Observing a recovered panic
+
+A [comma-ok assertion](recoveryassert.go) at the start of a deferred
+literal consumes the pending panic even if the type test fails. An
+earlier defer then observes a normal return. For example, a function
+can report a checked arithmetic failure without keeping a reference
+to the frame where it occurred.
+
+```go
+defer func() {
+	if err, ok := recover().(error); ok {
+		println(err.Error())
+	}
+}()
+```
+
+The [analysis](panicflow.go) follows emitted exceptional exits through
+direct calls and deferred calls. It keeps the pending bit separate from
+the assertion result. A handler can distinguish runtime faults from
+user values and immutable error sentinels. Calls to `Error` on the
+successful arm require a proven message with no user method to run.
+The compiler rejects an escaping interface, a dynamic bounds message
+or a join where the same failure bit would require different answers.
+
+An archive records a common runtime fault for all escaping paths,
+or just that every failure implements `runtime.Error`. A change to
+that fact invalidates the caller's package fingerprint. An intrinsic
+with an exported, checked failure result must execute its Go body.
+For example, `math/bits.Div` can report either division by zero or
+overflow. A caller can test `runtime.Error` for both. Distinguishing
+their messages requires additional runtime information.
+
+[Execution and rejection tests](panicflow_test.go) cover consumption,
+conditional registration, interrupted calls, changed archive facts
+and observations that cannot be proved. The [allocation trace](unwind_linux_amd64_test.go)
+checks that a page borrowed by the handler is released after recovery.
 
 ```go
 func checked(n int) (valid bool) {

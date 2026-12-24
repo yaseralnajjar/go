@@ -20,6 +20,7 @@ import (
 
 const (
 	summaryMagic          = "GoOB"
+	faultMagic            = "GoOF" // common runtime panic kind
 	causeMagic            = "GoOC" // matching against the verified cause
 	presenceMagic         = "GoOP" // only error nilness is observable
 	intervalMagic         = "GoOI" // input endpoints of a checked slice interval
@@ -337,6 +338,13 @@ func WriteSummary(w *bytes.Buffer, fn *ir.Func) {
 	if fact.OwnershipWork != (ir.OwnershipWork{}) {
 		w.WriteString(workMagic)
 		writeWork(w, fn, fact.OwnershipWork)
+	}
+	if fact.RuntimeFault != 0 {
+		if !fact.Unwinds || int(fact.RuntimeFault) >= len(faultMessages) {
+			base.FatalfAt(fn.Pos(), "invalid runtime panic effect for %v", fn)
+		}
+		w.WriteString(faultMagic)
+		w.WriteByte(fact.RuntimeFault)
 	}
 	w.WriteString(summaryMagic)
 	w.WriteByte(objabi.OwnershipVersion)
@@ -805,8 +813,19 @@ func readSummary(r *strings.Reader, arity int) (*ir.OwnershipSummary, error) {
 			return nil, err
 		}
 	}
+	var fault byte
+	if string(magic[:]) == faultMagic {
+		v, err := r.ReadByte()
+		if err != nil || v == 0 || int(v) >= len(faultMessages) {
+			return nil, errors.New("invalid runtime panic effect")
+		}
+		fault = v
+		if _, err := io.ReadFull(r, magic[:]); err != nil {
+			return nil, err
+		}
+	}
 	if string(magic[:]) != summaryMagic {
-		if mode != ir.ErrorFull || bounds != [2]int{} || work != (ir.OwnershipWork{}) {
+		if fault != 0 || mode != ir.ErrorFull || bounds != [2]int{} || work != (ir.OwnershipWork{}) {
 			return nil, errors.New("missing ownership summary")
 		}
 		return nil, nil
@@ -1036,6 +1055,10 @@ func readSummary(r *strings.Reader, arity int) (*ir.OwnershipSummary, error) {
 	if mode != ir.ErrorFull && !fact.ErrorResult {
 		return nil, errors.New("missing error result")
 	}
+	if fault != 0 && !fact.Unwinds {
+		return nil, errors.New("runtime panic effect without failure result")
+	}
+	fact.RuntimeFault = fault
 	fact.ErrorMode = mode
 	fact.ReadOnly = bits
 	fact.RetainedKeys, err = readKeySummary(r, arity)

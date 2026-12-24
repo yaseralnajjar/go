@@ -15,7 +15,7 @@ import (
 func (c *checker) guardAcquisition(as *ir.AssignStmt, rollback ir.Nodes) ir.Node {
 	pos := as.Pos()
 	failed := ir.NewBinaryExpr(pos, ir.OEQ, as.X, ir.NewNilExpr(pos, as.X.Type()))
-	body := append(rollback, c.unwind(as)...)
+	body := append(rollback, c.unwind(as, panicOrigin{callee: directTarget(as.Y)})...)
 	guard := ir.NewIfStmt(pos, failed, body, nil)
 	return typecheck.Stmt(ir.NewBlockStmt(pos, ir.Nodes{as, guard}))
 }

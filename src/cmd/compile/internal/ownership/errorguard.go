@@ -115,19 +115,6 @@ func (g *errorGuards) proveIdentities(r *reachingValues, equal map[ir.Node]*flow
 
 func (g *errorGuards) edit(n ir.Node) ir.Node {
 	switch v := n.(type) {
-	case *ir.UnaryExpr:
-		// The unwind protocol admits only a nil test on recover.
-		// A sentinel is always non-nil (even with empty text), and
-		// its read has no effects. Keep the panic and its initializer
-		// intact so the usual handler and cleanup checks still apply.
-		if v.Op() == ir.OPANIC {
-			if conv, ok := v.X.(*ir.ConvExpr); ok && conv.Op() == ir.OCONVIFACE && len(conv.Init()) == 0 {
-				if x, ok := sentinelName(conv.X); ok && len(x.Init()) == 0 {
-					text := typecheck.Target.OwnershipSentinels[x].Text
-					v.X = typecheck.Conv(ir.NewString(v.Pos(), text), conv.Type())
-				}
-			}
-		}
 	case *ir.CallExpr:
 		x := errorReceiver(v)
 		switch g.limited[x] {

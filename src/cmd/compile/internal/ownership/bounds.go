@@ -482,7 +482,7 @@ func (c *checker) faultGuard(sites expressionFaults) ir.Node {
 	for _, v := range sites[1:] {
 		invalid = ir.NewLogicalExpr(v.Pos(), ir.OOROR, invalid, guardCondition(v))
 	}
-	return typecheck.Stmt(ir.NewIfStmt(first.Pos(), invalid, c.unwind(first), nil))
+	return typecheck.Stmt(ir.NewIfStmt(first.Pos(), invalid, c.unwind(first, guardedPanic(sites)), nil))
 }
 
 // Install the proof on the exact operation checked by the guard.

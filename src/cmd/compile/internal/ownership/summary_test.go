@@ -231,6 +231,27 @@ func TestErrorEffectsSummary(t *testing.T) {
 	}
 }
 
+func TestSummaryRuntimeFault(t *testing.T) {
+	valid := trailer(0, fallibleValuesResult, nil)
+	prefix := faultMagic + string([]byte{faultDivide})
+	for k := faultRuntime; int(k) < len(faultMessages); k++ {
+		data := faultMagic + string([]byte{k}) + valid
+		got, err := readSummary(strings.NewReader(data), 0)
+		if err != nil || got == nil || !got.Unwinds || got.RuntimeFault != k {
+			t.Errorf("fault %d: got %+v, %v", k, got, err)
+		}
+	}
+	for _, data := range []string{
+		faultMagic, prefix, prefix + summaryMagic, prefix + prefix + valid,
+		prefix + trailer(0, 0, nil), faultMagic + "\x00" + valid,
+		faultMagic + string([]byte{byte(len(faultMessages))}) + valid,
+	} {
+		if got, err := readSummary(strings.NewReader(data), 0); got != nil || err == nil {
+			t.Errorf("accepted invalid fault %x: %+v, %v", data, got, err)
+		}
+	}
+}
+
 func FuzzReadSummary(f *testing.F) {
 	initReleaseTestTypes()
 	f.Add(uint16(1), trailer(1, 0, []byte{1}))
@@ -269,6 +290,7 @@ func FuzzReadSummary(f *testing.F) {
 		f.Add(uint16(2), trailer(2, staticErrorResult, []byte{flags | errorCount | errorNonnegative, 2, 0}))
 	}
 	f.Add(uint16(0), trailer(0, fallibleValuesResult, nil))
+	f.Add(uint16(0), faultMagic+string([]byte{faultDivide})+trailer(0, fallibleValuesResult, nil))
 	f.Add(uint16(1), trailer(1, fallibleOwnerResult, []byte{0}))
 	f.Add(uint16(2), trailer(2, boundedStringResult, []byte{1, 100, 0}))
 	f.Add(uint16(2), trailer(2, productStringResult, []byte{1, 0, 0}))
@@ -386,6 +408,9 @@ func FuzzReadSummary(f *testing.F) {
 		}
 		tail = appendKeySummary(tail, fact.RetainedKeys)
 		want := trailer(int(count), tag, tail)
+		if fact.RuntimeFault != 0 {
+			want = faultMagic + string([]byte{fact.RuntimeFault}) + want
+		}
 		if fact.Work != 0 || fact.WorkParam != 0 {
 			n := binary.AppendUvarint(nil, uint64(fact.Work))
 			n = binary.AppendUvarint(n, uint64(fact.WorkParam))

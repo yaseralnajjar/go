@@ -70,6 +70,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 		specializeWindows(pkg, readTemplate)
 	}
 	droppedAliases := selectFunctions(pkg, base.Flag.Cfg.OwnershipRoots)
+	droppedAliases = consumePanicAliases(pkg) || droppedAliases
 	exportLaunchers(pkg)
 	exportCollections(pkg)
 	intrinsic := takeIntrinsicStub(pkg)
@@ -391,8 +392,8 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 	// Both forms of exit propagation need the final worker
 	// signatures. In particular, a channel carrying a slice is
 	// represented by a pointer channel only after packet lowering.
-	if runtimePkg != nil && base.Errors() == before && !lowerWorkerExits(pkg, runtimePkg) {
-		base.Errorf("ownership: import of %q is unsupported except for direct Goexit calls at worker entries", "runtime")
+	if runtimePkg != nil && base.Errors() == before && !lowerWorkerExits(pkg, runtimePkg, handlers.observations.runtimeError) {
+		base.Errorf("ownership: import of %q is unsupported except for direct Goexit calls at worker entries or checked runtime.Error assertions", "runtime")
 	}
 	if base.Errors() != before {
 		return
@@ -513,6 +514,9 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 		return
 	}
 	signals.declare(pkg, checked)
+	if len(signals) != 0 {
+		handlers.observations.escaping = make(map[*ir.Func][]panicOrigin)
+	}
 	if base.Errors() != before {
 		return
 	}
@@ -948,6 +952,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 			base.Errorf("ownership: invalid scheduler result storage")
 			return
 		}
+		handlers.observations.summarize(pkg, signals)
 		signals.verify(pkg.Funcs, handlers)
 		if intrinsic != nil {
 			verifyIntrinsicCalls(pkg, intrinsic)

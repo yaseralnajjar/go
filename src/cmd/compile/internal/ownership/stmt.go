@@ -1237,7 +1237,7 @@ func (c *checker) callStmt(n *ir.CallExpr) ir.Node {
 			return n
 		}
 		n.SetType(fn.Type().Result(0).Type)
-		return typecheck.Stmt(ir.NewIfStmt(n.Pos(), n, c.unwind(n), nil))
+		return typecheck.Stmt(ir.NewIfStmt(n.Pos(), n, c.unwind(n, panicOrigin{callee: fn}), nil))
 	}
 	if n.Type() != nil && n.Type().IsPtr() && relaySource(n) == nil {
 		reject(n, "discarded owner")

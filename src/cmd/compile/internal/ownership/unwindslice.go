@@ -97,7 +97,7 @@ func (c *checker) guardSliceResults(as, inner *ir.AssignListStmt) {
 		reject(as, "missing slice call failure result")
 		return
 	}
-	guard := ir.NewIfStmt(pos, inner.Lhs[last], c.unwind(as), nil)
+	guard := ir.NewIfStmt(pos, inner.Lhs[last], c.unwind(as, panicOrigin{callee: directTarget(inner.Rhs[0])}), nil)
 	block := typecheck.Stmt(ir.NewBlockStmt(pos, ir.Nodes{inner, guard}))
 	as.Rhs[0].(*ir.ConvExpr).SetInit(ir.Nodes{block})
 }

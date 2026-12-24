@@ -175,7 +175,7 @@ func sizeFault(stmt ir.Node) *ir.MakeExpr {
 // unsigned comparison catches negative counts as well as overflow.
 // Divide the byte limit to avoid overflow in the check itself.
 func (c *checker) sizeGuard(m *ir.MakeExpr, n, k ir.Node) *ir.IfStmt {
-	guard := ir.NewIfStmt(m.Pos(), invalidSize(m, n, k), c.unwind(m), nil)
+	guard := ir.NewIfStmt(m.Pos(), invalidSize(m, n, k), c.unwind(m, guardedPanic(expressionFaults{m})), nil)
 	return typecheck.Stmt(guard).(*ir.IfStmt)
 }
 

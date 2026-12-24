@@ -307,14 +307,21 @@ func (c *checker) retainSlice(arg, p, record, slot *ir.Name) ir.Nodes {
 }
 
 func (c *checker) deferredCalls() ir.Nodes {
-	calls, _ := c.replay(false)
+	calls, _ := c.replay(nil)
 	return calls
 }
 
 // replay reports whether it emitted a separate failure return. On that
 // path the caller must observe the panic without seeing partial results.
 // The continuation then represents only successful recovery.
-func (c *checker) replay(unwinding bool) (ir.Nodes, bool) {
+func (c *checker) replay(origin *panicOrigin) (ir.Nodes, bool) {
+	unwinding := origin != nil
+	observations := c.handlers.observations
+	track := observations != nil && observations.assertions != nil
+	var sources []panicOrigin
+	if track && unwinding {
+		sources = append(sources, *origin)
+	}
 	initialPanic := unwinding
 	var calls, group ir.Nodes
 	var pending *ir.Name
@@ -326,7 +333,22 @@ func (c *checker) replay(unwinding bool) (ir.Nodes, bool) {
 		}
 		call := ir.DeepCopy(src.NoXPos, d.call)
 		pos := call.Pos()
-		fallible := c.signals[directTarget(call)] != nil
+		target := directTarget(call)
+		fallible := c.signals[target] != nil
+		if track {
+			if d.recovers {
+				if observations.assertions[target] != nil {
+					observations.inputs[call.(*ir.CallExpr)] = sources
+				}
+				// A conditional registration can leave the original
+				// panic pending for the next handler.
+				if d.active == nil {
+					sources = nil
+				}
+			} else if fallible {
+				sources = append(sources, panicOrigin{callee: target})
+			}
+		}
 		// A conditional handler may leave a panic pending. Share the
 		// same bit with fallible calls until an unconditional handler
 		// consumes it on every path.

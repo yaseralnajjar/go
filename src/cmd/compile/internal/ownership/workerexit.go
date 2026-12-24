@@ -32,7 +32,7 @@ type exitUses struct {
 // at a goroutine entry, but not in a helper whose caller could continue.
 // Walk back from every exit to prove that all paths end at a launch.
 // Only private resultless helpers can carry the additional result.
-func lowerWorkerExits(pkg *ir.Package, runtimePkg *types.Pkg) bool {
+func lowerWorkerExits(pkg *ir.Package, runtimePkg *types.Pkg, asserted bool) bool {
 	if base.Ctxt.Pkgpath != "main" {
 		return false
 	}
@@ -90,7 +90,7 @@ func lowerWorkerExits(pkg *ir.Package, runtimePkg *types.Pkg) bool {
 			}
 		}
 	}
-	if len(exits) == 0 || !propagateExits(pkg, uses, exits) {
+	if len(exits) == 0 && !asserted || len(exits) != 0 && !propagateExits(pkg, uses, exits) {
 		return false
 	}
 	// No source-level runtime uses remain. Keep the implicit bootstrap

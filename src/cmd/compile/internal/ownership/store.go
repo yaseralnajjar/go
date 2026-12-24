@@ -392,8 +392,8 @@ func failureProjections(handler *ir.Func, cond *ir.Node, vector *ir.Name) bool {
 // The last statement is the only operation protected by this handler.
 // If it is a receive, the senders have already completed and no other
 // receiver can interfere. Only a bounds failure can then reach the guard.
-// The panic value is unobservable under recoveryHandlers' guard contract.
-func lowerTerminalStore(fn *ir.Func, d *ir.GoDeferStmt, handler *ir.Func, cond *ir.Node) int {
+// Keep the runtime fault kind for recovery tests in the handler.
+func (observations *panicObservations) lowerTerminalStore(fn *ir.Func, d *ir.GoDeferStmt, handler *ir.Func, cond *ir.Node) int {
 	last := len(fn.Body) - 1
 	if last < 1 || fn.Body[last-1] != d {
 		return 0
@@ -472,6 +472,12 @@ func lowerTerminalStore(fn *ir.Func, d *ir.GoDeferStmt, handler *ir.Func, cond *
 		}
 		pos := x.Pos()
 		fail := typecheck.Stmt(ir.NewUnaryExpr(pos, ir.OPANIC, ir.NewInt(pos, 1)))
+		// Preserve the bounds fault even when the only live observation
+		// is a type assertion in the handler.
+		if observations.bounds == nil {
+			observations.bounds = make(map[ir.Node]bool)
+		}
+		observations.bounds[fail] = true
 		v := p.indices[idx]
 		if v == nil {
 			body.Append(fail)

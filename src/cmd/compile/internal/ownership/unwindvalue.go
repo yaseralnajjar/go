@@ -210,7 +210,7 @@ func (c *checker) singleResultGuard(call *ir.CallExpr, fn *ir.Func, rollback ir.
 // The existing statement computes every result once into temporary
 // slots. On failure none of the original destinations has been written.
 func (c *checker) resultGuard(assign *ir.AssignListStmt, call *ir.CallExpr, fn *ir.Func, rollback ir.Nodes) ir.Node {
-	return c.signalGuard(assign, call, fn, append(rollback, c.unwind(call)...))
+	return c.signalGuard(assign, call, fn, append(rollback, c.unwind(call, panicOrigin{callee: fn})...))
 }
 
 // A failed call must leave the frame before any result can be observed.

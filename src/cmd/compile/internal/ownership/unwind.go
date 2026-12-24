@@ -349,11 +349,11 @@ func (signals unwindPlan) declare(pkg *ir.Package, checked []*ir.Func) {
 			reject(fn, "failure propagation conflicts with the function ownership contract")
 			continue
 		}
+		fact.Unwinds = true
+		saveSummary(pkg, fn, fact)
 		if !signals.owner(fn) {
 			replaceResults(fn, 0, types.TBOOL)
 		}
-		fact.Unwinds = true
-		saveSummary(pkg, fn, fact)
 	}
 	// Adapt call sites only after all callee signatures are final.
 	for callee := range signals {
@@ -379,6 +379,7 @@ func (signals unwindPlan) verify(funcs []*ir.Func, handlers recoverySites) {
 	values := make(map[*ir.AssignListStmt]bool)
 	var visit func(n, parent, grandparent ir.Node) bool
 	visit = func(n, parent, grandparent ir.Node) bool {
+		handlers.observations.bind(n)
 		block, _ := n.(*ir.BlockStmt)
 		if forward, ok := handlers.groups[block]; ok {
 			if !signals.checkDeferred(block, forward, handlers.entries, deferred) {

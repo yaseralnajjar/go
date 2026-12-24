@@ -97,6 +97,16 @@ func verifySentinels(pkg *ir.Package) {
 	}
 	var check func(ir.Node) bool
 	check = func(n ir.Node) bool {
+		if v, ok := n.(*ir.UnaryExpr); ok {
+			if src, ok := staticPanic(v); ok && src.sentinel != nil {
+				for _, init := range v.Init() {
+					if check(init) {
+						return true
+					}
+				}
+				return false
+			}
+		}
 		if _, ok := sentinelName(n); ok {
 			reject(n, "package error must be immutable and used only in a comparison, a checked return or an Error call")
 			return true

@@ -54,7 +54,7 @@ func (c *checker) receiveStore(as *ir.AssignStmt, recv *ir.UnaryExpr) ir.Node {
 		if pointer(tmp.Type()) {
 			c.guardDrop(tmp)
 		}
-		body = append(body, ir.NewIfStmt(pos, invalidIndex(idx), c.unwind(idx), nil))
+		body = append(body, ir.NewIfStmt(pos, invalidIndex(idx), c.unwind(idx, guardedPanic(expressionFaults{idx})), nil))
 		idx.SetBounded(true)
 	}
 	as.Y = tmp
