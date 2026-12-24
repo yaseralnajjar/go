@@ -512,3 +512,48 @@ func main(){
 		t.Fatalf("reader roots = %q, want %q", got, want)
 	}
 }
+
+// A template dispatches on its caller's values, including an optional
+// method selected through a type test in a private helper.
+func TestOwnershipArgumentRoots(t *testing.T) {
+	for _, tc := range []struct {
+		name, more string
+		broad      bool
+	}{
+		{"closed", "", false},
+		{"union", "helper.Send(right.Input)", true},
+		{"unknown", "x:=right.Input; helper.Send(x)", true},
+		{"function value", "f:=helper.Send; f(right.Input)", true},
+		{"shadow", "left:=right.Input;helper.Send(left.Input)", true},
+		{"other helper", "helper.Other(right.Input)", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			file := ownershipTestFile(t)
+			const stream = `type S int
+var Input S
+func(S) Read(){}
+func(S) WriteTo(){}
+func(S) Unused(){}`
+			left := file("left", stream)
+			right := file("right", stream)
+			helper := file("helper", `func Send(r R){inner(r)}
+func Other(r R){inner(r)}
+func inner(r R){if w,ok:=r.(WriterTo);ok{w.WriteTo();return};r.Read()}`)
+			app := file("main", `import("helper";"left";"right")
+func main(){_=right.Input; helper.Send(left.Input)}
+func extra(){`+tc.more+`}`, helper, left, right)
+			ownershipRoots([]*Package{app}, map[*Package]bool{app: true, helper: true, left: true, right: true})
+			const all = "ownershiproots .Read .WriteTo Input\n"
+			if got := left.Internal.OwnershipRoots; got != all {
+				t.Fatalf("left = %q, want %q", got, all)
+			}
+			want := "ownershiproots Input\n"
+			if tc.broad {
+				want = all
+			}
+			if got := right.Internal.OwnershipRoots; got != want {
+				t.Fatalf("right = %q, want %q", got, want)
+			}
+		})
+	}
+}

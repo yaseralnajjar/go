@@ -54,6 +54,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 		return
 	}
 	lowerStaticCells(pkg)
+	collectStaticRecords(pkg)
 	pkg.OwnershipPublished = publishedValues(pkg)
 	recordUnwrapMethods(pkg)
 	stateless := recordErrorCodes(pkg)

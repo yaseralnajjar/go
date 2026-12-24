@@ -55,7 +55,7 @@ func checkPackageVariables(pkg *ir.Package, tables frozenTables) {
 			base.ErrorfAt(n.Pos(), 0, "ownership: cannot verify package variable %s linked to %s by //go:linkname", n.Sym().Name, link)
 			continue
 		}
-		if packageValue(n) || packageText(n) || staticTable(n) || atomicGlobal(n) || syncCell(n) || emptyReceiver(n) || privateTable(n) || tables[n] != nil {
+		if staticRecord(n) || packageValue(n) || packageText(n) || staticTable(n) || atomicGlobal(n) || syncCell(n) || emptyReceiver(n) || privateTable(n) || tables[n] != nil {
 			continue
 		}
 		base.ErrorfAt(n.Pos(), 0, "ownership: cannot establish a lifetime for package variable %s of type %v", n.Sym().Name, n.Type())

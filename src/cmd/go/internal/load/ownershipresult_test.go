@@ -119,7 +119,7 @@ func FuzzOwnershipResults(f *testing.F) {
 			g[from] = u
 		}
 		uses := map[*Package]map[string]bool{bridge: {}, leaf: {}}
-		g.retainMethods(caller, []templateFunc{keys[0], {bridge, ".Read"}}, uses)
+		g.retainMethods(caller, []templateFunc{keys[0], {bridge, ".Read"}}, uses, nil)
 		live := map[templateFunc]bool{keys[0]: true}
 		selected := map[string]bool{"": true, ".Read": true}
 		for {

@@ -202,7 +202,9 @@ func (l *linker) relocObj(pr *pkgReader, idx index) index {
 				} else if fn := typecheck.Target.OwnershipStaticFuncs[obj]; fn != nil {
 					binding = fn.Sym()
 				}
-				if typecheck.Target.OwnershipUnusedFuncs.Has(obj) {
+				if typecheck.Target.OwnershipStaticRecords.Has(obj) {
+					wext.Uint64(objabi.OwnershipVersion)
+				} else if typecheck.Target.OwnershipUnusedFuncs.Has(obj) {
 					wext.Uint64(objabi.OwnershipVersion)
 					wext.Bool(true)
 				} else if binding != nil {

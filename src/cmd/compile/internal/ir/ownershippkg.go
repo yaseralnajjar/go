@@ -39,6 +39,10 @@ type PackageOwnership struct {
 	// OwnershipLockHelpers records the entry lock and loop budget of
 	// each function called from another critical section.
 	OwnershipLockHelpers map[*Func]OwnershipLockHelper
+	// OwnershipStaticRecords identifies read-only pointers to records
+	// with static, pointer-free backing storage.
+	OwnershipStaticRecords NameSet
+
 	// OwnershipPublished records private values fixed at the end of package initialization.
 	OwnershipPublished map[*Name]bool
 
@@ -355,6 +359,7 @@ type OwnershipSummary struct {
 	ElementsOnly                  bool   // slice inputs expose only elements and length
 	ReceiverElementsOnly          bool   // the buffer in the receiver does not expose spare capacity
 	AppendWriter                  bool   // writes the suffix into caller scratch and returns its length
+	SchedulesNonempty             bool   // method schedules on every normal return with a nonempty slice argument
 	Schedules                     bool   // every normal return passes through the scheduler in a worker executable
 	ErrorResult                   bool   // error text and identity tag
 	ErrorMode                     OwnershipErrorMode

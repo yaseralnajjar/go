@@ -8,10 +8,12 @@ package main
 
 import (
 	"context"
+	"io"
 	"syscall"
 	"time"
 
 	"example.org/tcpbench/stats"
+	"example.org/tcpbench/stream"
 )
 
 const connectionsPerWorker = 1
@@ -61,22 +63,6 @@ func (s *service) acceptAll() {
 	s.results <- r
 }
 
-func waitEOF() bool {
-	var b [1]byte
-	for {
-		n, err := syscall.Read(0, b[:])
-		if err == syscall.EINTR {
-			continue
-		}
-		if err != nil {
-			return false
-		}
-		if n == 0 {
-			return true
-		}
-	}
-}
-
 func shutdown(ctx context.Context, listener int, stopped chan<- bool) {
 	<-ctx.Done()
 	err := syscall.Shutdown(listener, syscall.SHUT_RDWR)
@@ -100,7 +86,7 @@ func main() {
 	stopped := make(chan bool)
 	go s.acceptAll()
 	go func() {
-		if waitEOF() {
+		if _, err := io.Copy(io.Discard, stream.Stdin); err == nil {
 			stop()
 			return
 		}

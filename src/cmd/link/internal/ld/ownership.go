@@ -483,10 +483,7 @@ func (ctxt *Link) checkOwnershipText() {
 	cancelHelper := func(s loader.Sym) bool {
 		return s != 0 && ldr.SymAttr(s)&goobj.SymFlagOwnershipCancel != 0
 	}
-	var globals ownershipGlobals
-	if handoff {
-		globals = ctxt.ownershipGlobals(args, env)
-	}
+	globals := ctxt.ownershipGlobals(args, env)
 	var unsupported loader.Sym
 	for i := 1; i < ldr.NDef(); i++ {
 		s := loader.Sym(i)
@@ -533,9 +530,7 @@ func (ctxt *Link) checkOwnershipText() {
 			}
 		}
 		relocs := ldr.Relocs(s)
-		if handoff {
-			globals.inspect(ldr, s, relocs)
-		}
+		globals.inspect(ldr, s, relocs)
 		for j := 0; j < relocs.Count(); j++ {
 			r := relocs.At(j)
 			if isText && r.Type() == objabi.R_CALLIND && s != ctxt.ownershipInitRunner {
@@ -989,6 +984,7 @@ func (ctxt *Link) checkOwnershipText() {
 	if handoff && (timerWakes != 1 || sleep != 0 && ldr.AttrReachable(sleep) && timerParks != 2) {
 		Exitf("ownership: incomplete timer suspension or wakeup")
 	}
+	globals.checkRecords(ldr)
 	files.finish()
 	tables.finish()
 	if unsupported != 0 {

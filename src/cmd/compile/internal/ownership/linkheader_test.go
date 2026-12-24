@@ -170,30 +170,12 @@ func TestOwnershipLinkHeader(t *testing.T) {
 // read marker in main must withdraw permission from a worker, even if
 // that worker and the other variable still have valid markers.
 func TestPublishedObject(t *testing.T) {
-	dir := setup(t)
-	goTool := testenv.GoToolPath(t)
-	run, must := archiveCommands(t, dir)
-	write(t, dir, "main.go", `package main
+	machine, relink := publishedArchive(t, `package main
 var Left=20
 var Right=22
 func worker(out chan int){out<-Left+Right}
 func main(){out:=make(chan int);go worker(out);n:=<-out;if n==Left+Right{println(n)}}`)
-	must(goTool, "tool", "compile", "-p", "main", "-complete", "-ownership", "-linkobj", "machine.a", "-o", "exports.a", "main.go")
-	cfg := must(goTool, "list", "-export", "-deps", "-tags=goownership", "-f", "{{if .Export}}packagefile {{.ImportPath}}={{.Export}}{{end}}", "runtime")
-	write(t, dir, "cfg", cfg)
-	link := []string{"tool", "link", "-importcfg", "cfg", "-o", "app", "machine.a"}
-	must(goTool, link...)
-	if out := must(filepath.Join(dir, "app")); out != "42\n" {
-		t.Fatalf("control: %q", out)
-	}
-	machine, err := os.ReadFile(filepath.Join(dir, "machine.a"))
-	if err != nil {
-		t.Fatal(err)
-	}
 	start := bytes.Index(machine, []byte(goobj.Magic))
-	if start < 0 {
-		t.Fatal("missing object header")
-	}
 	for _, name := range []string{"main.main", "main.worker"} {
 		for _, malformed := range []bool{false, true} {
 			data := bytes.Clone(machine)
@@ -221,15 +203,93 @@ func main(){out:=make(chan int);go worker(out);n:=<-out;if n==Left+Right{println
 			if found != 2 {
 				t.Fatalf("got %d read markers for %s", found, name)
 			}
-			write(t, dir, "machine.a", string(data))
 			want := "worker reaches package state"
 			if malformed {
 				want = "invalid package read"
 			}
-			if out, err := run(goTool, link...); err == nil || !strings.Contains(out, want) {
-				t.Fatalf("%s want %q: %v %s", name, want, err, out)
-			}
+			relink(data, want)
 		}
+	}
+}
+
+func publishedArchive(t *testing.T, source string) ([]byte, func([]byte, string)) {
+	t.Helper()
+	dir := setup(t)
+	goTool := testenv.GoToolPath(t)
+	run, must := archiveCommands(t, dir)
+	write(t, dir, "main.go", source)
+	must(goTool, "tool", "compile", "-p", "main", "-complete", "-ownership", "-linkobj", "machine.a", "-o", "exports.a", "main.go")
+	cfg := must(goTool, "list", "-export", "-deps", "-tags=goownership", "-f", "{{if .Export}}packagefile {{.ImportPath}}={{.Export}}{{end}}", "runtime")
+	write(t, dir, "cfg", cfg)
+	link := []string{"tool", "link", "-importcfg", "cfg", "-o", "app", "machine.a"}
+	must(goTool, link...)
+	if out := must(filepath.Join(dir, "app")); out != "42\n" {
+		t.Fatalf("control: %q", out)
+	}
+	machine, err := os.ReadFile(filepath.Join(dir, "machine.a"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := bytes.Index(machine, []byte(goobj.Magic))
+	if start < 0 {
+		t.Fatal("missing object header")
+	}
+	return machine, func(data []byte, want string) {
+		t.Helper()
+		write(t, dir, "machine.a", string(data))
+		if out, err := run(goTool, link...); err == nil || !strings.Contains(out, want) {
+			t.Fatalf("want %q: %v %s", want, err, out)
+		}
+	}
+}
+
+// An ownership read of an immutable pointer also certifies the complete
+// backing object. Check that the linker validates that second hop even
+// in a process without workers.
+func TestStaticRecordObject(t *testing.T) {
+	machine, relink := publishedArchive(t, `package main
+type Config struct{N int}
+var Left=&Config{20}
+var Right=&Config{22}
+func main(){println(Left.N+Right.N)}`)
+	start := bytes.Index(machine, []byte(goobj.Magic))
+	for _, tc := range []struct{ name, want string }{
+		{"interior", "invalid package read"},
+		{"wrong size", "invalid package read"},
+		{"shared storage", "unverified reference to static record"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data := bytes.Clone(machine)
+			r := goobj.NewReaderFromBytes(data[start:], false)
+			var left, right, read *goobj.Reloc
+			for i := range uint32(r.NSym()) {
+				for j := range r.NReloc(i) {
+					m := r.Reloc(i, j)
+					switch r.Sym(i).Name(r) {
+					case "main.Left":
+						left = m
+					case "main.Right":
+						right = m
+					case "main.main":
+						if m.Type() == uint16(objabi.R_OWNERSHIPREAD) {
+							read = m
+						}
+					}
+				}
+			}
+			if left == nil || right == nil || read == nil || read.Add() != 8 || left.Type() != uint16(objabi.R_ADDR) || right.Type() != uint16(objabi.R_ADDR) {
+				t.Fatal("missing static pointer or read marker")
+			}
+			switch tc.name {
+			case "interior":
+				left.SetAdd(1)
+			case "wrong size":
+				read.SetAdd(4)
+			case "shared storage":
+				right.SetSym(left.Sym())
+			}
+			relink(data, tc.want)
+		})
 	}
 }
 

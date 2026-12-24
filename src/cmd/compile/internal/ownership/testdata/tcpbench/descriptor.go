@@ -9,6 +9,8 @@ package main
 import (
 	"io"
 	"syscall"
+
+	"example.org/tcpbench/stream"
 )
 
 // A descriptor adapts the socket calls to the io.Reader and io.Writer
@@ -16,19 +18,7 @@ import (
 type descriptor int
 
 func (fd descriptor) Read(p []byte) (int, error) {
-	for {
-		n, err := syscall.Read(int(fd), p)
-		if err == syscall.EINTR {
-			continue
-		}
-		if err != nil {
-			return 0, err
-		}
-		if n == 0 && len(p) > 0 {
-			return 0, io.EOF
-		}
-		return n, nil
-	}
+	return stream.Read(int(fd), p)
 }
 
 func (fd descriptor) Write(p []byte) (int, error) {

@@ -1316,6 +1316,9 @@ func (r *reader) readStaticBinding(name *ir.Name) bool {
 	if r.Uint64() != objabi.OwnershipVersion {
 		return false
 	}
+	if name.Type().IsPtr() {
+		return r.Data.Len() == 0 && ownership.ImportStaticRecord(typecheck.Target, name)
+	}
 	if name.Type().Kind() == types.TFUNC && r.Bool() {
 		if r.Data.Len() != 0 || name.Class != ir.PEXTERN || name.Sym().Pkg == types.LocalPkg ||
 			name.Sym().Linkname != "" || !types.IsExported(name.Sym().Name) {

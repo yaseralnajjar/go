@@ -202,7 +202,7 @@ func ownershipRoots(pkgs []*Package, checked map[*Package]bool) {
 		}
 		for _, p := range all {
 			if checked[p] {
-				templates.retainMethods(p, calls[p], uses)
+				templates.retainMethods(p, calls[p], uses, imports[p].arguments)
 			}
 		}
 	}
@@ -300,6 +300,7 @@ func ownershipPackageUses(p *Package, explicit bool, checked map[*Package]bool, 
 	// if local calls can affect the selected imports.
 	var files []ownershipFile
 	var syntax ownershipSyntax
+	edges.arguments = make(templateArguments)
 	var linked map[string]bool
 	prune := !explicit && roots != nil && len(deps) != 0
 	for _, file := range p.mkAbs(slices.Clone(p.GoFiles)) {
@@ -319,7 +320,7 @@ func ownershipPackageUses(p *Package, explicit bool, checked map[*Package]bool, 
 			edges.init = ownershipHasInit(f)
 		}
 		if !prune && len(files) == 0 {
-			ownershipUses(p, f, deps, uses, methods, templates)
+			syntax.uses(p, syntax.index(f, deps), uses, methods, templates, nil, nil, edges.arguments)
 			continue
 		}
 		files = append(files, syntax.index(f, deps))
@@ -349,7 +350,7 @@ func ownershipPackageUses(p *Package, explicit bool, checked map[*Package]bool, 
 	}
 	var pending []string
 	for _, f := range files {
-		syntax.uses(p, f, uses, methods, templates, unused, edges.dead)
+		syntax.uses(p, f, uses, methods, templates, unused, edges.dead, edges.arguments)
 		if len(unused) == 0 {
 			continue
 		}
@@ -413,10 +414,10 @@ func ownershipMethodUses(file string, src []byte, deps map[string]*Package, meth
 // references. Only the compiler can decide which bodies may be omitted.
 func ownershipUses(p *Package, f *ast.File, deps map[string]*Package, uses map[*Package]map[string]bool, methods map[string]bool, templates templateGraph) {
 	var syntax ownershipSyntax
-	syntax.uses(p, syntax.index(f, deps), uses, methods, templates, nil, nil)
+	syntax.uses(p, syntax.index(f, deps), uses, methods, templates, nil, nil, nil)
 }
 
-func (s *ownershipSyntax) uses(p *Package, f ownershipFile, uses map[*Package]map[string]bool, methods map[string]bool, templates templateGraph, unused map[ast.Node]bool, dead map[*Package]bool) {
+func (s *ownershipSyntax) uses(p *Package, f ownershipFile, uses map[*Package]map[string]bool, methods map[string]bool, templates templateGraph, unused map[ast.Node]bool, dead map[*Package]bool, arguments templateArguments) {
 	for _, dep := range f.required {
 		delete(dead, dep)
 	}
@@ -452,12 +453,15 @@ func (s *ownershipSyntax) uses(p *Package, f ownershipFile, uses map[*Package]ma
 		case *ast.Ident:
 			if len(f.dots) != 0 && n.IsExported() {
 				for _, dep := range f.dots {
+					if live && arguments != nil {
+						arguments[templateFunc{dep, n.Name}] = nil
+					}
 					request(dep, n.Name, live)
 				}
 			}
 		}
 	}
-	ast.Inspect(f.File, func(n ast.Node) bool {
+	ast.PreorderStack(f.File, nil, func(n ast.Node, stack []ast.Node) bool {
 		if unused[n] {
 			if len(f.names)+len(f.dots) != 0 {
 				for node := range ast.Preorder(n) {
@@ -467,6 +471,11 @@ func (s *ownershipSyntax) uses(p *Package, f ownershipFile, uses map[*Package]ma
 			return false
 		}
 		record(n, true)
+		if arguments != nil {
+			if sel, ok := n.(*ast.SelectorExpr); ok {
+				arguments.record(s, f, sel, stack[len(stack)-1])
+			}
+		}
 		return true
 	})
 }

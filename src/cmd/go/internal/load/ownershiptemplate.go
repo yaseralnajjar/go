@@ -155,15 +155,82 @@ func testedReceiver(stack []ast.Node, name string, param func(ast.Expr) bool) bo
 	return false
 }
 
+// When every reference to a function is a direct call with qualified
+// package values, its arguments cannot introduce a concrete type from
+// an unrelated sibling import. A nil set means an unrestricted use.
+// Union all call sites, including those in other files. Shadowing,
+// function values, dot imports and unknown expressions keep all roots.
+type templateArguments map[templateFunc][]*Package
+
+func (a templateArguments) record(s *ownershipSyntax, f ownershipFile, sel *ast.SelectorExpr, parent ast.Node) {
+	id, ok := sel.X.(*ast.Ident)
+	if !ok || f.names[id.Name] == nil {
+		return
+	}
+	key := templateFunc{f.names[id.Name], sel.Sel.Name}
+	deps, seen := a[key]
+	if seen && deps == nil {
+		return
+	}
+	call, ok := parent.(*ast.CallExpr)
+	if !ok || call.Fun != sel || !s.qualified[sel] || len(call.Args) == 0 {
+		a[key] = nil
+		return
+	}
+	for _, arg := range call.Args {
+		x, ok := ast.Unparen(arg).(*ast.SelectorExpr)
+		if !ok || !s.qualified[x] {
+			a[key] = nil
+			return
+		}
+		p := f.names[x.X.(*ast.Ident).Name]
+		if !slices.Contains(deps, p) {
+			deps = append(deps, p)
+		}
+	}
+	a[key] = deps
+}
+
+// Include aliases, embedded types and forwarded arguments supplied by
+// any dependency of the source or the callee. Keep the compiler's full
+// method sets. Only the demand for executable bodies is scoped here.
+func (a templateArguments) receivers(root templateFunc) map[*Package]bool {
+	if a[root] == nil {
+		return nil
+	}
+	seen := make(map[*Package]bool)
+	work := append(slices.Clone(a[root]), root.pkg)
+	for len(work) > 0 {
+		p := work[0]
+		work = work[1:]
+		if seen[p] {
+			continue
+		}
+		seen[p] = true
+		work = append(work, p.Internal.Imports...)
+	}
+	return seen
+}
+
 // Keep selectors local to one importer. A method can be demanded by the
 // caller or by a template invoked with a caller-supplied receiver. Results
 // can expose additional receiver types and methods can call more templates,
-// so resolve both directions together. Each declaration is visited once.
-func (g templateGraph) retainMethods(caller *Package, calls []templateFunc, uses map[*Package]map[string]bool) {
-	work := slices.Clone(calls)
-	seen := make(map[templateFunc]bool)
+// so resolve both directions together. Visit each declaration once per scope.
+func (g templateGraph) retainMethods(caller *Package, calls []templateFunc, uses map[*Package]map[string]bool, arguments templateArguments) {
+	type demand struct {
+		fn, root templateFunc
+	}
+	var work []demand
+	scopes := make(map[templateFunc]map[*Package]bool)
+	seen := make(map[demand]bool)
 	selected := make(map[string]bool)
 	for _, f := range calls {
+		var root templateFunc
+		if arguments[f] != nil {
+			root = f
+			scopes[f] = arguments.receivers(f)
+		}
+		work = append(work, demand{f, root})
 		if strings.HasPrefix(f.name, ".") {
 			selected[f.name] = true
 		}
@@ -173,15 +240,17 @@ func (g templateGraph) retainMethods(caller *Package, calls []templateFunc, uses
 	waiting := make(map[string][]templateFunc)
 	retain := func(p *Package, name string) {
 		if uses[p] != nil {
+			if name == ".WriteTo" || name == ".ReadFrom" {
+			}
 			uses[p][name] = true
-			work = append(work, templateFunc{p, name})
+			work = append(work, demand{fn: templateFunc{p, name}})
 		}
 	}
 	follow := func(target templateFunc) {
 		if strings.HasPrefix(target.name, ".") {
 			retain(target.pkg, target.name)
 		} else {
-			work = append(work, target)
+			work = append(work, demand{fn: target})
 		}
 	}
 	for len(work) > 0 {
@@ -191,8 +260,10 @@ func (g templateGraph) retainMethods(caller *Package, calls []templateFunc, uses
 			continue
 		}
 		seen[f] = true
-		u := g[f]
-		work = append(work, u.forward...)
+		u := g[f.fn]
+		for _, target := range u.forward {
+			work = append(work, demand{target, f.root})
+		}
 		for _, edge := range u.results {
 			if edge.selector == "" || selected[edge.selector] {
 				follow(edge.target)
@@ -201,7 +272,19 @@ func (g templateGraph) retainMethods(caller *Package, calls []templateFunc, uses
 			}
 		}
 		for _, name := range u.methods {
+			if name == ".WriteTo" || name == ".ReadFrom" {
+			}
 			if selected[name] {
+				continue
+			}
+			if scope := scopes[f.root]; scope != nil {
+				// Only these packages can declare a method on a
+				// supplied value. Do not wake unrelated result edges.
+				for dep := range scope {
+					if _, ok := g[templateFunc{dep, name}]; ok {
+						retain(dep, name)
+					}
+				}
 				continue
 			}
 			selected[name] = true

@@ -822,7 +822,7 @@ func (c *checker) lowerStmt(n ir.Node, allowOwner bool) ir.Node {
 			}
 		}
 		if name, ok := n.X.(*ir.Name); ok {
-			if c.fn.IsPackageInit() && (privateTable(name) && constantTable(n.Y) || (c.tables[name] != nil || packageText(name) || staticTable(name)) && name.Defn == n) {
+			if c.fn.IsPackageInit() && (privateTable(name) && constantTable(n.Y) || (c.tables[name] != nil || staticRecord(name) || packageText(name) || staticTable(name)) && name.Defn == n) {
 				return n
 			}
 			if p := c.stored[name]; p != nil && n == p.Definition {

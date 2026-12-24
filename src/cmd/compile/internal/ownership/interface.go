@@ -404,7 +404,7 @@ func concreteArgument(n ir.Node, iface *types.Type, immediate bool) ir.Node {
 		}
 		switch x := conv.X.(type) {
 		case *ir.Name:
-			if x.IsClosureVar() || x.AutoTemp() || x.Addrtaken() || x.Class != ir.PAUTO && x.Class != ir.PPARAM {
+			if x.IsClosureVar() || x.AutoTemp() || x.Addrtaken() || x.Class != ir.PAUTO && x.Class != ir.PPARAM && !(immediate && staticRecord(x)) {
 				return nil
 			}
 		case *ir.AddrExpr:

@@ -440,6 +440,8 @@ const (
 
 	// R_OWNERSHIPREAD marks a checked function that only reads a
 	// particular package variable. It carries no instruction bytes.
+	// A positive addend gives the size of the pointer-free backing
+	// object of a statically initialized package pointer.
 	R_OWNERSHIPREAD
 
 	// R_OWNERSHIPDEPTH references the recursive stack check. Its addend

@@ -47,6 +47,7 @@ const recordAccessTemplate = ^uint64(0)
 const projectedErrorMethod = recordAccessTemplate - 1
 const workMethod = recordAccessTemplate - 2
 const countMethod = recordAccessTemplate - 3
+const nonemptyMethod = recordAccessTemplate - 4
 
 // A method may forward a count from any slice argument. Keep the
 // earlier one-buffer encoding for an unconditional bound. In
@@ -144,6 +145,12 @@ func WriteMethodSummaries(w *bytes.Buffer, methods []*types.Field) {
 			}
 			w.Write(binary.AppendUvarint(tmp[:0], countMethod))
 			w.Write(binary.AppendUvarint(tmp[:0], uint64(fact.CountParam)))
+		}
+		if fact.SchedulesNonempty {
+			if template || count == 0 || !fact.ErrorResult || fact.Schedules || !errorBufferMethod(fn.Type()) {
+				base.FatalfAt(fn.Pos(), "invalid conditional scheduling effect for %v", fn)
+			}
+			w.Write(binary.AppendUvarint(tmp[:0], nonemptyMethod))
 		}
 		if template && count != 0 && recordTemplateMethod(fn) {
 			w.Write(binary.AppendUvarint(tmp[:0], recordAccessTemplate))
@@ -286,12 +293,22 @@ func ReadMethodSummaries(r *strings.Reader, methods []*types.Field) error {
 			fact.CountParam = int(param)
 			count, ok = summaryUint(r)
 		}
+		if ok && count == nonemptyMethod {
+			if !errorBufferMethod(fn.Type()) {
+				return errors.New("invalid conditional scheduling method")
+			}
+			fact.SchedulesNonempty = true
+			count, ok = summaryUint(r)
+		}
 		if !ok || count != uint64(len(params)) {
 			return errors.New("invalid method arity")
 		}
 		if errorSignature(fn.Type()) {
 			kind, err := r.ReadByte()
 			fact.Schedules = kind&methodSchedules != 0
+			if fact.Schedules && fact.SchedulesNonempty {
+				return errors.New("conflicting method scheduling effects")
+			}
 			kind &^= methodSchedules
 			if kind&methodAllLengths != 0 {
 				fact.CountAllLengths = true

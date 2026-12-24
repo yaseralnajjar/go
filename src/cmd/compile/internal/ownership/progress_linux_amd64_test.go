@@ -668,3 +668,67 @@ func TestEnvelope(t *testing.T) {
 		}
 	}
 }
+
+// A read method can return immediately on an empty buffer. Check both
+// sides of the call, across export and before the worker loop backedge.
+func TestScheduledBuffer(t *testing.T) {
+	const read = `package stream
+import "syscall"
+type Input struct{fd int}
+var Source = &Input{fd:0}
+func(s *Input) Next(p []byte)(int,error){
+`
+	const done = `
+return syscall.Read(s.fd,p)
+}`
+	const main = `package main
+import "example.org/check/stream"
+func drain()int{
+`
+	const loop = `
+total:=0
+for {
+ n,err:=stream.Source.Next(b)
+ if err!=nil || n==0 {return total}
+ total+=n
+}
+}
+func work(c chan int){c<-drain()}
+func main(){c:=make(chan int);go work(c);println(<-c)}
+`
+	const guard = "if len(p)==0{return 0,nil}"
+	const buf = "b:=make([]byte,8)"
+	for _, tc := range []struct {
+		name, guard, buf string
+		valid            bool
+	}{
+		{"positive", guard, buf, true},
+		{"commuted", "if 1>len(p){return 0,nil}", buf, true},
+		{"nonzero", "if len(p)>0{return 0,nil}", buf, false},
+		{"skip", "if len(p)==0||len(p)==8{return 0,nil}", buf, false},
+		{"different bound", "if len(p)<2{return 0,nil}", buf, false},
+		{"empty", guard, "b:=make([]byte,0,8)", false},
+		{"shrink", guard, buf + ";b=b[:0]", false},
+		{"reset input", "p=p[:0];" + guard, buf, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "stream/stream.go", read+tc.guard+done)
+			write(t, dir, "main.go", main+tc.buf+loop)
+			for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+				if out, err := build(t, dir, flags...); err != nil {
+					t.Fatalf("%v: %v %s", flags, err, out)
+				}
+				checkLoopPoll(t, dir, !tc.valid)
+				if !tc.valid {
+					continue
+				}
+				cmd := testenv.Command(t, filepath.Join(dir, "app"))
+				cmd.Stdin = strings.NewReader("12345678901234567")
+				if out, err := cmd.CombinedOutput(); err != nil || string(out) != "17\n" {
+					t.Fatalf("got %q, %v", out, err)
+				}
+			}
+		})
+	}
+}

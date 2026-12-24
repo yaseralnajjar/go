@@ -101,18 +101,25 @@ func storageTargets(n ir.Node, visit func(ir.Node)) {
 type packageReads struct {
 	written map[*obj.LSym]bool
 	order   []*obj.LSym
+	records map[*obj.LSym]int64
 }
 
 // Key by linker identity so inlined and imported references to one
 // declaration always agree. Emit in first-use order for reproducibility.
 func (r *packageReads) access(x *ir.Name, write bool) {
-	if !types.IsExported(x.Sym().Name) || !write && !packageValue(x) {
+	if !types.IsExported(x.Sym().Name) || !write && !packageValue(x) && !staticRecord(x) {
 		return
 	}
 	if r.written == nil {
 		r.written = make(map[*obj.LSym]bool)
 	}
 	sym := x.Linksym()
+	if staticRecord(x) {
+		if r.records == nil {
+			r.records = make(map[*obj.LSym]int64)
+		}
+		r.records[sym] = x.Type().Elem().Size()
+	}
 	if _, seen := r.written[sym]; !seen {
 		r.order = append(r.order, sym)
 	}
@@ -122,7 +129,7 @@ func (r *packageReads) access(x *ir.Name, write bool) {
 func (r *packageReads) emit(fn *ir.Func) {
 	for _, sym := range r.order {
 		if !r.written[sym] {
-			fn.LSym.AddRel(base.Ctxt, obj.Reloc{Type: objabi.R_OWNERSHIPREAD, Sym: sym})
+			fn.LSym.AddRel(base.Ctxt, obj.Reloc{Type: objabi.R_OWNERSHIPREAD, Sym: sym, Add: r.records[sym]})
 		}
 	}
 }

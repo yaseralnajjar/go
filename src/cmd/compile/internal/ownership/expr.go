@@ -172,7 +172,7 @@ func (c *checker) owner(v ir.Node) loan { return c.ownerAt(v, v) }
 
 func (c *checker) ownerAt(v, at ir.Node) loan {
 	if p, ok := v.(*ir.Name); ok {
-		if c.live[p] != 0 {
+		if c.live[p] != 0 || staticRecord(p) {
 			return whole(p)
 		}
 		if c.nullable.Has(p) {

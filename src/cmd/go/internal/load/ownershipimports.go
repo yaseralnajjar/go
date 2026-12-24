@@ -13,6 +13,7 @@ import (
 
 // Recompute the edge classification whenever a new root makes a body live.
 type ownershipImports struct {
+	arguments   templateArguments     // imported values passed to direct calls
 	bootstrap   map[*Package]*Package // imports redirected to private runtime archives
 	dead        map[*Package]bool     // named imports seen only in unused bodies
 	init        bool                  // a possible initialization effect

@@ -1526,6 +1526,11 @@ func testWorkerTCPDrain(t *testing.T, app string, procs int, mode string) {
 		}
 		clients = append(clients, c)
 	}
+	// More than one copy buffer must be consumed before EOF cancels
+	// the listener. The handlers above still own their connections.
+	if _, err := stop.Write(bytes.Repeat([]byte("drain"), 4096)); err != nil {
+		t.Fatal(err)
+	}
 	if err := stop.Close(); err != nil {
 		t.Fatal(err)
 	}

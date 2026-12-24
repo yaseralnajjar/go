@@ -2712,6 +2712,37 @@ direction, iteration count and ordering again. A wide result owns a record
 until the receiver consumes it. The ordinary pointer transfer and cancellation
 checks still apply.
 
+## Borrowing a static record
+
+An exported pointer initialized with a constant, pointer-free struct
+literal can supply a read-only receiver to workers. The compiler keeps
+the package variable and the addressed object distinct. For example,
+two clients of the same configuration see the same object.
+
+```go
+type Options struct { Batch int }
+var Default = &Options{Batch: 64}
+
+func (o *Options) Limit() int { return o.Batch }
+```
+
+The [declaration check](staticrecord.go) requires one static initializer.
+The package cannot replace the pointer after that initializer. Importers
+receive a versioned declaration, and the [write effects](effects.go) of
+calls must preserve the borrow through method calls and specialization
+of interface arguments. This does not grant ownership to the caller.
+Records containing heap references and synchronization cells require
+different lifetime or synchronization proofs.
+
+In object version 207 a positive addend on `R_OWNERSHIPREAD` gives the
+size of the record. The [linker](../../../link/internal/ld/ownershipglobal.go)
+checks the pointer slot, its exact address relocation and its target
+in the same checked compilation unit. The backing object must be
+pointer-free, have the recorded width and have no other incoming
+references. The linker checks every live use of the binding, including
+startup code, even without a worker. A zero addend still denotes a
+read of a pointer-free package value.
+
 ## Publishing package values to workers
 
 Checked packages can share unaddressed integers, booleans, floating-point values and small records by value, including across imports. Records and exported arrays may contain nested records and arrays with scalar leaves. The complete value must occupy 1 to 128 bytes. Zero-size members, synchronization cells and pointer fields are excluded. Private arrays retain their separate read-only table rules.
@@ -4355,6 +4386,32 @@ func (fd File) Read(p []byte) (int, error) {
 ```
 
 A [receive expression](receiveexpr.go) can supply a scalar element store such as `b[i] = byte(<-c)`. The private header and index must stay stable while parked. The compiler checks the receives in order and evaluates the destination bounds before committing the store. Select retains its own evaluation rules.
+
+## Scheduling a buffered call
+
+A method can skip a descriptor operation for an empty buffer. A
+[conditional effect](progress.go) records that every normal return
+with a nonempty buffer passes through a scheduling point. The proof
+uses the forward control-flow graph and only prunes an impossible
+edge of a test on the original, unmodified slice parameter. A second
+early return, a changed header or an unrecognized guard can invalidate
+the proof. The method directory distinguishes this effect from
+unconditional scheduling and from a bound on the byte count.
+
+At a loop backedge the compiler checks the actual buffer. A direct
+positive-length allocation or its unchanged local binding establishes
+the precondition. Without that evidence the existing rules still
+require a poll or a separate progress proof for a worker. A scheduling
+point alone promises neither a positive count nor eventual EOF.
+
+The [TCP service](testdata/tcpbench/handlers.go) drains a descriptor
+through `io.Copy(io.Discard, stream.Stdin)` in a worker. The
+[loader](../../../go/internal/load/ownershiptemplate.go) follows
+optional method calls through private helpers. When all calls supply
+qualified package values, it searches those packages, the callee and
+their dependencies for receiver methods. An unknown argument, a
+shadowed import or a function value keeps the wider search. The
+compiler checks the concrete binding and every selected body.
 
 ## Reading borrowed data and discarding output
 

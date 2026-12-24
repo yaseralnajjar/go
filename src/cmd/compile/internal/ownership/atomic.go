@@ -123,6 +123,9 @@ func UsesPackageState(fn *ir.Func) bool {
 	w.visit = func(n ir.Node) bool {
 		parent, grand, outer := w.parent, w.grand, w.outer
 		packageWrites(n, func(x *ir.Name) {
+			if staticRecord(x) && (n != x.Defn || !fn.IsPackageInit()) {
+				reject(n, "cannot replace or take the address of a static record binding")
+			}
 			if verify && published[x] {
 				reject(n, "write or alias of published package value")
 			}
@@ -147,6 +150,9 @@ func UsesPackageState(fn *ir.Func) bool {
 				}
 			} else if x.Op() == ir.ONAME && x.Class == ir.PEXTERN {
 				switch {
+				case staticRecord(x):
+					private = true
+					globals.access(x, false)
 				case published[x] && packageValue(x):
 					return false
 				case atomicGlobal(x):
