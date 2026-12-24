@@ -119,11 +119,30 @@ func main(){
 	checkProfiles(t, dir, "ok\n")
 }
 
+// The worker sees the channel identities at launch. Rebinding the
+// caller's variables must not redirect a send already handed to it.
+func TestChannelPipelineBindings(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func both(a, b chan int) { v := <-a; b <- v }
+func main() {
+	a := make(chan int)
+	b := make(chan int)
+	out := b
+	go both(a, out)
+	b = a
+	b <- 42
+	if <-out == 42 { println("ok") }
+}`)
+	checkProfiles(t, dir, "ok\n")
+}
+
 func TestChannelPipelineReject(t *testing.T) {
 	for _, tc := range []struct{ name, code string }{
 		{"duplicate", "go both(a,a)"},
-		{"alias", "x:=b;go both(a,x)"},
-		{"reassign", "go both(a,b);b=a"},
+		{"alias", "x:=a;go both(a,x)"},
+		{"reassign", "b=a;go both(a,b)"},
+		{"close alias", "x:=b;go both(a,x);close(b)"},
 		{"late argument", "go late(a,1,a)"},
 		{"close", "go both(a,b);close(b)"},
 	} {
