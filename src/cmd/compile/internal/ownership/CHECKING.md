@@ -158,8 +158,8 @@ The [parallel workload](testdata/bench/publication/main.go) checks consistency o
 
 ### Atomic snapshots
 
-A direct `sync/atomic.Value` call can publish a scalar or a small record
-or array of scalars. The compiler infers one concrete type across the
+A direct `sync/atomic.Value` call can publish a scalar, a small record
+or array of scalars, or a channel with a stable identity. The compiler infers one concrete type across the
 operations on that cell, including expectations for CompareAndSwap.
 Use a private package variable, a local in the single entry frame or
 a field with the same [stable identity](#synchronization-fields).
@@ -194,9 +194,34 @@ conditional initialization, concurrent replacement and allocation
 accounting. A [separate model](atomicvalueflow_internal_test.go) checks
 branches, joins and loop exits against concrete choices. The compiler
 rejects nil stores, inconsistent dynamic types, unproved assertions,
-untracked aliases and payloads that need reference lifetimes. In
-particular, the channel and error values in `context` still need lifetime
-and synchronization proofs. Rebuild ownership archives for contract v199.
+untracked aliases and payloads without a lifetime proof.
+
+### Published channels
+
+A [channel snapshot](atomicvaluechannel.go) names one of the channels
+created once in the entry frame. The compiler assigns each creation a
+distinct number within the cell. Store, Swap and both arguments of
+CompareAndSwap share that numbering. The dynamic type includes the
+direction of the channel. No pointer into another frame enters the cell.
+
+A reader must have access to all possible channels before it loads the
+cell. For workers, this must hold at launch. The compiler loads the
+number once, even for a cell with only one channel. It dispatches on
+the saved number and checks each possible send, receive or close on
+the original channel. A later publication cannot redirect a blocked
+receiver or a saved snapshot.
+
+For a select over signal channels, dispatch chooses the wait set. The
+winning case index directs execution to the original case body. This
+keeps the body and its ownership transfers in one place. The compiler
+rejects a rewrite that would move the load ahead of an earlier effectful
+operand. [Tests](atomicvaluechannel_test.go) cover replacement during a
+broadcast, channel direction, late creation and conflicting operations.
+
+This proof does not cover a fresh channel on each call, a typed nil
+channel or an interface carrying a dynamically allocated error. Those
+lifetimes remain open for `context`. Rebuild ownership archives for
+contract v200.
 
 ### Invariants across versions
 

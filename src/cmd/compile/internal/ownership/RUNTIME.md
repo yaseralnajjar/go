@@ -474,6 +474,22 @@ Checked `time.Time` uses the wall and monotonic encoding from [time.go](../../..
 
 A positive [time.Sleep](sleep.go) computes one absolute deadline from CLOCK_MONOTONIC. The sum of two positive signed 64-bit counts fits in an unsigned 64-bit word. Retrying clock_nanosleep after an interruption uses the same deadline. A nonpositive duration returns without reading the clock. A program without scheduled workers waits directly in the calling thread.
 
+For [time.AfterFunc](callbacktimer.go) the caller evaluates the duration
+once and passes an absolute deadline and a private signal to a checked
+worker. Stop and callback entry compete to close that signal under the
+scheduler's exclusive control. Only the winner can change the pending
+state. If Stop wins before registration, the worker sees the closed
+signal on entry. If it wins during the wait, the selected receive
+withdraws the timer. Expiry alone makes the worker runnable. It must
+still claim the signal before running the callback. After that claim,
+Stop returns false without waiting for the callback to finish.
+
+[Tests](callbacktimer_linux_amd64_test.go) exercise cancellation,
+callback entry, deferred Stop and shutdown. They also change the
+runtime call sequence and require the linker to reject missing or
+duplicated transitions. The timer controller stays in the entry frame.
+Reset would need a new generation and a proof for overlapping callbacks.
+
 A [single receive](channel.go) that discards the timestamp of a fresh `time.After` follows the same suspension and cancellation paths as Sleep. For a stored `time.After` channel or a `time.NewTimer` result, the [compiler](timer.go) tracks a private deadline in the owning frame. It evaluates the duration once when the timer starts. The source binding must have a single definition and no escaping aliases. After lowering, any residual use of the binding invalidates the proof.
 
 A synchronous timer stays pending even after its deadline passes until a receive commits, Stop succeeds or Reset replaces it. Stop and Reset report the previous pending bit. Reset evaluates its argument before reading that bit, including any nested updates. A losing select arm leaves the timer alone. A committed receive or Stop disables it. The disabled value is the one unsigned word above the sum of two maximum signed 64-bit values. A disabled receiver can still be cancelled during shutdown without occupying a timer heap entry. No registration outlives a wait and no other frame can observe the timer. This makes frame exit sufficient for a deferred Stop.
