@@ -145,3 +145,4 @@ func ownershipTeeFD(rfd, wfd, length, flags int, errors string) (int64, string, 
 func ownershipJoinChildren(channel unsafe.Pointer) bool
 func ownershipReadTime() (int64, int64, int64)
 func ownershipNow() uint64
+func ownershipChildLoop(first, last int)

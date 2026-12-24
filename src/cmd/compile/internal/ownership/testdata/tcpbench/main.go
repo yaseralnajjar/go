@@ -17,15 +17,20 @@ func accept(listener int) (accepted, remotePort int) {
 			accepted = -1
 		}
 	}()
-	fd, remote, e := endpoint.Accept(listener)
-	if e != nil {
-		return -1, 0
+	for {
+		fd, remote, e := endpoint.Accept(listener)
+		if e == syscall.EINTR {
+			continue
+		}
+		if e != nil {
+			return -1, 0
+		}
+		port := 0
+		if addr, ok := remote.(*syscall.SockaddrInet4); ok {
+			port = addr.Port
+		}
+		return fd, port
 	}
-	port := 0
-	if addr, ok := remote.(*syscall.SockaddrInet4); ok {
-		port = addr.Port
-	}
-	return fd, port
 }
 
 const bufferSize = 4097

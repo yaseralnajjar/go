@@ -159,7 +159,7 @@ func (c *taskChecks) verifyTrees(joins channelJoins, children map[*ir.Func]child
 		ch := launchParam(site, c.launches[site])
 		family := c.joinRoot[root]
 		joined := family != nil
-		if ch == nil || ch != c.completion[root] || !joins[site].tree || children[root].count < 1 {
+		if ch == nil || ch != c.completion[root] || !joins[site].tree || children[root].stream || children[root].count < 1 {
 			return false
 		}
 		if joined && (family != root || size != 1) || !joined && size != 1+children[root].count {

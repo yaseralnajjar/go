@@ -578,13 +578,45 @@ The [worker descriptor](../../../../runtime/ownership_workers_linux_amd64.go) st
 
 The [split workload](testdata/bench/splitwork/main.go) starts 128 parents. [Cancellation tests](ledger_linux_amd64_test.go) check each of the 256 payloads with receivers, senders and buffered values pending.
 
-Before shortening any chain the compiler counts every descendant, including repeated paths to the same target. The [runtime](../../../../runtime/ownership_workers_linux_amd64.go) publishes each new worker from the scheduler thread. A target tag selects a [verified dispatch arm](workeraudit.go) within the original capture range. An ordinal checks source order even for repeated launches. [Tests](child_test.go) cover siblings, repeated targets, shared descendants and overflow. Cycles, unbounded launch loops and WaitGroup tasks remain excluded from this form.
+Before shortening a chain the compiler checks every descendant path, including repeated paths to the same target. The [runtime](../../../../runtime/ownership_workers_linux_amd64.go) publishes each new worker from the scheduler thread. A target tag selects a [verified dispatch arm](workeraudit.go) within the original capture range. An ordinal checks source order even for repeated launches. [Tests](child_test.go) cover siblings, repeated targets, shared descendants and overflow. Recursive launch graphs remain excluded. A private WaitGroup join has its own contract.
 
 #### Bounded child launches
 
 A worker can launch children in nested integer, array and slice ranges with a proven iteration limit. The [compiler](childrange.go) assigns each loop a stride equal to the maximum number of launch positions in one iteration. Each site adds its enclosing indices times their strides to its initial position. The index must be fresh and unchanged. The compiler supplies a private index when the program omits it. Integer types, masks and clamps can bound a runtime count.
 
 A short range, `continue`, `break` or return can leave positions unused. Skipped launches consume no worker slots. Each actual launch takes its own argument snapshot when needed. The compiler checks the full descendant count against the worker ID limit, then checks the emitted arithmetic against the loop structure and the dispatch table against the count. [Cancellation tests](ledger_linux_amd64_test.go) trace each child's payload through blocked receives, queued sends and buffered channels.
+
+#### Open-ended child launches
+
+A named worker can launch a child on each trip through a loop without a
+static trip count. The [TCP acceptor](testdata/tcpbench/handlers.go) passes
+a descriptor and peer port by value and forwards the same channel handle.
+Each handler reports completion after flushing and closing its connection.
+The acceptor counts successful launches. EOF on stdin triggers shutdown of
+the listener. Main waits for the acceptor's count, the shutdown result and
+all outstanding handler results, in any order.
+
+The [compiler](childstream.go) numbers the launch sites in the function
+once. Each loop containing launches gets an interval from the first site
+in its body to the last, including any nested loops. On each body entry
+the worker resets its private ordinal to just before that interval.
+A nested reset cannot rewind a preceding sibling. Every launch must
+advance the ordinal. Branches may skip sites. A continue takes the reset
+again on the next trip. The [audit](workeraudit.go) reconstructs the
+intervals from the lowered guards, verifies their positions and arguments
+and counts resets even inside hidden operands.
+
+This reset controls only the order of launches. It never reclaims a slot,
+transfers a channel or ends a loan. Concurrent children retain their own
+arguments and worker records through retirement. The scheduler checks the
+limit on simultaneously occupied slots when it allocates them. Programs
+that admit new work faster than it completes still need backpressure.
+
+The compiler propagates the absence of a fixed execution count through
+the dispatch graph. A finite number of receives cannot establish a
+[completion proof](signaljoin.go) for such a subtree. A counted
+WaitGroup and a shared sequence with fixed capacity also require separate
+proofs. Direct launches from main still require bounded capture storage.
 
 #### Joining a tree of workers
 

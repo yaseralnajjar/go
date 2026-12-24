@@ -32,7 +32,7 @@ def request(port, i, decode):
     # Straddle both sides of the server buffer size. Give each client
     # a distinct byte pattern so crossed streams don't go unnoticed.
     size = SIZES[i % len(SIZES)]
-    data = (i.to_bytes(2, "little") + bytes(range(254))) * (size // 256 + 1)
+    data = ((i & 0xffff).to_bytes(2, "little") + bytes(range(254))) * (size // 256 + 1)
     data = data[:size]
     start = time.monotonic_ns()
     with socket.create_connection(("127.0.0.1", port), timeout=10) as conn:
@@ -56,9 +56,9 @@ def snapshot(pid, count):
     return dict(after=count, rss_kib=rss, fds=len(list((root / "fd").iterdir())))
 
 
-def sample(binary, decode=False):
+def sample(binary, decode=False, connections=1024):
     env = dict(os.environ, GOMAXPROCS="4")
-    with subprocess.Popen([binary], stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env) as proc:
+    with subprocess.Popen([binary], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env) as proc:
         try:
             if not select.select([proc.stderr], [], [], 10)[0]:
                 raise RuntimeError("server startup timeout")
@@ -67,11 +67,13 @@ def sample(binary, decode=False):
             records = []
             with concurrent.futures.ThreadPoolExecutor(8) as pool:
                 start = time.monotonic()
-                for i in range(0, 1024, 128):
-                    records.extend(pool.map(lambda j: request(port, j, decode), range(i, i + 128)))
-                    if len(records) < 1024:
+                for i in range(0, connections, 128):
+                    records.extend(pool.map(lambda j: request(port, j, decode), range(i, min(i + 128, connections))))
+                    if len(records) < connections:
                         snapshots.append(snapshot(proc.pid, len(records)))
                 wall = time.monotonic() - start
+            # The streaming server learns when to stop only from EOF.
+            proc.stdin.close()
             size = sum(x[0] for x in records)
             decoded = sum(x[2] for x in records)
             if not select.select([proc.stderr], [], [], 10)[0]:
@@ -85,7 +87,7 @@ def sample(binary, decode=False):
                         minor_faults=usage.ru_minflt, system_ms=round(usage.ru_stime * 1000, 2),
                         cpu_ms=round(1000 * (usage.ru_utime + usage.ru_stime), 2),
                         calls_s=round(len(records) / wall), p50_ms=round(statistics.median(times), 3),
-                        p95_ms=round(times[972], 3), p99_ms=round(times[1013], 3))
+                        p95_ms=round(times[len(times) * 95 // 100], 3), p99_ms=round(times[len(times) * 99 // 100], 3))
         finally:
             if proc.poll() is None:
                 proc.kill()
@@ -131,7 +133,10 @@ def main():
     parser.add_argument("--rounds", type=int, default=9, help="randomized blocks of all four profiles")
     parser.add_argument("--rebuild", action="store_true", help="time warm builds in a separate shuffle each round")
     parser.add_argument("--seed", type=int, default=582, help="seed for profile order")
+    parser.add_argument("--connections", type=int, default=1024, help="connection count for --handlers")
     args = parser.parse_args()
+    if args.connections < 1 or args.connections != 1024 and not args.handlers:
+        parser.error("a custom connection count must be positive and requires --handlers")
     if args.rounds < 1:
         parser.error("--rounds must be positive")
     options = ("frames", "decode", "groups", "queued", "handlers", "buffered")
@@ -144,7 +149,7 @@ def main():
         rng = random.Random(args.seed)
         if args.rebuild:
             for profile in binaries:
-                sample(directory / profile, args.decode or args.frames)
+                sample(directory / profile, args.decode or args.frames, args.connections)
         order = list(binaries)
         for trial in range(args.rounds):
             if args.rebuild:
@@ -157,7 +162,7 @@ def main():
                     binaries[profile] = result
             rng.shuffle(order)
             for profile in order:
-                record = dict(**binaries[profile], trial=trial, **sample(directory / profile, args.decode or args.frames))
+                record = dict(**binaries[profile], trial=trial, **sample(directory / profile, args.decode or args.frames, args.connections))
                 print(json.dumps(record), flush=True)
 
 

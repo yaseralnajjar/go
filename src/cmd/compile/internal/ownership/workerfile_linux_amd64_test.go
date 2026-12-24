@@ -1364,3 +1364,117 @@ func main(){
 		}
 	}
 }
+
+// Keep several handlers busy across listener shutdown. Only release
+// their final input after the kernel has stopped admitting connections.
+func TestWorkerTCPDrain(t *testing.T) {
+	for _, profile := range []struct {
+		name  string
+		flags []string
+	}{
+		{"ordinary", nil},
+		{"ownership", []string{"-ownership"}},
+		{"debug", []string{"-ownership", "-gcflags=all=-N -l"}},
+	} {
+		t.Run(profile.name, func(t *testing.T) {
+			app := filepath.Join(t.TempDir(), "server")
+			args := []string{"build", "-buildvcs=false", "-tags=tcphandlers,tcpbuffered", "-o", app}
+			cmd := testenv.Command(t, testenv.GoToolPath(t), append(args, profile.flags...)...)
+			cmd.Dir = filepath.Join("testdata", "tcpbench")
+			cmd.Env = append(cmd.Environ(), "GOFLAGS=", "CGO_ENABLED=0", "GOWORK=off")
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("build: %v\n%s", err, out)
+			}
+			for _, procs := range []int{1, 4} {
+				t.Run(fmt.Sprint(procs), func(t *testing.T) { testWorkerTCPDrain(t, app, procs) })
+			}
+		})
+	}
+}
+
+func testWorkerTCPDrain(t *testing.T, app string, procs int) {
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	cmd := testenv.CommandContext(t, ctx, app)
+	cmd.Env = append(cmd.Environ(), "GOMAXPROCS="+strconv.Itoa(procs))
+	stop, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	output, err := cmd.StderrPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if cmd.ProcessState == nil {
+			cancel()
+			cmd.Wait()
+		}
+	}()
+	r := bufio.NewReader(output)
+	line, err := r.ReadString('\n')
+	if err != nil {
+		t.Fatalf("server startup: %q, %v", line, err)
+	}
+	addr := net.JoinHostPort("127.0.0.1", strings.TrimSpace(line))
+	dial := func() (net.Conn, error) { return new(net.Dialer).DialContext(ctx, "tcp4", addr) }
+	var clients []net.Conn
+	const size = 8194
+	for i := range 8 {
+		c, err := dial()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		deadline, _ := ctx.Deadline()
+		if err := c.SetDeadline(deadline); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := c.Write(bytes.Repeat([]byte{byte(i)}, size)); err != nil {
+			t.Fatal(err)
+		}
+		// A response proves the connection left the listen backlog.
+		var first [1]byte
+		if _, err := io.ReadFull(c, first[:]); err != nil || first[0] != byte(i) {
+			t.Fatalf("handler %d: %x, %v", i, first, err)
+		}
+		clients = append(clients, c)
+	}
+	if err := stop.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		c, err := dial()
+		if errors.Is(err, syscall.ECONNREFUSED) {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.Close()
+		time.Sleep(time.Millisecond)
+	}
+	for i, c := range clients {
+		if _, err := c.Write([]byte{42}); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.(*net.TCPConn).CloseWrite(); err != nil {
+			t.Fatal(err)
+		}
+		got, err := io.ReadAll(io.LimitReader(c, size+1))
+		want := append(bytes.Repeat([]byte{byte(i)}, size-1), 42)
+		if err != nil || !bytes.Equal(got, want) {
+			t.Fatalf("handler %d: %d bytes, %v", i, len(got), err)
+		}
+	}
+	total, err := io.ReadAll(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Wait(); err != nil || string(total) != fmt.Sprintln(len(clients)*(size+1)) {
+		t.Fatalf("server drain: %q, %v", total, err)
+	}
+}

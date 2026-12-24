@@ -714,6 +714,29 @@ func main(){
 	checkSiblingCancellation(t, program, 288, false)
 }
 
+// The root has no static iteration count. Hold every child's allocation
+// across the next launch and cancel after different subsets have sent.
+func TestChildStreamCancellation(t *testing.T) {
+	const program = `package main
+func send(id int,ready chan<- int,start <-chan int,out chan<- *int) {
+	p:=new(id)
+	ready<-*p
+	<-start
+	out<-p
+}
+func stream(n int,ready chan<- int,start <-chan int,out chan<- *int) {
+	for i:=range n { go send(i,ready,start,out) }
+}
+func main() {
+	ready:=make(chan int)
+	start:=make(chan int)
+	out:=make(chan *int)
+	go stream(288,ready,start,out)
+	for range 288 { <-ready }
+`
+	checkSiblingCancellation(t, program, 288, false)
+}
+
 func testSiblingCancellation(t *testing.T, name string, children int) {
 	t.Helper()
 	src, err := os.ReadFile(filepath.Join("testdata", "bench", name, "main.go"))

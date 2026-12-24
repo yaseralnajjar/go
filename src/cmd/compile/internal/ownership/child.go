@@ -27,10 +27,15 @@ type childLaunch struct {
 	sites   []childSite
 	arms    []childArm
 	indices []childIndex
-	count   int64    // upper bound including both sides of each branch
-	entry   *ir.Name // first worker that does more than forward its arguments
-	group   bool     // the entire body launches leaf workers
-	guards  ir.Nodes // nil for an unconditional group
+	// count measures the dispatch tree, including both sides of
+	// a branch. For a stream it describes one traversal only and
+	// must never be used as a bound on executions.
+	count  int64
+	stream bool         // this worker or a descendant launches a stream
+	cycles []childRange // loops with reusable ordinal intervals in this body
+	entry  *ir.Name     // first worker that does more than forward its arguments
+	group  bool         // the entire body launches leaf workers
+	guards ir.Nodes     // nil for an unconditional group
 }
 
 // An arm covers a half-open interval of source launch ordinals. Keep
@@ -61,6 +66,12 @@ func childIntervals(body ir.Nodes, launch func(ir.Node) bool) (arms []childArm, 
 			case *ir.IfStmt:
 				visit(&n.Body)
 				visit(&n.Else)
+			case *ir.ForStmt:
+				start := next
+				visit(&n.Body)
+				if next > start {
+					loops = append(loops, childRange{n, start, next})
+				}
 			case *ir.RangeStmt:
 				start := next
 				visit(&n.Body)
@@ -122,14 +133,7 @@ func planChildren(funcs []*ir.Func, local map[*ir.Func]bool, tasks *taskChecks) 
 			plan.sites = append(plan.sites, childSite{stmt: stmt, target: child, tag: tag, snapshot: snapshot})
 		}
 		if len(plan.sites) != 0 {
-			for _, span := range loops {
-				if childLimit(span.loop) < 0 || !workerKey(fn, span.loop) {
-					return nil
-				}
-			}
-			var ok bool
-			plan.indices, ok = childIndices(len(plan.sites), loops)
-			if !ok {
+			if !plan.planLoops(fn, loops) {
 				return nil
 			}
 			plans[fn] = plan
@@ -178,11 +182,15 @@ func childCounts(plans map[*ir.Func]childLaunch) bool {
 				if child.count < 0 || launches >= ownershipabi.MaxWorkerID-top.total {
 					return false
 				}
+				if child.stream && !p.stream {
+					p.stream = true
+					plans[fn] = p
+				}
 				top.total += launches
 				top.next++
 				continue
 			}
-			if top.total == 0 {
+			if top.total == 0 || p.stream && p.signal {
 				return false
 			}
 			p.count = top.total

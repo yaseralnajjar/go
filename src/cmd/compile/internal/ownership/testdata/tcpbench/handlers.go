@@ -11,30 +11,59 @@ import (
 	"time"
 )
 
-const (
-	connectionsPerWorker = 1
-	requests             = 1024
-)
+const connectionsPerWorker = 1
 
-// Each accepted descriptor belongs to exactly one handler. Publish its
-// byte count only after flushing the stream and closing the connection.
-func handle(fd, port int, result chan<- int) {
+// On shutdown, the acceptor reports how many handlers the drain must
+// account for. Handler results can arrive on either side of that report.
+type report struct {
+	final bool
+	count int
+}
+
+func handle(fd, port int, results chan<- *report) {
 	n := echo(fd, port)
 	if err := syscall.Close(fd); err != nil {
 		n = -6
 	}
-	result <- n
+	r := new(report)
+	r.count = n
+	results <- r
 }
 
-func acceptAll(listener int, result chan<- int) {
-	for range requests {
+func acceptAll(listener int, results chan<- *report) {
+	accepted := 0
+	for {
 		fd, port := accept(listener)
 		if fd < 0 {
-			result <- -1
+			break
+		}
+		go handle(fd, port, results)
+		accepted++
+	}
+	r := new(report)
+	r.final = true
+	r.count = accepted
+	results <- r
+}
+
+// EOF stops acceptance without disturbing connections already in flight.
+func shutdown(listener int, stopped chan<- bool) {
+	var b [1]byte
+	for {
+		n, err := syscall.Read(0, b[:])
+		if err == syscall.EINTR {
+			continue
+		}
+		if err != nil {
+			stopped <- false
 			return
 		}
-		go handle(fd, port, result)
+		if n == 0 {
+			break
+		}
 	}
+	err := syscall.Shutdown(listener, syscall.SHUT_RDWR)
+	stopped <- err == nil
 }
 
 func main() {
@@ -43,18 +72,34 @@ func main() {
 		return
 	}
 	defer syscall.Close(listener)
-	result := make(chan int, 8)
-	go acceptAll(listener, result)
-	total := 0
-	for range requests {
+	results := make(chan *report, 8)
+	stopped := make(chan bool)
+	go acceptAll(listener, results)
+	go shutdown(listener, stopped)
+
+	accepted, completed, total := -1, 0, 0
+	closing := false
+	for !closing || completed != accepted {
 		select {
-		case n := <-result:
-			if n < 0 {
+		case ok := <-stopped:
+			if !ok {
 				return
 			}
-			total += n
+			closing = true
+		case r := <-results:
+			if r.count < 0 {
+				return
+			}
+			if r.final {
+				accepted = r.count
+			} else {
+				completed++
+				total += r.count
+			}
 		case <-time.After(10 * time.Second):
-			return
+			if closing {
+				return
+			}
 		}
 	}
 	println(total)

@@ -203,6 +203,9 @@ func TestWorkerExitHelperReject(t *testing.T) {
 
 func TestChildExit(t *testing.T) {
 	for _, tc := range []struct{ name, source string }{
+		{"conditional loop", `func child(c chan int,n int){c<-n;runtime.Goexit();println("wrong")}
+func parent(c chan int,n int){if n>0{for range n{go child(c,n)}}}
+func main(){c:=make(chan int);go parent(c,7);s:=0;for range 7{s+=<-c};if s==49{println("pass")}}`},
 		{"range", `func child(c chan int,n int){c<-n;runtime.Goexit();println("wrong")}
 func parent(c chan int,n int){
  for i:=range 8{if i==3{runtime.Goexit()};go child(c,n+i)}
@@ -282,7 +285,7 @@ func TestChildExitReject(t *testing.T) {
 		{"ordinary call", "go child(c, n);child(c,n)"},
 		{"deferred call", "go child(c, n);defer child(c,n)"},
 		{"conditional synchronous", "if n>0{go child(c,n)}else{child(c,n)}"},
-		{"conditional loop", "if n>0{for range n{go child(c,n)}}"},
+		{"conditional loop call", "if n>0{for range n{go child(c,n);child(c,n)}}"},
 		{"indirect", "f:=child;fp:=&f;go (*fp)(c,n)"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

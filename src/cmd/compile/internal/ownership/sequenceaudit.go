@@ -46,7 +46,7 @@ func (w *workerPlan) writerOrigins() workerRoots {
 			}
 			origin := origins[fn]
 			n := plan.index(i).repeat
-			if !plan.signal || origin.root == nil || n < 1 || n > maxTasks/origin.repeat {
+			if plan.stream || !plan.signal || origin.root == nil || n < 1 || n > maxTasks/origin.repeat {
 				origin = workerOrigin{}
 			} else {
 				origin.repeat *= n

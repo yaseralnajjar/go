@@ -218,9 +218,17 @@ func (c *checker) initHandoff(tasks *taskChecks) {
 				}
 				args := call.Args
 				target := directTarget(call)
-				// Both factors fit in 31 bits. Account for all descendants
-				// before emitting an adapter or allocating a capture record.
-				children += site.count * w.children[target].count
+				// Static groups reserve their complete descendant budget.
+				// Streams allocate slots only on demand. Their reusable
+				// ordinals cannot certify a completion count or a join.
+				if w.children[target].stream {
+					if cyclic || site.batch != nil || tasks.launches[s] != nil {
+						reject(s, "a counted join cannot cover a stream of worker launches")
+						return
+					}
+				} else {
+					children += site.count * w.children[target].count
+				}
 				if children > ownershipabi.MaxWorkerID-total {
 					reject(s, "too many worker spawns including child launches")
 					return
@@ -510,7 +518,9 @@ func (c *checker) workerGuard(pos src.XPos, name string, args ...ir.Node) ir.Nod
 func (c *checker) finishWorkers() {
 	w := &c.workers
 	if len(w.sites) == 0 {
-		if plan := w.children[c.fn]; w.next != len(plan.sites) || len(plan.sites) != 0 && !validChildGuards(c.fn.Body, plan) {
+		plan := w.children[c.fn]
+		plan.markLoops()
+		if w.next != len(plan.sites) || len(plan.sites) != 0 && !validChildGuards(c.fn.Body, plan) {
 			reject(c.fn, "incomplete child launch plan")
 		} else if len(plan.sites) != 0 {
 			markTerminalChildren(c.fn.Body)

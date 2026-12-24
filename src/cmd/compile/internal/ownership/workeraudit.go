@@ -166,6 +166,7 @@ func (w *workerPlan) childArms(body ir.Nodes, site workerSite, id *ir.Name) (ir.
 		parent := w.children[queue[0]]
 		queue = queue[1:]
 		left := parent.count
+		stream := len(parent.cycles) != 0
 		if left < 0 || left >= ownershipabi.MaxWorkerID || parent.indices != nil && len(parent.indices) != len(parent.sites) {
 			return nil, false
 		}
@@ -174,7 +175,9 @@ func (w *workerPlan) childArms(body ir.Nodes, site workerSite, id *ir.Name) (ir.
 				!sameHandles(site.target.Func, edge.target.Func) || !edge.snapshot && !types.Identical(site.target.Type(), edge.target.Type()) {
 				return nil, false
 			}
-			n := w.children[edge.target.Func].count
+			child := w.children[edge.target.Func]
+			stream = stream || child.stream
+			n := child.count
 			repeat := parent.index(i).repeat
 			if n < 0 || n >= left || repeat < 1 || repeat > left/(1+n) {
 				return nil, false
@@ -201,7 +204,7 @@ func (w *workerPlan) childArms(body ir.Nodes, site workerSite, id *ir.Name) (ir.
 			body = body[1:]
 			queue = append(queue, edge.target.Func)
 		}
-		if left != 0 {
+		if left != 0 || stream != parent.stream || stream && parent.signal {
 			return nil, false
 		}
 	}
@@ -399,13 +402,19 @@ func validChildGuards(body ir.Nodes, plan childLaunch) bool {
 		next++
 		return true
 	})
-	indices, ok := childIndices(next, loops)
-	if !ok || !slices.EqualFunc(indices, plan.indices, childIndex.equal) || !valid || next != len(plan.sites) || !slices.Equal(arms, plan.arms) {
+	if !valid || next != len(plan.sites) || !slices.Equal(arms, plan.arms) || !plan.validLoops(loops) {
 		return false
 	}
+	markers := len(plan.cycles)
 	var count func(ir.Node) bool
 	count = func(n ir.Node) bool {
-		if borrowRuntimeCall(n) == "ownershipSpawnChild" {
+		switch borrowRuntimeCall(n) {
+		case "ownershipChildLoop":
+			markers--
+			if markers < 0 {
+				return true
+			}
+		case "ownershipSpawnChild":
 			next--
 			if next < 0 {
 				return true
@@ -413,7 +422,7 @@ func validChildGuards(body ir.Nodes, plan childLaunch) bool {
 		}
 		return ir.DoChildrenWithHidden(n, count)
 	}
-	return !slices.ContainsFunc(body, count) && next == 0
+	return !slices.ContainsFunc(body, count) && next == 0 && markers == 0
 }
 
 func validChildGuard(branch *ir.IfStmt, edge childSite, index childIndex) bool {

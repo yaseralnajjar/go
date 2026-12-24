@@ -82,7 +82,9 @@ func (pw *pkgWriter) allowChildLaunches(stmt syntax.Stmt, allowed map[*syntax.Ca
 		pw.allowChildLaunches(n.Then, allowed)
 		pw.allowChildLaunches(n.Else, allowed)
 	case *syntax.ForStmt:
-		if pw.launchLoop(n) {
+		// Condition-only loops have no launch index. The typed pass
+		// checks each iteration independently, including its backedges.
+		if pw.launchLoop(n) || n.Init == nil && n.Post == nil && (n.Cond == nil || pw.info.Types[n.Cond].Value == nil) {
 			pw.allowChildLaunches(n.Body, allowed)
 		}
 	case *syntax.SwitchStmt:

@@ -18,7 +18,7 @@ import (
 // A loop covers a half-open interval of static launch sites. An
 // iteration reserves all its sites, even on paths that skip a launch.
 type childRange struct {
-	loop       *ir.RangeStmt
+	loop       ir.Node
 	first, end int
 }
 
@@ -40,8 +40,8 @@ func (p childLaunch) index(i int) childIndex {
 	return p.indices[i]
 }
 
-// A child needs an upper bound, even if a branch or a short range
-// leaves some ordinals unused. Recheck it after lowering the body.
+// A counted launch interval reserves the full bound, even if a branch
+// or a short range leaves some ordinals unused.
 func childLimit(r *ir.RangeStmt) int64 {
 	if count := workerIterations(r); count >= 0 {
 		return count
@@ -68,8 +68,8 @@ func childIndices(n int, loops []childRange) ([]childIndex, bool) {
 		for len(loops) > 0 && loops[0].end == i+1 {
 			span := loops[0]
 			loops = loops[1:]
-			r := span.loop
-			if r == nil || span.first < 0 || span.first > i {
+			r, ok := span.loop.(*ir.RangeStmt)
+			if !ok || r == nil || span.first < 0 || span.first > i {
 				return nil, false
 			}
 			key, ok := r.Key.(*ir.Name)

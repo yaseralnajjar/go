@@ -242,6 +242,23 @@ func ownershipDropArgs(w *ownershipWorker) {
 	w.argc = 0
 }
 
+// ownershipChildLoop starts another traversal of a lexical interval.
+// The compiler verifies the interval and puts this operation on every
+// entry to the loop body. Earlier sites outside it stay consumed. Neither
+// live children nor their snapshots depend on this private cursor.
+//
+//go:nosplit
+//go:noinline
+//go:nowritebarrierrec
+func ownershipChildLoop(first, last int) {
+	gp := getg()
+	w := ownershipWorkerAt(gp.goid - 1)
+	if gp != &w.g || first < 1 || last < first || last >= ownershipabi.MaxWorkerID || int(w.lastChild) > last {
+		ownershipFatal()
+	}
+	w.lastChild = uint32(first - 1)
+}
+
 // A child can reuse the original immutable record or take a private
 // snapshot of the arguments evaluated by its immediate parent.
 // Join parallel work before touching the worker directory. Normally
@@ -275,8 +292,8 @@ func ownershipSpawnChild(tag, ordinal, count int, first, second uint64, terminal
 	// Low bits identify the immutable capture. High bits select
 	// a statically verified child target. A second launch of the
 	// same target gets a distinct live slot with the same dispatch entry.
-	// Each iteration reserves a disjoint range of ordinals. Skipped
-	// branches and short loops leave gaps in the increasing sequence.
+	// Within each traversal, skipped branches and short loops may
+	// leave gaps in the increasing sequence of launch ordinals.
 	record := w.entry % ownershipabi.ChildOffset
 	if gp != &w.g || w.entry < 1 || w.entry > ownershipabi.MaxWorkerEntry ||
 		record < 1 || record > ownershipabi.MaxWorkerID || tag < 1 || tag >= ownershipabi.MaxWorkerID ||

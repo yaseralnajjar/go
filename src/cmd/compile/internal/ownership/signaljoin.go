@@ -191,6 +191,9 @@ func (flows channelFlows) signalJoins(main *ir.Func, joins channelJoins, shared 
 		// A skipped launch or a branch without a signal leaves the
 		// drain incomplete. Reaching the close requires every potential
 		// sender to have signaled exactly once, including all descendants.
+		if children[fn].stream {
+			continue // A fixed drain cannot account for an open-ended stream.
+		}
 		n *= 1 + children[fn].count
 		for j, arg := range args {
 			p := groups[workerChannel(arg)]

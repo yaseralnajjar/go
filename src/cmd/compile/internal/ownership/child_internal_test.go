@@ -553,3 +553,43 @@ func TestChildIndices(t *testing.T) {
 		t.Error("accepted hidden control flow")
 	}
 }
+
+func TestChildLoopGuards(t *testing.T) {
+	guard := childGuardFactory()
+	pos := src.NoXPos
+	integer := types.Types[types.TINT]
+	param := func() *types.Field { return types.NewField(pos, nil, integer) }
+	fn := ir.NewFunc(pos, pos, ir.Pkgs.Runtime.Lookup("ownershipChildLoop"), types.NewSignature(nil, []*types.Field{param(), param()}, nil))
+	reset := func(first, last int64) *ir.CallExpr {
+		a, b := ir.NewInt(pos, first), ir.NewInt(pos, last)
+		a.SetType(integer)
+		b.SetType(integer)
+		return ir.NewCallExpr(pos, ir.OCALLFUNC, fn.Nname, ir.Nodes{a, b})
+	}
+	a, b, c := guard(1, 1), guard(2, 2), guard(3, 3)
+	inner := ir.NewForStmt(pos, nil, nil, nil, ir.Nodes{reset(2, 2), b}, false)
+	outer := ir.NewForStmt(pos, nil, nil, nil, nil, false)
+	body := ir.Nodes{outer}
+	plan := childLaunch{stream: true, sites: []childSite{{tag: 1}, {tag: 2}, {tag: 3}},
+		cycles: []childRange{{inner, 1, 2}, {outer, 0, 3}},
+		arms:   []childArm{{&inner.Body, 1, 2}, {&outer.Body, 0, 3}},
+	}
+	for _, tc := range []struct {
+		name string
+		body ir.Nodes
+		ok   bool
+	}{
+		{"ordered", ir.Nodes{reset(1, 3), a, inner, c}, true},
+		{"missing", ir.Nodes{a, inner, c}, false},
+		{"late", ir.Nodes{a, reset(1, 3), inner, c}, false},
+		{"extra", ir.Nodes{reset(1, 3), a, inner, reset(1, 3), c}, false},
+		{"short", ir.Nodes{reset(1, 2), a, inner, c}, false},
+		{"wide", ir.Nodes{reset(0, 3), a, inner, c}, false},
+		{"reordered", ir.Nodes{reset(1, 3), inner, a, c}, false},
+	} {
+		outer.Body = tc.body
+		if validChildGuards(body, plan) != tc.ok {
+			t.Errorf("%s: expected valid=%t", tc.name, tc.ok)
+		}
+	}
+}

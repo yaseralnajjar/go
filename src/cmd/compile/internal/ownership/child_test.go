@@ -105,10 +105,10 @@ func TestChildLaunchReject(t *testing.T) {
 		{"sibling_cycle", "go child(c,n);go parent(c,n)"},
 		{"indirect", "f:=child;fp:=&f;go (*fp)(c,n)"},
 		{"recursive", "go parent(c,n)"},
-		{"unbounded", "for range n{go child(c,n)}"},
+		{"stream close", "for range n{go child(c,n)};close(c)"},
 		{"reassigned key", "for i:=range 2{i=0;if i==0{go child(c,n)}}"},
 		{"reused key", "var i int;for i=range 2{go child(c,i)}"},
-		{"loop in branch", "if n>0{for range n{go child(c,n)}}"},
+		{"stream cycle", "if n>0{for range n{go parent(c,n)}}"},
 		{"loop cycle", "for range 2{go parent(c,n)}"},
 		{"nested overflow", "for range 65536{for range 65536{go child(c,n)}}"},
 		{"descendant overflow", "for range 1073741823{go other(c,n)}"},
@@ -410,6 +410,63 @@ func relay(c chan int,n int){for i:=range 2{go child(c,n+i)}}
 func parent(c chan int,n int){%s}
 func main(){c:=make(chan int,3);go parent(c,9);s:=0;for range %d{s+= <-c};println(s)}`, tc.body, tc.count))
 			checkProfiles(t, dir, fmt.Sprintf("%d\n", tc.sum))
+		})
+	}
+}
+
+// Each source interval can run repeatedly, skip its last site and
+// terminate early. The launches outside an interval remain ordered.
+func TestChildStream(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"input", "for i:=range n{go leaf(c,i)}"},
+		{"condition", "i:=0;for i<n{go leaf(c,i);i++}"},
+		{"branch", "if n>0{for i:=range n{go leaf(c,i)}}"},
+		{"continue", "go leaf(c,0);for i:=range n{if i==0||i==n-1{continue};if i&1==0{go leaf(c,i)}else{go leaf(c,i)}};go leaf(c,n-1)"},
+		{"outer", "for i:=range n/4{for j:=range 4{go leaf(c,4*i+j)}}"},
+		{"inner", "for i:=range 4{for j:=range n/4{go leaf(c,4*j+i)}}"},
+		{"sequential", "for i:=range n/2{go leaf(c,i)};i:=n/2;for {if i==n{break};go leaf(c,i);i++}"},
+		{"descendant", "go relay(c,n)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+func leaf(c chan int,i int){c<-i}
+func relay(c chan int,n int){for i:=range n{go leaf(c,i)}}
+func parent(c chan int,n int){`+tc.body+`}
+func main(){
+ c:=make(chan int)
+ go parent(c,260)
+ var seen [260]bool
+ for range 260 {i:=<-c;if i<0||i>=260||seen[i]{return};seen[i]=true}
+ println("ok")
+}`)
+			checkProfiles(t, dir, "ok\n")
+		})
+	}
+}
+
+// The number of lexical sites in a streaming subtree cannot justify
+// closing a channel that a later invocation might still send on.
+func TestStreamSignalsReject(t *testing.T) {
+	for _, target := range []string{"stream", "relay"} {
+		t.Run(target, func(t *testing.T) {
+			dir := setup(t)
+			wait := 2
+			if target == "relay" {
+				wait++
+			}
+			write(t, dir, "main.go", fmt.Sprintf(`package main
+func leaf(out,done chan int){out<-1;done<-1}
+func stream(out,done chan int,n int){for range n{go leaf(out,done)};done<-1}
+func relay(out,done chan int,n int){go stream(out,done,n);done<-1}
+func main(){
+ out:=make(chan int,8)
+ done:=make(chan int,8)
+ go %s(out,done,5)
+ for range %d{<-done}
+ close(out)
+}`, target, wait))
+			rejectProfilesWith(t, dir, "cannot prove exclusive close")
 		})
 	}
 }
