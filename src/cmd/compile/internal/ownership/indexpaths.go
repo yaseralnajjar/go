@@ -5,7 +5,9 @@
 package ownership
 
 import (
+	"go/constant"
 	"maps"
+	"math"
 
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/types"
@@ -79,17 +81,54 @@ func (r *reachingValues) indexLocal(x *ir.Name) bool {
 
 func (r *reachingValues) indexTest(p *flowPoint) (*ir.Name, ir.Op, int64) {
 	if cmp, ok := r.flow.predicate[p].(*ir.BinaryExpr); ok {
-		v, op, k := limitOperands(cmp)
-		if x, ok := v.(*ir.Name); ok && k >= 0 && r.indexLocal(x) {
-			return x, op, k
+		v, op, lit := cmp.X, cmp.Op(), cmp.Y
+		if ir.IsConst(v, constant.Int) {
+			v, op, lit = lit, commuteComparison(op), v
+		}
+		if x, ok := v.(*ir.Name); ok && r.indexLocal(x) && ir.IsConst(lit, constant.Int) {
+			if k, ok := constant.Int64Val(lit.Val()); ok && (k >= 0 || x.Type().IsSigned()) {
+				return x, op, k
+			}
 		}
 	}
 	return nil, ir.OXXX, 0
 }
 
-// An absent name has its full type domain. In particular, an upper
-// bound on a possibly negative signed integer cannot create a fact.
-func (in indexIntervals) branch(x *ir.Name, op ir.Op, k int64, yes bool) (indexIntervals, bool) {
+// Keep bounds that cross zero separate from nonnegative progressions.
+// No consumer of an indexInterval can mistake a negative operand for
+// an array offset. A name occurs in at most one of the two maps.
+type indexState struct {
+	values indexIntervals
+	signed map[*ir.Name]signedBounds
+}
+
+type signedBounds struct {
+	lo, hi int64
+}
+
+func (b signedBounds) restrict(op ir.Op, k int64) (signedBounds, bool) {
+	switch op {
+	case ir.OLT:
+		if k == math.MinInt64 {
+			return b, false
+		}
+		b.hi = min(b.hi, k-1)
+	case ir.OLE:
+		b.hi = min(b.hi, k)
+	case ir.OGT:
+		if k == math.MaxInt64 {
+			return b, false
+		}
+		b.lo = max(b.lo, k+1)
+	case ir.OGE:
+		b.lo = max(b.lo, k)
+	case ir.OEQ:
+		b.lo, b.hi = max(b.lo, k), min(b.hi, k)
+	}
+	return b, b.lo <= b.hi
+}
+
+func (in indexState) branch(x *ir.Name, op ir.Op, k int64, yes bool) (indexState, bool) {
 	if !yes {
 		switch op {
 		case ir.OLT:
@@ -107,17 +146,43 @@ func (in indexIntervals) branch(x *ir.Name, op ir.Op, k int64, yes bool) (indexI
 		}
 	}
 	lo, hi := uint64(0), indexTypeMax(x.Type())
-	b, known := in[x]
-	if !known {
-		if x.Type().IsSigned() && op != ir.OGE && op != ir.OGT && op != ir.OEQ {
+	b, known := in.values[x]
+	if x.Type().IsSigned() && !known {
+		window, ok := in.signed[x]
+		if !ok {
+			window = signedBounds{-int64(hi) - 1, int64(hi)}
+		}
+		window, ok = window.restrict(op, k)
+		if !ok {
+			return in, false
+		}
+		if window.lo < 0 {
+			in.signed = maps.Clone(in.signed)
+			if in.signed == nil {
+				in.signed = make(map[*ir.Name]signedBounds)
+			}
+			in.signed[x] = window
 			return in, true
 		}
+		if in.signed != nil {
+			in.signed = maps.Clone(in.signed)
+			delete(in.signed, x)
+		}
+		in.values = maps.Clone(in.values)
+		in.values[x] = interval(uint64(window.lo), uint64(window.hi))
+		return in, true
+	}
+	if k < 0 {
+		// All remaining names are nonnegative.
+		return in, op != ir.OLT && op != ir.OLE && op != ir.OEQ
+	}
+	if !known {
 		b = interval(0, hi)
 	}
 	switch op {
 	case ir.OLT:
 		if k == 0 {
-			return nil, false
+			return in, false
 		}
 		hi = uint64(k) - 1
 	case ir.OLE:
@@ -133,11 +198,11 @@ func (in indexIntervals) branch(x *ir.Name, op ir.Op, k int64, yes bool) (indexI
 	}
 	b, ok := b.restrict(lo, hi)
 	if !ok {
-		return nil, false
+		return in, false
 	}
-	out := maps.Clone(in)
-	out[x] = b
-	return out, true
+	in.values = maps.Clone(in.values)
+	in.values[x] = b
+	return in, true
 }
 
 // A stable operand reads the incoming state before any destination
@@ -181,10 +246,10 @@ func (r *reachingValues) indexWrites(stmt ir.Node) indexWrites {
 
 // Propagate only live inputs. Preserve the old state for other
 // successors, for simultaneous assignments and for the join cache.
-func (in indexIntervals) advance(writes indexWrites, live ir.NameSet) indexIntervals {
-	if len(writes) == 0 && len(in) == len(live) {
+func (in indexState) advance(writes indexWrites, live ir.NameSet) indexState {
+	if len(writes) == 0 && len(in.values) == len(live) && len(in.signed) == 0 {
 		same := true
-		for x := range in {
+		for x := range in.values {
 			if !live.Has(x) {
 				same = false
 				break
@@ -194,18 +259,23 @@ func (in indexIntervals) advance(writes indexWrites, live ir.NameSet) indexInter
 			return in
 		}
 	}
-	out := make(indexIntervals, len(live))
+	out := indexState{values: make(indexIntervals, len(live))}
 	for x := range live {
 		v, written := writes[x]
 		if !written {
-			if b, ok := in[x]; ok {
-				out[x] = b
+			if b, ok := in.values[x]; ok {
+				out.values[x] = b
+			} else if window, ok := in.signed[x]; ok {
+				if out.signed == nil {
+					out.signed = make(map[*ir.Name]signedBounds)
+				}
+				out.signed[x] = window
 			}
 		} else if v.result != nil {
-			out[x] = *v.result
+			out.values[x] = *v.result
 		} else if v.operand != nil {
-			if b := in.interval(v.operand); b.hi <= indexTypeMax(x.Type()) {
-				out[x] = b
+			if b := in.evaluate(v.operand, nil); b.hi <= indexTypeMax(x.Type()) {
+				out.values[x] = b
 			}
 		}
 	}
@@ -287,7 +357,7 @@ func (r *reachingValues) indexPathsFrom(uses map[*flowPoint][]indexUse, entry in
 	}
 	type path struct {
 		at    *flowPoint
-		facts indexIntervals
+		facts indexState
 	}
 	writes := make(map[*flowPoint]indexWrites)
 	for p, stmt := range r.flow.stmt {
@@ -297,8 +367,8 @@ func (r *reachingValues) indexPathsFrom(uses map[*flowPoint][]indexUse, entry in
 	}
 	live := r.indexInputs(uses, writes)
 	out := make(map[ir.Node]indexInterval)
-	seen := make(map[*flowPoint][]indexIntervals)
-	work := []path{{r.entry, entry}}
+	seen := make(map[*flowPoint][]indexState)
+	work := []path{{r.entry, indexState{values: entry}}}
 	for len(work) > 0 {
 		in := work[len(work)-1]
 		work = work[:len(work)-1]
@@ -310,12 +380,12 @@ func (r *reachingValues) indexPathsFrom(uses map[*flowPoint][]indexUse, entry in
 				continue
 			}
 			if len(paths) == maxPaths {
-				in.facts = make(indexIntervals)
+				in.facts = indexState{values: make(indexIntervals)}
 			}
 			seen[p] = append(paths, in.facts)
 		}
 		for _, use := range uses[p] {
-			b := in.facts.interval(use.index)
+			b := in.facts.evaluate(use.index, nil)
 			if prev, ok := out[use.site]; ok {
 				b = prev.hull(b)
 			}
@@ -338,9 +408,9 @@ func (r *reachingValues) indexPathsFrom(uses map[*flowPoint][]indexUse, entry in
 	return out
 }
 
-func knownIndexPath(paths []indexIntervals, facts indexIntervals) bool {
+func knownIndexPath(paths []indexState, facts indexState) bool {
 	for _, old := range paths {
-		if maps.Equal(old, facts) {
+		if maps.Equal(old.values, facts.values) && maps.Equal(old.signed, facts.signed) {
 			return true
 		}
 	}

@@ -547,6 +547,10 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 		if fn == intrinsic {
 			continue
 		}
+		if base.Ctxt.Pkgpath == "math" && FloatOperation(fn.Sym().Name) {
+			installFloatOperation(fn)
+			continue
+		}
 		if base.Ctxt.Pkgpath == "testing/internal/testdeps" && !fn.IsPackageInit() {
 			installTestOperation(fn)
 			continue

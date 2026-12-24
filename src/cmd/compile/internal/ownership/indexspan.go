@@ -72,8 +72,12 @@ func (facts indexIntervals) interval(index ir.Node) indexInterval {
 }
 
 func (facts indexIntervals) evaluate(index ir.Node, calls *indexCalls) indexInterval {
+	return indexState{values: facts}.evaluate(index, calls)
+}
+
+func (facts indexState) evaluate(index ir.Node, calls *indexCalls) indexInterval {
 	if x, ok := index.(*ir.Name); ok {
-		if r, known := facts[x]; known {
+		if r, known := facts.values[x]; known {
 			return r
 		}
 	}
@@ -86,6 +90,14 @@ func (facts indexIntervals) evaluate(index ir.Node, calls *indexCalls) indexInte
 	}
 	limit := indexTypeMax(t)
 	switch n := index.(type) {
+	case *ir.UnaryExpr:
+		if x, ok := n.X.(*ir.Name); ok && n.Op() == ir.ONEG && t.IsSigned() && x.Type() == t {
+			// Negating the most negative value wraps at the original
+			// width, even when the result is subsequently widened.
+			if b, ok := facts.signed[x]; ok && b.hi <= 0 && b.lo >= -int64(limit) {
+				return interval(uint64(-b.hi), uint64(-b.lo))
+			}
+		}
 	case *ir.ConvExpr:
 		if (n.Op() == ir.OCONV || n.Op() == ir.OCONVNOP) && n.X.Type().IsInteger() {
 			if x := facts.evaluate(n.X, calls); x.hi <= limit {
@@ -94,7 +106,7 @@ func (facts indexIntervals) evaluate(index ir.Node, calls *indexCalls) indexInte
 		}
 	case *ir.CallExpr:
 		if calls != nil {
-			if r, ok := calls.result(facts, n); ok && r.hi <= limit {
+			if r, ok := calls.result(facts.values, n); ok && r.hi <= limit {
 				return r
 			}
 		}
@@ -112,7 +124,7 @@ func (facts indexIntervals) evaluate(index ir.Node, calls *indexCalls) indexInte
 // Compute endpoints and steps only after ruling out overflow. A mask
 // or remainder can give an upper bound without being monotone. The
 // checker still visits both operands and handles any possible trap.
-func (facts indexIntervals) arithmetic(n *ir.BinaryExpr, limit uint64, calls *indexCalls) (indexInterval, bool) {
+func (facts indexState) arithmetic(n *ir.BinaryExpr, limit uint64, calls *indexCalls) (indexInterval, bool) {
 	switch n.Op() {
 	case ir.OAND:
 		// A nonnegative operand clears the sign bit. A constant

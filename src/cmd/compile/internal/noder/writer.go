@@ -1222,9 +1222,11 @@ func (w *writer) funcExt(obj *types2.Func) {
 				decl.Recv == nil && (decl.Name.Value == "HasArgs" || decl.Name.Value == "Fail")
 			contextOp := base.Flag.Ownership && base.Flag.Std && base.Ctxt.Pkgpath == "context" &&
 				decl.Recv == nil && ownership.ContextOperation(decl.Name.Value)
+			floatOp := base.Flag.Ownership && base.Flag.Std && base.Ctxt.Pkgpath == "math" &&
+				decl.Recv == nil && ownership.FloatOperation(decl.Name.Value)
 			fieldOp := base.Flag.Ownership && base.Flag.Std && base.Ctxt.Pkgpath == "internal/ownership" &&
 				decl.Recv == nil && (decl.Name.Value == "Field" || decl.Name.Value == "NumField")
-			if _, ok := w.p.linknames[obj]; !ok && wi == nil && !atomic && !syncOp && !fileOp && !timeOp && !testOp && !contextOp && !fieldOp {
+			if _, ok := w.p.linknames[obj]; !ok && wi == nil && !atomic && !syncOp && !fileOp && !timeOp && !testOp && !contextOp && !floatOp && !fieldOp {
 				w.p.errorf(decl, "missing function body")
 			}
 		}

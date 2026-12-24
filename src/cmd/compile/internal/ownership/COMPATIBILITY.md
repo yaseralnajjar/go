@@ -373,6 +373,36 @@ The [compiler](dependency.go) type-checks the package and follows local referenc
 
 For a dependency with an unsupported import, [declaration selection](../noder/ownershipselect.go) can also omit unreferenced package functions before encoding their generic bodies. It retains all method signatures, initializers and variable declarations. It can omit an unused concrete method body. A selector on a file import that cannot be shadowed identifies a package member. For a concrete method selection the compiler follows the declaring method identified by the type checker. Both compiler walks apply the same signature rule to concrete interface calls. The writer keeps same-name candidates when a generic declaration may still have free parameters. The IR walk keeps uncertain matches involving compiler shapes. Package function requests retain their implementations. An untyped method selector can match unrelated receivers. The IR filter retains possible [checked method contracts](methodsummary.go), including error signatures that still need inference. It preserves incompatible signatures for type checking. An imported method without a checked entry cannot be called. A direct local reference always keeps its exact target. An [archive test](dependencyselect_test.go) checks that an omitted method still satisfies a constraint but cannot be called without a summary. An unused generic function is absent from the resulting archive. A stale caller cannot instantiate it. The existing rules for `unsafe` and, in the standard library, the bootstrap dependencies `runtime` and `internal/race` still apply. Removing an import gives checked code no permission to call its APIs.
 
+### Floating-point data on the wire
+
+The [vector service](testdata/tcpbench/vectors.go) reads pairs of big-endian
+binary64 coordinates using `bufio.Reader.Peek` and `encoding/binary`. It
+copies both numbers before discarding the view. Each full frame gets a
+JSON response with the rounded distance and a validity flag. A partial
+frame at EOF counts toward the input bytes and produces no response.
+Run the [load test](testdata/tcpbench/measure.py) with
+`--vectors --handlers --snapshots`. Passing this reader to `io.ReadFull`
+still requires a proof for forwarding a record containing an interface.
+
+The [driver](../../../go/internal/load/ownership.go) selects the portable
+Go implementations from `math`. The compiler [checks the signatures](float.go)
+of the four IEEE 754 bit conversions and uses the same [scalar operations](word.go)
+as channels. No `unsafe` import or assembly permission passes to the
+caller. The [tests](mathbits_test.go) include signed zeros, subnormals,
+infinities, NaN payloads and invalid declarations.
+
+When a worker uses a [compiler intrinsic](../noder/ownershippoll.go),
+its original symbol identifies the machine operation. Copying the
+fallback body into the caller under a fresh name would lose this identity.
+The linker still checks all calls that survive code generation.
+
+Support is per function. A full package build checks the panic paths in
+the unused architecture stubs. Other open cases include table selection
+through pointers, large-argument trigonometric reduction, branches in
+`Gamma` and the recursive call in `Pow`. As with other architectures,
+portable math implementations can round differently from assembly.
+The wire format tests compare the exact transmitted bytes.
+
 ### Path components and byte searches
 
 The [driver](../../../go/internal/load/ownership.go) resolves imports of

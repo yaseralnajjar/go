@@ -144,7 +144,12 @@ func instantiatePollBodies(pkg *ir.Package) {
 			if !ok || x.Class != ir.PFUNC || x.Func == nil {
 				return
 			}
-			if !importedPollBody(pkg, x.Func) {
+			// An SSA intrinsic is identified by its original symbol.
+			// Replaying the Go fallback under a fresh name would turn
+			// a machine operation into a call, possibly to a loop.
+			// Any actual fallback call still needs a bounded target
+			// in the linked worker graph.
+			if ir.IsIntrinsicCall(call) || !importedPollBody(pkg, x.Func) {
 				// A replayed body may reference an indirect dependency.
 				// Record only its actual source edges. Each one also
 				// needs a checked summary at the call site.

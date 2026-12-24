@@ -8,10 +8,12 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"internal/testenv"
 	"io"
+	"math"
 	"net"
 	"os"
 	"os/exec"
@@ -1372,7 +1374,7 @@ func main(){
 // Keep several handlers busy across listener shutdown. Only release
 // their final input after the kernel has stopped admitting connections.
 func TestWorkerTCPDrain(t *testing.T) {
-	for _, mode := range []string{"tcpbuffered", "tcpcollect", "tcpcollect,tcpsnapshots", "tcprecords,tcpsnapshots", "tcptext,tcpsnapshots", "tcpjson,tcpsnapshots", "tcppaths,tcpsnapshots"} {
+	for _, mode := range []string{"tcpbuffered", "tcpcollect", "tcpcollect,tcpsnapshots", "tcprecords,tcpsnapshots", "tcptext,tcpsnapshots", "tcpjson,tcpsnapshots", "tcppaths,tcpsnapshots", "tcpvectors,tcpsnapshots"} {
 		t.Run(mode, func(t *testing.T) { testWorkerTCPMode(t, mode) })
 	}
 }
@@ -1405,6 +1407,7 @@ func testWorkerTCPMode(t *testing.T, mode string) {
 func testWorkerTCPDrain(t *testing.T, app string, procs int, mode string) {
 	receipts := strings.HasPrefix(mode, "tcpjson")
 	paths := strings.HasPrefix(mode, "tcppaths")
+	vectors := strings.HasPrefix(mode, "tcpvectors")
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
 	cmd := testenv.CommandContext(t, ctx, app)
@@ -1439,6 +1442,15 @@ func testWorkerTCPDrain(t *testing.T, app string, procs int, mode string) {
 	// acknowledge it before shutdown. Leave the final record unterminated.
 	record := func(i int) []byte {
 		b := bytes.Repeat([]byte{byte(i)}, size)
+		if vectors {
+			// Leave two bytes of an incomplete frame buffered across
+			// shutdown. The final byte must not trigger a response.
+			for j := 0; j+16 <= len(b); j += 16 {
+				binary.BigEndian.PutUint64(b[j:], math.Float64bits(float64(3*(i+1))))
+				binary.BigEndian.PutUint64(b[j+8:], math.Float64bits(float64(-4*(i+1))))
+			}
+			return b
+		}
 		if receipts {
 			// Alternate complete strings and strings missing the opening quote.
 			for j := range b {
@@ -1456,6 +1468,10 @@ func testWorkerTCPDrain(t *testing.T, app string, procs int, mode string) {
 		return b
 	}
 	reply := func(i int) []byte {
+		if vectors {
+			row := fmt.Appendf(nil, "{\"magnitude\":%d,\"valid\":true}\n", 5*(i+1))
+			return bytes.Repeat(row, size/16)
+		}
 		if paths {
 			return fmt.Appendf(nil, "{\"file\":%d,\"ext\":%d,\"absolute\":true}\n", 65+i, size-5)
 		}
@@ -1466,6 +1482,9 @@ func testWorkerTCPDrain(t *testing.T, app string, procs int, mode string) {
 	}
 	last := byte(42)
 	final := []byte{last}
+	if vectors {
+		final = nil
+	}
 	if paths {
 		final = []byte("{\"file\":0,\"ext\":1,\"absolute\":false}\n")
 	}

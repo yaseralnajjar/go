@@ -1139,6 +1139,16 @@ Here `k` is between 0 and 3, so the first address can touch elements 0, 2, 4 and
 
 The [arithmetic checks](indexspan.go) test the endpoints before adding, subtracting, multiplying or shifting. A positive divisor and a nonnegative dividend permit a quotient or remainder bound. A conversion keeps the interval only if every value fits. When a proof fails, an unsigned result still has the full bound of its type. For example, `uint8(255+j)` can select element zero when `j` is one.
 
+Signed comparisons can establish the bounds in either order. For example,
+within `-323 <= n && n < 0`, the subscript `uint(-n)/32` ranges from 0
+through 10. The [path analysis](indexpaths.go) keeps values that might
+be negative separate from nonnegative index ranges. It can use the
+magnitude only after ruling out the most negative value of the operand's
+original type. Negating that value would overflow before any conversion to
+a wider type. An intervening assignment kills the earlier bounds. The
+[exhaustive check](signedindex_internal_test.go) enumerates all signed
+byte values for each pair of comparisons supplied by the fuzzer.
+
 For a slice such as `b[lo:hi:limit]`, the [checker](extent.go) combines these arithmetic intervals with the guards on the current control-flow edge. The largest possible start must fit below or equal to the smallest end, and the largest end must fit within the smallest limit. The limit must fit the known capacity before the bounds check can be removed. Visible length is a separate guarantee when a callee can observe only initialized elements. A successful projection keeps the minimum end and limit minus the maximum start as lower bounds on its length and capacity. [Tests](extent_test.go) compare inferred bounds with every concrete slice in small intervals.
 
 A [counted loop](counter.go) can establish a range for the body

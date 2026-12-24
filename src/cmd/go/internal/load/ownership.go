@@ -57,6 +57,18 @@ func ownershipSources(path string) []string {
 		return []string{"ownership_encode.go", "ownership_scan.go"}
 	case "errors":
 		return []string{"errors.go", "ownership.go"}
+	case "math":
+		// Use upstream's portable Go implementations. The checked
+		// declarations replace only the unsafe bit conversions.
+		return []string{
+			"abs.go", "acosh.go", "asin.go", "asinh.go", "atan.go", "atan2.go", "atanh.go", "bits.go",
+			"cbrt.go", "const.go", "copysign.go", "dim.go", "dim_noasm.go", "erf.go", "erfinv.go", "exp.go",
+			"exp2_noasm.go", "exp_noasm.go", "expm1.go", "floor.go", "floor_noasm.go", "fma.go", "frexp.go",
+			"gamma.go", "hypot.go", "hypot_noasm.go", "j0.go", "j1.go", "jn.go", "ldexp.go", "lgamma.go",
+			"log.go", "log10.go", "log1p.go", "log_stub.go", "logb.go", "mod.go", "modf.go", "nextafter.go",
+			"ownership.go", "pow.go", "pow10.go", "remainder.go", "signbit.go", "sin.go", "sincos.go",
+			"sinh.go", "sqrt.go", "stubs.go", "tan.go", "tanh.go", "trig_reduce.go",
+		}
 	case "os", "time":
 		return []string{"ownership_linux_amd64.go"}
 	case "slices":
