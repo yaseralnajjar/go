@@ -556,3 +556,49 @@ func TestEndpointIntervals(t *testing.T) {
 		}
 	}
 }
+
+// Compare both parenthesizations with mathematical distances. Two
+// nonnegative signed operands always fit in the unsigned sum, even
+// when adding them in the index expression would overflow int.
+func FuzzIndexFromEnd(f *testing.F) {
+	old := typecheck.Target
+	typecheck.Target = ir.NewPackage(true)
+	f.Cleanup(func() { typecheck.Target = old })
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	pkg := types.NewPkg("index.tail", "tail")
+	fn := ir.NewFunc(pos, pos, pkg.Lookup("fill"), types.NewSignature(nil, nil, nil))
+	word := types.Types[types.TINT]
+	i := ir.NewNameAt(pos, pkg.Lookup("i"), word)
+	buf := ir.NewNameAt(pos, pkg.Lookup("buf"), types.NewSlice(types.Types[types.TUINT8]))
+	i.Curfn, buf.Curfn = fn, fn
+	length := ir.NewUnaryExpr(pos, ir.OLEN, buf)
+	length.SetType(word)
+	binary := func(op ir.Op, x, y ir.Node) ir.Node {
+		n := ir.NewBinaryExpr(pos, op, x, y)
+		n.SetType(word)
+		return n
+	}
+	for _, tc := range [][4]int64{
+		{0, 4, 2, 6}, {0, 5, 2, 6}, {0, 4, 0, 6}, {1, 5, 0, 6}, {1, 2, -1, 2},
+		{0, 1, 1<<63 - 1, 1<<63 - 1}, {0, 0, 1<<63 - 1, 1<<63 - 1},
+	} {
+		f.Add(tc[0], tc[1], tc[2], tc[3])
+	}
+	f.Fuzz(func(t *testing.T, low, high, offset, minimum int64) {
+		if low < 0 || high < low || minimum < 0 {
+			return
+		}
+		c := checker{fn: fn, intLimits: []intLimit{{x: i, low: low, high: high}}}
+		k := ir.NewInt(pos, offset)
+		want := offset >= 0 && (low > 0 || offset > 0) && uint64(high)+uint64(offset) <= uint64(minimum)
+		for _, index := range []ir.Node{
+			binary(ir.OSUB, binary(ir.OSUB, length, k), i),
+			binary(ir.OSUB, length, binary(ir.OADD, k, i)),
+		} {
+			if got := c.indexFromEnd(index, buf, minimum); got != want {
+				t.Fatalf("minimum %d, i in [%d,%d], offset %d: got %t for %v, want %t", minimum, low, high, offset, got, index, want)
+			}
+		}
+	})
+}

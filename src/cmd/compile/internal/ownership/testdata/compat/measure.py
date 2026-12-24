@@ -1825,6 +1825,8 @@ def main():
                 fork, official, here.parent / "bench" / "readbytes" / "main.go", app, env)
             report["io.ReadFull and io.Copy with two string readers"] = compare(
                 fork, official, here.parent / "bench" / "readtext" / "main.go", app, env)
+            report["sorted index of JSON event fingerprints"] = compare(
+                fork, official, here / "eventindex.go", app, env)
             report["xxhash.Sum64 over forwarded buffers"] = compare(
                 fork, official, here / "digest.go", app, env)
             report["xxhash.Sum64 over imported packet pairs"] = compare(

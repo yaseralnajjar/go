@@ -693,7 +693,7 @@ func (c *checker) proveIndex(n *ir.IndexExpr) {
 		}
 	}
 	i := bound(n.Index, -1)
-	if i >= 0 && i < length || fromEnd(n.Index, x, length) {
+	if i >= 0 && i < length || c.indexFromEnd(n.Index, x, length) {
 		n.SetBounded(true)
 		return
 	}
@@ -842,6 +842,27 @@ func (c *checker) rangeLengths(loop *ir.RangeStmt) {
 			c.scopedLength(pair.long, 1)
 		}
 	}
+}
+
+// indexFromEnd proves that the distance subtracted from the current
+// length is in [1, minimum]. Charge each nonnegative term against the
+// remaining length so neither the index nor the proof can overflow.
+func (c *checker) indexFromEnd(n ir.Node, x *ir.Name, minimum int64) bool {
+	positive := false
+	for !currentLength(n, x) {
+		sub, ok := n.(*ir.BinaryExpr)
+		if !ok || sub.Op() != ir.OSUB || sub.Type() != types.Types[types.TINT] || len(sub.Init()) != 0 || len(sub.Y.Init()) != 0 {
+			return false
+		}
+		low, high := c.expressionBounds(sub.Y)
+		if low < 0 || low > high || high > minimum {
+			return false
+		}
+		positive = positive || low > 0
+		minimum -= high
+		n = sub.X
+	}
+	return positive
 }
 
 // fromEnd proves len(x)-k is an index in x. The subtraction must be

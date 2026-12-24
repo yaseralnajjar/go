@@ -16,6 +16,20 @@ Run the [record benchmark](testdata/bench/jsonvalid/main.go) from this directory
 python3 testdata/bench/measure.py "$GOROOT/bin/go" --stock-go "$STOCK_GOROOT/bin/go" --workload jsonvalid
 ```
 
+## Indexing JSON events
+
+The [event index](testdata/compat/eventindex.go) generates 100,000 JSON records in a reusable buffer. It validates each record, hashes it with `github.com/cespare/xxhash/v2` v2.3.0 and sorts the fingerprints with `sort.Ints`. A second pass uses `sort.SearchInts` to check membership. A fingerprint match alone cannot establish record identity.
+
+Run from this directory with the fork and the module dependencies available. The ownership build selects the pure Go implementation of xxhash.
+
+```sh
+cd testdata/compat
+go build -ownership -mod=readonly -o eventindex eventindex.go
+./eventindex
+```
+
+A successful run prints `ok`. The [compatibility harness](testdata/compat/measure.py) also compares ordinary compilation with stock Go and checks the ownership binary for collector symbols.
+
 ## Counting consecutive lines
 
 [uniqcount](testdata/uniqcount/main.go) counts adjacent equal lines on standard input. Two records exchange variable-length byte buffers. The next read can reuse the previous buffer. The program preserves arbitrary bytes and completes a final unterminated line with a newline. From the root of a built fork on linux/amd64, run

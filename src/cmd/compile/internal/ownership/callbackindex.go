@@ -57,7 +57,7 @@ func proveCallbackIndices(pkg *ir.Package, bindings map[*ir.Func]*callbackBindin
 		if count := searchCalls(fn, b); count == 0 || count != uses[b.entry] {
 			continue
 		}
-		proveSearchAccess(e.calls, b)
+		proveSearchAccess(pkg, fn, e.calls, b)
 	}
 	// The same closed caller set establishes nonempty buffers for
 	// private copies of reductions, including generic instantiations.
@@ -66,7 +66,7 @@ func proveCallbackIndices(pkg *ir.Package, bindings map[*ir.Func]*callbackBindin
 
 // Match len(s) and the same captured header. Both the header and
 // index must retain their incoming values through the entire callback.
-func proveSearchAccess(sites []*ir.CallExpr, b *callbackBinding) {
+func proveSearchAccess(pkg *ir.Package, fn *ir.Func, sites []*ir.CallExpr, b *callbackBinding) {
 	// A stored predicate can be reused. Each caller must pass the
 	// measured slice in the same environment slot, even on cold paths.
 	slot := -1
@@ -86,6 +86,17 @@ func proveSearchAccess(sites []*ir.CallExpr, b *callbackBinding) {
 	if key == nil || key.Type() != types.Types[types.TINT] || ir.Reassigned(key) ||
 		data == nil || data.Type() != sites[0].Args[slot+1].Type() || ir.Reassigned(data) {
 		return
+	}
+	// Every call supplies the length of the same capture as its limit.
+	// On loop exit the lower endpoint may equal the limit, even for
+	// empty input. Never export a strict bound for an insertion point.
+	limit := &ir.OwnershipLength{Param: slot + 1, Nonnegative: true}
+	if lengthSignature(fn.Type(), limit) && !ir.Any(fn, func(n ir.Node) bool {
+		return n.Op() == ir.ORETURN && n != fn.Body[2] || n.Op() == ir.ODEFER
+	}) {
+		fact := pkg.OwnershipSummaries[fn]
+		fact.Length = limit
+		saveSummary(pkg, fn, fact)
 	}
 	ir.VisitList(b.entry.Body, func(n ir.Node) {
 		if at, ok := n.(*ir.IndexExpr); ok && at.Op() == ir.OINDEX && at.X == data && at.Index == key && len(at.Init()) == 0 {
