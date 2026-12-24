@@ -70,5 +70,7 @@ func main() {
 			return
 		}
 	}
-	println(s.count())
+	if s.count() == 192 {
+		println("ok")
+	}
 }

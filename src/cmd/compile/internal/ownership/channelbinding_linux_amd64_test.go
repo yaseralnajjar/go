@@ -205,5 +205,5 @@ func TestChannelBindingBroadcast(t *testing.T) {
 		t.Fatal(err)
 	}
 	write(t, dir, "main.go", string(src))
-	checkProfiles(t, dir, "192\n")
+	checkProfiles(t, dir, "ok\n")
 }
