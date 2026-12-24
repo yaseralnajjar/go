@@ -274,6 +274,24 @@ The [linker](../../../link/internal/ld/ownershipfile.go) checks the order of sel
 
 #### Standard HTTP service
 
+**Checkpoint `fae7d45e`, Linux/amd64.** The standard
+`internal/mediatype.Parse` and `NextParam` now run under ownership.
+On 18 upstream inputs and 180 generated headers, the type and first
+parameter (including the remaining text and error status) produced
+identical output in stock Go, ordinary, optimized ownership and debug
+ownership builds. [Lifetime checks](snapshot_linux_amd64_test.go)
+on 128 projections of 131,073 bytes saw 256 acquisitions and 256
+releases in each ownership profile. Two allocations were live at
+peak, totaling 262,148 bytes.
+
+Extended parameter decoding still needs a verified allocation bound.
+The HTTP service still fails to compile in 13 dependencies without
+cgo and 16 with cgo in both profiles. Ordinary HTTP remained byte
+identical to stock Go and passed socket checks at 1, 2, 4 and 8
+processors. The concurrent JSON validation and xxhash workload passed
+at the same settings across all four builds. HTTP requires the full
+service, including serialization and its connection lifecycle.
+
 **Checkpoints `8936d0d2` and `88087131`, Linux/amd64.** A buffered
 reader can now assemble complete records using the standard
 `ReadBytes` and `ReadString` methods without a recovery handler when

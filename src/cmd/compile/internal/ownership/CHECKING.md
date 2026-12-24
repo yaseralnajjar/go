@@ -2343,6 +2343,17 @@ For optimized builds the compiler can [inline a checked leaf function](viewinlin
 
 A short declaration may receive several views with an optional final Boolean status, as in `name, value, ok := strings.Cut(line, ": ")`. Each string destination must be fresh or blank when the input is borrowed. The [split helpers](../../../../strings/ownership_cut.go) borrow the same source on success and failure. The [lifetime verifier](snapshotaudit.go) traces every string position back to the same source through the multiple assignment. A literal empty field needs no storage. Even without a status, the final view must keep the source alive through its last read. A [release trace](snapshot_linux_amd64_test.go) verifies that the last use of a derived suffix precedes the single release of the full buffer.
 
+[Composed calls](viewresult.go) bind the innermost producer first.
+A private result can be rebound alongside a status variable after the
+entire tuple has been evaluated. Existing names receive new values from
+temporary slots. Declarations keep their lexical scope. A view returned
+from a local producer needs [a snapshot](stringresult.go) before the
+producer dies, even when the view covers the entire allocation. For
+`s[len(field):]`, the [window proof](stringview.go) follows unchanged
+headers from `field` back to `s`. Two fields derived from the same
+allocation can have unrelated lengths.
+
+
 [Concatenation](../../../../runtime/ownership_string_linux_amd64.go) copies operands into a single allocation even when only one operand is nonempty. Empty results require no storage. The compiler attributes reads of every local view to the original storage. After each statement it releases the most recently acquired snapshot if no later statement can read it, repeating while the next pending release is also a dead snapshot. A live owner above a snapshot delays its release. A loop counts as a single statement for storage acquired outside it. An exit from the loop body still has its own cleanup. [System call traces](snapshot_linux_amd64_test.go) cover views, early return, loop exits, handled panic and cancellation. Snapshot reassignment, capture, deferred use of the header, return of a substring as an owner and channel transfer are unsupported. Each operand of an `&&` or `||` chain inherits length bounds from the preceding conditions on the path to that operand. The bounds expire at the join.
 
 ### Building a string
