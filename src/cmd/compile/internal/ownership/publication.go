@@ -18,7 +18,8 @@ import (
 // never escapes the guard. Each Load makes a private copy at the point
 // of the call, even if another worker replaces the value immediately.
 type publication struct {
-	operations []*ir.CallExpr
+	operations    []*ir.CallExpr
+	payload, lock *types.Type
 	guardedPublication
 	identity versionIdentity
 	first    *ir.CallExpr
@@ -76,9 +77,25 @@ func publicationCall(call *ir.CallExpr) (*ir.Name, string) {
 	return nil, ""
 }
 
-func (tasks *taskChecks) lowerPublications(pkg *ir.Package) bool {
+// pointerValues records the concrete type proved for each unboxed
+// atomic.Value operation. The two APIs share one version graph. A
+// snapshot can move between cells without acquiring a new identity.
+type pointerValues map[*ir.CallExpr]*types.Type
+
+func (values pointerValues) access(call *ir.CallExpr) (x *ir.Name, method string, args ir.Nodes) {
+	if values[call] != nil {
+		x, method = valueCall(call)
+		return x, method, call.Args[1:]
+	}
+	if x, method = publicationCall(call); x != nil {
+		return x, method, call.Args[2:]
+	}
+	return nil, "", nil
+}
+
+func (tasks *taskChecks) lowerPublications(pkg *ir.Package, values pointerValues) bool {
 	var main *ir.Func
-	var needed bool
+	needed := len(values) != 0
 	for _, fn := range pkg.Funcs {
 		if frameMain(fn) {
 			main = fn
@@ -112,7 +129,7 @@ func (tasks *taskChecks) lowerPublications(pkg *ir.Package) bool {
 		if !ok {
 			continue
 		}
-		x, op := publicationCall(call)
+		x, op, _ := values.access(call)
 		if op != "Store" || cells[x] != nil {
 			continue
 		}
@@ -122,17 +139,23 @@ func (tasks *taskChecks) lowerPublications(pkg *ir.Package) bool {
 			continue
 		}
 		t := x.Type()
-		if !packageField(t.Field(0).Type.Elem().Elem()) {
+		var payload, lock *types.Type
+		if ptr := values[call]; ptr != nil {
+			payload, lock = ptr.Elem(), t.Field(1).Type
+		} else {
+			payload, lock = t.Field(0).Type.Elem().Elem(), t.Field(2).Type
+		}
+		if !packageField(payload) {
 			reject(x, "atomic pointer requires a scalar or small pointer-free snapshot")
 			return true
 		}
 		order = append(order, x)
-		cells[x] = &publication{first: call, index: i}
+		cells[x] = &publication{first: call, index: i, payload: payload, lock: lock}
 	}
 
 	// Check source order in main and use the outermost launch point
 	// for every child. No worker can observe the initial nil value.
-	plan := publicationPlan{cells: cells, slots: make(versionSlots), ops: make(map[*ir.CallExpr]*publicationOp)}
+	plan := publicationPlan{values: values, cells: cells, slots: make(versionSlots), ops: make(map[*ir.CallExpr]*publicationOp)}
 	// A captured input can be declared in a function visited later.
 	for _, fn := range pkg.Funcs {
 		plan.slots.locals(fn)
@@ -182,6 +205,7 @@ func (tasks *taskChecks) lowerPublications(pkg *ir.Package) bool {
 }
 
 type publicationPlan struct {
+	values      pointerValues
 	cells       map[*ir.Name]*publication
 	slots       versionSlots
 	ops         map[*ir.CallExpr]*publicationOp
@@ -216,7 +240,7 @@ func (p *publicationPlan) collect(fn, main *ir.Func, index int) {
 			}
 		}
 		if call, ok := n.(*ir.CallExpr); ok {
-			if x, method := publicationCall(call); x != nil {
+			if x, method, args := p.values.access(call); x != nil {
 				c := p.cells[x]
 				if c == nil || index <= c.index && c.first != call {
 					reject(call, "atomic pointer requires an unconditional Store before any read or worker launch")
@@ -225,7 +249,7 @@ func (p *publicationPlan) collect(fn, main *ir.Func, index int) {
 				op := &publicationOp{cell: c, method: method, index: index, worker: fn != main}
 				c.operations = append(c.operations, call)
 				p.ops[call] = op
-				for _, src := range call.Args[2:] {
+				for _, src := range args {
 					input := versionInput{source: src}
 					if fresh := localCell(fn, x, src); fresh != nil {
 						input.initial = fresh.init
@@ -236,7 +260,11 @@ func (p *publicationPlan) collect(fn, main *ir.Func, index int) {
 						visit(src)
 						input.slot = p.slots.lookup(src)
 						if input.slot == nil {
-							reject(call, "atomic pointer publication requires a fresh value or a proven immutable snapshot")
+							if p.values[call] != nil {
+								reject(src, "atomic.Value pointer requires a fresh non-nil allocation or a proven immutable snapshot")
+							} else {
+								reject(call, "atomic pointer publication requires a fresh value or a proven immutable snapshot")
+							}
 							return n
 						}
 						input.slot.published = true
@@ -300,11 +328,11 @@ func (p *publicationPlan) lower(call *ir.CallExpr, op *publicationOp, edit func(
 }
 
 func (c *publication) declare(pkg *ir.Package, x *ir.Name) {
-	t := x.Type().Field(0).Type.Elem().Elem()
+	t := c.payload
 	if c.identity.layout != nil {
 		t = c.identity.layout
 	}
-	c.guardedPublication.declare(pkg, x, "ownership.", t, x.Type().Field(2).Type, func(a, b ir.Node) ir.Node {
+	c.guardedPublication.declare(pkg, x, "ownership.", t, c.lock, func(a, b ir.Node) ir.Node {
 		return ir.NewBinaryExpr(a.Pos(), ir.OEQ, versionPart(a, 1), versionPart(b, 1))
 	})
 }

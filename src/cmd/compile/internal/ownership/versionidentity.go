@@ -29,7 +29,7 @@ func (v *versionIdentity) link(other *versionIdentity) {
 	other.links = append(other.links, v)
 }
 
-func (v *versionIdentity) plan(x *ir.Name) bool {
+func (v *versionIdentity) plan(x *ir.Name, payload *types.Type) bool {
 	if v.seen {
 		return true
 	}
@@ -49,7 +49,6 @@ func (v *versionIdentity) plan(x *ir.Name) bool {
 	if !observed {
 		return true
 	}
-	payload := x.Type().Field(0).Type.Elem().Elem()
 	layout := types.NewStruct([]*types.Field{
 		types.NewField(x.Pos(), typecheck.Lookup("Payload"), payload),
 		types.NewField(x.Pos(), typecheck.Lookup("Identity"), types.Types[types.TINT]),
@@ -97,7 +96,7 @@ func (p *publicationPlan) identities(main *ir.Func, workers workerRoots, order [
 		}
 	}
 	for _, x := range order {
-		if !p.cells[x].identity.plan(x) {
+		if !p.cells[x].identity.plan(x, p.cells[x].payload) {
 			return false
 		}
 	}
@@ -139,8 +138,7 @@ func (p *publicationPlan) identities(main *ir.Func, workers workerRoots, order [
 		if ir.Any(fn, func(n ir.Node) bool { return n.Op() == ir.OGOTO }) {
 			return false
 		}
-		var visit func(ir.Node) bool
-		visit = func(n ir.Node) bool {
+		reserve := func(n ir.Node) bool {
 			if idx, ok := p.ids[n]; ok {
 				next, valid := versionOrdinal(fn, loops, total)
 				if idx.base != 0 || !valid {
@@ -150,9 +148,16 @@ func (p *publicationPlan) identities(main *ir.Func, workers workerRoots, order [
 				p.ids[n] = next
 				total += next.repeat
 			}
+			return false
+		}
+		var visit func(ir.Node) bool
+		visit = func(n ir.Node) bool {
+			if reserve(n) {
+				return true
+			}
 			switch v := n.(type) {
 			case *ir.ForStmt:
-				return false // allocations here cannot receive an ordinal
+				return slices.ContainsFunc(p.singleCommits(v), reserve)
 			case *ir.RangeStmt:
 				loops = append(loops, versionLoop{fn: fn, loop: v, reservation: reservations[v]})
 				stop := slices.ContainsFunc(v.Body, visit)

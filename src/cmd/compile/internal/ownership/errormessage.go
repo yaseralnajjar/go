@@ -86,7 +86,7 @@ func messageFactories(pkg *ir.Package) map[*ir.Func]*ir.Func {
 // The summary is a complete replacement for the two verified bodies.
 // No executable interface conversion, assertion or indirect call can
 // remain. The normal string checker proves the payload's lifetime.
-func lowerMessages(pkg *ir.Package, factories map[*ir.Func]*ir.Func, counts countProofs) {
+func lowerMessages(pkg *ir.Package, factories map[*ir.Func]*ir.Func, counts countProofs, publications messagePublications) {
 	omitted := make(map[*ir.Func]bool)
 	// An interface selection can retain Error even when all of its
 	// constructors are pruned. Only constructors get callable summaries.
@@ -130,7 +130,10 @@ func lowerMessages(pkg *ir.Package, factories map[*ir.Func]*ir.Func, counts coun
 	for _, fact := range pkg.OwnershipSummaries {
 		if fact.Result == messageResult {
 			for _, fn := range pkg.Funcs {
-				ir.WithFunc(fn, func() { lowerMessageUses(fn) })
+				ir.WithFunc(fn, func() {
+					publications.collect(fn)
+					lowerMessageUses(fn)
+				})
 			}
 			break
 		}
@@ -153,9 +156,9 @@ func messageCall(n ir.Node) *ir.CallExpr {
 // whose initializer first saves the receiver in a compiler temporary.
 // Consume that initializer only if it is exactly the receiver's single
 // evaluation, so argument side effects occur in their original position.
-func immediateMessage(call *ir.CallExpr, recv ir.Node) *ir.CallExpr {
+func immediateReceiver(call *ir.CallExpr, recv ir.Node) ir.Node {
 	if len(call.Init()) == 0 {
-		return messageCall(recv)
+		return recv
 	}
 	x, ok := recv.(*ir.Name)
 	if !ok || !x.AutoTemp() || x.Addrtaken() || x.Type() != types.ErrorType || len(call.Init()) != 1 {
@@ -169,7 +172,7 @@ func immediateMessage(call *ir.CallExpr, recv ir.Node) *ir.CallExpr {
 	if !ok || d.X != x || len(d.Init()) != 0 {
 		return nil
 	}
-	return messageCall(as.Y)
+	return as.Y
 }
 
 // A local constructor evaluates its argument at the declaration.
@@ -225,7 +228,7 @@ func lowerMessageUses(fn *ir.Func) {
 					if text := locals[x]; text != nil && len(v.Init()) == 0 {
 						return text
 					}
-					if call := immediateMessage(v, sel.X); call != nil {
+					if call := messageCall(immediateReceiver(v, sel.X)); call != nil {
 						return edit(call.Args[0])
 					}
 				}

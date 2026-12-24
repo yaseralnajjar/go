@@ -121,7 +121,7 @@ func TestAtomicValueReject(t *testing.T) {
 		{"mixed", `v.Store(3);v.Swap(Id(3))`},
 		{"wrong assertion", `v.Store(3);println(v.Load().(Id))`},
 		{"wrong expectation", `v.Store(3);println(v.CompareAndSwap(Id(3),4))`},
-		{"pointer", `v.Store(new(3))`},
+		{"nested pointer", `v.Store(new(new(3)))`},
 		{"address", `v.Store(1);p:=&v;println(p.Load().(int))`},
 		{"copy", `v.Store(3);b:=v;println(b.Load().(int))`},
 		{"reused declaration", `for range 2{var x atomic.Value;x.Store(1);println(x.Load().(int))};v.Store(2)`},

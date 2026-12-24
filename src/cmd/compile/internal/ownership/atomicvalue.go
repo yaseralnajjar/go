@@ -83,6 +83,8 @@ type valueCell struct {
 	guardedPublication
 	payload, layout *types.Type
 	present         map[ir.Node]bool
+	text            *snapshotText
+	factory         *ir.Func   // one verified message constructor, or nil for ordinary values
 	channels        []*ir.Name // nonzero identity is the index plus one
 }
 
@@ -92,12 +94,20 @@ type valueAccess struct {
 	args ir.Nodes // unboxed payloads, nil for an empty CAS expectation
 }
 
+type snapshotProjection struct {
+	slot *ir.Name
+	cell *valueCell
+}
+
 type valuePlan struct {
-	cells   map[*ir.Name]*valueCell
-	order   []*ir.Name
-	calls   map[*ir.CallExpr]valueAccess
-	saved   map[*ir.Name]*valueCell
-	handles map[ir.Node]*valueCell // asserted identities awaiting a checked channel use
+	factories   messagePublications
+	projections map[*ir.Name]snapshotProjection
+	cells       map[*ir.Name]*valueCell
+	order       []*ir.Name
+	calls       map[*ir.CallExpr]valueAccess
+	saved       map[*ir.Name]*valueCell
+	handles     map[ir.Node]*valueCell // asserted identities awaiting a checked channel use
+	pointers    pointerValues
 }
 
 func (p *valuePlan) record(call *ir.CallExpr) {
@@ -118,24 +128,39 @@ func (p *valuePlan) record(call *ir.CallExpr) {
 			continue
 		}
 		box, ok := arg.(*ir.ConvExpr)
-		if !ok || box.Op() != ir.OCONVIFACE || len(box.Init()) != 0 || !box.Type().IsEmptyInterface() || (!box.X.Type().IsChan() && !packageField(box.X.Type())) || box.X.Type().HasShape() {
+		if !ok || box.Op() != ir.OCONVIFACE || len(box.Init()) != 0 || !box.Type().IsEmptyInterface() || box.X.Type().HasShape() {
 			reject(arg, "atomic.Value requires a non-nil snapshot with a known type and lifetime")
 			return
 		}
 		t := box.X.Type()
-		if c.payload != nil && !types.IdenticalStrict(c.payload, t) {
+		if c.payload != nil && (!types.IdenticalStrict(c.payload, t) || c.factory != p.factories[call]) {
 			reject(arg, "atomic.Value operations must use one concrete type")
 			return
 		}
-		c.payload = t
+		c.payload, c.factory = t, p.factories[call]
 		value := box.X
-		if t.IsChan() {
+		switch {
+		case packageField(t), pointer(t) && t.Sym() == nil && packageField(t.Elem()) && !plainNil(box.X):
+		case t.IsChan():
 			ch := workerChannel(value)
 			if ch == nil || !ch.Type().IsChan() || !types.IdenticalStrict(t.Elem(), ch.Type().Elem()) {
 				reject(arg, "atomic.Value requires a stable channel identity")
 				return
 			}
 			value = c.identity(value, ch.Canonical())
+		default:
+			if c.text == nil {
+				c.text = newSnapshotText(t)
+			}
+			if c.text == nil {
+				reject(arg, "atomic.Value requires a non-nil snapshot with a known type and lifetime")
+				return
+			}
+			value = c.text.encode(value)
+			if value == nil {
+				reject(arg, "atomic.Value requires a constant string or a record literal with constant string fields")
+				return
+			}
 		}
 		a.args = append(a.args, value)
 	}
@@ -150,7 +175,17 @@ func (c *valueCell) declare(pkg *ir.Package, x *ir.Name) {
 		return
 	}
 
+	// Preserve the actual pointer until the alias graph has accounted
+	// for readers and writers through both atomic APIs.
+	if c.payload.IsPtr() {
+		c.layout = c.payload
+		return
+	}
 	payload := c.payload
+	if c.text != nil {
+		payload = c.text.layout
+		c.text.declare(x, len(pkg.Externs))
+	}
 	if len(c.channels) != 0 {
 		payload = types.Types[types.TINT]
 	}
@@ -171,12 +206,15 @@ func (c *valueCell) declare(pkg *ir.Package, x *ir.Name) {
 	})
 }
 
-func (tasks *taskChecks) lowerAtomicValues(pkg *ir.Package) bool {
+func (tasks *taskChecks) lowerAtomicValues(pkg *ir.Package, pointers pointerValues, factories messagePublications) bool {
 	var main *ir.Func
 	p := valuePlan{
-		cells: make(map[*ir.Name]*valueCell),
-		calls: make(map[*ir.CallExpr]valueAccess),
-		saved: make(map[*ir.Name]*valueCell),
+		cells:       make(map[*ir.Name]*valueCell),
+		calls:       make(map[*ir.CallExpr]valueAccess),
+		pointers:    pointers,
+		factories:   factories,
+		projections: make(map[*ir.Name]snapshotProjection),
+		saved:       make(map[*ir.Name]*valueCell),
 	}
 	for _, fn := range pkg.Funcs {
 		if frameMain(fn) {
@@ -187,6 +225,14 @@ func (tasks *taskChecks) lowerAtomicValues(pkg *ir.Package) bool {
 				p.record(call)
 			}
 		})
+	}
+	// Message lowering replaced the box with text. Losing its constructor
+	// between the two passes would allow a source string assertion.
+	for call, factory := range factories {
+		if a := p.calls[call]; a.cell == nil || a.cell.factory != factory {
+			reject(call, "atomic.Value lost the published error type")
+			return true
+		}
 	}
 	if len(p.cells) == 0 || base.Errors() != 0 {
 		return len(p.cells) != 0
@@ -266,6 +312,9 @@ func (tasks *taskChecks) lowerAtomicValues(pkg *ir.Package) bool {
 			}
 			for i, stmt := range fn.Body {
 				fn.Body[i] = p.rewrite(fn, stmt)
+			}
+			if len(p.projections) != 0 {
+				p.checkProjections(fn)
 			}
 			if len(p.handles) != 0 && base.Errors() == 0 {
 				p.expandChannels(fn, main, workers[fn].root)

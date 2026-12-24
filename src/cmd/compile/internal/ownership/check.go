@@ -195,7 +195,11 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 		proveWriteCounts(fn)
 	}
 	counts := countProofs{guards: make(map[*ir.BinaryExpr]*ir.Name), windows: windows}
-	lowerMessages(pkg, messages, counts)
+	var publications messagePublications
+	if types.PkgMap()["sync/atomic"] != nil {
+		publications = make(messagePublications)
+	}
+	lowerMessages(pkg, messages, counts, publications)
 	verifySentinels(pkg)
 	tables, lengths := collectTables(pkg, base.Flag.Cfg.OwnershipRoots)
 	if len(tables) != 0 {
@@ -237,17 +241,20 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 			return
 		}
 	}
-	if checkAtomics && tasks.lowerAtomicValues(pkg) {
-		if base.Errors() != 0 {
-			return
+	if checkAtomics {
+		pointerCells := make(pointerValues)
+		if tasks.lowerAtomicValues(pkg, pointerCells, publications) {
+			if base.Errors() != 0 {
+				return
+			}
+			checkLocks = true
 		}
-		checkLocks = true
-	}
-	if checkAtomics && tasks.lowerPublications(pkg) {
-		if base.Errors() != 0 {
-			return
+		if tasks.lowerPublications(pkg, pointerCells) {
+			if base.Errors() != 0 {
+				return
+			}
+			checkLocks = true
 		}
-		checkLocks = true
 	}
 	checkPackageVariables(pkg, tables)
 	runtimePkg := checkPackageImports(pkg, droppedAliases)
