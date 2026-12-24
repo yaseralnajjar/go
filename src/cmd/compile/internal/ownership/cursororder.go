@@ -11,18 +11,25 @@ import (
 	"cmd/compile/internal/types"
 )
 
-// A cursor relation is lo <= hi or, for a width returned by a copy
-// or a checked call, lo + width <= hi. Slice names stand for their
-// current lengths and nil stands for zero. For an order, a true map
-// value means strict inequality. For a width, it means that the sum
-// equals hi. Both refinements require agreement on all incoming paths.
-// Addition is mathematical, never machine arithmetic.
+// Slice names stand for current lengths and nil stands for zero.
+// All sums are mathematical. Only a proved bound authorizes using
+// the corresponding machine operation without an overflow check.
 type cursorRelation struct {
-	lo, hi, width *ir.Name
-	// An upper bound on the difference, hi-lo <= width, points
-	// the other way. A true value makes that inequality strict.
-	upper bool
+	lo, hi, width, offset *ir.Name
+	kind                  cursorKind
 }
+
+type cursorKind uint8
+
+const (
+	// With no width, lo <= hi. Otherwise lo + width <= hi.
+	// A true map value strengthens the first to a strict order
+	// and the second to an exact measurement.
+	cursorBound cursorKind = iota
+	cursorLimit            // hi - lo <= width, strict when the map value is true
+	cursorIndex            // lo + offset + width < hi, width is a signed result
+)
+
 type cursorOrder map[cursorRelation]bool
 
 // Preserve order across a join only when it holds on every incoming
@@ -43,7 +50,7 @@ func (o cursorOrder) meet(in cursorOrder) bool {
 
 func (o cursorOrder) forget(x *ir.Name) {
 	for pair := range o {
-		if x == pair.lo || x == pair.hi || x == pair.width {
+		if x == pair.lo || x == pair.hi || x == pair.width || x == pair.offset {
 			delete(o, pair)
 		}
 	}
@@ -103,8 +110,9 @@ func (o cursorOrder) sameError(x, y *ir.Name) bool {
 }
 
 type cursorAnalysis struct {
-	names ir.NameSet
-	live  map[*flowPoint]ir.NameSet
+	names  ir.NameSet
+	live   map[*flowPoint]ir.NameSet
+	starts []cursorRelation // computed lower bounds on slice expressions
 }
 
 func (a *cursorAnalysis) operand(n ir.Node) (*ir.Name, bool) {
@@ -174,7 +182,7 @@ func (a *cursorAnalysis) assume(o cursorOrder, test *ir.BinaryExpr, yes bool) bo
 		// resulting window fits even after that width dies.
 		if x != nil && y != nil && x != y {
 			for span := range o {
-				if !span.upper && span.width == y {
+				if span.kind == cursorBound && span.width == y {
 					o.fit(span.lo, span.hi, x)
 				}
 			}
@@ -206,15 +214,15 @@ func (o cursorOrder) closeDistances() {
 	for changed := true; changed; {
 		changed = false
 		for span, strong := range o {
-			if span.width == nil {
+			if span.width == nil || span.kind == cursorIndex {
 				continue
 			}
 			var end *ir.Name
 			var strict bool
 			switch {
-			case span.upper && o.holds(span.lo, nil, false):
+			case span.kind == cursorLimit && o.holds(span.lo, nil, false):
 				end, strict = span.width, strong
-			case !span.upper && strong && o.holds(span.width, nil, false):
+			case span.kind != cursorLimit && strong && o.holds(span.width, nil, false):
 				end = span.lo
 			default:
 				continue
@@ -245,7 +253,7 @@ func (o cursorOrder) compareDistance(lo, hi, width *ir.Name, op ir.Op, yes bool)
 		o.fit(lo, hi, width)
 		return
 	}
-	key := cursorRelation{lo: lo, hi: hi, width: width, upper: true}
+	key := cursorRelation{lo: lo, hi: hi, width: width, kind: cursorLimit}
 	o[key] = o[key] || strict
 	if o.holds(lo, nil, false) {
 		o.add(hi, width, o[key])
@@ -282,7 +290,7 @@ func (a *cursorAnalysis) sum(o cursorOrder, dst *ir.Name, add *ir.BinaryExpr) bo
 	}
 	o.forget(dst)
 	for span := range o {
-		if !span.upper && span.lo == lo && span.width == width {
+		if span.kind == cursorBound && span.lo == lo && span.width == width {
 			o.add(lo, dst, o.holds(nil, width, true))
 			o.add(width, dst, o.holds(nil, lo, true))
 			o.add(dst, span.hi, false)
@@ -381,7 +389,7 @@ func (o cursorOrder) advance(x, width *ir.Name, one bool) bool {
 			upper = append(upper, width)
 		}
 		for p := range o {
-			if !p.upper && p.lo == x && p.width == width {
+			if p.kind == cursorBound && p.lo == x && p.width == width {
 				upper = append(upper, p.hi)
 			}
 		}

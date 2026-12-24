@@ -858,3 +858,84 @@ func main(){
 	write(t, dir, "main.go", src.String())
 	checkProfiles(t, dir, want.String())
 }
+
+func TestRecordAccessNamedWindow(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "io"
+type source struct{
+ A,B []byte
+ Count int
+ Err error
+}
+func (b *source) Take(n int) (line []byte, err error) {
+ for i:=0;i<5;i++ {
+  if i<n{continue}
+  b.Count=i
+  if i==1{line=b.A[1:3];break}
+  if i==2{line=b.B[:2];break}
+  err=b.Err
+  break
+ }
+ return
+}
+func read(n int){
+ b:=source{A:make([]byte,17), B:make([]byte,33),Err:io.EOF}
+ p,e:=b.Take(n)
+ q:=p
+ for len(q)>0 {q[0]++; q=q[1:]}
+ println(b.Count,len(p),cap(p),p==nil,e==io.EOF,b.A[1],b.B[0])
+}
+func main(){read(0);read(1);read(2);read(8)}
+`)
+	checkProfiles(t, dir, "0 0 0 true true 0 0\n1 2 16 false false 1 0\n2 2 33 false false 0 1\n0 0 0 true false 0 0\n")
+}
+
+func TestRecordAccessLoopExit(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "io"
+type counter struct {N int; Err error}
+func (b *counter) Visit(n int)(int,error){
+ for i:=0;i<5;i++{
+  if i<n {continue}
+  for j:=0;j<4;j++{
+   if j<2 {continue}
+   if j==n{return b.N,b.Err}
+   if j==3{break}
+   b.N++
+  }
+  if i==3 {break}
+ }
+ return b.N,nil
+}
+func run(n int){var b counter;b.Err=io.EOF;x,e:=b.Visit(n);println(x,e==io.EOF,b.N)}
+func main(){run(0);run(2);run(3);run(4);run(5)}
+`)
+	checkProfiles(t, dir, "4 false 4\n0 true 0\n1 true 1\n1 false 1\n0 false 0\n")
+}
+
+func TestRecordErrorArguments(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "io"
+type state struct { n int; err error }
+func (s *state) take() error {
+ s.n++
+ e:=s.err
+ s.err=nil
+ return e
+}
+func observe(a,b,c bool) { println(a,b,c) }
+func run(skip bool) {
+ s:=state{err:io.EOF}
+ observe(skip || s.take()==nil, s.take()==io.EOF, s.take()==nil)
+ println(s.n)
+ s.err=io.EOF
+ a,b:=s.take()==nil,s.take()==nil
+ println(a,b,s.n)
+}
+func main(){ run(true); run(false) }
+`)
+	checkProfiles(t, dir, "true true true\n2\nfalse true 4\nfalse false true\n3\nfalse true 5\n")
+}

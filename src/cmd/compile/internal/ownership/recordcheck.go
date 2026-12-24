@@ -22,6 +22,7 @@ type recordVerifier struct {
 	buffers     ir.NameSet
 	locals      ir.NameSet
 	specialized bool
+	loops       int // unlabeled branches target the innermost projected loop
 }
 
 func recordAccessBody(fn *ir.Func) bool {
@@ -53,10 +54,17 @@ func recordAccessBody(fn *ir.Func) bool {
 		}
 		x, ok := f.Nname.(*ir.Name)
 		if !ok || f.Sym.IsBlank() || x.Class != ir.PPARAMOUT || x.Curfn != fn || x.Type() != f.Type ||
-			x.Addrtaken() || x.IsClosureVar() || !scalar(f.Type) && f.Type != types.ErrorType {
+			x.Addrtaken() || x.IsClosureVar() {
 			return false
 		}
-		v.locals.Add(x)
+		switch {
+		case view(f.Type):
+			v.buffers.Add(x)
+		case scalar(f.Type), f.Type == types.ErrorType:
+			v.locals.Add(x)
+		default:
+			return false
+		}
 	}
 	return v.block(fn.Body, true) && (v.specialized || recordQuery(fn) != nil)
 }
@@ -144,6 +152,10 @@ func (v *recordVerifier) block(body ir.Nodes, outer bool) bool {
 			}
 		case *ir.IfStmt:
 			if len(n.Init()) != 0 || !v.condition(n.Cond) || !v.block(n.Body, false) || !v.block(n.Else, false) {
+				return false
+			}
+		case *ir.BranchStmt:
+			if v.loops == 0 || n.Label != nil || len(n.Init()) != 0 || n.Op() != ir.OBREAK && n.Op() != ir.OCONTINUE {
 				return false
 			}
 		case *ir.ForStmt:
@@ -241,7 +253,7 @@ func (v *recordVerifier) assign(n *ir.AssignStmt) bool {
 		return false
 	}
 	if x, ok := n.X.(*ir.Name); ok && v.buffers.Has(x) {
-		if x.Class == ir.PAUTO {
+		if x.Class == ir.PAUTO || x.Class == ir.PPARAMOUT {
 			return !n.Def && len(n.Init()) == 0 && v.buffer(n.Y)
 		}
 		// Re-slicing changes the private parameter header only.
@@ -256,7 +268,7 @@ func (v *recordVerifier) assign(n *ir.AssignStmt) bool {
 	if e, ok := n.X.(*ir.IndexExpr); ok {
 		return !n.Def && len(n.Init()) == 0 && v.bufferIndex(e) && v.value(n.Y, e.Type())
 	}
-	if !v.value(n.Y, n.X.Type()) && !(n.Y.Type().IsBoolean() && v.condition(n.Y)) && !v.element(n.Y) && !v.copyBuffer(n.Y) && !v.dispatch(ir.Nodes{n.Y}) {
+	if !v.value(n.Y, n.X.Type()) && !(n.Y.Type().IsBoolean() && v.condition(n.Y)) && !v.element(n.Y) && !v.copyBuffer(n.Y) && !v.dispatch(ir.Nodes{n.Y}) && !v.bufferCall(n.Y) {
 		return false
 	}
 	if n.Def {
@@ -271,9 +283,32 @@ func (v *recordVerifier) assign(n *ir.AssignStmt) bool {
 	return true
 }
 
-// A loop has its own declaration scope. The statement verifier
-// excludes breaks and continues, so a post statement runs only on
-// fallthrough. The exit join handles returns from nested loops.
+// Keep a direct scalar-producing call at its assignment. As with a
+// copy, the actual buffer and its bounds are checked after projection.
+// Never duplicate the call by treating it as a field query.
+func (v *recordVerifier) bufferCall(n ir.Node) bool {
+	call, ok := n.(*ir.CallExpr)
+	if !ok || call.Op() != ir.OCALLFUNC || call.GoDefer || call.IsDDD || call.DeferAt != nil || call.RType != nil || len(call.Init()) != 0 || len(call.KeepAlive) != 0 {
+		return false
+	}
+	fn := directTarget(call)
+	if fn == nil || fn.Type().Recv() != nil || fn.Type().IsVariadic() || fn.Type().NumParams() != len(call.Args) || fn.Type().NumResults() != 1 || !scalarResults(fn.Type()) {
+		return false
+	}
+	buffer := false
+	for i, arg := range call.Args {
+		t := fn.Type().Param(i).Type
+		if view(t) && types.Identical(t, arg.Type()) && v.buffer(arg) {
+			buffer = true
+		} else if !scalar(t) || !v.value(arg, t) {
+			return false
+		}
+	}
+	return buffer
+}
+
+// A loop has its own declaration scope. Keep its post on the loop so
+// a continue executes it but a break does not.
 func (v *recordVerifier) loop(n *ir.ForStmt) bool {
 	if n.Label != nil || len(n.Init()) > 1 {
 		return false
@@ -293,7 +328,10 @@ func (v *recordVerifier) loop(n *ir.ForStmt) bool {
 			return false
 		}
 	}
-	return (n.Cond == nil || v.condition(n.Cond)) && v.block(n.Body, false)
+	v.loops++
+	ok := (n.Cond == nil || v.condition(n.Cond)) && v.block(n.Body, false)
+	v.loops--
+	return ok
 }
 
 // An element load may fault. Only project a direct assignment and

@@ -123,21 +123,8 @@ func importLaunchers(pkg *ir.Package, read func(*ir.Package, *ir.Func) *ir.Func)
 // permission to all symbols in that package.
 func recordLaunchCalls(pkg *ir.Package, fn *ir.Func) {
 	ir.Visit(fn, func(n ir.Node) {
-		target := directTarget(n)
-		if target == nil || target.Sym().Pkg == types.LocalPkg || pkg.OwnershipTemplates[target] {
-			return
+		if call, ok := n.(*ir.CallExpr); ok {
+			recordTemplateCall(pkg, call)
 		}
-		if pkg.OwnershipLaunchCalls == nil {
-			pkg.OwnershipLaunchCalls = make(map[*ir.CallExpr]*ir.Func)
-		}
-		pkg.OwnershipLaunchCalls[n.(*ir.CallExpr)] = target
 	})
-}
-
-func replayedLaunchCall(pkg *ir.Package, call *ir.CallExpr, target *ir.Func) bool {
-	if target == nil || pkg.OwnershipLaunchCalls[call] != target {
-		return false
-	}
-	_, checked := pkg.OwnershipSummaries[target]
-	return checked
 }

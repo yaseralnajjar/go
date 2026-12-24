@@ -360,3 +360,24 @@ func transitiveTemplateTarget(caller, callee *ir.Func) bool {
 	_, ok := typecheck.Target.OwnershipSummaries[callee]
 	return ok
 }
+
+// A checked template can name a helper that its caller does not
+// directly import. Bind just the copied call to its original target.
+func recordTemplateCall(pkg *ir.Package, call *ir.CallExpr) {
+	target := directTarget(call)
+	if target == nil || target.Sym().Pkg == types.LocalPkg || pkg.OwnershipTemplates[target] {
+		return
+	}
+	if pkg.OwnershipTemplateCalls == nil {
+		pkg.OwnershipTemplateCalls = make(map[*ir.CallExpr]*ir.Func)
+	}
+	pkg.OwnershipTemplateCalls[call] = target
+}
+
+func replayedTemplateCall(pkg *ir.Package, call *ir.CallExpr, target *ir.Func) bool {
+	if target == nil || pkg.OwnershipTemplateCalls[call] != target {
+		return false
+	}
+	_, checked := pkg.OwnershipSummaries[target]
+	return checked
+}

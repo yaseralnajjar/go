@@ -21,10 +21,30 @@ func recordReturns(body ir.Nodes) bool {
 		case *ir.BlockStmt:
 			return recordReturns(n.List)
 		case *ir.ForStmt:
-			// The verifier excludes branches out of a loop.
-			return n.Cond == nil && ir.Any(n, func(x ir.Node) bool { return x.Op() == ir.ORETURN })
+			// A break in a nested loop does not exit this one.
+			return n.Cond == nil && !recordBreak(n.Body) && ir.Any(n, func(x ir.Node) bool { return x.Op() == ir.ORETURN })
 		case *ir.IfStmt:
 			return recordReturns(n.Body) && recordReturns(n.Else)
+		}
+	}
+	return false
+}
+
+func recordBreak(body ir.Nodes) bool {
+	for _, stmt := range body {
+		switch n := stmt.(type) {
+		case *ir.BranchStmt:
+			if n.Op() == ir.OBREAK {
+				return true
+			}
+		case *ir.IfStmt:
+			if recordBreak(n.Body) || recordBreak(n.Else) {
+				return true
+			}
+		case *ir.BlockStmt:
+			if recordBreak(n.List) {
+				return true
+			}
 		}
 	}
 	return false
@@ -98,20 +118,13 @@ func joinRecordReturns(fn *ir.Func) bool {
 			case *ir.BlockStmt:
 				n.List, exits = rewrite(n.List)
 			case *ir.ForStmt:
-				// A return exits the entire call. Skip both the post
-				// and any later condition evaluations on that path.
-				if n.Post != nil {
-					n.Body.Append(n.Post)
-					n.Post = nil
-				}
+				// On return, leave each enclosing loop before its post or
+				// condition can execute again. Ordinary continues still run
+				// the post, including those in nested loops.
 				n.Body, exits = rewrite(n.Body)
 				if exits {
-					more := ir.NewUnaryExpr(n.Pos(), ir.ONOT, done)
-					if n.Cond == nil {
-						n.Cond = typecheck.Expr(more)
-					} else {
-						n.Cond = typecheck.Expr(ir.NewLogicalExpr(n.Pos(), ir.OANDAND, more, n.Cond))
-					}
+					stop := ir.NewBranchStmt(n.Pos(), ir.OBREAK, nil)
+					n.Body.Append(typecheck.Stmt(ir.NewIfStmt(n.Pos(), done, ir.Nodes{stop}, nil)))
 				}
 			case *ir.IfStmt:
 				// When one branch always exits, the other is the only

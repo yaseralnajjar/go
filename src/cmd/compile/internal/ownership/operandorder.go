@@ -16,6 +16,7 @@ import (
 type operandOrder struct {
 	early, late []*ir.Node
 	calls       *[]*ir.CallExpr // when non-nil, expand and record scalar calls inside arguments and branches
+	records     recordMethods   // methods with statement-level error results
 	indirect    bool            // a guard depends on a load or another checked operation
 	conditional bool            // a branch contains a call or check
 	moves       ir.NameSet      // sources consumed by simultaneous pointer stores
@@ -92,7 +93,7 @@ func (o *operandOrder) collect(slot *ir.Node) bool {
 		// among calls. Its two sides must never join the surrounding
 		// lists of unconditional calls, loads or guards.
 		n := v.(*ir.LogicalExpr)
-		branch := operandOrder{calls: o.calls}
+		branch := operandOrder{calls: o.calls, records: o.records}
 		if !branch.collect(&n.X) || !branch.collect(&n.Y) {
 			return false
 		}
@@ -114,6 +115,14 @@ func (o *operandOrder) collect(slot *ir.Node) bool {
 		}
 		o.early = append(o.early, slot)
 		return true
+	case ir.OEQ, ir.ONE:
+		if o.records != nil {
+			if call := o.records.errorOperand(slot); call != nil {
+				*o.calls = append(*o.calls, (*call).(*ir.CallExpr))
+				o.early = append(o.early, call)
+				return true
+			}
+		}
 	case ir.ODIV, ir.OMOD, ir.OLSH, ir.ORSH:
 		n := v.(*ir.BinaryExpr)
 		if !o.collect(&n.X) || !o.collect(&n.Y) {

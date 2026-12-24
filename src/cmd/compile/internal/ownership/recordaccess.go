@@ -351,8 +351,13 @@ func (plan recordTransfer) expand(fn *ir.Func, stmt ir.Node, call *ir.CallExpr, 
 	// destinations, even when a result is discarded by the caller.
 	for _, f := range target.Type().Results() {
 		if f.Sym != nil {
-			as := ir.NewAssignStmt(pos, nil, ir.NewZero(pos, f.Type))
-			locals[f.Nname.(*ir.Name)] = bindOwnerSlot(fn, as, f.Type)
+			as := ir.NewAssignStmt(pos, nil, nil)
+			if view(f.Type) {
+				locals[f.Nname.(*ir.Name)] = emptySliceSlot(fn, as, f.Type)
+			} else {
+				as.Y = ir.NewZero(pos, f.Type)
+				locals[f.Nname.(*ir.Name)] = bindOwnerSlot(fn, as, f.Type)
+			}
 			inputs.Append(typecheck.Stmt(as))
 		}
 	}
@@ -372,19 +377,21 @@ func (plan recordTransfer) expand(fn *ir.Func, stmt ir.Node, call *ir.CallExpr, 
 				body.Append(typecheck.Stmt(ir.NewBlockStmt(pos, emit(n.List))))
 			case *ir.IfStmt:
 				body.Append(typecheck.Stmt(ir.NewIfStmt(pos, project(n.Cond), emit(n.Body), emit(n.Else))))
+			case *ir.BranchStmt:
+				body.Append(ir.NewBranchStmt(pos, n.Op(), nil))
 			case *ir.ForStmt:
-				// No branch can skip the post except a return, which
-				// has already been routed through the exit join.
 				init := emit(n.Init())
 				loop := emit(n.Body)
+				var post ir.Node
 				if n.Post != nil {
-					loop.Append(emit(ir.Nodes{n.Post})...)
+					// The verifier permits a single compound assignment.
+					post = emit(ir.Nodes{n.Post})[0]
 				}
 				var cond ir.Node
 				if n.Cond != nil {
 					cond = project(n.Cond)
 				}
-				init.Append(typecheck.Stmt(ir.NewForStmt(pos, nil, cond, nil, loop, false)))
+				init.Append(typecheck.Stmt(ir.NewForStmt(pos, nil, cond, post, loop, false)))
 				body.Append(typecheck.Stmt(ir.NewBlockStmt(pos, init)))
 			case *ir.AssignOpStmt:
 				body.Append(typecheck.Stmt(ir.NewAssignOpStmt(pos, n.AsOp, project(n.X), project(n.Y))))
@@ -630,6 +637,9 @@ func recordProjector(call *ir.CallExpr, locals map[*ir.Name]*ir.Name) func(ir.No
 		case *ir.BinaryExpr, *ir.UnaryExpr, *ir.LogicalExpr, *ir.CallExpr, *ir.SliceExpr, *ir.IndexExpr, *ir.ConvExpr:
 			expr := ir.Copy(n)
 			ir.EditChildren(expr, project)
+			if call, ok := expr.(*ir.CallExpr); ok {
+				recordTemplateCall(typecheck.Target, call)
+			}
 			return expr
 		}
 		if s, ok := n.(*ir.SelectorExpr); ok {

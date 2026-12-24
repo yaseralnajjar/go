@@ -116,6 +116,9 @@ func (a *cursorAnalysis) transfer(path *cursorPath, o cursorOrder, n ir.Node) {
 		return
 	}
 	op, compound := n.(*ir.AssignOpStmt)
+	if compound && op.AsOp == ir.OADD && a.advanceIndex(o, dst, op.Y) {
+		return
+	}
 	one := compound && op.AsOp == ir.OADD && integerLiteral(op.Y, 1)
 	if width := cursorDelta(n, dst, ir.OADD); one || width != nil && a.names.Has(width) {
 		if o.advance(dst, width, one) {
@@ -131,19 +134,27 @@ func (a *cursorAnalysis) transfer(path *cursorPath, o cursorOrder, n ir.Node) {
 			end    *ir.Name
 			strict bool
 		}
+		var lower []*ir.Name
 		var limits []bound
 		for p, strict := range o {
-			if p.upper && p.lo == width && p.hi == dst && p.width != dst {
+			if p.kind == cursorBound && p.lo == width && p.hi == dst && p.width != nil && p.width != dst {
+				// lo + count <= hi implies count <= hi - lo.
+				lower = append(lower, p.width)
+			}
+			if p.kind == cursorLimit && p.lo == width && p.hi == dst && p.width != dst {
 				limits = append(limits, bound{p.width, strict})
 			}
 		}
 		// Decreasing the cursor preserves all its old upper bounds.
 		for pair := range o {
-			if pair.width == dst || pair.hi == dst || pair.lo == dst && pair.width != nil {
+			if pair.width == dst || pair.offset == dst || pair.hi == dst || pair.lo == dst && pair.width != nil {
 				delete(o, pair)
 			}
 		}
 		o.add(nil, dst, positive)
+		for _, start := range lower {
+			o.add(start, dst, false)
+		}
 		for _, limit := range limits {
 			o.add(dst, limit.end, limit.strict)
 		}
@@ -165,6 +176,7 @@ func (a *cursorAnalysis) transfer(path *cursorPath, o cursorOrder, n ir.Node) {
 	if as == nil || as.Y == nil {
 		return
 	}
+	a.indexValue(o, dst, as.Y)
 	if as.Y.Type() == types.Types[types.TINT] && ir.IsConst(as.Y, constant.Int) && ir.Int64Val(as.Y) > 0 {
 		o.add(nil, dst, true)
 	}
@@ -180,7 +192,7 @@ func (a *cursorAnalysis) transfer(path *cursorPath, o cursorOrder, n ir.Node) {
 func (o cursorOrder) assignCursor(dst, src *ir.Name) {
 	var saved cursorOrder
 	for span, exact := range o {
-		if span.upper || span.width == nil || span.lo == dst || span.hi == dst || !o.holds(src, span.width, false) {
+		if span.kind != cursorBound || span.width == nil || span.lo == dst || span.hi == dst || !o.holds(src, span.width, false) {
 			continue
 		}
 		exact = exact && o.holds(span.width, src, false)
@@ -207,7 +219,7 @@ func (a *cursorAnalysis) trim(path *cursorPath, o cursorOrder) {
 		path.yes = false
 	}
 	for p := range o {
-		if p.lo != nil && !live.Has(p.lo) || p.hi != nil && !live.Has(p.hi) || p.width != nil && !live.Has(p.width) {
+		if p.lo != nil && !live.Has(p.lo) || p.hi != nil && !live.Has(p.hi) || p.width != nil && !live.Has(p.width) || p.offset != nil && !live.Has(p.offset) {
 			delete(o, p)
 		}
 	}
@@ -257,6 +269,7 @@ func (a *cursorAnalysis) solve(r *reachingValues) map[cursorPath]cursorOrder {
 					}
 				}
 			}
+			a.joinStarts(state)
 			a.trim(&dest, state)
 			dest.at = next
 			if old := incoming[dest]; old == nil {
@@ -297,6 +310,13 @@ func (a *cursorAnalysis) graph(fn *ir.Func, sites map[ir.Node]*flowPoint) *reach
 			names.Add(x)
 			a.live[p] = names
 		})
+	}
+	for site := range sites {
+		if s, ok := site.(*ir.SliceExpr); ok {
+			if start, ok := a.computedStart(s); ok {
+				a.starts = append(a.starts, start)
+			}
+		}
 	}
 	return r
 }

@@ -400,3 +400,60 @@ func main(){r:=bufio.NewReaderSize(strings.NewReader(""),16);`+tc.body+`}`)
 		})
 	}
 }
+
+// The writer may advance its own header in the partial-copy loop.
+// Discard the acknowledged bytes only after the write has finished.
+func TestBufferedWindowForward(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import ("bufio";"strings";"io")
+func main(){
+ r:=bufio.NewReaderSize(strings.NewReader("0123456789abcdefghijklmnopqrstuvwxyz"),16)
+ w:=bufio.NewWriterSize(io.Discard,8)
+ for {
+ p,e:=r.Peek(7)
+ n,f:=w.Write(p)
+ if f!=nil{return}
+ k:=len(p);m,g:=r.Discard(n)
+ println(k,n,m,g==nil)
+ if e==io.EOF {break}
+ }
+ println(w.Flush()==nil)
+}`)
+	checkProfiles(t, dir, `7 7 7 true
+7 7 7 true
+7 7 7 true
+7 7 7 true
+7 7 7 true
+1 1 1 true
+true
+`)
+}
+
+func TestBufferedFragments(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import ("bufio";"io";"strings")
+func main(){
+ r:=bufio.NewReaderSize(strings.NewReader("\nabc\n1234567890123456\nabc\x00xyz\nend"),16)
+ for range 7 {
+  part,err:=r.ReadSlice('\n')
+  println(len(part),err==io.EOF,err==bufio.ErrBufferFull)
+  if len(part)>0 {println(part[0],part[len(part)-1])}
+ }
+}`)
+	checkProfiles(t, dir, `1 false false
+10 10
+4 false false
+97 10
+16 false true
+49 54
+1 false false
+10 10
+8 false false
+97 10
+3 true false
+101 100
+0 true false
+`)
+}

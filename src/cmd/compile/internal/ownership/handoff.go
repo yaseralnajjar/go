@@ -373,7 +373,7 @@ func (c *checker) spawn(n *ir.GoDeferStmt) ir.Node {
 	}
 	target, ok := call.Fun.(*ir.Name)
 	if !ok || target.Class != ir.PFUNC || !handoffWorker(target.Func) ||
-		(!c.functions[target.Func] && !target.Sym().Pkg.Direct && !replayedLaunchCall(typecheck.Target, call, target.Func)) || len(call.Args) != target.Type().NumParams() || len(call.Init()) != 0 {
+		(!c.functions[target.Func] && !target.Sym().Pkg.Direct && !replayedTemplateCall(typecheck.Target, call, target.Func)) || len(call.Args) != target.Type().NumParams() || len(call.Init()) != 0 {
 		reject(n, "goroutines are unsupported for this worker signature")
 		return n
 	}

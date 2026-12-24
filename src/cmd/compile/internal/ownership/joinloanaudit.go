@@ -34,6 +34,12 @@ func verifyJoinedLoans(fn *ir.Func, plans map[*ir.Name]*joinedLoan, reads callRe
 			} // untracked copy
 			continue
 		}
+		if plan.cursorStep(as, x) {
+			if _, ok := cursorUpdate(as, x); !ok || !as.Y.(*ir.SliceExpr).Bounded() {
+				return false
+			}
+			continue
+		}
 		if bindings[as] || as != plan.decl && plan.sources[as].root == nil {
 			return false
 		}

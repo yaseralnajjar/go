@@ -3532,3 +3532,40 @@ func main() {
 		return nil
 	})
 }
+
+func TestBufferedFragmentLifetime(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import("bufio"; "io"; "strings")
+func send(stop bool) int {
+ r:=bufio.NewReaderSize(strings.NewReader("one\ntwo\nthree"),131073)
+ w:=bufio.NewWriterSize(io.Discard,65537)
+ total:=0
+ for {
+  p,e:=r.ReadSlice('\n')
+  n,err:=w.Write(p)
+  if err!=nil{return -1}
+  total+=n
+  if stop{return total}
+  if e==io.EOF {break}
+ }
+ if w.Flush()!=nil{return -2}
+ return total
+}
+func main(){
+ for range 16{
+  if send(true)!=4 || send(false)!=13{return}
+ }
+ println("done")
+}`)
+	checkLedgerProfiles(t, dir, func(input io.Reader) error {
+		stats, err := readLedger(input, "done\n", func(generation, uint64) {})
+		if err != nil {
+			return err
+		}
+		if stats.acquired != 64 || stats.released != 64 || stats.peakObjects != 2 || stats.peakBytes != 196610 {
+			return fmt.Errorf("fragment lifetime: %+v", stats)
+		}
+		return nil
+	})
+}

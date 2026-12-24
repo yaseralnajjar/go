@@ -151,7 +151,13 @@ func (c *checker) advance(as *ir.AssignStmt, p *ir.Name) bool {
 	if p.Curfn != c.fn || !ok {
 		return false
 	}
-	if p.Class == ir.PAUTO {
+	if plan := c.joined[p]; plan != nil {
+		// A joined cursor borrows the entire source. Its private
+		// header owns no storage and never rebases a cleanup slot.
+		if !plan.cursorStep(as, p) || c.borrowRoots[p] != p || c.live[p] != 0 {
+			return false
+		}
+	} else if p.Class == ir.PAUTO {
 		l := c.reborrows[p]
 		if !l.ranged || l.root == nil || c.borrowRoots[p] != l.root || c.live[p] != 0 {
 			return false

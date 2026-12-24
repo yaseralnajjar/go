@@ -956,3 +956,50 @@ func main(){
 }`)
 	checkProfiles(t, dir, "false 3 2\nfalse 1 1\ntrue 0 1\n5\n")
 }
+
+// A cursor moves a private header. Neither the caller's bounds nor
+// the lifetime of an earlier copy may follow its new position.
+func TestJoinedCursor(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func main(){
+ a:=make([]byte,50000); b:=make([]byte,40000)
+ a[0]=9;b[0]=39
+ for i:=range 2 {
+  var s []byte
+  if i==0{s=a[:1]}else{s=b[:2]}
+  q:=s
+  for len(q)>0{println(q[0]);q=q[1:]}
+  println(len(s))
+ }
+}
+`)
+	checkProfiles(t, dir, "9\n1\n39\n0\n2\n")
+}
+
+func TestJoinedCursorReject(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"stale bound", "if len(q)>0{q=q[1:];println(q[0])}"},
+		{"unproved displacement", "q=q[1:];println(len(q))"},
+		{"stale descendant", "if len(q)>0{child:=q;q=q[1:];clear(child)}"},
+		{"rebound parent", "if len(q)>0{q=q[1:];s=b;clear(q)}"},
+		{"overwritten origin", "if len(q)>0{q=q[1:];clear(a);clear(q)}"},
+		{"captured header", "f:=func(){clear(q)};if len(q)>0{q=q[1:]};f()"},
+		{"growth", "q=append(q,3);println(len(q))"},
+		{"different storage", "if len(b)>0{q=b[1:]};clear(q)"},
+		{"stale offset", "if len(q)>0{n:=len(q);q=q[1:];q=q[n:]}"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+func visit(a,b []byte,flag bool){
+	var s []byte
+	if flag{s=a}else{s=b}
+	q:=s
+	`+tc.body+`
+}
+func main(){a:=[]byte{1};b:=[]byte{};visit(a,b,true);visit(a,b,false)}`)
+			rejectProfiles(t, dir)
+		})
+	}
+}

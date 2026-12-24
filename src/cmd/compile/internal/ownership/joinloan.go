@@ -210,7 +210,7 @@ func inferJoinedLoans(fn *ir.Func, packets map[*ir.AssignStmt]packetView, slots 
 					}
 					return false
 				}
-				if as.Y == nil && as == plan.decl {
+				if plan.cursorStep(as, x) || as.Y == nil && as == plan.decl {
 					return false
 				}
 				origin := joinedSource(as.Y)
@@ -256,6 +256,9 @@ func inferJoinedLoans(fn *ir.Func, packets map[*ir.AssignStmt]packetView, slots 
 					link(x, dst)
 					return false
 				}
+			}
+			if as, ok := binding.(*ir.AssignStmt); ok && plan.cursorStep(as, x) {
+				return false
 			}
 			if !joinedUse(x, plan.decl, parent, grand) {
 				delete(candidates, x)
@@ -678,7 +681,21 @@ func (c *checker) selectedExtent(plan *joinedLoan) extent {
 	return common
 }
 
+// A private copy can change its own bounds without taking a new
+// loan. Keep the assignment visible to both flow walks. In particular
+// it invalidates older loans taken through this copy. The cursor
+// verifier separately proves each change of bounds on all paths.
+func (plan *joinedLoan) cursorStep(as *ir.AssignStmt, x *ir.Name) bool {
+	return plan.parent != nil && !as.Def && as.X == x && prefixTarget(as) == x && cursorSource(x) == plan.parent
+}
+
 func (c *checker) bindJoined(as *ir.AssignStmt, x *ir.Name, plan *joinedLoan) {
+	if plan.cursorStep(as, x) {
+		if !c.advance(as, x) {
+			reject(as, "cannot prove bounds of selected slice cursor")
+		}
+		return
+	}
 	if as == plan.decl {
 		plan.depth = c.depth
 		if view(x.Type()) && plan.packet == nil {

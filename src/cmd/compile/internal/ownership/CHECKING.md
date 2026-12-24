@@ -3551,6 +3551,24 @@ short read separates that path from success. A new assignment to the
 tested error discards that fact. Reusing the backing buffer requires
 the last use of every borrowed window, including copies, to be over.
 
+A caller can advance a private header copied from one of those
+windows. Each reslice must be in bounds. It leaves the original
+header and the owner's release address unchanged. An outstanding
+loan through the advancing copy prevents that step. For example,
+a synchronous writer may consume a borrowed window a piece at a
+time. The reader may reuse the storage after the last use of the
+window and all its copies.
+
+For a search in `p[start+skip:end]`, the compiler checks that both
+terms are nonnegative and that their sum fits before using the
+callee's strict result bound. The bound permits a negative result.
+Only on a successful search can the caller add the displacement and
+advance past the matching byte. The resulting position may equal
+`end`. Replacing any input invalidates the relation. A named slice
+result starts with a fresh nil header on each call. A full buffer,
+a delimiter and a final fragment returned with an error can each
+select a different header.
+
 For a loopback comparison on Linux/amd64, export the fork root as
 `GOROOT` and an unmodified matching toolchain root as `STOCK`. Run
 `python3 measure.py --buffered --rounds 7 --rebuild` in
@@ -3559,8 +3577,12 @@ socket descriptors with standard buffered I/O. It tests concurrent
 byte streams and half-closes. Use `--peek --handlers` to start a
 goroutine per connection and acknowledge each complete 13-byte frame.
 The client checks the tags and every possible length of a truncated
-last frame. HTTP framing, request cancellation and
-graceful shutdown need separate service tests.
+last frame. Run `python3 measure.py --lines --handlers --rounds 6 --rebuild`
+to relay newline-delimited data using [ReadSlice and Write](testdata/tcpbench/lines.go).
+The server forwards full fragments and a partial final record before
+flushing. The client compares every returned byte. Omit `--handlers`
+to use four workers. HTTP framing, request cancellation and graceful
+shutdown need separate service tests.
 
 A method can also forward a [caller-supplied buffer](recordinput_test.go) to a stored reader. For example, `return b.Input.Read(dst[off:])` borrows the caller’s backing array for the synchronous call. The slice bounds are evaluated in the method. The caller must establish safe bounds or a checked unwind path. This proof does not cover retaining the header, deferring the read or starting it in a goroutine.
 

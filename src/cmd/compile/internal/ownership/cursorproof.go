@@ -31,6 +31,9 @@ func (a *cursorAnalysis) proves(o cursorOrder, site ir.Node) bool {
 		if lo, hi, ok := a.window(s); ok {
 			return o.holds(nil, lo, false) && o.holds(lo, hi, false) && o.holds(hi, s.X.(*ir.Name), false)
 		}
+		if start, ok := a.computedStart(s); ok {
+			return o.fitsStart(start) && o.holds(start.hi, s.X.(*ir.Name), false)
+		}
 		return a.remaining(o, s)
 	case *ir.BinaryExpr:
 		// Test impossibility without changing any incoming facts.

@@ -5,6 +5,7 @@
 package ownership
 
 import (
+	"maps"
 	"testing"
 
 	"cmd/compile/internal/ir"
@@ -270,14 +271,64 @@ func TestCursorDistanceClosure(t *testing.T) {
 	count, limit := new(ir.Name), new(ir.Name)
 	for _, exact := range []bool{false, true} {
 		o := cursorOrder{
-			{lo: origin, hi: mid, width: count}:           exact,
-			{lo: mid, hi: end, width: limit, upper: true}: true,
+			{lo: origin, hi: mid, width: count}:                 exact,
+			{lo: mid, hi: end, width: limit, kind: cursorLimit}: true,
 		}
 		o.equal(origin, nil)
 		o.equal(count, nil)
 		o.closeDistances()
 		if o.holds(end, limit, true) != exact {
 			t.Errorf("exact = %t, wrong endpoint bound", exact)
+		}
+	}
+}
+
+// A search may report failure even on a nonempty window. A strict
+// upper bound alone must not authorize a slice. Every component of
+// the relation, including a pending displacement, is a dependency.
+func TestRelativeIndex(t *testing.T) {
+	initReleaseTestTypes()
+	pkg := types.NewPkg("ownership.relativeindex", "relativeindex")
+	var a cursorAnalysis
+	name := func(s string) *ir.Name {
+		x := ir.NewNameAt(src.NoXPos, pkg.Lookup(s), types.Types[types.TINT])
+		a.names.Add(x)
+		return x
+	}
+	base, skip, limit := name("base"), name("skip"), name("limit")
+	index, dst := name("index"), name("dst")
+	for _, changed := range []*ir.Name{nil, base, skip, limit, index} {
+		for _, success := range []bool{false, true} {
+			o := cursorOrder{{kind: cursorIndex, lo: base, offset: skip, width: index, hi: limit}: false}
+			o.add(nil, base, false)
+			o.add(nil, skip, false)
+			if success {
+				o.add(nil, index, false)
+			}
+			if o.endIndex(dst, base, index) {
+				t.Fatal("unconsumed offset")
+			}
+			if changed != nil {
+				// Mutate on just one incoming edge. The replacement
+				// is nonnegative but need not obey the search bound.
+				in := maps.Clone(o)
+				in.forget(changed)
+				in.add(nil, changed, false)
+				o.meet(in)
+			}
+			want := success && changed == nil
+			if got := a.advanceIndex(o, index, skip); got != want {
+				t.Fatalf("changed %v, success %t: advance = %t", changed, success, got)
+			}
+			if o.endIndex(dst, base, index) != want || o.holds(dst, limit, false) != want {
+				t.Fatalf("changed %v, success %t: incorrect end", changed, success)
+			}
+			if want {
+				o.forget(skip)
+				if !o.endIndex(base, base, index) || !o.holds(base, limit, false) || o.holds(base, limit, true) || o.endIndex(dst, base, index) {
+					t.Fatal("moving the base must permit equality and invalidate the old index")
+				}
+			}
 		}
 	}
 }

@@ -6,6 +6,7 @@ package ownership
 
 import (
 	"go/constant"
+	"slices"
 
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/typecheck"
@@ -70,14 +71,43 @@ func bindTrailingError(fn *ir.Func, ret *ir.ReturnStmt) ir.Nodes {
 	return bindErrorOperand(fn, ret, &ret.Results[n])
 }
 
+// A comparison in an argument or tuple can be preceded by other
+// calls. Plan the whole statement before extracting any of them. A
+// logical operand is one unit here, then split on its original edges
+// by bindErrorOperands.
+func (methods recordMethods) stageErrorOperands(fn *ir.Func, stmt ir.Node) ir.Nodes {
+	if !declarationsOnly(stmt.Init()) {
+		return nil
+	}
+	if root := testOperand(stmt); logicalOperand(root) != nil || methods.errorOperand(root) != nil {
+		return nil
+	}
+	var calls []*ir.CallExpr
+	order := operandOrder{calls: &calls, records: methods}
+	if call, ok := stmt.(*ir.CallExpr); ok {
+		if !eagerCall(call) || !order.arguments(call) {
+			return nil
+		}
+	} else if !order.collectScalarStatement(stmt) {
+		return nil
+	}
+	if !slices.ContainsFunc(calls, func(c *ir.CallExpr) bool { return c.Type() == types.ErrorType }) {
+		return nil
+	}
+	return append(stageSlots(fn, order.early, nil), stmt)
+}
+
 func (methods recordMethods) bindErrorOperands(fn *ir.Func) {
 	if !ir.Any(fn, func(n ir.Node) bool { return n.Op() == ir.OCALLFUNC && n.Type() == types.ErrorType }) {
 		return
 	}
+	rewriteStatements(fn, func(stmt ir.Node) ir.Nodes {
+		return methods.stageErrorOperands(fn, stmt)
+	})
 	// Split only expressions with a checked call operand. In particular,
 	// a method that updates a field must not run on a bypass edge.
 	rewriteStatements(fn, func(stmt ir.Node) ir.Nodes {
-		if len(stmt.Init()) != 0 {
+		if !declarationsOnly(stmt.Init()) {
 			return nil
 		}
 		found := false
@@ -108,7 +138,7 @@ func (methods recordMethods) bindErrorOperands(fn *ir.Func) {
 		return append(body, stmt)
 	})
 	rewriteStatements(fn, func(stmt ir.Node) ir.Nodes {
-		if len(stmt.Init()) != 0 {
+		if !declarationsOnly(stmt.Init()) {
 			return nil
 		}
 		return bindErrorOperand(fn, stmt, methods.errorOperand(testOperand(stmt)))
