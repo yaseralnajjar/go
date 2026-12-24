@@ -1372,7 +1372,7 @@ func main(){
 // Keep several handlers busy across listener shutdown. Only release
 // their final input after the kernel has stopped admitting connections.
 func TestWorkerTCPDrain(t *testing.T) {
-	for _, mode := range []string{"tcpbuffered", "tcpcollect", "tcpcollect,tcpsnapshots", "tcprecords,tcpsnapshots", "tcptext,tcpsnapshots", "tcpjson,tcpsnapshots"} {
+	for _, mode := range []string{"tcpbuffered", "tcpcollect", "tcpcollect,tcpsnapshots", "tcprecords,tcpsnapshots", "tcptext,tcpsnapshots", "tcpjson,tcpsnapshots", "tcppaths,tcpsnapshots"} {
 		t.Run(mode, func(t *testing.T) { testWorkerTCPMode(t, mode) })
 	}
 }
@@ -1396,13 +1396,15 @@ func testWorkerTCPMode(t *testing.T, mode string) {
 				t.Fatalf("build: %v\n%s", err, out)
 			}
 			for _, procs := range []int{1, 4} {
-				t.Run(fmt.Sprint(procs), func(t *testing.T) { testWorkerTCPDrain(t, app, procs, strings.HasPrefix(mode, "tcpjson")) })
+				t.Run(fmt.Sprint(procs), func(t *testing.T) { testWorkerTCPDrain(t, app, procs, mode) })
 			}
 		})
 	}
 }
 
-func testWorkerTCPDrain(t *testing.T, app string, procs int, receipts bool) {
+func testWorkerTCPDrain(t *testing.T, app string, procs int, mode string) {
+	receipts := strings.HasPrefix(mode, "tcpjson")
+	paths := strings.HasPrefix(mode, "tcppaths")
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
 	cmd := testenv.CommandContext(t, ctx, app)
@@ -1447,10 +1449,16 @@ func testWorkerTCPDrain(t *testing.T, app string, procs int, receipts bool) {
 			}
 			b[size-2] = '"'
 		}
+		if paths {
+			b[0], b[64+i], b[size-5] = '/', '/', '.'
+		}
 		b[size-1] = '\n'
 		return b
 	}
 	reply := func(i int) []byte {
+		if paths {
+			return fmt.Appendf(nil, "{\"file\":%d,\"ext\":%d,\"absolute\":true}\n", 65+i, size-5)
+		}
 		if receipts {
 			return fmt.Appendf(nil, "{\"bytes\":%d,\"valid\":%t}\n", size, i%2 == 0)
 		}
@@ -1458,6 +1466,9 @@ func testWorkerTCPDrain(t *testing.T, app string, procs int, receipts bool) {
 	}
 	last := byte(42)
 	final := []byte{last}
+	if paths {
+		final = []byte("{\"file\":0,\"ext\":1,\"absolute\":false}\n")
+	}
 	if receipts {
 		last = '7'
 		final = []byte("{\"bytes\":1,\"valid\":true}\n")

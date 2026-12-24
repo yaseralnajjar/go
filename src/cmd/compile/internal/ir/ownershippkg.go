@@ -311,6 +311,7 @@ type OwnershipLength struct {
 	Param, Result int
 	Strict        bool // result < len(input), otherwise result <= len(input)
 	Nonnegative   bool
+	OnePast       bool // strict index or -1, so result+1 is a valid endpoint
 	Progress      bool // positive on every normal return for a nonempty input
 }
 

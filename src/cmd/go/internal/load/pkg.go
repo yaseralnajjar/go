@@ -882,6 +882,10 @@ func loadPackageData(ld *modload.Loader, ctx context.Context, path, parentPath, 
 		return nil, false, errors.New("can only use path@version syntax with 'go get' and 'go install' in module-aware mode")
 	}
 
+	if cfg.BuildOwnership && parentIsStd {
+		path = ownershipImport(parentPath, path)
+	}
+
 	// Determine canonical package path and directory.
 	// For a local import the identifier is the pseudo-import path
 	// we create from the full directory to the package.

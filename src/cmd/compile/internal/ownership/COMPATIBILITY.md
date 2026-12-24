@@ -373,6 +373,32 @@ The [compiler](dependency.go) type-checks the package and follows local referenc
 
 For a dependency with an unsupported import, [declaration selection](../noder/ownershipselect.go) can also omit unreferenced package functions before encoding their generic bodies. It retains all method signatures, initializers and variable declarations. It can omit an unused concrete method body. A selector on a file import that cannot be shadowed identifies a package member. For a concrete method selection the compiler follows the declaring method identified by the type checker. Both compiler walks apply the same signature rule to concrete interface calls. The writer keeps same-name candidates when a generic declaration may still have free parameters. The IR walk keeps uncertain matches involving compiler shapes. Package function requests retain their implementations. An untyped method selector can match unrelated receivers. The IR filter retains possible [checked method contracts](methodsummary.go), including error signatures that still need inference. It preserves incompatible signatures for type checking. An imported method without a checked entry cannot be called. A direct local reference always keeps its exact target. An [archive test](dependencyselect_test.go) checks that an omitted method still satisfies a constraint but cannot be called without a summary. An unused generic function is absent from the resulting archive. A stale caller cannot instantiate it. The existing rules for `unsafe` and, in the standard library, the bootstrap dependencies `runtime` and `internal/race` still apply. Removing an import gives checked code no permission to call its APIs.
 
+### Path components and byte searches
+
+The [driver](../../../go/internal/load/ownership.go) resolves imports of
+`internal/bytealg` and `internal/stringslite` by standard packages outside
+the runtime to checked Go code. [Byte searches](../../../../internal/byteview/bytealg/search.go)
+share the implementations used by bytes and strings. [String helpers](../../../../internal/byteview/stringslite/strings.go)
+can use strings directly outside the runtime bootstrap cycle. Each
+implementation has a distinct import path and build action. Runtime
+packages keep their native archives, initialization and CPU dispatch.
+Ordinary builds retain their original import graph.
+
+The [path tests](searchendpoint_test.go) exercise upstream `path.Split`,
+`path.Ext`, `path.Base` and `path.IsAbs`. The [TCP service](testdata/tcpbench/paths.go)
+accepts newline-delimited paths, including malformed UTF-8, and returns
+the byte offsets of the file name and extension with an absolute-path
+flag. It borrows views of each input through JSON encoding and releases
+the input at the end of the iteration. Repeat the comparison with
+`python3 testdata/tcpbench/measure.py --paths --handlers --snapshots --rounds 7 --procs 4 --clients 8 --rebuild`.
+
+Support depends on the argument's lifetime. In particular `path.Base`
+can select a static string or a view of a reassigned input. Passing a
+locally allocated string to it still fails the retention check. The
+mutable lazy buffer in `path.Clean` and error handling in `path.Match`
+remain open. A successful build of a caller using one path operation
+does not certify the whole package.
+
 ### Sharing an archive with an implicit importer
 
 The runtime can require code that the ownership entry point never executes.

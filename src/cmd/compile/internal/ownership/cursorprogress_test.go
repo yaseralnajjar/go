@@ -130,6 +130,8 @@ func TestWorkerSuffixProgress(t *testing.T) {
 		{"copy", "n:=decode(p);m:=n;p=p[m:]", true},
 		{"zero", "n:=int(p[0]);if n<0||n>len(p){return 4,nil};p=p[n:]", false},
 		{"empty", "n:=empty(p);p=p[n:]", false},
+		{"missing separator", "i:=find(p);p=p[i+1:]", false},
+		{"checked separator", "i:=find(p);if i<0{break};p=p[i+1:]", true},
 		{"continue", "if p[0]==0{continue};n:=decode(p);p=p[n:]", false},
 		{"replace", "n:=decode(p);if len(p)>1{n=0};p=p[n:]", false},
 		{"changed guard", "n:=int(p[0]);if n<=0{return 4,nil};n--;if n<0||n>len(p){return 4,nil};p=p[n:]", false},
@@ -140,6 +142,7 @@ func TestWorkerSuffixProgress(t *testing.T) {
 import "unicode/utf8"
 func decode(p []byte)int{_,width:=utf8.DecodeRune(p);return width}
 func empty(p []byte)int{if len(p)<2{return 0};return 1}
+func find(p []byte)int{for i,b:=range p{if b==0{return i}};return -1}
 func Consume(p []byte)(int,error){
  size:=len(p)
  for len(p)>0{`+tc.body+`}

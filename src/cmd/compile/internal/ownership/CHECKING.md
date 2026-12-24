@@ -555,7 +555,40 @@ For a private local slice, `s = append(s, make([]T, n)...)[:len(s)]` combines th
 
 An [integer result](lengthresult.go) can have the upper bound `len(p)` for the original slice or string argument. A search can save that length on entry and subtract the length of a remaining suffix. The difference of two lengths fits in an `int`. All returns must agree on the source parameter or return a nonpositive constant. A checked call can forward the bound through a byte slice to string conversion because it preserves the byte count.
 
-The archive carries the parameter number. It gives no lower bound. At a slice use the [caller](countwindow.go) must prove that the result is nonnegative and the buffer still has the checked header. [Tests](lengthresult_test.go) cover the standard library's `bufio.ScanLines`, which passes a prefix to a second helper, a stale caller, and functions that change their input or index.
+### Using a search result as a cut
+
+The archive identifies both the source parameter and the result
+component. A strict upper bound permits adding one without overflowing
+an int. For a search that can miss, the [return analysis](lengthresult.go)
+also checks that every result is at least -1. Together those two facts
+prove that the following slices are valid even if the separator is absent.
+
+```go
+i := lastSeparator(s)
+return s[:i+1], s[i+1:]
+```
+
+A result of -1 permits a cut at zero. Reading `s[i]` still needs a
+nonnegative index. A worker using the suffix as a loop counter must
+also exclude that zero step. The [loop proof](drainloop.go) asks for
+the stronger condition independently of the slice bounds proof.
+A different negative sentinel or a return equal to the input length
+cannot justify this cut.
+
+For a reverse scan, `len(s)-1-i` is an index when `i` is an index into
+the same stable input. The [caller](readcount.go) follows the reaching
+definitions of the index and the header. A guard such as `len(s) > 0`
+also suffices for `s[len(s)-1]` on the current iteration. Replacing
+the header forces a new length proof. A decrement needs a nonnegative
+operand even when a later guard will check its result, since decrementing
+the minimum int would wrap. [Tests](searchendpoint_test.go) exercise
+changed inputs, negative indices, stale archives and returned views.
+
+The checked archive version is 206. The length record uses `GoL2` and
+four low bits for the nonnegative, strict, progress and one-past facts.
+Only a strict result that may be negative uses the last bit. The reader
+rejects inconsistent combinations. The [linker test](linkheader_test.go)
+also checks that an archive from version 205 cannot enter a new binary.
 
 A caller may replace a read count on one branch and use the resulting prefix after the branches join. The [reaching definition check](readcount.go) follows both values through local copies. It reads the incoming values of parallel assignments. A successful error test establishes a nonnegative count only at the call that assigned both reaching values. Overwriting the original error leaves a saved copy intact. Overwriting that copy with nil proves nothing about the count. A replacement constant needs a separate length proof on its own path. For example, assigning `n = 3` before slicing `p[:n]` requires at least three elements. Indexing `p[n]` requires four. A preceding length guard or the allocation itself can establish that minimum. A shortened or replaced header needs a new proof. [Tests](countwindow_linux_amd64_test.go) cover copied counts, successive reads, unrelated errors and guards on the wrong branch.
 

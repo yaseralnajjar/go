@@ -426,7 +426,7 @@ func FuzzReadSummary(f *testing.F) {
 			want = workMagic + string(n) + want
 		}
 		if b := fact.Length; b != nil {
-			flags := uint64(b.Result) * 8
+			flags := uint64(b.Result) * 16
 			if b.Strict {
 				flags += 2
 			}
@@ -435,6 +435,9 @@ func FuzzReadSummary(f *testing.F) {
 			}
 			if b.Progress {
 				flags += 4
+			}
+			if b.OnePast {
+				flags += 8
 			}
 			n := binary.AppendUvarint(nil, uint64(b.Param+1))
 			want = lengthMagic + string(binary.AppendUvarint(n, flags)) + want
@@ -818,7 +821,9 @@ func TestLengthResultSummary(t *testing.T) {
 		{"scalar", word, word, "\x01\x00" + trailer(1, 0, []byte{0}), false},
 		{"noninteger", buf, types.Types[types.TBOOL], "\x01\x00" + wire, false},
 		{"missing", buf, word, "", false},
-		{"wrong component", buf, word, "\x01\x08" + wire, false},
+		{"wrong component", buf, word, "\x01\x10" + wire, false},
+		{"one past without strict bound", buf, word, "\x01\x08" + wire, false},
+		{"redundant one past", buf, word, "\x01\x0b" + wire, false},
 		{"progress without lower bound", buf, word, "\x01\x04" + wire, false},
 		{"truncated", buf, word, "\x01", false},
 		{"overlong component", buf, word, "\x01\x80\x00" + wire, false},

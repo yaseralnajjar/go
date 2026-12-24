@@ -280,7 +280,7 @@ func stringViewSource(fn *ir.Func) int {
 			}
 		default:
 			switch n.Op() {
-			case ir.OIF, ir.OBLOCK, ir.OLITERAL, ir.OLEN, ir.OSLICESTR, ir.OINDEX,
+			case ir.OIF, ir.OFOR, ir.OBLOCK, ir.OLITERAL, ir.OLEN, ir.OSLICESTR, ir.OINDEX,
 				ir.OEQ, ir.ONE, ir.OLT, ir.OLE, ir.OGT, ir.OGE, ir.OANDAND, ir.OOROR, ir.ONOT, ir.OADD, ir.OSUB,
 				ir.ODCL, ir.OASOP:
 			default:

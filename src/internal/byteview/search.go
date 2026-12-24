@@ -203,12 +203,13 @@ func Count(s, substr string) int {
 		return n
 	}
 	if len(substr) == 1 {
-		return countByte(s, substr[0])
+		return CountByte(s, substr[0])
 	}
 	return search(s, substr, countMatches)
 }
 
-func countByte(s string, c byte) int {
+// CountByte counts occurrences of c in s.
+func CountByte(s string, c byte) int {
 	const low = 0x7f * ones
 	mask := uint64(c) * ones
 	n := 0

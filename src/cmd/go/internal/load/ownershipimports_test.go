@@ -11,6 +11,28 @@ import (
 	"testing"
 )
 
+func TestOwnershipImport(t *testing.T) {
+	for _, path := range []string{"bytealg", "stringslite"} {
+		native := "internal/" + path
+		checked := "internal/byteview/" + path
+		for _, parent := range []string{"runtime", "internal/stringslite", "internal/runtime/cgroup"} {
+			if got := ownershipImport(parent, native); got != native {
+				t.Errorf("%s imported %s instead of %s", parent, got, native)
+			}
+		}
+		for _, parent := range []string{"path", "net/netip", "reflect", "fmt"} {
+			if got := ownershipImport(parent, native); got != checked {
+				t.Errorf("%s imported %s instead of %s", parent, got, checked)
+			}
+		}
+	}
+	for _, path := range []string{"internal/cpu", "internal/abi", "internal/bytealg/extra"} {
+		if got := ownershipImport("net", path); got != path {
+			t.Errorf("unexpected redirect from %s to %s", path, got)
+		}
+	}
+}
+
 // A type-only path can lead to a package with compiler-provided
 // operations. Preserve the checked archive and its live dependencies
 // without treating it as a package initializer.

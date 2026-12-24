@@ -181,10 +181,11 @@ func (g valueGoal) accepts(input ir.Node, b *ir.OwnershipLength) bool {
 }
 
 func (g valueGoal) satisfiedBy(b ir.OwnershipLength) bool {
-	return (!g.strict || b.Strict) && (!g.nonnegative || b.Nonnegative) && (!g.progress || b.Progress)
+	lower := !g.nonnegative || b.Nonnegative || g.onePast && g.strict && b.OnePast
+	return lower && (!g.strict || b.Strict) && (!g.progress || b.Progress)
 }
 
-func (g valueGoal) lengthSource(n ir.Node, x *ir.Name, at *flowPoint) (*ir.Name, bool) {
+func (g *valueGoal) lengthSource(n ir.Node, x *ir.Name, at *flowPoint) (*ir.Name, bool) {
 	b := g.limit
 	if r, ok := n.(*ir.RangeStmt); ok {
 		return nil, !g.progress && b.stable && r.Key == x && r.Value != x && (r.X == b.input || currentLength(r.X, b.input))
@@ -200,7 +201,7 @@ func (g valueGoal) lengthSource(n ir.Node, x *ir.Name, at *flowPoint) (*ir.Name,
 
 // A lower bound and a strict upper bound are independent. In
 // particular, a failed search may return -1 even for empty input.
-func (g valueGoal) lengthOperand(v ir.Node, at *flowPoint) (*ir.Name, bool) {
+func (g *valueGoal) lengthOperand(v ir.Node, at *flowPoint) (*ir.Name, bool) {
 	b := g.limit
 	if v == nil || len(v.Init()) != 0 || v.Type() != types.Types[types.TINT] {
 		return nil, false
@@ -211,7 +212,7 @@ func (g valueGoal) lengthOperand(v ir.Node, at *flowPoint) (*ir.Name, bool) {
 	minLen := b.minimum[at]
 	if ir.IsConst(v, constant.Int) {
 		n := ir.Int64Val(v)
-		return nil, (!g.progress || n > 0 || !b.nonempty[at]) && (!g.nonnegative || n >= 0) && (n < minLen || !g.strict && n == minLen)
+		return nil, (!g.progress || n > 0 || !b.nonempty[at]) && (!g.nonnegative || n >= 0 || g.onePast && n == -1) && (n < minLen || !g.strict && n == minLen)
 	}
 	if call, ok := v.(*ir.CallExpr); ok {
 		return nil, g.accepts(lengthArgument(call, b.pkg, 0))
@@ -221,8 +222,24 @@ func (g valueGoal) lengthOperand(v ir.Node, at *flowPoint) (*ir.Name, bool) {
 	}
 	// Subtraction cannot overflow. Both operands lie in [0, MaxInt].
 	if sub, ok := v.(*ir.BinaryExpr); ok && sub.Op() == ir.OSUB && len(sub.Y.Init()) == 0 {
+		// A reverse index len(s)-1-i is in [0,len(s)) exactly when
+		// i is. Prove that stronger fact at the point of subtraction.
+		// In particular a -1 sentinel for i would produce len(s).
+		if b.stable && endOffset(sub.X, b.input) == 1 && !g.progress {
+			i, ok := sub.Y.(*ir.Name)
+			if !ok || i.Class != ir.PAUTO || i.Type() != types.Types[types.TINT] {
+				return nil, false
+			}
+			*g = valueGoal{limit: b, strict: true, nonnegative: true}
+			return i, true
+		}
 		if k := bound(sub.Y, -1); k >= 0 {
-			if g.strict && k == 0 || g.nonnegative && k > minLen || g.progress && k > 0 && k >= minLen {
+			// Compare the difference instead of adding one to a
+			// potentially maximal minimum length.
+			if g.nonnegative && k > minLen && (!g.onePast || k-minLen > 1) {
+				return nil, false
+			}
+			if g.strict && k == 0 || g.progress && k > 0 && k >= minLen {
 				return nil, false
 			}
 		} else if sub.X == b.snapshot && currentLength(sub.Y, b.input) && b.minimum != nil {
@@ -272,12 +289,13 @@ func (r *reachingValues) provesResult(returns []*ir.ReturnStmt, result int, goal
 		} else {
 			v = ret.Results[result]
 		}
-		x, ok := goal.lengthOperand(v, at)
+		operand := goal
+		x, ok := operand.lengthOperand(v, at)
 		if !ok {
 			return false
 		}
 		if x != nil {
-			pending = append(pending, r.require(r.need(at, x, goal)))
+			pending = append(pending, r.require(r.need(at, x, operand)))
 		}
 	}
 	r.solve()
@@ -359,6 +377,8 @@ func inferLengthResult(pkg *ir.Package, fn *ir.Func) {
 			if fact.Length.Nonnegative {
 				proof.nonempty = graph.nonemptyPaths(proof)
 				fact.Length.Progress = graph.provesResult(returns, j, valueGoal{limit: proof, nonnegative: true, progress: true})
+			} else if fact.Length.Strict {
+				fact.Length.OnePast = graph.provesResult(returns, j, valueGoal{limit: proof, strict: true, nonnegative: true, onePast: true})
 			}
 			saveSummary(pkg, fn, fact)
 			return

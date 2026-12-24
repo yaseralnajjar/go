@@ -51,6 +51,23 @@ def text_exchange(i):
     return prefix + suffix + tail, prefix + suffix + "�".encode() * len(tail)
 
 
+def path_exchange(i):
+    # Split on raw bytes, including empty final components, dotfiles
+    # and malformed UTF-8. Exercise refills and an unterminated record.
+    prefix = str(i).encode() + b"/"
+    file = b"x" * ((0, 1, 58, 59, 60, 257, 4097)[i % 7]) + b".json"
+    names = [b"/" + prefix + file, b"", b"a.b//", b".env", b"\xff/\x00.end", prefix + b"name"]
+    data = b"\n".join(names) + (b"\n" if i % 2 else b"")
+    replies = []
+    for name in names:
+        start = name.rfind(b"/") + 1
+        dot = name.rfind(b".", start)
+        fields = {"file": start, "ext": dot if dot >= 0 else len(name),
+                  "absolute": name.startswith(b"/")}
+        replies.append(json.dumps(fields, separators=(",", ":")).encode() + b"\n")
+    return data, b"".join(replies)
+
+
 def check_metrics(reply, pid, lengths):
     rows = [json.loads(line) for line in reply.splitlines()]
     if len(rows) != len(lengths):
@@ -63,10 +80,13 @@ def check_metrics(reply, pid, lengths):
             raise RuntimeError(f"unexpected process snapshot: {row}")
 
 
-def request(port, i, decode, peek, receipts=False, text=False, metrics_pid=None):
+def request(port, i, decode, peek, receipts=False, text=False, metrics_pid=None, paths=False):
     if metrics_pid is not None:
         lines = [b"stats " + b"x" * (i % 4096) + b"\n", b"stats\n", b"stats"]
         data = b"".join(lines)
+        size = len(data)
+    elif paths:
+        data, expected = path_exchange(i)
         size = len(data)
     elif receipts or text:
         data, expected = json_exchange(i) if receipts else text_exchange(i)
@@ -97,7 +117,7 @@ def request(port, i, decode, peek, receipts=False, text=False, metrics_pid=None)
         elif reply != expected:
             raise RuntimeError(f"incorrect response for request {i}")
     latency = (time.monotonic_ns() - start) / 1e6
-    if metrics_pid is not None or receipts or text:
+    if metrics_pid is not None or receipts or text or paths:
         return size, latency, size
     return size, latency, sum(data.translate(RUNS)) if decode else len(expected)
 
@@ -111,7 +131,7 @@ def snapshot(pid, count):
                 threads=fields["Threads:"], fds=len(list((root / "fd").iterdir())))
 
 
-def sample(binary, decode=False, connections=1024, peek=False, *, receipts=False, text=False, metrics=False, procs=4, clients=8):
+def sample(binary, decode=False, connections=1024, peek=False, *, receipts=False, text=False, metrics=False, paths=False, procs=4, clients=8):
     env = dict(os.environ, GOMAXPROCS=str(procs))
     with subprocess.Popen([binary], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env) as proc:
         try:
@@ -124,7 +144,7 @@ def sample(binary, decode=False, connections=1024, peek=False, *, receipts=False
             with concurrent.futures.ThreadPoolExecutor(clients) as pool:
                 start = time.monotonic()
                 for i in range(0, connections, 128):
-                    records.extend(pool.map(lambda j: request(port, j, decode, peek, receipts, text, metrics_pid), range(i, min(i + 128, connections))))
+                    records.extend(pool.map(lambda j: request(port, j, decode, peek, receipts, text, metrics_pid, paths), range(i, min(i + 128, connections))))
                     if len(records) < connections:
                         snapshots.append(snapshot(proc.pid, len(records)))
                 wall = time.monotonic() - start
@@ -188,6 +208,7 @@ def main():
     mode.add_argument("--collect", action="store_true", help="assemble each delimited record from owned buffered reads")
     mode.add_argument("--records", action="store_true", help="relay complete records using bufio.Reader.ReadBytes")
     mode.add_argument("--json", action="store_true", help="validate JSON lines and stream receipts with json.Encoder")
+    mode.add_argument("--paths", action="store_true", help="split line-delimited paths and serve JSON offsets")
     mode.add_argument("--metrics", action="store_true", help="sample process resource use and stream JSON snapshots")
     workers = parser.add_mutually_exclusive_group()
     workers.add_argument("--handlers", action="store_true", help="start a separate goroutine for each accepted connection")
@@ -210,7 +231,7 @@ def main():
         parser.error("a custom connection count must be positive and requires --handlers")
     if args.rounds < 1:
         parser.error("--rounds must be positive")
-    options = ("frames", "decode", "groups", "queued", "handlers", "buffered", "peek", "lines", "collect", "records", "json", "text", "metrics", "snapshots")
+    options = ("frames", "decode", "groups", "queued", "handlers", "buffered", "peek", "lines", "collect", "records", "json", "text", "metrics", "paths", "snapshots")
     tags = ["tcp" + name for name in options if getattr(args, name)]
     with tempfile.TemporaryDirectory() as tmp:
         directory = Path(tmp)
@@ -221,7 +242,7 @@ def main():
 
         def run(profile):
             return sample(directory / profile, args.decode or args.frames, args.connections, args.peek,
-                          receipts=args.json, text=args.text, metrics=args.metrics, procs=args.procs, clients=args.clients)
+                          receipts=args.json, text=args.text, metrics=args.metrics, paths=args.paths, procs=args.procs, clients=args.clients)
 
         if args.rebuild:
             for profile in binaries:

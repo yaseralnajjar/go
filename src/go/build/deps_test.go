@@ -195,6 +195,9 @@ var depsRules = `
 	< bytes, strings
 	< bufio;
 
+	internal/byteview < internal/byteview/bytealg;
+	strings < internal/byteview/stringslite;
+
 	bufio, path, strconv
 	< STR;
 
@@ -297,8 +300,10 @@ var depsRules = `
 	encoding/json/internal/jsonflags,
 	encoding/json/internal/jsonopts,
 	encoding/json/internal/jsonwire
-	< encoding/json/v2
-	< encoding/json;
+	< encoding/json/v2;
+
+	NONE < internal/ownership;
+	encoding/json/v2, internal/ownership < encoding/json;
 
 	# hashes
 	io

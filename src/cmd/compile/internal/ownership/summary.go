@@ -25,7 +25,7 @@ const (
 	presenceMagic         = "GoOP" // only error nilness is observable
 	intervalMagic         = "GoOI" // input endpoints of a checked slice interval
 	sliceResultsMagic     = "GoOE" // length and capacity facts for fresh slice results
-	lengthMagic           = "GoOL" // optional input length bound on a scalar result
+	lengthMagic           = "GoL2" // optional input length bound on a scalar result
 	workMagic             = "GoOW" // optional scheduling estimate before an ordinary summary
 	freshResult           = 1
 	fixedSliceResult      = 2
@@ -324,7 +324,7 @@ func WriteSummary(w *bytes.Buffer, fn *ir.Func) {
 	if b := fact.Length; b != nil && !fact.Unwinds && !fact.ErrorResult && !fact.AppendWriter && fact.Result == 0 && lengthSignature(fn.Type(), b) {
 		w.WriteString(lengthMagic)
 		data := binary.AppendUvarint(header[:0], uint64(b.Param+1))
-		component := uint64(b.Result) << 3
+		component := uint64(b.Result) << 4
 		if b.Nonnegative {
 			component |= 1
 		}
@@ -333,6 +333,9 @@ func WriteSummary(w *bytes.Buffer, fn *ir.Func) {
 		}
 		if b.Progress {
 			component |= 4
+		}
+		if b.OnePast {
+			component |= 8
 		}
 		w.Write(binary.AppendUvarint(data, component))
 	}
@@ -805,14 +808,18 @@ func readSummary(r *strings.Reader, arity int) (*ir.OwnershipSummary, error) {
 			return nil, errors.New("invalid length parameter")
 		}
 		component, ok := summaryUint(r)
-		if !ok || component>>3 > uint64(^uint(0)>>1) {
+		if !ok || component>>4 > uint64(^uint(0)>>1) {
 			return nil, errors.New("invalid length result")
 		}
 		length = &ir.OwnershipLength{
-			Param: int(n) - 1, Result: int(component >> 3),
+			Param: int(n) - 1, Result: int(component >> 4),
 			Nonnegative: component&1 != 0,
 			Strict:      component&2 != 0,
 			Progress:    component&4 != 0,
+			OnePast:     component&8 != 0,
+		}
+		if length.OnePast && (!length.Strict || length.Nonnegative) {
+			return nil, errors.New("invalid search index bound")
 		}
 		if length.Progress && !length.Nonnegative {
 			return nil, errors.New("invalid length progress bound")

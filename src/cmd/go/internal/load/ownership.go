@@ -23,7 +23,23 @@ import (
 	"cmd/go/internal/cfg"
 	"cmd/go/internal/fsys"
 	"cmd/go/internal/modload"
+	"cmd/internal/objabi"
 )
+
+// ownershipImport separates the runtime's native implementations from
+// their checked callers. Keep the original imports for the entire runtime
+// build, including its assembly and linkname references. Resolve the
+// checked package before loading dependencies so the two archives have
+// distinct import paths, action IDs and initialization graphs.
+func ownershipImport(parent, path string) string {
+	switch path {
+	case "internal/bytealg", "internal/stringslite":
+		if !objabi.LookupPkgSpecial(parent).Runtime {
+			return "internal/byteview/" + strings.TrimPrefix(path, "internal/")
+		}
+	}
+	return path
+}
 
 // ownershipSources identifies the GOROOT packages with a checked source
 // selection. Keep ordinary sources byte-for-byte upstream, including

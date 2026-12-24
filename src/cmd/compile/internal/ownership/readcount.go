@@ -139,7 +139,7 @@ type countUse struct {
 func (c countProofs) recordUses(fn *ir.Func, fields promotedSlices) {
 	sites := &countSites{countProofs: c, points: make(map[ir.Node]*flowPoint)}
 	ir.Visit(fn, func(n ir.Node) {
-		x, goal := countOperand(n)
+		x, goal := boundsOperand(n)
 		if fields != nil && fields[goal.header] != recordFieldSlice {
 			return
 		}
@@ -154,9 +154,44 @@ func (c countProofs) recordUses(fn *ir.Func, fields promotedSlices) {
 	}
 }
 
+// boundsOperand asks only whether the access is safe. A failed search
+// may give a valid cut of zero but cannot establish loop progress.
+// Keep countOperand's stronger sign requirement for drain proofs.
+func boundsOperand(n ir.Node) (*ir.Name, valueGoal) {
+	x, goal := countOperand(n)
+	h := goal.header
+	if h == nil {
+		return x, goal
+	}
+	if x != nil {
+		_, slice := n.(*ir.SliceExpr)
+		goal.onePast = slice && goal.strict && goal.endpoint == nil && goal.minimum == 0 && x.Type() == types.Types[types.TINT]
+		return x, goal
+	}
+
+	// An endpoint relative to the current length needs a minimum
+	// length on this path, even if a loop updates the header. Reuse
+	// the window proof for the ordering of all slice bounds.
+	var minimum int64
+	switch v := n.(type) {
+	case *ir.IndexExpr:
+		minimum = endOffset(v.Index, h)
+	case *ir.SliceExpr:
+		minimum = max(endOffset(v.Low, h), endOffset(v.High, h))
+		if minimum > 0 {
+			if _, ok := endWindow(v, h, extent{minimum, minimum}); !ok {
+				return nil, goal
+			}
+		}
+	}
+	if minimum > 0 {
+		return h, valueGoal{header: h, sizeAtLeast: minimum}
+	}
+	return nil, goal
+}
+
 // An index needs a strict upper bound. A one-past endpoint needs
-// the same proof so adding one cannot overflow. In either case a
-// negative sentinel must be excluded on all paths to this use.
+// the same proof so adding one cannot overflow.
 func countOperand(n ir.Node) (x *ir.Name, goal valueGoal) {
 	switch v := n.(type) {
 	case *ir.BinaryExpr:
@@ -248,7 +283,7 @@ func (sites *countSites) resolve(r *reachingValues) {
 		if p == nil || r.parent[p] == nil {
 			continue
 		}
-		x, goal := countOperand(site)
+		x, goal := boundsOperand(site)
 		buf := goal.header
 		if buf == nil {
 			buf = r.candidate(p, x, countOrigin)
@@ -263,7 +298,12 @@ func (sites *countSites) resolve(r *reachingValues) {
 		if r.blocked[buf] || goal.header == nil && oracle().Reassigned(buf) {
 			continue
 		}
-		goal.header = buf
+		if goal.sizeAtLeast != 0 {
+			// Follow the current definition of the header itself.
+			goal.header = nil
+		} else {
+			goal.header = buf
+		}
 		use := countUse{site: site, buf: buf, proof: r.require(r.need(p, x, goal))}
 		// For a[lo:hi], either hi advanced from lo or lo retreated
 		// from hi. Each proof must establish both endpoints by itself.
@@ -408,11 +448,23 @@ func (g *valueGoal) countSource(n ir.Node, x *ir.Name) (*ir.Name, bool) {
 	}
 	v := assignmentValue(n, x)
 	if (g.endpoint == nil || g.descending) && g.offset == nil && !g.progress {
+		// A backward loop often starts at len(s)-1 and stops at
+		// -1. When a later guard proves the sign, only the upper
+		// bound is needed. The operand of a decrement must still
+		// be nonnegative to exclude wrapping from MinInt.
+		allowEnd := g.endpoint == nil && (!g.nonnegative || g.onePast && g.strict)
+		if allowEnd && endOffset(v, g.header) == 1 {
+			return nil, true
+		}
 		from := beforeCursor(v)
 		if as, ok := n.(*ir.AssignOpStmt); ok && as.AsOp == ir.OSUB && as.X == x && x.Type() == types.Types[types.TINT] && integerLiteral(as.Y, 1) {
 			from = x
 		}
 		if from != nil {
+			if allowEnd {
+				*g = valueGoal{header: g.header, nonnegative: true}
+				return from, true
+			}
 			// 0 < from <= len(header) implies both that subtraction
 			// cannot wrap and that from-1 is a valid index.
 			g.strict, g.nonnegative, g.minimum, g.witness = false, false, 1, nil

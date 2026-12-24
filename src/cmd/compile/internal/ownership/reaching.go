@@ -211,6 +211,7 @@ type valueGoal struct {
 	sizeAtLeast int64    // required minimum slice length or allocation count
 	minimum     int64    // lower endpoint or the operand required for a decrement
 	nonnegative bool
+	onePast     bool // permit -1 as the index just before the first element
 	strict      bool
 	upper       bool // an edge has established the required upper bound
 	progress    bool
