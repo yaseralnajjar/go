@@ -6,6 +6,7 @@ package ownership
 
 import (
 	"maps"
+	"math"
 
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/types"
@@ -29,6 +30,7 @@ const (
 	cursorBound cursorKind = iota
 	cursorLimit            // hi - lo <= width, strict when the map value is true
 	cursorFloor            // floor <= width, from an integer comparison
+	cursorNil              // width is a nil error on every reaching path
 	cursorIndex            // lo + offset + width < hi, width is a signed result
 )
 
@@ -114,6 +116,7 @@ func (o cursorOrder) sameError(x, y *ir.Name) bool {
 type cursorAnalysis struct {
 	names  ir.NameSet
 	live   map[*flowPoint]ir.NameSet
+	widths map[*ir.AssignListStmt]cursorWidth
 	starts []cursorRelation // computed lower bounds on slice expressions
 }
 
@@ -143,9 +146,12 @@ func (a *cursorAnalysis) assume(o cursorOrder, test *ir.BinaryExpr, yes bool) bo
 	// Store only constants present in the program so the domain stays
 	// finite even for loop-carried counters.
 	if v, cmp, k := limitOperands(test); k > 0 && len(test.X.Init()) == 0 && len(test.Y.Init()) == 0 {
-		if x, ok := a.operand(v); ok && x != nil && x.Type() == types.Types[types.TINT] {
+		if x, ok := a.operand(v); ok && x != nil {
 			if (yes && (cmp == ir.OGE || cmp == ir.OGT || cmp == ir.OEQ)) ||
 				(!yes && (cmp == ir.OLT || cmp == ir.OLE || cmp == ir.ONE)) {
+				if k < math.MaxInt64 && (yes && cmp == ir.OGT || !yes && cmp == ir.OLE) {
+					k++
+				}
 				o.add(nil, x, true)
 				o[cursorRelation{kind: cursorFloor, width: x, floor: k}] = false
 			}
@@ -228,7 +234,7 @@ func (o cursorOrder) closeDistances() {
 	for changed := true; changed; {
 		changed = false
 		for span, strong := range o {
-			if span.width == nil || span.kind == cursorIndex || span.kind == cursorFloor {
+			if span.width == nil || span.kind != cursorLimit && span.kind != cursorBound {
 				continue
 			}
 			var end *ir.Name
@@ -264,6 +270,8 @@ func (o cursorOrder) compareDistance(lo, hi, width *ir.Name, op ir.Op, yes bool)
 		return
 	}
 	if !yes {
+		// The caller proved that lo is nonnegative.
+		o.add(width, hi, false)
 		o.fit(lo, hi, width)
 		return
 	}
@@ -367,24 +375,16 @@ func (a *cursorAnalysis) difference(o cursorOrder, dst *ir.Name, sub *ir.BinaryE
 	return true
 }
 
-// The count of a successful copy is positive exactly when both
-// operands are nonempty. A call summary alone gives no such guarantee.
-func (a *cursorAnalysis) measure(o cursorOrder, x *ir.Name, args ...ir.Node) {
-	positive := len(args) == 2
-	for _, arg := range args {
-		lo, hi, ok := a.window(arg)
-		if !ok || lo == x || hi == x || !o.holds(nil, lo, false) || !o.holds(lo, hi, false) {
-			positive = false
-			continue
-		}
-		positive = positive && o.holds(lo, hi, true)
-		o.add(x, hi, false)
-		// The original high endpoint can die at this copy. Keep
-		// bounds such as lo + x <= len(buf) for a later advance
-		// even when the intervening high cursor is no longer live.
-		o.fit(lo, hi, x)
+// measure records a count bounded by a window and reports whether
+// that window is nonempty. Preserve any upper bounds that survive
+// when the original high endpoint dies at this statement.
+func (o cursorOrder) measure(x, lo, hi *ir.Name) bool {
+	if lo == x || hi == x || !o.holds(nil, lo, false) || !o.holds(lo, hi, false) {
+		return false
 	}
-	o.add(nil, x, positive)
+	o.add(x, hi, false)
+	o.fit(lo, hi, x)
+	return o.holds(lo, hi, true)
 }
 
 // In i += copy(buf[i:end], src), the measured width never exceeds

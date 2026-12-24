@@ -197,6 +197,35 @@ go build -ownership -mod=readonly -o eventindex eventindex.go
 
 A successful run prints `ok`. The [compatibility harness](testdata/compat/measure.py) also compares ordinary compilation with stock Go and checks the ownership binary for collector symbols.
 
+## Reading buffered text
+
+A checked record method can pass the current window to a synchronous
+helper, including a short-circuit predicate or a decoder with several
+scalar results. For example, [the TCP text service](testdata/tcpbench/text.go)
+uses the standard `bufio.Reader.ReadRune` loop and `utf8.AppendRune`.
+It replaces each malformed byte with U+FFFD and counts input bytes
+independently of the encoded output size. The reader retains its storage
+across the calls. The compiler checks the width against the input window
+at the call and discards the relation when either endpoint changes.
+
+From [testdata/tcpbench](testdata/tcpbench) on Linux/amd64, set
+`GOROOT` to the built fork and `STOCK` to the matching stock Go tree. Run
+
+```sh
+python3 measure.py --handlers --text --snapshots --connections 4096 --clients 12
+```
+
+The harness compares wire bytes and connection totals, checks ownership
+runtime symbols, and compares the ordinary executable with stock Go.
+The transport uses syscall sockets. The standard HTTP service has its
+own [compatibility gate](ROADMAP.md#standard-http-service).
+
+[First-line reads](recordreader_test.go) cover LF, CRLF, a delimiter
+split at the buffer boundary, empty input and a partial last line.
+A returned line borrows the buffer. The compiler still rejects repeated
+`ReadLine` calls when it cannot track that borrow through the next refill.
+General scanner callbacks and optional string-writer dispatch remain open.
+
 ## Counting consecutive lines
 
 [uniqcount](testdata/uniqcount/main.go) counts adjacent equal lines on standard input. Two records exchange variable-length byte buffers. The next read can reuse the previous buffer. The program preserves arbitrary bytes and completes a final unterminated line with a newline. From the root of a built fork on linux/amd64, run

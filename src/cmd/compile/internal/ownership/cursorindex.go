@@ -58,9 +58,12 @@ func (a *cursorAnalysis) joinStarts(o cursorOrder) {
 // input window. It does not imply success. A separate sign test must
 // precede use of the index as a position.
 func (a *cursorAnalysis) indexValue(o cursorOrder, dst *ir.Name, n ir.Node) {
-	if b, ok := n.(*ir.BinaryExpr); ok && b.Op() == ir.OSUB && len(b.Init()) == 0 && b.RType == nil && b.Type() == types.Types[types.TINT] && integerLiteral(b.Y, 1) {
+	if b, ok := n.(*ir.BinaryExpr); ok && b.Op() == ir.OSUB && len(b.Init()) == 0 && b.RType == nil && b.Type() == types.Types[types.TINT] && bound(b.Y, -1) > 0 {
 		if x, ok := a.operand(b.X); ok && x != dst && o.holds(nil, x, false) {
 			o.add(dst, x, true)
+			if o.covers(x, bound(b.Y, -1)) {
+				o.add(nil, dst, false)
+			}
 		}
 		return
 	}

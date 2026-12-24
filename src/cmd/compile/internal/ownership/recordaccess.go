@@ -138,7 +138,8 @@ func recordResultBindings(fn *ir.Func, as *ir.AssignListStmt) bool {
 			continue
 		}
 		x, ok := dst.(*ir.Name)
-		if !ok || x.Class != ir.PAUTO || !sourceName(fn, x) || x.Addrtaken() {
+		if !ok || x.Curfn != fn || x.Addrtaken() || x.IsClosureVar() ||
+			x.Class != ir.PPARAMOUT && (x.Class != ir.PAUTO || !sourceName(fn, x)) {
 			return false
 		}
 	}

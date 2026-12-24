@@ -3653,3 +3653,45 @@ func main(){
 		t.Logf("%d deliveries, peak %d bytes", stats.acquired, stats.peakBytes)
 	}
 }
+
+// Decoding borrows the current window only until the call returns.
+// Reading a line can expose the same heap allocation through several
+// headers. Neither path should allocate a second buffer or lose the first.
+func TestStreamWindowLedger(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import ("bufio"; "io"; "strings")
+func decode(stop bool) bool {
+	r := bufio.NewReaderSize(strings.NewReader("π水\xff"), 131073)
+	total := 0
+	for {
+		ch, n, err := r.ReadRune()
+		if err != nil { return err == io.EOF && total == 6 }
+		if stop && ch == '水' { return total == 2 }
+		total += n
+	}
+}
+func line(input string) bool {
+	r := bufio.NewReaderSize(strings.NewReader(input), 131073)
+	s, more, err := r.ReadLine()
+	if err != nil { return err == io.EOF && s == nil }
+	return !more && len(s) == 3 && s[2] == 'c'
+}
+func main() {
+	for range 16 {
+		if !decode(false) || !decode(true) || !line("abc\r\n") || !line("") { return }
+	}
+	println("ok")
+}`)
+	checkProfiles(t, dir, "ok\n")
+	checkLedgerProfiles(t, dir, func(input io.Reader) error {
+		stats, err := readLedger(input, "ok\n", func(generation, uint64) {})
+		if err != nil {
+			return err
+		}
+		if stats.acquired != 64 || stats.released != 64 || stats.peakObjects != 1 || stats.peakBytes != 131073 {
+			return fmt.Errorf("stream windows: %+v", stats)
+		}
+		return nil
+	})
+}

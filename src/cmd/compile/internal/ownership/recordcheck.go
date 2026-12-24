@@ -121,13 +121,15 @@ func (v *recordVerifier) value(n ir.Node, t *types.Type) bool {
 	return n.Op() == ir.OLITERAL || ir.IsNil(n) || v.field(n)
 }
 
-// Conditions observe only scalar or error values. In particular they
-// cannot register new effects before a short-circuited operand.
+// Leave calls and buffer loads in their original operands. A short
+// circuit may guard both an effect and a failing bound.
 func (v *recordVerifier) condition(n ir.Node) bool {
 	if len(n.Init()) != 0 || !n.Type().IsBoolean() {
 		return false
 	}
 	switch e := n.(type) {
+	case *ir.CallExpr:
+		return v.bufferCall(e) && e.Fun.Type().NumResults() == 1
 	case *ir.LogicalExpr:
 		return v.condition(e.X) && v.condition(e.Y)
 	case *ir.UnaryExpr:
@@ -135,11 +137,15 @@ func (v *recordVerifier) condition(n ir.Node) bool {
 	case *ir.BinaryExpr:
 		switch e.Op() {
 		case ir.OEQ, ir.ONE, ir.OLT, ir.OLE, ir.OGT, ir.OGE:
-			return e.RType == nil && v.value(e.X, e.X.Type()) && v.value(e.Y, e.X.Type())
+			return e.RType == nil && types.Identical(e.X.Type(), e.Y.Type()) && v.operand(e.X) && v.operand(e.Y)
 		}
 		return false
 	}
 	return v.value(n, n.Type())
+}
+
+func (v *recordVerifier) operand(n ir.Node) bool {
+	return v.value(n, n.Type()) || v.element(n)
 }
 
 func (v *recordVerifier) block(body ir.Nodes, outer bool) bool {
@@ -257,9 +263,17 @@ func (v *recordVerifier) assign(n *ir.AssignStmt) bool {
 	if !types.Identical(n.X.Type(), n.Y.Type()) {
 		return false
 	}
+	if n.Def && v.buffer(n.Y) {
+		x := recordLocal(v.fn, n)
+		if x == nil || x.Defn != n || !recordDecl(n, x) {
+			return false
+		}
+		v.buffers.Add(x)
+		return true
+	}
 	if x, ok := n.X.(*ir.Name); ok && v.buffers.Has(x) {
 		if x.Class == ir.PAUTO || x.Class == ir.PPARAMOUT {
-			return !n.Def && len(n.Init()) == 0 && v.buffer(n.Y)
+			return !n.Def && len(n.Init()) == 0 && (v.buffer(n.Y) || plainNil(n.Y))
 		}
 		// Re-slicing changes the private parameter header only.
 		s, ok := n.Y.(*ir.SliceExpr)
@@ -273,7 +287,7 @@ func (v *recordVerifier) assign(n *ir.AssignStmt) bool {
 	if e, ok := n.X.(*ir.IndexExpr); ok {
 		return !n.Def && len(n.Init()) == 0 && v.bufferIndex(e) && v.value(n.Y, e.Type())
 	}
-	if !v.value(n.Y, n.X.Type()) && !(n.Y.Type().IsBoolean() && v.condition(n.Y)) && !v.element(n.Y) && !v.copyBuffer(n.Y) && !v.dispatch(ir.Nodes{n.Y}) && !v.bufferCall(n.Y) {
+	if !v.value(n.Y, n.X.Type()) && !(n.Y.Type().IsBoolean() && v.condition(n.Y)) && !v.element(n.Y) && !v.copyBuffer(n.Y) && !v.dispatch(ir.Nodes{n.Y}) {
 		return false
 	}
 	if n.Def {
@@ -288,16 +302,15 @@ func (v *recordVerifier) assign(n *ir.AssignStmt) bool {
 	return true
 }
 
-// Keep a direct scalar-producing call at its assignment. As with a
-// copy, the actual buffer and its bounds are checked after projection.
-// Never duplicate the call by treating it as a field query.
-func (v *recordVerifier) bufferCall(n ir.Node) bool {
-	call, ok := n.(*ir.CallExpr)
-	if !ok || call.Op() != ir.OCALLFUNC || call.GoDefer || call.IsDDD || call.DeferAt != nil || call.RType != nil || len(call.Init()) != 0 || len(call.KeepAlive) != 0 {
+// A synchronous helper can borrow buffers while producing scalar
+// results. The caller checks the actual loans after projection. Keep
+// the call intact, even if only one result is used.
+func (v *recordVerifier) bufferCall(call *ir.CallExpr) bool {
+	if call == nil || call.GoDefer || call.IsDDD || call.DeferAt != nil || call.RType != nil || len(call.Init()) != 0 || len(call.KeepAlive) != 0 {
 		return false
 	}
 	fn := directTarget(call)
-	if fn == nil || fn.Type().Recv() != nil || fn.Type().IsVariadic() || fn.Type().NumParams() != len(call.Args) || fn.Type().NumResults() != 1 || !scalarResults(fn.Type()) {
+	if fn == nil || fn.Type() != call.Fun.Type() || fn.Type().Recv() != nil || fn.Type().IsVariadic() || fn.Type().NumParams() != len(call.Args) || fn.Type().NumResults() == 0 || !scalarResults(fn.Type()) {
 		return false
 	}
 	buffer := false

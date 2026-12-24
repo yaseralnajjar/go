@@ -138,7 +138,7 @@ func (v *recordVerifier) copyBuffer(n ir.Node) bool {
 
 func (v *recordVerifier) dispatch(values ir.Nodes) bool {
 	call := resultInvocation(values)
-	if !v.dispatchCall(call) || call.Fun.Type().NumResults() != len(values) {
+	if !v.dispatchCall(call) && !v.bufferCall(call) || call.Fun.Type().NumResults() != len(values) {
 		return false
 	}
 	if len(values) == 1 {

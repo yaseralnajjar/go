@@ -189,3 +189,46 @@ func main(){p:=make([]byte,5);q:=make([]byte,4);consume(p,q)}`)
 		})
 	}
 }
+
+// The remainder of the first multibyte rune arrives after a refill.
+// An invalid byte and a truncated rune each consume exactly one byte.
+func TestBufferedRuneStream(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import ("bufio";"strings";"io")
+func main() {
+	r := bufio.NewReaderSize(strings.NewReader("123456789012345🔥a\xff\xce"), 16)
+	for {
+		v, n, err := r.ReadRune()
+		if err != nil {
+			println(n, err == io.EOF)
+			break
+		}
+		print(v, "/", n, " ")
+	}
+}`)
+	checkProfiles(t, dir, "49/1 50/1 51/1 52/1 53/1 54/1 55/1 56/1 57/1 48/1 49/1 50/1 51/1 52/1 53/1 128293/4 97/1 65533/1 65533/1 0 true\n")
+}
+
+func TestBufferedLine(t *testing.T) {
+	for _, tc := range []struct{ name, input, want string }{
+		{"split", "123456789012345\\r\\n", "123456789012345 true false false\n"},
+		{"crlf", "abc\\r\\n", "abc false false false\n"},
+		{"lf", "ab\\n", "ab false false false\n"},
+		{"empty", "\\n", " false false false\n"},
+		{"partial", "tail", "tail false false false\n"},
+		{"eof", "", " false true true\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+import ("bufio";"strings";"io")
+func main() {
+	r := bufio.NewReaderSize(strings.NewReader("`+tc.input+`"), 16)
+	line, more, err := r.ReadLine()
+	println(string(line), more, line == nil, err == io.EOF)
+}`)
+			checkProfiles(t, dir, tc.want)
+		})
+	}
+}

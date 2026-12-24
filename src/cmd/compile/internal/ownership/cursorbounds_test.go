@@ -47,6 +47,13 @@ func TestRejectCursorBounds(t *testing.T) {
 		{"reverse", "i:=0;j:=i;_,w:=decode(p[j:]);j+=w;return len(p[j:i])"},
 		{"reset", "i:=0;_,w:=decode(p[i:]);i+=w;j:=i;if len(q)>0{j=0};return len(p[i:j])"},
 		{"tuple", "i:=0;i,w:=pair(p[i:]);i+=w;return len(p[:i])"},
+		{"changed high", "j:=len(p);j,w:=pair(p[:j]);return int(p[j-w])"},
+		{"changed low", "i:=0;i,w:=pair(p[i:len(p)]);i+=w;return int(p[i-1])"},
+		{"empty width", "i:=0;_,w:=decode(p[i:i]);i+=w;return int(p[i-1])"},
+		{"wrong result", "x,_:=pair(p);return int(p[x-1])"},
+		{"changed width", "var w int;w,w=reverse(p);return int(p[w-1])"},
+		{"trim too much", "if len(p)>0{drop:=1;if len(p)>1{drop=3};return len(p[:len(p)-drop])};return 0"},
+		{"stale floor", "if len(p)>1{p=p[:1];return int(p[len(p)-2])};return 0"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := setup(t)
@@ -54,6 +61,7 @@ func TestRejectCursorBounds(t *testing.T) {
 import "unicode/utf8"
 func decode(p []byte)(rune,int){return utf8.DecodeRune(p)}
 func pair(p []byte)(int,int){return 4,len(p)}
+func reverse(p []byte)(int,int){return len(p),4}
 func last(p []byte)int{return len(p)-1}
 func read(p,q []byte)int{`+tc.body+`}
 func main(){p:=make([]byte,2);q:=make([]byte,8);println(read(p,q))}`)
@@ -82,4 +90,21 @@ func main(){
  check("\xe2\x82",true,2,"\xe2\x82")&&check("\n🌊",true,5,"🌊"){println("ok")}
 }`)
 	checkProfiles(t, dir, "ok\n")
+}
+
+func TestCursorInputWindow(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "unicode/utf8"
+func last(p []byte, i, j int) int {
+	if i < 0 || i >= j || j > len(p) {return 0}
+	_, w := utf8.DecodeRune(p[i:j])
+	i += w
+	return int(p[i-1])
+}
+func main() {
+	p := []byte("aπ水")
+	println(last(p, 1, 3), last(p, 3, 5))
+}`)
+	checkProfiles(t, dir, "128 230\n")
 }

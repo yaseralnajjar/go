@@ -42,9 +42,18 @@ def json_exchange(i):
     return data, expected
 
 
-def request(port, i, decode, peek, receipts=False):
-    if receipts:
-        data, expected = json_exchange(i)
+def text_exchange(i):
+    # Start a rune on either side of a refill. Go consumes one byte for
+    # each invalid sequence, including each byte of an incomplete rune.
+    prefix = (str(i) + ":").ljust(60 + i % 6, "x").encode()
+    suffix = ("🔥π水" * (1 + i % 37)).encode()
+    tail = (b"", b"\xff", b"\xc0\x80", b"\xf0\x9f\x94")[i % 4]
+    return prefix + suffix + tail, prefix + suffix + "�".encode() * len(tail)
+
+
+def request(port, i, decode, peek, receipts=False, text=False):
+    if receipts or text:
+        data, expected = json_exchange(i) if receipts else text_exchange(i)
         size = len(data)
     elif peek:
         # Exercise every possible length of a partial final frame.
@@ -70,7 +79,7 @@ def request(port, i, decode, peek, receipts=False):
         if reply != expected:
             raise RuntimeError(f"incorrect response for request {i}")
     latency = (time.monotonic_ns() - start) / 1e6
-    if receipts:
+    if receipts or text:
         return size, latency, size
     return size, latency, sum(data.translate(RUNS)) if decode else len(expected)
 
@@ -84,7 +93,7 @@ def snapshot(pid, count):
                 threads=fields["Threads:"], fds=len(list((root / "fd").iterdir())))
 
 
-def sample(binary, decode=False, connections=1024, peek=False, *, receipts=False, procs=4, clients=8):
+def sample(binary, decode=False, connections=1024, peek=False, *, receipts=False, text=False, procs=4, clients=8):
     env = dict(os.environ, GOMAXPROCS=str(procs))
     with subprocess.Popen([binary], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env) as proc:
         try:
@@ -96,7 +105,7 @@ def sample(binary, decode=False, connections=1024, peek=False, *, receipts=False
             with concurrent.futures.ThreadPoolExecutor(clients) as pool:
                 start = time.monotonic()
                 for i in range(0, connections, 128):
-                    records.extend(pool.map(lambda j: request(port, j, decode, peek, receipts), range(i, min(i + 128, connections))))
+                    records.extend(pool.map(lambda j: request(port, j, decode, peek, receipts, text), range(i, min(i + 128, connections))))
                     if len(records) < connections:
                         snapshots.append(snapshot(proc.pid, len(records)))
                 wall = time.monotonic() - start
@@ -155,6 +164,7 @@ def main():
     mode.add_argument("--frames", action="store_true", help="cross-check the decoder against per-frame histograms")
     mode.add_argument("--decode", action="store_true", help="count packed runs with a recursive generic decoder")
     mode.add_argument("--peek", action="store_true", help="acknowledge complete frames with buffered lookahead")
+    mode.add_argument("--text", action="store_true", help="normalize streaming UTF-8 with bufio.Reader.ReadRune")
     mode.add_argument("--lines", action="store_true", help="relay delimited records including full buffers and partial final lines")
     mode.add_argument("--collect", action="store_true", help="assemble each delimited record from owned buffered reads")
     mode.add_argument("--records", action="store_true", help="relay complete records using bufio.Reader.ReadBytes")
@@ -180,7 +190,7 @@ def main():
         parser.error("a custom connection count must be positive and requires --handlers")
     if args.rounds < 1:
         parser.error("--rounds must be positive")
-    options = ("frames", "decode", "groups", "queued", "handlers", "buffered", "peek", "lines", "collect", "records", "json", "snapshots")
+    options = ("frames", "decode", "groups", "queued", "handlers", "buffered", "peek", "lines", "collect", "records", "json", "text", "snapshots")
     tags = ["tcp" + name for name in options if getattr(args, name)]
     with tempfile.TemporaryDirectory() as tmp:
         directory = Path(tmp)
@@ -191,7 +201,7 @@ def main():
 
         def run(profile):
             return sample(directory / profile, args.decode or args.frames, args.connections, args.peek,
-                          receipts=args.json, procs=args.procs, clients=args.clients)
+                          receipts=args.json, text=args.text, procs=args.procs, clients=args.clients)
 
         if args.rebuild:
             for profile in binaries:

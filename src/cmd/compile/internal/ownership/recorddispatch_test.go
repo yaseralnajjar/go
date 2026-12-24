@@ -148,3 +148,37 @@ func main(){
 }`)
 	checkProfiles(t, dir, "1 one\n2 two\n2 One\nok\n")
 }
+
+// A helper in a lazy operand must run exactly once on the first call
+// and never on the second. Only the tuple's second result is a width.
+func TestRecordBufferPredicate(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import ("errors";"unicode/utf8")
+type frame struct{ buf []byte; off, end int; err error }
+func ready(b []byte) bool {
+	println("ready",len(b))
+	return utf8.FullRune(b)
+}
+func (f *frame) take()(r rune, w int, err error) {
+	if f.err != nil || f.off < 0 || f.end > len(f.buf) || f.off > f.end || !ready(f.buf[f.off:f.end]) {
+		return 0, 0, f.err
+	}
+	if f.off >= f.end { return 0, 0, nil }
+	r, w = utf8.DecodeRune(f.buf[f.off:f.end])
+	f.off += w
+	return r, w, nil
+}
+var stop = errors.New("stop")
+func main() {
+	f := frame{buf:make([]byte,2)}
+	copy(f.buf,"π")
+	f.end = len(f.buf)
+	v,n,e := f.take()
+	println(v,n,e == nil)
+	f.err = stop
+	a,b,c := f.take()
+	println(a,b,c == stop)
+}`)
+	checkProfiles(t, dir, "ready 2\n960 2 true\n0 0 true\n")
+}

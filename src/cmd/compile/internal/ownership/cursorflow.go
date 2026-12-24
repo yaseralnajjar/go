@@ -7,8 +7,10 @@ package ownership
 import (
 	"go/constant"
 	"maps"
+	"slices"
 
 	"cmd/compile/internal/ir"
+	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/types"
 )
 
@@ -49,14 +51,9 @@ func (a *cursorAnalysis) transfer(path *cursorPath, o cursorOrder, n ir.Node) {
 		}
 	})
 	if as, ok := n.(*ir.AssignListStmt); ok {
-		if as.Op() == ir.OAS2 && len(as.Lhs) == 2 {
-			x, ok := as.Lhs[0].(*ir.Name)
-			if ok && a.names.Has(x) && x.Type() == types.Types[types.TINT] && as.Lhs[1] != x {
-				input := tupleCount(as.Rhs)
-				if input.arg != nil && !input.needsElement && input.length.Nonnegative {
-					a.measure(o, x, input.arg)
-				}
-			}
+		if width, ok := a.widths[as]; ok {
+			positive := width.hi != nil && o.measure(width.dst, width.lo, width.hi)
+			o.add(nil, width.dst, width.progress && positive)
 		}
 		return
 	}
@@ -65,11 +62,19 @@ func (a *cursorAnalysis) transfer(path *cursorPath, o cursorOrder, n ir.Node) {
 	}
 	as, _ := n.(*ir.AssignStmt)
 	if dst.Type() == types.ErrorType {
-		// Only a plain copy can carry a test to the next binding.
-		// A conversion can change the nilness of an interface.
-		o.forget(dst)
+		// A path can carry several nil errors while another error
+		// controls a loop. Only a plain copy preserves this fact.
+		var rhs ir.Node
 		if as != nil && as.Y != nil && len(as.Y.Init()) == 0 {
-			if src, ok := as.Y.(*ir.Name); ok && src.Type() == types.ErrorType && a.names.Has(src) {
+			rhs = as.Y
+		}
+		nilError := rhs != nil && (ir.IsNil(rhs) || o.nilError(rhs))
+		o.forget(dst)
+		if nilError {
+			o[cursorRelation{kind: cursorNil, width: dst}] = false
+		}
+		if rhs != nil {
+			if src, ok := rhs.(*ir.Name); ok && src.Type() == types.ErrorType && a.names.Has(src) {
 				o.equal(dst, src)
 				if o.sameError(path.err, src) {
 					path.err = dst
@@ -77,7 +82,7 @@ func (a *cursorAnalysis) transfer(path *cursorPath, o cursorOrder, n ir.Node) {
 			} else if a.live[path.at].Has(dst) {
 				// A package sentinel is immutable and non-nil. No
 				// such inference is valid for an arbitrary interface.
-				if _, known := sentinelName(as.Y); known || ir.IsNil(as.Y) {
+				if _, known := sentinelName(rhs); known || ir.IsNil(rhs) {
 					path.err, path.failed = dst, known
 				}
 			}
@@ -95,10 +100,14 @@ func (a *cursorAnalysis) transfer(path *cursorPath, o cursorOrder, n ir.Node) {
 		// A successful slice has positive length exactly when the
 		// high endpoint is strictly greater than the low endpoint.
 		var nonempty bool
+		var upper *ir.Name
 		if as != nil {
 			if s, ok := as.Y.(*ir.SliceExpr); ok {
 				lo, hi, known := a.window(s)
 				nonempty = known && o.holds(lo, hi, true)
+				if known && hi != dst {
+					upper = hi
+				}
 			}
 		}
 		o.forget(dst)
@@ -113,6 +122,11 @@ func (a *cursorAnalysis) transfer(path *cursorPath, o cursorOrder, n ir.Node) {
 			}
 		}
 		o.add(nil, dst, nonempty)
+		// A successful slice has nonnegative low, so its length
+		// cannot exceed the original high endpoint.
+		if upper != nil {
+			o.add(dst, upper, false)
+		}
 		return
 	}
 	op, compound := n.(*ir.AssignOpStmt)
@@ -181,11 +195,71 @@ func (a *cursorAnalysis) transfer(path *cursorPath, o cursorOrder, n ir.Node) {
 	}
 	a.indexValue(o, dst, as.Y)
 	if as.Y.Type() == types.Types[types.TINT] && ir.IsConst(as.Y, constant.Int) && ir.Int64Val(as.Y) > 0 {
+		k := ir.Int64Val(as.Y)
 		o.add(nil, dst, true)
+		// Preserve the common order when different branches select
+		// different constants, each covered by the current length.
+		for x := range a.live[path.at] {
+			if view(x.Type()) && o.covers(x, k) {
+				o.add(dst, x, false)
+			}
+		}
 	}
 	if cp, ok := as.Y.(*ir.BinaryExpr); ok && cp.Op() == ir.OCOPY {
-		a.measure(o, dst, cp.X, cp.Y)
+		// Both windows bound the result, even if the first is empty.
+		positive := true
+		for _, arg := range []ir.Node{cp.X, cp.Y} {
+			lo, hi, ok := a.window(arg)
+			positive = ok && o.measure(dst, lo, hi) && positive
+		}
+		o.add(nil, dst, positive)
 	}
+}
+
+// A tuple call is evaluated in its own initializer. Keep the input
+// endpoints live until the corresponding result is stored. The width
+// can outlive both endpoints, but the relation cannot.
+type cursorWidth struct {
+	lo, hi, dst *ir.Name
+	progress    bool
+}
+
+func (a *cursorAnalysis) tupleWidth(fn *ir.Func, as *ir.AssignListStmt) (cursorWidth, bool) {
+	if as.Op() != ir.OAS2 || len(as.Lhs) < 2 || len(as.Lhs) != len(as.Rhs) {
+		return cursorWidth{}, false
+	}
+	index := 0
+	var input countInput
+	if len(as.Lhs) == 2 {
+		input = tupleCount(as.Rhs)
+	}
+	if input.arg == nil && typecheck.Target != nil {
+		call := lengthTuple(fn, as.Rhs)
+		if call == nil {
+			return cursorWidth{}, false
+		}
+		width := typecheck.Target.OwnershipSummaries[directTarget(call)].Length
+		if width == nil {
+			return cursorWidth{}, false
+		}
+		index = width.Result
+		input.arg, _ = lengthArgument(call, typecheck.Target, index)
+		input.length = *width
+	}
+	if input.arg == nil || input.needsElement || !input.length.Nonnegative {
+		return cursorWidth{}, false
+	}
+	x, ok := as.Lhs[index].(*ir.Name)
+	if !ok || !a.names.Has(x) || x.Type() != types.Types[types.TINT] || slices.Contains(as.Lhs[index+1:], ir.Node(x)) {
+		return cursorWidth{}, false
+	}
+	// Each endpoint denotes the value before all tuple stores.
+	w := cursorWidth{dst: x, progress: input.length.Progress}
+	lo, hi, ok := a.window(input.arg)
+	if ok && !slices.Contains(as.Lhs, ir.Node(lo)) && !slices.Contains(as.Lhs, ir.Node(hi)) {
+		w.lo, w.hi = lo, hi
+	}
+	return w, true
 }
 
 // Decreasing a cursor preserves its upper bounds. Exact widths,
@@ -238,6 +312,34 @@ func (a *cursorAnalysis) trim(path *cursorPath, o cursorOrder) {
 	}
 }
 
+func (o cursorOrder) nilError(n ir.Node) bool {
+	x, ok := n.(*ir.Name)
+	if !ok || x.Type() != types.ErrorType {
+		return false
+	}
+	_, known := o[cursorRelation{kind: cursorNil, width: x}]
+	return known
+}
+
+// Equality with a known non-nil sentinel implies a failed call.
+// Inequality says nothing about nilness.
+func (a *cursorAnalysis) equalSentinel(test *ir.BinaryExpr, yes bool) *ir.Name {
+	if test.Op() != ir.OEQ && test.Op() != ir.ONE || (test.Op() == ir.OEQ) != yes ||
+		len(test.Init()) != 0 || len(test.X.Init()) != 0 || len(test.Y.Init()) != 0 {
+		return nil
+	}
+	x, y := test.X, test.Y
+	if _, known := sentinelName(x); known {
+		x = y
+	} else if _, known := sentinelName(y); !known {
+		return nil
+	}
+	if v, ok := x.(*ir.Name); ok && v.Type() == types.ErrorType && a.names.Has(v) {
+		return v
+	}
+	return nil
+}
+
 func (a *cursorAnalysis) solve(r *reachingValues) map[cursorPath]cursorOrder {
 	first := cursorPath{at: r.entry}
 	start := make(cursorOrder)
@@ -270,6 +372,11 @@ func (a *cursorAnalysis) solve(r *reachingValues) map[cursorPath]cursorOrder {
 							continue
 						}
 						dest.err, dest.failed = x, failed
+					} else if x := a.equalSentinel(cond, i == 0); x != nil {
+						if state.nilError(x) || state.sameError(path.err, x) && !path.failed {
+							continue
+						}
+						dest.err, dest.failed = x, true
 					} else if !a.assume(state, cond, i == 0) {
 						continue
 					}
@@ -318,6 +425,25 @@ func (a *cursorAnalysis) graph(fn *ir.Func, sites map[ir.Node]*flowPoint) *reach
 			continue
 		}
 		a.names.Add(x)
+	}
+	for p, stmt := range r.flow.stmt {
+		as, ok := stmt.(*ir.AssignListStmt)
+		if !ok {
+			continue
+		}
+		if w, ok := a.tupleWidth(fn, as); ok {
+			if a.widths == nil {
+				a.widths = make(map[*ir.AssignListStmt]cursorWidth)
+			}
+			a.widths[as] = w
+			for _, x := range []*ir.Name{w.lo, w.hi} {
+				if x != nil {
+					flow.uses[x] = append(flow.uses[x], p)
+				}
+			}
+		}
+	}
+	for x := range a.names {
 		flow.liveOut(x, func(p *flowPoint) {
 			names := a.live[p]
 			names.Add(x)
