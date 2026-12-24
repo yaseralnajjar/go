@@ -2327,18 +2327,49 @@ func main() {
 ```
 
 The compiler binds the receiver only when it can identify one private
-zero-initialized package record or a top-level zero declaration in a
-single invocation of main. For the latter, `new(counter)` and
-`&counter{}` also provide fresh storage. A saved method value must keep
-the same target. The compiler verifies one body per method and record,
-including recursive calls, so two counters of the same type keep distinct
-locks and data. The [TCP example](testdata/tcpbench/handlers.go) binds a
-handler once and starts it with different connections.
+zero-initialized package record or a top-level declaration in a single
+invocation of main. A saved method value must keep the same target.
+Each method and record pair has its own checked body, including recursive
+calls. Two counters of the same type keep distinct locks and data.
 
-Reassigning the receiver, returning its address or keeping an alias
-prevents this proof. Dynamic receiver sets and arbitrary escaping method
-values still need a lifetime analysis. The [tests](syncmethod_test.go)
-also exercise an unguarded child write and nested lock acquisition.
+### Channels and configuration on a receiver
+
+A receiver can also carry channels and fixed configuration alongside
+shared mutable state. For example, [the listener](testdata/tcpbench/handlers.go)
+and its handlers use a single results channel. Main creates the service
+and starts the listener with a method call.
+
+```go
+s := &service{
+	listener: listener,
+	results:  make(chan *report, 8),
+	stopped:  make(chan bool),
+}
+go s.acceptAll()
+go s.shutdown()
+```
+
+The [input analysis](receiverinput.go) evaluates explicit fields in
+source order, including unused initializers. A field may hold a channel,
+a scalar or a small pointer-free value. Uses of an existing immutable
+channel and the field naming that channel refer to the same handle.
+Zero-initialized locks and counters retain shared storage.
+
+The compiler follows calls backwards from each field read. A worker
+that only forwards the handle to a child still needs it. Once this set
+stops changing, the compiler passes the inputs as ordinary arguments
+in declaration order. A closure captures them through its lexical
+parents. Only private instances with a known set of direct calls can
+change signature. Each worker goes through the usual channel, close,
+snapshot and cancellation checks.
+
+Reassigning a projected input or taking the address of any part of it
+invalidates this proof. In particular, broadcasting by closing a stable
+channel can wake readers waiting with deadlines. Replacing it with a
+fresh channel while readers hold the old one needs separate lifetime
+evidence. [Tests](receiverinput_test.go) cover the distinction and
+check rejection of competing closers and sends racing with close.
+General receiver aliases and escaping callbacks remain open.
 
 ## Sharing scalar state
 

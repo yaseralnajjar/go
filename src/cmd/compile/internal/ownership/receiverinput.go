@@ -1,0 +1,251 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package ownership
+
+import (
+	"slices"
+
+	"cmd/compile/internal/base"
+	"cmd/compile/internal/ir"
+	"cmd/compile/internal/typecheck"
+	"cmd/compile/internal/types"
+)
+
+// A record can combine address-sensitive state with immutable inputs.
+// Leave the former in its original protection domain. Send the latter
+// through the same argument and cancellation checks as explicit inputs.
+type receiverField struct {
+	root  *ir.Name
+	field *types.Field
+}
+
+type receiverInputs struct {
+	fields map[receiverField]*ir.Name
+	order  []*ir.Name
+}
+
+func inputLiteral(n ir.Node) bool {
+	lit, ok := n.(*ir.CompLitExpr)
+	if !ok || lit.Op() != ir.OSTRUCTLIT {
+		return false
+	}
+	for _, e := range lit.List {
+		t := e.(*ir.StructKeyExpr).Field.Type
+		if !t.IsChan() && !ValueCapture(t) {
+			return false
+		}
+	}
+	return true
+}
+
+// Evaluate the literal exactly once, at the original declaration. Even
+// an unused field can have side effects. A channel name must be the
+// original handle, never a second creation or a new ownership root.
+func (in *receiverInputs) declare(p *syncMethods, main *ir.Func) {
+	rewriteStatements(main, func(n ir.Node) ir.Nodes {
+		as, ok := n.(*ir.AssignStmt)
+		if !ok {
+			return nil
+		}
+		x, ok := as.X.(*ir.Name)
+		if !ok || p.locals[x] != as || p.roots[x] == nil {
+			return nil
+		}
+		var body ir.Nodes
+		for key, value := range recordElements(main, as.Y) {
+			if in.fields == nil {
+				in.fields = make(map[receiverField]*ir.Name)
+			}
+			t := key.field.Type
+			source, _ := value.(*ir.Name)
+			if !t.IsChan() || source == nil || source.Curfn != main || source.Class != ir.PAUTO || !types.Identical(source.Type(), t) || ir.Reassigned(source) {
+				source = main.NewLocal(value.Pos(), typecheck.LookupNum(".receiverInput", len(in.order)), t)
+				init := ir.NewAssignStmt(value.Pos(), source, value)
+				init.Def = true
+				source.Defn = init
+				init.PtrInit().Append(ir.NewDecl(value.Pos(), ir.ODCL, source))
+				body.Append(typecheck.Stmt(init))
+			}
+			in.fields[receiverField{p.roots[x], key.field}] = source
+			if !slices.Contains(in.order, source) {
+				in.order = append(in.order, source)
+			}
+		}
+		return body
+	})
+}
+
+func (in *receiverInputs) field(n ir.Node) *ir.Name {
+	sel, ok := n.(*ir.SelectorExpr)
+	if !ok || sel.Op() != ir.ODOT {
+		return nil
+	}
+	x, _ := sel.X.(*ir.Name)
+	return in.fields[receiverField{x, sel.Selection}]
+}
+
+// A pointer to a subfield would also allow a write to the snapshot.
+func (in *receiverInputs) store(n ir.Node) bool {
+	for n != nil {
+		switch n.Op() {
+		case ir.ODOT:
+			if in.field(n) != nil {
+				return true
+			}
+			n = n.(*ir.SelectorExpr).X
+		case ir.OINDEX:
+			n = n.(*ir.IndexExpr).X
+		case ir.OCONVNOP:
+			n = n.(*ir.ConvExpr).X
+		case ir.OPAREN:
+			n = n.(*ir.ParenExpr).X
+		default:
+			return false
+		}
+	}
+	return false
+}
+
+type receiverUse struct {
+	fn     *ir.Func
+	source *ir.Name
+}
+
+type receiverPlan struct {
+	needed map[receiverUse]bool
+	calls  map[*ir.Func]int
+}
+
+// Compute the inputs required by each method, including those only
+// forwarded to a descendant. Iterate over the reverse call graph so a
+// recursive component reaches a fixed point without cloning any bodies.
+func (in *receiverInputs) plan(pkg *ir.Package) receiverPlan {
+	parents := make(map[*ir.Func][]*ir.Func)
+	calls := make(map[*ir.Func]int)
+	needed := make(map[receiverUse]bool)
+	var queue []receiverUse
+	require := func(fn *ir.Func, source *ir.Name) {
+		u := receiverUse{fn, source}
+		if !needed[u] {
+			needed[u] = true
+			queue = append(queue, u)
+		}
+	}
+	for _, fn := range pkg.Funcs {
+		if fn.ClosureParent != nil {
+			parents[fn] = append(parents[fn], fn.ClosureParent)
+		}
+		var visit func(ir.Node) bool
+		visit = func(n ir.Node) bool {
+			if writesTarget(n, in.store) || n.Op() == ir.OADDR && in.store(n.(*ir.AddrExpr).X) {
+				reject(n, "initialized receiver input must remain immutable")
+				return true
+			}
+			if source := in.field(n); source != nil {
+				require(fn, source)
+				return false
+			}
+			if target := directTarget(n); target != nil {
+				parents[target] = append(parents[target], fn)
+				calls[target]++
+			}
+			return ir.DoChildrenWithHidden(n, visit)
+		}
+		visit(fn)
+	}
+
+	for i := 0; i < len(queue); i++ {
+		u := queue[i]
+		if u.fn == u.source.Curfn {
+			continue
+		}
+		for _, parent := range parents[u.fn] {
+			require(parent, u.source)
+		}
+	}
+	return receiverPlan{needed, calls}
+}
+
+// A signature may only change on a private body whose references
+// are all known calls. No function value may retain the old ABI.
+func (in *receiverInputs) lift(p *syncMethods) {
+	plan := in.plan(p.pkg)
+	if base.Errors() != 0 {
+		return
+	}
+	refs := functionReferences(p.pkg)
+	var unused ir.NameSet
+	for field := range in.fields {
+		unused.Add(field.root)
+	}
+	arguments := make(map[*ir.Func][]*ir.Name)
+	instances := make(map[*ir.Func]bool)
+	for _, fn := range p.instances {
+		instances[fn] = true
+	}
+	bindings := make(map[receiverUse]*ir.Name)
+	var bind func(receiverUse) *ir.Name
+	bind = func(u receiverUse) *ir.Name {
+		if x := bindings[u]; x != nil {
+			return x
+		}
+		if u.fn == u.source.Curfn {
+			return u.source
+		}
+		if parent := u.fn.ClosureParent; parent != nil {
+			x := ir.NewClosureVar(u.source.Pos(), u.fn, bind(receiverUse{parent, u.source}))
+			bindings[u] = x
+			return x
+		}
+		base.FatalfAt(u.fn.Pos(), "missing receiver input")
+		return nil
+	}
+	for _, fn := range p.pkg.Funcs {
+		if fn.ClosureParent != nil || frameMain(fn) {
+			continue
+		}
+		var args workerParams
+		sig := fn.Type()
+		for _, source := range in.order {
+			u := receiverUse{fn, source}
+			if !plan.needed[u] {
+				continue
+			}
+			if !instances[fn] || plan.calls[fn] != refs[fn] {
+				reject(fn, "receiver inputs require direct calls or worker launches")
+				return
+			}
+			arguments[fn] = append(arguments[fn], source)
+			bindings[u] = args.add(fn, sig.NumParams()+len(args.fields), source)
+		}
+		if len(args.fields) > 0 {
+			fn.Dcl = slices.Insert(fn.Dcl, sig.NumParams(), args.decls...)
+			fn.Nname.SetType(types.NewSignature(nil, slices.Concat(sig.Params(), args.fields), sig.Results()))
+		}
+	}
+	for _, fn := range p.pkg.Funcs {
+		var edit func(ir.Node) ir.Node
+		edit = func(n ir.Node) ir.Node {
+			if x := in.field(n); x != nil {
+				return bind(receiverUse{fn, x})
+			}
+			if x, ok := n.(*ir.Name); ok {
+				delete(unused, x)
+			}
+			if target := directTarget(n); target != nil {
+				call := n.(*ir.CallExpr)
+				for _, source := range arguments[target] {
+					call.Args.Append(bind(receiverUse{fn, source}))
+				}
+			}
+			ir.EditChildrenWithHidden(n, edit)
+			return n
+		}
+		ir.EditChildrenWithHidden(fn, edit)
+	}
+
+	// A record consisting entirely of inputs needs no shared cell.
+	p.pkg.Externs = slices.DeleteFunc(p.pkg.Externs, unused.Has)
+}

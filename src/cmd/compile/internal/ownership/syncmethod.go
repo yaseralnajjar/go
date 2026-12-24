@@ -7,6 +7,7 @@ package ownership
 import (
 	"slices"
 
+	"cmd/compile/internal/base"
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/types"
@@ -32,7 +33,7 @@ type syncMethods struct {
 }
 
 func bindSyncMethods(pkg *ir.Package, read func(*ir.Package, *ir.Func) *ir.Func) {
-	records := syncRecords{contains: make(map[*types.Type]bool)}
+	records := syncRecords{channels: true, contains: make(map[*types.Type]bool)}
 	p := syncMethods{pkg: pkg, read: read, methods: make(map[*ir.Func]bool)}
 	for _, fn := range pkg.Funcs {
 		r := fn.Type().Recv()
@@ -56,7 +57,7 @@ func bindSyncMethods(pkg *ir.Package, read func(*ir.Package, *ir.Func) *ir.Func)
 			p.roots[x] = x
 		}
 	}
-	// A top-level zero declaration in a single-entry main has one
+	// A top-level declaration in a single-entry main has one
 	// lifetime. Never hoist an initializer or merge loop iterations.
 	for _, fn := range pkg.Funcs {
 		if !frameMain(fn) || !entryFrame(fn) || ir.Any(fn, func(n ir.Node) bool { return n.Op() == ir.OGOTO }) {
@@ -72,7 +73,7 @@ func bindSyncMethods(pkg *ir.Package, read func(*ir.Package, *ir.Func) *ir.Func)
 			if y != nil && y.Op() == ir.OPTRLIT {
 				y = y.(*ir.AddrExpr).X
 			}
-			if y == nil || y.Op() == ir.ONEW || y.Op() == ir.OSTRUCTLIT && len(y.(*ir.CompLitExpr).List) == 0 {
+			if y == nil || y.Op() == ir.ONEW || inputLiteral(y) {
 				p.locals[x] = as
 			}
 		}
@@ -92,6 +93,21 @@ func bindSyncMethods(pkg *ir.Package, read func(*ir.Package, *ir.Func) *ir.Func)
 	if len(p.instances) == 0 {
 		return
 	}
+	// The main package has no importers. Retire the entire method
+	// set for a specialized receiver, including unused methods that
+	// call another method on it. verifyTemplates rejects any reference
+	// left without a checked instance.
+	if base.Ctxt.Pkgpath == "main" {
+		bound := make(map[*types.Type]bool)
+		for key := range p.instances {
+			bound[key.method.Type().Recv().Type.Elem()] = true
+		}
+		for fn := range p.methods {
+			if bound[fn.Type().Recv().Type.Elem()] {
+				markTemplate(pkg, fn)
+			}
+		}
+	}
 	pkg.Funcs = slices.DeleteFunc(pkg.Funcs, func(fn *ir.Func) bool {
 		for f := fn; f != nil; f = f.ClosureParent {
 			if p.methods[f] && pkg.OwnershipTemplates[f] {
@@ -101,8 +117,17 @@ func bindSyncMethods(pkg *ir.Package, read func(*ir.Package, *ir.Func) *ir.Func)
 		}
 		return false
 	})
+	var inputs receiverInputs
+	for _, fn := range pkg.Funcs {
+		if frameMain(fn) {
+			ir.WithFunc(fn, func() { inputs.declare(&p, fn) })
+		}
+	}
 	for _, fn := range pkg.Funcs {
 		p.rewrite(fn)
+	}
+	if len(inputs.order) > 0 && base.Errors() == 0 {
+		inputs.lift(&p)
 	}
 }
 

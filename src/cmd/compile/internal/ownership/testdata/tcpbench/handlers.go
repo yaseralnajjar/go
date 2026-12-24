@@ -24,6 +24,10 @@ type report struct {
 // Handlers update the service counters independently of the order
 // in which the main goroutine receives completion notifications.
 type service struct {
+	listener int
+	results  chan *report
+	stopped  chan bool
+
 	mu            sync.Mutex
 	active, total int
 }
@@ -48,7 +52,7 @@ func (s *service) snapshot() (int, int) {
 	return active, total
 }
 
-func (s *service) handle(fd, port int, results chan<- *report) {
+func (s *service) handle(fd, port int) {
 	s.start()
 	n := echo(fd, port)
 	if err := syscall.Close(fd); err != nil {
@@ -57,28 +61,28 @@ func (s *service) handle(fd, port int, results chan<- *report) {
 	s.finish(n)
 	r := new(report)
 	r.count = n
-	results <- r
+	s.results <- r
 }
 
-func (s *service) acceptAll(listener int, results chan<- *report) {
+func (s *service) acceptAll() {
 	handle := s.handle
 	accepted := 0
 	for {
-		fd, port := accept(listener)
+		fd, port := accept(s.listener)
 		if fd < 0 {
 			break
 		}
-		go handle(fd, port, results)
+		go handle(fd, port)
 		accepted++
 	}
 	r := new(report)
 	r.final = true
 	r.count = accepted
-	results <- r
+	s.results <- r
 }
 
 // EOF stops acceptance without disturbing connections already in flight.
-func shutdown(listener int, stopped chan<- bool) {
+func (s *service) shutdown() {
 	var b [1]byte
 	for {
 		n, err := syscall.Read(0, b[:])
@@ -86,15 +90,15 @@ func shutdown(listener int, stopped chan<- bool) {
 			continue
 		}
 		if err != nil {
-			stopped <- false
+			s.stopped <- false
 			return
 		}
 		if n == 0 {
 			break
 		}
 	}
-	err := syscall.Shutdown(listener, syscall.SHUT_RDWR)
-	stopped <- err == nil
+	err := syscall.Shutdown(s.listener, syscall.SHUT_RDWR)
+	s.stopped <- err == nil
 }
 
 func main() {
@@ -103,22 +107,24 @@ func main() {
 		return
 	}
 	defer syscall.Close(listener)
-	results := make(chan *report, 8)
-	stopped := make(chan bool)
-	s := &service{}
-	go s.acceptAll(listener, results)
-	go shutdown(listener, stopped)
+	s := &service{
+		listener: listener,
+		results:  make(chan *report, 8),
+		stopped:  make(chan bool),
+	}
+	go s.acceptAll()
+	go s.shutdown()
 
 	accepted, completed := -1, 0
 	closing := false
 	for !closing || completed != accepted {
 		select {
-		case ok := <-stopped:
+		case ok := <-s.stopped:
 			if !ok {
 				return
 			}
 			closing = true
-		case r := <-results:
+		case r := <-s.results:
 			if r.count < 0 {
 				return
 			}

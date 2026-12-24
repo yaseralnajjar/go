@@ -111,8 +111,18 @@ func (pw *pkgWriter) workerParent(decl *syntax.FuncDecl) bool {
 	// A fixed pointer receiver can become a plain worker after
 	// binding. Only the typed pass can prove its storage identity.
 	if sig.Recv() != nil {
-		if _, ok := types2.Unalias(sig.Recv().Type()).(*types2.Pointer); !ok || sig.RecvTypeParams().Len() != 0 {
+		ptr, ok := types2.Unalias(sig.Recv().Type()).(*types2.Pointer)
+		if !ok || sig.RecvTypeParams().Len() != 0 {
 			return false
+		}
+		// A method can also receive its worker handles from fields
+		// of the receiver. The IR pass verifies each forwarding edge.
+		if rec, ok := ptr.Elem().Underlying().(*types2.Struct); ok {
+			for i := range rec.NumFields() {
+				if _, ok := rec.Field(i).Type().Underlying().(*types2.Chan); ok {
+					return true
+				}
+			}
 		}
 	}
 	for i := range sig.Params().Len() {

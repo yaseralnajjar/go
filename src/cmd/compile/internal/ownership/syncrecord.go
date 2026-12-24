@@ -17,6 +17,7 @@ import (
 // disjoint field. Keep ordinary subrecords intact so that a whole-value
 // store and a read of one of its members still refer to the same storage.
 type syncRecords struct {
+	channels bool // include channel-bearing receivers when binding methods
 	pkg      *ir.Package
 	next     int
 	captures map[[2]*ir.Name]*ir.Name
@@ -43,7 +44,7 @@ func (p syncRecords) aggregate(t *types.Type) bool {
 	if found, ok := p.contains[t]; ok {
 		return found
 	}
-	has := func(t *types.Type) bool { return syncLeaf(t) || p.aggregate(t) }
+	has := func(t *types.Type) bool { return syncLeaf(t) || p.channels && t.IsChan() || p.aggregate(t) }
 	var found bool
 	if t.IsArray() {
 		found = has(t.Elem())
