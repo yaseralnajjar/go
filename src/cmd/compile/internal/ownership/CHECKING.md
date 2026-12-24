@@ -3275,8 +3275,41 @@ second object still requires a separate lifetime proof.
 can read the split fields directly, including in a condition. A competing
 call or receive prevents replacing the original calls with ordinary loads.
 The [tests](constructor_test.go) cover defaults, sizes, observable writes
-through a reused record and rejected cases. These proofs do not cover
-general buffering operations such as `ReadString` or `Flush`.
+through a reused record and rejected cases.
+
+A stored writer can receive a view of a pending prefix. The checked
+method can also fill the spare space from a caller's input, advance its
+private copy of the input header and flush repeatedly. For example,
+these operations preserve the unread bytes after a short transfer.
+
+```go
+n, err := dst.Write(buf[:used])
+if err != nil {
+    copy(buf[:used-n], buf[n:used])
+    used -= n
+}
+```
+
+The [flow analysis](readcount.go) must establish
+`0 <= n <= used <= len(buf)` at the copy. A call on a prefix only
+supplies the middle inequality. The caller must prove the upper bound
+on `used` separately, because a slice can extend into spare capacity.
+A signed failure result needs an independent lower bound. A header or
+endpoint replacement invalidates the relation. In the other direction,
+`n := copy(buf[used:], input)` proves that `used += n` fits when the
+offset and header still denote the same values.
+
+The [method verifier](recordcheck.go) permits a loop with a condition
+and a single back edge. The projected body keeps the loop, including
+the original evaluation points of the copies and zeroed locals. The
+caller checks both borrows and any bounds failures. A proven count of
+zero is permitted and gives no evidence of loop progress.
+
+[Buffered output tests](recordbuffer_test.go) check standard
+`bufio.Writer.Write` and `Flush` with concrete sinks, including partial
+writes and persistent errors. This does not establish arbitrary writer
+contracts, general early exits from loops or buffered input methods
+such as `ReadString`.
 
 A method can also forward a [caller-supplied buffer](recordinput_test.go) to a stored reader. For example, `return b.Input.Read(dst[off:])` borrows the caller’s backing array for the synchronous call. The slice bounds are evaluated in the method. The caller must establish safe bounds or a checked unwind path. This proof does not cover retaining the header, deferring the read or starting it in a goroutine.
 

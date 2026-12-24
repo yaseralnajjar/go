@@ -39,7 +39,7 @@ func recordQuery(fn *ir.Func) ir.Node {
 // Keep reads at the original expression, including in a short-circuit
 // condition. Replacing a call with a load could move it across another
 // call or receive. Only rewrite groups without competing effects.
-func (methods recordMethods) projectReads(fn *ir.Func, addressed *ir.NameSet) {
+func (methods recordMethods) projectReads(fn *ir.Func, resolve func(ir.Node) *ir.Name, budget *int) {
 	query := func(call *ir.CallExpr) ir.Node {
 		if !directErrorCall(call) || call.RType != nil || len(call.Args) != 1 || len(call.Args[0].Init()) != 0 {
 			return nil
@@ -74,11 +74,19 @@ func (methods recordMethods) projectReads(fn *ir.Func, addressed *ir.NameSet) {
 		var edit func(ir.Node) ir.Node
 		edit = func(n ir.Node) ir.Node {
 			if call, ok := n.(*ir.CallExpr); ok {
-				x := localRecordReceiver(fn, call.Args[0], addressed)
+				x := resolve(call.Args[0])
 				if x == nil {
 					return n
 				}
-				f := methods[errorTarget(call)].target
+				plan := methods[errorTarget(call)]
+				if budget != nil {
+					if plan.cost > *budget {
+						reject(call, "record method graph exceeds the checked expansion budget")
+						return n
+					}
+					*budget -= plan.cost
+				}
+				f := plan.target
 				root := f.Type().RecvParams()[0].Nname.(*ir.Name)
 				return recordProjector(call, map[*ir.Name]*ir.Name{root: x})(recordQuery(f))
 			}

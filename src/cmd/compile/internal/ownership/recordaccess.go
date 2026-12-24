@@ -237,6 +237,7 @@ func (methods recordMethods) compose(fn *ir.Func, budget *int) bool {
 		}
 		return x
 	}
+	methods.projectReads(fn, resolve, budget)
 	composed := false
 	rewriteRecordCalls(fn, func(stmt ir.Node) ir.Nodes {
 		call, plan := methods.call(fn, stmt)
@@ -269,15 +270,16 @@ func lowerRecordAccesses(pkg *ir.Package) {
 		ir.WithFunc(fn, func() {
 			methods.bindErrorOperands(fn)
 			var addressed ir.NameSet
-			methods.projectReads(fn, &addressed)
+			resolve := func(arg ir.Node) *ir.Name {
+				return localRecordReceiver(fn, arg, &addressed)
+			}
+			methods.projectReads(fn, resolve, nil)
 			expand := func(stmt ir.Node) ir.Nodes {
 				call, plan := methods.call(fn, stmt)
 				if call == nil {
 					return nil
 				}
-				return plan.expand(fn, stmt, call, func(arg ir.Node) *ir.Name {
-					return localRecordReceiver(fn, arg, &addressed)
-				})
+				return plan.expand(fn, stmt, call, resolve)
 			}
 			rewriteRecordCalls(fn, expand)
 			checkRecordAddresses(fn, addressed)
@@ -338,10 +340,14 @@ func (plan recordTransfer) expand(fn *ir.Func, stmt ir.Node, call *ir.CallExpr, 
 				body.Append(typecheck.Stmt(ir.NewBlockStmt(pos, emit(n.List))))
 			case *ir.IfStmt:
 				body.Append(typecheck.Stmt(ir.NewIfStmt(pos, project(n.Cond), emit(n.Body), emit(n.Else))))
+			case *ir.ForStmt:
+				body.Append(typecheck.Stmt(ir.NewForStmt(pos, nil, project(n.Cond), nil, emit(n.Body), n.DistinctVars)))
 			case *ir.AssignOpStmt:
 				body.Append(typecheck.Stmt(ir.NewAssignOpStmt(pos, n.AsOp, project(n.X), project(n.Y))))
 			case *ir.AssignStmt:
-				if n.Def {
+				if n.Y == nil {
+					locals[n.X.(*ir.Name)] = snapshot(ir.NewZero(pos, n.X.Type()))
+				} else if n.Def {
 					locals[n.X.(*ir.Name)] = snapshot(n.Y)
 				} else {
 					body.Append(typecheck.Stmt(ir.NewAssignStmt(pos, project(n.X), project(n.Y))))
@@ -364,7 +370,7 @@ func (plan recordTransfer) expand(fn *ir.Func, stmt ir.Node, call *ir.CallExpr, 
 						body.Append(typecheck.Stmt(ir.NewAssignStmt(pos, project(x), values[i])))
 					}
 				}
-			case *ir.CallExpr:
+			case *ir.CallExpr, *ir.BinaryExpr:
 				body.Append(project(n))
 			case *ir.ReturnStmt:
 				// A discarded call still executes every preceding store.

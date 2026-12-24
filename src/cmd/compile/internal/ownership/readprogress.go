@@ -191,7 +191,7 @@ func methodCountBound(fn *ir.Func) countBound {
 			return true
 		}
 		b := resultCountBound(ret.Results[0], p)
-		if b == countUnknown && guards.prove(fn, ret, p) {
+		if b != countAnyLength && guards.prove(fn, ret, p) {
 			b = countAnyLength
 		}
 		bound = min(bound, b)
@@ -212,7 +212,8 @@ type countGuards struct {
 
 func (g *countGuards) prove(fn *ir.Func, ret *ir.ReturnStmt, p *ir.Name) bool {
 	n, ok := ret.Results[0].(*ir.Name)
-	if !ok || !stableCountLocal(fn, n) || n.Addrtaken() || len(ret.Init()) != 0 {
+	size := bound(ret.Results[0], -1)
+	if len(ret.Init()) != 0 || size < 0 && (!ok || !stableCountLocal(fn, n) || n.Addrtaken()) {
 		return false
 	}
 	if g.flow == nil {
@@ -232,6 +233,16 @@ func (g *countGuards) prove(fn *ir.Func, ret *ir.ReturnStmt, p *ir.Name) bool {
 	at := g.flow.events[ret]
 	if g.entry == nil || at == nil {
 		return false
+	}
+
+	// The caller has checked that p is unchanged. A fixed-size
+	// result needs a sufficient input on every edge to this return,
+	// including when the status is an error.
+	if size >= 0 {
+		return g.flow.checkGuard(g.entry, at, p, false, func(test *ir.BinaryExpr, yes bool) bool {
+			x, onTrue, onFalse := lengthBounds(test)
+			return x == p && (yes && onTrue >= size || !yes && onFalse >= size)
+		})
 	}
 
 	// A count summary supplies the upper bound even on failure.

@@ -60,6 +60,34 @@ func copyBound(v ir.Node, header *ir.Name) *ir.Name {
 	return nil
 }
 
+// Either operand can bound a copy by the space remaining after a
+// cursor. Prefer an exact match. A folded literal still needs the
+// reaching-value proof used for every other suffix argument.
+func copiedSuffix(stmt ir.Node, x, header, offset *ir.Name) *ir.SliceExpr {
+	as, ok := stmt.(*ir.AssignStmt)
+	if !ok || as.X != x {
+		return nil
+	}
+	cp, ok := as.Y.(*ir.BinaryExpr)
+	if !ok || cp.Op() != ir.OCOPY || len(cp.Init()) != 0 {
+		return nil
+	}
+	var folded *ir.SliceExpr
+	for _, arg := range [...]ir.Node{cp.X, cp.Y} {
+		s, ok := arg.(*ir.SliceExpr)
+		if !ok || !suffixWindow(s, header) || s.High != nil {
+			continue
+		}
+		if s.Low == offset {
+			return s
+		}
+		if _, ok := s.Low.(*ir.BasicLit); ok {
+			folded = s
+		}
+	}
+	return folded
+}
+
 // Keep the count, its error and its input together until the error ABI
 // is lowered. A builtin copy has no negative sentinel or status.
 func assignedCount(stmt ir.Node, x, header *ir.Name) countInput {
@@ -72,7 +100,20 @@ func assignedCount(stmt ir.Node, x, header *ir.Name) countInput {
 		return countInput{arg: arg, length: *fact}
 	}
 	as, ok := stmt.(*ir.AssignListStmt)
-	if !ok || as.Op() != ir.OAS2 || len(as.Lhs) != 2 || as.Lhs[0] != x || as.Lhs[1] == x {
+	if !ok || as.Op() != ir.OAS2 {
+		return countInput{}
+	}
+	// Error lowering splits the status and may leave several counts
+	// reaching the same cursor. Validate the lowered binding on each
+	// path before meeting it with other calls or copies. A status test
+	// on one predecessor cannot discharge another's sign obligation.
+	if len(as.Lhs) == 3 && as.Lhs[0] == x && x.Defn == as && x.Curfn != nil {
+		if b, ok := boundCountResult(x.Curfn, x, header); ok && b.def == as {
+			return countInput{arg: b.buf, length: ir.OwnershipLength{Nonnegative: b.alwaysNonnegative}}
+		}
+		return countInput{}
+	}
+	if len(as.Lhs) != 2 || as.Lhs[0] != x || as.Lhs[1] == x {
 		return countInput{}
 	}
 	return tupleCount(as.Rhs)
@@ -159,6 +200,17 @@ func countOperand(n ir.Node) (x *ir.Name, goal valueGoal) {
 				return
 			}
 		}
+		// A remaining prefix has the same ordering obligation as
+		// the corresponding unread interval. Keep both endpoints
+		// attached to this generation of the header.
+		if sub, ok := end.(*ir.BinaryExpr); ok && sub == v.High && sub.Op() == ir.OSUB &&
+			len(sub.Init()) == 0 && sub.Type() == types.Types[types.TINT] && goal.endpoint == nil && goal.minimum == 0 {
+			hi, _ := sub.X.(*ir.Name)
+			used, _ := sub.Y.(*ir.Name)
+			if hi != nil && used != nil && hi.Class == ir.PAUTO && hi.Type() == sub.Type() && used.Type() == sub.Type() {
+				return used, valueGoal{header: goal.header, endpoint: hi, descending: true, nonnegative: true}
+			}
+		}
 		if add, ok := end.(*ir.BinaryExpr); ok && add.Op() == ir.OADD && len(add.Init()) == 0 && integerLiteral(add.Y, 1) {
 			// x < len(buf) leaves room for x+1 in an int. For a
 			// narrower type the sum could wrap below the low endpoint.
@@ -215,7 +267,7 @@ func (sites *countSites) resolve(r *reachingValues) {
 		use := countUse{site: site, buf: buf, proof: r.require(r.need(p, x, goal))}
 		// For a[lo:hi], either hi advanced from lo or lo retreated
 		// from hi. Each proof must establish both endpoints by itself.
-		if goal.endpoint != nil && !goal.strict && x.Type() == types.Types[types.TINT] && goal.endpoint.Type() == x.Type() {
+		if goal.endpoint != nil && !goal.descending && !goal.strict && x.Type() == types.Types[types.TINT] && goal.endpoint.Type() == x.Type() {
 			reverse := valueGoal{header: buf, endpoint: x, descending: true, nonnegative: true}
 			use.reverse = r.require(r.need(p, goal.endpoint, reverse))
 		}
@@ -249,14 +301,20 @@ func (sites *countSites) mark() {
 // The sum cannot overflow, even when len(p) is MaxInt. This says
 // nothing about progress. A decoder can return a zero width.
 func cursorStep(stmt ir.Node, x *ir.Name) *ir.Name {
+	return cursorDelta(stmt, x, ir.OADD)
+}
+
+// Match both x op= width and x = x op width. The sign and range
+// obligations depend on the operation, not the spelling.
+func cursorDelta(stmt ir.Node, x *ir.Name, op ir.Op) *ir.Name {
 	var v ir.Node
 	switch as := stmt.(type) {
 	case *ir.AssignOpStmt:
-		if as.AsOp == ir.OADD && as.X == x {
+		if as.AsOp == op && as.X == x {
 			v = as.Y
 		}
 	case *ir.AssignStmt:
-		if add, ok := as.Y.(*ir.BinaryExpr); ok && as.X == x && add.Op() == ir.OADD && add.X == x && len(add.Init()) == 0 {
+		if add, ok := as.Y.(*ir.BinaryExpr); ok && as.X == x && add.Op() == op && add.X == x && len(add.Init()) == 0 {
 			v = add.Y
 		}
 	}
@@ -360,6 +418,19 @@ func (g *valueGoal) countSource(n ir.Node, x *ir.Name) (*ir.Name, bool) {
 			g.strict, g.nonnegative, g.minimum, g.witness = false, false, 1, nil
 			return from, true
 		}
+		if g.descending && !g.strict {
+			// A count returned for a prefix cannot exceed its high
+			// endpoint. Still prove that endpoint against len, since a
+			// successful slice may have extended into spare capacity.
+			input := assignedCount(n, x, g.header)
+			if s, ok := input.arg.(*ir.SliceExpr); ok && s.Op() == ir.OSLICE && len(s.Init()) == 0 &&
+				s.X == g.header && s.High == g.endpoint && s.Max == nil && (s.Low == nil || integerLiteral(s.Low, 0)) &&
+				!input.needsElement && g.satisfiedBy(input.length) {
+				end := g.endpoint
+				*g = valueGoal{header: g.header, nonnegative: true}
+				return end, true
+			}
+		}
 		if g.descending {
 			y := copiedName(n, x)
 			return y, y != nil
@@ -371,6 +442,11 @@ func (g *valueGoal) countSource(n ir.Node, x *ir.Name) (*ir.Name, bool) {
 	// Recognize a call tuple before considering the temporary holding
 	// its second or subsequent result as a local copy.
 	input := assignedCount(n, x, g.header)
+	if g.offset != nil && !g.progress && !g.strict {
+		if suffix := copiedSuffix(n, x, g.header, g.offset); suffix != nil {
+			input = countInput{arg: suffix, length: ir.OwnershipLength{Nonnegative: true}}
+		}
+	}
 	if input.arg == nil {
 		name := copiedName(n, x)
 		return name, name != nil

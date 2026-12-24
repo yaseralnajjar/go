@@ -8,6 +8,7 @@ import (
 	"slices"
 
 	"cmd/compile/internal/ir"
+	"cmd/compile/internal/reflectdata"
 	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/types"
 )
@@ -62,6 +63,23 @@ func (v *recordVerifier) buffer(n ir.Node) bool {
 		return v.buffers.Has(x)
 	}
 	return v.boundField(n)
+}
+
+// A copy can mutate storage and can fail while evaluating a bound.
+// Keep it as a statement or the sole RHS, never a scalar query. The
+// caller checks both borrows and all bounds after projection.
+func (v *recordVerifier) copyBuffer(n ir.Node) bool {
+	e, ok := n.(*ir.BinaryExpr)
+	if !ok || e.Op() != ir.OCOPY || len(e.Init()) != 0 || e.Type() != types.Types[types.TINT] ||
+		!v.buffer(e.X) || !v.buffer(e.Y) || !types.Identical(e.X.Type().Elem(), e.Y.Type().Elem()) {
+		return false
+	}
+	t := e.X.Type().Elem()
+	if t.HasShape() || e.RType != nil && !staticAddr(e.RType, reflectdata.TypeLinksym(t)) {
+		return false
+	}
+	v.specialized = true
+	return true
 }
 
 func (v *recordVerifier) dispatch(values ir.Nodes) bool {

@@ -145,22 +145,24 @@ func (v *recordVerifier) block(body ir.Nodes, outer bool) bool {
 			if len(n.Init()) != 0 || !v.condition(n.Cond) || !v.block(n.Body, false) || !v.block(n.Else, false) {
 				return false
 			}
+		case *ir.ForStmt:
+			// A loop may only fall through or take its own back edge.
+			// The return join does not route exits out of a loop.
+			if n.Label != nil || len(n.Init()) != 0 || n.Post != nil || n.Cond == nil || !v.condition(n.Cond) ||
+				ir.Any(n, func(x ir.Node) bool { return x.Op() == ir.ORETURN }) || !v.block(n.Body, false) {
+				return false
+			}
+		case *ir.BinaryExpr:
+			if !v.copyBuffer(n) {
+				return false
+			}
 		case *ir.AssignOpStmt:
 			if len(n.Init()) != 0 || !nonTrappingArithmetic(n.AsOp) ||
 				!n.X.Type().IsInteger() || !v.destination(n.X) || !v.value(n.Y, n.X.Type()) {
 				return false
 			}
 		case *ir.AssignStmt:
-			if n.Y == nil || !types.Identical(n.X.Type(), n.Y.Type()) || !v.value(n.Y, n.X.Type()) && !v.dispatch(ir.Nodes{n.Y}) {
-				return false
-			}
-			if n.Def {
-				x := recordLocal(v.fn, n)
-				if x == nil || x.Defn != n || !recordDecl(n, x) {
-					return false
-				}
-				v.locals.Add(x)
-			} else if len(n.Init()) != 0 || !v.destination(n.X) {
+			if !v.assign(n) {
 				return false
 			}
 		case *ir.AssignListStmt:
@@ -200,4 +202,45 @@ func (v *recordVerifier) block(body ir.Nodes, outer bool) bool {
 		}
 	}
 	return !outer || v.fn.Type().NumResults() == 0 || recordReturns(body)
+}
+
+func (v *recordVerifier) assign(n *ir.AssignStmt) bool {
+	if n.Y == nil {
+		x := recordLocal(v.fn, n)
+		if x == nil || n.Def || x.Defn != nil || !recordDecl(n, x) || !scalar(x.Type()) && x.Type() != types.ErrorType {
+			return false
+		}
+		v.locals.Add(x)
+		return true
+	}
+	if ir.IsBlank(n.X) {
+		if n.Def || len(n.Init()) != 0 || !v.value(n.Y, n.Y.Type()) && !v.copyBuffer(n.Y) {
+			return false
+		}
+		return true
+	}
+	if !types.Identical(n.X.Type(), n.Y.Type()) {
+		return false
+	}
+	if x, ok := n.X.(*ir.Name); ok && v.buffers.Has(x) {
+		// Re-slicing changes the private parameter header only.
+		s, ok := n.Y.(*ir.SliceExpr)
+		if n.Def || len(n.Init()) != 0 || !ok || s.X != x || !v.buffer(s) {
+			return false
+		}
+		return true
+	}
+	if !v.value(n.Y, n.X.Type()) && !v.copyBuffer(n.Y) && !v.dispatch(ir.Nodes{n.Y}) {
+		return false
+	}
+	if n.Def {
+		x := recordLocal(v.fn, n)
+		if x == nil || x.Defn != n || !recordDecl(n, x) {
+			return false
+		}
+		v.locals.Add(x)
+	} else if len(n.Init()) != 0 || !v.destination(n.X) {
+		return false
+	}
+	return true
 }

@@ -3358,3 +3358,36 @@ func main(){
 		return nil
 	})
 }
+
+// Two chunks exceed the buffer by one byte. The caller's header
+// survives each internal advance and both allocations outlive Flush.
+func TestBufferedOutputLifetime(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import ("bufio";"io")
+func send()bool{
+ w:=bufio.NewWriterSize(io.Discard,131073)
+ p:=make([]byte,65537)
+ for range 9{
+  n,err:=w.Write(p)
+  if n!=len(p)||err!=nil{return false}
+ }
+ err:=w.Flush()
+ return err==nil && w.Buffered()==0
+}
+func main(){
+ for range 32{if !send(){return}}
+ println("done")
+}`)
+	checkProfiles(t, dir, "done\n")
+	checkLedgerProfiles(t, dir, func(input io.Reader) error {
+		stats, err := readLedger(input, "done\n", func(generation, uint64) {})
+		if err != nil {
+			return err
+		}
+		if stats.acquired != 64 || stats.released != 64 || stats.peakObjects != 2 || stats.peakBytes != 196610 {
+			return fmt.Errorf("buffered output lifetime: %+v", stats)
+		}
+		return nil
+	})
+}

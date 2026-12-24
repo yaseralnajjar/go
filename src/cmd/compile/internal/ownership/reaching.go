@@ -389,6 +389,18 @@ func (r *reachingValues) solve() {
 				break
 			}
 			if goal.header != nil && goal.offset == nil && !goal.descending && !goal.strict && goal.minimum == 0 {
+				// A nonnegative count taken from a prefix can be
+				// subtracted from its endpoint without underflow.
+				if goal.endpoint == nil && !goal.progress && x.Type() == types.Types[types.TINT] && stmt != nil && len(stmt.Init()) == 0 {
+					if used := cursorDelta(stmt, x, ir.OSUB); used != nil && used.Type() == x.Type() {
+						remaining := valueGoal{header: goal.header, endpoint: x, descending: true, nonnegative: true}
+						if !r.depend(proof, prev, used, remaining) {
+							fail(proof)
+							break
+						}
+						continue
+					}
+				}
 				if width := cursorStep(stmt, x); width != nil {
 					// Before committing the addition, prove both operands against
 					// the same header and the same generation of the cursor.
@@ -438,7 +450,14 @@ func (g *valueGoal) source(n ir.Node, x *ir.Name, at *flowPoint) (*ir.Name, bool
 		// This transports no borrow or proof of forward progress.
 		as, ok := n.(*ir.AssignStmt)
 		if !ok || g.progress || !selfAppend(as, g.header) {
-			return nil, false
+			// Replacing a header kills bounds relative to its old
+			// length. Zero is an endpoint of every new slice. Prove
+			// membership in [0, 1) independently of either header.
+			if g.strict || g.minimum != 0 || g.endpoint != nil || g.offset != nil || g.progress || writesIndex(n, x, nil) {
+				return nil, false
+			}
+			*g = valueGoal{length: 1, nonnegative: true}
+			return x, true
 		}
 	}
 	if !writesIndex(n, x, nil) {
