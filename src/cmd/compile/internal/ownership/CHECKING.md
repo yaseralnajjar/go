@@ -2394,6 +2394,35 @@ An unsupported base would panic. The compiler proves the base lies between 2 and
 
 The proof accepts constants, stable bindings, branch guards, and sums whose operands and result fit in the interval analysis. A comparison stops applying when the paths join unless the other path terminates. A narrower conversion can lose a nonzero fact. The [tests](strconv_test.go) cover every supported base and both signed and unsigned extremes. Unknown bases, indirect calls and unsupported formatting or parsing APIs remain rejected.
 
+### Choosing a result at a call
+
+A helper can return either a replacement slice or a new string. For
+a direct call with a literal boolean choice and one nonblank result,
+the compiler can [check the selected path](resultpath.go) using a private
+typed body. A library exports the body for checking at the call site.
+Rebuild older ownership archives for contract v198.
+
+The choice must be immutable. Arguments still evaluate in source order.
+A nil input can disappear only when its parameter has no surviving use.
+An unused result cannot hide a side effect. The selected result must pass
+the ordinary single-result checks. Replacing a buffer also requires the
+capacity and live-view checks for append. [Examples and rejection
+tests](resultpath_linux_amd64_test.go) exercise named and explicit returns,
+multiple callers and views of the old storage.
+
+The standard [internal formatter](../../../../internal/strconv/itoa.go)
+uses a different optimization for decimal numbers. An entry comparison
+can select a returning arm before dependency selection. A guarded
+offset into a literal table can cross a direct call through a private
+copy. Calls outside the proved range keep the original declaration.
+[Integer return analysis](indexcall.go) joins all return paths and
+uses immutable inputs to bound the required scratch space. A backward
+writer can use indices from `n-k` through `n-1` after proving
+`k <= n && n <= len(buf)` for a positive constant `k`. Decrementing
+the cursor by that amount preserves its upper bounds and invalidates
+the old measurements. Unknown results and possible overflow confer
+no permission to remove a bounds check.
+
 ## Synchronization fields
 
 A shared record can keep its lock beside the data it protects.
