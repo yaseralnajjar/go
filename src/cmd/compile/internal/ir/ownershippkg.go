@@ -309,6 +309,7 @@ type OwnershipSentinel struct {
 // is possible unless every return also proves a lower bound of zero.
 type OwnershipLength struct {
 	Param, Result int
+	MatchByte     int  // one plus the byte parameter equal to input[result] on a successful search
 	Strict        bool // result < len(input), otherwise result <= len(input)
 	Nonnegative   bool
 	OnePast       bool // strict index or -1, so result+1 is a valid endpoint

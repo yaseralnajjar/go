@@ -69,6 +69,8 @@ func ownershipSources(path string) []string {
 			"ownership.go", "pow.go", "pow10.go", "remainder.go", "signbit.go", "sin.go", "sincos.go",
 			"sinh.go", "sqrt.go", "stubs.go", "tan.go", "tanh.go", "trig_reduce.go",
 		}
+	case "net":
+		return []string{"mac.go", "port.go", "zownership.go"}
 	case "os", "time":
 		return []string{"ownership_linux_amd64.go"}
 	case "slices":

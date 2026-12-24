@@ -147,7 +147,7 @@ type callbackHost struct {
 	locals      map[*ir.Name]*callbackBinding
 }
 
-func (h *callbackHost) bind(arg ir.Node) *callbackBinding {
+func (h *callbackHost) bind(arg ir.Node, closed bool) *callbackBinding {
 	switch x := arg.(type) {
 	case *ir.Name:
 		if b := h.locals[x]; b != nil {
@@ -158,7 +158,7 @@ func (h *callbackHost) bind(arg ir.Node) *callbackBinding {
 		}
 	case *ir.ClosureExpr:
 		fn := x.Func
-		if len(x.Init()) != 0 || fn.ClosureParent != h.fn || !callbackSignature(fn) || ir.Any(fn, func(n ir.Node) bool { return n.Op() == ir.OCLOSURE }) {
+		if len(x.Init()) != 0 || fn.ClosureParent != h.fn || !closed && !callbackSignature(fn) || ir.Any(fn, func(n ir.Node) bool { return n.Op() == ir.OCLOSURE }) {
 			return nil
 		}
 		if len(fn.ClosureVars) != 0 && h.assignments == nil {
@@ -218,8 +218,20 @@ func (b *callbackBinding) specialize(fn *ir.Func, i int) *callbackBinding {
 	return out
 }
 
-// Only lift a stored function when it is actually passed to a callback
-// template. Other locals keep the normal stored closure representation.
+// A closed local can use a direct call without rewriting its
+// parameters. Higher-order inputs require separate template checks.
+func closedFunction(x *ir.Name, v ir.Node) bool {
+	lit, ok := v.(*ir.ClosureExpr)
+	if !ok || len(lit.Func.ClosureVars) != 0 || lit.Func.RangeParent != nil || callbackSignature(lit.Func) {
+		return false
+	}
+	sig := lit.Func.Type()
+	return !sig.HasShape() && !sig.IsVariadic() && x.Type().Sym() == nil && types.Identical(x.Type(), sig) &&
+		!slices.ContainsFunc(sig.Params(), func(f *types.Field) bool { return f.Type.Kind() == types.TFUNC })
+}
+
+// Lift locals passed to callback templates and closed functions whose
+// signatures need the ordinary argument and result ownership checks.
 // A definition evaluates no user code. Every use must subsequently
 // disappear into a direct call, including uses through nested operands.
 func (h *callbackHost) collect() {
@@ -245,16 +257,17 @@ func (h *callbackHost) collect() {
 		}
 		wanted[x] = true
 	})
-	if len(wanted) == 0 {
-		return
-	}
 	for _, stmt := range h.fn.Body {
 		as, ok := stmt.(*ir.AssignStmt)
 		if !ok || !as.Def || as.Y == nil || len(as.Init()) != 1 {
 			continue
 		}
 		x, ok := as.X.(*ir.Name)
-		if !ok || !wanted[x] || x.Defn != as || ir.Reassigned(x) {
+		if !ok || x.Defn != as || x.Class != ir.PAUTO || x.Curfn != h.fn || x.IsClosureVar() || x.Addrtaken() || x.AutoTemp() {
+			continue
+		}
+		closed := closedFunction(x, as.Y)
+		if !wanted[x] && !closed || ir.Reassigned(x) {
 			continue
 		}
 		decl, ok := as.Init()[0].(*ir.Decl)
@@ -264,7 +277,7 @@ func (h *callbackHost) collect() {
 		if f, ok := as.Y.(*ir.Name); ok && f.Class != ir.PFUNC {
 			continue
 		}
-		if b := h.bind(as.Y); b != nil {
+		if b := h.bind(as.Y, closed); b != nil {
 			if h.locals == nil {
 				h.locals = make(map[*ir.Name]*callbackBinding)
 			}
@@ -371,6 +384,16 @@ func (plan *callbackPlan) call(h *callbackHost, env *callbackBinding, c *ir.Call
 			reject(c, "callback requires a synchronous call")
 			return false
 		}
+		// A local function type can have distinct result fields from
+		// the declaration. Keep the original evaluation and temporaries,
+		// but use the direct target's fields for the tuple proof.
+		if sig := b.entry.Type(); sig.NumResults() > 1 {
+			if !types.Identical(c.Fun.Type(), sig) || c.Type() != c.Fun.Type().ResultsTuple() {
+				reject(c, "local function result tuple does not match its binding")
+				return false
+			}
+			c.SetType(sig.ResultsTuple())
+		}
 		c.Fun = b.entry.Nname
 		c.Args = slices.Concat(h.arguments(b.entry, b, c), c.Args)
 		return true
@@ -386,7 +409,7 @@ func (plan *callbackPlan) call(h *callbackHost, env *callbackBinding, c *ir.Call
 	}
 	b := env
 	if b == nil || c.Args[i] != b.param {
-		b = h.bind(c.Args[i])
+		b = h.bind(c.Args[i], false)
 	}
 	if b == nil {
 		reject(c, "callback requires a direct function or a stable local binding")

@@ -282,6 +282,7 @@ func FuzzReadSummary(f *testing.F) {
 	f.Add(uint16(0), summaryMagic)
 	f.Add(uint16(2), sliceResultsMagic+"\x02\x02\x01"+trailer(2, ownedSliceResult, []byte{1}))
 	f.Add(uint16(1), lengthMagic+"\x01\x00"+trailer(1, 0, []byte{1}))
+	f.Add(uint16(2), matchMagic+"\x02\x01\x02"+trailer(2, 0, []byte{0}))
 	f.Add(uint16(2), lengthMagic+"\x02\x03"+workMagic+"\x40\x00"+trailer(2, elementsResult, []byte{3}))
 	f.Add(uint16(1), workMagic+"\x40\x00"+trailer(1, 0, []byte{1}))
 	for flags := byte(0); flags <= errorElements|errorSchedules; flags++ {
@@ -440,7 +441,12 @@ func FuzzReadSummary(f *testing.F) {
 				flags += 8
 			}
 			n := binary.AppendUvarint(nil, uint64(b.Param+1))
-			want = lengthMagic + string(binary.AppendUvarint(n, flags)) + want
+			want = string(binary.AppendUvarint(n, flags)) + want
+			if b.MatchByte == 0 {
+				want = lengthMagic + want
+			} else {
+				want = matchMagic + string(binary.AppendUvarint(nil, uint64(b.MatchByte))) + want
+			}
 		}
 		if len(fact.SliceResults) != 0 {
 			data := binary.AppendUvarint(nil, uint64(len(fact.SliceResults)))

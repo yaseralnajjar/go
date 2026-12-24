@@ -73,6 +73,14 @@ After escape and ownership checks the compiler can substitute [small integer clo
 
 ## Passing a callback
 
+A [local function](callback.go) with no captured environment can use
+the same result convention as a named function. Its definition must
+be stable and every use must resolve to a direct synchronous call.
+The compiler keeps the evaluation order and the original result
+temporaries, then checks the callee's result fields. This lets a parser
+return several values and an error through a local helper. The caller
+still needs permission to observe each part of the error.
+
 A function such as [sort.Search](../../../../sort/search.go) can take a single synchronous callback. Pass a named function or a literal with stable captures. The target must be known at compile time. A local initialized once in the outer block with a named function or literal can serve as a callback across multiple calls.
 
 ```go
@@ -554,6 +562,25 @@ A [saved length](savedlength.go) can restore a prefix after growth. Given `n := 
 For a private local slice, `s = append(s, make([]T, n)...)[:len(s)]` combines these operations. The compiler stages the size expression, saves the length, extends the owner and restores its length. Zero-length extensions preserve a nil slice. A failed size check unwinds before the new header is stored.
 
 An [integer result](lengthresult.go) can have the upper bound `len(p)` for the original slice or string argument. A search can save that length on entry and subtract the length of a remaining suffix. The difference of two lengths fits in an `int`. All returns must agree on the source parameter or return a nonpositive constant. A checked call can forward the bound through a byte slice to string conversion because it preserves the byte count.
+
+### Byte matches and guarded positions
+
+A [search summary](matchbyte.go) can establish both `i < len(s)`
+and `s[i] == c` when `i >= 0`. The second fact needs an immutable
+string, a stable byte argument and evidence on every successful
+return. A function that advances through suffixes can return the
+difference between the original and remaining lengths when the first
+byte matches. A wrapper can forward the same argument pair. A length
+bound alone never implies equality with the requested byte.
+
+The [caller](searchwindow.go) keeps the sign and upper bound separate.
+A nonnegative hit proves the input is nonempty. If the first byte is
+different from the requested byte, the hit must be past offset zero.
+A switch or comparison excluding `i+1 == len(s)` then leaves room
+for the next byte. A join keeps only facts shared by all predecessors.
+A new header discards the positions of the previous one, even when a
+loop executes the same declaration again. The [tests](searchwindow_internal_test.go)
+compare joined facts with concrete byte searches.
 
 ### Using a search result as a cut
 

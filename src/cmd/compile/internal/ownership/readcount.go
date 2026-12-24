@@ -137,6 +137,9 @@ type countUse struct {
 // split, revisit accesses to promoted fields. The original selector
 // did not have a header name to identify its reaching definitions.
 func (c countProofs) recordUses(fn *ir.Func, fields promotedSlices) {
+	if fields == nil {
+		c.searchWindows(fn)
+	}
 	sites := &countSites{countProofs: c, points: make(map[ir.Node]*flowPoint)}
 	ir.Visit(fn, func(n ir.Node) {
 		x, goal := boundsOperand(n)

@@ -25,6 +25,7 @@ const (
 	presenceMagic         = "GoOP" // only error nilness is observable
 	intervalMagic         = "GoOI" // input endpoints of a checked slice interval
 	sliceResultsMagic     = "GoOE" // length and capacity facts for fresh slice results
+	matchMagic            = "GoL3" // length bound with a byte equality witness
 	lengthMagic           = "GoL2" // optional input length bound on a scalar result
 	workMagic             = "GoOW" // optional scheduling estimate before an ordinary summary
 	freshResult           = 1
@@ -322,7 +323,12 @@ func WriteSummary(w *bytes.Buffer, fn *ir.Func) {
 		}
 	}
 	if b := fact.Length; b != nil && !fact.Unwinds && !fact.ErrorResult && !fact.AppendWriter && fact.Result == 0 && lengthSignature(fn.Type(), b) {
-		w.WriteString(lengthMagic)
+		if b.MatchByte != 0 {
+			w.WriteString(matchMagic)
+			w.Write(binary.AppendUvarint(header[:0], uint64(b.MatchByte)))
+		} else {
+			w.WriteString(lengthMagic)
+		}
 		data := binary.AppendUvarint(header[:0], uint64(b.Param+1))
 		component := uint64(b.Result) << 4
 		if b.Nonnegative {
@@ -802,7 +808,15 @@ func readSummary(r *strings.Reader, arity int) (*ir.OwnershipSummary, error) {
 		}
 	}
 	var length *ir.OwnershipLength
-	if string(magic[:]) == lengthMagic {
+	if string(magic[:]) == lengthMagic || string(magic[:]) == matchMagic {
+		var match uint64
+		if string(magic[:]) == matchMagic {
+			var ok bool
+			match, ok = summaryUint(r)
+			if !ok || match == 0 || match > uint64(arity) {
+				return nil, errors.New("invalid byte match parameter")
+			}
+		}
 		n, ok := summaryUint(r)
 		if !ok || n == 0 || n > uint64(arity) {
 			return nil, errors.New("invalid length parameter")
@@ -812,7 +826,7 @@ func readSummary(r *strings.Reader, arity int) (*ir.OwnershipSummary, error) {
 			return nil, errors.New("invalid length result")
 		}
 		length = &ir.OwnershipLength{
-			Param: int(n) - 1, Result: int(component >> 4),
+			MatchByte: int(match), Param: int(n) - 1, Result: int(component >> 4),
 			Nonnegative: component&1 != 0,
 			Strict:      component&2 != 0,
 			Progress:    component&4 != 0,

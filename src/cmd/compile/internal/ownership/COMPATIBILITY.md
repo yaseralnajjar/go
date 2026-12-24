@@ -403,6 +403,22 @@ through pointers, large-argument trigonometric reduction, branches in
 portable math implementations can round differently from assembly.
 The wire format tests compare the exact transmitted bytes.
 
+### Network endpoints
+
+The checked build of `net` uses the [upstream declarations](../../../../net/ipsock.go)
+for `JoinHostPort` and `SplitHostPort`. The [source generator](../../../../net/genownership.go)
+keeps address operations and interface declarations separate from
+resolver and socket initialization. Run `go generate net` after updating
+the upstream sources. `TestNetworkSources` checks the generated file.
+The ordinary package keeps its platform files and runtime declarations.
+
+The [endpoint service](testdata/tcpbench/endpoints.go) reads a stream
+of addresses from each accepted connection, reassembles valid ones
+and writes JSON strings. Its error path tests for nil. The compiler
+rejects inspection of an unrepresented error payload. The service uses
+the existing syscall transport. These address operations do not provide
+`net.Listen`, a resolver, `net/netip` address interning or an HTTP server.
+
 ### Path components and byte searches
 
 The [driver](../../../go/internal/load/ownership.go) resolves imports of

@@ -14,12 +14,13 @@ import (
 // A use reads a value before the surrounding assignment commits.
 // Each analysis records its own evaluation sites on the same graph.
 type valueFlow struct {
-	loops     map[*ir.ForStmt]loopEdges
-	points    map[*ir.IndexExpr]*flowPoint
-	endpoints map[*ir.SliceExpr]*flowPoint
-	blocked   map[*ir.Name]bool
-	counts    *countSites
-	functions *functionSites
+	switchCase func(*flowPoint, ir.Node, ir.Node)
+	loops      map[*ir.ForStmt]loopEdges
+	points     map[*ir.IndexExpr]*flowPoint
+	endpoints  map[*ir.SliceExpr]*flowPoint
+	blocked    map[*ir.Name]bool
+	counts     *countSites
+	functions  *functionSites
 }
 
 // A shared node needs a proof at every occurrence. Drop it from the

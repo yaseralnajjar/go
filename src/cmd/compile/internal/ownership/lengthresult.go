@@ -20,6 +20,10 @@ func lengthSignature(sig *types.Type, b *ir.OwnershipLength) bool {
 		return false
 	}
 	t := sig.Param(b.Param).Type
+	if b.MatchByte != 0 {
+		i := b.MatchByte - 1
+		return b.Strict && t.IsString() && i >= 0 && i < sig.NumParams() && types.Identical(sig.Param(i).Type, types.ByteType)
+	}
 	return t.IsString() || view(t)
 }
 
@@ -373,6 +377,9 @@ func inferLengthResult(pkg *ir.Package, fn *ir.Func) {
 				Param: i, Result: j,
 				Strict:      graph.provesResult(returns, j, valueGoal{limit: proof, strict: true}),
 				Nonnegative: graph.provesResult(returns, j, valueGoal{limit: proof, nonnegative: true}),
+			}
+			if fact.Length.Strict && sig.NumResults() == 1 && p.Type().IsString() {
+				fact.Length.MatchByte = proof.matchByte(fn, returns)
 			}
 			if fact.Length.Nonnegative {
 				proof.nonempty = graph.nonemptyPaths(proof)

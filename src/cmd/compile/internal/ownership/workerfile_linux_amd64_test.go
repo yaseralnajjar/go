@@ -1374,7 +1374,7 @@ func main(){
 // Keep several handlers busy across listener shutdown. Only release
 // their final input after the kernel has stopped admitting connections.
 func TestWorkerTCPDrain(t *testing.T) {
-	for _, mode := range []string{"tcpbuffered", "tcpcollect", "tcpcollect,tcpsnapshots", "tcprecords,tcpsnapshots", "tcptext,tcpsnapshots", "tcpjson,tcpsnapshots", "tcppaths,tcpsnapshots", "tcpvectors,tcpsnapshots"} {
+	for _, mode := range []string{"tcpbuffered", "tcpcollect", "tcpcollect,tcpsnapshots", "tcprecords,tcpsnapshots", "tcptext,tcpsnapshots", "tcpjson,tcpsnapshots", "tcppaths,tcpsnapshots", "tcpvectors,tcpsnapshots", "tcpendpoints,tcpsnapshots"} {
 		t.Run(mode, func(t *testing.T) { testWorkerTCPMode(t, mode) })
 	}
 }
@@ -1408,6 +1408,7 @@ func testWorkerTCPDrain(t *testing.T, app string, procs int, mode string) {
 	receipts := strings.HasPrefix(mode, "tcpjson")
 	paths := strings.HasPrefix(mode, "tcppaths")
 	vectors := strings.HasPrefix(mode, "tcpvectors")
+	endpoints := strings.HasPrefix(mode, "tcpendpoints")
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
 	cmd := testenv.CommandContext(t, ctx, app)
@@ -1442,6 +1443,13 @@ func testWorkerTCPDrain(t *testing.T, app string, procs int, mode string) {
 	// acknowledge it before shutdown. Leave the final record unterminated.
 	record := func(i int) []byte {
 		b := bytes.Repeat([]byte{byte(i)}, size)
+		if endpoints {
+			for j := range b {
+				b[j] = byte('a' + i)
+			}
+			b[0] = '['
+			copy(b[size-5:], "]:80")
+		}
 		if vectors {
 			// Leave two bytes of an incomplete frame buffered across
 			// shutdown. The final byte must not trigger a response.
@@ -1468,6 +1476,9 @@ func testWorkerTCPDrain(t *testing.T, app string, procs int, mode string) {
 		return b
 	}
 	reply := func(i int) []byte {
+		if endpoints {
+			return fmt.Appendf(nil, "%q\n", strings.Repeat(string(rune('a'+i)), size-6)+":80")
+		}
 		if vectors {
 			row := fmt.Appendf(nil, "{\"magnitude\":%d,\"valid\":true}\n", 5*(i+1))
 			return bytes.Repeat(row, size/16)
@@ -1482,6 +1493,9 @@ func testWorkerTCPDrain(t *testing.T, app string, procs int, mode string) {
 	}
 	last := byte(42)
 	final := []byte{last}
+	if endpoints {
+		final = []byte("\"\"\n")
+	}
 	if vectors {
 		final = nil
 	}

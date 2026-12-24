@@ -735,6 +735,9 @@ func (g *flowGraph) dispatch(p *flowPoint, n *ir.SwitchStmt, next *flowPoint, ta
 				miss = g.condition(test, list[j], bodies[i], miss)
 				continue
 			}
+			if f := g.forward; f != nil && f.values != nil && f.values.switchCase != nil {
+				f.values.switchCase(test, n.Tag, list[j])
+			}
 			g.record(test, list[j])
 			g.edge(test, bodies[i])
 			g.edge(test, miss)
