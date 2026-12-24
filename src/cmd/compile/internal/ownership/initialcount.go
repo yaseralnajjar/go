@@ -59,51 +59,61 @@ func initialCount(fn *ir.Func, read *ir.UnaryExpr) sizeInterval {
 	return exactSize(-1)
 }
 
-// A local can change after the read, including in a loop consuming
-// a string. Check each occurrence against all its incoming definitions.
-func initialAllocationCounts(fn *ir.Func, converted ir.NameSet) initialCounts {
-	if !ir.Any(fn, func(n ir.Node) bool {
-		m, ok := n.(*ir.MakeExpr)
-		if !ok {
-			return false
-		}
-		x, _ := variableSlice(m)
-		return x != nil
-	}) {
-		return nil
-	}
-	counts := make(initialCounts)
-	reads := make(map[ir.Node]*flowPoint)
-	ir.Visit(fn, func(n ir.Node) {
-		v, ok := n.(*ir.UnaryExpr)
-		if !ok || v.Op() != ir.OLEN && v.Op() != ir.OCAP {
-			return
-		}
-		if _, seen := counts[n]; seen {
-			delete(reads, n)
-			return
-		}
-		if x, ok := v.X.(*ir.Name); ok && v.Op() == ir.OCAP && converted.Has(x) {
-			return
-		}
-		if k := initialCount(fn, v); k.high >= 0 {
-			counts[n] = k
+// Use the same graph for size reads and calls that require bounded
+// text. A proof belongs to the exact evaluation site. Hidden writes
+// and reused nodes cannot establish a bound.
+func (c *checker) allocationCounts(converted ir.NameSet) initialCounts {
+	fn := c.fn
+	reads, sized := sizeUses(fn)
+	if sized {
+		ir.Visit(fn, func(n ir.Node) {
+			read, ok := n.(*ir.UnaryExpr)
+			if !ok || read.Op() != ir.OLEN && read.Op() != ir.OCAP {
+				return
+			}
+			x, ok := read.X.(*ir.Name)
+			if !ok || !x.Type().IsString() && !x.Type().IsSlice() || read.Op() == ir.OCAP && converted.Has(x) {
+				return
+			}
 			reads[n] = nil
-		}
-	})
+		})
+	}
 	if len(reads) == 0 {
 		return nil
 	}
-	r := new(valueFlow).graph(fn, reads)
+	r := sizeFlow(fn, reads)
 	if r == nil {
 		return nil
 	}
-	for n := range counts {
-		at := reads[n]
-		x := n.(*ir.UnaryExpr).X.(*ir.Name)
+	states := r.sizes()
+	counts := make(initialCounts)
+	for n, at := range reads {
+		in := states[at]
+		if in == nil {
+			continue
+		}
+		if call, ok := n.(*ir.CallExpr); ok {
+			arg, high := textLimit(call)
+			if b := in.length(arg); b.high >= 0 && b.high <= high {
+				if c.boundedText == nil {
+					c.boundedText = make(map[*ir.CallExpr]ir.Node)
+				}
+				c.boundedText[call] = arg
+			}
+			continue
+		}
+		read := n.(*ir.UnaryExpr)
+		x := read.X.(*ir.Name)
+		if !r.privateHeader(x) {
+			continue
+		}
+		if b, known := in[x]; known && read.Op() == ir.OLEN {
+			counts[read] = b
+			continue
+		}
 		as, _ := x.Defn.(*ir.AssignStmt)
-		if at == nil || r.blocked[x] || x.Class == ir.PAUTO && !r.initialHeader(at, x, as) {
-			delete(counts, n)
+		if k := initialCount(fn, read); k.high >= 0 && (x.Class != ir.PAUTO || r.initialHeader(at, x, as)) {
+			counts[read] = k
 		}
 	}
 	return counts
@@ -151,7 +161,7 @@ func (counts initialCounts) bounds(v ir.Node) sizeInterval {
 // interval can only weaken this proof. The ordinary allocation checker
 // independently checks the entire function under the inferred bound.
 func builderInputRange(fn *ir.Func) *ir.OwnershipRange {
-	var result *ir.OwnershipRange
+	result := forwardTextLimit(fn)
 	for _, stmt := range fn.Body {
 		as, ok := stmt.(*ir.AssignStmt)
 		if !ok || !as.Def {

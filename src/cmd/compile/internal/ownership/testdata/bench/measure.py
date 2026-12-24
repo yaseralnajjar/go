@@ -225,6 +225,7 @@ WORKLOADS = (
     ("caseconvert", 3 << 16),
     ("maptrim", 1 << 16),
     ("utf8decode", 32 * (1 << 17)),
+    ("requestlog", 8192 * 4),
     ("validate", 512 * (1 << 17)),
     ("unwindheap", 100_000),
     ("rangedefer", 90_000),

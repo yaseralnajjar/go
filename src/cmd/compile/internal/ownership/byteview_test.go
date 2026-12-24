@@ -49,6 +49,7 @@ func TestByteViewReject(t *testing.T) {
 		{"retain", "println(reader.Relay(string(b)))", "may retain borrowed bytes"},
 		{"substring", "println(reader.Tail(string(b)))", "may retain borrowed bytes"},
 		{"forward", "println(forward(string(b)))", "may retain borrowed bytes"},
+		{"local cursor escapes", "println(reader.Last(string(b)))", "may retain borrowed bytes"},
 		{"mutable sibling", "mutate(string(b),b)", "temporary byte string"},
 		{"argument effects", "use(string(b),poke(b))", "temporary byte string"},
 		{"bound effects", "pair(string(b),string(b[poke(b):]))", "temporary byte string"},
@@ -62,6 +63,7 @@ func TestByteViewReject(t *testing.T) {
 			write(t, dir, "reader/reader.go", `package reader
 func Relay(s string)string{return s}
 func Tail(s string)string{if len(s)>1{return s[1:]};return s}
+func Last(s string)string{x:=s;for len(x)>1{x=x[1:]};return x}
 `)
 			write(t, dir, "main.go", fmt.Sprintf(`package main
 import "example.org/check/reader"

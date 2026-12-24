@@ -772,7 +772,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 			}
 			var inputs boundInputs
 			c.boundInputs = &inputs
-			c.initialCounts = decoderCounts(fn, initialAllocationCounts(fn, converted))
+			c.initialCounts = decoderCounts(fn, c.allocationCounts(converted))
 			c.timers.plan(fn)
 			fn.Body = c.block(fn.Body)
 			if base.Errors() == 0 {
@@ -1028,6 +1028,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 
 type checker struct {
 	initialCounts initialCounts
+	boundedText   map[*ir.CallExpr]ir.Node
 	ownerState
 	orders       callOrders
 	takes        pointerTakes

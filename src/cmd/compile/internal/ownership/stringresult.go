@@ -403,6 +403,58 @@ func lowerStringTemps(fn *ir.Func) {
 	for i, n := range fn.Body {
 		fn.Body[i] = edit(n)
 	}
+	rewriteStatements(fn, func(stmt ir.Node) ir.Nodes {
+		as, ok := stmt.(*ir.AssignStmt)
+		if !ok || !as.Def || as.Y == nil || !declarationsOnly(as.Init()) {
+			return nil
+		}
+		slots := textOperands(as.Y)
+		if len(slots) == 0 {
+			return nil
+		}
+		return append(stageSlots(fn, slots, nil), as)
+	})
+}
+
+// Evaluate nested owners once, from left to right, before binding
+// their consumer. Each intermediate has a lexical drop site. A sibling
+// with its own evaluation order must stay in the original expression.
+// Plan the complete binding before changing any argument.
+func textOperands(v ir.Node) []*ir.Node {
+	if len(v.Init()) != 0 {
+		return nil
+	}
+	var args ir.Nodes
+	switch n := v.(type) {
+	case *ir.AddStringExpr:
+		args = n.List
+	case *ir.CallExpr:
+		if !ownsString(directTarget(n)) || n.GoDefer || n.DeferAt != nil || len(n.KeepAlive) != 0 || len(n.Fun.Init()) != 0 {
+			return nil
+		}
+		args = n.Args
+	default:
+		return nil
+	}
+	var slots []*ir.Node
+	for i, a := range args {
+		if len(a.Init()) != 0 {
+			return nil
+		}
+		if a.Op() == ir.OADDSTR || ownsString(directTarget(a)) {
+			slots = append(slots, textOperands(a)...)
+			slots = append(slots, &args[i])
+			continue
+		}
+		if a.Op() == ir.OLITERAL {
+			continue
+		}
+		x, ok := a.(*ir.Name)
+		if !ok || x.Class != ir.PAUTO && x.Class != ir.PPARAM || x.Addrtaken() || x.IsClosureVar() {
+			return nil
+		}
+	}
+	return slots
 }
 
 // Bind temporary strings in argument order, keeping preceding index

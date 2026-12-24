@@ -368,7 +368,7 @@ func (c *checker) checkRange(call *ir.CallExpr, fn *ir.Func, r *ir.OwnershipRang
 		arg := call.Args[r.Param]
 		proof := c.contractCalls[call]
 		if r.StringBytes {
-			if size := stringSize(c.fn, arg); size.high >= 0 && size.high <= r.High {
+			if size := stringSize(c.fn, arg); size.high >= 0 && size.high <= r.High || c.boundedText[call] == arg {
 				proof.target, proof.operand = fn, arg
 				c.contractCalls[call] = proof
 			} else {

@@ -2437,6 +2437,43 @@ to the header invalidates the previous length relation.
 [Transfer and lifetime cases](textupdate_linux_amd64_test.go) ·
 [Ordering and rejection cases](orderflow_test.go)
 
+### Checking string lengths across calls
+
+An encoder can reserve space proportional to its input. The compiler
+records an input limit when the reservation might otherwise overflow.
+A wrapper that returns owned text can pass the requirement on to its
+callers. A check inside the wrapper can discharge it locally.
+
+```go
+func record(line string) string {
+	if len(line) > 8192 {
+		return "oversize"
+	}
+	return "request=" + strconv.QuoteToASCII(line)
+}
+```
+
+The [size analysis](headersize.go) tracks each private string or slice
+header separately. A branch narrows the length on the corresponding
+edge. Each simultaneous assignment reads the old lengths before
+updating any destination. A join keeps the range covering both paths.
+At a loop header a growing upper bound or shrinking lower bound loses
+that endpoint. An untracked assignment removes the old fact.
+
+A substring can be no longer than its input. A slice with an explicit
+high index can grow into spare capacity. A borrowed tuple projection
+inherits only the ceiling of its own source at the call. The static
+error fields have separate lengths. Aliasing a backing allocation
+does not give two views the same length.
+
+The [binding pass](stringresult.go) evaluates nested fresh strings in
+order and gives each intermediate its own cleanup. Reslicing a private
+copy of a string parameter keeps the loan within the call. The
+[retention check](snapshot.go) still follows every use, including a
+return of the updated header. Index safety and worker progress need
+their own proofs. See the [integration cases](headersize_linux_amd64_test.go)
+and [interval oracle](headersize_internal_test.go).
+
 ### Building a string
 
 A local zero-value [strings.Builder](../../../../strings/ownership_builder.go) or [bytes.Buffer](../../../../bytes/ownership_buffer.go) owns one private byte slice. The types remain distinct. Each [checked method](builder.go) must match its typed body in both the original package and the caller. For example, the UTF-8 encoder needs a checked append summary. The method name alone cannot authorize a write.
@@ -3467,7 +3504,7 @@ For a closed import graph, a library can [export the typed body](../noder/owners
 
 The transformation excludes recursive components and frames with deferred calls, launches, recovery or captures. The [capacity check](slicecap.go) follows predecessors of a direct capacity read back to the original `make` or zero declaration. A write on any incoming path, including a loop backedge, prevents that proof. [Tests](sliceupdate_linux_amd64_test.go) compare stack aliases during both in-place growth and reallocation, exercise early returns and check repeated rune formatting with the allocation ledger.
 
-The [allocation proof](initialcount.go) follows each length and capacity read separately. Only initial values that reach the read along every incoming path contribute bounds. It evaluates intervals in source order, checking intermediate overflow, negative sizes and division by zero. For example, `3*len(s)/2` must fit before and after division. These facts justify allocation sizes only. They cannot justify observing a changed capacity or retaining a stale view.
+The [allocation proof](initialcount.go) follows each length and capacity read separately. An initial capacity must still reach the read. A [length range](#checking-string-lengths-across-calls) can also follow replacements and branches. It evaluates intervals in source order, checking intermediate overflow, negative sizes and division by zero. For example, `3*len(s)/2` must fit before and after division. The same length bounds can discharge an encoder's argument requirement. They cannot justify observing a changed capacity or retaining a stale view.
 
 For a replacement as well as a declaration, the [operand
 planner](operandorder.go) stages computed lengths and capacities in

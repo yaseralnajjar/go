@@ -140,7 +140,7 @@ func (c *checker) localStrings() snapshotDefs {
 				return false
 			}
 		case *ir.Name:
-			if root := source[x]; root != nil && (borrowed[root] && parent.Op() == ir.ORETURN || !c.snapshotUse(defs, x, parent, grand)) {
+			if root := source[x]; root != nil && (borrowed[root] && parent.Op() == ir.ORETURN || !c.snapshotUse(defs, root, x, parent, grand)) {
 				c.effects.stringUse(root, nil)
 			}
 			return false
@@ -312,7 +312,32 @@ func immediateStringArgument(parent, arg ir.Node) bool {
 		len(call.KeepAlive) == 0 && len(call.Init()) == 0 && slices.Contains(call.Args, arg)
 }
 
-func (c *checker) snapshotUse(owners snapshotDefs, x *ir.Name, parent, grand ir.Node) bool {
+// Reslicing a private copy of an incoming string changes only the
+// local header. Its backing store remains with the caller. This says
+// nothing about the indices, loop progress or the length after the
+// assignment. The ordinary operand walk still checks every other use.
+func resliceInput(root, x *ir.Name, parent, grand ir.Node) bool {
+	if root.Class != ir.PPARAM || x.Class != ir.PAUTO || x.Curfn != root.Curfn || x.Addrtaken() || x.IsClosureVar() {
+		return false
+	}
+	as, ok := parent.(*ir.AssignStmt)
+	if !ok {
+		as, ok = grand.(*ir.AssignStmt)
+		if !ok || as.Y != parent {
+			return false
+		}
+	}
+	if as.Def || as.X != x || len(as.Init()) != 0 {
+		return false
+	}
+	cut, ok := as.Y.(*ir.SliceExpr)
+	return ok && cut.Op() == ir.OSLICESTR && cut.X == x && len(cut.Init()) == 0
+}
+
+func (c *checker) snapshotUse(owners snapshotDefs, root, x *ir.Name, parent, grand ir.Node) bool {
+	if resliceInput(root, x, parent, grand) {
+		return true
+	}
 	copyToLocal := func(n ir.Node, rhs ir.Node) bool {
 		a, ok := n.(*ir.AssignStmt)
 		if !ok || a.Y != rhs {

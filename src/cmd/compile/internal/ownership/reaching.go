@@ -579,3 +579,37 @@ func (r *reachingValues) candidate(p *flowPoint, x *ir.Name, origin func(ir.Node
 	}
 	return nil
 }
+
+// solveForward joins facts from every incoming edge. The input to each
+// point is private. Transfer and branch must leave their input untouched,
+// including when two successors share the same output. A domain with
+// unbounded ascending chains can widen at loop headers.
+func solveForward[S any](r *reachingValues, initial S, transfer func(*flowPoint, S) S,
+	branch func(S, *ir.BinaryExpr, bool) S, clone func(S) S, join func(S, S, bool) bool) map[*flowPoint]S {
+	in := map[*flowPoint]S{r.entry: initial}
+	work := []*flowPoint{r.entry}
+	queued := make(map[*flowPoint]bool)
+	for len(work) > 0 {
+		p := work[0]
+		work = work[1:]
+		queued[p] = false
+		out := transfer(p, in[p])
+		next := r.flow.next[p]
+		for j, q := range next {
+			state := out
+			if cmp, ok := r.flow.predicate[p].(*ir.BinaryExpr); ok && len(next) == 2 && next[0] != next[1] {
+				state = branch(out, cmp, j == 0)
+			}
+			if old, ok := in[q]; !ok {
+				in[q] = clone(state)
+			} else if !join(old, state, r.flow.headers[q] != nil) {
+				continue
+			}
+			if !queued[q] {
+				work = append(work, q)
+				queued[q] = true
+			}
+		}
+	}
+	return in
+}

@@ -292,35 +292,17 @@ func (v orderVars) solve(r *reachingValues) map[*flowPoint]orderState {
 		}
 	}
 	steps := v.rangeOrders(r.flow)
-	in := map[*flowPoint]orderState{r.entry: initial}
-	work := []*flowPoint{r.entry}
-	queued := make(map[*flowPoint]bool)
-	for len(work) > 0 {
-		p := work[0]
-		work = work[1:]
-		queued[p] = false
-		out := v.transfer(in[p], r.flow.stmt[p])
+	return solveForward(r, initial, func(p *flowPoint, in orderState) orderState {
+		out := v.transfer(in, r.flow.stmt[p])
 		if step, ok := steps[p]; ok {
 			out = out.constrain(0, step.key, 0).constrain(step.key, step.limit, -1)
 		}
-		next := r.flow.next[p]
-		for j, q := range next {
-			state := out
-			if cmp, ok := r.flow.predicate[p].(*ir.BinaryExpr); ok && len(next) == 2 && next[0] != next[1] {
-				state = v.branch(out, cmp, j == 0)
-			}
-			if old, ok := in[q]; !ok {
-				in[q] = orderState{n, slices.Clone(state.dist)}
-			} else if !old.join(state) {
-				continue
-			}
-			if !queued[q] {
-				work = append(work, q)
-				queued[q] = true
-			}
-		}
-	}
-	return in
+		return out
+	}, v.branch, func(s orderState) orderState {
+		return orderState{n, slices.Clone(s.dist)}
+	}, func(old, next orderState, loop bool) bool {
+		return old.join(next)
+	})
 }
 
 // A call may borrow several views at once. Keep the order at the call
