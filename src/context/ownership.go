@@ -1,0 +1,61 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+//go:build goownership.std
+
+// Package context carries deadlines and cancellation signals.
+package context
+
+import (
+	"errors"
+	"time"
+)
+
+// Context has the same method set as in context.go. The ownership
+// compiler verifies the concrete origin of a receiver before replacing
+// any method call. Operations with no checked representation are rejected.
+type Context interface {
+	Deadline() (deadline time.Time, ok bool)
+	Done() <-chan struct{}
+	Err() error
+	Value(key any) any
+}
+
+// Canceled is the error returned by [Context.Err] when the context is canceled
+// for some reason other than its deadline passing.
+var Canceled = errors.New("context canceled")
+
+// DeadlineExceeded is the error returned by [Context.Err] when the context is canceled
+// due to its deadline passing.
+var DeadlineExceeded error = deadlineExceededError{}
+
+type deadlineExceededError struct{}
+
+func (deadlineExceededError) Error() string   { return "context deadline exceeded" }
+func (deadlineExceededError) Timeout() bool   { return true }
+func (deadlineExceededError) Temporary() bool { return true }
+
+// A CancelFunc tells an operation to abandon its work. Subsequent
+// calls after the first do nothing.
+type CancelFunc func()
+
+// The compiler binds each root and its derived signals to their
+// enclosing ownership scope. No interface or callback can escape it.
+
+// Background returns an empty context that is never canceled.
+//
+//go:noescape
+func Background() Context
+
+// TODO returns an empty context for use until a parent is available.
+//
+//go:noescape
+func TODO() Context
+
+// WithCancel returns a child and a function that closes its Done channel.
+func WithCancel(parent Context) (Context, CancelFunc)
+
+// WithTimeout cancels the child when the timeout expires or the caller
+// invokes the returned CancelFunc, whichever happens first.
+func WithTimeout(parent Context, timeout time.Duration) (Context, CancelFunc)

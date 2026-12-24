@@ -186,6 +186,8 @@ func (ctxt *Link) ownershipTimerPaths() ownershipPaths {
 	// expiry lead to different continuations whose block order may vary.
 	p.share("runtime.ownershipTimerWait", "runtime.ownershipLookupChannel",
 		"runtime.ownershipRegister", "runtime.ownershipRegister", "runtime.ownershipAwait")
+	p.share("runtime.ownershipSignalDeadline", "runtime.ownershipNow", "runtime.ownershipTimerClaim")
+	p.share("runtime.ownershipSignalCause", "runtime.ownershipLookupChannel")
 	p.share("runtime.ownershipTimerClaim", "runtime.ownershipLookupChannel", "runtime.ownershipClose")
 	p.add("runtime.ownershipDelay", "runtime.ownershipNow", "runtime.ownershipWaitUntil")
 	p.add("runtime.ownershipNow", "runtime.ownershipClock")

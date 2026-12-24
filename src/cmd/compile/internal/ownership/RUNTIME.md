@@ -531,6 +531,17 @@ Checked `time.Time` uses the wall and monotonic encoding from [time.go](../../..
 
 A positive [time.Sleep](sleep.go) computes one absolute deadline from CLOCK_MONOTONIC. The sum of two positive signed 64-bit counts fits in an unsigned 64-bit word. Retrying clock_nanosleep after an interruption uses the same deadline. A nonpositive duration returns without reading the clock. A program without scheduled workers waits directly in the calling thread.
 
+[Context cancellation](COMPATIBILITY.md#cancellation-and-timeouts) and
+callback timers use the same scheduler operation to claim a signal.
+The operation joins any active parallel batch before checking the
+channel. With exclusive access it records the first cause and closes
+the channel before another observer can run. Later attempts leave the
+cause unchanged. Reading the cause uses the same synchronization.
+A timeout at or below zero claims the signal before returning to the
+caller. A positive timeout gives the worker an absolute deadline,
+so time spent waiting for its first scheduling turn counts toward it.
+The scheduler owns each shared signal until all workers have retired.
+
 For [time.AfterFunc](callbacktimer.go) the caller evaluates the duration
 once and passes an absolute deadline and a private signal to a checked
 worker. Stop and callback entry compete to close that signal under the

@@ -15,7 +15,7 @@ import (
 // operations. Preserve the checked archive and its live dependencies
 // without treating it as a package initializer.
 func TestOwnershipSourceContract(t *testing.T) {
-	for _, path := range []string{"sync/atomic", "time", "os", "strings", "unicode/utf8"} {
+	for _, path := range []string{"sync/atomic", "context", "time", "os", "strings", "unicode/utf8"} {
 		t.Run(path, func(t *testing.T) {
 			var leaf, lib, bridge, app Package
 			lib.Standard, lib.ImportPath = true, path

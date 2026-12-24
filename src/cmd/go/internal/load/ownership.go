@@ -35,7 +35,7 @@ func ownershipSources(path string) []string {
 		return []string{"ownership.go", "ownership_buffer.go", "ownership_cut.go", "ownership_reader.go", "ownership_search.go", "ownership_trim.go"}
 	case "encoding/binary":
 		return []string{"native_endian_little.go", "ownership.go", "zownership.go"}
-	case "encoding/hex", "internal/ownership", "io", "io/fs", "sync", "testing", "testing/internal/testdeps":
+	case "context", "encoding/hex", "internal/ownership", "io", "io/fs", "sync", "testing", "testing/internal/testdeps":
 		return []string{"ownership.go"}
 	case "encoding/json":
 		return []string{"ownership_encode.go", "ownership_scan.go"}

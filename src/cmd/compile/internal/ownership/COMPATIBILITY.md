@@ -2,6 +2,42 @@
 
 [Ownership mode](README.md) · [Checks](CHECKING.md) · [Measurements](MEASUREMENTS.md)
 
+## Cancellation and timeouts
+
+The [checked context declarations](../../../../context/ownership.go)
+use the standard Go method set. The [compiler](context.go) binds
+a child and its cancel function together. For example, a controller
+can wait for an observer to acknowledge a deadline.
+
+```go
+func main() {
+    ctx, cancel := context.WithTimeout(context.Background(), time.Millisecond)
+    defer cancel()
+    done := make(chan bool)
+    go func() {
+        <-ctx.Done()
+        done <- ctx.Err() == context.DeadlineExceeded
+    }()
+    println(<-done)
+}
+```
+
+Use `context.Background()` or `context.TODO()` as the parent, directly
+or through an immutable local. Declare both results of `WithCancel` or
+`WithTimeout` in a fresh binding. The controller can call `cancel`
+repeatedly, including by direct defer. It cannot transfer that authority
+to another goroutine. A worker may receive from `Done` and compare
+`Err` to nil, `Canceled` or `DeadlineExceeded`. An immutable local
+holds the result as of the call, even when cancellation intervenes.
+
+A private manual cancellation needs only a local state word. Receiving
+from `Done` requires a scheduler signal. The current compiler creates
+one in main for shared observers or a timeout. It checks captures and
+registration in the outer function body. It rejects unsupported uses
+including a saved channel, a derived parent, request context forwarding,
+`Deadline` and `Value`. See [runtime behavior](RUNTIME.md#sleep-and-cancellation)
+and [tests](context_linux_amd64_test.go).
+
 ## Encoding JSON values
 
 [json.Marshal](../../../../encoding/json/ownership_encode.go) accepts

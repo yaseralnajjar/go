@@ -56,7 +56,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 	lowerStaticCells(pkg)
 	pkg.OwnershipPublished = publishedValues(pkg)
 	recordUnwrapMethods(pkg)
-	recordErrorCodes(pkg)
+	stateless := recordErrorCodes(pkg)
 	messages := messageFactories(pkg)
 	// The checked system calls read the target table implicitly.
 	// Consume it before pruning unreferenced package initializers.
@@ -65,12 +65,20 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 		errnoTable = takeErrnos(pkg)
 	}
 	takeFieldIntrinsic(pkg)
+	takeContextIntrinsics(pkg)
+	if base.Errors() != 0 {
+		return
+	}
 	omitRegistrations(pkg)
 	if base.Flag.Cfg.OwnershipRoots != nil && base.Ctxt.Pkgpath != "main" {
 		specializeForwarders(pkg, readTemplate)
 		specializeWindows(pkg, readTemplate)
 	}
 	droppedAliases := selectFunctions(pkg, base.Flag.Cfg.OwnershipRoots)
+	lowerContexts(pkg)
+	if base.Errors() != 0 {
+		return
+	}
 	droppedAliases = consumePanicAliases(pkg) || droppedAliases
 	exportLaunchers(pkg)
 	exportCollections(pkg)
@@ -207,7 +215,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 	if types.PkgMap()["sync/atomic"] != nil {
 		publications = make(messagePublications)
 	}
-	lowerMessages(pkg, messages, counts, publications)
+	lowerMessages(pkg, messages, counts, publications, stateless)
 	verifySentinels(pkg)
 	tables, lengths := collectTables(pkg, base.Flag.Cfg.OwnershipRoots)
 	if len(tables) != 0 {

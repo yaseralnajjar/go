@@ -76,6 +76,7 @@ type ownershipScheduler struct {
 
 type ownershipChannel struct {
 	initialized, closed   bool
+	expired               bool   // a deadline won the race to close a cancellation signal
 	busy                  uint32 // excludes concurrent buffer transfers within a batch
 	capacity, head, count uintptr
 	elemBytes             uintptr // zero for a scalar channel

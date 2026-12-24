@@ -266,8 +266,11 @@ func (ctxt *Link) checkOwnershipText() {
 		callers[claimSelection] = []loader.Sym{selectPeer}
 		callers[lookup("Choose")] = append(slices.Clone(callers[info]), claimSelection, wakeTimers)
 		timerClaim, timerWait := lookup("TimerClaim"), lookup("TimerWait")
-		callers[timerClaim] = []loader.Sym{main, timerWait}
+		signalDeadline, signalCause := lookup("SignalDeadline"), lookup("SignalCause")
 		callers[timerWait] = workers
+		callers[timerClaim] = []loader.Sym{main, timerWait, signalDeadline}
+		callers[signalDeadline] = []loader.Sym{main}
+		callers[signalCause] = callers[info]
 		waiters := append(slices.Clone(callers[info]), timerWait)
 		callers[register], callers[await] = waiters, waiters
 		indexSelect := lookup("IndexSelect")
@@ -298,7 +301,7 @@ func (ctxt *Link) checkOwnershipText() {
 		callers[openMessage] = []loader.Sym{sendSlice, receiveSlice}
 		callers[drainPointer] = append(slices.Clone(callers[info]), receiveSlice)
 		callers[caller] = []loader.Sym{receive, drainPointer, closeChan, exchange, workerExchange, ptrExchange, ptrWorker, sendSlice}
-		callers[lookupChannel] = []loader.Sym{caller, probe, info, register, timerClaim, timerWait}
+		callers[lookupChannel] = []loader.Sym{caller, probe, info, register, timerClaim, timerWait, signalCause}
 		callers[ptrExchange] = []loader.Sym{main}
 		callers[ptrWorker] = workers
 		callers[ptrCore] = []loader.Sym{ptrExchange, ptrWorker, drainPointer, sendSlice}
@@ -1210,7 +1213,7 @@ func (ctxt *Link) checkOwnershipGoroutine(root loader.Sym, role string, globals 
 				// The compiler forbids suspension in a critical section.
 			case "runtime.ownershipReadTime", "runtime.ownershipNow":
 				// Private clock reads use only the calling worker's stack.
-			case "runtime.ownershipYield", "runtime.ownershipQuantum", "runtime.ownershipSleep", "runtime.ownershipDeadline", "runtime.ownershipTimerWait", "runtime.ownershipChildLoop", "runtime.ownershipSpawnChild", "runtime.ownershipJoinChildren", "runtime.ownershipCompute", "runtime.ownershipStackCheck", "runtime.ownershipClose", "runtime.ownershipReceive", "runtime.ownershipChanReady", "runtime.ownershipChoose", "runtime.ownershipRegister", "runtime.ownershipAwait", "runtime.ownershipChanInfo", "runtime.ownershipWorkerExchange", "runtime.ownershipWorkerExchangePointer", "runtime.ownershipDrainPointer", "runtime.ownershipSendSlice", "runtime.ownershipOfferSlice", "runtime.ownershipReceiveSlice", "runtime.ownershipAlloc", "runtime.ownershipFree", "runtime.ownershipReturnSlice", "runtime.ownershipMoveSlice", "runtime.ownershipMakeSlice", "runtime.ownershipCloneSlice", "runtime.ownershipReplacePointer", "runtime.ownershipSwapPointers", "runtime.ownershipTakePointer", "runtime.ownershipDropPointers", "runtime.ownershipDropRows", "runtime.ownershipAppendSlice", "runtime.ownershipGrowSlice":
+			case "runtime.ownershipYield", "runtime.ownershipQuantum", "runtime.ownershipSleep", "runtime.ownershipDeadline", "runtime.ownershipSignalCause", "runtime.ownershipTimerWait", "runtime.ownershipChildLoop", "runtime.ownershipSpawnChild", "runtime.ownershipJoinChildren", "runtime.ownershipCompute", "runtime.ownershipStackCheck", "runtime.ownershipClose", "runtime.ownershipReceive", "runtime.ownershipChanReady", "runtime.ownershipChoose", "runtime.ownershipRegister", "runtime.ownershipAwait", "runtime.ownershipChanInfo", "runtime.ownershipWorkerExchange", "runtime.ownershipWorkerExchangePointer", "runtime.ownershipDrainPointer", "runtime.ownershipSendSlice", "runtime.ownershipOfferSlice", "runtime.ownershipReceiveSlice", "runtime.ownershipAlloc", "runtime.ownershipFree", "runtime.ownershipReturnSlice", "runtime.ownershipMoveSlice", "runtime.ownershipMakeSlice", "runtime.ownershipCloneSlice", "runtime.ownershipReplacePointer", "runtime.ownershipSwapPointers", "runtime.ownershipTakePointer", "runtime.ownershipDropPointers", "runtime.ownershipDropRows", "runtime.ownershipAppendSlice", "runtime.ownershipGrowSlice":
 				// Compiler-generated operations on the worker's own storage.
 			default:
 				Exitf("ownership: worker reaches unsupported operation %s from %s", name, ldr.SymName(fn))
@@ -1408,7 +1411,7 @@ func (ctxt *Link) ownershipTextOK(s loader.Sym) bool {
 		"runtime.ownershipCycleStacks", "runtime.ownershipBufferInit", "runtime.ownershipRetireRing", "runtime.ownershipBufferRelease", "runtime.ownershipBufferSlot", "runtime.ownershipTryBuffer", "runtime.ownershipTryCount", "runtime.ownershipTransfer",
 		"runtime.ownershipStartThread", "runtime.ownershipStopThread", "runtime.ownershipStartFile", "runtime.ownershipTakeThread", "runtime.ownershipReleaseThread", "runtime.ownershipFinishFile", "runtime.ownershipCollectFiles",
 		"runtime.ownershipSubmit", "runtime.ownershipFileReady", "runtime.ownershipRecallFile", "runtime.ownershipBorrowFile", "runtime.ownershipReofferFile", "runtime.ownershipContinueFile", "runtime.ownershipServe", "runtime.ownershipStopThreads", "runtime.ownershipTrimThreads", "runtime.ownershipTrimFiles", "runtime.ownershipWaitThread", "runtime.ownershipSignalThread",
-		"runtime.ownershipChildLoop", "runtime.ownershipSpawnChild", "runtime.ownershipJoinChildren", "runtime.ownershipCompute", "runtime.ownershipRegisterChild", "runtime.ownershipRetireChild", "runtime.ownershipTryParallel", "runtime.ownershipLookupChannel", "runtime.ownershipCaller", "runtime.ownershipClose", "runtime.ownershipTimerClaim", "runtime.ownershipTimerWait", "runtime.ownershipReceive", "runtime.ownershipSchedule", "runtime.ownershipShutdown", "runtime.ownershipWorkerID", "runtime.ownershipChildArg", "runtime.ownershipChanReady", "runtime.ownershipChoose", "runtime.ownershipRegister", "runtime.ownershipAwait", "runtime.ownershipChanInfo", "runtime.ownershipSpawn", "runtime.ownershipReady", "runtime.ownershipSharedChan", "runtime.ownershipExchange", "runtime.ownershipWorkerExchange", "runtime.ownershipExchangeCore",
+		"runtime.ownershipChildLoop", "runtime.ownershipSpawnChild", "runtime.ownershipJoinChildren", "runtime.ownershipCompute", "runtime.ownershipRegisterChild", "runtime.ownershipRetireChild", "runtime.ownershipTryParallel", "runtime.ownershipLookupChannel", "runtime.ownershipCaller", "runtime.ownershipClose", "runtime.ownershipTimerClaim", "runtime.ownershipTimerWait", "runtime.ownershipSignalDeadline", "runtime.ownershipSignalCause", "runtime.ownershipReceive", "runtime.ownershipSchedule", "runtime.ownershipShutdown", "runtime.ownershipWorkerID", "runtime.ownershipChildArg", "runtime.ownershipChanReady", "runtime.ownershipChoose", "runtime.ownershipRegister", "runtime.ownershipAwait", "runtime.ownershipChanInfo", "runtime.ownershipSpawn", "runtime.ownershipReady", "runtime.ownershipSharedChan", "runtime.ownershipExchange", "runtime.ownershipWorkerExchange", "runtime.ownershipExchangeCore",
 		"runtime.ownershipExchangePointer", "runtime.ownershipWorkerExchangePointer", "runtime.ownershipDrainPointer", "runtime.ownershipExchangePointerCore",
 		"runtime.ownershipSendSlice", "runtime.ownershipOfferSlice", "runtime.ownershipReceiveSlice", "runtime.ownershipOpenMessage", "runtime.ownershipCheckSliceChannel":
 		return *flagEntrySymbol == ownershipHandoffEntry && !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal

@@ -254,7 +254,7 @@ func TestSleepTransitions(t *testing.T) {
 		{"extra park", park, park + ";ownershipPark(_Grunnable)", "incomplete timer suspension or wakeup"},
 		{"missing wake", "ownershipReady(gp)", "_=gp", "incomplete timer suspension or wakeup"},
 		{"missing pop", "\t\townershipPopTimer(box)", "", "missing timer operation runtime.ownershipPopTimer"},
-		{"extra clock", "now := ownershipNow()", "now:=ownershipNow();ownershipNow()", "unexpected timer operation runtime.ownershipNow"},
+		{"extra clock", "now := ownershipNow()\n\tfor q.root", "now:=ownershipNow();ownershipNow()\n for q.root", "unexpected timer operation runtime.ownershipNow"},
 		{"missing wait", "ownershipWaitUntil(first.word)", "_=first.word", "unexpected timer operation runtime.ownershipNow"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

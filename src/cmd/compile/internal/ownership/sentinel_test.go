@@ -201,3 +201,20 @@ func main(){`+tc.body+"}")
 		})
 	}
 }
+
+func TestSentinelByType(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", `package leaf
+type first struct{}
+type second struct{}
+func(first)Error()string{return "same"}
+func(second)Error()string{return "same"}
+var A error=first{}
+var B error=first{}
+var C error=second{}
+`)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func main(){println(leaf.A==leaf.B,leaf.A!=leaf.C,leaf.A.Error())}`)
+	checkProfiles(t, dir, "true true same\n")
+}

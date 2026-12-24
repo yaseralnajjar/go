@@ -1,0 +1,425 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package ownership
+
+import (
+	"slices"
+
+	"cmd/compile/internal/base"
+	"cmd/compile/internal/ir"
+	"cmd/compile/internal/typecheck"
+	"cmd/compile/internal/types"
+	"cmd/internal/src"
+)
+
+// ContextOperation reports the cancellation operations supplied by the
+// ownership compiler. Only the checked standard library declares them.
+func ContextOperation(name string) bool {
+	switch name {
+	case "Background", "TODO", "WithCancel", "WithTimeout":
+		return true
+	}
+	return false
+}
+
+func contextType(t *types.Type) bool {
+	return t != nil && t.IsInterface() && t.Sym() != nil && t.Sym().Pkg != nil && t.Sym().Pkg.Path == "context" && t.Sym().Name == "Context" && !t.HasShape() && !t.IsFullyInstantiated()
+}
+
+func contextOperation(fn *ir.Func) string {
+	if fn == nil || fn.Sym() == nil || fn.Sym().Pkg == nil || fn.Sym().Pkg.Path != "context" || fn.Sym().Linkname != "" {
+		return ""
+	}
+	sig := fn.Type()
+	if sig.Recv() != nil || sig.HasShape() || sig.IsVariadic() || sig.NumResults() == 0 || !contextType(sig.Result(0).Type) {
+		return ""
+	}
+	name := fn.Sym().Name
+	switch name {
+	case "Background", "TODO":
+		if sig.NumParams() == 0 && sig.NumResults() == 1 {
+			return name
+		}
+	case "WithCancel", "WithTimeout":
+		if sig.NumResults() != 2 || sig.NumParams() < 1 || !contextType(sig.Param(0).Type) {
+			return ""
+		}
+		f := sig.Result(1).Type
+		if !f.IsKind(types.TFUNC) || f.Sym() == nil || f.Sym().Pkg != fn.Sym().Pkg || f.Sym().Name != "CancelFunc" ||
+			f.Recv() != nil || f.IsVariadic() || f.NumParams() != 0 || f.NumResults() != 0 {
+			return ""
+		}
+		if name == "WithCancel" && sig.NumParams() == 1 {
+			return name
+		}
+		if name == "WithTimeout" && sig.NumParams() == 2 && durationType(sig.Param(1).Type, types.PkgMap()["time"]) {
+			return name
+		}
+	}
+	return ""
+}
+
+// A context never becomes an interface box. Its controller and every
+// observer must be accounted for in the original scope. The only value
+// passed to a worker is the scheduler's existing channel handle.
+type cancelScope struct {
+	gate  *ir.Name
+	local *ir.Name
+}
+
+type contextPlan struct {
+	fn        *ir.Func
+	values    map[*ir.Name]*cancelScope
+	controls  map[*ir.Name]*cancelScope
+	snapshots map[*ir.Name]*ir.Name
+}
+
+func takeContextIntrinsics(pkg *ir.Package) {
+	if base.Ctxt.Pkgpath != "context" || !base.Flag.Std {
+		return
+	}
+	pkg.Funcs = slices.DeleteFunc(pkg.Funcs, func(fn *ir.Func) bool {
+		if fn.Type().Recv() != nil || !ContextOperation(fn.Sym().Name) {
+			return false
+		}
+		pragma := ir.PragmaFlag(0)
+		if fn.Type().NumParams() == 0 {
+			pragma = ir.Noescape
+		}
+		if contextOperation(fn) == "" || fn.Pragma != pragma || len(fn.Body) != 0 {
+			reject(fn, "invalid context operation declaration")
+		}
+		markIntrinsic(pkg, fn)
+		return true
+	})
+}
+
+// Analyze retained bodies only. An unused declaration in an imported
+// package contributes no cancellation effects to this program.
+func lowerContexts(pkg *ir.Package) {
+	if types.PkgMap()["context"] == nil {
+		return
+	}
+	for _, fn := range pkg.Funcs {
+		if !concreteBody(fn) || fn.OClosure != nil {
+			continue
+		}
+		if !ir.Any(fn, func(n ir.Node) bool { return contextOperation(directTarget(n)) != "" }) {
+			continue
+		}
+		p := contextPlan{fn: fn, values: make(map[*ir.Name]*cancelScope), controls: make(map[*ir.Name]*cancelScope)}
+		ir.WithFunc(fn, func() {
+			p.bind(pkg)
+			if base.Errors() == 0 {
+				p.rewrite()
+			}
+		})
+	}
+}
+
+func rootCall(n ir.Node) bool {
+	switch contextOperation(directTarget(n)) {
+	case "TODO", "Background":
+		c := n.(*ir.CallExpr)
+		return frameOperation(c) && len(c.Args) == 0 && len(c.Fun.Init()) == 0
+	}
+	return false
+}
+
+func (p *contextPlan) root(n ir.Node) bool {
+	if rootCall(n) {
+		return true
+	}
+	x, _ := n.(*ir.Name)
+	scope := p.values[x]
+	return scope != nil && scope.gate == nil && scope.local == nil
+}
+
+func (p *contextPlan) bind(pkg *ir.Package) {
+	fn := p.fn
+	var captured ir.NameSet
+	ir.Visit(fn, func(n ir.Node) {
+		if cl, ok := n.(*ir.ClosureExpr); ok {
+			for _, v := range cl.Func.ClosureVars {
+				captured.Add(v.Canonical())
+			}
+		}
+	})
+	var body ir.Nodes
+	for _, stmt := range fn.Body {
+		if as, ok := stmt.(*ir.AssignStmt); ok && as.Def && rootCall(as.Y) {
+			x := recordLocal(fn, as)
+			if x != nil && x.Defn == as && contextType(x.Type()) && recordDecl(as, x) && !ir.Reassigned(x) {
+				p.values[x] = new(cancelScope)
+				continue
+			}
+		}
+		as, ok := stmt.(*ir.AssignListStmt)
+		if !ok || as.Op() != ir.OAS2 || !as.Def || len(as.Lhs) != 2 || len(as.Rhs) != 2 || !freshDecls(fn, as) {
+			body.Append(stmt)
+			continue
+		}
+		call := resultInvocation(as.Rhs)
+		if call == nil {
+			body.Append(stmt)
+			continue
+		}
+		target := directTarget(call)
+		op := contextOperation(target)
+		if op != "WithCancel" && op != "WithTimeout" {
+			body.Append(stmt)
+			continue
+		}
+		ctx, cancel := as.Lhs[0].(*ir.Name), as.Lhs[1].(*ir.Name)
+		if !frameOperation(call) || len(call.Args) != target.Type().NumParams() || !p.root(call.Args[0]) ||
+			!verifiedResultTemps(fn, target.Type(), resultCallInit(as.Rhs[0]), as.Rhs) ||
+			ctx.Addrtaken() || cancel.Addrtaken() || ir.Reassigned(ctx) || ir.Reassigned(cancel) {
+			reject(call, "cancellation requires an immutable root and fresh context and cancel bindings")
+			return
+		}
+		scope := new(cancelScope)
+		p.values[ctx], p.controls[cancel] = scope, scope
+		pos := call.Pos()
+		if op == "WithCancel" && !captured.Has(ctx) {
+			state := ir.NewAssignStmt(pos, nil, ir.NewZero(pos, types.Types[types.TINT]))
+			scope.local = bindOwnerSlot(fn, state, types.Types[types.TINT])
+			body.Append(typecheck.Stmt(state))
+			continue
+		}
+		if !frameMain(fn) {
+			reject(call, "shared cancellation requires a scheduler entry")
+			return
+		}
+		scope.gate = fn.NewLocal(pos, typecheck.LookupNum(".done", len(fn.Dcl)), types.NewChan(types.NewStruct(nil), types.Cboth))
+		body.Append(makeWorkerChannel(scope.gate, 0))
+		if op == "WithTimeout" {
+			scope.watch(pkg, fn, call, &body)
+		}
+	}
+	fn.Body = body
+}
+
+// Timer registration snapshots the duration once. The watcher waits on
+// the same queue as other observers, so an early cancel removes its timer.
+func (s *cancelScope) watch(pkg *ir.Package, fn *ir.Func, call *ir.CallExpr, body *ir.Nodes) {
+	pos := call.Pos()
+	d := typecheck.Conv(call.Args[1], types.Types[types.TINT64])
+	as := ir.NewAssignStmt(pos, nil, signalCall(pos, "ownershipSignalDeadline", s.gate, d))
+	when := bindOwnerSlot(fn, as, types.Types[types.TUINT64])
+	task := ir.NewClosureFunc(pos, pos, ir.OGO, types.NewSignature(nil, nil, nil), fn, pkg, 0)
+	task.DeclareParams(true)
+	task.Endlineno = pos
+	body.Append(typecheck.Stmt(as), timerWorker(pos, task, s.gate, when))
+}
+
+// Observe only methods dispatched on the original, immutable Context.
+// In particular, a user implementation may have effects even in Err.
+func (p *contextPlan) observer(n ir.Node, method string) *cancelScope {
+	c, ok := n.(*ir.CallExpr)
+	if !ok || c.Op() != ir.OCALLINTER || c.GoDefer || c.IsDDD || c.DeferAt != nil || c.RType != nil || len(c.KeepAlive) != 0 || len(c.Args) != 0 {
+		return nil
+	}
+	sel, ok := c.Fun.(*ir.SelectorExpr)
+	if !ok || sel.Op() != ir.ODOTINTER || len(sel.Init()) != 0 || sel.Sel.Name != method ||
+		!contextType(sel.X.Type()) || !slices.Contains(sel.X.Type().AllMethods(), sel.Selection) {
+		return nil
+	}
+	// The channel representation is fixed by the scheduler. No adapter
+	// can change its direction or payload.
+	switch method {
+	case "Done":
+		if !c.Type().IsChan() || c.Type().ChanDir() != types.Crecv || !EmptyStruct(c.Type().Elem()) || c.Type().Elem().Sym() != nil {
+			return nil
+		}
+	case "Err":
+		if c.Type() != types.ErrorType {
+			return nil
+		}
+	default:
+		return nil
+	}
+	// The frontend snapshots a non-trivial receiver before dispatch.
+	if len(c.Init()) != 0 {
+		if len(c.Init()) == 1 {
+			as, ok := c.Init()[0].(*ir.AssignStmt)
+			tmp, named := sel.X.(*ir.Name)
+			if ok && named && tmp.AutoTemp() && as.X == tmp && recordDecl(as, tmp) && rootCall(as.Y) {
+				return new(cancelScope)
+			}
+		}
+		return nil
+	}
+	if rootCall(sel.X) {
+		return new(cancelScope)
+	}
+	x, _ := sel.X.(*ir.Name)
+	return p.values[x]
+}
+
+func (s *cancelScope) cause(pos src.XPos) ir.Node {
+	if s.gate != nil {
+		return signalCall(pos, "ownershipSignalCause", s.gate)
+	}
+	if s.local != nil {
+		return s.local
+	}
+	return ir.NewZero(pos, types.Types[types.TINT])
+}
+
+func (p *contextPlan) compare(b *ir.BinaryExpr, x, y ir.Node) ir.Node {
+	if len(y.Init()) != 0 {
+		return nil
+	}
+	if y.Op() == ir.ONIL {
+		if s := p.observer(x, "Done"); s != nil {
+			return typecheck.DefaultLit(ir.NewBool(b.Pos(), (b.Op() == ir.OEQ) == (s.gate == nil && s.local == nil)), b.Type())
+		}
+	}
+	var cause ir.Node
+	if v, ok := x.(*ir.Name); ok && p.snapshots[v] != nil {
+		cause = p.snapshots[v]
+	} else if s := p.observer(x, "Err"); s != nil {
+		cause = s.cause(b.Pos())
+	} else {
+		return nil
+	}
+	var code int64
+	if y.Op() != ir.ONIL {
+		v, ok := sentinelName(y)
+		if !ok {
+			return nil
+		}
+		switch sentinelTag(v) {
+		case "context.Canceled":
+			code = 1
+		case "context.deadlineExceededError":
+			code = 2
+		default:
+			return nil
+		}
+	}
+	return typecheck.DefaultLit(typecheck.Expr(ir.NewBinaryExpr(b.Pos(), b.Op(), cause, ir.NewInt(b.Pos(), code))), b.Type())
+}
+
+func (p *contextPlan) controller(n ir.Node) *cancelScope {
+	c, ok := n.(*ir.CallExpr)
+	if !ok || c.Op() != ir.OCALLFUNC || !frameOperation(c) || len(c.Args) != 0 {
+		return nil
+	}
+	x, _ := c.Fun.(*ir.Name)
+	return p.controls[x]
+}
+
+func (p *contextPlan) capture(fn *ir.Func) {
+	if !slices.ContainsFunc(fn.ClosureVars, func(x *ir.Name) bool {
+		return p.values[x.Outer] != nil || p.controls[x.Outer] != nil || p.snapshots[x.Outer] != nil
+	}) {
+		return
+	}
+	child := contextPlan{fn: fn, values: make(map[*ir.Name]*cancelScope)}
+	captures := fn.ClosureVars
+	fn.ClosureVars = nil
+	for _, x := range captures {
+		if p.snapshots[x.Outer] != nil {
+			reject(x, "cannot capture a saved cancellation error")
+		}
+		if p.controls[x.Outer] != nil {
+			reject(x, "cancel function must stay with its controller")
+		}
+		s := p.values[x.Outer]
+		if s == nil {
+			fn.ClosureVars = append(fn.ClosureVars, x)
+			continue
+		}
+		t := new(cancelScope)
+		if s.gate != nil {
+			t.gate = ir.NewClosureVar(x.Pos(), fn, s.gate)
+		} else if s.local != nil {
+			reject(x, "cannot capture a private cancellation state")
+		}
+		child.values[x] = t
+	}
+	if len(child.values) != 0 {
+		ir.WithFunc(fn, child.rewrite)
+	}
+}
+
+// A saved Err observes the signal once. Re-reading the gate at a later
+// comparison would incorrectly expose a cancellation after this point.
+func (p *contextPlan) snapshot(as *ir.AssignStmt) ir.Node {
+	x := recordLocal(p.fn, as)
+	if x == nil || !as.Def || x.Defn != as || x.Type() != types.ErrorType || !recordDecl(as, x) || ir.Reassigned(x) {
+		return nil
+	}
+	s := p.observer(as.Y, "Err")
+	if s == nil {
+		return nil
+	}
+	if p.snapshots == nil {
+		p.snapshots = make(map[*ir.Name]*ir.Name)
+	}
+	stmt := ir.NewAssignStmt(as.Pos(), nil, s.cause(as.Pos()))
+	p.snapshots[x] = bindOwnerSlot(p.fn, stmt, types.Types[types.TINT])
+	return typecheck.Stmt(stmt)
+}
+
+func (p *contextPlan) rewrite() {
+	var edit func(ir.Node) ir.Node
+	edit = func(n ir.Node) ir.Node {
+		switch v := n.(type) {
+		case *ir.AssignStmt:
+			if stmt := p.snapshot(v); stmt != nil {
+				return stmt
+			}
+		case *ir.BinaryExpr:
+			if (v.Op() == ir.OEQ || v.Op() == ir.ONE) && len(v.Init()) == 0 {
+				if r := p.compare(v, v.X, v.Y); r != nil {
+					return r
+				}
+				if r := p.compare(v, v.Y, v.X); r != nil {
+					return r
+				}
+			}
+		case *ir.UnaryExpr:
+			if v.Op() == ir.ORECV {
+				if s := p.observer(v.X, "Done"); s != nil && s.gate != nil {
+					v.X = s.gate
+				}
+			}
+		case *ir.GoDeferStmt:
+			if s := p.controller(v.Call); s != nil {
+				if v.Op() != ir.ODEFER || len(v.Init()) != 0 || v.DeferAt != nil {
+					reject(v, "cancel function must stay with its controller")
+					return v
+				}
+				// No observer of a private state survives this frame.
+				if s.local != nil {
+					return typecheck.Stmt(ir.NewBlockStmt(v.Pos(), nil))
+				}
+				v.Call = cancelSignal(v.Pos(), s.gate)
+				return v
+			}
+		case *ir.CallExpr:
+			if s := p.controller(v); s != nil {
+				if s.local != nil {
+					return typecheck.Stmt(ir.NewAssignStmt(v.Pos(), s.local, ir.NewInt(v.Pos(), 1)))
+				}
+				return cancelSignal(v.Pos(), s.gate)
+			}
+		case *ir.Name:
+			if p.values[v] != nil || p.controls[v] != nil || p.snapshots[v] != nil || v.Class == ir.PFUNC && contextOperation(v.Func) != "" {
+				reject(v, "context requires a checked root, direct cancellation, Done receive or Err comparison")
+			}
+		case *ir.ClosureExpr:
+			p.capture(v.Func)
+		}
+		ir.EditChildrenWithHidden(n, edit)
+		return n
+	}
+	for i, n := range p.fn.Body {
+		p.fn.Body[i] = edit(n)
+	}
+	p.fn.Dcl = slices.DeleteFunc(p.fn.Dcl, func(v *ir.Name) bool { return p.values[v] != nil || p.controls[v] != nil || p.snapshots[v] != nil })
+}

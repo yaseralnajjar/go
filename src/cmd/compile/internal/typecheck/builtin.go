@@ -557,12 +557,14 @@ var ownershipDecls = [...]builtinDecl{
 	{"ownershipReadTime", funcTag, 118},
 	{"ownershipNow", funcTag, 119},
 	{"ownershipChildLoop", funcTag, 120},
-	{"ownershipTimerClaim", funcTag, 117},
+	{"ownershipTimerClaim", funcTag, 40},
 	{"ownershipTimerWait", funcTag, 121},
+	{"ownershipSignalDeadline", funcTag, 122},
+	{"ownershipSignalCause", funcTag, 123},
 }
 
 func ownershipTypes() []*types.Type {
-	var typs [122]*types.Type
+	var typs [124]*types.Type
 	typs[0] = types.Types[types.TUINTPTR]
 	typs[1] = types.Types[types.TANY]
 	typs[2] = types.NewPtr(typs[1])
@@ -685,6 +687,8 @@ func ownershipTypes() []*types.Type {
 	typs[119] = newSig(nil, params(typs[5]))
 	typs[120] = newSig(params(typs[36], typs[36]), nil)
 	typs[121] = newSig(params(typs[34], typs[5]), params(typs[11]))
+	typs[122] = newSig(params(typs[34], typs[66]), params(typs[5]))
+	typs[123] = newSig(params(typs[34]), params(typs[36]))
 	return typs[:]
 }
 

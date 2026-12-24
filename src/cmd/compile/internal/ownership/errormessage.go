@@ -86,7 +86,7 @@ func messageFactories(pkg *ir.Package) map[*ir.Func]*ir.Func {
 // The summary is a complete replacement for the two verified bodies.
 // No executable interface conversion, assertion or indirect call can
 // remain. The normal string checker proves the payload's lifetime.
-func lowerMessages(pkg *ir.Package, factories map[*ir.Func]*ir.Func, counts countProofs, publications messagePublications) {
+func lowerMessages(pkg *ir.Package, factories map[*ir.Func]*ir.Func, counts countProofs, publications messagePublications, stateless map[*types.Type]string) {
 	omitted := make(map[*ir.Func]bool)
 	// An interface selection can retain Error even when all of its
 	// constructors are pruned. Only constructors get callable summaries.
@@ -109,7 +109,7 @@ func lowerMessages(pkg *ir.Package, factories map[*ir.Func]*ir.Func, counts coun
 		fn.Body = nil
 		return true
 	})
-	collectSentinels(pkg)
+	collectSentinels(pkg, stateless)
 	var matches errorMatches
 	for _, fact := range pkg.OwnershipSummaries {
 		if fact.Result == comparisonResult {

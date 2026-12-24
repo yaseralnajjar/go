@@ -16,7 +16,7 @@ import "unsafe"
 //go:nosplit
 //go:noinline
 //go:nowritebarrierrec
-func ownershipTimerClaim(signal unsafe.Pointer) bool {
+func ownershipTimerClaim(signal unsafe.Pointer, expired bool) bool {
 	_, slot := ownershipLookupChannel(signal)
 	if slot.state.capacity != 0 || slot.state.elemBytes != 0 {
 		ownershipFatal()
@@ -24,6 +24,9 @@ func ownershipTimerClaim(signal unsafe.Pointer) bool {
 	if slot.state.closed {
 		return false
 	}
+	// The lookup joins any active parallel batch. Record the winner
+	// on the scheduler P before the close wakes any observers.
+	slot.state.expired = expired
 	ownershipClose(signal, false)
 	return true
 }
@@ -62,7 +65,45 @@ func ownershipTimerWait(signal unsafe.Pointer, deadline uint64) bool {
 			ownershipFatal()
 		}
 	}
-	return ownershipTimerClaim(signal)
+	return ownershipTimerClaim(signal, true)
+}
+
+// Register a relative deadline for a new cancellation signal. Unlike a
+// timer callback, a deadline in the past must cancel before the caller
+// regains control. A later worker observes the closed gate and exits.
+//
+//go:nosplit
+//go:noinline
+//go:nowritebarrierrec
+func ownershipSignalDeadline(gate unsafe.Pointer, ns int64) uint64 {
+	now := ownershipNow()
+	if ns > 0 {
+		return now + uint64(ns)
+	}
+	if !ownershipTimerClaim(gate, true) {
+		ownershipFatal()
+	}
+	return 0
+}
+
+// Reading the state also joins any active parallel batch. A closed
+// signal is immutable. Keep these values in sync with the compiler.
+//
+//go:nosplit
+//go:noinline
+//go:nowritebarrierrec
+func ownershipSignalCause(signal unsafe.Pointer) int {
+	_, slot := ownershipLookupChannel(signal)
+	if slot.state.capacity != 0 || slot.state.elemBytes != 0 {
+		ownershipFatal()
+	}
+	if !slot.state.closed {
+		return 0
+	}
+	if slot.state.expired {
+		return 2
+	}
+	return 1
 }
 
 // Read the two clocks in the same order as time.now on Linux.

@@ -15,7 +15,8 @@ import (
 // Inspect the defining package before unused methods are pruned. Boxing
 // an error must never run user code. Its message can be recorded at that
 // point only if the eventual Error call has a constant, effect-free result.
-func recordErrorCodes(pkg *ir.Package) {
+func recordErrorCodes(pkg *ir.Package) map[*types.Type]string {
+	var stateless map[*types.Type]string
 	for _, fn := range pkg.Funcs {
 		sig := fn.Type()
 		r := sig.Recv()
@@ -25,7 +26,18 @@ func recordErrorCodes(pkg *ir.Package) {
 		}
 		_, method := types.SplitMethSuffix(fn.Sym().Name)
 		t := r.Type
-		if method != ".Error" || !codeType(t) || t.Sym().Pkg != types.LocalPkg {
+		if method != ".Error" || t.Sym() == nil || t.Sym().Pkg != types.LocalPkg {
+			continue
+		}
+		if EmptyStruct(t) && !t.HasShape() && !t.IsFullyInstantiated() && !customMatch(t) && len(fn.Body) == 1 {
+			if msg := singleReturn(fn.Body[0]); msg != nil && ir.IsConst(msg, constant.String) {
+				if stateless == nil {
+					stateless = make(map[*types.Type]string)
+				}
+				stateless[t] = ir.StringVal(msg)
+			}
+		}
+		if !codeType(t) {
 			continue
 		}
 		if messages := codeMessages(fn.Body, r.Nname); messages != nil {
@@ -35,6 +47,7 @@ func recordErrorCodes(pkg *ir.Package) {
 			pkg.OwnershipErrorCodes[t] = messages
 		}
 	}
+	return stateless
 }
 
 func codeType(t *types.Type) bool {

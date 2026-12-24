@@ -5,11 +5,13 @@
 package ownership
 
 import (
+	"go/constant"
 	"slices"
 
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/types"
+	"cmd/internal/src"
 )
 
 func callbackTimer(fn *ir.Func) bool {
@@ -68,18 +70,7 @@ func lowerCallbackTimers(pkg *ir.Package, main *ir.Func) {
 			gates[x] = gate
 		}
 		body.Append(typecheck.Stmt(as), makeWorkerChannel(gate, 0))
-		ir.WithFunc(task, func() {
-			ch := ir.NewClosureVar(pos, task, gate)
-			deadline := ir.NewClosureVar(pos, task, when)
-			args := ir.Nodes{typecheck.ConvNop(ch, types.Types[types.TUNSAFEPTR]), deadline}
-			wait := typecheck.Call(pos, typecheck.LookupRuntime("ownershipTimerWait"), args, false)
-			stopped := ir.NewUnaryExpr(pos, ir.ONOT, wait)
-			exit := ir.NewReturnStmt(pos, nil)
-			task.Body.Prepend(typecheck.Stmt(ir.NewIfStmt(pos, stopped, ir.Nodes{exit}, nil)))
-		})
-		spawn := ir.NewGoDeferStmt(pos, ir.OGO, typecheck.Call(pos, task.OClosure, nil, false))
-		spawn.SetTypecheck(1)
-		body.Append(spawn)
+		body.Append(timerWorker(pos, task, gate, when))
 	}
 	main.Body = body
 	if len(gates) == 0 {
@@ -93,8 +84,7 @@ func lowerCallbackTimers(pkg *ir.Package, main *ir.Func) {
 				frameOperation(v) && len(v.Args) == 1 && timerMethod(writerTarget(sel)) {
 				x, _ := v.Args[0].(*ir.Name)
 				if gate := gates[x]; gate != nil {
-					ch := typecheck.ConvNop(gate, types.Types[types.TUNSAFEPTR])
-					return typecheck.Call(v.Pos(), typecheck.LookupRuntime("ownershipTimerClaim"), ir.Nodes{ch}, false)
+					return cancelSignal(v.Pos(), gate)
 				}
 			}
 		case *ir.Name:
@@ -117,10 +107,50 @@ func lowerCallbackTimers(pkg *ir.Package, main *ir.Func) {
 	main.Dcl = slices.DeleteFunc(main.Dcl, func(x *ir.Name) bool { return gates[x] != nil })
 }
 
+func signalCall(pos src.XPos, name string, ch *ir.Name, args ...ir.Node) *ir.CallExpr {
+	handle := typecheck.ConvNop(ch, types.Types[types.TUNSAFEPTR])
+	return typecheck.Call(pos, typecheck.LookupRuntime(name), append(ir.Nodes{handle}, args...), false).(*ir.CallExpr)
+}
+
+// Source-level callers can only stop the timer. The scheduler alone
+// may attribute a close to expiry.
+func cancelSignal(pos src.XPos, gate *ir.Name) *ir.CallExpr {
+	return signalCall(pos, "ownershipTimerClaim", gate, ir.NewBool(pos, false))
+}
+
+// A deadline without a callback needs only the wait. In both cases the
+// scheduler owns the timer and its worker captures two immutable values.
+func timerWorker(pos src.XPos, task *ir.Func, gate, when *ir.Name) ir.Node {
+	ir.WithFunc(task, func() {
+		ch := ir.NewClosureVar(pos, task, gate)
+		deadline := ir.NewClosureVar(pos, task, when)
+		wait := signalCall(pos, "ownershipTimerWait", ch, deadline)
+		if len(task.Body) == 0 {
+			task.Body = ir.Nodes{wait}
+			return
+		}
+		stopped := ir.NewUnaryExpr(pos, ir.ONOT, wait)
+		exit := ir.NewReturnStmt(pos, nil)
+		task.Body.Prepend(typecheck.Stmt(ir.NewIfStmt(pos, stopped, ir.Nodes{exit}, nil)))
+	})
+	spawn := ir.NewGoDeferStmt(pos, ir.OGO, typecheck.Call(pos, task.OClosure, nil, false))
+	spawn.SetTypecheck(1)
+	return spawn
+}
+
 // Only the controller can stop a pending timer. Its worker sees the
 // same signal and a by-value copy of the absolute deadline.
 func callbackChannel(fn *ir.Func, call *ir.CallExpr, name string) *ir.Name {
-	if name == "ownershipTimerWait" {
+	switch name {
+	case "ownershipSignalDeadline":
+		if !frameMain(fn) || !plainRuntimeCall(call, name, 2) || call.Args[1].Type() != types.Types[types.TINT64] {
+			return nil
+		}
+	case "ownershipSignalCause":
+		if !frameMain(fn) && !handoffWorker(fn) || !plainRuntimeCall(call, name, 1) {
+			return nil
+		}
+	case "ownershipTimerWait":
 		if !handoffWorker(fn) || !plainRuntimeCall(call, name, 2) {
 			return nil
 		}
@@ -128,7 +158,11 @@ func callbackChannel(fn *ir.Func, call *ir.CallExpr, name string) *ir.Name {
 		if !ok || when.Curfn != fn || when.Class != ir.PPARAM || when.Type() != types.Types[types.TUINT64] || when.Addrtaken() || ir.Reassigned(when) {
 			return nil
 		}
-	} else if name != "ownershipTimerClaim" || !frameMain(fn) || !plainRuntimeCall(call, name, 1) {
+	case "ownershipTimerClaim":
+		if !frameMain(fn) || !plainRuntimeCall(call, name, 2) || len(call.Args[1].Init()) != 0 || !ir.IsConst(call.Args[1], constant.Bool) || ir.BoolVal(call.Args[1]) {
+			return nil
+		}
+	default:
 		return nil
 	}
 	ch := schedulerChannel(fn, call.Args[0])

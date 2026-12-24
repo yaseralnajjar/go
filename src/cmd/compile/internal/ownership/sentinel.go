@@ -47,40 +47,45 @@ func saveSentinel(pkg *ir.Package, x *ir.Name, fact ir.OwnershipSentinel) {
 	pkg.OwnershipSentinels[x] = fact
 }
 
+// A stateless error with a literal Error method compares by type. Two
+// variables initialized from the same empty struct must share a tag.
+// Restrict this to direct local definitions with no matching hooks.
+func statelessError(stateless map[*types.Type]string, n ir.Node) (ir.OwnershipSentinel, bool) {
+	var zero ir.OwnershipSentinel
+	c, ok := n.(*ir.ConvExpr)
+	if !ok || c.Op() != ir.OCONVIFACE || !c.Implicit() || len(c.Init()) != 0 || c.TypeWord != nil || c.SrcRType != nil || c.ElemRType != nil || c.ElemElemRType != nil {
+		return zero, false
+	}
+	lit, ok := c.X.(*ir.CompLitExpr)
+	if !ok || lit.Op() != ir.OSTRUCTLIT || len(lit.Init()) != 0 || len(lit.List) != 0 {
+		return zero, false
+	}
+	t := lit.Type()
+	msg, ok := stateless[t]
+	if !ok {
+		return zero, false
+	}
+	return ir.OwnershipSentinel{Tag: t.Sym().Pkg.Path + "." + t.Sym().Name, Text: msg}, true
+}
+
 // Omit only an exact declaration in the generated initializer. No
 // initializers with user effects, reads of package state or dynamic
 // messages can become constants. The final audit must consume every
 // remaining reference, including writes in other packages.
-func collectSentinels(pkg *ir.Package) {
+func collectSentinels(pkg *ir.Package, stateless map[*types.Type]string) {
 	for _, fn := range pkg.Inits {
 		if !fn.IsPackageInit() {
 			continue
 		}
+		// Only a prefix of effect-free declarations can be folded by
+		// concrete type. A prior initializer might observe a zero interface.
+		facts := stateless
 		fn.Body = slices.DeleteFunc(fn.Body, func(n ir.Node) bool {
-			as, ok := n.(*ir.AssignStmt)
-			if !ok || len(as.Init()) != 0 || as.Y == nil {
-				return false
-			}
-			x, ok := as.X.(*ir.Name)
-			if !ok || x.Class != ir.PEXTERN || x.Sym().Pkg != types.LocalPkg || x.Type() != types.ErrorType ||
-				x.Defn != as || x.Addrtaken() || ir.IsBlank(x) || x.Embed != nil || x.Sym().Linkname != "" {
-				return false
-			}
-			// Go has already ordered initializers by dependency. A direct
-			// copy of a checked error preserves its original identity.
-			if src, ok := sentinelName(as.Y); ok && len(as.Y.Init()) == 0 {
-				saveSentinel(pkg, x, pkg.OwnershipSentinels[src])
+			if takeSentinel(pkg, n, facts) {
 				return true
 			}
-			call := messageCall(as.Y)
-			if call == nil || !staticMessage(call) {
-				return false
-			}
-			saveSentinel(pkg, x, ir.OwnershipSentinel{
-				Tag:  x.Sym().Pkg.Path + "." + x.Sym().Name,
-				Text: constant.StringVal(call.Args[0].Val()),
-			})
-			return true
+			facts = nil
+			return false
 		})
 	}
 	if len(pkg.OwnershipSentinels) > 0 {
@@ -89,6 +94,37 @@ func collectSentinels(pkg *ir.Package) {
 			return ok && x.Sym().Pkg == types.LocalPkg
 		})
 	}
+}
+
+func takeSentinel(pkg *ir.Package, n ir.Node, stateless map[*types.Type]string) bool {
+	as, ok := n.(*ir.AssignStmt)
+	if !ok || len(as.Init()) != 0 || as.Y == nil {
+		return false
+	}
+	x, ok := as.X.(*ir.Name)
+	if !ok || x.Class != ir.PEXTERN || x.Sym().Pkg != types.LocalPkg || x.Type() != types.ErrorType ||
+		x.Defn != as || x.Addrtaken() || ir.IsBlank(x) || x.Embed != nil || x.Sym().Linkname != "" {
+		return false
+	}
+	// Go has already ordered initializers by dependency. A direct
+	// copy of a checked error preserves its original identity.
+	if src, ok := sentinelName(as.Y); ok && len(as.Y.Init()) == 0 {
+		saveSentinel(pkg, x, pkg.OwnershipSentinels[src])
+		return true
+	}
+	if fact, ok := statelessError(stateless, as.Y); ok {
+		saveSentinel(pkg, x, fact)
+		return true
+	}
+	call := messageCall(as.Y)
+	if call == nil || !staticMessage(call) {
+		return false
+	}
+	saveSentinel(pkg, x, ir.OwnershipSentinel{
+		Tag:  x.Sym().Pkg.Path + "." + x.Sym().Name,
+		Text: constant.StringVal(call.Args[0].Val()),
+	})
+	return true
 }
 
 func verifySentinels(pkg *ir.Package) {
