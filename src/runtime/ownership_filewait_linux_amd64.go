@@ -30,7 +30,7 @@ type ownershipFilePool struct {
 //go:nowritebarrierrec
 func ownershipStartFile(w *ownershipWorker) {
 	p := &ownershipHandoff.files
-	if w.file != nil || w.goid == 0 || w.goid > ownershipHandoff.requested || w.box.state != ownershipIdle || w.box.payload != nil {
+	if w.file != nil || w.goid == 0 || w.goid > ownershipHandoff.slots || w.box.state != ownershipIdle || w.box.payload != nil {
 		ownershipFatal()
 	}
 	// Main can need its own slot to unblock a worker. Skip it even

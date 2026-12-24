@@ -226,15 +226,28 @@ func ownershipScheduleRetire() bool {
 // Exercise the scheduler's dormant worker records. Positive steps register
 // the next child, negative steps finish the named worker. Only the two
 // roots can park. A wake must pass through the actual run queue.
-func OwnershipTreeStep(step, next int) (live [2]int, wake int) {
-	w := &ownershipWorkerG[max(step, -step)-1]
+func OwnershipTreeStep(step, next int, reverse bool) (live [2]int, wake int) {
+	// Reversing the directory puts each child below its root, as
+	// happens when launch order and slot order diverge after reuse.
+	slot := func(id int) int {
+		if reverse {
+			return len(ownershipWorkerG) + 1 - id
+		}
+		return id
+	}
+	w := &ownershipWorkerG[slot(max(step, -step))-1]
 	if step > 0 {
-		w.goid = uint64(step)
-		child := &ownershipWorkerG[next-1]
-		child.goid = uint64(next)
+		w.goid = uint64(slot(step))
+		// Distinguish a parent still registering children from a root
+		// whose stack has already been released by the scheduler.
+		w.atomicstatus.Store(_Grunning)
+		child := &ownershipWorkerG[slot(next)-1]
+		child.goid = 0
 		ownershipRegisterChild(w, child)
+		child.goid = uint64(slot(next))
 	} else if step < -2 {
 		ownershipRetireChild(w)
+		w.atomicstatus.Store(_Gidle)
 		w.goid = 0
 	} else if w.descendants != 0 {
 		w.descendants |= ownershipWaiting
@@ -242,21 +255,22 @@ func OwnershipTreeStep(step, next int) (live [2]int, wake int) {
 		w.sched.sp, w.sched.pc = 1, 1
 		w.atomicstatus.Store(_Gwaiting)
 	} else {
+		w.atomicstatus.Store(_Gidle)
 		w.goid = 0
 	}
 	if gp := ownershipNext(); gp != nil {
-		wake = int(gp.goid)
-		if wake < 1 || wake > 2 || gp != &ownershipWorkerG[wake-1].g ||
-			ownershipWorkerG[wake-1].box.state != ownershipMatched ||
+		wake = slot(int(gp.goid))
+		if wake < 1 || wake > 2 || gp != &ownershipWorkerG[slot(wake)-1].g ||
+			ownershipWorkerG[slot(wake)-1].box.state != ownershipMatched ||
 			gp.atomicstatus.Load() != _Grunnable || ownershipNext() != nil {
 			return live, -1
 		}
-		ownershipWorkerG[wake-1].box.state = ownershipIdle
+		ownershipWorkerG[slot(wake)-1].box.state = ownershipIdle
 		gp.sched.sp, gp.sched.pc, gp.goid = 0, 0, 0
 		gp.atomicstatus.Store(_Gidle)
 	}
 	for i := range live {
-		live[i] = int(ownershipWorkerG[i].descendants &^ ownershipWaiting)
+		live[i] = int(ownershipWorkerG[slot(i+1)-1].descendants &^ ownershipWaiting)
 	}
 	return live, wake
 }

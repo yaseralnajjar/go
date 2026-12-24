@@ -379,7 +379,7 @@ func TestNativeHandoffQueueFailures(t *testing.T) {
 	const readChild = "if gp != &w.g || uint(i)"
 	const reuse = "incomplete or duplicate worker stack reuse"
 	const nested = "incomplete or duplicate nested worker transitions"
-	const slot = "slot := h.requested"
+	const slot = "first := h.requested == 0"
 	const start = "ownershipPublish(wp)"
 	const put = "runqputbatch(&ownershipP, &q)"
 	const get = "func runqget(pp *p) (gp *g, inheritTime bool) {"
@@ -416,6 +416,8 @@ func TestNativeHandoffQueueFailures(t *testing.T) {
 		{"negative snapshot index", child, readChild, "i=-1;" + readChild, "", ""},
 		{"past snapshot end", child, readChild, "i=1;" + readChild, "", ""},
 		{"wrong snapshot arity", child, readChild, "count++;" + readChild, "", ""},
+		{"missing worker retirement", handoff, "ownershipRecycleWorker(worker)", "", "missing scheduler call from runtime.ownershipSchedule to runtime.ownershipRecycleWorker", ""},
+		{"missing root retirement", join, "ownershipRecycleWorker(root)", "", "missing scheduler call from runtime.ownershipRetireChild to runtime.ownershipRecycleWorker", ""},
 		{"missing argument retirement", handoff, "ownershipDropArgs(worker)", "", "missing scheduler call from runtime.ownershipSchedule to runtime.ownershipDropArgs", ""},
 		{"missing argument shutdown", handoff, "ownershipDropArgs(ownershipWorkerAt(i))", "", "missing scheduler call from runtime.ownershipShutdown to runtime.ownershipDropArgs", ""},
 		{"missing descendant park", join, parkRoot, "w.box.state = ownershipJoining", tree, ""},
@@ -477,7 +479,7 @@ func TestNativeHandoffQueueFailures(t *testing.T) {
 		{"missing stack cycle end", handoff, "ownershipCycleStacks(false)", "", "missing scheduler call from runtime.ownershipShutdown to runtime.ownershipCycleStacks", ""},
 		{"missing overflow release", handoff, "if ownershipHandoff.files.active == 0 {\n\t\townershipReleaseWorkers()\n\t}", "", "missing scheduler call from runtime.ownershipShutdown to runtime.ownershipReleaseWorkers", ""},
 		{"missing refill", handoff, "ownershipPublish(next)", "", "incomplete or duplicate runnable publication", ""},
-		{"duplicate worker growth", handoff, "ownershipGrowWorkers(slot)", "ownershipGrowWorkers(slot);ownershipGrowWorkers(slot)", "duplicate scheduler call from runtime.ownershipSpawn to runtime.ownershipGrowWorkers", ""},
+		{"duplicate worker growth", handoff, "ownershipGrowWorkers(h.slots)", "ownershipGrowWorkers(h.slots);ownershipGrowWorkers(h.slots)", "duplicate scheduler call from runtime.ownershipSpawn to runtime.ownershipGrowWorkers", ""},
 		{"spawn reads ready queue", handoff, "ownershipHandoff.requested++", "if ownershipOverflow.size != 0 {ownershipFatal()};ownershipHandoff.requested++", "references private worker state runtime.ownershipOverflow", ""},
 		{"missing table release", handoff, "ownershipReleaseChannels()", "", "missing scheduler call from runtime.ownershipShutdown to runtime.ownershipReleaseChannels", ""},
 		{"duplicate table release", handoff, "ownershipReleaseChannels()", "ownershipReleaseChannels(); ownershipReleaseChannels()", "duplicate scheduler call from runtime.ownershipShutdown to runtime.ownershipReleaseChannels", ""},

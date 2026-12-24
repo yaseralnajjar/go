@@ -76,6 +76,10 @@ The scheduler merges the requested events for each descriptor across both APIs. 
 
 After dead code elimination the [linker](../../../link/internal/ld/ownership.go) records which operations can put a worker to sleep. It checks the runtime defaults, restricts access to the scheduler and seals the result in read-only data. The decision applies to the entire executable. A program with one selectable worker can still reserve selection storage for other workers.
 
+Launch order and storage order are independent. The scheduler puts requested launches in a FIFO and takes free slots before growing the directory. A worker keeps the same address and ID while queued, running or suspended. The dispatcher reads the compiler's entry number from that slot. Reusing an ID cannot change the captured arguments or select a different call target.
+
+[Retirement](../../../../runtime/ownership_handoff_linux_amd64.go) detaches the stack, argument tail, waits and selection before releasing the slot. An unjoined root retains its slot until its last descendant exits. Timer heap cells are indexed separately from worker identity and can hold a different worker's deadline. Retirement leaves those cells intact. The directory keeps its peak capacity until the group drains. The [allocation test](workerlayout_linux_amd64_test.go) checks 4,096 consecutive child launches with one root and no overflow block.
+
 The [worker directory](../../../../runtime/ownership_workers_linux_amd64.go) keeps the first 64 slots inline. Each overflow mapping starts with a dense array of worker records at stable addresses. The next array, when needed, holds one of the following per worker.
 
 | Reachable operations | Additional bytes per worker on Linux AMD64 |
@@ -687,7 +691,7 @@ The [pipeline](testdata/bench/pipeline/main.go) sends 50,000 values through thre
 | [Handoff](testdata/bench/results/linux-amd64-v7-handoff.json) | Ordinary | 9.84 | 29.16 | 35.19 | 26.92 | 1,664 | 6,859,720 |
 | Handoff | Ownership | 9.34 | 14.98 | 17.31 | 13.33 | 60 | 13,346,990 |
 
-Direct launches in main may target different functions. A top-level integer range with a positive constant bound and just one launch in the loop body can start a batch. The total launch count is bounded statically. The compiler assigns consecutive worker IDs to each site, with a separate scalar snapshot for each iteration. It saves the iteration index before evaluating arguments, including any calls that can modify that index. A generated adapter selects a direct call by ID. The linker checks every target. One example is [the fan-in benchmark](testdata/bench/fanin/main.go).
+Direct launches in main may target different functions. A top-level integer range with a positive constant bound and just one launch in the loop body can start a batch. The total launch count is bounded statically. The compiler assigns consecutive dispatch entries to each site, with a separate scalar snapshot for each iteration. It saves the iteration index before evaluating arguments, including any calls that can modify that index. A generated adapter selects a direct call by entry number. The linker checks every target. One example is [the fan-in benchmark](testdata/bench/fanin/main.go).
 
 ```go
 c := make(chan int, 3)

@@ -238,7 +238,7 @@ func TestOwnershipSchedules(t *testing.T) {
 // including through workers that have already exited.
 func TestOwnershipTreeSchedules(t *testing.T) {
 	const maxID = 6
-	check := func(trace []int) {
+	check := func(trace []int, reverse bool) {
 		var parent [maxID + 1]int
 		var done [maxID + 1]bool
 		root := func(id int) int {
@@ -249,7 +249,7 @@ func TestOwnershipTreeSchedules(t *testing.T) {
 		}
 		next := 3
 		for i, step := range trace {
-			live, wake := runtime.OwnershipTreeStep(step, next)
+			live, wake := runtime.OwnershipTreeStep(step, next, reverse)
 			if step > 0 {
 				parent[next] = step
 				next++
@@ -269,7 +269,7 @@ func TestOwnershipTreeSchedules(t *testing.T) {
 				}
 			}
 			if live != want || wake != wantWake {
-				t.Fatalf("steps %v: live %v, woke %d, want %v, %d", trace[:i+1], live, wake, want, wantWake)
+				t.Fatalf("reverse %t, steps %v: live %v, woke %d, want %v, %d", reverse, trace[:i+1], live, wake, want, wantWake)
 			}
 		}
 	}
@@ -279,7 +279,8 @@ func TestOwnershipTreeSchedules(t *testing.T) {
 	var walk func(live, next int, trace []int)
 	walk = func(live, next int, trace []int) {
 		if live == 0 {
-			check(trace)
+			check(trace, false)
+			check(trace, true)
 			return
 		}
 		for id := 1; id < next; id++ {

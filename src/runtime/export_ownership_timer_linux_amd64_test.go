@@ -11,12 +11,12 @@ package runtime
 // returns an ID so the oracle can check uniqueness even with ties.
 func OwnershipTimerOrder(deadlines []uint64, order []uint32, withdraw []uint32) bool {
 	h := &ownershipHandoff
-	if len(deadlines) > len(ownershipWorkerG)+1 || len(order) != len(deadlines) || h.timers != (ownershipTimers{}) || h.requested != 0 {
+	if len(deadlines) > len(ownershipWorkerG)+1 || len(order) != len(deadlines) || h.timers != (ownershipTimers{}) || h.slots != 0 {
 		return false
 	}
 	for i, d := range deadlines {
 		if i > 0 {
-			h.requested++
+			h.slots++
 			ownershipWorkerG[i-1].goid = uint64(i)
 		}
 		id := uint32(i + 1)
@@ -40,6 +40,6 @@ func OwnershipTimerOrder(deadlines []uint64, order []uint32, withdraw []uint32) 
 		ownershipPopTimer(box)
 		box.ownershipWait = ownershipWait{}
 	}
-	h.requested = 0
+	h.slots = 0
 	return h.timers == (ownershipTimers{})
 }

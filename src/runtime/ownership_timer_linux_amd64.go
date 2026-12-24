@@ -114,7 +114,7 @@ func ownershipTimerCell(i uint32) *uint32 {
 //go:noinline
 func ownershipSetTimer(id uint32, box *ownershipMailbox) {
 	q := &ownershipHandoff.timers
-	if box.state != ownershipIdle || box.payload != nil || box.word == 0 || uint64(q.size) > ownershipHandoff.requested {
+	if box.state != ownershipIdle || box.payload != nil || box.word == 0 || uint64(q.size) > ownershipHandoff.slots {
 		ownershipFatal()
 	}
 	box.state = ownershipSleeping

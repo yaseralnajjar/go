@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"internal/abi/ownershipabi"
 	"internal/testenv"
+	"io"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -146,4 +147,54 @@ func TestWorkerWaitStorage(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Keep one root alive across the whole stream. Each iteration retires a
+// private snapshot and withdraws a timer. A launch-count-sized directory
+// would cross the inline capacity many times even with one child in flight.
+func TestWorkerSlotReuse(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "time"
+func child(c, done chan int, i, a, b int) {
+	select {
+	case c <- i+a+b:
+	case <-time.After(time.Hour):
+	}
+}
+func serve(c, done chan int) {
+	for i := range 4096 {
+		go child(c, done, i, i+1, i+2)
+		if <-c != 3*i+3 { return }
+	}
+	done <- 1
+}
+func main() {
+	c := make(chan int)
+	done := make(chan int)
+	go serve(c, done)
+	select {
+	case <-done: println("ok")
+	case <-time.After(time.Hour):
+	}
+}`)
+	checkLedgerProfiles(t, dir, func(r io.Reader) error {
+		var snapshots, blocks int
+		stride := workerBlockStride(t, filepath.Join(dir, "app"), ownershipabi.WorkerSelect)
+		_, err := readLedger(r, "ok\n", func(g generation, _ uint64) {
+			if g.size == 8 {
+				snapshots++
+			}
+			if g.size >= ownershipabi.InlineWorkers*stride {
+				blocks++
+			}
+		})
+		if err != nil {
+			return err
+		}
+		if snapshots != 4096 || blocks != 0 {
+			return fmt.Errorf("got %d snapshots and %d overflow blocks, want 4096 and 0", snapshots, blocks)
+		}
+		return nil
+	})
 }

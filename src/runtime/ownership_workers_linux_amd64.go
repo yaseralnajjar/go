@@ -12,7 +12,7 @@ import (
 	"unsafe"
 )
 
-// Each worker keeps the same address from launch until its final join.
+// Each worker keeps the same address from launch through retirement.
 // The G, its sudog and a suspended selection can all be linked into
 // queues. Growing a slice by copying those records would invalidate them.
 type ownershipWorker struct {
@@ -27,6 +27,7 @@ type ownershipWorker struct {
 	extra       *ownershipArg // private overflow words, released by the scheduler
 	compute     bool
 	trimDelay   uint16 // scheduler only, reset before reuse
+	nextSlot    uint32 // free list or pending launches, zero when published
 	lastChild   uint32 // last source ordinal launched by this worker
 	treeRoot    uint32 // root worker ID, zero for roots
 	descendants uint32 // live descendants, high bit set while root waits
@@ -273,7 +274,7 @@ func ownershipSpawnChild(tag, ordinal, count int, first, second uint64, terminal
 	w := ownershipWorkerAt(gp.goid - 1)
 	// Low bits identify the immutable capture. High bits select
 	// a statically verified child target. A second launch of the
-	// same target gets a new slot with the same dispatch entry.
+	// same target gets a distinct live slot with the same dispatch entry.
 	// Each iteration reserves a disjoint range of ordinals. Skipped
 	// branches and short loops leave gaps in the increasing sequence.
 	record := w.entry % ownershipabi.ChildOffset
@@ -283,11 +284,10 @@ func ownershipSpawnChild(tag, ordinal, count int, first, second uint64, terminal
 		ownershipFatal()
 	}
 	w.lastChild = uint32(ordinal)
-	slot := ownershipHandoff.requested
 	ownershipSpawn(false, tag*ownershipabi.ChildOffset+record, 1)
 	// The scheduler cannot dispatch this slot until we yield or return.
 	// No pointer to a parent frame crosses this publication.
-	child := ownershipWorkerAt(slot)
+	child := ownershipWorkerAt(uint64(ownershipHandoff.last) - 1)
 	ownershipRegisterChild(w, child)
 	if count != 0 {
 		child.args[0], child.args[1] = first, second
@@ -298,4 +298,22 @@ func ownershipSpawnChild(tag, ordinal, count int, first, second uint64, terminal
 		return false
 	}
 	return ownershipCompute()
+}
+
+// Reclaim a slot only after the scheduler has detached its stack, waits,
+// snapshots and helpers. Timer cells belong to the heap by index, so
+// resetting the entire record could discard another worker's deadline.
+//
+//go:nosplit
+//go:noinline
+//go:nowritebarrierrec
+func ownershipRecycleWorker(w *ownershipWorker) {
+	h := &ownershipHandoff
+	if w.goid == 0 || w.goid > h.slots || w.nextSlot != 0 || w.treeRoot != 0 || w.descendants != 0 ||
+		w.file != nil || w.selection != nil || w.interest != (ownershipInterest{}) ||
+		w.stack.lo != 0 || w.schedlink != 0 || w.box.state != ownershipIdle || w.box.payload != nil {
+		ownershipFatal()
+	}
+	w.nextSlot, h.free = h.free, uint32(w.goid)
+	w.goid = 0
 }

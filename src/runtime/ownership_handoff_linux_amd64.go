@@ -56,8 +56,14 @@ const (
 type ownershipScheduler struct {
 	main ownershipMailbox
 
-	requested uint64
-	lastEntry int // most recent main launch in this group
+	// Track cumulative launches separately from the directory high-water mark.
+	// A worker is on at most one list, and on neither after publication.
+	requested   uint64
+	slots       uint64
+	free        uint32 // stack of retired worker IDs
+	first, last uint32 // pending launches in source order
+	lastEntry   int    // most recent main launch in this group
+	lastSpawn   int    // most recent launch, including grouped siblings
 
 	inline      [ownershipabi.InlineChannels]ownershipInlineQueue
 	selectState uint64 // accessed only while holding the P
@@ -275,27 +281,27 @@ func ownershipWorkerID() int {
 //go:noinline
 func ownershipSpawn(compute bool, entry, mask int) {
 	h := &ownershipHandoff
-	slot := h.requested
-	if slot >= ownershipabi.MaxWorkerID || entry < 1 || mask <= 0 || mask != 1 && (compute || entry > ownershipabi.MaxWorkerID) {
+	first := h.requested == 0
+	if entry < 1 || mask <= 0 || mask != 1 && (compute || entry > ownershipabi.MaxWorkerID) {
 		ownershipFatal()
 	}
 	// Child launches may interleave with main and may arrive in any
 	// order. Only main initializes capture slots, in increasing order.
 	main := getg() == &ownershipMainG
 	if entry <= ownershipabi.MaxWorkerID {
-		if !main || slot != 0 && entry <= h.lastEntry {
+		if !main || !first && entry <= h.lastEntry {
 			ownershipFatal()
 		}
 		h.lastEntry = entry
 	} else {
 		record := entry % ownershipabi.ChildOffset
-		if slot == 0 || compute || entry > ownershipabi.MaxWorkerEntry || record < 1 || record > h.lastEntry {
+		if first || compute || entry > ownershipabi.MaxWorkerEntry || record < 1 || record > h.lastEntry {
 			ownershipFatal()
 		}
 		// A group opened by main is contiguous. Each following
 		// sibling advances its ordinal and reuses the same record.
 		// Child launches from workers can arrive in any order.
-		if main && (record != h.lastEntry || ownershipWorkerAt(slot-1).entry != entry-ownershipabi.ChildOffset) {
+		if main && (record != h.lastEntry || h.lastSpawn != entry-ownershipabi.ChildOffset) {
 			ownershipFatal()
 		}
 	}
@@ -305,19 +311,33 @@ func ownershipSpawn(compute bool, entry, mask int) {
 	// A single launch (including every child) uses mask 1.
 	for {
 		if mask&1 != 0 {
-			if slot >= ownershipabi.MaxWorkerID {
+			id := h.free
+			if id == 0 {
+				if h.slots >= ownershipabi.MaxWorkerID {
+					ownershipFatal()
+				}
+				if h.slots >= ownershipabi.InlineWorkers && h.slots&(h.slots-1) == 0 {
+					ownershipGrowWorkers(h.slots)
+				}
+				h.slots++
+				id = uint32(h.slots)
+			}
+			w := ownershipWorkerAt(uint64(id) - 1)
+			if w.goid != 0 || w.argc != 0 || w.extra != nil || w.treeRoot != 0 || w.descendants != 0 {
 				ownershipFatal()
 			}
-			if slot >= ownershipabi.InlineWorkers && slot&(slot-1) == 0 {
-				ownershipGrowWorkers(slot)
-			}
-			w := ownershipWorkerAt(slot)
-			if w.argc != 0 || w.extra != nil || w.treeRoot != 0 || w.descendants != 0 {
-				ownershipFatal()
+			if h.free != 0 {
+				h.free = w.nextSlot
 			}
 			w.entry, w.compute, w.lastChild = entry, compute, 0
+			w.nextSlot = 0
+			if h.last == 0 {
+				h.first = id
+			} else {
+				ownershipWorkerAt(uint64(h.last) - 1).nextSlot = id
+			}
+			h.last, h.lastSpawn = id, entry
 			ownershipHandoff.requested++
-			slot++
 		}
 		mask >>= 1
 		if mask == 0 {
@@ -799,7 +819,7 @@ func ownershipSchedule(envp **byte) bool {
 			if atomic.Load(ownershipStatus(&ownershipMainG)) != _Gwaiting {
 				ownershipFatal()
 			}
-			for i := uint64(0); i < launched; i++ {
+			for i := uint64(0); i < h.slots; i++ {
 				status := atomic.Load(ownershipStatus(&ownershipWorkerAt(i).g))
 				if status != _Gidle && status != _Gwaiting {
 					ownershipFatal()
@@ -819,7 +839,7 @@ func ownershipSchedule(envp **byte) bool {
 		var parallel uint
 		if gp != &ownershipMainG {
 			worker := ownershipWorkerAt(gp.goid - 1)
-			if gp.goid == 0 || gp.goid > launched || gp != &worker.g {
+			if gp.goid == 0 || gp.goid > h.slots || gp != &worker.g {
 				ownershipFatal()
 			}
 			own = &worker.box
@@ -861,7 +881,7 @@ func ownershipSchedule(envp **byte) bool {
 					for *slot != nil && (*slot).file != 0 {
 						slot = &(*slot).more
 					}
-					if !ownershipTryParallel(gp, next, launched, slot) {
+					if !ownershipTryParallel(gp, next, h.slots, slot) {
 						retry = next
 						break
 					}
@@ -985,6 +1005,10 @@ func ownershipSchedule(envp **byte) bool {
 				worker.selection = nil
 			}
 			own.ownershipWait = ownershipWait{}
+			// A returned root remains the join anchor for its descendants.
+			if worker.descendants == 0 {
+				ownershipRecycleWorker(worker)
+			}
 			retired++
 			if h.files.total > ownershipInlineThreads-1 {
 				ownershipTrimFiles(max(launched-retired, h.files.borrowed+ownershipInlineThreads-1))
@@ -1001,11 +1025,11 @@ func ownershipSchedule(envp **byte) bool {
 				if ownershipAux[len(ownershipAux)-1].more != nil {
 					ownershipTrimThreads()
 				}
-				if launched > ownershipabi.InlineWorkers {
+				if h.slots > ownershipabi.InlineWorkers {
 					ownershipReleaseWorkers()
 				}
 				ownershipIdleStacks.run.wide = false
-				h.requested = 0
+				h.requested, h.slots, h.free = 0, 0, 0
 				launched, retired = 0, 0
 			}
 		} else if status == _Gsyscall {
@@ -1050,12 +1074,25 @@ func ownershipSchedule(envp **byte) bool {
 		}
 		ownershipIdleStacks.run.queued += h.requested - launched
 		for launched < h.requested {
-			wp := &ownershipWorkerAt(launched).g
+			id := h.first
+			if id == 0 || uint64(id) > h.slots {
+				ownershipFatal()
+			}
+			w := ownershipWorkerAt(uint64(id) - 1)
+			if w.goid != 0 {
+				ownershipFatal()
+			}
+			h.first, w.nextSlot = w.nextSlot, 0
 			launched++
-			wp.goid = launched
+			wp := &w.g
+			wp.goid = uint64(id)
 			atomic.Store(ownershipStatus(wp), _Grunnable)
 			ownershipPublish(wp)
 		}
+		if h.first != 0 {
+			ownershipFatal()
+		}
+		h.last = 0
 	}
 
 	ownershipStopThreads(&h.files)
@@ -1069,7 +1106,7 @@ func ownershipSchedule(envp **byte) bool {
 	// First detach all waiters. Matched workers are already runnable and
 	// must not be published twice. A queued but unstarted G has no owners.
 	// Main also has a suspended exchange when the program deadlocks.
-	for i := uint64(0); i <= launched; i++ {
+	for i := uint64(0); i <= h.slots; i++ {
 		wp, own := &ownershipMainG, &h.main
 		if i == 0 {
 			if !deadlocked {
@@ -1108,7 +1145,7 @@ func ownershipSchedule(envp **byte) bool {
 		own := &h.main
 		if wp != &ownershipMainG {
 			worker := ownershipWorkerAt(wp.goid - 1)
-			if wp.goid == 0 || wp.goid > launched || wp != &worker.g {
+			if wp.goid == 0 || wp.goid > h.slots || wp != &worker.g {
 				ownershipFatal()
 			}
 			if wp.stack.lo == 0 {
@@ -1141,7 +1178,7 @@ func ownershipSchedule(envp **byte) bool {
 	if !ownershipWaitNodeOK(&n.main.link, nil) || n.main.link.next != nil || n.main.link.prev != nil {
 		ownershipFatal()
 	}
-	for i := uint64(0); i < launched; i++ {
+	for i := uint64(0); i < h.slots; i++ {
 		worker := ownershipWorkerAt(i)
 		if worker.box.state == ownershipInFile {
 			continue
@@ -1167,7 +1204,7 @@ func ownershipShutdown(deadlocked bool) {
 	ownershipReleaseChannels()
 	// All entry adapters have either finished reading their scalar
 	// arguments or can no longer start, even for blocked file calls.
-	for i := uint64(0); i < ownershipHandoff.requested; i++ {
+	for i := uint64(0); i < ownershipHandoff.slots; i++ {
 		ownershipDropArgs(ownershipWorkerAt(i))
 	}
 	// A descriptor M may still be using its embedded G.

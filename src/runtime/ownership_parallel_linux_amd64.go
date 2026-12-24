@@ -121,12 +121,12 @@ func ownershipTakeThread(file bool) *ownershipThread {
 //go:nosplit
 //go:noinline
 //go:nowritebarrierrec
-func ownershipTryParallel(current, next *g, launched uint64, slot **ownershipThread) bool {
+func ownershipTryParallel(current, next *g, slots uint64, slot **ownershipThread) bool {
 	if next == nil || next == &ownershipMainG {
 		return false
 	}
 	worker := ownershipWorkerAt(next.goid - 1)
-	if next == current || next.goid == 0 || next.goid > launched || next != &worker.g ||
+	if next == current || next.goid == 0 || next.goid > slots || next != &worker.g ||
 		atomic.Load(ownershipStatus(next)) != _Grunnable {
 		ownershipFatal()
 	}

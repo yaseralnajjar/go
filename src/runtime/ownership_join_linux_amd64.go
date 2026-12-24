@@ -8,6 +8,7 @@ package runtime
 
 import (
 	"internal/abi/ownershipabi"
+	"internal/runtime/atomic"
 	"unsafe"
 )
 
@@ -21,8 +22,11 @@ func ownershipRegisterChild(w, child *ownershipWorker) {
 	root := w
 	if w.treeRoot != 0 {
 		root = ownershipWorkerAt(uint64(w.treeRoot) - 1)
+		if root.goid != uint64(w.treeRoot) || root == w {
+			ownershipFatal()
+		}
 	}
-	if child.treeRoot != 0 || root.treeRoot != 0 || root.goid == 0 || root.goid > w.goid ||
+	if child.goid != 0 || child.treeRoot != 0 || root.treeRoot != 0 || root.goid == 0 ||
 		root.descendants&^ownershipWaiting >= ownershipabi.MaxWorkerID {
 		ownershipFatal()
 	}
@@ -78,7 +82,7 @@ func ownershipJoinChildren(channel unsafe.Pointer) bool {
 //go:noinline
 //go:nowritebarrierrec
 func ownershipRetireChild(w *ownershipWorker) {
-	if w.treeRoot == 0 || uint64(w.treeRoot) >= w.goid {
+	if w.treeRoot == 0 || uint64(w.treeRoot) == w.goid {
 		ownershipFatal()
 	}
 	root := ownershipWorkerAt(uint64(w.treeRoot) - 1)
@@ -94,5 +98,8 @@ func ownershipRetireChild(w *ownershipWorker) {
 		root.descendants = 0
 		root.box.state = ownershipMatched
 		ownershipReady(&root.g)
+	} else if root.descendants == 0 && atomic.Load(ownershipStatus(&root.g)) == _Gidle {
+		// An unjoined root may have returned before its last child.
+		ownershipRecycleWorker(root)
 	}
 }
