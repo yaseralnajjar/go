@@ -3388,6 +3388,15 @@ The transformation excludes recursive components and frames with deferred calls,
 
 The [allocation proof](initialcount.go) follows each length and capacity read separately. Only initial values that reach the read along every incoming path contribute bounds. It evaluates intervals in source order, checking intermediate overflow, negative sizes and division by zero. For example, `3*len(s)/2` must fit before and after division. These facts justify allocation sizes only. They cannot justify observing a changed capacity or retaining a stale view.
 
+For a replacement as well as a declaration, the [operand
+planner](operandorder.go) stages computed lengths and capacities in
+Go evaluation order. The existing owner remains live through any
+failure in the new allocation. When the initial size no longer reaches
+a read, the allocation proof can still bound that individual read by
+the maximum representable storage for the element type. A zero-size
+element gives no such bound. The calculation must fit at every step.
+
+
 For a function returning a fresh string, the compiler can infer a maximum byte length on one immutable string parameter. It checks the entire interval up to that length and intersects the requirements of successive reservations. Direct callers must prove the bound or forward a sufficient [entry contract](rangecontract.go). An independently checked guard precedes allocation. An unknown length fails compilation. [Integration tests](builderinput_linux_amd64_test.go) cover forwarding and string escaping, and [proof tests](initialcount_internal_test.go) check interval arithmetic against arbitrary-precision integers and mutate entry guards. Rebuild ownership archives from before v196.
 
 The private tail-call transformation requires a direct private helper with one reference, including uses hidden in initializers. Both frames must have a single unnamed slice result. Captures, deferred calls and recovery boundaries prevent the transformation. The [execution tests](slicetail_linux_amd64_test.go) cover early returns, overlapping arguments, retained views and growth during UTF-16 decoding.
@@ -3974,6 +3983,15 @@ For an immutable count and input header, the [control-flow check](readprogress.g
 A [caller](readcount.go) may use a checked count to prove a minimum buffer length. After `n, err := io.ReadFull(r, p)` and `if err != nil || n != 4 { return 0 }`, the [word decoder](testdata/bench/readerpair/main.go) can read four bytes. A method name alone cannot establish this bound. Each instance of an [interface helper](interfacetemplate_test.go) must prove its own effects, including the origin of slices returned alongside an error.
 
 The [reaching assignment analysis](reaching.go) follows copies of the count back to their reaching assignments. The buffer of a comparison is inferred from one path and then checked on every path. At a join or loop backedge the counts may differ, but every definition must refer to the same live buffer. Replacing that header invalidates the proof. These [tests](readprogress_test.go) cover conditional replacement, a fresh allocation on each iteration and assignments through an alias.
+
+For a guarded cursor, a later comparison can bound a count from
+above while its reaching stores establish the lower bound. Copies
+carry the comparison unchanged. Arithmetic requires a fresh proof.
+Where the entry traversal has established reachability, a continuation
+after a terminating return contributes no incoming value. The use
+itself must be reachable. [Control cases](indexflow_internal_test.go)
+restore the same stores to live branches and require rejection.
+
 
 The result of `copy(dst, src)` lies between zero and both operand lengths, even for overlapping slices. A direct access names the header it needs. The reaching proof checks all writes between that use and each definition, including writes on loop backedges. A hidden write without a separate evaluation point invalidates the proof. A comparison that supplies a bound to later statements still needs a stable header. The [copy tests](copycount_test.go) distinguish reuse before a count, after its last use and between the two. Only the last of these can invalidate an otherwise valid access. An allocation based on a saved count still has its byte bound after either header changes.
 

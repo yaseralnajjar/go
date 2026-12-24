@@ -274,6 +274,28 @@ The [linker](../../../link/internal/ld/ownershipfile.go) checks the order of sel
 
 #### Standard HTTP service
 
+**Checkpoint `224e22c8`, Linux/amd64.** The standard
+`strconv.UnquoteChar` now runs under ownership. String cursors keep
+[upper and lower bounds](reaching.go) across branch joins and error
+returns. The comparison covered raw bytes, hexadecimal, octal, short
+and long Unicode escapes for all 65,536 byte pairs, plus seven direct
+examples. Stock, ordinary, optimized ownership and debug ownership
+agreed on all 5,048,593 output bytes from 327,687 calls.
+
+[Buffer replacement](sizeguard_linux_amd64_test.go) evaluates computed
+sizes before committing a new owner. In 32 successful replacements
+alternating with 32 recoveries, both ownership profiles released all
+96 allocations, with two objects and 262,149 bytes live at peak.
+The broader `strconv.Unquote` still needs a bound on capacities
+derived from a delimiter search and an ownership proof for replacing
+the remaining input after each decoded character. HTTP still fails
+in 12 dependencies without cgo and 16 with cgo in both profiles.
+The ordinary service remained byte identical to stock and passed the
+socket suite at 1, 2, 4 and 8 processors. The concurrent JSON
+validation and xxhash workload passed at all four settings in all
+four builds. These results do not establish full JSON serialization
+or GC-free HTTP service support.
+
 **Checkpoint `e0b3a32d`, Linux/amd64.** The standard
 `internal/mediatype.DecodeExtValue` now runs with
 [paired byte scans](decodescan.go). Across the eight upstream inputs
