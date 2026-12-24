@@ -138,6 +138,19 @@ func TestPointerSliceAudit(t *testing.T) {
 				t.Fatalf("row audit accepted = %v, want %v (%s)", problem == "", want, problem)
 			}
 		}
+		shutdown := func(want bool, drops ...ir.Node) {
+			t.Helper()
+			guard := ir.NewIfStmt(pos, ir.NewBool(pos, true), append(ir.Nodes(drops), ret), nil)
+			if frameShutdown(guard) != want {
+				t.Fatalf("cancellation cleanup accepted = %v, want %v", !want, want)
+			}
+		}
+		shutdown(true, drain, backing)
+		shutdown(false, drain)
+		shutdown(false, backing, drain)
+		shutdown(false, drain, drain, backing)
+		shutdown(false, drain, size, backing)
+		shutdown(false, call("ownershipDropRows", rows, ir.NewUintptr(pos, 1)), backing)
 		check(true, size, drain, backing)
 		check(false, backing)
 		check(false, drain, drain, backing)

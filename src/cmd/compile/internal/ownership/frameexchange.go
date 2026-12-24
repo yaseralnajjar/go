@@ -160,7 +160,22 @@ func frameStop(guard *ir.IfStmt, helper *ir.Func) bool {
 	if len(guard.Init()) != 0 || len(guard.Else) != 0 || len(guard.Body) == 0 {
 		return false
 	}
-	for _, drop := range guard.Body[:len(guard.Body)-1] {
+	// A collection has two cleanup operations. Check their shape here.
+	// The frame and slice audits match the storage record to the owner
+	// and check the exact release order on the cancellation edge.
+	drops := guard.Body[:len(guard.Body)-1]
+	for i, drop := range drops {
+		if borrowRuntimeCall(drop) == "ownershipDropRows" {
+			args := drop.(*ir.CallExpr).Args
+			if len(args) != 2 || i+1 == len(drops) || sliceRelease(drops[i+1]) == nil {
+				return false
+			}
+			rows, _ := args[0].(*ir.Name)
+			if !elementRelease(drop, rows) {
+				return false
+			}
+			continue
+		}
 		if releasedString(drop) == nil && sliceRelease(drop) == nil && borrowRuntimeCall(drop) != "ownershipFree" {
 			return false
 		}

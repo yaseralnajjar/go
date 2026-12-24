@@ -138,6 +138,7 @@ def main():
     mode.add_argument("--peek", action="store_true", help="acknowledge complete frames with buffered lookahead")
     mode.add_argument("--lines", action="store_true", help="relay delimited records including full buffers and partial final lines")
     mode.add_argument("--collect", action="store_true", help="assemble each delimited record from owned buffered reads")
+    mode.add_argument("--records", action="store_true", help="relay complete records using bufio.Reader.ReadBytes")
     workers = parser.add_mutually_exclusive_group()
     workers.add_argument("--handlers", action="store_true", help="start a separate goroutine for each accepted connection")
     workers.add_argument("--queued", action="store_true", help="retain owned worker results across 32 joins")
@@ -159,7 +160,7 @@ def main():
         parser.error("a custom connection count must be positive and requires --handlers")
     if args.rounds < 1:
         parser.error("--rounds must be positive")
-    options = ("frames", "decode", "groups", "queued", "handlers", "buffered", "peek", "lines", "collect", "snapshots")
+    options = ("frames", "decode", "groups", "queued", "handlers", "buffered", "peek", "lines", "collect", "records", "snapshots")
     tags = ["tcp" + name for name in options if getattr(args, name)]
     with tempfile.TemporaryDirectory() as tmp:
         directory = Path(tmp)

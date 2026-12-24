@@ -1372,7 +1372,7 @@ func main(){
 // Keep several handlers busy across listener shutdown. Only release
 // their final input after the kernel has stopped admitting connections.
 func TestWorkerTCPDrain(t *testing.T) {
-	for _, mode := range []string{"tcpbuffered", "tcpcollect", "tcpcollect,tcpsnapshots"} {
+	for _, mode := range []string{"tcpbuffered", "tcpcollect", "tcpcollect,tcpsnapshots", "tcprecords,tcpsnapshots"} {
 		t.Run(mode, func(t *testing.T) { testWorkerTCPMode(t, mode) })
 	}
 }

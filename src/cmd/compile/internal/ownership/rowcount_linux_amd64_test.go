@@ -130,3 +130,34 @@ func main(){
 		})
 	}
 }
+
+// The first rendezvous establishes that the entire collection is live.
+// Main never accepts the second send. Cancellation must drain the rows
+// before releasing the backing array, without resuming ordinary code.
+func TestRowCancellation(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "bytes"
+func worker(c chan int) {
+ var rows [][]byte
+ b:=[]byte{1,2,3}
+ for range 32 {rows=append(rows,bytes.Clone(b))}
+ c<-len(rows)
+ c<-0
+ println("late",len(rows))
+}
+func main(){c:=make(chan int);go worker(c);n:=<-c;if n==32{println("pass")}}
+`)
+	checkLedgerProfiles(t, dir, func(in io.Reader) error {
+		rows := 0
+		stats, err := readLedger(in, "pass\n", func(g generation, _ uint64) {
+			if g.size == 8 {
+				rows++
+			}
+		})
+		if err == nil && (rows != 32 || stats.peakObjects < 33) {
+			return fmt.Errorf("canceled %d rows: %+v", rows, stats)
+		}
+		return err
+	})
+}
