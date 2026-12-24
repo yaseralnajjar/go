@@ -147,7 +147,8 @@ func TestReleaseVerification(t *testing.T) {
 	})
 	t.Run("scheduler guard", func(t *testing.T) {
 		flag := types.Types[types.TBOOL]
-		sleep := function("ownershipSleep", ir.Pkgs.Runtime, []*types.Field{field(word)}, []*types.Field{field(flag)})
+		deadline := types.Types[types.TUINT64]
+		sleep := function("ownershipSleep", ir.Pkgs.Runtime, []*types.Field{field(word), field(deadline)}, []*types.Field{field(flag)})
 		other := function("other", ir.Pkgs.Runtime, []*types.Field{field(word)}, []*types.Field{field(flag)})
 		for _, tc := range []struct{ name, problem string }{
 			{"checked", ""},
@@ -159,7 +160,7 @@ func TestReleaseVerification(t *testing.T) {
 			{"duplicate release", "duplicate release"},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
-				call := ir.NewCallExpr(pos, ir.OCALLFUNC, sleep.Nname, ir.Nodes{load})
+				call := ir.NewCallExpr(pos, ir.OCALLFUNC, sleep.Nname, ir.Nodes{load, ir.NewZero(pos, deadline)})
 				call.SetType(flag)
 				guard := ir.NewIfStmt(pos, call, ir.Nodes{drop, ret}, nil)
 				edge := cancelEdge{fn, call, sleep, guard.Body}

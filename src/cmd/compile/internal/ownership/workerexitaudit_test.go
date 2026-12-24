@@ -89,7 +89,9 @@ func TestCancellationProof(t *testing.T) {
 	main := ir.NewFunc(pos, pos, pkg.Lookup("main"), types.NewSignature(nil, nil, nil))
 	helper := ir.NewFunc(pos, pos, pkg.Lookup("pause"), sig)
 	duration := types.Types[types.TINT64]
-	sleep := ir.NewFunc(pos, pos, ir.Pkgs.Runtime.Lookup("ownershipSleep"), types.NewSignature(nil, []*types.Field{types.NewField(pos, nil, duration)}, sig.Results()))
+	deadline := types.Types[types.TUINT64]
+	params := []*types.Field{types.NewField(pos, nil, duration), types.NewField(pos, nil, deadline)}
+	sleep := ir.NewFunc(pos, pos, ir.Pkgs.Runtime.Lookup("ownershipSleep"), types.NewSignature(nil, params, sig.Results()))
 	other := ir.NewFunc(pos, pos, pkg.Lookup("other"), sig)
 	helpers := map[*ir.Func]bool{helper: true}
 	call := func(fn *ir.Func) *ir.CallExpr {
@@ -97,10 +99,10 @@ func TestCancellationProof(t *testing.T) {
 		x.SetType(flag)
 		return x
 	}
-	for _, change := range []string{"valid", "lost guard", "unconditional", "ignored result", "swapped", "reversed", "normal return", "deferred", "duplicate", "inserted call", "hidden", "entry value", "changed target", "else arm", "outside guard", "removed cleanup", "missing duration", "wrong duration", "spurious cancellation"} {
+	for _, change := range []string{"valid", "lost guard", "unconditional", "ignored result", "swapped", "reversed", "normal return", "deferred", "duplicate", "inserted call", "hidden", "entry value", "changed target", "else arm", "outside guard", "removed cleanup", "missing duration", "wrong duration", "absolute", "missing deadline", "wrong deadline", "ambiguous wait", "spurious cancellation"} {
 		t.Run(change, func(t *testing.T) {
 			a, b := call(helper), call(sleep)
-			b.Args = ir.Nodes{ir.NewNameAt(pos, pkg.Lookup("ns"), duration)}
+			b.Args = ir.Nodes{ir.NewNameAt(pos, pkg.Lookup("ns"), duration), ir.NewZero(pos, deadline)}
 			leave := ir.NewReturnStmt(pos, nil)
 			stop := ir.NewReturnStmt(pos, ir.Nodes{ir.NewBool(pos, true)})
 			drop := call(other)
@@ -145,10 +147,18 @@ func TestCancellationProof(t *testing.T) {
 				b.Args = nil
 			case "wrong duration":
 				b.Args[0] = ir.NewBool(pos, true)
+			case "absolute":
+				b.Args = ir.Nodes{ir.NewZero(pos, duration), ir.NewNameAt(pos, pkg.Lookup("when"), deadline)}
+			case "missing deadline":
+				b.Args = b.Args[:1]
+			case "wrong deadline":
+				b.Args[1] = ir.NewZero(pos, duration)
+			case "ambiguous wait":
+				b.Args[1] = ir.NewNameAt(pos, pkg.Lookup("when"), deadline)
 			case "removed cleanup":
 				lower.Body = lower.Body[1:]
 			}
-			if got := proof.verify([]*ir.Func{main, helper}, helpers); got != (change == "valid") {
+			if got := proof.verify([]*ir.Func{main, helper}, helpers); got != (change == "valid" || change == "absolute") {
 				t.Fatalf("cancellation proof accepted=%t", got)
 			}
 		})
