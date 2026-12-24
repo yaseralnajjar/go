@@ -178,16 +178,20 @@ func (c *checker) savedCount(v ir.Node) ir.Node {
 func (c *checker) allocationRange(v ir.Node) (int64, int64) {
 	lo, hi := c.integerBounds(v)
 	if rhs := c.savedCount(v); rhs != nil {
+		// The initializer bounds the saved value at its definition.
+		// A later guard can narrow it further, even when the original
+		// slice header has since changed.
 		if k := c.initialCounts.bounds(rhs); k.high >= 0 {
-			return k.low, k.high
-		}
-		if limit := countLimit(rhs); limit >= 0 {
-			lo, hi = max(lo, 0), min(hi, limit)
-		}
-		// A ceiling alone loses the lower bound of a saved capacity.
-		// Intersect it with facts about immutable operands.
-		if low, high := c.expressionBounds(rhs); low >= 0 {
-			lo, hi = max(lo, low), min(hi, high)
+			lo, hi = max(lo, k.low), min(hi, k.high)
+		} else {
+			if limit := countLimit(rhs); limit >= 0 {
+				lo, hi = max(lo, 0), min(hi, limit)
+			}
+			// A ceiling alone loses the lower bound of a saved capacity.
+			// Intersect it with facts about immutable operands.
+			if low, high := c.expressionBounds(rhs); low >= 0 {
+				lo, hi = max(lo, low), min(hi, high)
+			}
 		}
 	}
 	for _, pair := range c.limits {

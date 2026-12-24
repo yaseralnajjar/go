@@ -49,6 +49,23 @@ func main(){
 	checkProfiles(t, dir, "ok\n")
 }
 
+// A guard on an immutable count still applies after a header change.
+// The initializer supplies the lower bound, the guard the upper bound.
+func TestSizedSavedCount(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func reserve(src []byte) int {
+	s:=make([]byte,len(src))
+	n:=len(s)+1
+	if n>8{return -1}
+	s=append(s,1,2)
+	b:=make([]int,1,n)
+	return cap(b)+len(s)
+}
+func main(){println(reserve(nil),reserve(make([]byte,7)),reserve(make([]byte,8)))}`)
+	checkProfiles(t, dir, "3 17 -1\n")
+}
+
 func TestSizedViewGrowth(t *testing.T) {
 	dir := setup(t)
 	write(t, dir, "main.go", `package main
@@ -80,6 +97,8 @@ func TestSizedSliceReject(t *testing.T) {
 		{"wrap before clamp", "k:=min(8,max(n,0)*2);a:=make([]byte,k);_=a"},
 		{"arbitrary count", "a:=make([]int,n);_=a"},
 		{"wider result", "a:=make([]uint64,len(s));_=a"},
+		{"saved capacity too small", "k:=len(s)+1;if k>8{return};a:=make([]int,2,k);_=a"},
+		{"guard on new length", "v:=make([]byte,len(s));k:=len(v)+1;v=nil;if len(v)>8{return};a:=make([]int,k);_=a"},
 		{"unproved capacity", "a:=make([]byte,1,len(s));_=a"},
 		{"changed source", "var x []byte;a:=make([]byte,len(x));x=append(x,1);for i:=range x{_=a[i]}"},
 		{"empty length", "a:=make([]byte,0,len(s));for i:=range s{_=a[i]}"},
