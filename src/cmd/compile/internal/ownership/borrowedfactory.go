@@ -55,7 +55,7 @@ type recordInit struct {
 func recordInitializer(value ir.Node, ptr *types.Type, params []*types.Field) *recordInit {
 	lit, ok := value.(*ir.CompLitExpr)
 	if !ok || lit.Op() != ir.OSTRUCTLIT || len(lit.Init()) != 0 || lit.Type() != ptr.Elem() ||
-		len(params) > len(lit.List) || !recordInputs(ptr, params) {
+		len(params) > len(lit.List) || lit.Prealloc != nil {
 		return nil
 	}
 	inputs := make(map[*ir.Name]int, len(params))

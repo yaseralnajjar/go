@@ -3327,3 +3327,34 @@ func main(){
 		return nil
 	})
 }
+
+// A reused buffered reader or writer has one owner, even though the
+// caller can observe both names until the enclosing block ends.
+func TestBufferedReuseLifetime(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import ("bufio";"io";"strings")
+func check()int{
+ r:=bufio.NewReaderSize(strings.NewReader("input"),131073)
+ rr:=bufio.NewReader(r)
+ w:=bufio.NewWriterSize(io.Discard,131075)
+ ww:=bufio.NewWriter(w)
+ if r.Size()!=rr.Size() || w.Size()!=ww.Size(){return -1}
+ return rr.Size()+ww.Available()
+}
+func main(){
+ for range 32 {if check()!=262148{return}}
+ println("done")
+}`)
+	checkProfiles(t, dir, "done\n")
+	checkLedgerProfiles(t, dir, func(input io.Reader) error {
+		stats, err := readLedger(input, "done\n", func(generation, uint64) {})
+		if err != nil {
+			return err
+		}
+		if stats.acquired != 64 || stats.released != 64 || stats.peakObjects != 2 || stats.peakBytes != 262148 {
+			return fmt.Errorf("buffered reuse lifetime: %+v", stats)
+		}
+		return nil
+	})
+}

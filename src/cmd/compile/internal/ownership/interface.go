@@ -426,6 +426,10 @@ func concreteArgument(n ir.Node, iface *types.Type, immediate bool) ir.Node {
 	if base.Sym() == nil || base.HasShape() || base.IsFullyInstantiated() {
 		return nil
 	}
+	return checkedInterfaceOperand(conv, t, iface)
+}
+
+func checkedInterfaceOperand(conv *ir.ConvExpr, t, iface *types.Type) ir.Node {
 	if !staticAddr(conv.TypeWord, reflectdata.ITabLsym(t, iface)) ||
 		!staticAddr(conv.SrcRType, reflectdata.TypeLinksym(t)) {
 		return nil

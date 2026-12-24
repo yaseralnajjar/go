@@ -57,7 +57,7 @@ func recordAccessBody(fn *ir.Func) bool {
 		}
 		v.locals.Add(x)
 	}
-	return v.block(fn.Body, true) && v.specialized
+	return v.block(fn.Body, true) && (v.specialized || recordQuery(fn) != nil)
 }
 
 func (v *recordVerifier) boundField(n ir.Node) bool {

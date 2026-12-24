@@ -25,6 +25,10 @@ func treeConstructor(fn *ir.Func) *ir.AddrExpr {
 	if lit == nil || !recordType(lit.Type()) || ir.IsIntrinsicSym(fn.Sym()) {
 		return nil
 	}
+	return checkedTree(fn, fn.Body[0].(*ir.ReturnStmt).Results[0].(*ir.AddrExpr))
+}
+
+func checkedTree(fn *ir.Func, addr *ir.AddrExpr) *ir.AddrExpr {
 	var pointers, buffers int
 	var references, interfaces bool
 	var valid func(ir.Node) bool
@@ -60,6 +64,9 @@ func treeConstructor(fn *ir.Func) *ir.AddrExpr {
 				return false
 			}
 			buffers++
+			if m.Cap == nil && (m.Len.Op() == ir.OMAX || m.Len.Op() == ir.OMIN) {
+				return validDimension(m.Len, valid)
+			}
 			if src := sizedSource(m); src != nil {
 				return valid(src)
 			}
@@ -106,7 +113,6 @@ func treeConstructor(fn *ir.Func) *ir.AddrExpr {
 		}
 		return false
 	}
-	addr := fn.Body[0].(*ir.ReturnStmt).Results[0].(*ir.AddrExpr)
 	// A stored interface needs a concrete receiver proof even when
 	// the surrounding record has no other owned fields.
 	if !valid(addr) || pointers+buffers == 0 && !interfaces {
@@ -124,36 +130,10 @@ func treeConstructor(fn *ir.Func) *ir.AddrExpr {
 // record pass checks every later move and schedules each leaf's cleanup.
 // verifyTemplates rejects any other use, including hidden function values.
 func lowerTreeConstructors(pkg *ir.Package) {
-	var trees map[*ir.Func]*ir.AddrExpr
-	for _, fn := range pkg.Funcs {
-		addr := treeConstructor(fn)
-		if addr == nil {
-			addr = chainConstructor(fn)
-		}
-		if addr != nil {
-			if trees == nil {
-				trees = make(map[*ir.Func]*ir.AddrExpr)
-			}
-			trees[fn] = addr
-			markTemplate(pkg, fn)
-		}
-	}
+	trees := collectTrees(pkg)
 	if len(trees) == 0 {
 		return
 	}
-	// Compose wrappers from the leaves up. Recursive groups have no
-	// statically known final allocation.
-	ir.VisitFuncsBottomUp(pkg.Funcs, func(group []*ir.Func, recursive bool) {
-		if recursive {
-			return
-		}
-		for _, fn := range group {
-			if addr := forwardTree(fn, trees); addr != nil {
-				trees[fn] = addr
-				markTemplate(pkg, fn)
-			}
-		}
-	})
 	discardUnusedWrappers(pkg, func(fn *ir.Func) bool {
 		return ir.Any(fn, func(n ir.Node) bool {
 			target := directTarget(n)
@@ -162,14 +142,15 @@ func lowerTreeConstructors(pkg *ir.Package) {
 	})
 	for _, fn := range pkg.Funcs {
 		ir.WithFunc(fn, func() {
+			var aliases map[*ir.Name]*ir.Name
 			rewriteStatements(fn, func(node ir.Node) ir.Nodes {
 				as, ok := node.(*ir.AssignStmt)
 				if !ok {
 					return nil
 				}
 				target := directTarget(as.Y)
-				addr := trees[target]
-				if addr == nil {
+				plan := trees[target]
+				if plan == nil {
 					return nil
 				}
 				link := chainParam(target)
@@ -177,8 +158,20 @@ func lowerTreeConstructors(pkg *ir.Package) {
 				if call == nil {
 					return nil
 				}
+				if plan.guard != nil && !disjointReceiver(call.Args[plan.inputs[plan.guard].slot], call.Type()) {
+					if x := plan.reuse(fn, as, call); x != nil {
+						if aliases == nil {
+							aliases = make(map[*ir.Name]*ir.Name)
+						}
+						aliases[as.X.(*ir.Name)] = x
+						as.Y = x
+					} else {
+						reject(call, "cannot prove whether the constructor returns its input or a fresh record")
+					}
+					return nil
+				}
 				args, init := bindFactory(fn, call, link, target.Type().HasShape())
-				result := bindTree(fn, target, addr, call, args)
+				result := plan.instantiate(fn, call, args, &init)
 				if result == nil {
 					reject(call, "cannot verify record constructor field types")
 					return nil
@@ -186,75 +179,18 @@ func lowerTreeConstructors(pkg *ir.Package) {
 				as.Y = result
 				return append(init, as)
 			})
+			if len(aliases) != 0 {
+				substituteAliases(fn, aliases)
+			}
 		})
 	}
-}
-
-// A forwarding constructor may permute inputs or supply defaults.
-// Substitute only formals and constants. The outer call will still
-// evaluate every actual once, even when the inner call ignores it.
-// Leave calls with effects or a different result contract intact.
-func forwardTree(fn *ir.Func, trees map[*ir.Func]*ir.AddrExpr) *ir.AddrExpr {
-	if len(fn.Body) != 1 || !concreteBody(fn) {
-		return nil
-	}
-	ret, ok := fn.Body[0].(*ir.ReturnStmt)
-	if !ok || len(ret.Init()) != 0 || len(ret.Results) != 1 {
-		return nil
-	}
-	target := directTarget(ret.Results[0])
-	addr := trees[target]
-	if addr == nil || target.Type().HasShape() || chainParam(target) >= 0 {
-		return nil
-	}
-	link, ok := constructorParams(fn)
-	if !ok || link >= 0 || !types.IdenticalStrict(fn.Type().Result(0).Type, target.Type().Result(0).Type) {
-		return nil
-	}
-	call := directRecordCall(ret.Results[0], target)
-	if call == nil {
-		return nil
-	}
-	for _, arg := range call.Args {
-		if len(arg.Init()) != 0 {
-			return nil
-		}
-		if arg.Op() == ir.OLITERAL && scalar(arg.Type()) {
-			continue
-		}
-		x, ok := arg.(*ir.Name)
-		if !ok || x.Class != ir.PPARAM || x.Curfn != fn || x.Addrtaken() || x.IsClosureVar() {
-			return nil
-		}
-	}
-	var result *ir.AddrExpr
-	ir.WithFunc(fn, func() {
-		old := len(fn.Dcl)
-		ret.Results[0] = bindTree(fn, target, addr, call, call.Args)
-		result = treeConstructor(fn)
-		if result == nil {
-			ret.Results[0] = call
-			fn.Dcl = fn.Dcl[:old]
-		}
-	})
-	return result
 }
 
 type treeBinder struct {
 	fn, target *ir.Func
 	call       *ir.CallExpr
 	values     map[*ir.Name]ir.Node
-}
-
-func bindTree(fn, target *ir.Func, addr *ir.AddrExpr, call *ir.CallExpr, args ir.Nodes) ir.Node {
-	values := make(map[*ir.Name]ir.Node)
-	for i, p := range target.Type().Params() {
-		if x, ok := p.Nname.(*ir.Name); ok {
-			values[x] = args[i]
-		}
-	}
-	b := treeBinder{fn, target, call, values}
-	return b.bind(addr, call.Type())
+	init       *ir.Nodes
 }
 
 // Follow the caller's type down the tree. The dictionary is private
@@ -320,6 +256,27 @@ func (b *treeBinder) bind(n ir.Node, t *types.Type) ir.Node {
 // A length reads the caller's saved header, including its concrete
 // element type for the allocation width check.
 func (b *treeBinder) dimension(n ir.Node) ir.Node {
+	if n.Op() == ir.OMIN || n.Op() == ir.OMAX {
+		var args ir.Nodes
+		for _, arg := range n.(*ir.CallExpr).Args {
+			operand := b.bind(arg, arg.Type())
+			if operand == nil {
+				return nil
+			}
+			args.Append(operand)
+		}
+		if !slices.ContainsFunc(args, func(n ir.Node) bool { return n.Op() != ir.OLITERAL }) {
+			best := args[0]
+			for _, arg := range args[1:] {
+				if (ir.Int64Val(arg) < ir.Int64Val(best)) == (n.Op() == ir.OMIN) {
+					best = arg
+				}
+			}
+			return best
+		}
+		value := typecheck.Expr(ir.NewCallExpr(b.call.Pos(), n.Op(), nil, args))
+		return b.save(value)
+	}
 	if n.Op() == ir.OLEN {
 		src := n.(*ir.UnaryExpr).X
 		x, ok := src.(*ir.Name)

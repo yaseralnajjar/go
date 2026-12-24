@@ -37,7 +37,7 @@ func resetBody(fn *ir.Func) *recordInit {
 		return nil
 	}
 	x, ok := as.X.(*ir.StarExpr)
-	if !ok || x.Op() != ir.ODEREF || x.X != params[0].Nname || len(x.Init()) != 0 || !borrowedRecord(x.X.Type()) {
+	if !ok || x.Op() != ir.ODEREF || x.X != params[0].Nname || len(x.Init()) != 0 || !recordInputs(x.X.Type(), params[1:]) {
 		return nil
 	}
 	return recordInitializer(as.Y, x.X.Type(), params[1:])

@@ -8,6 +8,7 @@ import (
 	"slices"
 
 	"cmd/compile/internal/ir"
+	"cmd/compile/internal/reflectdata"
 	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/types"
 )
@@ -54,6 +55,11 @@ func CollectSingletons(pkg *ir.Package) {
 				!EmptyStruct(lit.Type()) || lit.Type().Sym() == nil || lit.Type().Sym().Pkg != types.LocalPkg {
 				break
 			}
+			// A consumer can materialize the concrete value in a local
+			// even if no method is selected from this package. Removing
+			// the initializer also removes the normal descriptor request.
+			// Preserve the defining package's type for debug information.
+			reflectdata.NeedRuntimeType(lit.Type())
 			SaveSingleton(pkg, x, lit.Type())
 			fn.Body = fn.Body[1:]
 		}

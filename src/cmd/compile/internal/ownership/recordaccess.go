@@ -269,6 +269,7 @@ func lowerRecordAccesses(pkg *ir.Package) {
 		ir.WithFunc(fn, func() {
 			methods.bindErrorOperands(fn)
 			var addressed ir.NameSet
+			methods.projectReads(fn, &addressed)
 			expand := func(stmt ir.Node) ir.Nodes {
 				call, plan := methods.call(fn, stmt)
 				if call == nil {
@@ -321,31 +322,7 @@ func (plan recordTransfer) expand(fn *ir.Func, stmt ir.Node, call *ir.CallExpr, 
 			inputs.Append(typecheck.Stmt(as))
 		}
 	}
-	var project func(ir.Node) ir.Node
-	project = func(n ir.Node) ir.Node {
-		switch n.(type) {
-		case *ir.BinaryExpr, *ir.UnaryExpr, *ir.LogicalExpr, *ir.CallExpr, *ir.SliceExpr:
-			expr := ir.Copy(n)
-			ir.EditChildren(expr, project)
-			return expr
-		}
-		if s, ok := n.(*ir.SelectorExpr); ok {
-			if s.Op() == ir.ODOTINTER {
-				sel := ir.Copy(s).(*ir.SelectorExpr)
-				sel.X = project(s.X)
-				return sel
-			}
-			// The verifier permits only a direct field of a bound record.
-			// Reusing the same actual for two formals preserves aliasing.
-			root := s.X.(*ir.Name)
-			field := slices.Index(root.Type().Elem().Fields(), s.Selection)
-			return typecheck.DotField(pos, locals[root], field)
-		}
-		if v, ok := n.(*ir.Name); ok && locals[v] != nil {
-			return locals[v]
-		}
-		return n
-	}
+	project := recordProjector(call, locals)
 	var emit func(ir.Nodes) ir.Nodes
 	emit = func(list ir.Nodes) ir.Nodes {
 		var body ir.Nodes
@@ -558,4 +535,34 @@ func stableRecordInput(n ir.Node) bool {
 		return stableRecordInput(conv.X)
 	}
 	return stableInput(n) || ir.IsNil(n)
+}
+
+func recordProjector(call *ir.CallExpr, locals map[*ir.Name]*ir.Name) func(ir.Node) ir.Node {
+	pos := call.Pos()
+	var project func(ir.Node) ir.Node
+	project = func(n ir.Node) ir.Node {
+		switch n.(type) {
+		case *ir.BinaryExpr, *ir.UnaryExpr, *ir.LogicalExpr, *ir.CallExpr, *ir.SliceExpr:
+			expr := ir.Copy(n)
+			ir.EditChildren(expr, project)
+			return expr
+		}
+		if s, ok := n.(*ir.SelectorExpr); ok {
+			if s.Op() == ir.ODOTINTER {
+				sel := ir.Copy(s).(*ir.SelectorExpr)
+				sel.X = project(s.X)
+				return sel
+			}
+			// The verifier permits only a direct field of a bound record.
+			// Reusing the same actual for two formals preserves aliasing.
+			root := s.X.(*ir.Name)
+			field := slices.Index(root.Type().Elem().Fields(), s.Selection)
+			return typecheck.DotField(pos, locals[root], field)
+		}
+		if v, ok := n.(*ir.Name); ok && locals[v] != nil {
+			return locals[v]
+		}
+		return n
+	}
+	return project
 }

@@ -1590,7 +1590,7 @@ func Pair(v int) *Branch {
 }
 ```
 
-The constructor must produce a single literal. A nonrecursive chain of direct calls can pass parameters or scalar constants to the constructor. The compiler composes these calls from the innermost literal out and checks the resulting field types and ownership at each step. Each allocation has its own lifetime. Recursive types are allowed when the literal has a finite shape. An importer reads the typed body and checks the initializer again. Bind the result to a new local, for example `p := Pair(41)`. The compiler splits the local into fields. A move of `p.Value` leaves `p.Next.Value` live. Taking the address of the whole record or observing the identity of a node prevents splitting. [Tests](recordtree_test.go) cover multiple calls, arguments with side effects, stale archives and slice growth after a subtree moves.
+The fresh construction path must produce a single literal. A nonrecursive chain of direct calls can pass parameters or scalar constants to the constructor. The compiler composes these calls from the innermost literal out and checks the resulting field types and ownership at each step. Each allocation has its own lifetime. Recursive types are allowed when the literal has a finite shape. An importer reads the typed body and checks the initializer again. Bind the result to a new local, for example `p := Pair(41)`. The compiler splits the local into fields. A move of `p.Value` leaves `p.Next.Value` live. Taking the address of the whole record or observing the identity of a node prevents splitting. [Tests](recordtree_test.go) cover multiple calls, arguments with side effects, stale archives and slice growth after a subtree moves.
 
 Slice fields can use constant dimensions, saved integer arguments or the length of an input. For example, a constructor can allocate `make([]byte, n, capacity)` and `make([]byte, 0, len(src))` in the same literal. The compiler binds dimensions to the saved arguments at the call site. The [allocation check](sized.go) must still establish nonnegative lengths, sufficient capacity and a byte count that fits for the actual element type. A simultaneous declaration keeps a separate bound for each immutable count. A multi-result call cannot be split into independent expressions this way.
 
@@ -3240,6 +3240,43 @@ func (b *Buffer) Fill() (int, error) {
 ```
 
 In `b := New(strings.NewReader("data"), 8)` the caller supplies the receiver and owns the new buffer. The [constructor](recordtree.go) saves arguments before allocating fields, even when the literal uses parameters several times or in a different order. A later allocation failure releases only the fields already initialized. A direct forwarding call can supply a default size. An imported wrapper may call a private constructor. The compiler checks the original typed bodies again in the caller.
+
+Some constructors reuse an existing object. For example, the standard
+[`bufio.NewReaderSize`](../../../../bufio/bufio.go) returns its input if
+it is a `*bufio.Reader` with a large enough buffer. Otherwise it creates
+a reader. Both paths can be checked in this example.
+
+```go
+first := bufio.NewReaderSize(strings.NewReader("data"), 8192)
+second := bufio.NewReader(first)
+println(first.Size(), second.Size()) // 8192 8192
+```
+
+The [constructor analysis](constructorprep.go) keeps a map from each
+original parameter to its argument slot or a literal supplied by a wrapper.
+On the first call the asserted type differs from the actual receiver type.
+The comma-ok assertion fails, so Go skips the right side of the conjunction.
+The original interface conversion still runs. The compiler checks a
+[whole-record initializer](constructorinit.go) only on a fresh receiver,
+evaluates allocation sizes once and retains scalar defaults when their
+inputs are unknown. Allocation bounds and cleanup use the same checks as
+a literal in the caller.
+
+On the second call the [reuse proof](constructorreuse.go) checks the
+asserted type, the size comparison and the identity of the original
+allocation. A header fact from initialization is valid only before the
+record has been observed in the same statement list. Both names then
+refer to the same record, with one obligation to release its buffer.
+An unknown comparison, a stale header, or an effect that would disappear
+during reuse prevents this proof. Wrapping a smaller existing buffer in a
+second object still requires a separate lifetime proof.
+
+[Scalar queries](recordquery.go) such as `Size`, `Buffered` and `Available`
+can read the split fields directly, including in a condition. A competing
+call or receive prevents replacing the original calls with ordinary loads.
+The [tests](constructor_test.go) cover defaults, sizes, observable writes
+through a reused record and rejected cases. These proofs do not cover
+general buffering operations such as `ReadString` or `Flush`.
 
 A method can also forward a [caller-supplied buffer](recordinput_test.go) to a stored reader. For example, `return b.Input.Read(dst[off:])` borrows the caller’s backing array for the synchronous call. The slice bounds are evaluated in the method. The caller must establish safe bounds or a checked unwind path. This proof does not cover retaining the header, deferring the read or starting it in a goroutine.
 
