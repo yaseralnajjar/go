@@ -274,6 +274,40 @@ The [linker](../../../link/internal/ld/ownershipfile.go) checks the order of sel
 
 #### Standard HTTP service
 
+**Checkpoint `ddfb588d`, Linux/amd64.** A [header parser](texttuple_test.go)
+using `strings.Cut`, `strings.TrimSpace`, `strings.ToLower` and a sentinel
+error now runs across a package boundary. The compiler verifies a
+separate obligation for every returned string. Checked error text and
+identity remain static. [Negative tests](snapshotaudit_test.go) include
+duplicate moves, replaced results, branch-dependent saves and releases
+after transfer. The [signature model](texttuple_internal_test.go) passed
+50,000 fuzz executions, including signatures with a final error.
+
+On 128 valid and 128 malformed inputs, stock, ordinary, optimized
+ownership and debug ownership runs agreed. Each valid input contained
+a 131,073-byte key and a 131,073-byte value. The optimized executable
+mapped and released 256 payloads, with at most two live at once.
+The debug executable also mapped and released its stack. The stock
+and ordinary executables were byte-identical. Median elapsed time
+was 68.64 ms for stock and 62.96 ms for ownership, with 63.73 ms and
+60.84 ms of CPU respectively. These are seven shuffled process runs
+after warmup at `GOMAXPROCS=1` on a shared host. The measurement applies
+only to this parser and includes startup.
+
+The [standard server](testdata/compat/httpservice) remains blocked in
+both ownership profiles, with 13 reporting packages without cgo and 16
+with cgo. The same five of 17 separate dependency probes ran. Named
+results now cover dominating writes, but the parser paths in `strconv`
+and `internal/mediatype` still require lifetime proofs across joins.
+Other blockers include buffered receiver ownership, intrusive lists,
+native dependencies, context, reflection and JSON serialization.
+The ordinary server matched stock byte for byte and passed the socket
+checks at 1, 2, 4 and 8 processors. The separate JSON validation and
+xxhash workload ran in all four build profiles at the same settings.
+The server gate still requires concurrent requests with shared state,
+JSON, cancellation, deadlines, connection reuse, errors and graceful
+shutdown in the GC-free executable.
+
 **Checkpoint `631c5976`, Linux/amd64.** The checked service build
 now compiles `net/http/internal/ascii` with its original source.
 [Mixed results](texttuple_test.go) carry a complete owned string
