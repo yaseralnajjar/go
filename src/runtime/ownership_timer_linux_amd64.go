@@ -8,10 +8,40 @@ package runtime
 
 import "unsafe"
 
-// A callback and its controller share one private signal. Both the
-// initial check and close run on the scheduler P. The first close
-// decides whether the callback starts. Ordinary channel closes still
-// require a statically unique closer.
+// Signal links are one-based indices into the fixed channel table. The
+// controller installs an edge before publishing the child. An earlier
+// slot can only parent a later one, so no edge can introduce a cycle.
+type ownershipSignal struct {
+	first, next uint32
+	deadline    uint64 // earliest absolute deadline in the ancestor chain
+}
+
+//go:nosplit
+//go:noinline
+//go:nowritebarrierrec
+func ownershipSignalLink(parent, child unsafe.Pointer) {
+	p, from := ownershipLookupChannel(parent)
+	c, to := ownershipLookupChannel(child)
+	if p >= c || from.state.capacity != 0 || from.state.elemBytes != 0 || to.state.capacity != 0 || to.state.elemBytes != 0 ||
+		to.state.linked || to.state.closed || to.signal.first != 0 || to.signal.deadline != 0 {
+		ownershipFatal()
+	}
+	to.state.linked = true
+	if from.state.closed {
+		if !ownershipTimerClaim(child, from.state.expired) {
+			ownershipFatal()
+		}
+		return
+	}
+	to.signal.deadline = from.signal.deadline
+	to.signal.next = from.signal.first
+	from.signal.first = c + 1
+}
+
+// The scheduler P serializes a timer and its controller. Only the
+// winning close can record a cause. Each detached sibling list doubles
+// as work space for the walk, without recursion or allocation. Leave
+// the root's own sibling link intact when a child wins independently.
 //
 //go:nosplit
 //go:noinline
@@ -24,11 +54,23 @@ func ownershipTimerClaim(signal unsafe.Pointer, expired bool) bool {
 	if slot.state.closed {
 		return false
 	}
-	// The lookup joins any active parallel batch. Record the winner
-	// on the scheduler P before the close wakes any observers.
-	slot.state.expired = expired
-	ownershipClose(signal, false)
-	return true
+	var pending uint32
+	for {
+		if !slot.state.closed {
+			slot.state.expired = expired
+			ownershipClose(unsafe.Pointer(slot), false)
+			for i := slot.signal.first; i != 0; {
+				child := ownershipChannelAt(i - 1)
+				i, child.signal.next, pending = child.signal.next, pending, i
+			}
+			slot.signal.first = 0
+		}
+		if pending == 0 {
+			return true
+		}
+		slot = ownershipChannelAt(pending - 1)
+		pending, slot.signal.next = slot.signal.next, 0
+	}
 }
 
 // A stopped callback must leave the timer heap promptly, even for a
@@ -44,7 +86,9 @@ func ownershipTimerWait(signal unsafe.Pointer, deadline uint64) bool {
 	if slot.state.capacity != 0 || slot.state.elemBytes != 0 || deadline == ownershipTimerOff {
 		ownershipFatal()
 	}
-	if slot.state.closed {
+	// An earlier ancestor already has a waiter. Let its claim publish
+	// to both signals, including when the scheduler wakes after both times.
+	if slot.state.closed || slot.signal.deadline != 0 && slot.signal.deadline < deadline {
 		return false
 	}
 	if deadline != 0 {
@@ -77,8 +121,16 @@ func ownershipTimerWait(signal unsafe.Pointer, deadline uint64) bool {
 //go:nowritebarrierrec
 func ownershipSignalDeadline(gate unsafe.Pointer, ns int64) uint64 {
 	now := ownershipNow()
+	_, slot := ownershipLookupChannel(gate)
+	if slot.state.closed {
+		return 0
+	}
 	if ns > 0 {
-		return now + uint64(ns)
+		when := now + uint64(ns)
+		if slot.signal.deadline == 0 || when < slot.signal.deadline {
+			slot.signal.deadline = when
+		}
+		return when
 	}
 	if !ownershipTimerClaim(gate, true) {
 		ownershipFatal()

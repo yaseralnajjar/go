@@ -115,6 +115,20 @@ func workerChannel(first ir.Node) *ir.Name {
 	return name
 }
 
+// Cancellation edges and worker arguments refer to the same channel
+// table. Repeated references never consume a second slot.
+func (w *workerPlan) channelSlot(ch *ir.Name) (int, bool) {
+	if i, ok := w.channels[ch]; ok {
+		return i, true
+	}
+	i := len(w.channels)
+	if i >= ownershipabi.MaxChannels {
+		return 0, false
+	}
+	w.channels[ch] = i
+	return i, true
+}
+
 func (c *checker) initHandoff(tasks *taskChecks) {
 	if handoffWorker(c.fn) {
 		c.shared = make(map[ir.Node]bool)
@@ -133,6 +147,26 @@ func (c *checker) initHandoff(tasks *taskChecks) {
 	w := &c.workers
 	w.stackLoops = make(map[*ir.RangeStmt]bool)
 	w.channels = make(map[*ir.Name]int)
+	// Reserve cancellation edges in declaration order. An intermediate
+	// parent need not be a worker argument. The scheduler checks the
+	// resulting topological order before linking each child.
+	for _, stmt := range c.fn.Body {
+		call, ok := stmt.(*ir.CallExpr)
+		if !ok || !plainRuntimeCall(call, "ownershipSignalLink", 2) {
+			continue
+		}
+		for _, arg := range call.Args {
+			ch := workerChannel(arg)
+			if ch == nil {
+				reject(call, "cancellation requires a named signal")
+				return
+			}
+			if _, ok := w.channelSlot(ch); !ok {
+				reject(call, "too many shared channels")
+				return
+			}
+		}
+	}
 	var fields []*types.Field
 	// Physical slots can be reused only after all previous groups
 	// have joined. A direct launch has no such proof and keeps nil
@@ -255,14 +289,10 @@ func (c *checker) initHandoff(tasks *taskChecks) {
 							reject(s, "worker requires the channel made by main")
 							return
 						}
-						slot, ok := w.channels[ch]
+						slot, ok := w.channelSlot(ch)
 						if !ok {
-							slot = len(w.channels)
-							if slot >= ownershipabi.MaxChannels {
-								reject(s, "too many shared channels")
-								return
-							}
-							w.channels[ch] = slot
+							reject(s, "too many shared channels")
+							return
 						}
 						if slices.Contains(site.slots, slot) {
 							reject(s, "worker channel arguments must be distinct")

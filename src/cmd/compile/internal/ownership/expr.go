@@ -445,6 +445,10 @@ func (c *checker) call(n *ir.CallExpr, deferred bool) loan {
 				c.value(n.Args[0])
 				return loan{}
 			}
+		case "ownershipSignalLink":
+			if p, q := signalLink(c.fn, n); p != nil && c.shared[p] && c.shared[q] {
+				return loan{}
+			}
 		case "ownershipTimerClaim", "ownershipTimerWait", "ownershipSignalDeadline", "ownershipSignalCause":
 			if ch := callbackChannel(c.fn, n, name); ch != nil && c.shared[ch] {
 				if name == "ownershipSignalDeadline" {

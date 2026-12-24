@@ -542,6 +542,23 @@ caller. A positive timeout gives the worker an absolute deadline,
 so time spent waiting for its first scheduling turn counts toward it.
 The scheduler owns each shared signal until all workers have retired.
 
+For a [derived context](context.go), the compiler assigns a channel
+slot to the parent before the child, even when no worker directly
+captures the parent. The [handle audit](context_internal_test.go) and
+[scheduler](../../../../runtime/ownership_timer_linux_amd64.go)
+both require increasing indices. Each child can be linked only once.
+A closed parent passes on its cause immediately. An earlier inherited
+deadline suppresses a later timer registration.
+
+Each shared channel slot reserves 16 bytes for the earliest deadline
+and two one-based indices. A parent points to its first child, and each
+child points to the next sibling. On cancellation the scheduler detaches
+child lists and uses the sibling links as an iterative work list. It
+leaves the original root's sibling link intact. Already closed children
+retain their causes and have no pending descendants. The walk takes
+constant stack space and one visit per affected edge. Channel storage
+is reclaimed with the rest of the scheduler table on shutdown.
+
 For [time.AfterFunc](callbacktimer.go) the caller evaluates the duration
 once and passes an absolute deadline and a private signal to a checked
 worker. Stop and callback entry compete to close that signal under the

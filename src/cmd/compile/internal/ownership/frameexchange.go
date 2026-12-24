@@ -200,6 +200,9 @@ func exchangeTemp(fn *ir.Func, v ir.Node, kind types.Kind) bool {
 // The caller visits every operand, including packing initializers.
 func (a *fixedAudit) frameWordCall(call *ir.CallExpr, name string, parent ir.Node) bool {
 	switch name {
+	case "ownershipSignalLink":
+		p, _ := signalLink(a.viewCaller, call)
+		return p != nil
 	case "ownershipTimerClaim", "ownershipTimerWait", "ownershipSignalDeadline", "ownershipSignalCause":
 		return callbackChannel(a.viewCaller, call, name) != nil
 	case "ownershipDeadline":

@@ -22,20 +22,24 @@ func main() {
 }
 ```
 
-Use `context.Background()` or `context.TODO()` as the parent, directly
-or through an immutable local. Declare both results of `WithCancel` or
-`WithTimeout` in a fresh binding. The controller can call `cancel`
-repeatedly, including by direct defer. It cannot transfer that authority
-to another goroutine. A worker may receive from `Done` and compare
-`Err` to nil, `Canceled` or `DeadlineExceeded`. An immutable local
-holds the result as of the call, even when cancellation intervenes.
+Start with `context.Background()` or `context.TODO()`, directly or
+through an immutable local. Declare both results of `WithCancel` or
+`WithTimeout` in a fresh binding. Each checked child can in turn be
+the parent of other children. Canceling a child leaves its siblings
+and parent running. A child created after its parent has been canceled
+inherits the existing error, even for a nonpositive timeout.
 
-A private manual cancellation needs only a local state word. Receiving
-from `Done` requires a scheduler signal. The current compiler creates
-one in main for shared observers or a timeout. It checks captures and
-registration in the outer function body. It rejects unsupported uses
-including a saved channel, a derived parent, request context forwarding,
-`Deadline` and `Value`. See [runtime behavior](RUNTIME.md#sleep-and-cancellation)
+Workers may capture the context, its cancel function or both. Direct
+calls, including `go cancel()` and `defer cancel()`, may race safely.
+A worker can receive from `Done` and compare `Err` to nil, `Canceled`
+or `DeadlineExceeded`. A saved error records the result at that call.
+
+A tree with only private manual cancellation uses local state words.
+A worker capture or timeout moves the whole tree to the scheduler.
+Only main can register a shared tree, in its outer function body.
+Receiving from `Done` requires a scheduler signal. Saved channels,
+escaping callbacks, request context forwarding, `Deadline` and `Value`
+still require more analysis. See [runtime behavior](RUNTIME.md#sleep-and-cancellation)
 and [tests](context_linux_amd64_test.go).
 
 ## Encoding JSON values

@@ -75,8 +75,8 @@ func TestContextReject(t *testing.T) {
 		{"address", "println(&ctx)"},
 		{"reassignment", "ctx=context.TODO()"},
 		{"escape", "other:=cancel;other()"},
-		{"worker control", "go cancel()"},
-		{"capture control", "go func(){cancel()}()"},
+		{"worker alias", "go func(){other:=cancel;other()}()"},
+		{"reassign control", "go func(){cancel=func(){}}()"},
 		{"method value", "f:=ctx.Err;println(f()==nil)"},
 		{"replace identity", "context.Canceled=nil"},
 		{"saved escape", "e:=ctx.Err();println(&e)"},
@@ -119,14 +119,18 @@ func main(){ctx,cancel:=context.WithTimeout(context.Background(),time.Second);de
 // controller cancels after publication, while the timer is still live.
 // Every payload must be delivered and released exactly once.
 func TestContextLedger(t *testing.T) {
-	dir := setup(t)
-	write(t, dir, "main.go", `package main
+	for _, tc := range []struct{ name, start, cancel string }{
+		{"direct", "ctx,cancel:=context.WithTimeout(context.Background(),time.Hour);defer cancel()", "cancel()"},
+		{"worker", "p,stop:=context.WithCancel(context.Background());ctx,cancel:=context.WithTimeout(p,time.Hour);defer cancel()", "go stop()"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
 import("context";"time")
 //go:noinline
 func cell(v int)*int{return new(v)}
 func main(){
- ctx,cancel:=context.WithTimeout(context.Background(),time.Hour)
- defer cancel()
+ `+tc.start+`
  ready:=make(chan int,65)
  done:=make(chan int,65)
  for i:=range 65{
@@ -138,12 +142,14 @@ func main(){
   }()
  }
  for range 65{<-ready}
- cancel()
+ `+tc.cancel+`
  sum:=0
  for range 65{n:=<-done;sum+=n}
  if sum==2145{println("ok")}
 }`)
-	checkSuspendedOwners(t, dir, 8)
+			checkSuspendedOwners(t, dir, 8)
+		})
+	}
 }
 
 // Either cancellation or the deadline can win. Each reader must see
@@ -184,5 +190,115 @@ func main(){ctx,cancel:=context.WithCancel(context.Background());cancel();printl
 	overlay := packageSourceOverlay(t, "context", "ownership.go", [2]string{decl, decl + " {return parent,nil}"})
 	if out, err := build(t, dir, "-ownership", overlay); err == nil || !strings.Contains(out, "ownership: invalid context operation declaration") {
 		t.Fatalf("expected invalid context declaration: %v %s", err, out)
+	}
+}
+
+// Cancellation flows down a tree. An earlier decision in a subtree
+// survives later cancellation of its parent. The tests cover the local
+// and scheduler representations as well as children created after close.
+func TestContextTree(t *testing.T) {
+	for _, tc := range []struct{ name, body, want string }{
+		{"local", `
+ p,stop:=context.WithCancel(context.Background())
+ a,left:=context.WithCancel(p)
+ b,right:=context.WithCancel(p)
+ defer right()
+ c,end:=context.WithCancel(a)
+ defer end()
+ saved:=c.Err()
+ left()
+ println(saved==nil,c.Err()==context.Canceled,p.Err()==nil,b.Err()==nil)
+ stop()
+ println(b.Err()==context.Canceled)`, "true true true true\ntrue\n"},
+		{"branch", `
+ root,stop:=context.WithCancel(context.Background())
+ a,left:=context.WithCancel(root)
+ b,right:=context.WithTimeout(root,time.Hour)
+ defer right()
+ c,end:=context.WithCancel(a)
+ defer end()
+ d,expire:=context.WithTimeout(root,0)
+ defer expire()
+ left()
+ println(c.Err()==context.Canceled,b.Err()==nil,root.Err()==nil)
+ stop()
+ <-b.Done()
+ println(b.Err()==context.Canceled,d.Err()==context.DeadlineExceeded)`, "true true true\ntrue true\n"},
+		{"late", `
+ p,stop:=context.WithCancel(context.Background())
+ stop()
+ a,end:=context.WithTimeout(p,-1)
+ defer end()
+ <-a.Done()
+ println(a.Err()==context.Canceled)`, "true\n"},
+		{"inherited", `
+ p,stop:=context.WithTimeout(context.Background(),time.Millisecond)
+ defer stop()
+ a,cancel:=context.WithCancel(p)
+ defer cancel()
+ b,end:=context.WithTimeout(a,time.Hour)
+ defer end()
+ <-b.Done()
+ println(p.Err()==context.DeadlineExceeded,a.Err()==context.DeadlineExceeded,b.Err()==context.DeadlineExceeded)`, "true true true\n"},
+		{"independent", `
+ p,stop:=context.WithTimeout(context.Background(),time.Hour)
+ defer stop()
+ a,end:=context.WithTimeout(p,time.Millisecond)
+ defer end()
+ <-a.Done()
+ println(a.Err()==context.DeadlineExceeded,p.Err()==nil)
+ stop()
+ println(a.Err()==context.DeadlineExceeded,p.Err()==context.Canceled)`, "true true\ntrue true\n"},
+		{"concurrent", `
+ p,stop:=context.WithTimeout(context.Background(),time.Hour)
+ defer stop()
+ a,end:=context.WithCancel(p)
+ defer end()
+ done:=make(chan bool)
+ go func(){stop();<-p.Done();done<-p.Err()==context.Canceled}()
+ go stop()
+ <-a.Done()
+ x:=<-done
+ println(x,a.Err()==context.Canceled)`, "true true\n"},
+		{"worker exit", `
+ p,stop:=context.WithCancel(context.Background())
+ go func(){defer stop()}()
+ <-p.Done()
+ println(p.Err()==context.Canceled)`, "true\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+import("context";"time")
+const _=time.Second
+func main(){
+`+tc.body+`
+}`)
+			checkProfiles(t, dir, tc.want)
+		})
+	}
+}
+
+func TestContextLinkTransitions(t *testing.T) {
+	for _, tc := range []struct{ name, old, replacement, want string }{
+		{"omit inheritance", "if !ownershipTimerClaim(child, from.state.expired) {", "if false {", "missing timer operation runtime.ownershipTimerClaim"},
+		{"duplicate parent lookup", "p, from := ownershipLookupChannel(parent)", "ownershipLookupChannel(parent);p,from:=ownershipLookupChannel(parent)", "unexpected timer operation runtime.ownershipLookupChannel"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+import("context";"time")
+func main(){
+ p,stop:=context.WithCancel(context.Background())
+ a,cancel:=context.WithTimeout(p,time.Hour)
+ defer cancel()
+ stop()
+ <-a.Done()
+}`)
+			overlay := runtimeSourceOverlay(t, "ownership_timer_linux_amd64.go", [2]string{tc.old, tc.replacement})
+			if out, err := build(t, dir, "-ownership", overlay); err == nil || !strings.Contains(out, "ownership: "+tc.want) {
+				t.Fatalf("want %q: %v %s", tc.want, err, out)
+			}
+		})
 	}
 }

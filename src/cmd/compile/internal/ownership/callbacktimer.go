@@ -138,6 +138,31 @@ func timerWorker(pos src.XPos, task *ir.Func, gate, when *ir.Name) ir.Node {
 	return spawn
 }
 
+// Recheck the final handles, including both slot indices and the common
+// table size. A reversed edge could create a cycle during cancellation.
+func signalLink(fn *ir.Func, call *ir.CallExpr) (parent, child *ir.Name) {
+	if !frameMain(fn) || !plainRuntimeCall(call, "ownershipSignalLink", 2) {
+		return nil, nil
+	}
+	var slots [2]*ir.CallExpr
+	var names [2]*ir.Name
+	for i, arg := range call.Args {
+		ch := schedulerChannel(fn, arg)
+		if ch == nil || ch.Class != ir.PAUTO || !EmptyStruct(ch.Type().Elem()) || ch.Type().ChanDir() != types.Cboth {
+			return nil, nil
+		}
+		makeChan := ch.Defn.(*ir.AssignStmt).Y.(*ir.ConvExpr).X.(*ir.CallExpr)
+		if bound(makeChan.Args[2], -1) != 0 {
+			return nil, nil
+		}
+		slots[i], names[i] = makeChan, ch
+	}
+	if bound(slots[0].Args[0], -1) >= bound(slots[1].Args[0], -1) || bound(slots[0].Args[1], -1) != bound(slots[1].Args[1], -1) {
+		return nil, nil
+	}
+	return names[0], names[1]
+}
+
 // Only the controller can stop a pending timer. Its worker sees the
 // same signal and a by-value copy of the absolute deadline.
 func callbackChannel(fn *ir.Func, call *ir.CallExpr, name string) *ir.Name {
@@ -159,7 +184,7 @@ func callbackChannel(fn *ir.Func, call *ir.CallExpr, name string) *ir.Name {
 			return nil
 		}
 	case "ownershipTimerClaim":
-		if !frameMain(fn) || !plainRuntimeCall(call, name, 2) || len(call.Args[1].Init()) != 0 || !ir.IsConst(call.Args[1], constant.Bool) || ir.BoolVal(call.Args[1]) {
+		if !frameMain(fn) && !handoffWorker(fn) || !plainRuntimeCall(call, name, 2) || len(call.Args[1].Init()) != 0 || !ir.IsConst(call.Args[1], constant.Bool) || ir.BoolVal(call.Args[1]) {
 			return nil
 		}
 	default:

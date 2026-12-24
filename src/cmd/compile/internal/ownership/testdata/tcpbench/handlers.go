@@ -7,6 +7,7 @@
 package main
 
 import (
+	"context"
 	"syscall"
 	"time"
 
@@ -27,7 +28,6 @@ type report struct {
 type service struct {
 	listener int
 	results  chan *report
-	stopped  chan bool
 
 	counts stats.Counters
 }
@@ -61,8 +61,7 @@ func (s *service) acceptAll() {
 	s.results <- r
 }
 
-// EOF stops acceptance without disturbing connections already in flight.
-func (s *service) shutdown() {
+func waitEOF() bool {
 	var b [1]byte
 	for {
 		n, err := syscall.Read(0, b[:])
@@ -70,15 +69,12 @@ func (s *service) shutdown() {
 			continue
 		}
 		if err != nil {
-			s.stopped <- false
-			return
+			return false
 		}
 		if n == 0 {
-			break
+			return true
 		}
 	}
-	err := syscall.Shutdown(s.listener, syscall.SHUT_RDWR)
-	s.stopped <- err == nil
 }
 
 func main() {
@@ -90,16 +86,31 @@ func main() {
 	s := &service{
 		listener: listener,
 		results:  make(chan *report, 8),
-		stopped:  make(chan bool),
 	}
+	// EOF cancels acceptance. Existing handlers retain their connections
+	// and publish a final report even after the listening socket shuts down.
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	stopped := make(chan bool)
 	go s.acceptAll()
-	go s.shutdown()
+	go func() {
+		if waitEOF() {
+			stop()
+			return
+		}
+		stopped <- false
+	}()
+	go func() {
+		<-ctx.Done()
+		err := syscall.Shutdown(listener, syscall.SHUT_RDWR)
+		stopped <- err == nil
+	}()
 
 	accepted, completed := -1, 0
 	closing := false
 	for !closing || completed != accepted {
 		select {
-		case ok := <-s.stopped:
+		case ok := <-stopped:
 			if !ok {
 				return
 			}

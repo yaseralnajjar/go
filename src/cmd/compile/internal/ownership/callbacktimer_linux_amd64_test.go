@@ -133,8 +133,8 @@ func TestCallbackTimerTransitions(t *testing.T) {
 		{"signal", "ownershipRegister(signal, 0, false, 0, nil)", "", "unexpected timer operation runtime.ownershipAwait"},
 		{"deadline", "ownershipRegister(nil, 1, false, deadline, nil)", "", "unexpected timer operation runtime.ownershipAwait"},
 		{"claim", "return ownershipTimerClaim(signal, true)", "return true", "missing scheduler call from runtime.ownershipTimerWait"},
-		{"close", "ownershipClose(signal, false)", "", "missing timer operation runtime.ownershipClose"},
-		{"duplicate", "ownershipClose(signal, false)", "ownershipClose(signal, false);ownershipClose(signal, false)", "unexpected timer operation runtime.ownershipClose"},
+		{"close", "ownershipClose(unsafe.Pointer(slot), false)", "", "missing timer operation runtime.ownershipClose"},
+		{"duplicate", "ownershipClose(unsafe.Pointer(slot), false)", "ownershipClose(unsafe.Pointer(slot), false);ownershipClose(unsafe.Pointer(slot), false)", "unexpected timer operation runtime.ownershipClose"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := setup(t)

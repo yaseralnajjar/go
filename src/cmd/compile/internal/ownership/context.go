@@ -65,8 +65,11 @@ func contextOperation(fn *ir.Func) string {
 // observer must be accounted for in the original scope. The only value
 // passed to a worker is the scheduler's existing channel handle.
 type cancelScope struct {
-	gate  *ir.Name
-	local *ir.Name
+	parent *cancelScope
+	family *cancelScope // first derived context, nil for Background or TODO
+	shared bool         // set on family if any descendant needs the scheduler
+	gate   *ir.Name
+	local  *ir.Name
 }
 
 type contextPlan struct {
@@ -128,61 +131,99 @@ func rootCall(n ir.Node) bool {
 	return false
 }
 
-func (p *contextPlan) root(n ir.Node) bool {
+func (p *contextPlan) parent(n ir.Node) *cancelScope {
 	if rootCall(n) {
-		return true
+		return new(cancelScope)
 	}
 	x, _ := n.(*ir.Name)
-	scope := p.values[x]
-	return scope != nil && scope.gate == nil && scope.local == nil
+	return p.values[x]
 }
 
+type contextBinding struct {
+	scope *cancelScope
+	call  *ir.CallExpr
+	timed bool
+}
+
+// Plan all bindings before choosing a representation. Descendants can
+// introduce a timer or a worker after their parent was declared. Only
+// derived contexts share a family, never unrelated children of Background.
 func (p *contextPlan) bind(pkg *ir.Package) {
 	fn := p.fn
 	var captured ir.NameSet
 	ir.Visit(fn, func(n ir.Node) {
+		if goStmt, ok := n.(*ir.GoDeferStmt); ok && goStmt.Op() == ir.OGO {
+			if call, ok := goStmt.Call.(*ir.CallExpr); ok {
+				if x, ok := call.Fun.(*ir.Name); ok {
+					captured.Add(x.Canonical())
+				}
+			}
+		}
 		if cl, ok := n.(*ir.ClosureExpr); ok {
 			for _, v := range cl.Func.ClosureVars {
 				captured.Add(v.Canonical())
 			}
 		}
 	})
-	var body ir.Nodes
+	bindings := make(map[ir.Node]contextBinding)
 	for _, stmt := range fn.Body {
 		if as, ok := stmt.(*ir.AssignStmt); ok && as.Def && rootCall(as.Y) {
 			x := recordLocal(fn, as)
 			if x != nil && x.Defn == as && contextType(x.Type()) && recordDecl(as, x) && !ir.Reassigned(x) {
 				p.values[x] = new(cancelScope)
+				bindings[stmt] = contextBinding{}
 				continue
 			}
 		}
 		as, ok := stmt.(*ir.AssignListStmt)
 		if !ok || as.Op() != ir.OAS2 || !as.Def || len(as.Lhs) != 2 || len(as.Rhs) != 2 || !freshDecls(fn, as) {
-			body.Append(stmt)
 			continue
 		}
 		call := resultInvocation(as.Rhs)
 		if call == nil {
-			body.Append(stmt)
 			continue
 		}
 		target := directTarget(call)
 		op := contextOperation(target)
 		if op != "WithCancel" && op != "WithTimeout" {
-			body.Append(stmt)
 			continue
 		}
 		ctx, cancel := as.Lhs[0].(*ir.Name), as.Lhs[1].(*ir.Name)
-		if !frameOperation(call) || len(call.Args) != target.Type().NumParams() || !p.root(call.Args[0]) ||
+		if !frameOperation(call) || len(call.Args) != target.Type().NumParams() ||
 			!verifiedResultTemps(fn, target.Type(), resultCallInit(as.Rhs[0]), as.Rhs) ||
 			ctx.Addrtaken() || cancel.Addrtaken() || ir.Reassigned(ctx) || ir.Reassigned(cancel) {
-			reject(call, "cancellation requires an immutable root and fresh context and cancel bindings")
+			reject(call, "cancellation requires fresh, immutable context and cancel bindings")
 			return
 		}
-		scope := new(cancelScope)
+		parent := p.parent(call.Args[0])
+		if parent == nil {
+			reject(call, "cancellation requires a checked immutable parent")
+			return
+		}
+		scope := &cancelScope{parent: parent, family: parent.family}
+		if scope.family == nil {
+			scope.family = scope
+		}
+		timed := op == "WithTimeout"
+		if timed || captured.Has(ctx) || captured.Has(cancel) {
+			scope.family.shared = true
+		}
 		p.values[ctx], p.controls[cancel] = scope, scope
+		bindings[stmt] = contextBinding{scope, call, timed}
+	}
+	var body ir.Nodes
+	for _, stmt := range fn.Body {
+		binding, ok := bindings[stmt]
+		if !ok {
+			body.Append(stmt)
+			continue
+		}
+		scope, call := binding.scope, binding.call
+		if scope == nil {
+			continue
+		}
 		pos := call.Pos()
-		if op == "WithCancel" && !captured.Has(ctx) {
+		if !scope.family.shared {
 			state := ir.NewAssignStmt(pos, nil, ir.NewZero(pos, types.Types[types.TINT]))
 			scope.local = bindOwnerSlot(fn, state, types.Types[types.TINT])
 			body.Append(typecheck.Stmt(state))
@@ -194,7 +235,11 @@ func (p *contextPlan) bind(pkg *ir.Package) {
 		}
 		scope.gate = fn.NewLocal(pos, typecheck.LookupNum(".done", len(fn.Dcl)), types.NewChan(types.NewStruct(nil), types.Cboth))
 		body.Append(makeWorkerChannel(scope.gate, 0))
-		if op == "WithTimeout" {
+		if parent := scope.parent.gate; parent != nil {
+			child := typecheck.ConvNop(scope.gate, types.Types[types.TUNSAFEPTR])
+			body.Append(signalCall(pos, "ownershipSignalLink", parent, child))
+		}
+		if binding.timed {
 			scope.watch(pkg, fn, call, &body)
 		}
 	}
@@ -263,7 +308,13 @@ func (s *cancelScope) cause(pos src.XPos) ir.Node {
 		return signalCall(pos, "ownershipSignalCause", s.gate)
 	}
 	if s.local != nil {
-		return s.local
+		// Private manual cancellation is monotone. A child observes
+		// its own bit or any ancestor bit, including an earlier cancel.
+		var cause ir.Node = s.local
+		for p := s.parent; p != nil && p.local != nil; p = p.parent {
+			cause = typecheck.Expr(ir.NewBinaryExpr(pos, ir.OOR, cause, p.local))
+		}
+		return cause
 	}
 	return ir.NewZero(pos, types.Types[types.TINT])
 }
@@ -318,30 +369,38 @@ func (p *contextPlan) capture(fn *ir.Func) {
 	}) {
 		return
 	}
-	child := contextPlan{fn: fn, values: make(map[*ir.Name]*cancelScope)}
+	child := contextPlan{fn: fn, values: make(map[*ir.Name]*cancelScope), controls: make(map[*ir.Name]*cancelScope)}
+	// A worker can both cancel and observe one signal. Capture its handle
+	// once, preserving the distinct operations allowed on each source name.
+	handles := make(map[*cancelScope]*cancelScope)
 	captures := fn.ClosureVars
 	fn.ClosureVars = nil
 	for _, x := range captures {
 		if p.snapshots[x.Outer] != nil {
 			reject(x, "cannot capture a saved cancellation error")
 		}
-		if p.controls[x.Outer] != nil {
-			reject(x, "cancel function must stay with its controller")
+		dst, s := child.values, p.values[x.Outer]
+		if control := p.controls[x.Outer]; control != nil {
+			dst, s = child.controls, control
 		}
-		s := p.values[x.Outer]
 		if s == nil {
 			fn.ClosureVars = append(fn.ClosureVars, x)
 			continue
 		}
+		if t := handles[s]; t != nil {
+			dst[x] = t
+			continue
+		}
 		t := new(cancelScope)
+		handles[s] = t
 		if s.gate != nil {
 			t.gate = ir.NewClosureVar(x.Pos(), fn, s.gate)
 		} else if s.local != nil {
 			reject(x, "cannot capture a private cancellation state")
 		}
-		child.values[x] = t
+		dst[x] = t
 	}
-	if len(child.values) != 0 {
+	if len(handles) != 0 {
 		ir.WithFunc(fn, child.rewrite)
 	}
 }
@@ -390,8 +449,24 @@ func (p *contextPlan) rewrite() {
 			}
 		case *ir.GoDeferStmt:
 			if s := p.controller(v.Call); s != nil {
-				if v.Op() != ir.ODEFER || len(v.Init()) != 0 || v.DeferAt != nil {
-					reject(v, "cancel function must stay with its controller")
+				if len(v.Init()) != 0 || v.DeferAt != nil {
+					reject(v, "cancellation requires direct registration")
+					return v
+				}
+				if v.Op() == ir.OGO {
+					if s.gate == nil || !frameMain(p.fn) {
+						reject(v, "concurrent cancellation requires a shared signal")
+						return v
+					}
+					pos := v.Pos()
+					task := ir.NewClosureFunc(pos, pos, ir.OGO, types.NewSignature(nil, nil, nil), p.fn, typecheck.Target, 0)
+					task.DeclareParams(true)
+					task.Endlineno = pos
+					ir.WithFunc(task, func() {
+						ch := ir.NewClosureVar(pos, task, s.gate)
+						task.Body = ir.Nodes{cancelSignal(pos, ch)}
+					})
+					v.Call = typecheck.Call(pos, task.OClosure, nil, false)
 					return v
 				}
 				// No observer of a private state survives this frame.

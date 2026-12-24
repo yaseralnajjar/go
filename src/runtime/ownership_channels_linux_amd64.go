@@ -18,6 +18,7 @@ type ownershipChannelSlot struct {
 	_      notInHeap
 	state  ownershipChannel
 	native ownershipNativeChannel
+	signal ownershipSignal
 }
 
 // Handles point to the first field in a slot.
