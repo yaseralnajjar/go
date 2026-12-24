@@ -30,6 +30,7 @@ type taskGroup struct {
 }
 
 type taskChecks struct {
+	versionWrites map[*ir.Name]bool           // shared snapshots selected during atomic lowering
 	virtual       ir.NameSet                  // conditional borrows that must be eliminated
 	inputs        map[*ir.RangeStmt]int       // number of bindings preceding a run of launches
 	borrowWaits   map[*ir.GoDeferStmt]ir.Node // drains required for a shared replacement

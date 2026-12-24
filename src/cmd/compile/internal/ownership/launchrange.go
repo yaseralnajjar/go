@@ -36,45 +36,55 @@ func normalizeLaunchLoops(fn *ir.Func) {
 }
 
 func launchRange(fn *ir.Func, loop *ir.ForStmt) *ir.RangeStmt {
-	if loop.Label != nil || !loop.DistinctVars || len(loop.Init()) != 1 {
-		return nil
-	}
-	init, ok := loop.Init()[0].(*ir.AssignStmt)
-	if !ok || !init.Def || len(init.Init()) != 1 || bound(init.Y, -1) != 0 || len(init.Y.Init()) != 0 {
-		return nil
-	}
-	key, op, step := counterStep(fn, loop)
-	if key == nil || key != init.X || key.Class != ir.PAUTO || key.Defn != init || key.AutoTemp() || op != ir.OADD || bound(step, -1) != 1 {
-		return nil
-	}
-	decl, ok := init.Init()[0].(*ir.Decl)
-	if !ok || decl.X != key {
-		return nil
-	}
-	test, ok := loop.Cond.(*ir.BinaryExpr)
-	if !ok {
-		return nil
-	}
-	cmp, limit := counterBound(test, true, key)
-	if cmp != ir.OLT {
-		return nil
-	}
-	if x, ok := limit.(*ir.Name); ok {
-		if x.Curfn != fn || !stableWorkerLocal(x) {
-			return nil
-		}
-	} else if bound(limit, -1) < 0 {
-		return nil
-	}
-	if writesCounter(loop.Body, key) {
+	key, limit := iterationSpace(fn, loop)
+	if key == nil {
 		return nil
 	}
 	r := ir.NewRangeStmt(loop.Pos(), key, nil, limit, loop.Body, true)
-	r.SetInit(init.Init())
+	r.SetInit(loop.Init()[0].Init())
 	r.Def = true
 	r.SetTypecheck(loop.Typecheck())
 	key.Defn = r
 	return r
+}
+
+// iterationSpace proves that the counter enumerates [0, limit) without
+// repeats. Callers that only need an ordinal need not rewrite the loop.
+func iterationSpace(fn *ir.Func, loop *ir.ForStmt) (*ir.Name, ir.Node) {
+	if loop.Label != nil || !loop.DistinctVars || len(loop.Init()) != 1 {
+		return nil, nil
+	}
+	init, ok := loop.Init()[0].(*ir.AssignStmt)
+	if !ok || !init.Def || len(init.Init()) != 1 || bound(init.Y, -1) != 0 || len(init.Y.Init()) != 0 {
+		return nil, nil
+	}
+	key, op, step := counterStep(fn, loop)
+	if key == nil || key != init.X || key.Class != ir.PAUTO || key.Defn != init || key.AutoTemp() || op != ir.OADD || bound(step, -1) != 1 {
+		return nil, nil
+	}
+	decl, ok := init.Init()[0].(*ir.Decl)
+	if !ok || decl.X != key {
+		return nil, nil
+	}
+	test, ok := loop.Cond.(*ir.BinaryExpr)
+	if !ok {
+		return nil, nil
+	}
+	cmp, limit := counterBound(test, true, key)
+	if cmp != ir.OLT {
+		return nil, nil
+	}
+	if x, ok := limit.(*ir.Name); ok {
+		if x.Curfn != fn || !stableWorkerLocal(x) {
+			return nil, nil
+		}
+	} else if bound(limit, -1) < 0 {
+		return nil, nil
+	}
+	if writesCounter(loop.Body, key) {
+		return nil, nil
+	}
+	return key, limit
 }
 
 // A captured counter is read through a different name inside each

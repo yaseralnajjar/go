@@ -178,14 +178,10 @@ func (tasks *taskChecks) lowerPublications(pkg *ir.Package, values pointerValues
 	main.Dcl = slices.DeleteFunc(main.Dcl, func(x *ir.Name) bool { return cells[x] != nil })
 	pkg.Externs = slices.DeleteFunc(pkg.Externs, func(x *ir.Name) bool { return cells[x] != nil })
 	plan.slots.collect(pkg, main, workers, &plan)
-	// A snapshot can cross a checked launch by value. A captured
-	// binding with another assignment needs a separate guard proof.
-	for _, s := range plan.slots {
-		if s.shared && s.replaced {
-			s.invalid = true
-		}
-	}
-	plan.slots.selectComponents()
+	// An atomic input may also be read or replaced under a mutex.
+	// Select all its aliases together. The capture pass must still
+	// promote and check the shared binding, including main's writes.
+	plan.slots.selectComponents(true)
 	for _, n := range plan.snapshots {
 		if plan.slots.lookup(n).group == nil {
 			reject(n, "atomic pointer snapshot must be non-nil, immutable and used only through checked operations")
@@ -200,7 +196,8 @@ func (tasks *taskChecks) lowerPublications(pkg *ir.Package, values pointerValues
 		c := cells[x]
 		c.declare(pkg, x)
 	}
-	plan.slots.apply(pkg, nil, &plan)
+	tasks.versionWrites = make(map[*ir.Name]bool)
+	plan.slots.apply(pkg, tasks.versionWrites, &plan)
 	return true
 }
 

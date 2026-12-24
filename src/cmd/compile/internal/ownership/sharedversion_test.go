@@ -8,6 +8,19 @@ import "testing"
 
 func TestVersionPublication(t *testing.T) {
 	for _, tc := range []struct{ name, body, want string }{
+		{"identity after join", `
+ var mu sync.Mutex
+ var wg sync.WaitGroup
+ p:=&Row{1,2}
+ first:=p
+ wg.Go(func(){
+  mu.Lock()
+  p=&Row{1,2}
+  mu.Unlock()
+ })
+ wg.Wait()
+ alias:=p
+ println(p==first,p==alias,p.A,first.A)`, "false true 1 1\n"},
 		{"reader", `
  var mu sync.RWMutex
  var wg sync.WaitGroup
@@ -127,7 +140,7 @@ func main(){
 		{"nested mutation", "wg.Wait();q.a[0]++;println(old.a[0])"},
 		{"array slice", "wg.Wait();s:=q.a[:];s[0]++;println(old.a[0])"},
 		{"field address", "wg.Wait();r:=&q.a[0];*r=8;println(old.a[0])"},
-		{"identity", "wg.Wait();println(p==q)"},
+		{"identity before join", "println(p==q);wg.Wait()"},
 		{"nil store", "wg.Wait();p=nil"},
 		{"hidden mutation", "wg.Wait();q.a[0],q.a[1]=3,4;println(old.a[0])"},
 		{"capture outside group", "wg.Wait();defer func(){println(q.a[0])}()"},

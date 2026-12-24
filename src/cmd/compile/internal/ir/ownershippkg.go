@@ -36,6 +36,9 @@ type PackageOwnership struct {
 	OwnershipIntrinsics map[*Func]bool
 	// OwnershipLockRanks strictly increase across nested package mutexes.
 	OwnershipLockRanks map[*Name]int
+	// OwnershipLockHelpers records the entry lock and loop budget of
+	// each function called from another critical section.
+	OwnershipLockHelpers map[*Func]OwnershipLockHelper
 	// OwnershipPublished records private values fixed at the end of package initialization.
 	OwnershipPublished map[*Name]bool
 
@@ -553,4 +556,11 @@ type OwnershipGuard struct {
 	Lock   *Name
 	Lo, Hi int64
 	OwnershipPattern
+}
+
+// OwnershipLockHelper describes a synchronous, single-section function.
+// Trips is the largest product of nested iteration bounds, including calls.
+type OwnershipLockHelper struct {
+	Lock  *Name
+	Trips int64
 }

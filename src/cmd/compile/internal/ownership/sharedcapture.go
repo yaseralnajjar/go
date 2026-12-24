@@ -25,7 +25,14 @@ type sharedCapture struct {
 func (tasks *taskChecks) sharedCaptures(pkg *ir.Package) []*sharedCapture {
 	for _, main := range pkg.Funcs {
 		if frameMain(main) && concreteBody(main) && entryFrame(main) {
-			return tasks.shareWorkers(pkg, main)
+			shared := tasks.shareWorkers(pkg, main)
+			for _, c := range shared {
+				delete(tasks.versionWrites, c.local)
+			}
+			for x := range tasks.versionWrites {
+				reject(x, "atomic snapshot replacement requires a shared binding with a checked lifetime")
+			}
+			return shared
 		}
 	}
 	return nil
@@ -108,6 +115,9 @@ func (tasks *taskChecks) shareWorkers(pkg *ir.Package, main *ir.Func) []*sharedC
 		return nil
 	}
 	written := make(map[*ir.Name]bool)
+	for x := range tasks.versionWrites {
+		written[x] = true
+	}
 	var indirect ir.NameSet
 	var inputs bool
 	for fn := range workers {
@@ -141,7 +151,7 @@ func (tasks *taskChecks) shareWorkers(pkg *ir.Package, main *ir.Func) []*sharedC
 		}
 	}
 	ir.WithFunc(main, func() { tasks.lowerSharedSequences(pkg, main, workers, written) })
-	normalizeSharedVersions(pkg, main, workers, written)
+	tasks.normalizeSharedVersions(pkg, main, workers, written)
 	if inputs || len(indirect) != 0 {
 		normalizeSharedOwners(pkg, main, workers, order, indirect, written)
 	}

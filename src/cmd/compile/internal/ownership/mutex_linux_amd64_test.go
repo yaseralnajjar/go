@@ -396,3 +396,70 @@ func TestAtomicPublicationThreads(t *testing.T) {
 	checkProfiles(t, dir, "ok\n")
 	checkParallelSnapshots(t, dir)
 }
+
+// A protected variable and an atomic cell alias the same immutable
+// generation. Observe it under both protocols, including after the join.
+func TestMixedPublicationThreads(t *testing.T) {
+	const src = `package main
+
+import (
+	"sync"
+	"sync/atomic"
+)
+
+type version struct {
+	sequence int
+	inverse int
+}
+
+func main() {
+	const writers = 12
+	const updates = 2048
+	var mu sync.Mutex
+	var group sync.WaitGroup
+	var latest atomic.Pointer[version]
+	head := &version{0, -1}
+	first := head
+	latest.Store(head)
+	for range writers {
+		group.Go(func() {
+			sum := 0
+			for i := range updates * 512 {
+				sum += i & 511
+				if i&511 != 511 {
+					continue
+				}
+				mu.Lock()
+				old := head
+				head = &version{old.sequence + 1, old.inverse - 1}
+				ok := latest.CompareAndSwap(old, head)
+				distinct := old != head
+				mu.Unlock()
+				view := latest.Load()
+				if sum != 511*256 || !ok || !distinct || view == old || view.sequence <= old.sequence || view.inverse != ^view.sequence {
+					println("torn publication")
+				}
+				sum = 0
+			}
+		})
+	}
+	group.Wait()
+	final := latest.Load()
+	if final == head && first != final && first.sequence == 0 && final.sequence == writers*updates {
+		println("ok")
+	}
+}`
+	for _, kind := range []string{"Pointer", "Value"} {
+		t.Run(kind, func(t *testing.T) {
+			dir := setup(t)
+			code := src
+			if kind == "Value" {
+				code = strings.ReplaceAll(code, "atomic.Pointer[version]", "atomic.Value")
+				code = strings.ReplaceAll(code, "latest.Load()", "latest.Load().(*version)")
+			}
+			write(t, dir, "main.go", code)
+			checkProfiles(t, dir, "ok\n")
+			checkParallelSnapshots(t, dir)
+		})
+	}
+}

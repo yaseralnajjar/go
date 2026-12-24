@@ -317,6 +317,7 @@ func (p taskCycle) valid(checks *taskChecks, bounds *checker, invalid func(ir.No
 				parent.fn = bounds.fn
 				if typecheck.Target != nil {
 					parent.indices = typecheck.Target.OwnershipCellIndices
+					parent.helpers = typecheck.Target.OwnershipLockHelpers
 				}
 			}
 			if invalid(work) || !parent.statement(nil, work, false) {

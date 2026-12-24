@@ -5,16 +5,17 @@
 package ownership
 
 import (
+	"slices"
+
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/staticinit"
 	"cmd/compile/internal/typecheck"
-	"slices"
 )
 
 // A version is a non-nil, immutable object. A pointer assignment can
-// publish a new object or keep an older one alive in a reader. If no
-// operation observes identity, copying the contents at each assignment
-// preserves both observations without retaining the original allocation.
+// publish a new object or keep an older one alive in a reader. Copy
+// the payload at each assignment, and carry the allocation ordinal
+// with it when any observer in the component can compare pointers.
 //
 // This is a representation proof only. The ordinary guard and join
 // checks must still account for every read and write of the shared slot.
@@ -46,11 +47,13 @@ func (slots versionSlots) lookup(n ir.Node) *versionSlot {
 
 // Prove a whole connected component at once. A later store can connect
 // aliases in either direction, including across a loop backedge.
-func (slots versionSlots) selectComponents() bool {
+// During atomic lowering only select components touching an atomic
+// operation. Other captures still need record and alias analysis.
+func (slots versionSlots) selectComponents(atomicOnly bool) bool {
 	changed := false
 	var component []*versionSlot
 	for _, start := range slots {
-		if start.seen || !start.published && !(start.shared && start.replaced) {
+		if start.seen || !start.published && (atomicOnly || !start.shared || !start.replaced) {
 			continue
 		}
 		start.seen = true
@@ -230,7 +233,7 @@ func normalizeStaticVersions(pkg *ir.Package, cells cellBindings) {
 		slots.locals(fn)
 	}
 	slots.collect(pkg, nil, nil, nil)
-	if !slots.selectComponents() {
+	if !slots.selectComponents(false) {
 		return
 	}
 	// Allocate in declaration order to preserve deterministic names.
@@ -247,15 +250,16 @@ func normalizeStaticVersions(pkg *ir.Package, cells cellBindings) {
 	slots.apply(pkg, nil, nil)
 }
 
-func normalizeSharedVersions(pkg *ir.Package, main *ir.Func, workers workerRoots, written map[*ir.Name]bool) {
+func (tasks *taskChecks) normalizeSharedVersions(pkg *ir.Package, main *ir.Func, workers workerRoots, written map[*ir.Name]bool) {
 	slots := make(versionSlots)
+	plan := publicationPlan{slots: slots}
 	slots.locals(main)
 	for fn := range workers {
 		slots.locals(fn)
 	}
-	slots.collect(pkg, main, workers, nil)
-	if slots.selectComponents() {
-		slots.apply(pkg, written, nil)
+	slots.collect(pkg, main, workers, &plan)
+	if slots.selectComponents(false) && plan.identities(main, workers, nil, tasks.cycles) {
+		slots.apply(pkg, written, &plan)
 	}
 }
 

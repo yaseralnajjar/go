@@ -81,11 +81,18 @@ func FuzzVersionSlots(f *testing.F) {
 			}
 		}
 		slots.inspect(fn, nil)
-		slots.selectComponents()
-		for i, x := range names {
-			want := reach[i]&invalid == 0 && reach[i]&(shared&replaced|published) != 0
-			if (slots[x].group != nil) != want {
-				t.Fatalf("ops %x shared %08b slot %d: want selection %v", ops, shared, i, want)
+		for _, atomicOnly := range []bool{true, false} {
+			roots := published
+			if !atomicOnly {
+				roots |= shared & replaced
+			}
+			slots.selectComponents(atomicOnly)
+			for i, x := range names {
+				want := reach[i]&invalid == 0 && reach[i]&roots != 0
+				if (slots[x].group != nil) != want {
+					t.Fatalf("ops %x shared %08b atomicOnly %t slot %d: want selection %v", ops, shared, atomicOnly, i, want)
+				}
+				slots[x].group, slots[x].seen = nil, false
 			}
 		}
 	})

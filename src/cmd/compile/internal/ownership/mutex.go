@@ -106,22 +106,26 @@ func mutexCall(n ir.Node) (*ir.Name, string) {
 // mutex calls may block, without returning control to the scheduler.
 // Check every occurrence of a protected global, including in helpers.
 type mutexAudit struct {
-	fn      *ir.Func
-	startup bool
-	fixed   bool // the guard for each shared location is already known
-	bad     ir.Node
-	reason  string
-	uses    map[*ir.Name]int
-	stores  map[*ir.IndexExpr]*ir.OwnershipSequence
-	indices map[*ir.Name]ir.OwnershipCellIndex
-	keys    indexIntervals // immutable range keys in enclosing loops
-	writes  func() *ir.ReassignOracle
-	trips   int64      // product of enclosing iteration limits
-	inputs  ir.NameSet // immutable captures before worker lifting
-	guards  map[*ir.Name][]ir.OwnershipGuard
-	calls   map[*ir.CallExpr]bool
-	order   []lockEdge
-	ranks   map[*ir.Name]int
+	fn       *ir.Func
+	startup  bool
+	helpers  map[*ir.Func]ir.OwnershipLockHelper
+	required map[*ir.Func]ir.OwnershipLockHelper
+	work     int64      // largest nested iteration count, including helper calls
+	fixed    bool       // check established guards and lock ranks
+	rebound  ir.NameSet // newly shared cells in the parent after worker lifting
+	bad      ir.Node
+	reason   string
+	uses     map[*ir.Name]int
+	stores   map[*ir.IndexExpr]*ir.OwnershipSequence
+	indices  map[*ir.Name]ir.OwnershipCellIndex
+	keys     indexIntervals // immutable range keys in enclosing loops
+	writes   func() *ir.ReassignOracle
+	trips    int64      // product of enclosing iteration limits
+	inputs   ir.NameSet // immutable captures before worker lifting
+	guards   map[*ir.Name][]ir.OwnershipGuard
+	calls    map[*ir.CallExpr]bool
+	order    []lockEdge
+	ranks    map[*ir.Name]int
 }
 
 // The audit sees all accesses only for a private value. A lock in
@@ -163,12 +167,25 @@ func (tasks *taskChecks) auditMutexes(pkg *ir.Package) {
 	a := newMutexAudit(pkg.OwnershipGuards)
 	a.ranks = pkg.OwnershipLockRanks
 	a.indices = pkg.OwnershipCellIndices
+	a.helpers = pkg.OwnershipLockHelpers
 	if !a.fixed {
+		a.helpers = lockHelpers(pkg)
+		a.required = make(map[*ir.Func]ir.OwnershipLockHelper)
 		for _, main := range pkg.Funcs {
 			if frameMain(main) {
 				a.inputs = tasks.workerInputs(main)
 				break
 			}
+		}
+	}
+	if a.fixed {
+		// Initially only worker accesses refer to the shared cell.
+		// After bindShare the parent can cover more bytes than any
+		// worker, for example by replacing a whole record. Check
+		// those regions against all existing guards and freeze them
+		// for the final pre-walk verification.
+		for _, s := range pkg.OwnershipShares {
+			a.rebound.Add(s.Cell)
 		}
 	}
 	for _, fn := range pkg.Funcs {
@@ -187,6 +204,7 @@ func (tasks *taskChecks) auditMutexes(pkg *ir.Package) {
 			return
 		}
 		pkg.OwnershipLockRanks = ranks
+		pkg.OwnershipLockHelpers = a.required
 		for x := range a.guards {
 			if privateTable(x) {
 				pkg.OwnershipSharedStorage.Add(x)
@@ -204,6 +222,7 @@ func verifyMutexes(fn *ir.Func, guards map[*ir.Name][]ir.OwnershipGuard, ranks m
 	a.ranks = ranks
 	if typecheck.Target != nil {
 		a.indices = typecheck.Target.OwnershipCellIndices
+		a.helpers = typecheck.Target.OwnershipLockHelpers
 	}
 	a.inspect(fn)
 	return a.valid()
@@ -222,6 +241,12 @@ func (a *mutexAudit) valid() bool {
 
 func (a *mutexAudit) inspect(fn *ir.Func) {
 	a.fn = fn
+	if saved, ok := a.helpers[fn]; a.fixed && ok {
+		if actual := lockHelper(fn, a.helpers); actual.Lock != saved.Lock || actual.Trips > saved.Trips {
+			a.fail(fn, "cannot verify critical section helper after lowering")
+			return
+		}
+	}
 	a.writes = nil
 	a.checkSequenceWrites(fn)
 	a.list(fn.Body)
@@ -349,8 +374,8 @@ func (a *mutexAudit) list(body ir.Nodes) {
 }
 
 // Every blocking acquisition under another mutex must increase in rank.
-// Both locks are private to this package and no other calls are allowed
-// while holding one. Immediate nesting therefore captures every wait chain.
+// Include the first acquisition of a checked helper. Its body has
+// its own audit, so immediate nesting captures every wait chain.
 type lockEdge struct {
 	outer, inner *ir.Name
 	at           ir.Node
@@ -418,19 +443,8 @@ func (a *mutexAudit) region(held heldMutex, body ir.Nodes) bool {
 		x, op := mutexCall(stmt)
 		switch op {
 		case "Lock", "RLock":
-			if held.name != nil {
-				if held.name.Class != ir.PEXTERN || x.Class != ir.PEXTERN {
-					a.fail(stmt, "nested locks require private package mutexes")
-					return false
-				}
-				if a.fixed {
-					if r := a.ranks[held.name]; r == 0 || a.ranks[x] <= r {
-						a.fail(stmt, "nested mutex acquisition violates the checked lock order")
-						return false
-					}
-				} else {
-					a.order = append(a.order, lockEdge{held.name, x, stmt})
-				}
+			if held.name != nil && !a.nested(held.name, x, stmt) {
+				return false
 			}
 			stack = append(stack, held)
 			held = heldMutex{x, stmt.(*ir.CallExpr), op == "RLock"}
@@ -561,8 +575,8 @@ func (a *mutexAudit) expr(lock *ir.Name, n ir.Node) bool {
 		return false
 	}
 	switch v := n.(type) {
-	case *ir.Name, *ir.SelectorExpr, *ir.IndexExpr:
-		return a.place(lock, n, false) != nil
+	case *ir.Name, *ir.SelectorExpr, *ir.IndexExpr, *ir.CallExpr:
+		return a.readValue(lock, n)
 	case *ir.BasicLit:
 		return true
 	case *ir.ConvExpr:
@@ -600,7 +614,7 @@ func (a *mutexAudit) value(lock *ir.Name, v ir.Node) bool {
 	}
 	lit, ok := v.(*ir.CompLitExpr)
 	if !ok {
-		return a.place(lock, v, false) != nil
+		return a.readValue(lock, v)
 	}
 	if lit.Op() != ir.OARRAYLIT && lit.Op() != ir.OSTRUCTLIT || lit.Prealloc != nil || lit.RType != nil ||
 		len(lit.Init()) != 0 || !packageField(lit.Type()) {
@@ -654,6 +668,7 @@ func (a *mutexAudit) integerRange(lock *ir.Name, r *ir.RangeStmt, read bool) boo
 		defer delete(a.keys, key)
 	}
 	a.trips = max(1, outer) * trips
+	a.work = max(a.work, a.trips)
 	ok := a.statements(lock, r.Body, read)
 	a.trips = outer
 	return ok
@@ -685,6 +700,8 @@ func (a *mutexAudit) statement(lock *ir.Name, n ir.Node, read bool) bool {
 	// A branch rejoins the same critical section only if every path
 	// falls through. In particular, neither arm can release the lock.
 	switch s := n.(type) {
+	case *ir.CallExpr:
+		return a.guardedCall(lock, s)
 	case *ir.IfStmt:
 		return a.expr(lock, s.Cond) && a.statements(lock, s.Body, read) && a.statements(lock, s.Else, read)
 	case *ir.BlockStmt:
@@ -731,7 +748,7 @@ func (a *mutexAudit) access(lock *ir.Name, region loan) bool {
 	}
 	guards := a.guards[x]
 	if !guardedRegion(guards, lock, region) {
-		if a.fixed {
+		if a.fixed && !(a.rebound.Has(x) && frameMain(a.fn)) {
 			return false
 		}
 		for _, g := range guards {

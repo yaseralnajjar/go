@@ -487,6 +487,35 @@ func main(){
 	checkProfiles(t, d, "40\n")
 }
 
+func TestMutexHelper(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "sync"
+var outer, middle, inner sync.Mutex
+var total int
+func add(delta int) int {
+	inner.Lock()
+	total+=delta
+	result:=total
+	inner.Unlock()
+	return result
+}
+func update(delta int) int {
+	middle.Lock()
+	result:=add(delta)
+	middle.Unlock()
+	return result
+}
+func main() {
+	outer.Lock()
+	x:=update(2)
+	y:=update(update(3))
+	outer.Unlock()
+	println(x,y)
+}`)
+	checkProfiles(t, dir, "2 10\n")
+}
+
 func TestMutexOrderReject(t *testing.T) {
 	const head = `package main
 import "sync"
@@ -495,6 +524,12 @@ var r sync.RWMutex
 var x int
 `
 	for _, tc := range []struct{ name, helper, body string }{
+		{"helper cycle", "func f(){a.Lock();a.Unlock()}", "a.Lock();f();a.Unlock()"},
+		{"helper chain cycle", "func g(){c.Lock();c.Unlock()};func f(){b.Lock();g();b.Unlock()}", "a.Lock();f();a.Unlock();c.Lock();a.Lock();a.Unlock();c.Unlock()"},
+		{"helper argument", "func f(v int){b.Lock();x=v;b.Unlock()}", "v:=0;a.Lock();f(1/v);a.Unlock()"},
+		{"helper trap", "func f(){b.Lock();x/=x;b.Unlock()}", "a.Lock();f();a.Unlock()"},
+		{"helper release gap", "func f(){b.Lock();b.Unlock();println(1)}", "a.Lock();f();a.Unlock()"},
+		{"helper budget", "func f(){b.Lock();for range 2048{x++};b.Unlock()}", "a.Lock();for range 2048{f()};a.Unlock()"},
 		{"opposite functions", "func f(){a.Lock();b.Lock();b.Unlock();a.Unlock()}", "f();b.Lock();a.Lock();a.Unlock();b.Unlock()"},
 		{"indirect cycle", "func f(){c.Lock();a.Lock();a.Unlock();c.Unlock()}", "f();a.Lock();b.Lock();b.Unlock();a.Unlock();b.Lock();c.Lock();c.Unlock();b.Unlock()"},
 		{"conditional cycle", "", "a.Lock();if x>0{b.Lock();b.Unlock()};a.Unlock();b.Lock();a.Lock();a.Unlock();b.Unlock()"},

@@ -111,7 +111,7 @@ func atomicAddress(call *ir.CallExpr, a ir.Node) *ir.Name {
 // propagates ordinary state access through the entire worker call graph.
 func UsesPackageState(fn *ir.Func) bool {
 	private := false
-	guarded := false
+	_, guarded := typecheck.Target.OwnershipLockHelpers[fn]
 	guards := typecheck.Target.OwnershipGuards
 	ranks := typecheck.Target.OwnershipLockRanks
 	loans := collectTableLoans(fn)

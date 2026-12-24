@@ -55,7 +55,7 @@ func (v *versionIdentity) plan(x *ir.Name, payload *types.Type) bool {
 	})
 	types.CalcSize(layout)
 	if !packageField(layout) || payload.Size() == 0 {
-		reject(x, "atomic pointer identity requires a non-empty snapshot with room for its identity")
+		reject(x, "snapshot identity requires a non-empty snapshot with room for its identity")
 		return false
 	}
 	for _, s := range family {
@@ -77,7 +77,7 @@ func (p *publicationPlan) wrap(source, value ir.Node, layout *types.Type) ir.Nod
 	idx := p.ids[source]
 	id := typecheck.DefaultLit(typecheck.Expr(idx.ordinal(pos)), types.Types[types.TINT])
 	if !idx.matches(id) {
-		reject(source, "cannot verify atomic pointer identity ordinal")
+		reject(source, "cannot verify snapshot identity ordinal")
 	}
 	elts := ir.Nodes{ir.NewStructKeyExpr(pos, layout.Field(0), value), ir.NewStructKeyExpr(pos, layout.Field(1), id)}
 	return typecheck.Expr(ir.NewCompLitExpr(pos, ir.OCOMPLIT, layout, elts))
@@ -97,6 +97,15 @@ func (p *publicationPlan) identities(main *ir.Func, workers workerRoots, order [
 	}
 	for _, x := range order {
 		if !p.cells[x].identity.plan(x, p.cells[x].payload) {
+			return false
+		}
+	}
+	// A guarded component need not include an atomic cell. Every
+	// selected component of this kind has a captured entry-frame
+	// root. Use declaration order to choose its layout deterministically.
+	for _, x := range main.Dcl {
+		s := p.slots[x]
+		if s != nil && s.group != nil && s.shared && !s.identity.plan(x, x.Type().Elem()) {
 			return false
 		}
 	}
@@ -142,7 +151,7 @@ func (p *publicationPlan) identities(main *ir.Func, workers workerRoots, order [
 			if idx, ok := p.ids[n]; ok {
 				next, valid := versionOrdinal(fn, loops, total)
 				if idx.base != 0 || !valid {
-					reject(n, "atomic pointer identity requires distinct bounded allocation sites")
+					reject(n, "snapshot identity requires distinct bounded allocation sites")
 					return true
 				}
 				p.ids[n] = next
@@ -151,18 +160,26 @@ func (p *publicationPlan) identities(main *ir.Func, workers workerRoots, order [
 			return false
 		}
 		var visit func(ir.Node) bool
+		body := func(stmts ir.Nodes, dim versionLoop) bool {
+			loops = append(loops, dim)
+			stop := slices.ContainsFunc(stmts, visit)
+			loops = loops[:len(loops)-1]
+			return stop
+		}
 		visit = func(n ir.Node) bool {
 			if reserve(n) {
 				return true
 			}
 			switch v := n.(type) {
 			case *ir.ForStmt:
+				if key, trips := iterationSpace(fn, v); key != nil {
+					if limit := workerCeiling(trips, math.MaxInt64); limit >= 0 {
+						return body(v.Body, versionLoop{fn: fn, key: key, limit: max(1, limit)})
+					}
+				}
 				return slices.ContainsFunc(p.singleCommits(v), reserve)
 			case *ir.RangeStmt:
-				loops = append(loops, versionLoop{fn: fn, loop: v, reservation: reservations[v]})
-				stop := slices.ContainsFunc(v.Body, visit)
-				loops = loops[:len(loops)-1]
-				return stop
+				return body(v.Body, versionLoop{fn: fn, loop: v, reservation: reservations[v]})
 			case *ir.GoDeferStmt:
 				if child := taskLiteral(v, fn); child != nil && workers[child].root != nil {
 					return walk(child)
@@ -178,7 +195,7 @@ func (p *publicationPlan) identities(main *ir.Func, workers workerRoots, order [
 	valid := true
 	for n, idx := range p.ids {
 		if idx.base == 0 {
-			reject(n, "atomic pointer identity requires a bounded launch and allocation path")
+			reject(n, "snapshot identity requires a bounded launch and allocation path")
 			valid = false
 		}
 	}

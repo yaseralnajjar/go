@@ -93,6 +93,17 @@ func TestAtomicPublication(t *testing.T) {
   }
  }
  println(*p.Load())`, "100\n"},
+		{"nested counted replacements", `
+ var p atomic.Pointer[Row]
+ p.Store(new(Row))
+ first:=p.Load()
+ for i:=0;i<4;i++{
+  for range 3{
+   old:=p.Load()
+   if !p.CompareAndSwap(old,new(Row)) || p.Load()==old || p.Load()==first {println("bad")}
+  }
+ }
+ println(first.A)`, "0\n"},
 		{"multiple writers", `
  var wg sync.WaitGroup
  current.Store(&Row{A:1})
@@ -113,6 +124,33 @@ func TestAtomicPublication(t *testing.T) {
 			checkProfiles(t, dir, tc.want)
 		})
 	}
+}
+
+func TestAtomicPublicationParent(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import ("sync"; "sync/atomic")
+type Row struct{A int}
+func main(){
+ var wg sync.WaitGroup
+ var mu sync.Mutex
+ var published atomic.Pointer[Row]
+ p:=&Row{A:1}
+ published.Store(p)
+ wg.Go(func(){
+  mu.Lock()
+  mismatch:=published.Load()!=p
+  mu.Unlock()
+  if mismatch {println("bad")}
+ })
+ mu.Lock()
+ p=&Row{A:2}
+ published.Store(p)
+ mu.Unlock()
+ wg.Wait()
+ println(p==published.Load(),p.A)
+}`)
+	checkProfiles(t, dir, "true 2\n")
 }
 
 func TestAtomicPublicationIdentityWorkers(t *testing.T) {
@@ -188,6 +226,9 @@ func main(){
 
 func TestAtomicPublicationReject(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
+		{"unlocked replacement", "var wg sync.WaitGroup;x:=new(Row);p.Store(x);wg.Go(func(){x=new(Row);p.Store(x)});wg.Wait();println(x==p.Load())"},
+		{"read lock replacement", "var wg sync.WaitGroup;var mu sync.RWMutex;x:=new(Row);p.Store(x);wg.Go(func(){mu.RLock();x=new(Row);p.Store(x);mu.RUnlock()});wg.Wait();println(x==p.Load())"},
+		{"mutation after publication", "var wg sync.WaitGroup;var mu sync.Mutex;x:=new(Row);p.Store(x);wg.Go(func(){mu.Lock();x=new(Row);p.Store(x);mu.Unlock()});wg.Wait();x.A++;println(p.Load().A)"},
 		{"nil read", "println(p.Load()==nil)"},
 		{"conditional init", "if flag(){p.Store(new(Row))};println(p.Load().A)"},
 		{"self init", "p.Store(&Row{A:p.Load().A})"},
@@ -199,7 +240,7 @@ func TestAtomicPublicationReject(t *testing.T) {
 		{"mutated expected", "x:=new(Row);p.Store(x);p.CompareAndSwap(x,new(Row));x.A++"},
 		{"mutated replacement", "x:=new(Row);p.Store(new(Row));p.CompareAndSwap(p.Load(),x);x.A++"},
 		{"mutated key", "p.Store(new(Row));for i:=range 2{i=0;p.CompareAndSwap(p.Load(),&Row{A:i})}"},
-		{"repeated allocation", "p.Store(new(Row));for i:=0;i<2;i++{p.CompareAndSwap(p.Load(),new(Row))}"},
+		{"reused counter", "p.Store(new(Row));for i:=0;i<2;i++{i=0;p.CompareAndSwap(p.Load(),new(Row))}"},
 		{"ordinal overflow", "p.Store(new(Row));for range 1<<32{for range 1<<32{p.CompareAndSwap(p.Load(),new(Row))}}"},
 		{"forward nil path", "x:=new(Row);if flag(){x=nil};p.Store(x)"},
 		{"forward invalidated source", "x:=new(Row);p.Store(x);y:=p.Load();p.Store(y);y.A++"},
