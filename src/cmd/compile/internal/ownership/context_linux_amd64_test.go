@@ -121,6 +121,7 @@ func main(){ctx,cancel:=context.WithTimeout(context.Background(),time.Second);de
 func TestContextLedger(t *testing.T) {
 	for _, tc := range []struct{ name, start, cancel string }{
 		{"direct", "ctx,cancel:=context.WithTimeout(context.Background(),time.Hour);defer cancel()", "cancel()"},
+		{"absolute", "p,stop:=context.WithDeadline(context.Background(),time.Now().Add(time.Hour));ctx,cancel:=context.WithTimeout(p,2*time.Hour);defer cancel()", "go stop()"},
 		{"worker", "p,stop:=context.WithCancel(context.Background());ctx,cancel:=context.WithTimeout(p,time.Hour);defer cancel()", "go stop()"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -298,6 +299,170 @@ func main(){
 			overlay := runtimeSourceOverlay(t, "ownership_timer_linux_amd64.go", [2]string{tc.old, tc.replacement})
 			if out, err := build(t, dir, "-ownership", overlay); err == nil || !strings.Contains(out, "ownership: "+tc.want) {
 				t.Fatalf("want %q: %v %s", tc.want, err, out)
+			}
+		})
+	}
+}
+
+// Compare complete timestamps. Equal instants can have distinct locations
+// or monotonic readings, and the second result distinguishes a real zero
+// deadline from the absence of a deadline.
+func TestContextDeadline(t *testing.T) {
+	for _, tc := range []struct{ name, body, want string }{
+		{"zero", `
+ d,ok:=context.TODO().Deadline()
+ root,cancel:=context.WithCancel(context.Background())
+ defer cancel()
+ r,present:=root.Deadline()
+ println(d.IsZero(),ok,r.IsZero(),present)
+ ctx,stop:=context.WithDeadline(root,time.Time{})
+ defer stop()
+ d,ok=ctx.Deadline()
+ println(d.IsZero(),ok,ctx.Err()==context.DeadlineExceeded)`, "true false true false\ntrue true true\n"},
+		{"capture", `
+ calls:=0
+ ctx,stop:=context.WithDeadline(context.Background(),instant(&calls))
+ defer stop()
+ d,ok:=ctx.Deadline()
+ println(calls,ok,d.Unix(),ctx.Err()==context.DeadlineExceeded)`, "1 true 42 true\n"},
+		{"manual", `
+ d:=time.Now().Add(time.Hour)
+ saved:=d
+ p,stop:=context.WithDeadline(context.Background(),d)
+ ctx,cancel:=context.WithCancel(p)
+ defer cancel()
+ d=d.Add(-time.Hour)
+ stop()
+ v,ok:=ctx.Deadline()
+ println(ok,v==saved,ctx.Err()==context.Canceled)`, "true true true\n"},
+		{"equal", `
+ d:=time.Now().Add(time.Hour)
+ p,stop:=context.WithDeadline(context.Background(),d)
+ defer stop()
+ ctx,cancel:=context.WithDeadline(p,d.UTC())
+ defer cancel()
+ v,ok:=ctx.Deadline()
+ println(ok,v==d.UTC(),v==d)`, "true true false\n"},
+		{"earlier", `
+ p,stop:=context.WithTimeout(context.Background(),time.Hour)
+ defer stop()
+ d:=time.Now().Add(time.Millisecond)
+ ctx,cancel:=context.WithDeadline(p,d)
+ defer cancel()
+ <-ctx.Done()
+ v,ok:=ctx.Deadline()
+ println(ok,v==d,p.Err()==nil,ctx.Err()==context.DeadlineExceeded)`, "true true true true\n"},
+		{"later", `
+ d:=time.Now().Add(time.Millisecond)
+ p,stop:=context.WithDeadline(context.Background(),d)
+ defer stop()
+ ctx,cancel:=context.WithTimeout(p,time.Hour)
+ defer cancel()
+ done:=make(chan bool)
+ go func(){
+  v,ok:=ctx.Deadline()
+  <-ctx.Done()
+  done<-ok && v==d && ctx.Err()==context.DeadlineExceeded
+ }()
+ success:=<-done
+ println(success,p.Err()==context.DeadlineExceeded)`, "true true\n"},
+		{"canceled", `
+ p,stop:=context.WithTimeout(context.Background(),time.Hour)
+ stop()
+ ctx,cancel:=context.WithDeadline(p,time.Unix(0,0))
+ defer cancel()
+ d,ok:=ctx.Deadline()
+ println(ok,d.Unix(),ctx.Err()==context.Canceled)`, "true 0 true\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+import("context";"time")
+func instant(n *int)time.Time{*n++;return time.Unix(42,0)}
+func main(){
+`+tc.body+`
+}`)
+			checkProfiles(t, dir, tc.want)
+		})
+	}
+}
+
+// The only path to time.Time and its methods goes through the results
+// of an interface in a different archive.
+func TestContextDeadlineResult(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "context"
+func main(){
+ d,ok:=context.Background().Deadline()
+ println(d.IsZero(),ok)
+ ctx,cancel:=context.WithTimeout(context.Background(),0)
+ defer cancel()
+ v,present:=ctx.Deadline()
+ println(v.IsZero(),present)
+}`)
+	checkProfiles(t, dir, "true false\nfalse true\n")
+}
+
+// Keep a request buffer live across a blocking read. Only the deadline
+// worker can finish the stream. It must run even with a single processor.
+func TestContextSocketDeadline(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import("context";"encoding/json";"syscall";"time")
+func main(){
+ pair,e:=syscall.Socketpair(syscall.AF_UNIX,syscall.SOCK_STREAM,0)
+ if e!=nil{return}
+ defer syscall.Close(pair[0])
+ defer syscall.Close(pair[1])
+ writer:=pair[1]
+ msg:=[]byte{'{','"','i','d','"',':','4','2','}'}
+ if n,err:=syscall.Write(writer,msg);n!=len(msg)||err!=nil{return}
+ p,stop:=context.WithDeadline(context.Background(),time.Now().Add(5*time.Millisecond))
+ defer stop()
+ ctx,cancel:=context.WithTimeout(p,time.Hour)
+ defer cancel()
+ finished:=make(chan bool)
+ go func(){
+  d,ok:=ctx.Deadline()
+  <-ctx.Done()
+  err:=syscall.Shutdown(writer,syscall.SHUT_WR)
+  finished<-err==nil && ok && time.Until(d)<=0 && ctx.Err()==context.DeadlineExceeded
+ }()
+ size:=read(pair[0])
+ expired:=<-finished
+ println(expired,size)
+}
+func read(fd int)int{
+ buf:=make([]byte,65537)
+ used:=0
+ for used<len(buf){
+  n,err:=syscall.Read(fd,buf[used:])
+  if err==syscall.EINTR{continue}
+  if err!=nil||n<0||n>len(buf)-used{return -1}
+  if n==0{break}
+  used+=n
+ }
+ if json.Valid(buf[:used]){return used}
+ return -2
+}`)
+	t.Setenv("GOMAXPROCS", "1")
+	checkProfiles(t, dir, "true 9\n")
+}
+
+func TestContextClockContract(t *testing.T) {
+	for _, tc := range []struct{ name, before, after string }{
+		{"deadline", "func (d Duration) deadline() Time  { return Now().Add(d) }", "func (d Duration) deadline() int { return 0 }"},
+		{"remaining", "remaining() Duration { return Until(t) }", "remaining() int64 { return 0 }"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+import "context"
+func main(){ctx,cancel:=context.WithTimeout(context.Background(),1);defer cancel();<-ctx.Done()}`)
+			overlay := packageSourceOverlay(t, "time", "ownership_linux_amd64.go", [2]string{tc.before, tc.after})
+			if out, err := build(t, dir, "-ownership", overlay); err == nil || !strings.Contains(out, "ownership: missing or invalid checked clock method "+tc.name) {
+				t.Fatalf("want clock signature rejection: %v %s", err, out)
 			}
 		})
 	}

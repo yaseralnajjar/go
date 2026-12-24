@@ -547,11 +547,24 @@ slot to the parent before the child, even when no worker directly
 captures the parent. The [handle audit](context_internal_test.go) and
 [scheduler](../../../../runtime/ownership_timer_linux_amd64.go)
 both require increasing indices. Each child can be linked only once.
-A closed parent passes on its cause immediately. An earlier inherited
-deadline suppresses a later timer registration.
+A closed parent passes on its cause immediately.
 
-Each shared channel slot reserves 16 bytes for the earliest deadline
-and two one-based indices. A parent points to its first child, and each
+A timed context snapshots its argument once. For a relative timeout,
+the [time package](../../../../time/ownership_linux_amd64.go) first adds
+the duration to the current time. The compiler compares timestamps with
+`Time.Before` before converting the effective deadline to a scheduler
+delay. Only a strictly earlier parent suppresses the child timer. Equal
+instants may have different locations or monotonic readings. The child
+keeps its own representation in that case.
+
+A worker reading `Deadline` receives a copy of the selected time. A
+worker responsible for expiry receives a scheduler tick or a disabled
+timer for an inherited deadline. A disabled timer requires a linked
+child and never enters the timer heap. A nonpositive delay on a live
+context with its own deadline closes the signal during registration.
+
+Each shared channel slot reserves eight bytes for two one-based
+indices. A parent points to its first child, and each
 child points to the next sibling. On cancellation the scheduler detaches
 child lists and uses the sibling links as an iterative work list. It
 leaves the original root's sibling link intact. Already closed children

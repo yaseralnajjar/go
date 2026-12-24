@@ -289,6 +289,11 @@ func Until(t Time) Duration {
 	return t.Sub(Now())
 }
 
+// The context lowering uses these methods through the checked method
+// set, including in callers that do not directly import time.
+func (d Duration) deadline() Time  { return Now().Add(d) }
+func (t Time) remaining() Duration { return Until(t) }
+
 // Unix returns the local time corresponding to sec seconds and nsec
 // nanoseconds since January 1, 1970 UTC. nsec need not be normalized.
 func Unix(sec, nsec int64) Time {

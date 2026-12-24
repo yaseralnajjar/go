@@ -59,3 +59,7 @@ func WithCancel(parent Context) (Context, CancelFunc)
 // WithTimeout cancels the child when the timeout expires or the caller
 // invokes the returned CancelFunc, whichever happens first.
 func WithTimeout(parent Context, timeout time.Duration) (Context, CancelFunc)
+
+// WithDeadline returns a child whose deadline is the earlier of d and
+// the parent deadline. Cancel releases the associated timer.
+func WithDeadline(parent Context, d time.Time) (Context, CancelFunc)

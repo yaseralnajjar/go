@@ -18,7 +18,7 @@ import (
 // ownership compiler. Only the checked standard library declares them.
 func ContextOperation(name string) bool {
 	switch name {
-	case "Background", "TODO", "WithCancel", "WithTimeout":
+	case "Background", "TODO", "WithCancel", "WithTimeout", "WithDeadline":
 		return true
 	}
 	return false
@@ -42,7 +42,7 @@ func contextOperation(fn *ir.Func) string {
 		if sig.NumParams() == 0 && sig.NumResults() == 1 {
 			return name
 		}
-	case "WithCancel", "WithTimeout":
+	case "WithCancel", "WithTimeout", "WithDeadline":
 		if sig.NumResults() != 2 || sig.NumParams() < 1 || !contextType(sig.Param(0).Type) {
 			return ""
 		}
@@ -54,7 +54,8 @@ func contextOperation(fn *ir.Func) string {
 		if name == "WithCancel" && sig.NumParams() == 1 {
 			return name
 		}
-		if name == "WithTimeout" && sig.NumParams() == 2 && durationType(sig.Param(1).Type, types.PkgMap()["time"]) {
+		if sig.NumParams() == 2 && (name == "WithTimeout" && durationType(sig.Param(1).Type, types.PkgMap()["time"]) ||
+			name == "WithDeadline" && timestampType(sig.Param(1).Type)) {
 			return name
 		}
 	}
@@ -62,14 +63,15 @@ func contextOperation(fn *ir.Func) string {
 }
 
 // A context never becomes an interface box. Its controller and every
-// observer must be accounted for in the original scope. The only value
-// passed to a worker is the scheduler's existing channel handle.
+// observer must be accounted for in the original scope. Workers receive
+// only the scheduler handle and any requested timestamp by value.
 type cancelScope struct {
-	parent *cancelScope
-	family *cancelScope // first derived context, nil for Background or TODO
-	shared bool         // set on family if any descendant needs the scheduler
-	gate   *ir.Name
-	local  *ir.Name
+	parent   *cancelScope
+	family   *cancelScope // first derived context, nil for Background or TODO
+	shared   bool         // set on family if any descendant needs the scheduler
+	gate     *ir.Name
+	local    *ir.Name
+	deadline *ir.Name // immutable effective time, including inherited deadlines
 }
 
 type contextPlan struct {
@@ -185,7 +187,7 @@ func (p *contextPlan) bind(pkg *ir.Package) {
 		}
 		target := directTarget(call)
 		op := contextOperation(target)
-		if op != "WithCancel" && op != "WithTimeout" {
+		if op != "WithCancel" && op != "WithTimeout" && op != "WithDeadline" {
 			continue
 		}
 		ctx, cancel := as.Lhs[0].(*ir.Name), as.Lhs[1].(*ir.Name)
@@ -204,7 +206,7 @@ func (p *contextPlan) bind(pkg *ir.Package) {
 		if scope.family == nil {
 			scope.family = scope
 		}
-		timed := op == "WithTimeout"
+		timed := op != "WithCancel"
 		if timed || captured.Has(ctx) || captured.Has(cancel) {
 			scope.family.shared = true
 		}
@@ -239,6 +241,7 @@ func (p *contextPlan) bind(pkg *ir.Package) {
 			child := typecheck.ConvNop(scope.gate, types.Types[types.TUNSAFEPTR])
 			body.Append(signalCall(pos, "ownershipSignalLink", parent, child))
 		}
+		scope.deadline = scope.parent.deadline
 		if binding.timed {
 			scope.watch(pkg, fn, call, &body)
 		}
@@ -246,17 +249,105 @@ func (p *contextPlan) bind(pkg *ir.Package) {
 	fn.Body = body
 }
 
-// Timer registration snapshots the duration once. The watcher waits on
-// the same queue as other observers, so an early cancel removes its timer.
+func timestampType(t *types.Type) bool {
+	return t != nil && t.IsStruct() && t.Sym() != nil && t.Sym().Pkg == types.PkgMap()["time"] && t.Sym().Name == "Time" && smallAggregate(t)
+}
+
+// Compare the original times, before converting to a scheduler delay.
+// Time.Before chooses monotonic or wall readings according to both
+// operands. On equality the child retains its own location and reading.
 func (s *cancelScope) watch(pkg *ir.Package, fn *ir.Func, call *ir.CallExpr, body *ir.Nodes) {
 	pos := call.Pos()
-	d := typecheck.Conv(call.Args[1], types.Types[types.TINT64])
-	as := ir.NewAssignStmt(pos, nil, signalCall(pos, "ownershipSignalDeadline", s.gate, d))
-	when := bindOwnerSlot(fn, as, types.Types[types.TUINT64])
+	save := func(v ir.Node) *ir.Name {
+		as := ir.NewAssignStmt(pos, nil, v)
+		x := bindOwnerSlot(fn, as, v.Type())
+		body.Append(typecheck.Stmt(as))
+		return x
+	}
+	d := call.Args[1]
+	if durationType(d.Type(), types.PkgMap()["time"]) {
+		d = clockMethod(pos, "deadline", d)
+		if d == nil {
+			return
+		}
+	}
+	s.deadline = save(d)
+	var inherited ir.Node = typecheck.DefaultLit(ir.NewBool(pos, false), types.Types[types.TBOOL])
+	if parent := s.parent.deadline; parent != nil {
+		earlier := clockMethod(pos, "Before", parent, s.deadline)
+		if earlier == nil {
+			return
+		}
+		inherited = save(earlier)
+		useParent := ir.NewAssignStmt(pos, s.deadline, parent)
+		body.Append(typecheck.Stmt(ir.NewIfStmt(pos, inherited, ir.Nodes{useParent}, nil)))
+		// The branch may write the candidate. Only the single definition
+		// after the join may be captured by a worker.
+		s.deadline = save(s.deadline)
+	}
+	remaining := clockMethod(pos, "remaining", s.deadline)
+	if remaining == nil {
+		return
+	}
+	ns := typecheck.Conv(save(remaining), types.Types[types.TINT64])
+	when := save(signalCall(pos, "ownershipSignalDeadline", s.gate, ns, inherited))
 	task := ir.NewClosureFunc(pos, pos, ir.OGO, types.NewSignature(nil, nil, nil), fn, pkg, 0)
 	task.DeclareParams(true)
 	task.Endlineno = pos
-	body.Append(typecheck.Stmt(as), timerWorker(pos, task, s.gate, when))
+	body.Append(timerWorker(pos, task, s.gate, when))
+}
+
+// Validate the complete signature before constructing a method
+// expression. Its implementation still needs a checked method summary.
+func clockMethod(pos src.XPos, name string, args ...ir.Node) ir.Node {
+	t := args[0].Type()
+	for _, m := range t.Methods() {
+		sig := m.Type
+		if m.Sym.Name != name || sig.Recv().Type != t || sig.IsVariadic() || sig.NumParams() != len(args)-1 || sig.NumResults() != 1 {
+			continue
+		}
+		result := sig.Result(0).Type
+		switch name {
+		case "deadline":
+			if !timestampType(result) {
+				continue
+			}
+		case "Before":
+			if sig.Param(0).Type != args[1].Type() || result != types.Types[types.TBOOL] {
+				continue
+			}
+		case "remaining":
+			if !durationType(result, types.PkgMap()["time"]) {
+				continue
+			}
+		}
+		return typecheck.Call(pos, typecheck.NewMethodExpr(pos, t, m.Sym), args, false)
+	}
+	reject(args[0], "missing or invalid checked clock method "+name)
+	return nil
+}
+
+// Replace only the checked pair of result temporaries. The original
+// assignment retains its destinations, evaluation order and declarations.
+func (p *contextPlan) readDeadline(as *ir.AssignListStmt) {
+	if as.Op() != ir.OAS2 || len(as.Rhs) != 2 {
+		return
+	}
+	call := resultInvocation(as.Rhs)
+	if call == nil {
+		return
+	}
+	scope := p.observer(call, "Deadline")
+	if scope == nil || !verifiedResultTemps(p.fn, call.Fun.Type(), resultCallInit(as.Rhs[0]), as.Rhs) {
+		return
+	}
+	var deadline ir.Node
+	if scope.deadline == nil {
+		deadline = typecheck.Expr(ir.NewZero(call.Pos(), call.Fun.Type().Result(0).Type))
+	} else {
+		deadline = captureLocal(p.fn, scope.deadline)
+	}
+	as.Rhs = ir.Nodes{deadline, typecheck.DefaultLit(ir.NewBool(call.Pos(), scope.deadline != nil), types.Types[types.TBOOL])}
 }
 
 // Observe only methods dispatched on the original, immutable Context.
@@ -274,6 +365,11 @@ func (p *contextPlan) observer(n ir.Node, method string) *cancelScope {
 	// The channel representation is fixed by the scheduler. No adapter
 	// can change its direction or payload.
 	switch method {
+	case "Deadline":
+		sig := sel.Selection.Type
+		if sig.NumParams() != 0 || sig.NumResults() != 2 || !timestampType(sig.Result(0).Type) || sig.Result(1).Type != types.Types[types.TBOOL] {
+			return nil
+		}
 	case "Done":
 		if !c.Type().IsChan() || c.Type().ChanDir() != types.Crecv || !EmptyStruct(c.Type().Elem()) || c.Type().Elem().Sym() != nil {
 			return nil
@@ -391,7 +487,7 @@ func (p *contextPlan) capture(fn *ir.Func) {
 			dst[x] = t
 			continue
 		}
-		t := new(cancelScope)
+		t := &cancelScope{deadline: s.deadline}
 		handles[s] = t
 		if s.gate != nil {
 			t.gate = ir.NewClosureVar(x.Pos(), fn, s.gate)
@@ -428,6 +524,8 @@ func (p *contextPlan) rewrite() {
 	var edit func(ir.Node) ir.Node
 	edit = func(n ir.Node) ir.Node {
 		switch v := n.(type) {
+		case *ir.AssignListStmt:
+			p.readDeadline(v)
 		case *ir.AssignStmt:
 			if stmt := p.snapshot(v); stmt != nil {
 				return stmt
@@ -485,7 +583,7 @@ func (p *contextPlan) rewrite() {
 			}
 		case *ir.Name:
 			if p.values[v] != nil || p.controls[v] != nil || p.snapshots[v] != nil || v.Class == ir.PFUNC && contextOperation(v.Func) != "" {
-				reject(v, "context requires a checked root, direct cancellation, Done receive or Err comparison")
+				reject(v, "context requires a checked root, direct cancellation, Deadline assignment, Done receive or Err comparison")
 			}
 		case *ir.ClosureExpr:
 			p.capture(v.Func)

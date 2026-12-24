@@ -32,6 +32,21 @@ func (g templateGraph) recordResults(p *Package, d ast.Decl, imports map[string]
 		// obtain a value. In particular an array length, a struct tag
 		// or a function parameter cannot supply the result receiver.
 		next := func(x ast.Expr) { connect(key, selector, x) }
+		// Embedded names can promote selectors. A named field or
+		// interface method exposes its type only when selected. For
+		// methods the function walk below follows just the results.
+		members := func(list *ast.FieldList) {
+			for _, f := range list.List {
+				if len(f.Names) == 0 {
+					next(f.Type)
+				}
+				for _, name := range f.Names {
+					if name.IsExported() {
+						connect(key, "."+name.Name, f.Type)
+					}
+				}
+			}
+		}
 		switch t := ast.Unparen(expr).(type) {
 		case *ast.Ident:
 			add(key, selector, templateFunc{p, t.Name})
@@ -70,18 +85,9 @@ func (g templateGraph) recordResults(p *Package, d ast.Decl, imports map[string]
 				}
 			}
 		case *ast.StructType:
-			for _, field := range t.Fields.List {
-				if len(field.Names) == 0 {
-					next(field.Type)
-				}
-				// For nested anonymous records the innermost selector
-				// suffices as a conservative filter.
-				for _, name := range field.Names {
-					if name.IsExported() {
-						connect(key, "."+name.Name, field.Type)
-					}
-				}
-			}
+			members(t.Fields)
+		case *ast.InterfaceType:
+			members(t.Methods)
 		}
 	}
 	switch d := d.(type) {

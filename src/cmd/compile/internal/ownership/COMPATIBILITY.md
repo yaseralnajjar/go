@@ -23,11 +23,18 @@ func main() {
 ```
 
 Start with `context.Background()` or `context.TODO()`, directly or
-through an immutable local. Declare both results of `WithCancel` or
-`WithTimeout` in a fresh binding. Each checked child can in turn be
+through an immutable local. Declare both results of `WithCancel`,
+`WithDeadline` or `WithTimeout` in a fresh binding. Each checked child can in turn be
 the parent of other children. Canceling a child leaves its siblings
 and parent running. A child created after its parent has been canceled
 inherits the existing error, even for a nonpositive timeout.
+
+Read the effective deadline with `d, ok := ctx.Deadline()`. The call
+returns the exact earlier timestamp, including the location and any
+monotonic reading. A manual child inherits its parent's deadline. A
+zero timestamp with `ok == true` denotes an expired deadline. A context
+without a deadline returns the zero time and `false`. Calling `cancel`
+does not change either result.
 
 Workers may capture the context, its cancel function or both. Direct
 calls, including `go cancel()` and `defer cancel()`, may race safely.
@@ -38,7 +45,7 @@ A tree with only private manual cancellation uses local state words.
 A worker capture or timeout moves the whole tree to the scheduler.
 Only main can register a shared tree, in its outer function body.
 Receiving from `Done` requires a scheduler signal. Saved channels,
-escaping callbacks, request context forwarding, `Deadline` and `Value`
+escaping callbacks, request context forwarding and `Value`
 still require more analysis. See [runtime behavior](RUNTIME.md#sleep-and-cancellation)
 and [tests](context_linux_amd64_test.go).
 

@@ -13,7 +13,6 @@ import "unsafe"
 // slot can only parent a later one, so no edge can introduce a cycle.
 type ownershipSignal struct {
 	first, next uint32
-	deadline    uint64 // earliest absolute deadline in the ancestor chain
 }
 
 //go:nosplit
@@ -23,7 +22,7 @@ func ownershipSignalLink(parent, child unsafe.Pointer) {
 	p, from := ownershipLookupChannel(parent)
 	c, to := ownershipLookupChannel(child)
 	if p >= c || from.state.capacity != 0 || from.state.elemBytes != 0 || to.state.capacity != 0 || to.state.elemBytes != 0 ||
-		to.state.linked || to.state.closed || to.signal.first != 0 || to.signal.deadline != 0 {
+		to.state.linked || to.state.closed || to.signal.first != 0 {
 		ownershipFatal()
 	}
 	to.state.linked = true
@@ -33,7 +32,6 @@ func ownershipSignalLink(parent, child unsafe.Pointer) {
 		}
 		return
 	}
-	to.signal.deadline = from.signal.deadline
 	to.signal.next = from.signal.first
 	from.signal.first = c + 1
 }
@@ -83,12 +81,11 @@ func ownershipTimerClaim(signal unsafe.Pointer, expired bool) bool {
 //go:nowritebarrierrec
 func ownershipTimerWait(signal unsafe.Pointer, deadline uint64) bool {
 	_, slot := ownershipLookupChannel(signal)
-	if slot.state.capacity != 0 || slot.state.elemBytes != 0 || deadline == ownershipTimerOff {
+	if slot.state.capacity != 0 || slot.state.elemBytes != 0 || deadline == ownershipTimerOff && !slot.state.linked {
 		ownershipFatal()
 	}
-	// An earlier ancestor already has a waiter. Let its claim publish
-	// to both signals, including when the scheduler wakes after both times.
-	if slot.state.closed || slot.signal.deadline != 0 && slot.signal.deadline < deadline {
+	// An inherited deadline already has a waiter on an ancestor.
+	if slot.state.closed || deadline == ownershipTimerOff {
 		return false
 	}
 	if deadline != 0 {
@@ -119,18 +116,17 @@ func ownershipTimerWait(signal unsafe.Pointer, deadline uint64) bool {
 //go:nosplit
 //go:noinline
 //go:nowritebarrierrec
-func ownershipSignalDeadline(gate unsafe.Pointer, ns int64) uint64 {
+func ownershipSignalDeadline(gate unsafe.Pointer, ns int64, inherited bool) uint64 {
 	now := ownershipNow()
 	_, slot := ownershipLookupChannel(gate)
 	if slot.state.closed {
 		return 0
 	}
+	if inherited {
+		return ownershipTimerOff
+	}
 	if ns > 0 {
-		when := now + uint64(ns)
-		if slot.signal.deadline == 0 || when < slot.signal.deadline {
-			slot.signal.deadline = when
-		}
-		return when
+		return now + uint64(ns)
 	}
 	if !ownershipTimerClaim(gate, true) {
 		ownershipFatal()

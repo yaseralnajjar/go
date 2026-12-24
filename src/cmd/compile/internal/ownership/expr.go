@@ -453,6 +453,7 @@ func (c *checker) call(n *ir.CallExpr, deferred bool) loan {
 			if ch := callbackChannel(c.fn, n, name); ch != nil && c.shared[ch] {
 				if name == "ownershipSignalDeadline" {
 					c.value(n.Args[1])
+					c.value(n.Args[2])
 				}
 				return loan{}
 			}
