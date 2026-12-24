@@ -20,6 +20,9 @@ func recordReturns(body ir.Nodes) bool {
 			return true
 		case *ir.BlockStmt:
 			return recordReturns(n.List)
+		case *ir.ForStmt:
+			// The verifier excludes branches out of a loop.
+			return n.Cond == nil && ir.Any(n, func(x ir.Node) bool { return x.Op() == ir.ORETURN })
 		case *ir.IfStmt:
 			return recordReturns(n.Body) && recordReturns(n.Else)
 		}
@@ -94,7 +97,11 @@ func joinRecordReturns(fn *ir.Func) bool {
 				n.Body, exits = rewrite(n.Body)
 				if exits {
 					more := ir.NewUnaryExpr(n.Pos(), ir.ONOT, done)
-					n.Cond = typecheck.Expr(ir.NewLogicalExpr(n.Pos(), ir.OANDAND, more, n.Cond))
+					if n.Cond == nil {
+						n.Cond = typecheck.Expr(more)
+					} else {
+						n.Cond = typecheck.Expr(ir.NewLogicalExpr(n.Pos(), ir.OANDAND, more, n.Cond))
+					}
 				}
 			case *ir.IfStmt:
 				// When one branch always exits, the other is the only

@@ -197,6 +197,13 @@ func (v *recordVerifier) block(body ir.Nodes, outer bool) bool {
 			dispatch := v.dispatch(results)
 			for i, result := range results {
 				t := v.fn.Type().Result(i).Type
+				// Project a returned header at the original exit. The caller
+				// must still prove its bounds, root and last use. Multiple
+				// exits need a common lifetime before they can be joined.
+				if view(t) && outer && v.buffer(result) && types.Identical(result.Type(), t) {
+					v.specialized = true
+					continue
+				}
 				if !types.Identical(result.Type(), t) || !dispatch && !v.value(result, t) {
 					return false
 				}
@@ -235,7 +242,12 @@ func (v *recordVerifier) assign(n *ir.AssignStmt) bool {
 		}
 		return true
 	}
-	if !v.value(n.Y, n.X.Type()) && !v.element(n.Y) && !v.copyBuffer(n.Y) && !v.dispatch(ir.Nodes{n.Y}) {
+	// Keep element stores as single assignments. The ordinary bounds
+	// and loan checks see the actual buffer after field projection.
+	if e, ok := n.X.(*ir.IndexExpr); ok {
+		return !n.Def && len(n.Init()) == 0 && v.bufferIndex(e) && v.value(n.Y, e.Type())
+	}
+	if !v.value(n.Y, n.X.Type()) && !(n.Y.Type().IsBoolean() && v.condition(n.Y)) && !v.element(n.Y) && !v.copyBuffer(n.Y) && !v.dispatch(ir.Nodes{n.Y}) {
 		return false
 	}
 	if n.Def {
@@ -254,7 +266,7 @@ func (v *recordVerifier) assign(n *ir.AssignStmt) bool {
 // excludes breaks and continues, so a post statement runs only on
 // fallthrough. The exit join handles returns from nested loops.
 func (v *recordVerifier) loop(n *ir.ForStmt) bool {
-	if n.Label != nil || n.Cond == nil || len(n.Init()) > 1 {
+	if n.Label != nil || len(n.Init()) > 1 {
 		return false
 	}
 	parent := v.locals
@@ -272,7 +284,7 @@ func (v *recordVerifier) loop(n *ir.ForStmt) bool {
 			return false
 		}
 	}
-	return v.condition(n.Cond) && v.block(n.Body, false)
+	return (n.Cond == nil || v.condition(n.Cond)) && v.block(n.Body, false)
 }
 
 // An element load may fault. Only project a direct assignment and
@@ -289,7 +301,11 @@ func (v *recordVerifier) element(n ir.Node) bool {
 		n = c.X
 	}
 	e, ok := n.(*ir.IndexExpr)
-	return ok && e.Op() == ir.OINDEX && !e.Bounded() && !e.Assigned && e.RType == nil && len(e.Init()) == 0 &&
+	return ok && v.bufferIndex(e)
+}
+
+func (v *recordVerifier) bufferIndex(e *ir.IndexExpr) bool {
+	return e.Op() == ir.OINDEX && !e.Bounded() && !e.Assigned && e.RType == nil && len(e.Init()) == 0 &&
 		scalar(e.Type()) && v.buffer(e.X) && e.Index.Type().IsInteger() && v.value(e.Index, e.Index.Type())
 }
 

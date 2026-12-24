@@ -85,7 +85,27 @@ func (methods recordMethods) bindErrorOperands(fn *ir.Func) {
 		if !found {
 			return nil
 		}
-		return append(splitLogical(fn, root), stmt)
+		// Keep the predicates on their original edges when lowering
+		// a guarded call. The rewrite visits the new body, but not
+		// the replacement condition. A compound left operand still
+		// needs the general lowering below.
+		if branch, ok := stmt.(*ir.IfStmt); ok && root == &branch.Cond && len(branch.Else) == 0 {
+			if cond, ok := branch.Cond.(*ir.LogicalExpr); ok && cond.Op() == ir.OANDAND && logicalOperand(&cond.X) == nil {
+				inner := ir.NewIfStmt(branch.Pos(), cond.Y, branch.Body, nil)
+				branch.Cond, branch.Body = cond.X, ir.Nodes{typecheck.Stmt(inner)}
+				return ir.Nodes{branch}
+			}
+		}
+		// The projected method has to bind this temporary in the
+		// caller, so give it an explicit definition like other locals.
+		pos := (*root).Pos()
+		as := ir.NewAssignStmt(pos, nil, ir.NewBool(pos, false))
+		result := bindOwnerSlot(fn, as, (*root).Type())
+		body := ir.Nodes{as}
+		storeLogical(&body, result, *root)
+		typecheck.Stmts(body)
+		*root = result
+		return append(body, stmt)
 	})
 	rewriteStatements(fn, func(stmt ir.Node) ir.Nodes {
 		if len(stmt.Init()) != 0 {

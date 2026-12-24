@@ -12,14 +12,16 @@ import (
 	"cmd/compile/internal/types"
 )
 
-// Keep the most recent local boolean decision separate. A join that
-// projects several returns into one caller can then distinguish the
-// continuation from the exit. Forgetting the decision loses precision
-// but never removes an incoming edge.
+// Keep a control decision and an error test separate. A projected
+// return can use a boolean to join exits and an error to distinguish
+// a failed transfer from one that reset a cursor. Forgetting either
+// fact loses precision but never removes an incoming edge.
 type cursorPath struct {
-	at   *flowPoint
-	flag *ir.Name
-	yes  bool
+	at     *flowPoint
+	flag   *ir.Name
+	yes    bool
+	err    *ir.Name
+	failed bool
 }
 
 func (a *cursorAnalysis) transfer(path *cursorPath, o cursorOrder, n ir.Node) {
@@ -30,6 +32,9 @@ func (a *cursorAnalysis) transfer(path *cursorPath, o cursorOrder, n ir.Node) {
 	directWrites(n, func(x *ir.Name) {
 		if !a.names.Has(x) {
 			return
+		}
+		if path.err == x {
+			path.err, path.failed = nil, false
 		}
 		if path.flag == x {
 			path.flag = nil
@@ -59,8 +64,22 @@ func (a *cursorAnalysis) transfer(path *cursorPath, o cursorOrder, n ir.Node) {
 		return
 	}
 	as, _ := n.(*ir.AssignStmt)
+	if dst.Type() == types.ErrorType {
+		// Only a plain copy can carry a test to the next binding.
+		// A conversion can change the nilness of an interface.
+		o.forget(dst)
+		if as != nil {
+			if src, ok := as.Y.(*ir.Name); ok && src.Type() == types.ErrorType && a.names.Has(src) {
+				o.equal(dst, src)
+				if o.sameError(path.err, src) {
+					path.err = dst
+				}
+			}
+		}
+		return
+	}
 	if dst.Type().IsBoolean() {
-		if as != nil && as.Y != nil && ir.IsConst(as.Y, constant.Bool) {
+		if as != nil && as.Y != nil && ir.IsConst(as.Y, constant.Bool) && a.live[path.at].Has(dst) {
 			path.flag, path.yes = dst, ir.BoolVal(as.Y)
 		}
 		return
@@ -102,29 +121,53 @@ func (a *cursorAnalysis) transfer(path *cursorPath, o cursorOrder, n ir.Node) {
 		}
 		return
 	}
+	if as != nil {
+		if sub, ok := as.Y.(*ir.BinaryExpr); ok && a.difference(o, dst, sub) {
+			return
+		}
+		if src, ok := a.operand(as.Y); ok && src != dst {
+			o.assignCursor(dst, src)
+			return
+		}
+	}
 	o.forget(dst)
 	if as == nil || as.Y == nil {
 		return
 	}
-	if src, ok := a.operand(as.Y); ok && src != dst {
-		o.equal(dst, src)
-		if src != nil {
-			for pair := range o {
-				if pair.width == src {
-					pair.width = dst
-					o[pair] = false
-				}
-			}
-		}
-	} else if cp, ok := as.Y.(*ir.BinaryExpr); ok && cp.Op() == ir.OCOPY {
+	if cp, ok := as.Y.(*ir.BinaryExpr); ok && cp.Op() == ir.OCOPY {
 		a.measure(o, dst, cp.X, cp.Y)
 	}
+}
+
+// Assigning a smaller width preserves the upper bound on its sum
+// with an unchanged cursor. Exact width survives only an equal copy.
+// Collect the facts first, so a newly installed bound can never be
+// mistaken for a constraint on the previous generation of dst.
+func (o cursorOrder) assignCursor(dst, src *ir.Name) {
+	var saved cursorOrder
+	for span, exact := range o {
+		if span.width == nil || span.lo == dst || span.hi == dst || !o.holds(src, span.width, false) {
+			continue
+		}
+		exact = exact && o.holds(span.width, src, false)
+		span.width = dst
+		if saved == nil {
+			saved = make(cursorOrder)
+		}
+		saved[span] = saved[span] || exact
+	}
+	o.forget(dst)
+	o.equal(dst, src)
+	maps.Copy(o, saved)
 }
 
 // A path carries only relations between live values. Losing a dead
 // intermediate does not lose its consequences for surviving endpoints.
 func (a *cursorAnalysis) trim(path *cursorPath, o cursorOrder) {
 	live := a.live[path.at]
+	if !live.Has(path.err) {
+		path.err, path.failed = nil, false
+	}
 	if !live.Has(path.flag) {
 		path.flag = nil
 		path.yes = false
@@ -162,7 +205,13 @@ func (a *cursorAnalysis) solve(r *reachingValues) map[cursorPath]cursorOrder {
 			if len(edges) == 2 {
 				switch cond := r.flow.predicate[p].(type) {
 				case *ir.BinaryExpr:
-					if !a.assume(state, cond, i == 0) {
+					if x, ok := nilOperand(cond).(*ir.Name); ok && x.Type() == types.ErrorType && a.names.Has(x) {
+						failed := (cond.Op() == ir.ONE) == (i == 0)
+						if state.sameError(path.err, x) && path.failed != failed {
+							continue
+						}
+						dest.err, dest.failed = x, failed
+					} else if !a.assume(state, cond, i == 0) {
 						continue
 					}
 				case *ir.Name:
@@ -194,7 +243,7 @@ func (a *cursorAnalysis) graph(fn *ir.Func, sites map[ir.Node]*flowPoint) *reach
 		flow = g
 		for _, x := range fn.Dcl {
 			if x.Curfn == fn && (x.Class == ir.PAUTO || x.Class == ir.PPARAM) && !x.AutoTemp() && !x.Addrtaken() && !x.IsClosureVar() &&
-				(x.Type() == types.Types[types.TINT] || x.Type().IsBoolean() || view(x.Type())) {
+				(x.Type() == types.Types[types.TINT] || x.Type().IsBoolean() || x.Type() == types.ErrorType || view(x.Type())) {
 				g.uses[x] = nil
 			}
 		}

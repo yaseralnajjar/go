@@ -13,8 +13,10 @@ import (
 
 // A cursor relation is lo <= hi or, for a width returned by a copy
 // or a checked call, lo + width <= hi. Slice names stand for their
-// current lengths and nil stands for zero. A true map value means
-// strict inequality. Addition is mathematical, never machine arithmetic.
+// current lengths and nil stands for zero. For an order, a true map
+// value means strict inequality. For a width, it means that the sum
+// equals hi. Both refinements require agreement on all incoming paths.
+// Addition is mathematical, never machine arithmetic.
 type cursorRelation struct {
 	lo, hi, width *ir.Name
 }
@@ -89,6 +91,14 @@ func (o cursorOrder) equal(x, y *ir.Name) {
 	o.add(y, x, false)
 }
 
+// Error names form a separate equivalence relation. A copy may be
+// tested after the source has been overwritten or on a later loop
+// iteration. Reuse the same kill, join and liveness rules as for
+// integer endpoints, without connecting an error to numeric zero.
+func (o cursorOrder) sameError(x, y *ir.Name) bool {
+	return x != nil && o.holds(x, y, false) && o.holds(y, x, false)
+}
+
 type cursorAnalysis struct {
 	names ir.NameSet
 	live  map[*flowPoint]ir.NameSet
@@ -116,15 +126,26 @@ func (a *cursorAnalysis) assume(o cursorOrder, test *ir.BinaryExpr, yes bool) bo
 	if len(test.Init()) != 0 || test.RType != nil {
 		return true
 	}
-	x, ok := a.operand(test.X)
-	if !ok {
-		return true
-	}
-	y, ok := a.operand(test.Y)
-	if !ok {
-		return true
-	}
 	op := test.Op()
+	left, right := test.X, test.Y
+	// Compare an interval with zero without manufacturing a temporary.
+	// Both endpoints must be nonnegative so subtraction cannot wrap.
+	if sub, ok := left.(*ir.BinaryExpr); ok && sub.Op() == ir.OSUB && sub.RType == nil &&
+		len(sub.Init()) == 0 && sub.Type() == types.Types[types.TINT] && integerLiteral(right, 0) {
+		x, xok := a.operand(sub.X)
+		y, yok := a.operand(sub.Y)
+		if xok && yok && o.holds(nil, x, false) && o.holds(nil, y, false) {
+			left, right = sub.X, sub.Y
+		}
+	}
+	x, ok := a.operand(left)
+	if !ok {
+		return true
+	}
+	y, ok := a.operand(right)
+	if !ok {
+		return true
+	}
 	if op == ir.OGE || op == ir.OGT {
 		x, y = y, x
 		op = commuteComparison(op)
@@ -146,6 +167,13 @@ func (a *cursorAnalysis) assume(o cursorOrder, test *ir.BinaryExpr, yes bool) bo
 				return false
 			}
 			o.equal(x, y)
+			// An empty measured span has coincident endpoints. The
+			// upper bound from a short read alone cannot prove this.
+			for span, exact := range o {
+				if exact && span.width != nil && o.holds(span.width, nil, false) {
+					o.add(span.hi, span.lo, false)
+				}
+			}
 		} else if o.holds(x, y, false) {
 			if o.holds(y, x, false) {
 				return false
@@ -184,6 +212,31 @@ func (a *cursorAnalysis) window(n ir.Node) (lo, hi *ir.Name, ok bool) {
 	}
 	hi, ok = a.operand(s.High)
 	return
+}
+
+// Record the width of a checked interval. The operand order proves
+// that subtraction fits in int. Read both operands before killing the
+// destination, since either one can be overwritten by the assignment.
+func (a *cursorAnalysis) difference(o cursorOrder, dst *ir.Name, sub *ir.BinaryExpr) bool {
+	if sub.Op() != ir.OSUB || sub.Type() != types.Types[types.TINT] || len(sub.Init()) != 0 || sub.RType != nil {
+		return false
+	}
+	lo, ok := a.operand(sub.Y)
+	if !ok || !o.holds(nil, lo, false) {
+		return false
+	}
+	hi, ok := a.operand(sub.X)
+	if !ok || !o.holds(lo, hi, false) || lo == dst || hi == dst {
+		return false
+	}
+	o.forget(dst)
+	o.add(nil, dst, o.holds(lo, hi, true))
+	o.add(dst, hi, false)
+	if o.holds(hi, lo, false) {
+		o.equal(dst, nil)
+	}
+	o[cursorRelation{lo, hi, dst}] = true
+	return true
 }
 
 // The count of a successful copy is positive exactly when both

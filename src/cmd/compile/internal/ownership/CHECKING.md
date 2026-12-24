@@ -3494,8 +3494,9 @@ offset and header still denote the same values.
 The [method verifier](recordcheck.go) checks loop-local declarations,
 post statements and returns through nested loops. The [return
 join](recordexit.go) skips the post and subsequent condition tests on
-an exit. Element loads and integer conversions stay at their
-original evaluation points. A count of zero is permitted and gives no
+an exit. A conditionless loop with returns tests the exit flag
+before the next iteration. Element loads, stores and integer conversions
+stay at their original evaluation points. A count of zero is permitted and gives no
 evidence of progress.
 
 The [cursor analysis](cursorflow.go) runs on the ownership control-flow
@@ -3506,10 +3507,21 @@ both operands to be nonempty. This distinction matters for `buf[r-1]`
 after advancing by `n`. A reader can return zero even when given space.
 A call supplies bounds only through a verified result summary.
 
-At a join, keep only relations true on every incoming path. Distinguish
-the most recent live boolean decision so a projected return cannot
-supply facts to the continuation. Reassignment invalidates relations
-for the changed endpoint, width or header. An increment preserves lower
+For `n := w-r`, the order `0 <= r <= w` proves that subtraction
+fits in an int. The exact relation `r+n == w` means a zero count
+identifies equal cursors. Replacing the count with a smaller one
+preserves only `r+n <= w`. In particular, a zero count after clamping
+does not imply an empty buffer. A prefix `buf[:w-n]` requires
+`0 <= n <= w <= len(buf)`. Starting that slice at `r` also requires
+`0 <= r` and `r+n <= w`.
+
+At a join, keep only relations true on every incoming path. Track
+the last live boolean decision and an error test independently. A
+projected method can join its exits on a boolean, then use a copied
+error to distinguish a successful reset from a short write. A plain
+copy preserves error identity. Writing either binding removes its
+old relations. Reassignment also invalidates relations for the changed
+endpoint, width or header. An increment preserves lower
 bounds only with a proof that the sum fits in an int. The [fuzz
 test](cursororder_internal_test.go) checks these decisions against
 concrete states reachable through generated loops.
@@ -3519,8 +3531,12 @@ and `ReadByte`, including a read that returns data with EOF, a source
 that makes no progress and a transfer that bypasses the internal buffer.
 [Buffered output tests](recordbuffer_test.go) check `bufio.Writer.Write`
 and `Flush`, including partial writes and persistent errors. These tests
-use concrete sources and sinks. They do not cover arbitrary interface
-dispatch or escaping views such as the result of `Peek`.
+use concrete sources and sinks. The [combined tests](bufferflow_test.go)
+also exercise `Discard`, `WriteByte` and `AvailableBuffer`. A returned
+window retains its original owner. Each intermediate slice gets a
+separate header so a subsequent reslice respects its capacity. A result
+joined from different backing stores, or from a mixture of nil and
+borrowed windows as in `Peek`, still needs a lifetime proof.
 
 For a loopback comparison on Linux/amd64, export the fork root as
 `GOROOT` and an unmodified matching toolchain root as `STOCK`. Run

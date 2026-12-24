@@ -22,7 +22,7 @@ func FuzzCursorOrder(f *testing.F) {
 	word := types.Types[types.TINT]
 	buf := types.NewSlice(word)
 	sig := types.NewSignature(nil, nil, nil)
-	const ops = 14
+	const ops = 18
 	for i := range uint8(ops) {
 		f.Add(i, ops-1-i, uint8(0))
 		f.Add(uint8(1), i, uint8(5))
@@ -85,16 +85,41 @@ func FuzzCursorOrder(f *testing.F) {
 				return ir.NewAssignListStmt(pos, ir.OAS2, ir.Nodes{i, j}, ir.Nodes{j, i})
 			case 12:
 				return guard(i, j, set(i, n))
-			default:
+			case 13:
 				return set(j, indexInt(0))
+			case 14:
+				diff := ir.NewBinaryExpr(pos, ir.OSUB, length(p), i)
+				diff.SetType(word)
+				return guard(i, length(p), set(n, diff))
+			case 15:
+				return guard(length(q), n, set(n, length(q)))
+			case 16:
+				test := ir.NewBinaryExpr(pos, ir.OEQ, n, indexInt(0))
+				test.SetType(gate.Type())
+				return ir.NewIfStmt(pos, test, ir.Nodes{set(j, i)}, nil)
+			default:
+				diff := ir.NewBinaryExpr(pos, ir.OSUB, j, i)
+				diff.SetType(word)
+				return guard(j, length(p), guard(i, j, set(n, diff)))
 			}
 		}
 		before, after := win(), win()
+		end := ir.NewBinaryExpr(pos, ir.OSUB, j, n)
+		end.SetType(word)
+		prefix := ir.NewSliceExpr(pos, ir.OSLICE, p, nil, end, nil)
+		prefix.SetType(buf)
+		middle := ir.NewSliceExpr(pos, ir.OSLICE, p, i, end, nil)
+		middle.SetType(buf)
 		access := ir.NewIndexExpr(pos, p, i)
 		access.SetType(word)
 		arms := ir.NewIfStmt(pos, gate, ir.Nodes{operation(left)}, ir.Nodes{operation(right)})
 		loop := ir.NewForStmt(pos, nil, gate, nil, ir.Nodes{arms}, false)
-		fn.Body = ir.Nodes{set(i, indexInt(0)), set(j, length(p)), set(n, indexInt(0)), loop, set(ir.BlankNode, before), operation(post), set(ir.BlankNode, after), set(ir.BlankNode, access)}
+		fn.Body = ir.Nodes{
+			set(i, indexInt(0)), set(j, length(p)), set(n, indexInt(0)),
+			loop, set(ir.BlankNode, before), operation(post),
+			set(ir.BlankNode, prefix), set(ir.BlankNode, middle),
+			set(ir.BlankNode, after), set(ir.BlankNode, access),
+		}
 		counts := countProofs{windows: make(lengthWindows)}
 		counts.cursorBounds(fn)
 		type state struct{ i, j, n, p int }
@@ -137,8 +162,22 @@ func FuzzCursorOrder(f *testing.F) {
 					if s.i < s.j {
 						s.i = s.n
 					}
-				default:
+				case 13:
 					s.j = 0
+				case 14:
+					if s.i < s.p {
+						s.n = s.p - s.i
+					}
+				case 15:
+					s.n = min(qlen, s.n)
+				case 16:
+					if s.n == 0 {
+						s.j = s.i
+					}
+				default:
+					if s.j < s.p && s.i < s.j {
+						s.n = s.j - s.i
+					}
 				}
 				return s, true
 			}
@@ -172,6 +211,12 @@ func FuzzCursorOrder(f *testing.F) {
 					if arm < 2 {
 						work = append(work, u)
 						continue
+					}
+					if prefix.Bounded() && (u.j-u.n < 0 || u.j-u.n > u.p) {
+						t.Fatalf("invalid prefix %+v, q=%d", u, qlen)
+					}
+					if middle.Bounded() && (u.i < 0 || u.i > u.j-u.n || u.j-u.n > u.p) {
+						t.Fatalf("invalid interval %+v, q=%d", u, qlen)
 					}
 					if after.Bounded() && !valid(u) {
 						t.Fatalf("invalid final slice %+v, q=%d", u, qlen)

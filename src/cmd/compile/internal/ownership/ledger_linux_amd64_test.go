@@ -3443,6 +3443,49 @@ func main(){
 	})
 }
 
+// Input and output each own one allocation. Discard may exhaust the
+// reader. A final view into the writer must keep its backing store live.
+func TestBufferedTransferLifetime(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+
+import (
+	"bufio"
+	"io"
+	"strings"
+)
+
+func send() bool {
+	r := bufio.NewReaderSize(strings.NewReader("a--b--c--"), 131073)
+	w := bufio.NewWriterSize(io.Discard, 65537)
+	for {
+		b, err := r.ReadByte()
+		if err == io.EOF { break }
+		if err != nil { return false }
+		if e := w.WriteByte(b); e != nil { return false }
+		n, e := r.Discard(2)
+		if n != 2 || e != nil { return false }
+	}
+	p := w.AvailableBuffer()
+	return len(p) == 0 && cap(p) == 65534
+}
+func main() {
+	for range 32 { if !send() { return } }
+	println("done")
+}`)
+	checkProfiles(t, dir, "done\n")
+	checkLedgerProfiles(t, dir, func(input io.Reader) error {
+		stats, err := readLedger(input, "done\n", func(generation, uint64) {})
+		if err != nil {
+			return err
+		}
+		if stats.acquired != 64 || stats.released != 64 || stats.peakObjects != 2 || stats.peakBytes != 196610 {
+			return fmt.Errorf("buffered transfer lifetime: %+v", stats)
+		}
+		return nil
+	})
+}
+
 // A buffered reader and its destination must both be released on EOF.
 func TestBufferedInputLifetime(t *testing.T) {
 	dir := setup(t)

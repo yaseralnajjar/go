@@ -47,15 +47,25 @@ func recordTransferSignature(fn *ir.Func) bool {
 			}
 		}
 	}
-	if !found || !scalarResults(t) && !errorSignature(t) {
+	if !found {
 		return false
 	}
-	for _, r := range t.Results() {
-		if r.Sym != nil && r.Sym.IsBlank() || !scalar(r.Type) && r.Type != types.ErrorType {
+	// A returned view remains a borrow at the call site. Keep the
+	// ordinary result convention for scalar fields and a trailing error.
+	results := t.Results()
+	for i, r := range results {
+		if r.Sym != nil && r.Sym.IsBlank() {
+			return false
+		}
+		if i == len(results)-1 && r.Type == types.ErrorType {
+			results = results[:i]
+			break
+		}
+		if !scalar(r.Type) && !view(r.Type) {
 			return false
 		}
 	}
-	return true
+	return scalarResults(t) || errorSignature(t) || sliceResultType(results) != nil
 }
 
 // The front end represents a tuple call with a temporary assignment
@@ -97,14 +107,8 @@ func recordAccessCall(fn *ir.Func, stmt ir.Node) *ir.CallExpr {
 		return call
 	}
 	for _, v := range values[:len(values)-1] {
-		if !scalar(v.Type()) || len(v.Init()) != 0 {
+		if !stableRecordResult(fn, v) {
 			return nil
-		}
-		if v.Op() != ir.OLITERAL {
-			x, ok := v.(*ir.Name)
-			if !ok || x.Curfn != fn || x.Addrtaken() || x.IsClosureVar() || x.Class != ir.PAUTO && x.Class != ir.PPARAM && x.Class != ir.PPARAMOUT {
-				return nil
-			}
 		}
 	}
 	call, _ := values[len(values)-1].(*ir.CallExpr)
@@ -112,6 +116,23 @@ func recordAccessCall(fn *ir.Func, stmt ir.Node) *ir.CallExpr {
 		return nil
 	}
 	return call
+}
+
+// A trailing call can update the receiver. Earlier operands must be
+// independent of the receiver and safe to evaluate after that call.
+func stableRecordResult(fn *ir.Func, n ir.Node) bool {
+	if len(n.Init()) != 0 || !scalar(n.Type()) {
+		return false
+	}
+	switch n := n.(type) {
+	case *ir.Name:
+		return n.Curfn == fn && !n.Addrtaken() && !n.IsClosureVar() &&
+			(n.Class == ir.PAUTO || n.Class == ir.PPARAM || n.Class == ir.PPARAMOUT)
+	case *ir.BinaryExpr:
+		return n.Type().IsInteger() && n.RType == nil && nonTrappingArithmetic(n.Op()) &&
+			stableRecordResult(fn, n.X) && stableRecordResult(fn, n.Y)
+	}
+	return n.Op() == ir.OLITERAL
 }
 
 // A field transfer may delegate to other methods on any of its records.
@@ -348,7 +369,11 @@ func (plan recordTransfer) expand(fn *ir.Func, stmt ir.Node, call *ir.CallExpr, 
 				if n.Post != nil {
 					loop.Append(emit(ir.Nodes{n.Post})...)
 				}
-				init.Append(typecheck.Stmt(ir.NewForStmt(pos, nil, project(n.Cond), nil, loop, false)))
+				var cond ir.Node
+				if n.Cond != nil {
+					cond = project(n.Cond)
+				}
+				init.Append(typecheck.Stmt(ir.NewForStmt(pos, nil, cond, nil, loop, false)))
 				body.Append(typecheck.Stmt(ir.NewBlockStmt(pos, init)))
 			case *ir.AssignOpStmt:
 				body.Append(typecheck.Stmt(ir.NewAssignOpStmt(pos, n.AsOp, project(n.X), project(n.Y))))
@@ -398,6 +423,9 @@ func (plan recordTransfer) expand(fn *ir.Func, stmt ir.Node, call *ir.CallExpr, 
 				switch dst := stmt.(type) {
 				case *ir.AssignStmt:
 					dst.Y = project(values[0])
+					if s, ok := dst.Y.(*ir.SliceExpr); ok {
+						bindViewBases(fn, s, &body)
+					}
 					body.Append(dst)
 				case *ir.AssignListStmt:
 					replace(dst.Rhs)
@@ -415,6 +443,21 @@ func (plan recordTransfer) expand(fn *ir.Func, stmt ir.Node, call *ir.CallExpr, 
 		return body
 	}
 	return append(inputs, emit(target.Body)...)
+}
+
+// Give each intermediate window its own borrowed header. Flattening
+// the bounds into one expression could change which bound fails, or
+// allow a high endpoint to exceed a three-index slice's capacity.
+// The verifier has excluded effects and the projection is private.
+func bindViewBases(fn *ir.Func, s *ir.SliceExpr, body *ir.Nodes) {
+	base, ok := s.X.(*ir.SliceExpr)
+	if !ok {
+		return
+	}
+	bindViewBases(fn, base, body)
+	as := ir.NewAssignStmt(base.Pos(), nil, base)
+	s.X = bindOwnerSlot(fn, as, base.Type())
+	body.Append(typecheck.Stmt(as))
 }
 
 // An implicit &x used only by the expanded calls no longer takes the

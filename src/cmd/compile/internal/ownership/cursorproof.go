@@ -9,6 +9,7 @@ import (
 
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/typecheck"
+	"cmd/compile/internal/types"
 )
 
 // Read the pre-state at an access. A slice requires both endpoints
@@ -27,8 +28,10 @@ func (a *cursorAnalysis) proves(o cursorOrder, site ir.Node) bool {
 		x, ok := a.operand(s.Index)
 		return ok && o.holds(nil, x, false) && o.holds(x, buf, true)
 	case *ir.SliceExpr:
-		lo, hi, ok := a.window(s)
-		return ok && o.holds(nil, lo, false) && o.holds(lo, hi, false) && o.holds(hi, s.X.(*ir.Name), false)
+		if lo, hi, ok := a.window(s); ok {
+			return o.holds(nil, lo, false) && o.holds(lo, hi, false) && o.holds(hi, s.X.(*ir.Name), false)
+		}
+		return a.remaining(o, s)
 	case *ir.BinaryExpr:
 		// Test impossibility without changing any incoming facts.
 		return !a.assume(maps.Clone(o), s, true)
@@ -36,13 +39,57 @@ func (a *cursorAnalysis) proves(o cursorOrder, site ir.Node) bool {
 	return false
 }
 
+// For buf[:end-used], first prove that the subtraction cannot
+// overflow. The result then lies between zero and end. A nonzero
+// starting position needs the stronger bound start+used <= end.
+func (a *cursorAnalysis) remaining(o cursorOrder, s *ir.SliceExpr) bool {
+	buf, ok := s.X.(*ir.Name)
+	if !ok || !a.names.Has(buf) || !view(buf.Type()) || s.Op() != ir.OSLICE || s.Max != nil || len(s.Init()) != 0 {
+		return false
+	}
+	sub, ok := s.High.(*ir.BinaryExpr)
+	if !ok || sub.Op() != ir.OSUB || sub.Type() != types.Types[types.TINT] || sub.RType != nil || len(sub.Init()) != 0 {
+		return false
+	}
+	end, eok := a.operand(sub.X)
+	used, uok := a.operand(sub.Y)
+	if !eok || !uok || !o.holds(nil, used, false) || !o.holds(used, end, false) || !o.holds(end, buf, false) {
+		return false
+	}
+	if s.Low == nil {
+		return true
+	}
+	start, ok := a.operand(s.Low)
+	if !ok || !o.holds(nil, start, false) {
+		return false
+	}
+	_, fits := o[cursorRelation{start, end, used}]
+	return fits || o.holds(start, nil, false)
+}
+
 func (a *cursorAnalysis) deadWindow(site ir.Node) bool {
 	s, ok := site.(*ir.SliceExpr)
 	if !ok {
 		return false
 	}
-	_, _, ok = a.window(s)
-	return ok
+	// Even unoptimized builds must be able to omit bounds calls on
+	// unreachable edges. Restrict this to pure integer bounds and an
+	// identified header, just as on a reachable path.
+	header, ok := s.X.(*ir.Name)
+	return ok && a.names.Has(header) && view(header.Type()) && s.Op() == ir.OSLICE &&
+		s.Max == nil && len(s.Init()) == 0 && a.pureBound(s.Low) && a.pureBound(s.High)
+}
+
+func (a *cursorAnalysis) pureBound(n ir.Node) bool {
+	if n == nil {
+		return true
+	}
+	if _, ok := a.operand(n); ok {
+		return true
+	}
+	b, ok := n.(*ir.BinaryExpr)
+	return ok && len(b.Init()) == 0 && b.RType == nil && b.Type().IsInteger() &&
+		nonTrappingArithmetic(b.Op()) && a.pureBound(b.X) && a.pureBound(b.Y)
 }
 
 // Resolve correlated positions after dispatch and before error lowering.
