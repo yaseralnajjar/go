@@ -52,17 +52,36 @@ func main(){
 	checkProfiles(t, dir, "pass\n")
 }
 
+// A view of a local allocation can leave the function after copying
+// the projected bytes. Check direct, named and instantiated views
+// along with a whole-header relay.
+func TestStringViewProjection(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", stringViews+genericStringViews)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func keep(s string) string { return s }
+func whole(x string)string{s:=x+x;_=len(s);return keep(s)}
+func named(x string)string{s:=x+x;y:=leaf.Tail(s);return y}
+func direct(x string)string{y:=x+x;return leaf.Tail(y)}
+func generic(x string)string{s:=x+x;v:=leaf.Skip(s,1);return v}
+func main(){
+ x:=leaf.Tail("ab")
+ println(whole("x"),named("hi"),direct("ab"),generic(x))
+ println(len(named("")),len(direct("")),len(generic("")))
+}`)
+	checkProfiles(t, dir, "xx ihi bab b\n0 0 0\n")
+}
+
 func TestStringViewReject(t *testing.T) {
 	for _, tc := range []struct{ name, src string }{
 		{"escape", `func main(){x:="hi";var dst string;{s:=x+x;dst=leaf.Tail(s)};println(dst)}`},
-		{"return", `func f(x string)string{s:=x+x;y:=leaf.Tail(s);return y};func main(){println(f("hi"))}`},
 		{"capture", `func main(){x:="hi";s:=x+x;y:=leaf.Tail(s);f:=func(){println(y)};f()}`},
 		{"replace", `func main(){x:="hi";s:=x+x;y:=leaf.Tail(s);y=x;println(y)}`},
 		{"length", `func main(){b:=make([]byte,8);s:=string(b);v:=leaf.Short(s);if v[0]==0{println("wrong")}}`},
 		{"other parameter", `func f(x,y string)string{if len(x)>1{return x[1:]};return y};func main(){x:="a";s:=x+x;v:=f("",s);println(leaf.Tail(v))}`},
 		{"forward escapes", `func f(x,y string)string{return leaf.Tail(y)};func main(){x:="a";var v string;{s:=x+x;v=f("",s)};println(v)}`},
 		{"reassign", `func f(x,y string)string{x=y;return leaf.Tail(x)};func main(){x:="a";s:=x+x;v:=f("",s);println(v)}`},
-		{"temporary", `func f(x string)string{y:=x+x;return leaf.Tail(y)};func main(){println(f("ab"))}`},
 		{"borrow after scope", `func f(s string)string{return leaf.Tail(s)};func main(){var v string;{x:="a";s:=x+x;v=f(s)};println(v)}`},
 		{"defer", `func main(){x:="hi";s:=x+x;defer leaf.Tail(s)}`},
 	} {
@@ -306,7 +325,6 @@ func main(){
 func TestGenericStringViewReject(t *testing.T) {
 	for _, tc := range []struct{ name, helper, body string }{
 		{"escape", "", `var v string;{s:=x+x;v=leaf.Skip(s,1)};println(v)`},
-		{"return", `func bad(x string) string{s:=x+x;v:=leaf.Skip(s,1);return v}`, `println(bad(x))`},
 		{"defer", "", `s:=x+x;defer println(leaf.Skip(s,1))`},
 		{"overwrite", "", `s:=x+x;_,v,_:=leaf.Split(s);v="";println(v)`},
 		{"retained tuple", "", `s:=x+x;_,v,_:=leaf.Split(s);f:=func(){println(v)};f()`},

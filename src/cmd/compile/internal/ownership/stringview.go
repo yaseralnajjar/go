@@ -241,3 +241,33 @@ func splitSource(as *ir.AssignListStmt) *ir.CallExpr {
 	}
 	return call
 }
+
+// A string view cannot be longer than its source. Require a chain
+// of unchanged headers. Two siblings can share storage but neither
+// length bounds the other.
+func (c *checker) stringWindow(n *ir.SliceExpr, base *ir.Name) bool {
+	if n.Op() != ir.OSLICESTR || n.Max != nil || len(n.Init()) != 0 || base.Addrtaken() || base.IsClosureVar() || c.stringRoots[base] == nil || ir.Reassigned(base) {
+		return false
+	}
+	endpoint := n.Low
+	if endpoint == nil || integerLiteral(endpoint, 0) {
+		endpoint = n.High
+	} else if n.High != nil {
+		return false
+	}
+	length, ok := endpoint.(*ir.UnaryExpr)
+	if !ok || length.Op() != ir.OLEN || len(length.Init()) != 0 {
+		return false
+	}
+	x, _ := length.X.(*ir.Name)
+	if c.stringRoots[x] != c.stringRoots[base] {
+		return false
+	}
+	for x != nil && x != base {
+		if x.Curfn != c.fn || x.Addrtaken() || x.IsClosureVar() || ir.Reassigned(x) {
+			return false
+		}
+		x = stringViewParent(x)
+	}
+	return x == base
+}

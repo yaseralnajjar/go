@@ -103,6 +103,9 @@ func recordStringResults(pkg *ir.Package, funcs []*ir.Func) {
 				return false
 			}
 		}
+		if len(text) > 1 && !fact.ErrorResult {
+			ir.WithFunc(fn, func() { bindBorrowedReturns(fn) })
+		}
 		var returns []*ir.ReturnStmt
 		ir.VisitList(fn.Body, func(n ir.Node) {
 			if r, ok := n.(*ir.ReturnStmt); ok {
@@ -149,6 +152,7 @@ func recordStringResults(pkg *ir.Package, funcs []*ir.Func) {
 				// A complete allocation can move once. Further aliases get
 				// distinct storage while the original is still live.
 				if copy || root != nil && moved.Has(root) {
+					owned = owned || root != nil
 					copies = append(copies, &r.Results[i])
 					continue
 				}
@@ -209,8 +213,8 @@ func textSource(pkg *ir.Package, fn *ir.Func, v ir.Node, fresh func(*ir.Func) bo
 	// A substring can be read through its source but cannot be moved:
 	// its address and length may describe only part of the allocation.
 	// The ordinary view checker verifies its bounds and source lifetime.
-	if stringSource(v) != nil {
-		return nil, true, true
+	if src := stringSource(v); src != nil {
+		return projectedOwner(fn, src, fresh), true, true
 	}
 	target := directTarget(v)
 	if literalStringFunction(target) {
@@ -225,6 +229,33 @@ func textSource(pkg *ir.Package, fn *ir.Func, v ir.Node, fresh func(*ir.Func) bo
 		}
 	}
 	return root, false, fresh(target)
+}
+
+// A projection of a local producer needs independent storage even
+// when every other return is a borrow or literal. Each parent is an
+// earlier local declaration. A borrowed parameter ends the search.
+func projectedOwner(fn *ir.Func, x *ir.Name, fresh func(*ir.Func) bool) *ir.Name {
+	for ; x != nil && x.Curfn == fn && x.Class == ir.PAUTO; x = stringViewParent(x) {
+		switch as := x.Defn.(type) {
+		case *ir.AssignStmt:
+			if !as.Def || as.X != x || as.Y == nil {
+				return nil
+			}
+			switch as.Y.Op() {
+			case ir.OADDSTR, ir.OBYTES2STR, ir.ORUNES2STR:
+				return x
+			case ir.OCALLFUNC:
+				if fresh(directTarget(as.Y)) {
+					return x
+				}
+			}
+		case *ir.AssignListStmt:
+			if call := resultInvocation(as.Rhs); call != nil && fresh(directTarget(call)) && slices.Contains(tupleTextOwners(as), x) {
+				return x
+			}
+		}
+	}
+	return nil
 }
 
 // A helper returning only literals or their substrings has no dynamic

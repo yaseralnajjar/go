@@ -26,6 +26,7 @@ func recordViews(pkg *ir.Package, funcs []*ir.Func) {
 			}
 			ir.WithFunc(fn, func() {
 				lowerCompactions(fn)
+				bindMixedResults(fn)
 				splitViewBindings(fn)
 				bindViewWindows(fn)
 			})
@@ -54,18 +55,28 @@ func recordViews(pkg *ir.Package, funcs []*ir.Func) {
 	})
 }
 
-// Name a temporary window passed to a function that lends its result.
-// This gives the lifetime and post-escape checks the same chain of
-// definitions as an explicit local. Only declarations and a verified
-// dictionary can precede the slice, so evaluation stays in source order.
+// Name each owner or intermediate borrow supplying a view in the
+// order in which its calls execute. The lifetime graph can then
+// follow a chain such as trim(normalize(input)) to the allocation.
+// For a window expression, keep the existing restrictions on bounds
+// evaluation. Only a direct call can move ahead of later calls.
 func bindViewWindows(fn *ir.Func) {
 	rewriteStatements(fn, func(stmt ir.Node) ir.Nodes {
 		var call *ir.CallExpr
 		var tuple *ir.AssignListStmt
+		var declaration bool
 		switch as := stmt.(type) {
 		case *ir.AssignStmt:
 			dst, ok := as.X.(*ir.Name)
-			if !ok || !as.Def || dst.Curfn != fn || dst.Defn != as || !recordDecl(as, dst) {
+			if !ok || dst.Curfn != fn || dst.IsClosureVar() || dst.Addrtaken() {
+				return nil
+			}
+			if as.Def {
+				if dst.Defn != as || !recordDecl(as, dst) {
+					return nil
+				}
+				declaration = true
+			} else if len(as.Init()) != 0 || dst.Class != ir.PPARAMOUT && dst.Class != ir.PAUTO {
 				return nil
 			}
 			call, _ = as.Y.(*ir.CallExpr)
@@ -73,38 +84,90 @@ func bindViewWindows(fn *ir.Func) {
 			if !as.Def || len(as.Rhs) < 2 {
 				return nil
 			}
-			inner := resultCallInit(as.Rhs[0])
-			if inner == nil || len(inner.Rhs) != 1 {
+			tuple = as
+			call = resultInvocation(as.Rhs)
+		case *ir.ReturnStmt:
+			if len(as.Init()) != 0 || len(as.Results) != 1 {
 				return nil
 			}
-			tuple = as
-			call, _ = inner.Rhs[0].(*ir.CallExpr)
+			call, _ = as.Results[0].(*ir.CallExpr)
 		}
-		if call == nil || call.GoDefer || call.IsDDD || call.Op() != ir.OCALLFUNC || len(call.Fun.Init()) != 0 {
-			return nil
-		}
-		window, ok := viewInput(call, viewResult).(*ir.SliceExpr)
-		if !ok || len(window.Init()) != 0 || window.Op() != ir.OSLICE && window.Op() != ir.OSLICE3 {
-			return nil
-		}
-		src, ok := window.X.(*ir.Name)
-		if !ok || src.Curfn != fn || !view(src.Type()) {
+		if call == nil {
 			return nil
 		}
 		target := directTarget(call)
-		i := firstDataParam(target)
-		if call.Fun != target.Nname || call.Args[i] != window || i != 0 && !(&checker{fn: fn}).dictionaryArg(call, target, call.Args[0]) {
+		if target == nil {
 			return nil
 		}
 		if tuple != nil {
-			if _, ok := assignmentDecls(fn, tuple); !ok || !verifiedAssignmentTemps(fn, target.Type(), resultCallInit(tuple.Rhs[0]), tuple) {
+			inner := resultCallInit(tuple.Rhs[0])
+			if _, ok := assignmentDecls(fn, tuple); !ok || inner == nil || !verifiedAssignmentTemps(fn, target.Type(), inner, tuple) {
 				return nil
 			}
 		}
-		def := ir.NewAssignStmt(window.Pos(), nil, window)
-		call.Args[i] = bindOwnerSlot(fn, def, window.Type())
-		return ir.Nodes{typecheck.Stmt(def), stmt}
+		var slots []*ir.Node
+		for {
+			slot := viewOperand(fn, call)
+			if slot == nil {
+				break
+			}
+			if window, ok := (*slot).(*ir.SliceExpr); ok {
+				if stageWindow(fn, call, window, (declaration || tuple != nil) && len(slots) == 0) {
+					slots = append(slots, slot)
+				}
+				break
+			}
+			inner, ok := (*slot).(*ir.CallExpr)
+			if !ok || !inner.Type().IsString() || directTarget(inner) == nil || len(inner.Init()) != 0 || inner.GoDefer || inner.DeferAt != nil {
+				break
+			}
+			slots = append(slots, slot)
+			call = inner
+		}
+		if len(slots) == 0 {
+			return nil
+		}
+		slices.Reverse(slots)
+		return append(stageSlots(fn, slots, nil), stmt)
 	})
+}
+
+// String bounds must stay after any other argument calls. Stage
+// only a sole data argument. Slice views use their original direct
+// declaration context, with the bounds proof checked on the new slot.
+func stageWindow(fn *ir.Func, call *ir.CallExpr, window *ir.SliceExpr, direct bool) bool {
+	src, ok := window.X.(*ir.Name)
+	if !ok || src.Curfn != fn || len(window.Init()) != 0 {
+		return false
+	}
+	switch window.Op() {
+	case ir.OSLICESTR:
+		return len(call.Args) == firstDataParam(directTarget(call))+1
+	case ir.OSLICE, ir.OSLICE3:
+		return direct && view(src.Type())
+	}
+	return false
+}
+
+// A verified dictionary may precede the first data operand. No call,
+// receive or access through an indirect callee can precede it.
+func viewOperand(fn *ir.Func, call *ir.CallExpr) *ir.Node {
+	if call.GoDefer || call.DeferAt != nil || call.IsDDD || call.Op() != ir.OCALLFUNC || len(call.Fun.Init()) != 0 {
+		return nil
+	}
+	source := stringViewInput(call)
+	if source == nil {
+		source = viewInput(call, viewResult)
+	}
+	if source == nil {
+		return nil
+	}
+	target := directTarget(call)
+	i := firstDataParam(target)
+	if call.Fun != target.Nname || call.Args[i] != source || i != 0 && !(&checker{fn: fn}).dictionaryArg(call, target, call.Args[0]) {
+		return nil
+	}
+	return &call.Args[i]
 }
 
 // A view borrows one inferred argument. Other parameters,
@@ -775,15 +838,27 @@ func splitViewBindings(fn *ir.Func) {
 		if !ok || as.Def || len(as.Init()) != 0 {
 			return
 		}
-		call, ok := as.Y.(*ir.CallExpr)
-		if !ok || call.GoDefer || call.IsDDD {
-			return
-		}
 		x, ok := as.X.(*ir.Name)
-		if !ok || x.Curfn != fn || x.Class != ir.PPARAM && x.Class != ir.PAUTO || x.Addrtaken() || x.IsClosureVar() || x.AutoTemp() || !view(x.Type()) || !types.IdenticalStrict(x.Type(), call.Type()) {
+		if !ok || x.Curfn != fn || x.Class != ir.PPARAM && x.Class != ir.PAUTO || x.Addrtaken() || x.IsClosureVar() || x.AutoTemp() || as.Y == nil || (!x.Type().IsString() && !view(x.Type())) || !types.IdenticalStrict(x.Type(), as.Y.Type()) {
 			return
 		}
-		if src, _ := returnViewInput(call); src != x {
+		switch v := as.Y.(type) {
+		case *ir.CallExpr:
+			if v.GoDefer || v.IsDDD || len(v.Init()) != 0 {
+				return
+			}
+			if x.Type().IsString() {
+				if directTarget(v) == nil || !slices.Contains(v.Args, ir.Node(x)) {
+					return
+				}
+			} else if src, _ := returnViewInput(v); src != x {
+				return
+			}
+		case *ir.Name:
+			if !x.Type().IsString() || stringViewParent(v) != x || ir.Reassigned(v) {
+				return
+			}
+		default:
 			return
 		}
 		if candidates == nil {
@@ -835,7 +910,7 @@ func splitViewBlock(fn *ir.Func, body ir.Nodes, candidates map[*ir.AssignStmt]*i
 			splitViewBlock(fn, n.Else, candidates, captured, later)
 		}
 		anyWithHidden(stmt, func(n ir.Node) bool {
-			if x, ok := n.(*ir.Name); ok && x.Curfn == fn && x.Type() != nil && x.Type().IsSlice() {
+			if x, ok := n.(*ir.Name); ok && x.Curfn == fn && x.Type() != nil && (x.Type().IsSlice() || x.Type().IsString()) {
 				later.Add(x)
 			}
 			return false

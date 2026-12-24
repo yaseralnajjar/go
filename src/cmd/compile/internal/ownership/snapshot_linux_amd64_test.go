@@ -826,3 +826,26 @@ func main(){
 		return nil
 	})
 }
+
+func TestTextTupleProjectionLifetime(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", fmt.Sprintf(`package main
+import "strings"
+func normalize(s string) string {return strings.TrimSpace(strings.ToLower(s))}
+func main(){
+ for range 128 {
+  value:=normalize(%q)
+  if len(value)!=131073 || value[0]!='a' || value[131072]!='z' {return}
+ }
+ println("done")
+}`, " A"+strings.Repeat("B", 131071)+"Z "))
+	checkLedgerProfiles(t, dir, func(in io.Reader) error {
+		stats, err := readLedger(in, "done\n", func(generation, uint64) {})
+		// Both the producer and its trimmed copy must be live while copying.
+		if err == nil && (stats.acquired < 256 || stats.peakObjects < 2 || stats.peakObjects > 4) {
+			return fmt.Errorf("unexpected projection lifetime: %+v", stats)
+		}
+		t.Logf("projected strings: %+v", stats)
+		return err
+	})
+}

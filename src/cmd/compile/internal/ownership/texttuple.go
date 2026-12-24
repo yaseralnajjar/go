@@ -119,7 +119,7 @@ func (c *checker) transferText(v ir.Node) *ir.Name {
 // Forwarding reuses the reader's original evaluation and temporary
 // slots. Expose the ordinary assignment so both ends of the transfer
 // go through the same lifetime checks as an explicit local binding.
-func bindTextReturn(fn *ir.Func, ret *ir.ReturnStmt) ir.Node {
+func bindTextReturn(fn *ir.Func, ret *ir.ReturnStmt) *ir.BlockStmt {
 	as := ir.NewAssignListStmt(ret.Pos(), ir.OAS2, nil, ret.Results)
 	as.Def = true
 	for _, f := range fn.Type().Results() {

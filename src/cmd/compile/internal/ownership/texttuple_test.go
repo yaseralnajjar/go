@@ -249,3 +249,88 @@ func main() {
 `)
 	checkProfiles(t, dir, "content-type application/json\ntrue missing header separator\ndate 12:00\n")
 }
+
+func TestTextTupleComposition(t *testing.T) {
+	for _, tc := range []struct{ name, body, want string }{
+		{"named bounds", `
+func key(s string)(key,value string,err error){
+ raw,_,ok:=strings.Cut(s,":")
+ if !ok{return "","",nil}
+ key=strings.TrimSpace(strings.ToLower(raw))
+ value=strings.TrimSpace(s[len(raw):])
+ return
+}
+func main(){for range 32{a,b,e:=key(" KEY :val ");if a!="key"||b!=":val"||e!=nil{return}};println("ok")}
+`, "ok\n"},
+		{"rebind", `
+func parts(s string)bool{
+ a,r:=fields(s)
+ if a=="" {return false}
+ var ok bool
+ if r,ok=strings.CutPrefix(r,"/");!ok{return false}
+ b,r:=fields(r)
+ return b!="" && r==""
+}
+func fields(s string)(string,string){
+ for i:=range len(s){if s[i]=='/'{return s[:i],s[i:]}}
+ return s,""
+}
+func main(){s:=strings.ToLower("A/B");println(parts(s),parts("a/"),parts("a/b/c"))}
+`, "true false false\n"},
+		{"call order", `
+func mark(s string)string{print("A");return strings.ToLower(s)}
+func delim()string{print("B");return ":"}
+func main(){x,y,ok:=strings.Cut(strings.TrimSpace(mark(" ID:ABC ")),delim());println(x,y,ok)}
+`, "ABid abc true\n"},
+		{"alternative exits", `
+func head(s string)(string,string){
+ if len(s)>0{return s[:1],s[1:]};return s,""
+}
+func parse(s string,b bool)(a,r string) {
+ if b{return head(s)}
+ return strings.ToLower(s),"done"
+}
+func main(){a,r:=parse("ABC",true);c,d:=parse("ABC",false);println(a,r,c,d)}
+`, "A BC abc done\n"},
+		{"initializer", `
+func field(s string)(key,value string,err error) {
+ var ok bool
+ if value,ok=strings.CutPrefix(s,";");!ok{return "","",nil}
+ key,value,_=strings.Cut(value,"=")
+ key=strings.ToLower(key)
+ return key,value,nil
+}
+func main(){key,value,err:=field(";ID=Alpha");println(key,value,err==nil)}
+`, "id Alpha true\n"},
+		{"short declaration", `
+func parse(s string)(key,value string,err error){
+ key,tail,ok:=strings.Cut(s,":")
+ if !ok{return "","",nil}
+ value=strings.ToUpper(tail)
+ return key,value,nil
+}
+func main(){a,b,e:=parse("K:abc");println(a,b,e==nil)}
+`, "K ABC true\n"},
+		{"return view", `
+func normalize(s string)string{return strings.TrimSpace(strings.ToLower(s))}
+func main(){println(normalize(" TEST "))}
+`, "test\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", "package main\nimport \"strings\"\n"+tc.body)
+			checkProfiles(t, dir, tc.want)
+		})
+	}
+}
+
+// Sharing a root does not imply either sibling bounds the other.
+func TestTextTupleSiblingBounds(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "strings"
+func crop(s string)int{a,b,_:=strings.Cut(s,":");return len(a[len(b):])}
+func main(){println(crop("a:abcdef"))}
+`)
+	rejectProfiles(t, dir)
+}

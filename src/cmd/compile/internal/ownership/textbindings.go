@@ -240,3 +240,94 @@ func exchangeText(body, old, next ir.Nodes) ir.Node {
 	body.Append(typecheck.Stmt(swap))
 	return ir.NewBlockStmt(pos, body)
 }
+
+// A borrowed tuple may share an exit with a producer. Give each
+// returned view an explicit local before inferring the common result
+// contract. Copy only if the function returns independent storage.
+func bindBorrowedReturns(fn *ir.Func) {
+	rewriteStatements(fn, func(n ir.Node) ir.Nodes {
+		ret, ok := n.(*ir.ReturnStmt)
+		if !ok {
+			return nil
+		}
+		call, _ := returnedCall(fn, ret)
+		if call == nil || stringViewInput(call) == nil {
+			return nil
+		}
+		return bindTextReturn(fn, ret).List
+	})
+}
+
+// Bind a tuple before updating existing private names. New locals
+// stay in their original declaration. An if initializer can move only
+// when it declares no names. No alias may observe intermediate stores.
+func bindMixedResults(fn *ir.Func) {
+	rewriteStatements(fn, func(n ir.Node) ir.Nodes {
+		stmt := n
+		branch, conditional := n.(*ir.IfStmt)
+		if conditional && len(branch.Init()) == 1 {
+			stmt = branch.Init()[0]
+		}
+		as, ok := stmt.(*ir.AssignListStmt)
+		if !ok || as.Op() != ir.OAS2 || conditional && as.Def || len(as.Lhs) < 2 || len(as.Lhs) != len(as.Rhs) {
+			return nil
+		}
+		call := resultInvocation(as.Rhs)
+		if call == nil {
+			return nil
+		}
+		input := stringViewInput(call)
+		var result, mixed, rebind bool
+		for _, dst := range as.Lhs {
+			x, ok := dst.(*ir.Name)
+			if ir.IsBlank(dst) {
+				mixed = true
+				continue
+			}
+			if !ok || x.Curfn != fn || x.IsClosureVar() || x.Addrtaken() {
+				return nil
+			}
+			switch {
+			case x.Class == ir.PPARAMOUT && x.Type().IsString():
+				result = true
+			case x == input && (x.Class == ir.PAUTO || x.Class == ir.PPARAM):
+				rebind = true
+			case x.Class == ir.PAUTO && (x.Defn == as || scalar(x.Type())):
+				mixed = true
+			default:
+				return nil
+			}
+		}
+		if !rebind && (!result || !mixed && !conditional) {
+			return nil
+		}
+		target := directTarget(call)
+		if target == nil || call.GoDefer || len(call.Init()) != 0 || !verifiedAssignmentTemps(fn, target.Type(), resultCallInit(as.Rhs[0]), as) {
+			return nil
+		}
+		decls, ok := assignmentDecls(fn, as)
+		if !ok {
+			return nil
+		}
+		body := ir.Nodes{as}
+		*as.PtrInit() = nil
+		as.Def = true
+		for i, dst := range as.Lhs {
+			if ir.IsBlank(dst) {
+				continue
+			}
+			if decl := decls[dst.(*ir.Name)]; decl != nil {
+				as.PtrInit().Append(decl)
+				continue
+			}
+			temp := declareOwnerSlot(fn, as, dst.Type())
+			as.Lhs[i] = temp
+			body.Append(typecheck.Stmt(ir.NewAssignStmt(as.Pos(), dst, temp)))
+		}
+		if conditional {
+			*branch.PtrInit() = nil
+			body.Append(branch)
+		}
+		return body
+	})
+}

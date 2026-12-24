@@ -132,7 +132,7 @@ func (c *checker) checkWindow(n *ir.SliceExpr) extent {
 			}
 			return extent{}
 		}
-		if c.boundedWindow(n, x) {
+		if c.boundedWindow(n, x) || c.stringWindow(n, x) {
 			if c.lengthWindows != nil && t.IsSlice() {
 				c.lengthWindows[n] = x
 			}
