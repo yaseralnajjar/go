@@ -94,6 +94,7 @@ func recordStringResults(pkg *ir.Package, funcs []*ir.Func) {
 			return false
 		}
 		seen[fn] = true
+		ir.WithFunc(fn, func() { bindTextUpdates(fn, fresh) })
 		fact := pkg.OwnershipSummaries[fn]
 		text := textResults(fn.Type().Results())
 		if !freshStringType(fn.Type()) {
@@ -386,12 +387,14 @@ func lowerStringTemps(fn *ir.Func) {
 // checks in front of each allocation. Do not move an ordinary read
 // ahead of a later call, receive or initializer.
 func printOperands(args ir.Nodes) []*ir.Node {
-	// Direct string producers run in source order. Other arguments may
-	// stay in place when they are constants or unaddressed local names,
-	// since no intervening call can change their value.
+	// Stage direct calls together in source order. Constants and
+	// unaddressed locals can stay in place across intervening calls.
 	var calls []*ir.Node
+	var owned bool
 	for i, v := range args {
-		if ownsString(directTarget(v)) && len(v.Init()) == 0 {
+		if fn := directTarget(v); fn != nil && len(v.Init()) == 0 &&
+			fn.Type().NumResults() == 1 && copyValue(fn.Type().Result(0).Type) {
+			owned = owned || ownsString(fn)
 			calls = append(calls, &args[i])
 			continue
 		}
@@ -404,7 +407,7 @@ func printOperands(args ir.Nodes) []*ir.Node {
 		calls = nil
 		break
 	}
-	if len(calls) != 0 {
+	if owned && len(calls) != 0 {
 		return calls
 	}
 

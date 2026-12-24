@@ -159,6 +159,12 @@ func (v orderVars) branch(s orderState, cmp *ir.BinaryExpr, yes bool) orderState
 		if yes == (op == ir.OEQ) {
 			le(a, b, false)
 			le(b, a, false)
+		} else if s.difference(a, b) <= 0 {
+			// a <= b and a != b imply a < b. A nonzero length is
+			// positive, but an unordered pair of ints can go either way.
+			le(a, b, true)
+		} else if s.difference(b, a) <= 0 {
+			le(b, a, true)
 		}
 	}
 	return s

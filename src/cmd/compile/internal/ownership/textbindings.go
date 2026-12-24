@@ -12,9 +12,11 @@ import (
 type textBindings struct {
 	fn      *ir.Func
 	fresh   func(*ir.Func) bool
-	names   ir.NameSet // private result variables
+	names   ir.NameSet // private text bindings
 	joined  ir.NameSet // destinations with a stable owner
 	current map[*ir.Name]*ir.Name
+	initial map[*ir.Name]*ir.AssignStmt // declarations of mutable locals
+	moves   map[ir.Node]bool            // exchanges at the source's last use
 }
 
 // bindTextResults turns successive writes to private string results
@@ -73,10 +75,14 @@ func bindTextResults(fn *ir.Func, text textResults, returns []*ir.ReturnStmt, fr
 		}
 	}
 
-	for i, n := range fn.Body {
-		fn.Body[i] = b.rewrite(n)
+	b.apply(entry)
+}
+
+func (b *textBindings) apply(entry ir.Nodes) {
+	for i, n := range b.fn.Body {
+		b.fn.Body[i] = b.rewrite(n)
 	}
-	fn.Body = append(entry, fn.Body...)
+	b.fn.Body = append(entry, b.fn.Body...)
 }
 
 func (b *textBindings) plan(locals ir.NameSet) bool {
@@ -87,13 +93,23 @@ func (b *textBindings) plan(locals ir.NameSet) bool {
 	scope.walk(b.fn.Body, func(n ir.Node, s *lexicalScope) {
 		scopes[n] = s
 		as, ok := n.(*ir.AssignStmt)
-		if !ok || as.Def || as.Y != nil {
+		if !ok {
 			return
 		}
-		if x, ok := as.X.(*ir.Name); ok && locals.Has(x) && recordDecl(as, x) {
+		x, _ := as.X.(*ir.Name)
+		if b.initial != nil && b.names.Has(x) && b.localDeclaration(x, as) {
+			b.initial[x] = as
+		} else if !as.Def && as.Y == nil && locals.Has(x) && recordDecl(as, x) {
 			b.names.Add(x)
 		}
 	})
+	if b.initial != nil {
+		for x := range b.names {
+			if x.Class == ir.PAUTO && b.initial[x] == nil {
+				delete(b.names, x)
+			}
+		}
+	}
 	if len(b.names) == 0 {
 		return false
 	}
@@ -113,9 +129,14 @@ func (b *textBindings) plan(locals ir.NameSet) bool {
 			}
 		})
 		if tracked != 0 {
-			if as, ok := n.(*ir.AssignStmt); ok && as.Y == nil {
+			if as, ok := n.(*ir.AssignStmt); ok {
 				x, _ := as.X.(*ir.Name)
-				return scopes[n] == nil || !locals.Has(x) || !recordDecl(as, x)
+				if b.initial[x] == as {
+					return ir.DoChildrenWithHidden(n, invalid)
+				}
+				if as.Y == nil {
+					return scopes[n] == nil || !locals.Has(x) || !recordDecl(as, x)
+				}
 			}
 			if scopes[n] == nil || len(n.Init()) != 0 {
 				return true
@@ -151,7 +172,7 @@ func (b *textBindings) rewrite(n ir.Node) ir.Node {
 		}
 		return ir.NewZero(x.Pos(), x.Type())
 	}
-	if r, ok := n.(*ir.ReturnStmt); ok && len(r.Results) == 0 {
+	if r, ok := n.(*ir.ReturnStmt); ok && b.initial == nil && len(r.Results) == 0 {
 		for _, f := range b.fn.Type().Results() {
 			if f.Sym == nil || f.Sym.IsBlank() {
 				r.Results.Append(ir.NewZero(n.Pos(), f.Type))
@@ -172,6 +193,16 @@ func (b *textBindings) rewrite(n ir.Node) ir.Node {
 				return as
 			}
 			as.Y = b.rewrite(as.Y)
+			if b.initial[x] == as {
+				if as.Y.Op() == ir.ONAME || as.Y.Op() == ir.OLITERAL {
+					as.Y = copyString(as.Y)
+				}
+				return as
+			}
+			if b.moves[as] {
+				dst, src := b.current[x], as.Y
+				return typecheck.Stmt(ir.NewAssignListStmt(as.Pos(), ir.OAS2, ir.Nodes{dst, src}, ir.Nodes{src, dst}))
+			}
 			if b.joined.Has(x) {
 				return replaceText(b.fn, b.current[x], as, b.fresh)
 			}
@@ -219,15 +250,11 @@ func (b *textBindings) tuple(as *ir.AssignListStmt) ir.Node {
 // snapshot first, even when it refers to the value being displaced.
 func replaceText(fn *ir.Func, dst *ir.Name, as *ir.AssignStmt, fresh func(*ir.Func) bool) ir.Node {
 	var body ir.Nodes
-	switch v := as.Y; v.Op() {
-	case ir.OADDSTR, ir.OBYTES2STR, ir.ORUNES2STR:
-	default:
-		if target := directTarget(v); target == nil || !fresh(target) {
-			if v.Op() != ir.ONAME && v.Op() != ir.OLITERAL {
-				body = stageSlots(fn, []*ir.Node{&as.Y}, body)
-			}
-			as.Y = copyString(as.Y)
+	if !independentText(as.Y, fresh) {
+		if as.Y.Op() != ir.ONAME && as.Y.Op() != ir.OLITERAL {
+			body = stageSlots(fn, []*ir.Node{&as.Y}, body)
 		}
+		as.Y = copyString(as.Y)
 	}
 	tmp := bindOwnerSlot(fn, as, dst.Type())
 	body.Append(typecheck.Stmt(as))

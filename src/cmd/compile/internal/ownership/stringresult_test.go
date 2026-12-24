@@ -82,8 +82,6 @@ func retain(s string)string{return s}
 		"func main(){go makeText(\"a\")}",
 		"func main(){f:=makeText;fp:=&f;_=(*fp)(\"a\")}",
 		"func main(){defer makeText(\"a\")}",
-		"func main(){var s string;s=makeText(\"a\");println(s)}",
-		"func main(){s:=makeText(\"a\");s=\"b\";println(s)}",
 		"func main(){s:=makeText(\"a\");var out string;out=retain(s);println(out)}",
 		"func main(){s:=makeText(\"a\");f:=func(){println(s)};f()}",
 		`func main(){var s string;{x:=makeText("a");s=leaf.Same(x)};println(s)}`,

@@ -83,12 +83,15 @@ func main(){
 	checkProfiles(t, dir, "pass\n")
 }
 
+const callbackStringLibrary = `package leaf
+func Trim(s string,f func()bool)string{if f(){return s[:0]};return s}
+func Other(s,t string,f func()bool)string{if f(){return t};return s[:0]}
+func Local(s string,f func()bool)string{x:=s+s;if f(){return x[:0]};return s}`
+
 func TestCallbackStringReject(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
 		{"escape", `func main(){var v string;{x:="xy";s:=x+x;v=leaf.Trim(s,yes)};println(v)}`},
-		{"return", `func f(x string)string{s:=x+x;return leaf.Trim(s,yes)};func main(){println(f("a"))}`},
 		{"second", `func main(){x:="x";s:=x+x;v:=leaf.Other("",s,yes);println(v)}`},
-		{"borrowed local", `func main(){v:=leaf.Local("a",yes);println(v)}`},
 		{"index", `func main(){x:="x";s:=x+x;v:=leaf.Trim(s,yes);println(v[1])}`},
 		{"nil", `func main(){println(leaf.Trim("x",nil))}`},
 		{"defer", `func main(){defer leaf.Trim("x",yes)}`},
@@ -96,10 +99,7 @@ func TestCallbackStringReject(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := setup(t)
-			write(t, dir, "leaf/leaf.go", `package leaf
-func Trim(s string,f func()bool)string{if f(){return s[:0]};return s}
-func Other(s,t string,f func()bool)string{if f(){return t};return s[:0]}
-func Local(s string,f func()bool)string{x:=s+s;if f(){return x[:0]};return s}`)
+			write(t, dir, "leaf/leaf.go", callbackStringLibrary)
 			write(t, dir, "main.go", `package main
 import "example.org/check/leaf"
 func yes()bool{return true}

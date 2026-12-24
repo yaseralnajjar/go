@@ -39,8 +39,33 @@ func main(){
 	checkProfiles(t, dir, "ok\n")
 }
 
+// Excluding equality strengthens a known order on either branch.
+// Test both operand orders including empty windows.
+func TestStrictOrder(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func window(s []int, i, j int) int {
+ if i<0 || i>j || j>len(s) {return -1}
+ if j==i{return -1}
+ return s[i]
+}
+func first(s string) int {
+ if 0!=len(s){return int(s[0])}
+ return -1
+}
+func main(){
+ s:=make([]int,2)
+ s[1]=9
+ println(window(s,1,2),window(s,2,2),first("a"),first(""))
+}`)
+	checkProfiles(t, dir, "9 -1 97 -1\n")
+}
+
 func TestOrderFlowReject(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
+		{"unordered unequal", "if i>=0 && i!=j && j<=len(s){_=s[i]}"},
+		{"unknown sign", "if i!=0 && i<=len(s){_=s[:i]}"},
+		{"replaced length", "if len(s)!=0{s=s[:0];_=s[0]}"},
 		{"saved count", "for k:=range j {if k==0 {j=0;continue};if j<=len(s){_=s[k]}}"},
 		{"changed index", "if j<=len(s){for k:=range j {k=len(s);_=s[k]}}"},
 		{"empty range", "if j<=len(s){for k=range j{};_=s[k]}"},

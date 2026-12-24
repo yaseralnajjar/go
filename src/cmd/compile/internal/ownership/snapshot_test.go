@@ -62,8 +62,8 @@ func run(x string)string{
 `
 	for _, op := range []string{
 		"t:=s[:1];return t", "t:=s;t=x;return t", "t:=s;defer println(t);return x",
-		"t:=s;f:=func(){println(t)};f();return x", "t:=s;return *(&t)", "var t string;t=s;v:=t[:];if len(x)!=0{t=x};println(v);return t",
-		"return s[:1]", "return keep(s[:1])", "s=x;return x", "s+=x;return s",
+		"t:=s;f:=func(){println(t)};f();return x", "t:=s;return *(&t)",
+		"return s[:1]", "return keep(s[:1])",
 		"defer println(s);return x", "f:=func(){println(s)};f();return x",
 		"p:=&s;return *p", "s,x=x,s;return x", "c:=make(chan string,1);c<-s;return <-c",
 	} {

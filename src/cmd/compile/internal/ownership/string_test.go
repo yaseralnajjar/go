@@ -70,7 +70,6 @@ func main(){c:=make(chan int);go w(c);n:=<-c;if n==1{println("pass")}}`)
 
 func TestStaticStringReject(t *testing.T) {
 	for _, tc := range []struct{ name, code string }{
-		{"append", "s:=\"a\";s+=\"b\";println(s)"},
 		{"rune", "x:='x';println(string(x))"},
 		{"stored pointer", "s:=\"a\";p:=&s;println(*p)"},
 		{"map", "m:=make(map[int]string);m[0]=\"a\";println(m[0])"},

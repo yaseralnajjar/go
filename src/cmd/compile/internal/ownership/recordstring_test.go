@@ -20,6 +20,8 @@ func escape(s string)string{v:=Item{Label:s};return v.Label}
 
 func TestRecordString(t *testing.T) {
 	for _, tt := range []struct{ name, body, want string }{
+		{"reassign", `v:=Item{Label:"a"};if cond(){s:=snapshot();v.Label=s};println(v.Label)`, "text\n"},
+		{"replace snapshot", `v:=Item{Label:snapshot()};v.Label="a";println(v.Label)`, "a\n"},
 		{"owned", `s:=snapshot();v:=Item{Label:s};println(v.Label)`, "text\n"},
 		{"call", `v:=Item{Label:snapshot()};println(v.Label)`, "text\n"},
 		{"parameter", `s:=snapshot();println(escape(s))`, "text\n"},
@@ -62,11 +64,9 @@ func main(){p:=leaf.New("row");p.Value=42;println(p.Name,p.Value)}`)
 
 func TestRecordStringReject(t *testing.T) {
 	for _, tt := range []struct{ name, body string }{
-		{"reassign", `v:=Item{Label:"a"};if cond(){s:=snapshot();v.Label=s};println(v.Label)`},
 		{"tuple", `v:=Item{};s:=snapshot();v.Label,v.Number=s,2;println(v.Label)`},
 		{"loop", `v:=Item{};for range 2{s:=snapshot();v.Label=s};println(v.Label)`},
 		{"escape owner", `var out string;for range 2{s:=snapshot();out=escape(s)};println(out)`},
-		{"replace snapshot", `v:=Item{Label:snapshot()};v.Label="a";println(v.Label)`},
 		{"repeated snapshot", `v:=Item{};for range 3{v=Item{Label:snapshot()}};println(v.Label)`},
 		{"alias crossing rotation", `a:=snapshot();b:=snapshot();v:=a;a,b=b,a;println(v)`},
 		{"backedge loan", `a:=snapshot();b:=snapshot();v:=a;for range 3{println(v);a,b=b,a}`},
