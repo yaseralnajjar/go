@@ -146,6 +146,11 @@ func (plan *interfacePlan) invalid(n, parent, grand ir.Node) bool {
 					return false
 				}
 			}
+			// The intrinsic reads the concrete parameter by value. Its
+			// index and tag operands cannot contain interface arguments.
+			if call, ok := parent.(*ir.CallExpr); ok && fieldIntrinsic(directTarget(call)) && len(call.Args) >= 2 && call.Args[0] == x {
+				return false
+			}
 			// Argument positions are checked at the enclosing call.
 			if fn := directTarget(parent); plan.entries[fn] != nil || plan.templates[fn] {
 				return false
@@ -174,7 +179,7 @@ func (plan *interfacePlan) invalid(n, parent, grand ir.Node) bool {
 	case *ir.CallExpr:
 		fn := directTarget(x)
 		e := plan.entries[fn]
-		if (plan.templates[fn] || e != nil) && !interfaceCall(x, parent, fn.Type().NumParams()) {
+		if (plan.templates[fn] || e != nil || fieldIntrinsic(fn)) && !interfaceCall(x, parent, fn.Type().NumParams()) {
 			return true
 		}
 		if e != nil && !e.collect(x, plan) {

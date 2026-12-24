@@ -125,6 +125,10 @@ def run_order(tools, i):
 
 
 # Fixture directory and operations per completed run.
+# Compatibility programs use a separate module with third-party
+# dependencies. Keep the default suite self-contained.
+COMPAT_WORKLOADS = {"serialized": 32768}
+
 WORKLOADS = (
     ("meters", 1 << 16),
     ("recordmap", 1 << 17),
@@ -392,7 +396,7 @@ def main():
     parser.add_argument("--sampler-cpu", type=int,
                         help="pin only the RSS observer to a separate logical CPU")
     parser.add_argument("--samples", type=int, default=15)
-    parser.add_argument("--workload", choices=[name for name, _ in WORKLOADS])
+    parser.add_argument("--workload", choices=[name for name, _ in WORKLOADS] + list(COMPAT_WORKLOADS))
     parser.add_argument("--pointer-rounds", type=int, choices=(8, 32, 64, 128),
                         help="passes over 8192 entries in the pointerreplace workload")
     parser.add_argument("--map-keys", type=int, choices=(1, 8, 9, 16, 32, 128, 256, 1024, 2048, 4096, 8192),
@@ -459,6 +463,9 @@ def main():
                                        for name in ("compile", "link")}
                                  for mode, (_, compiler, _) in tools.items()}
     run_workload = partial(measure, tools, sampler_cpu=args.sampler_cpu)
+    if args.workload in COMPAT_WORKLOADS:
+        source = Path(__file__).resolve().parents[1] / "compat" / f"{args.workload}.go"
+        report[args.workload] = run_workload(source, args.samples, COMPAT_WORKLOADS[args.workload])
     for name, count in WORKLOADS:
         if args.workload and args.workload != name:
             continue

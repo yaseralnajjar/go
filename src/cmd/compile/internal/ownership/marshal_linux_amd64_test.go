@@ -127,12 +127,104 @@ func (T)MarshalJSON()([]byte,error){return []byte("0"),nil}`, "T(7)"},
 		{"text", `type T string
 func (T)MarshalText()([]byte,error){return []byte("text"),nil}`, `T("other")`},
 		{"named", "type T int", "T(42)"},
-		{"record", "", "struct{Field int}{7}"},
+		{"record method", `type T struct{ N int }
+func(T)MarshalJSON()([]byte,error){return []byte("0"),nil}`, "T{42}"},
+		{"field method", `type X int
+func(X)MarshalText()([]byte,error){return []byte("text"),nil}
+type T struct{ N X }`, "T{42}"},
+		{"embedded", "type X int;type T struct{ X }", "T{7}"},
+		{"ambiguous", `type T struct{ A int; B int "json:\"A\"" }`, "T{1,2}"},
+		{"unknown option", `type T struct{ A int "json:\",format:foo\"" }`, "T{1}"},
+		{"escape", `type T struct{ A int "json:\"x&y\"" }`, "T{1}"},
+		{"float", "type T struct{ A float64 }", "T{1}"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := setup(t)
 			write(t, dir, "main.go", "package main\nimport \"encoding/json\"\n"+tc.decl+"\nfunc main(){b,e:=json.Marshal("+tc.arg+");if e==nil{println(string(b))}}")
-			rejectProfilesWith(t, dir, "json.Marshal requires an encoder")
+			rejectProfilesWith(t, dir, "json field lookup")
 		})
 	}
+}
+
+func TestMarshalRecords(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "wire/wire.go", `package wire
+import "encoding/json"
+func Encode(v any)([]byte,error){return json.Marshal(v)}
+type Count int16
+type Event struct {
+ ID uint64 "json:\"id,string\""
+ Count Count "json:\"count,omitempty\""
+ Ready bool "json:\",string\""
+ Delta int64 "json:\"Δ-value,omitzero,string\""
+ secret uint32
+ Skip bool "json:\"-\""
+}
+func New(ready bool)Event{return Event{1<<64-1,-32768,ready,-1<<63,19,true}}
+`)
+	write(t, dir, "main.go", `package main
+import "example.org/check/wire"
+type Snapshot struct{
+ Value int64 "json:\"value\""
+ Waiting int "json:\"waiting\""
+}
+func main(){
+ v:=Snapshot{42,3}
+ b,e:=wire.Encode(v)
+ if e!=nil{return}
+ v.Value=99
+ c,e:=wire.Encode(v)
+ if e!=nil{return}
+ println(string(b),string(c))
+ x:=wire.New(true)
+ d,e:=wire.Encode(x)
+ if e!=nil{return}
+ println(string(d))
+ x.Count=0
+ x.Delta=0
+ x.Ready=false
+ f,e:=wire.Encode(x)
+ if e!=nil{return}
+ println(string(f))
+ g,e:=wire.Encode(struct{ A int "json:\"-\""; b bool }{3,true})
+ if e!=nil{return}
+ println(string(g))
+}`)
+	checkProfiles(t, dir, `{"value":42,"waiting":3} {"value":99,"waiting":3}
+{"id":"18446744073709551615","count":-32768,"Ready":"true","Δ-value":"-9223372036854775808"}
+{"id":"18446744073709551615","Ready":"false"}
+{}
+`)
+}
+
+// Type identity includes field tags even when every offset agrees.
+func TestMarshalRecordIdentity(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "encoding/json"
+func main(){
+ for i:=range 256{
+  x:=struct{A int "json:\"a,string\""}{i}
+  y:=struct{A int "json:\"b,omitempty\""}{i}
+  a,e:=json.Marshal(x)
+  if e!=nil{return}
+  b,e:=json.Marshal(y)
+  if e!=nil{return}
+  if i==0&&(string(a)!="{\"a\":\"0\"}"||string(b)!="{}"){return}
+  if i==255&&(string(a)!="{\"a\":\"255\"}"||string(b)!="{\"b\":255}"){return}
+ }
+ println("ok")
+}`)
+	checkProfiles(t, dir, "ok\n")
+	checkLedgerProfiles(t, dir, func(in io.Reader) error {
+		stats, err := readLedger(in, "ok\n", func(generation, uint64) {})
+		if err != nil {
+			return err
+		}
+		if stats.acquired == 0 || stats.acquired != stats.released || stats.peakObjects > 3 {
+			return fmt.Errorf("unexpected record lifetime: %+v", stats)
+		}
+		t.Logf("record results: %+v", stats)
+		return nil
+	})
 }

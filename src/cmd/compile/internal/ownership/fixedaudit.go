@@ -493,7 +493,7 @@ func (a *fixedAudit) textInitializer(call *ir.CallExpr, inner *ir.AssignListStmt
 		if !slices.Equal(owners, tupleTextOwners(as)) {
 			return false
 		}
-	} else if splitSource(as) != call {
+	} else if splitSource(as) != call && !literalTextTuple(target) {
 		return false
 	}
 	return verifiedAssignmentTemps(a.viewCaller, target.Type(), inner, as)

@@ -303,6 +303,45 @@ func literalStringFunction(fn *ir.Func) bool {
 	})
 }
 
+// literalTextTuple rechecks the final body. The string slots in a
+// literal tuple never introduce a loan or a cleanup obligation into
+// the caller's allocation frame. Unnamed results prevent a deferred
+// write from replacing a header after return evaluation.
+func literalTextTuple(fn *ir.Func) bool {
+	if !concreteBody(fn) || fn.Sym().Linkname != "" {
+		return false
+	}
+	sig := fn.Type()
+	text := tupleText(sig, false, false)
+	fact, checked := typecheck.Target.OwnershipSummaries[fn]
+	if !checked || text == nil || fact.Result != 0 || fact.ErrorResult || fact.Unwinds {
+		return false
+	}
+	for _, f := range text {
+		if f.Sym != nil || !f.Type.IsString() && !scalar(f.Type) {
+			return false
+		}
+	}
+	found := false
+	bad := ir.Any(fn, func(n ir.Node) bool {
+		ret, ok := n.(*ir.ReturnStmt)
+		if !ok {
+			return false
+		}
+		found = true
+		if len(ret.Init()) != 0 || len(ret.Results) != len(text) {
+			return true
+		}
+		for i, v := range ret.Results {
+			if text.owns(i) && (len(v.Init()) != 0 || !ir.IsConst(v, constant.String)) {
+				return true
+			}
+		}
+		return false
+	})
+	return found && !bad
+}
+
 // Follow only immutable full-header copies. A view, even of the entire
 // string, needs a separate proof of allocation base and size.
 func stringOwner(fn *ir.Func, x *ir.Name) *ir.Name {

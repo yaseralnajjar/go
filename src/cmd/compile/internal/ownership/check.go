@@ -64,6 +64,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 	if base.Ctxt.Pkgpath == "syscall" && base.Flag.Std {
 		errnoTable = takeErrnos(pkg)
 	}
+	takeFieldIntrinsic(pkg)
 	omitRegistrations(pkg)
 	if base.Flag.Cfg.OwnershipRoots != nil && base.Ctxt.Pkgpath != "main" {
 		specializeForwarders(pkg, readTemplate)
@@ -154,7 +155,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 	// checking whether a helper forwards a private builder write.
 	buffers := lowerInterfaceParams(pkg)
 	if base.Errors() == 0 {
-		checkSpecializations(pkg)
+		lowerFieldLookups(pkg)
 	}
 	if base.Errors() != 0 {
 		return

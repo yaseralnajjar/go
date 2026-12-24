@@ -5,17 +5,31 @@
 ## Encoding JSON values
 
 [json.Marshal](../../../../encoding/json/ownership_encode.go) accepts
-a concrete built-in boolean, integer, string or byte slice when the
-compiler can resolve its dynamic type. This includes aliases of those
-types. For example, a handler can encode a sequence number and send
-the returned bytes to a writer.
+built-in booleans, integers, strings, byte slices and their aliases,
+as well as selected concrete structs. The compiler must be able to
+resolve the dynamic type. For example, a handler can encode a snapshot
+after leaving a critical section.
 
 ```go
-data, err := json.Marshal(sequence)
-if err != nil {
-    return err
+type snapshot struct {
+    Value   int64 `json:"value"`
+    Waiting int   `json:"waiting"`
+}
+
+func response(value int64, waiting int) ([]byte, error) {
+    return json.Marshal(snapshot{value, waiting})
 }
 ```
+
+The [field selection](CHECKING.md#type-tests-on-interface-arguments)
+uses declaration order and skips unexported fields and fields tagged
+`json:"-"`. It supports distinct unescaped labels, including letters
+and digits outside ASCII, and the options `omitempty`, `omitzero` and
+`string`. A record must satisfy the small pointer-free value contract
+and have no methods or embedding. Each included field must be a
+boolean or integer without methods. Duplicate names, options outside
+that set and labels that need special quoting or HTML escaping require
+more analysis and fail at compile time.
 
 Each successful call transfers an independent byte slice to the
 caller. Mutating the original input after the call cannot change
@@ -27,8 +41,9 @@ including its choice of output bytes for malformed UTF-8.
 The [type switch](CHECKING.md#type-tests-on-interface-arguments)
 matches the exact dynamic type. A distinct named type can have a
 custom marshaler. Substituting its underlying type could silently
-change the output. Such values, floating-point numbers, records,
-maps, pointers and general interface dispatch remain unsupported.
+change the output. Defined scalar arguments, floating-point numbers,
+nested records, maps, pointers and general interface dispatch remain
+unsupported.
 Capacity observations on the result also require proof that lowering
 preserves the observable capacity. The [tests](marshal_linux_amd64_test.go)
 cover forwarding, escaping, rejected dispatch and release of the
@@ -61,6 +76,14 @@ the program checks the counts and the order-independent checksum of
 32,768 valid records and 2,048 truncated records. This workload exercises
 JSON validation only. HTTP request decoding and response encoding
 remain open.
+
+The [serialization workload](testdata/compat/serialized.go) produces
+the same data through `json.Marshal`. Each of eight producers owns its
+encoded record, lends it to the shared stream, and sometimes lends a
+truncated view. The final response encodes the imported snapshot after
+all producers join. The [benchmark runner](testdata/bench/measure.py)
+accepts `--workload serialized` when the module dependencies are
+available. Its default workloads remain self-contained.
 
 Run from this directory with the fork and the module dependencies available. The ownership build selects the pure Go implementation of xxhash.
 

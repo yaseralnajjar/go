@@ -49,7 +49,44 @@ func Marshal(v any) ([]byte, error) {
 	case []byte:
 		return marshalBytes(x), nil
 	default:
-		panic(ownership.Unsupported("json.Marshal requires an encoder for the concrete argument type"))
+		// The compiler resolves this projection once per record type.
+		const spec = "json,omitempty,omitzero,string"
+		const (
+			omitEmpty = 1 << iota
+			omitZero
+			asString
+		)
+		b := make([]byte, 0, 8)
+		b = append(b, '{')
+		for i := 0; i < ownership.NumField(v, spec); i++ {
+			name, opts, kind, bits := ownership.Field(v, spec, i)
+			if bits == 0 && opts&(omitEmpty|omitZero) != 0 {
+				continue
+			}
+			if len(b) > 1 {
+				b = append(b, ',')
+			}
+			b = append(b, '"')
+			b = append(b, name...)
+			b = append(b, '"', ':')
+			quoted := opts&asString != 0
+			if quoted {
+				b = append(b, '"')
+			}
+			switch kind {
+			case ownership.Signed:
+				b = strconv.AppendInt(b, int64(bits), 10)
+			case ownership.Unsigned:
+				b = strconv.AppendUint(b, bits, 10)
+			case ownership.Boolean:
+				b = strconv.AppendBool(b, bits != 0)
+			}
+			if quoted {
+				b = append(b, '"')
+			}
+		}
+		b = append(b, '}')
+		return b, nil
 	}
 }
 

@@ -8,8 +8,28 @@
 // standard library.
 package ownership
 
-// Unsupported marks a path that specialization must eliminate. Use
-// panic(Unsupported("reason")) in the default case of a type switch.
-// The compiler reports the reason if any such branch remains. There is
-// no runtime implementation of this operation.
-type Unsupported string
+// Field kinds, shared with the compiler's static field projection.
+const (
+	Signed = iota + 1
+	Unsigned
+	Boolean
+)
+
+// NumField returns the number of fields visible under the same
+// selection rules as Field.
+//
+//go:noescape
+func NumField(v any, spec string) int
+
+// Field returns the label, option bits, kind and value of the exported
+// scalar field at index i in declaration order. The literal spec lists
+// the tag key followed by comma-separated options. The first option
+// has bit 0. A tag of "-" excludes the field. Missing names default to
+// the Go field name. An out-of-range index returns four zero values.
+//
+// The compiler resolves a unique set of simple labels for the concrete
+// type or rejects the call. Integer values convert to uint64. Booleans
+// map false to 0 and true to 1.
+//
+//go:noescape
+func Field(v any, spec string, i int) (string, uint64, int, uint64)

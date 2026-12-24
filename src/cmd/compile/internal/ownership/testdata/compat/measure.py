@@ -1829,6 +1829,8 @@ def main():
                 fork, official, here / "eventindex.go", app, env)
             report["concurrent JSON stream with imported counters and xxhash.Sum64"] = compare(
                 fork, official, here / "observed.go", app, env)
+            report["concurrent JSON encoding with imported counters and xxhash.Sum64"] = compare(
+                fork, official, here / "serialized.go", app, env)
             report["xxhash.Sum64 over forwarded buffers"] = compare(
                 fork, official, here / "digest.go", app, env)
             report["xxhash.Sum64 over imported packet pairs"] = compare(

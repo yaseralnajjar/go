@@ -4184,14 +4184,24 @@ access to transitive helpers. If a case binding copies a slice
 header, [capacity analysis](capacitywindow.go) follows that copy
 and its projections, including uses along backedges.
 
-A checked standard library implementation can use
-`panic(ownership.Unsupported("reason"))` to mark a branch that
-requires an unavailable operation. After type selection and before
-panic lowering, the [compiler](intrinsic.go) rejects any surviving
-conversion of this internal marker to an interface. The marker is
-a distinct type, so ordinary string panics retain their semantics.
-The [JSON encoder](COMPATIBILITY.md#encoding-json-values) uses this
-check to require a proven encoder for each concrete argument.
+The checked standard library can request a [field count and indexed
+field lookup](../../../../internal/ownership/ownership.go) on a
+specialized value parameter. The [compiler](fieldlookup.go) resolves
+both requests from one immutable list for the concrete type and tag
+specification. Selection runs after unreachable type switch arms have
+been removed. A literal count lets the worker progress proof check a
+counted loop. The indexed lookup becomes a local function containing
+a balanced tree of typed selectors. Its leaves return a static field
+name, option bits, a kind and a scalar copy. A missing index produces
+the zero tuple. No general interface entry point is emitted.
+
+The [allocation frame audit](fixedaudit.go) checks the final result
+temporaries. When a tuple carries static text, the [literal proof](stringresult.go)
+checks every return of the local callee and rejects named results,
+dynamic headers and incompatible summaries. Borrowed and owned tuples
+still need their respective source and cleanup proofs. The [JSON
+encoder](COMPATIBILITY.md#encoding-json-values) uses this mechanism
+while growing a result across field lookups.
 
 A synchronous helper can take `any` when each specialization has one proven concrete argument type. The compiler follows direct forwarding calls across packages. It keeps the original expression, including any side effects, even when the callee ignores its parameter. An untyped nil supplies no concrete type. A typed nil slice still has a dynamic type.
 
