@@ -12,28 +12,30 @@ import (
 	"io"
 )
 
-// Assemble one record before forwarding it. Each new read can overwrite
-// the reader's backing store. All saved pieces are private to this record.
+// Read one record. ReadSlice can overwrite the previous fragment,
+// so the returned collection owns a copy of every piece.
+func fragments(r *bufio.Reader) ([][]byte, error) {
+	var parts [][]byte
+	var err error
+	for {
+		part, e := r.ReadSlice('\n')
+		parts = append(parts, bytes.Clone(part))
+		if e != bufio.ErrBufferFull {
+			err = e
+			break
+		}
+	}
+	return parts, err
+}
+
 func transfer(fd int) int {
 	r := bufio.NewReaderSize(descriptor(fd), 64)
 	w := bufio.NewWriterSize(descriptor(fd), 32)
 	total := 0
 	for {
-		var parts [][]byte
-		eof := false
-		for {
-			part, err := r.ReadSlice('\n')
-			parts = append(parts, bytes.Clone(part))
-			if err == nil {
-				break
-			}
-			if err == io.EOF {
-				eof = true
-				break
-			}
-			if err != bufio.ErrBufferFull {
-				return -4
-			}
+		parts, readErr := fragments(r)
+		if readErr != nil && readErr != io.EOF {
+			return -4
 		}
 		var record []byte
 		for _, part := range parts {
@@ -44,7 +46,7 @@ func transfer(fd int) int {
 			return -5
 		}
 		total += n
-		if eof {
+		if readErr == io.EOF {
 			break
 		}
 	}

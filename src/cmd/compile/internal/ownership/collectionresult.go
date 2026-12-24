@@ -1,0 +1,260 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package ownership
+
+import (
+	"cmd/compile/internal/ir"
+	"cmd/compile/internal/typecheck"
+	"cmd/compile/internal/types"
+)
+
+// PlaceCollections builds returned collections directly in fresh caller
+// slots. One graph then covers construction, sibling borrows and destruction
+// of the backing array and its elements. Run before method specialization
+// so calls on borrowed receivers see the enclosing function's bindings.
+func PlaceCollections(pkg *ir.Package, read func(*ir.Package, *ir.Func) *ir.Func) {
+	p := collectionPlacement{
+		pkg: pkg, read: read,
+		costs: make(map[*ir.Func]int),
+		used:  make(map[*ir.Func]bool),
+	}
+	// As for slice updates, bound duplication through call graph diamonds.
+	ir.VisitFuncsBottomUp(pkg.Funcs, func(group []*ir.Func, recursive bool) {
+		if recursive {
+			return
+		}
+		for _, fn := range group {
+			if !collectionBuilder(fn) {
+				continue
+			}
+			p.costs[fn] = recordCost(fn)
+			p.budget += 8 * p.costs[fn]
+		}
+	})
+	if p.budget == 0 {
+		return
+	}
+	for _, fn := range pkg.Funcs {
+		if concreteDeclaration(fn) && tailFrame(fn) {
+			ir.WithFunc(fn, func() { p.expand(fn, fn) })
+		}
+	}
+	// Method retention belongs to selectFunctions. A method may still
+	// be needed for an interface even with no direct references.
+	discardUnreferenced(pkg, func(fn *ir.Func) bool { return p.used[fn] })
+}
+
+type collectionPlacement struct {
+	pkg    *ir.Package
+	read   func(*ir.Package, *ir.Func) *ir.Func
+	costs  map[*ir.Func]int
+	used   map[*ir.Func]bool
+	budget int
+}
+
+func collectionBuilder(fn *ir.Func) bool {
+	sig := fn.Type()
+	if !concreteDeclaration(fn) || sig.IsVariadic() || fn.Pragma != 0 || fn.Nname.Addrtaken() {
+		return false
+	}
+	name := fn.Sym().Name
+	if sig.Recv() != nil {
+		_, suffix := types.SplitMethSuffix(name)
+		if len(suffix) < 2 {
+			return false
+		}
+		name = suffix[1:]
+	}
+	if types.IsExported(name) {
+		return false
+	}
+	owner := false
+	for _, f := range sig.Results() {
+		switch {
+		case ownsElements(f.Type):
+			owner = true
+		case scalar(f.Type), fixedSlice(f.Type), f.Type == types.ErrorType:
+		default:
+			return false
+		}
+	}
+	return owner && tailFrame(fn)
+}
+
+// Only fresh destinations can be initialized before the call returns.
+// Check the front end's tuple temporaries before removing their stores.
+func collectionBinding(fn *ir.Func, n ir.Node) (ir.Nodes, *ir.CallExpr) {
+	switch as := n.(type) {
+	case *ir.AssignStmt:
+		x, ok := as.X.(*ir.Name)
+		call, _ := as.Y.(*ir.CallExpr)
+		if ok && as.Def && x.Defn == as && x.Class == ir.PAUTO && !x.Addrtaken() && sourceName(fn, x) && recordDecl(as, x) {
+			return ir.Nodes{x}, call
+		}
+	case *ir.AssignListStmt:
+		if freshBindings(fn, as) {
+			call := resultInvocation(as.Rhs)
+			if call != nil && call.Op() == ir.OCALLFUNC && verifiedResultTemps(fn, call.Fun.Type(), resultCallInit(as.Rhs[0]), as.Rhs) {
+				return as.Lhs, call
+			}
+		}
+	}
+	return nil, nil
+}
+
+func (p *collectionPlacement) expand(caller, body *ir.Func) {
+	rewriteStatements(body, func(n ir.Node) ir.Nodes {
+		lhs, call := collectionBinding(caller, n)
+		if call == nil || call.Op() != ir.OCALLFUNC {
+			return nil
+		}
+		target := directTarget(call)
+		if sel, ok := call.Fun.(*ir.SelectorExpr); ok && sel.Op() == ir.OMETHEXPR && sel.Selection != nil {
+			if name := ir.MethodExprName(sel); name != nil && name.Func != nil && name.Func.Type().Recv() != nil && types.IdenticalStrict(sel.X.Type(), name.Func.Type().Recv().Type) {
+				target = name.Func
+			}
+		}
+		cost := p.costs[target]
+		if cost == 0 || cost > p.budget || len(lhs) != target.Type().NumResults() {
+			return nil
+		}
+		frame := readFrame(p.pkg, target, p.read)
+		if frame == nil || !tailFrame(frame) || !recordReturns(frame.Body) {
+			return nil
+		}
+		copies := sliceFrameBindings(caller, frame, call, false)
+		if copies == nil {
+			return nil
+		}
+		results := collectionResults{lhs: lhs, copies: copies}
+		if !results.bind(frame) {
+			return nil
+		}
+		p.used[target] = true
+		p.budget -= cost
+		results.place(caller, frame, call)
+		p.expand(caller, frame)
+		return frame.Body
+	})
+}
+
+type collectionResults struct {
+	lhs     ir.Nodes
+	copies  map[*ir.Name]*ir.Name
+	outputs ir.NameSet // named outputs read or written in the frame
+	early   bool
+}
+
+// All exits must give each destination the same independent root.
+// Siblings are plain reads so their stores cannot replay effects.
+func (r *collectionResults) bind(fn *ir.Func) bool {
+	roots := make(ir.Nodes, len(r.lhs))
+	return !ir.Any(fn, func(n ir.Node) bool {
+		switch n := n.(type) {
+		case *ir.SwitchStmt, *ir.RangeStmt, *ir.SelectStmt:
+			return ir.Any(n, func(x ir.Node) bool { return x.Op() == ir.ORETURN })
+		case *ir.Name:
+			if n.Class == ir.PPARAMOUT {
+				r.outputs.Add(n)
+				return n.Addrtaken()
+			}
+		case *ir.ReturnStmt:
+			r.early = r.early || n != fn.Body[len(fn.Body)-1]
+			n.Results = recordReturnValues(fn, n)
+			if len(n.Init()) != 0 || len(n.Results) != len(r.lhs) {
+				return true
+			}
+			for i, v := range n.Results {
+				t := fn.Type().Result(i).Type
+				if len(v.Init()) != 0 || !types.IdenticalStrict(v.Type(), t) {
+					return true
+				}
+				x, ok := v.(*ir.Name)
+				if !ok {
+					if ownsElements(t) || v.Op() != ir.OLITERAL && !plainNil(v) {
+						return true
+					}
+					continue
+				}
+				if !sourceName(fn, x) || x.Addrtaken() {
+					return true
+				}
+				if !ownsElements(t) {
+					continue
+				}
+				dst := r.lhs[i].(*ir.Name)
+				if x.Class != ir.PAUTO && x.Class != ir.PPARAMOUT || ir.IsBlank(dst) || !types.IdenticalStrict(dst.Type(), t) {
+					return true
+				}
+				// The mapping between source roots and destinations must be one-to-one.
+				if roots[i] != nil && roots[i] != x || r.copies[x] != nil && r.copies[x] != dst {
+					return true
+				}
+				roots[i] = x
+				r.copies[x] = dst
+			}
+		}
+		return false
+	})
+}
+
+func (r *collectionResults) place(caller, frame *ir.Func, call *ir.CallExpr) {
+	var prefix ir.Nodes
+	declare := func(x *ir.Name, v ir.Node) ir.Node {
+		as := ir.NewAssignStmt(x.Pos(), x, v)
+		x.Defn = nil
+		if v != nil {
+			as.Def, x.Defn = true, as
+		}
+		as.PtrInit().Append(ir.NewDecl(x.Pos(), ir.ODCL, x))
+		return typecheck.Stmt(as)
+	}
+	// Initialize named outputs on each invocation. Redirect declarations
+	// of ordinary locals too, preserving nil Defn on zero declarations.
+	for _, x := range frame.Dcl {
+		dst := r.copies[x]
+		switch x.Class {
+		case ir.PPARAMOUT:
+			if !r.outputs.Has(x) {
+				continue
+			}
+			if dst == nil {
+				dst = caller.NewLocal(x.Pos(), x.Sym(), x.Type())
+				r.copies[x] = dst
+			}
+			prefix.Append(declare(dst, nil))
+		case ir.PAUTO:
+			if dst != nil {
+				dst.Defn = x.Defn
+			} else {
+				x.Curfn = caller
+				caller.Dcl = append(caller.Dcl, x)
+			}
+		}
+	}
+	frame.Body = bindFrame(caller, frame, call, frame.Body, r.copies)
+	if r.early {
+		for _, v := range r.lhs {
+			if !ir.IsBlank(v) && !ownsElements(v.Type()) {
+				prefix.Append(declare(v.(*ir.Name), nil))
+			}
+		}
+	}
+	lowerFrameExits(caller, frame, r.early, func(ret *ir.ReturnStmt, out ir.Nodes) ir.Nodes {
+		for i, v := range ret.Results {
+			if ownsElements(v.Type()) || ir.IsBlank(r.lhs[i]) {
+				continue
+			}
+			x := r.lhs[i].(*ir.Name)
+			if r.early {
+				out.Append(typecheck.Stmt(ir.NewAssignStmt(ret.Pos(), x, v)))
+			} else {
+				out.Append(declare(x, v))
+			}
+		}
+		return out
+	})
+	frame.Body = append(prefix, frame.Body...)
+}

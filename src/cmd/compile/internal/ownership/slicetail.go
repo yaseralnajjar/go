@@ -52,7 +52,7 @@ func joinSliceTails(pkg *ir.Package) {
 			if refs[target] != 1 || moved[target] || !tailFrame(caller) || !tailFrame(target) {
 				continue
 			}
-			bindings := tailBindings(caller, target, call)
+			bindings := sliceFrameBindings(caller, target, call, true)
 			if bindings == nil {
 				continue
 			}
@@ -88,9 +88,9 @@ func tailFrame(fn *ir.Func) bool {
 }
 
 // Give scalar operands their own slots, in argument order. Substitute
-// slice headers only for distinct unaliased names. An incoming borrow
-// must stay immutable. Only a local can supply a growing accumulator.
-func tailBindings(caller, target *ir.Func, call *ir.CallExpr) map[*ir.Name]*ir.Name {
+// immutable slice and pointer parameters only with distinct, unaddressed
+// names. Only a tail call can reuse a local as a growing accumulator.
+func sliceFrameBindings(caller, target *ir.Func, call *ir.CallExpr, tail bool) map[*ir.Name]*ir.Name {
 	if len(call.Init()) != 0 || len(call.Fun.Init()) != 0 || call.GoDefer || call.IsDDD || call.RType != nil || call.DeferAt != nil || len(call.KeepAlive) != 0 || len(call.Args) != target.Type().NumParams() {
 		return nil
 	}
@@ -108,11 +108,14 @@ func tailBindings(caller, target *ir.Func, call *ir.CallExpr) map[*ir.Name]*ir.N
 			continue
 		}
 		x, ok := arg.(*ir.Name)
-		if !ok || !fixedSlice(f.Type) || !sourceName(caller, x) || x.Addrtaken() || seen.Has(x) || x.Class != ir.PAUTO && x.Class != ir.PPARAM {
+		if !fixedSlice(f.Type) && (tail || !f.Type.IsPtr()) {
+			return nil
+		}
+		if !ok || !sourceName(caller, x) || x.Addrtaken() || seen.Has(x) || x.Class != ir.PAUTO && x.Class != ir.PPARAM {
 			return nil
 		}
 		if reassigned().Reassigned(p) {
-			if x.Class != ir.PAUTO || !ir.Any(target, func(n ir.Node) bool {
+			if !tail || x.Class != ir.PAUTO || !ir.Any(target, func(n ir.Node) bool {
 				as, ok := n.(*ir.AssignStmt)
 				return ok && selfAppend(as, p)
 			}) {
@@ -123,7 +126,7 @@ func tailBindings(caller, target *ir.Func, call *ir.CallExpr) map[*ir.Name]*ir.N
 		seen.Add(x)
 		args[p] = x
 	}
-	if !grows {
+	if grows != tail {
 		return nil
 	}
 	return args

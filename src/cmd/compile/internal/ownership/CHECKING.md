@@ -1350,6 +1350,22 @@ for {
 }
 ```
 
+A private function or method can return the collection, including
+alongside another collection, a scalar, a borrowed slice or an error.
+The [compiler](collectionresult.go) places each owner in a fresh caller
+binding before specializing calls on the receiver. For example, the
+relay can use `parts, err := fragments(r)`. The helper still calls the
+standard reader and the caller still checks the error.
+
+Every structured exit must identify the same distinct root for each
+owning result. The declaration in the helper initializes the caller's
+slot. A named result starts at zero on each invocation. Other results
+are plain reads saved in order before control resumes in the caller.
+The existing checks must still establish the provenance and last use of
+every view. No new collection calling convention is exported. Recursive
+expansion, competing writes to the destination, and a choice of different
+roots for one result still require separate proofs.
+
 The outer header starts empty and may reserve stack space. Each committed
 element owns a complete allocation of pointer-free elements or an empty
 slice without storage. The compiler verifies the clone contract through

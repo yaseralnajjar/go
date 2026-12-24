@@ -182,8 +182,15 @@ func lowerSliceExits(caller, frame *ir.Func, dst *ir.Name) {
 		}
 		return out
 	}
+	early := ir.Any(frame, func(n ir.Node) bool { return n.Op() == ir.ORETURN && n != frame.Body[len(frame.Body)-1] })
+	lowerFrameExits(caller, frame, early, save)
+}
+
+// A single final return needs no done flag. Otherwise join only the
+// exits in the structured control flow verified by the caller.
+func lowerFrameExits(caller, frame *ir.Func, early bool, save func(*ir.ReturnStmt, ir.Nodes) ir.Nodes) {
 	last := len(frame.Body) - 1
-	if !ir.Any(frame, func(n ir.Node) bool { return n.Op() == ir.ORETURN && n != frame.Body[last] }) {
+	if !early {
 		frame.Body = save(frame.Body[last].(*ir.ReturnStmt), frame.Body[:last])
 		return
 	}
