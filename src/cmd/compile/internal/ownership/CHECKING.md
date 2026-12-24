@@ -1513,6 +1513,32 @@ next offset is valid. It does not bound the total size requested
 before the loop. An unproved allocation size still requires a
 checked failure path.
 
+A separate [size proof](rowcount.go) tracks an accumulator initialized
+to zero. Each addition can count the length of an independent clone
+committed to the same collection. The checker reconstructs the source
+from the append and checks the incoming edges of the addition. It can
+also use a saved length from immediately before the append. A join
+that bypasses the append cannot reuse that addition on every trip.
+Draining or replacing the collection invalidates the running proof.
+An independently saved count keeps its bound until overwritten.
+
+The bound uses storage, so it needs no limit on loop iterations.
+On Linux/amd64, fresh nonempty clones occupy distinct bytes in the
+runtime pools or in unhinted mappings. Linux keeps those mappings in
+the [low 47 bits](https://docs.kernel.org/arch/x86/x86_64/5level-paging.html).
+One additional window may overlap a row. Its backing capacity must
+fit independently in the remaining byte budget on every origin.
+A remapped growing slice cannot supply that bound. The output elements
+must be no wider than the inputs. This proof applies to the checked
+Linux/amd64 allocator and must be reassessed for other targets or
+changes to clone allocation.
+
+The [reader tests](rowcount_linux_amd64_test.go) exercise both
+`make` and builder reservations without a recovery handler.
+Cancellation during a read can require two adjacent releases.
+The guard checks their shape, then the frame audit checks the owner,
+allocation record and order against the obligations at that exit.
+
 The outer header starts empty and may reserve stack space. Each committed
 element owns a complete allocation of pointer-free elements or an empty
 slice without storage. The compiler verifies the clone contract through
