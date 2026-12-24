@@ -20,6 +20,38 @@ func Named(s string, ok bool)(a,b string,err error){
 	a=a+"?"
 	return
 }
+func Branch(s string, n int)(a,b string,err error){
+	for i:=0;i<n;i++{
+		if i&1==0{
+			a,b=Twice(s)
+		}else{
+			a=a+"?"
+		}
+	}
+	return
+}
+func Format(s string,n int)string{
+	var value string
+	for range n{
+		if value==""{value=s}else{value=value+"!"}
+	}
+	return value
+}
+func Fields(s string)(key,value string){
+	if len(s)>1{return s[:1],s[1:]}
+	return s,""
+}
+func Parts(s string)(string,string,string,string){
+	if len(s)==0{return "","","",""}
+	return s,s[:1],s[1:],s
+}
+func ThroughLocal(x string)string{
+	s:=x+x
+	_=len(s)
+	var t string
+	t=s
+	return t
+}
 func RelayPair(s string)(string,bool){return Pair(s,2)}
 func Pair(s string,n int)(text string,ok bool){
 	if n==0{return "",false}
@@ -45,6 +77,24 @@ func main(){
 	a,b,err:=relay("go")
 	println(a,b,err==nil)
 }`, "go go! true\n"},
+		{"views", `
+func show(s string){
+	key,val:=leaf.Fields(s)
+	all,x,y,last:=leaf.Parts(s)
+	println(key,val,all,x,y,last)
+}
+func main(){s:="a";t:=s+s;show(t);show(s);show("")}
+`, "a a aa a a aa\na  a a  a\n     \n"},
+		{"branch", `
+func main(){
+	for i:=0;i<4;i++{
+		a,b,err:=leaf.Branch("go",i)
+		println(i,a,b,err==nil)
+	}
+}`, "0   true\n1 go! go! true\n2 go!? go! true\n3 go! go! true\n"},
+		{"local", `
+func main(){println(leaf.Format("abc",0),leaf.Format("abc",1),leaf.Format("abc",3))}
+`, " abc abc!!\n"},
 		{"named", `
 func main(){
 	a,b,err:=leaf.Named("go",true)
@@ -127,6 +177,16 @@ func TestTextTupleReject(t *testing.T) {
 		{"alias", `func main(){s,ok:=leaf.Pair("a",2);p:=&s;*p="new";println(s,ok)}`},
 		{"view", `func bad()(string,bool){s,ok:=leaf.Pair("a",2);return s[1:],ok}
 func main(){s,ok:=bad();println(s,ok)}`},
+		{"last view escapes", `func main(){var out string;{s:="a";v:=s+s;_,_,_,last:=leaf.Parts(v);out=last};println(out)}`},
+		{"last view reused", `func main(){t:="";s:="a";v:=s+s;k,t:=leaf.Fields(v);println(k,t)}`},
+		{"join borrow", `func stale(s string,b bool)(a string,ok bool){
+			a=s+"!"
+			v:=a[:]
+			if b{a=s+"?"}
+			println(v)
+			return a,true
+		}
+		func main(){s,b:=leaf.Pair("a",2);x,ok:=stale(s,b);println(x,ok)}`},
 		{"named capture", `func escape(s string)(a,b string,err error){a,b=leaf.Twice(s);defer func(){a=b}();return}
 func main(){a,b,err:=escape("x");println(a,b,err==nil)}`},
 		{"overwrite sibling", `func main(){a,b:=leaf.Twice("x");b=a;println(a,b)}`},

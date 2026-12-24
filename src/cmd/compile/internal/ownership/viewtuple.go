@@ -118,8 +118,13 @@ func viewResults(fn *ir.Func, ret *ir.ReturnStmt, defs viewDefinitions) (*ir.Nam
 			}
 			continue
 		}
-		if t.IsString() && ir.IsNil(v) {
-			return nil, false
+		if t.IsString() {
+			if ir.IsNil(v) {
+				return nil, false
+			}
+			if emptyView(v) {
+				continue
+			}
 		}
 		x, ok := defs.origin(fn, v)
 		if !ok || !origins.add(x) {

@@ -83,14 +83,6 @@ func copyString(v ir.Node) ir.Node {
 // fresh storage or an input or literal, copy the latter on that path.
 // The caller always receives one transferable snapshot.
 func recordStringResults(pkg *ir.Package, funcs []*ir.Func) {
-	for _, fn := range funcs {
-		fact := pkg.OwnershipSummaries[fn]
-		if fact.Result == 0 && !fact.Unwinds && concreteBody(fn) {
-			if text := tupleText(fn.Type(), fact.ErrorResult, true); text != nil {
-				ir.WithFunc(fn, func() { bindTextResults(fn, text) })
-			}
-		}
-	}
 	// Prove callees before their callers. A cycle cannot certify itself.
 	seen := make(map[*ir.Func]bool)
 	var fresh func(*ir.Func) bool
@@ -107,7 +99,7 @@ func recordStringResults(pkg *ir.Package, funcs []*ir.Func) {
 		if !freshStringType(fn.Type()) {
 			text = tupleText(fn.Type(), fact.ErrorResult, true)
 			if text == nil || fn.Sym().Linkname != "" || ir.IsIntrinsicSym(fn.Sym()) ||
-				fact.Result != 0 || fact.Unwinds || !explicitHeaderResults(fn, text, (*types.Type).IsString) {
+				fact.Result != 0 || fact.Unwinds {
 				return false
 			}
 		}
@@ -117,6 +109,10 @@ func recordStringResults(pkg *ir.Package, funcs []*ir.Func) {
 				returns = append(returns, r)
 			}
 		})
+		ir.WithFunc(fn, func() { bindTextResults(fn, text, returns, fresh) })
+		if !explicitHeaderResults(fn, text, (*types.Type).IsString) {
+			return false
+		}
 		// Don't edit any operand until every return has a proof. A failed
 		// candidate may still have a valid borrowed result contract.
 		var copies []*ir.Node
@@ -189,7 +185,7 @@ func recordStringResults(pkg *ir.Package, funcs []*ir.Func) {
 // static text must be copied if this function also returns owned storage.
 func textSource(pkg *ir.Package, fn *ir.Func, v ir.Node, fresh func(*ir.Func) bool) (root *ir.Name, copy, ok bool) {
 	if x, named := v.(*ir.Name); named {
-		if x.Class == ir.PPARAM && x.Curfn == fn && !x.IsClosureVar() && !ir.Reassigned(x) {
+		if x.Class == ir.PPARAM && x.Curfn == fn && !x.IsClosureVar() && !x.Addrtaken() {
 			return nil, true, true
 		}
 		if as, ok := x.Defn.(*ir.AssignListStmt); ok && len(as.Rhs) > 1 {

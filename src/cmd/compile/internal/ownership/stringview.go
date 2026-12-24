@@ -5,6 +5,7 @@
 package ownership
 
 import (
+	"go/constant"
 	"slices"
 
 	"cmd/compile/internal/ir"
@@ -25,21 +26,21 @@ func stringViewSignature(sig *types.Type, index int) bool {
 	if sig.HasShape() {
 		first++
 	}
-	if sig.Recv() != nil || sig.IsVariadic() || index < first || sig.NumParams() <= index || sig.NumResults() == 0 || sig.NumResults() > 3 {
+	if sig.Recv() != nil || sig.IsVariadic() || index < first || sig.NumParams() <= index || sig.NumResults() == 0 {
 		return false
 	}
 	source := sig.Param(index)
 	if !source.Type.IsString() || !borrowFormal(source) {
 		return false
 	}
-	// A split can produce one or two views and a status. Every
-	// string result has the same source, including on a failed match.
+	// A split may end with a status. Every other result must borrow
+	// the same input. Named outputs require explicit returns in the
+	// checked body and cannot act as mutable slots for these loans.
 	for i, r := range sig.Results() {
-		want := source.Type
-		if i > 0 && i == sig.NumResults()-1 {
-			want = types.Types[types.TBOOL]
+		if i > 0 && i == sig.NumResults()-1 && r.Type == types.Types[types.TBOOL] {
+			continue
 		}
-		if r.Sym != nil || !types.Identical(r.Type, want) {
+		if sig.NumResults() == 1 && r.Sym != nil || !types.Identical(r.Type, source.Type) {
 			return false
 		}
 	}
@@ -63,7 +64,7 @@ func stringViewParent(x *ir.Name) *ir.Name {
 			return stringSource(as.Y)
 		}
 	case *ir.AssignListStmt:
-		if call := splitSource(as); call != nil && slices.Contains(as.Lhs[:len(as.Lhs)-1], ir.Node(x)) {
+		if call := splitSource(as); call != nil && x.Type().IsString() && slices.Contains(as.Lhs, ir.Node(x)) {
 			return borrowedStringArg(call)
 		}
 	}
@@ -74,7 +75,8 @@ func stringViewParent(x *ir.Name) *ir.Name {
 // Other uses must still pass the independent string retention check.
 func stringViewSource(fn *ir.Func) int {
 	sig := fn.Type()
-	if sig.NumResults() == 0 || sig.NumResults() > 3 || !sig.Result(0).Type.IsString() {
+	if sig.NumResults() == 0 || !sig.Result(0).Type.IsString() ||
+		typecheck.Target.OwnershipSummaries[fn].ErrorResult || !explicitHeaderResults(fn, sig.Results(), (*types.Type).IsString) {
 		return -1
 	}
 	var origins viewOrigins
@@ -89,6 +91,9 @@ func stringViewSource(fn *ir.Func) int {
 			}
 			for i, v := range n.Results {
 				if !sig.Result(i).Type.IsString() {
+					continue
+				}
+				if emptyView(v) {
 					continue
 				}
 				root, ok := defs.origin(fn, v)
@@ -152,7 +157,7 @@ func stringViewSource(fn *ir.Func) int {
 				})
 			}
 		case *ir.RangeStmt:
-			if !n.X.Type().IsString() {
+			if !n.X.Type().IsString() && !n.X.Type().IsInteger() {
 				return true
 			}
 		default:
@@ -171,12 +176,18 @@ func stringViewSource(fn *ir.Func) int {
 			return -1
 		}
 	}
-	if sliced {
+	if sliced || sig.NumResults() > 1 && origins.root != nil {
 		if i, x := origins.parameter(fn); x != nil && !ir.Reassigned(x) && stringViewSignature(sig, i) {
 			return i
 		}
 	}
 	return -1
+}
+
+// A literal empty field carries no storage and is valid on any path.
+// An expression computing an empty string still needs its own proof.
+func emptyView(v ir.Node) bool {
+	return len(v.Init()) == 0 && ir.IsConst(v, constant.String) && ir.StringVal(v) == ""
 }
 
 // The result itself is the only allowed escape. All other uses remain
@@ -219,8 +230,8 @@ func splitSource(as *ir.AssignListStmt) *ir.CallExpr {
 	if !ok || stringViewInput(call) == nil || directTarget(call).Type().NumResults() != len(as.Lhs) {
 		return nil
 	}
-	for _, dst := range as.Lhs[:len(as.Lhs)-1] {
-		if ir.IsBlank(dst) {
+	for i, dst := range as.Lhs {
+		if ir.IsBlank(dst) || !directTarget(call).Type().Result(i).Type.IsString() {
 			continue
 		}
 		x, ok := dst.(*ir.Name)

@@ -246,6 +246,10 @@ func TestReturnedStringTrace(t *testing.T) {
 		name, body, events string
 		sizes              []int
 	}{
+		{"split views", `s:=leaf.Join(input,"");key,v:=leaf.Fields(s);if len(key)==1 && len(v)==8192{println("pass")}`, "1 write -1", []int{8193}},
+		{"split final", `s:=leaf.Join(input,"");_,_,_,last:=leaf.Parts(s);if last==input{println("pass")}`, "1 write -1", []int{8193}},
+		{"local transfer", `s:=leaf.ThroughLocal(input);if len(s)==16386{println("pass")}`, "1 write -1", []int{16386}},
+		{"tuple replace", `x,y,err:=leaf.Branch(input,3);if err==nil && x==y && len(y)==8194{println("pass")}`, "1 2 3 -1 4 5 -2 -3 write -5 -4", []int{8194, 8194, 8195, 8194, 8194}},
 		{"tuple siblings", `x,n,y:=leaf.Both(input);if n==1 && len(x)==8194 && len(y)==8195{println("pass")}`, "1 2 write -2 -1", []int{8194, 8195}},
 		{"tuple aliases", `x,y:=leaf.Twice(input);if x==y && len(y)==8194{println("pass")}`, "1 2 write -2 -1", []int{8194, 8194}},
 		{"tuple error", `x,y,err:=leaf.Read(input);if err==nil && len(x)==8193 && len(y)==8194{println("pass")}`, "1 2 write -2 -1", []int{8193, 8194}},
@@ -282,7 +286,13 @@ func main(){`+tc.body+`}`)
 				if out, err := build(t, dir, flags...); err != nil {
 					t.Fatalf("build: %v %s", err, out)
 				}
-				checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), tc.events, tc.sizes...)
+				events := ownershipMappingTrace(t, filepath.Join(dir, "app"), "pass\n", tc.sizes...)
+				// The debug call chain can require a separate stack.
+				// Both the mapping and its matching release must enclose
+				// the complete payload sequence.
+				if events != tc.events && !(len(flags) == 2 && flags[1] == "-gcflags=all=-N -l" && events == "A "+tc.events+" -A") {
+					t.Fatalf("%v: mapping events %q, want %q", flags, events, tc.events)
+				}
 			}
 		})
 	}

@@ -2315,7 +2315,7 @@ For optimized builds the compiler can [inline a checked leaf function](viewinlin
 
 [String and slice results](viewresult.go) share the same check for a stable path back to the source parameter. A local substring, a header copy or the result of a checked split can supply another returned view. Each link must keep its original definition. The post-escape audit checks that the source still matches, that the bounds hold and that the split results occupy their original positions. The [allocation trace](ledger_linux_amd64_test.go) follows a trimmed field through a split while an unrelated argument is released.
 
-A short declaration may receive one or two views and a Boolean status, as in `name, value, ok := strings.Cut(line, ": ")`. Each string destination must be fresh or blank when the input is borrowed. The [split helpers](../../../../strings/ownership_cut.go) borrow the same source on success and failure. The [lifetime verifier](snapshotaudit.go) traces both results back to the source through the multiple assignment. A [release trace](snapshot_linux_amd64_test.go) verifies that the last use of a derived suffix precedes the single release of the full buffer.
+A short declaration may receive several views with an optional final Boolean status, as in `name, value, ok := strings.Cut(line, ": ")`. Each string destination must be fresh or blank when the input is borrowed. The [split helpers](../../../../strings/ownership_cut.go) borrow the same source on success and failure. The [lifetime verifier](snapshotaudit.go) traces every string position back to the same source through the multiple assignment. A literal empty field needs no storage. Even without a status, the final view must keep the source alive through its last read. A [release trace](snapshot_linux_amd64_test.go) verifies that the last use of a derived suffix precedes the single release of the full buffer.
 
 [Concatenation](../../../../runtime/ownership_string_linux_amd64.go) copies operands into a single allocation even when only one operand is nonempty. Empty results require no storage. The compiler attributes reads of every local view to the original storage. After each statement it releases the most recently acquired snapshot if no later statement can read it, repeating while the next pending release is also a dead snapshot. A live owner above a snapshot delays its release. A loop counts as a single statement for storage acquired outside it. An exit from the loop body still has its own cleanup. [System call traces](snapshot_linux_amd64_test.go) cover views, early return, loop exits, handled panic and cancellation. Snapshot reassignment, capture, deferred use of the header, return of a substring as an owner and channel transfer are unsupported. Each operand of an `&&` or `||` chain inherits length bounds from the preceding conditions on the path to that operand. The bounds expire at the join.
 
@@ -2410,11 +2410,14 @@ on a path that promises owned results. Only the selected bytes of a
 substring are copied. A function that only returns literals or relays
 one argument can retain its existing contract.
 
-[Named results](textbindings.go) can use successive local bindings
-when each assignment dominates subsequent reads. A bare return uses
-the binding in effect at that point, or the zero value before the
-first write. A captured result or a conditional assignment with
-multiple reaching definitions still needs a separate proof.
+[Named results and zero-initialized locals](textbindings.go) can use
+successive bindings when each assignment dominates subsequent reads.
+At branches and loops a stable slot owns the current value. The compiler
+evaluates a replacement first, exchanges the complete headers in one
+parallel assignment and releases the displaced storage at block exit.
+A bare return uses the current binding, or the zero value before the
+first write. A borrow that crosses an exchange, a captured result or a
+store with an unverified evaluation point still prevents this lowering.
 
 The caller evaluates the call once, binds each owner to a fresh local
 and releases discarded results. The [snapshot audit](snapshotaudit.go)

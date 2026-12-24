@@ -89,3 +89,44 @@ func TestTextErrorEffects(t *testing.T) {
 		}
 	}
 }
+
+// Check that the reader cannot mistake a status field or a different
+// storage type for a borrow, regardless of its position in the result.
+func FuzzSplitViewSummary(f *testing.F) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	pkg := types.NewPkg("text.split", "split")
+	str := types.Types[types.TSTRING]
+	choices := []*types.Type{str, types.Types[types.TBOOL], types.Types[types.TINT], types.NewPtr(str), types.NewSlice(str), types.ErrorType}
+	for _, seed := range [][]byte{{0, 0}, {0, 1}, {0, 0, 1}, {0, 0, 0, 0}, {0, 1, 0}, {0, 3}, {0, 5}} {
+		f.Add(seed, byte(0), byte(0))
+	}
+	f.Fuzz(func(t *testing.T, data []byte, source, mask byte) {
+		if len(data) < 2 || len(data) > 24 {
+			return
+		}
+		old := typecheck.Target
+		typecheck.Target = ir.NewPackage(true)
+		defer func() { typecheck.Target = old }()
+		in := []*types.Field{types.NewField(pos, pkg.Lookup("s"), str)}
+		var out []*types.Field
+		want := source == 0 && mask == 0
+		for i, b := range data {
+			k := int(b) % len(choices)
+			if k != 0 && !(i == len(data)-1 && k == 1) {
+				want = false
+			}
+			var name *types.Sym
+			if data[0]&128 != 0 {
+				name = pkg.LookupNum("result", i)
+			}
+			out = append(out, types.NewField(pos, name, choices[k]))
+		}
+		fn := ir.NewFunc(pos, pos, pkg.Lookup("Split"), types.NewSignature(nil, in, out))
+		err := ReadSummary(strings.NewReader(trailer(1, stringViewResult, []byte{source, mask})), fn)
+		fact, ok := typecheck.Target.OwnershipSummaries[fn]
+		if (err == nil) != want || ok != want || ok && (fact.Result != stringViewResult || fact.View.Source != 0 || fact.ErrorResult) {
+			t.Fatalf("fields %v source %d mask %d: %+v, %v, want valid %v", data, source, mask, fact, err, want)
+		}
+	})
+}

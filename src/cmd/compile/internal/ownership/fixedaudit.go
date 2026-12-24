@@ -66,7 +66,7 @@ func checkFixedConsumers(pkg *ir.Package, optimize bool, report func(ir.Node, st
 			report(fn, "frame audit: invalid slice result contract")
 			continue
 		}
-		if fact.Result == stringViewResult && (!stringViewSignature(fn.Type(), fact.View.Source) || !validViewReturns(fn, fact.View)) {
+		if fact.Result == stringViewResult && (!stringViewSignature(fn.Type(), fact.View.Source) || !explicitHeaderResults(fn, fn.Type().Results(), (*types.Type).IsString) || !validViewReturns(fn, fact.View)) {
 			report(fn, "frame audit: invalid returned string projection")
 			continue
 		}
