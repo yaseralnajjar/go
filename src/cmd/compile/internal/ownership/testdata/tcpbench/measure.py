@@ -91,7 +91,7 @@ def sample(binary, decode=False):
                 proc.kill()
 
 
-def build(directory, profile, flags, decode=False, frames=False, groups=False, queued=False):
+def build(directory, profile, flags, tags):
     target = directory / profile
     root = Path(os.environ["STOCK" if profile == "stock" else "GOROOT"]).resolve()
     go = root / "bin" / "go"
@@ -101,15 +101,6 @@ def build(directory, profile, flags, decode=False, frames=False, groups=False, q
         env["GOCACHE"] = str(directory / "stock-cache")
     cmd = [go, "build", "-buildvcs=false", "-trimpath", "-ldflags=-buildid=",
            *flags, "-o", target, "."]
-    tags = []
-    if frames:
-        tags.append("tcpframes")
-    elif decode:
-        tags.append("tcpdecode")
-    if groups:
-        tags.append("tcpgroups")
-    if queued:
-        tags.append("tcpqueued")
     if tags:
         cmd.insert(-1, "-tags=" + ",".join(tags))
     start = time.monotonic_ns()
@@ -121,7 +112,7 @@ def build(directory, profile, flags, decode=False, frames=False, groups=False, q
         gc = ("runtime.mallocgc", "runtime.gcStart", "runtime.gcBgMarkWorker", "runtime.gcWriteBarrier")
         if any(n.startswith(gc) for n in names) or "_rt0_amd64_linux_ownership_handoff" not in names:
             raise RuntimeError(f"unexpected runtime for {target}")
-        if (decode or frames) and "runtime.ownershipStackCheck" in names:
+        if ("tcpdecode" in tags or "tcpframes" in tags) and "runtime.ownershipStackCheck" in names:
             raise RuntimeError(f"{target} still needs a recursive stack")
     return dict(profile=profile, build_ms=elapsed, sha256=hashlib.sha256(target.read_bytes()).hexdigest(),
                 executable_bytes=target.stat().st_size)
@@ -135,15 +126,18 @@ def main():
     workers = parser.add_mutually_exclusive_group()
     workers.add_argument("--queued", action="store_true", help="retain owned worker results across 32 joins")
     workers.add_argument("--groups", action="store_true", help="join 32 successive groups of four workers")
+    parser.add_argument("--buffered", action="store_true", help="relay data through standard bufio readers and writers")
     parser.add_argument("--rounds", type=int, default=9, help="randomized blocks of all four profiles")
     parser.add_argument("--rebuild", action="store_true", help="time warm builds in a separate shuffle each round")
     parser.add_argument("--seed", type=int, default=582, help="seed for profile order")
     args = parser.parse_args()
     if args.rounds < 1:
         parser.error("--rounds must be positive")
+    options = ("frames", "decode", "groups", "queued", "buffered")
+    tags = ["tcp" + name for name in options if getattr(args, name)]
     with tempfile.TemporaryDirectory() as tmp:
         directory = Path(tmp)
-        binaries = {name: build(directory, name, flags, args.decode, args.frames, args.groups, args.queued) for name, flags in PROFILES.items()}
+        binaries = {name: build(directory, name, flags, tags) for name, flags in PROFILES.items()}
         if binaries["stock"]["sha256"] != binaries["ordinary"]["sha256"]:
             raise RuntimeError("ordinary binary differs from stock Go")
         rng = random.Random(args.seed)
@@ -156,7 +150,7 @@ def main():
                 rng.shuffle(order)
                 for profile in order:
                     (directory / profile).unlink()
-                    result = build(directory, profile, PROFILES[profile], args.decode, args.frames, args.groups, args.queued)
+                    result = build(directory, profile, PROFILES[profile], tags)
                     if result["sha256"] != binaries[profile]["sha256"]:
                         raise RuntimeError(f"build changed during measurement: {profile}")
                     binaries[profile] = result

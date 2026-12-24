@@ -84,6 +84,18 @@ func joinRecordReturns(fn *ir.Func) bool {
 				return out, true
 			case *ir.BlockStmt:
 				n.List, exits = rewrite(n.List)
+			case *ir.ForStmt:
+				// A return exits the entire call. Skip both the post
+				// and any later condition evaluations on that path.
+				if n.Post != nil {
+					n.Body.Append(n.Post)
+					n.Post = nil
+				}
+				n.Body, exits = rewrite(n.Body)
+				if exits {
+					more := ir.NewUnaryExpr(n.Pos(), ir.ONOT, done)
+					n.Cond = typecheck.Expr(ir.NewLogicalExpr(n.Pos(), ir.OANDAND, more, n.Cond))
+				}
 			case *ir.IfStmt:
 				// When one branch always exits, the other is the only
 				// predecessor of the suffix. Keep the condition on that

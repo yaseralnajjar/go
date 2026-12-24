@@ -125,6 +125,7 @@ func lowerErrorResults(pkg *ir.Package, matches errorMatches, counts countProofs
 	// All method and function counts are now available. Inspect their
 	// original tuples before changing any signature or result temporary.
 	for _, fn := range pkg.Funcs {
+		ir.WithFunc(fn, func() { counts.cursorBounds(fn) })
 		counts.recordUses(fn, nil)
 	}
 	for fn := range changed {

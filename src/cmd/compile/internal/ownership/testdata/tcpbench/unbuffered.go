@@ -1,0 +1,39 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+//go:build !tcpbuffered
+
+package main
+
+import "syscall"
+
+func transfer(fd int) int {
+	p := make([]byte, bufferSize)
+	total := 0
+	for {
+		n, e := syscall.Read(fd, p)
+		if e == syscall.EINTR {
+			continue
+		}
+		if e != nil {
+			return -4
+		}
+		if n == 0 {
+			break
+		}
+		payload := p[:n]
+		total += payloadSize(payload)
+		for len(payload) != 0 {
+			sent, w := syscall.Write(fd, payload)
+			if w == syscall.EINTR {
+				continue
+			}
+			if w != nil || sent <= 0 || sent > len(payload) {
+				return -5
+			}
+			payload = payload[sent:]
+		}
+	}
+	return total
+}

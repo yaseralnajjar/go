@@ -1,0 +1,219 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package ownership
+
+import (
+	"go/constant"
+	"maps"
+
+	"cmd/compile/internal/ir"
+	"cmd/compile/internal/types"
+)
+
+// Keep the most recent local boolean decision separate. A join that
+// projects several returns into one caller can then distinguish the
+// continuation from the exit. Forgetting the decision loses precision
+// but never removes an incoming edge.
+type cursorPath struct {
+	at   *flowPoint
+	flag *ir.Name
+	yes  bool
+}
+
+func (a *cursorAnalysis) transfer(path *cursorPath, o cursorOrder, n ir.Node) {
+	if n == nil {
+		return
+	}
+	var dst *ir.Name
+	directWrites(n, func(x *ir.Name) {
+		if !a.names.Has(x) {
+			return
+		}
+		if path.flag == x {
+			path.flag = nil
+			path.yes = false
+		}
+		if _, tuple := n.(*ir.AssignListStmt); tuple {
+			o.forget(x)
+		} else if _, step := n.(*ir.RangeStmt); step {
+			o.forget(x)
+		} else {
+			dst = x
+		}
+	})
+	if as, ok := n.(*ir.AssignListStmt); ok {
+		if as.Op() == ir.OAS2 && len(as.Lhs) == 2 {
+			x, ok := as.Lhs[0].(*ir.Name)
+			if ok && a.names.Has(x) && x.Type() == types.Types[types.TINT] && as.Lhs[1] != x {
+				input := tupleCount(as.Rhs)
+				if input.arg != nil && !input.needsElement && input.length.Nonnegative {
+					a.measure(o, x, input.arg)
+				}
+			}
+		}
+		return
+	}
+	if dst == nil {
+		return
+	}
+	as, _ := n.(*ir.AssignStmt)
+	if dst.Type().IsBoolean() {
+		if as != nil && as.Y != nil && ir.IsConst(as.Y, constant.Bool) {
+			path.flag, path.yes = dst, ir.BoolVal(as.Y)
+		}
+		return
+	}
+	if view(dst.Type()) {
+		o.forget(dst)
+		if as != nil {
+			switch v := as.Y.(type) {
+			case *ir.MakeExpr:
+				o.add(nil, dst, v.Op() == ir.OMAKESLICE && bound(v.Len, -1) > 0)
+			case *ir.Name:
+				if a.names.Has(v) && view(v.Type()) {
+					o.equal(dst, v)
+				}
+			}
+		}
+		o.add(nil, dst, false)
+		return
+	}
+	op, compound := n.(*ir.AssignOpStmt)
+	one := compound && op.AsOp == ir.OADD && integerLiteral(op.Y, 1)
+	if width := cursorDelta(n, dst, ir.OADD); one || width != nil && a.names.Has(width) {
+		if o.advance(dst, width, one) {
+			return
+		}
+	}
+	if width := cursorDelta(n, dst, ir.OSUB); width != nil && a.names.Has(width) && o.holds(nil, width, false) && o.holds(width, dst, false) {
+		zero := o.holds(dst, width, false)
+		positive := o.holds(width, dst, true)
+		// Decreasing the cursor preserves all its old upper bounds.
+		for pair := range o {
+			if pair.width == dst || pair.hi == dst || pair.lo == dst && pair.width != nil {
+				delete(o, pair)
+			}
+		}
+		o.add(nil, dst, positive)
+		if zero {
+			o.equal(nil, dst)
+		}
+		return
+	}
+	o.forget(dst)
+	if as == nil || as.Y == nil {
+		return
+	}
+	if src, ok := a.operand(as.Y); ok && src != dst {
+		o.equal(dst, src)
+		if src != nil {
+			for pair := range o {
+				if pair.width == src {
+					pair.width = dst
+					o[pair] = false
+				}
+			}
+		}
+	} else if cp, ok := as.Y.(*ir.BinaryExpr); ok && cp.Op() == ir.OCOPY {
+		a.measure(o, dst, cp.X, cp.Y)
+	}
+}
+
+// A path carries only relations between live values. Losing a dead
+// intermediate does not lose its consequences for surviving endpoints.
+func (a *cursorAnalysis) trim(path *cursorPath, o cursorOrder) {
+	live := a.live[path.at]
+	if !live.Has(path.flag) {
+		path.flag = nil
+		path.yes = false
+	}
+	for p := range o {
+		if p.lo != nil && !live.Has(p.lo) || p.hi != nil && !live.Has(p.hi) || p.width != nil && !live.Has(p.width) {
+			delete(o, p)
+		}
+	}
+}
+
+func (a *cursorAnalysis) solve(r *reachingValues) map[cursorPath]cursorOrder {
+	first := cursorPath{at: r.entry}
+	start := make(cursorOrder)
+	for x := range a.names {
+		if x.Class == ir.PPARAM && view(x.Type()) {
+			start.add(nil, x, false)
+		}
+	}
+	incoming := map[cursorPath]cursorOrder{first: start}
+	work := []cursorPath{first}
+	for len(work) != 0 {
+		path := work[0]
+		work = work[1:]
+		p := path.at
+		out := maps.Clone(incoming[path])
+		a.transfer(&path, out, r.flow.stmt[p])
+		edges := r.flow.next[p]
+		for i, next := range edges {
+			state := out
+			if len(edges) > 1 {
+				state = maps.Clone(out)
+			}
+			dest := path
+			if len(edges) == 2 {
+				switch cond := r.flow.predicate[p].(type) {
+				case *ir.BinaryExpr:
+					if !a.assume(state, cond, i == 0) {
+						continue
+					}
+				case *ir.Name:
+					if a.names.Has(cond) && cond.Type().IsBoolean() {
+						if path.flag == cond && path.yes != (i == 0) {
+							continue
+						}
+						dest.flag, dest.yes = cond, i == 0
+					}
+				}
+			}
+			a.trim(&dest, state)
+			dest.at = next
+			if old := incoming[dest]; old == nil {
+				incoming[dest] = state
+			} else if !old.meet(state) {
+				continue
+			}
+			work = append(work, dest)
+		}
+	}
+	return incoming
+}
+
+func (a *cursorAnalysis) graph(fn *ir.Func, sites map[ir.Node]*flowPoint) *reachingValues {
+	var flow *flowGraph
+	var values valueFlow
+	r := values.region(fn, sites, func(g *flowGraph) *flowPoint {
+		flow = g
+		for _, x := range fn.Dcl {
+			if x.Curfn == fn && (x.Class == ir.PAUTO || x.Class == ir.PPARAM) && !x.AutoTemp() && !x.Addrtaken() && !x.IsClosureVar() &&
+				(x.Type() == types.Types[types.TINT] || x.Type().IsBoolean() || view(x.Type())) {
+				g.uses[x] = nil
+			}
+		}
+		return g.list(fn.Body, new(flowPoint), flowTargets{})
+	})
+	if r == nil {
+		return nil
+	}
+	a.live = make(map[*flowPoint]ir.NameSet)
+	for x := range flow.uses {
+		if r.blocked[x] {
+			continue
+		}
+		a.names.Add(x)
+		flow.liveOut(x, func(p *flowPoint) {
+			names := a.live[p]
+			names.Add(x)
+			a.live[p] = names
+		})
+	}
+	return r
+}

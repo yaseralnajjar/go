@@ -5,6 +5,7 @@
 package ownership
 
 import (
+	"go/constant"
 	"maps"
 	"slices"
 
@@ -146,10 +147,14 @@ func (v *recordVerifier) block(body ir.Nodes, outer bool) bool {
 				return false
 			}
 		case *ir.ForStmt:
-			// A loop may only fall through or take its own back edge.
-			// The return join does not route exits out of a loop.
-			if n.Label != nil || len(n.Init()) != 0 || n.Post != nil || n.Cond == nil || !v.condition(n.Cond) ||
-				ir.Any(n, func(x ir.Node) bool { return x.Op() == ir.ORETURN }) || !v.block(n.Body, false) {
+			if !v.loop(n) {
+				return false
+			}
+		case *ir.UnaryExpr:
+			// A guard can panic before the record is returned. Keep
+			// the operation until the concrete count or the caller's
+			// unwind path has been checked.
+			if !recordPanic(n) {
 				return false
 			}
 		case *ir.BinaryExpr:
@@ -230,7 +235,7 @@ func (v *recordVerifier) assign(n *ir.AssignStmt) bool {
 		}
 		return true
 	}
-	if !v.value(n.Y, n.X.Type()) && !v.copyBuffer(n.Y) && !v.dispatch(ir.Nodes{n.Y}) {
+	if !v.value(n.Y, n.X.Type()) && !v.element(n.Y) && !v.copyBuffer(n.Y) && !v.dispatch(ir.Nodes{n.Y}) {
 		return false
 	}
 	if n.Def {
@@ -243,4 +248,59 @@ func (v *recordVerifier) assign(n *ir.AssignStmt) bool {
 		return false
 	}
 	return true
+}
+
+// A loop has its own declaration scope. The statement verifier
+// excludes breaks and continues, so a post statement runs only on
+// fallthrough. The exit join handles returns from nested loops.
+func (v *recordVerifier) loop(n *ir.ForStmt) bool {
+	if n.Label != nil || n.Cond == nil || len(n.Init()) > 1 {
+		return false
+	}
+	parent := v.locals
+	v.locals = maps.Clone(parent)
+	defer func() { v.locals = parent }()
+	if len(n.Init()) != 0 {
+		init, ok := n.Init()[0].(*ir.AssignStmt)
+		if !ok || !init.Def || !v.assign(init) {
+			return false
+		}
+	}
+	if n.Post != nil {
+		post, ok := n.Post.(*ir.AssignOpStmt)
+		if !ok || !v.block(ir.Nodes{post}, false) {
+			return false
+		}
+	}
+	return v.condition(n.Cond) && v.block(n.Body, false)
+}
+
+// An element load may fault. Only project a direct assignment and
+// keep the index and conversion at their original evaluation point.
+func (v *recordVerifier) element(n ir.Node) bool {
+	if c, ok := n.(*ir.ConvExpr); ok {
+		if c.Op() != ir.OCONV || len(c.Init()) != 0 || !c.Type().IsInteger() || !c.X.Type().IsInteger() ||
+			c.TypeWord != nil || c.SrcRType != nil || c.ElemRType != nil || c.ElemElemRType != nil {
+			return false
+		}
+		if v.value(c.X, c.X.Type()) {
+			return true
+		}
+		n = c.X
+	}
+	e, ok := n.(*ir.IndexExpr)
+	return ok && e.Op() == ir.OINDEX && !e.Bounded() && !e.Assigned && e.RType == nil && len(e.Init()) == 0 &&
+		scalar(e.Type()) && v.buffer(e.X) && e.Index.Type().IsInteger() && v.value(e.Index, e.Index.Type())
+}
+
+func recordPanic(n *ir.UnaryExpr) bool {
+	if n.Op() != ir.OPANIC || len(n.Init()) != 0 {
+		return false
+	}
+	c, ok := n.X.(*ir.ConvExpr)
+	if !ok || c.Op() != ir.OCONVIFACE || len(c.Init()) != 0 || len(c.X.Init()) != 0 {
+		return false
+	}
+	x, ok := c.X.(*ir.Name)
+	return ir.IsConst(c.X, constant.String) || ok && x.Class == ir.PEXTERN && x.Type() == types.ErrorType
 }

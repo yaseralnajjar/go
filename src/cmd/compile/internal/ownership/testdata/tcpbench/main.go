@@ -42,33 +42,7 @@ func echo(fd, port int) int {
 	} else {
 		return -3
 	}
-	p := make([]byte, bufferSize)
-	total := 0
-	for {
-		n, e := syscall.Read(fd, p)
-		if e == syscall.EINTR {
-			continue
-		}
-		if e != nil {
-			return -4
-		}
-		if n == 0 {
-			break
-		}
-		payload := p[:n]
-		total += payloadSize(payload)
-		for len(payload) != 0 {
-			sent, w := syscall.Write(fd, payload)
-			if w == syscall.EINTR {
-				continue
-			}
-			if w != nil || sent <= 0 || sent > len(payload) {
-				return -5
-			}
-			payload = payload[sent:]
-		}
-	}
-	return total
+	return transfer(fd)
 }
 
 func serve(listener int) int {

@@ -3391,3 +3391,50 @@ func main(){
 		return nil
 	})
 }
+
+// A buffered reader and its destination must both be released on EOF.
+func TestBufferedInputLifetime(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+
+import (
+	"bufio"
+	"io"
+	"strings"
+)
+
+func consume() int {
+	r := bufio.NewReaderSize(strings.NewReader("data"), 131073)
+	p := make([]byte, 65537)
+	total := 0
+	for {
+		n, e := r.Read(p)
+		total += n
+		if e == io.EOF {
+			return total
+		}
+		if e != nil {
+			return -1
+		}
+	}
+}
+func main() {
+	for range 32 {
+		if consume() != 4 {
+			return
+		}
+	}
+	println("done")
+}`)
+	checkProfiles(t, dir, "done\n")
+	checkLedgerProfiles(t, dir, func(input io.Reader) error {
+		stats, err := readLedger(input, "done\n", func(generation, uint64) {})
+		if err != nil {
+			return err
+		}
+		if stats.acquired != 64 || stats.released != 64 || stats.peakObjects != 2 || stats.peakBytes != 196610 {
+			return fmt.Errorf("buffered input lifetime: %+v", stats)
+		}
+		return nil
+	})
+}

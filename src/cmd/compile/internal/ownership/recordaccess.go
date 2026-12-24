@@ -102,7 +102,7 @@ func recordAccessCall(fn *ir.Func, stmt ir.Node) *ir.CallExpr {
 		}
 		if v.Op() != ir.OLITERAL {
 			x, ok := v.(*ir.Name)
-			if !ok || x.Curfn != fn || x.Addrtaken() || x.IsClosureVar() || x.Class != ir.PAUTO && x.Class != ir.PPARAM {
+			if !ok || x.Curfn != fn || x.Addrtaken() || x.IsClosureVar() || x.Class != ir.PAUTO && x.Class != ir.PPARAM && x.Class != ir.PPARAMOUT {
 				return nil
 			}
 		}
@@ -341,7 +341,15 @@ func (plan recordTransfer) expand(fn *ir.Func, stmt ir.Node, call *ir.CallExpr, 
 			case *ir.IfStmt:
 				body.Append(typecheck.Stmt(ir.NewIfStmt(pos, project(n.Cond), emit(n.Body), emit(n.Else))))
 			case *ir.ForStmt:
-				body.Append(typecheck.Stmt(ir.NewForStmt(pos, nil, project(n.Cond), nil, emit(n.Body), n.DistinctVars)))
+				// No branch can skip the post except a return, which
+				// has already been routed through the exit join.
+				init := emit(n.Init())
+				loop := emit(n.Body)
+				if n.Post != nil {
+					loop.Append(emit(ir.Nodes{n.Post})...)
+				}
+				init.Append(typecheck.Stmt(ir.NewForStmt(pos, nil, project(n.Cond), nil, loop, false)))
+				body.Append(typecheck.Stmt(ir.NewBlockStmt(pos, init)))
 			case *ir.AssignOpStmt:
 				body.Append(typecheck.Stmt(ir.NewAssignOpStmt(pos, n.AsOp, project(n.X), project(n.Y))))
 			case *ir.AssignStmt:
@@ -370,7 +378,7 @@ func (plan recordTransfer) expand(fn *ir.Func, stmt ir.Node, call *ir.CallExpr, 
 						body.Append(typecheck.Stmt(ir.NewAssignStmt(pos, project(x), values[i])))
 					}
 				}
-			case *ir.CallExpr, *ir.BinaryExpr:
+			case *ir.CallExpr, *ir.BinaryExpr, *ir.UnaryExpr:
 				body.Append(project(n))
 			case *ir.ReturnStmt:
 				// A discarded call still executes every preceding store.
@@ -548,7 +556,7 @@ func recordProjector(call *ir.CallExpr, locals map[*ir.Name]*ir.Name) func(ir.No
 	var project func(ir.Node) ir.Node
 	project = func(n ir.Node) ir.Node {
 		switch n.(type) {
-		case *ir.BinaryExpr, *ir.UnaryExpr, *ir.LogicalExpr, *ir.CallExpr, *ir.SliceExpr:
+		case *ir.BinaryExpr, *ir.UnaryExpr, *ir.LogicalExpr, *ir.CallExpr, *ir.SliceExpr, *ir.IndexExpr, *ir.ConvExpr:
 			expr := ir.Copy(n)
 			ir.EditChildren(expr, project)
 			return expr

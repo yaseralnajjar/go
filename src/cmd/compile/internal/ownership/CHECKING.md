@@ -3299,17 +3299,44 @@ endpoint replacement invalidates the relation. In the other direction,
 `n := copy(buf[used:], input)` proves that `used += n` fits when the
 offset and header still denote the same values.
 
-The [method verifier](recordcheck.go) permits a loop with a condition
-and a single back edge. The projected body keeps the loop, including
-the original evaluation points of the copies and zeroed locals. The
-caller checks both borrows and any bounds failures. A proven count of
-zero is permitted and gives no evidence of loop progress.
+The [method verifier](recordcheck.go) checks loop-local declarations,
+post statements and returns through nested loops. The [return
+join](recordexit.go) skips the post and subsequent condition tests on
+an exit. Element loads and integer conversions stay at their
+original evaluation points. A count of zero is permitted and gives no
+evidence of progress.
 
-[Buffered output tests](recordbuffer_test.go) check standard
-`bufio.Writer.Write` and `Flush` with concrete sinks, including partial
-writes and persistent errors. This does not establish arbitrary writer
-contracts, general early exits from loops or buffered input methods
-such as `ReadString`.
+The [cursor analysis](cursorflow.go) runs on the ownership control-flow
+graph before error results change representation. It tracks order among
+local integers and slice lengths. A successful copy from `buf[r:w]`
+can establish `r+n <= w` for the returned count `n`. Positivity needs
+both operands to be nonempty. This distinction matters for `buf[r-1]`
+after advancing by `n`. A reader can return zero even when given space.
+A call supplies bounds only through a verified result summary.
+
+At a join, keep only relations true on every incoming path. Distinguish
+the most recent live boolean decision so a projected return cannot
+supply facts to the continuation. Reassignment invalidates relations
+for the changed endpoint, width or header. An increment preserves lower
+bounds only with a proof that the sum fits in an int. The [fuzz
+test](cursororder_internal_test.go) checks these decisions against
+concrete states reachable through generated loops.
+
+[Buffered input tests](recordreader_test.go) exercise `bufio.Reader.Read`
+and `ReadByte`, including a read that returns data with EOF, a source
+that makes no progress and a transfer that bypasses the internal buffer.
+[Buffered output tests](recordbuffer_test.go) check `bufio.Writer.Write`
+and `Flush`, including partial writes and persistent errors. These tests
+use concrete sources and sinks. They do not cover arbitrary interface
+dispatch or escaping views such as the result of `Peek`.
+
+For a loopback comparison on Linux/amd64, export the fork root as
+`GOROOT` and an unmodified matching toolchain root as `STOCK`. Run
+`python3 measure.py --buffered --rounds 7 --rebuild` in
+[testdata/tcpbench](testdata/tcpbench). The workload uses `syscall`
+socket descriptors with standard buffered I/O. It tests concurrent
+byte streams and half-closes. HTTP framing, request cancellation and
+graceful shutdown need separate service tests.
 
 A method can also forward a [caller-supplied buffer](recordinput_test.go) to a stored reader. For example, `return b.Input.Read(dst[off:])` borrows the caller’s backing array for the synchronous call. The slice bounds are evaluated in the method. The caller must establish safe bounds or a checked unwind path. This proof does not cover retaining the header, deferring the read or starting it in a goroutine.
 
