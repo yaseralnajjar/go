@@ -28,7 +28,7 @@ func (pw *pkgWriter) selectOwnershipDecls(noders []*noder, roots map[string]bool
 	}
 	// The compiler inserts these guard calls in importers after
 	// source dependency selection, including through type aliases.
-	if base.Flag.Std && (pw.curpkg.Path() == "sync/atomic" || pw.curpkg.Path() == "sync" && roots[".Do"]) {
+	if base.Flag.Std && (pw.curpkg.Path() == "sync/atomic" || pw.curpkg.Path() == "sync" && (roots[".Do"] || roots["Once.Do"])) {
 		roots[".Lock"], roots[".Unlock"] = true, true
 	}
 	// Cancellation scopes take and compare timestamps in the importing
@@ -163,7 +163,11 @@ func (pw *pkgWriter) selectOwnershipDecls(noders []*noder, roots map[string]bool
 				// The ownership pass needs concrete Error bodies to
 				// validate constructors returning the built-in error.
 				sig := fn.Signature()
-				if key == "init" || roots[key] || key == ".Error" ||
+				requested := roots[key]
+				if d.Recv != nil && !requested {
+					requested = roots[recvBase(sig.Recv()).Obj().Name()+key]
+				}
+				if key == "init" || requested || key == ".Error" ||
 					(d.Recv != nil || keep) && (sig.RecvTypeParams().Len() != 0 || sig.TypeParams().Len() != 0) ||
 					!external && (linked || d.Body == nil || asPragmaFlag(d.Pragma) != 0) {
 					add(fn)

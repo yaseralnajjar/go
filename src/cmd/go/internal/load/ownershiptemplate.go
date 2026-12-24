@@ -20,6 +20,8 @@ type templateFunc struct {
 }
 
 type templateUses struct {
+	defined bool   // defined non-generic type
+	result  string // sole local named result
 	methods []string
 	forward []templateFunc
 	results []resultEdge
@@ -46,6 +48,9 @@ func (g templateGraph) record(p *Package, f *ast.File, imports map[string]*Packa
 		params := make(map[string]bool)
 		if fn.Recv != nil {
 			key.name = "." + key.name
+			if len(fn.Recv.List) == 1 && fn.Name.IsExported() {
+				key.name = receiverName(fn.Recv.List[0].Type) + key.name
+			}
 			for _, field := range fn.Recv.List {
 				if _, ok := ast.Unparen(field.Type).(*ast.StarExpr); ok {
 					for _, name := range field.Names {
@@ -82,7 +87,8 @@ func (g templateGraph) record(p *Package, f *ast.File, imports map[string]*Packa
 			id, ok := ast.Unparen(e).(*ast.Ident)
 			return ok && params[id.Name]
 		}
-		// Several receiver types can share a method name.
+		// An unresolved call reaches the separate receiver entries
+		// through the group built by recordResults.
 		u := g[key]
 		ast.PreorderStack(fn.Body, nil, func(n ast.Node, stack []ast.Node) bool {
 			call, ok := n.(*ast.CallExpr)
@@ -240,8 +246,6 @@ func (g templateGraph) retainMethods(caller *Package, calls []templateFunc, uses
 	waiting := make(map[string][]templateFunc)
 	retain := func(p *Package, name string) {
 		if uses[p] != nil {
-			if name == ".WriteTo" || name == ".ReadFrom" {
-			}
 			uses[p][name] = true
 			work = append(work, demand{fn: templateFunc{p, name}})
 		}
@@ -272,8 +276,6 @@ func (g templateGraph) retainMethods(caller *Package, calls []templateFunc, uses
 			}
 		}
 		for _, name := range u.methods {
-			if name == ".WriteTo" || name == ".ReadFrom" {
-			}
 			if selected[name] {
 				continue
 			}

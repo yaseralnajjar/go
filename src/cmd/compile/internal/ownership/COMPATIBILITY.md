@@ -483,6 +483,34 @@ mutable lazy buffer in `path.Clean` and error handling in `path.Match`
 remain open. A successful build of a caller using one path operation
 does not certify the whole package.
 
+### Method selection across packages
+
+A selector can name different methods in the same archive or in
+different imports. For example, a program can read from a
+`bufio.Reader` and call `WriteRune` on a `strings.Builder`. Only the
+builder's method is required by that call. The [Latin-1 service](testdata/tcpbench/latin1.go)
+combines this pattern with a streaming JSON encoder. Run
+`python3 testdata/tcpbench/measure.py --latin1 --handlers --snapshots`
+with GOROOT and STOCK set to the fork and stock toolchains.
+
+The [loader](../../../go/internal/load/ownershipreceiver.go) records
+the receiver of a direct call or method expression when the binding
+and declaring type can be identified. It resolves these requests
+after reading the declarations in all packages. A qualified request
+such as `Builder.WriteRune` follows that method's own calls, result
+types and interface operations. A name such as `.WriteRune` keeps
+every candidate. Ambiguous or shadowed bindings, interface receivers,
+aliases and promoted methods still use the conservative search.
+
+[Declaration selection](../noder/ownershipselect.go) checks the
+declaring receiver after type checking. The [compiler](dependency.go)
+also resolves local references and checks method contracts before
+lowering calls. A request cannot supply a missing implementation,
+remove an initialization effect or authorize an unchecked call.
+[Tests](dependencyreceiver_test.go) cover a dependency referenced by
+only one of two same-named methods and the change in required code
+when its caller switches receivers.
+
 ### Sharing an archive with an implicit importer
 
 The runtime can require code that the ownership entry point never executes.

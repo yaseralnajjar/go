@@ -333,10 +333,12 @@ func TestOwnershipLinknames(t *testing.T) {
 func TestOwnershipBodyNamespaces(t *testing.T) {
 	for _, tc := range []struct{ name, call, want string }{
 		{"function", "bridge.Read()", "Function"},
-		{"selector", "bridge.S(0).Read()", "First Second"},
+		{"selector", "bridge.S(0).Read()", "First"},
 		{"local selector", "bridge.Use()", ".Read First Second"},
-		{"method expression", "_=bridge.S.Read", "First Second"},
-		{"both", "bridge.S(0).Read(); bridge.Read()", "First Function Second"},
+		{"unresolved", "x:=unknown();x.Read();_=bridge.S(0)", "First Second"},
+		{"two receivers", "var a bridge.S;var b bridge.T;a.Read();b.Read()", "First Second"},
+		{"method expression", "_=bridge.S.Read", "First"},
+		{"both", "bridge.S(0).Read(); bridge.Read()", "First Function"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			file := ownershipTestFile(t)

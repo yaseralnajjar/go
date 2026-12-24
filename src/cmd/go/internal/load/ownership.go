@@ -204,7 +204,15 @@ func ownershipRoots(pkgs []*Package, checked map[*Package]bool) {
 		}
 		for _, p := range all {
 			if checked[p] {
-				templates.retainMethods(p, calls[p], uses, imports[p].arguments)
+				// All declarations are indexed by the end of the first
+				// traversal. Resolve a caller only when its body set changes.
+				edges := imports[p]
+				if len(edges.receivers) != 0 {
+					calls[p] = templates.resolveReceivers(edges, uses, calls[p])
+					edges.receivers = nil
+					edges.sources = nil
+				}
+				templates.retainMethods(p, calls[p], uses, edges.arguments)
 			}
 		}
 	}
@@ -303,6 +311,7 @@ func ownershipPackageUses(p *Package, explicit bool, checked map[*Package]bool, 
 	var files []ownershipFile
 	var syntax ownershipSyntax
 	edges.arguments = make(templateArguments)
+	edges.receivers = make(map[receiverRequest]bool)
 	var linked map[string]bool
 	prune := !explicit && roots != nil && len(deps) != 0
 	for _, file := range p.mkAbs(slices.Clone(p.GoFiles)) {
@@ -322,7 +331,7 @@ func ownershipPackageUses(p *Package, explicit bool, checked map[*Package]bool, 
 			edges.init = ownershipHasInit(f)
 		}
 		if !prune && len(files) == 0 {
-			syntax.uses(p, syntax.index(f, deps), uses, methods, templates, nil, nil, edges.arguments)
+			syntax.uses(p, syntax.index(f, deps), uses, methods, templates, nil, edges)
 			continue
 		}
 		files = append(files, syntax.index(f, deps))
@@ -352,7 +361,7 @@ func ownershipPackageUses(p *Package, explicit bool, checked map[*Package]bool, 
 	}
 	var pending []string
 	for _, f := range files {
-		syntax.uses(p, f, uses, methods, templates, unused, edges.dead, edges.arguments)
+		syntax.uses(p, f, uses, methods, templates, unused, edges)
 		if len(unused) == 0 {
 			continue
 		}
@@ -364,6 +373,11 @@ func ownershipPackageUses(p *Package, explicit bool, checked map[*Package]bool, 
 			key := fn.Name.Name
 			if fn.Recv != nil {
 				key = "." + key
+				if len(fn.Recv.List) == 1 {
+					if recv := receiverName(fn.Recv.List[0].Type); recv != "" {
+						pending = append(pending, recv+key)
+					}
+				}
 			}
 			pending = append(pending, key)
 			if unused[fn.Type] {
@@ -371,8 +385,11 @@ func ownershipPackageUses(p *Package, explicit bool, checked map[*Package]bool, 
 			}
 		}
 	}
-	for _, dep := range deps {
+	for dep := range uses {
 		maps.Copy(uses[dep], methods)
+		if len(edges.receivers) != 0 {
+			edges.sources = append(edges.sources, dep)
+		}
 	}
 	return pending, true
 }
@@ -416,10 +433,11 @@ func ownershipMethodUses(file string, src []byte, deps map[string]*Package, meth
 // references. Only the compiler can decide which bodies may be omitted.
 func ownershipUses(p *Package, f *ast.File, deps map[string]*Package, uses map[*Package]map[string]bool, methods map[string]bool, templates templateGraph) {
 	var syntax ownershipSyntax
-	syntax.uses(p, syntax.index(f, deps), uses, methods, templates, nil, nil, nil)
+	syntax.uses(p, syntax.index(f, deps), uses, methods, templates, nil, &ownershipImports{})
 }
 
-func (s *ownershipSyntax) uses(p *Package, f ownershipFile, uses map[*Package]map[string]bool, methods map[string]bool, templates templateGraph, unused map[ast.Node]bool, dead map[*Package]bool, arguments templateArguments) {
+func (s *ownershipSyntax) uses(p *Package, f ownershipFile, uses map[*Package]map[string]bool, methods map[string]bool, templates templateGraph, unused map[ast.Node]bool, edges *ownershipImports) {
+	dead, arguments := edges.dead, edges.arguments
 	for _, dep := range f.required {
 		delete(dead, dep)
 	}
@@ -450,7 +468,11 @@ func (s *ownershipSyntax) uses(p *Package, f ownershipFile, uses map[*Package]ma
 				}
 			}
 			if live && n.Sel.IsExported() {
-				methods["."+n.Sel.Name] = true
+				if source, ok := s.receivers[n]; ok && edges.receivers != nil {
+					edges.receivers[receiverRequest{source, "." + n.Sel.Name}] = true
+				} else {
+					methods["."+n.Sel.Name] = true
+				}
 			}
 		case *ast.Ident:
 			if len(f.dots) != 0 && n.IsExported() {

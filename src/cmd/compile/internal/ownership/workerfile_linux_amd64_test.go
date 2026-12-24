@@ -1374,7 +1374,7 @@ func main(){
 // Keep several handlers busy across listener shutdown. Only release
 // their final input after the kernel has stopped admitting connections.
 func TestWorkerTCPDrain(t *testing.T) {
-	for _, mode := range []string{"tcpbuffered", "tcpcollect", "tcpcollect,tcpsnapshots", "tcprecords,tcpsnapshots", "tcptext,tcpsnapshots", "tcpjson,tcpsnapshots", "tcppaths,tcpsnapshots", "tcpvectors,tcpsnapshots", "tcptelemetry,tcpsnapshots", "tcpendpoints,tcpsnapshots"} {
+	for _, mode := range []string{"tcpbuffered", "tcpcollect", "tcpcollect,tcpsnapshots", "tcprecords,tcpsnapshots", "tcptext,tcpsnapshots", "tcplatin1,tcpsnapshots", "tcpjson,tcpsnapshots", "tcppaths,tcpsnapshots", "tcpvectors,tcpsnapshots", "tcptelemetry,tcpsnapshots", "tcpendpoints,tcpsnapshots"} {
 		t.Run(mode, func(t *testing.T) { testWorkerTCPMode(t, mode) })
 	}
 }
@@ -1405,6 +1405,7 @@ func testWorkerTCPMode(t *testing.T, mode string) {
 }
 
 func testWorkerTCPDrain(t *testing.T, app string, procs int, mode string) {
+	latin1 := strings.HasPrefix(mode, "tcplatin1")
 	receipts := strings.HasPrefix(mode, "tcpjson")
 	paths := strings.HasPrefix(mode, "tcppaths")
 	vectors := strings.HasPrefix(mode, "tcpvectors")
@@ -1444,6 +1445,11 @@ func testWorkerTCPDrain(t *testing.T, app string, procs int, mode string) {
 	// acknowledge it before shutdown. Leave the final record unterminated.
 	record := func(i int) []byte {
 		b := bytes.Repeat([]byte{byte(i)}, size)
+		if latin1 {
+			for j := range b {
+				b[j] = byte(0xe0 + i)
+			}
+		}
 		if endpoints {
 			for j := range b {
 				b[j] = byte('a' + i)
@@ -1486,6 +1492,9 @@ func testWorkerTCPDrain(t *testing.T, app string, procs int, mode string) {
 		return b
 	}
 	reply := func(i int) []byte {
+		if latin1 {
+			return fmt.Appendf(nil, "%q\n", strings.Repeat(string(rune(0xe0+i)), size-1))
+		}
 		if endpoints {
 			return fmt.Appendf(nil, "%q\n", strings.Repeat(string(rune('a'+i)), size-6)+":80")
 		}
@@ -1507,6 +1516,10 @@ func testWorkerTCPDrain(t *testing.T, app string, procs int, mode string) {
 	}
 	last := byte(42)
 	final := []byte{last}
+	if latin1 {
+		last = 0xff
+		final = []byte("\"ÿ\"\n")
+	}
 	if endpoints {
 		final = []byte("\"\"\n")
 	}

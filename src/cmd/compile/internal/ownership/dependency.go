@@ -14,8 +14,8 @@ import (
 
 // selectFunctions retains the transitive local references of every requested
 // export and every implicit entry point. Only concrete declarations can
-// be omitted. A method may be called through an interface, so retain
-// every callable receiver when the importer selects a method name.
+// be omitted. A selector with an unresolved receiver demands every
+// callable method of that name. A qualified request names its receiver.
 func selectFunctions(pkg *ir.Package, roots map[string]bool) bool {
 	if roots == nil || types.LocalPkg.Name == "main" {
 		return false
@@ -77,8 +77,13 @@ func selectFunctions(pkg *ir.Package, roots map[string]bool) bool {
 			methods[key] = append(methods[key], fn)
 		}
 		requested := roots[key]
+		if recv := fn.Type().Recv(); recv != nil && !requested && !fn.Type().HasShape() {
+			if t := types.ReceiverBaseType(recv.Type); t != nil && t.Sym() != nil {
+				requested = roots[t.Sym().Name+key]
+			}
+		}
 		if requested && fn.Type().Recv() != nil && !fn.Type().HasShape() {
-			// A driver selector has no receiver type. It can request
+			// An unqualified selector can request
 			// unrelated methods, such as every Error in a package.
 			// Keep all possible contracts, including error signatures
 			// whose representation is inferred later. Local references

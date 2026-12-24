@@ -57,6 +57,7 @@ func ownershipLinknames(src []byte, linked map[string]bool) bool {
 // denote package members. Index them before following local references.
 type ownershipSyntax struct {
 	qualified map[*ast.SelectorExpr]bool
+	receivers map[*ast.SelectorExpr]templateFunc
 	protected map[*ast.FuncDecl]bool
 }
 
@@ -98,14 +99,21 @@ func (s *ownershipSyntax) index(f *ast.File, deps map[string]*Package) ownership
 	// Treat an identifier outside a selector as possible shadowing.
 	// This can affect any selector in the same declaration but cannot
 	// affect a sibling. Ambiguous selectors keep both candidates.
-	var selectors []*ast.SelectorExpr
+	var selectors, methods []*ast.SelectorExpr
+	bindings := make(receiverBindings)
 	shadow := make(map[string]bool)
 	for _, d := range f.Decls {
 		selectors = selectors[:0]
 		clear(shadow)
+		clear(bindings)
+		methods = methods[:0]
 		ast.PreorderStack(d, nil, func(n ast.Node, stack []ast.Node) bool {
+			bindings.record(n, stack)
 			switch x := n.(type) {
 			case *ast.SelectorExpr:
+				if x.Sel.IsExported() {
+					methods = append(methods, x)
+				}
 				if id, ok := x.X.(*ast.Ident); ok && file.names[id.Name] != nil {
 					selectors = append(selectors, x)
 				}
@@ -124,6 +132,16 @@ func (s *ownershipSyntax) index(f *ast.File, deps map[string]*Package) ownership
 				s.qualified = make(map[*ast.SelectorExpr]bool)
 			}
 			s.qualified[sel] = true
+		}
+		for _, sel := range methods {
+			if !s.qualified[sel] {
+				if source := s.receiver(file, bindings, sel); source.pkg != nil {
+					if s.receivers == nil {
+						s.receivers = make(map[*ast.SelectorExpr]templateFunc)
+					}
+					s.receivers[sel] = source
+				}
+			}
 		}
 	}
 	return file
@@ -204,6 +222,9 @@ func (s *ownershipSyntax) unusedBodies(files []ownershipFile, roots map[string]b
 					continue
 				}
 				name = "." + name
+				if recv := receiverName(recv); recv != "" && roots[recv+name] {
+					continue
+				}
 			}
 			// An importer can instantiate a generic function while
 			// type-checking an otherwise unused declaration. Match

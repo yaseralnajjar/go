@@ -97,7 +97,13 @@ func (g templateGraph) recordResults(p *Package, d ast.Decl, imports map[string]
 		}
 		for _, spec := range d.Specs {
 			t := spec.(*ast.TypeSpec)
-			connect(templateFunc{p, t.Name.Name}, "", t.Type)
+			key := templateFunc{p, t.Name.Name}
+			if !t.Assign.IsValid() && t.TypeParams == nil {
+				u := g[key]
+				u.defined = true
+				g[key] = u
+			}
+			connect(key, "", t.Type)
 		}
 	case *ast.FuncDecl:
 		if !d.Name.IsExported() {
@@ -125,7 +131,24 @@ func (g templateGraph) recordResults(p *Package, d ast.Decl, imports map[string]
 				if id, ok := ast.Unparen(recv).(*ast.Ident); ok {
 					add(templateFunc{p, id.Name}, key.name, key)
 				}
+				// An unresolved selector visits every receiver. Direct calls
+				// visit just the named receiver's transfers and result edges.
+				if name := receiverName(d.Recv.List[0].Type); name != "" {
+					exact := templateFunc{p, name + key.name}
+					group := g[key]
+					group.forward = append(group.forward, exact)
+					g[key] = group
+					key = exact
+					if _, ok := g[key]; !ok {
+						g[key] = templateUses{}
+					}
+				}
 			}
+		}
+		if d.Recv == nil && d.Type.TypeParams == nil && d.Type.Results.NumFields() == 1 {
+			u := g[key]
+			u.result = receiverName(d.Type.Results.List[0].Type)
+			g[key] = u
 		}
 		if d.Type.Results != nil {
 			for _, result := range d.Type.Results.List {
