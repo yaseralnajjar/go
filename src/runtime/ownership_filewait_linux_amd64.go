@@ -339,6 +339,7 @@ func ownershipFileReady(idle bool) (bool, *g) {
 		state := uint32(done)
 		var ts timespec
 		var timeout *timespec
+		op := int32(_FUTEX_WAIT_PRIVATE)
 		if state == ownershipFileRunning {
 			if head := uint32(done >> 32); head != 0 {
 				if !ownershipFileDone.CompareAndSwap(done, 0) {
@@ -351,12 +352,15 @@ func ownershipFileReady(idle bool) (bool, *g) {
 			}
 			state = ownershipFileOffered
 			if deadline := ownershipWaitDeadline(); deadline != 0 {
-				now := ownershipNow()
-				if deadline <= now {
+				if deadline <= ownershipNow() {
 					return false, nil
 				}
-				d := deadline - now
-				ts.tv_sec, ts.tv_nsec = int64(d/1e9), int64(d%1e9)
+				// A relative timeout would restart the elapsed part of
+				// the wait if this M were descheduled before futex.
+				// WAIT_BITSET uses an absolute CLOCK_MONOTONIC time.
+				const waitBitset = 9
+				op = waitBitset | _FUTEX_PRIVATE_FLAG
+				ts.tv_sec, ts.tv_nsec = int64(deadline/1e9), int64(deadline%1e9)
 				timeout = &ts
 			}
 			if !ownershipFileDone.CompareAndSwap(0, uint64(state)) {
@@ -366,7 +370,7 @@ func ownershipFileReady(idle bool) (bool, *g) {
 			ownershipFatal()
 		}
 		const timedOut = 110 // Linux amd64 ETIMEDOUT
-		r := futex(unsafe.Pointer(&ownershipFileDone), _FUTEX_WAIT_PRIVATE, state, timeout, nil, 0)
+		r := futex(unsafe.Pointer(&ownershipFileDone), op, state, timeout, nil, ^uint32(0))
 		if r != 0 && r != -_EINTR && r != -_EAGAIN && r != -timedOut {
 			ownershipFatal()
 		}

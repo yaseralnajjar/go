@@ -847,6 +847,7 @@ func ownershipSchedule(envp **byte) bool {
 		own := &h.main
 		delay := &mainDelay
 		var parallel uint
+		var polls uint8
 		if gp != &ownershipMainG {
 			worker := ownershipWorkerAt(gp.goid - 1)
 			if gp.goid == 0 || gp.goid > h.slots || gp != &worker.g {
@@ -864,6 +865,10 @@ func ownershipSchedule(envp **byte) bool {
 					ownershipFatal()
 				}
 				own.state = ownershipIdle
+				// The completion has already taken its turn in the
+				// runnable queue. Give it the same bounded interval
+				// as a helper returning from a descriptor call.
+				polls = ownershipPollInterval - 1
 			}
 			// A helper can park before touching the scheduler's queues.
 			// Retry that operation here, after every peer has returned.
@@ -913,7 +918,8 @@ func ownershipSchedule(envp **byte) bool {
 		for !completed {
 			// A poll allowance belongs to one dispatch. Never pass
 			// the unused part of a time slice to the next goroutine.
-			ownershipPollBudget = 0
+			ownershipPollBudget = polls
+			polls = 0
 			ownershipDispatch(gp)
 			if parallel == 0 {
 				break

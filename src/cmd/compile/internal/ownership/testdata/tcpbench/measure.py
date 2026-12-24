@@ -59,12 +59,14 @@ def request(port, i, decode, peek):
 def snapshot(pid, count):
     root = Path("/proc") / str(pid)
     status = (root / "status").read_text().splitlines()
-    rss = next(int(x.split()[1]) for x in status if x.startswith("VmRSS:"))
-    return dict(after=count, rss_kib=rss, fds=len(list((root / "fd").iterdir())))
+    fields = {line.split()[0]: int(line.split()[1]) for line in status
+              if line.startswith(("VmRSS:", "VmHWM:", "Threads:"))}
+    return dict(after=count, rss_kib=fields["VmRSS:"], high_water_kib=fields["VmHWM:"],
+                threads=fields["Threads:"], fds=len(list((root / "fd").iterdir())))
 
 
-def sample(binary, decode=False, connections=1024, peek=False):
-    env = dict(os.environ, GOMAXPROCS="4")
+def sample(binary, decode=False, connections=1024, peek=False, *, procs=4, clients=8):
+    env = dict(os.environ, GOMAXPROCS=str(procs))
     with subprocess.Popen([binary], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env) as proc:
         try:
             if not select.select([proc.stderr], [], [], 10)[0]:
@@ -72,7 +74,7 @@ def sample(binary, decode=False, connections=1024, peek=False):
             port = int(proc.stderr.readline())
             snapshots = []
             records = []
-            with concurrent.futures.ThreadPoolExecutor(8) as pool:
+            with concurrent.futures.ThreadPoolExecutor(clients) as pool:
                 start = time.monotonic()
                 for i in range(0, connections, 128):
                     records.extend(pool.map(lambda j: request(port, j, decode, peek), range(i, min(i + 128, connections))))
@@ -91,6 +93,7 @@ def sample(binary, decode=False, connections=1024, peek=False):
                 raise RuntimeError(f"{binary} failed or reported an incorrect total")
             times = sorted(t for _, t, _ in records)
             return dict(bytes=size, decoded=decoded, connections=len(records), snapshots=snapshots,
+                        procs=procs, clients=clients,
                         minor_faults=usage.ru_minflt, system_ms=round(usage.ru_stime * 1000, 2),
                         cpu_ms=round(1000 * (usage.ru_utime + usage.ru_stime), 2),
                         calls_s=round(len(records) / wall), p50_ms=round(statistics.median(times), 3),
@@ -143,7 +146,11 @@ def main():
     parser.add_argument("--rebuild", action="store_true", help="time warm builds in a separate shuffle each round")
     parser.add_argument("--seed", type=int, default=582, help="seed for profile order")
     parser.add_argument("--connections", type=int, default=1024, help="connection count for --handlers")
+    parser.add_argument("--procs", type=int, default=4, help="server GOMAXPROCS")
+    parser.add_argument("--clients", type=int, default=8, help="maximum simultaneous client requests")
     args = parser.parse_args()
+    if args.procs < 1 or args.clients < 1:
+        parser.error("processor and client counts must be positive")
     if args.connections < 1 or args.connections != 1024 and not args.handlers:
         parser.error("a custom connection count must be positive and requires --handlers")
     if args.rounds < 1:
@@ -156,9 +163,14 @@ def main():
         if binaries["stock"]["sha256"] != binaries["ordinary"]["sha256"]:
             raise RuntimeError("ordinary binary differs from stock Go")
         rng = random.Random(args.seed)
+
+        def run(profile):
+            return sample(directory / profile, args.decode or args.frames, args.connections, args.peek,
+                          procs=args.procs, clients=args.clients)
+
         if args.rebuild:
             for profile in binaries:
-                sample(directory / profile, args.decode or args.frames, args.connections, args.peek)
+                run(profile)
         order = list(binaries)
         for trial in range(args.rounds):
             if args.rebuild:
@@ -171,7 +183,7 @@ def main():
                     binaries[profile] = result
             rng.shuffle(order)
             for profile in order:
-                record = dict(**binaries[profile], trial=trial, **sample(directory / profile, args.decode or args.frames, args.connections, args.peek))
+                record = dict(**binaries[profile], trial=trial, **run(profile))
                 print(json.dumps(record), flush=True)
 
 

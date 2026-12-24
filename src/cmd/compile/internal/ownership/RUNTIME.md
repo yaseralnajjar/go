@@ -98,6 +98,14 @@ An empty nonblocking probe of a large set still costs a kernel scan. While there
 
 A [blocking file job](../../../../runtime/ownership_filewait_linux_amd64.go) completes on a futex. With both kinds of work pending the scheduler probes readiness before collecting completions. It keeps main off the scheduler thread during a blocking call if a readiness waiter depends on it. An idle scheduler sleeps on the completion word so a helper can wake it immediately. Both sleep paths consult the same earliest timer and descriptor deadline. The linker checks one call from each path.
 
+For a timed wait the scheduler passes the original monotonic deadline
+to Linux with `FUTEX_WAIT_BITSET_PRIVATE` and all bits selected. A
+descheduled thread cannot extend the wait by submitting an old relative
+duration. An untimed wait still uses `FUTEX_WAIT_PRIVATE`. Either wait
+ends on the same completion signal. A deadline closes admission before
+the scheduler collects the outstanding processors. A worker that still
+holds a processor must reach its next scheduling point first.
+
 When the vector contains descriptors a mixed wait also sets a retry time. Consecutive empty idle probes double the interval from 16 microseconds to at most one millisecond. A change in membership, readiness or runnable work resets the interval. Empty descriptor masks alone require no retries. The retry uses an absolute time across interruptions and processor recall. This trades wakeups and possible latency for a thread count independent of the number of readiness waiters. The interval does not bound dispatch latency. Linux rechecks each caller's own descriptor before returning a result. Concurrent close and descriptor reuse still require synchronization by the application.
 
 A positive timeout becomes one monotonic deadline before the initial probe. A stale wake never resets it. A waiter reaching its deadline makes one final nonblocking probe so an event racing the timeout can still be delivered. If a helper takes over, it computes the remaining milliseconds after acquiring the call and rounds up a partial millisecond. The [timeout trace](poll_linux_amd64_test.go) checks nine overlapping deadlines on a single epoll instance.
@@ -1102,8 +1110,8 @@ The [helper tests](progress_linux_amd64_test.go) exercise both ways out of a sus
 
 The [poll](../../../../runtime/ownership_parallel_linux_amd64.go) first finishes a parallel batch, if any. The scheduler requeues the goroutine once, behind its runnable peers. The queued goroutine retains its stack and owns no pending channel operation. At shutdown the scheduler resumes a cancelled worker directly into [checked cleanup](cancellation.go), without running user defers. [Tests](progress_linux_amd64_test.go) cover cancellation with live and moved owners, parallel dispatch, and missing or duplicated suspension calls.
 
-An ordinary scheduler dispatch starts with a zero poll budget. Its first
-poll yields. Successful resumption grants the next 63 polls across all
+A new worker starts with a zero poll budget. Its first poll yields.
+Successful resumption grants the next 63 polls across all
 callees and nested loops. Publishing a runnable peer clears the balance,
 even if a channel operation completes without parking. The linker restricts
 access to the scheduler, queue publisher, descriptor continuation and poll.
@@ -1111,8 +1119,11 @@ The [tests](progress_linux_amd64_test.go) count suspensions across calls
 and after a wakeup, and check rejection of an unrelated writer.
 
 A [descriptor continuation](../../../../runtime/ownership_filewait_linux_amd64.go)
-has already parked and acquired a processor offered by an idle scheduler.
-It receives the same bounded allowance. A sole borrower uses the processor's
+can run on a borrowed processor or return through the runnable queue.
+Both paths grant one interval because the worker already parked for I/O.
+On the queued path the scheduler grants it only after removing the
+completed worker from the queue. A retry after joining a compute batch
+cannot inherit the interval. A sole borrower uses the processor's
 counter. Concurrent borrowers use separate thread-local counters that expire
 on return from dispatch. No compute job can spend this allowance. A new
 system call needs a new loan before the worker can resume, so a pending

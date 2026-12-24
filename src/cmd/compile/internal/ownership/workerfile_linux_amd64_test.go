@@ -1089,9 +1089,9 @@ func main(){
  p:= <-done
  if len(p)==1{println(p[0])}
 }`
-	for _, tc := range []struct{ name, delay, timeout string }{
-		{"idle", "", "NULL"},
-		{"timer", "time.Sleep(time.Minute);", "{tv_sec="},
+	for _, tc := range []struct{ name, delay string }{
+		{"idle", ""},
+		{"timer", "time.Sleep(time.Minute);"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := setup(t)
@@ -1100,7 +1100,7 @@ func main(){
 				if out, err := build(t, dir, flags...); err != nil {
 					t.Fatalf("%v: %v %s", flags, err, out)
 				}
-				traceFileContinuation(t, filepath.Join(dir, "app"), tc.timeout, false)
+				traceFileContinuation(t, filepath.Join(dir, "app"), tc.delay != "", false)
 			}
 		})
 	}
@@ -1172,12 +1172,12 @@ func main() {
 		}
 		for _, procs := range []string{"1", "4"} {
 			t.Setenv("GOMAXPROCS", procs)
-			traceFileContinuation(t, filepath.Join(dir, "app"), "{tv_sec=", true)
+			traceFileContinuation(t, filepath.Join(dir, "app"), true, true)
 		}
 	}
 }
 
-func traceFileContinuation(t *testing.T, app, timeout string, poll bool) {
+func traceFileContinuation(t *testing.T, app string, timed, poll bool) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
@@ -1206,6 +1206,10 @@ func traceFileContinuation(t *testing.T, app, timeout string, poll bool) {
 	}
 	// strace -ff flushes a syscall's arguments on entry. The low
 	// word of ownershipFileDone is 1 on an offer with no borrowers.
+	wait := "FUTEX_WAIT_PRIVATE, 1, NULL"
+	if timed {
+		wait = "FUTEX_WAIT_BITSET_PRIVATE, 1, {tv_sec="
+	}
 	var reader string
 	offered := false
 	blocked := !poll
@@ -1216,7 +1220,7 @@ func traceFileContinuation(t *testing.T, app, timeout string, poll bool) {
 			if err != nil {
 				continue
 			}
-			if bytes.Contains(data, []byte("FUTEX_WAIT_PRIVATE, 1, "+timeout)) {
+			if bytes.Contains(data, []byte(wait)) {
 				offered = true
 			}
 			if bytes.Contains(data, []byte("read(3,")) {
@@ -1479,5 +1483,111 @@ func testWorkerTCPDrain(t *testing.T, app string, procs int) {
 	}
 	if err := cmd.Wait(); err != nil || string(total) != fmt.Sprintln(len(clients)*(size+1)) {
 		t.Fatalf("server drain: %q, %v", total, err)
+	}
+}
+
+// A zero-time probe returns through the scheduler queue even when a
+// helper is available. Each completed probe starts a new interval.
+// The 64th poll yields and publishing a peer ends the next interval.
+func TestQueuedFilePollInterval(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "syscall"
+
+func advance(n, step int) {
+	for n > 0 { n -= step }
+}
+func work(done chan int) {
+	var tv syscall.Timeval
+	for range 3 {
+		n, err := syscall.Select(0, nil, nil, nil, &tv)
+		if n != 0 || err != nil { return }
+		advance(32, 1)
+		advance(31, 1)
+	}
+	advance(1, 1)
+	done <- 1
+	advance(1, 1)
+	done <- 2
+}
+func main() {
+	done := make(chan int)
+	go work(done)
+	a := <-done
+	b := <-done
+	println(a, b)
+}`)
+	const marker = "own.state = ownershipYielding"
+	overlay := runtimeSourceOverlay(t, "ownership_parallel_linux_amd64.go", [2]string{marker, `ownershipWrite("y");` + marker})
+	for _, flags := range [][]string{{"-ownership", overlay}, {"-ownership", overlay, "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("%v: %v %s", flags, err, out)
+		}
+		out, err := testenv.Command(t, filepath.Join(dir, "app")).CombinedOutput()
+		if err != nil || string(out) != "yy1 2\n" {
+			t.Fatalf("%v: %v %q", flags, err, out)
+		}
+	}
+}
+
+// Publish the deadline while more readers than inline helper slots
+// hold private buffers in the kernel. Half-close only after the timer
+// has withdrawn the losing receive, then collect every buffer once.
+func TestWorkerFileDeadlineDrain(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+
+import (
+	"syscall"
+	"time"
+)
+
+const readers = 12
+
+func read(fd, id int, ready chan int, done chan []byte) {
+	p := make([]byte, 65537)
+	p[1] = byte(id)
+	ready <- 1
+	for {
+		n, err := syscall.Read(fd, p[:1])
+		if err == syscall.EINTR { continue }
+		if n != 0 || err != nil { p[0] = 1 }
+		break
+	}
+	done <- p
+}
+
+func main() {
+	pair, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_STREAM, 0)
+	if err != nil { return }
+	defer syscall.Close(pair[0])
+	defer syscall.Close(pair[1])
+	ready := make(chan int, readers)
+	done := make(chan []byte)
+	for i := range readers { go read(pair[0], i, ready, done) }
+	for range readers { <-ready }
+	start := time.Now()
+	const delay = 10 * time.Millisecond
+	select {
+	case <-done:
+		println("premature read")
+		return
+	case <-time.After(delay):
+		if time.Since(start) < delay { println("premature deadline") }
+	}
+	if syscall.Shutdown(pair[1], syscall.SHUT_WR) != nil { return }
+	mask := 0
+	for range readers {
+		p := <-done
+		if len(p) != 65537 || p[0] != 0 { return }
+		mask |= 1 << p[1]
+	}
+	println(mask)
+}`)
+	for _, procs := range []string{"1", "4"} {
+		t.Run(procs, func(t *testing.T) {
+			t.Setenv("GOMAXPROCS", procs)
+			checkProfiles(t, dir, "4095\n")
+		})
 	}
 }

@@ -3581,7 +3581,12 @@ last frame. Run `python3 measure.py --lines --handlers --rounds 6 --rebuild`
 to relay newline-delimited data using [ReadSlice and Write](testdata/tcpbench/lines.go).
 The server forwards full fragments and a partial final record before
 flushing. The client compares every returned byte. Omit `--handlers`
-to use four workers. HTTP framing, request cancellation and graceful
+to use four workers. Set `--procs` for the server's GOMAXPROCS and
+`--clients` for the client pool size (defaults 4 and 8). The samples
+include server thread and descriptor counts, current RSS and the
+kernel's resident high-water mark. Compare the final snapshots over
+longer runs with `--handlers --connections 8192`. The sampling interval
+is 128 connections. HTTP framing, request cancellation and graceful
 shutdown need separate service tests.
 
 A method can also forward a [caller-supplied buffer](recordinput_test.go) to a stored reader. For example, `return b.Input.Read(dst[off:])` borrows the caller’s backing array for the synchronous call. The slice bounds are evaluated in the method. The caller must establish safe bounds or a checked unwind path. This proof does not cover retaining the header, deferring the read or starting it in a goroutine.
