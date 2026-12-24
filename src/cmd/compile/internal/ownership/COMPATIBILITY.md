@@ -45,9 +45,39 @@ A tree with only private manual cancellation uses local state words.
 A worker capture or timeout moves the whole tree to the scheduler.
 Only main can register a shared tree, in its outer function body.
 Receiving from `Done` requires a scheduler signal. Saved channels,
-escaping callbacks, request context forwarding and `Value`
-still require more analysis. See [runtime behavior](RUNTIME.md#sleep-and-cancellation)
+escaping callbacks, contexts stored in requests and `Value` still
+require more analysis. See [runtime behavior](RUNTIME.md#sleep-and-cancellation)
 and [tests](context_linux_amd64_test.go).
+
+### Passing a context to a helper
+
+A helper may borrow the caller's context through intermediate packages
+or take it as an argument to a named worker. An immutable local copy
+refers to the same cancellation signal. For example, the
+[TCP server](testdata/tcpbench/handlers.go) launches a worker to stop
+accepting connections when the controller cancels its context.
+
+```go
+func shutdown(ctx context.Context, listener int, stopped chan<- bool) {
+    <-ctx.Done()
+    err := syscall.Shutdown(listener, syscall.SHUT_RDWR)
+    stopped <- err == nil
+}
+```
+
+The [compiler](contextframe.go) checks a fresh body at each direct
+call. A helper can take several contexts, stable channel handles and
+small pointer-free inputs. It can return a scalar or no value. A
+worker snapshots ordinary arguments at launch. Every `Err` observation
+reads the signal at the original program point, including after a wait.
+
+[Tests](contextframe_linux_amd64_test.go) cover direct calls, early
+returns, named workers, function bindings with a single proven target
+and forwarding through another package. A helper cannot rebind or
+retain a context. Recursive helpers, deferred helper calls, unresolved
+function values, registration of new contexts inside helpers and
+calls in conditional operands still need separate lifetime and control
+flow proofs.
 
 ## Encoding JSON values
 

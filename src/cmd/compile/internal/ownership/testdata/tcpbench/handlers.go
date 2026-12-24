@@ -77,6 +77,12 @@ func waitEOF() bool {
 	}
 }
 
+func shutdown(ctx context.Context, listener int, stopped chan<- bool) {
+	<-ctx.Done()
+	err := syscall.Shutdown(listener, syscall.SHUT_RDWR)
+	stopped <- err == nil
+}
+
 func main() {
 	listener := listen()
 	if listener < 0 {
@@ -100,11 +106,7 @@ func main() {
 		}
 		stopped <- false
 	}()
-	go func() {
-		<-ctx.Done()
-		err := syscall.Shutdown(listener, syscall.SHUT_RDWR)
-		stopped <- err == nil
-	}()
+	go shutdown(ctx, listener, stopped)
 
 	accepted, completed := -1, 0
 	closing := false

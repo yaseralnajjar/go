@@ -240,7 +240,7 @@ func instantiateOwnershipTemplates(pkg *ir.Package) {
 				return
 			}
 			_, private := local[name.Func]
-			if !private && !pkg.OwnershipTemplates[name.Func] || ownership.CallbackIndex(name.Func) >= 0 || ownership.LaunchTemplate(pkg, name.Func) || ownership.SliceUpdateTemplate(pkg, name.Func) || ownership.CollectionTemplate(pkg, name.Func) || ownership.SyncMethodTemplate(pkg, name.Func) || ownership.ResultPathTemplate(pkg, name.Func) {
+			if !private && !pkg.OwnershipTemplates[name.Func] || ownership.CallbackIndex(name.Func) >= 0 || ownership.LaunchTemplate(pkg, name.Func) || ownership.ContextTemplate(pkg, name.Func) || ownership.SliceUpdateTemplate(pkg, name.Func) || ownership.CollectionTemplate(pkg, name.Func) || ownership.SyncMethodTemplate(pkg, name.Func) || ownership.ResultPathTemplate(pkg, name.Func) {
 				return
 			}
 			key := receivers.key(name.Func, call.Args, bindings)

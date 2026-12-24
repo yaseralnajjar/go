@@ -75,6 +75,7 @@ type cancelScope struct {
 }
 
 type contextPlan struct {
+	frames    *contextFrames
 	fn        *ir.Func
 	values    map[*ir.Name]*cancelScope
 	controls  map[*ir.Name]*cancelScope
@@ -103,10 +104,11 @@ func takeContextIntrinsics(pkg *ir.Package) {
 
 // Analyze retained bodies only. An unused declaration in an imported
 // package contributes no cancellation effects to this program.
-func lowerContexts(pkg *ir.Package) {
+func lowerContexts(pkg *ir.Package, read func(*ir.Package, *ir.Func) *ir.Func) {
 	if types.PkgMap()["context"] == nil {
 		return
 	}
+	frames := planContextFrames(pkg, read)
 	for _, fn := range pkg.Funcs {
 		if !concreteBody(fn) || fn.OClosure != nil {
 			continue
@@ -114,8 +116,11 @@ func lowerContexts(pkg *ir.Package) {
 		if !ir.Any(fn, func(n ir.Node) bool { return contextOperation(directTarget(n)) != "" }) {
 			continue
 		}
-		p := contextPlan{fn: fn, values: make(map[*ir.Name]*cancelScope), controls: make(map[*ir.Name]*cancelScope)}
+		p := contextPlan{frames: frames, fn: fn, values: make(map[*ir.Name]*cancelScope), controls: make(map[*ir.Name]*cancelScope)}
 		ir.WithFunc(fn, func() {
+			if frameMain(fn) {
+				wrapContextWorkers(pkg, fn)
+			}
 			p.bind(pkg)
 			if base.Errors() == 0 {
 				p.rewrite()
@@ -169,12 +174,19 @@ func (p *contextPlan) bind(pkg *ir.Package) {
 	})
 	bindings := make(map[ir.Node]contextBinding)
 	for _, stmt := range fn.Body {
-		if as, ok := stmt.(*ir.AssignStmt); ok && as.Def && rootCall(as.Y) {
+		if as, ok := stmt.(*ir.AssignStmt); ok && as.Def && as.Y != nil {
 			x := recordLocal(fn, as)
 			if x != nil && x.Defn == as && contextType(x.Type()) && recordDecl(as, x) && !ir.Reassigned(x) {
-				p.values[x] = new(cancelScope)
-				bindings[stmt] = contextBinding{}
-				continue
+				if s := p.parent(as.Y); s != nil {
+					// Every immutable alias observes the same signal. An
+					// alias captured later can make the whole tree shared.
+					if s.family != nil && captured.Has(x) {
+						s.family.shared = true
+					}
+					p.values[x] = s
+					bindings[stmt] = contextBinding{}
+					continue
+				}
 			}
 		}
 		as, ok := stmt.(*ir.AssignListStmt)
@@ -465,7 +477,7 @@ func (p *contextPlan) capture(fn *ir.Func) {
 	}) {
 		return
 	}
-	child := contextPlan{fn: fn, values: make(map[*ir.Name]*cancelScope), controls: make(map[*ir.Name]*cancelScope)}
+	child := contextPlan{frames: p.frames, fn: fn, values: make(map[*ir.Name]*cancelScope), controls: make(map[*ir.Name]*cancelScope)}
 	// A worker can both cancel and observe one signal. Capture its handle
 	// once, preserving the distinct operations allowed on each source name.
 	handles := make(map[*cancelScope]*cancelScope)
@@ -521,6 +533,10 @@ func (p *contextPlan) snapshot(as *ir.AssignStmt) ir.Node {
 }
 
 func (p *contextPlan) rewrite() {
+	p.expandContextCalls()
+	if base.Errors() != 0 {
+		return
+	}
 	var edit func(ir.Node) ir.Node
 	edit = func(n ir.Node) ir.Node {
 		switch v := n.(type) {

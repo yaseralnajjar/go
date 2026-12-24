@@ -342,12 +342,16 @@ func bindFrame(caller, fn *ir.Func, call *ir.CallExpr, body ir.Nodes, copies map
 	return append(prefix, body...)
 }
 
-// launchTail checks that every exit saves a scalar and reaches the
+func launchTail(body ir.Nodes, typ *types.Type, dst *ir.Name) ir.Nodes {
+	return frameTail(body, typ, dst, launchResult)
+}
+
+// frameTail checks that every exit saves a scalar and reaches the
 // caller's continuation. With dst == nil the tree is left intact.
 // Visit guards backwards so each remaining suffix becomes exactly one
 // else arm. Clip the prefix before appending the continuation to avoid
 // overwriting that arm.
-func launchTail(body ir.Nodes, typ *types.Type, dst *ir.Name) ir.Nodes {
+func frameTail(body ir.Nodes, typ *types.Type, dst *ir.Name, valid func(ir.Node) bool) ir.Nodes {
 	if len(body) == 0 {
 		return nil
 	}
@@ -355,7 +359,7 @@ func launchTail(body ir.Nodes, typ *types.Type, dst *ir.Name) ir.Nodes {
 	switch last := body[i].(type) {
 	case *ir.ReturnStmt:
 		value := singleReturn(last)
-		if value == nil || !types.Identical(value.Type(), typ) || !launchResult(value) {
+		if value == nil || !types.Identical(value.Type(), typ) || !valid(value) {
 			return nil
 		}
 		if dst != nil {
@@ -366,7 +370,7 @@ func launchTail(body ir.Nodes, typ *types.Type, dst *ir.Name) ir.Nodes {
 		if len(last.Init()) != 0 {
 			return nil
 		}
-		inner := launchTail(last.List, typ, dst)
+		inner := frameTail(last.List, typ, dst, valid)
 		if inner == nil {
 			return nil
 		}
@@ -374,11 +378,11 @@ func launchTail(body ir.Nodes, typ *types.Type, dst *ir.Name) ir.Nodes {
 			last.List = inner
 		}
 	case *ir.IfStmt:
-		if len(last.Init()) != 0 || !launchResult(last.Cond) {
+		if len(last.Init()) != 0 || !valid(last.Cond) {
 			return nil
 		}
-		left := launchTail(last.Body, typ, dst)
-		right := launchTail(last.Else, typ, dst)
+		left := frameTail(last.Body, typ, dst, valid)
+		right := frameTail(last.Else, typ, dst, valid)
 		if left == nil || right == nil {
 			return nil
 		}
@@ -390,10 +394,10 @@ func launchTail(body ir.Nodes, typ *types.Type, dst *ir.Name) ir.Nodes {
 	}
 	for i--; i >= 0; i-- {
 		if test, ok := body[i].(*ir.IfStmt); ok && exitsOnTrue(test) {
-			if !launchResult(test.Cond) {
+			if !valid(test.Cond) {
 				return nil
 			}
-			left := launchTail(test.Body, typ, dst)
+			left := frameTail(test.Body, typ, dst, valid)
 			if left == nil {
 				return nil
 			}

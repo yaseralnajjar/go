@@ -246,6 +246,10 @@ func verifyTemplates(pkg *ir.Package) {
 				reject(x, "slice update requires a direct assignment to its first argument or a fresh buffer")
 				return true
 			}
+			if ContextTemplate(pkg, x.Func) {
+				reject(x, "context helper requires a direct call with a checked context")
+				return true
+			}
 			if LaunchTemplate(pkg, x.Func) {
 				reject(x, "launch helper requires a synchronous call on the entry path")
 				return true
