@@ -1374,7 +1374,7 @@ func main(){
 // Keep several handlers busy across listener shutdown. Only release
 // their final input after the kernel has stopped admitting connections.
 func TestWorkerTCPDrain(t *testing.T) {
-	for _, mode := range []string{"tcpbuffered", "tcpcollect", "tcpcollect,tcpsnapshots", "tcprecords,tcpsnapshots", "tcptext,tcpsnapshots", "tcplatin1,tcpsnapshots", "tcpjson,tcpsnapshots", "tcppaths,tcpsnapshots", "tcpvectors,tcpsnapshots", "tcptelemetry,tcpsnapshots", "tcpendpoints,tcpsnapshots"} {
+	for _, mode := range []string{"tcpbuffered", "tcplines,tcpsnapshots", "tcpcollect", "tcpcollect,tcpsnapshots", "tcprecords,tcpsnapshots", "tcptext,tcpsnapshots", "tcplatin1,tcpsnapshots", "tcpjson,tcpsnapshots", "tcppaths,tcpsnapshots", "tcpvectors,tcpsnapshots", "tcptelemetry,tcpsnapshots", "tcpendpoints,tcpsnapshots"} {
 		t.Run(mode, func(t *testing.T) { testWorkerTCPMode(t, mode) })
 	}
 }
@@ -1405,6 +1405,7 @@ func testWorkerTCPMode(t *testing.T, mode string) {
 }
 
 func testWorkerTCPDrain(t *testing.T, app string, procs int, mode string) {
+	interactive := strings.HasPrefix(mode, "tcplines")
 	latin1 := strings.HasPrefix(mode, "tcplatin1")
 	receipts := strings.HasPrefix(mode, "tcpjson")
 	paths := strings.HasPrefix(mode, "tcppaths")
@@ -1533,6 +1534,7 @@ func testWorkerTCPDrain(t *testing.T, app string, procs int, mode string) {
 		last = '7'
 		final = []byte("{\"bytes\":1,\"valid\":true}\n")
 	}
+	transferred := 0
 	for i := range 8 {
 		c, err := dial()
 		if err != nil {
@@ -1542,6 +1544,21 @@ func testWorkerTCPDrain(t *testing.T, app string, procs int, mode string) {
 		deadline, _ := ctx.Deadline()
 		if err := c.SetDeadline(deadline); err != nil {
 			t.Fatal(err)
+		}
+		if interactive {
+			// Each reply must be complete before the next request. Cross
+			// both buffer boundaries without closing the write side.
+			for _, n := range []int{1, 31, 32, 33, 63, 64, 65} {
+				request := append(bytes.Repeat([]byte{byte(i)}, n-1), '\n')
+				if _, err := c.Write(request); err != nil {
+					t.Fatal(err)
+				}
+				got := make([]byte, n)
+				if _, err := io.ReadFull(c, got); err != nil || !bytes.Equal(request, got) {
+					t.Fatalf("handler %d, %d-byte request: %x, %v", i, n, got, err)
+				}
+				transferred += n
+			}
 		}
 		if _, err := c.Write(record(i)); err != nil {
 			t.Fatal(err)
@@ -1592,7 +1609,7 @@ func testWorkerTCPDrain(t *testing.T, app string, procs int, mode string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := cmd.Wait(); err != nil || string(total) != fmt.Sprintln(len(clients)*(size+1)) {
+	if err := cmd.Wait(); err != nil || string(total) != fmt.Sprintln(len(clients)*(size+1)+transferred) {
 		t.Fatalf("server drain: %q, %v", total, err)
 	}
 }

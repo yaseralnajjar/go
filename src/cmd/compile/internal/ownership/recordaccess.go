@@ -267,7 +267,7 @@ func recordTransfers(pkg *ir.Package) recordMethods {
 			composed := false
 			if !recursive && len(methods) != 0 {
 				ir.WithFunc(fn, func() {
-					methods.bindErrorOperands(fn)
+					methods.bindOperands(fn)
 					composed = methods.compose(fn, &budget)
 				})
 			}
@@ -282,7 +282,7 @@ func recordTransfers(pkg *ir.Package) recordMethods {
 					reject(fn, "invalid record field transfer after joining returns")
 				}
 			})
-			methods[fn] = recordTransfer{fn, recordCost(fn)}
+			methods[fn] = recordTransfer{target: fn, cost: recordCost(fn), query: recordQuery(fn)}
 			markTemplate(pkg, fn)
 		}
 	})
@@ -291,7 +291,8 @@ func recordTransfers(pkg *ir.Package) recordMethods {
 
 type recordTransfer struct {
 	target *ir.Func
-	cost   int // node count after composition
+	query  ir.Node // pure expression projected without separating the guard
+	cost   int     // node count after composition
 }
 type recordMethods map[*ir.Func]recordTransfer
 
@@ -396,7 +397,7 @@ func lowerRecordAccesses(pkg *ir.Package) {
 			continue
 		}
 		ir.WithFunc(fn, func() {
-			methods.bindErrorOperands(fn)
+			methods.bindOperands(fn)
 			var addressed ir.NameSet
 			resolve := func(arg ir.Node) *ir.Name {
 				return localRecordReceiver(fn, arg, &addressed)

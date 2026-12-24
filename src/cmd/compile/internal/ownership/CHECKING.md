@@ -3715,6 +3715,31 @@ To measure compiler scaling across 1, 128, 512 and 1,024 live slice results, run
 
 ## Method receivers and arguments
 
+### Stateful calls in conditions
+
+A [checked record method](recordaccess.go) can advance a cursor, update
+a buffer or clear an error while producing a value. In
+`for i := 0; i < limit && c.Next(); i++`, the call runs on entry and
+after each post, including on a `continue`. A false limit test skips
+the call. A false result from `Next` skips the body and post but keeps
+the method's effects.
+
+The [operand analysis](erroroperand.go) uses the same call ordering
+as ordinary assignments and preserves conditional evaluation. It
+projects a pure field query directly into the condition when possible.
+This keeps bounds such as the free space in a writer available to the
+buffer proof. A competing transfer requires the query result at its
+original call position. The checker verifies all projected stores with
+the caller's actual owners and bounds. A previous check of a saved
+error cannot justify reading the field after a call has cleared it.
+
+[Tests](recordoperand_test.go) exercise imported methods, composition,
+conditional stores, repeated checks and short writes. These rules do
+not transfer an escaping header, retain an address for another task,
+or establish a lifetime for an arbitrary callback result.
+
+### Receiver contracts
+
 A method on a zero-size struct can return literal text, as in `binary.BigEndian.String()`. The [declaring package](method.go) verifies the single return and the [method directory](methodsummary.go) records whether a body is available. An omitted method cannot shift the effects of the next declaration.
 
 A method on a named integer, Boolean, pointer-free struct or array copies the receiver. A method on a pointer to one of those types borrows it for the call. The checker handles the receiver as argument zero, so the same overlap rules apply to methods and direct calls. The remaining arguments can be scalars, borrowed pointers or borrowed slices. Results can include multiple scalars or small pointer-free aggregates. A checked method can also return a static error alone or after one such value. Local and directly imported methods can use regular call or method-expression syntax.
@@ -4172,8 +4197,12 @@ goroutine per connection and acknowledge each complete 13-byte frame.
 The client checks the tags and every possible length of a truncated
 last frame. Run `python3 measure.py --lines --handlers --rounds 6 --rebuild`
 to relay newline-delimited data using [ReadSlice and Write](testdata/tcpbench/lines.go).
-The server forwards full fragments and a partial final record before
-flushing. The client compares every returned byte. Omit `--handlers`
+The server flushes before each blocking read and sends the last
+fragment on EOF. It uses TCP_NODELAY, as on a new `net.TCPConn`.
+The client compares every returned byte. Replace `--lines` with
+`--interactive` to wait for seven individual replies per connection,
+then send an unterminated tail and half-close. The latency sample
+covers the entire connection. Omit `--handlers`
 to use four workers. Set `--procs` for the server's GOMAXPROCS and
 `--clients` for the client pool size (defaults 4 and 8). The samples
 include server thread and descriptor counts, current RSS and the

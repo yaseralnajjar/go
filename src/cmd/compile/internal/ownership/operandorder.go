@@ -16,7 +16,7 @@ import (
 type operandOrder struct {
 	early, late []*ir.Node
 	calls       *[]*ir.CallExpr // when non-nil, expand and record scalar calls inside arguments and branches
-	records     recordMethods   // methods with statement-level error results
+	records     recordMethods   // methods expanded into statements
 	indirect    bool            // a guard depends on a load or another checked operation
 	conditional bool            // a branch contains a call or check
 	moves       ir.NameSet      // sources consumed by simultaneous pointer stores
@@ -104,7 +104,7 @@ func (o *operandOrder) collect(slot *ir.Node) bool {
 		return true
 	case ir.OCALLFUNC:
 		c := v.(*ir.CallExpr)
-		if directTarget(c) == nil || c.GoDefer || c.DeferAt != nil || !plainResult(c.Type()) {
+		if directTarget(c) == nil && !o.records.operand(c) || c.GoDefer || c.DeferAt != nil || !plainResult(c.Type()) {
 			return false
 		}
 		if o.calls != nil {

@@ -109,6 +109,9 @@ func (v *recordVerifier) value(n ir.Node, t *types.Type) bool {
 	if n == nil || len(n.Init()) != 0 || !types.Identical(n.Type(), t) || !scalar(t) && t != types.ErrorType {
 		return false
 	}
+	if c, ok := n.(*ir.ConvExpr); ok && integerConversion(c) {
+		return v.value(c.X, c.X.Type())
+	}
 	if x, ok := n.(*ir.Name); ok {
 		return v.locals.Has(x) || t == types.ErrorType && x.Class == ir.PEXTERN
 	}
@@ -285,7 +288,11 @@ func (v *recordVerifier) assign(n *ir.AssignStmt) bool {
 	// Keep element stores as single assignments. The ordinary bounds
 	// and loan checks see the actual buffer after field projection.
 	if e, ok := n.X.(*ir.IndexExpr); ok {
-		return !n.Def && len(n.Init()) == 0 && v.bufferIndex(e) && v.value(n.Y, e.Type())
+		if n.Def || len(n.Init()) != 0 || !v.bufferIndex(e) || !v.value(n.Y, e.Type()) {
+			return false
+		}
+		v.specialized = true
+		return true
 	}
 	if !v.value(n.Y, n.X.Type()) && !(n.Y.Type().IsBoolean() && v.condition(n.Y)) && !v.element(n.Y) && !v.copyBuffer(n.Y) && !v.dispatch(ir.Nodes{n.Y}) {
 		return false
@@ -352,16 +359,17 @@ func (v *recordVerifier) loop(n *ir.ForStmt) bool {
 	return ok
 }
 
+func integerConversion(c *ir.ConvExpr) bool {
+	return c.Op() == ir.OCONV && len(c.Init()) == 0 && c.Type().IsInteger() && c.X.Type().IsInteger() &&
+		c.TypeWord == nil && c.SrcRType == nil && c.ElemRType == nil && c.ElemElemRType == nil
+}
+
 // An element load may fault. Only project a direct assignment and
 // keep the index and conversion at their original evaluation point.
 func (v *recordVerifier) element(n ir.Node) bool {
 	if c, ok := n.(*ir.ConvExpr); ok {
-		if c.Op() != ir.OCONV || len(c.Init()) != 0 || !c.Type().IsInteger() || !c.X.Type().IsInteger() ||
-			c.TypeWord != nil || c.SrcRType != nil || c.ElemRType != nil || c.ElemElemRType != nil {
+		if !integerConversion(c) {
 			return false
-		}
-		if v.value(c.X, c.X.Type()) {
-			return true
 		}
 		n = c.X
 	}

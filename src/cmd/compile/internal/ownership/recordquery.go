@@ -48,7 +48,7 @@ func (methods recordMethods) projectReads(fn *ir.Func, resolve func(ir.Node) *ir
 		if !ok || !types.IdenticalStrict(plan.target.Type().RecvParams()[0].Type, call.Args[0].Type()) {
 			return nil
 		}
-		return recordQuery(plan.target)
+		return plan.query
 	}
 	project := func(list ir.Nodes) {
 		found := false
@@ -88,7 +88,7 @@ func (methods recordMethods) projectReads(fn *ir.Func, resolve func(ir.Node) *ir
 				}
 				f := plan.target
 				root := f.Type().RecvParams()[0].Nname.(*ir.Name)
-				return recordProjector(call, map[*ir.Name]ir.Node{root: x})(recordQuery(f))
+				return recordProjector(call, map[*ir.Name]ir.Node{root: x})(plan.query)
 			}
 			ir.EditChildren(n, edit)
 			return n

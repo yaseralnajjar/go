@@ -71,11 +71,33 @@ func bindTrailingError(fn *ir.Func, ret *ir.ReturnStmt) ir.Nodes {
 	return bindErrorOperand(fn, ret, &ret.Results[n])
 }
 
-// A comparison in an argument or tuple can be preceded by other
-// calls. Plan the whole statement before extracting any of them. A
-// logical operand is one unit here, then split on its original edges
-// by bindErrorOperands.
-func (methods recordMethods) stageErrorOperands(fn *ir.Func, stmt ir.Node) ir.Nodes {
+// Only a checked transfer can turn a method call into a sequence of
+// statements. Keep other calls in the operand order as barriers.
+func (methods recordMethods) operand(call *ir.CallExpr) bool {
+	if len(methods) == 0 || !directErrorCall(call) || call.RType != nil || call.Type() == nil {
+		return false
+	}
+	plan, ok := methods[errorTarget(call)]
+	return ok && plan.target.Type().NumResults() == 1 && (scalar(call.Type()) || call.Type() == types.ErrorType)
+}
+
+// Keep pure reads in the guard that proves a bound. When the same
+// expression also contains a transfer, stage both in call order.
+func (methods recordMethods) needsBinding(call *ir.CallExpr) bool {
+	return methods.operand(call) && methods[errorTarget(call)].query == nil
+}
+
+func (methods recordMethods) hasOperand(expr ir.Node) bool {
+	return expr != nil && ir.Any(expr, func(n ir.Node) bool {
+		call, ok := n.(*ir.CallExpr)
+		return ok && methods.needsBinding(call)
+	})
+}
+
+// Plan the whole statement before extracting any call. An ordinary
+// load or arithmetic check can follow a later call. Calls in a logical
+// operand stay together until we expose the short-circuit edges.
+func (methods recordMethods) stageOperands(fn *ir.Func, stmt ir.Node) ir.Nodes {
 	if !declarationsOnly(stmt.Init()) {
 		return nil
 	}
@@ -91,18 +113,43 @@ func (methods recordMethods) stageErrorOperands(fn *ir.Func, stmt ir.Node) ir.No
 	} else if !order.collectScalarStatement(stmt) {
 		return nil
 	}
-	if !slices.ContainsFunc(calls, func(c *ir.CallExpr) bool { return c.Type() == types.ErrorType }) {
+	// A directly bound result is already in the right place. Its
+	// arguments can still contain calls that must run before it.
+	if slot := valueOperand(stmt); slot != nil && len(order.early) > 0 && order.early[len(order.early)-1] == slot {
+		if call, ok := (*slot).(*ir.CallExpr); ok && len(calls) > 0 && calls[len(calls)-1] == call {
+			order.early = order.early[:len(order.early)-1]
+			calls = calls[:len(calls)-1]
+		}
+	}
+	if !slices.ContainsFunc(calls, methods.needsBinding) {
 		return nil
 	}
 	return append(stageSlots(fn, order.early, nil), stmt)
 }
 
-func (methods recordMethods) bindErrorOperands(fn *ir.Func) {
-	if !ir.Any(fn, func(n ir.Node) bool { return n.Op() == ir.OCALLFUNC && n.Type() == types.ErrorType }) {
+func (methods recordMethods) bindOperands(fn *ir.Func) {
+	if !methods.hasOperand(fn) {
 		return
 	}
+	// Keep initializers outside each test. The loop and its post retain
+	// their original continue targets. A failed test leaves the loop
+	// before entering the user's body.
 	rewriteStatements(fn, func(stmt ir.Node) ir.Nodes {
-		return methods.stageErrorOperands(fn, stmt)
+		switch n := stmt.(type) {
+		case *ir.ForStmt:
+			if methods.hasOperand(n.Cond) {
+				n.Body.Prepend(typecheck.Stmt(loopTest(n)))
+				n.Cond = nil
+			}
+		case *ir.IfStmt:
+			if len(n.Init()) != 0 && methods.hasOperand(n.Cond) {
+				return ir.Nodes{typecheck.Stmt(ir.NewBlockStmt(n.Pos(), append(ir.TakeInit(n), n)))}
+			}
+		}
+		return nil
+	})
+	rewriteStatements(fn, func(stmt ir.Node) ir.Nodes {
+		return methods.stageOperands(fn, stmt)
 	})
 	// Split only expressions with a checked call operand. In particular,
 	// a method that updates a field must not run on a bypass edge.
@@ -111,7 +158,7 @@ func (methods recordMethods) bindErrorOperands(fn *ir.Func) {
 			return nil
 		}
 		found := false
-		root := logicalTerms(stmt, func(v *ir.Node) { found = found || methods.errorOperand(v) != nil })
+		root := logicalTerms(stmt, func(v *ir.Node) { found = found || methods.hasOperand(*v) })
 		if !found {
 			return nil
 		}
@@ -141,7 +188,10 @@ func (methods recordMethods) bindErrorOperands(fn *ir.Func) {
 		if !declarationsOnly(stmt.Init()) {
 			return nil
 		}
-		return bindErrorOperand(fn, stmt, methods.errorOperand(testOperand(stmt)))
+		if call := methods.errorOperand(testOperand(stmt)); call != nil {
+			return bindErrorOperand(fn, stmt, call)
+		}
+		return methods.stageOperands(fn, stmt)
 	})
 }
 

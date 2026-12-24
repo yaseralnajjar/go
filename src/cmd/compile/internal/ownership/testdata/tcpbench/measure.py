@@ -137,6 +137,26 @@ def latin1_exchange(i):
     return data, reply.encode()
 
 
+def interactive_request(port, i):
+    # No pipelining. A peer that buffers a complete reply until the
+    # next input would deadlock here. End with a half-closed fragment.
+    sizes = (1, 31, 32, 33, 63, 64, 65)
+    records = [bytes([97 + i % 26]) * (n - 1) + b"\n" for n in sizes]
+    tail = str(i).encode()
+    start = time.monotonic_ns()
+    with socket.create_connection(("127.0.0.1", port), timeout=10) as conn, conn.makefile("rb") as replies:
+        for record in records:
+            conn.sendall(record)
+            if replies.read(len(record)) != record:
+                raise RuntimeError(f"incorrect interactive reply for request {i}")
+        conn.sendall(tail)
+        conn.shutdown(socket.SHUT_WR)
+        if replies.read(len(tail) + 1) != tail:
+            raise RuntimeError(f"incorrect final fragment for request {i}")
+    size = sum(sizes) + len(tail)
+    return size, (time.monotonic_ns() - start) / 1e6, size
+
+
 def request(port, i, decode, peek, metrics_pid, exchange):
     if metrics_pid is not None:
         lines = [b"stats " + b"x" * (i % 4096) + b"\n", b"stats\n", b"stats"]
@@ -185,7 +205,7 @@ def snapshot(pid, count):
                 threads=fields["Threads:"], fds=len(list((root / "fd").iterdir())))
 
 
-def sample(binary, decode=False, connections=1024, peek=False, *, receipts=False, text=False, metrics=False, paths=False, vectors=False, endpoints=False, telemetry=False, latin1=False, procs=4, clients=8):
+def sample(binary, decode=False, connections=1024, peek=False, *, receipts=False, text=False, metrics=False, paths=False, vectors=False, endpoints=False, telemetry=False, latin1=False, interactive=False, procs=4, clients=8):
     modes = [(paths, path_exchange), (vectors, vector_exchange), (telemetry, telemetry_exchange),
              (endpoints, endpoint_exchange), (receipts, json_exchange), (text, text_exchange),
              (latin1, latin1_exchange)]
@@ -199,10 +219,16 @@ def sample(binary, decode=False, connections=1024, peek=False, *, receipts=False
             snapshots = []
             records = []
             metrics_pid = proc.pid if metrics else None
+
+            def one(j):
+                if interactive:
+                    return interactive_request(port, j)
+                return request(port, j, decode, peek, metrics_pid, exchange)
+
             with concurrent.futures.ThreadPoolExecutor(clients) as pool:
                 start = time.monotonic()
                 for i in range(0, connections, 128):
-                    records.extend(pool.map(lambda j: request(port, j, decode, peek, metrics_pid, exchange), range(i, min(i + 128, connections))))
+                    records.extend(pool.map(one, range(i, min(i + 128, connections))))
                     if len(records) < connections:
                         snapshots.append(snapshot(proc.pid, len(records)))
                 wall = time.monotonic() - start
@@ -263,6 +289,7 @@ def main():
     mode.add_argument("--peek", action="store_true", help="acknowledge complete frames with buffered lookahead")
     mode.add_argument("--latin1", action="store_true", help="transcode ISO-8859-1 lines into UTF-8 JSON strings")
     mode.add_argument("--text", action="store_true", help="normalize streaming UTF-8 with bufio.Reader.ReadRune")
+    mode.add_argument("--interactive", action="store_true", help="wait for a reply to each line on a persistent connection")
     mode.add_argument("--lines", action="store_true", help="relay delimited records including full buffers and partial final lines")
     mode.add_argument("--collect", action="store_true", help="assemble each delimited record from owned buffered reads")
     mode.add_argument("--records", action="store_true", help="relay complete records using bufio.Reader.ReadBytes")
@@ -295,6 +322,8 @@ def main():
         parser.error("--rounds must be positive")
     options = ("frames", "decode", "groups", "queued", "handlers", "buffered", "peek", "lines", "collect", "records", "json", "text", "latin1", "metrics", "paths", "vectors", "telemetry", "endpoints", "snapshots")
     tags = ["tcp" + name for name in options if getattr(args, name)]
+    if args.interactive:
+        tags.append("tcplines")
     with tempfile.TemporaryDirectory() as tmp:
         directory = Path(tmp)
         binaries = {name: build(directory, name, flags, tags) for name, flags in PROFILES.items()}
@@ -305,7 +334,7 @@ def main():
         def run(profile):
             return sample(directory / profile, args.decode or args.frames, args.connections, args.peek,
                           receipts=args.json, text=args.text, latin1=args.latin1, metrics=args.metrics,
-                          paths=args.paths, vectors=args.vectors, endpoints=args.endpoints, telemetry=args.telemetry,
+                          paths=args.paths, vectors=args.vectors, endpoints=args.endpoints, telemetry=args.telemetry, interactive=args.interactive,
                           procs=args.procs, clients=args.clients)
 
         if args.rebuild:
