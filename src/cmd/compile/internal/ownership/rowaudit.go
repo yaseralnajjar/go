@@ -14,24 +14,34 @@ import (
 
 // Reconstruct the acquisition from the actual append operand. The
 // storage record proves which outer header takes the obligation.
-func verifiedRowAppend(call *ir.CallExpr, record *ir.Name) bool {
+func verifiedRowSource(call *ir.CallExpr, record *ir.Name) ir.Node {
 	if record == nil || call == nil || call.Op() != ir.OAPPEND || call.IsDDD || len(call.Args) != 2 || len(call.Init()) != 0 ||
 		typecheck.Target.OwnershipAppends[call] != record || !rowSlice(call.Type()) {
-		return false
+		return nil
 	}
 	row, ok := call.Args[1].(*ir.CallExpr)
 	if !ok || row == nil || !types.IdenticalStrict(row.Type(), call.Type().Elem()) || len(row.Init()) != 0 ||
 		row.GoDefer || row.DeferAt != nil || len(row.KeepAlive) != 0 {
-		return false
+		return nil
 	}
 	if cloneCallee(row) {
 		// A generic clone may be reshaped from its dictionary signature
 		// to the concrete slice. cloneCallee checks both element types.
-		return !row.Reshape || directTarget(row).Type().HasShape()
+		if row.Reshape && !directTarget(row).Type().HasShape() {
+			return nil
+		}
+		return row.Args[len(row.Args)-1]
 	}
-	return plainRuntimeCall(row, "ownershipCloneSlice", 3) && types.IdenticalStrict(row.Args[0].Type(), row.Type()) &&
+	if plainRuntimeCall(row, "ownershipCloneSlice", 3) && types.IdenticalStrict(row.Args[0].Type(), row.Type()) &&
 		len(row.Args[1].Init()) == 0 && bound(row.Args[1], -1) == row.Type().Elem().Size() &&
-		ir.IsConst(row.Args[2], constant.Bool) && len(row.Args[2].Init()) == 0
+		ir.IsConst(row.Args[2], constant.Bool) && len(row.Args[2].Init()) == 0 {
+		return row.Args[0]
+	}
+	return nil
+}
+
+func verifiedRowAppend(call *ir.CallExpr, record *ir.Name) bool {
+	return verifiedRowSource(call, record) != nil
 }
 
 // Rebuild the ownership boundary from the lowered body. The flow pass

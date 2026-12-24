@@ -403,7 +403,9 @@ func allocationCount(fn *ir.Func, m *ir.MakeExpr) (countBinding, bool) {
 // are unavailable. The assignment must survive until the final check.
 func (c *checker) requireCountSize(as *ir.AssignStmt, m *ir.MakeExpr) bool {
 	if _, ok := allocationCount(c.fn, m); !ok && !rangeCountSize(c.fn, as, m) {
-		return false
+		if size, _ := rowAccumulator(c.fn, m); size == nil || !c.hasRowStorage() {
+			return false
+		}
 	}
 	c.countSizes = append(c.countSizes, as)
 	return true
@@ -424,9 +426,12 @@ func (c *checker) verifyCountSizes() {
 			m = typecheck.Target.OwnershipSliceMakes[call]
 		}
 		b, ok := allocationCount(c.fn, m)
-		if !g.valid || at == nil || f.stmt[at] != as || !(ok && b.inBounds(f, entry, at) || rangeCountSize(c.fn, as, m)) {
-			reject(as, "allocation requires a successful call or a nonnegative count on every path")
-			return
+		if g.valid && at != nil && f.stmt[at] == as {
+			if ok && b.inBounds(f, entry, at) || rangeCountSize(c.fn, as, m) || c.rowCountSize(f, entry, at, m) {
+				continue
+			}
 		}
+		reject(as, "allocation requires a nonnegative, bounded count on every path")
+		return
 	}
 }
