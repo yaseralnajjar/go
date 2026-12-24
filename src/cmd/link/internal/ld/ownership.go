@@ -572,7 +572,7 @@ func (ctxt *Link) checkOwnershipText() {
 			if target == futex && (s != lock && s != unlock && s != rwWait && s != rwWake && s != threadWait && s != threadSignal && s != fileReady && s != finishFile || !isText || !ctxt.ownershipCall(s, r)) {
 				Exitf("ownership: invalid futex call in %s", ldr.SymName(s))
 			}
-			if target == pause && (s != lock || !isText || !ctxt.ownershipCall(s, r)) {
+			if target == pause && (s != lock && s != borrowFile || !isText || !ctxt.ownershipCall(s, r)) {
 				Exitf("ownership: invalid spin delay in %s", ldr.SymName(s))
 			}
 			if target == fileState && (!isText || s != endFile && (!handoff || s != schedule && s != collectFiles)) {

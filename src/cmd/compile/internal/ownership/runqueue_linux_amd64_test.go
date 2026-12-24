@@ -376,7 +376,7 @@ func TestNativeHandoffQueueFailures(t *testing.T) {
 	const register = "ownershipRegisterChild(w, child)"
 	const spawn = "ownershipSpawn(false, tag*ownershipabi.ChildOffset+record, 1)"
 	const compute = "own.state = ownershipComputing"
-	const dispatch = "ownershipPollBudget = 0\n\t\t\townershipDispatch(gp)"
+	const dispatch = "polls = 0\n\t\t\townershipDispatch(gp)"
 	const computePark = compute + "\n\townershipPark(_Grunnable)"
 	const startChild = "if count < 0 || len(tail)"
 	const readChild = "if gp != &w.g || uint(i)"
@@ -438,6 +438,7 @@ func TestNativeHandoffQueueFailures(t *testing.T) {
 		{"missing join", "ownership_parallel_linux_amd64.go", "ownershipJoin(t)", "", "incomplete or duplicate parallel worker transitions", ""},
 		{"missing completion signal", "ownership_parallel_linux_amd64.go", "ownershipFinishFile(t, id)", "", "incomplete helper submission or file completion", ""},
 		{"duplicate file submission", handoff, "ownershipStartFile(ownershipWorkerAt(gp.goid - 1))", "ownershipStartFile(ownershipWorkerAt(gp.goid - 1)); ownershipStartFile(ownershipWorkerAt(gp.goid - 1))", "duplicate scheduler call", ""},
+		{"foreign spin", handoff, "ownershipHandoff.requested++", "procyieldAsm(mutexActiveSpinSize); ownershipHandoff.requested++", "invalid spin delay", ""},
 		{"foreign file completion", handoff, "ownershipHandoff.requested++", "ownershipFileDone.Store(1); ownershipHandoff.requested++", "references private worker state runtime.ownershipFileDone", ""},
 		{"missing deadline recall", "ownership_filewait_linux_amd64.go", "\t\townershipRecallFile()\n", "", "missing scheduler call", ""},
 		{"missing continuation", "ownership_parallel_linux_amd64.go", "!ownershipContinueFile(t, worker)", "true", "missing scheduler call", ""},

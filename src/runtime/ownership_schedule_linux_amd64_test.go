@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 )
 
@@ -435,6 +436,59 @@ func TestOwnershipFileRecall(t *testing.T) {
 		link := runtime.OwnershipFileComplete(0, true)
 		if state, head := runtime.OwnershipFileSnapshot(); state != 0 || head != 1 || link != peer {
 			t.Fatalf("trial %d: return state %d, head %d, link %d", trial, state, head, link)
+		}
+	}
+}
+
+// Keep admission open as successive callers compete for a full offer.
+// Count only the interval strictly inside each successful loan.
+func TestOwnershipFileTurnover(t *testing.T) {
+	const n = runtime.OwnershipFileThreads
+	defer runtime.OwnershipFileReset(0)
+	for limit := uint32(1); limit <= n; limit++ {
+		runtime.OwnershipFileReset(runtime.OwnershipFileOffered)
+		var held atomic.Uint32
+		for range limit {
+			if !runtime.OwnershipFileBorrow(limit) {
+				t.Fatal("could not fill offer")
+			}
+			held.Add(1)
+		}
+		if runtime.OwnershipFileBorrow(limit) {
+			t.Fatal("exceeded full offer")
+		}
+		release := func() {
+			held.Add(^uint32(0))
+			if !runtime.OwnershipFileReoffer() {
+				t.Error("open offer recalled")
+			}
+		}
+		var group sync.WaitGroup
+		start := make(chan struct{})
+		for i := range 2 * n {
+			group.Go(func() {
+				<-start
+				if uint32(i) < limit {
+					release()
+				}
+				for range 256 {
+					if runtime.OwnershipFileBorrow(limit) {
+						if count := held.Add(1); count > limit {
+							t.Errorf("%d concurrent borrowers, limit %d", count, limit)
+						}
+						release()
+					}
+				}
+			})
+		}
+		close(start)
+		group.Wait()
+		if state, head := runtime.OwnershipFileSnapshot(); state != runtime.OwnershipFileOffered || head != 0 || held.Load() != 0 {
+			t.Fatalf("limit %d: state %d, head %d, held %d", limit, state, head, held.Load())
+		}
+		runtime.OwnershipFileRecall()
+		if runtime.OwnershipFileBorrow(limit) {
+			t.Fatal("borrowed after recall")
 		}
 	}
 }

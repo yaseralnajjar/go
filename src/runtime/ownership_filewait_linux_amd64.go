@@ -96,10 +96,22 @@ var _ [8]byte = [unsafe.Sizeof(ownershipFileDone)]byte{}
 //go:nosplit
 //go:noinline
 func ownershipBorrowFile(limit uint32) bool {
+	// A full offer can lose a borrower as soon as the next G enters
+	// a syscall. Use the runtime's short spin allowance before forcing
+	// the entire group to return. Never wait on a closed offer.
+	spins := mutexActiveSpinCount
 	for {
 		old := ownershipFileDone.Load()
-		if old>>32 != 0 || old&ownershipFileOffered == 0 || uint32(old)/ownershipFileLoan >= limit {
+		if old>>32 != 0 || old&ownershipFileOffered == 0 {
 			return false
+		}
+		if uint32(old)/ownershipFileLoan >= limit {
+			if spins == 0 {
+				return false
+			}
+			spins--
+			procyieldAsm(mutexActiveSpinSize)
+			continue
 		}
 		if ownershipFileDone.CompareAndSwap(old, old+ownershipFileLoan) {
 			return true

@@ -172,7 +172,7 @@ An aligned eight-byte atomic holds the completion list head in its high half. Th
 | Event | Condition and effect |
 | --- | --- |
 | Offer | Only the scheduler opens an empty word. It waits until the earliest timer deadline if one exists. |
-| Borrow | Require open admission, an empty list and spare capacity. Increment the count before accessing scheduler state. |
+| Borrow | Require open admission, an empty list and spare capacity. If capacity alone is exhausted, retry for at most the runtime mutex spin budget, rechecking the entire word after every pause. Increment the count before accessing scheduler state. |
 | Reenter the kernel | Return one processor before entering the syscall. Require open admission, an empty list, no new work, an unchanged first deadline and no pending stack trim. |
 | Resume an immediate call | Apply the same checks as for kernel reentry and return the processor. Clear the marker and attempt a new borrow. If admission closed, publish the completed call to the scheduler. |
 | Recall | When a timed wait ends, close admission. A nonempty list already bars both borrowing and reentry. Leave all outstanding processors with their borrowers. |
