@@ -58,6 +58,9 @@ func (v *recordVerifier) buffer(n ir.Node) bool {
 		}
 		return true
 	}
+	if x, ok := n.(*ir.Name); ok {
+		return v.buffers.Has(x)
+	}
 	return v.boundField(n)
 }
 

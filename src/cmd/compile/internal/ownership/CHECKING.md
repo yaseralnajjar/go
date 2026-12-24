@@ -1590,7 +1590,7 @@ func Pair(v int) *Branch {
 }
 ```
 
-The constructor must return a single literal. Each allocation has its own lifetime. Recursive types are allowed when the literal has a finite shape. An importer reads the typed body and checks the initializer again. Bind the result to a new local, for example `p := Pair(41)`. The compiler splits the local into fields. A move of `p.Value` leaves `p.Next.Value` live. Taking the address of the whole record or observing the identity of a node prevents splitting. [Tests](recordtree_test.go) cover multiple calls, arguments with side effects, stale archives and slice growth after a subtree moves.
+The constructor must produce a single literal. A nonrecursive chain of direct calls can pass parameters or scalar constants to the constructor. The compiler composes these calls from the innermost literal out and checks the resulting field types and ownership at each step. Each allocation has its own lifetime. Recursive types are allowed when the literal has a finite shape. An importer reads the typed body and checks the initializer again. Bind the result to a new local, for example `p := Pair(41)`. The compiler splits the local into fields. A move of `p.Value` leaves `p.Next.Value` live. Taking the address of the whole record or observing the identity of a node prevents splitting. [Tests](recordtree_test.go) cover multiple calls, arguments with side effects, stale archives and slice growth after a subtree moves.
 
 Slice fields can use constant dimensions, saved integer arguments or the length of an input. For example, a constructor can allocate `make([]byte, n, capacity)` and `make([]byte, 0, len(src))` in the same literal. The compiler binds dimensions to the saved arguments at the call site. The [allocation check](sized.go) must still establish nonnegative lengths, sufficient capacity and a byte count that fits for the actual element type. A simultaneous declaration keeps a separate bound for each immutable count. A multi-result call cannot be split into independent expressions this way.
 
@@ -3224,6 +3224,10 @@ type Buffer struct {
     Err   error
 }
 
+func New(input io.Reader, size int) *Buffer {
+    return &Buffer{Data: make([]byte, size), Input: input}
+}
+
 func (b *Buffer) Fill() (int, error) {
     if b.Used < 0 || b.Used > len(b.Data) {
         return 0, io.ErrShortBuffer
@@ -3234,6 +3238,10 @@ func (b *Buffer) Fill() (int, error) {
     return n, err
 }
 ```
+
+In `b := New(strings.NewReader("data"), 8)` the caller supplies the receiver and owns the new buffer. The [constructor](recordtree.go) saves arguments before allocating fields, even when the literal uses parameters several times or in a different order. A later allocation failure releases only the fields already initialized. A direct forwarding call can supply a default size. An imported wrapper may call a private constructor. The compiler checks the original typed bodies again in the caller.
+
+A method can also forward a [caller-supplied buffer](recordinput_test.go) to a stored reader. For example, `return b.Input.Read(dst[off:])` borrows the caller’s backing array for the synchronous call. The slice bounds are evaluated in the method. The caller must establish safe bounds or a checked unwind path. This proof does not cover retaining the header, deferring the read or starting it in a goroutine.
 
 The [loader](../../../go/internal/load/ownershiptemplate.go) follows method selectors through record fields and helper calls. This retains candidate implementations even when the concrete reader and the call to `Read` appear in different packages. The [compiler](recorddispatch.go) checks the projected receiver, evaluates the call once and binds the complete result before storing into any record. Two parameters can refer to the same record. The original access order still applies. Retaining the method value, deferring the call or starting it in another goroutine requires a separate lifetime proof.
 

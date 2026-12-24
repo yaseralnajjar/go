@@ -32,7 +32,7 @@ func recordTransferSignature(fn *ir.Func) bool {
 	}
 	found := false
 	for _, p := range t.RecvParams() {
-		if scalar(p.Type) || p.Type == types.ErrorType {
+		if scalar(p.Type) || p.Type == types.ErrorType || view(p.Type) {
 			continue
 		}
 		if !recordReceiver(p.Type) {
@@ -503,27 +503,8 @@ func bindRecordInputs(fn, target *ir.Func, call *ir.CallExpr, resolve func(ir.No
 		body.Append(typecheck.Stmt(as))
 		return true
 	}
-	// Go may evaluate an earlier ordinary read after a later call.
-	// Split only when that read cannot observe the distinction.
-	effect := false
-	for i := len(args) - 1; i >= 0; i-- {
-		if params[i].Type.IsPtr() {
-			continue
-		}
-		arg := args[i]
-		if len(arg.Init()) != 0 {
-			return false
-		}
-		if effect && !stableRecordInput(arg) {
-			reject(arg, "cannot snapshot a record argument before later effects, evaluate the arguments into locals first")
-			return false
-		}
-		// A direct read from a resolved record cannot observe an
-		// intervening write during argument binding.
-		if field, ok := arg.(*ir.SelectorExpr); ok && field.Op() == ir.ODOTPTR && field.Prealloc == nil && slices.Contains(args, field.X) {
-			continue
-		}
-		effect = effect || staticinit.AnySideEffects(arg)
+	if !canSnapshotInputs(params, args, true) {
+		return false
 	}
 	for i, arg := range args {
 		if params[i].Type.IsPtr() {
@@ -536,6 +517,34 @@ func bindRecordInputs(fn, target *ir.Func, call *ir.CallExpr, resolve func(ir.No
 	return true
 }
 
+// With record parameters, their addresses have already been resolved.
+// In a constructor every operand, including a pointer, is a value.
+func canSnapshotInputs(params []*types.Field, args ir.Nodes, records bool) bool {
+	// Go may evaluate an earlier ordinary read after a later call.
+	// Split only when that read cannot observe the distinction.
+	effect := false
+	for i := len(args) - 1; i >= 0; i-- {
+		if records && params[i].Type.IsPtr() {
+			continue
+		}
+		arg := args[i]
+		if len(arg.Init()) != 0 {
+			return false
+		}
+		if effect && !stableRecordInput(arg) {
+			reject(arg, "cannot snapshot a record argument before later effects, evaluate the arguments into locals first")
+			return false
+		}
+		// A direct read from a resolved record cannot observe an
+		// intervening write during argument binding.
+		if field, ok := arg.(*ir.SelectorExpr); records && ok && field.Op() == ir.ODOTPTR && field.Prealloc == nil && slices.Contains(args, field.X) {
+			continue
+		}
+		effect = effect || staticinit.AnySideEffects(arg)
+	}
+	return true
+}
+
 // Non-trapping integer arithmetic on stable inputs does not move any
 // reads across a later call. Preserve evaluation order within the tree.
 func stableRecordInput(n ir.Node) bool {
@@ -544,6 +553,9 @@ func stableRecordInput(n ir.Node) bool {
 	}
 	if b, ok := n.(*ir.BinaryExpr); ok && b.Type().IsInteger() && b.RType == nil && nonTrappingArithmetic(b.Op()) {
 		return stableRecordInput(b.X) && stableRecordInput(b.Y)
+	}
+	if conv, ok := n.(*ir.ConvExpr); ok && conv.Op() == ir.OCONVIFACE {
+		return stableRecordInput(conv.X)
 	}
 	return stableInput(n) || ir.IsNil(n)
 }

@@ -26,7 +26,7 @@ func treeConstructor(fn *ir.Func) *ir.AddrExpr {
 		return nil
 	}
 	var pointers, buffers int
-	var references bool
+	var references, interfaces bool
 	var valid func(ir.Node) bool
 	valid = func(n ir.Node) bool {
 		if init := newInitializer(fn, n); init != nil {
@@ -46,6 +46,7 @@ func treeConstructor(fn *ir.Func) *ir.AddrExpr {
 			}
 			for i, p := range fn.Type().Params() {
 				if p.Nname == x && (i != 0 || !fn.Type().HasShape()) {
+					interfaces = interfaces || x.Type().IsInterface()
 					references = references || referenceInput(x.Type())
 					return true
 				}
@@ -106,10 +107,14 @@ func treeConstructor(fn *ir.Func) *ir.AddrExpr {
 		return false
 	}
 	addr := fn.Body[0].(*ir.ReturnStmt).Results[0].(*ir.AddrExpr)
-	// Leave a single buffer to the record factory pass, which can
-	// also transfer the whole record over a channel. Separate owners
-	// need the field-by-field proof even without a scalar pointer.
-	if !valid(addr) || pointers+buffers == 0 || pointers == 0 && buffers == 1 && !references && !fn.Type().HasShape() {
+	// A stored interface needs a concrete receiver proof even when
+	// the surrounding record has no other owned fields.
+	if !valid(addr) || pointers+buffers == 0 && !interfaces {
+		return nil
+	}
+	// Leave an independent single buffer to the record factory
+	// pass, which can also transfer the whole record over a channel.
+	if pointers == 0 && buffers == 1 && !references && !fn.Type().HasShape() {
 		return nil
 	}
 	return addr
@@ -136,6 +141,19 @@ func lowerTreeConstructors(pkg *ir.Package) {
 	if len(trees) == 0 {
 		return
 	}
+	// Compose wrappers from the leaves up. Recursive groups have no
+	// statically known final allocation.
+	ir.VisitFuncsBottomUp(pkg.Funcs, func(group []*ir.Func, recursive bool) {
+		if recursive {
+			return
+		}
+		for _, fn := range group {
+			if addr := forwardTree(fn, trees); addr != nil {
+				trees[fn] = addr
+				markTemplate(pkg, fn)
+			}
+		}
+	})
 	discardUnusedWrappers(pkg, func(fn *ir.Func) bool {
 		return ir.Any(fn, func(n ir.Node) bool {
 			target := directTarget(n)
@@ -170,6 +188,56 @@ func lowerTreeConstructors(pkg *ir.Package) {
 			})
 		})
 	}
+}
+
+// A forwarding constructor may permute inputs or supply defaults.
+// Substitute only formals and constants. The outer call will still
+// evaluate every actual once, even when the inner call ignores it.
+// Leave calls with effects or a different result contract intact.
+func forwardTree(fn *ir.Func, trees map[*ir.Func]*ir.AddrExpr) *ir.AddrExpr {
+	if len(fn.Body) != 1 || !concreteBody(fn) {
+		return nil
+	}
+	ret, ok := fn.Body[0].(*ir.ReturnStmt)
+	if !ok || len(ret.Init()) != 0 || len(ret.Results) != 1 {
+		return nil
+	}
+	target := directTarget(ret.Results[0])
+	addr := trees[target]
+	if addr == nil || target.Type().HasShape() || chainParam(target) >= 0 {
+		return nil
+	}
+	link, ok := constructorParams(fn)
+	if !ok || link >= 0 || !types.IdenticalStrict(fn.Type().Result(0).Type, target.Type().Result(0).Type) {
+		return nil
+	}
+	call := directRecordCall(ret.Results[0], target)
+	if call == nil {
+		return nil
+	}
+	for _, arg := range call.Args {
+		if len(arg.Init()) != 0 {
+			return nil
+		}
+		if arg.Op() == ir.OLITERAL && scalar(arg.Type()) {
+			continue
+		}
+		x, ok := arg.(*ir.Name)
+		if !ok || x.Class != ir.PPARAM || x.Curfn != fn || x.Addrtaken() || x.IsClosureVar() {
+			return nil
+		}
+	}
+	var result *ir.AddrExpr
+	ir.WithFunc(fn, func() {
+		old := len(fn.Dcl)
+		ret.Results[0] = bindTree(fn, target, addr, call, call.Args)
+		result = treeConstructor(fn)
+		if result == nil {
+			ret.Results[0] = call
+			fn.Dcl = fn.Dcl[:old]
+		}
+	})
+	return result
 }
 
 type treeBinder struct {

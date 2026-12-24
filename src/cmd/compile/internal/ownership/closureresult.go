@@ -242,6 +242,10 @@ func bindFactoryArguments(fn *ir.Func, call *ir.CallExpr) (slots, init ir.Nodes)
 // link, when present, is the destination's unchanged head or nil. Keep
 // its identity so the ordinary push check sees the original owner.
 func bindFactory(fn *ir.Func, call *ir.CallExpr, link int, shape bool) (slots, init ir.Nodes) {
+	// Calls inside interface conversions must stay ordered relative
+	// to scalar arguments. The caller checks that all earlier reads
+	// can be saved before a subsequent call.
+	ordered := interfaceInputs(call.Fun.Type())
 	pos := call.Pos()
 	values := ir.NewAssignListStmt(pos, ir.OAS2, nil, nil)
 	values.Def = true
@@ -258,7 +262,7 @@ func bindFactory(fn *ir.Func, call *ir.CallExpr, link int, shape bool) (slots, i
 		slot := fn.NewLocal(pos, typecheck.LookupNum(".environment", len(fn.Dcl)), typ)
 		slots.Append(slot)
 		decl := ir.NewDecl(pos, ir.ODCL, slot)
-		if ValueCapture(p.Type) {
+		if !ordered && ValueCapture(p.Type) {
 			slot.Defn = values
 			values.Lhs.Append(slot)
 			values.Rhs.Append(arg)

@@ -18,6 +18,7 @@ import (
 type recordVerifier struct {
 	fn          *ir.Func
 	roots       ir.NameSet
+	buffers     ir.NameSet
 	locals      ir.NameSet
 	specialized bool
 }
@@ -35,6 +36,10 @@ func recordAccessBody(fn *ir.Func) bool {
 		switch {
 		case recordReceiver(p.Type):
 			v.roots.Add(x)
+		case view(p.Type):
+			// The caller retains the backing store. Only buffer reads
+			// and synchronous method arguments may use this header.
+			v.buffers.Add(x)
 		case scalar(p.Type) || p.Type == types.ErrorType:
 			v.locals.Add(x)
 		default:

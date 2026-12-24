@@ -3284,3 +3284,46 @@ func main(){a:=exercise(-1);b:=exercise(0);c:=exercise(131074);if a==-1&&b==42&&
 		return nil
 	})
 }
+
+// A failure while building the second field must retire only the first.
+// A failure in the method must retire both, as must a normal return.
+func TestRecordInputLifetime(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "io"
+type Reader int
+func(r Reader) Read(buf []byte)(int,error){
+ if len(buf)==0{return 0,io.ErrShortBuffer}
+ buf[0]=byte(r)
+ return 1,nil
+}
+type Stream struct{Input io.Reader; Data,Spare []byte}
+func create(r io.Reader,n int)*Stream{
+ return &Stream{Data:make([]byte,131073),Input:r,Spare:make([]byte,n)}
+}
+func(s *Stream) Next(dst []byte,off int)(int,error){return s.Input.Read(dst[off:])}
+func exercise(size,offset int)(out int){
+ defer func(){if recover()!=nil{out=-1}}()
+ s:=create(Reader(42),size)
+ n,err:=s.Next(s.Data,offset)
+ if err==nil && n==1 && len(s.Spare)>0{s.Spare[0]=s.Data[0];out=int(s.Spare[0])}
+ return
+}
+func main(){
+ a:=exercise(-1,0)
+ b:=exercise(131075,-1)
+ c:=exercise(131075,0)
+ if a==-1&&b==-1&&c==42{println("done")}
+}`)
+	checkProfiles(t, dir, "done\n")
+	checkLedgerProfiles(t, dir, func(input io.Reader) error {
+		stats, err := readLedger(input, "done\n", func(generation, uint64) {})
+		if err != nil {
+			return err
+		}
+		if stats.acquired != 5 || stats.released != 5 || stats.peakObjects != 2 || stats.peakBytes != 262148 {
+			return fmt.Errorf("constructor lifetime: %+v", stats)
+		}
+		return nil
+	})
+}

@@ -99,7 +99,7 @@ func methodTemplateSignature(fn *ir.Func) bool {
 // StandaloneTemplate reports whether a caller can validate a
 // body without information from the final executable.
 func StandaloneTemplate(fn *ir.Func) bool {
-	return fn != nil && (recordFactorySignature(fn) || builderMethod(fn) || scalarStringMethod(fn) || resetMethod(fn) || recordTransferSignature(fn) || linkSignature(fn))
+	return fn != nil && (initializedRecordSignature(fn) || recordFactorySignature(fn) || builderMethod(fn) || scalarStringMethod(fn) || resetMethod(fn) || recordTransferSignature(fn) || linkSignature(fn))
 }
 
 // MethodTemplateBody identifies local methods whose calls need a
@@ -149,6 +149,12 @@ func exportInterfaceTemplates(pkg *ir.Package) {
 	// repeats these checks and must prove all concrete method effects.
 	for _, fn := range pkg.Funcs {
 		if !pkg.OwnershipTemplates[fn] {
+			continue
+		}
+		// A constructor stores its formals in a fresh literal. The tree
+		// validator has checked every operand and the consumer repeats
+		// that proof before checking the concrete fields and their uses.
+		if interfaceInputs(fn.Type()) && treeConstructor(fn) != nil {
 			continue
 		}
 		plan := interfacePlan{templates: pkg.OwnershipTemplates, formals: make(map[*ir.Name]*interfaceParam)}

@@ -5,6 +5,8 @@
 package ownership
 
 import (
+	"slices"
+
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/types"
@@ -18,7 +20,7 @@ func expandRecordInitializers(pkg *ir.Package, read func(*ir.Package, *ir.Func) 
 		return
 	}
 	for _, fn := range pkg.Funcs {
-		if initializedRecordSignature(fn) && recordTemplate(fn) {
+		if types.IsExported(fn.Sym().Name) && initializedRecordSignature(fn) && recordTemplate(fn) {
 			markTemplate(pkg, fn)
 		}
 	}
@@ -54,8 +56,10 @@ func recordTemplate(fn *ir.Func) bool {
 	return recordInitializers(fn) != nil || treeConstructor(fn) != nil || chainConstructor(fn) != nil
 }
 
+// An exported forwarding constructor can reference a private constructor
+// in its original typed body. Validate both signatures on import.
 func initializedRecordSignature(fn *ir.Func) bool {
-	if fn.Type().HasShape() || !types.IsExported(fn.Sym().Name) || fn.Sym().Linkname != "" || ir.IsIntrinsicSym(fn.Sym()) ||
+	if fn.Type().HasShape() || fn.Sym().Linkname != "" || ir.IsIntrinsicSym(fn.Sym()) ||
 		fn.Pragma&^ir.Noinline != 0 {
 		return false
 	}
@@ -146,7 +150,11 @@ func recordArguments(fn *ir.Func, call *ir.CallExpr) bool {
 // Keep the referent type explicit. A bare pointer shape could stand for
 // unrelated pointer types with different ownership obligations.
 func referenceInput(t *types.Type) bool {
-	return !t.IsShape() && (pointer(t) || view(t) || t.IsString())
+	return !t.IsShape() && (pointer(t) || view(t) || t.IsString() || interfaceParameterType(t))
+}
+
+func interfaceInputs(sig *types.Type) bool {
+	return slices.ContainsFunc(sig.Params(), func(f *types.Field) bool { return f.Type.IsInterface() })
 }
 
 // A constructor can instead move the old head into the sole recursive
@@ -206,7 +214,7 @@ func constructorCall(fn *ir.Func, as *ir.AssignStmt, target *ir.Func, link int) 
 	} else if len(as.Init()) != 0 {
 		return nil
 	}
-	call := directRecordCall(as, target)
+	call := directRecordCall(as.Y, target)
 	if call == nil {
 		return nil
 	}
@@ -220,6 +228,14 @@ func constructorCall(fn *ir.Func, as *ir.AssignStmt, target *ir.Func, link int) 
 				return nil
 			}
 		}
+	}
+	if interfaceInputs(target.Type()) {
+		// An interface operand may itself invoke a constructor. Save
+		// every operand in order, before evaluating any initializer.
+		if !canSnapshotInputs(target.Type().Params(), call.Args, false) {
+			return nil
+		}
+		return call
 	}
 	// bindFactory evaluates the scalar arguments together before
 	// binding references. Only stable names and literals can commute
@@ -243,9 +259,9 @@ func constructorCall(fn *ir.Func, as *ir.AssignStmt, target *ir.Func, link int) 
 	return call
 }
 
-func directRecordCall(as *ir.AssignStmt, target *ir.Func) *ir.CallExpr {
-	call := as.Y.(*ir.CallExpr)
-	if len(call.Init()) != 0 || call.GoDefer || call.IsDDD || call.DeferAt != nil || call.RType != nil ||
+func directRecordCall(n ir.Node, target *ir.Func) *ir.CallExpr {
+	call, ok := n.(*ir.CallExpr)
+	if !ok || call.Op() != ir.OCALLFUNC || len(call.Init()) != 0 || call.GoDefer || call.IsDDD || call.DeferAt != nil || call.RType != nil ||
 		len(call.KeepAlive) != 0 || call.Fun != target.Nname || len(call.Args) != target.Type().NumParams() {
 		return nil
 	}
