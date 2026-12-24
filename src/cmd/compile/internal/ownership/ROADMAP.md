@@ -2452,6 +2452,23 @@ Stock and ordinary executables were byte-identical. Both ownership builds echoed
 
 ### Verification evidence
 
+**Archive contract, `a4db50e5`.** The runtime and toolchain jobs in
+[runs 51610538898](https://github.com/yaseralnajjar/go/actions/runs/51610538898)
+and [51612175572](https://github.com/yaseralnajjar/go/actions/runs/51612175572)
+reported the same four failed groups. At `b16e108c` the callback checks
+passed locally and three archive groups still failed. The [signature
+checks](summary_test.go) now distinguish optional status and additional
+views from an invalid mix of named and unnamed results. The
+[import](importrelay_test.go) and [allocation](mixed_test.go) tests
+distinguish text with error at tag 31 from the first formal reference
+at 32 and check truncated records on both sides of that boundary.
+All four groups and the surrounding archive, summary, transfer and
+allocation checks passed locally on Linux/amd64. Both checked decoder
+binaries matched `ef34cd2d` byte for byte. The full HTTP dependency
+diagnostics also matched with and without cgo. The [workflow](../../../../../.github/workflows/ownership-linux.yml)
+includes the split and error signature oracles on arm64. Keep full CI
+open until the complete jobs pass on the revision under review.
+
 [The slice models](sharedowner_internal_test.go) compare header queries, nested subscripts and sequences of two- and three-index slices against Go. The window oracle checks acceptance, length, capacity and the first addressable element after each step. Separate compiled controls reject a shifted index outside a shorter view, including an out-of-range loop and an incremented range key. The Linux workflow runs the seeds on AMD64 and ARM64 hosts. Executable support remains Linux AMD64.
 
 [Projection liveness](projectionlive_internal_test.go) compares backward propagation with an independent forward search through joins, new definitions and loops. A separate generated set placed 63 to 257 constant offsets behind one to five pointer copies. All 50 overlapping writes were rejected and all 50 disjoint writes compiled. Indexing gaps reduced median compiler time for 2,048 alternating disjoint writes per pointer from 932 ms to 112 ms across five local trials compared with the first implementation of wide queries. The prior branch rejected this program. These measurements do not cover the worst case of many distinct accesses inside the union.
