@@ -428,6 +428,9 @@ func ownershipClose(channel unsafe.Pointer, pointer bool) {
 		peer.word, peer.closed, peer.state = 0, true, ownershipMatched
 		ownershipReady(gp)
 	}
+	if h.ring != nil && h.count == 0 {
+		ownershipRetireRing(h)
+	}
 }
 
 //go:nosplit
@@ -474,6 +477,8 @@ func ownershipExchangeCore(own *ownershipMailbox, value uint64, sending bool) (u
 		if gp != nil {
 			peer.state = ownershipMatched
 			ownershipReady(gp)
+		} else if h.closed && h.count == 0 && h.ring != nil {
+			ownershipRetireRing(h)
 		}
 		return value, false, !sending
 	}
@@ -581,6 +586,8 @@ func ownershipExchangePointerCore(own *ownershipMailbox, value *notInHeap, sendi
 		if gp != nil {
 			peer.state = ownershipMatched
 			ownershipReady(gp)
+		} else if h.closed && h.count == 0 && h.ring != nil {
+			ownershipRetireRing(h)
 		}
 		return result, false
 	}

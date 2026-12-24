@@ -663,9 +663,33 @@ A child can outlive the worker that launched it. The [close analysis](closeflow.
 
 Main or a single direct worker can close an input used by descendants that check for closure. The [tests](closeflow_test.go) cover a parent closing an input immediately after launch or in a defer, and reject an outstanding send through a grandchild. A nested launch cannot itself take the right to close. The [byte frequency test](bytefreq_linux_amd64_test.go) traces all input blocks and four result histograms through both end of input and a read error.
 
+#### Channel handles and buffer lifetimes
+
 The compiler assigns a distinct slot to each shared channel in main, including internal completion handles. The [dispatch verifier](workeraudit.go) checks that the constructors agree on the size and that a worker lookup cannot initialize a slot. The count must fit a signed 32-bit integer. Memory and other compiler and linker limits apply well before that maximum.
 
-The [runtime](../../../../runtime/ownership_channels_linux_amd64.go) keeps up to four slots inline. Larger programs allocate one table on the first shared make. Neither a handle nor a wait queue moves during execution. Before reading a handle the runtime checks membership, alignment and initialization. At shutdown it detaches workers, drains outstanding messages and releases each queue before the table. An early return can leave unused slots.
+The [runtime](../../../../runtime/ownership_channels_linux_amd64.go) keeps up to four slots inline. Larger programs allocate one table on the first shared make. Neither a handle nor a wait queue moves during execution. Before reading a handle the runtime checks membership, alignment and initialization. At shutdown it detaches workers, drops any undelivered messages and releases the remaining buffers before the table. An early return can leave unused slots.
+
+The handle and the [message buffer](../../../../runtime/ownership_buffer_linux_amd64.go)
+have different lifetimes. A closed, empty channel still has its
+original capacity. Receives return the zero value and a false status,
+and a receive case in a select is ready. None of these operations needs
+access to the ring.
+
+The scheduler releases an allocated ring when it closes an empty
+channel or after the last receive from a closed channel. A reservation
+alone cannot release the ring. Its last slot still holds the word or
+the only owning pointer until the receiver takes it. A transfer between
+two waiting goroutines has no slot to retire. Concurrent buffer
+operations finish before close and cannot claim a closed queue.
+The inline slots belong to the scheduler and require no allocation.
+
+The [linker](../../../link/internal/ld/ownership.go) requires a single
+retirement call site in each reachable close, word exchange and pointer
+exchange routine. At shutdown a closed, empty channel must have no
+allocated ring. The [lifetime tests](buffer_linux_amd64_test.go) retain
+an old handle across a second creation and check that the allocations
+do not overlap in time. Reusing a handle slot itself would require a
+separate proof covering all references, waiters and select arms.
 
 Main can start a named worker with a statement such as `go leaf.Worker(c, next(&seed), next(&seed))`. The compiler evaluates both calls in the parent, stores their results in typed static fields and emits a direct call to publish the worker. A compiler-generated function passes the saved values and channel handles to the original Go function on the worker’s stack. Either direction of channel narrowing is supported. The worker receives no references to parent storage. [Compiler lowering](handoff.go) · [Cross-package example](testdata/handoff/main.go)
 

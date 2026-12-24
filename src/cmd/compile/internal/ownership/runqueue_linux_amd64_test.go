@@ -363,6 +363,9 @@ func TestNativeHandoffQueueFailures(t *testing.T) {
 	const entry = "ownership_handoff_linux_amd64.s"
 	const schedule = "CALL runtime·ownershipSchedule<ABIInternal>(SB)"
 	const shutdown = "CALL runtime·ownershipShutdown<ABIInternal>(SB)"
+	const wake = "ownershipReady(gp)"
+	const retire = "ownershipRetireRing(h)"
+	const match = wake + "\n\t\t} else if h.closed && h.count == 0 && h.ring != nil {\n\t\t\t" + retire + "\n\t\t}\n\t\treturn value, false"
 	const handoff = "ownership_handoff_linux_amd64.go"
 	const readiness = "ownership_readiness_linux_amd64.go"
 	const child = "ownership_workers_linux_amd64.go"
@@ -481,6 +484,8 @@ func TestNativeHandoffQueueFailures(t *testing.T) {
 		{"missing refill", handoff, "ownershipPublish(next)", "", "incomplete or duplicate runnable publication", ""},
 		{"duplicate worker growth", handoff, "ownershipGrowWorkers(h.slots)", "ownershipGrowWorkers(h.slots);ownershipGrowWorkers(h.slots)", "duplicate scheduler call from runtime.ownershipSpawn to runtime.ownershipGrowWorkers", ""},
 		{"spawn reads ready queue", handoff, "ownershipHandoff.requested++", "if ownershipOverflow.size != 0 {ownershipFatal()};ownershipHandoff.requested++", "references private worker state runtime.ownershipOverflow", ""},
+		{"missing ring retirement", handoff, match, strings.Replace(match, retire, "", 1), "missing scheduler call from runtime.ownershipExchangeCore to runtime.ownershipRetireRing", ""},
+		{"duplicate ring retirement", handoff, match, strings.Replace(match, retire, retire+"; "+retire, 1), "duplicate scheduler call from runtime.ownershipExchangeCore to runtime.ownershipRetireRing", ""},
 		{"missing table release", handoff, "ownershipReleaseChannels()", "", "missing scheduler call from runtime.ownershipShutdown to runtime.ownershipReleaseChannels", ""},
 		{"duplicate table release", handoff, "ownershipReleaseChannels()", "ownershipReleaseChannels(); ownershipReleaseChannels()", "duplicate scheduler call from runtime.ownershipShutdown to runtime.ownershipReleaseChannels", ""},
 		{"caller rereads channel table", handoff, "index, ch := ownershipLookupChannel(channel)", "if ownershipChannels.count == 0 { ownershipFatal() }; index, ch := ownershipLookupChannel(channel)", "references private worker state runtime.ownershipChannels", ""},
@@ -499,8 +504,8 @@ func TestNativeHandoffQueueFailures(t *testing.T) {
 		{"duplicate compute yield", "ownership_parallel_linux_amd64.go", computePark, computePark + ";ownershipPark(_Grunnable)", "incomplete or duplicate parallel worker transitions", ""},
 		{"missing compute dispatch", handoff, "\t\t\townershipPublish(gp)", "", "incomplete or duplicate runnable publication", ""},
 		{"unpublished worker", handoff, start, "", "incomplete or duplicate runnable publication", ""},
-		{"missing match wake", handoff, "ownershipReady(gp)\n\t\t}\n\t\treturn value, false", "_ = gp }; return value, false", "incomplete or duplicate runnable publication", ""},
-		{"duplicate match wake", handoff, "ownershipReady(gp)\n\t\t}\n\t\treturn value, false", "ownershipReady(gp); ownershipReady(gp)\n\t\t}\n\t\treturn value, false", "incomplete or duplicate runnable publication", ""},
+		{"missing match wake", handoff, match, strings.Replace(match, wake, "", 1), "incomplete or duplicate runnable publication", ""},
+		{"duplicate match wake", handoff, match, strings.Replace(match, wake, wake+"; "+wake, 1), "incomplete or duplicate runnable publication", ""},
 		{"runnable unmatched worker", handoff, "ownershipWaitCancel(wp, state, own.channel)", "ownershipWaitCancel(wp, state, own.channel)\n\t\tatomic.Store(ownershipStatus(wp), _Grunnable)", "", "pass\n"},
 		{"empty publication", handoff, "gQueue{head: u, tail: u, size: 1}", "gQueue{}", "", ""},
 		{"foreign slot", handoff, put, put + "\n\townershipP.runq[tail%uint32(len(ownershipP.runq))] = 0", "", ""},

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"internal/abi/ownershipabi"
 	"internal/testenv"
+	"io"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -209,5 +210,71 @@ func main(){
 			t.Fatalf("build: %v %s", err, out)
 		}
 		checkOwnershipMappingTrace(t, filepath.Join(dir, "app"), "A 1 2 3 4 -2 write -3 -4 -1 -A", 1025*ownershipabi.MailboxBytes, 16384, 16384, 16384)
+	}
+}
+
+// Keep each closed handle observable after creating a second queue.
+// Only one ring may be live at a time. A receive that removes the last
+// pointer must transfer the payload before retiring its containing ring.
+func TestChannelRingLifetime(t *testing.T) {
+	for _, tc := range []struct {
+		name, elem, send, value, want string
+		payloads                      uint64
+	}{
+		{"empty", "int", "", "v", "0 0", 0},
+		{"scalar", "int", "c<-42", "v", "42 42", 0},
+		{"pointer", "*int", "p:=new(42);c<-p", "*v", "42 42", 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", fmt.Sprintf(`package main
+const size = 1025
+func drain(c <-chan %[1]s, done chan int) {
+	sum := 0
+	for v := range c { sum += %[2]s }
+	done <- sum
+}
+func main() {
+	done := make(chan int)
+	c := make(chan %[1]s, size)
+	old := c
+	go drain(c, done)
+	{ %[3]s }
+	close(c)
+	first := <-done
+	c = make(chan %[1]s, size)
+	go drain(c, done)
+	{ %[3]s }
+	close(c)
+	second := <-done
+	_, ok := <-old
+	if !ok && cap(old)==size && len(old)==0 && cap(c)==size && len(c)==0 {
+		println(first, second)
+	}
+}`, tc.elem, tc.value, tc.send))
+			want := tc.want + "\n"
+			checkProfiles(t, dir, want)
+			checkLedgerProfiles(t, dir, func(pipe io.Reader) error {
+				const ring = 1025 * ownershipabi.MailboxBytes
+				var rings, payloads uint64
+				stats, err := readLedger(pipe, want, func(g generation, v uint64) {
+					switch {
+					case g.size == ring:
+						rings++
+					case g.size == 8 && v == 42:
+						payloads++
+					default:
+						t.Errorf("unexpected release %+v with value %d", g, v)
+					}
+				})
+				if err != nil {
+					return err
+				}
+				if rings != 2 || payloads != tc.payloads || stats.peakBytes >= 2*ring {
+					return fmt.Errorf("rings %d, payloads %d, ledger %+v", rings, payloads, stats)
+				}
+				return nil
+			})
+		})
 	}
 }

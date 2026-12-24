@@ -93,15 +93,35 @@ func ownershipBufferSlot(ch *ownershipChannel, op ownershipBufferOp) *ownershipM
 	return (*ownershipMailbox)(unsafe.Add(unsafe.Pointer(ch.ring), index*ownershipabi.MailboxBytes))
 }
 
+// Close prevents further sends. Once the last message has moved to
+// the receiver, the scheduler can release the ring even if another
+// goroutine still holds the channel. Keep capacity and closed state
+// available to cap, len, select and subsequent receives.
+//
+//go:nosplit
+//go:noinline
+func ownershipRetireRing(ch *ownershipChannel) {
+	if !ch.initialized || !ch.closed || ch.count != 0 || ch.busy != 0 ||
+		ch.inline != nil || ch.ring == nil || ch.capacity == 0 || ch.capacity > ownershipabi.MaxBuffered {
+		ownershipFatal()
+	}
+	ownershipFree(unsafe.Pointer(ch.ring), ch.capacity*ownershipabi.MailboxBytes)
+	ch.ring = nil
+	ch.head = 0
+}
+
 // All waiters have detached. Drop the remaining payloads in FIFO order
 // before releasing the storage containing their only owning pointers.
 //
 //go:nosplit
 //go:noinline
 func ownershipBufferRelease(ch *ownershipChannel) {
+	// Inline storage lives in the scheduler. Only an allocated ring
+	// disappears when a closed channel drains.
+	needsRing := ch.inline == nil && ch.capacity != 0 && (!ch.closed || ch.count != 0)
 	if !ch.initialized || ch.busy != 0 || ch.selectArms != 0 || ch.capacity > ownershipabi.MaxBuffered || ch.count > ch.capacity ||
-		ch.inline != nil && (ch.ring != nil || ch.capacity == 0 || ch.capacity > ownershipabi.InlineBuffered) ||
-		ch.inline == nil && (ch.ring != nil) != (ch.capacity != 0) {
+		ch.inline != nil && (ch.capacity == 0 || ch.capacity > ownershipabi.InlineBuffered) ||
+		(ch.ring != nil) != needsRing {
 		ownershipFatal()
 	}
 	for ch.elemBytes != 0 && ch.count != 0 {
