@@ -674,10 +674,12 @@ func TestSplitSummary(t *testing.T) {
 		{"split", []*types.Field{text, text, status}, 2, true},
 		{"claimed independent", []*types.Field{text, text, status}, 3, false},
 		{"wrong source", []*types.Field{status, text, status}, 2, false},
-		{"missing status", []*types.Field{text, text}, 2, false},
+		{"without status", []*types.Field{text, text}, 2, true},
 		{"extra status", []*types.Field{text, status, status}, 2, false},
-		{"extra result", []*types.Field{text, text, text, status}, 2, false},
-		{"named", []*types.Field{text, named, status}, 2, false},
+		{"three views", []*types.Field{text, text, text, status}, 2, true},
+		{"mixed names", []*types.Field{text, named, status}, 2, false},
+		{"unnamed status", []*types.Field{named, status}, 2, false},
+		{"named", []*types.Field{named, types.NewField(pos, sym("ok"), status.Type)}, 2, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fn := ir.NewFunc(pos, pos, sym("Split"), types.NewSignature(nil, params, tc.results))

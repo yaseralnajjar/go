@@ -37,6 +37,9 @@ func stringViewSignature(sig *types.Type, index int) bool {
 	// the same input. Named outputs require explicit returns in the
 	// checked body and cannot act as mutable slots for these loans.
 	for i, r := range sig.Results() {
+		if (r.Sym != nil) != (sig.Result(0).Sym != nil) {
+			return false
+		}
 		if i > 0 && i == sig.NumResults()-1 && r.Type == types.Types[types.TBOOL] {
 			continue
 		}

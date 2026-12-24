@@ -205,6 +205,7 @@ func TestMixedAllocationArchives(t *testing.T) {
 		{summaryPrefix + "\x00\x1c", "result kind does not match signature"},
 		{summaryPrefix + string([]byte{0, wireElementResult}), "result kind does not match signature"},
 		{summaryPrefix + string([]byte{0, wireBoundedStringResult}), "invalid string byte limit"},
+		{summaryPrefix + string([]byte{0, wireTextErrorResult}), "invalid error result effects"},
 		{summaryPrefix + string([]byte{0, wireFirstFormal}), "invalid result ordinal"},
 		{"GoOB\x02\x00\x01", "missing ownership summary"},
 	} {

@@ -25,7 +25,8 @@ var summaryPrefix = "GoOB" + string([]byte{objabi.OwnershipVersion})
 const (
 	wireElementResult       = 29
 	wireBoundedStringResult = 30
-	wireFirstFormal         = 31
+	wireTextErrorResult     = 31
+	wireFirstFormal         = wireTextErrorResult + 1
 )
 
 func TestOwnershipLinkHeader(t *testing.T) {

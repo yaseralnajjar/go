@@ -91,6 +91,8 @@ func TestImportedResultRecord(t *testing.T) {
 		{"previous formal numbering", "GoOB" + string([]byte{143, 3, 26, 0}), "missing ownership summary"},
 		{"element without slice", summaryPrefix + string([]byte{3, wireElementResult, 0}), "result kind does not match signature"},
 		{"missing string bound", summaryPrefix + string([]byte{3, wireBoundedStringResult, 0}), "invalid string byte limit"},
+		{"missing text bitmap", summaryPrefix + string([]byte{3, wireTextErrorResult, 0}), "invalid bitmap length"},
+		{"missing text source", summaryPrefix + string([]byte{3, wireTextErrorResult, 8}), "invalid string view source"},
 		{"scalar formal", formal(0, 0), "invalid returned formal"},
 		{"wrong pointer type", formal(2, 0), "invalid returned formal"},
 		{"past last formal", formal(3, 0), "invalid result ordinal"},
