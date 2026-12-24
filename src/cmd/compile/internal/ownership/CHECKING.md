@@ -3983,6 +3983,20 @@ A [range counting pass](rangecount.go) can also establish an allocation size. St
 
 A [paired writer](rangewrite.go) must also fit each store and the final cursor inside that reservation. For consecutive passes over the same integer slice, compare the reserved and consumed widths on every [interval of input values](partition.go). Start at the smallest signed integer. Each comparison trims the interval to keep the ordering constant. The next interval starts at the first value left out. Short-circuited tests, ordered switch cases and direct classifiers returning constants use the same intervals. Stop without removing any bounds checks if a path is unknown or the partition budget runs out.
 
+A [variable-width decoder](decodescan.go) scans an immutable string
+twice. The first pass rejects short inputs and counts savings. The
+second fills a fresh byte slice of length `len(src) - scale*count`.
+The compiler partitions both decisions on the same leading byte. For
+each partition it proves that both passes consume the same positive
+number of bytes and that the output step equals the input step less
+the savings. It checks every offset against the corresponding step
+or a dominating lookahead guard. The savings cannot exceed the input
+width. Thus each prefix fits the final allocation and multiplication
+cannot overflow. A changed header, unverified cursor update, bypass
+or disagreement invalidates the proof before any check is removed.
+The original loops, guards and allocation remain in the program.
+
+
 The counting and writing loops must leave the source unchanged. The destination is fresh, the cursor is reset to zero and each store must precede the corresponding increment and fit within it. Consequently, after every prefix of input elements, the cursor is at most the sum reserved for that prefix. The [encoder tests](rangewrite_linux_amd64_test.go) include variable-width code, changing the input through a helper and a complete Unicode round trip using the standard UTF-16 package. Invalid values can leave unused capacity. The shorter returned prefix still owns the full allocation.
 
 ## Passing values through interfaces and channels

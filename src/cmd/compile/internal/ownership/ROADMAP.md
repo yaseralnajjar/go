@@ -274,6 +274,33 @@ The [linker](../../../link/internal/ld/ownershipfile.go) checks the order of sel
 
 #### Standard HTTP service
 
+**Checkpoint `e0b3a32d`, Linux/amd64.** The standard
+`internal/mediatype.DecodeExtValue` now runs with
+[paired byte scans](decodescan.go). Across the eight upstream inputs
+and all 65,536 byte pairs after a percent sign in an extended value,
+stock Go, ordinary, optimized ownership and debug ownership agreed on
+all 594,774 output bytes. Neither ownership binary contained
+`runtime.gcStart`, `runtime.gcenable`, `runtime.gcBgMarkWorker`,
+`runtime.mallocgc`, `runtime.main` or `runtime.panicBounds`.
+[Negative controls](decodescan_test.go) include different token
+classes and strides, late guards, arithmetic overflow and stale
+headers. The [allocation trace](rangewrite_linux_amd64_test.go)
+covered 64 large valid inputs interleaved with invalid ones. Both
+ownership profiles released all 128 acquisitions and peaked at two
+objects totaling 262,144 bytes.
+
+The HTTP build still fails in 12 dependencies without cgo and 16
+with cgo, in both profiles. The former cleared `internal/mediatype`.
+Six of 17 application probes work. `strconv` still needs proofs
+for shrinking cursors and allocating and replacing buffers, while
+`bufio` still lacks verified writer and scanner effects. Intrusive
+lists, reflection, ABI and assembly dependencies, package globals and
+shared task lifetimes remain open. Recheck the actual socket workload
+after each dependency change. Ordinary HTTP matched stock Go byte for
+byte and passed the socket suite at 1, 2, 4 and 8 processors. The JSON
+validation and xxhash workload also passed at those settings under
+both ownership profiles.
+
 **Checkpoint `fae7d45e`, Linux/amd64.** The standard
 `internal/mediatype.Parse` and `NextParam` now run under ownership.
 On 18 upstream inputs and 180 generated headers, the type and first
