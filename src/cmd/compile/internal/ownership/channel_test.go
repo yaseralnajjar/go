@@ -320,7 +320,7 @@ func TestPrivateChannelRejections(t *testing.T) {
 		{"discardEmpty", "c:=make(chan *int,1);p:=new(int);c<-p;<-c;<-c", "queued owner"},
 		{"double_close", "c:=make(chan bool,1);close(c);close(c)", "already closed"},
 		{"closed_send", "c:=make(chan int,2);close(c);c<-1", "closed channel"},
-		{"alias", "c:=make(chan int,1);d:=c;close(d)", "fresh private"},
+		{"alias", "c:=make(chan int,1);d:=c;close(d);c<-1", "closed channel"},
 		{"nested_pointer_send", "c:=make(chan *int,1);{p:=new(int);c<-p}", "defining block"},
 		{"nested_branch_send", "c:=make(chan int,1);{if flag(){{c<-1}}}", "defining block"},
 		{"nested_loop_receive", "c:=make(chan int,1);{c<-1;for range 2{{<-c}}}", "defining block"},
@@ -336,7 +336,7 @@ func TestPrivateChannelRejections(t *testing.T) {
 		{"pass", "c:=make(chan int,1);func(x chan int){close(x)}(c)", "unsupported parameter or result type"},
 		{"select", "c:=make(chan int,1);select{case c<-1:default:}", "unsupported statement SELECT"},
 		{"mutable capture", "c:=make(chan int,1);x:=1;go func(){c<-x}();x++", "goroutines are unsupported"},
-		{"reassign", "c:=make(chan int,1);c=make(chan int,2);close(c)", "fresh private"},
+		{"reassign", "c:=make(chan int,1);d:=c;close(c);c=make(chan int,2);d<-1", "closed channel"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			write(t, dir, "main.go", "package main\nfunc flag() bool { return false };func main(){"+tc.body+"}")

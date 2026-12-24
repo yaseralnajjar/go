@@ -83,6 +83,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 	if base.Errors() != 0 {
 		return
 	}
+	resolveChannelBindings(pkg)
 	expandChannelCalls(pkg, readTemplate)
 	if base.Errors() != 0 {
 		return

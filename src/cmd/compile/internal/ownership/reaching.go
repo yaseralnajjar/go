@@ -491,6 +491,11 @@ func (g *valueGoal) source(n ir.Node, x *ir.Name, at *flowPoint) (*ir.Name, bool
 		return g.countSource(n, x)
 	}
 	if g.target != nil {
+		// A channel creation establishes its own identity. A later
+		// assignment to the same variable is a different generation.
+		if g.target.Class == ir.PAUTO && g.target.Type().IsChan() && n == g.target.Defn {
+			return nil, true
+		}
 		y := copiedName(n, x)
 		if y == nil || y.Class == ir.PFUNC || y.Class == ir.PPARAM {
 			return nil, y == g.target

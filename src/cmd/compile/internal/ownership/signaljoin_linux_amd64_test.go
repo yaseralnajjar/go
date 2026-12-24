@@ -127,7 +127,7 @@ func TestTreeSignalsReject(t *testing.T) {
 		{"duplicate leaf", "out<-1;done<-1;done<-1", "done<-1", "for range 4{<-done}"},
 		{"late parent", "out<-1;done<-1", "done<-1;out<-1", "for range 4{<-done}"},
 		{"missing child", "out<-1;done<-1", "done<-1", "for range 3{<-done}"},
-		{"alias", "out<-1;done<-1", "other:=done;other<-1", "for range 4{<-done}"},
+		{"alias", "out<-1;done<-1", "other:=done;other<-1;done<-1", "for range 4{<-done}"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := setup(t)

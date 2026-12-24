@@ -65,7 +65,7 @@ func TestWorkerLiteralReject(t *testing.T) {
 		{"array alias", "x:=[2]int{1,2};p:=x[:];go func(){c<-x[0]}();p[0]++"},
 		{"large array", "x:=[129]byte{};go func(){c<-int(x[1])}()"},
 		{"range mutation", "for i:=range 2{go func(){i++;c<-i}()}"},
-		{"channel alias", "d:=c;go func(){d<-1}()"},
+		{"channel alias", "d:=c;go func(){d<-1}();close(c)"},
 		{"late channel", "go func(){c<-1}();c=make(chan int)"},
 		{"stack argument", "x:=41;go func(p *int){c<-*p}(&x)"},
 		{"nested", "x:=3;go func(){c<-func()int{return x}()}()"},

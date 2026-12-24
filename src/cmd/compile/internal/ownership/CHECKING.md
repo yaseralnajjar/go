@@ -2363,13 +2363,45 @@ parents. Only private instances with a known set of direct calls can
 change signature. Each worker goes through the usual channel, close,
 snapshot and cancellation checks.
 
-Reassigning a projected input or taking the address of any part of it
-invalidates this proof. In particular, broadcasting by closing a stable
-channel can wake readers waiting with deadlines. Replacing it with a
-fresh channel while readers hold the old one needs separate lifetime
-evidence. [Tests](receiverinput_test.go) cover the distinction and
-check rejection of competing closers and sends racing with close.
+A field read by another frame must remain stable. Replacing a channel
+through the receiver while a method reads the same field would change
+which handle the method sees. The [receiver tests](receiverinput_test.go)
+also check rejection of competing closers and sends racing with close.
 General receiver aliases and escaping callbacks remain open.
+
+### Channel identities across assignments
+
+When a worker takes a channel argument, Go evaluates the argument in
+the launching frame. That frame can keep a copy of the handle, replace
+its own binding and close the original channel later.
+
+```go
+previous := s.changed
+go s.wait(s.changed, 1)
+s.changed = make(chan struct{})
+go s.wait(s.changed, 2)
+close(previous)
+```
+
+Here the first worker waits on the channel that closes. The second
+waits on a different channel. The [broadcast service](testdata/bench/broadcast/main.go)
+uses three generations, a shared result channel and a locked counter.
+Only the launching frame accesses the replaceable field.
+
+The [binding analysis](channelbinding.go) assigns each top-level
+`make` its own local. It keeps creation and capacity evaluation in
+source order. For each use it follows one path back to a creation or
+immutable parameter, then [checks the same origin](reaching.go) on all
+incoming paths, including loop backedges. Parallel assignments read
+all inputs before any store. Only after every use passes can the
+compiler erase the copies and check operations on the original handles.
+
+This proof needs a single origin per read. It cannot turn a mutable
+closure capture into a snapshot, represent a succession of fresh shared
+channels allocated inside a loop, or choose between different handles
+at a control-flow join. The [checks](channelbinding_linux_amd64_test.go)
+cover stale sends, duplicate closes, ambiguous origins and the lifetimes
+of queued payloads across replacement.
 
 ## Sharing scalar state
 

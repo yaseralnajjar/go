@@ -140,7 +140,7 @@ func TestPacketReject(t *testing.T) {
 		{"spare capacity", "p:=leaf.New();p.Data[2]=1;in<-p"},
 		{"mixed factories", "p:=leaf.New();q:=leaf.Other();in<-p;in<-q"},
 		{"nil", "p:=leaf.New();in<-p;in<-nil"},
-		{"alias", "p:=leaf.New();other:=in;in<-p;close(other)"},
+		{"alias", "p:=leaf.New();other:=in;in<-p;close(other);close(in)"},
 		{"another launch", "p:=leaf.New();in<-p;go consume(make(chan *leaf.Item))"},
 		{"worker value", "p:=leaf.New();in<-p;f:=consume;fp:=&f;go (*fp)(in)"},
 		{"closure", "p:=leaf.New();in<-p;f:=func()int{return p.Seq};_=f()"},

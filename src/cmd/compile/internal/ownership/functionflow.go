@@ -172,9 +172,15 @@ func (s *functionSites) resolve(r *reachingValues) {
 	for _, use := range s.uses {
 		*use.slot = use.target
 	}
+	eraseBindingStores(s.fn, s.writes)
+	s.fn.Dcl = slices.DeleteFunc(s.fn.Dcl, func(x *ir.Name) bool { return localFunction(x, s.fn) })
+}
+
+// Only proved, side-effect-free handle and function copies qualify.
+func eraseBindingStores(fn *ir.Func, writes map[ir.Node]bool) {
 	var edit func(ir.Node) ir.Node
 	edit = func(n ir.Node) ir.Node {
-		if s.writes[n] {
+		if writes[n] {
 			return typecheck.Stmt(ir.NewBlockStmt(n.Pos(), nil))
 		}
 		// Delete resolved bindings from statement lists. Retaining an
@@ -183,11 +189,10 @@ func (s *functionSites) resolve(r *reachingValues) {
 		// A single statement slot (such as a loop post) still needs
 		// the empty statement above.
 		statementLists(n, func(body *ir.Nodes) {
-			*body = slices.DeleteFunc(*body, func(stmt ir.Node) bool { return s.writes[stmt] })
+			*body = slices.DeleteFunc(*body, func(stmt ir.Node) bool { return writes[stmt] })
 		})
 		ir.EditChildrenWithHidden(n, edit)
 		return n
 	}
-	edit(s.fn)
-	s.fn.Dcl = slices.DeleteFunc(s.fn.Dcl, func(x *ir.Name) bool { return localFunction(x, s.fn) })
+	edit(fn)
 }

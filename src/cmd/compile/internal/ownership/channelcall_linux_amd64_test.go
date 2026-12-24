@@ -167,7 +167,7 @@ func TestChannelHelperReject(t *testing.T) {
 	for _, tc := range []struct{ name, helper, body string }{
 		{"alias", "func h(a,b chan int){a<-1;println(<-b)}", "h(c,c)"},
 		{"rebind formal", "func h(a,b chan int){a=b;a<-1}", "h(c,d)"},
-		{"rebind actual", "func h(a chan int){a<-1}", "c=d;h(c)"},
+		{"rebind actual", "func h(a chan int){a<-1}", "c=d;close(d);h(c)"},
 		{"address", "func h(a chan int){p:=&a;*p=nil}", "h(c)"},
 		{"defer", "func h(a chan int){defer close(a)}", "h(c)"},
 		{"nonlocal return", "func h(a chan int){for v:=range a{if v==0{return}};a<-2}", "h(c)"},

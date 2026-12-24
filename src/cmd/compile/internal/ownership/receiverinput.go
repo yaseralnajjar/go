@@ -22,8 +22,9 @@ type receiverField struct {
 }
 
 type receiverInputs struct {
-	fields map[receiverField]*ir.Name
-	order  []*ir.Name
+	fields  map[receiverField]*ir.Name
+	private ir.NameSet // distinct bindings introduced for the receiver
+	order   []*ir.Name
 }
 
 func inputLiteral(n ir.Node) bool {
@@ -65,6 +66,7 @@ func (in *receiverInputs) declare(p *syncMethods, main *ir.Func) {
 				init := ir.NewAssignStmt(value.Pos(), source, value)
 				init.Def = true
 				source.Defn = init
+				in.private.Add(source)
 				init.PtrInit().Append(ir.NewDecl(value.Pos(), ir.ODCL, source))
 				body.Append(typecheck.Stmt(init))
 			}
@@ -122,6 +124,7 @@ type receiverPlan struct {
 // forwarded to a descendant. Iterate over the reverse call graph so a
 // recursive component reaches a fixed point without cloning any bodies.
 func (in *receiverInputs) plan(pkg *ir.Package) receiverPlan {
+	var rebound ir.NameSet
 	parents := make(map[*ir.Func][]*ir.Func)
 	calls := make(map[*ir.Func]int)
 	needed := make(map[receiverUse]bool)
@@ -140,8 +143,18 @@ func (in *receiverInputs) plan(pkg *ir.Package) receiverPlan {
 		var visit func(ir.Node) bool
 		visit = func(n ir.Node) bool {
 			if writesTarget(n, in.store) || n.Op() == ir.OADDR && in.store(n.(*ir.AddrExpr).X) {
-				reject(n, "initialized receiver input must remain immutable")
-				return true
+				// Rebinding a channel in its declaring frame is valid only
+				// if no other frame reads that field. Passing the field
+				// as an argument snapshots the handle at the call site.
+				var x *ir.Name
+				if as, ok := n.(*ir.AssignStmt); ok && as.Op() == ir.OAS {
+					x = in.field(as.X)
+				}
+				if x == nil || !in.private.Has(x) || !x.Type().IsChan() || fn != x.Curfn {
+					reject(n, "initialized receiver input must remain immutable")
+					return true
+				}
+				rebound.Add(x)
 			}
 			if source := in.field(n); source != nil {
 				require(fn, source)
@@ -160,6 +173,10 @@ func (in *receiverInputs) plan(pkg *ir.Package) receiverPlan {
 		u := queue[i]
 		if u.fn == u.source.Curfn {
 			continue
+		}
+		if rebound.Has(u.source) {
+			reject(u.source, "a channel read through a shared receiver must remain immutable")
+			return receiverPlan{}
 		}
 		for _, parent := range parents[u.fn] {
 			require(parent, u.source)
