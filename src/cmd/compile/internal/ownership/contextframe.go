@@ -9,6 +9,7 @@ import (
 
 	"cmd/compile/internal/base"
 	"cmd/compile/internal/ir"
+	"cmd/compile/internal/reflectdata"
 	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/types"
 )
@@ -22,7 +23,7 @@ func ContextTemplate(pkg *ir.Package, fn *ir.Func) bool {
 func contextSignature(fn *ir.Func) bool {
 	sig := fn.Type()
 	if sig.Recv() != nil || sig.IsVariadic() || sig.HasShape() || fn.Sym().Linkname != "" || fn.Pragma&^ir.Noinline != 0 || ir.IsIntrinsicSym(fn.Sym()) ||
-		sig.NumResults() > 1 || sig.NumResults() == 1 && (sig.Result(0).Sym != nil || !scalar(sig.Result(0).Type)) {
+		sig.NumResults() > 1 || sig.NumResults() == 1 && (sig.Result(0).Sym != nil || !plainResult(sig.Result(0).Type)) {
 		return false
 	}
 	found := false
@@ -76,6 +77,14 @@ func planContextFrames(pkg *ir.Package, read func(*ir.Package, *ir.Func) *ir.Fun
 		if !ContextTemplate(pkg, fn) {
 			return false
 		}
+		// A caller may materialize the result even when all calls
+		// disappear into private frames. Keep its defining descriptor
+		// for debuggers, just as for a projected singleton.
+		for _, r := range fn.Type().Results() {
+			if sym := r.Type.Sym(); sym != nil && sym.Pkg == types.LocalPkg {
+				reflectdata.NeedRuntimeType(r.Type)
+			}
+		}
 		fn.Body = nil
 		return true
 	})
@@ -93,11 +102,33 @@ func contextFrameBody(fn *ir.Func) bool {
 	}
 	return !ir.Any(fn, func(n ir.Node) bool {
 		switch n.Op() {
-		case ir.OGO, ir.ODEFER, ir.ORECOVER, ir.OCLOSURE, ir.OGOTO, ir.OLABEL:
+		case ir.ODEFER:
+			return !localContextDefer(fn, n.(*ir.GoDeferStmt))
+		case ir.OGO, ir.ORECOVER, ir.OCLOSURE, ir.OGOTO, ir.OLABEL:
 			return true
 		}
 		return false
 	})
+}
+
+// A helper's defer must end with that call. Only a direct cancel of a
+// fresh private context can disappear at frame exit. The binding pass
+// independently checks the declaration and rules out escaping observers.
+func localContextDefer(fn *ir.Func, d *ir.GoDeferStmt) bool {
+	call, ok := d.Call.(*ir.CallExpr)
+	if !ok || !frameOperation(call) || len(call.Args) != 0 || len(d.Init()) != 0 || d.DeferAt != nil {
+		return false
+	}
+	x, ok := call.Fun.(*ir.Name)
+	if !ok || x.Curfn != fn || x.Addrtaken() || ir.Reassigned(x) {
+		return false
+	}
+	as, ok := x.Defn.(*ir.AssignListStmt)
+	if !ok || !as.Def || len(as.Lhs) != 2 || as.Lhs[1] != x || len(as.Rhs) != 2 {
+		return false
+	}
+	ctor := resultInvocation(as.Rhs)
+	return ctor != nil && contextOperation(directTarget(ctor)) != ""
 }
 
 func (p *contextPlan) expandContextCalls() {
@@ -170,10 +201,11 @@ func (p *contextPlan) contextBody(fn *ir.Func, call *ir.CallExpr, use *ir.Node, 
 				v = p.fn.NewLocal(arg.Pos(), typecheck.LookupNum(".root", len(p.fn.Dcl)), f.Type)
 				p.values[v] = new(cancelScope)
 			}
-			if p.values[v] == nil || len(arg.Init()) != 0 {
+			if v == nil || len(arg.Init()) != 0 {
 				reject(arg, "context helper requires a checked immutable context")
 				return nil
 			}
+			p.arguments = append(p.arguments, v)
 			copies[x] = v
 		case f.Type.IsChan():
 			ch := workerChannel(arg)

@@ -13,6 +13,7 @@ import "unsafe"
 // slot can only parent a later one, so no edge can introduce a cycle.
 type ownershipSignal struct {
 	first, next uint32
+	closedAt    uint64 // one monotonic instant for the entire cancellation tree
 }
 
 //go:nosplit
@@ -52,9 +53,11 @@ func ownershipTimerClaim(signal unsafe.Pointer, expired bool) bool {
 	if slot.state.closed {
 		return false
 	}
+	now := ownershipNow()
 	var pending uint32
 	for {
 		if !slot.state.closed {
+			slot.signal.closedAt = now
 			slot.state.expired = expired
 			ownershipClose(unsafe.Pointer(slot), false)
 			for i := slot.signal.first; i != 0; {
@@ -109,14 +112,14 @@ func ownershipTimerWait(signal unsafe.Pointer, deadline uint64) bool {
 	return ownershipTimerClaim(signal, true)
 }
 
-// Register a relative deadline for a new cancellation signal. Unlike a
+// Register an absolute deadline for a new cancellation signal. Unlike a
 // timer callback, a deadline in the past must cancel before the caller
 // regains control. A later worker observes the closed gate and exits.
 //
 //go:nosplit
 //go:noinline
 //go:nowritebarrierrec
-func ownershipSignalDeadline(gate unsafe.Pointer, ns int64, inherited bool) uint64 {
+func ownershipSignalDeadline(gate unsafe.Pointer, tick uint64, inherited bool) uint64 {
 	now := ownershipNow()
 	_, slot := ownershipLookupChannel(gate)
 	if slot.state.closed {
@@ -125,8 +128,8 @@ func ownershipSignalDeadline(gate unsafe.Pointer, ns int64, inherited bool) uint
 	if inherited {
 		return ownershipTimerOff
 	}
-	if ns > 0 {
-		return now + uint64(ns)
+	if tick > now {
+		return tick
 	}
 	if !ownershipTimerClaim(gate, true) {
 		ownershipFatal()
@@ -152,6 +155,35 @@ func ownershipSignalCause(signal unsafe.Pointer) int {
 		return 2
 	}
 	return 1
+}
+
+// A worker can derive a private timeout from a shared signal without
+// linking its frame into the channel table. A manual cancellation can
+// only commit while both sources are pending. Otherwise compare the
+// parent's close instant with the child's deadline, even if the worker
+// was parked elsewhere until both events had happened.
+//
+//go:nosplit
+//go:noinline
+//go:nowritebarrierrec
+func ownershipChildCause(signal unsafe.Pointer, deadline uint64, canceled int) int {
+	_, slot := ownershipLookupChannel(signal)
+	if slot.state.capacity != 0 || slot.state.elemBytes != 0 {
+		ownershipFatal()
+	}
+	if canceled != 0 {
+		return 1
+	}
+	if slot.state.closed && slot.signal.closedAt < deadline {
+		if slot.state.expired {
+			return 2
+		}
+		return 1
+	}
+	if deadline <= ownershipNow() {
+		return 2
+	}
+	return 0
 }
 
 // Read the two clocks in the same order as time.now on Linux.

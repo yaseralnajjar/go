@@ -87,7 +87,11 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 	if base.Errors() != 0 {
 		return
 	}
-	contextWaits := lowerContexts(pkg, readTemplate)
+	contextWaits := contextSignals(pkg.OwnershipSignals)
+	pkg.OwnershipSignals = nil
+	if base.Ctxt.Pkgpath != "main" {
+		contextWaits = lowerContexts(pkg, readTemplate)
+	}
 	if base.Errors() != 0 {
 		return
 	}
@@ -253,6 +257,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 	checkLocks := types.PkgMap()["sync"] != nil && base.Ctxt.Pkgpath != "sync"
 	checkAtomics := types.PkgMap()["sync/atomic"] != nil && base.Ctxt.Pkgpath != "sync/atomic"
 	var tasks taskChecks
+	tasks.signals = contextWaits
 	if types.PkgMap()["time"] != nil {
 		for _, fn := range pkg.Funcs {
 			if frameMain(fn) && concreteBody(fn) {

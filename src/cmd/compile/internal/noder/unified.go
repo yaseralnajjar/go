@@ -219,6 +219,8 @@ func unified(m posMap, noders []*noder) {
 		}
 		ownership.LowerLaunchers(target, ReadOwnershipTemplate)
 		base.ExitIfErrors()
+		ownership.PrepareContexts(target, ReadOwnershipTemplate)
+		base.ExitIfErrors()
 		ownership.PlaceCollections(target, ReadOwnershipTemplate)
 		base.ExitIfErrors()
 		ownership.CollectSingletons(target)

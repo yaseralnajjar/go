@@ -34,7 +34,7 @@ func (pw *pkgWriter) selectOwnershipDecls(noders []*noder, roots map[string]bool
 	// Cancellation scopes take and compare timestamps in the importing
 	// function. Their clock calls have no explicit source selector.
 	if base.Flag.Std && pw.curpkg.Path() == "time" {
-		roots[".deadline"], roots[".remaining"], roots[".Before"] = true, true, true
+		roots[".deadline"], roots[".timerTick"], roots[".Before"] = true, true, true
 	}
 	remove := make(map[string]bool)
 	for _, imp := range pw.curpkg.Imports() {

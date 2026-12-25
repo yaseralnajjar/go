@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"internal/testenv"
@@ -1374,7 +1375,7 @@ func main(){
 // Keep several handlers busy across listener shutdown. Only release
 // their final input after the kernel has stopped admitting connections.
 func TestWorkerTCPDrain(t *testing.T) {
-	for _, mode := range []string{"tcpbuffered", "tcplines,tcpsnapshots", "tcpcollect", "tcpcollect,tcpsnapshots", "tcprecords,tcpsnapshots", "tcptext,tcpsnapshots", "tcplatin1,tcpsnapshots", "tcpjson,tcpsnapshots", "tcpjson,tcpbuffered,tcpsnapshots", "tcpjson,tcpdurations,tcpbuffered,tcpsnapshots", "tcpjson,tcpalarms,tcpbuffered,tcpsnapshots", "tcppaths,tcpsnapshots", "tcpnormalize,tcpsnapshots", "tcpvectors,tcpsnapshots", "tcptelemetry,tcpsnapshots", "tcpendpoints,tcpsnapshots"} {
+	for _, mode := range []string{"tcpbuffered", "tcplines,tcpsnapshots", "tcpwatch,tcpbuffered", "tcpcollect", "tcpcollect,tcpsnapshots", "tcprecords,tcpsnapshots", "tcptext,tcpsnapshots", "tcplatin1,tcpsnapshots", "tcpjson,tcpsnapshots", "tcpjson,tcpbuffered,tcpsnapshots", "tcpjson,tcpdurations,tcpbuffered,tcpsnapshots", "tcpjson,tcpalarms,tcpbuffered,tcpsnapshots", "tcppaths,tcpsnapshots", "tcpnormalize,tcpsnapshots", "tcpvectors,tcpsnapshots", "tcptelemetry,tcpsnapshots", "tcpendpoints,tcpsnapshots"} {
 		t.Run(mode, func(t *testing.T) { testWorkerTCPMode(t, mode) })
 	}
 }
@@ -1443,6 +1444,17 @@ func testWorkerTCPDrain(t *testing.T, app string, procs int, mode string) {
 	}
 	addr := net.JoinHostPort("127.0.0.1", strings.TrimSpace(line))
 	dial := func() (net.Conn, error) { return new(net.Dialer).DialContext(ctx, "tcp4", addr) }
+	if strings.HasPrefix(mode, "tcpwatch") {
+		count := testWatchRequests(t, dial, stop)
+		total, err := io.ReadAll(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := cmd.Wait(); err != nil || string(total) != fmt.Sprintln(count) {
+			t.Fatalf("server drain: %q, %v", total, err)
+		}
+		return
+	}
 	var clients []net.Conn
 	const size = 8194
 	// Terminate the first record so even a line-buffered handler can
@@ -1651,6 +1663,72 @@ func testWorkerTCPDrain(t *testing.T, app string, procs int, mode string) {
 	if err := cmd.Wait(); err != nil || string(total) != fmt.Sprintln(len(clients)*(size+1)+transferred) {
 		t.Fatalf("server drain: %q, %v", total, err)
 	}
+}
+
+// Start cancellation only after all workers have acknowledged a long
+// poll. No sleep is needed to order publication or shutdown with reads.
+func testWatchRequests(t *testing.T, dial func() (net.Conn, error), stop io.Closer) int {
+	t.Helper()
+	var clients [8]net.Conn
+	var replies [len(clients)]*json.Decoder
+	for i := range clients {
+		conn, err := dial()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		if err := conn.SetDeadline(time.Now().Add(15 * time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		clients[i] = conn
+		replies[i] = json.NewDecoder(conn)
+	}
+	send := func(i int, s string) {
+		t.Helper()
+		if _, err := io.WriteString(clients[i], s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := func(i int, key string) {
+		t.Helper()
+		var v map[string]bool
+		if err := replies[i].Decode(&v); err != nil {
+			t.Fatalf("client %d waiting for %s: %v", i, key, err)
+		}
+		if !v[key] {
+			t.Fatalf("client %d: got %v, want %s", i, v, key)
+		}
+		for k, value := range v {
+			if value && k != key {
+				t.Fatalf("conflicting states %v", v)
+			}
+		}
+	}
+	send(0, strings.Repeat("x", 257)+"\n0s\n1h\n")
+	want(0, "invalid")
+	want(0, "waiting")
+	want(0, "expired")
+	want(0, "waiting")
+	send(1, "publish\n")
+	want(1, "changed")
+	want(0, "changed")
+	send(1, "1ms\n")
+	want(1, "waiting")
+	want(1, "expired")
+	for i := range clients {
+		send(i, "1h\n")
+		want(i, "waiting")
+	}
+	if err := stop.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for i := range clients {
+		want(i, "canceled")
+		if err := replies[i].Decode(new(any)); err != io.EOF {
+			t.Fatalf("client %d after shutdown: %v", i, err)
+		}
+	}
+	return len(clients) + 5
 }
 
 // A zero-time probe returns through the scheduler queue even when a

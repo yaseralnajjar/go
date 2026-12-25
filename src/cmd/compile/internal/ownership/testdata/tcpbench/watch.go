@@ -1,0 +1,127 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+//go:build tcphandlers && tcpwatch
+
+package main
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"io"
+	"strings"
+	"syscall"
+	"time"
+
+	"example.org/tcpbench/stream"
+)
+
+const connectionsPerWorker = 1
+
+type reply struct {
+	Waiting  bool `json:"waiting"`
+	Changed  bool `json:"changed"`
+	Expired  bool `json:"expired"`
+	Canceled bool `json:"canceled"`
+	Invalid  bool `json:"invalid"`
+}
+
+func waitForChange(parent context.Context, changed <-chan struct{}, d time.Duration) reply {
+	ctx, cancel := context.WithTimeout(parent, d)
+	defer cancel()
+	var state reply
+	select {
+	case <-changed:
+		state.Changed = true
+	case <-ctx.Done():
+		state.Expired = ctx.Err() == context.DeadlineExceeded
+		state.Canceled = ctx.Err() == context.Canceled
+	}
+	return state
+}
+
+func watch(root context.Context, changed chan struct{}, fd int) int {
+	total := 0
+	r := bufio.NewReaderSize(descriptor(fd), 64)
+	enc := json.NewEncoder(descriptor(fd))
+	for {
+		line, err := r.ReadBytes('\n')
+		if err != nil {
+			break
+		}
+		var response reply
+		raw := string(line)
+		command := strings.TrimSuffix(raw, "\n")
+		if command == "publish" {
+			select {
+			case changed <- struct{}{}:
+				response.Changed = true
+			default:
+				response.Invalid = true
+			}
+		} else {
+			d, e := time.ParseDuration(command)
+			if e != nil || d < 0 {
+				response.Invalid = true
+			} else {
+				if err := enc.Encode(reply{Waiting: true}); err != nil {
+					break
+				}
+				response = waitForChange(root, changed, d)
+			}
+		}
+		if err := enc.Encode(response); err != nil {
+			break
+		}
+		total++
+		if response.Canceled {
+			break
+		}
+	}
+
+	return total
+}
+
+// A duration starts a long poll. A publisher on another connection
+// can wake a waiter. EOF on the control stream stops the listener and
+// cancels outstanding requests without waiting for their timeouts.
+func main() {
+	listener := listen()
+	if listener < 0 {
+		return
+	}
+	defer syscall.Close(listener)
+	root, stop := context.WithCancel(context.Background())
+	defer stop()
+	changed := make(chan struct{}, 1)
+	done := make(chan int)
+	go func() {
+		_, _ = io.Copy(io.Discard, stream.Stdin)
+		stop()
+		syscall.Shutdown(listener, syscall.SHUT_RDWR)
+	}()
+	const workers = 8
+	for range workers {
+		go func() {
+			total := 0
+			for {
+				fd, _ := accept(listener)
+				if fd < 0 {
+					break
+				}
+				n := watch(root, changed, fd)
+				total += n
+				syscall.Close(fd)
+			}
+			done <- total
+		}()
+	}
+	total := 0
+	for range workers {
+		n := <-done
+		total += n
+	}
+	println(total)
+}

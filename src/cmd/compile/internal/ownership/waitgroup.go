@@ -30,6 +30,7 @@ type taskGroup struct {
 }
 
 type taskChecks struct {
+	signals       contextSignals              // private waits on captured cancellation signals
 	versionWrites map[*ir.Name]bool           // shared snapshots selected during atomic lowering
 	virtual       ir.NameSet                  // conditional borrows that must be eliminated
 	inputs        map[*ir.RangeStmt]int       // number of bindings preceding a run of launches

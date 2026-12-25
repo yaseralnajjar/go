@@ -453,7 +453,7 @@ func launcherCall(n ir.Node) (*ir.CallExpr, *ir.Node) {
 	}
 	if as, ok := n.(*ir.AssignStmt); ok && as.Op() == ir.OAS {
 		x, _ := as.X.(*ir.Name)
-		if x == nil || x.Class != ir.PAUTO || x.Addrtaken() || !scalar(x.Type()) {
+		if x == nil || x.Class != ir.PAUTO || x.Addrtaken() || !plainResult(x.Type()) {
 			return nil, nil
 		}
 		for _, init := range as.Init() {

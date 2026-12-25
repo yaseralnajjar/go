@@ -15,7 +15,7 @@ import (
 // a successful receive leaves the signal ready for every later reader.
 // Record each handle in the creating frame so an unrecognized use or
 // an attempt to move it to another frame cannot acquire a timer slot.
-type contextSignals map[*ir.Func]map[*ir.Name]*ir.Name
+type contextSignals map[*ir.Func]map[*ir.Name]ir.OwnershipSignal
 
 func (p *contextPlan) signal(recv *ir.UnaryExpr, s *cancelScope) *ir.Name {
 	signals := p.frames.signals
@@ -24,10 +24,10 @@ func (p *contextPlan) signal(recv *ir.UnaryExpr, s *cancelScope) *ir.Name {
 		p.frames.signals = signals
 	}
 	if signals[p.fn] == nil {
-		signals[p.fn] = make(map[*ir.Name]*ir.Name)
+		signals[p.fn] = make(map[*ir.Name]ir.OwnershipSignal)
 	}
 	x := p.fn.NewLocal(recv.Pos(), typecheck.LookupNum(".signal", len(p.fn.Dcl)), recv.X.Type())
-	signals[p.fn][x] = s.when
+	signals[p.fn][x] = ir.OwnershipSignal{Deadline: s.when, Gate: s.source}
 	return x
 }
 
@@ -35,7 +35,7 @@ func (p *contextPlan) signal(recv *ir.UnaryExpr, s *cancelScope) *ir.Name {
 // by Deadline. Copy the earlier pending instant, including an already
 // canceled parent, without restarting the parent's clock. A child has
 // its own mutable pair, so stopping it cannot affect its siblings.
-func (p *contextPlan) arm(s *cancelScope, pos src.XPos, remaining, inherited ir.Node, body *ir.Nodes) {
+func (p *contextPlan) arm(s *cancelScope, pos src.XPos, deadline, inherited ir.Node, body *ir.Nodes) {
 	save := func(value ir.Node) *ir.Name {
 		as := ir.NewAssignStmt(pos, nil, value)
 		x := bindOwnerSlot(p.fn, as, value.Type())
@@ -48,15 +48,27 @@ func (p *contextPlan) arm(s *cancelScope, pos src.XPos, remaining, inherited ir.
 	if parent.when != nil {
 		canceled, when = parent.local, parent.when
 	}
-	if remaining != nil {
-		when = timerDeadline(remaining)
+	if deadline != nil {
+		when = deadline
 	}
 	s.local = save(canceled)
 	s.when = save(when)
-	if remaining != nil && parent.when != nil {
-		earlier := ir.NewBinaryExpr(pos, ir.OLT, parent.when, s.when)
-		useParent := ir.NewLogicalExpr(pos, ir.OOROR, inherited, earlier)
-		assign := ir.NewAssignStmt(pos, s.when, parent.when)
+	if deadline != nil && (parent.when != nil || s.source != nil) {
+		// The shared parent owns an inherited timer. A closed parent
+		// also wins at construction, even for an expired child.
+		useParent := inherited
+		tick := timerOff(pos)
+		if parent.when != nil {
+			tick = parent.when
+			earlier := ir.NewBinaryExpr(pos, ir.OLT, tick, s.when)
+			useParent = ir.NewLogicalExpr(pos, ir.OOROR, useParent, earlier)
+		}
+		if s.source != nil {
+			cause := signalCall(pos, "ownershipSignalCause", s.source)
+			closed := ir.NewBinaryExpr(pos, ir.ONE, cause, ir.NewInt(pos, 0))
+			useParent = ir.NewLogicalExpr(pos, ir.OOROR, closed, useParent)
+		}
+		assign := ir.NewAssignStmt(pos, s.when, tick)
 		body.Append(typecheck.Stmt(ir.NewIfStmt(pos, useParent, ir.Nodes{assign}, nil)))
 	}
 	if parent.when != nil {
@@ -89,6 +101,13 @@ func (p *contextPlan) cancel(pos src.XPos, root *cancelScope, at contextSite) ir
 			ir.NewAssignStmt(pos, s.when, ir.NewZero(pos, s.when.Type())),
 		}
 		body.Append(typecheck.Stmt(ir.NewIfStmt(pos, pending, stop, nil)))
+	}
+	if root.source != nil {
+		// Join any parallel batch before taking the cancellation tick.
+		// A closed ancestor already settled the entire subtree.
+		cause := signalCall(pos, "ownershipSignalCause", root.source)
+		live := ir.NewBinaryExpr(pos, ir.OEQ, cause, ir.NewInt(pos, 0))
+		return typecheck.Stmt(ir.NewIfStmt(pos, live, body, nil))
 	}
 	return typecheck.Stmt(ir.NewBlockStmt(pos, body))
 }

@@ -639,7 +639,9 @@ A timed context snapshots its argument once. For a relative timeout,
 the [time package](../../../../time/ownership_linux_amd64.go) first adds
 the duration to the current time. The compiler compares timestamps with
 `Time.Before` before converting the effective deadline to a scheduler
-delay. Only a strictly earlier parent suppresses the child timer. Equal
+tick. A monotonic time already contains that tick. For a wall time
+one paired clock reading both measures the delay and anchors it to
+the monotonic clock. Only a strictly earlier parent suppresses the child timer. Equal
 instants may have different locations or monotonic readings. The child
 keeps its own representation in that case.
 
@@ -649,8 +651,22 @@ timer for an inherited deadline. A disabled timer requires a linked
 child and never enters the timer heap. A nonpositive delay on a live
 context with its own deadline closes the signal during registration.
 
-Each shared channel slot reserves eight bytes for two one-based
-indices. A parent points to its first child, and each
+When a worker borrows a shared context, it can derive private children
+without publishing pointers into its frame. A discarded receive on a
+child's Done channel has one case number and two possible wakeups.
+The [selector](../../../../runtime/ownership_select_linux_amd64.go)
+can register the same bit for the ancestor channel and a local timer.
+The winner withdraws both registrations. A closed parent contributes
+no payload. A select therefore never counts a child twice, even when
+both events are ready.
+
+Each shared channel slot reserves sixteen bytes for the cancellation
+tick and two one-based indices. The scheduler stamps the whole tree
+with one tick. A worker resuming after both events compares the close
+tick with its private deadline to recover the first cause. A child
+created after cancellation inherits the parent's cause immediately.
+
+The indices describe the cancellation tree. A parent points to its first child, and each
 child points to the next sibling. On cancellation the scheduler detaches
 child lists and uses the sibling links as an iterative work list. It
 leaves the original root's sibling link intact. Already closed children

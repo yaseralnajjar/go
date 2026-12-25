@@ -419,7 +419,7 @@ func (d *dispatchRecords) lowerRecordAccesses(pkg *ir.Package, initializers map[
 		return
 	}
 	for _, fn := range pkg.Funcs {
-		if _, ok := methods[fn]; ok || !concreteDeclaration(fn) {
+		if _, ok := methods[fn]; ok || !concreteCaller(fn) {
 			continue
 		}
 		ir.WithFunc(fn, func() {

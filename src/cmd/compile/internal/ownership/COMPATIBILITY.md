@@ -48,9 +48,29 @@ discarded receives from `Done`, including in a checked select. The
 expiry and returns a record to a streaming JSON encoder. Run it with
 `python3 testdata/tcpbench/measure.py --handlers --alarms --buffered --snapshots`.
 
-A worker capture moves the whole tree to the scheduler. Only main can
-register a shared tree, in its outer function body. A context without a
-deadline needs a shared signal for a blocking receive. Saved channels,
+The [long-poll server](testdata/tcpbench/watch.go) shares a cancellation
+signal among eight connection workers. Send a duration followed by a
+newline. A JSON acknowledgement precedes each wait. A line containing
+`publish` on another connection delivers one event. Closing standard
+input stops new accepts and cancels outstanding waits. Open connections
+blocked reading their next line still need the peer to close or write.
+This is a TCP line protocol. The [HTTP service](testdata/compat/httpservice)
+still requires `net.Listen`, streaming JSON decoding and the HTTP stack.
+
+Run the long-poll workload with `GOROOT` and `STOCK` pointing to the
+two toolchains. The [integration test](workerfile_linux_amd64_test.go)
+also coordinates publication and shutdown across connections.
+
+```sh
+python3 testdata/tcpbench/measure.py --watch --handlers --buffered
+```
+
+Only main can register a shared tree, in its outer function body.
+Workers can derive private children of a captured context. Each child
+can have a shorter timeout or its own cancel function. Waiting for
+the child also observes cancellation of the shared parent. The child
+cannot escape the worker. A context without a deadline needs a shared
+signal for a blocking receive. Saved channels,
 escaping callbacks, contexts stored in requests and `Value` still
 require more analysis. See [runtime behavior](RUNTIME.md#sleep-and-cancellation)
 and [tests](context_linux_amd64_test.go).
@@ -73,17 +93,18 @@ func shutdown(ctx context.Context, listener int, stopped chan<- bool) {
 
 The [compiler](contextframe.go) checks a fresh body at each direct
 call. A helper can take several contexts, stable channel handles and
-small pointer-free inputs. It can return a scalar or no value. A
-worker snapshots ordinary arguments at launch. Every `Err` observation
+small pointer-free inputs. It can return one small pointer-free
+value or no value. A worker snapshots ordinary arguments at launch. Every `Err` observation
 reads the signal at the original program point, including after a wait.
 
 [Tests](contextframe_linux_amd64_test.go) cover direct calls, early
 returns, named workers, function bindings with a single proven target
 and forwarding through another package. A helper cannot rebind or
-retain a context. Recursive helpers, deferred helper calls, unresolved
-function values, registration of new contexts inside helpers and
-calls in conditional operands still need separate lifetime and control
-flow proofs.
+retain a context. It can derive a private child and defer a direct
+call to that child's cancel function. No observer can outlive the
+call. Recursive helpers, deferred helper calls, unresolved function
+values and calls in conditional operands still need separate lifetime
+and control flow proofs.
 
 ## Static reflection
 

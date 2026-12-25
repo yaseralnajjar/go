@@ -10,9 +10,19 @@ import (
 	"cmd/compile/internal/types"
 )
 
+// OwnershipSignal describes a discarded Done receive. Its deadline
+// belongs to the frame. Gate, when present, belongs to the scheduler.
+type OwnershipSignal struct {
+	Deadline *Name
+	Gate     *Name
+}
+
 // PackageOwnership holds the facts shared between the unified reader,
 // ownership checker, and back end. Each pass populates its maps on demand.
 type PackageOwnership struct {
+	// OwnershipSignals connects context expansion to worker lifting.
+	OwnershipSignals map[*Func]map[*Name]OwnershipSignal
+
 	// OwnershipErrorCodes maps a named scalar error to the messages
 	// proved by its local Error method. The empty key is the default.
 	OwnershipErrorCodes map[*types.Type]map[string]string

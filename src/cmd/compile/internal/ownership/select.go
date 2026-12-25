@@ -43,6 +43,7 @@ func (c *checker) selectStmt(sel *ir.SelectStmt) ir.Node {
 	}
 	var fallback *ir.CommClause
 	var timers int
+	var borrowed bool
 	for _, cc := range sel.Cases {
 		if len(cc.Init()) != 0 {
 			reject(cc, "unsupported select initializer")
@@ -50,7 +51,8 @@ func (c *checker) selectStmt(sel *ir.SelectStmt) ir.Node {
 		}
 		if cc.Comm == nil {
 			fallback = cc
-		} else if selectTimer(cc) != nil || c.timers.selected(cc).slot != nil {
+		} else if timer := c.timers.selected(cc); selectTimer(cc) != nil || timer.slot != nil {
+			borrowed = borrowed || timer.gate != nil
 			timers++
 		}
 	}
@@ -58,11 +60,11 @@ func (c *checker) selectStmt(sel *ir.SelectStmt) ir.Node {
 	if fallback != nil {
 		count--
 	}
-	if timers > 1 && timers == count {
+	if timers > 1 && timers == count && !borrowed {
 		reject(sel, "multiple deadlines require a shared channel case")
 		return sel
 	}
-	if count > timers && c.shared == nil {
+	if (count > timers || borrowed) && c.shared == nil {
 		reject(sel, "unsupported statement SELECT: expected shared communications")
 		return sel
 	}
@@ -76,7 +78,7 @@ func (c *checker) selectStmt(sel *ir.SelectStmt) ir.Node {
 	var now *ir.Name
 	var cases []*ir.CaseClause
 	var ready *ir.Name
-	if count > 1 {
+	if count > 1 || borrowed && fallback == nil {
 		ready = typecheck.TempAt(pos, c.fn, types.Types[types.TUINT64])
 		body.Append(typecheck.Stmt(ir.NewAssignStmt(pos, ready, ir.NewZero(pos, ready.Type()))))
 	}
@@ -88,7 +90,7 @@ func (c *checker) selectStmt(sel *ir.SelectStmt) ir.Node {
 		var transfer, channel, value ir.Node
 		var deadline *ir.Name
 		if call, timer := selectTimer(cc), c.timers.selected(cc); call != nil || timer.slot != nil {
-			if count == 1 && fallback == nil {
+			if count == 1 && fallback == nil && !borrowed {
 				transfer = cc.Comm.(*ir.AssignListStmt).Rhs[0]
 			} else {
 				// Start the clock at operand evaluation. Probe all
@@ -96,6 +98,13 @@ func (c *checker) selectStmt(sel *ir.SelectStmt) ir.Node {
 				// returned a parallel worker to the scheduler.
 				if slot := timer.slot; slot != nil {
 					if timer.persistent {
+						if timer.gate != nil {
+							if !c.shared[timer.gate] {
+								reject(cc, "deadline requires a checked parent signal")
+								return sel
+							}
+							channel = timer.gate
+						}
 						// A closed signal stays ready. The scheduler
 						// receives a copy, never a reference to its slot.
 						deadline = typecheck.TempAt(cc.Pos(), c.fn, slot.Type())
@@ -124,12 +133,12 @@ func (c *checker) selectStmt(sel *ir.SelectStmt) ir.Node {
 				return sel
 			}
 		}
-		if count == 1 && fallback == nil {
+		if count == 1 && fallback == nil && !borrowed {
 			cases = append(cases, ir.NewCaseStmt(cc.Pos(), nil, append(ir.Nodes{transfer}, cc.Body...)))
 			continue
 		}
 		handle := func() ir.Node {
-			if deadline != nil {
+			if channel == nil {
 				return ir.NewNilExpr(cc.Pos(), types.Types[types.TUNSAFEPTR])
 			}
 			return typecheck.ConvNop(channel, types.Types[types.TUNSAFEPTR])
@@ -138,6 +147,14 @@ func (c *checker) selectStmt(sel *ir.SelectStmt) ir.Node {
 		checks := &probes
 		if deadline != nil {
 			test = ir.NewBinaryExpr(cc.Pos(), ir.OLE, deadline, now)
+			if channel != nil {
+				// Probe the parent before sampling the common clock.
+				// The case gets one readiness bit even if both are ready.
+				closed := typecheck.TempAt(cc.Pos(), c.fn, types.Types[types.TBOOL])
+				check := typecheck.Call(cc.Pos(), typecheck.LookupRuntime("ownershipChanReady"), ir.Nodes{handle(), ir.NewBool(cc.Pos(), false)}, false)
+				probes.Append(typecheck.Stmt(ir.NewAssignStmt(cc.Pos(), closed, check)))
+				test = ir.NewLogicalExpr(cc.Pos(), ir.OOROR, closed, test)
+			}
 			checks = &deadlines
 		} else {
 			test = typecheck.Call(cc.Pos(), typecheck.LookupRuntime("ownershipChanReady"), ir.Nodes{handle(), ir.NewBool(cc.Pos(), value != nil)}, false)

@@ -45,7 +45,7 @@ func (v *interfaceLocal) add(t *types.Type) {
 func lowerLocalInterfaces(fn *ir.Func, traps map[*ir.Func]ir.Node, plan *ownerSlotPlan, errorResults bool) {
 	// Imported instantiations and their nested literals can share a linker
 	// identity across compilation units even when their signatures are scalar.
-	if fn.Type().HasShape() || fn.Dupok() || fn.IsClosure() {
+	if fn.Type().HasShape() || fn.Dupok() || fn.IsClosure() && !concreteCaller(fn) {
 		return
 	}
 	locals := make(map[*ir.Name]*interfaceLocal)

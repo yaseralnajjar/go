@@ -19,7 +19,7 @@ import (
 func frameWait(fn *ir.Func, parent ir.Node, list ir.Nodes) *ir.AssignListStmt {
 	branch, ok := parent.(*ir.IfStmt)
 	count := len(list) - 2
-	if !ok || count < 2 || count > ownershipabi.MaxSelectCases || !slices.Equal(branch.Body, list) ||
+	if !ok || count < 1 || count > ownershipabi.MaxSelectCases || !slices.Equal(branch.Body, list) ||
 		!frameScheduler(fn) {
 		return nil
 	}
@@ -32,17 +32,28 @@ func frameWait(fn *ir.Func, parent ir.Node, list ir.Nodes) *ir.AssignListStmt {
 		if !frameOperation(call) || len(args) != 5 || bound(args[1], -1) != int64(i) {
 			return nil
 		}
+		if signalRegistration(fn, call, i) != nil {
+			continue
+		}
+		if count == 1 {
+			return nil
+		}
 		if ir.IsNil(args[0]) {
 			if !deadlineRegistration(fn, call, i) {
 				return nil
 			}
 			continue
 		}
-		if !frameSelectDirection(fn, args[0], args[2]) || args[3].Type() != types.Types[types.TUINT64] || !ir.BoolVal(args[2]) && !integerLiteral(args[3], 0) ||
+		if !frameSelectDirection(fn, args[0], args[2]) || args[3].Type() != types.Types[types.TUINT64] ||
 			args[4].Type() != types.Types[types.TUNSAFEPTR] {
 			return nil
 		}
 		ch := frameChannel(fn, args[0])
+		// Only a payload-bearing send may carry a data word. A
+		// deadline cannot be reinterpreted as a send on its gate.
+		if (!ir.BoolVal(args[2]) || EmptyStruct(ch.Type().Elem())) && !integerLiteral(args[3], 0) {
+			return nil
+		}
 		if fixedSlice(ch.Type().Elem()) && ir.BoolVal(args[2]) {
 			if borrowRuntimeCall(args[4]) != "ownershipOfferSlice" || !integerLiteral(args[3], 0) {
 				return nil

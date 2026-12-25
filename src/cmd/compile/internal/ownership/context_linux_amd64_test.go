@@ -452,8 +452,8 @@ func read(fd int)int{
 
 func TestContextClockContract(t *testing.T) {
 	for _, tc := range []struct{ name, before, after string }{
-		{"deadline", "func (d Duration) deadline() Time  { return Now().Add(d) }", "func (d Duration) deadline() int { return 0 }"},
-		{"remaining", "remaining() Duration { return Until(t) }", "remaining() int64 { return 0 }"},
+		{"deadline", "func (d Duration) deadline() Time { return Now().Add(d) }", "func (d Duration) deadline() int { return 0 }"},
+		{"timerTick", "timerTick() uint64 {", "timerTick(extra int) uint64 {"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := setup(t)
@@ -582,19 +582,40 @@ func main(){run()}`)
 
 func TestContextLocalClock(t *testing.T) {
 	const read = "if ownershipNow() >= deadline {"
-	for _, tc := range []struct{ name, replace, want string }{
-		{"omitted", "if false {", "missing"},
-		{"duplicate", "ownershipNow();" + read, "unexpected"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			dir := setup(t)
-			write(t, dir, "main.go", `package main
+	checkCauseClock(t, read, `package main
 import "context"
 func main(){
  ctx,c:=context.WithTimeout(context.Background(),0)
  defer c()
  println(ctx.Err()==context.DeadlineExceeded)
 }`)
+}
+
+func TestContextBorrowedClock(t *testing.T) {
+	checkCauseClock(t, "if deadline <= ownershipNow() {", `package main
+import ("context";"time")
+func main(){
+ p,stop:=context.WithCancel(context.Background())
+ defer stop()
+ done:=make(chan bool)
+ go func(){
+   ctx,cancel:=context.WithTimeout(p,time.Hour)
+   defer cancel()
+   done<-ctx.Err()==nil
+ }()
+ println(<-done)
+}`)
+}
+
+func checkCauseClock(t *testing.T, read, program string) {
+	t.Helper()
+	for _, tc := range []struct{ name, replace, want string }{
+		{"omitted", "if false {", "missing"},
+		{"duplicate", "ownershipNow();" + read, "unexpected"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", program)
 			overlay := runtimeSourceOverlay(t, "ownership_timer_linux_amd64.go", [2]string{read, tc.replace})
 			want := "ownership: " + tc.want + " timer operation runtime.ownershipNow"
 			if out, err := build(t, dir, "-ownership", overlay); err == nil || !strings.Contains(out, want) {

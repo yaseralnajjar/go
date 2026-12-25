@@ -487,7 +487,7 @@ func (sel recordSelection) recordInit(fn *ir.Func, n ir.Node) ir.Node {
 }
 
 func (sel recordSelection) lowerLocalRecords(fn *ir.Func, promoted promotedSlices, plan *ownerSlotPlan) {
-	if fn.IsClosure() || fn.Wrapper() || fn.Dupok() && !fn.Type().HasShape() {
+	if fn.IsClosure() && (sel.only == nil || !concreteCaller(fn)) || fn.Wrapper() || fn.Dupok() && !fn.Type().HasShape() {
 		return
 	}
 	// Split inner scopes first. Each table describes just the records

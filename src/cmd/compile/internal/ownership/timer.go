@@ -55,7 +55,7 @@ func timerMethod(fn *ir.Func) bool {
 // A select that chooses a different arm leaves the deadline untouched.
 // The scheduler receives a copy of the deadline, never a frame pointer.
 type localTimers struct {
-	signals map[*ir.Name]*ir.Name // persistent deadlines of private cancellation signals
+	signals map[*ir.Name]ir.OwnershipSignal // persistent deadlines of private cancellation signals
 	slots   map[*ir.Name]*ir.Name
 	changes map[*ir.CallExpr]*ir.Name
 }
@@ -89,14 +89,16 @@ func (p *localTimers) plan(fn *ir.Func) {
 type timerReceive struct {
 	slot       *ir.Name
 	persistent bool
+	gate       *ir.Name // a borrowed parent can close before the local deadline
 }
 
 func (p *localTimers) receive(recv *ir.UnaryExpr) timerReceive {
 	if recv.Op() != ir.ORECV || len(recv.Init()) != 0 {
 		return timerReceive{}
 	}
-	if x, ok := recv.X.(*ir.Name); ok && p.signals[x] != nil {
-		return timerReceive{slot: p.signals[x], persistent: true}
+	if x, ok := recv.X.(*ir.Name); ok && p.signals[x].Deadline != nil {
+		sig := p.signals[x]
+		return timerReceive{slot: sig.Deadline, persistent: true, gate: sig.Gate}
 	}
 	return timerReceive{slot: p.channel(recv.X)}
 }
@@ -191,7 +193,7 @@ func (p *localTimers) finish(fn *ir.Func) {
 				return ir.NewZero(n.Pos(), n.Type())
 			}
 		}
-		if x, ok := n.(*ir.Name); ok && (p.slots[x] != nil || p.signals[x] != nil) {
+		if x, ok := n.(*ir.Name); ok && (p.slots[x] != nil || p.signals[x].Deadline != nil) {
 			reject(x, "private timer cannot be aliased, captured or transferred")
 			return n
 		}
@@ -219,7 +221,7 @@ func (p *localTimers) finish(fn *ir.Func) {
 	for i, n := range fn.Body {
 		fn.Body[i] = edit(n)
 	}
-	fn.Dcl = slices.DeleteFunc(fn.Dcl, func(x *ir.Name) bool { return p.slots[x] != nil || p.signals[x] != nil })
+	fn.Dcl = slices.DeleteFunc(fn.Dcl, func(x *ir.Name) bool { return p.slots[x] != nil || p.signals[x].Deadline != nil })
 }
 
 func timerDeadline(duration ir.Node) ir.Node {

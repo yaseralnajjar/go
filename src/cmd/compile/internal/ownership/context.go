@@ -74,6 +74,7 @@ type cancelScope struct {
 	children []*cancelScope // private children in declaration order
 	birth    contextSite
 	gate     *ir.Name
+	source   *ir.Name // borrowed ancestor signal for a worker-private subtree
 	local    *ir.Name
 	deadline *ir.Name // immutable effective time, including inherited deadlines
 }
@@ -84,6 +85,7 @@ type contextPlan struct {
 	fn        *ir.Func
 	values    map[*ir.Name]*cancelScope
 	controls  map[*ir.Name]*cancelScope
+	arguments []*ir.Name // handles substituted into context helpers
 	snapshots map[*ir.Name]*ir.Name
 }
 
@@ -105,6 +107,16 @@ func takeContextIntrinsics(pkg *ir.Package) {
 		markIntrinsic(pkg, fn)
 		return true
 	})
+}
+
+// PrepareContexts exposes the calls made by context helpers before
+// placing collection results and specializing interface arguments. In the entry package the reader
+// already has all source bodies. Libraries must first prune unreferenced
+// declarations against their importers' roots.
+func PrepareContexts(pkg *ir.Package, read func(*ir.Package, *ir.Func) *ir.Func) {
+	if base.Ctxt.Pkgpath == "main" {
+		pkg.OwnershipSignals = lowerContexts(pkg, read)
+	}
 }
 
 // Analyze retained bodies only. An unused declaration in an imported
@@ -182,6 +194,13 @@ type contextBinding struct {
 // introduce a timer or a worker after their parent was declared. Only
 // derived contexts share a family, never unrelated children of Background.
 func (p *contextPlan) bind(pkg *ir.Package) {
+	// Expose lexical declarations in callees before choosing storage.
+	// Validate every substituted context, even an unused parameter.
+	p.expandContextCalls()
+	if base.Errors() != 0 {
+		return
+	}
+
 	fn := p.fn
 	var captured ir.NameSet
 	ir.Visit(fn, func(n ir.Node) {
@@ -243,7 +262,7 @@ func (p *contextPlan) bind(pkg *ir.Package) {
 			return
 		}
 		parent := p.parent(call.Args[0])
-		if parent == nil || parent.gate != nil {
+		if parent == nil {
 			reject(call, "cancellation requires a checked immutable parent")
 			return
 		}
@@ -252,7 +271,14 @@ func (p *contextPlan) bind(pkg *ir.Package) {
 			scope.family = scope
 		}
 		timed := op != "WithCancel"
-		if timed {
+		// Only an already captured handle can cross a worker boundary.
+		// Its channel stays in the scheduler. Descendants in this
+		// frame own only scalar state and borrow the same handle.
+		scope.source = parent.source
+		if parent.gate != nil {
+			scope.source = parent.gate
+		}
+		if timed || scope.source != nil {
 			scope.family.timed = true
 		}
 		if captured.Has(ctx) || captured.Has(cancel) {
@@ -260,6 +286,12 @@ func (p *contextPlan) bind(pkg *ir.Package) {
 		}
 		p.values[ctx], p.controls[cancel] = scope, scope
 		bindings[stmt] = contextBinding{scope, call, timed}
+	}
+	for _, v := range p.arguments {
+		if p.values[v] == nil {
+			reject(v, "context helper requires a checked immutable context")
+			return
+		}
 	}
 	// Plan in declaration order and splice at the original statement.
 	// A channel captured by a worker still needs a single entry slot.
@@ -279,16 +311,20 @@ func (p *contextPlan) bind(pkg *ir.Package) {
 			scope.local = bindOwnerSlot(fn, state, types.Types[types.TINT])
 			return ir.Nodes{typecheck.Stmt(state)}
 		}
+		if scope.source != nil && scope.family.shared {
+			reject(call, "worker-private context cannot escape its frame")
+			return nil
+		}
 		scope.deadline = scope.parent.deadline
 		if !scope.family.shared {
-			var remaining, inherited ir.Node
+			var tick, inherited ir.Node
 			if binding.timed {
-				remaining, inherited = scope.clock(fn, call, &body)
-				if remaining == nil {
+				tick, inherited = scope.clock(fn, call, &body)
+				if tick == nil {
 					return nil
 				}
 			}
-			p.arm(scope, pos, remaining, inherited, &body)
+			p.arm(scope, pos, tick, inherited, &body)
 			return body
 		}
 		if !frameMain(fn) || scope.birth.block != &root {
@@ -333,6 +369,7 @@ func (s *cancelScope) clock(fn *ir.Func, call *ir.CallExpr, body *ir.Nodes) (ir.
 	s.deadline = save(d)
 	var inherited ir.Node = typecheck.DefaultLit(ir.NewBool(pos, false), types.Types[types.TBOOL])
 	if parent := s.parent.deadline; parent != nil {
+		parent = captureLocal(fn, parent)
 		earlier := clockMethod(pos, "Before", parent, s.deadline)
 		if earlier == nil {
 			return nil, nil
@@ -344,21 +381,20 @@ func (s *cancelScope) clock(fn *ir.Func, call *ir.CallExpr, body *ir.Nodes) (ir.
 		// after the join may be captured by a worker.
 		s.deadline = save(s.deadline)
 	}
-	remaining := clockMethod(pos, "remaining", s.deadline)
-	if remaining == nil {
+	tick := clockMethod(pos, "timerTick", s.deadline)
+	if tick == nil {
 		return nil, nil
 	}
-	return save(remaining), inherited
+	return save(tick), inherited
 }
 
 func (s *cancelScope) watch(pkg *ir.Package, fn *ir.Func, call *ir.CallExpr, body *ir.Nodes) {
-	remaining, inherited := s.clock(fn, call, body)
-	if remaining == nil {
+	tick, inherited := s.clock(fn, call, body)
+	if tick == nil {
 		return
 	}
 	pos := call.Pos()
-	ns := typecheck.Conv(remaining, types.Types[types.TINT64])
-	decl := ir.NewAssignStmt(pos, nil, signalCall(pos, "ownershipSignalDeadline", s.gate, ns, inherited))
+	decl := ir.NewAssignStmt(pos, nil, signalCall(pos, "ownershipSignalDeadline", s.gate, tick, inherited))
 	when := bindOwnerSlot(fn, decl, types.Types[types.TUINT64])
 	body.Append(typecheck.Stmt(decl))
 	task := ir.NewClosureFunc(pos, pos, ir.OGO, types.NewSignature(nil, nil, nil), fn, pkg, 0)
@@ -386,8 +422,8 @@ func clockMethod(pos src.XPos, name string, args ...ir.Node) ir.Node {
 			if sig.Param(0).Type != args[1].Type() || result != types.Types[types.TBOOL] {
 				continue
 			}
-		case "remaining":
-			if !durationType(result, types.PkgMap()["time"]) {
+		case "timerTick":
+			if result != types.Types[types.TUINT64] {
 				continue
 			}
 		}
@@ -472,6 +508,9 @@ func (p *contextPlan) observer(n ir.Node, method string) *cancelScope {
 func (s *cancelScope) cause(pos src.XPos) ir.Node {
 	if s.gate != nil {
 		return signalCall(pos, "ownershipSignalCause", s.gate)
+	}
+	if s.source != nil {
+		return signalCall(pos, "ownershipChildCause", s.source, s.when, s.local)
 	}
 	if s.when != nil {
 		return typecheck.Call(pos, typecheck.LookupRuntime("ownershipLocalCause"), ir.Nodes{s.when, s.local}, false)
@@ -571,9 +610,7 @@ func (p *contextPlan) capture(fn *ir.Func) {
 		dst[x] = t
 	}
 	ir.WithFunc(fn, func() {
-		if local {
-			child.bind(typecheck.Target)
-		}
+		child.bind(typecheck.Target)
 		if base.Errors() == 0 {
 			child.rewrite()
 		}
@@ -600,10 +637,6 @@ func (p *contextPlan) snapshot(as *ir.AssignStmt) ir.Node {
 }
 
 func (p *contextPlan) rewrite() {
-	p.expandContextCalls()
-	if base.Errors() != 0 {
-		return
-	}
 	var at contextSite
 	var edit func(ir.Node) ir.Node
 	edit = func(n ir.Node) ir.Node {
@@ -634,7 +667,7 @@ func (p *contextPlan) rewrite() {
 					switch {
 					case s.gate != nil:
 						v.X = s.gate
-					case s.when != nil && s.deadline != nil:
+					case s.when != nil && (s.deadline != nil || s.source != nil):
 						v.X = p.signal(v, s)
 					}
 				}

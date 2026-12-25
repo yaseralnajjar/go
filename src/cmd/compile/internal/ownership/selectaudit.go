@@ -20,7 +20,14 @@ func (c *checker) auditSelect(sel *ir.SelectStmt, register ir.Nodes, sw *ir.Swit
 		return
 	}
 	for i, cc := range sel.Cases {
-		if selectTimer(cc) != nil || c.timers.selected(cc).slot != nil {
+		timer := c.timers.selected(cc)
+		if timer.gate != nil {
+			if signalRegistration(c.fn, register[i], i) != timer.gate {
+				reject(cc, "cannot verify borrowed cancellation signal")
+			}
+			continue
+		}
+		if selectTimer(cc) != nil || timer.slot != nil {
 			if !deadlineRegistration(c.fn, register[i], i) {
 				reject(cc, "cannot verify select deadline")
 			}
@@ -207,4 +214,22 @@ func deadlineRegistration(fn *ir.Func, n ir.Node, index int) bool {
 	a := call.Args
 	return plainNil(a[0]) && integerLiteral(a[1], int64(index)) && ir.IsConst(a[2], constant.Bool) &&
 		!ir.BoolVal(a[2]) && exchangeTemp(fn, a[3], types.TUINT64) && plainNil(a[4])
+}
+
+// A derived signal can receive only a close notification. It carries
+// no payload and the copied tick belongs to the waiting frame.
+func signalRegistration(fn *ir.Func, n ir.Node, index int) *ir.Name {
+	call, ok := n.(*ir.CallExpr)
+	if !ok || !plainRuntimeCall(call, "ownershipRegister", 5) {
+		return nil
+	}
+	a := call.Args
+	if !integerLiteral(a[1], int64(index)) || !ir.IsConst(a[2], constant.Bool) || ir.BoolVal(a[2]) || !exchangeTemp(fn, a[3], types.TUINT64) || !plainNil(a[4]) {
+		return nil
+	}
+	ch := schedulerChannel(fn, a[0])
+	if ch == nil || !EmptyStruct(ch.Type().Elem()) || ch.Type().ChanDir() != types.Cboth {
+		return nil
+	}
+	return ch
 }

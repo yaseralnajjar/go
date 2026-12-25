@@ -41,7 +41,7 @@ func PlaceCollections(pkg *ir.Package, read func(*ir.Package, *ir.Func) *ir.Func
 		return
 	}
 	for _, fn := range pkg.Funcs {
-		if concreteDeclaration(fn) && !exportCollection(fn) {
+		if concreteCaller(fn) && !exportCollection(fn) {
 			ir.WithFunc(fn, func() { p.expand(fn, fn) })
 		}
 	}

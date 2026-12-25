@@ -256,6 +256,13 @@ func (c *checker) receiveLocal(n ir.Node, recv *ir.UnaryExpr, dst ir.Nodes, dire
 			return n
 		}
 		pos := recv.Pos()
+		if timer.gate != nil {
+			// Even a lone receive races the parent against a deadline.
+			// Use the same registration, withdrawal and shutdown audit.
+			as := ir.NewAssignListStmt(pos, ir.OSELRECV2, ir.Nodes{ir.BlankNode, ir.BlankNode}, ir.Nodes{recv})
+			as.SetTypecheck(1)
+			return c.selectStmt(ir.NewSelectStmt(pos, []*ir.CommClause{ir.NewCommStmt(pos, as, nil)}))
+		}
 		wait := c.timerWait(pos, ir.Nodes{ir.NewZero(pos, types.Types[types.TINT64]), slot})
 		if timer.persistent {
 			return wait

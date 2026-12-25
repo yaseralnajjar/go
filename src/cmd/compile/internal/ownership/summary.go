@@ -81,8 +81,24 @@ func borrowFormal(f *types.Field) bool {
 }
 
 func concreteDeclaration(fn *ir.Func) bool {
-	return fn.Sym().Pkg == types.LocalPkg && fn.OClosure == nil && !fn.Dupok() && !fn.Wrapper() &&
-		!fn.Type().HasShape() && len(fn.Body) != 0
+	return fn.OClosure == nil && concreteCaller(fn)
+}
+
+// Placement and projection operate on a caller's own locals. A literal
+// can own those slots before worker lifting. Its captured bindings are
+// still excluded by sourceName and localRecordReceiver.
+func concreteCaller(fn *ir.Func) bool {
+	for fn != nil {
+		if fn.Sym().Pkg != types.LocalPkg || fn.Dupok() || fn.Wrapper() || fn.Type().HasShape() || len(fn.Body) == 0 {
+			return false
+		}
+		if fn.OClosure == nil {
+			return true
+		}
+		// A literal nested in an instantiation shares its linker identity.
+		fn = fn.ClosureParent
+	}
+	return false
 }
 
 func concreteBody(fn *ir.Func) bool {

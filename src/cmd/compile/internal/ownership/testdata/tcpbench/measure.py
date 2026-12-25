@@ -56,6 +56,19 @@ def timing_exchange(i, rows, value, status):
     return data, b"".join(replies)
 
 
+def watch_exchange(i):
+    # Each valid line produces an acknowledgement and a final status.
+    # Cross-connection publication and cancellation need a coordinated
+    # client and are checked separately by TestWorkerTCPDrain.
+    def record(active):
+        flags = {k: k == active for k in ("waiting", "changed", "expired", "canceled", "invalid")}
+        return json.dumps(flags, separators=(",", ":")).encode() + b"\n"
+
+    data = f"{i % 100 + 1}us\nbad\n0s\n".encode()
+    pair = record("waiting") + record("expired")
+    return data, pair + record("invalid") + pair
+
+
 def json_exchange(i):
     # Mix good and bad requests, short and multi-buffer records, and
     # terminated and partial final lines. Check the exact wire format.
@@ -256,6 +269,8 @@ def request(port, i, decode, peek, metrics_pid, exchange):
         elif reply != expected:
             raise RuntimeError(f"incorrect response for request {i}")
     latency = (time.monotonic_ns() - start) / 1e6
+    if exchange is watch_exchange:
+        return size, latency, data.count(b"\n")
     if metrics_pid is not None or exchange is not None:
         return size, latency, size
     return size, latency, sum(data.translate(RUNS)) if decode else len(expected)
@@ -270,8 +285,8 @@ def snapshot(pid, count):
                 threads=fields["Threads:"], fds=len(list((root / "fd").iterdir())))
 
 
-def sample(binary, decode=False, connections=1024, peek=False, *, receipts=False, durations=False, alarms=False, digest=False, text=False, metrics=False, paths=False, normalize=False, vectors=False, endpoints=False, telemetry=False, latin1=False, interactive=False, procs=4, clients=8):
-    modes = [(paths, path_exchange), (normalize, normalize_exchange), (vectors, vector_exchange), (telemetry, telemetry_exchange),
+def sample(binary, decode=False, connections=1024, peek=False, *, receipts=False, durations=False, alarms=False, watch=False, digest=False, text=False, metrics=False, paths=False, normalize=False, vectors=False, endpoints=False, telemetry=False, latin1=False, interactive=False, procs=4, clients=8):
+    modes = [(watch, watch_exchange), (paths, path_exchange), (normalize, normalize_exchange), (vectors, vector_exchange), (telemetry, telemetry_exchange),
              (endpoints, endpoint_exchange), (receipts, json_exchange), (durations, duration_exchange), (alarms, alarm_exchange), (text, text_exchange),
              (latin1, latin1_exchange)]
     exchange = digest_client() if digest else next((fn for enabled, fn in modes if enabled), None)
@@ -359,6 +374,7 @@ def main():
     mode.add_argument("--collect", action="store_true", help="assemble each delimited record from owned buffered reads")
     mode.add_argument("--records", action="store_true", help="relay complete records using bufio.Reader.ReadBytes")
     mode.add_argument("--digest", action="store_true", help="hash valid JSON records and check receipts with libxxhash")
+    mode.add_argument("--watch", action="store_true", help="stream JSON acknowledgements and long poll results")
     mode.add_argument("--alarms", action="store_true", help="wait on per-request context deadlines before streaming JSON")
     mode.add_argument("--durations", action="store_true", help="parse duration lines and stream JSON timeouts")
     mode.add_argument("--json", action="store_true", help="validate JSON lines and stream receipts with json.Encoder")
@@ -381,6 +397,8 @@ def main():
     parser.add_argument("--procs", type=int, default=4, help="server GOMAXPROCS")
     parser.add_argument("--clients", type=int, default=8, help="maximum simultaneous client requests")
     args = parser.parse_args()
+    if args.watch and (not args.handlers or not args.buffered or args.snapshots):
+        parser.error("--watch requires --handlers --buffered and cannot use --snapshots")
     if args.snapshots and not args.handlers:
         parser.error("--snapshots requires --handlers")
     if args.procs < 1 or args.clients < 1:
@@ -389,7 +407,7 @@ def main():
         parser.error("a custom connection count must be positive and requires --handlers")
     if args.rounds < 1:
         parser.error("--rounds must be positive")
-    options = ("frames", "decode", "groups", "queued", "handlers", "buffered", "peek", "lines", "collect", "records", "json", "durations", "alarms", "digest", "text", "latin1", "metrics", "paths", "normalize", "vectors", "telemetry", "endpoints", "snapshots")
+    options = ("frames", "decode", "groups", "queued", "handlers", "buffered", "peek", "lines", "collect", "records", "json", "durations", "alarms", "watch", "digest", "text", "latin1", "metrics", "paths", "normalize", "vectors", "telemetry", "endpoints", "snapshots")
     tags = ["tcp" + name for name in options if getattr(args, name)]
     if args.durations or args.alarms:
         tags.append("tcpjson")
@@ -404,7 +422,7 @@ def main():
 
         def run(profile):
             return sample(directory / profile, args.decode or args.frames, args.connections, args.peek,
-                          receipts=args.json, durations=args.durations, alarms=args.alarms, digest=args.digest, text=args.text, latin1=args.latin1, metrics=args.metrics,
+                          receipts=args.json, durations=args.durations, alarms=args.alarms, watch=args.watch, digest=args.digest, text=args.text, latin1=args.latin1, metrics=args.metrics,
                           paths=args.paths, normalize=args.normalize, vectors=args.vectors, endpoints=args.endpoints, telemetry=args.telemetry, interactive=args.interactive,
                           procs=args.procs, clients=args.clients)
 

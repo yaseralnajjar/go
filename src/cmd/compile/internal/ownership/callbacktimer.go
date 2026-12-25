@@ -168,7 +168,11 @@ func signalLink(fn *ir.Func, call *ir.CallExpr) (parent, child *ir.Name) {
 func callbackChannel(fn *ir.Func, call *ir.CallExpr, name string) *ir.Name {
 	switch name {
 	case "ownershipSignalDeadline":
-		if !frameMain(fn) || !plainRuntimeCall(call, name, 3) || call.Args[1].Type() != types.Types[types.TINT64] || call.Args[2].Type() != types.Types[types.TBOOL] {
+		if !frameMain(fn) || !plainRuntimeCall(call, name, 3) || call.Args[1].Type() != types.Types[types.TUINT64] || call.Args[2].Type() != types.Types[types.TBOOL] {
+			return nil
+		}
+	case "ownershipChildCause":
+		if !handoffWorker(fn) || !plainRuntimeCall(call, name, 3) || call.Args[1].Type() != types.Types[types.TUINT64] || call.Args[2].Type() != types.Types[types.TINT] {
 			return nil
 		}
 	case "ownershipSignalCause":

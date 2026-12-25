@@ -167,7 +167,11 @@ func FuzzFrameWait(f *testing.F) {
 	ch := ir.NewNameAt(pos, pkg.Lookup("ch"), typ)
 	field := types.NewField(pos, ch.Sym(), typ)
 	field.Nname = ch
-	fn := ir.NewFunc(pos, pos, pkg.Lookup("worker"), types.NewSignature(nil, []*types.Field{field}, nil))
+	gate := ir.NewNameAt(pos, pkg.Lookup("gate"), types.NewChan(types.NewStruct(nil), types.Cboth))
+	signal := types.NewField(pos, gate.Sym(), gate.Type())
+	signal.Nname = gate
+	fn := ir.NewFunc(pos, pos, pkg.Lookup("worker"), types.NewSignature(nil, []*types.Field{field, signal}, nil))
+	gate.Class, gate.Curfn = ir.PPARAM, fn
 	ch.Class, ch.Curfn = ir.PPARAM, fn
 	temp := func(name string, t *types.Type) *ir.Name {
 		x := ir.NewNameAt(pos, pkg.Lookup(name), t)
@@ -179,10 +183,11 @@ func FuzzFrameWait(f *testing.F) {
 		return ir.NewFunc(pos, pos, ir.Pkgs.Runtime.Lookup(name), types.NewSignature(nil, nil, nil)).Nname
 	}
 	register, await, choose := target("ownershipRegister"), target("ownershipAwait"), target("ownershipChoose")
-	for mode := range 28 {
+	const modes = 34
+	for mode := range modes {
+		f.Add(byte(1), byte(0), byte(mode))
 		f.Add(byte(2), byte(1), byte(mode))
 	}
-	f.Add(byte(1), byte(0), byte(0))
 	f.Add(byte(64), byte(63), byte(0))
 	f.Add(byte(65), byte(64), byte(0))
 	f.Fuzz(func(t *testing.T, n, index, mode byte) {
@@ -204,7 +209,8 @@ func FuzzFrameWait(f *testing.F) {
 		pick := ir.NewAssignStmt(pos, tag, fast)
 		branch := ir.NewIfStmt(pos, test, append(ops, as, guard), ir.Nodes{pick})
 		other := temp("other", word)
-		switch mode % 28 {
+		mode %= modes
+		switch mode {
 		case 1:
 			call.Args[0] = ir.NewConvExpr(pos, ir.OCONVNOP, ptr, other)
 		case 2:
@@ -248,26 +254,31 @@ func FuzzFrameWait(f *testing.F) {
 			branch.Body = append(branch.Body, pick)
 		case 21:
 			cancel.SetAutoTemp(false)
-		case 22, 23, 24, 25, 26, 27:
+		case 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33:
 			call.Args[0] = ir.NewNilExpr(pos, ptr)
 			call.Args[2] = ir.NewBool(pos, false)
 			call.Args[3] = other
-			switch mode % 28 {
-			case 23:
+			// The second group uses the same deadline and mutations
+			// but retains a borrowed parent as a second wake source.
+			if mode >= 28 {
+				call.Args[0] = ir.NewConvExpr(pos, ir.OCONVNOP, ptr, gate)
+			}
+			switch mode {
+			case 23, 29:
 				call.Args[2] = ir.NewBool(pos, true)
-			case 24:
+			case 24, 30:
 				call.Args[4] = ir.NewConvExpr(pos, ir.OCONVNOP, ptr, ch)
-			case 25:
+			case 25, 31:
 				other.SetAddrtaken(true)
-			case 26:
+			case 26, 32:
 				call.Args[1] = ir.NewInt(pos, int64(selected+1))
-			case 27:
+			case 27, 33:
 				call.Args[3] = cancel
 			}
 		}
-		want := (mode%28 == 0 || mode%28 == 22) && count >= 2 && count <= 64
+		want := count <= 64 && (mode == 28 || count >= 2 && (mode == 0 || mode == 22))
 		if (frameWait(fn, branch, branch.Body) == as) != want {
-			t.Fatalf("registrations %d, changed %d, mode %d: want %v", count, selected, mode%28, want)
+			t.Fatalf("registrations %d, changed %d, mode %d: want %v", count, selected, mode, want)
 		}
 	})
 }

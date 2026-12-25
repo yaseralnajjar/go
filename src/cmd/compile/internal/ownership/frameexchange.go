@@ -209,7 +209,7 @@ func (a *fixedAudit) frameWordCall(call *ir.CallExpr, name string, parent ir.Nod
 	case "ownershipSignalLink":
 		p, _ := signalLink(a.viewCaller, call)
 		return p != nil
-	case "ownershipTimerClaim", "ownershipTimerWait", "ownershipSignalDeadline", "ownershipSignalCause":
+	case "ownershipTimerClaim", "ownershipTimerWait", "ownershipSignalDeadline", "ownershipSignalCause", "ownershipChildCause":
 		return callbackChannel(a.viewCaller, call, name) != nil
 	case "ownershipDeadline", "ownershipLocalCause":
 		return clockCall(call, name)

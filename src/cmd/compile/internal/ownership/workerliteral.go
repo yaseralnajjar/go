@@ -144,6 +144,18 @@ func liftWorker(call *ir.CallExpr, fn *ir.Func, loop, outer *ir.RangeStmt, write
 			return false
 		}
 	}
+	// Substitute borrowed handles just like ordinary IR operands.
+	// The frame owns the deadline slot, never the shared signal.
+	for x, timer := range tasks.signals[fn] {
+		if timer.Gate != nil {
+			gate := params[timer.Gate]
+			if gate == nil {
+				return false
+			}
+			timer.Gate = gate
+			tasks.signals[fn][x] = timer
+		}
+	}
 	if ch := tasks.completion[fn]; ch != nil {
 		if params[ch] == nil {
 			return false

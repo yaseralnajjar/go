@@ -152,20 +152,19 @@ func ownershipRegister(channel unsafe.Pointer, index int, sending bool, value ui
 	if (s.send|s.recv|s.timed)&bit != 0 {
 		ownershipFatal()
 	}
-	if channel == nil {
-		// A private timer has no other observers. Once parked, only
-		// the earliest deadline can win. Equal deadlines keep their
-		// individual ordinals, just like duplicate channel cases.
-		if sending || payload != nil || value == 0 {
-			ownershipFatal()
-		}
-		if value == ownershipTimerOff {
-			return
-		}
+	// A derived Done case has one ordinal but two wake sources. The
+	// channel and timer masks may overlap for such a receive. A match
+	// still withdraws the entire selection before waking its owner.
+	if !sending && value != 0 && value != ownershipTimerOff {
 		if s.timed == 0 || value < own.word {
 			own.word, s.timed = value, bit
 		} else if value == own.word {
 			s.timed |= bit
+		}
+	}
+	if channel == nil {
+		if sending || payload != nil || value == 0 {
+			ownershipFatal()
 		}
 		return
 	}
@@ -187,6 +186,11 @@ func ownershipRegister(channel unsafe.Pointer, index int, sending bool, value ui
 		}
 		s.send |= bit
 	} else {
+		// Ordinary receives always store zero, including on slot reuse.
+		if value != 0 && (slot.state.capacity != 0 || slot.state.elemBytes != 0) {
+			ownershipFatal()
+		}
+		s.values[index&ownershipCaseMask] = value
 		s.recv |= bit
 	}
 }
@@ -249,6 +253,16 @@ func ownershipAwait() (int, bool) {
 		own.stopping = true
 	} else if own.state != ownershipMatched || s.queued {
 		ownershipFatal()
+	}
+	// Closing the shared parent delivers no payload. As on expiry,
+	// the selected Done case needs no further channel operation.
+	if !s.sending && s.values[s.winner&ownershipCaseMask] != 0 {
+		if !own.closed || own.stopping {
+			ownershipFatal()
+		}
+		own.ownershipWait = ownershipWait{}
+		s.recv, s.send = 0, 0
+		return s.winner, false
 	}
 	// The selected arm consumes the saved exchange through the usual
 	// receive/send lowering. It must not touch the queue a second time.

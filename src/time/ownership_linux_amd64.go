@@ -291,8 +291,26 @@ func Until(t Time) Duration {
 
 // The context lowering uses these methods through the checked method
 // set, including in callers that do not directly import time.
-func (d Duration) deadline() Time  { return Now().Add(d) }
-func (t Time) remaining() Duration { return Until(t) }
+func (d Duration) deadline() Time { return Now().Add(d) }
+
+// timerTick converts an absolute deadline to the scheduler clock. A
+// monotonic timestamp already uses that clock. For wall times use the
+// same paired reading to measure and anchor the delay. A second sample
+// after the subtraction could silently extend the requested timeout.
+func (t Time) timerTick() uint64 {
+	if t.wall&hasMonotonic != 0 {
+		if t.ext <= 0 {
+			return 0
+		}
+		return uint64(t.ext)
+	}
+	sec, nsec, mono := readTime()
+	d := t.Sub(monotonicTime(sec+unixToInternal, uint64(nsec), mono))
+	if d <= 0 {
+		return 0
+	}
+	return uint64(mono) + uint64(d)
+}
 
 // Unix returns the local time corresponding to sec seconds and nsec
 // nanoseconds since January 1, 1970 UTC. nsec need not be normalized.
