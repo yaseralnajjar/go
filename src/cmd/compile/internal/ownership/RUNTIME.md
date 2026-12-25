@@ -161,10 +161,12 @@ a loop progress obligation. The [linker](../../../link/internal/ld/ownershipfile
 verifies the wrapper and runtime calls. A serial program uses a direct
 bounded or indefinite kernel wait.
 
-The [tests](netpoll_linux_amd64_test.go) use stable, entry-bound descriptors
-and inherited TCP sockets. General worker-local and returned descriptors,
-dynamic network error types and the public listener path remain open.
-Raw syscall callers must still coordinate descriptor reuse.
+The [tests](netpoll_linux_amd64_test.go) cover inherited sockets and
+a server that accepts its own connections. Each [handler](testdata/netpoll/workers.go)
+borrows an independent descriptor in its frame, sets a deadline and
+defers close until its I/O loop returns. Returning a live descriptor
+from its owner, dynamic network error types and the public listener path
+remain open. Raw syscall callers must still coordinate descriptor reuse.
 
 ### Waiting for descriptor readiness and blocking calls together
 

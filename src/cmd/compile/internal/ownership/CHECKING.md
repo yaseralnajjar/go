@@ -3123,9 +3123,8 @@ func main() {
 }
 ```
 
-The compiler binds the receiver only when it can identify one private
-zero-initialized package record or a top-level declaration in a single
-invocation of main. A saved method value must keep the same target.
+A fixed binding requires a private zero-initialized package record
+or a top-level declaration in a single invocation of main. A saved method value must keep the same target.
 Each method and record pair has its own checked body, including recursive
 calls. Two counters of the same type keep distinct locks and data.
 
@@ -3144,6 +3143,35 @@ initialize protected scalar fields before the first call, branch or
 worker launch. The compiler [checks the stores again](syncimport_internal_test.go)
 after lowering. The exemption applies only to the destination.
 Reads on the right side still need the usual access checks.
+
+### Borrowing a receiver in a reusable frame
+
+A method may also operate on a fresh, pointer-free record local to a
+function invocation. A [worker handling an accepted connection](testdata/netpoll/workers.go)
+uses this rule. Two calls can be active at the same source location with
+different mutexes, deadlines and buffers.
+
+The [binding pass](synclocal.go) retains the original value or pointer.
+A direct call passes the address as the first argument of a checked
+method body. Recursive and nested calls use the same convention.
+The compiler accounts for every receiver occurrence, including implicit
+addresses, hidden operands and closure captures. Only its declaration,
+initialization, direct calls, checked mutex operations and data field
+projections can account for a use. Copying the record, changing the
+pointer or publishing it into a worker fails this proof. The usual
+borrow and escape checks still govern addresses of individual fields.
+
+The [mutex audit](mutex.go) requires an acquisition and release on the
+same parameter and the same field. While holding the lock, access to
+a data field through the private receiver can use the original pointer.
+A private lock cannot justify an access to shared package data. The
+final audit checks the pair again after deferred unlocks are lowered.
+
+A [launch loop](workerrange.go) can evaluate an input before its last
+statement launches a worker. Capture slots use the original range key.
+The compiler checks that earlier statements cannot alter the key, skip
+a slot or reuse it. A failed input can return from the caller. This
+proof grants no right to close a channel or infer a completed join.
 
 ### Channels and configuration on a receiver
 
