@@ -500,7 +500,12 @@ func (sel recordSelection) lowerLocalRecords(fn *ir.Func, promoted promotedSlice
 		roots localRecords
 	}
 	var scopes []scope
+	// A jump may bypass a definition or re-enter an earlier store.
+	linear := true
 	ir.Visit(fn, func(n ir.Node) {
+		if n.Op() == ir.OGOTO {
+			linear = false
+		}
 		statementLists(n, func(list *ir.Nodes) {
 			var roots localRecords
 			for i, stmt := range *list {
@@ -513,7 +518,7 @@ func (sel recordSelection) lowerLocalRecords(fn *ir.Func, promoted promotedSlice
 		})
 	})
 	for _, s := range slices.Backward(scopes) {
-		sel.lowerRecordScope(fn, s.list, s.roots, promoted, plan)
+		sel.lowerRecordScope(fn, s.list, s.roots, promoted, plan, linear)
 	}
 }
 
@@ -539,7 +544,7 @@ func (sel recordSelection) collect(fn *ir.Func, stmt ir.Node, roots localRecords
 	return roots
 }
 
-func (sel recordSelection) lowerRecordScope(fn *ir.Func, list *ir.Nodes, roots localRecords, promoted promotedSlices, plan *ownerSlotPlan) {
+func (sel recordSelection) lowerRecordScope(fn *ir.Func, list *ir.Nodes, roots localRecords, promoted promotedSlices, plan *ownerSlotPlan, linear bool) {
 	// A pointer receiver needs one addressable record across calls.
 	// Keep those roots intact and let the scalar-field checker verify
 	// their initializers and method bodies instead of splitting fields.
@@ -662,6 +667,11 @@ func (sel recordSelection) lowerRecordScope(fn *ir.Func, list *ir.Nodes, roots l
 		return r
 	}
 	for _, stmt := range *list {
+		if branch, ok := stmt.(*ir.IfStmt); ok && linear {
+			if store := roots.initialStore(branch); store != nil {
+				stmt = store
+			}
+		}
 		if as, ok := stmt.(*ir.AssignListStmt); ok && roots.parallel(fn, as) {
 			fresh := stageRecords(fn, as, initialize)
 			if displaced, ok := roots.assignRecords(as, fresh); ok {
@@ -721,6 +731,21 @@ func (sel recordSelection) lowerRecordScope(fn *ir.Func, list *ir.Nodes, roots l
 				}
 			}
 			if p, key := roots.parent(as.X); p != nil && len(as.Init()) == 0 && !as.Def {
+				// A new concrete receiver can occupy a distinct slot when
+				// every subsequent read sees this definition. The previous
+				// receiver stays live through evaluation of the new value.
+				if old := p.fields[key]; linear && old != nil && !old.Addrtaken() && interfaceParameterType(old.Type()) && as.Y != nil {
+					t := make(receiverOrigins).lookup(old)
+					if t != nil && t.IsPtr() {
+						as.Y = edit(as.Y)
+						p.fields[key] = promoted.bind(fn, as, old.Type())
+						body.Append(as)
+						if pointer(t) {
+							plan.retire(&body, old, as)
+						}
+						continue
+					}
+				}
 				// Resolve reads before publishing a field. A slice self-read
 				// (including append) materializes its original nil header.
 				// Otherwise the first store is a declaration, so the usual
@@ -764,6 +789,9 @@ func (sel recordSelection) lowerRecordScope(fn *ir.Func, list *ir.Nodes, roots l
 		} else {
 			list.Append(stmt)
 		}
+	}
+	if linear {
+		promoted.pruneNilGuards(list)
 	}
 }
 

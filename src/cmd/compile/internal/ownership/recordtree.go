@@ -148,10 +148,10 @@ func checkedTree(fn *ir.Func, addr *ir.AddrExpr) *ir.AddrExpr {
 // Reconstruct a literal at its declaration or a private list push. The
 // record pass checks every later move and schedules each leaf's cleanup.
 // verifyTemplates rejects any other use, including hidden function values.
-func lowerTreeConstructors(pkg *ir.Package) {
-	trees := collectTrees(pkg)
+func lowerTreeConstructors(pkg *ir.Package) map[*ir.Func]*recordInit {
+	trees, initializers := collectTrees(pkg)
 	if len(trees) == 0 {
-		return
+		return initializers
 	}
 	discardUnusedWrappers(pkg, func(fn *ir.Func) bool {
 		return ir.Any(fn, func(n ir.Node) bool {
@@ -204,6 +204,7 @@ func lowerTreeConstructors(pkg *ir.Package) {
 			}
 		})
 	}
+	return initializers
 }
 
 // Bind the result of New(...).Method(...) exactly where the method

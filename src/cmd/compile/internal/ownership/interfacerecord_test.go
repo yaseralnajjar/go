@@ -18,6 +18,16 @@ func TestStoredReceiver(t *testing.T) {
  s:=stream{Source:src}
  dst:=s.Source
  n,e:=dst.Read(b);if n!=1||e!=nil||b[0]!=4||p.N!=3{return}`},
+		{"pointer reassignment", `p:=new(Cursor);p.N=1
+ s:=stream{Source:p}
+ s.Source=Source(2)
+ n,e:=s.Source.Read(b);if n!=1||e!=nil||b[0]!=2||p.N!=1{return}`},
+		{"saved pointer", `p:=new(Cursor);p.N=1
+ s:=stream{Source:p}
+ q:=s.Source
+ s.Source=Other(0)
+ n,e:=q.Read(b);if n!=1||e!=nil||b[0]!=1{return}
+ m,f:=s.Source.Read(b);if m!=0||f!=io.EOF{return}`},
 		{"tagged snapshot", `var r io.Reader=Source(24)
  var q io.Reader=Other(9)
  for i:=range 30{
@@ -84,12 +94,15 @@ func main(){
 func TestStoredReceiverReject(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
 		{"copy after transfer", "s:=stream{Source:p};q:=s.Source;c:=make(chan *Cursor,1);c<-p;q.Read(b)"},
-		{"redirect live copy", "s:=stream{Source:p};q:=s.Source;s.Source=Other(0);q.Read(b)"},
+		{"write through old owner", "s:=stream{Source:p};q:=s.Source;s.Source=Other(0);p.N=2;q.Read(b)"},
+		{"send old owner", "s:=stream{Source:p};q:=s.Source;s.Source=Other(0);c:=make(chan *Cursor,1);c<-p;q.Read(b)"},
+		{"send new owner", "s:=stream{Source:p};other:=new(Cursor);s.Source=other;c:=make(chan *Cursor,1);c<-other;s.Source.Read(b)"},
 		{"tagged pointer copy", "s:=stream{Source:p};var x io.Reader=Other(1);x=s.Source;x.Read(b)"},
 		{"uninitialized", "var s stream;s.Source.Read(b)"},
 		{"conditional first write", "var s stream;if p.N>0{s.Source=p};s.Source.Read(b)"},
 		{"nil", "s:=stream{Source:p};s.Source=nil;s.Source.Read(b)"},
-		{"pointer reassignment", "s:=stream{Source:p};s.Source=Source(2);s.Source.Read(b)"},
+		{"conditional reassignment", "s:=stream{Source:p};if p.N==0{s.Source=Source(2)};s.Source.Read(b)"},
+		{"jump over reassignment", "s:=stream{Source:p};if p.N>0{goto Done};s.Source=Source(2);Done:s.Source.Read(b)"},
 		{"same pointer sent", "s:=stream{Source:p};c:=make(chan *Cursor,1);c<-p;s.Source.Read(b)"},
 		{"sent before store", "c:=make(chan *Cursor,1);c<-p;s:=stream{Source:p};s.Source.Read(b)"},
 		{"borrow conflict", "s:=stream{Source:p};p.N=2;s.Source.Read(b)"},

@@ -139,9 +139,9 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 			}
 		}
 	}
-	lowerTreeConstructors(pkg)
+	initializers := lowerTreeConstructors(pkg)
 	lowerBorrowedFactories(pkg)
-	dispatch.lowerRecordAccesses(pkg)
+	dispatch.lowerRecordAccesses(pkg, initializers)
 	lowerLinkPaths(pkg)
 	exportCallbacks(pkg)
 	exportInterfaceTemplates(pkg)

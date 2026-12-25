@@ -34,7 +34,7 @@ type constructionInput struct {
 	literal ir.Node
 }
 
-func collectTrees(pkg *ir.Package) map[*ir.Func]*construction {
+func collectTrees(pkg *ir.Package) (map[*ir.Func]*construction, map[*ir.Func]*recordInit) {
 	initializers := make(map[*ir.Func]*recordInit)
 	for _, fn := range pkg.Funcs {
 		method := pkg.OwnershipMethodOrigins[fn]
@@ -45,8 +45,6 @@ func collectTrees(pkg *ir.Package) map[*ir.Func]*construction {
 			if init := initializerBody(fn); init != nil {
 				initializers[fn] = init
 				markTemplate(pkg, fn)
-			} else if method != fn {
-				reject(fn, "cannot validate record initializer method")
 			}
 		}
 	}
@@ -93,7 +91,7 @@ func collectTrees(pkg *ir.Package) map[*ir.Func]*construction {
 			return true
 		})
 	}
-	return trees
+	return trees, initializers
 }
 
 func forwardConstruction(fn *ir.Func, trees map[*ir.Func]*construction) *construction {

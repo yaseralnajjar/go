@@ -1330,12 +1330,7 @@ func TestCallbackLedger(t *testing.T) {
 	checkAllocationFreeBenchmarks(t, "boundfn", "searchfn", "reversefn", "filterfn")
 }
 
-// The caller owns an allocation from another package. Passing a copy of
-// its stored interface through a helper cannot add a release. The ledger
-// must see the final write even when control leaves via panic.
-func TestStoredReceiverLedger(t *testing.T) {
-	dir := setup(t)
-	write(t, dir, "source/source.go", `package source
+const storedCounter = `package source
 import "io"
 type Counter struct{ Value int }
 func New(n int)*Counter{c:=new(Counter);c.Value=n;return c}
@@ -1347,7 +1342,14 @@ func(c *Counter) Read(b []byte)(int,error){
 }
 type Source struct{Reader io.Reader}
 func Take(r io.Reader,b []byte)(int,error){return r.Read(b)}
-`)
+`
+
+// The caller owns an allocation from another package. Passing a copy of
+// its stored interface through a helper cannot add a release. The ledger
+// must see the final write even when control leaves via panic.
+func TestStoredReceiverLedger(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "source/source.go", storedCounter)
 	write(t, dir, "main.go", `package main
 import "example.org/check/source"
 type record struct{Stream source.Source}

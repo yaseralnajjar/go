@@ -45,8 +45,8 @@ func recordAccessBody(fn *ir.Func) bool {
 			// and synchronous method arguments may use this header.
 			v.buffers.Add(x)
 		case templateParameter(p.Type):
-			// Only a synchronous call may use an interface parameter.
-			// It cannot be stored, rebound or returned by the projection.
+			// A synchronous call or a projected receiver field can
+			// consume this value. Neither can rebind the argument.
 			v.interfaces.Add(x)
 		case scalar(p.Type) || p.Type == types.ErrorType:
 			v.locals.Add(x)
@@ -75,7 +75,11 @@ func recordAccessBody(fn *ir.Func) bool {
 	// An element store or a copy through a borrowed header can use the
 	// ordinary method ABI. Keep those calls intact unless the record
 	// also needs dispatch projection or the header itself crosses the call.
-	return v.block(fn.Body, true) && (v.transfersHeader || v.specialized && recordTransferInputs(fn, false) || recordQuery(fn) != nil)
+	body := fn.Body
+	if recordIdentityGuard(fn) {
+		body = body[1:]
+	}
+	return v.block(body, true) && (v.transfersHeader || v.specialized && recordTransferInputs(fn, false) || recordQuery(fn) != nil)
 }
 
 func (v *recordVerifier) boundField(n ir.Node) bool {
@@ -295,6 +299,14 @@ func (v *recordVerifier) assign(n *ir.AssignStmt) bool {
 	}
 	if !types.Identical(n.X.Type(), n.Y.Type()) {
 		return false
+	}
+	if !n.Def && len(n.Init()) == 0 && templateParameter(n.X.Type()) && v.boundField(n.X) {
+		x, ok := n.Y.(*ir.Name)
+		if !ok || !v.interfaces.Has(x) || len(x.Init()) != 0 {
+			return false
+		}
+		v.specialized = true
+		return true
 	}
 	if !n.Def && len(n.Init()) == 0 && fixedSlice(n.X.Type()) && v.boundField(n.X) {
 		if !plainNil(n.Y) && !v.buffer(n.Y) && !v.acquireBuffer(n.Y) {

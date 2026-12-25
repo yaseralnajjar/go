@@ -236,7 +236,7 @@ func stableRecordResult(fn *ir.Func, n ir.Node) bool {
 // A field transfer may delegate to other methods on any of its records.
 // Check callees first. A private copy from the unified reader has an
 // explicit receiver and must earn exactly the same proof as its source.
-func recordTransfers(pkg *ir.Package) recordMethods {
+func recordTransfers(pkg *ir.Package, initializers map[*ir.Func]*recordInit) recordMethods {
 	candidate := make(map[*ir.Func]bool)
 	var candidates []*ir.Func
 	var size int
@@ -257,6 +257,8 @@ func recordTransfers(pkg *ir.Package) recordMethods {
 			candidates = append(candidates, fn)
 			candidate[fn] = true
 			size += recordCost(fn)
+		} else if method != fn && initializerMethod(method) {
+			reject(fn, "cannot validate record initializer method")
 		}
 	}
 	if len(candidates) == 0 {
@@ -272,24 +274,31 @@ func recordTransfers(pkg *ir.Package) recordMethods {
 				continue // a callee outside the candidate set
 			}
 			composed := false
-			if !recursive && len(methods) != 0 {
-				ir.WithFunc(fn, func() {
+			ir.WithFunc(fn, func() {
+				if len(initializers) != 0 {
+					composed = expandRecordStores(fn, initializers)
+				}
+				if !recursive && len(methods) != 0 {
 					methods.bindOperands(fn)
-					composed = methods.compose(fn, &budget)
-				})
-			}
+					composed = methods.compose(fn, &budget) || composed
+				}
+			})
 			if !recordAccessBody(fn) {
 				if composed || pkg.OwnershipMethodOrigins[fn] != nil {
 					reject(fn, "invalid record field transfer template")
 				}
 				continue
 			}
+			guard := recordIdentityGuard(fn)
+			if guard {
+				fn.Body = fn.Body[1:]
+			}
 			ir.WithFunc(fn, func() {
 				if joinRecordReturns(fn) && !recordAccessBody(fn) {
 					reject(fn, "invalid record field transfer after joining returns")
 				}
 			})
-			methods[fn] = recordTransfer{target: fn, cost: recordCost(fn), query: recordQuery(fn)}
+			methods[fn] = recordTransfer{target: fn, identity: guard, cost: recordCost(fn), query: recordQuery(fn)}
 			markTemplate(pkg, fn)
 		}
 	})
@@ -297,9 +306,10 @@ func recordTransfers(pkg *ir.Package) recordMethods {
 }
 
 type recordTransfer struct {
-	target *ir.Func
-	query  ir.Node // pure expression projected without separating the guard
-	cost   int     // node count after composition
+	identity bool // skip the call for an identical receiver and argument
+	target   *ir.Func
+	query    ir.Node // pure expression projected without separating the guard
+	cost     int     // node count after composition
 }
 type recordMethods map[*ir.Func]recordTransfer
 
@@ -394,8 +404,8 @@ func (methods recordMethods) compose(fn *ir.Func, budget *int) bool {
 	return composed
 }
 
-func (d *dispatchRecords) lowerRecordAccesses(pkg *ir.Package) {
-	methods := recordTransfers(pkg)
+func (d *dispatchRecords) lowerRecordAccesses(pkg *ir.Package, initializers map[*ir.Func]*recordInit) {
+	methods := recordTransfers(pkg, initializers)
 	if len(methods) == 0 {
 		return
 	}
@@ -451,6 +461,16 @@ func localRecordReceiver(fn *ir.Func, arg ir.Node, addressed *ir.NameSet) *ir.Na
 func (plan recordTransfer) expand(fn *ir.Func, stmt ir.Node, call *ir.CallExpr, resolve func(ir.Node) *ir.Name) ir.Nodes {
 	target := plan.target
 	pos := call.Pos()
+	if plan.identity {
+		recv, arg := call.Args[0], call.Args[1]
+		if !disjointReceiver(arg, recv.Type()) {
+			box, ok := arg.(*ir.ConvExpr)
+			if ok && recordBox(box, target.Type().RecvParams()[1].Type) && sameRecord(recv, box.X) && resolve(recv) != nil {
+				return ir.Nodes{typecheck.Stmt(ir.NewBlockStmt(pos, nil))}
+			}
+			return nil
+		}
+	}
 	var inputs ir.Nodes
 	locals := make(map[*ir.Name]ir.Node)
 	if !bindRecordInputs(fn, target, call, resolve, locals, &inputs) {

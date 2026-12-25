@@ -85,6 +85,30 @@ func main(){
 	checkProfiles(t, dir, "4 3 3 2 1 1\nA\n")
 }
 
+// The count is both an input and an existing result. Its update must
+// follow evaluation of the call, including a return from an early exit.
+func TestCollectionMixedBindings(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "bytes"
+func batch(b []byte,n int)([][]byte,int) {
+ var rows [][]byte
+ rows=append(rows,bytes.Clone(b))
+ if n==2{return rows,1}
+ rows=append(rows,bytes.Clone(b))
+ return rows,2
+}
+func main(){
+ src:=[]byte{65}
+ n:=2
+ first,n:=batch(src,n)
+ println(len(first),n)
+ second,n:=batch(src,n)
+ println(len(second),n)
+}`)
+	checkProfiles(t, dir, "1 1\n2 2\n")
+}
+
 func TestCollectionResultReject(t *testing.T) {
 	for _, tc := range []struct{ name, src string }{
 		{"duplicate", `func parts(s []byte)([][]byte,[][]byte){

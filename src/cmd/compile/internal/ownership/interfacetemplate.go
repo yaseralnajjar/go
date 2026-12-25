@@ -105,8 +105,8 @@ func StandaloneTemplate(fn *ir.Func) bool {
 // MethodTemplateBody identifies local methods whose calls need a
 // specialized function with an explicit receiver.
 func MethodTemplateBody(fn *ir.Func) bool {
-	if initializerMethod(fn) {
-		return initializerBody(fn) != nil
+	if initializerMethod(fn) && initializerBody(fn) != nil {
+		return true
 	}
 	if builderMethod(fn) {
 		return builderOperation(fn) != ir.OXXX

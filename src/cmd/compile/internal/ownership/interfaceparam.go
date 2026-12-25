@@ -160,6 +160,11 @@ func (plan *interfacePlan) invalid(n, parent, grand ir.Node) bool {
 			if call, ok := parent.(*ir.CallExpr); ok && (fieldIntrinsic(directTarget(call)) || reflectionIntrinsic(directTarget(call))) && len(call.Args) > 0 && call.Args[0] == x {
 				return false
 			}
+			// A checked record transfer projects the store onto a private
+			// caller slot. The concrete interface is still checked there.
+			if as, ok := parent.(*ir.AssignStmt); ok && as.Y == x && as.X.Op() == ir.ODOTPTR && plan.templates[x.Curfn] && recordAccessBody(x.Curfn) {
+				return false
+			}
 			// Argument positions are checked at the enclosing call.
 			if plan.forwarding(directTarget(parent)) {
 				return false

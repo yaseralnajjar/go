@@ -4065,7 +4065,7 @@ if n == 1 && p[0] == 'A' {
 }
 ```
 
-The [read loop](testdata/bench/readloop/main.go) switches between a byte reader and a reader represented by an empty struct. A generated dispatcher forwards both results. Every possible target needs a checked method body. A single pointer receiver may update its state. Replacing the pointer binding, converting a method to a stored function or exporting an arbitrary interface value remains unsupported.
+The [read loop](testdata/bench/readloop/main.go) switches between a byte reader and a reader represented by an empty struct. A generated dispatcher forwards both results. Every possible target needs a checked method body. A single pointer receiver may update its state. A [private field](#switching-a-stored-receiver) can bind a new pointer through a separate slot. A single pointer slot still requires one definition. Converting a method to a stored function or exporting an arbitrary interface value remains unsupported.
 
 ## Stored receivers and copies
 
@@ -4128,8 +4128,8 @@ The [constructor analysis](constructorprep.go) keeps a map from each
 original parameter to its argument slot or a literal supplied by a wrapper.
 On the first call the asserted type differs from the actual receiver type.
 The comma-ok assertion fails, so Go skips the right side of the conjunction.
-The original interface conversion still runs. The compiler checks a
-[whole-record initializer](constructorinit.go) only on a fresh receiver,
+The original interface conversion still runs. During construction the compiler checks the
+[whole-record initializer](constructorinit.go) on a fresh receiver,
 evaluates allocation sizes once and retains scalar defaults when their
 inputs are unknown. Allocation bounds and cleanup use the same checks as
 a literal in the caller.
@@ -4148,6 +4148,48 @@ can read the split fields directly, including in a condition. A competing
 call or receive prevents replacing the original calls with ordinary loads.
 The [tests](constructor_test.go) cover defaults, sizes, observable writes
 through a reused record and rejected cases.
+
+### Switching a stored receiver
+
+A [buffered reader](testdata/bench/bufferrebind/main.go) can switch
+inputs while retaining its buffer.
+
+```go
+r := bufio.NewReader(strings.NewReader("first\nstale\n"))
+a, err := r.ReadString('\n')
+if err != nil {
+    return
+}
+r.Reset(strings.NewReader("second\n"))
+b, err := r.ReadString('\n')
+if err == nil {
+    println(a, b)
+}
+```
+
+The [record checker](recordrebind.go) proves whether a leading equality
+guard returns immediately. It accepts the same private address or
+distinct concrete types. For instance, `r.Reset(r)` keeps unread data.
+If the decision is unknown, the compiler cannot drop the comparison.
+The caller evaluates the new input once before publishing any changes.
+A checked initializer may reuse the exact field in place, reset omitted
+fields to zero and store constants or parameters. Reading a different
+field during replacement would require a separate snapshot.
+
+A zero record has a nil buffer. A successful `make` produces a non-nil
+slice even at length zero. Conditional header writes invalidate that
+fact. A dominating pointer replacement gets a new slot, so an earlier
+copy still reaches the old object. The [allocation tests](recordrebind_linux_amd64_test.go)
+observe both final values and releases. An unresolved jump, an escaping
+field address or a conflicting transfer prevents the proof.
+
+The [result pass](collectionresult.go) can place a newly constructed
+value directly into a fresh local while keeping an existing error
+or scalar untouched until the call returns. In the example, the
+second read reuses `err`. Early returns commit the selected results
+in assignment order. A panic before return leaves the old binding intact.
+
+### Buffered writes
 
 A stored writer can receive a view of a pending prefix. The checked
 method can also fill the spare space from a caller's input, advance its

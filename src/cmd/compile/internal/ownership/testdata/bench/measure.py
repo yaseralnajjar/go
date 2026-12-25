@@ -332,6 +332,7 @@ WORKLOADS = (
     ("discardio", 16777216),
     ("readtext", 4194304),
     ("readbytes", 4194304),
+    ("bufferrebind", 2 * 32768),
     ("bufrecords", 2 * 32768),
     ("boundfn", 1 << 18),
     ("searchfn", 1 << 18),

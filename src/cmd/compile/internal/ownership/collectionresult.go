@@ -143,6 +143,7 @@ func collectionTarget(call *ir.CallExpr) *ir.Func {
 }
 
 // Only fresh destinations can be initialized before the call returns.
+// Reused scalar and error destinations commit after the frame exits.
 // Check the front end's tuple temporaries before removing their stores.
 func collectionBinding(fn *ir.Func, n ir.Node) (ir.Nodes, *ir.CallExpr) {
 	switch as := n.(type) {
@@ -153,7 +154,13 @@ func collectionBinding(fn *ir.Func, n ir.Node) (ir.Nodes, *ir.CallExpr) {
 			return ir.Nodes{x}, call
 		}
 	case *ir.AssignListStmt:
-		if freshBindings(fn, as) {
+		if recordResultBindings(fn, as) {
+			for _, dst := range as.Lhs {
+				x := dst.(*ir.Name)
+				if !ir.IsBlank(x) && x.Defn != as && !scalar(x.Type()) && x.Type() != types.ErrorType {
+					return nil, nil
+				}
+			}
 			call := resultInvocation(as.Rhs)
 			if call != nil && call.Op() == ir.OCALLFUNC && verifiedResultTemps(fn, call.Fun.Type(), resultCallInit(as.Rhs[0]), as.Rhs) {
 				return as.Lhs, call
@@ -202,9 +209,25 @@ func (p *collectionPlacement) expand(caller, body *ir.Func) {
 		}
 		p.used[target] = true
 		p.budget -= cost
+		// Preserve the old values during argument evaluation and on
+		// exceptional exits. Snapshot the entire tuple before publishing
+		// any update, including repeated destinations, from left to right.
+		var stores ir.Nodes
+		for i, dst := range lhs {
+			x := dst.(*ir.Name)
+			if ir.IsBlank(x) || x.Defn == n {
+				continue
+			}
+			if len(stores) == 0 {
+				results.lhs = slices.Clone(lhs)
+			}
+			tmp := caller.NewLocal(call.Pos(), typecheck.LookupNum(".ownershipResult", len(caller.Dcl)), x.Type())
+			results.lhs[i] = tmp
+			stores.Append(typecheck.Stmt(ir.NewAssignStmt(call.Pos(), x, tmp)))
+		}
 		results.place(caller, frame, call)
 		p.expand(caller, frame)
-		return frame.Body
+		return append(frame.Body, stores...)
 	})
 }
 

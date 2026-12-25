@@ -36,13 +36,20 @@ func recordForwardingInputs(fn *ir.Func) bool {
 	invalid = func(n ir.Node) bool {
 		return ir.DoChildrenWithHidden(n, func(child ir.Node) bool {
 			if x, ok := child.(*ir.Name); ok && inputs.Has(x) {
+				if as, ok := n.(*ir.AssignStmt); ok && as.Y == x && as.X.Op() == ir.ODOTPTR {
+					return false // recordAccessBody must verify the field
+				}
 				call, ok := n.(*ir.CallExpr)
 				return !ok || call.Op() != ir.OCALLFUNC || !slices.Contains(call.Args, child)
 			}
 			return invalid(child)
 		})
 	}
-	return !invalid(fn)
+	body := fn.Body
+	if recordIdentityGuard(fn) {
+		body = body[1:]
+	}
+	return !slices.ContainsFunc(body, invalid)
 }
 
 // A method can use a stored interface or function without passing the surrounding
