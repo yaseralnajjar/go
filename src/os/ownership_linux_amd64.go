@@ -194,6 +194,12 @@ func ReadFile(name string) ([]byte, error) {
 	}
 }
 
+// Exit causes the current program to exit with the given status code.
+// The program terminates immediately. Deferred functions are not run.
+func Exit(code int) {
+	syscall.Exit(code)
+}
+
 // Getpid returns the process id of the caller.
 func Getpid() int { return syscall.Getpid() }
 

@@ -14,19 +14,6 @@ import (
 	"syscall"
 )
 
-type descriptor int
-
-func (fd descriptor) Read(p []byte) (int, error) {
-	n, err := syscall.Read(int(fd), p)
-	if err != nil {
-		return 0, err
-	}
-	if n == 0 && len(p) > 0 {
-		return 0, io.EOF
-	}
-	return n, nil
-}
-
 func main() {
 	if len(os.Args) > 1 {
 		for _, path := range os.Args[1:] {
@@ -48,7 +35,7 @@ func main() {
 		}
 		return
 	}
-	src, err := io.ReadAll(descriptor(syscall.Stdin))
+	src, err := io.ReadAll(os.Stdin)
 	if err != nil {
 		println("jsonvalid: read failed")
 		return

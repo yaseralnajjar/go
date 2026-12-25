@@ -640,6 +640,9 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 			installTimer(fn)
 			continue
 		}
+		if base.Flag.Std && base.Ctxt.Pkgpath == "syscall" && fn.Sym().Name == "Exit" {
+			continue // declaration and scalar ABI verified by planFileOperations
+		}
 		if target := files[fn]; target != "" {
 			installFileOperation(fn, target, &effects, errnoTable)
 			continue

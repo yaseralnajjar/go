@@ -127,6 +127,26 @@ A parked G cannot change its descriptor or interest. Linux overwrites only the r
 
 An empty nonblocking probe of a large set still costs a kernel scan. While there is runnable work, the scheduler spreads that cost over one turn per eight distinct descriptors in the last probe, rounded up and capped at 16 turns. New arrivals have each just missed a private probe. They can use the remaining turns without restarting the interval. It checks the monotonic clock before skipping a probe. It retries at the first scheduling opportunity after 16 microseconds or the earliest finite deadline, whichever comes first. This bounds skipped opportunities, not the time taken by a running goroutine. The clock check uses the current earliest deadline, including new arrivals. The scheduler checks helper completions independently on every turn and always probes before sleeping. The two bounds use 16 bytes per scheduler. [Clock and turn checks](../../../../runtime/ownership_readiness_linux_amd64_test.go) and [progress under load](poll_linux_amd64_test.go) exercise both limits.
 
+### Explicit process exit
+
+The [os package](../../../../os/ownership_linux_amd64.go) delegates Exit
+to syscall.Exit. The [declaration check](fileio.go) requires the exact
+one-integer, no-result ABI. The [linker](../../../link/internal/ld/ownershipfile.go)
+requires the upstream [runtime wrapper](../../../../runtime/runtime.go)
+to call [runtime.exit](../../../../runtime/sys_linux_amd64.s) and checks
+the whole exit_group leaf. The status reaches Linux from the calling
+frame. A per-thread exit would leave the process running.
+
+Process termination ends all remaining lifetimes together. Linux tears
+down the address space. The compiler must neither run pending user
+defers nor wait for other goroutines. Resources requiring orderly
+cleanup must be released before Exit. This differs from a normal return,
+a recoverable panic and runtime.Goexit. The checked test driver lacks
+the hosted PanicOnExit0 hook, so the linker rejects a reachable
+syscall.Exit in that driver. [Tests](processexit_linux_amd64_test.go)
+exercise exit status and deferred calls from both main and workers,
+and reject altered declarations and termination paths.
+
 ### Standard streams
 
 The checked [os package](../../../../os/ownership_linux_amd64.go) borrows

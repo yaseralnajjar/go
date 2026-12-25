@@ -234,6 +234,19 @@ func planFileOperations(pkg *ir.Package, table string) fileOperations {
 		if fn.IsPackageInit() || fn.Sym().Pkg != types.LocalPkg {
 			continue
 		}
+		if base.Ctxt.Pkgpath == "syscall" && fn.Sym().Name == "Exit" {
+			// The runtime already implements syscall.Exit. Its single
+			// scalar argument cannot carry a borrow across termination.
+			sig := fn.Type()
+			if fn.Body != nil || fn.Sym().Linkname != "" || fn.Pragma != ir.Noescape ||
+				sig.Recv() != nil || sig.HasShape() || sig.IsVariadic() || sig.NumResults() != 0 ||
+				sig.NumParams() != 1 || sig.Param(0).Type != types.Types[types.TINT] {
+				reject(fn, "invalid process exit declaration")
+			} else {
+				saveSummary(pkg, fn, ir.OwnershipSummary{ReadOnly: []byte{0}})
+			}
+			continue
+		}
 		// In syscall every bodyless declaration needs a descriptor contract.
 		// internal/poll also has its own scalar scheduler operations.
 		system := base.Ctxt.Pkgpath == "syscall" && (len(fn.Body) == 0 || fn.Sym().Name == "errnoText")

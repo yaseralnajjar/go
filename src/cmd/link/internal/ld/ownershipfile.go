@@ -67,7 +67,7 @@ func (p ownershipPaths) record(caller string, private bool, targets ...string) {
 	for _, name := range targets {
 		abi := sym.SymVerABIInternal
 		switch name {
-		case "runtime.rt_sigaction", "runtime.sched_getaffinity", "internal/cpu.cpuid", "internal/cpu.xgetbv", "internal/cpu.getGOAMD64level":
+		case "runtime.exit", "runtime.rt_sigaction", "runtime.sched_getaffinity", "internal/cpu.cpuid", "internal/cpu.xgetbv", "internal/cpu.getGOAMD64level":
 			abi = sym.SymVerABI0
 		}
 		target := ldr.Lookup(name, abi)
@@ -156,6 +156,7 @@ func (ctxt *Link) ownershipFilePaths() ownershipPaths {
 			p.add(wrapper, "runtime.ownershipSocketAddress")
 		}
 	}
+	p.add("syscall.Exit", "runtime.exit")
 	p.add("runtime.ownershipInitArgs", "runtime.ownershipSysFcntl")
 	p.add("internal/poll.standardPollable", "runtime.ownershipStandardPollable")
 	p.add("internal/poll.pollTicket", "runtime.ownershipPollTicket")

@@ -56,6 +56,12 @@ func Close(fd int) error
 //go:noescape
 func fcntl(fd, cmd, arg int) (int, error)
 
+// Exit terminates the calling process with the given status.
+// Implemented by the runtime.
+//
+//go:noescape
+func Exit(code int)
+
 // CloseOnExec marks fd to be closed on exec.
 func CloseOnExec(fd int) { fcntl(fd, F_SETFD, FD_CLOEXEC) }
 

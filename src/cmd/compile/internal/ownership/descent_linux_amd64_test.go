@@ -589,3 +589,63 @@ func TestJSONFiles(t *testing.T) {
 		}
 	}
 }
+
+// The report is streamed to stdout, independently of the lifetime
+// events on stderr. An invalid record changes the final status without
+// interrupting subsequent records.
+func TestJSONReport(t *testing.T) {
+	dir := streamProgram(t, "jsonreport")
+	overlay := ledgerOverlay(t)
+	for _, flags := range [][]string{nil, {"-ownership", overlay}, {"-ownership", overlay, "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("build %v: %v %s", flags, err, out)
+		}
+		var baseline ledgerStats
+		for _, input := range []string{"", "true\nnull", strings.Repeat(" ", 8193) + "[]\n\n{}", "[1,]\n{}\r\n0", strings.Repeat("{\"x\":1}\n", 128), strings.Repeat("{\"x\":1}\n", 4096)} {
+			var log, want bytes.Buffer
+			status, line := 0, 0
+			for text := range strings.Lines(input) {
+				line++
+				valid := json.Valid([]byte(text))
+				if !valid {
+					status = 1
+				}
+				fmt.Fprintf(&want, "{\"line\":%d,\"valid\":%t}\n", line, valid)
+			}
+			cmd := testenv.Command(t, filepath.Join(dir, "app"))
+			cmd.Stdin = strings.NewReader(input)
+			cmd.Stderr = &log
+			out, err := cmd.Output()
+			if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != status || !bytes.Equal(out, want.Bytes()) {
+				t.Fatalf("%v: %d lines: want exit %d and %d bytes, got %v and %d bytes", flags, line, status, want.Len(), err, len(out))
+			}
+			if len(flags) == 0 {
+				if log.Len() != 0 {
+					t.Fatalf("diagnostic: %s", log.String())
+				}
+				continue
+			}
+			// Empty input can return without ever allocating a record.
+			// The ledger requires at least one allocation event.
+			if line == 0 && log.Len() == 0 {
+				continue
+			}
+			// For this command the observed exit status is the completion
+			// event. No worker or process-scoped table remains live at exit.
+			completion := fmt.Sprintf("exit %d\n", cmd.ProcessState.ExitCode())
+			stats, err := readLedger(io.MultiReader(&log, strings.NewReader(completion)), completion, func(generation, uint64) {})
+			if err != nil || stats.acquired != stats.released {
+				t.Fatalf("%v: %d lines: %+v %v", flags, line, stats, err)
+			}
+			if line == 128 {
+				baseline = stats
+			}
+			if line == 4096 {
+				if stats.acquired <= baseline.acquired || stats.peakBytes > baseline.peakBytes*2 || stats.peakObjects > baseline.peakObjects*2 {
+					t.Fatalf("unbounded live state: %+v -> %+v", baseline, stats)
+				}
+				t.Logf("%v: 128 lines %+v, 4096 lines %+v", flags, baseline, stats)
+			}
+		}
+	}
+}

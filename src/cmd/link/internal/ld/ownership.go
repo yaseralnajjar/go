@@ -175,6 +175,13 @@ func (ctxt *Link) checkOwnershipText() {
 	printLock, printUnlock := lookup("PrintLock"), lookup("PrintUnlock")
 	process := ldr.Lookup("runtime.ownershipProcess", 0)
 	testArgs, testFail := lookup("TestArgs"), lookup("TestFail")
+	// Unlike the hosted testing package, the checked test driver has
+	// no PanicOnExit0 hook. Never let early exit report a passing run.
+	if testArgs != 0 && ldr.AttrReachable(testArgs) {
+		if exit := ldr.Lookup("syscall.Exit", sym.SymVerABIInternal); exit != 0 && ldr.AttrReachable(exit) {
+			Exitf("ownership: process exit bypasses the checked test driver")
+		}
+	}
 	output := ldr.Lookup("runtime.ownershipOutput", 0)
 	pollBuffer := lookup("PollBuffer")
 	initPollWake, waitMixed := lookup("InitPollWake"), lookup("WaitMixed")
@@ -1279,7 +1286,7 @@ func ownershipWorkerLeaf(name string) bool {
 	switch name {
 	case "runtime.ownershipPrintLock", "runtime.ownershipPrintUnlock",
 		"runtime.ownershipWrite", "runtime.ownershipWriteln", "runtime.ownershipWriteInt", "runtime.ownershipWriteBool",
-		"runtime.ownershipFatal", "runtime.memmove", "runtime.memclrNoHeapPointers",
+		"syscall.Exit", "runtime.ownershipFatal", "runtime.memmove", "runtime.memclrNoHeapPointers",
 		"runtime.cmpstring", "runtime.memequal", "runtime.decoderune", "runtime.ownershipStringEqual",
 		"runtime.ownershipFloat32Bits", "runtime.ownershipFloat32Value", "runtime.ownershipFloat64Bits", "runtime.ownershipFloat64Value",
 		"runtime.f32equal", "runtime.f64equal", "runtime.c64equal", "runtime.c128equal", "runtime.memequal0", "runtime.memequal8", "runtime.memequal16", "runtime.memequal32", "runtime.memequal64", "runtime.memequal128":
@@ -1506,6 +1513,14 @@ func (ctxt *Link) ownershipTextOK(s loader.Sym) bool {
 	case "runtime.madvise", "runtime.sched_getaffinity":
 		relocs := ldr.Relocs(s)
 		return *flagEntrySymbol == ownershipHandoffEntry && ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABI0 && relocs.Count() == 0
+	case "syscall.Exit":
+		return !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
+	case "runtime.exit":
+		// Upstream ABI0 leaf: load the status from the first slot and
+		// invoke Linux exit_group. Never accept per-thread exit here.
+		rs := ldr.Relocs(s)
+		return ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABI0 && rs.Count() == 0 &&
+			string(ldr.Data(s)) == "\x8b\x7c\x24\x08\xb8\xe7\x00\x00\x00\x0f\x05\xc3"
 	case "runtime.futex", "runtime.procyieldAsm", "runtime.rt_sigaction":
 		relocs := ldr.Relocs(s)
 		return ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABI0 && relocs.Count() == 0

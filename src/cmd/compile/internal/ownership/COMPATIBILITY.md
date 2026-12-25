@@ -254,6 +254,14 @@ buffered writers still need additional lifetime and method support.
 
 The checked [encoding/json](../../../../encoding/json/ownership_scan.go) package provides `Valid`. It uses `encoding/binary` to scan ordinary quoted bytes a word at a time. The caller keeps the input. The scanner keeps only a stack of closing delimiters, including for nested objects and arrays. It limits nesting to 10,000 containers and accepts duplicate member names, unpaired escaped surrogates and invalid UTF-8 in quoted strings, as ordinary `encoding/json.Valid` does. Unmarshaling and streaming decoders remain unavailable.
 
+[jsonreport](testdata/jsonreport/main.go) validates newline-delimited
+JSON and emits one object per line. It combines a buffered standard
+input reader, a persistent JSON encoder and separate diagnostics.
+The command processes the entire stream after an invalid record and
+exits with status 1. An I/O error stops processing with status 2.
+The [differential tests](descent_linux_amd64_test.go) check the actual
+status and output bytes and trace allocation lifetimes before exit.
+
 [jsonvalid](testdata/jsonvalid/main.go) reads named files or one document from standard input. File failures distinguish missing paths, permission errors, directories and other read errors through checked error causes. The [differential test](descent_linux_amd64_test.go) compares the scanner and a [recursive parser](testdata/jsoncheck/main.go) with the ordinary library. It checks the allocation ledger after success and early returns, including errors at the nesting limit.
 
 [jsonlines](testdata/jsonlines/main.go) counts valid and invalid newline-delimited records, including empty lines and a final record without a newline. A worker reads up to 8 KiB at a time. It uses `bytes.IndexByte` to advance a [borrowed cursor](CHECKING.md#following-a-slice-cursor) and lends complete records directly to `json.Valid`. Only a record spanning reads needs a separate buffer. The worker reuses that buffer and sends the totals back to main. Its storage depends on the longest split record and nesting depth. An input without newlines can still require buffering the entire record.

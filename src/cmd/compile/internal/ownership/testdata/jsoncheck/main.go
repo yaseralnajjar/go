@@ -7,21 +7,8 @@ package main
 
 import (
 	"io"
-	"syscall"
+	"os"
 )
-
-type descriptor int
-
-func (fd descriptor) Read(p []byte) (int, error) {
-	n, err := syscall.Read(int(fd), p)
-	if err != nil {
-		return 0, err
-	}
-	if n == 0 && len(p) > 0 {
-		return 0, io.EOF
-	}
-	return n, nil
-}
 
 func space(p []byte, i int) int {
 	for i >= 0 && i < len(p) {
@@ -202,7 +189,7 @@ func valid(p []byte) bool {
 }
 
 func main() {
-	src, err := io.ReadAll(descriptor(syscall.Stdin))
+	src, err := io.ReadAll(os.Stdin)
 	if err != nil {
 		println("jsoncheck: read failed")
 		return
