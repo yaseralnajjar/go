@@ -110,3 +110,39 @@ func rwunlock(state *uint32)
 
 //go:noescape
 func runlock(state *uint32)
+
+// Map is a concurrent map whose zero value is empty. A Map must not
+// be copied after first use. The ownership compiler infers the typed
+// storage for each key and protects all entries with the same mutex.
+type Map struct {
+	_     [0]func()
+	guard Mutex
+}
+
+// Load returns the value stored for key and whether it was present.
+func (m *Map) Load(key any) (value any, ok bool)
+
+// Store sets the value for key.
+func (m *Map) Store(key, value any)
+
+// Swap stores value and reports the previous mapping.
+func (m *Map) Swap(key, value any) (previous any, loaded bool)
+
+// LoadOrStore returns an existing mapping or installs and returns value.
+// The loaded result reports whether the mapping already existed.
+func (m *Map) LoadOrStore(key, value any) (actual any, loaded bool)
+
+// LoadAndDelete deletes key and reports its previous mapping.
+func (m *Map) LoadAndDelete(key any) (value any, loaded bool)
+
+// Delete removes key.
+func (m *Map) Delete(key any)
+
+// CompareAndSwap replaces old with new if key is present and equals old.
+func (m *Map) CompareAndSwap(key, old, new any) (swapped bool)
+
+// CompareAndDelete deletes key if it is present and equals old.
+func (m *Map) CompareAndDelete(key, old any) (deleted bool)
+
+// Clear deletes all mappings.
+func (m *Map) Clear()

@@ -101,11 +101,11 @@ func (s *snapshotText) encode(v ir.Node) ir.Node {
 // The reader never holds the lock during lookup. A balanced decision
 // tree returns literals directly, so no table address or dynamic backing
 // storage enters the executable's shared state.
-func (s *snapshotText) declare(x *ir.Name, id int) {
+func (s *snapshotText) declare(x *ir.Name, prefix string, id int) {
 	pos := x.Pos()
 	param := types.NewField(pos, typecheck.Lookup("id"), types.Types[types.TINT])
 	result := types.NewField(pos, nil, types.Types[types.TSTRING])
-	s.lookup = ir.NewFunc(pos, pos, typecheck.LookupNum("snapshot.text", id), types.NewSignature(nil, []*types.Field{param}, []*types.Field{result}))
+	s.lookup = ir.NewFunc(pos, pos, typecheck.LookupNum(prefix+"text", id), types.NewSignature(nil, []*types.Field{param}, []*types.Field{result}))
 	typecheck.DeclFunc(s.lookup)
 	defer typecheck.FinishFuncBody()
 	var build func(int, int) ir.Node

@@ -278,6 +278,9 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 			return
 		}
 		tasks.lowerWaitGroups(pkg)
+		if base.Errors() == 0 {
+			lowerSyncMaps(pkg)
+		}
 		// A failed lowering can leave sync calls in the body. They are
 		// not mutex operations and cannot be audited as critical sections.
 		if base.Errors() != 0 {
@@ -608,6 +611,10 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 			if !onceFactory(fn) || fn.Pragma != 0 || fn.Body != nil {
 				reject(fn, "invalid OnceFunc declaration")
 			}
+			markIntrinsic(pkg, fn)
+			continue
+		}
+		if base.Flag.Std && base.Ctxt.Pkgpath == "sync" && fn.Pragma == 0 && mapMethod(fn) != "" {
 			markIntrinsic(pkg, fn)
 			continue
 		}

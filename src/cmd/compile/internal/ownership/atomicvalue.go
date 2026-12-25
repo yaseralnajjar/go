@@ -61,15 +61,19 @@ func valueMethod(fn *ir.Func) string {
 }
 
 func valueCall(call *ir.CallExpr) (*ir.Name, string) {
+	return snapshotCall(call, atomicValueType, valueMethod)
+}
+
+func snapshotCall(call *ir.CallExpr, matches func(*types.Type) bool, method func(*ir.Func) string) (*ir.Name, string) {
 	x, sel := directSyncCall(call)
-	if x == nil || !atomicValueType(x.Type()) || len(call.Init()) != 0 || call.IsDDD || call.DeferAt != nil || call.RType != nil || sel.Selection == nil || sel.Selection.Sym != sel.Sel {
+	if x == nil || !matches(x.Type()) || len(call.Init()) != 0 || call.IsDDD || call.DeferAt != nil || call.RType != nil || sel.Selection == nil || sel.Selection.Sym != sel.Sel {
 		return nil, ""
 	}
 	name := ir.MethodExprName(sel)
 	if name == nil || name.Func == nil {
 		return nil, ""
 	}
-	op := valueMethod(name.Func)
+	op := method(name.Func)
 	if op == "" || op != sel.Sel.Name || len(call.Args) != name.Func.Type().NumParams()+1 || !types.IdenticalStrict(name.Func.Type().Recv().Type.Elem(), x.Type()) {
 		return nil, ""
 	}
@@ -81,6 +85,7 @@ func valueCall(call *ir.CallExpr) (*ir.Name, string) {
 // so a comma-ok assertion never tests a different generation.
 type valueCell struct {
 	guardedPublication
+	indirect        bool // copy a frozen pointee when no use observes its address
 	payload, layout *types.Type
 	present         map[ir.Node]bool
 	text            *snapshotText
@@ -168,7 +173,7 @@ func (p *valuePlan) record(call *ir.CallExpr) {
 	p.calls[call] = a
 }
 
-func (c *valueCell) declare(pkg *ir.Package, x *ir.Name) {
+func (c *valueCell) declare(pkg *ir.Package, x *ir.Name, prefix string) {
 	if c.payload == nil {
 		// No writes anywhere in the closed graph. The only information
 		// a Load can return is absence. Keep verifying every reference.
@@ -177,14 +182,17 @@ func (c *valueCell) declare(pkg *ir.Package, x *ir.Name) {
 
 	// Preserve the actual pointer until the alias graph has accounted
 	// for readers and writers through both atomic APIs.
-	if c.payload.IsPtr() {
+	if c.payload.IsPtr() && !c.indirect {
 		c.layout = c.payload
 		return
 	}
 	payload := c.payload
+	if c.indirect {
+		payload = payload.Elem()
+	}
 	if c.text != nil {
 		payload = c.text.layout
-		c.text.declare(x, len(pkg.Externs))
+		c.text.declare(x, prefix, len(pkg.Externs))
 	}
 	if len(c.channels) != 0 {
 		payload = types.Types[types.TINT]
@@ -198,7 +206,7 @@ func (c *valueCell) declare(pkg *ir.Package, x *ir.Name) {
 		reject(x, "atomic.Value snapshot exceeds the guarded copy limit")
 		return
 	}
-	c.guardedPublication.declare(pkg, x, "snapshot.", c.layout, x.Type().Field(1).Type, func(a, b ir.Node) ir.Node {
+	c.guardedPublication.declare(pkg, x, prefix, c.layout, x.Type().Field(1).Type, func(a, b ir.Node) ir.Node {
 		// The empty representation has a zero payload, never a stale value.
 		present := ir.NewBinaryExpr(a.Pos(), ir.OEQ, versionPart(a, 1), versionPart(b, 1))
 		equal := snapshotEqual(versionPart(a, 0), versionPart(b, 0))
@@ -285,7 +293,7 @@ func (tasks *taskChecks) lowerAtomicValues(pkg *ir.Package, pointers pointerValu
 	}
 	original := pkg.Funcs
 	for _, x := range p.order {
-		p.cells[x].declare(pkg, x)
+		p.cells[x].declare(pkg, x, "snapshot.")
 	}
 	if base.Errors() != 0 {
 		return true

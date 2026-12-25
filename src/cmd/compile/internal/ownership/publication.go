@@ -337,12 +337,17 @@ func (c *publication) declare(pkg *ir.Package, x *ir.Name) {
 // Pointer publications compare identities. Value publications compare
 // concrete values. Both protocols serialize a typed copy at one address.
 type guardedPublication struct {
+	guard, value           *ir.Name
+	loadOrStore            *ir.Func
+	insertIfAbsent         bool
 	load, store, swap, cas *ir.Func
 	usesCAS                bool
 }
 
 func (c *guardedPublication) method(op string) *ir.Func {
 	switch op {
+	case "LoadOrStore":
+		return c.loadOrStore
 	case "Load":
 		return c.load
 	case "Store":
@@ -365,10 +370,15 @@ func (c *guardedPublication) declare(pkg *ir.Package, x *ir.Name, prefix string,
 	// runs. Keep their synthesized symbols in distinct namespaces.
 	id := len(pkg.Externs)
 	value := ir.NewNameAt(pos, typecheck.LookupNum(prefix+"value", id), t)
-	guard := ir.NewNameAt(pos, typecheck.LookupNum(prefix+"guard", id), lock)
-	value.Class, guard.Class = ir.PEXTERN, ir.PEXTERN
-	guard.SetAddrtaken(true)
-	pkg.Externs = append(pkg.Externs, value, guard)
+	value.Class = ir.PEXTERN
+	c.value = value
+	pkg.Externs = append(pkg.Externs, value)
+	if c.guard == nil {
+		c.guard = ir.NewNameAt(pos, typecheck.LookupNum(prefix+"guard", id), lock)
+		c.guard.Class = ir.PEXTERN
+		c.guard.SetAddrtaken(true)
+		pkg.Externs = append(pkg.Externs, c.guard)
+	}
 	if t.IsArray() {
 		pkg.OwnershipSharedStorage.Add(value)
 	}
@@ -387,12 +397,7 @@ func (c *guardedPublication) declare(pkg *ir.Package, x *ir.Name, prefix string,
 		fn := ir.NewFunc(pos, pos, typecheck.LookupNum(prefix+op, id), types.NewSignature(nil, params, results))
 		typecheck.DeclFunc(fn)
 		defer typecheck.FinishFuncBody()
-		method := func(name string) ir.Node {
-			addr := typecheck.Expr(ir.NewAddrExpr(pos, guard))
-			sel := typecheck.NewMethodExpr(pos, addr.Type(), typecheck.Lookup(name))
-			return typecheck.Call(pos, sel, ir.Nodes{addr}, false)
-		}
-		fn.Body.Append(method("Lock"))
+		fn.Body.Append(publicationLock(c.guard, "Lock"))
 		var result *ir.Name
 		if len(results) != 0 {
 			result = fn.Dcl[len(params)]
@@ -406,18 +411,34 @@ func (c *guardedPublication) declare(pkg *ir.Package, x *ir.Name, prefix string,
 			if result != nil {
 				fn.Body.Append(assign(result, value))
 			}
-			if len(params) != 0 {
+			if op == "LoadOrStore" {
+				// On a miss return the inserted payload, retaining the
+				// original false presence bit as the loaded result.
+				missing := ir.NewUnaryExpr(pos, ir.ONOT, versionPart(result, 1))
+				insert := ir.Nodes{assign(value, fn.Dcl[0]), assign(versionPart(result, 0), versionPart(fn.Dcl[0], 0))}
+				fn.Body.Append(typecheck.Stmt(ir.NewIfStmt(pos, missing, insert, nil)))
+			} else if len(params) != 0 {
 				fn.Body.Append(assign(value, fn.Dcl[0]))
 			}
 		}
-		fn.Body.Append(method("Unlock"))
+		fn.Body.Append(publicationLock(c.guard, "Unlock"))
 		if result != nil {
 			fn.Body.Append(typecheck.Stmt(ir.NewReturnStmt(pos, ir.Nodes{result})))
 		}
 		return fn
 	}
 	c.load, c.store, c.swap = helper("Load"), helper("Store"), helper("Swap")
+	if c.insertIfAbsent {
+		c.loadOrStore = helper("LoadOrStore")
+	}
 	if c.usesCAS {
 		c.cas = helper("CAS")
 	}
+}
+
+func publicationLock(guard *ir.Name, op string) ir.Node {
+	pos := guard.Pos()
+	addr := typecheck.Expr(ir.NewAddrExpr(pos, guard))
+	sel := typecheck.NewMethodExpr(pos, addr.Type(), typecheck.Lookup(op))
+	return typecheck.Call(pos, sel, ir.Nodes{addr}, false)
 }

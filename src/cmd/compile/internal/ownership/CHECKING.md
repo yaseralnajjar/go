@@ -163,6 +163,49 @@ Under these conditions the reader can copy the value at the original pointer loa
 [Tests](sharedversion_test.go) cover repeated replacement, branches, readers and writers, and a million publications with the allocation ledger enabled. A [graph oracle](sharedversion_internal_test.go) checks selection against transitive closure. A [separate package](testdata/bench/versions/store/store.go) exercises concrete instantiations of a generic record.
 
 
+### Concurrent map publication
+
+For a stable `sync.Map`, [key analysis](syncmap.go) groups the operations
+on each distinct pair of dynamic type and constant value. The map lives
+in the entry frame or private package storage. Its keys can be integers,
+booleans or strings. The compiler must see one concrete payload type per
+key. Different keys may have different payloads.
+
+```go
+var registry sync.Map
+p := new(int)
+*p = 42
+registry.Store("job", p)
+done := make(chan bool)
+go func() {
+	value, found := registry.LoadAndDelete("job")
+	done <- found && *value.(*int) == 42
+}()
+println(<-done)
+```
+
+[Lifetime analysis](syncmaplower.go) follows each published pointer
+through branches and loop backedges. A fresh allocation starts a new
+lifetime. An alias, address escape, subsequent mutation or observable
+pointer identity prevents copying the pointee. Readers can inspect an
+immutable projection after deletion or replacement. The compiler also
+accepts small pointer-free values and strings with known static storage.
+
+The [publication helpers](publication.go) evaluate arguments before
+locking. All entries share one mutex so `Clear` is atomic across keys.
+Each operation copies the payload and presence bit together. Deletion
+zeros both fields. `LoadOrStore` always returns a value and reports
+whether it found an existing entry. Other lookups need a guard on the
+corresponding result before a type assertion. A later successful lookup
+does not establish presence for an earlier result.
+
+The current representation cannot express arbitrary dynamic keys, nil
+payloads, heterogeneous values at one key, mutable pointer sharing or
+`Range`. These operations remain unsupported. [Integration tests](syncmap_test.go)
+exercise contention, conditional updates and diagnostics. A [separate
+execution model](syncmap_internal_test.go) checks mutations across
+alternative paths and repeated allocations.
+
 ### Atomic publication
 
 A direct `sync/atomic.Pointer[T]` operation can publish an immutable scalar or small record or array with scalar leaves. The cell must be a local of the single entry frame or a private package variable in main. The first unconditional store must precede all reads and every launch that can access the cell. Store, Swap and both pointer arguments of CompareAndSwap accept a fresh non-nil value or an [immutable version](#immutable-versions) already available to the caller.

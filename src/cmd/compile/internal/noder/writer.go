@@ -1212,6 +1212,8 @@ func (w *writer) funcExt(obj *types2.Func) {
 					syncOp = decl.Recv == nil
 				case "Add", "Do", "Done", "Go", "Wait":
 					syncOp = decl.Recv != nil
+				case "Load", "Store", "Swap", "LoadOrStore", "LoadAndDelete", "Delete", "CompareAndSwap", "CompareAndDelete", "Clear":
+					syncOp = decl.Recv != nil
 				}
 			}
 			fileOp := base.Flag.Ownership && base.Flag.Std && base.Ctxt.Pkgpath == "syscall" &&
