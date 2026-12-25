@@ -564,6 +564,10 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 	}
 	cancellation := make(cancellationProof)
 	for _, fn := range checked {
+		if base.Ctxt.OwnershipAssembly != nil && fn.Body == nil && FrameIntrinsic(fn.Sym().Pkg.Path, fn.Sym().Name) {
+			markIntrinsic(pkg, fn)
+			continue
+		}
 		if fn == intrinsic {
 			continue
 		}
@@ -604,9 +608,14 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 		if fn.IsPackageInit() && len(fn.Body) == 0 {
 			continue
 		}
+		// The parser adds nocheckptr to go:nosplit. Checked functions
+		// already require nosplit. Keep pointer checks enabled.
+		if base.Flag.Std && fn.Pragma&ir.Nosplit != 0 {
+			fn.Pragma &^= ir.NoCheckPtr
+		}
 		if fn.RangeParent != nil || fn.Type().Recv() != nil && (!supportedMethod(fn) || markerSignature(fn.Type()) && !literalMethod(fn)) ||
 			fn.Sym().Linkname != "" ||
-			fn.Pragma&^ir.Noinline != 0 {
+			fn.Pragma&^(ir.Noinline|ir.Nosplit) != 0 {
 			reject(fn, "unsupported function declaration or initializer")
 			continue
 		}

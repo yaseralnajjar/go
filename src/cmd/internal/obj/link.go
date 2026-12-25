@@ -1206,11 +1206,12 @@ type Link struct {
 	GenAbstractFunc func(fn *LSym)
 	Errors          int
 
-	InParallel    bool // parallel backend phase in effect
-	UseBASEntries bool // use Base Address Selection Entries in location lists and PC ranges
-	Ownership     bool // compiled with ownership checks
-	IsAsm         bool // is the source assembly language, which may contain surprising idioms (e.g., call tables)
-	Std           bool // is standard library package
+	InParallel        bool            // parallel backend phase in effect
+	UseBASEntries     bool            // use Base Address Selection Entries in location lists and PC ranges
+	Ownership         bool            // compiled with ownership checks
+	OwnershipAssembly map[string]bool // declared ABI0 entries requiring object verification
+	IsAsm             bool            // is the source assembly language, which may contain surprising idioms (e.g., call tables)
+	Std               bool            // is standard library package
 
 	// state for writing objects
 	Text []*LSym

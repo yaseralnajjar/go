@@ -60,6 +60,9 @@ func WriteObjFile(ctxt *Link, b *bio.Writer) {
 	if ctxt.Ownership {
 		// Stock linkers must also reject this object when invoked with -f.
 		flags |= goobj.ObjFlagOwnership | goobj.ObjFlagUnlinkable
+		if ctxt.OwnershipAssembly != nil {
+			flags |= goobj.ObjFlagOwnershipAssembly
+		}
 	}
 	if ctxt.IsAsm {
 		flags |= goobj.ObjFlagFromAssembly

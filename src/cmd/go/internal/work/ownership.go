@@ -120,8 +120,9 @@ func (b *Builder) checkedPackage(p *load.Package) bool {
 	return cfg.BuildToolchainName == "gc" && p != nil && (p.Internal.Ownership || b.ownershipGCFlag(p.Internal.Gcflags))
 }
 
-// Check the compiler member, independently of how -toolexec forwarded its
-// arguments. The linker validates the rest of the package and import graph.
+// Check the compiler mark and any accompanying assembly, independently
+// of how -toolexec forwarded its arguments. The linker repeats the proof
+// for direct links and checks the import graph.
 func verifyOwnershipArchive(path string) error {
 	f, err := os.Open(path)
 	if err != nil {
@@ -134,8 +135,22 @@ func verifyOwnershipArchive(path string) error {
 	}
 	header := make([]byte, (&goobj.Header{Magic: goobj.Magic}).Size())
 	found := false
+	var assembly *goobj.OwnershipAssembly
 	for _, e := range a.Entries {
+		if e.Type == archive.EntryPkgDef {
+			continue
+		}
 		if e.Name != "_go_.o" {
+			if assembly == nil {
+				return fmt.Errorf("unexpected member %q in checked archive", e.Name)
+			}
+			r, err := ownershipMember(f, e)
+			if err != nil {
+				return err
+			}
+			if err := assembly.Add(r, cfg.Goarch); err != nil {
+				return err
+			}
 			continue
 		}
 		if found || e.Type != archive.EntryGoObj || e.Obj.Size < int64(len(header)) {
@@ -151,10 +166,38 @@ func verifyOwnershipArchive(path string) error {
 		if !obj.Unlinkable() || !bytes.HasPrefix(e.Obj.TextHeader, []byte(objabi.OwnershipLinkHeader())) {
 			return errors.New("compiler object requires an ownership-aware linker header")
 		}
+		if obj.Flags()&goobj.ObjFlagOwnershipAssembly != 0 {
+			r, err := ownershipMember(f, e)
+			if err != nil {
+				return err
+			}
+			assembly, err = goobj.NewOwnershipAssembly(r)
+			if err != nil {
+				return err
+			}
+		}
 		found = true
 	}
 	if !found {
 		return errors.New("missing compiler object")
 	}
+	if assembly != nil {
+		return assembly.Complete()
+	}
 	return nil
+}
+
+func ownershipMember(f *os.File, e archive.Entry) (*goobj.Reader, error) {
+	if e.Type != archive.EntryGoObj || e.Obj.Size < int64((&goobj.Header{Magic: goobj.Magic}).Size()) {
+		return nil, fmt.Errorf("invalid ownership object %q", e.Name)
+	}
+	data := make([]byte, e.Obj.Size)
+	if _, err := f.ReadAt(data, e.Obj.Offset); err != nil {
+		return nil, err
+	}
+	r := goobj.NewReaderFromBytes(data, true)
+	if r == nil {
+		return nil, fmt.Errorf("invalid ownership object %q", e.Name)
+	}
+	return r, nil
 }

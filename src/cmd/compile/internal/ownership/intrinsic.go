@@ -104,3 +104,15 @@ func directConversion(fn *ir.Func, name *ir.Name, parent ir.Node) bool {
 		len(call.Args) == 1 && call.Args[0] != nil && call.Args[0].Type() == types.Types[types.TBOOL] &&
 		call.Type() == types.Types[types.TUINT8] && ir.IsIntrinsicCall(call)
 }
+
+// The runtime needs these declarations during ordinary compilation. They
+// yield raw addresses into a live frame, so no checked source may use them.
+func FrameIntrinsic(pkg, name string) bool {
+	if pkg == "internal/runtime/sys" {
+		switch name {
+		case "GetCallerPC", "GetCallerSP", "GetClosurePtr":
+			return true
+		}
+	}
+	return false
+}

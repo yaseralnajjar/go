@@ -2224,6 +2224,21 @@ func (l *Loader) Preload(localSymVersion int, f *bio.Reader, lib *sym.Library, u
 		log.Fatalf("link: unlinkable object (from package %s) - compiler requires -p flag", lib.Pkg)
 	}
 
+	if r.Flags()&goobj.ObjFlagOwnershipAssembly != 0 {
+		if !ownershipHeader || len(lib.Units) != 1 {
+			log.Fatalf("link: unexpected ownership assembly header in package %s", lib.Pkg)
+		}
+		a, err := goobj.NewOwnershipAssembly(r)
+		if err != nil {
+			log.Fatalf("link: %s: %v", lib.Pkg, err)
+		}
+		lib.OwnershipAssembly = a
+	} else if a := lib.OwnershipAssembly; a != nil {
+		if err := a.Add(r, buildcfg.GOARCH); err != nil {
+			log.Fatalf("link: %s: %v", lib.Pkg, err)
+		}
+		checked = true
+	}
 	if len(lib.Units) > 1 && lib.Ownership != checked {
 		log.Fatalf("link: mixed ownership modes in package %s", lib.Pkg)
 	}

@@ -342,6 +342,7 @@ func writePkgStub(m posMap, noders []*noder) string {
 	pw.collectDecls(noders)
 	var omitted map[string]bool
 	if base.Flag.Ownership {
+		pw.checkAssemblyDecls()
 		omitted = pw.selectOwnershipDecls(noders, base.Flag.Cfg.OwnershipRoots)
 		// Source restrictions and dependency selection must see the
 		// original iterator, including types that disappear during fusion.

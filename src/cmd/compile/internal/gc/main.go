@@ -246,6 +246,7 @@ func Main(archInit func(*ssagen.ArchInfo)) {
 		// The general inliner reloads bodies from unified IR, before
 		// ownership drops. Only substitute independently checked copies.
 		base.Timer.Start("fe", "ownership-check")
+		symABIs.CheckOwnershipAssembly()
 		drops = ownership.Check(typecheck.Target, noder.ReadOwnershipTemplate)
 		base.Timer.Stop()
 		base.ExitIfErrors()

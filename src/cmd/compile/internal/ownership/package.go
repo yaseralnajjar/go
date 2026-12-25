@@ -22,7 +22,7 @@ func checkInputs(pkg *ir.Package) {
 		base.ErrorfAt(src.NoXPos, 0, "ownership: requires the default stack-buffer policy")
 	case base.Flag.B != 0:
 		base.ErrorfAt(src.NoXPos, 0, "ownership: bounds checks must be enabled (remove -B)")
-	case !base.Flag.Complete:
+	case !base.Flag.Complete && base.Ctxt.OwnershipAssembly == nil:
 		base.ErrorfAt(src.NoXPos, 0, "ownership: requires complete Go sources (-complete) without external assembly or C code")
 	case len(pkg.Embeds) != 0:
 		for _, n := range pkg.Embeds {

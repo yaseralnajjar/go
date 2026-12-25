@@ -9,12 +9,42 @@ import (
 	"slices"
 
 	"cmd/compile/internal/base"
+	"cmd/compile/internal/ir"
+	"cmd/compile/internal/ownership"
 	"cmd/compile/internal/syntax"
 	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/types"
 	"cmd/compile/internal/types2"
 	"cmd/internal/objabi"
 )
+
+// Inspect every declaration before dependency selection can omit a body.
+// The assembler's symbol list and the actual objects are checked separately.
+func (pw *pkgWriter) checkAssemblyDecls() {
+	if !base.Flag.Std || base.Flag.Complete || base.Flag.SymABIs == "" || pw.curpkg.Name() == "main" {
+		return
+	}
+	entries := make(map[string]bool)
+	for fn, decl := range pw.funDecls {
+		if decl.Body != nil {
+			continue
+		}
+		sig := fn.Signature()
+		_, linked := pw.linknames[fn]
+		if !linked && decl.Pragma == nil && sig.Recv() == nil && sig.TypeParams().Len() == 0 && sig.Params().Len() == 0 && fn.Name() != "_" {
+			if ownership.FrameIntrinsic(pw.curpkg.Path(), fn.Name()) && ir.IsIntrinsicSym(types.LocalPkg.Lookup(fn.Name())) &&
+				sig.Results().Len() == 1 && sig.Results().At(0).Type() == types2.Typ[types2.Uintptr] {
+				continue
+			}
+			if sig.Results().Len() == 0 && !ir.IsIntrinsicSym(types.LocalPkg.Lookup(fn.Name())) {
+				entries[types.LocalPkg.Prefix+"."+fn.Name()] = true
+				continue
+			}
+		}
+		pw.errorf(decl, "ownership: unsupported assembly declaration %s", fn.Name())
+	}
+	base.Ctxt.OwnershipAssembly = entries
+}
 
 // The checked reflect declarations retain the upstream method sets
 // and private field layouts. The unsafe.Pointer occurrences here are
@@ -79,8 +109,11 @@ func (pw *pkgWriter) checkOwnershipSyntax(noders []*noder) {
 				// Check the original source before folding constants or
 				// dropping type references. The IR pass separately checks
 				// every use of Goexit before eliminating the runtime import.
+				obj := pw.info.Uses[n]
+				if fn, ok := obj.(*types2.Func); ok && fn.Pkg() != nil && ownership.FrameIntrinsic(fn.Pkg().Path(), fn.Name()) {
+					pw.errorf(n, "ownership: cannot expose runtime frame intrinsic %s", fn.Name())
+				}
 				if pw.curpkg.Path() == "main" {
-					obj := pw.info.Uses[n]
 					if obj != nil && obj.Exported() && obj.Pkg() != nil && obj.Pkg().Path() == "runtime" && obj != obj.Pkg().Scope().Lookup("Goexit") && !asserted[n] {
 						pw.errorf(n, "ownership: runtime.%s is unsupported", obj.Name())
 					}

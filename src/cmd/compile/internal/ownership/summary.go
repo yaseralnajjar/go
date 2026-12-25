@@ -166,7 +166,12 @@ func recordSummaries(pkg *ir.Package, checked []*ir.Func, writes map[*ir.Name]bo
 				reject(fn, "string view may retain its input beyond the returned borrow")
 			}
 		}
-		if !concreteDeclaration(fn) && !scalarFactory(fn) {
+		// A verified assembly leaf has no parameters, results or effects.
+		// Export its ordinary empty summary. Consumers still require the
+		// matching machine code to pass archive and link verification.
+		leaf := base.Ctxt.OwnershipAssembly != nil && fn.Body == nil && fn.Sym().Pkg == types.LocalPkg &&
+			base.Ctxt.OwnershipAssembly[types.LocalPkg.Prefix+"."+fn.Sym().Name]
+		if !concreteDeclaration(fn) && !scalarFactory(fn) && !leaf {
 			continue
 		}
 		sig := fn.Type()

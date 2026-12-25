@@ -31,6 +31,11 @@ func (ctxt *Link) selectOwnershipEntry() {
 		if !lib.Ownership {
 			continue
 		}
+		if a := lib.OwnershipAssembly; a != nil {
+			if err := a.Complete(); err != nil {
+				Exitf("%s: %v", lib.Pkg, err)
+			}
+		}
 		if main == nil || !main.Ownership {
 			Exitf("ownership: checked package %s requires a checked main", lib.Pkg)
 		}
@@ -537,6 +542,14 @@ func (ctxt *Link) checkOwnershipText() {
 				Exitf("ownership: %s requires an indirect call", ldr.SymName(s))
 			}
 			target := r.Sym()
+			// Marker bytes must never become entry points. Accept only a
+			// direct call to the start of a verified leaf, even from Go.
+			if target != 0 && ldr.SymType(target).IsText() && ldr.IsFromAssembly(target) {
+				if u := ldr.SymUnit(target); u != nil && u.Lib.OwnershipAssembly != nil &&
+					(!isText || !ctxt.ownershipCall(s, r)) {
+					Exitf("ownership: invalid assembly call from %s to %s", ldr.SymName(s), ldr.SymName(target))
+				}
+			}
 			// The growth policy may survive as an out-of-line arithmetic
 			// leaf in debug builds. It needs no executable or data dependency.
 			if (s == nextCap || s == stackTarget || s == stackGuard) && (r.Siz() != 0 || target != 0 && ldr.SymType(target).IsText()) {
@@ -1339,7 +1352,9 @@ func (ctxt *Link) ownershipTextOK(s loader.Sym) bool {
 		return false
 	}
 	if unit.Lib.Ownership {
-		return !ldr.IsFromAssembly(s)
+		// Preload checked every byte and declaration before resolving
+		// symbols. Only the ABI0 entries can originate in assembly.
+		return !ldr.IsFromAssembly(s) || unit.Lib.OwnershipAssembly != nil && ldr.SymVersion(s) == sym.SymVerABI0
 	}
 	// These upstream amd64 leaf routines read the two byte ranges and
 	// retain neither pointer. Startup probes optional vector support
