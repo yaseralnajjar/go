@@ -30,7 +30,7 @@ func cancellationSources(pkg *ir.Package, main *ir.Func, waits contextSignals) (
 		}
 		if poll && (fn == main || handoffWorker(fn)) {
 			entries = append(entries, fn)
-		} else if poll && (!concreteBody(fn) || !privateHelper(fn) || !scalarResults(fn.Type())) {
+		} else if poll && (!concreteBody(fn) || !privateHelper(fn) || !scalarResults(fn.Type()) && !sliceSignal(fn)) {
 			blocked = append(blocked, fn)
 		}
 

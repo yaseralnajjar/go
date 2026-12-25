@@ -397,7 +397,7 @@ func fixedAcquisition(fn *ir.Func, as ir.Node, p *ir.Name, call *ir.CallExpr) bo
 	t := call.Type()
 	if tuple, ok := as.(*ir.AssignListStmt); ok {
 		if ownedSliceTuple(tuple) != call || !verifiedAssignmentTemps(fn, call.Fun.Type(), sliceCallInit(tuple.Rhs[0]), tuple) ||
-			typecheck.Target.OwnershipSummaries[directTarget(call)].Unwinds != (sliceGuardBlock(tuple) != nil) {
+			guardedSlice(directTarget(call)) != (sliceGuardBlock(tuple) != nil) {
 			return false
 		}
 		if sliceGuardBlock(tuple) != nil && !ir.IsBlank(tuple.Lhs[len(tuple.Lhs)-1]) {

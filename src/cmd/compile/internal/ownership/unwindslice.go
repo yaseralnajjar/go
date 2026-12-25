@@ -33,12 +33,12 @@ func failureBit(sig *types.Type) bool {
 // Keep the frontend's simultaneous assignment. The extra temporary
 // controls a guard before the assignment, then gets discarded. This
 // preserves an existing destination even when a later result panics.
-func (signals unwindPlan) bindSliceCalls(fn *ir.Func) {
+func bindSliceCalls(fn *ir.Func, guarded func(*ir.Func) bool) {
 	rewriteStatements(fn, func(n ir.Node) ir.Nodes {
 		switch as := n.(type) {
 		case *ir.AssignStmt:
 			call, ok := as.Y.(*ir.CallExpr)
-			if !ok || !signals.value(directTarget(call)) || !returnsOwnedSlice(directTarget(call)) {
+			if !ok || !guarded(directTarget(call)) || !returnsOwnedSlice(directTarget(call)) {
 				return nil
 			}
 			sig := call.Fun.Type()
@@ -64,7 +64,7 @@ func (signals unwindPlan) bindSliceCalls(fn *ir.Func) {
 				return nil
 			}
 			target := directTarget(inner.Rhs[0])
-			if !signals.value(target) || !returnsOwnedSlice(target) {
+			if !guarded(target) || !returnsOwnedSlice(target) {
 				return nil
 			}
 			call := inner.Rhs[0].(*ir.CallExpr)
@@ -97,8 +97,23 @@ func (c *checker) guardSliceResults(as, inner *ir.AssignListStmt) {
 		reject(as, "missing slice call failure result")
 		return
 	}
-	guard := ir.NewIfStmt(pos, inner.Lhs[last], c.unwind(as, panicOrigin{callee: directTarget(inner.Rhs[0])}), nil)
+	call := inner.Rhs[0]
+	target := directTarget(call)
+	var body ir.Nodes
+	cancel := typecheck.Target.OwnershipCancel[target]
+	if cancel {
+		body = c.cancellationExit(call)
+		if body == nil {
+			return
+		}
+	} else {
+		body = c.unwind(as, panicOrigin{callee: target})
+	}
+	guard := ir.NewIfStmt(pos, inner.Lhs[last], body, nil)
 	block := typecheck.Stmt(ir.NewBlockStmt(pos, ir.Nodes{inner, guard}))
+	if cancel && c.cancellation != nil {
+		c.cancellation[block] = cancelEdge{c.fn, call, target, slices.Clone(body)}
+	}
 	as.Rhs[0].(*ir.ConvExpr).SetInit(ir.Nodes{block})
 }
 
@@ -127,12 +142,16 @@ func checkedSliceSignal(b *ir.BlockStmt) *ir.AssignListStmt {
 	return as
 }
 
+func guardedSlice(fn *ir.Func) bool {
+	return typecheck.Target.OwnershipSummaries[fn].Unwinds || typecheck.Target.OwnershipCancel[fn]
+}
+
 func ownedSignal(as *ir.AssignListStmt) bool {
 	if !as.Def || len(as.Init()) != len(as.Lhs) {
 		return false
 	}
 	fn := directTarget(as.Rhs[0])
-	if !typecheck.Target.OwnershipSummaries[fn].Unwinds || !sliceSignal(fn) {
+	if !guardedSlice(fn) || !sliceSignal(fn) {
 		return false
 	}
 	for i, slot := range as.Lhs {

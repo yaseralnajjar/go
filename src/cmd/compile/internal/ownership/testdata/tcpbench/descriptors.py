@@ -95,19 +95,23 @@ def exercise(binary, receipts=False, rounds=1024):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     protocol = parser.add_mutually_exclusive_group()
-    protocol.add_argument("--bounded", action="store_true",
+    protocol.add_argument("--collected", action="store_const", dest="workload", const="collected",
+                          help="collect each fixed-size frame with io.ReadAll and echo its contents")
+    protocol.add_argument("--bounded", action="store_const", dest="workload", const="bounded",
                           help="read fixed-size frames and return JSON receipts")
-    protocol.add_argument("--receipts", action="store_true",
-                        help="read buffered lines and return JSON receipts instead of echoing bytes")
+    protocol.add_argument("--receipts", action="store_const", dest="workload", const="receipts",
+                          help="read buffered lines and return JSON receipts")
+    parser.set_defaults(workload="workers")
     parser.add_argument("--batches", type=int, default=1024, help="batches of eight concurrent requests")
     parser.add_argument("--trials", type=int, default=7, help="trials per profile")
     args = parser.parse_args()
     if args.batches <= 0 or args.trials <= 0:
         parser.error("batches and trials must be positive")
-    workload = "bounded" if args.bounded else "receipts" if args.receipts else "workers"
+    workload = args.workload
+    receipts = workload in ("bounded", "receipts")
     network = Path(__file__).resolve().parents[1] / "netpoll"
     sources = [network / "listener.go", network / f"{workload}.go"]
-    if workload != "workers":
+    if receipts:
         sources.append(network / "receipt.go")
     with tempfile.TemporaryDirectory() as tmp:
         directory = Path(tmp)
@@ -120,7 +124,7 @@ def main():
             order = list(entries)
             rng.shuffle(order)
             for name in order:
-                result = exercise(directory / name, workload != "workers", args.batches)
+                result = exercise(directory / name, receipts, args.batches)
                 print(json.dumps(dict(entries[name], workload=workload, trial=trial, **result)), flush=True)
 
 

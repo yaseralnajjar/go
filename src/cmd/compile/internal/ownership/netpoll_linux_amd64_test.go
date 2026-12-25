@@ -31,19 +31,19 @@ func TestNetpoll(t *testing.T) {
 		{"ordinary", nil}, {"ownership", []string{"-ownership"}}, {"debug", []string{"-ownership", "-gcflags=all=-N -l"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			for _, name := range []string{"workers", "receipts", "bounded", "relay", "interrupt", "serial", "disconnect"} {
+			for _, name := range []string{"workers", "collected", "receipts", "bounded", "relay", "interrupt", "serial", "disconnect"} {
 				t.Run(name, func(t *testing.T) {
 					bin := filepath.Join(t.TempDir(), "app")
 					args := append([]string{"build", "-buildvcs=false", "-o", bin}, tc.flags...)
 					receipts := name == "receipts" || name == "bounded"
-					trace := receipts && len(tc.flags) != 0
+					trace := (receipts || name == "collected") && len(tc.flags) != 0
 					if trace {
 						args = append(args, overlay)
 					}
 					if receipts {
 						args = append(args, filepath.Join("testdata", "netpoll", "receipt.go"))
 					}
-					if name == "workers" || receipts {
+					if name == "workers" || name == "collected" || receipts {
 						args = append(args, filepath.Join("testdata", "netpoll", "listener.go"))
 					}
 					args = append(args, filepath.Join("testdata", "netpoll", name+".go"))
@@ -55,7 +55,7 @@ func TestNetpoll(t *testing.T) {
 					ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 					defer cancel()
 					switch name {
-					case "workers", "receipts", "bounded":
+					case "workers", "collected", "receipts", "bounded":
 						testAcceptedTCP(t, ctx, bin, name, trace)
 						return
 					case "relay":
@@ -222,7 +222,7 @@ func testAcceptedTCP(t *testing.T, ctx context.Context, bin, workload string, tr
 		clients[i] = c
 	}
 	want := 131072
-	if workload != "workers" {
+	if workload == "receipts" || workload == "bounded" {
 		want = exchangeReceipts(t, clients, workload == "bounded")
 	} else {
 		exchangeWorkerTCP(t, clients)

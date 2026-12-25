@@ -23,7 +23,7 @@ type cancelResults struct {
 func (r *cancelResults) stage(pkg *ir.Package, helpers map[*ir.Func]bool) {
 	r.fields = make(map[*ir.Func][]*types.Field)
 	for _, fn := range pkg.Funcs {
-		if !helpers[fn] || fn.Type().NumResults() == 0 {
+		if !helpers[fn] || fn.Type().NumResults() == 0 || returnsOwnedSlice(fn) {
 			continue
 		}
 		sig := fn.Type()

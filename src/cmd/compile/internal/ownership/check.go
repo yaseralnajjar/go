@@ -465,11 +465,6 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 	if base.Errors() != before {
 		return
 	}
-	var results cancelResults
-	planCancellation(pkg, &results, contextWaits)
-	if base.Errors() != before {
-		return
-	}
 	// Range-defer lowering appends drain functions while checking these bodies.
 	// Only this original set participates in write-effect inference.
 	checked := pkg.Funcs
@@ -527,6 +522,16 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 		}
 	}
 	recordSliceResults(pkg, checked, handlers)
+	// A suspended helper may return fresh owners. Cancellation needs
+	// their transfer contracts before choosing the result convention.
+	if base.Errors() != before {
+		return
+	}
+	var results cancelResults
+	planCancellation(pkg, &results, contextWaits)
+	if base.Errors() != before {
+		return
+	}
 	// Staging happens before local return summaries are available.
 	// Never treat a relay or a field borrow as a private allocation.
 	// The final audit below also requires a verified fresh result.

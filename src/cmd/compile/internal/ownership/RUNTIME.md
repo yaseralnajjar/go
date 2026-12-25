@@ -768,6 +768,26 @@ A [private helper](cancellation.go) in package main can suspend on behalf of a w
 
 The caller collects the [results](cancelresult.go) in distinct private temporaries. Panic and cancellation use the same [guard verification](unwindvalue.go). The flag must control an immediate exit before the caller can read any result. Only the successful path can assign a destination, forward results or send a value on an unaliased local channel. The [store planner](CHECKING.md#checking-indexed-writes) can separate an indexed destination from a scalar call. Calls that cannot be reduced to direct statements with a verified evaluation order are rejected.
 
+A helper returning [fresh slices](sliceresult.go) can also suspend.
+The compiler establishes the transfer contract before deciding which
+helpers can poll. A synchronous call must initialize new locals. The
+[slice guard](unwindslice.go) keeps the simultaneous assignment and
+checks the stop bit before adopting any storage. An ordinary return
+transfers each backing allocation once. On interruption the callee
+releases those allocations and returns inert nil headers. A nil slice
+on success has the stop bit clear. Error results remain separate from
+the scheduler signal. The [frame audit](fixedaudit.go) and the
+[cancellation audit](cancellation.go) verify the same guarded call.
+
+The [TCP echo test](testdata/netpoll/collected.go) collects each frame
+through `io.ReadAll(io.LimitReader(f, 1024))`. A separate
+[worker test](readall_linux_amd64_test.go) supplies a reader that can
+return zero bytes without blocking. The compiler must insert a poll
+even when other paths reach a syscall. It must still reject an
+unbounded path through a caller whose ABI cannot propagate shutdown.
+[Shutdown tests](cancelslice_linux_amd64_test.go) track simultaneous
+owners across caller and callee during sleep and active polling.
+
 For example, in `a[0], a[0] = 7, pause()`, shutdown during `pause` leaves the original element untouched. Both writes follow the cancellation check. If the helper returns normally, the second write leaves its result in the element. [Shutdown tests](sleep_linux_amd64_test.go) inspect the element at release for single, compound and parallel assignments.
 
 The compiler checks the lowered calls, cleanup arms and results. A [second check](workerexitaudit_test.go) requires the correct number, order, types and frame of the result slots and rejects shared storage. The [linker](../../../link/internal/ld/ownership.go) restricts calls to marked helpers and the scheduler sleep and yield operations to checked entries and their helper chains. The [timer checks](../../../link/internal/ld/ownershipfile.go) exclude blocking sleep wrappers and combinations with blocking file operations that could prevent servicing deadlines. A [recursive test](sleep_linux_amd64_test.go) verifies that 1,024 frames release their owners in reverse order when main exits.

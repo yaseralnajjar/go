@@ -580,8 +580,8 @@ func (c *checker) checkedCall(n *ir.CallExpr, deferred bool) (result loan) {
 	if summary.ErrorResult {
 		valid := loweredErrorCall(fn.Type())
 		tuple := n.Type() == n.Fun.Type().ResultsTuple()
-		if summary.Unwinds {
-			if staticErrorSignal(fn, summary) {
+		if summary.Unwinds || typecheck.Target.OwnershipCancel[fn] {
+			if summary.Unwinds && staticErrorSignal(fn, summary) {
 				// The value guard appends its failure slot only after
 				// checking all arguments and result temporaries.
 				valid = failureBit(fn.Type())

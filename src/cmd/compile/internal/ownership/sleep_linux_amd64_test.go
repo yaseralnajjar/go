@@ -187,7 +187,7 @@ func main(){c:=make(chan []byte);go worker(c);b:= <-c;println(len(b))}`},
 import "sync"
 var mu sync.Mutex
 func main(){mu.Lock();<-time.After(1);mu.Unlock()}`},
-		{"owner result", "suspension requires a private helper with scalar or small pointer-free results", `
+		{"owner result", "suspension requires a private helper returning plain values or fresh slices", `
 //go:noinline
 func delay()*int{time.Sleep(time.Second);return new(1)}
 func wait(out chan int){n:=delay();out<-*n}

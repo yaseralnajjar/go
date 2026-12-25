@@ -254,9 +254,37 @@ func main(){
 			t.Fatalf("%v: stdout %q stderr %q", flags, out, tail)
 		}
 	}
-	// A method with a normal return before the syscall cannot
-	// certify the backedge, even when the caller ignores the count.
+	// The syscall is now conditional. The caller needs an actual poll
+	// on its zero-progress backedge, even with both buffers live.
 	write(t, dir, "leaf/source.go", strings.Replace(leaf, "n,e:=", "if s<0{return 0,nil};n,e:=", 1))
+	const spin = `package main
+import ("example.org/check/leaf";"io";"time")
+func report(){println("unexpected defer")}
+func collect()([]byte,error){return io.ReadAll(leaf.Source(-1))}
+func work(c chan int){
+    defer report()
+    c<-1
+    b,e:=collect()
+    println("resumed",len(b),e==nil)
+}
+func main(){
+    c:=make(chan int)
+    go work(c)
+    <-c
+    time.Sleep(5*time.Millisecond)
+    println("stopped")
+}`
+	write(t, dir, "main.go", spin)
+	checkLedgerProfiles(t, dir, func(pipe io.Reader) error {
+		stats, err := readLedger(pipe, "stopped\n", func(generation, uint64) {})
+		if err == nil && (stats.peakObjects < 2 || stats.acquired != stats.released) {
+			t.Errorf("live read buffers during shutdown: %+v", stats)
+		}
+		return err
+	})
+	// An exported entry cannot propagate a private shutdown bit.
+	// The unscheduled path must still fail the linker's progress check.
+	write(t, dir, "main.go", strings.ReplaceAll(spin, "collect()", "Collect()"))
 	rejectProfilesWith(t, dir, "potentially unbounded function")
 }
 

@@ -94,7 +94,7 @@ func inferSliceResults(pkg *ir.Package, checked []*ir.Func, signals unwindPlan) 
 		}
 		for _, fn := range group {
 			fact := pkg.OwnershipSummaries[fn]
-			if fact.Result != ownedSliceResult || fact.Unwinds || fact.ErrorResult || signals[fn] != nil {
+			if fact.Result != ownedSliceResult || fact.Unwinds || fact.ErrorResult || signals[fn] != nil || pkg.OwnershipCancel[fn] {
 				continue
 			}
 			if results := sliceResultFacts(fn); results != nil {

@@ -40,7 +40,7 @@ func validOwnedSliceSignature(fn *ir.Func, fact ir.OwnershipSummary, lowered boo
 	results := sig.Results()
 	// Failure travels outside the source tuple, after any checked
 	// error. Both suffixes are independent of backing storage.
-	if lowered && fact.Unwinds && failureBit(sig) {
+	if lowered && (fact.Unwinds || typecheck.Target.OwnershipCancel[fn]) && failureBit(sig) {
 		results = results[:len(results)-1]
 	}
 	if fact.ErrorResult {
@@ -119,7 +119,7 @@ func (c *checker) adoptSliceTuple(as, inner *ir.AssignListStmt, call *ir.CallExp
 	if !c.checkResultTemps(inner, as.Rhs, 0, call) {
 		return
 	}
-	if c.signals.value(directTarget(call)) {
+	if guardedSlice(directTarget(call)) {
 		c.guardSliceResults(as, inner)
 	}
 	calls := recordFrame(c.fn)
@@ -345,7 +345,7 @@ func sliceResultCaps(fn *ir.Func, private map[*ir.Name]bool, transferred *ir.Nam
 func (c *checker) transferSlice(ret *ir.ReturnStmt) ir.Node {
 	sig := c.fn.Type()
 	count := sig.NumResults()
-	if c.signals.value(c.fn) {
+	if guardedSlice(c.fn) {
 		count--
 	}
 	if len(ret.Results) != count {
@@ -388,7 +388,7 @@ func (c *checker) transferSlice(ret *ir.ReturnStmt) ir.Node {
 		fn := typecheck.LookupRuntime("ownershipReturnSlice", elem, record.Type(), elem)
 		ret.Results[i] = typecheck.Call(pos, fn, ir.Nodes{v, typecheck.NodAddr(record), ir.NewUintptr(pos, elem.Size())}, false)
 	}
-	if c.signals.value(c.fn) {
+	if guardedSlice(c.fn) {
 		ret.Results.Append(ir.NewZero(pos, types.Types[types.TBOOL]))
 	}
 	body = append(body, c.deferredCalls()...)
@@ -418,7 +418,7 @@ func (a *fixedAudit) returnedSlices(ret *ir.ReturnStmt) (ir.NameSet, bool) {
 	zero := false
 	results := ret.Results
 	failed := false
-	if typecheck.Target.OwnershipSummaries[a.viewCaller].Unwinds {
+	if guardedSlice(a.viewCaller) {
 		if !failureBit(a.viewCaller.Type()) {
 			return nil, false
 		}

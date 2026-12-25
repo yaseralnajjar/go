@@ -359,7 +359,7 @@ func (signals unwindPlan) declare(pkg *ir.Package, checked []*ir.Func) {
 	for callee := range signals {
 		if returnsOwnedSlice(callee) && base.Errors() == 0 {
 			for _, fn := range checked {
-				ir.WithFunc(fn, func() { signals.bindSliceCalls(fn) })
+				ir.WithFunc(fn, func() { bindSliceCalls(fn, signals.value) })
 			}
 			break
 		}

@@ -34,6 +34,7 @@ func planCancellation(pkg *ir.Package, results *cancelResults, waits contextSign
 	// Follow the reverse call graph once. A launch terminates the
 	// propagation. A normal call to the same worker is never a launch.
 	callers, work := cancellationSources(pkg, main, waits)
+	var slicesPending bool
 	helpers := make(map[*ir.Func]bool)
 	for len(work) > 0 {
 		fn := work[0]
@@ -41,11 +42,12 @@ func planCancellation(pkg *ir.Package, results *cancelResults, waits contextSign
 		if fn == main || handoffWorker(fn) || helpers[fn] {
 			continue
 		}
-		if !privateHelper(fn) || !plainResults(fn.Type()) || !concreteBody(fn) {
-			reject(fn, "suspension requires a private helper with scalar or small pointer-free results")
+		if !privateHelper(fn) || !plainResults(fn.Type()) && !sliceSignal(fn) || !concreteBody(fn) {
+			reject(fn, "suspension requires a private helper returning plain values or fresh slices")
 			return
 		}
 		helpers[fn] = true
+		slicesPending = slicesPending || returnsOwnedSlice(fn)
 		work = append(work, callers[fn]...)
 	}
 	if len(helpers) == 0 {
@@ -59,12 +61,26 @@ func planCancellation(pkg *ir.Package, results *cancelResults, waits contextSign
 	// including function values and calls in initializers. A statement
 	// gives the caller a cleanup point before the next user operation.
 	for _, fn := range pkg.Funcs {
+		var slots map[*ir.CallExpr]bool
+		if slicesPending {
+			slots = sliceCancellationSites(fn, helpers)
+		}
 		var visit func(ir.Node, ir.Node, ir.Node)
 		visit = func(n, parent, outer ir.Node) {
 			if x, ok := n.(*ir.Name); ok && x.Class == ir.PFUNC && helpers[x.Func] {
 				call, ok := parent.(*ir.CallExpr)
+				// Owned results retain the frontend's assignment. Their
+				// failure guard belongs before the first destination
+				// store. Plain results have already been staged above.
 				if !ok || call.Fun != x || directTarget(call) != x.Func || call.GoDefer || call.IsDDD || len(call.Init()) != 0 ||
-					outer == nil || statementSlot(outer, call) == nil || fn != main && !handoffWorker(fn) && !helpers[fn] {
+					fn != main && !handoffWorker(fn) && !helpers[fn] {
+					reject(n, "cancellable helper requires a direct call")
+				} else if returnsOwnedSlice(x.Func) {
+					if !slots[call] {
+						reject(n, "cancellable slice result requires a fresh local assignment")
+					}
+					delete(slots, call)
+				} else if outer == nil || statementSlot(outer, call) == nil {
 					reject(n, "cancellable helper requires a direct call statement")
 				}
 				return
@@ -85,6 +101,9 @@ func planCancellation(pkg *ir.Package, results *cancelResults, waits contextSign
 	for _, fn := range pkg.Funcs {
 		if helpers[fn] {
 			replaceResults(fn, 0, types.TBOOL)
+			if returnsOwnedSlice(fn) {
+				continue
+			}
 			if len(results.fields[fn]) == 0 {
 				ordinaryExitResults(fn)
 				ir.WithFunc(fn, func() {
@@ -93,6 +112,38 @@ func planCancellation(pkg *ir.Package, results *cancelResults, waits contextSign
 			}
 		}
 	}
+	if slicesPending {
+		guarded := func(target *ir.Func) bool { return helpers[target] }
+		for _, fn := range pkg.Funcs {
+			ir.WithFunc(fn, func() { bindSliceCalls(fn, guarded) })
+		}
+	}
+}
+
+// Before changing the signature, require each result to be committed
+// by a statement that bindSliceCalls can guard. A call hidden in a
+// condition, defer or initializer has no such commit point.
+func sliceCancellationSites(fn *ir.Func, helpers map[*ir.Func]bool) map[*ir.CallExpr]bool {
+	var sites map[*ir.CallExpr]bool
+	visitStatements(fn, func(n ir.Node) {
+		var call *ir.CallExpr
+		switch as := n.(type) {
+		case *ir.AssignStmt:
+			if !as.Def {
+				return
+			}
+			call, _ = as.Y.(*ir.CallExpr)
+		case *ir.AssignListStmt:
+			call = ownedSliceTuple(as)
+		}
+		if call != nil && helpers[directTarget(call)] && ownedSliceCall(call) {
+			if sites == nil {
+				sites = make(map[*ir.CallExpr]bool)
+			}
+			sites[call] = true
+		}
+	})
+	return sites
 }
 
 // Only an entry or a helper whose callers propagate cancellation
@@ -101,9 +152,9 @@ func (c *checker) canSuspend() bool {
 	return len(c.workers.sites) != 0 || handoffWorker(c.fn) || typecheck.Target.OwnershipCancel[c.fn]
 }
 
-// This guard is emitted after checking the original arguments. As in
-// workerGuard, the shutdown arm contains only compiler-generated cleanup.
-func (c *checker) cancelGuard(call ir.Node) ir.Node {
+// Both result conventions use the same shutdown arm. As in
+// workerGuard it runs only compiler-generated cleanup.
+func (c *checker) cancellationExit(call ir.Node) ir.Nodes {
 	pos := call.Pos()
 	var results ir.Nodes
 	if typecheck.Target.OwnershipCancel[c.fn] {
@@ -111,9 +162,17 @@ func (c *checker) cancelGuard(call ir.Node) ir.Node {
 		results[len(results)-1] = ir.NewBool(pos, true)
 	} else if c.fn.Type().NumResults() != 0 || !c.canSuspend() {
 		reject(call, "cancellation must propagate to a scheduler entry")
+		return nil
+	}
+	return append(c.cleanup(pos, frameExit(nil)), ir.NewReturnStmt(pos, results))
+}
+
+func (c *checker) cancelGuard(call ir.Node) ir.Node {
+	pos := call.Pos()
+	body := c.cancellationExit(call)
+	if body == nil {
 		return call
 	}
-	body := append(c.cleanup(pos, frameExit(nil)), ir.NewReturnStmt(pos, results))
 	target := directTarget(call)
 	var guard ir.Node
 	if target.Type().NumResults() > 1 {
@@ -204,7 +263,7 @@ func cancelReturn(fn *ir.Func, ret *ir.ReturnStmt, stop bool) bool {
 	}
 	if stop {
 		for i, x := range ret.Results[:last] {
-			if x.Type() != fn.Type().Result(i).Type || !zeroResultOperand(x) {
+			if x.Type() != fn.Type().Result(i).Type || !zeroResultOperand(x) && !(x.Type().IsSlice() && nilSlice(x)) {
 				return false
 			}
 		}
@@ -221,6 +280,9 @@ func (edge cancelEdge) valid(n ir.Node, helpers map[*ir.Func]bool) bool {
 	switch n := n.(type) {
 	case *ir.BlockStmt:
 		as := checkedSignal(n)
+		if returnsOwnedSlice(edge.target) {
+			as = checkedSliceSignal(n)
+		}
 		if as == nil || as.Rhs[0] != call || !helpers[edge.target] {
 			return false
 		}

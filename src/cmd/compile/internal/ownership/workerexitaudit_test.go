@@ -458,3 +458,37 @@ func TestCancellationAggregates(t *testing.T) {
 		check("wrong literal", false)
 	}
 }
+
+// Cancellation may return only an inert nil header. Even a zero-length
+// slice may still refer to storage released by the exiting frame.
+func TestCancellationSliceExit(t *testing.T) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	pkg := types.NewPkg("cancel.slice", "slices")
+	typ := types.NewSlice(types.Types[types.TUINT8])
+	fields := []*types.Field{types.NewField(pos, nil, typ), types.NewField(pos, nil, types.Types[types.TBOOL])}
+	fn := ir.NewFunc(pos, pos, pkg.Lookup("fetch"), types.NewSignature(nil, nil, fields))
+	b := ir.NewNameAt(pos, pkg.Lookup("b"), typ)
+	b.Class, b.Curfn = ir.PAUTO, fn
+	v := ir.NewSliceExpr(pos, ir.OSLICE, b, nil, ir.NewInt(pos, 0), nil)
+	v.SetType(typ)
+	hidden := ir.NewConvExpr(pos, ir.OCONVNOP, typ, ir.NewNilExpr(pos, typ))
+	hidden.SetInit(ir.Nodes{ir.NewAssignStmt(pos, b, ir.NewZero(pos, typ))})
+	for _, tc := range []struct {
+		name  string
+		value ir.Node
+		ok    bool
+	}{
+		{"nil", ir.NewZero(pos, typ), true},
+		{"local", b, false},
+		{"empty", v, false},
+		{"hidden", hidden, false},
+		{"different type", ir.NewZero(pos, types.NewSlice(types.Types[types.TUINT16])), false},
+	} {
+		ret := ir.NewReturnStmt(pos, ir.Nodes{tc.value, ir.NewBool(pos, true)})
+		guard := ir.NewIfStmt(pos, ir.NewBool(pos, true), ir.Nodes{ret}, nil)
+		if frameStop(guard, fn) != tc.ok || cancelReturn(fn, ret, true) != tc.ok {
+			t.Errorf("%s: expected cancellation exit validity %t", tc.name, tc.ok)
+		}
+	}
+}
