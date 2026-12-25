@@ -101,3 +101,55 @@ func TestCursorPartitionReject(t *testing.T) {
 		})
 	}
 }
+
+// The boolean records what the comparison established at the
+// assignment, even after the operands change.
+func TestCursorSavedComparison(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func span(s string,n int)int{
+ neg:=n<0
+ long:=n>len(s)
+ if !neg&&!long{return len(s[:n])}
+ return -1
+}
+func scan(s string)int{
+ n:=0
+ for {
+  more:=n<len(s)
+  if !more{return n}
+  if s[n]==0{return n}
+  n++
+ }
+}
+func main(){
+ println(span("ab",-1),span("ab",0),span("ab",2),span("ab",3))
+ println(scan("ab"),scan("ab\x00d"),scan(""))
+}`)
+	checkProfiles(t, dir, "-1 0 2 -1\n2 2 0\n")
+}
+
+func TestCursorSavedComparisonReject(t *testing.T) {
+	for _, tc := range []struct{ name, change string }{
+		{"index", "n=len(s)"},
+		{"header", "s=s[:0]"},
+		{"truth", "ok=true"},
+		{"tuple", "n,ok=len(s),true"},
+		{"join", "if n==1{n=len(s)}"},
+		{"loop", "for n<len(s){n++}"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+func read(s string,n int)byte{
+ if n<0{return 0}
+ ok:=n<len(s)
+ `+tc.change+`
+ if ok{return s[n]}
+ return 0
+}
+func main(){println(read("ab",1),read("ab",2))}`)
+			rejectProfiles(t, dir)
+		})
+	}
+}

@@ -312,3 +312,46 @@ func main(){c:=make(chan int);go leaf.Start(c,1);println(<-c)}`)
 		t.Fatalf("called launch template directly: %v\n%s", err, out)
 	}
 }
+
+func TestGuardedEntry(t *testing.T) {
+	const common = `package main
+func probe(i int)int{println(i);return i}
+func run(x int,c chan int){c<-x}
+func finish(){println("done")}
+`
+	const launch = `c:=make(chan int);go run(n,c);println(<-c)`
+	for _, tc := range []struct{ name, body, want string }{
+		{"then", "if n:=probe(1); n>0{" + launch + "}", "1\n1\n"},
+		{"else", "if n:=probe(2); n<0{println(0)}else{" + launch + "}", "2\n2\n"},
+		{"skip", "if n:=probe(3); n<0{" + launch + "}else{println(0)}", "3\n0\n"},
+		{"stop", "if n:=probe(4); n>0{return}else{" + launch + "}", "4\n"},
+		{"nested", "if probe(5)>0{if n:=probe(6);n>0{" + launch + "}}", "5\n6\n6\n"},
+		{"chain", "if probe(7)<0{return}else if n:=probe(8);n>0{" + launch + "}", "7\n8\n8\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", common+"func main(){defer finish();"+tc.body+"}")
+			checkProfiles(t, dir, tc.want+"done\n")
+		})
+	}
+}
+
+func TestGuardedEntryReject(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"continuation", "if check(){go run(c)};println(<-c)"},
+		{"loop", "for check(){if check(){go run(c)}}"},
+		{"multiple arms", "if check(){go run(c)}else{go run(c)}"},
+		{"closed channel", "close(c);if check(){go run(c)}"},
+		{"competing closes", "go finish(c);if check(){go finish(c)}"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+func check()bool{return true}
+func run(c chan int){c<-1}
+func finish(c chan int){close(c)}
+func main(){c:=make(chan int);`+tc.body+"}")
+			rejectProfiles(t, dir)
+		})
+	}
+}

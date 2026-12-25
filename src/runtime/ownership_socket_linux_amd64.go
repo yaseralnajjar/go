@@ -384,3 +384,33 @@ func ownershipGetpeernameFD(fd int, table string) ([112]byte, string, string) {
 	ownershipSocketAddress(n, &addr)
 	return addr, text, tag
 }
+
+func ownershipSysFcntl(fd, cmd, arg int) int
+
+//go:nosplit
+func ownershipFcntlFD(fd, cmd, arg int, table string) (int, string, string) {
+	ownershipWaitFile()
+	n := ownershipSysFcntl(fd, cmd, arg)
+	ownershipEndFile()
+	return ownershipFileResult(n, 1<<31-1, table)
+}
+
+//go:noescape
+func ownershipSysRecvfrom(fd int, p []byte, flags int, addr *[112]byte, size *uint32) int
+
+//go:nosplit
+func ownershipRecvfromFD(fd int, p []byte, flags int, table string) (int, uint32, [112]byte, string, string) {
+	var addr [112]byte
+	var size uint32
+	ownershipWaitFile()
+	n := ownershipSysRecvfrom(fd, p, flags, &addr, &size)
+	ownershipEndFile()
+	// MSG_TRUNC can report the original datagram length even when
+	// the kernel copied a shorter prefix. Never bound n by len(p).
+	count, text, tag := ownershipFileResult(n, -1, table)
+	// Preserve AF_UNSPEC versus an unsupported family before clearing
+	// an address that cannot be represented by syscall.Sockaddr.
+	family := uint32(addr[0]) | uint32(addr[1])<<8
+	ownershipSocketAddress(n, &addr)
+	return count, family, addr, text, tag
+}

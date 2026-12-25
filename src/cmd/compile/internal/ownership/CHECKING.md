@@ -2359,7 +2359,7 @@ A parallel assignment such as `a, b = b, a` can exchange live snapshots. The com
 
 The [snapshot audit](snapshotaudit.go) follows copies and views. The [list audit](listresultaudit.go) separately checks the array that holds the string headers. Only an identified last-use release can remove an older live allocation. Ordinary cleanup must still release the remaining allocations in reverse order. [Allocation traces](ledger_linux_amd64_test.go) check the peak storage of a concatenation chain and the release order of overlapping split results and their backing bytes.
 
-An [immediate byte reader](lendbytes.go) can take `sum([]byte(s))` with a string variable or literal. The compiler preserves the lifetime of the original bytes through the call. It requires a single parameter, a direct target, scalar results, read-only access and a proof that spare capacity is unobservable. A deferred invocation, an unknown callee or a returned view cannot use that loan.
+An [immediate byte reader](lendbytes.go) can take `sum([]byte(s))` with a string variable or literal. The compiler preserves the lifetime of the original bytes through the call. The slice can appear at any argument position. Other operands must be scalar variables, constants or constant in-bounds reads from an array variable. This covers `syscall.Write(pair[0], []byte(s))`. The compiler checks the read-only effect at that position and verifies that the callee cannot observe spare capacity. Only a direct call returning scalars or plain values with a checked error can use this loan. A deferred invocation, an unknown callee or a returned view cannot use that loan.
 
 A direct call with sibling arguments can instead receive [distinct local copies](clone.go) of string variables or literals. A copy is mutable and its storage dies after the scalar result is saved. All arguments must have simple evaluation order and no use may observe a capacity changed by the copy. The [mail envelope command](testdata/envelope/main.go) passes a converted prefix to a byte comparison, edits the original read buffer and writes the remaining message. The compiler checks the capacity effects of the entire call chain after view inference.
 
@@ -4201,6 +4201,29 @@ requires its own proof. Passing a buffered reader to `io.Copy` and
 calling `WriteTo` directly can therefore give different diagnostics.
 
 ### Checking scans across branches
+
+A receiver can save a comparison before deciding whether to
+inspect a message. For example, with `syscall.MSG_TRUNC` the
+reported size can exceed the capacity of the supplied buffer.
+
+```go
+if err != nil || n < 0 {
+    return
+}
+truncated := n > len(buf)
+if !truncated {
+    consume(buf[:n])
+}
+```
+
+The [analysis](cursorzone.go) records both outcomes when evaluating
+the comparison. The assignment produces separate states with the
+same successor, each associated with a value of the boolean. A later
+test selects the corresponding state. Writes to the operands update
+their bounds independently of the boolean. Reassigning the boolean
+discards the selection. The [tests](cursorzone_test.go) exercise
+changes to the index, header and flag across assignments and loops.
+The ordinary proof budget also applies to these alternatives.
 
 A parser can advance by different distances on different paths.
 Consider a loop over an immutable string that consumes a slash

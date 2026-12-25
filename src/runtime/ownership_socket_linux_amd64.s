@@ -236,3 +236,23 @@ TEXT runtime·ownershipSysWaitPoll<ABIInternal>(SB),NOSPLIT|NOFRAME,$0
 	MOVL $271, AX // ppoll
 	SYSCALL
 	RET
+
+TEXT runtime·ownershipSysFcntl<ABIInternal>(SB),NOSPLIT|NOFRAME,$0
+	MOVQ AX, DI
+	MOVQ BX, SI
+	MOVQ CX, DX
+	MOVL $72, AX // fcntl
+	SYSCALL
+	RET
+
+TEXT runtime·ownershipSysRecvfrom<ABIInternal>(SB),NOSPLIT|NOFRAME,$0
+	MOVL $112, (R9) // sizeof(RawSockaddrAny)
+	MOVQ SI, R10
+	MOVQ AX, DI
+	MOVQ BX, SI
+	MOVQ CX, DX
+	TESTQ DX, DX
+	CMOVQEQ SP, SI
+	MOVL $45, AX // recvfrom
+	SYSCALL
+	RET

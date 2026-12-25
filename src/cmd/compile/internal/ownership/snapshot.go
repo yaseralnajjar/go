@@ -419,7 +419,7 @@ func (c *checker) snapshotUse(owners snapshotDefs, root, x *ir.Name, parent, gra
 				return loop.X == n && byteConversion(n) && byteSource(c.fn, n)
 			}
 			call, ok := grand.(*ir.CallExpr)
-			return ok && len(call.Args) == 1 && call.Args[0] == n && byteViewCall(call)
+			return ok && immediateBytes(c.fn, call, n)
 		}
 		if n.Op() == ir.OCONVNOP && n.Type().IsString() && n.X == x && len(n.Init()) == 0 && immediateStringArgument(grand, n) {
 			return true

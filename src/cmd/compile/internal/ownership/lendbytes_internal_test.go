@@ -143,3 +143,61 @@ func TestRangeBytesProof(t *testing.T) {
 	loop.X = ir.NewConvExpr(pos, ir.OSTR2BYTES, buf, x)
 	verify("replacement", false)
 }
+
+// A synchronous reader may take the byte loan at any position. The
+// read-only bit must belong to that position, even across bitmap words.
+func TestLendBytesControls(t *testing.T) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	pkg := types.NewPkg("view.controls", "controls")
+	word := types.Types[types.TINT]
+	buf := types.NewSlice(types.Types[types.TUINT8])
+	for index := range 10 {
+		fn := ir.NewFunc(pos, pos, pkg.Lookup("caller"), types.NewSignature(nil, nil, nil))
+		source := ir.NewNameAt(pos, pkg.Lookup("s"), types.Types[types.TSTRING])
+		source.Class, source.Curfn = ir.PPARAM, fn
+		conv := ir.NewConvExpr(pos, ir.OSTR2BYTES, buf, source)
+		var args ir.Nodes
+		var fields []*types.Field
+		for i := range 10 {
+			arg := indexInt(int64(i))
+			if i == index {
+				arg = conv
+			}
+			args = append(args, arg)
+			fields = append(fields, types.NewField(pos, pkg.Lookup("p"), arg.Type()))
+		}
+		target := ir.NewFunc(pos, pos, pkg.Lookup("send"), types.NewSignature(nil, fields, nil))
+		call := ir.NewCallExpr(pos, ir.OCALLFUNC, target.Nname, args)
+		fn.Body = ir.Nodes{call}
+		v := ir.OwnershipByteView{Use: call, Target: target, Conv: conv, Source: source, Index: index}
+		fact := ir.OwnershipSummary{ReadOnly: make([]byte, 2), ElementsOnly: true}
+		fact.ReadOnly[index/8] = 1 << uint(index%8)
+		check := func(label string, want bool) {
+			t.Helper()
+			if got := validByteView(fn, v, fact); got != want {
+				t.Fatalf("parameter %d: %s: got %t want %t", index, label, got, want)
+			}
+		}
+		check("original", true)
+		other := (index + 1) % len(args)
+		v.Index = other
+		check("stale position", false)
+		v.Index = index
+		array := ir.NewNameAt(pos, pkg.Lookup("a"), types.NewArray(word, 2))
+		array.Class, array.Curfn = ir.PAUTO, fn
+		read := ir.NewIndexExpr(pos, array, indexInt(1))
+		read.SetType(word)
+		call.Args[other] = read
+		check("array", true)
+		read.RType = indexInt(0)
+		check("hidden operand", false)
+		read.RType = nil
+		read.Index = indexInt(2)
+		check("out of bounds", false)
+		read.Index = indexInt(0)
+		clear(fact.ReadOnly)
+		fact.ReadOnly[other/8] = 1 << uint(other%8)
+		check("wrong effect", false)
+	}
+}

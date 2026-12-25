@@ -217,6 +217,30 @@ type zonePoint struct {
 	index int
 }
 
+// Split the state when evaluating a comparison saved for later
+// use. Only the truth value is attached to
+// the local. Reassigning either operand kills its numeric relations
+// normally, so the later branch cannot replay a stale comparison.
+func (a *cursorAnalysis) savedComparison(stmt ir.Node) (*ir.Name, *ir.BinaryExpr) {
+	as, ok := stmt.(*ir.AssignStmt)
+	if !ok || as.Op() != ir.OAS {
+		return nil, nil
+	}
+	x, ok := as.X.(*ir.Name)
+	if !ok || !a.names.Has(x) || !x.Type().IsBoolean() {
+		return nil, nil
+	}
+	cmp, ok := as.Y.(*ir.BinaryExpr)
+	if !ok || cmp.RType != nil || len(cmp.Init()) != 0 || cmp.X.Type() != types.Types[types.TINT] || cmp.Y.Type() != types.Types[types.TINT] {
+		return nil, nil
+	}
+	switch cmp.Op() {
+	case ir.OEQ, ir.ONE, ir.OLT, ir.OLE, ir.OGT, ir.OGE:
+		return x, cmp
+	}
+	return nil, nil
+}
+
 // Every numeric component has finite height. A predicate can only
 // mention a comparison in the function or the current byte after a
 // shift. Joining states with identical tests preserves those tests.
@@ -259,11 +283,24 @@ func (a *cursorAnalysis) zones(r *reachingValues, pred map[zonePoint][]zonePoint
 		p := it.at
 		out := part.transfer(states[p][it.index], r.flow.stmt[p])
 		edges := r.flow.next[p]
+		cond := r.flow.predicate[p]
+		var saved *ir.Name
+		if len(edges) == 1 {
+			if x, cmp := a.savedComparison(r.flow.stmt[p]); x != nil && a.live[p].Has(x) {
+				// Both values flow to the same continuation. Keep them
+				// separate only while the saved result is live.
+				edges = []*flowPoint{edges[0], edges[0]}
+				saved, cond = x, cmp
+			}
+		}
 		for i, next := range edges {
 			z := out
 			if len(edges) == 2 {
 				z.tests = maps.Clone(z.tests)
-				if !part.assume(&z, r.flow.predicate[p], i == 0) {
+				if saved != nil {
+					z.tests[cursorTest{name: saved}] = i == 0
+				}
+				if !part.assume(&z, cond, i == 0) {
 					continue
 				}
 			}

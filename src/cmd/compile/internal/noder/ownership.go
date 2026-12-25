@@ -326,6 +326,32 @@ func (pw *pkgWriter) keepOwnershipHelpers(roots map[string]bool) map[string]bool
 	return globals
 }
 
+// A final conditional in main can guard a suffix of the launch
+// sequence. Do not cross a loop, closure, join point or a folded
+// condition. The typed pass must still linearize every live site.
+func (pw *pkgWriter) allowLaunchTail(body []syntax.Stmt, calls map[*syntax.CallStmt]bool) {
+	if len(body) == 0 {
+		return
+	}
+	branch, ok := body[len(body)-1].(*syntax.IfStmt)
+	if !ok || branch.Cond.GetTypeInfo().Value != nil {
+		return
+	}
+	for _, arm := range []syntax.Stmt{branch.Then, branch.Else} {
+		var list []syntax.Stmt
+		switch arm := arm.(type) {
+		case *syntax.BlockStmt:
+			list = arm.List
+		case *syntax.IfStmt:
+			list = []syntax.Stmt{arm}
+		}
+		for _, stmt := range list {
+			pw.allowEntryLaunch(stmt, calls)
+		}
+		pw.allowLaunchTail(list, calls)
+	}
+}
+
 // A launcher can be reached only through synchronous calls in the
 // outer block of main or of another launcher. Count all source uses
 // before folding, including aliases and references on dead edges.
@@ -360,6 +386,9 @@ func (pw *pkgWriter) entryLaunchers(allowed map[*syntax.CallStmt]bool) map[types
 		}
 		calls := make(map[*syntax.CallStmt]bool)
 		if fn == main || sites[fn] {
+			if fn == main {
+				pw.allowLaunchTail(d.Body.List, calls)
+			}
 			for _, stmt := range d.Body.List {
 				pw.allowEntryLaunch(stmt, calls)
 				name := launchName(stmt)

@@ -109,6 +109,13 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 	if base.Errors() != 0 {
 		return
 	}
+	if base.Ctxt.Pkgpath == "main" {
+		for _, fn := range pkg.Funcs {
+			if frameMain(fn) {
+				ir.WithFunc(fn, func() { normalizeLaunchTail(fn) })
+			}
+		}
+	}
 	resolveChannelBindings(pkg)
 	expandChannelCalls(pkg, readTemplate, frames)
 	if base.Errors() != 0 {

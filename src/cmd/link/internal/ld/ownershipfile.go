@@ -151,7 +151,7 @@ func (ctxt *Link) ownershipFilePaths() ownershipPaths {
 			p.share(wrapper, "runtime.ownershipFree")
 		}
 		p.add(wrapper, "runtime.ownershipFileResult")
-		if fd.Result == objabi.FDAccept || fd.Result == objabi.FDAddress {
+		if fd.Result == objabi.FDSocketInfo || fd.Result == objabi.FDAddress {
 			p.add(wrapper, "runtime.ownershipSocketAddress")
 		}
 	}
@@ -368,6 +368,11 @@ func ownershipFileLeafAMD64(op string, code []byte) bool {
 		args, number = inet6, 49
 	case "ConnectInet6":
 		args, number = inet6, 42
+	case "Fcntl":
+		args, number = three, 72
+	case "Recvfrom":
+		// R8 holds the address. R9 points to the input/output length.
+		args, number = "\x41\xc7\x01\x70\x00\x00\x00"+positioned, 45
 	case "Accept4":
 		args, number = socklen+four, 288
 	case "Getsockname":

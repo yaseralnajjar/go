@@ -19,13 +19,13 @@ type OwnershipFD struct {
 type OwnershipFDResult uint8
 
 const (
-	FDStatus  OwnershipFDResult = iota // error only
-	FDRawInt                           // no arguments, no errno conversion or scheduling boundary
-	FDInt                              // count, descriptor or option value
-	FDPair                             // two descriptors, returned together
-	FDInt64                            // file offset or transfer count
-	FDAddress                          // socket address
-	FDAccept                           // descriptor, address length and socket address
+	FDStatus     OwnershipFDResult = iota // error only
+	FDRawInt                              // no arguments, no errno conversion or scheduling boundary
+	FDInt                                 // count, descriptor or option value
+	FDPair                                // two descriptors, returned together
+	FDInt64                               // file offset or transfer count
+	FDAddress                             // socket address
+	FDSocketInfo                          // count or descriptor, metadata word and socket address
 )
 
 // OwnershipFDBorrow describes access to the pointer and slice
@@ -153,7 +153,9 @@ var OwnershipFDs = [...]OwnershipFD{
 	{"connectInet4", "ConnectInet4", fdParams{FDWord, FDInet4}, FDStatus},
 	{"bindInet6", "BindInet6", fdParams{FDWord, FDInet6}, FDStatus},
 	{"connectInet6", "ConnectInet6", fdParams{FDWord, FDInet6}, FDStatus},
-	{"accept4", "Accept4", fdParams{FDWord, FDWord}, FDAccept},
+	{"fcntl", "Fcntl", fdParams{FDWord, FDWord, FDWord}, FDInt},
+	{"recvfrom", "Recvfrom", fdParams{FDWord, FDDestination, FDWord}, FDSocketInfo},
+	{"accept4", "Accept4", fdParams{FDWord, FDWord}, FDSocketInfo},
 	{"getsockname", "Getsockname", fdParams{FDWord}, FDAddress},
 	{"getpeername", "Getpeername", fdParams{FDWord}, FDAddress},
 	{"Listen", "Listen", fdParams{FDWord, FDWord}, FDStatus},

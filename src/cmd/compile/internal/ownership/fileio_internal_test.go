@@ -56,6 +56,7 @@ func TestDescriptorControls(t *testing.T) {
 	pos := src.NoXPos
 	pkg := types.NewPkg("syscall", "syscall")
 	sig := types.NewSignature(nil, nil, nil)
+	control := ir.NewFunc(pos, pos, pkg.Lookup("fcntl"), sig)
 	wait := ir.NewFunc(pos, pos, pkg.Lookup("Select"), sig)
 	set := ir.NewFunc(pos, pos, pkg.Lookup("SetsockoptTimeval"), sig)
 	fact := ir.OwnershipSummary{ErrorResult: true}
@@ -64,6 +65,7 @@ func TestDescriptorControls(t *testing.T) {
 		args     ir.Nodes
 		controls []int
 	}{
+		{control, ir.Nodes{indexInt(4), indexInt(3), indexInt(0)}, []int{1}},
 		{wait, ir.Nodes{indexInt(64), nil, nil, nil, nil}, []int{0}},
 		{set, ir.Nodes{indexInt(4), indexInt(1), indexInt(20), nil}, []int{1, 2}},
 	} {

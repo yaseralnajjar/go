@@ -17,11 +17,14 @@ func Sum(p []byte)int{
 	for _,b:=range p{n+=int(b)}
 	return n
 }
+func Scaled(mult int,p []byte,delta int)int{return mult*Sum(p)+delta}
 func Relay(p []byte)int{return Sum(p)}
 `
 
 func TestLendBytes(t *testing.T) {
 	for _, tc := range []struct{ name, body, want string }{
+		{"controls", "return leaf.Scaled(2,[]byte(s),3)", "591"},
+		{"owned controls", "x:=s+s;return leaf.Scaled(2,[]byte(x),3)", "1179"},
 		{"local", "return Relay([]byte(s))", "294"},
 		{"import", "return leaf.Relay([]byte(s))", "294"},
 		{"literal", `return leaf.Sum([]byte("abc"))`, "294"},
@@ -47,6 +50,9 @@ func main(){if leaf.Sum(nil)==-1{println(read("abc"))}}`)
 
 func TestLendBytesReject(t *testing.T) {
 	for _, tc := range []struct{ name, helper, body string }{
+		{"mutable second", "func Use(n int,p []byte)int{if len(p)>0{p[0]++};return n}", "var fd [2]int;return leaf.Use(fd[0],[]byte(s))"},
+		{"capacity second", "func Use(n int,p []byte)int{return n+cap(p)}", "return leaf.Use(1,[]byte(s))"},
+		{"control call", "func Use(p []byte,n int)int{return n+len(p)}", "return leaf.Use([]byte(s),len(source(s)))"},
 		{"mutate", "func Use(p []byte)int{if len(p)>0{p[0]++};return len(p)}", "return leaf.Use([]byte(s))"},
 		{"forward write", "func put(p []byte){if len(p)>0{p[0]=0}};func Use(p []byte)int{put(p);return len(p)}", "return leaf.Use([]byte(s))"},
 		{"capacity", "func Use(p []byte)int{return cap(p)}", "return leaf.Use([]byte(s))"},
@@ -152,4 +158,21 @@ func main(){
 	println(n)
 }`)
 	checkProfiles(t, dir, "323 0 489\n294 abc 100\n195\n")
+}
+
+// Eager argument evaluation can give a mutable reader a private copy.
+// Check both the mutation and isolation from the source string.
+func TestByteControlCopy(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", `package leaf
+func Use(n int, p []byte)int{
+ if len(p)==0{return n}
+ p[0]++
+ return int(p[0])+n
+}`)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func edit(s string)int{return leaf.Use(1,[]byte(s))}
+func main(){s:="abc";println(edit(s),s)}`)
+	checkProfiles(t, dir, "99 abc\n")
 }

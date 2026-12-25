@@ -184,6 +184,34 @@ The [operation table](../../../internal/objabi/ownershipfd.go) connects declarat
 
 The [socket relay](socket_linux_amd64_test.go) moves a borrowed read buffer to a receiver only after the read completes. The [TCP tests](workerfile_linux_amd64_test.go) configure send timeouts, wait for incoming data, echo streams and half-close before recording joined results. The worker connection tests create, bind and connect sockets on IPv4 and IPv6 loopback. The streaming tests inherit accepted connections from a host listener. The listener tests instead create both endpoints in the checked process, accept while the dialing worker sleeps, and compare ephemeral ports across packages. A blocking wait occupies a helper thread. High-level dialing, integrated network polling, Go deadlines and cancellation remain open.
 
+### Receiving datagrams
+
+The [UDP collector](testdata/udpcollect/main.go) registers a Linux
+datagram socket and its input pipe with epoll. The controller waits
+for a receipt for each submitted packet before closing the pipe.
+The worker validates complete messages and reports truncated messages
+without slicing beyond the receive buffer. Closing the pipe wakes an
+idle worker. Main waits for its final count before closing the socket.
+This exercise uses the standard syscall API directly. It does not
+provide the deadline or close semantics of `net.PacketConn`.
+
+The [compiler](fileio.go) accepts the scalar fcntl commands used by
+`syscall.SetNonblock` and `syscall.CloseOnExec` on Linux/amd64.
+A different command could interpret an integer as an address. Every
+call must prove its command belongs to the interval from `F_SETFD`
+through `F_SETFL`, which also contains `F_GETFL`. Nonblocking mode
+belongs to the open file description. A duplicate descriptor can
+change it, so reads and receives still use the blocking call protocol.
+
+`syscall.Recvfrom` lends a writable slice and a separate 112-byte
+address buffer to the kernel. The linker verifies the slice length,
+address size, syscall number and scheduling boundaries. The original
+family distinguishes a connected receive without a source address
+from a family the syscall package cannot decode. Neither case changes
+the byte count. No slice-length bound is exported for this operation.
+[Tests](datagram_linux_amd64_test.go) cover peeking, empty messages,
+truncation, unsupported control operands and exactly-once release.
+
 ### Returning socket addresses
 
 The [socket operations](../../../../runtime/ownership_socket_linux_amd64.go) give Linux a private zeroed 112-byte address and a length word for each call. The [linker](../../../link/internal/ld/ownershipfile.go) verifies the write limit in each assembly leaf. The kernel has finished using both when the goroutine resumes. The family distinguishes a nil result from each of the five families recognized by Linux Go. As in ordinary Go, a failed conversion after a successful accept closes the new descriptor and returns zero with EAFNOSUPPORT. A syscall failure returns the original error and descriptor result. The upstream oversized-address panic means Accept and Accept4 require a checked recovery path.
@@ -662,6 +690,19 @@ When the only observation of the channel is a single receive inside the selected
 ### Shared channels and bounded workers
 
 A single receive can supply the right operand of `+=`, `-=`, `*=`, `&=`, `|=`, `^=` or `&^=` on a local integer, including a parameter or named result. For example, `sum += <-ch` receives once and updates `sum` after the receive completes. It uses the same channel checks as a standalone receive. A closed and drained private channel supplies zero. When main exits with the worker parked, the worker releases its owners without executing the pending update. Projected destinations, nested receive expressions and operators that can panic require a separate receive statement. [Differential tests](compoundreceive_test.go) · [Worker lifetime tests](worker_cleanup_linux_amd64_test.go)
+
+#### Guarding a final group of launches
+
+A final conditional in main can guard the rest of a launch sequence.
+For example, the [collector](testdata/udpcollect/main.go) starts its
+receiver only after the type assertion on the bound address succeeds.
+The syntax pass counts sites before folding. After projecting results
+the [typed planner](launcher.go) keeps the initializer and condition
+in evaluation order and returns from the arm without launches. This
+exposes one ordered sequence to the usual channel, capture, progress
+and cleanup checks. A nested guard can end the sequence at any of
+several points. A join with further work or launches in competing
+arms still needs a more general plan.
 
 #### Launching from helpers
 

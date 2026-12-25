@@ -19,11 +19,6 @@ func byteViewCall(call *ir.CallExpr) bool {
 	if directTarget(call) == nil || call.GoDefer || len(call.Init()) != 0 {
 		return false
 	}
-	if len(call.Args) == 1 {
-		if conv, ok := call.Args[0].(*ir.ConvExpr); ok && stringBytes(conv) {
-			return true
-		}
-	}
 	for _, a := range call.Args {
 		if !byteViewOperand(a) {
 			return false
@@ -184,7 +179,8 @@ func verifyByteViews(fn *ir.Func, views []ir.OwnershipByteView, summaries map[*i
 			if count != 1 {
 				return v.Conv
 			}
-			if call, ok := v.Use.(*ir.CallExpr); ok && !byteViewCall(call) {
+			// String-to-byte loans check every sibling in immediateBytes.
+			if call, ok := v.Use.(*ir.CallExpr); ok && v.Conv != nil && !stringBytes(v.Conv) && !byteViewCall(call) {
 				return v.Conv
 			}
 			delete(uses, v.Use)

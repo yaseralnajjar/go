@@ -492,3 +492,66 @@ func launcherCall(n ir.Node) (*ir.CallExpr, *ir.Node) {
 	call, _ := n.(*ir.CallExpr)
 	return call, nil
 }
+
+// The unified reader represents an else block as a single statement,
+// but puts the then statements directly in the conditional.
+func launchArm(body ir.Nodes) ir.Nodes {
+	if len(body) == 1 {
+		if block, ok := body[0].(*ir.BlockStmt); ok && len(block.Init()) == 0 {
+			return block.List
+		}
+	}
+	return body
+}
+
+// Mark the path of final conditionals with launches in exactly one
+// arm. Visit each statement once, including in a long else-if chain.
+// The worker planner rejects any sites that remain inside a branch.
+func markLaunchTail(body ir.Nodes, path map[*ir.IfStmt]bool) bool {
+	found := false
+	for i, stmt := range body {
+		if br, ok := stmt.(*ir.IfStmt); ok && i == len(body)-1 {
+			left := markLaunchTail(br.Body, path)
+			right := markLaunchTail(launchArm(br.Else), path)
+			if left != right {
+				path[br] = left
+			}
+			return found || left || right
+		}
+		found = found || ir.Any(stmt, func(n ir.Node) bool { return n.Op() == ir.OGO })
+	}
+	return found
+}
+
+// A final branch in main has no continuation other than return.
+// Make the non-launching arm exit explicitly. This gives channel,
+// capture and shutdown planning a single ordered sequence of launches
+// without moving any work across a guard. Run after result projections
+// have installed their local bindings on the successful edge.
+func normalizeLaunchTail(fn *ir.Func) {
+	if len(fn.Body) == 0 || fn.Body[len(fn.Body)-1].Op() != ir.OIF {
+		return
+	}
+	path := make(map[*ir.IfStmt]bool)
+	markLaunchTail(fn.Body, path)
+	for len(fn.Body) != 0 {
+		i := len(fn.Body) - 1
+		branch, _ := fn.Body[i].(*ir.IfStmt)
+		then, ok := path[branch]
+		if !ok {
+			return
+		}
+		if then {
+			branch.Cond = typecheck.Expr(ir.NewUnaryExpr(branch.Cond.Pos(), ir.ONOT, branch.Cond))
+			branch.Body, branch.Else = branch.Else, branch.Body
+		}
+		tail := launchArm(branch.Else)
+		branch.Else = nil
+		if len(branch.Body) == 0 || branch.Body[len(branch.Body)-1].Op() != ir.ORETURN {
+			branch.Body.Append(typecheck.Stmt(ir.NewReturnStmt(branch.Pos(), nil)))
+		}
+		fn.Body = append(fn.Body[:i], ir.TakeInit(branch)...)
+		fn.Body = append(fn.Body, branch)
+		fn.Body = append(fn.Body, tail...)
+	}
+}

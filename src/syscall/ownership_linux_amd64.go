@@ -53,6 +53,30 @@ func Fstat(fd int, stat *Stat_t) error
 //go:noescape
 func Close(fd int) error
 
+//go:noescape
+func fcntl(fd, cmd, arg int) (int, error)
+
+// CloseOnExec marks fd to be closed on exec.
+func CloseOnExec(fd int) { fcntl(fd, F_SETFD, FD_CLOEXEC) }
+
+// SetNonblock sets or clears O_NONBLOCK, preserving other status flags.
+func SetNonblock(fd int, nonblocking bool) error {
+	flag, err := fcntl(fd, F_GETFL, 0)
+	if err != nil {
+		return err
+	}
+	if (flag&O_NONBLOCK != 0) == nonblocking {
+		return nil
+	}
+	if nonblocking {
+		flag |= O_NONBLOCK
+	} else {
+		flag &^= O_NONBLOCK
+	}
+	_, err = fcntl(fd, F_SETFL, flag)
+	return err
+}
+
 // SocketDisableIPv6 disables creation of IPv6 sockets for testing.
 var SocketDisableIPv6 bool
 
@@ -119,6 +143,18 @@ func Select(nfd int, r, w, e *FdSet, timeout *Timeval) (int, error)
 //
 //go:noescape
 func SetsockoptTimeval(fd, level, opt int, tv *Timeval) error
+
+// Recvfrom receives a message and, when available, the sender's address.
+func Recvfrom(fd int, p []byte, flags int) (int, Sockaddr, error) {
+	n, family, sa, err := recvfrom(fd, p, flags)
+	if err == nil && family != AF_UNSPEC && sa == nil {
+		return n, sa, EAFNOSUPPORT
+	}
+	return n, sa, err
+}
+
+//go:noescape
+func recvfrom(fd int, p []byte, flags int) (int, uint32, Sockaddr, error)
 
 // Accept accepts a connection on a listening socket.
 func Accept(fd int) (int, Sockaddr, error) {

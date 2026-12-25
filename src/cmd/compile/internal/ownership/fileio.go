@@ -264,7 +264,7 @@ func validDescriptorSignature(op *objabi.OwnershipFD, sig *types.Type) bool {
 		if sig.NumResults() != 2 || !socketResult(sig) {
 			return false
 		}
-	case objabi.FDAccept:
+	case objabi.FDSocketInfo:
 		if sig.NumResults() != 4 || sig.Result(0).Type != integer || sig.Result(1).Type != types.Types[types.TUINT32] || !socketResult(sig) {
 			return false
 		}
@@ -421,6 +421,9 @@ func socketAddress(t *types.Type, ipv6 bool) bool {
 // Arbitrary socket options can interpret a value as a record with
 // embedded addresses, so require the Linux/amd64 timeout ABI.
 var (
+	// F_SETFD, F_GETFL and F_SETFL take a scalar third argument.
+	// Other fcntl commands may interpret it as a pointer.
+	fcntlLimits   = [...]ir.OwnershipRange{{Param: 1, Low: 2, High: 4}}
 	selectLimits  = [...]ir.OwnershipRange{{Param: 0, Low: 0, High: 1024}}
 	timeoutLimits = [...]ir.OwnershipRange{
 		{Param: 1, Low: 1, High: 1},   // SOL_SOCKET
@@ -433,6 +436,8 @@ func descriptorLimits(fn *ir.Func) []ir.OwnershipRange {
 		return nil
 	}
 	switch fn.Sym().Name {
+	case "fcntl":
+		return fcntlLimits[:]
 	case "Select":
 		return selectLimits[:]
 	case "SetsockoptTimeval":
