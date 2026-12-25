@@ -87,7 +87,7 @@ func (a *cursorAnalysis) remaining(o cursorOrder, s *ir.SliceExpr) bool {
 	return fits || o.holds(start, nil, false)
 }
 
-func (a *cursorAnalysis) deadAccess(site ir.Node) bool {
+func (a *cursorAnalysis) pureAccess(site ir.Node) bool {
 	var base ir.Node
 	switch s := site.(type) {
 	case *ir.IndexExpr:
@@ -111,7 +111,7 @@ func (a *cursorAnalysis) pureBound(n ir.Node) bool {
 	if n == nil {
 		return true
 	}
-	if _, ok := a.operand(n); ok {
+	if _, ok := a.operand(n); ok || len(n.Init()) == 0 && n.Type().IsInteger() && ir.IsSmallIntConst(n) {
 		return true
 	}
 	b, ok := n.(*ir.BinaryExpr)
@@ -150,7 +150,7 @@ func (c countProofs) cursorBounds(fn *ir.Func) {
 		return
 	}
 	var a cursorAnalysis
-	r := a.graph(fn, sites)
+	r := a.graph(fn, sites, nil)
 	if r == nil {
 		return
 	}
@@ -159,22 +159,30 @@ func (c countProofs) cursorBounds(fn *ir.Func) {
 	for path, o := range states {
 		at[path.at] = append(at[path.at], o)
 	}
+	// A missing point was not modeled. A modeled point with no
+	// incoming states is unreachable, but the backend can still emit
+	// a bounds call there. In that case only certify pure accesses.
+	var refine map[ir.Node]*flowPoint
 	for site, p := range sites {
-		// A missing point was not modeled. A modeled point with no
-		// incoming states is unreachable, for example the nonempty
-		// arm of an initially empty buffer. The backend still emits
-		// bounds calls there in unoptimized builds. Only certify
-		// pure bounds on a known header on such paths.
-		if p == nil || len(at[p]) == 0 && !a.deadAccess(site) {
+		if p == nil || len(at[p]) == 0 && !a.pureAccess(site) {
 			delete(sites, site)
 			continue
 		}
 		for _, o := range at[p] {
 			if !a.proves(o, site) {
 				delete(sites, site)
+				if a.pureAccess(site) {
+					if refine == nil {
+						refine = make(map[ir.Node]*flowPoint)
+					}
+					refine[site] = p
+				}
 				break
 			}
 		}
+	}
+	if len(refine) > 0 {
+		a.refineBounds(r, refine, sites)
 	}
 	for site := range sites {
 		switch v := site.(type) {

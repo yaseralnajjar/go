@@ -11,6 +11,7 @@ import json
 import math
 import os
 from pathlib import Path
+import posixpath
 import random
 import select
 import socket
@@ -90,6 +91,22 @@ def path_exchange(i):
         fields = {"file": start, "ext": dot if dot >= 0 else len(name),
                   "absolute": name.startswith(b"/")}
         replies.append(json.dumps(fields, separators=(",", ":")).encode() + b"\n")
+    return data, b"".join(replies)
+
+
+def normalize_exchange(i):
+    size = (0, 1, 58, 59, 60, 257, 4097)[i % 7]
+    part = str(i).encode() + b"x" * size
+    names = [b"/api//" + part + b"/./index", b"", b"//../", b"\x00/end",
+             b"../../" + part + b"/../a/", b"/old/./../" + part]
+    data = b"\n".join(names) + (b"\n" if i % 2 else b"")
+    replies = []
+    for name in names:
+        # POSIX preserves exactly two leading slashes. Go collapses them.
+        if name.startswith(b"//"):
+            name = b"/" + name.lstrip(b"/")
+        cleaned = posixpath.normpath(name).decode()
+        replies.append(json.dumps(cleaned).encode() + b"\n")
     return data, b"".join(replies)
 
 
@@ -228,8 +245,8 @@ def snapshot(pid, count):
                 threads=fields["Threads:"], fds=len(list((root / "fd").iterdir())))
 
 
-def sample(binary, decode=False, connections=1024, peek=False, *, receipts=False, digest=False, text=False, metrics=False, paths=False, vectors=False, endpoints=False, telemetry=False, latin1=False, interactive=False, procs=4, clients=8):
-    modes = [(paths, path_exchange), (vectors, vector_exchange), (telemetry, telemetry_exchange),
+def sample(binary, decode=False, connections=1024, peek=False, *, receipts=False, digest=False, text=False, metrics=False, paths=False, normalize=False, vectors=False, endpoints=False, telemetry=False, latin1=False, interactive=False, procs=4, clients=8):
+    modes = [(paths, path_exchange), (normalize, normalize_exchange), (vectors, vector_exchange), (telemetry, telemetry_exchange),
              (endpoints, endpoint_exchange), (receipts, json_exchange), (text, text_exchange),
              (latin1, latin1_exchange)]
     exchange = digest_client() if digest else next((fn for enabled, fn in modes if enabled), None)
@@ -321,6 +338,7 @@ def main():
     mode.add_argument("--endpoints", action="store_true", help="normalize network endpoints and serve JSON strings")
     mode.add_argument("--telemetry", action="store_true", help="group tagged counters by unit and stream JSON totals")
     mode.add_argument("--vectors", action="store_true", help="measure binary64 coordinate pairs and serve JSON distances")
+    mode.add_argument("--normalize", action="store_true", help="clean line-delimited URL paths and serve JSON strings")
     mode.add_argument("--paths", action="store_true", help="split line-delimited paths and serve JSON offsets")
     mode.add_argument("--metrics", action="store_true", help="sample process resource use and stream JSON snapshots")
     workers = parser.add_mutually_exclusive_group()
@@ -344,7 +362,7 @@ def main():
         parser.error("a custom connection count must be positive and requires --handlers")
     if args.rounds < 1:
         parser.error("--rounds must be positive")
-    options = ("frames", "decode", "groups", "queued", "handlers", "buffered", "peek", "lines", "collect", "records", "json", "digest", "text", "latin1", "metrics", "paths", "vectors", "telemetry", "endpoints", "snapshots")
+    options = ("frames", "decode", "groups", "queued", "handlers", "buffered", "peek", "lines", "collect", "records", "json", "digest", "text", "latin1", "metrics", "paths", "normalize", "vectors", "telemetry", "endpoints", "snapshots")
     tags = ["tcp" + name for name in options if getattr(args, name)]
     if args.interactive:
         tags.append("tcplines")
@@ -358,7 +376,7 @@ def main():
         def run(profile):
             return sample(directory / profile, args.decode or args.frames, args.connections, args.peek,
                           receipts=args.json, digest=args.digest, text=args.text, latin1=args.latin1, metrics=args.metrics,
-                          paths=args.paths, vectors=args.vectors, endpoints=args.endpoints, telemetry=args.telemetry, interactive=args.interactive,
+                          paths=args.paths, normalize=args.normalize, vectors=args.vectors, endpoints=args.endpoints, telemetry=args.telemetry, interactive=args.interactive,
                           procs=args.procs, clients=args.clients)
 
         if args.rebuild:

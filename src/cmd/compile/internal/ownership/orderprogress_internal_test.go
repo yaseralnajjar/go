@@ -5,6 +5,7 @@
 package ownership
 
 import (
+	"go/constant"
 	"testing"
 
 	"cmd/compile/internal/ir"
@@ -67,6 +68,76 @@ func TestLoopRanks(t *testing.T) {
 					} else {
 						b, a = step(b, a, right)
 					}
+				}
+			}
+		}
+	}
+}
+
+// A scan either consumes a separator or advances through a run.
+// The inner loop can execute zero times. It stalls the outer loop
+// exactly when a byte satisfies neither of the two progress tests.
+func TestScanRanks(t *testing.T) {
+	initReleaseTestTypes()
+	pkg := types.NewPkg("ownership.scanranks", "scanranks")
+	pos := src.NoXPos
+	word, text, bit := types.Types[types.TINT], types.Types[types.TSTRING], types.Types[types.TBOOL]
+	type test struct {
+		value byte
+		equal bool
+	}
+	matches := func(x test, c byte) bool { return (x.value == c) == x.equal }
+	var tests []test
+	for c := range byte(4) {
+		tests = append(tests, test{c, true}, test{c, false})
+	}
+	for _, outer := range tests {
+		for _, inner := range tests {
+			fn := ir.NewFunc(pos, pos, pkg.Lookup("scan"), types.NewSignature(nil, nil, nil))
+			s := ir.NewNameAt(pos, pkg.Lookup("s"), text)
+			i := ir.NewNameAt(pos, pkg.Lookup("i"), word)
+			i.Curfn, i.Class = fn, ir.PAUTO
+			s.Curfn, s.Class = fn, ir.PPARAM
+			fn.Dcl = append(fn.Dcl, s, i)
+			compare := func(op ir.Op, x, y ir.Node) ir.Node {
+				cond := ir.NewBinaryExpr(pos, op, x, y)
+				cond.SetType(bit)
+				return cond
+			}
+			more := func() ir.Node {
+				n := ir.NewUnaryExpr(pos, ir.OLEN, s)
+				n.SetType(word)
+				return compare(ir.OLT, i, n)
+			}
+			check := func(c test) ir.Node {
+				b := ir.NewIndexExpr(pos, s, i)
+				b.SetType(types.Types[types.TUINT8])
+				op := ir.ONE
+				if c.equal {
+					op = ir.OEQ
+				}
+				return compare(op, b, ir.NewBasicLit(pos, b.Type(), constant.MakeInt64(int64(c.value))))
+			}
+			step := func() ir.Node { return ir.NewAssignOpStmt(pos, ir.OADD, i, indexInt(1)) }
+			skip := ir.NewIfStmt(pos, check(outer), ir.Nodes{step(), ir.NewBranchStmt(pos, ir.OCONTINUE, nil)}, nil)
+			cond := ir.NewLogicalExpr(pos, ir.OANDAND, more(), check(inner))
+			cond.SetType(bit)
+			run := ir.NewForStmt(pos, nil, cond, nil, ir.Nodes{step()}, false)
+			scan := ir.NewForStmt(pos, ir.NewAssignStmt(pos, i, indexInt(0)), more(), nil, ir.Nodes{skip, run}, false)
+			fn.Body = ir.Nodes{scan}
+			ranks := RankedLoops(fn)
+			if !ranks[run] {
+				t.Fatalf("missed strictly advancing scan %v %v", outer, inner)
+			}
+			if !ranks[scan] {
+				if outer.value == inner.value && outer.equal != inner.equal {
+					t.Fatalf("missed complementary tests %v %v", outer, inner)
+				}
+				continue
+			}
+			for c := range 256 {
+				if !matches(outer, byte(c)) && !matches(inner, byte(c)) {
+					t.Fatalf("accepted zero progress for %v %v on byte %d", outer, inner, c)
 				}
 			}
 		}

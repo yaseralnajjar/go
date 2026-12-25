@@ -55,12 +55,18 @@ func FuzzSliceOrder(f *testing.F) {
 			case 4, 5:
 				dst := 1 + x%2
 				code := ir.OADD
-				delta := 1
+				// Exercise positive and negative offsets on both sides of
+				// the finite domain, including machine integer wraparound.
+				offset := int(x) + 1
+				if pc+1 < len(program) {
+					offset = int(int8(program[pc+1]) % 7)
+				}
+				delta := offset
 				if op&16 != 0 {
 					code = ir.OSUB
-					delta = -1
+					delta = -offset
 				}
-				rhs := ir.NewBinaryExpr(pos, code, operands[y], indexInt(1))
+				rhs := ir.NewBinaryExpr(pos, code, operands[y], indexInt(int64(offset)))
 				rhs.SetType(word)
 				state = v.transfer(state, ir.NewAssignStmt(pos, operands[dst], rhs))
 				values[dst] = values[y] + delta

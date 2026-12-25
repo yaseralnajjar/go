@@ -448,10 +448,13 @@ func (a *cursorAnalysis) solve(r *reachingValues) map[cursorPath]cursorOrder {
 	return incoming
 }
 
-func (a *cursorAnalysis) graph(fn *ir.Func, sites map[ir.Node]*flowPoint) *reachingValues {
+func (a *cursorAnalysis) graph(fn *ir.Func, sites map[ir.Node]*flowPoint, loops map[*ir.ForStmt]loopEdges) *reachingValues {
 	var flow *flowGraph
 	var values valueFlow
-	values.rangeOwner = fn
+	values.loops = loops
+	if loops == nil {
+		values.rangeOwner = fn
+	}
 	r := values.region(fn, sites, func(g *flowGraph) *flowPoint {
 		flow = g
 		for _, x := range fn.Dcl {
@@ -477,6 +480,27 @@ func (a *cursorAnalysis) graph(fn *ir.Func, sites map[ir.Node]*flowPoint) *reach
 			a.tested.Add(x)
 		}
 	}
+	if loops == nil {
+		a.measureWidths(fn, r, flow)
+	}
+	for x := range a.names {
+		flow.liveOut(x, func(p *flowPoint) {
+			names := a.live[p]
+			names.Add(x)
+			a.live[p] = names
+		})
+	}
+	for site := range sites {
+		if s, ok := site.(*ir.SliceExpr); ok {
+			if start, ok := a.computedStart(s); ok {
+				a.starts = append(a.starts, start)
+			}
+		}
+	}
+	return r
+}
+
+func (a *cursorAnalysis) measureWidths(fn *ir.Func, r *reachingValues, flow *flowGraph) {
 	for p, stmt := range r.flow.stmt {
 		as, ok := stmt.(*ir.AssignListStmt)
 		if !ok {
@@ -494,19 +518,4 @@ func (a *cursorAnalysis) graph(fn *ir.Func, sites map[ir.Node]*flowPoint) *reach
 			}
 		}
 	}
-	for x := range a.names {
-		flow.liveOut(x, func(p *flowPoint) {
-			names := a.live[p]
-			names.Add(x)
-			a.live[p] = names
-		})
-	}
-	for site := range sites {
-		if s, ok := site.(*ir.SliceExpr); ok {
-			if start, ok := a.computedStart(s); ok {
-				a.starts = append(a.starts, start)
-			}
-		}
-	}
-	return r
 }

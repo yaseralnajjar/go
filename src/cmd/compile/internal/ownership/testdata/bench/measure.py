@@ -336,6 +336,7 @@ WORKLOADS = (
     ("buffertransfer", 32768),
     ("graphqueue", 16384),
     ("fieldspace", 3 * 32768),
+    ("cleanpaths", 4 * 16384),
     ("bufrecords", 2 * 32768),
     ("boundfn", 1 << 18),
     ("searchfn", 1 << 18),

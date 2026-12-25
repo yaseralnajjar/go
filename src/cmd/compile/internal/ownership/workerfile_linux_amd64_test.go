@@ -1374,7 +1374,7 @@ func main(){
 // Keep several handlers busy across listener shutdown. Only release
 // their final input after the kernel has stopped admitting connections.
 func TestWorkerTCPDrain(t *testing.T) {
-	for _, mode := range []string{"tcpbuffered", "tcplines,tcpsnapshots", "tcpcollect", "tcpcollect,tcpsnapshots", "tcprecords,tcpsnapshots", "tcptext,tcpsnapshots", "tcplatin1,tcpsnapshots", "tcpjson,tcpsnapshots", "tcppaths,tcpsnapshots", "tcpvectors,tcpsnapshots", "tcptelemetry,tcpsnapshots", "tcpendpoints,tcpsnapshots"} {
+	for _, mode := range []string{"tcpbuffered", "tcplines,tcpsnapshots", "tcpcollect", "tcpcollect,tcpsnapshots", "tcprecords,tcpsnapshots", "tcptext,tcpsnapshots", "tcplatin1,tcpsnapshots", "tcpjson,tcpsnapshots", "tcppaths,tcpsnapshots", "tcpnormalize,tcpsnapshots", "tcpvectors,tcpsnapshots", "tcptelemetry,tcpsnapshots", "tcpendpoints,tcpsnapshots"} {
 		t.Run(mode, func(t *testing.T) { testWorkerTCPMode(t, mode) })
 	}
 }
@@ -1409,6 +1409,7 @@ func testWorkerTCPDrain(t *testing.T, app string, procs int, mode string) {
 	latin1 := strings.HasPrefix(mode, "tcplatin1")
 	receipts := strings.HasPrefix(mode, "tcpjson")
 	paths := strings.HasPrefix(mode, "tcppaths")
+	normalize := strings.HasPrefix(mode, "tcpnormalize")
 	vectors := strings.HasPrefix(mode, "tcpvectors")
 	telemetry := strings.HasPrefix(mode, "tcptelemetry")
 	endpoints := strings.HasPrefix(mode, "tcpendpoints")
@@ -1486,6 +1487,12 @@ func testWorkerTCPDrain(t *testing.T, app string, procs int, mode string) {
 			}
 			b[size-2] = '"'
 		}
+		if normalize {
+			for j := range b {
+				b[j] = byte('a' + i)
+			}
+			copy(b, "/api/../v1//")
+		}
 		if paths {
 			b[0], b[64+i], b[size-5] = '/', '/', '.'
 		}
@@ -1507,6 +1514,9 @@ func testWorkerTCPDrain(t *testing.T, app string, procs int, mode string) {
 			row := fmt.Appendf(nil, "{\"magnitude\":%d,\"valid\":true}\n", 5*(i+1))
 			return bytes.Repeat(row, size/16)
 		}
+		if normalize {
+			return fmt.Appendf(nil, "%q\n", "/v1/"+strings.Repeat(string(rune('a'+i)), size-1-len("/api/../v1//")))
+		}
 		if paths {
 			return fmt.Appendf(nil, "{\"file\":%d,\"ext\":%d,\"absolute\":true}\n", 65+i, size-5)
 		}
@@ -1526,6 +1536,9 @@ func testWorkerTCPDrain(t *testing.T, app string, procs int, mode string) {
 	}
 	if vectors || telemetry {
 		final = nil
+	}
+	if normalize {
+		final = []byte("\"*\"\n")
 	}
 	if paths {
 		final = []byte("{\"file\":0,\"ext\":1,\"absolute\":false}\n")

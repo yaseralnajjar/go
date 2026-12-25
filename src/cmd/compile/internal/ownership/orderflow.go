@@ -79,16 +79,34 @@ func (s orderState) difference(a, b orderTerm) int8 {
 // Symmetrically a decrement needs a smaller one, or a nonnegative operand.
 func (s orderState) shift(x int, delta int8) orderTerm {
 	if x >= 0 {
-		if delta == -1 && s.get(0, x) <= 0 {
+		if delta < 0 && s.get(0, x) <= 0 {
 			return orderTerm{x, delta}
 		}
 		for y := range s.n {
-			if delta == 1 && s.get(x, y) < 0 || delta == -1 && s.get(y, x) < 0 {
+			if delta > 0 && s.get(x, y) <= -delta || delta < 0 && s.get(y, x) <= delta {
 				return orderTerm{x, delta}
 			}
 		}
 	}
 	return orderTerm{-1, 0}
+}
+
+// Keep steps in the same finite domain as the distance witnesses.
+func orderStep(op ir.Op, n ir.Node) int8 {
+	if n == nil || len(n.Init()) != 0 || !n.Type().IsInteger() || !ir.IsSmallIntConst(n) {
+		return 0
+	}
+	k := ir.Int64Val(n)
+	if k <= -int64(noOrder) || k >= int64(noOrder) {
+		return 0
+	}
+	switch op {
+	case ir.OADD:
+		return int8(k)
+	case ir.OSUB:
+		return -int8(k)
+	}
+	return 0
 }
 
 type orderVars map[*ir.Name]int
@@ -118,13 +136,8 @@ func (v orderVars) term(s orderState, n ir.Node) orderTerm {
 				return orderTerm{v.id(n.X), 0}
 			}
 		case *ir.BinaryExpr:
-			if integerLiteral(n.Y, 1) {
-				switch n.Op() {
-				case ir.OADD:
-					return s.shift(v.id(n.X), 1)
-				case ir.OSUB:
-					return s.shift(v.id(n.X), -1)
-				}
+			if k := orderStep(n.Op(), n.Y); k != 0 && n.RType == nil {
+				return s.shift(v.id(n.X), k)
 			}
 		}
 	}
@@ -207,19 +220,20 @@ func (v orderVars) updates(s orderState, stmt ir.Node) []orderRange {
 		rhs := assignmentValue(stmt, x)
 		if x.Type().Kind() != types.TINT {
 			t := orderTerm{v.id(rhs), 0}
+			// make evaluates its length before its capacity. Only
+			// preserve a length that still names the same value.
+			if m, ok := rhs.(*ir.MakeExpr); ok && m.Op() == ir.OMAKESLICE && len(m.Init()) == 0 && (m.Cap == nil || stableOffset(m.Cap)) {
+				t = v.term(s, m.Len)
+			}
 			terms[i] = orderRange{t, t}
 			return
 		}
 		terms[i] = v.assigned(s, rhs)
-		if a, ok := stmt.(*ir.AssignOpStmt); ok && integerLiteral(a.Y, 1) {
-			t := orderTerm{-1, 0}
-			switch a.AsOp {
-			case ir.OADD:
-				t = s.shift(i, 1)
-			case ir.OSUB:
-				t = s.shift(i, -1)
+		if a, ok := stmt.(*ir.AssignOpStmt); ok {
+			if k := orderStep(a.AsOp, a.Y); k != 0 {
+				t := s.shift(i, k)
+				terms[i] = orderRange{t, t}
 			}
-			terms[i] = orderRange{t, t}
 		}
 	})
 	return terms
@@ -278,7 +292,7 @@ func (v orderVars) rangeOrders(f *forwardFlow) map[*flowPoint]rangeOrder {
 	return steps
 }
 
-func (v orderVars) solve(r *reachingValues) map[*flowPoint]orderState {
+func (v orderVars) initial() orderState {
 	n := len(v) + 1
 	initial := orderState{n, make([]int8, n*n)}
 	for i := range initial.dist {
@@ -291,6 +305,12 @@ func (v orderVars) solve(r *reachingValues) map[*flowPoint]orderState {
 			initial.put(0, i, 0)
 		}
 	}
+	return initial
+}
+
+func (v orderVars) solve(r *reachingValues) map[*flowPoint]orderState {
+	n := len(v) + 1
+	initial := v.initial()
 	steps := v.rangeOrders(r.flow)
 	return solveForward(r, initial, func(p *flowPoint, in orderState) orderState {
 		out := v.transfer(in, r.flow.stmt[p])
@@ -332,14 +352,19 @@ func orderedLocals(r *reachingValues) orderVars {
 			v[x] = len(v) + 1
 		}
 	}
-	// Bound quadratic storage on generated code. An omitted proof
-	// leaves the ordinary check in place.
-	const maxBytes = 1 << 20
-	n := len(v) + 1
-	if len(v) == 0 || len(v) > 32 || len(r.flow.next) > maxBytes/(n*n) {
+	if !v.fits(r) {
 		return nil
 	}
 	return v
+}
+
+// Bound quadratic storage on generated code. An omitted proof
+// leaves the ordinary check in place.
+const orderBudget = 1 << 20
+
+func (v orderVars) fits(r *reachingValues) bool {
+	n := len(v) + 1
+	return len(v) > 0 && len(v) <= 32 && len(r.flow.next) <= orderBudget/(n*n)
 }
 
 // Bounds apply to the current header, never to an owner or another view
@@ -356,34 +381,16 @@ func proveOrder(fn *ir.Func, points map[*ir.IndexExpr]*flowPoint, windows map[*i
 	}
 	in := v.solve(r)
 	for at, p := range points {
-		if s, ok := in[p]; ok {
-			i := v.term(s, at.Index)
-			if s.difference(orderTerm{}, i) <= 0 && s.difference(i, orderTerm{v.id(at.X), 0}) < 0 {
-				at.SetBounded(true)
-			}
+		if s, ok := in[p]; ok && v.within(s, at) {
+			at.SetBounded(true)
 		}
 	}
-window:
 	for at, p := range windows {
-		if s, ok := in[p]; ok {
-			prev := orderTerm{}
-			for _, n := range []ir.Node{at.Low, at.High, at.Max} {
-				if n != nil {
-					t := v.term(s, n)
-					if s.difference(prev, t) > 0 {
-						continue window
-					}
-					prev = t
-				}
+		if s, ok := in[p]; ok && v.within(s, at) {
+			if lengths != nil && at.X.Type().IsSlice() {
+				lengths[at] = at.X.(*ir.Name)
 			}
-			if s.difference(prev, orderTerm{v.id(at.X), 0}) <= 0 {
-				// The entire window fits the current length. Record that
-				// stronger proof separately for capacity-sensitive calls.
-				if lengths != nil && at.X.Type().IsSlice() {
-					lengths[at] = at.X.(*ir.Name)
-				}
-				at.SetBounded(true)
-			}
+			at.SetBounded(true)
 		}
 	}
 	if len(calls) == 0 {
@@ -396,4 +403,27 @@ window:
 		}
 	}
 	return orders
+}
+
+// Check against visible length, never spare capacity. The same
+// predicate applies to a join or to each of its alternatives.
+func (v orderVars) within(s orderState, site ir.Node) bool {
+	switch at := site.(type) {
+	case *ir.IndexExpr:
+		i := v.term(s, at.Index)
+		return s.difference(orderTerm{}, i) <= 0 && s.difference(i, orderTerm{v.id(at.X), 0}) < 0
+	case *ir.SliceExpr:
+		prev := orderTerm{}
+		for _, n := range []ir.Node{at.Low, at.High, at.Max} {
+			if n != nil {
+				t := v.term(s, n)
+				if s.difference(prev, t) > 0 {
+					return false
+				}
+				prev = t
+			}
+		}
+		return s.difference(prev, orderTerm{v.id(at.X), 0}) <= 0
+	}
+	return false
 }

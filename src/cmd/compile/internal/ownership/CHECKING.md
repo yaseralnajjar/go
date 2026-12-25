@@ -4200,6 +4200,71 @@ interface cache or a receiver passed through another interface still
 requires its own proof. Passing a buffered reader to `io.Copy` and
 calling `WriteTo` directly can therefore give different diagnostics.
 
+### Checking scans across branches
+
+A parser can advance by different distances on different paths.
+Consider a loop over an immutable string that consumes a slash
+directly and otherwise copies a run of ordinary bytes.
+
+```go
+for i < len(s) {
+    if s[i] == '/' {
+        i++
+        continue
+    }
+    for i < len(s) && s[i] != '/' {
+        b[n] = s[i]
+        n++
+        i++
+    }
+}
+```
+
+Two facts matter here. On entry to the inner loop, the next byte
+cannot be a slash. On exit, the loop either consumed input or
+reached the end. A single join at the inner header can obscure
+both facts.
+
+The [cursor analysis](cursorzone.go) keeps alternatives for
+outcomes of boolean, nil and immutable byte tests. For bounds, it
+also distinguishes exact distances used by comparisons in the
+function. A write invalidates every test that depended on the old
+binding. A non-wrapping step by `k` can carry the previous test of
+`s[i+k]` to the new `s[i]`. The compiler cannot reuse a test of a
+mutable element this way.
+
+Each alternative uses the [same distance bounds](orderflow.go)
+as the ordinary slice ordering proof. A step must fit in a machine
+integer before it can move a bound. A positive shift needs a
+witness at least that far above the old position. For a negative
+shift a lower witness or a nonnegative position suffices for the
+small displacements in this domain. Bounds checks can disappear
+only if the access is safe on every incoming alternative. The
+analysis discards an incomplete refinement if the storage budget
+runs out.
+
+The [worker progress check](orderprogress.go) rebuilds the graph
+from the final body. It joins different starting offsets and tracks
+branch decisions on the edges between alternatives. An edge must
+be retained even if it changes no bounds. Otherwise a loop that
+returns to the same state could look finite. On all backedges some
+counter must advance strictly in a direction that no returning
+path reverses. Nested loops have their own obligations. The
+[scan model](orderprogress_internal_test.go) checks that every
+admitted pair of scan predicates advances on every byte.
+
+For a string snapshot of a window or row, the compiler declares
+the temporary header at the conversion. This gives escape analysis
+the right loop depth. A backing array private to the iteration can
+then stay on the stack while the copied string follows its own
+lifetime.
+
+[Path handling](cursorzone_test.go) exercises the unmodified standard
+`path.Clean` function. The [socket workload](testdata/tcpbench/normalize.go)
+reads paths across buffer boundaries, writes JSON strings and drains
+outstanding requests on listener shutdown. It uses a line protocol.
+The standard HTTP integration gate remains separate.
+
 ### Filtering into a private buffer
 
 A loop can consume one byte on each iteration and write at most one.

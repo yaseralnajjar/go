@@ -533,36 +533,42 @@ func (c *checker) bindString(p *ir.Name, n *ir.AssignStmt) {
 			return
 		}
 		b, ok := src.X.(*ir.Name)
-		if c.rowRead(src.X) {
-			// The conversion owns a copy, never the collection's storage.
-			b = typecheck.TempAt(src.Pos(), c.fn, t)
-			n.PtrInit().Append(typecheck.Stmt(ir.NewAssignStmt(src.Pos(), b, src.X)))
-			src.X = b
-		} else if !ok {
-			// A direct slice expression lends its elements only to this copy.
-			// Evaluate bounds once, at the conversion, and give walk the
-			// same checked header even after expression ordering.
-			v, ok := src.X.(*ir.SliceExpr)
-			if !ok || v.X.Op() != ir.ONAME && arrayViewRoot(v) == nil {
-				reject(n, "string snapshot requires a live byte or rune slice")
-				return
+		row := c.rowRead(src.X)
+		if ok && !row {
+			c.borrow(b)
+		} else {
+			// A row or window lends its elements only to this copy. Check
+			// its bounds once and give walk the same header after ordering.
+			var window *ir.SliceExpr
+			if !row {
+				v, ok := src.X.(*ir.SliceExpr)
+				if !ok || v.X.Op() != ir.ONAME && arrayViewRoot(v) == nil {
+					reject(n, "string snapshot requires a live byte or rune slice")
+					return
+				}
+				c.borrow(v)
+				if !v.Bounded() {
+					reject(v, "string snapshot needs proven slice bounds")
+					return
+				}
+				window = v
 			}
-			c.borrow(v)
-			if !v.Bounded() {
-				reject(v, "string snapshot needs proven slice bounds")
-				return
-			}
-			b = typecheck.TempAt(v.Pos(), c.fn, t)
-			def := ir.NewAssignStmt(v.Pos(), b, v)
-			if root := arrayViewRoot(v); root != nil {
-				def.Def = true
-				b.Defn = def
-				c.recordArrayView(b, root, def, v)
+			// Declare the header where the conversion executes. Without
+			// ODCL escape analysis gives it function scope and forces a
+			// backing array created in the loop to outlive the iteration.
+			pos := src.X.Pos()
+			b = typecheck.TempAt(pos, c.fn, t)
+			def := ir.NewAssignStmt(pos, b, src.X)
+			def.PtrInit().Append(typecheck.Stmt(ir.NewDecl(pos, ir.ODCL, b)))
+			if window != nil {
+				if root := arrayViewRoot(window); root != nil {
+					def.Def = true
+					b.Defn = def
+					c.recordArrayView(b, root, def, window)
+				}
 			}
 			n.PtrInit().Append(typecheck.Stmt(def))
 			src.X = b
-		} else {
-			c.borrow(b)
 		}
 		// A rune can take one to four UTF-8 bytes. Only a byte
 		// snapshot preserves the input length exactly.
