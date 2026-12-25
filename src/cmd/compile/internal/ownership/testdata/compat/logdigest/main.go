@@ -10,7 +10,6 @@ import (
 	"bufio"
 	"encoding/json"
 	"io"
-	"strconv"
 	"syscall"
 
 	"github.com/cespare/xxhash/v2"
@@ -90,14 +89,7 @@ func main() {
 			break
 		}
 	}
-	out := []byte("{\"Valid\":")
-	out = strconv.AppendInt(out, int64(t.Valid), 10)
-	out = append(out, ",\"Invalid\":"...)
-	out = strconv.AppendInt(out, int64(t.Invalid), 10)
-	out = append(out, ",\"Digest\":"...)
-	out = strconv.AppendUint(out, t.Digest, 10)
-	out = append(out, '}', '\n')
-	if _, err := file(1).Write(out); err != nil {
+	if err := json.NewEncoder(file(1)).Encode(t); err != nil {
 		println("write error")
 	}
 }

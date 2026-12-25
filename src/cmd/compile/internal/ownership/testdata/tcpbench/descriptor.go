@@ -2,7 +2,7 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-//go:build tcpbuffered || tcppeek || tcplines || tcpcollect || tcprecords || tcpjson || tcptext || tcplatin1 || tcpmetrics || tcppaths || tcpvectors || tcptelemetry || tcpendpoints
+//go:build tcpbuffered || tcppeek || tcplines || tcpcollect || tcprecords || tcpjson || tcptext || tcplatin1 || tcpmetrics || tcppaths || tcpvectors || tcptelemetry || tcpendpoints || tcpdigest
 
 package main
 

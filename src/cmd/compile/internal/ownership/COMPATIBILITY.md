@@ -485,6 +485,36 @@ does not certify the whole package.
 
 ### Method selection across packages
 
+An imported helper can call methods on values that came from the
+caller. For example, a JSON encoder takes an `io.Writer` when it is
+constructed. An unrelated package may also define `Write` even if
+the caller only uses its checksum function.
+
+The [argument analysis](../../../go/internal/load/ownershiparguments.go)
+combines the possible sources across live calls. It follows copies to
+their declared types and checks the components of named values. For
+a method called on a fresh record, the sources include arguments to
+both the constructor and the method. A local method selected this way
+can make further imports live. A shared constructor result, a receiver
+with additional uses or an unresolved component keeps the broader
+search. The [archive test](dependency_test.go) changes just the source
+of the writer and checks that its implementation becomes required.
+
+The [batch service](testdata/tcpbench/digest.go) uses this analysis
+to combine `bufio`, `json.NewEncoder` and `xxhash.Sum64` on real TCP
+connections. Each handler reads newline-delimited JSON up to the
+client's half-close and replies with counts and a checksum. It uses
+the existing [listener and shutdown protocol](testdata/tcpbench/handlers.go).
+The Python client checks exact response bytes using the system
+`libxxhash.so.0`. The Go module requires `github.com/cespare/xxhash/v2`
+v2.3.0. From this directory set GOROOT and STOCK to the fork and
+reference toolchain roots and run the following on Linux/amd64.
+
+```sh
+python3 testdata/tcpbench/measure.py --digest --handlers --snapshots \
+    --connections 1024 --clients 8 --procs 4 --rounds 5 --rebuild
+```
+
 A selector can name different methods in the same archive or in
 different imports. For example, a program can read from a
 `bufio.Reader` and call `WriteRune` on a `strings.Builder`. Only the

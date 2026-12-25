@@ -44,6 +44,29 @@ def json_exchange(i):
     return data, expected
 
 
+def digest_client():
+    # The reference implementation runs in the client only. The checked
+    # server uses the ordinary Go module, including its own buffer reads.
+    import ctypes
+
+    checksum = ctypes.CDLL("libxxhash.so.0").XXH64
+    checksum.argtypes = (ctypes.c_char_p, ctypes.c_size_t, ctypes.c_uint64)
+    checksum.restype = ctypes.c_uint64
+
+    def exchange(i):
+        rows = [json.dumps({"id": i, "data": "x" * SIZES[i % len(SIZES)]},
+                           separators=(",", ":")).encode(),
+                b"null", b'"' + "東京".encode() + b'"', str(i).encode()]
+        records = [rows[0], b"", rows[1], b'{"invalid":', rows[2], rows[3]]
+        ending = b"\r\n" if i % 2 else b"\n"
+        data = ending.join(records) + (ending if i % 3 else b"")
+        total = sum(checksum(row, len(row), 0) for row in rows)
+        result = {"Valid": len(rows), "Invalid": len(records) - len(rows), "Sum": total % (1 << 64)}
+        return data, json.dumps(result, separators=(",", ":")).encode() + b"\n"
+
+    return exchange
+
+
 def text_exchange(i):
     # Start a rune on either side of a refill. Go consumes one byte for
     # each invalid sequence, including each byte of an incomplete rune.
@@ -205,11 +228,11 @@ def snapshot(pid, count):
                 threads=fields["Threads:"], fds=len(list((root / "fd").iterdir())))
 
 
-def sample(binary, decode=False, connections=1024, peek=False, *, receipts=False, text=False, metrics=False, paths=False, vectors=False, endpoints=False, telemetry=False, latin1=False, interactive=False, procs=4, clients=8):
+def sample(binary, decode=False, connections=1024, peek=False, *, receipts=False, digest=False, text=False, metrics=False, paths=False, vectors=False, endpoints=False, telemetry=False, latin1=False, interactive=False, procs=4, clients=8):
     modes = [(paths, path_exchange), (vectors, vector_exchange), (telemetry, telemetry_exchange),
              (endpoints, endpoint_exchange), (receipts, json_exchange), (text, text_exchange),
              (latin1, latin1_exchange)]
-    exchange = next((fn for enabled, fn in modes if enabled), None)
+    exchange = digest_client() if digest else next((fn for enabled, fn in modes if enabled), None)
     env = dict(os.environ, GOMAXPROCS=str(procs))
     with subprocess.Popen([binary], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env) as proc:
         try:
@@ -293,6 +316,7 @@ def main():
     mode.add_argument("--lines", action="store_true", help="relay delimited records including full buffers and partial final lines")
     mode.add_argument("--collect", action="store_true", help="assemble each delimited record from owned buffered reads")
     mode.add_argument("--records", action="store_true", help="relay complete records using bufio.Reader.ReadBytes")
+    mode.add_argument("--digest", action="store_true", help="hash valid JSON records and check receipts with libxxhash")
     mode.add_argument("--json", action="store_true", help="validate JSON lines and stream receipts with json.Encoder")
     mode.add_argument("--endpoints", action="store_true", help="normalize network endpoints and serve JSON strings")
     mode.add_argument("--telemetry", action="store_true", help="group tagged counters by unit and stream JSON totals")
@@ -320,7 +344,7 @@ def main():
         parser.error("a custom connection count must be positive and requires --handlers")
     if args.rounds < 1:
         parser.error("--rounds must be positive")
-    options = ("frames", "decode", "groups", "queued", "handlers", "buffered", "peek", "lines", "collect", "records", "json", "text", "latin1", "metrics", "paths", "vectors", "telemetry", "endpoints", "snapshots")
+    options = ("frames", "decode", "groups", "queued", "handlers", "buffered", "peek", "lines", "collect", "records", "json", "digest", "text", "latin1", "metrics", "paths", "vectors", "telemetry", "endpoints", "snapshots")
     tags = ["tcp" + name for name in options if getattr(args, name)]
     if args.interactive:
         tags.append("tcplines")
@@ -333,7 +357,7 @@ def main():
 
         def run(profile):
             return sample(directory / profile, args.decode or args.frames, args.connections, args.peek,
-                          receipts=args.json, text=args.text, latin1=args.latin1, metrics=args.metrics,
+                          receipts=args.json, digest=args.digest, text=args.text, latin1=args.latin1, metrics=args.metrics,
                           paths=args.paths, vectors=args.vectors, endpoints=args.endpoints, telemetry=args.telemetry, interactive=args.interactive,
                           procs=args.procs, clients=args.clients)
 
