@@ -8,6 +8,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"internal/testenv"
 	"io"
@@ -31,19 +32,20 @@ func TestNetpoll(t *testing.T) {
 		{"ordinary", nil}, {"ownership", []string{"-ownership"}}, {"debug", []string{"-ownership", "-gcflags=all=-N -l"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			for _, name := range []string{"workers", "collected", "receipts", "bounded", "relay", "accept", "interrupt", "serial", "disconnect"} {
+			for _, name := range []string{"workers", "collected", "records", "receipts", "bounded", "relay", "accept", "interrupt", "serial", "disconnect"} {
 				t.Run(name, func(t *testing.T) {
 					bin := filepath.Join(t.TempDir(), "app")
 					args := append([]string{"build", "-buildvcs=false", "-o", bin}, tc.flags...)
 					receipts := name == "receipts" || name == "bounded"
-					trace := (receipts || name == "collected") && len(tc.flags) != 0
+					aggregate := receipts || name == "collected" || name == "records"
+					trace := aggregate && len(tc.flags) != 0
 					if trace {
 						args = append(args, overlay)
 					}
 					if receipts {
 						args = append(args, filepath.Join("testdata", "netpoll", "receipt.go"))
 					}
-					if name == "workers" || name == "collected" || receipts {
+					if name == "workers" || aggregate {
 						args = append(args, filepath.Join("testdata", "netpoll", "listener.go"))
 					}
 					args = append(args, filepath.Join("testdata", "netpoll", name+".go"))
@@ -55,7 +57,7 @@ func TestNetpoll(t *testing.T) {
 					ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 					defer cancel()
 					switch name {
-					case "workers", "collected", "receipts", "bounded":
+					case "workers", "collected", "records", "receipts", "bounded":
 						testAcceptedTCP(t, ctx, bin, name, trace)
 						return
 					case "relay":
@@ -252,7 +254,9 @@ func testAcceptedTCP(t *testing.T, ctx context.Context, bin, workload string, tr
 		clients[i] = c
 	}
 	want := 131072
-	if workload == "receipts" || workload == "bounded" {
+	if workload == "records" {
+		want = exchangeTCPRecords(t, clients)
+	} else if workload == "receipts" || workload == "bounded" {
 		want = exchangeReceipts(t, clients, workload == "bounded")
 	} else {
 		exchangeWorkerTCP(t, clients)
@@ -273,6 +277,52 @@ func testAcceptedTCP(t *testing.T, ctx context.Context, bin, workload string, tr
 	} else if log.String() != marker {
 		t.Fatalf("completion: %q, want %q", &log, marker)
 	}
+}
+
+// Split fields across writes and pipeline whole records. EOF in a field
+// or between fields of the same record must never publish partial state.
+func exchangeTCPRecords(t *testing.T, clients [8]*net.TCPConn) int {
+	t.Helper()
+	type sample struct{ Sequence, Received, Sent uint32 }
+	record := func(i, j int) sample {
+		n := uint32(i<<16 | j)
+		return sample{n, ^n, n | 1<<31}
+	}
+	const count = 16
+	total := 0
+	for i, c := range clients {
+		var buf []byte
+		for j := range count + 1 {
+			r := record(i, j)
+			buf = binary.BigEndian.AppendUint32(buf, r.Sequence)
+			buf = binary.BigEndian.AppendUint32(buf, r.Received)
+			buf = binary.BigEndian.AppendUint32(buf, r.Sent)
+		}
+		tails := [...]int{0, 1, 3, 4, 5, 8, 10, 11}
+		buf = buf[:count*12+tails[i]]
+		total += len(buf)
+		for _, part := range [][]byte{buf[:1], buf[1:7], buf[7:]} {
+			if _, err := c.Write(part); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := c.CloseWrite(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i, c := range clients {
+		dec := json.NewDecoder(c)
+		for j := range count {
+			var got sample
+			if err := dec.Decode(&got); err != nil || got != record(i, j) {
+				t.Fatalf("client %d, record %d: got %+v, %v, want %+v", i, j, got, err, record(i, j))
+			}
+		}
+		if err := dec.Decode(new(sample)); err != io.EOF {
+			t.Fatalf("client %d: expected EOF, got %v", i, err)
+		}
+	}
+	return total
 }
 
 // Split messages at the reader boundary and pipeline the requests.

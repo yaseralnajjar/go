@@ -299,7 +299,11 @@ func (g *valueGoal) joinEndpoints() {
 }
 
 func (r *reachingValues) depend(proof *valueProof, at *flowPoint, x *ir.Name, goal valueGoal) bool {
-	parent := r.require(r.need(at, x, goal))
+	return r.dependOn(proof, r.need(at, x, goal))
+}
+
+func (r *reachingValues) dependOn(proof *valueProof, need valueNeed) bool {
+	parent := r.require(need)
 	if parent.failed {
 		return false
 	}
@@ -462,6 +466,15 @@ func (r *reachingValues) solve() {
 					goal.nonnegative = true
 					step := valueGoal{header: goal.header, offset: x, nonnegative: true}
 					if !r.depend(proof, prev, x, goal) || !r.depend(proof, prev, width, step) {
+						fail(proof)
+						break
+					}
+					continue
+				}
+			}
+			if as, ok := stmt.(*ir.AssignStmt); ok && as.X == x && goal.offset != nil && goal.header != nil {
+				if cp, ok := as.Y.(*ir.BinaryExpr); ok && cp.Op() == ir.OCOPY {
+					if !r.copyStep(proof, prev, cp, goal) {
 						fail(proof)
 						break
 					}

@@ -17,6 +17,7 @@ import (
 // well-typed answer. The loop proof supplies a nonempty prefix of the
 // record. In particular, no default result can mask an indexing panic.
 type reflectionProjection struct {
+	access         reflectionAccess
 	record, result *types.Type
 	count          int
 	path, tag      string
@@ -52,6 +53,7 @@ func (b reflectionBindings) project(n ir.Node) ir.Node {
 			if !ok || !found || !q.typ.IsStruct() || b.limits[i] > int64(q.typ.NumFields()) {
 				return nil
 			}
+			p.access = q.reflectionAccess
 			p.count = int(b.limits[i])
 			p.record, p.result = q.typ, n.Type()
 			return b.lookup(n, at, i, q, p)
@@ -85,7 +87,7 @@ func (b reflectionBindings) lookup(n, at, index ir.Node, q reflectionQuery, p re
 			types.CalcSize(p.record)
 			b.at = at
 			for _, f := range p.record.Fields()[:p.count] {
-				b.selected = reflectionQuery{typ: f.Type}
+				b.selected = reflectionQuery{typ: f.Type, reflectionAccess: q.selectField(f)}
 				if reflectionType(at.Type(), "StructField") {
 					b.selected.field = f
 				}

@@ -85,3 +85,29 @@ func main(){
 		})
 	}
 }
+
+// Output locals must start at zero on each call, and a return that
+// exchanges them must finish evaluating before either store commits.
+func TestRecordLoanNamedResults(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import("bufio";"io")
+type sink int
+func(s sink) Write(p []byte)(int,error){return len(p),nil}
+func send(w io.Writer,p []byte,mode int)(a,b int,err error){
+ if mode==0{return}
+ a,err=w.Write(p)
+ b=mode
+ if mode==1{return}
+ return b,a,err
+}
+func main(){
+ w:=bufio.NewWriterSize(sink(1),16)
+ p:=[]byte("abc")
+ for i:=range 3{
+  a,b,err:=send(w,p,i)
+  println(a,b,err==nil,w.Buffered())
+ }
+}`)
+	checkProfiles(t, dir, "0 0 true 0\n3 1 true 3\n2 3 true 6\n")
+}

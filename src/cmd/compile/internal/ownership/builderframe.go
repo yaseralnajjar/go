@@ -118,8 +118,14 @@ func receiverFrame(fn *ir.Func, receiver func(*types.Type) bool, uses func(*ir.C
 		}
 	}
 	for _, r := range sig.Results() {
-		if r.Sym != nil || !scalar(r.Type) && r.Type != types.ErrorType {
+		if !scalar(r.Type) && r.Type != types.ErrorType {
 			return false
+		}
+		if r.Sym != nil {
+			x, ok := r.Nname.(*ir.Name)
+			if !ok || x.Class != ir.PPARAMOUT || x.Curfn != fn || x.Addrtaken() || r.Sym.IsBlank() {
+				return false
+			}
 		}
 	}
 	if sig.NumResults() != 0 && !recordReturns(fn.Body) {
@@ -129,21 +135,22 @@ func receiverFrame(fn *ir.Func, receiver func(*types.Type) bool, uses func(*ir.C
 	invalid := ir.Any(fn, func(n ir.Node) bool {
 		switch v := n.(type) {
 		case *ir.ReturnStmt:
-			if len(v.Init()) != 0 || len(v.Results) != sig.NumResults() {
+			values := recordReturnValues(fn, v)
+			if len(v.Init()) != 0 || len(values) != sig.NumResults() {
 				return true
 			}
-			if len(v.Results) > 1 && resultCallInit(v.Results[0]) != nil {
-				call := resultInvocation(v.Results)
+			if len(values) > 1 && resultCallInit(values[0]) != nil {
+				call := resultInvocation(values)
 				if call != nil && call.Op() == ir.OCALLINTER && uses(call) && frameOperation(call) {
 					used = true
 				} else if !directErrorCall(call) {
 					return true
 				}
-				return !verifiedResultTemps(fn, sig, resultCallInit(v.Results[0]), v.Results)
+				return !verifiedResultTemps(fn, sig, resultCallInit(values[0]), values)
 			}
 			// Separate stores into private slots must preserve the order
 			// of observable reads relative to subsequent calls.
-			if len(v.Results) > 1 && !canSnapshotInputs(sig.Results(), v.Results, false) {
+			if len(values) > 1 && !canSnapshotInputs(sig.Results(), values, false) {
 				return true
 			}
 		case *ir.CallExpr:
@@ -209,7 +216,20 @@ func placeReceiverFrame(caller, target *ir.Func, call *ir.CallExpr, stmt ir.Node
 		copies[param] = bindOwnerSlot(caller, as, param.Type())
 		body.Append(typecheck.Stmt(as))
 	}
+	// Named results are ordinary locals during execution. Keep their
+	// storage separate from the commit slots so returns such as
+	// "return y, x" read both original values, including on loop exits.
+	var named ir.Nodes
 	for _, r := range sig.Results() {
+		if r.Sym != nil {
+			x := caller.NewLocal(call.Pos(), r.Sym, r.Type)
+			init := ir.NewAssignStmt(call.Pos(), x, ir.NewZero(call.Pos(), r.Type))
+			x.Defn, init.Def = init, true
+			init.PtrInit().Append(ir.NewDecl(call.Pos(), ir.ODCL, x))
+			copies[r.Nname.(*ir.Name)] = x
+			named.Append(x)
+			body.Append(typecheck.Stmt(init))
+		}
 		as := ir.NewAssignStmt(call.Pos(), nil, ir.NewZero(call.Pos(), r.Type))
 		results.Append(bindOwnerSlot(caller, as, r.Type))
 		pre.Append(typecheck.Stmt(as))
@@ -221,6 +241,9 @@ func placeReceiverFrame(caller, target *ir.Func, call *ir.CallExpr, stmt ir.Node
 		body.Append(typecheck.Stmt(flag))
 		list = joinFrameExits(list, done, func(ret *ir.ReturnStmt, out ir.Nodes) ir.Nodes {
 			values := ret.Results
+			if len(values) == 0 {
+				values = named
+			}
 			if inner := resultInvocation(values); len(values) > 1 && inner != nil {
 				values = bindRecordCall(caller, inner, &out)
 			}

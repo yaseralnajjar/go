@@ -59,6 +59,7 @@ func checkReflectionDecls(pkg *ir.Package) {
 // original expression to evaluate. No runtime Type or Value is created.
 // A Field descriptor retains the actual declaration, including its tag.
 type reflectionQuery struct {
+	reflectionAccess
 	typ   *types.Type
 	input ir.Node
 	field *types.Field
@@ -164,6 +165,8 @@ func valueGetter(name string, t *types.Type) bool {
 		return t.IsBoolean()
 	case "Int":
 		return t.IsSigned()
+	case "Float":
+		return t.IsFloat()
 	case "Uint":
 		return t.IsInteger() && !t.IsSigned()
 	case "String":
@@ -255,6 +258,9 @@ func (b reflectionBindings) query(n ir.Node) (reflectionQuery, bool) {
 		if !found {
 			q, found = b.globals[x]
 		}
+		if q.addressable && q.input != nil {
+			q.input = ir.DeepCopy(n.Pos(), q.input)
+		}
 		return q, found
 	}
 	if x := reflectedOperand(n); x != nil {
@@ -279,9 +285,18 @@ func (b reflectionBindings) query(n ir.Node) (reflectionQuery, bool) {
 	switch name {
 	case "Type":
 		if reflectionType(x.Type(), "Value") && len(args) == 0 {
+			if q.addressable {
+				q.input = nil
+			}
+			q.reflectionAccess = reflectionAccess{}
 			return q, true
 		}
 	case "Elem":
+		if reflectionType(x.Type(), "Value") && len(args) == 0 {
+			if root := b.localAddress(q.input); root != nil {
+				return reflectionQuery{typ: root.Type(), input: root, reflectionAccess: reflectionAccess{addressable: true}}, true
+			}
+		}
 		// Shapify may coalesce pointers with different element types.
 		if t.IsPtr() && t.IsShape() {
 			return reflectionQuery{}, false
@@ -307,9 +322,26 @@ func (b reflectionBindings) query(n ir.Node) (reflectionQuery, bool) {
 			q.typ = fields[i].Type
 			return q, true
 		}
-	case "Field":
+	case "Index":
+		if q.addressable && t.IsArray() && len(args) == 1 && len(args[0].Init()) == 0 {
+			if i := bound(args[0], -1); i >= 0 && i < t.NumElem() {
+				// Array indexing turns embedded read-only permission into
+				// sticky read-only permission, as in reflect.Value.Index.
+				q.sticky, q.embedded = q.readOnly(), false
+				q.input = typecheck.Expr(ir.NewIndexExpr(n.Pos(), q.input, args[0]))
+				q.typ = t.Elem()
+				return q, true
+			}
+		}
+	case "Field", "FieldByName":
 		if len(args) == 1 && t.IsStruct() && len(args[0].Init()) == 0 {
 			i := bound(args[0], -1)
+			if name == "FieldByName" && reflectionType(x.Type(), "Value") && ir.IsConst(args[0], constant.String) {
+				// A direct named field shadows any promoted field.
+				i = int64(slices.IndexFunc(t.Fields(), func(f *types.Field) bool {
+					return f.Sym != nil && f.Sym.Name == ir.StringVal(args[0])
+				}))
+			}
 			if i >= 0 && i < int64(t.NumFields()) {
 				types.CalcSize(t)
 				f := t.Field(int(i))
@@ -317,6 +349,7 @@ func (b reflectionBindings) query(n ir.Node) (reflectionQuery, bool) {
 					q.field = f
 				} else if reflectionType(x.Type(), "Value") && q.input != nil && q.input.Type() == t && f.Sym != nil && !f.Sym.IsBlank() {
 					q.input = typecheck.DotField(n.Pos(), q.input, int(i))
+					q.reflectionAccess = q.selectField(f)
 				} else {
 					return reflectionQuery{}, false
 				}
@@ -365,6 +398,9 @@ func (b reflectionBindings) fold(n ir.Node) ir.Node {
 		}
 		if recv, method, in := reflectionMethod(x); recv != nil && method == "Kind" && len(in) == 0 {
 			if q, ok := b.query(recv); ok {
+				if q.addressable {
+					q.input = nil
+				}
 				k := reflect.Kind(reflectdata.ABIKindOfType(q.typ))
 				return b.result(n, constant.MakeString(k.String()), q.input)
 			}
@@ -406,14 +442,28 @@ func (b reflectionBindings) fold(n ir.Node) ir.Node {
 		return nil
 	}
 	t := reflectdata.FormalType(q.typ)
+	// Inspecting an addressable value's metadata does not read the
+	// underlying storage. Only a value operation needs its contents.
+	input := q.input
+	if q.addressable {
+		q.input = nil
+	}
 	if reflectionType(x.Type(), "StructField") && name == "IsExported" && q.field != nil && q.field.Sym != nil {
 		return b.result(n, constant.MakeBool(types.IsExported(q.field.Sym.Name)), q.input)
 	}
 	if reflectionType(x.Type(), "Value") {
 		switch name {
-		case "Bool", "Uint", "Int", "String":
-			if q.input != nil && valueGetter(name, t) {
-				return typecheck.Conv(q.input, n.Type())
+		case "CanAddr":
+			return b.result(n, constant.MakeBool(q.addressable), q.input)
+		case "CanSet":
+			return b.result(n, constant.MakeBool(q.writable()), q.input)
+		case "CanInterface":
+			return b.result(n, constant.MakeBool(!q.readOnly()), q.input)
+		case "CanInt", "CanUint", "CanFloat":
+			return b.result(n, constant.MakeBool(valueGetter(name[3:], t)), q.input)
+		case "Bool", "Uint", "Int", "Float", "String":
+			if input != nil && valueGetter(name, t) {
+				return typecheck.Conv(input, n.Type())
 			}
 			return nil
 		case "Len":
@@ -529,7 +579,11 @@ func (b reflectionBindings) bind(fn *ir.Func, n ir.Node, writes func() *ir.Reass
 		return nil
 	}
 	var repl ir.Node
-	if reflectionType(x.Type(), "Value") {
+	if reflectionType(x.Type(), "Value") && (q.addressable || b.localAddress(q.input) != nil) {
+		// A local address identifies the same slot for the lifetime of
+		// the binding. Reload that slot on each use instead of copying it.
+		repl = typecheck.Stmt(ir.NewBlockStmt(as.Pos(), nil))
+	} else if reflectionType(x.Type(), "Value") {
 		if q.input == nil || !packageField(q.typ) {
 			return nil
 		}
@@ -670,7 +724,9 @@ func (b reflectionBindings) lower(fn *ir.Func) {
 			n = repl
 		}
 		b.loop(fn, n)
-		if v := b.fold(n); v != nil {
+		if v := b.store(fn, n); v != nil {
+			n = v
+		} else if v := b.fold(n); v != nil {
 			n = v
 		} else if v := b.project(n); v != nil {
 			n = v

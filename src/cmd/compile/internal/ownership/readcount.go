@@ -60,32 +60,43 @@ func copyBound(v ir.Node, header *ir.Name) *ir.Name {
 	return nil
 }
 
-// Either operand can bound a copy by the space remaining after a
-// cursor. Prefer an exact match. A folded literal still needs the
-// reaching-value proof used for every other suffix argument.
-func copiedSuffix(stmt ir.Node, x, header, offset *ir.Name) *ir.SliceExpr {
-	as, ok := stmt.(*ir.AssignStmt)
-	if !ok || as.X != x {
-		return nil
+// A copy can advance a cursor if either operand fits in the remaining
+// space. Check both against the same incoming state. An operand may
+// be a direct suffix, a folded cut, or a previously saved window.
+func (r *reachingValues) copyStep(proof *valueProof, at *flowPoint, cp *ir.BinaryExpr, g valueGoal) bool {
+	if g.progress || g.strict || g.minimum != 0 || g.endpoint != nil || len(cp.Init()) != 0 {
+		return false
 	}
-	cp, ok := as.Y.(*ir.BinaryExpr)
-	if !ok || cp.Op() != ir.OCOPY || len(cp.Init()) != 0 {
-		return nil
-	}
-	var folded *ir.SliceExpr
+	var first valueNeed
 	for _, arg := range [...]ir.Node{cp.X, cp.Y} {
-		s, ok := arg.(*ir.SliceExpr)
-		if !ok || !suffixWindow(s, header) || s.High != nil {
+		var need valueNeed
+		switch v := arg.(type) {
+		case *ir.Name:
+			if v.Class != ir.PAUTO || v == g.header || !view(v.Type()) {
+				continue
+			}
+			need = r.need(at, v, valueGoal{header: g.header, offset: g.offset, window: true})
+		case *ir.SliceExpr:
+			if !suffixWindow(v, g.header) || v.High != nil {
+				continue
+			}
+			if v.Low == g.offset {
+				return true
+			}
+			lit, ok := v.Low.(*ir.BasicLit)
+			if !ok || bound(lit, -1) < 0 {
+				continue
+			}
+			need = r.need(at, g.offset, valueGoal{literal: lit})
+		default:
 			continue
 		}
-		if s.Low == offset {
-			return s
+		if first.x != nil {
+			return r.either(proof, first, need)
 		}
-		if _, ok := s.Low.(*ir.BasicLit); ok {
-			folded = s
-		}
+		first = need
 	}
-	return folded
+	return first.x != nil && r.dependOn(proof, first)
 }
 
 // Keep the count, its error and its input together until the error ABI
@@ -497,11 +508,6 @@ func (g *valueGoal) countSource(n ir.Node, x *ir.Name) (*ir.Name, bool) {
 	// Recognize a call tuple before considering the temporary holding
 	// its second or subsequent result as a local copy.
 	input := assignedCount(n, x, g.header)
-	if g.offset != nil && !g.progress && !g.strict {
-		if suffix := copiedSuffix(n, x, g.header, g.offset); suffix != nil {
-			input = countInput{arg: suffix, length: ir.OwnershipLength{Nonnegative: true}}
-		}
-	}
 	if input.arg == nil {
 		name := copiedName(n, x)
 		return name, name != nil
