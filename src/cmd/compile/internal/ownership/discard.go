@@ -13,8 +13,8 @@ import (
 // temporaries through the end of their last consuming expression.
 // Give them a private scope so normal binding, unwind and drop checks
 // apply on every exit.
-func lowerTemporaryOwners(fn *ir.Func, receives sliceReceives, deadlines selectDeadlines) []*ir.CallExpr {
-	temps := temporaryOwners{fn: fn, deadlines: deadlines}
+func lowerTemporaryOwners(fn *ir.Func, receives sliceReceives) []*ir.CallExpr {
+	temps := temporaryOwners{fn: fn}
 	scheduler := frameScheduler(fn)
 	rewriteStatements(fn, func(stmt ir.Node) ir.Nodes {
 		if scheduler {
@@ -68,15 +68,6 @@ func (t *temporaryOwners) statement(stmt ir.Node) ir.Nodes {
 					bindDiscardedResults(t.fn, n)
 				}
 			}
-		}
-	case *ir.SendStmt:
-		if freshSend(t.fn, n) {
-			// A private queue and its sends share a lexical scope.
-			return append(t.saveSend(n), n)
-		}
-	case *ir.SelectStmt:
-		if body := t.selectSends(n); body != nil {
-			return ir.Nodes{block(append(body, n))}
 		}
 	}
 	if as, ok := stmt.(*ir.AssignStmt); ok {

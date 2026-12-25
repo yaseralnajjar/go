@@ -66,12 +66,32 @@ func main(){
 	checkProfiles(t, dir, "3 3 5 3\n")
 }
 
+func TestRecordInputCount(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import ("io";"strings")
+type State struct{Input io.Reader; Data []byte}
+func newState(r io.Reader)*State{return &State{Input:r,Data:make([]byte,8)}}
+func (s *State) Read(dst []byte)(int,error){
+ n,e:=s.Input.Read(dst)
+ dst=dst[:n]
+ return len(dst),e
+}
+func main(){
+ s:=newState(strings.NewReader("a"))
+ b:=make([]byte,4)
+ n,e:=s.Read(b)
+ println(n,e==nil,b[0],len(b),s.Data[0])
+}`)
+	checkProfiles(t, dir, "1 true 97 4 0\n")
+}
+
 func TestRecordInputEscape(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
 		{"deferred borrower", "defer s.Input.Read(dst);return 0,nil"},
 		{"worker borrower", "go s.Input.Read(dst);return 0,nil"},
 		{"escaped view", "s.Data=dst;return 0,nil"},
-		{"stale destination", "n,e:=s.Input.Read(dst);dst=dst[:n];return len(dst),e"},
+		{"stale destination", "n,e:=s.Input.Read(dst);n++;dst=dst[:n];return len(dst),e"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := setup(t)

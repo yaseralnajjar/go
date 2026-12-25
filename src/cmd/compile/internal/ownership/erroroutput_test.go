@@ -162,7 +162,7 @@ func TestTrailingErrorReject(t *testing.T) {
 		{"captured", "a,b,e:=split();f:=func()bool{return e==nil};println(a,b,f())"},
 		{"address", "a,b,e:=split();p:=&e;println(a,b,*p==nil)"},
 		{"unguarded", "a,b,e:=split();println(a,b,e.Error())"},
-		{"indirect", "f:=split;a,b,e:=f();println(a,b,e==nil)"},
+		{"indirect", "f:=split;p:=&f;a,b,e:=(*p)();println(a,b,e==nil)"},
 		{"escaping", "a,b,e:=split();saved=e;println(a,b)"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

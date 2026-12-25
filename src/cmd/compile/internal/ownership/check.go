@@ -537,6 +537,13 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 	if base.Errors() != before {
 		return
 	}
+	deadlines := make(selectDeadlines)
+	for _, fn := range checked {
+		ir.WithFunc(fn, func() {
+			lowerPrivateSends(fn)
+			factoryCalls = append(factoryCalls, stageSendOperands(fn, deadlines)...)
+		})
+	}
 	var results cancelResults
 	planCancellation(pkg, &results, contextWaits)
 	if base.Errors() != before {
@@ -554,14 +561,12 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 		return
 	}
 	receives := make(sliceReceives)
-	deadlines := make(selectDeadlines)
 	parallelStores := make(map[*ir.Func]ir.NameSet)
 	for _, fn := range checked {
 		var parallel ir.NameSet
 		ir.WithFunc(fn, func() {
-			lowerPrivateSends(fn)
 			parallel = stageSliceStores(fn, ownerSlots[fn], promoted)
-			factoryCalls = append(factoryCalls, lowerTemporaryOwners(fn, receives, deadlines)...)
+			factoryCalls = append(factoryCalls, lowerTemporaryOwners(fn, receives)...)
 		})
 		if len(parallel) != 0 {
 			parallelStores[fn] = parallel

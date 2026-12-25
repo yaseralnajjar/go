@@ -42,6 +42,51 @@ func main(){ready:=make(chan int,1);go run(ready);<-ready;time.Sleep(time.Millis
 	}
 }
 
+// A send cannot adopt a suspended result. An earlier select operand
+// remains owned by the caller until selection and must also be released.
+func TestCancelSliceSend(t *testing.T) {
+	// Let the worker run through to its wait before the parent exits.
+	t.Setenv("GOMAXPROCS", "1")
+	for _, tc := range []struct {
+		name, body string
+		owners     uint64
+	}{
+		{"direct", "out<-fetch(1)", 1},
+		{"select", "select {case out<-alloc(1):case out<-fetch(2):}", 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+import "time"
+//go:noinline
+func alloc(n uint64)[]uint64{
+ a:=make([]uint64,1)
+ a[0]=n
+ return a
+}
+func fetch(n uint64)[]uint64{
+ a:=alloc(n)
+ time.Sleep(1<<63-1)
+ return a
+}
+func run(out chan<- []uint64,ready chan<- int){
+ ready<-1
+ `+tc.body+`
+ println("unexpected send")
+}
+func main(){
+ out:=make(chan []uint64)
+ ready:=make(chan int,1)
+ go run(out,ready)
+ <-ready
+ time.Sleep(time.Millisecond)
+ println("ok")
+}`)
+			checkSuspendedFrames(t, dir, tc.owners, func(id uint64) uint64 { return id })
+		})
+	}
+}
+
 func TestCancelSliceComplete(t *testing.T) {
 	dir := setup(t)
 	write(t, dir, "main.go", `package main

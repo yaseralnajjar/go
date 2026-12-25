@@ -397,7 +397,7 @@ func TestNativeHandoffQueueFailures(t *testing.T) {
 		{"duplicate poll buffer", readiness, "fds, links, first := ownershipPollBuffer(count)", "fds, links, first := ownershipPollBuffer(count);ownershipPollBuffer(count)", "duplicate scheduler call", ""},
 		{"duplicate poll projection", readiness, project, project + "; " + project, "unexpected file operation runtime.ownershipPollProject from runtime.ownershipPollFiles", ""},
 		{"duplicate poll mask", readiness, group, group + "; ownershipPollMasks(gp)", "unexpected file operation runtime.ownershipPollMasks from runtime.ownershipPollFiles", ""},
-		{"duplicate poll index", readiness, "index := ownershipPollIndex(fds, links, used, int32(slot.fd-1), 1)", "index := ownershipPollIndex(fds, links, used, int32(slot.fd-1), 1); ownershipPollIndex(fds, links, used, int32(slot.fd-1), 1)", "unexpected file operation runtime.ownershipPollIndex from runtime.ownershipPollFiles", ""},
+		{"duplicate poll index", readiness, "index := ownershipPollIndex(fds, links, used, int32(slot.fd-1), events)", "index := ownershipPollIndex(fds, links, used, int32(slot.fd-1), events); ownershipPollIndex(fds, links, used, int32(slot.fd-1), events)", "unexpected file operation runtime.ownershipPollIndex from runtime.ownershipPollFiles", ""},
 		{"missing poll notification", filewait, "ownershipSysNotifyPoll(pid) != 0", "pid < 0", "missing file operation runtime.ownershipSysNotifyPoll", ""},
 		{"foreign poll notification", handoff, "ownershipHandoff.requested++", "ownershipSysNotifyPoll(1); ownershipHandoff.requested++", "unexpected file operation runtime.ownershipSysNotifyPoll", ""},
 		{"duplicate poll setup", handoff, "ownershipInitPollWake()", "ownershipInitPollWake(); ownershipInitPollWake()", "duplicate scheduler call", ""},
@@ -410,7 +410,7 @@ func TestNativeHandoffQueueFailures(t *testing.T) {
 		{"missing poll deadline", readiness, "deadline := ownershipWaitDeadline()", "deadline := ownershipHandoff.polls.deadline", "missing scheduler call from runtime.ownershipPollFiles to runtime.ownershipWaitDeadline", ""},
 		{"missing completion deadline", filewait, "deadline := ownershipWaitDeadline()", "deadline := ownershipHandoff.polls.deadline", "missing scheduler call from runtime.ownershipFileReady to runtime.ownershipWaitDeadline", ""},
 		{"missing readiness wait", handoff, "ownershipPollFiles(gp == nil, mixed)", "_ = mixed", "unexpected file operation runtime.ownershipPollSlot from runtime.ownershipSchedule", ""},
-		{"duplicate readiness registration", handoff, "ownershipQueuePoll(gp, interest)", "ownershipQueuePoll(gp, interest);ownershipQueuePoll(gp, interest)", "duplicate scheduler call", ""},
+		{"duplicate readiness registration", handoff, "ownershipQueuePoll(gp, *interest)", "ownershipQueuePoll(gp, *interest);ownershipQueuePoll(gp, *interest)", "duplicate scheduler call", ""},
 		{"missing readiness requeue", readiness, "ownershipQueuePoll(gp, *slot)", "", "missing scheduler call from runtime.ownershipPollFiles to runtime.ownershipQueuePoll", ""},
 		{"missing readiness wake", readiness, "ownershipReady(gp)", "", "invalid descriptor readiness transition", ""},
 		{"duplicate readiness wake", readiness, "ownershipReady(gp)", "ownershipReady(gp);ownershipReady(gp)", "invalid descriptor readiness transition", ""},
@@ -664,6 +664,10 @@ func main(){c:=make(chan int);go worker(c);v:=<-c;if v==7{println("pass")}}`)
 			runtime.LockOSThread()
 			defer runtime.UnlockOSThread()
 			cmd := testenv.Command(t, app)
+			// Startup reads GOMAXPROCS from the initial environment. Keep
+			// that scan independent of the host's environment size and
+			// keep this queue on a single processor during observation.
+			cmd.Env = []string{"GOMAXPROCS=1"}
 			cmd.SysProcAttr = &syscall.SysProcAttr{Ptrace: true}
 			if err := cmd.Start(); err != nil {
 				if os.IsPermission(err) {

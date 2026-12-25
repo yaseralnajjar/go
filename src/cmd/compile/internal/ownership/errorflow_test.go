@@ -73,7 +73,7 @@ func TestErrorFlowReject(t *testing.T) {
 		{"reassigned branch", `func wrap(n int)(int,error){v,e:=read(n);if e==nil{return v,nil};if n==0{e=nil};println(e.Error());return v,e}`},
 		{"address", `func wrap(n int)(int,error){v,e:=read(n);p:=&e;*p=nil;return v,e}`},
 		{"capture", `func wrap(n int)(int,error){v,e:=read(n);f:=func(){e=nil};f();return v,e}`},
-		{"indirect", `func wrap(n int)(int,error){f:=read;return f(n)}`},
+		{"indirect", `func wrap(n int)(int,error){f:=read;if n<0{f=nil};return f(n)}`},
 		{"cycle", `func wrap(n int)(int,error){if n==0{return read(n)};return again(n-1)}
         func again(n int)(int,error){return wrap(n)}`},
 		{"dynamic", `func wrap(n int)(int,error){if n==0{return read(n)};return n,dynamic("error")}

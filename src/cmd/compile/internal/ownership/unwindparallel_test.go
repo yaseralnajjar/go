@@ -229,7 +229,7 @@ func TestUnwindTupleReject(t *testing.T) {
 		{"deferred", tupleHandler + "defer pair()"},
 		{"launch", tupleHandler + "go pair()"},
 		{"map store", tupleHandler + "m:=make(map[int]int);m[0],_=pair()"},
-		{"indirect", tupleHandler + "f:=pair;_,_=f()"},
+		{"indirect", tupleHandler + "f:=pair;p:=&f;_,_=(*p)()"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := setup(t)

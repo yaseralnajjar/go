@@ -64,7 +64,7 @@ func TestStoredLocalFunctionRejections(t *testing.T) {
 		{"implicit_list", "func main(){f:=func()int{return 0};f,b:=func()int{return 2},2;_=f()+b}", "stored local closure may only be called directly"},
 		{"implicit_receive", "func main(){c:=make(chan func()int,1);f:=func()int{return 0};f=<-c;_=f()}", "stored local closure may only be called directly"},
 		{"implicit_map", "func main(){m:=make(map[int]func()int);f:=func()int{return 0};f,ok:=m[0];if ok{_=f()}}", "stored local closure may only be called directly"},
-		{"implicit_range", "func main(){fs:=[1]func()int{func()int{return 2}};f:=func()int{return 0};for _,f=range fs{_=f()}}", "stored local closure may only be called directly"},
+		{"implicit_range", "func main(){fs:=[1]func()int{func()int{return 2}};f:=func()int{return 0};for _,f=range fs{_=f()}}", "a local record requires direct field access"},
 		{"implicit_select", "func main(){c:=make(chan func()int,1);f:=func()int{return 0};select{case f=<-c:default:};_=f()}", "stored local closure may only be called directly"},
 		{"address_of_capture", "func change(x *int){*x++};func main(){x:=1;f:=func()int{change(&x);return x};_=f()}", "requires frame-local value captures"},
 		{"address_of_field", "func change(x *int){*x++};func main(){var p struct{x int};f:=func(){change(&p.x)};f()}", "requires frame-local value captures"},

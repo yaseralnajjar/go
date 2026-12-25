@@ -107,6 +107,38 @@ func Apply(f func(int)int,x int)int{return f(x)}`)
 	}
 }
 
+// Resolving a single target must preserve the calling convention of
+// factory results, borrowed captures, error tuples and unwind signals.
+func TestResolvedFunctionResults(t *testing.T) {
+	for _, tc := range []struct{ name, src, want string }{
+		{"counter", `func counter(x int)func()int{return func()int{x++;return x}}
+func main(){c:=counter;f:=c(1);println(f());println(f())}`, "2\n3\n"},
+		{"borrow", `import "example.org/check/leaf"
+func cell()*int{return new(int)}
+func main(){p:=cell();alias:=leaf.Bind;f:=alias(p);f();println(*p)}`, "1\n"},
+		{"closure", `func main(){f:=func()(int,bool){return 1,true};n,b:=f();println(n,b)}`, "1 true\n"},
+		{"forward", `import "io"
+func read(n int)(int,error){if n==0{return 0,io.EOF};return n,nil}
+func wrap(n int)(int,error){f:=read;return f(n)}
+func main(){n,e:=wrap(2);m,f:=wrap(0);println(n,e==nil,m,f==io.EOF)}`, "2 true 0 true\n"},
+		{"trailing", `func split()(int,int,error){return 1,2,nil}
+func main(){f:=split;a,b,e:=f();println(a,b,e==nil)}`, "1 2 true\n"},
+		{"unwind", `func pair()(int,int){panic(1)}
+func main(){defer func(){if recover()!=nil{println("caught")}}();f:=pair;_,_=f();println("bad")}`, "caught\n"},
+		{"imported unwind", `import "example.org/check/leaf"
+func main(){f:=leaf.Read;defer func(){if recover()!=nil{println("caught")}}();n,e:=f(-1);println(n,e==nil)}`, "caught\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "leaf/leaf.go", `package leaf
+func Bind(p *int)func(){return func(){*p++}}
+func Read(n int)(int,error){if n<0{panic(1)};return n,nil}`)
+			write(t, dir, "main.go", "package main\n"+tc.src)
+			checkProfiles(t, dir, tc.want)
+		})
+	}
+}
+
 func TestRejectFunctionFlowEffects(t *testing.T) {
 	for _, tc := range []struct{ name, source string }{
 		{"overlap", `func pair(a,b []byte){if len(a)>0&&len(b)>0{a[0]=1;b[0]=2}}

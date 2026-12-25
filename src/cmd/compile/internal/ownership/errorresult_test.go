@@ -72,7 +72,7 @@ func TestPrivateErrorReject(t *testing.T) {
 		{"unguarded copy", "func main(){_,e:=read(1);f:=e;println(f.Error())}"},
 		{"defer", "func main(){_,e:=read(-1);if e!=nil{defer e.Error()}}"},
 		{"capture", "func main(){_,e:=read(1);f:=func()bool{return e!=nil};_=f()}"},
-		{"indirect", "func main(){f:=read;_,e:=f(1);_=e}"},
+		{"alias unguarded", "func main(){f:=read;_,e:=f(1);println(e.Error())}"},
 		{"exported generic", "func Escape[T any](x T)error{return validate(3)};func main(){}"},
 		{"discard through variable", "func main(){f:=read;fp:=&f;(*fp)(1)}"},
 		{"forward stale guard", "func wrap()(int,error){n,e:=read(1);f:=e;return n,f};func main(){_,e:=wrap();if e!=nil{e=nil;println(e.Error())}}"},
@@ -202,7 +202,7 @@ func main(){
 	}
 	for _, body := range []string{
 		"n,e:=leaf.Read(-1);println(n,e==nil)",
-		"f:=leaf.Read;defer func(){recover()}();n,e:=f(-1);println(n,e==nil)",
+		"f:=leaf.Read;n,e:=f(-1);defer func(){recover()}();println(n,e==nil)",
 		"if false{defer func(){recover()}()};n,e:=leaf.Read(-1);println(n,e==nil)",
 	} {
 		dir := setup(t)

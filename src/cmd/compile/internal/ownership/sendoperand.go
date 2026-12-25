@@ -15,6 +15,29 @@ import (
 // replace its private slot with the absolute monotonic deadline.
 type selectDeadlines map[*ir.Name]*ir.Name
 
+// A send transfers its payload only after evaluation completes. Stage
+// the operands before discovering suspension sites, so every fresh
+// result has a private destination on which to install a shutdown guard.
+// Select operands share one scope in their original evaluation order.
+func stageSendOperands(fn *ir.Func, deadlines selectDeadlines) []*ir.CallExpr {
+	t := temporaryOwners{fn: fn, deadlines: deadlines}
+	rewriteStatements(fn, func(stmt ir.Node) ir.Nodes {
+		switch n := stmt.(type) {
+		case *ir.SendStmt:
+			if freshSend(t.fn, n) {
+				// A private queue and its sends share a lexical scope.
+				return append(t.saveSend(n), n)
+			}
+		case *ir.SelectStmt:
+			if body := t.selectSends(n); body != nil {
+				return ir.Nodes{typecheck.Stmt(ir.NewBlockStmt(n.Pos(), append(body, n)))}
+			}
+		}
+		return nil
+	})
+	return t.factories
+}
+
 // Give each fresh payload a stable slot until the select commits.
 // The caller encloses the slots and select in a single scope, so losing
 // operands are released even on a break, early return or cancellation.
