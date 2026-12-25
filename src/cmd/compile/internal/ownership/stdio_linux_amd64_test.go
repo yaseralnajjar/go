@@ -186,3 +186,36 @@ func main(){
 		}
 	})
 }
+
+// Keep the advancing input and output headers independent. Calls made
+// through the interfaces mutate the same records later used directly.
+func TestBufferedStreamLoans(t *testing.T) {
+	standardStreams(t, `package main
+import ("bufio";"io";"os")
+func main(){
+ r:=bufio.NewReader(os.Stdin)
+ w:=bufio.NewWriterSize(os.Stdout,7)
+ var src io.Reader=r
+ var dst io.Writer=w
+ p:=make([]byte,64)
+ n,e:=src.Read(p)
+ if e!=nil && e!=io.EOF{return}
+ m,f:=dst.Write(p[:n])
+ if m!=n || f!=nil{return}
+ if w.Flush()!=nil{return}
+ println(n,r.Buffered(),w.Buffered())
+}`, func(t *testing.T, app string) {
+		for _, n := range []int{0, 1, 6, 7, 8, 64, 128} {
+			input := strings.Repeat("x", n)
+			cmd := testenv.Command(t, app)
+			cmd.Stdin = strings.NewReader(input)
+			var log bytes.Buffer
+			cmd.Stderr = &log
+			got, err := cmd.Output()
+			count := min(n, 64)
+			if err != nil || string(got) != input[:count] || log.String() != fmt.Sprintln(count, n-count, 0) {
+				t.Fatalf("size %d: got %q, stderr %q, %v", n, got, log.String(), err)
+			}
+		}
+	})
+}

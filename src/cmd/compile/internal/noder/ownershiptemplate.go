@@ -37,6 +37,14 @@ type templateTypes struct {
 	projected map[*ir.Name]*types.Type
 }
 
+func (m *templateTypes) dispatchType(src ir.Node, bindings map[*ir.Name]*types.Type) *types.Type {
+	t := receiverType(m.origins.Lookup(src), bindings)
+	if field, ok := src.(*ir.SelectorExpr); ok && t == nil {
+		return m.recordReceiver(field.X, bindings)
+	}
+	return t
+}
+
 // A local assertion may select a method whose argument also needs
 // specialization. Only request the body here. The ownership pass
 // independently checks the receiver and the guarded use.
@@ -45,11 +53,7 @@ func (m *templateTypes) optionalMethod(pkg *ir.Package, fn *ir.Func, call *ir.Ca
 	if src == nil {
 		return templateInstance{}
 	}
-	t := receiverType(m.origins.Lookup(src), bindings)
-	if field, ok := src.(*ir.SelectorExpr); ok && t == nil {
-		t = m.recordReceiver(field.X, bindings)
-	}
-	method := ownership.OptionalTarget(call, t)
+	method := ownership.OptionalTarget(call, m.dispatchType(src, bindings))
 	if method == nil || !pkg.OwnershipTemplates[method] && !ownership.MethodTemplateBody(method) {
 		return templateInstance{}
 	}
@@ -278,6 +282,12 @@ func instantiateOwnershipTemplates(pkg *ir.Package) {
 			if ok && call.Op() == ir.OCALLINTER && pkg.OwnershipMethodCalls[call] == nil {
 				if key := receivers.optionalMethod(pkg, caller, call, bindings); key.fn != nil {
 					bindMethod(call, key)
+				} else if main {
+					sel := call.Fun.(*ir.SelectorExpr)
+					t := receivers.dispatchType(sel.X, bindings)
+					if method := ownership.RecordDispatchTarget(call, t); method != nil && (pkg.OwnershipTemplates[method] || ownership.MethodTemplateBody(method)) {
+						bindMethod(call, templateInstance{fn: method})
+					}
 				}
 			}
 			if !ok || call.Op() != ir.OCALLFUNC {

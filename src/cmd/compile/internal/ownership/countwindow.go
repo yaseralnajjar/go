@@ -125,13 +125,19 @@ func inferCountParams(pkg *ir.Package, checked map[*ir.Func]bool) {
 						continue
 					}
 				} else {
+					var total *ir.Name
 					for _, ret := range returns {
-						if resultCountBound(ret.Results[0], p) == countAnyLength || guards.prove(fn, ret, p) {
+						if ret.Results[0] == total || resultCountBound(ret.Results[0], p) == countAnyLength || guards.prove(fn, ret, p) {
 							continue
 						}
 						buf, nonnegative := countSource(fn, ret.Results)
 						if buf != p {
-							continue params
+							n, _ := ret.Results[0].(*ir.Name)
+							if total != nil || !accumulatedCount(fn, p, n) {
+								continue params
+							}
+							total = n
+							continue
 						}
 						all = all && nonnegative
 					}
@@ -144,6 +150,64 @@ func inferCountParams(pkg *ir.Package, checked map[*ir.Func]bool) {
 			}
 		}
 	})
+}
+
+// accumulatedCount proves that total stays in [0, len(input)] as a loop
+// consumes the input. With no pending step, total + len(p) is at most
+// the entry length. Adding a count bounded by the current length cannot
+// overflow. A return is safe immediately, but another addition must wait
+// until precisely that count has been removed from the header.
+func accumulatedCount(fn *ir.Func, p, total *ir.Name) bool {
+	if total == nil || total.Class != ir.PAUTO || total.Curfn != fn || total.IsClosureVar() || total.Addrtaken() ||
+		total.AutoTemp() || total.Type() != types.Types[types.TINT] || p.Addrtaken() || !ir.Reassigned(p) {
+		return false
+	}
+	init, ok := total.Defn.(*ir.AssignStmt)
+	if !ok || !init.Def || init.X != total || init.Y == nil || !integerLiteral(init.Y, 0) {
+		return false
+	}
+
+	var values valueFlow
+	r := values.graph(fn, nil)
+	if r == nil || r.blocked[total] || r.blocked[p] {
+		return false
+	}
+	r.indexCountWrites()
+	r.parent = r.flow.predecessorTree(r.entry)
+	var bounds []*valueProof
+	valid := checkFlowStates(r.flow, r.entry, (*ir.Name)(nil), func(at *flowPoint, pending *ir.Name) (*ir.Name, bool) {
+		stmt := r.flow.stmt[at]
+		if stmt == init {
+			return nil, true
+		}
+		if writesIndex(stmt, total, nil) {
+			add, ok := stmt.(*ir.AssignOpStmt)
+			if pending != nil || !ok || add.AsOp != ir.OADD || len(add.Init()) != 0 {
+				return nil, false
+			}
+			n, ok := add.Y.(*ir.Name)
+			if !ok || n == total || n.Type() != total.Type() || n.Curfn != fn || n.Addrtaken() || n.IsClosureVar() || r.blocked[n] {
+				return nil, false
+			}
+			goal := valueGoal{header: p, nonnegative: true}
+			bounds = append(bounds, r.require(r.need(at, n, goal)))
+			return n, true
+		}
+		if writesIndex(stmt, p, nil) {
+			as, ok := stmt.(*ir.AssignStmt)
+			if !ok || len(as.Init()) != 0 || pending == nil {
+				return nil, false
+			}
+			s, ok := as.Y.(*ir.SliceExpr)
+			return nil, ok && suffixWindow(s, p) && s.Low == pending
+		}
+		return pending, pending == nil || !writesIndex(stmt, pending, nil)
+	})
+	if !valid || len(bounds) == 0 {
+		return false
+	}
+	r.solve()
+	return allProven(bounds)
 }
 
 // A count bounded by len(p) remains in bounds through a self-append,

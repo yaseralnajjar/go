@@ -52,10 +52,14 @@ func (d *dispatchRecords) kind(t *types.Type) dispatchKind {
 }
 
 func (d *dispatchRecords) split(fn *ir.Func, want dispatchKind) dispatchKind {
+	return d.splitExcept(fn, want, nil)
+}
+
+func (d *dispatchRecords) splitExcept(fn *ir.Func, want dispatchKind, keep ir.NameSet) dispatchKind {
 	var found dispatchKind
 	var roots ir.NameSet
 	for _, x := range fn.Dcl {
-		if x.Class != ir.PAUTO || x.AutoTemp() || x.Addrtaken() || x.IsClosureVar() {
+		if keep.Has(x) || x.Class != ir.PAUTO || x.AutoTemp() || x.Addrtaken() || x.IsClosureVar() {
 			continue
 		}
 		t := x.Type()

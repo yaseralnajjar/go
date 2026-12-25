@@ -171,7 +171,8 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 		return
 	}
 	lowerBorrowedFactories(pkg)
-	dispatch.lowerRecordAccesses(pkg, initializers)
+	methods := dispatch.lowerRecordAccesses(pkg, initializers)
+	projectRecordLoans(pkg, &dispatch, methods)
 	lowerLinkPaths(pkg)
 	exportCallbacks(pkg)
 	exportInterfaceTemplates(pkg)

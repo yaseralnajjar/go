@@ -21,11 +21,10 @@ func expandBuilderFrames(pkg *ir.Package, plans map[*ir.Func]builderPlan) {
 	if len(plans) == 0 || base.Ctxt.Pkgpath != "main" {
 		return
 	}
-	frames := make(map[*ir.Func]int)
-	budget := 0
+	frames := newReceiverFrames()
 	for _, fn := range pkg.Funcs {
 		if concreteBody(fn) {
-			budget += 8 * recordCost(fn)
+			frames.budget += 8 * recordCost(fn)
 		}
 	}
 	ir.VisitFuncsBottomUp(pkg.Funcs, func(group []*ir.Func, recursive bool) {
@@ -33,47 +32,69 @@ func expandBuilderFrames(pkg *ir.Package, plans map[*ir.Func]builderPlan) {
 			if !concreteBody(fn) || plans[fn].op != ir.OXXX {
 				continue
 			}
-			if len(frames) != 0 {
-				ir.WithFunc(fn, func() {
-					rewriteRecordCalls(fn, func(stmt ir.Node) ir.Nodes {
-						call := boundFrameCall(fn, stmt, writerBindings)
-						if call == nil || !frameOperation(call) || call.Reshape {
-							return nil
-						}
-						target := directTarget(call)
-						cost := frames[target]
-						if cost == 0 || len(call.Args) != target.Type().NumParams() || len(call.Fun.Init()) != 0 {
-							return nil
-						}
-						if cost > budget {
-							reject(stmt, "writer calls exceed the checked expansion budget")
-							return nil
-						}
-						body := placeBuilderFrame(fn, target, call, stmt)
-						if len(body) != 0 {
-							budget -= cost
-						}
-						return body
-					})
-				})
+			if len(frames.cost) != 0 {
+				ir.WithFunc(fn, func() { frames.expand(fn, nil) })
 			}
 			if !recursive && builderFrame(fn, plans) {
-				frames[fn] = recordCost(fn)
+				frames.cost[fn] = recordCost(fn)
 			}
 		}
 	})
-	discardUnreferenced(pkg, func(fn *ir.Func) bool { return frames[fn] != 0 })
+	discardUnreferenced(pkg, func(fn *ir.Func) bool { return frames.cost[fn] != 0 })
+}
+
+type receiverFrames struct {
+	cost   map[*ir.Func]int
+	budget int
+}
+
+func newReceiverFrames() receiverFrames {
+	return receiverFrames{cost: make(map[*ir.Func]int)}
+}
+
+// Expand only complete statements. The same budget covers every helper
+// copied along a chain, including paths through a forwarding diamond.
+func (f *receiverFrames) expand(fn *ir.Func, accepts func(ir.Node) bool) bool {
+	changed := false
+	rewriteRecordCalls(fn, func(stmt ir.Node) ir.Nodes {
+		call := boundFrameCall(fn, stmt, frameResultBindings)
+		if call == nil || call.Op() != ir.OCALLFUNC || !frameOperation(call) || call.Reshape {
+			return nil
+		}
+		target := directTarget(call)
+		cost := f.cost[target]
+		if cost == 0 || len(call.Args) != target.Type().NumParams() || len(call.Fun.Init()) != 0 || accepts != nil && !slices.ContainsFunc(call.Args, accepts) {
+			return nil
+		}
+		if cost > f.budget {
+			reject(stmt, "receiver calls exceed the checked expansion budget")
+			return nil
+		}
+		body := placeReceiverFrame(fn, target, call, stmt)
+		if len(body) > 0 {
+			f.budget -= cost
+			changed = true
+		}
+		return body
+	})
+	return changed
 }
 
 // Interface specialization may have introduced private result slots.
 // Require the complete declaration sequence even for those temporaries.
-func writerBindings(fn *ir.Func, as *ir.AssignListStmt) bool {
+func frameResultBindings(fn *ir.Func, as *ir.AssignListStmt) bool {
 	return declaredBindings(fn, as, assignmentName) || recordResultBindings(fn, as)
 }
 
 func builderPointer(t *types.Type) bool { return t.IsPtr() && builderType(t.Elem()) }
 
 func builderFrame(fn *ir.Func, plans map[*ir.Func]builderPlan) bool {
+	return receiverFrame(fn, builderPointer, func(c *ir.CallExpr) bool { return plans[directTarget(c)].op != ir.OXXX })
+}
+
+// receiverFrame checks the control flow and result convention shared by
+// helpers that must operate on a caller's private storage.
+func receiverFrame(fn *ir.Func, receiver func(*types.Type) bool, uses func(*ir.CallExpr) bool) bool {
 	sig := fn.Type()
 	if fn.OClosure != nil || sig.Recv() != nil || sig.IsVariadic() || sig.HasShape() || fn.Nname.Addrtaken() || ir.IsIntrinsicSym(fn.Sym()) ||
 		fn.Sym().Linkname != "" || types.IsExported(fn.Sym().Name) || fn.Pragma&^ir.Noinline != 0 {
@@ -81,7 +102,7 @@ func builderFrame(fn *ir.Func, plans map[*ir.Func]builderPlan) bool {
 	}
 	found := false
 	for _, p := range sig.Params() {
-		if builderPointer(p.Type) {
+		if receiver(p.Type) {
 			found = true
 		} else if !copyResult(p.Type) && !view(p.Type) {
 			return false
@@ -92,7 +113,7 @@ func builderFrame(fn *ir.Func, plans map[*ir.Func]builderPlan) bool {
 	}
 	writes := indexOracle(fn)
 	for _, p := range sig.Params() {
-		if builderPointer(p.Type) && writes().Reassigned(p.Nname.(*ir.Name)) {
+		if receiver(p.Type) && writes().Reassigned(p.Nname.(*ir.Name)) {
 			return false
 		}
 	}
@@ -112,7 +133,13 @@ func builderFrame(fn *ir.Func, plans map[*ir.Func]builderPlan) bool {
 				return true
 			}
 			if len(v.Results) > 1 && resultCallInit(v.Results[0]) != nil {
-				return !directErrorCall(resultInvocation(v.Results)) || !verifiedResultTemps(fn, sig, resultCallInit(v.Results[0]), v.Results)
+				call := resultInvocation(v.Results)
+				if call != nil && call.Op() == ir.OCALLINTER && uses(call) && frameOperation(call) {
+					used = true
+				} else if !directErrorCall(call) {
+					return true
+				}
+				return !verifiedResultTemps(fn, sig, resultCallInit(v.Results[0]), v.Results)
 			}
 			// Separate stores into private slots must preserve the order
 			// of observable reads relative to subsequent calls.
@@ -120,7 +147,7 @@ func builderFrame(fn *ir.Func, plans map[*ir.Func]builderPlan) bool {
 				return true
 			}
 		case *ir.CallExpr:
-			if plans[directTarget(v)].op != ir.OXXX {
+			if uses(v) {
 				used = true
 			}
 		}
@@ -138,7 +165,7 @@ func builderFrame(fn *ir.Func, plans map[*ir.Func]builderPlan) bool {
 // A stable receiver means that lifting the call cannot change the
 // destination of a write. Evaluate every other argument exactly once.
 // The final builder audit must recognize every use of the original slot.
-func placeBuilderFrame(caller, target *ir.Func, call *ir.CallExpr, stmt ir.Node) ir.Nodes {
+func placeReceiverFrame(caller, target *ir.Func, call *ir.CallExpr, stmt ir.Node) ir.Nodes {
 	sig := target.Type()
 	if as, ok := stmt.(*ir.AssignListStmt); ok && len(as.Lhs) != sig.NumResults() {
 		return nil

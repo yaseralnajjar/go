@@ -20,13 +20,15 @@ type result struct {
 
 func report() int {
 	r := bufio.NewReader(os.Stdin)
-	w := json.NewEncoder(os.Stdout)
+	out := bufio.NewWriter(os.Stdout)
+	w := json.NewEncoder(out)
 	status := 0
 	for line := 1; ; line++ {
 		text, err := r.ReadString('\n')
 		if err != nil && err != io.EOF {
 			io.WriteString(os.Stderr, "jsonreport: read failed\n")
-			return 2
+			status = 2
+			break
 		}
 		if len(text) > 0 {
 			valid := json.Valid([]byte(text))
@@ -39,9 +41,14 @@ func report() int {
 			}
 		}
 		if err == io.EOF {
-			return status
+			break
 		}
 	}
+	if err := out.Flush(); err != nil {
+		io.WriteString(os.Stderr, "jsonreport: write failed\n")
+		return 2
+	}
+	return status
 }
 
 func main() { os.Exit(report()) }

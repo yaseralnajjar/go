@@ -329,7 +329,7 @@ func recordCost(n ir.Node) int {
 }
 
 func (methods recordMethods) call(fn *ir.Func, stmt ir.Node) (*ir.CallExpr, recordTransfer) {
-	call := recordAccessCall(fn, stmt)
+	call := boundFrameCall(fn, stmt, frameResultBindings)
 	if !directErrorCall(call) || call.RType != nil {
 		return nil, recordTransfer{}
 	}
@@ -413,39 +413,44 @@ func (methods recordMethods) compose(fn *ir.Func, budget *int) bool {
 	return composed
 }
 
-func (d *dispatchRecords) lowerRecordAccesses(pkg *ir.Package, initializers map[*ir.Func]*recordInit) {
+func (d *dispatchRecords) lowerRecordAccesses(pkg *ir.Package, initializers map[*ir.Func]*recordInit) recordMethods {
 	methods := recordTransfers(pkg, initializers)
 	if len(methods) == 0 {
-		return
+		return nil
 	}
 	for _, fn := range pkg.Funcs {
 		if _, ok := methods[fn]; ok || !concreteCaller(fn) {
 			continue
 		}
-		ir.WithFunc(fn, func() {
-			methods.bindOperands(fn)
-			var addressed ir.NameSet
-			resolve := func(arg ir.Node) *ir.Name {
-				return localRecordReceiver(fn, arg, &addressed)
-			}
-			methods.projectReads(fn, resolve, nil)
-			expand := func(stmt ir.Node) ir.Nodes {
-				call, plan := methods.call(fn, stmt)
-				if call == nil {
-					return nil
-				}
-				return plan.expand(fn, stmt, call, resolve)
-			}
-			rewriteRecordCalls(fn, expand)
-			checkRecordAddresses(fn, addressed)
-			// Project newly private receivers along with dispatch records.
-			// Slice conversions and loan inference must see the fields
-			// of a literal before either is lowered.
-			for x := range addressed {
-				d.projected.Add(x)
-			}
-		})
+		d.projectMethods(fn, methods)
 	}
+	return methods
+}
+
+func (d *dispatchRecords) projectMethods(fn *ir.Func, methods recordMethods) {
+	ir.WithFunc(fn, func() {
+		methods.bindOperands(fn)
+		var addressed ir.NameSet
+		resolve := func(arg ir.Node) *ir.Name {
+			return localRecordReceiver(fn, arg, &addressed)
+		}
+		methods.projectReads(fn, resolve, nil)
+		expand := func(stmt ir.Node) ir.Nodes {
+			call, plan := methods.call(fn, stmt)
+			if call == nil {
+				return nil
+			}
+			return plan.expand(fn, stmt, call, resolve)
+		}
+		rewriteRecordCalls(fn, expand)
+		checkRecordAddresses(fn, addressed)
+		// Project newly private receivers along with dispatch records.
+		// Slice conversions and loan inference must see the fields
+		// of a literal before either is lowered.
+		for x := range addressed {
+			d.projected.Add(x)
+		}
+	})
 }
 
 func localRecordReceiver(fn *ir.Func, arg ir.Node, addressed *ir.NameSet) *ir.Name {
@@ -599,7 +604,7 @@ func (plan recordTransfer) expand(fn *ir.Func, stmt ir.Node, call *ir.CallExpr, 
 					}
 					body.Append(dst)
 				case *ir.AssignListStmt:
-					if freshBindings(fn, dst) {
+					if declaredBindings(fn, dst, assignmentName) {
 						replace(dst.Rhs)
 						body.Append(splitDecls(dst)...)
 						continue
