@@ -11,11 +11,9 @@ import (
 	"cmd/compile/internal/ir"
 )
 
-// A worker cannot take a snapshot of a field whose binding may change
-// after launch. A synchronous method, however, can use the caller's
-// binding throughout. Expose those accesses before lifting immutable
-// inputs, so channel identity, close and transfer proofs see one flow.
-// Any access left in another frame still fails the immutability check.
+// Expose synchronous updates in the entry sequence before lifting
+// inputs. This lets local bindings use the ordinary reaching-definition
+// proof and gives concurrent readers an explicit set of publications.
 func (in *receiverInputs) expandUpdates(p *syncMethods) {
 	if len(in.mutable) == 0 {
 		return

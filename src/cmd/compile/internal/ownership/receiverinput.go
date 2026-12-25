@@ -120,7 +120,7 @@ func (in *receiverInputs) declare(p *syncMethods, main *ir.Func) {
 
 func (in *receiverInputs) field(n ir.Node) *ir.Name {
 	sel, ok := n.(*ir.SelectorExpr)
-	if !ok || sel.Op() != ir.ODOT {
+	if !ok || sel.Op() != ir.ODOT || len(sel.Init()) != 0 || sel.Prealloc != nil {
 		return nil
 	}
 	x, _ := sel.X.(*ir.Name)
@@ -155,8 +155,9 @@ type receiverUse struct {
 }
 
 type receiverPlan struct {
-	needed map[receiverUse]bool
-	calls  map[*ir.Func]int
+	published ir.NameSet
+	needed    map[receiverUse]bool
+	calls     map[*ir.Func]int
 }
 
 // Compute the inputs required by each method, including those only
@@ -182,14 +183,14 @@ func (in *receiverInputs) plan(pkg *ir.Package) receiverPlan {
 		var visit func(ir.Node) bool
 		visit = func(n ir.Node) bool {
 			if writesTarget(n, in.store) || n.Op() == ir.OADDR && in.store(n.(*ir.AddrExpr).X) {
-				// Rebinding a channel in its declaring frame is valid only
-				// if no other frame reads that field. Passing the field
-				// as an argument snapshots the handle at the call site.
+				// A single writer in the declaring frame can either
+				// rebind a local or publish a new identity to readers.
+				// Taking the address would bypass both proofs.
 				var x *ir.Name
 				if as, ok := n.(*ir.AssignStmt); ok && as.Op() == ir.OAS {
 					x = in.field(as.X)
 				}
-				if x == nil || !in.private.Has(x) || !x.Type().IsChan() || fn != x.Curfn {
+				if x == nil || !in.private.Has(x) || !x.Type().IsChan() {
 					reject(n, "initialized receiver input must remain immutable")
 					return true
 				}
@@ -208,26 +209,40 @@ func (in *receiverInputs) plan(pkg *ir.Package) receiverPlan {
 		visit(fn)
 	}
 
+	var published ir.NameSet
 	for i := 0; i < len(queue); i++ {
 		u := queue[i]
 		if u.fn == u.source.Curfn {
 			continue
 		}
 		if rebound.Has(u.source) {
-			reject(u.source, "a channel read through a shared receiver must remain immutable")
-			return receiverPlan{}
+			published.Add(u.source)
+			continue
 		}
 		for _, parent := range parents[u.fn] {
 			require(parent, u.source)
 		}
 	}
-	return receiverPlan{needed, calls}
+	return receiverPlan{needed: needed, calls: calls, published: published}
 }
 
 // A signature may only change on a private body whose references
 // are all known calls. No function value may retain the old ABI.
 func (in *receiverInputs) lift(p *syncMethods) {
 	plan := in.plan(p.pkg)
+	if len(plan.published) != 0 && base.Errors() == 0 {
+		in.publishChannels(p.pkg, plan.published)
+		if base.Errors() != 0 {
+			return
+		}
+		plan = in.plan(p.pkg)
+		if len(plan.published) != 0 {
+			for x := range plan.published {
+				reject(x, "unresolved shared channel binding")
+				return
+			}
+		}
+	}
 	if base.Errors() != 0 {
 		return
 	}

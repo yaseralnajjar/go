@@ -91,7 +91,7 @@ func bindSyncMethods(pkg *ir.Package, read func(*ir.Package, *ir.Func) *ir.Func)
 			}
 		}
 	}
-	if len(p.methods) == 0 {
+	if len(p.methods) == 0 && (base.Ctxt.Pkgpath != "main" || types.PkgMap()["sync"] == nil) {
 		return nil
 	}
 	p.instances = make(map[syncMethodKey]*ir.Func)
@@ -105,6 +105,10 @@ func bindSyncMethods(pkg *ir.Package, read func(*ir.Package, *ir.Func) *ir.Func)
 			p.roots[x] = x
 		}
 	}
+	// A record accessed entirely through selectors has the same
+	// publication contract as one accessed through methods.
+	direct := false
+	syncOnly := syncRecords{contains: make(map[*types.Type]bool)}
 	// A top-level declaration in a single-entry main has one
 	// lifetime. Never hoist an initializer or merge loop iterations.
 	for _, fn := range pkg.Funcs {
@@ -124,6 +128,13 @@ func bindSyncMethods(pkg *ir.Package, read func(*ir.Package, *ir.Func) *ir.Func)
 			}
 			if y == nil || y.Op() == ir.ONEW || inputLiteral(y) {
 				p.locals[x] = as
+				lit, ok := y.(*ir.CompLitExpr)
+				if ok && syncOnly.aggregate(lit.Type()) && slices.ContainsFunc(lit.List, func(n ir.Node) bool {
+					return n.(*ir.StructKeyExpr).Field.Type.IsChan()
+				}) {
+					p.location(x)
+					direct = true
+				}
 			}
 		}
 	}
@@ -139,7 +150,7 @@ func bindSyncMethods(pkg *ir.Package, read func(*ir.Package, *ir.Func) *ir.Func)
 			ir.EditChildrenWithHidden(fn, p.bind)
 		}
 	}
-	if !export && len(p.instances) == 0 {
+	if !export && len(p.instances) == 0 && !direct {
 		return nil
 	}
 	// The main package has no importers. Retire the entire method
@@ -166,7 +177,7 @@ func bindSyncMethods(pkg *ir.Package, read func(*ir.Package, *ir.Func) *ir.Func)
 		}
 		return false
 	})
-	if len(p.instances) == 0 {
+	if len(p.instances) == 0 && !direct {
 		return nil
 	}
 	var inputs receiverInputs

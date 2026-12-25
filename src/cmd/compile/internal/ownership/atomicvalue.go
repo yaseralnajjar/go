@@ -106,7 +106,7 @@ type valuePlan struct {
 	order       []*ir.Name
 	calls       map[*ir.CallExpr]valueAccess
 	saved       map[*ir.Name]*valueCell
-	handles     map[ir.Node]*valueCell // asserted identities awaiting a checked channel use
+	handles     channelChoices // asserted identities awaiting a checked channel use
 	pointers    pointerValues
 }
 
@@ -317,7 +317,7 @@ func (tasks *taskChecks) lowerAtomicValues(pkg *ir.Package, pointers pointerValu
 				p.checkProjections(fn)
 			}
 			if len(p.handles) != 0 && base.Errors() == 0 {
-				p.expandChannels(fn, main, workers[fn].root)
+				p.handles.expand(fn, main, workers[fn].root)
 			}
 		})
 		fn.ClosureVars = slices.DeleteFunc(fn.ClosureVars, remove)

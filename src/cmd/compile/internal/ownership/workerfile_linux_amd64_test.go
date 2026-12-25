@@ -1716,9 +1716,32 @@ func testWatchRequests(t *testing.T, dial func() (net.Conn, error), stop io.Clos
 	want(0, "waiting")
 	want(0, "expired")
 	want(0, "waiting")
+	// The first waiter retained blue. Switching topics must not
+	// redirect it, even if the green publication comes first.
+	send(1, "green\n")
+	want(1, "changed")
+	send(2, "1h\n")
+	want(2, "waiting")
 	send(1, "publish\n")
 	want(1, "changed")
+	want(2, "changed")
+	send(1, "blue\npublish\n")
+	want(1, "changed")
+	want(1, "changed")
 	want(0, "changed")
+	// Leave a message queued on blue. Green must have its own
+	// buffer and neither switch may discard either message.
+	send(1, "publish\npublish\ngreen\npublish\n")
+	want(1, "changed")
+	want(1, "invalid")
+	want(1, "changed")
+	want(1, "changed")
+	send(2, "1h\nblue\n1h\n")
+	want(2, "waiting")
+	want(2, "changed")
+	want(2, "changed")
+	want(2, "waiting")
+	want(2, "changed")
 	send(1, "1ms\n")
 	want(1, "waiting")
 	want(1, "expired")
@@ -1735,7 +1758,7 @@ func testWatchRequests(t *testing.T, dial func() (net.Conn, error), stop io.Clos
 			t.Fatalf("client %d after shutdown: %v", i, err)
 		}
 	}
-	return len(clients) + 5
+	return len(clients) + 16
 }
 
 // A zero-time probe returns through the scheduler queue even when a

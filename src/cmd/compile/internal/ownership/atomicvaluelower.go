@@ -205,7 +205,7 @@ func (p *valuePlan) rewrite(fn *ir.Func, stmt ir.Node) ir.Node {
 					return c.text.decode(result, c.payload)
 				}
 				if len(c.channels) != 0 {
-					p.handles[result] = c
+					p.handles[result] = c.channels
 				}
 				return result
 			}

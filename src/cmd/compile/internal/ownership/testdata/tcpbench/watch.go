@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"io"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -50,7 +51,14 @@ func (r *request) waitForChange(changed <-chan struct{}) reply {
 	return state
 }
 
-func watch(root context.Context, changed chan struct{}, fd int) int {
+// Switching topics affects future requests only. Each in-flight
+// request keeps the handle observed before its acknowledgement.
+type topics struct {
+	mu      sync.RWMutex
+	current chan struct{}
+}
+
+func (s *topics) watch(root context.Context, blue, green chan struct{}, fd int) int {
 	total := 0
 	r := bufio.NewReaderSize(descriptor(fd), 64)
 	enc := json.NewEncoder(descriptor(fd))
@@ -63,7 +71,20 @@ func watch(root context.Context, changed chan struct{}, fd int) int {
 		response := reply{Sequence: sequence}
 		raw := string(line)
 		command := strings.TrimSuffix(raw, "\n")
-		if command == "publish" {
+		s.mu.RLock()
+		changed := s.current
+		s.mu.RUnlock()
+		if command == "blue" || command == "green" {
+			useBlue := command == "blue"
+			s.mu.Lock()
+			if useBlue {
+				s.current = blue
+			} else {
+				s.current = green
+			}
+			s.mu.Unlock()
+			response.Changed = true
+		} else if command == "publish" {
 			select {
 			case changed <- struct{}{}:
 				response.Changed = true
@@ -106,7 +127,9 @@ func main() {
 	defer syscall.Close(listener)
 	root, stop := context.WithCancel(context.Background())
 	defer stop()
-	changed := make(chan struct{}, 1)
+	blue := make(chan struct{}, 1)
+	green := make(chan struct{}, 1)
+	hub := &topics{current: blue}
 	done := make(chan int)
 	go func() {
 		_, _ = io.Copy(io.Discard, stream.Stdin)
@@ -122,7 +145,7 @@ func main() {
 				if fd < 0 {
 					break
 				}
-				n := watch(root, changed, fd)
+				n := hub.watch(root, blue, green, fd)
 				total += n
 				syscall.Close(fd)
 			}
