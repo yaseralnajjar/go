@@ -381,7 +381,7 @@ func TestWorkerSourceBoundaries(t *testing.T) {
 	for _, tc := range []struct{ name, source, want string }{
 		{"global borrow", "var shared *int\nfunc w(c chan int){c<-*shared}\nfunc main(){c:=make(chan int); go w(c); <-c}", "cannot establish a lifetime for package variable shared of type *int"},
 		{"pointer capture", "func w(c chan int,p *int){c<-*p}\nfunc main(){c:=make(chan int); x:=1;go w(c,&x);<-c}", "goroutines are unsupported for this worker signature"},
-		{"second channel", worker + "func main(){a:=make(chan int);b:=make(chan int);go w(b);<-a}", "channel capacity must be a positive constant"},
+		{"second channel", worker + "func main(){a:=make(chan int);b:=make(chan int);go w(b);<-a}", "channel receive may block"},
 		{"backward goto", worker + "func main(){c:=make(chan int); L: println(\"again\");go w(c); <-c;goto L}", "unsupported branch"},
 		{"function variable", worker + "func main(){c:=make(chan int);f:=w;fp:=&f;go (*fp)(c);<-c}", "goroutines are unsupported for this worker signature"},
 		{"method", "type t int\nfunc(t) w(c chan int){c<-1}\nfunc main(){c:=make(chan int);go t(1).w(c);<-c}", "goroutines are unsupported for this worker signature"},

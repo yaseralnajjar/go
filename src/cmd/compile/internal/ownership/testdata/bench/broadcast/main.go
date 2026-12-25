@@ -31,6 +31,13 @@ func (s *service) wait(ch chan struct{}, id int) {
 	s.results <- v
 }
 
+func (s *service) publish() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	close(s.changed)
+	s.changed = make(chan struct{})
+}
+
 func (s *service) count() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -43,8 +50,10 @@ func main() {
 	for range 64 {
 		go s.wait(first, 1)
 	}
-	close(s.changed)
-	s.changed = make(chan struct{})
+	s.publish()
+	if first == s.changed {
+		return
+	}
 	for range 64 {
 		go s.wait(s.changed, 2)
 	}

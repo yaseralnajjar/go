@@ -307,6 +307,63 @@ func TestFrameHandle(t *testing.T) {
 	}
 }
 
+// Mutate lowered operations independently of the source checker. A
+// channel operation inside a critical section must never wait for a
+// worker batch or evaluate a hidden operand.
+func FuzzGuardedChannel(f *testing.F) {
+	initReleaseTestTypes()
+	old := base.Ctxt.Pkgpath
+	base.Ctxt.Pkgpath = "main"
+	defer func() { base.Ctxt.Pkgpath = old }()
+	pos := src.NoXPos
+	pkg := types.NewPkg("audit.guarded", "main")
+	sig := types.NewSignature(nil, nil, nil)
+	makeChan := ir.NewFunc(pos, pos, ir.Pkgs.Runtime.Lookup("ownershipSharedChan"), sig)
+	closeChan := ir.NewFunc(pos, pos, ir.Pkgs.Runtime.Lookup("ownershipClose"), sig)
+	for i := 0; i < 8; i++ {
+		f.Add(byte(1<<i), byte(0))
+		f.Add(byte(0), byte(1<<i))
+	}
+	f.Add(byte(0), byte(0))
+	f.Fuzz(func(t *testing.T, creation, release byte) {
+		name := "main"
+		if creation&1 != 0 {
+			name = "worker"
+		}
+		fn := ir.NewFunc(pos, pos, pkg.Lookup(name), sig)
+		typ := types.NewChan(types.Types[types.TINT], types.Cboth)
+		ch := ir.NewNameAt(pos, pkg.Lookup("changed"), typ)
+		ch.Class, ch.Curfn = ir.PAUTO, fn
+		ch.SetAddrtaken(creation&2 != 0)
+		slot := ir.NewUintptr(pos, int64(creation>>2&1))
+		capacity := ir.NewUintptr(pos, 0)
+		if creation&8 != 0 {
+			capacity = ir.InitExpr(ir.Nodes{ir.NewBlockStmt(pos, nil)}, capacity)
+		}
+		args := ir.Nodes{slot, ir.NewUintptr(pos, 1), capacity, ir.NewUintptr(pos, 0)}
+		mk := ir.NewCallExpr(pos, ir.OCALLFUNC, makeChan.Nname, args)
+		mk.GoDefer = creation&16 != 0
+		decl := ir.NewAssignStmt(pos, ch, ir.NewConvExpr(pos, ir.OCONVNOP, typ, mk))
+		decl.Def, ch.Defn = true, decl
+		decl.SetInit(ir.Nodes{ir.NewDecl(pos, ir.ODCL, ch)})
+		handle := ir.NewConvExpr(pos, ir.OCONVNOP, types.Types[types.TUNSAFEPTR], ch)
+		if release&1 != 0 {
+			handle.SetInit(ir.Nodes{ir.NewBlockStmt(pos, nil)})
+		}
+		call := ir.NewCallExpr(pos, ir.OCALLFUNC, closeChan.Nname, ir.Nodes{handle, ir.NewBool(pos, release&2 != 0)})
+		call.GoDefer = release&4 != 0
+		if release&8 != 0 {
+			call.SetInit(ir.Nodes{ir.NewBlockStmt(pos, nil)})
+		}
+		fn.Body = ir.Nodes{decl, call}
+		a := mutexAudit{fn: fn, fixed: true}
+		valid := creation&31 == 0
+		if a.channel(decl) != valid || a.channel(call) != (valid && release&15 == 0) {
+			t.Fatalf("unexpected guarded channel verdict for make %#x close %#x", creation, release)
+		}
+	})
+}
+
 // Corrupt the lowered transfer independently of the source checker.
 // Only a valid send can introduce a transfer point in the audit.
 func TestSliceMessageAudit(t *testing.T) {

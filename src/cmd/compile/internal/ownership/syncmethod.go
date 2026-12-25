@@ -179,7 +179,10 @@ func bindSyncMethods(pkg *ir.Package, read func(*ir.Package, *ir.Func) *ir.Func)
 		p.rewrite(fn)
 	}
 	if len(inputs.order) > 0 && base.Errors() == 0 {
-		inputs.lift(&p)
+		inputs.expandUpdates(&p)
+		if base.Errors() == 0 {
+			inputs.lift(&p)
+		}
 	}
 	frames := make(methodFrames)
 	for key, fn := range p.instances {
@@ -339,13 +342,21 @@ func (p *syncMethods) attach(fn *ir.Func, key syncMethodKey) bool {
 // Read from the original declaration. A specialized symbol has no
 // serialized body of its own. Reuse the fixed receiver graph so that
 // nested calls and channel arguments keep their original identities.
-func (p *syncMethods) frame(key syncMethodKey, instance *ir.Func, in *receiverInputs) *ir.Func {
+func (p *syncMethods) boundFrame(key syncMethodKey) *ir.Func {
 	fn := readFrame(p.pkg, key.method, p.read)
 	if !p.attach(fn, key) {
 		return nil
 	}
 	ir.EditChildrenWithHidden(fn, p.bind)
 	p.rewrite(fn)
+	return fn
+}
+
+func (p *syncMethods) frame(key syncMethodKey, instance *ir.Func, in *receiverInputs) *ir.Func {
+	fn := p.boundFrame(key)
+	if fn == nil {
+		return nil
+	}
 	bindings := make(map[receiverUse]*ir.Name)
 	addReceiverParams(fn, in.arguments[instance], bindings)
 	if !types.Identical(fn.Type(), instance.Type()) {

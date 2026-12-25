@@ -109,3 +109,36 @@ func TestFunctionFlowModel(t *testing.T) {
 		}
 	}
 }
+
+// An unknown callback must keep its connected copies and tuple stores.
+// A disjoint direct binding can still be resolved in the same graph.
+func TestFunctionFlowComponents(t *testing.T) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	pkg := types.NewPkg("ownership.components", "components")
+	sig := types.NewSignature(nil, nil, nil)
+	fn := ir.NewFunc(pos, pos, pkg.Lookup("run"), sig)
+	target := ir.NewFunc(pos, pos, pkg.Lookup("apply"), sig).Nname
+	local := func(name string) *ir.Name {
+		x := ir.NewNameAt(pos, pkg.Lookup(name), sig)
+		x.Class, x.Curfn = ir.PAUTO, fn
+		fn.Dcl = append(fn.Dcl, x)
+		return x
+	}
+	x, y, z, independent := local("x"), local("y"), local("z"), local("independent")
+	unknown := ir.NewNameAt(pos, pkg.Lookup("callback"), sig)
+	unknown.Class = ir.PEXTERN
+	store := ir.NewAssignStmt(pos, x, unknown)
+	copy := ir.NewAssignStmt(pos, y, x)
+	pair := ir.NewAssignListStmt(pos, ir.OAS2, ir.Nodes{y, z}, ir.Nodes{x, target})
+	first := ir.NewCallExpr(pos, ir.OCALLFUNC, z, nil)
+	second := ir.NewCallExpr(pos, ir.OCALLFUNC, independent, nil)
+	fn.Body = ir.Nodes{store, copy, pair, ir.NewAssignStmt(pos, independent, target), first, second}
+	resolveLocalFunctions(fn)
+	if first.Fun != z || second.Fun != target || len(fn.Body) != 5 || fn.Body[0] != store || fn.Body[1] != copy || fn.Body[2] != pair {
+		t.Fatal("function binding crossed a retained parallel assignment")
+	}
+	if len(fn.Dcl) != 3 || fn.Dcl[0] != x || fn.Dcl[1] != y || fn.Dcl[2] != z {
+		t.Fatal("lost a retained declaration or left a resolved binding")
+	}
+}

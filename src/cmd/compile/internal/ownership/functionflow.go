@@ -19,6 +19,7 @@ type functionSites struct {
 	callback *ir.Name
 	points   map[*ir.CallExpr]*flowPoint
 	writes   map[ir.Node]bool
+	keep     ir.NameSet
 	uses     []functionUse
 }
 
@@ -49,9 +50,7 @@ func resolveLocalFunctions(fn *ir.Func) {
 		}
 	}
 	for _, stmt := range fn.Body {
-		if s.unsupported(stmt) {
-			return
-		}
+		s.scan(stmt)
 	}
 	if len(s.uses) > 0 && len(s.writes) > 0 {
 		values := valueFlow{functions: &s}
@@ -100,14 +99,17 @@ func (s *functionSites) store(lhs, rhs ir.Nodes, init ir.Nodes) bool {
 	return true
 }
 
-func (s *functionSites) unsupported(n ir.Node) bool {
+func (s *functionSites) scan(n ir.Node) bool {
 	switch v := n.(type) {
 	case *ir.Name:
-		return localFunction(v, s.fn)
+		if localFunction(v, s.fn) {
+			s.keep.Add(v)
+		}
+		return false
 	case *ir.ClosureExpr:
 		for _, x := range v.Func.ClosureVars {
 			if localFunction(x.Canonical(), s.fn) {
-				return true
+				s.keep.Add(x.Canonical())
 			}
 		}
 	case *ir.AssignStmt:
@@ -135,10 +137,10 @@ func (s *functionSites) unsupported(n ir.Node) bool {
 			record(&v.Args[i])
 		}
 		return ir.DoChildrenWithHidden(v, func(child ir.Node) bool {
-			return !localFunction(child, s.fn) && s.unsupported(child)
+			return !localFunction(child, s.fn) && s.scan(child)
 		})
 	}
-	return ir.DoChildrenWithHidden(n, s.unsupported)
+	return ir.DoChildrenWithHidden(n, s.scan)
 }
 
 func functionOrigin(n ir.Node, x *ir.Name) *ir.Name {
@@ -155,30 +157,78 @@ func (s *functionSites) resolve(r *reachingValues) {
 	for i := range s.uses {
 		use := &s.uses[i]
 		p := s.points[use.call]
-		if p == nil || r.parent[p] == nil {
-			return
+		if s.keep.Has(use.x) || p == nil || r.parent[p] == nil {
+			s.keep.Add(use.x)
+			continue
 		}
 		use.target = r.candidate(p, use.x, functionOrigin)
 		if use.target == nil || use.target.Class == ir.PPARAM && use.target != s.callback {
-			return
+			s.keep.Add(use.x)
+			continue
 		}
 		use.proof = r.require(r.need(p, use.x, valueGoal{target: use.target}))
 	}
 	r.solve()
 	for _, use := range s.uses {
-		if use.proof.failed || use.slot == &use.call.Fun && use.target.Type().NumResults() > 1 &&
+		if use.proof == nil || use.proof.failed || use.slot == &use.call.Fun && use.target.Type().NumResults() > 1 &&
 			use.call.Type() != use.x.Type().ResultsTuple() {
-			return
+			s.keep.Add(use.x)
 		}
 	}
+	s.retainCopies()
 	for _, use := range s.uses {
+		if s.keep.Has(use.x) {
+			continue
+		}
 		if use.slot == &use.call.Fun && use.target.Type().NumResults() > 1 {
 			use.call.SetType(use.target.Type().ResultsTuple())
 		}
 		*use.slot = use.target
 	}
 	eraseBindingStores(s.fn, s.writes)
-	s.fn.Dcl = slices.DeleteFunc(s.fn.Dcl, func(x *ir.Name) bool { return localFunction(x, s.fn) })
+	s.fn.Dcl = slices.DeleteFunc(s.fn.Dcl, func(x *ir.Name) bool { return localFunction(x, s.fn) && !s.keep.Has(x) })
+}
+
+// A function may also have unrelated bindings whose lifetime depends on
+// a later pass, such as cancellation handles or guarded callbacks. Keep
+// each unresolved binding and every store connected to it. A parallel
+// assignment is one unit, even if only one operand remains unresolved.
+func (s *functionSites) retainCopies() {
+	if len(s.keep) == 0 {
+		return
+	}
+	stores := make(map[*ir.Name]ir.Nodes)
+	for stmt := range s.writes {
+		ir.Visit(stmt, func(n ir.Node) {
+			if localFunction(n, s.fn) {
+				x := n.(*ir.Name)
+				stores[x] = append(stores[x], stmt)
+			}
+		})
+	}
+	var work []*ir.Name
+	for x := range s.keep {
+		work = append(work, x)
+	}
+	for len(work) > 0 {
+		x := work[len(work)-1]
+		work = work[:len(work)-1]
+		for _, stmt := range stores[x] {
+			if !s.writes[stmt] {
+				continue
+			}
+			delete(s.writes, stmt)
+			ir.Visit(stmt, func(n ir.Node) {
+				if localFunction(n, s.fn) {
+					y := n.(*ir.Name)
+					if !s.keep.Has(y) {
+						s.keep.Add(y)
+						work = append(work, y)
+					}
+				}
+			})
+		}
+	}
 }
 
 // Only proved, side-effect-free handle and function copies qualify.

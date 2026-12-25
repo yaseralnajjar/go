@@ -182,10 +182,39 @@ func main(){
 	y:=<-c
 	println(*x,*y)
 }`)
-	checkProfiles(t, dir, "7 9\n")
+	checkChannelPayloads(t, dir, "7 9\n")
+}
+
+// The previous queue has no remaining source name after replacement.
+// The queued owner still needs exactly one drop, independently of the
+// payload received from the new queue.
+func TestChannelGenerationLedger(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+type queue struct { ch chan *int }
+func (q *queue) reset() {
+	close(q.ch)
+	q.ch = make(chan *int,1)
+}
+func main(){
+	q:=&queue{ch:make(chan *int,1)}
+	p:=new(7)
+	q.ch<-p
+	q.reset()
+	r:=new(9)
+	q.ch<-r
+	x:=<-q.ch
+	println(*x)
+}`)
+	checkChannelPayloads(t, dir, "9\n")
+}
+
+func checkChannelPayloads(t *testing.T, dir, want string) {
+	t.Helper()
+	checkProfiles(t, dir, want)
 	checkLedgerProfiles(t, dir, func(pipe io.Reader) error {
 		values := make(map[uint64]int)
-		stats, err := readLedger(pipe, "7 9\n", func(g generation, v uint64) {
+		stats, err := readLedger(pipe, want, func(g generation, v uint64) {
 			if g.size != 8 {
 				t.Errorf("unexpected generation %+v", g)
 			}

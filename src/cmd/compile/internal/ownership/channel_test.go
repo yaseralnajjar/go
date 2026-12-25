@@ -305,12 +305,13 @@ func TestPrivateChannelRejections(t *testing.T) {
 	dir := setup(t)
 	for _, tc := range []struct{ name, body, want string }{
 		{"empty", "c:=make(chan int,1); <-c", "may block"},
-		{"zero", "c:=make(chan int);close(c)", "channel"},
+		{"unbuffered send", "c:=make(chan int);c<-1", "may block"},
+		{"unbuffered receive", "c:=make(chan int,0);<-c", "may block"},
 		{"large", "c:=make(chan int,1<<30);close(c)", "stack limit"},
 		{"late_index", "var a [1]int;c:=make(chan int,1);c<-1;if a[len(c)]==0{println(\"bad\")}", "panicBounds"},
 		{"zero_divisor", "c:=make(chan int,2); x:=2; if x/len(c)==1{println(\"pass\")}", "panicdivide"},
-		{"variable", "n:=2;n++;c:=make(chan int,n);close(c)", "positive constant"},
-		{"changed sign", "n:=uint16(65535);m:=int16(n);c:=make(chan int,m);close(c)", "positive constant"},
+		{"variable", "n:=2;n++;c:=make(chan int,n);close(c)", "nonnegative constant"},
+		{"changed sign", "n:=uint16(65535);m:=int16(n);c:=make(chan int,m);close(c)", "nonnegative constant"},
 		{"element", "c:=make(chan **int,1);close(c)", "scalar elements"},
 		{"emptyPointer", "c:=make(chan *int,1);close(c);p:=<-c;_=*p", "queued owner"},
 		{"readAfterSend", "c:=make(chan *int,1);p:=new(int);c<-p;_=*p", "expected a live owner"},

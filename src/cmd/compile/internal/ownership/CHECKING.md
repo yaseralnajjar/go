@@ -90,7 +90,12 @@ callee and each return path. A matching signature alone does not
 establish the lifetime. The same proof applies when the callback
 is a field of a private record. For each call, [reaching definitions](functionflow.go)
 must agree on one target. Copying a function field before a new
-assignment preserves the value at the copy. A possibly unset field,
+assignment preserves the value at the copy. An unresolved function
+value keeps all of its copies, including all participants in a parallel
+assignment. Disjoint bindings still have their own proofs. For example,
+a [context helper](contextframe_linux_amd64_test.go) can be called
+through a local variable even when the same function defers a cancellation
+callback. A possibly unset field,
 different callees at a join, or a delayed use of the parameter
 prevents specialization. See the [cross-package tests](callbackview_test.go).
 
@@ -3059,7 +3064,26 @@ close(previous)
 Here the first worker waits on the channel that closes. The second
 waits on a different channel. The [broadcast service](testdata/bench/broadcast/main.go)
 uses three generations, a shared result channel and a locked counter.
-Only the launching frame accesses the replaceable field.
+Its publisher replaces the channel under a mutex and defers the unlock.
+Workers receive the handle captured at launch.
+
+The [receiver pass](receiverupdate.go) follows synchronous calls back
+from fields whose channel binding can change. It reads fresh bodies
+for acyclic, statement-only method calls in the entry sequence. Each
+call gets its own locals. A channel initialized from an existing name
+has its own binding, so replacing the field leaves the original name
+intact. The compiler still rejects a worker that reads a replaceable
+field directly. It could observe a later value than a launch argument.
+
+[Lock checking](mutex.go) recognizes the same static field before and
+after the receiver splits into cells. A deferred unlock stays at the
+method exit. Moving it there requires every intervening path to reach
+it without a trap, suspension or early release. The scheduler runs
+main outside parallel worker batches. A constant-size channel creation
+or a close in main can therefore complete under the lock without
+waiting for a helper. A worker might have to yield before accessing
+the wait queues. The check excludes that case and checks the lowered
+operations again. Close permission remains a separate proof.
 
 The [binding analysis](channelbinding.go) assigns each top-level
 `make` its own local. It keeps creation and capacity evaluation in
@@ -3068,6 +3092,15 @@ immutable parameter, then [checks the same origin](reaching.go) on all
 incoming paths, including loop backedges. Parallel assignments read
 all inputs before any store. Only after every use passes can the
 compiler erase the copies and check operations on the original handles.
+
+Equality and inequality use the same proof. Two local handles compare
+equal when they identify the same creation. A successful make never
+compares equal to nil, including after close. The compiler leaves the
+original creations and their capacity evaluations in place. A private
+zero-capacity channel has no slots. A send or an open receive would
+block, while a closed receive can return the zero value and false
+without accessing a buffer. [Tests](receiverupdate_test.go) cover
+successive calls, imported receivers and stale aliases.
 
 This proof needs a single origin per read. It cannot turn a mutable
 closure capture into a snapshot, represent a succession of fresh shared

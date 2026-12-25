@@ -75,30 +75,62 @@ func mutexType(t *types.Type) bool {
 }
 
 func mutexCall(n ir.Node) (*ir.Name, string) {
-	call, ok := n.(*ir.CallExpr)
-	if !ok || len(call.Args) != 1 || len(call.Init()) != 0 || call.DeferAt != nil || call.RType != nil || call.IsDDD {
+	target, method := mutexTarget(n)
+	if target.field != nil {
 		return nil, ""
 	}
+	return target.root, method
+}
+
+// The deferred release pass can run before a receiver is split into
+// cells. Only a direct field of a static record has a stable identity
+// at both points. The final mutex audit still requires the actual cell.
+func mutexTarget(n ir.Node) (receiverField, string) {
+	call, ok := n.(*ir.CallExpr)
+	if !ok || len(call.Args) != 1 || len(call.Init()) != 0 || call.DeferAt != nil || call.RType != nil || call.IsDDD {
+		return receiverField{}, ""
+	}
 	x, sel := directSyncCall(call)
-	if x == nil || !syncCell(x) || !mutexType(x.Type()) || sel.Selection == nil ||
+	if sel == nil {
+		return receiverField{}, ""
+	}
+	receiver := call.Args[0].(*ir.AddrExpr).X
+	target := receiverField{root: x}
+	if x != nil {
+		if !syncCell(x) {
+			return receiverField{}, ""
+		}
+	} else {
+		field, ok := receiver.(*ir.SelectorExpr)
+		if !ok || field.Op() != ir.ODOT || len(field.Init()) != 0 || field.Prealloc != nil || field.Selection == nil {
+			return receiverField{}, ""
+		}
+		root, ok := field.X.(*ir.Name)
+		if !ok || root.Class != ir.PEXTERN || !root.Type().IsStruct() || !slices.Contains(root.Type().Fields(), field.Selection) {
+			return receiverField{}, ""
+		}
+		target = receiverField{root, field.Selection}
+	}
+	t := receiver.Type()
+	if !mutexType(t) || sel.Selection == nil ||
 		sel.Sel == nil || sel.Sel.IsBlank() || sel.Selection.Sym != sel.Sel ||
 		sel.Prealloc != nil || sel.X == nil || sel.X.Op() != ir.OTYPE || len(sel.X.Init()) != 0 {
-		return nil, ""
+		return receiverField{}, ""
 	}
 	// A selector alone cannot establish the lock mode. Check the selected
 	// method and receiver against the declaration that will be called.
 	name := ir.MethodExprName(sel)
-	if name == nil || name.Func == nil || name.Sym().Pkg != x.Type().Sym().Pkg || name.Sym().Linkname != "" {
-		return nil, ""
+	if name == nil || name.Func == nil || name.Sym().Pkg != t.Sym().Pkg || name.Sym().Linkname != "" {
+		return receiverField{}, ""
 	}
 	sig := name.Func.Type()
 	r := sig.Recv()
-	if r == nil || !r.Type.IsPtr() || !types.Identical(r.Type.Elem(), x.Type()) ||
+	if r == nil || !r.Type.IsPtr() || !types.Identical(r.Type.Elem(), t) ||
 		!types.Identical(sel.X.Type(), r.Type) || !types.Identical(call.Args[0].Type(), r.Type) ||
 		sig.NumParams() != 0 || name.Sym() != ir.MethodSymSuffix(r.Type, sel.Sel, "") {
-		return nil, ""
+		return receiverField{}, ""
 	}
-	return x, sel.Sel.Name
+	return target, sel.Sel.Name
 }
 
 // The scheduler can hand a worker back to g0 at a channel operation.
@@ -674,7 +706,48 @@ func (a *mutexAudit) integerRange(lock *ir.Name, r *ir.RangeStmt, read bool) boo
 	return ok
 }
 
+// Main runs outside helper batches (ownershipSchedule and
+// ownershipTryParallel). It can create a slot or wake receivers without
+// parking. Workers may need to yield for scheduler ownership first.
+// Neither operation transfers a payload or waits for another goroutine.
+// The ordinary channel checks still prove creation and exclusive close.
+func (a *mutexAudit) channel(n ir.Node) bool {
+	if !frameMain(a.fn) {
+		return false
+	}
+	switch s := n.(type) {
+	case *ir.UnaryExpr:
+		return !a.fixed && s.Op() == ir.OCLOSE && len(s.Init()) == 0 && channelLocal(a.fn, s.X) != nil
+	case *ir.AssignStmt:
+		x := channelLocal(a.fn, s.X)
+		if s.Op() != ir.OAS || x == nil || x.Defn != s || !s.Def || !recordDecl(s, x) {
+			return false
+		}
+		if a.fixed {
+			if !schedulerHandle(s.Y) || !types.Identical(s.Y.Type(), x.Type()) {
+				return false
+			}
+			call := s.Y.(*ir.ConvExpr).X.(*ir.CallExpr)
+			return bound(call.Args[2], -1) >= 0
+		}
+		mk, ok := s.Y.(*ir.MakeExpr)
+		return ok && mk.Op() == ir.OMAKECHAN && len(mk.Init()) == 0 && (mk.Len == nil || len(mk.Len.Init()) == 0 && bound(mk.Len, -1) >= 0)
+	case *ir.CallExpr:
+		return a.fixed && borrowRuntimeCall(s) == "ownershipClose" && frameProbe(a.fn, s, "ownershipClose", nil)
+	case *ir.BlockStmt:
+		// A private make needs only the original local declaration.
+		if a.fixed && len(s.List) == 1 && len(s.Init()) == 0 {
+			d, ok := s.List[0].(*ir.Decl)
+			return ok && d.Op() == ir.ODCL && len(d.Init()) == 0 && channelLocal(a.fn, d.X) != nil
+		}
+	}
+	return false
+}
+
 func (a *mutexAudit) statement(lock *ir.Name, n ir.Node, read bool) bool {
+	if lock != nil && a.channel(n) {
+		return true
+	}
 	if r, ok := n.(*ir.RangeStmt); ok {
 		return a.integerRange(lock, r, read)
 	}
@@ -787,17 +860,17 @@ func mutexArithmetic(op ir.Op, x, y ir.Node) bool {
 
 // The receiver of an immediately deferred unlock has a fixed address.
 // Recognize the pair before moving either statement.
-func deferredUnlock(acquire, stmt ir.Node) (*ir.Name, ir.Node) {
+func deferredUnlock(acquire, stmt ir.Node) (receiverField, ir.Node) {
 	d, ok := stmt.(*ir.GoDeferStmt)
 	if !ok || d.Op() != ir.ODEFER || d.DeferAt != nil || len(d.Init()) != 0 {
-		return nil, nil
+		return receiverField{}, nil
 	}
-	x, lock := mutexCall(acquire)
-	y, unlock := mutexCall(d.Call)
-	if x != nil && x == y && (lock == "Lock" && unlock == "Unlock" || lock == "RLock" && unlock == "RUnlock") {
+	x, lock := mutexTarget(acquire)
+	y, unlock := mutexTarget(d.Call)
+	if x.root != nil && x == y && (lock == "Lock" && unlock == "Unlock" || lock == "RLock" && unlock == "RUnlock") {
 		return x, d.Call
 	}
-	return nil, nil
+	return receiverField{}, nil
 }
 
 // Evaluate the return value once before releasing the locks in LIFO order.
@@ -810,7 +883,7 @@ func lowerDeferredUnlock(fn *ir.Func) {
 			continue
 		}
 		releases := ir.Nodes{release}
-		pending := map[*ir.Name]bool{first: true}
+		pending := map[receiverField]bool{first: true}
 		tail := fn.Body[i+1:]
 		var ret *ir.ReturnStmt
 		if len(tail) > 0 {
@@ -830,10 +903,14 @@ func lowerDeferredUnlock(fn *ir.Func) {
 		for j, stmt := range tail {
 			switch stmt.(type) {
 			case *ir.AssignStmt, *ir.AssignOpStmt, *ir.IfStmt, *ir.BlockStmt:
+			case *ir.UnaryExpr:
+				if stmt.Op() != ir.OCLOSE {
+					return
+				}
 			case *ir.CallExpr:
 				// An explicit unlock followed by reacquisition could let
 				// a return or panic bypass a moved defer in the gap.
-				if lock, _ := mutexCall(stmt); lock == nil || pending[lock] {
+				if lock, _ := mutexTarget(stmt); lock.root == nil || pending[lock] {
 					return
 				}
 			case *ir.GoDeferStmt:

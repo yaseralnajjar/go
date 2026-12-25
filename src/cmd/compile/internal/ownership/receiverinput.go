@@ -24,6 +24,7 @@ type receiverField struct {
 type receiverInputs struct {
 	fields    map[receiverField]*ir.Name
 	arguments map[*ir.Func][]*ir.Name
+	mutable   ir.NameSet // receiver-local channel bindings with stores
 	private   ir.NameSet // distinct bindings introduced for the receiver
 	order     []*ir.Name
 }
@@ -42,7 +43,8 @@ func inputLiteral(n ir.Node) bool {
 	return true
 }
 
-// Keep writes to a synchronized receiver on the shared storage path.
+// Scalar writes require a protection domain. Channel writes instead
+// require a separate binding, even when the initializer is a local name.
 // An explicit initial value alone does not make a field immutable.
 // Track each root separately, including writes in specialized methods
 // and closures. The lock audit must still account for every access.
@@ -51,11 +53,11 @@ func (p *syncMethods) mutableFields() map[receiverField]bool {
 	records := syncRecords{contains: make(map[*types.Type]bool)}
 	store := func(n ir.Node) bool {
 		sel, ok := n.(*ir.SelectorExpr)
-		if !ok || sel.Op() != ir.ODOT && sel.Op() != ir.ODOTPTR || !scalar(sel.Type()) {
+		if !ok || sel.Op() != ir.ODOT && sel.Op() != ir.ODOTPTR || !scalar(sel.Type()) && !sel.Type().IsChan() {
 			return false
 		}
 		if x, ok := sel.X.(*ir.Name); ok {
-			if root, _ := p.roots[x.Canonical()].(*ir.Name); root != nil && records.aggregate(root.Type()) {
+			if root, _ := p.roots[x.Canonical()].(*ir.Name); root != nil && (sel.Type().IsChan() || records.aggregate(root.Type())) {
 				written[receiverField{root, sel.Selection}] = true
 			}
 		}
@@ -84,7 +86,7 @@ func (in *receiverInputs) declare(p *syncMethods, main *ir.Func) {
 		var body ir.Nodes
 		for key, value := range recordElements(main, as.Y) {
 			field := receiverField{p.roots[x].(*ir.Name), key.field}
-			if written[field] {
+			if written[field] && !key.field.Type.IsChan() {
 				pos := value.Pos()
 				dst := typecheck.Expr(ir.NewSelectorExpr(pos, ir.OXDOT, field.root, key.field.Sym))
 				body.Append(typecheck.Stmt(ir.NewAssignStmt(pos, dst, value)))
@@ -95,7 +97,7 @@ func (in *receiverInputs) declare(p *syncMethods, main *ir.Func) {
 			}
 			t := key.field.Type
 			source, _ := value.(*ir.Name)
-			if !t.IsChan() || source == nil || source.Curfn != main || source.Class != ir.PAUTO || !types.Identical(source.Type(), t) || ir.Reassigned(source) {
+			if written[field] || !t.IsChan() || source == nil || source.Curfn != main || source.Class != ir.PAUTO || !types.Identical(source.Type(), t) || ir.Reassigned(source) {
 				source = main.NewLocal(value.Pos(), typecheck.LookupNum(".receiverInput", len(in.order)), t)
 				init := ir.NewAssignStmt(value.Pos(), source, value)
 				init.Def = true
@@ -103,6 +105,9 @@ func (in *receiverInputs) declare(p *syncMethods, main *ir.Func) {
 				in.private.Add(source)
 				init.PtrInit().Append(ir.NewDecl(value.Pos(), ir.ODCL, source))
 				body.Append(typecheck.Stmt(init))
+			}
+			if written[field] {
+				in.mutable.Add(source)
 			}
 			in.fields[field] = source
 			if !slices.Contains(in.order, source) {

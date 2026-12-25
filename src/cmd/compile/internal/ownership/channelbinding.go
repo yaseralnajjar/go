@@ -5,6 +5,8 @@
 package ownership
 
 import (
+	"go/constant"
+
 	"slices"
 
 	"cmd/compile/internal/ir"
@@ -49,10 +51,16 @@ func resolveChannelBindings(pkg *ir.Package) {
 			fn: fn, copies: make(map[ir.Node]bool),
 			roots: make(map[ir.Node]*ir.Name), points: make(map[ir.Node]*flowPoint),
 		}
-		if !b.collect() || len(b.locals) == 0 || !b.prove() {
+		if !b.collect() {
 			continue
 		}
-		ir.WithFunc(fn, func() { b.apply(pkg) })
+		if len(b.locals) != 0 {
+			if !b.prove() {
+				continue
+			}
+			ir.WithFunc(fn, func() { b.apply(pkg) })
+		}
+		b.compare()
 	}
 }
 
@@ -245,4 +253,39 @@ func (b *channelBindings) apply(pkg *ir.Package) {
 	}
 	eraseBindingStores(b.fn, b.copies)
 	b.fn.Dcl = slices.DeleteFunc(b.fn.Dcl, func(x *ir.Name) bool { return b.locals.Has(x) && !keep.Has(x) })
+}
+
+// Once every use denotes its reaching creation, two local handles
+// compare equal exactly when they name the same make. Keep the makes
+// themselves, including any evaluation of their capacity. A parameter
+// may alias another parameter, so its identity is not a local proof.
+func (b *channelBindings) compare() {
+	if len(b.roots) == 0 {
+		return
+	}
+	writes := indexOracle(b.fn)
+	root := func(n ir.Node) (*ir.Name, bool) {
+		if n.Op() == ir.ONIL && len(n.Init()) == 0 {
+			return nil, true
+		}
+		x := channelLocal(b.fn, n)
+		return x, x != nil && b.roots[x.Defn] == x && !writes().Reassigned(x)
+	}
+	var edit func(ir.Node) ir.Node
+	edit = func(n ir.Node) ir.Node {
+		if e, ok := n.(*ir.BinaryExpr); ok && (e.Op() == ir.OEQ || e.Op() == ir.ONE) && len(e.Init()) == 0 {
+			x, xok := root(e.X)
+			y, yok := root(e.Y)
+			if xok && yok && (x != nil || y != nil) {
+				equal := x == y
+				if e.Op() == ir.ONE {
+					equal = !equal
+				}
+				return ir.NewBasicLit(e.Pos(), e.Type(), constant.MakeBool(equal))
+			}
+		}
+		ir.EditChildrenWithHidden(n, edit)
+		return n
+	}
+	ir.EditChildrenWithHidden(b.fn, edit)
 }

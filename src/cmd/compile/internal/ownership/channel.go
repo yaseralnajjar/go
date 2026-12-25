@@ -124,14 +124,14 @@ func (c *checker) makeLocalChannel(n *ir.AssignStmt, direct bool) ir.Node {
 	if !direct || !named || p.Class != ir.PAUTO || p.Curfn != c.fn || p.Defn != n ||
 		p.Addrtaken() || p.IsClosureVar() || c.channels[p] != nil ||
 		!made || mk.Op() != ir.OMAKECHAN || len(mk.Init()) != 0 ||
-		mk.Len == nil || len(mk.Len.Init()) != 0 || !handoffElement(p.Type().Elem()) {
-		reject(n, "channel requires a fresh private buffered make with scalar elements or owned pointers")
+		mk.Len != nil && len(mk.Len.Init()) != 0 || !handoffElement(p.Type().Elem()) {
+		reject(n, "channel requires a fresh private make with scalar elements or owned pointers")
 		return n
 	}
 	// A private queue needs an exact size. Only discard the operand
 	// when it is a literal or a read of an immutable local bound to
 	// that literal. A conversion may change the sign of the value.
-	capacity := bound(mk.Len, -1)
+	capacity := bound(mk.Len, 0)
 	if x, ok := mk.Len.(*ir.Name); ok && x.Class == ir.PAUTO && x.Curfn == c.fn {
 		if v := ir.StaticValue(x); v.Type() == x.Type() {
 			c.value(x)
@@ -141,15 +141,17 @@ func (c *checker) makeLocalChannel(n *ir.AssignStmt, direct bool) ir.Node {
 	elem := p.Type().Elem()
 	// Charge at least one byte per slot to keep the same finite bound
 	// for zero-sized signals without dividing by zero.
-	if capacity <= 0 || capacity > ownershipabi.StackSize/max(1, elem.Size()) {
-		reject(n, "channel capacity must be a positive constant within the checked stack limit")
+	if capacity < 0 || capacity > ownershipabi.StackSize/max(1, elem.Size()) {
+		reject(n, "channel capacity must be a nonnegative constant within the checked stack limit")
 		return n
 	}
 	if c.channels == nil {
 		c.channels = make(map[*ir.Name]*localChannel)
 	}
 	ch := &localChannel{capacity: capacity}
-	if !elem.IsPtr() && !EmptyStruct(elem) {
+	// With no slots, sends always block and only a closed channel
+	// can satisfy a receive. Both checks precede any ring arithmetic.
+	if capacity != 0 && !elem.IsPtr() && !EmptyStruct(elem) {
 		ch.slots = typecheck.TempAt(n.Pos(), c.fn, types.NewArray(elem, capacity))
 	}
 	c.channels[p] = ch
