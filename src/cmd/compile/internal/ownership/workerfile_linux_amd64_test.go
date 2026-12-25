@@ -1689,15 +1689,27 @@ func testWatchRequests(t *testing.T, dial func() (net.Conn, error), stop io.Clos
 			t.Fatal(err)
 		}
 	}
+	limit := 24 * time.Hour
+	var waiting [len(clients)]time.Duration
 	var completed [len(clients)]int
 	want := func(i int, key string) {
 		t.Helper()
 		var v struct {
 			Sequence                                     int
 			Waiting, Changed, Expired, Canceled, Invalid bool
+			Limit                                        int64
 		}
 		if err := replies[i].Decode(&v); err != nil {
 			t.Fatalf("client %d waiting for %s: %v", i, key, err)
+		}
+		if key == "waiting" {
+			waiting[i] = limit
+		}
+		if time.Duration(v.Limit) != waiting[i] {
+			t.Fatalf("client %d: limit %v, want %v", i, time.Duration(v.Limit), waiting[i])
+		}
+		if !v.Waiting {
+			waiting[i] = 0
 		}
 		if v.Sequence != completed[i]+1 {
 			t.Fatalf("client %d: reply %d, want %d", i, v.Sequence, completed[i]+1)
@@ -1716,6 +1728,12 @@ func testWatchRequests(t *testing.T, dial func() (net.Conn, error), stop io.Clos
 	want(0, "waiting")
 	want(0, "expired")
 	want(0, "waiting")
+	// The active waiter keeps the policy it acknowledged. Apply a
+	// lower limit from another connection and verify it immediately.
+	send(1, "limit 2h\n3h\n")
+	want(1, "changed")
+	limit = 2 * time.Hour
+	want(1, "invalid")
 	// The first waiter retained blue. Switching topics must not
 	// redirect it, even if the green publication comes first.
 	send(1, "green\n")
@@ -1745,8 +1763,12 @@ func testWatchRequests(t *testing.T, dial func() (net.Conn, error), stop io.Clos
 	send(1, "1ms\n")
 	want(1, "waiting")
 	want(1, "expired")
+	// Reload from each connection in turn. Cancellation must report
+	// eight distinct policies, regardless of the order of wakeups.
 	for i := range clients {
-		send(i, "1h\n")
+		limit = time.Duration(i+3) * time.Hour
+		send(i, "limit "+limit.String()+"\n1h\n")
+		want(i, "changed")
 		want(i, "waiting")
 	}
 	if err := stop.Close(); err != nil {
@@ -1758,7 +1780,7 @@ func testWatchRequests(t *testing.T, dial func() (net.Conn, error), stop io.Clos
 			t.Fatalf("client %d after shutdown: %v", i, err)
 		}
 	}
-	return len(clients) + 16
+	return 2*len(clients) + 18
 }
 
 // A zero-time probe returns through the scheduler queue even when a

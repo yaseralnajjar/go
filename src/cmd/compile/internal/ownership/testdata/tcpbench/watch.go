@@ -22,12 +22,13 @@ import (
 const connectionsPerWorker = 1
 
 type reply struct {
-	Sequence int  `json:"sequence"`
-	Waiting  bool `json:"waiting"`
-	Changed  bool `json:"changed"`
-	Expired  bool `json:"expired"`
-	Canceled bool `json:"canceled"`
-	Invalid  bool `json:"invalid"`
+	Sequence int   `json:"sequence"`
+	Waiting  bool  `json:"waiting"`
+	Changed  bool  `json:"changed"`
+	Expired  bool  `json:"expired"`
+	Canceled bool  `json:"canceled"`
+	Invalid  bool  `json:"invalid"`
+	Limit    int64 `json:"limit"`
 }
 
 type sequenceKey struct{}
@@ -51,11 +52,16 @@ func (r *request) waitForChange(changed <-chan struct{}) reply {
 	return state
 }
 
+// A new limit applies to subsequent polls. The acknowledgement and
+// final reply report the same policy, including after cancellation.
+type policy struct{ limit time.Duration }
+
 // Switching topics affects future requests only. Each in-flight
 // request keeps the handle observed before its acknowledgement.
 type topics struct {
 	mu      sync.RWMutex
 	current chan struct{}
+	policy  *policy
 }
 
 func (s *topics) watch(root context.Context, blue, green chan struct{}, fd int) int {
@@ -73,6 +79,7 @@ func (s *topics) watch(root context.Context, blue, green chan struct{}, fd int) 
 		command := strings.TrimSuffix(raw, "\n")
 		s.mu.RLock()
 		changed := s.current
+		rules := s.policy
 		s.mu.RUnlock()
 		if command == "blue" || command == "green" {
 			useBlue := command == "blue"
@@ -92,16 +99,25 @@ func (s *topics) watch(root context.Context, blue, green chan struct{}, fd int) 
 				response.Invalid = true
 			}
 		} else {
-			d, e := time.ParseDuration(command)
+			value := strings.TrimPrefix(command, "limit ")
+			d, e := time.ParseDuration(value)
 			if e != nil || d < 0 {
 				response.Invalid = true
+			} else if len(value) != len(command) {
+				s.mu.Lock()
+				s.policy = &policy{limit: d}
+				s.mu.Unlock()
+				response.Changed = true
+			} else if d > rules.limit {
+				response.Invalid = true
 			} else {
-				if err := enc.Encode(reply{Sequence: sequence, Waiting: true}); err != nil {
+				if err := enc.Encode(reply{Sequence: sequence, Waiting: true, Limit: int64(rules.limit)}); err != nil {
 					break
 				}
 				ctx := context.WithValue(root, sequenceKey{}, sequence)
 				poll := &request{ctx: ctx, wait: d}
 				response = poll.waitForChange(changed)
+				response.Limit = int64(rules.limit)
 			}
 		}
 		if err := enc.Encode(response); err != nil {
@@ -130,6 +146,9 @@ func main() {
 	blue := make(chan struct{}, 1)
 	green := make(chan struct{}, 1)
 	hub := &topics{current: blue}
+	hub.mu.Lock()
+	hub.policy = &policy{limit: 24 * time.Hour}
+	hub.mu.Unlock()
 	done := make(chan int)
 	go func() {
 		_, _ = io.Copy(io.Discard, stream.Stdin)

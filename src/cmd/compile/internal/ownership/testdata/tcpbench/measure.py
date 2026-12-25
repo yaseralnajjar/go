@@ -63,6 +63,7 @@ def watch_exchange(i):
     def record(sequence, active):
         flags = {"sequence": sequence}
         flags.update({k: k == active for k in ("waiting", "changed", "expired", "canceled", "invalid")})
+        flags["limit"] = 0 if active == "invalid" else 86400000000000
         return json.dumps(flags, separators=(",", ":")).encode() + b"\n"
 
     data = f"{i % 100 + 1}us\nbad\n0s\n".encode()

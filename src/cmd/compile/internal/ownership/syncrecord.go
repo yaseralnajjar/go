@@ -186,10 +186,12 @@ func lowerSyncRecords(pkg *ir.Package) {
 			}
 		})
 	}
+	first := len(pkg.Externs)
 	p.captures = make(map[[2]*ir.Name]*ir.Name)
 	for _, fn := range pkg.Funcs {
 		ir.WithFunc(fn, func() { ir.EditChildrenWithHidden(fn, p.edit) })
 	}
+	lowerRecordSnapshots(pkg, pkg.Externs[first:])
 	remove := func(x *ir.Name) bool {
 		r := p.roots[x.Canonical()]
 		return r != nil && r.tree != nil

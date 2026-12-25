@@ -43,6 +43,61 @@ func inputLiteral(n ir.Node) bool {
 	return true
 }
 
+// A direct selector needs a shared publication cell only if the field
+// can change and a closure can observe it. Promoting every enclosing
+// record would also change the lifetime and guard requirements of
+// unrelated fields, even for a channel that is never replaced.
+func (p *syncMethods) bindPublishedFields() bool {
+	if len(p.locals) == 0 {
+		return false
+	}
+	records := syncRecords{contains: make(map[*types.Type]bool)}
+	field := func(n ir.Node) receiverField {
+		sel, ok := n.(*ir.SelectorExpr)
+		if !ok || sel.Op() != ir.ODOT && sel.Op() != ir.ODOTPTR || !sel.Type().IsChan() && !snapshotType(sel.Type()) {
+			return receiverField{}
+		}
+		x, ok := sel.X.(*ir.Name)
+		if !ok || p.locals[x.Canonical()] == nil {
+			return receiverField{}
+		}
+		t := x.Type()
+		if t.IsPtr() {
+			t = t.Elem()
+		}
+		if !records.aggregate(t) {
+			return receiverField{}
+		}
+		return receiverField{x.Canonical(), sel.Selection}
+	}
+	written := make(map[receiverField]bool)
+	var observed []receiverField
+	for _, fn := range p.pkg.Funcs {
+		ir.Visit(fn, func(n ir.Node) {
+			// Taking the address permits an indirect store.
+			storageTargets(n, func(dst ir.Node) {
+				if f := field(dst); f.root != nil {
+					written[f] = true
+				}
+			})
+			if fn.ClosureParent != nil {
+				if f := field(n); f.root != nil {
+					observed = append(observed, f)
+				}
+			}
+		})
+	}
+	// Allocate in source order, independent of the order of the maps.
+	direct := false
+	for _, f := range observed {
+		if written[f] {
+			p.location(f.root)
+			direct = true
+		}
+	}
+	return direct
+}
+
 // Scalar writes require a protection domain. Channel writes instead
 // require a separate binding, even when the initializer is a local name.
 // An explicit initial value alone does not make a field immutable.

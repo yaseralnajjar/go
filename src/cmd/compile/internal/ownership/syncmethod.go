@@ -105,10 +105,6 @@ func bindSyncMethods(pkg *ir.Package, read func(*ir.Package, *ir.Func) *ir.Func)
 			p.roots[x] = x
 		}
 	}
-	// A record accessed entirely through selectors has the same
-	// publication contract as one accessed through methods.
-	direct := false
-	syncOnly := syncRecords{contains: make(map[*types.Type]bool)}
 	// A top-level declaration in a single-entry main has one
 	// lifetime. Never hoist an initializer or merge loop iterations.
 	for _, fn := range pkg.Funcs {
@@ -128,13 +124,6 @@ func bindSyncMethods(pkg *ir.Package, read func(*ir.Package, *ir.Func) *ir.Func)
 			}
 			if y == nil || y.Op() == ir.ONEW || inputLiteral(y) {
 				p.locals[x] = as
-				lit, ok := y.(*ir.CompLitExpr)
-				if ok && syncOnly.aggregate(lit.Type()) && slices.ContainsFunc(lit.List, func(n ir.Node) bool {
-					return n.(*ir.StructKeyExpr).Field.Type.IsChan()
-				}) {
-					p.location(x)
-					direct = true
-				}
 			}
 		}
 	}
@@ -150,6 +139,7 @@ func bindSyncMethods(pkg *ir.Package, read func(*ir.Package, *ir.Func) *ir.Func)
 			ir.EditChildrenWithHidden(fn, p.bind)
 		}
 	}
+	direct := p.bindPublishedFields()
 	if !export && len(p.instances) == 0 && !direct {
 		return nil
 	}
@@ -194,6 +184,9 @@ func bindSyncMethods(pkg *ir.Package, read func(*ir.Package, *ir.Func) *ir.Func)
 		if base.Errors() == 0 {
 			inputs.lift(&p)
 		}
+	}
+	if base.Errors() == 0 {
+		p.exposeSnapshots(&inputs)
 	}
 	frames := make(methodFrames)
 	for key, fn := range p.instances {
