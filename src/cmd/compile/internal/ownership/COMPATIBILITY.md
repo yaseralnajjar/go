@@ -41,6 +41,19 @@ calls, including `go cancel()` and `defer cancel()`, may race safely.
 A worker can receive from `Done` and compare `Err` to nil, `Canceled`
 or `DeadlineExceeded`. A saved error records the result at that call.
 
+Use `WithCancelCause`, `WithDeadlineCause` and `WithTimeoutCause` with
+nil or an immutable package error. Compare `context.Cause(ctx)` or an
+immutable snapshot with nil, a checked error sentinel or `ctx.Err()`.
+A timeout cause applies only when that timer wins. Calling its ordinary
+cancel function first sets the cause to `context.Canceled`. A manual
+`CancelCauseFunc` can supply a different cause even though `Err` still
+reports `context.Canceled`. Dynamic errors and escaping saved errors
+require an independent lifetime and are rejected.
+
+`context.WithoutCancel(parent)` preserves the checked value chain and
+removes the deadline and cancellation signal. Its `Done` channel is nil.
+A child derived from the detached context starts a new cancellation tree.
+
 A handler can create a private tree for each request, including in a
 loop or a worker. A context with an effective deadline supports repeated
 discarded receives from `Done`, including in a checked select. The

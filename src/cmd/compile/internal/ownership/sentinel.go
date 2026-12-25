@@ -81,7 +81,7 @@ func collectSentinels(pkg *ir.Package, stateless map[*types.Type]string) {
 		// concrete type. A prior initializer might observe a zero interface.
 		facts := stateless
 		fn.Body = slices.DeleteFunc(fn.Body, func(n ir.Node) bool {
-			if takeSentinel(pkg, n, facts) {
+			if recordSentinel(pkg, n, facts) {
 				return true
 			}
 			facts = nil
@@ -96,7 +96,7 @@ func collectSentinels(pkg *ir.Package, stateless map[*types.Type]string) {
 	}
 }
 
-func takeSentinel(pkg *ir.Package, n ir.Node, stateless map[*types.Type]string) bool {
+func recordSentinel(pkg *ir.Package, n ir.Node, stateless map[*types.Type]string) bool {
 	as, ok := n.(*ir.AssignStmt)
 	if !ok || len(as.Init()) != 0 || as.Y == nil {
 		return false

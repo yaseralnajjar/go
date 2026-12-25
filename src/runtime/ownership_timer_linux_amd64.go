@@ -13,7 +13,10 @@ import "unsafe"
 // slot can only parent a later one, so no edge can introduce a cycle.
 type ownershipSignal struct {
 	first, next uint32
-	closedAt    uint64 // one monotonic instant for the entire cancellation tree
+	// Before close, the outcome to publish on expiry. After close,
+	// the immutable winning outcome, including inherited causes.
+	outcome  int
+	closedAt uint64 // one monotonic instant for the entire cancellation tree
 }
 
 //go:nosplit
@@ -28,7 +31,7 @@ func ownershipSignalLink(parent, child unsafe.Pointer) {
 	}
 	to.state.linked = true
 	if from.state.closed {
-		if !ownershipTimerClaim(child, from.state.expired) {
+		if !ownershipTimerClaim(child, from.signal.outcome) {
 			ownershipFatal()
 		}
 		return
@@ -45,7 +48,7 @@ func ownershipSignalLink(parent, child unsafe.Pointer) {
 //go:nosplit
 //go:noinline
 //go:nowritebarrierrec
-func ownershipTimerClaim(signal unsafe.Pointer, expired bool) bool {
+func ownershipTimerClaim(signal unsafe.Pointer, outcome int) bool {
 	_, slot := ownershipLookupChannel(signal)
 	if slot.state.capacity != 0 || slot.state.elemBytes != 0 {
 		ownershipFatal()
@@ -58,7 +61,7 @@ func ownershipTimerClaim(signal unsafe.Pointer, expired bool) bool {
 	for {
 		if !slot.state.closed {
 			slot.signal.closedAt = now
-			slot.state.expired = expired
+			slot.signal.outcome = outcome
 			ownershipClose(unsafe.Pointer(slot), false)
 			for i := slot.signal.first; i != 0; {
 				child := ownershipChannelAt(i - 1)
@@ -109,7 +112,7 @@ func ownershipTimerWait(signal unsafe.Pointer, deadline uint64) bool {
 			ownershipFatal()
 		}
 	}
-	return ownershipTimerClaim(signal, true)
+	return ownershipTimerClaim(signal, slot.signal.outcome)
 }
 
 // Register an absolute deadline for a new cancellation signal. Unlike a
@@ -119,7 +122,7 @@ func ownershipTimerWait(signal unsafe.Pointer, deadline uint64) bool {
 //go:nosplit
 //go:noinline
 //go:nowritebarrierrec
-func ownershipSignalDeadline(gate unsafe.Pointer, tick uint64, inherited bool) uint64 {
+func ownershipSignalDeadline(gate unsafe.Pointer, tick uint64, inherited bool, expiry int) uint64 {
 	now := ownershipNow()
 	_, slot := ownershipLookupChannel(gate)
 	if slot.state.closed {
@@ -128,10 +131,11 @@ func ownershipSignalDeadline(gate unsafe.Pointer, tick uint64, inherited bool) u
 	if inherited {
 		return ownershipTimerOff
 	}
+	slot.signal.outcome = expiry
 	if tick > now {
 		return tick
 	}
-	if !ownershipTimerClaim(gate, true) {
+	if !ownershipTimerClaim(gate, expiry) {
 		ownershipFatal()
 	}
 	return 0
@@ -151,10 +155,7 @@ func ownershipSignalCause(signal unsafe.Pointer) int {
 	if !slot.state.closed {
 		return 0
 	}
-	if slot.state.expired {
-		return 2
-	}
-	return 1
+	return slot.signal.outcome
 }
 
 // A worker can derive a private timeout from a shared signal without
@@ -166,22 +167,19 @@ func ownershipSignalCause(signal unsafe.Pointer) int {
 //go:nosplit
 //go:noinline
 //go:nowritebarrierrec
-func ownershipChildCause(signal unsafe.Pointer, deadline uint64, canceled int) int {
+func ownershipChildCause(signal unsafe.Pointer, deadline uint64, outcome int) int {
 	_, slot := ownershipLookupChannel(signal)
 	if slot.state.capacity != 0 || slot.state.elemBytes != 0 {
 		ownershipFatal()
 	}
-	if canceled != 0 {
-		return 1
+	if outcome&3 == 1 {
+		return outcome
 	}
 	if slot.state.closed && slot.signal.closedAt < deadline {
-		if slot.state.expired {
-			return 2
-		}
-		return 1
+		return slot.signal.outcome
 	}
 	if deadline <= ownershipNow() {
-		return 2
+		return outcome
 	}
 	return 0
 }
@@ -269,16 +267,14 @@ func ownershipDeadline(ns int64) uint64 {
 // A private context can be observed only by its current goroutine.
 // The compiler records a manual cancellation only while the deadline
 // is still pending. Once either outcome wins it cannot be overwritten.
-// Keep these return codes in sync with ownershipSignalCause.
+// The low two bits encode Err (1 for manual, 2 for timeout). The
+// remaining bits identify Cause. See ownership.contextOutcomeBits.
 //
 //go:nosplit
 //go:noinline
-func ownershipLocalCause(deadline uint64, canceled int) int {
-	if canceled != 0 {
-		return 1
-	}
-	if ownershipNow() >= deadline {
-		return 2
+func ownershipLocalCause(deadline uint64, outcome int) int {
+	if outcome&3 == 1 || ownershipNow() >= deadline {
+		return outcome
 	}
 	return 0
 }

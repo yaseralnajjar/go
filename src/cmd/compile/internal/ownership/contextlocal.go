@@ -42,25 +42,30 @@ func (p *contextPlan) arm(s *cancelScope, pos src.XPos, deadline, inherited ir.N
 		body.Append(typecheck.Stmt(as))
 		return x
 	}
-	var canceled ir.Node = ir.NewZero(pos, types.Types[types.TINT])
+	var outcome ir.Node = ir.NewZero(pos, types.Types[types.TINT])
 	when := timerOff(pos)
 	parent := s.parent
 	if parent.when != nil {
-		canceled, when = parent.local, parent.when
+		outcome, when = parent.local, parent.when
 	}
 	if deadline != nil {
 		when = deadline
+		outcome = typecheck.DefaultLit(ir.NewInt(pos, s.expiry), types.Types[types.TINT])
 	}
-	s.local = save(canceled)
+	s.local = save(outcome)
 	s.when = save(when)
 	if deadline != nil && (parent.when != nil || s.source != nil) {
 		// The shared parent owns an inherited timer. A closed parent
 		// also wins at construction, even for an expired child.
 		useParent := inherited
 		tick := timerOff(pos)
+		var inheritedOutcome ir.Node = ir.NewZero(pos, types.Types[types.TINT])
 		if parent.when != nil {
 			tick = parent.when
-			earlier := ir.NewBinaryExpr(pos, ir.OLT, tick, s.when)
+			inheritedOutcome = parent.local
+			// Zero denotes a settled parent, even when the new deadline
+			// is itself already expired and its tick is also zero.
+			earlier := ir.NewBinaryExpr(pos, ir.OLE, tick, s.when)
 			useParent = ir.NewLogicalExpr(pos, ir.OOROR, useParent, earlier)
 		}
 		if s.source != nil {
@@ -68,8 +73,11 @@ func (p *contextPlan) arm(s *cancelScope, pos src.XPos, deadline, inherited ir.N
 			closed := ir.NewBinaryExpr(pos, ir.ONE, cause, ir.NewInt(pos, 0))
 			useParent = ir.NewLogicalExpr(pos, ir.OOROR, closed, useParent)
 		}
-		assign := ir.NewAssignStmt(pos, s.when, tick)
-		body.Append(typecheck.Stmt(ir.NewIfStmt(pos, useParent, ir.Nodes{assign}, nil)))
+		inherit := ir.Nodes{
+			ir.NewAssignStmt(pos, s.when, tick),
+			ir.NewAssignStmt(pos, s.local, inheritedOutcome),
+		}
+		body.Append(typecheck.Stmt(ir.NewIfStmt(pos, useParent, inherit, nil)))
 	}
 	if parent.when != nil {
 		parent.children = append(parent.children, s)
@@ -79,7 +87,7 @@ func (p *contextPlan) arm(s *cancelScope, pos src.XPos, deadline, inherited ir.N
 // All live descendants observe one cancellation instant. A previously
 // canceled scope has a zero deadline. An expired scope retains its
 // original deadline. Neither can win the strict comparison again.
-func (p *contextPlan) cancel(pos src.XPos, root *cancelScope, at contextSite) ir.Node {
+func (p *contextPlan) cancel(pos src.XPos, root *cancelScope, at contextSite, outcome int64) ir.Node {
 	if !root.birth.live(at) {
 		reject(root.when, "cancellation must follow its declaration in the same scope")
 		return typecheck.Stmt(ir.NewBlockStmt(pos, nil))
@@ -97,7 +105,7 @@ func (p *contextPlan) cancel(pos src.XPos, root *cancelScope, at contextSite) ir
 		}
 		pending := ir.NewBinaryExpr(pos, ir.OLT, now, s.when)
 		stop := ir.Nodes{
-			ir.NewAssignStmt(pos, s.local, ir.NewInt(pos, 1)),
+			ir.NewAssignStmt(pos, s.local, ir.NewInt(pos, outcome)),
 			ir.NewAssignStmt(pos, s.when, ir.NewZero(pos, s.when.Type())),
 		}
 		body.Append(typecheck.Stmt(ir.NewIfStmt(pos, pending, stop, nil)))

@@ -151,12 +151,12 @@ func ownershipJoinChildren(channel unsafe.Pointer) bool
 func ownershipReadTime() (int64, int64, int64)
 func ownershipNow() uint64
 func ownershipChildLoop(first, last int)
-func ownershipTimerClaim(signal unsafe.Pointer, expired bool) bool
+func ownershipTimerClaim(signal unsafe.Pointer, outcome int) bool
 func ownershipTimerWait(signal unsafe.Pointer, deadline uint64) bool
 func ownershipSignalLink(parent, child unsafe.Pointer)
-func ownershipSignalDeadline(signal unsafe.Pointer, tick uint64, inherited bool) uint64
+func ownershipSignalDeadline(signal unsafe.Pointer, tick uint64, inherited bool, expiry int) uint64
 func ownershipSignalCause(signal unsafe.Pointer) int
-func ownershipChildCause(signal unsafe.Pointer, deadline uint64, canceled int) int
+func ownershipChildCause(signal unsafe.Pointer, deadline uint64, outcome int) int
 
 func ownershipSysGetpid() int
 func ownershipSysGetppid() int
@@ -173,7 +173,7 @@ func ownershipGetrusageFD(who int, rusage *any, table string) (string, string)
 func ownershipSysinfoFD(info *any, table string) (string, string)
 func ownershipUnameFD(buf *any, table string) (string, string)
 
-func ownershipLocalCause(deadline uint64, canceled int) int
+func ownershipLocalCause(deadline uint64, outcome int) int
 
 func ownershipPollTicket() uint64
 func ownershipPollWait(fd, mode int, ns int64, ticket uint64) int

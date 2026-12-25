@@ -5,7 +5,6 @@
 package ownership
 
 import (
-	"go/constant"
 	"slices"
 
 	"cmd/compile/internal/ir"
@@ -84,7 +83,7 @@ func lowerCallbackTimers(pkg *ir.Package, main *ir.Func) {
 				frameOperation(v) && len(v.Args) == 1 && timerMethod(writerTarget(sel)) {
 				x, _ := v.Args[0].(*ir.Name)
 				if gate := gates[x]; gate != nil {
-					return cancelSignal(v.Pos(), gate)
+					return cancelSignal(v.Pos(), gate, defaultCancel)
 				}
 			}
 		case *ir.Name:
@@ -114,8 +113,8 @@ func signalCall(pos src.XPos, name string, ch *ir.Name, args ...ir.Node) *ir.Cal
 
 // Source-level callers can only stop the timer. The scheduler alone
 // may attribute a close to expiry.
-func cancelSignal(pos src.XPos, gate *ir.Name) *ir.CallExpr {
-	return signalCall(pos, "ownershipTimerClaim", gate, ir.NewBool(pos, false))
+func cancelSignal(pos src.XPos, gate *ir.Name, outcome int64) *ir.CallExpr {
+	return signalCall(pos, "ownershipTimerClaim", gate, ir.NewInt(pos, outcome))
 }
 
 // A deadline without a callback needs only the wait. In both cases the
@@ -168,7 +167,8 @@ func signalLink(fn *ir.Func, call *ir.CallExpr) (parent, child *ir.Name) {
 func callbackChannel(fn *ir.Func, call *ir.CallExpr, name string) *ir.Name {
 	switch name {
 	case "ownershipSignalDeadline":
-		if !frameMain(fn) || !plainRuntimeCall(call, name, 3) || call.Args[1].Type() != types.Types[types.TUINT64] || call.Args[2].Type() != types.Types[types.TBOOL] {
+		if !frameMain(fn) || !plainRuntimeCall(call, name, 4) || call.Args[1].Type() != types.Types[types.TUINT64] ||
+			call.Args[2].Type() != types.Types[types.TBOOL] || !validContextOutcome(call.Args[3], contextExpired) {
 			return nil
 		}
 	case "ownershipChildCause":
@@ -188,7 +188,7 @@ func callbackChannel(fn *ir.Func, call *ir.CallExpr, name string) *ir.Name {
 			return nil
 		}
 	case "ownershipTimerClaim":
-		if !frameMain(fn) && !handoffWorker(fn) || !plainRuntimeCall(call, name, 2) || len(call.Args[1].Init()) != 0 || !ir.IsConst(call.Args[1], constant.Bool) || ir.BoolVal(call.Args[1]) {
+		if !frameMain(fn) && !handoffWorker(fn) || !plainRuntimeCall(call, name, 2) || !validContextOutcome(call.Args[1], contextCanceled) {
 			return nil
 		}
 	default:

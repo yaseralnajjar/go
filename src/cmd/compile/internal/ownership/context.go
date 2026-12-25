@@ -6,6 +6,7 @@ package ownership
 
 import (
 	"slices"
+	"strings"
 
 	"cmd/compile/internal/base"
 	"cmd/compile/internal/ir"
@@ -18,7 +19,8 @@ import (
 // ownership compiler. Only the checked standard library declares them.
 func ContextOperation(name string) bool {
 	switch name {
-	case "Background", "TODO", "WithCancel", "WithTimeout", "WithDeadline", "WithValue":
+	case "Background", "TODO", "WithCancel", "WithTimeout", "WithDeadline", "WithValue",
+		"WithCancelCause", "WithTimeoutCause", "WithDeadlineCause", "Cause", "WithoutCancel":
 		return true
 	}
 	return false
@@ -33,11 +35,21 @@ func contextOperation(fn *ir.Func) string {
 		return ""
 	}
 	sig := fn.Type()
-	if sig.Recv() != nil || sig.HasShape() || sig.IsVariadic() || sig.NumResults() == 0 || !contextType(sig.Result(0).Type) {
+	if sig.Recv() != nil || sig.HasShape() || sig.IsVariadic() || sig.NumResults() == 0 {
 		return ""
 	}
 	name := fn.Sym().Name
+	if name == "Cause" && sig.NumParams() == 1 && contextType(sig.Param(0).Type) && sig.NumResults() == 1 && sig.Result(0).Type == types.ErrorType {
+		return name
+	}
+	if !contextType(sig.Result(0).Type) {
+		return ""
+	}
 	switch name {
+	case "WithoutCancel":
+		if sig.NumParams() == 1 && contextType(sig.Param(0).Type) && sig.NumResults() == 1 {
+			return name
+		}
 	case "Background", "TODO":
 		if sig.NumParams() == 0 && sig.NumResults() == 1 {
 			return name
@@ -46,20 +58,36 @@ func contextOperation(fn *ir.Func) string {
 		if sig.NumParams() == 3 && sig.NumResults() == 1 && contextType(sig.Param(0).Type) && sig.Param(1).Type.IsEmptyInterface() && sig.Param(2).Type.IsEmptyInterface() {
 			return name
 		}
-	case "WithCancel", "WithTimeout", "WithDeadline":
+	case "WithCancel", "WithTimeout", "WithDeadline", "WithCancelCause", "WithTimeoutCause", "WithDeadlineCause":
 		if sig.NumResults() != 2 || sig.NumParams() < 1 || !contextType(sig.Param(0).Type) {
 			return ""
 		}
 		f := sig.Result(1).Type
-		if !f.IsKind(types.TFUNC) || f.Sym() == nil || f.Sym().Pkg != fn.Sym().Pkg || f.Sym().Name != "CancelFunc" ||
-			f.Recv() != nil || f.IsVariadic() || f.NumParams() != 0 || f.NumResults() != 0 {
+		if !f.IsKind(types.TFUNC) || f.Sym() == nil || f.Sym().Pkg != fn.Sym().Pkg || f.Recv() != nil || f.IsVariadic() || f.NumResults() != 0 {
+			return ""
+		}
+		if name == "WithCancelCause" {
+			if sig.NumParams() == 1 && f.Sym().Name == "CancelCauseFunc" && f.NumParams() == 1 && f.Param(0).Type == types.ErrorType {
+				return name
+			}
+			return ""
+		}
+		if f.Sym().Name != "CancelFunc" || f.NumParams() != 0 {
 			return ""
 		}
 		if name == "WithCancel" && sig.NumParams() == 1 {
 			return name
 		}
-		if sig.NumParams() == 2 && (name == "WithTimeout" && durationType(sig.Param(1).Type, types.PkgMap()["time"]) ||
-			name == "WithDeadline" && timestampType(sig.Param(1).Type)) {
+		clock, cause := strings.CutSuffix(name, "Cause")
+		if cause {
+			if sig.NumParams() != 3 || sig.Param(2).Type != types.ErrorType {
+				return ""
+			}
+		} else if sig.NumParams() != 2 {
+			return ""
+		}
+		if clock == "WithTimeout" && durationType(sig.Param(1).Type, types.PkgMap()["time"]) ||
+			clock == "WithDeadline" && timestampType(sig.Param(1).Type) {
 			return name
 		}
 	}
@@ -73,7 +101,8 @@ type cancelScope struct {
 	parent   *cancelScope
 	family   *cancelScope   // first derived context, nil for Background or TODO
 	shared   bool           // set on family if a context or controller escapes to a worker
-	timed    bool           // set on family if any descendant has a deadline
+	ordered  bool           // distinguish the first cancellation from later ones
+	expiry   int64          // outcome to publish when this deadline wins
 	when     *ir.Name       // private absolute deadline, zero after manual cancellation
 	children []*cancelScope // private children in declaration order
 	birth    contextSite
@@ -130,6 +159,16 @@ func lowerContexts(pkg *ir.Package, read func(*ir.Package, *ir.Func) *ir.Func) c
 	if types.PkgMap()["context"] == nil {
 		return nil
 	}
+	// Index static error identities before replacing Cause calls. Leave
+	// initializer removal and the final audit of all references to the
+	// ordinary error pass, after local factory summaries are available.
+	for _, fn := range pkg.Inits {
+		if fn.IsPackageInit() {
+			for _, stmt := range fn.Body {
+				recordSentinel(pkg, stmt, nil)
+			}
+		}
+	}
 	frames := planContextFrames(pkg, read)
 	for _, fn := range pkg.Funcs {
 		if !concreteBody(fn) || fn.OClosure != nil {
@@ -170,8 +209,23 @@ func rootCall(n ir.Node) bool {
 	return false
 }
 
+// WithoutCancel cuts the signal edge but retains the value chain. Only
+// elide the call after proving its operand denotes a non-nil context.
+func detachedParent(n ir.Node) ir.Node {
+	if contextOperation(directTarget(n)) == "WithoutCancel" {
+		call := n.(*ir.CallExpr)
+		if frameOperation(call) && len(call.Fun.Init()) == 0 && len(call.Args) == 1 {
+			return call.Args[0]
+		}
+	}
+	return nil
+}
+
 func (p *contextPlan) parent(n ir.Node) *cancelScope {
 	if rootCall(n) {
+		return new(cancelScope)
+	}
+	if source := detachedParent(n); source != nil && p.parent(source) != nil {
 		return new(cancelScope)
 	}
 	x, _ := n.(*ir.Name)
@@ -276,7 +330,7 @@ func (p *contextPlan) bind(pkg *ir.Package) {
 		}
 		target := directTarget(call)
 		op := contextOperation(target)
-		if op != "WithCancel" && op != "WithTimeout" && op != "WithDeadline" {
+		if op == "" || target.Type().NumResults() != 2 {
 			continue
 		}
 		ctx, cancel := as.Lhs[0].(*ir.Name), as.Lhs[1].(*ir.Name)
@@ -295,7 +349,10 @@ func (p *contextPlan) bind(pkg *ir.Package) {
 		if scope.family == nil {
 			scope.family = scope
 		}
-		timed := op != "WithCancel"
+		timed := op != "WithCancel" && op != "WithCancelCause"
+		if timed {
+			scope.expiry = p.outcome(call.Args[2:], contextExpired)
+		}
 		// Only an already captured handle can cross a worker boundary.
 		// Its channel stays in the scheduler. Descendants in this
 		// frame own only scalar state and borrow the same handle.
@@ -303,8 +360,8 @@ func (p *contextPlan) bind(pkg *ir.Package) {
 		if parent.gate != nil {
 			scope.source = parent.gate
 		}
-		if timed || scope.source != nil {
-			scope.family.timed = true
+		if timed || op == "WithCancelCause" || scope.source != nil {
+			scope.family.ordered = true
 		}
 		if captured.Has(ctx) || captured.Has(cancel) {
 			scope.family.shared = true
@@ -335,7 +392,7 @@ func (p *contextPlan) bind(pkg *ir.Package) {
 		}
 		var body ir.Nodes
 		pos := call.Pos()
-		if !scope.family.shared && !scope.family.timed {
+		if !scope.family.shared && !scope.family.ordered {
 			state := ir.NewAssignStmt(pos, nil, ir.NewZero(pos, types.Types[types.TINT]))
 			scope.local = bindOwnerSlot(fn, state, types.Types[types.TINT])
 			return ir.Nodes{typecheck.Stmt(state)}
@@ -423,7 +480,7 @@ func (s *cancelScope) watch(pkg *ir.Package, fn *ir.Func, call *ir.CallExpr, bod
 		return
 	}
 	pos := call.Pos()
-	decl := ir.NewAssignStmt(pos, nil, signalCall(pos, "ownershipSignalDeadline", s.gate, tick, inherited))
+	decl := ir.NewAssignStmt(pos, nil, signalCall(pos, "ownershipSignalDeadline", s.gate, tick, inherited, ir.NewInt(pos, s.expiry)))
 	when := bindOwnerSlot(fn, decl, types.Types[types.TUINT64])
 	body.Append(typecheck.Stmt(decl))
 	task := ir.NewClosureFunc(pos, pos, ir.OGO, types.NewSignature(nil, nil, nil), fn, pkg, 0)
@@ -540,7 +597,7 @@ func contextReceiver(c *ir.CallExpr, sel *ir.SelectorExpr) ir.Node {
 	return nil
 }
 
-func (s *cancelScope) cause(pos src.XPos) ir.Node {
+func (s *cancelScope) outcome(pos src.XPos) ir.Node {
 	if s.gate != nil {
 		return signalCall(pos, "ownershipSignalCause", s.gate)
 	}
@@ -574,35 +631,24 @@ func (p *contextPlan) compare(b *ir.BinaryExpr, x, y ir.Node) ir.Node {
 			return typecheck.DefaultLit(ir.NewBool(b.Pos(), (b.Op() == ir.OEQ) == (s.gate == nil && s.local == nil)), b.Type())
 		}
 	}
-	var cause ir.Node
-	if v, ok := x.(*ir.Name); ok && p.snapshots[v] != nil {
-		cause = p.snapshots[v]
-	} else if s := p.observer(x, "Err"); s != nil {
-		cause = s.cause(b.Pos())
-	} else {
+	left := p.observation(x)
+	if left == nil {
 		return nil
 	}
-	var code int64
-	if y.Op() != ir.ONIL {
-		v, ok := sentinelName(y)
+	right := p.observation(y)
+	if right == nil {
+		id, ok := p.identity(y)
 		if !ok {
 			return nil
 		}
-		switch sentinelTag(v) {
-		case "context.Canceled":
-			code = 1
-		case "context.deadlineExceededError":
-			code = 2
-		default:
-			return nil
-		}
+		right = ir.NewInt(y.Pos(), id)
 	}
-	return typecheck.DefaultLit(typecheck.Expr(ir.NewBinaryExpr(b.Pos(), b.Op(), cause, ir.NewInt(b.Pos(), code))), b.Type())
+	return typecheck.DefaultLit(typecheck.Expr(ir.NewBinaryExpr(b.Pos(), b.Op(), left, right)), b.Type())
 }
 
 func (p *contextPlan) controller(n ir.Node) *cancelScope {
 	c, ok := n.(*ir.CallExpr)
-	if !ok || c.Op() != ir.OCALLFUNC || !frameOperation(c) || len(c.Args) != 0 {
+	if !ok || c.Op() != ir.OCALLFUNC || !frameOperation(c) || len(c.Fun.Init()) != 0 || len(c.Args) > 1 {
 		return nil
 	}
 	x, _ := c.Fun.(*ir.Name)
@@ -656,21 +702,21 @@ func (p *contextPlan) capture(fn *ir.Func) {
 	})
 }
 
-// A saved Err observes the signal once. Re-reading the gate at a later
+// A saved Err or Cause observes the signal once. Re-reading the gate at a later
 // comparison would incorrectly expose a cancellation after this point.
 func (p *contextPlan) snapshot(as *ir.AssignStmt) ir.Node {
 	x := recordLocal(p.fn, as)
 	if x == nil || !as.Def || x.Defn != as || x.Type() != types.ErrorType || !recordDecl(as, x) || ir.Reassigned(x) {
 		return nil
 	}
-	s := p.observer(as.Y, "Err")
-	if s == nil {
+	value := p.observation(as.Y)
+	if value == nil {
 		return nil
 	}
 	if p.snapshots == nil {
 		p.snapshots = make(map[*ir.Name]*ir.Name)
 	}
-	stmt := ir.NewAssignStmt(as.Pos(), nil, s.cause(as.Pos()))
+	stmt := ir.NewAssignStmt(as.Pos(), nil, value)
 	p.snapshots[x] = bindOwnerSlot(p.fn, stmt, types.Types[types.TINT])
 	return typecheck.Stmt(stmt)
 }
@@ -719,6 +765,7 @@ func (p *contextPlan) rewrite() {
 			}
 		case *ir.GoDeferStmt:
 			if s := p.controller(v.Call); s != nil {
+				outcome := p.outcome(v.Call.(*ir.CallExpr).Args, contextCanceled)
 				if len(v.Init()) != 0 || v.DeferAt != nil {
 					reject(v, "cancellation requires direct registration")
 					return v
@@ -734,7 +781,7 @@ func (p *contextPlan) rewrite() {
 					task.Endlineno = pos
 					ir.WithFunc(task, func() {
 						ch := ir.NewClosureVar(pos, task, s.gate)
-						task.Body = ir.Nodes{cancelSignal(pos, ch)}
+						task.Body = ir.Nodes{cancelSignal(pos, ch, outcome)}
 					})
 					v.Call = typecheck.Call(pos, task.OClosure, nil, false)
 					return v
@@ -743,22 +790,23 @@ func (p *contextPlan) rewrite() {
 				if s.local != nil {
 					return typecheck.Stmt(ir.NewBlockStmt(v.Pos(), nil))
 				}
-				v.Call = cancelSignal(v.Pos(), s.gate)
+				v.Call = cancelSignal(v.Pos(), s.gate, outcome)
 				return v
 			}
 		case *ir.CallExpr:
 			if s := p.controller(v); s != nil {
+				outcome := p.outcome(v.Args, contextCanceled)
 				if s.when != nil {
-					return p.cancel(v.Pos(), s, at)
+					return p.cancel(v.Pos(), s, at, outcome)
 				}
 				if s.local != nil {
-					return typecheck.Stmt(ir.NewAssignStmt(v.Pos(), s.local, ir.NewInt(v.Pos(), 1)))
+					return typecheck.Stmt(ir.NewAssignStmt(v.Pos(), s.local, ir.NewInt(v.Pos(), outcome)))
 				}
-				return cancelSignal(v.Pos(), s.gate)
+				return cancelSignal(v.Pos(), s.gate, outcome)
 			}
 		case *ir.Name:
 			if p.values[v] != nil || p.controls[v] != nil || p.snapshots[v] != nil || v.Class == ir.PFUNC && contextOperation(v.Func) != "" {
-				reject(v, "context requires a checked root, direct cancellation, Deadline assignment, Done receive or Err comparison")
+				reject(v, "context requires a checked root, direct cancellation, Deadline assignment, Done receive or Err/Cause comparison")
 			}
 		case *ir.ClosureExpr:
 			p.capture(v.Func)

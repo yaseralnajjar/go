@@ -99,8 +99,8 @@ func main(){
 
 func TestContextTransitions(t *testing.T) {
 	for _, tc := range []struct{ name, old, replacement, want string }{
-		{"omit expiry", "if !ownershipTimerClaim(gate, true) {", "if false {", "missing timer operation runtime.ownershipTimerClaim"},
-		{"duplicate expiry", "if !ownershipTimerClaim(gate, true) {", "ownershipTimerClaim(gate,true);if !ownershipTimerClaim(gate,true){", "unexpected timer operation runtime.ownershipTimerClaim"},
+		{"omit expiry", "if !ownershipTimerClaim(gate, expiry) {", "if false {", "missing timer operation runtime.ownershipTimerClaim"},
+		{"duplicate expiry", "if !ownershipTimerClaim(gate, expiry) {", "ownershipTimerClaim(gate,expiry);if !ownershipTimerClaim(gate,expiry){", "unexpected timer operation runtime.ownershipTimerClaim"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := setup(t)
@@ -282,7 +282,7 @@ func main(){
 
 func TestContextLinkTransitions(t *testing.T) {
 	for _, tc := range []struct{ name, old, replacement, want string }{
-		{"omit inheritance", "if !ownershipTimerClaim(child, from.state.expired) {", "if false {", "missing timer operation runtime.ownershipTimerClaim"},
+		{"omit inheritance", "if !ownershipTimerClaim(child, from.signal.outcome) {", "if false {", "missing timer operation runtime.ownershipTimerClaim"},
 		{"duplicate parent lookup", "p, from := ownershipLookupChannel(parent)", "ownershipLookupChannel(parent);p,from:=ownershipLookupChannel(parent)", "unexpected timer operation runtime.ownershipLookupChannel"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -581,7 +581,7 @@ func main(){run()}`)
 }
 
 func TestContextLocalClock(t *testing.T) {
-	const read = "if ownershipNow() >= deadline {"
+	const read = "if outcome&3 == 1 || ownershipNow() >= deadline {"
 	checkCauseClock(t, read, `package main
 import "context"
 func main(){

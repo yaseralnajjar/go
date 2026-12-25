@@ -81,6 +81,7 @@ func contextSignature(fn *ir.Func) bool {
 // particular, an Err observation cannot be moved to the call boundary.
 type contextFrames struct {
 	signals contextSignals
+	causes  map[string]int64
 	read    func(*ir.Package, *ir.Func) *ir.Func
 	seen    map[*ir.Func]bool
 	budget  int
@@ -159,7 +160,7 @@ func contextFrameBody(fn *ir.Func) bool {
 // independently checks the declaration and rules out escaping observers.
 func localContextDefer(fn *ir.Func, d *ir.GoDeferStmt) bool {
 	call, ok := d.Call.(*ir.CallExpr)
-	if !ok || !frameOperation(call) || len(call.Args) != 0 || len(d.Init()) != 0 || d.DeferAt != nil {
+	if !ok || !frameOperation(call) || len(call.Args) > 1 || len(d.Init()) != 0 || d.DeferAt != nil {
 		return false
 	}
 	x, ok := call.Fun.(*ir.Name)
@@ -171,7 +172,10 @@ func localContextDefer(fn *ir.Func, d *ir.GoDeferStmt) bool {
 		return false
 	}
 	ctor := resultInvocation(as.Rhs)
-	return ctor != nil && contextOperation(directTarget(ctor)) != ""
+	if ctor == nil || contextOperation(directTarget(ctor)) == "" {
+		return false
+	}
+	return len(call.Args) == 0 || contextOperation(directTarget(ctor)) == "WithCancelCause"
 }
 
 // The unified reader turns a method into a template with the receiver

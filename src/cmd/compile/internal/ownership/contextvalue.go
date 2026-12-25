@@ -24,6 +24,9 @@ type contextEntry struct {
 }
 
 func (p *contextPlan) entries(n ir.Node) *contextEntry {
+	if source := detachedParent(n); source != nil {
+		return p.entries(source)
+	}
 	x, _ := n.(*ir.Name)
 	return p.data[x]
 }

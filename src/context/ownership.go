@@ -40,6 +40,10 @@ func (deadlineExceededError) Temporary() bool { return true }
 // calls after the first do nothing.
 type CancelFunc func()
 
+// A CancelCauseFunc cancels its context with the supplied cause.
+// If the cause is nil, the context records Canceled.
+type CancelCauseFunc func(cause error)
+
 // The compiler binds each root and its derived signals to their
 // enclosing ownership scope. No interface or callback can escape it.
 
@@ -66,3 +70,21 @@ func WithDeadline(parent Context, d time.Time) (Context, CancelFunc)
 
 // WithValue returns a child of parent with the associated key and value.
 func WithValue(parent Context, key, val any) Context
+
+// WithCancelCause is like WithCancel but lets the caller supply a cause.
+func WithCancelCause(parent Context) (Context, CancelCauseFunc)
+
+// Cause returns the first cancellation cause of c or its parents.
+// It returns nil while c is active.
+func Cause(c Context) error
+
+// WithoutCancel preserves values from parent but removes its deadline
+// and cancellation. Its Done channel is nil.
+func WithoutCancel(parent Context) Context
+
+// WithDeadlineCause is like WithDeadline but supplies a cause on expiry.
+// Calling the returned CancelFunc does not set that cause.
+func WithDeadlineCause(parent Context, d time.Time, cause error) (Context, CancelFunc)
+
+// WithTimeoutCause is like WithTimeout but supplies a cause on expiry.
+func WithTimeoutCause(parent Context, timeout time.Duration, cause error) (Context, CancelFunc)

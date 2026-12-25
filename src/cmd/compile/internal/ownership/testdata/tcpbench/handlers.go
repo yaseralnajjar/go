@@ -66,7 +66,7 @@ func (s *service) acceptAll() {
 func shutdown(ctx context.Context, listener int, stopped chan<- bool) {
 	<-ctx.Done()
 	err := syscall.Shutdown(listener, syscall.SHUT_RDWR)
-	stopped <- err == nil
+	stopped <- err == nil && context.Cause(ctx) == io.EOF
 }
 
 func main() {
@@ -79,18 +79,18 @@ func main() {
 		listener: listener,
 		results:  make(chan *report, 8),
 	}
-	// EOF cancels acceptance. Existing handlers retain their connections
-	// and publish a final report even after the listening socket shuts down.
-	ctx, stop := context.WithCancel(context.Background())
-	defer stop()
+	// Only a clean EOF requests a graceful drain. A control stream error
+	// also stops acceptance, but need not wait for outstanding handlers.
+	ctx, stop := context.WithCancelCause(context.Background())
+	defer stop(nil)
 	stopped := make(chan bool)
 	go s.acceptAll()
 	go func() {
-		if _, err := io.Copy(io.Discard, stream.Stdin); err == nil {
-			stop()
+		if _, err := io.Copy(io.Discard, stream.Stdin); err != nil {
+			stop(nil)
 			return
 		}
-		stopped <- false
+		stop(io.EOF)
 	}()
 	go shutdown(ctx, listener, stopped)
 
