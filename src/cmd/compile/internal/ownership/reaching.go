@@ -207,6 +207,7 @@ type valueGoal struct {
 	header      *ir.Name
 	endpoint    *ir.Name // other endpoint of an ordered window
 	offset      *ir.Name // count measured on header[offset:]
+	window      bool     // len(x) is at most len(header[offset:])
 	witness     *ir.Name // checked nonnegative count or nil status on this path
 	descending  bool     // the cursor must not exceed endpoint
 	allocation  *ir.Name // exact count used at allocation
@@ -216,6 +217,7 @@ type valueGoal struct {
 	onePast     bool // permit -1 as the index just before the first element
 	strict      bool
 	upper       bool // an edge has established the required upper bound
+	lowerOnly   bool // header no longer relevant, prove x >= minimum
 	progress    bool
 	target      *ir.Name
 	limit       *lengthLimitProof
@@ -331,7 +333,7 @@ func (r *reachingValues) solve() {
 		r.work = r.work[:len(r.work)-1]
 		proof := r.proofs[q]
 		p, x := q.before, q.x
-		local := x.Class == ir.PAUTO || q.goal.limit != nil && x.Class == ir.PPARAMOUT || (q.goal.sizeAtLeast > 0 || q.goal.header != nil || q.goal.length > 0) && x.Class == ir.PPARAM
+		local := x.Class == ir.PAUTO || q.goal.limit != nil && x.Class == ir.PPARAMOUT || (q.goal.lowerOnly || q.goal.sizeAtLeast > 0 || q.goal.header != nil || q.goal.length > 0) && x.Class == ir.PPARAM
 		if p == r.entry || len(p.pred) == 0 || r.parent != nil && r.parent[p] == nil || x.Curfn != r.fn || !local ||
 			x.IsClosureVar() || x.Addrtaken() || x.AutoTemp() || r.blocked[x] {
 			fail(proof)
@@ -345,6 +347,31 @@ func (r *reachingValues) solve() {
 				continue
 			}
 			goal := q.goal
+			if goal.window {
+				if !r.windowSource(proof, prev, x, goal) {
+					fail(proof)
+					break
+				}
+				continue
+			}
+			if goal.lowerOnly {
+				if r.flow.countEdge(prev, p, x, goal.minimum) {
+					continue
+				}
+				stmt := r.flow.stmt[prev]
+				from := x
+				if writesIndex(stmt, x, nil) {
+					if sizeAtLeast(assignmentValue(stmt, x), goal.minimum) {
+						continue
+					}
+					from = copiedName(stmt, x)
+				}
+				if from == nil || !r.depend(proof, prev, from, goal) {
+					fail(proof)
+					break
+				}
+				continue
+			}
 			if goal.sizeAtLeast > 0 && r.flow.sizeEdge(prev, p, x, goal.sizeAtLeast) {
 				continue
 			}
@@ -518,6 +545,14 @@ func scanHeaders(fn *ir.Func) map[ir.Node]*ir.Name {
 // Each edge has its own goal, which can change along a copy or projection.
 func (g *valueGoal) source(n ir.Node, x *ir.Name, at *flowPoint) (*ir.Name, bool) {
 	if g.header != nil && writesIndex(n, g.header, nil) {
+		// A later test already compared x with the new header. The
+		// remaining sign check may precede the header's declaration,
+		// e.g. when a loop forms a different suffix on each iteration.
+		// Carry only that scalar obligation across the declaration.
+		if g.upper && g.offset == nil && g.endpoint == nil && !g.progress && !writesIndex(n, x, nil) {
+			*g = valueGoal{lowerOnly: true, minimum: g.minimum}
+			return x, true
+		}
 		// A self-append preserves every numerical upper bound on
 		// the old length, even when it moves the backing store.
 		// This transports no borrow or proof of forward progress.

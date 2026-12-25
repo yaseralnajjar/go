@@ -20,6 +20,7 @@ const (
 )
 
 type dispatchRecords struct {
+	placed    map[*ir.Func]bool // records built from expanded parameters
 	fields    map[*types.Type]dispatchKind
 	projected ir.NameSet // receivers exposed by checked method expansion
 	promoted  promotedSlices

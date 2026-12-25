@@ -519,6 +519,13 @@ func (g *valueGoal) countSource(n ir.Node, x *ir.Name) (*ir.Name, bool) {
 		}
 		return nil, true
 	}
+	// A helper may save the remaining window in a local header and
+	// shorten it before dispatch. Bounds transfer through shortening.
+	// Neither a positive length nor progress does.
+	if window, ok := input.arg.(*ir.Name); ok && window.Class == ir.PAUTO && window != g.header && view(window.Type()) && !input.needsElement && !g.strict && !g.progress && !writesIndex(n, window, nil) {
+		*g = valueGoal{header: g.header, offset: g.offset, window: true}
+		return window, true
+	}
 	s, ok := input.arg.(*ir.SliceExpr)
 	if !ok || s.Op() != ir.OSLICE && s.Op() != ir.OSLICESTR || len(s.Init()) != 0 || s.X != g.header || s.High != nil || s.Max != nil {
 		return nil, false
@@ -546,6 +553,48 @@ func (g *valueGoal) countSource(n ir.Node, x *ir.Name) (*ir.Name, bool) {
 	return cursor, true
 }
 
+// Follow the window back to its defining suffix. Every intermediate
+// cut must satisfy its own bounds against the header before that cut.
+// The count proof cannot rely on the slice having spare capacity.
+func (r *reachingValues) windowSource(proof *valueProof, at *flowPoint, window *ir.Name, goal valueGoal) bool {
+	stmt := r.flow.stmt[at]
+	if writesIndex(stmt, goal.header, goal.offset) {
+		return false
+	}
+	if !writesIndex(stmt, window, nil) {
+		return r.depend(proof, at, window, goal)
+	}
+	as, ok := stmt.(*ir.AssignStmt)
+	if !ok || len(as.Init()) != 0 && !recordDecl(as, window) {
+		return false
+	}
+	s, ok := as.Y.(*ir.SliceExpr)
+	if !ok || s.Op() != ir.OSLICE || len(s.Init()) != 0 || s.Max != nil {
+		return false
+	}
+	if s.X == goal.header && s.Low == goal.offset && s.High == nil {
+		return true
+	}
+	if !selfPrefix(as, window) {
+		return false
+	}
+	hi, ok := s.High.(*ir.Name)
+	if !ok || !hi.Type().IsInteger() {
+		return false
+	}
+	return r.depend(proof, at, hi, valueGoal{header: window, nonnegative: true}) && r.depend(proof, at, window, goal)
+}
+
+// A slice length already fits in int. A signed conversion that cannot
+// narrow it preserves the exact value, including on 32-bit targets.
+func lengthOperand(n ir.Node) ir.Node {
+	if conv, ok := n.(*ir.ConvExpr); ok && (conv.Op() == ir.OCONV || conv.Op() == ir.OCONVNOP) && len(conv.Init()) == 0 &&
+		conv.X.Op() == ir.OLEN && conv.Type().IsInteger() && conv.Type().IsSigned() && conv.Type().Size() >= types.Types[types.TINT].Size() {
+		return conv.X
+	}
+	return n
+}
+
 // Normalize either order of comparison to x op len(p). Both operands
 // must denote current values, without any attached evaluation.
 func lengthComparison(test *ir.BinaryExpr) (x, p *ir.Name, op ir.Op) {
@@ -558,7 +607,7 @@ func lengthComparison(test *ir.BinaryExpr) (x, p *ir.Name, op ir.Op) {
 	default:
 		return nil, nil, 0
 	}
-	left, right := test.X, test.Y
+	left, right := lengthOperand(test.X), lengthOperand(test.Y)
 	if left.Op() == ir.OLEN {
 		left, right = right, left
 		op = commuteComparison(op)

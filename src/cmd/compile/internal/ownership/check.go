@@ -163,7 +163,10 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 			}
 		}
 	}
-	initializers := lowerTreeConstructors(pkg)
+	initializers := dispatch.lowerTreeConstructors(pkg, readTemplate)
+	if base.Errors() != 0 {
+		return
+	}
 	lowerBorrowedFactories(pkg)
 	dispatch.lowerRecordAccesses(pkg, initializers)
 	lowerLinkPaths(pkg)
@@ -185,6 +188,9 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 			resolveLocalFunctions(fn)
 		}
 		ir.WithFunc(fn, func() { selectLocalProtocols(fn) })
+		if dispatch.placed[fn] {
+			ir.WithFunc(fn, func() { foldStableAliases(fn, interfaceParameterType) })
+		}
 	}
 	if base.Errors() != 0 {
 		return

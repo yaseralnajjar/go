@@ -31,15 +31,19 @@ func TestNetpoll(t *testing.T) {
 		{"ordinary", nil}, {"ownership", []string{"-ownership"}}, {"debug", []string{"-ownership", "-gcflags=all=-N -l"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			for _, name := range []string{"workers", "receipts", "relay", "interrupt", "serial", "disconnect"} {
+			for _, name := range []string{"workers", "receipts", "bounded", "relay", "interrupt", "serial", "disconnect"} {
 				t.Run(name, func(t *testing.T) {
 					bin := filepath.Join(t.TempDir(), "app")
 					args := append([]string{"build", "-buildvcs=false", "-o", bin}, tc.flags...)
-					trace := name == "receipts" && len(tc.flags) != 0
+					receipts := name == "receipts" || name == "bounded"
+					trace := receipts && len(tc.flags) != 0
 					if trace {
 						args = append(args, overlay)
 					}
-					if name == "workers" || name == "receipts" {
+					if receipts {
+						args = append(args, filepath.Join("testdata", "netpoll", "receipt.go"))
+					}
+					if name == "workers" || receipts {
 						args = append(args, filepath.Join("testdata", "netpoll", "listener.go"))
 					}
 					args = append(args, filepath.Join("testdata", "netpoll", name+".go"))
@@ -51,8 +55,8 @@ func TestNetpoll(t *testing.T) {
 					ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 					defer cancel()
 					switch name {
-					case "workers", "receipts":
-						testAcceptedTCP(t, ctx, bin, name == "receipts", trace)
+					case "workers", "receipts", "bounded":
+						testAcceptedTCP(t, ctx, bin, name, trace)
 						return
 					case "relay":
 						testRelay(t, ctx, bin)
@@ -155,7 +159,7 @@ func testRelay(t *testing.T, ctx context.Context, bin string) {
 
 // Unlike the relay, the child owns its listener and creates the
 // descriptor state inside each concurrently active handler.
-func testAcceptedTCP(t *testing.T, ctx context.Context, bin string, receipts, trace bool) {
+func testAcceptedTCP(t *testing.T, ctx context.Context, bin, workload string, trace bool) {
 	cmd := testenv.CommandContext(t, ctx, bin)
 	pipe, err := cmd.StderrPipe()
 	if err != nil {
@@ -218,8 +222,8 @@ func testAcceptedTCP(t *testing.T, ctx context.Context, bin string, receipts, tr
 		clients[i] = c
 	}
 	want := 131072
-	if receipts {
-		want = exchangeReceipts(t, clients)
+	if workload != "workers" {
+		want = exchangeReceipts(t, clients, workload == "bounded")
 	} else {
 		exchangeWorkerTCP(t, clients)
 	}
@@ -245,15 +249,24 @@ func testAcceptedTCP(t *testing.T, ctx context.Context, bin string, receipts, tr
 // The final unterminated line arrives with EOF. Each connection has
 // its own byte total, but request numbers must be unique across all
 // handlers regardless of scheduling order.
-func exchangeReceipts(t *testing.T, clients [8]*net.TCPConn) int {
+func exchangeReceipts(t *testing.T, clients [8]*net.TCPConn, bounded bool) int {
 	t.Helper()
 	sizes := []int{1, 255, 256, 257, 512, 4097, 19, 3}
+	if bounded {
+		sizes = []int{1024, 1024, 1024, 17}
+	}
+	sizeOf := func(j, client int) int {
+		if bounded && j < len(sizes)-1 {
+			return sizes[j]
+		}
+		return sizes[j] + client
+	}
 	var dec [8]*json.Decoder
 	for i, c := range clients {
 		dec[i] = json.NewDecoder(c)
-		for j, size := range sizes {
-			data := bytes.Repeat([]byte{'a' + byte(i)}, size+i)
-			if j < len(sizes)-1 {
+		for j := range sizes {
+			data := bytes.Repeat([]byte{'a' + byte(i)}, sizeOf(j, i))
+			if !bounded && j < len(sizes)-1 {
 				data[len(data)-1] = '\n'
 			}
 			if len(data) > 256 {
@@ -274,14 +287,15 @@ func exchangeReceipts(t *testing.T, clients [8]*net.TCPConn) int {
 	sum := 0
 	for i, d := range dec {
 		total := 0
-		for _, size := range sizes {
-			total += size + i
+		for j := range sizes {
+			size := sizeOf(j, i)
+			total += size
 			var r struct{ Request, Total, Size int }
 			if err := d.Decode(&r); err != nil {
 				t.Fatal(i, err)
 			}
-			if r.Request < 1 || r.Request >= len(seen) || seen[r.Request] || r.Total != total || r.Size != size+i {
-				t.Fatalf("connection %d: unexpected receipt %+v, want total %d, size %d", i, r, total, size+i)
+			if r.Request < 1 || r.Request >= len(seen) || seen[r.Request] || r.Total != total || r.Size != size {
+				t.Fatalf("connection %d: unexpected receipt %+v, want total %d, size %d", i, r, total, size)
 			}
 			seen[r.Request] = true
 		}

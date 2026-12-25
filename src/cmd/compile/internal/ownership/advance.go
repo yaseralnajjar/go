@@ -156,10 +156,26 @@ func trimStep(s *ir.SliceExpr, x *ir.Name) int64 {
 	return front + back
 }
 
+// A variable prefix retains the allocation base but loses the known
+// minimum length. Keep it separate from advanceStep: even a positive
+// upper index need not consume any input. verifyAdvances replays both
+// endpoint bounds on the lowered graph.
+func variablePrefix(as *ir.AssignStmt, x *ir.Name) *ir.Name {
+	if !selfPrefix(as, x) || !cursorHeader(x) {
+		return nil
+	}
+	s := as.Y.(*ir.SliceExpr)
+	hi, _ := s.High.(*ir.Name)
+	if hi == nil || !s.Bounded() {
+		return nil
+	}
+	return hi
+}
+
 // cursorUpdate recognizes writes that keep the same storage. A zero
 // decrement means a clamp or a prefix. Neither proves loop progress.
 func cursorUpdate(as *ir.AssignStmt, x *ir.Name) (int64, bool) {
-	if stringRebind(as, x) {
+	if stringRebind(as, x) || variablePrefix(as, x) != nil {
 		return variableAdvance, true
 	}
 	step := advanceStep(as, x)

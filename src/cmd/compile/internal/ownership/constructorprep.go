@@ -52,6 +52,9 @@ func collectTrees(pkg *ir.Package) (map[*ir.Func]*construction, map[*ir.Func]*re
 	for _, fn := range pkg.Funcs {
 		addr := treeConstructor(fn)
 		if addr == nil {
+			addr = interfaceFactory(fn)
+		}
+		if addr == nil {
 			addr = chainConstructor(fn)
 		}
 		plan := &construction{origin: fn, literal: addr}

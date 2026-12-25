@@ -148,10 +148,17 @@ func checkedTree(fn *ir.Func, addr *ir.AddrExpr) *ir.AddrExpr {
 // Reconstruct a literal at its declaration or a private list push. The
 // record pass checks every later move and schedules each leaf's cleanup.
 // verifyTemplates rejects any other use, including hidden function values.
-func lowerTreeConstructors(pkg *ir.Package) map[*ir.Func]*recordInit {
+func (d *dispatchRecords) lowerTreeConstructors(pkg *ir.Package, read func(*ir.Package, *ir.Func) *ir.Func) map[*ir.Func]*recordInit {
 	trees, initializers := collectTrees(pkg)
 	if len(trees) == 0 {
 		return initializers
+	}
+	methods := make(map[*ir.Func]*ir.Func)
+	for target := range trees {
+		if interfaceFactorySignature(target) {
+			d.placeFactoryInputs(pkg, trees)
+			break
+		}
 	}
 	discardUnusedWrappers(pkg, func(fn *ir.Func) bool {
 		return ir.Any(fn, func(n ir.Node) bool {
@@ -163,6 +170,7 @@ func lowerTreeConstructors(pkg *ir.Package) map[*ir.Func]*recordInit {
 		ir.WithFunc(fn, func() {
 			bindRecordReceivers(fn, trees)
 			var aliases map[*ir.Name]*ir.Name
+			var receivers map[*ir.Name]*types.Type
 			rewriteStatements(fn, func(node ir.Node) ir.Nodes {
 				as, ok := node.(*ir.AssignStmt)
 				if !ok {
@@ -191,6 +199,13 @@ func lowerTreeConstructors(pkg *ir.Package) map[*ir.Func]*recordInit {
 					return nil
 				}
 				args, init := bindFactory(fn, call, link, target.Type().HasShape())
+				if call.Type().IsInterface() {
+					if receivers == nil {
+						receivers = make(map[*ir.Name]*types.Type)
+					}
+					receivers[as.X.(*ir.Name)] = plan.literal.Type()
+					call.SetType(plan.literal.Type())
+				}
 				result := plan.instantiate(fn, call, args, &init)
 				if result == nil {
 					reject(call, "cannot verify record constructor field types")
@@ -201,6 +216,9 @@ func lowerTreeConstructors(pkg *ir.Package) map[*ir.Func]*recordInit {
 			})
 			if len(aliases) != 0 {
 				substituteAliases(fn, aliases)
+			}
+			if len(receivers) != 0 {
+				resolveFactoryResults(pkg, fn, receivers, methods, read)
 			}
 		})
 	}

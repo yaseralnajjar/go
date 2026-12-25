@@ -19,7 +19,7 @@ func TestCursorAudit(t *testing.T) {
 	pos := src.NoXPos
 	pkg := types.NewPkg("cursor.audit", "audit")
 	typ := types.NewSlice(types.Types[types.TUINT8])
-	for _, change := range []string{"source", "projection", "def", "heap", "address", "count", "unbounded", "extra", "tuple", "range", "duplicate", "missing"} {
+	for _, change := range []string{"source", "projection", "def", "heap", "address", "count", "prefix bound", "prefix start", "prefix proof", "unbounded", "extra", "tuple", "range", "duplicate", "missing"} {
 		t.Run(change, func(t *testing.T) {
 			fn := ir.NewFunc(pos, pos, pkg.Lookup("host"), types.NewSignature(nil, nil, nil))
 			p := ir.NewNameAt(pos, pkg.Lookup("p"), typ)
@@ -34,6 +34,11 @@ func TestCursorAudit(t *testing.T) {
 			step := ir.NewBinaryExpr(pos, ir.OADD, n, ir.NewInt(pos, 1))
 			step.SetType(n.Type())
 			v := ir.NewSliceExpr(pos, ir.OSLICE, x, step, nil, nil)
+			switch change {
+			case "prefix bound", "prefix start", "prefix proof":
+				v.Low, v.High = nil, n
+				v.SetType(typ)
+			}
 			v.SetBounded(true)
 			as := ir.NewAssignStmt(pos, x, v)
 			fn.Body = ir.Nodes{def, as}
@@ -57,6 +62,12 @@ func TestCursorAudit(t *testing.T) {
 				x.SetAddrtaken(true)
 			case "count":
 				step.Y = ir.NewInt(pos, 2)
+			case "prefix bound":
+				v.High = ir.NewNameAt(pos, pkg.Lookup("other"), n.Type())
+			case "prefix start":
+				v.Low = ir.NewInt(pos, 1)
+			case "prefix proof":
+				v.SetBounded(false)
 			case "unbounded":
 				v.SetBounded(false)
 			case "extra":

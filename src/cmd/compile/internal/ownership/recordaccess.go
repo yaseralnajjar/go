@@ -772,9 +772,12 @@ func bindRecordInputs(fn, target *ir.Func, call *ir.CallExpr, resolve func(ir.No
 // With record parameters, their addresses have already been resolved.
 // In a constructor every operand, including a pointer, is a value.
 func canSnapshotInputs(params []*types.Field, args ir.Nodes, records bool) bool {
+	return canSnapshotBefore(params, args, records, false)
+}
+
+func canSnapshotBefore(params []*types.Field, args ir.Nodes, records, effect bool) bool {
 	// Go may evaluate an earlier ordinary read after a later call.
 	// Split only when that read cannot observe the distinction.
-	effect := false
 	for i := len(args) - 1; i >= 0; i-- {
 		if records && params[i].Type.IsPtr() {
 			continue

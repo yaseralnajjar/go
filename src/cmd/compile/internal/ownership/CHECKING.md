@@ -3204,6 +3204,41 @@ The compiler checks that earlier statements cannot alter the key, skip
 a slot or reuse it. A failed input can return from the caller. This
 proof grants no right to close a channel or infer a completed join.
 
+### Private interface constructors and read windows
+
+A constructor returning an interface may hide a fresh concrete
+[record](interfacefactory.go). The compiler verifies the literal,
+its exact interface conversion and the concrete method declarations.
+The interface must stay private to synchronous method calls. The usual
+field and lifetime checks still apply to the record and its inputs.
+
+For a private consumer, the compiler may move construction into the
+callee. Every reference must be a direct synchronous call, and every
+call must use the same constructor at that parameter. The initializer
+must place each parameter exactly once, with only constant initializers
+beside them. The arguments stay at the call site in their original
+order. Removing the call boundary requires proof that later effects
+cannot change an earlier read. A local binding used once in the next
+statement can take the same path when intervening evaluations are
+inert. Captures, asynchronous dispatch and publication fail this proof.
+
+For example, [bounded reads](interfacefactory_linux_amd64_test.go)
+can pass a freshly constructed reader directly to a function.
+
+```go
+part, err := io.ReadAll(io.LimitReader(src, limit))
+```
+
+A read into a saved suffix can advance the original cursor only if
+the [reaching definitions](readcount.go) identify that exact header
+and offset on every path. Shortening the suffix preserves its upper
+bound when both endpoints are proved against the previous length.
+The sign check can precede formation of the suffix. A later upper
+bound then leaves only a scalar lower bound to check before that
+definition. Neither spare capacity nor a shortened window proves a
+positive length or progress. The [cursor audit](cursoraudit.go)
+checks that the recorded endpoint survived lowering.
+
 ### Channels and configuration on a receiver
 
 A receiver can also carry channels and fixed configuration alongside

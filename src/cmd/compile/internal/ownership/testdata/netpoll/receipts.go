@@ -10,31 +10,9 @@ import (
 	"encoding/json"
 	"internal/poll"
 	"io"
-	"sync"
 	"syscall"
 	"time"
 )
-
-type counter struct {
-	mu sync.Mutex
-	n  int
-}
-
-var requests counter
-
-func (c *counter) next() int {
-	c.mu.Lock()
-	c.n++
-	n := c.n
-	c.mu.Unlock()
-	return n
-}
-
-type receipt struct {
-	Request int
-	Total   int
-	Size    int
-}
 
 func serve(fd int) int {
 	f := &poll.FD{Sysfd: fd, IsStream: true, ZeroReadIsEOF: true}
