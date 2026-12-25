@@ -9,11 +9,13 @@ import "cmd/compile/internal/ir"
 // A borrowed cursor or a local slice (including a lowered chain) can
 // serve as the loop counter. The checker proves cuts are in bounds. Here
 // we must also prove the header never grows and that no backedge can
-// bypass every cut. Returning or breaking needs no progress.
+// bypass every strict cut. A bounded suffix can consume zero bytes
+// provided some other step on that path guarantees progress.
+// Returning or breaking needs no progress.
 func boundedTruncation(fn *ir.Func, loop *ir.ForStmt) bool {
 	x, minimum, _ := lengthBounds(loop.Cond)
 	if minimum <= 0 || x.Curfn != fn || x.Addrtaken() || x.IsClosureVar() || len(loop.Init()) != 0 ||
-		ir.Any(loop.Cond, func(n ir.Node) bool { return len(n.Init()) != 0 }) {
+		anyWithHidden(loop.Cond, func(n ir.Node) bool { return len(n.Init()) != 0 }) {
 		return false
 	}
 	if x.Class != ir.PPARAM && (x.Class != ir.PAUTO || !x.Type().IsSlice()) {
@@ -23,7 +25,7 @@ func boundedTruncation(fn *ir.Func, loop *ir.ForStmt) bool {
 	// Match all writes, including initializers and range targets, to
 	// explicit steps in the graph. A hidden assignment is not a step.
 	writes := 0
-	if ir.Any(loop, func(n ir.Node) bool {
+	if anyWithHidden(loop, func(n ir.Node) bool {
 		if n.Op() == ir.OCLOSURE || n.Op() == ir.OGOTO {
 			return true
 		}
@@ -39,10 +41,14 @@ func boundedTruncation(fn *ir.Func, loop *ir.ForStmt) bool {
 
 	back := new(flowPoint)
 	r := new(valueFlow).region(fn, nil, func(g *flowGraph) *flowPoint { return g.iteration(loop, back) })
-	if r == nil || r.blocked[x] || !r.flow.mustWrite(r.entry, back, x) {
+	if r == nil || r.blocked[x] {
 		return false
 	}
-	var steps []*valueProof
+	// For a suffix, boundedness alone prevents growth. Keep a
+	// separate progress proof for each variable cut. Only steps with
+	// a successful proof can discharge a path to the backedge.
+	optional := make(map[*flowPoint]*valueProof)
+	var required []*valueProof
 	for p, n := range r.flow.stmt {
 		as, ok := n.(*ir.AssignStmt)
 		if !ok || as.X != x {
@@ -70,45 +76,59 @@ func boundedTruncation(fn *ir.Func, loop *ir.ForStmt) bool {
 		// positive, non-wrapping step. For s[i:] require either a
 		// direct guard or a decoder that advances on nonempty input.
 		// Later calls may return zero after reaching the end.
+		v := as.Y.(*ir.SliceExpr)
+		suffix := suffixWindow(v, x) && v.Low == width
 		if !goal.strict {
-			if r.positiveStep(p, width) {
+			if r.positiveStep(p, width, suffix) {
 				continue
 			}
 			goal.progress = true
 		}
-		if len(steps) == 0 {
+		if len(optional)+len(required) == 0 {
 			r.indexCountWrites()
 		}
-		steps = append(steps, r.require(r.need(p, width, goal)))
+		proof := r.require(r.need(p, width, goal))
+		if suffix {
+			optional[p] = proof
+		} else {
+			required = append(required, proof)
+		}
 	}
 	r.solve()
-	return writes == 0 && allProven(steps)
+	return writes == 0 && allProven(required) && r.flow.mustAdvance(r.entry, back, x, optional)
 }
 
 // A successful bounds proof permits an empty step. A direct guard
 // must exclude zero on every path inside this iteration.
-func (r *reachingValues) positiveStep(p *flowPoint, n *ir.Name) bool {
+func (r *reachingValues) positiveStep(p *flowPoint, n *ir.Name, boundedSuffix bool) bool {
 	if n.Curfn != r.fn || n.Class != ir.PAUTO && n.Class != ir.PPARAM || n.Addrtaken() || n.IsClosureVar() || r.blocked[n] {
 		return false
 	}
 	return r.flow.checkGuard(r.entry, p, n, false, func(test *ir.BinaryExpr, yes bool) bool {
+		if boundedSuffix {
+			// The bounds check already proves n >= 0. Excluding
+			// zero on this edge is sufficient, even for n != 0.
+			zero, known := testZero(test, n)
+			return known && zero != yes
+		}
 		return countLowerBound(test, yes, n, 1)
 	})
 }
 
-// Stop at the last write on each path to the next condition.
-// The caller proves every write is monotone and makes progress
-// when the loop condition holds.
-func (f *forwardFlow) mustWrite(entry, back *flowPoint, x *ir.Name) bool {
+// Trace backwards until a guaranteed advance on every path to the
+// next iteration. The caller has proved that all writes are monotone.
+// A nil proof means progress was established directly.
+func (f *forwardFlow) mustAdvance(entry, back *flowPoint, x *ir.Name, optional map[*flowPoint]*valueProof) bool {
+	seen := make(map[*flowPoint]bool)
 	work := []*flowPoint{back}
 	for len(work) > 0 {
 		p := work[len(work)-1]
 		work = work[:len(work)-1]
-		if p.seen == x {
+		if seen[p] {
 			continue
 		}
-		p.seen = x
-		if writesIndex(f.stmt[p], x, nil) {
+		seen[p] = true
+		if proof := optional[p]; (proof == nil || !proof.failed) && writesIndex(f.stmt[p], x, nil) {
 			continue
 		}
 		if p == entry {

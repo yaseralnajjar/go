@@ -233,6 +233,7 @@ WORKLOADS = (
     ("requestlog", 8192 * 4),
     ("jsonwire", 32768),
     ("jsonstream", 32768),
+    ("duration", 32768),
     ("validate", 512 * (1 << 17)),
     ("unwindheap", 100_000),
     ("rangedefer", 90_000),

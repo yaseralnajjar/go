@@ -105,6 +105,15 @@ func (f *forwardFlow) checkGuard(entry, read *flowPoint, x *ir.Name, cache bool,
 // back across a completed statement, never at the read being checked:
 // arguments of a replacement read the previous value.
 func (f *forwardFlow) guardSince(entry, read *flowPoint, x *ir.Name, cache bool, proves func(*ir.BinaryExpr, bool) bool, establishes func(ir.Node) bool) bool {
+	return f.guardEdges(entry, read, x, cache, func(n ir.Node, yes bool) bool {
+		test, ok := n.(*ir.BinaryExpr)
+		return ok && proves(test, yes)
+	}, establishes)
+}
+
+// A bare boolean can also establish a fact about a sibling result.
+// Both successor edges must remain distinguishable after graph construction.
+func (f *forwardFlow) guardEdges(entry, read *flowPoint, x *ir.Name, cache bool, proves func(ir.Node, bool) bool, establishes func(ir.Node) bool) bool {
 	// Cache only completed proofs. A failed query for a local
 	// slot must not establish presence for a subsequent query.
 	seen := make(map[*flowPoint]bool)
@@ -126,7 +135,7 @@ func (f *forwardFlow) guardSince(entry, read *flowPoint, x *ir.Name, cache bool,
 			return false
 		}
 		for _, pred := range p.pred {
-			test, _ := f.predicate[pred].(*ir.BinaryExpr)
+			test := f.predicate[pred]
 			next := f.next[pred]
 			if test != nil && len(next) == 2 && next[0] != next[1] && proves(test, next[0] == p) {
 				continue

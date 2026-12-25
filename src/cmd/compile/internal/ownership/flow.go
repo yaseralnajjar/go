@@ -657,7 +657,7 @@ func (g *flowGraph) condition(p *flowPoint, cond ir.Node, yes, no *flowPoint) *f
 		_, tracked := g.uses[x]
 		// A publication event can commit only on its true edge.
 		_, event := f.events[cond]
-		if cmp || x != nil && (tracked || f.guards != nil) || event && cond != nil && cond.Op() == ir.OCALLFUNC {
+		if cmp || x != nil && (tracked || f.guards != nil || f.presence != nil) || event && cond != nil && cond.Op() == ir.OCALLFUNC {
 			if f.predicate == nil {
 				f.predicate = make(map[*flowPoint]ir.Node)
 			}

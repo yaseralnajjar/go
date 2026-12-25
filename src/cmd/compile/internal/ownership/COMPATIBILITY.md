@@ -351,6 +351,15 @@ The generic recovery [examples](testdata/compat/measure.py) use cmp.Less in an o
 
 The [time subset](../../../../time/ownership_linux_amd64.go) supports duration arithmetic, unit conversions and `Sleep`. [The example](testdata/compat/sleep.go) moves a byte slice to a worker, waits, then transfers the same allocation back. The owner remains live during the wait. A private `time.After` channel or `time.NewTimer` result can supply a discarded signal, including in a select with shared channels. [Private timers](timer_linux_amd64_test.go) support Stop, Reset and deferred Stop. Their channels have zero length and capacity. Keep the timer in its defining local and receive directly from its C field.
 
+[time.ParseDuration](../../../../time/ownership_duration.go) supports
+compound units, signs, decimal fractions and the full signed duration
+range. Callers can check whether parsing succeeded. Reading the error
+message still requires a separate lifetime proof and is rejected.
+The [stream example](testdata/compat/timeouts.go) parses lines through
+a buffered reader and writes the result and validity as JSON. The
+[comparison test](duration_linux_amd64_test.go) uses ordinary Go as the
+oracle and checks repeated invalid inputs against the allocation ledger.
+
 A direct [time.AfterFunc](callbacktimer_linux_amd64_test.go) in the entry frame starts a checked worker. Pass a function or a worker literal. Keep the returned timer in its defining local for direct or deferred Stop, or discard it. Reading C, resetting this timer and transferring the controller are unsupported. A callback can signal readers of a [published channel](CHECKING.md#published-channels).
 
 For an absolute deadline, compute `deadline := time.Now().Add(timeout)` and use `time.Until(deadline)` on each retry. [Monotonic clock readings](RUNTIME.md#sleep-and-cancellation) survive copies and in-range additions. `Time` supports subtraction, comparison, `IsZero`, `Nanosecond`, Unix conversions, `UTC` and `Local`. Reading the timer timestamp, sharing or copying timer handles, selecting among multiple timers without any shared channel, tickers, timer callbacks, named locations and date formatting remain unsupported.
@@ -644,6 +653,13 @@ These rules support the standard [Unicode tables](../../../../unicode/letter.go)
 The unmodified [unicode/utf16.Decode](../../../../unicode/utf16/utf16.go) can return a new owned rune slice. Its private helper grows the original allocation and consumes a second word only after a length guard. The [decoder test](slicetail_linux_amd64_test.go) checks nil input, malformed sequences, every single word and all valid surrogate pairs. This proof does not cover `utf16.Encode`.
 
 The validators advance a copied parameter through checked suffixes. The [control-flow check](advance.go) replays each advance on all paths. A [generic word reader](genericread.go) can be expanded at an individual call with an eight-byte length proof, leaving the shared instantiation intact. A temporary keeps the read ahead of any following mutation. [Case-insensitive equality](../../../../internal/byteview/fold.go) compares ASCII bytes up to the first non-ASCII byte in either string. The remaining operands can advance by different widths. [Differential tests](unicode_test.go) exercise malformed encodings, case orbits with more than two members and unaligned word reads.
+
+A private map of constant integers, booleans or strings keyed by integer
+or string constants can support single-result and comma-ok reads and
+`len`. The [compiler](CHECKING.md#constant-map-lookups-and-scan-bounds)
+must see every access and prove the initializer runs before any read.
+Mutable maps, aliases and iteration need separate storage and lifetime
+analysis.
 
 Executable and library packages can declare [private lookup tables](frozen_test.go) with statically initialized slice data. Every alias must remain read-only, including aliases passed to helpers and read concurrently by workers. A variable in a directly built package must be unexported. Iteration may copy a small pointer-free row into a fresh variable. Mutating the copy leaves the original row unchanged.
 

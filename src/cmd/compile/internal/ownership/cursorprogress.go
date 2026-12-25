@@ -89,7 +89,7 @@ func boundedCursorLoop(fn *ir.Func, loop *ir.ForStmt) bool {
 
 	back := new(flowPoint)
 	r := new(valueFlow).region(fn, nil, func(g *flowGraph) *flowPoint { return g.iteration(loop, back) })
-	if r == nil || r.blocked[x] || r.blocked[p] || !r.flow.mustWrite(r.entry, back, x) {
+	if r == nil || r.blocked[x] || r.blocked[p] || !r.flow.mustAdvance(r.entry, back, x, nil) {
 		return false
 	}
 	goal := valueGoal{header: p, offset: x, nonnegative: true, progress: true}

@@ -1374,7 +1374,7 @@ func main(){
 // Keep several handlers busy across listener shutdown. Only release
 // their final input after the kernel has stopped admitting connections.
 func TestWorkerTCPDrain(t *testing.T) {
-	for _, mode := range []string{"tcpbuffered", "tcplines,tcpsnapshots", "tcpcollect", "tcpcollect,tcpsnapshots", "tcprecords,tcpsnapshots", "tcptext,tcpsnapshots", "tcplatin1,tcpsnapshots", "tcpjson,tcpsnapshots", "tcpjson,tcpbuffered,tcpsnapshots", "tcppaths,tcpsnapshots", "tcpnormalize,tcpsnapshots", "tcpvectors,tcpsnapshots", "tcptelemetry,tcpsnapshots", "tcpendpoints,tcpsnapshots"} {
+	for _, mode := range []string{"tcpbuffered", "tcplines,tcpsnapshots", "tcpcollect", "tcpcollect,tcpsnapshots", "tcprecords,tcpsnapshots", "tcptext,tcpsnapshots", "tcplatin1,tcpsnapshots", "tcpjson,tcpsnapshots", "tcpjson,tcpbuffered,tcpsnapshots", "tcpjson,tcpdurations,tcpbuffered,tcpsnapshots", "tcppaths,tcpsnapshots", "tcpnormalize,tcpsnapshots", "tcpvectors,tcpsnapshots", "tcptelemetry,tcpsnapshots", "tcpendpoints,tcpsnapshots"} {
 		t.Run(mode, func(t *testing.T) { testWorkerTCPMode(t, mode) })
 	}
 }
@@ -1408,6 +1408,7 @@ func testWorkerTCPDrain(t *testing.T, app string, procs int, mode string) {
 	interactive := strings.HasPrefix(mode, "tcplines")
 	latin1 := strings.HasPrefix(mode, "tcplatin1")
 	receipts := strings.HasPrefix(mode, "tcpjson")
+	durations := strings.Contains(mode, "tcpdurations")
 	paths := strings.HasPrefix(mode, "tcppaths")
 	normalize := strings.HasPrefix(mode, "tcpnormalize")
 	vectors := strings.HasPrefix(mode, "tcpvectors")
@@ -1477,6 +1478,17 @@ func testWorkerTCPDrain(t *testing.T, app string, procs int, mode string) {
 			}
 			return b
 		}
+		if durations {
+			// A long run of leading zeros crosses buffer boundaries.
+			// Alternate valid and unknown units without changing length.
+			b = bytes.Repeat([]byte{'0'}, size)
+			b[size-4] = '1' + byte(i)
+			copy(b[size-3:], "ms\n")
+			if i%2 != 0 {
+				b[size-2] = 'x'
+			}
+			return b
+		}
 		if receipts {
 			// Alternate complete strings and strings missing the opening quote.
 			for j := range b {
@@ -1520,6 +1532,10 @@ func testWorkerTCPDrain(t *testing.T, app string, procs int, mode string) {
 		if paths {
 			return fmt.Appendf(nil, "{\"file\":%d,\"ext\":%d,\"absolute\":true}\n", 65+i, size-5)
 		}
+		if durations {
+			d, err := time.ParseDuration(string(record(i)[:size-1]))
+			return fmt.Appendf(nil, "{\"timeout\":%d,\"valid\":%t}\n", d, err == nil)
+		}
 		if receipts {
 			return fmt.Appendf(nil, "{\"bytes\":%d,\"valid\":%t}\n", size, i%2 == 0)
 		}
@@ -1543,7 +1559,10 @@ func testWorkerTCPDrain(t *testing.T, app string, procs int, mode string) {
 	if paths {
 		final = []byte("{\"file\":0,\"ext\":1,\"absolute\":false}\n")
 	}
-	if receipts {
+	if durations {
+		last = '0'
+		final = []byte("{\"timeout\":0,\"valid\":true}\n")
+	} else if receipts {
 		last = '7'
 		final = []byte("{\"bytes\":1,\"valid\":true}\n")
 	}

@@ -162,19 +162,29 @@ func writesTarget(n ir.Node, target func(ir.Node) bool) bool {
 // continue. This establishes termination regardless of the initial
 // value. Removing an index check additionally requires a lower bound.
 func (c *checker) scanCounter(loop *ir.ForStmt) *ir.Name {
+	i := scanIndex(c.fn, loop)
+	if i == nil || c.stableHeader(loop.Cond.(*ir.BinaryExpr).Y) == nil {
+		return nil
+	}
+	return i
+}
+
+// scanIndex verifies the update and counter. The caller must also
+// establish the lifetime and identity of the header being scanned.
+func scanIndex(fn *ir.Func, loop *ir.ForStmt) *ir.Name {
 	test, ok := loop.Cond.(*ir.BinaryExpr)
 	if !ok || test.Op() != ir.OLT || len(test.Init()) != 0 || len(loop.Init()) != 0 {
 		return nil
 	}
 	i, ok := test.X.(*ir.Name)
-	if !ok || i.Curfn != c.fn || i.Class != ir.PAUTO || i.Addrtaken() || i.IsClosureVar() || !i.Type().IsKind(types.TINT) {
+	if !ok || i.Curfn != fn || i.Class != ir.PAUTO || i.Addrtaken() || i.IsClosureVar() || !i.Type().IsKind(types.TINT) {
 		return nil
 	}
 	post, ok := loop.Post.(*ir.AssignOpStmt)
 	if !ok || post.X != i || post.AsOp != ir.OADD || !integerLiteral(post.Y, 1) || len(post.Init()) != 0 {
 		return nil
 	}
-	if c.stableHeader(test.Y) == nil || writesIndices(loop.Body, i, nil) {
+	if writesIndices(loop.Body, i, nil) {
 		return nil
 	}
 	return i

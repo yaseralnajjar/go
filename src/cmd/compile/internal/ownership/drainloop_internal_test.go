@@ -96,6 +96,7 @@ func FuzzSuffixProgress(f *testing.F) {
 	f.Add(false, []byte{9})
 	f.Add(true, []byte{9, 2})
 	f.Add(true, []byte{18, 17})
+	f.Add(true, []byte{255, 67}) // Both arms break before a write to n.
 	f.Fuzz(func(t *testing.T, post bool, branches []byte) {
 		if len(branches) > 12 {
 			return
@@ -110,7 +111,7 @@ func FuzzSuffixProgress(f *testing.F) {
 		n := param("n", types.Types[types.TINT])
 		cond := ir.NewBinaryExpr(pos, ir.OGT, ir.NewUnaryExpr(pos, ir.OLEN, s), ir.NewInt(pos, 0))
 		loop := ir.NewForStmt(pos, nil, cond, nil, nil, false)
-		positive := false
+		positive, reachable := false, true
 		arm := func(k byte) (ir.Nodes, bool) {
 			stop := ir.Nodes{ir.NewBranchStmt(pos, ir.OBREAK, nil)}
 			switch k & 7 {
@@ -139,6 +140,11 @@ func FuzzSuffixProgress(f *testing.F) {
 			left, l := arm(b)
 			right, r := arm(b >> 3)
 			loop.Body.Append(ir.NewIfStmt(pos, ir.NewBool(pos, true), left, right))
+			// Case 7 breaks unconditionally. If both arms leave the
+			// loop, later writes cannot reach the common cut.
+			if b&7 == 7 && (b>>3)&7 == 7 {
+				reachable = false
+			}
 			positive = l && r
 		}
 		suffix := ir.NewSliceExpr(pos, ir.OSLICESTR, s, n, nil, nil)
@@ -149,8 +155,57 @@ func FuzzSuffixProgress(f *testing.F) {
 		} else {
 			loop.Body.Append(cut)
 		}
-		if got := boundedTruncation(fn, loop); got != positive {
-			t.Fatalf("post %v branches %v: progress = %t, want %t", post, branches, got, positive)
+		if got, want := boundedTruncation(fn, loop), !reachable || positive; got != want {
+			t.Fatalf("post %v branches %v: progress = %t, want %t", post, branches, got, want)
+		}
+	})
+}
+
+// Model a sequence of cuts with a possible continue after each one.
+// Every jump back to the header must have passed a positive cut. The
+// bounded variable n may be zero, even when the string is nonempty.
+func FuzzMixedCuts(f *testing.F) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	pkg := types.NewPkg("mixed.test", "mixed")
+	f.Add([]byte{0, 1})
+	f.Add([]byte{1, 0})
+	f.Add([]byte{4, 1})
+	f.Add([]byte{0, 3, 4})
+	f.Fuzz(func(t *testing.T, cuts []byte) {
+		if len(cuts) == 0 || len(cuts) > 16 {
+			return
+		}
+		fn := ir.NewFunc(pos, pos, pkg.Lookup("consume"), types.NewSignature(nil, nil, nil))
+		s := ir.NewNameAt(pos, pkg.Lookup("s"), types.Types[types.TSTRING])
+		n := ir.NewNameAt(pos, pkg.Lookup("n"), types.Types[types.TINT])
+		s.Curfn, s.Class = fn, ir.PPARAM
+		n.Curfn, n.Class = fn, ir.PPARAM
+		cond := ir.NewBinaryExpr(pos, ir.OGT, ir.NewUnaryExpr(pos, ir.OLEN, s), ir.NewInt(pos, 0))
+		loop := ir.NewForStmt(pos, nil, cond, nil, nil, false)
+		progress, valid := false, true
+		for _, code := range cuts {
+			var low ir.Node = n
+			if code&1 != 0 {
+				low = ir.NewInt(pos, 1)
+			}
+			v := ir.NewSliceExpr(pos, ir.OSLICESTR, s, low, nil, nil)
+			v.SetBounded(true)
+			var step ir.Node = ir.NewAssignStmt(pos, s, v)
+			if code&2 != 0 {
+				step = ir.NewIfStmt(pos, ir.NewBool(pos, true), ir.Nodes{step}, nil)
+			} else if code&1 != 0 {
+				progress = true
+			}
+			loop.Body.Append(step)
+			if code&4 != 0 {
+				branch := ir.NewBranchStmt(pos, ir.OCONTINUE, nil)
+				loop.Body.Append(ir.NewIfStmt(pos, ir.NewBool(pos, true), ir.Nodes{branch}, nil))
+				valid = valid && progress
+			}
+		}
+		if got, want := boundedTruncation(fn, loop), valid && progress; got != want {
+			t.Fatalf("cuts %v: got %v, want %v", cuts, got, want)
 		}
 	})
 }

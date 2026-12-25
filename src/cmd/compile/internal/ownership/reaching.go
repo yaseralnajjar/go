@@ -239,6 +239,7 @@ type proofUse struct {
 }
 
 type reachingValues struct {
+	scans     map[ir.Node]*ir.Name
 	fn        *ir.Func
 	flow      *forwardFlow
 	entry     *flowPoint
@@ -405,6 +406,16 @@ func (r *reachingValues) solve() {
 				fail(proof)
 				break
 			}
+			if step, ok := stmt.(*ir.AssignOpStmt); ok && step.X == x && r.scanStep(step, goal) {
+				// An incoming count in [0,len] stays there after a step below
+				// len. Prove the incoming count too, including a zero-trip path.
+				goal.upper = false
+				if !r.depend(proof, prev, x, goal) {
+					fail(proof)
+					break
+				}
+				continue
+			}
 			if goal.header != nil && goal.offset == nil && !goal.descending && !goal.strict && goal.minimum == 0 {
 				// A nonnegative count taken from a prefix can be
 				// subtracted from its endpoint without underflow.
@@ -455,6 +466,51 @@ func allProven(proofs []*valueProof) bool {
 		}
 	}
 	return true
+}
+
+// A unit increment after i < len(s) cannot wrap. The comparison
+// must cover the same index and header at the post, including continue
+// paths. This is an endpoint proof, never proof of a valid subscript.
+func (r *reachingValues) scanStep(step *ir.AssignOpStmt, g valueGoal) bool {
+	if g.strict || g.progress || g.minimum != 0 || g.endpoint != nil || g.offset != nil || g.witness != nil || g.onePast || g.descending {
+		return false
+	}
+	input := g.header
+	if g.limit != nil && g.limit.stable {
+		input = g.limit.input
+	}
+	if input == nil || input.Addrtaken() || input.IsClosureVar() || r.blocked[input] {
+		return false
+	}
+	if r.scans == nil {
+		r.scans = scanHeaders(r.fn)
+	}
+	return r.scans[step] == input
+}
+
+// Only a unique post can inherit the comparison at its loop head.
+// Record other occurrences too, so sharing a node cannot transfer a
+// bound to an unrelated increment.
+func scanHeaders(fn *ir.Func) map[ir.Node]*ir.Name {
+	headers := make(map[ir.Node]*ir.Name)
+	var w nodeWalk
+	w.visit = func(n ir.Node) bool {
+		if _, ok := n.(*ir.AssignOpStmt); ok {
+			_, seen := headers[n]
+			headers[n] = nil
+			if loop, ok := w.parent.(*ir.ForStmt); ok && !seen && loop.Post == n {
+				if i := scanIndex(fn, loop); i != nil {
+					index, header, op := lengthComparison(loop.Cond.(*ir.BinaryExpr))
+					if header != nil && op == ir.OLT && index == i && !writesIndices(loop.Body, header, nil) {
+						headers[n] = header
+					}
+				}
+			}
+		}
+		return w.children(n)
+	}
+	w.visit(fn)
+	return headers
 }
 
 // Return the name whose incoming value suffices for x after n.

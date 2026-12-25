@@ -31,6 +31,14 @@ func (reads presenceReads) verifyDivisors(fn *ir.Func) {
 		}
 	}
 	for x, ops := range uses {
+		if flag := nonzeroResult(fn, x); flag != nil {
+			for _, op := range ops {
+				site := f.presence.sites[op][0]
+				if f.guardEdges(entry, site, x, false, func(n ir.Node, yes bool) bool { return yes && n == flag }, nil) {
+					op.SetBounded(true)
+				}
+			}
+		}
 		zero := f.zeroPaths(fn, entry, x)
 		if zero == nil {
 			continue
@@ -114,4 +122,65 @@ func testZero(cmp *ir.BinaryExpr, x *ir.Name) (bool, bool) {
 		return sign <= 0, true
 	}
 	return false, false
+}
+
+// A result pair can certify a nonzero divisor on the true edge. Inspect
+// the concrete body, including every early return. A named result or a
+// deferred call could change the result after the return expression.
+// Require one immutable binding for both halves of the same call.
+func nonzeroResult(fn *ir.Func, x *ir.Name) *ir.Name {
+	as, ok := x.Defn.(*ir.AssignListStmt)
+	if !ok || len(as.Lhs) != 2 || as.Lhs[0] != x || !freshBindings(fn, as) {
+		return nil
+	}
+	flag, ok := as.Lhs[1].(*ir.Name)
+	if !ok || ir.IsBlank(flag) || !flag.Type().IsBoolean() {
+		return nil
+	}
+	if anyWithHidden(fn, func(n ir.Node) bool {
+		if cl, ok := n.(*ir.ClosureExpr); ok {
+			return capturesLocal(cl.Func, x) || capturesLocal(cl.Func, flag)
+		}
+		return n != as && writesIndex(n, x, flag)
+	}) {
+		return nil
+	}
+	call := lengthTuple(fn, as.Rhs)
+	if call == nil || !frameOperation(call) {
+		return nil
+	}
+	target := directTarget(call)
+	sig := target.Type()
+	if !concreteBody(target) || target.Sym().Linkname != "" || ir.IsIntrinsicSym(target.Sym()) || target.Pragma&^(ir.Noinline|ir.Nosplit) != 0 {
+		return nil
+	}
+	if sig.NumResults() != 2 || sig.Result(0).Sym != nil || sig.Result(1).Sym != nil || sig.Result(0).Type != x.Type() || sig.Result(1).Type != flag.Type() {
+		return nil
+	}
+	found := false
+	invalid := anyWithHidden(target, func(n ir.Node) bool {
+		if n.Op() == ir.ODEFER || n.Op() == ir.OCLOSURE {
+			return true
+		}
+		ret, ok := n.(*ir.ReturnStmt)
+		if !ok {
+			return false
+		}
+		if len(ret.Init()) != 0 || len(ret.Results) != 2 {
+			return true
+		}
+		value, present := ret.Results[0], ret.Results[1]
+		if !ir.IsConst(present, constant.Bool) || len(present.Init()) != 0 {
+			return true
+		}
+		if !ir.BoolVal(present) {
+			return false
+		}
+		found = true
+		return !ir.IsConst(value, constant.Int) || len(value.Init()) != 0 || constant.Sign(value.Val()) == 0
+	})
+	if invalid || !found {
+		return nil
+	}
+	return flag
 }

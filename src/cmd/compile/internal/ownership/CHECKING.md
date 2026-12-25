@@ -354,6 +354,46 @@ The distinction between a local header and the lifetime of its elements follows 
 
 A static lookup has no cleanup entry. In the [catalog workload](testdata/bench/catalog/main.go), concatenation creates a separate string owner. The [allocation test](ledger_linux_amd64_test.go) checks the bytes and retirement of every key.
 
+## Constant map lookups and scan bounds
+
+For a [private map literal](constantmap.go), check the complete use set
+before removing its storage. Every key and value must be a typed constant.
+An initializer that can call back into the package before the declaration
+prevents the transformation. A write, alias, address, iteration or unknown
+operand also rules it out. The compiler walks hidden operands as well.
+
+Generate balanced searches in declaration order for the result forms
+actually used. Evaluating the key as an argument preserves effects even
+on misses and in empty maps. A missing key produces the element zero and
+a false presence bit. An entry containing zero produces a true bit.
+Only a length read can become a constant without evaluating a key.
+
+A [divisor proof](divisor.go) can use a success bit when every successful
+return in the concrete callee supplies a nonzero integer constant.
+The caller must bind both results of that call together. Neither may
+change or be captured. Every incoming path to the division must pass
+the true edge of that binding without crossing its definition again.
+A conversion that loses bits invalidates the conclusion.
+
+A [unit scan](reaching.go) can establish an inclusive endpoint for
+a local slice or a returned length. Check the initial count even on
+a zero-trip path. The post must be unique and dominated by the strict
+length test. Neither the index nor the header can change on the way to
+that post, including through a continue. Incrementing below the length
+cannot wrap. A count equal to the length permits slicing but does not
+justify a subscript. [Regression tests](constantmap_test.go) cover both
+results, changed bounds and crossed definitions.
+
+A [worker parsing a sequence](drainloop.go) can skip an optional
+prefix if another step consumes input on every path back to the loop
+condition. First prove that every update leaves at most the old length.
+For a bounded suffix the lower index is nonnegative, so a separate
+nonzero guard proves a strict decrease. Trace back through any cuts
+that could leave the length unchanged, including on continue edges.
+A loop with a path that can repeatedly consume zero still fails.
+The [forward model](drainloop_internal_test.go) checks this backward
+analysis against independently enumerated paths.
+
 ## Read-only tables of records
 
 A [record table](rowtable.go) can be a package array or slice of small structs containing strings and scalars. The initializer must use static values. The checker proves each index against the array bound, an observed slice length or a [verified static length](frozen.go). A field read can outlive the lookup because the table and all its strings have program lifetime.

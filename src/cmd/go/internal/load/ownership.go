@@ -73,7 +73,7 @@ func ownershipSources(path string) []string {
 		return []string{"mac.go", "port.go", "zownership.go"}
 	case "reflect":
 		return []string{"zownership.go"}
-	case "os", "time":
+	case "os":
 		return []string{"ownership_linux_amd64.go"}
 	case "slices":
 		return []string{"iter.go", "ownership.go", "slices.go", "zownership.go", "zsortanyfunc.go"}
@@ -87,6 +87,8 @@ func ownershipSources(path string) []string {
 	case "syscall":
 		return []string{"net.go", "ownership_linux_amd64.go", "rlimit_stub.go",
 			"zerrors_linux_amd64.go", "zsysnum_linux_amd64.go", "ztypes_linux_amd64.go"}
+	case "time":
+		return []string{"ownership_duration.go", "ownership_linux_amd64.go"}
 	case "unicode":
 		return []string{"casetables.go", "digit.go", "letter.go", "ownership.go", "tables.go"}
 	}
