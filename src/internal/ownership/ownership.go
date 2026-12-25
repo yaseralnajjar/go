@@ -33,3 +33,10 @@ func NumField(v any, spec string) int
 //
 //go:noescape
 func Field(v any, spec string, i int) (string, uint64, int, uint64)
+
+// Unreachable requires specialization to eliminate the enclosing
+// case. A remaining call is a compile-time error with the supplied
+// diagnostic. It has no runtime implementation.
+//
+//go:noescape
+func Unreachable(reason string)

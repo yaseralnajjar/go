@@ -37,11 +37,23 @@ func interfaceResults(sig *types.Type) bool {
 
 func templateSignature(fn *ir.Func) bool {
 	sig := fn.Type()
-	if sig.Recv() != nil || sig.IsVariadic() || sig.HasShape() ||
-		fn.Sym().Linkname != "" || fn.Pragma&^ir.Noinline != 0 || !interfaceResults(sig) {
+	if sig.Recv() != nil || sig.HasShape() ||
+		fn.Sym().Linkname != "" || fn.Pragma&^ir.Noinline != 0 {
+		return false
+	}
+	// A variadic instance has a fixed signature before the error
+	// pass. The original declaration gets no error ABI of its own.
+	if !interfaceResults(sig) && !(sig.IsVariadic() && statusPrefix(sig, false)) {
 		return false
 	}
 	found := false
+	if sig.IsVariadic() {
+		f := sig.Param(sig.NumParams() - 1)
+		if f.Sym == nil || f.Sym.IsBlank() || !templateParameter(f.Type.Elem()) {
+			return false
+		}
+		found = true
+	}
 	for _, f := range sig.Params() {
 		if f.Type.IsInterface() {
 			if f.Sym == nil || f.Sym.IsBlank() || !templateParameter(f.Type) {
@@ -164,6 +176,10 @@ func exportInterfaceTemplates(pkg *ir.Package) {
 	for _, fn := range pkg.Funcs {
 		if !pkg.OwnershipTemplates[fn] {
 			continue
+		}
+		if fn.Type().IsVariadic() && interfaceTemplate(fn) && argumentList(fn) == nil {
+			reject(fn, "variadic interface slice may only be ranged over, measured, or forwarded unchanged")
+			return
 		}
 		plan := interfacePlan{templates: pkg.OwnershipTemplates, formals: make(map[*ir.Name]*interfaceParam)}
 		for _, f := range fn.Type().Params() {

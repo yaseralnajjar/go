@@ -167,8 +167,9 @@ type PackageOwnership struct {
 	// discard declarations between reads of different templates.
 	OwnershipNextTemplate int
 
-	// OwnershipInstances contains private interface specializations in
-	// libraries. Only the original source template may be re-exported.
+	// OwnershipInstances contains private library specializations and
+	// fixed-arity copies of variadic interface functions. Only the
+	// original source template may be re-exported.
 	OwnershipInstances map[*Func]bool
 
 	// OwnershipClosureCalls records lifted calls to returned closures

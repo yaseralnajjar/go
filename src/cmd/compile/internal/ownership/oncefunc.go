@@ -206,7 +206,11 @@ func instantiateAction(fn, action *ir.Func) ir.Nodes {
 // reconnecting each declaration to the corresponding copied statement.
 // The caller supplies the bindings for all parameters and captures.
 func copyFrameBody(fn, action *ir.Func, copies map[ir.Node]ir.Node) ir.Nodes {
-	for _, v := range action.Dcl {
+	return copyFrameList(fn, action.Dcl, action.Body, copies)
+}
+
+func copyFrameList(fn *ir.Func, dcl []*ir.Name, list ir.Nodes, copies map[ir.Node]ir.Node) ir.Nodes {
+	for _, v := range dcl {
 		if v.Class != ir.PAUTO {
 			continue
 		}
@@ -229,11 +233,11 @@ func copyFrameBody(fn, action *ir.Func, copies map[ir.Node]ir.Node) ir.Nodes {
 		ir.EditChildrenWithHidden(x, copyNode)
 		return x
 	}
-	body := make(ir.Nodes, len(action.Body))
-	for i, n := range action.Body {
+	body := make(ir.Nodes, len(list))
+	for i, n := range list {
 		body[i] = copyNode(n)
 	}
-	for _, v := range action.Dcl {
+	for _, v := range dcl {
 		if v.Class == ir.PAUTO {
 			copies[v].(*ir.Name).Defn = copies[v.Defn]
 		}

@@ -205,6 +205,9 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 	// checking whether a helper forwards a private builder write.
 	buffers := lowerInterfaceParams(pkg, receivers)
 	if base.Errors() == 0 {
+		expandInterfaceUpdates(pkg, privateCaps)
+	}
+	if base.Errors() == 0 {
 		lowerReflection(pkg)
 	}
 	if base.Errors() == 0 {

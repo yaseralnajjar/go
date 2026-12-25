@@ -221,7 +221,7 @@ func interfaceCall(call *ir.CallExpr, parent ir.Node, arity int) bool {
 	// An unnormalized defer can still have GoDefer clear. The deferred
 	// call saves its operands, even when its ordinary result is empty.
 	delayed, _ := parent.(*ir.GoDeferStmt)
-	if delayed != nil && delayed.Call == call || call.GoDefer || call.IsDDD || call.DeferAt != nil || call.RType != nil || len(call.KeepAlive) != 0 || len(call.Args) != arity {
+	if delayed != nil && delayed.Call == call || call.GoDefer || call.IsDDD != call.Fun.Type().IsVariadic() || call.DeferAt != nil || call.RType != nil || len(call.KeepAlive) != 0 || len(call.Args) != arity {
 		reject(call, "interface arguments require a direct synchronous call")
 		return false
 	}

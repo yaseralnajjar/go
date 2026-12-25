@@ -18,6 +18,7 @@ import (
 type templateInstance struct {
 	fn        *ir.Func
 	receivers *templateReceiver
+	arity     int // argument count after expansion of a variadic interface
 }
 
 type templateReceiver struct {
@@ -62,6 +63,16 @@ func (m *templateTypes) optionalMethod(pkg *ir.Package, fn *ir.Func, call *ir.Ca
 
 func (m *templateTypes) key(fn *ir.Func, args ir.Nodes, bindings map[*ir.Name]*types.Type) templateInstance {
 	key := templateInstance{fn: fn}
+	if fn.Type().IsVariadic() {
+		key.arity = len(args)
+		for i, p := range args {
+			if i >= fn.Type().NumParams()-1 || fn.Type().Param(i).Type.IsInterface() {
+				t := receiverType(m.origins.Lookup(p), bindings)
+				key.receivers = m.intern(key.receivers, i, t)
+			}
+		}
+		return key
+	}
 	for i, p := range fn.Type().RecvParams() {
 		if i >= len(args) {
 			return templateInstance{fn: fn}
@@ -141,6 +152,14 @@ func (m *templateTypes) recordReceiver(arg ir.Node, bindings map[*ir.Name]*types
 // A library can specialize a call if every interface parameter has a
 // concrete binding. A method's receiver occupies the first slot.
 func (key templateInstance) concrete() bool {
+	if key.fn.Type().IsVariadic() {
+		for r := key.receivers; r != nil; r = r.prev {
+			if r.typ == nil {
+				return false
+			}
+		}
+		return true
+	}
 	params := key.fn.Type().RecvParams()
 	r := key.receivers
 	found := false
@@ -213,11 +232,15 @@ func instantiateOwnershipTemplates(pkg *ir.Package) {
 		}
 		for f := caller; f != nil; f = parents[f].caller {
 			if parents[f].decl == key.fn {
+				if key.fn.Type().IsVariadic() {
+					base.ErrorfAt(site.Pos(), 0, "ownership: recursive variadic specialization requires an unchanged argument list")
+					return nil
+				}
 				return f
 			}
 		}
 		fn := key.fn
-		if local[fn] {
+		if local[fn] && !fn.Type().IsVariadic() {
 			local[fn] = false
 			work = append(work, fn)
 		} else {
@@ -233,6 +256,10 @@ func instantiateOwnershipTemplates(pkg *ir.Package) {
 			base.ErrorfAt(site.Pos(), 0, "ownership: empty interface template for %v", key.fn)
 			return nil
 		}
+		if key.fn.Type().IsVariadic() && !ownership.ExpandInterfaceArguments(fn, key.arity) {
+			base.ErrorfAt(site.Pos(), 0, "ownership: variadic interface arguments must be consumed by a direct range or forwarding call")
+			return nil
+		}
 		// An interface template may reach a private helper through
 		// multiple forwarding packages. Preserve the original call
 		// before any call site is rebound to a local instance.
@@ -241,7 +268,7 @@ func instantiateOwnershipTemplates(pkg *ir.Package) {
 		}
 		copies[key] = fn
 		parents[fn] = expansion{key.fn, caller}
-		if !main && !ownership.StandaloneTemplate(key.fn) {
+		if (!main || key.fn.Type().IsVariadic()) && !ownership.StandaloneTemplate(key.fn) {
 			if pkg.OwnershipInstances == nil {
 				pkg.OwnershipInstances = make(map[*ir.Func]bool)
 			}
@@ -311,11 +338,23 @@ func instantiateOwnershipTemplates(pkg *ir.Package) {
 			if !private && !pkg.OwnershipTemplates[name.Func] || ownership.CallbackIndex(name.Func) >= 0 || ownership.LaunchTemplate(pkg, name.Func) || ownership.ContextTemplate(pkg, name.Func) || ownership.SliceUpdateTemplate(pkg, name.Func) || ownership.CollectionTemplate(pkg, name.Func) || ownership.GraphTemplate(pkg, name.Func) || ownership.SyncMethodTemplate(pkg, name.Func) || ownership.ResultPathTemplate(pkg, name.Func) {
 				return
 			}
-			key := receivers.key(name.Func, call.Args, bindings)
+			args := call.Args
+			if name.Func.Type().IsVariadic() {
+				var ok bool
+				args, ok = ownership.InterfaceArguments(call)
+				if !ok {
+					return
+				}
+			}
+			key := receivers.key(name.Func, args, bindings)
 			if !main && !ownership.StandaloneTemplate(name.Func) && !key.concrete() {
 				return
 			}
 			if fn := instance(key, call); fn != nil {
+				if name.Func.Type().IsVariadic() {
+					call.Args = args
+					call.IsDDD = false
+				}
 				call.Fun = fn.Nname
 			}
 		})

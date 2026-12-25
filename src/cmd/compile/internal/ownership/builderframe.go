@@ -208,7 +208,7 @@ func placeReceiverFrame(caller, target *ir.Func, call *ir.CallExpr, stmt ir.Node
 	var pre, body, results ir.Nodes
 	for i, arg := range args {
 		param := sig.Param(i).Nname.(*ir.Name)
-		if builderPointer(param.Type()) || forwardedHeader(caller, arg, param) {
+		if builderPointer(param.Type()) || forwardedHeader(caller, arg, param) || forwardedBox(caller, arg, param) {
 			copies[param] = arg
 			continue
 		}
@@ -304,4 +304,34 @@ func stableBuilder(fn *ir.Func, arg ir.Node) bool {
 func forwardedHeader(fn *ir.Func, arg ir.Node, param *ir.Name) bool {
 	x, ok := arg.(*ir.Name)
 	return ok && view(param.Type()) && x.Curfn == fn && !x.IsClosureVar() && !ir.Reassigned(x) && !ir.Reassigned(param)
+}
+
+// A forwarding frame may pass a string or slice through an empty
+// interface. Preserve a stable header at each direct call instead
+// of storing it in an interface local with an independent lifetime.
+// All uses still have to pass concrete argument and loan checking.
+func forwardedBox(fn *ir.Func, arg ir.Node, param *ir.Name) bool {
+	if !param.Type().IsEmptyInterface() || param.Addrtaken() {
+		return false
+	}
+	v := concreteArgument(arg, param.Type(), true)
+	if v == nil || !v.Type().IsString() && !view(v.Type()) {
+		return false
+	}
+	if x, ok := v.(*ir.Name); ok {
+		if x.Curfn != fn || ir.Reassigned(x) {
+			return false
+		}
+	} else if v.Op() != ir.OLITERAL {
+		return false
+	}
+	var w nodeWalk
+	w.visit = func(n ir.Node) bool {
+		if n != param {
+			return w.children(n)
+		}
+		call, ok := w.parent.(*ir.CallExpr)
+		return !ok || directTarget(call) == nil || !slices.Contains(call.Args, n) || !frameOperation(call)
+	}
+	return !w.visit(param.Curfn)
 }

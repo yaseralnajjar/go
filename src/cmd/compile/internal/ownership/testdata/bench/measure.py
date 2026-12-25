@@ -341,6 +341,7 @@ WORKLOADS = (
     ("fieldspace", 3 * 32768),
     ("cleanpaths", 4 * 16384),
     ("bufrecords", 2 * 32768),
+    ("defaultformat", 1 << 17),
     ("boundfn", 1 << 18),
     ("searchfn", 1 << 18),
     ("reversefn", 1 << 22),

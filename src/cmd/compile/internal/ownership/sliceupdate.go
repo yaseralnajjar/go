@@ -44,6 +44,44 @@ func expandSliceUpdates(pkg *ir.Package, read func(*ir.Package, *ir.Func) *ir.Fu
 			}
 		}
 	}
+	u.expandCalls()
+}
+
+// After interface specialization a helper can become an ordinary
+// growth frame. Use its checked local body. Reading from the archive
+// again would restore the interface parameters and discard type tests.
+func expandInterfaceUpdates(pkg *ir.Package, privateCaps map[*ir.Name]bool) {
+	if len(pkg.OwnershipInstances) == 0 {
+		return
+	}
+	var candidates []*ir.Func
+	for _, fn := range pkg.Funcs {
+		if pkg.OwnershipInstances[fn] && sliceUpdateSignature(fn) {
+			candidates = append(candidates, fn)
+		}
+	}
+	if len(candidates) == 0 {
+		return
+	}
+	u := sliceUpdates{pkg: pkg, specialized: true, privateCaps: privateCaps, costs: make(map[*ir.Func]int), used: make(map[*ir.Func]bool)}
+	ir.VisitFuncsBottomUp(candidates, func(group []*ir.Func, recursive bool) {
+		if recursive {
+			return
+		}
+		for _, fn := range group {
+			if pkg.OwnershipInstances[fn] && concreteBody(fn) && !fn.Nname.Addrtaken() && u.frame(fn) {
+				u.costs[fn] = recordCost(fn)
+				u.budget += 8 * u.costs[fn]
+			}
+		}
+	})
+	if len(u.costs) != 0 {
+		u.expandCalls()
+	}
+}
+
+func (u *sliceUpdates) expandCalls() {
+	pkg := u.pkg
 	for _, caller := range pkg.Funcs {
 		if u.costs[caller] != 0 || !concreteDeclaration(caller) || !tailFrame(caller) {
 			continue
@@ -56,6 +94,7 @@ func expandSliceUpdates(pkg *ir.Package, read func(*ir.Package, *ir.Func) *ir.Fu
 }
 
 type sliceUpdates struct {
+	specialized bool // consume resolved bodies directly
 	pkg         *ir.Package
 	read        func(*ir.Package, *ir.Func) *ir.Func
 	privateCaps map[*ir.Name]bool
@@ -83,7 +122,7 @@ func (u *sliceUpdates) export(fn *ir.Func) {
 }
 
 func (u *sliceUpdates) candidate(fn *ir.Func) bool {
-	return u.costs[fn] != 0 || SliceUpdateTemplate(u.pkg, fn)
+	return u.costs[fn] != 0 || !u.specialized && SliceUpdateTemplate(u.pkg, fn)
 }
 
 // Bind each invocation to fresh locals. Re-read nested callees from
@@ -117,9 +156,18 @@ func (u *sliceUpdates) expand(caller, body *ir.Func) {
 		} else if !plainNil(arg) && arg.Op() != ir.OMAKESLICE {
 			return nil
 		}
-		frame := readFrame(u.pkg, target, u.read)
-		if frame == nil || !u.frame(frame) {
-			return nil
+		var frame *ir.Func
+		if u.specialized {
+			// Only locals need fresh identities here. bindFrame replaces
+			// all formal parameters before the body enters its caller.
+			frame = ir.NewFunc(target.Pos(), target.Nname.Pos(), target.Sym(), target.Type())
+			frame.DeclareParams(false)
+			frame.Body = copyFrameBody(frame, target, make(map[ir.Node]ir.Node))
+		} else {
+			frame = readFrame(u.pkg, target, u.read)
+			if frame == nil || !u.frame(frame) {
+				return nil
+			}
 		}
 		if target.Sym().Pkg != types.LocalPkg {
 			// Private callees can first become visible while reading a body.

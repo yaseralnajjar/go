@@ -42,15 +42,32 @@ func fieldIntrinsic(fn *ir.Func) bool {
 	return false
 }
 
+// An unsupported arm of a type switch is safe to omit only when
+// specialization has ruled it out. No runtime branch implements this
+// operation, even in an unoptimized build.
+func staticFailure(fn *ir.Func) bool {
+	if fn == nil || fn.Sym() == nil || fn.Sym().Pkg == nil || fn.Sym().Pkg.Path != "internal/ownership" || fn.Sym().Name != "Unreachable" || fn.Sym().Linkname != "" {
+		return false
+	}
+	t := fn.Type()
+	return t.Recv() == nil && !t.HasShape() && !t.IsVariadic() && t.NumParams() == 1 && t.Param(0).Type == types.Types[types.TSTRING] && t.NumResults() == 0
+}
+
+// StaticOperation reports the compiler-only operations in internal/ownership.
+// The definition pass also verifies their exact signatures.
+func StaticOperation(name string) bool {
+	return name == "Field" || name == "NumField" || name == "Unreachable"
+}
+
 func takeFieldIntrinsic(pkg *ir.Package) {
 	if !base.Flag.Std || base.Ctxt.Pkgpath != "internal/ownership" {
 		return
 	}
 	pkg.Funcs = slices.DeleteFunc(pkg.Funcs, func(fn *ir.Func) bool {
-		if fn.Sym().Name != "Field" && fn.Sym().Name != "NumField" {
+		if !StaticOperation(fn.Sym().Name) {
 			return false
 		}
-		if !fieldIntrinsic(fn) || len(fn.Body) != 0 || fn.Pragma != ir.Noescape {
+		if !fieldIntrinsic(fn) && !staticFailure(fn) || len(fn.Body) != 0 || fn.Pragma != ir.Noescape {
 			reject(fn, "invalid declaration of internal/ownership."+fn.Sym().Name)
 		}
 		markIntrinsic(pkg, fn)
@@ -69,7 +86,16 @@ func lowerFieldLookups(pkg *ir.Package) {
 	var edit func(ir.Node) ir.Node
 	edit = func(n ir.Node) ir.Node {
 		ir.EditChildrenWithHidden(n, edit)
-		if target := directTarget(n); fieldIntrinsic(target) {
+		target := directTarget(n)
+		if staticFailure(target) {
+			call := n.(*ir.CallExpr)
+			reason := "cannot prove this call unreachable"
+			if len(call.Args) == 1 && ir.IsConst(call.Args[0], constant.String) {
+				reason = ir.StringVal(call.Args[0])
+			}
+			reject(call, reason)
+		}
+		if fieldIntrinsic(target) {
 			call := n.(*ir.CallExpr)
 			if interfaceCall(call, nil, target.Type().NumParams()) {
 				return lookups.lower(call)
