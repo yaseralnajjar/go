@@ -138,6 +138,25 @@ or a wait. Close prevents new acquisitions, wakes pending operations and
 waits for both directions to release the descriptor before closing it.
 For a blocking file the last active caller performs the close.
 
+Managed stream sockets use [single transfers](../../../../runtime/ownership_file_linux_amd64.s)
+with `MSG_DONTWAIT`. A duplicated descriptor can share file status flags.
+The per-call flag keeps the kernel from waiting for readiness even if
+another user changes those flags. Sends also set `MSG_NOSIGNAL`, so a
+[disconnected peer](testdata/netpoll/disconnect.go) returns `EPIPE`.
+The [linker](../../../link/internal/ld/ownershipfile.go) verifies the
+declaring package, the wrapper's calls, the exact flags, the slice length
+and the absence of socket address arguments. The worker keeps its buffer
+through the completion park. On `EAGAIN` the caller enters the readiness
+protocol below. Blocking descriptors, files and datagrams retain their
+original syscall paths.
+
+Both transfer directions use the [target error table](fileio.go) from
+the checked syscall archive. Its private export data contains ordered
+number and message pairs. The compiler rejects invalid record counts,
+ordering, sizes and trailing data. Only descriptor packages construct
+the full runtime offset table. Direct importers can also return constant
+`syscall.Errno` values with the target message and numeric identity.
+
 [Registration](../../../../runtime/ownership_netpoll_linux_amd64.go) uses
 a scheduler generation. A waiter samples it before inspecting the descriptor.
 The scheduler serializes registration with notifications. A notification
