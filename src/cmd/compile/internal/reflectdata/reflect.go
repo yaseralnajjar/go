@@ -675,10 +675,10 @@ func hashMightPanic(t *types.Type) bool {
 	}
 }
 
-// formalType replaces predeclared aliases with real types.
+// FormalType replaces predeclared aliases with real types.
 // They've been separate internally to make error messages
 // better, but we have to merge them in the reflect tables.
-func formalType(t *types.Type) *types.Type {
+func FormalType(t *types.Type) *types.Type {
 	switch t {
 	case types.AnyType, types.ByteType, types.RuneType:
 		return types.Types[t.Kind()]
@@ -687,7 +687,7 @@ func formalType(t *types.Type) *types.Type {
 }
 
 func writeType(t *types.Type) *obj.LSym {
-	t = formalType(t)
+	t = FormalType(t)
 	if t.IsUntyped() {
 		base.Fatalf("writeType %v", t)
 	}

@@ -2130,6 +2130,10 @@ func (w *writer) expr(expr syntax.Expr) {
 			break
 		}
 
+		if base.Flag.Ownership && len(expr.ArgList) == 0 && w.ownershipTypeFor(expr) {
+			return
+		}
+
 		var rtype types2.Type
 		if tv.IsBuiltin() {
 			switch obj, _ := lookupObj(w.p, syntax.Unparen(expr.Fun)); obj.Name() {

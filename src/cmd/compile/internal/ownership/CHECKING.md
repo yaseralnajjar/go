@@ -4739,6 +4739,49 @@ with a different dynamic type. Pointer-containing interface payloads
 still need a separate ownership or borrowing proof. These checks do
 not establish general reflection or dynamic JSON serialization.
 
+## Static type descriptors
+
+In a checked package the compiler can use a type descriptor only while
+compiling the program. The [reader](../noder/ownershipmetadata.go)
+records a direct `TypeFor[T]()` query as the type of a typed nil pointer
+followed by `Elem`. This also describes interface types, whose zero
+values would lose their identity if passed to `TypeOf`.
+
+```go
+type Reply struct { ID uint64 }
+type Lookup func(string) (Reply, error)
+
+var lookup = reflect.TypeFor[Lookup]()
+
+func returnsReply() bool {
+    return lookup.Out(0) == reflect.TypeFor[Reply]()
+}
+```
+
+[Private descriptors](reflectionglobal.go) must be initialized before
+any package operation that might observe a partially initialized
+binding. A descriptor alias carries the same query. The final walk
+rejects retained references, writes and address uses. For local queries
+the [lowering pass](reflection.go) preserves the evaluation of ordinary
+arguments, including the order of two operands to a type relation.
+Invalid projections and unresolved calls fail compilation.
+
+Concrete types use the compiler’s type identity, method set, assignment
+and ABI layout rules. A generic function can ask for the size of its
+type parameter across a package boundary. A shared instantiation may
+lose the declared name and methods, or coalesce pointers with different
+element types. Queries depending on those distinctions require concrete
+type information. A matching representation alone cannot prove identity.
+
+The runtime supplies the declarations of `internal/abi`. A checked
+package can use constants, layouts and statically resolved descriptor
+queries. The compiler rejects initialization dependencies and remaining
+executable references before removing the import. The linker also checks
+reachable relocations from checked packages. This gives no permission
+to invoke native hash functions or retain runtime pointers. See the
+[descriptor tests](reflection_test.go) for the accepted and rejected
+cases. Dynamic reflection and shared descriptor caches remain open.
+
 ## Type tests on interface arguments
 
 A library can forward an interface to another package that calls

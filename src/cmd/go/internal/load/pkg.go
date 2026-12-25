@@ -3331,10 +3331,12 @@ func setToolFlags(ld *modload.Loader, pkgs ...*Package) {
 			seen[p] = true
 			// Internal.Imports also contains implicit toolchain dependencies.
 			for _, dep := range p.Internal.Imports {
-				// Static reflection uses the runtime's ABI and map types in
-				// declarations only. The compiler verifies that this archive
-				// contains no executable code or package variables.
-				if p.Standard && p.ImportPath == "reflect" && dep.Standard && (dep.ImportPath == "internal/abi" || dep.ImportPath == "internal/runtime/maps") {
+				// ABI types and constants come from the runtime archive.
+				// Reflection declarations also use the native map types.
+				// The compiler must discharge descriptor queries and remove
+				// the import before the checked package can link.
+				if dep.Standard && (dep.ImportPath == "internal/abi" ||
+					p.Standard && p.ImportPath == "reflect" && dep.ImportPath == "internal/runtime/maps") {
 					continue
 				}
 				// CPU detection is part of native runtime startup. Keep

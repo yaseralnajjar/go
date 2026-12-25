@@ -2626,6 +2626,23 @@ func (r *reader) expr() (res ir.Node) {
 		// new(T)
 		return typecheck.Expr(ir.NewUnaryExpr(pos, ir.ONEW, r.exprType()))
 
+	case exprOwnershipTypeFor:
+		// TypeOf((*T)(nil)).Elem() carries T even for an interface.
+		// Preserve the actual operations until the static reflection
+		// pass can prove the complete chain of descriptor uses.
+		pos := r.pos()
+		of := r.obj()
+		t := r.typ()
+		if !base.Flag.Ownership {
+			base.ErrorfAt(pos, 0, "ownership: checked type query requires -ownership")
+		}
+		recv := typecheck.Call(pos, of, ir.Nodes{ir.NewNilExpr(pos, types.NewPtr(t))}, false)
+		elem := typecheck.Lookup("Elem")
+		if recv.Type().IsInterface() {
+			return typecheck.Call(pos, typecheck.XDotMethod(pos, recv, elem, true), nil, false)
+		}
+		return typecheck.Call(pos, typecheck.NewMethodExpr(pos, recv.Type(), elem), ir.Nodes{recv}, false)
+
 	case exprSizeof:
 		return ir.NewUintptr(r.pos(), r.typ().Size())
 

@@ -509,7 +509,8 @@ func (ctxt *Link) checkOwnershipText() {
 		if !ldr.AttrReachable(s) || ldr.SymType(s).IsDWARF() {
 			continue
 		}
-		if unit := ldr.SymUnit(s); unit != nil && !unit.Lib.Ownership && strings.HasPrefix(unit.Lib.Pkg, objabi.OwnershipBootstrapPrefix) {
+		unit := ldr.SymUnit(s)
+		if unit != nil && !unit.Lib.Ownership && strings.HasPrefix(unit.Lib.Pkg, objabi.OwnershipBootstrapPrefix) {
 			Exitf("ownership: bootstrap-only symbol %s is reachable", ldr.SymName(s))
 		}
 		isText := ldr.SymType(s).IsText()
@@ -579,9 +580,14 @@ func (ctxt *Link) checkOwnershipText() {
 			if cpu.private[target] && (!isText || !ctxt.ownershipCall(s, r) || !cpu.consume(s, target)) {
 				Exitf("ownership: invalid CPU startup call from %s to %s", ldr.SymName(s), ldr.SymName(target))
 			}
-			if to := ldr.SymUnit(target); to != nil && to.Lib.Pkg == "internal/cpu" {
-				if from := ldr.SymUnit(s); from != nil && from.Lib.Ownership && (!isText || !ownershipCPURead(ldr, r)) {
-					Exitf("ownership: %s cannot access private CPU symbol %s", ldr.SymName(s), ldr.SymName(target))
+			if to := ldr.SymUnit(target); to != nil && unit != nil && unit.Lib.Ownership {
+				switch to.Lib.Pkg {
+				case "internal/cpu":
+					if !isText || !ownershipCPURead(ldr, r) {
+						Exitf("ownership: %s cannot access private CPU symbol %s", ldr.SymName(s), ldr.SymName(target))
+					}
+				case "internal/abi":
+					Exitf("ownership: %s cannot access native ABI symbol %s", ldr.SymName(s), ldr.SymName(target))
 				}
 			}
 			if (target == args.slot || target == env.slot) && s != initArgs && s != releaseArgs {

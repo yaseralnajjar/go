@@ -65,7 +65,7 @@ func (pw *pkgWriter) checkReflectionDecls(noders []*noder) {
 			case *syntax.ConstDecl, *syntax.TypeDecl:
 				continue
 			case *syntax.FuncDecl:
-				if d.Body == nil && d.Name.Value != "init" && d.Pragma == nil {
+				if d.Pragma == nil && (d.Body == nil && d.Name.Value != "init" || pw.reflectionTypeFor(d)) {
 					continue
 				}
 			}
@@ -89,10 +89,22 @@ func (pw *pkgWriter) checkOwnershipSyntax(noders []*noder) {
 	addressed := false
 	asserted := make(map[*syntax.Name]bool)
 	launchers := pw.entryLaunchers(allowed)
+	queries := make(map[*syntax.Name]bool)
 	cpu := slices.ContainsFunc(pw.curpkg.Imports(), func(p *types2.Package) bool { return p.Path() == "internal/cpu" })
 	for _, p := range noders {
 		syntax.Inspect(p.file, func(n syntax.Node) bool {
 			switch n := n.(type) {
+			case *syntax.CallExpr:
+				if len(n.ArgList) == 0 {
+					if idx, ok := syntax.Unparen(n.Fun).(*syntax.IndexExpr); ok {
+						switch target := syntax.Unparen(idx.X).(type) {
+						case *syntax.Name:
+							queries[target] = true
+						case *syntax.SelectorExpr:
+							queries[target.Sel] = true
+						}
+					}
+				}
 			case *syntax.AssignStmt:
 				if cpu {
 					pw.checkCPUWrite(n.Lhs)
@@ -123,6 +135,9 @@ func (pw *pkgWriter) checkOwnershipSyntax(noders []*noder) {
 				// dropping type references. The IR pass separately checks
 				// every use of Goexit before eliminating the runtime import.
 				obj := pw.info.Uses[n]
+				if obj != nil && obj.Pkg() != nil {
+					pw.checkDescriptorUse(n, obj, queries[n])
+				}
 				if obj != nil && obj.Pkg() != nil && obj.Pkg().Path() == "internal/cpu" {
 					switch x := obj.(type) {
 					case *types2.Func:

@@ -181,6 +181,8 @@ func (tag StructTag) Lookup(key string) (value string, ok bool)
 
 func TypeOf(i any) Type
 
+func TypeFor[T any]() Type { return TypeOf((*T)(nil)).Elem() }
+
 type Value struct {
 	typ_ *abi.Type
 

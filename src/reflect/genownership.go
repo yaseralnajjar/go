@@ -68,7 +68,7 @@ import (
 				}
 			case *ast.FuncDecl:
 				if d.Recv == nil {
-					if d.Name.Name != "TypeOf" && d.Name.Name != "ValueOf" {
+					if d.Name.Name != "TypeOf" && d.Name.Name != "ValueOf" && d.Name.Name != "TypeFor" {
 						continue
 					}
 				} else {
@@ -82,6 +82,15 @@ import (
 					}
 				}
 				d.Body = nil
+				if d.Name.Name == "TypeFor" {
+					// The checked archive has no rtype implementation. Use
+					// the equivalent public operations on a typed nil.
+					expr, err := parser.ParseExpr("TypeOf((*T)(nil)).Elem()")
+					if err != nil {
+						log.Fatal(err)
+					}
+					d.Body = &ast.BlockStmt{List: []ast.Stmt{&ast.ReturnStmt{Results: []ast.Expr{expr}}}}
+				}
 			default:
 				continue
 			}

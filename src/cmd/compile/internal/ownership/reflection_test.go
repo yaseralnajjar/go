@@ -5,6 +5,7 @@
 package ownership_test
 
 import (
+	"encoding/json"
 	"internal/testenv"
 	"path/filepath"
 	"strings"
@@ -30,6 +31,8 @@ func TestReflectionArchive(t *testing.T) {
 	for _, body := range []string{
 		"var v Value",
 		"func init() {}",
+		"type Type interface{Elem() Type}\nfunc TypeOf(any) Type\nfunc TypeFor[T any]() Type {println(1); return TypeOf((*T)(nil)).Elem()}",
+		"type Type interface{Elem() Type}\nfunc TypeOf(any) Type\nfunc TypeFor[T any]() Type {return TypeOf((*int)(nil)).Elem()}",
 		"func read() Value {return Value{}}",
 		"//go:noescape\nfunc read() Value",
 		"//go:linkname read other.read\nfunc read() Value",
@@ -151,4 +154,113 @@ func main(){
 		write(t, dir, "main.go", header+"_=packet.Read("+arg+")}")
 		rejectProfilesWith(t, dir, "cannot prove required slice length")
 	}
+}
+
+func TestReflectionTypeFor(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "schema/schema.go", `package schema
+import "reflect"
+type Request struct{ N int; Name string }
+type Handler func(Request,...string)(uint32,error)
+var req=reflect.TypeFor[Request]()
+var typ=reflect.TypeFor[Handler]()
+var shared=typ
+func Report(){
+ println(req.Field(0).Name,req.Field(1).Offset,req.Size(),req.Kind().String())
+ println(typ.NumIn(),shared.NumOut(),typ.IsVariadic(),shared.In(0)==req,typ.In(1).Elem().Name(),shared.Out(1).Name())
+}
+func Width[T any]()uintptr{return reflect.TypeFor[T]().Size()}`)
+	write(t, dir, "main.go", `package main
+import ("reflect"; "example.org/check/schema")
+type Reader interface{Read()int}
+type State int
+func(s *State)Read()int{return 42}
+func step(n int)int{println(n);return n}
+func main(){
+ schema.Report()
+ println(schema.Width[int](),schema.Width[bool](),schema.Width[*byte]())
+ t:=reflect.TypeFor[Reader]()
+ println(reflect.TypeFor[*State]().Implements(t),reflect.TypeFor[State]().Implements(t),reflect.TypeFor[*State]().AssignableTo(t))
+ println(reflect.TypeFor[chan int]().AssignableTo(reflect.TypeFor[<-chan int]()),reflect.TypeFor[<-chan int]().ChanDir()==reflect.RecvDir)
+ println(reflect.TypeFor[any]().Name()=="",reflect.TypeFor[any]()==reflect.TypeFor[interface{}]())
+ println(reflect.TypeOf(step(1)).AssignableTo(reflect.TypeOf(step(2))))
+}`)
+	checkProfiles(t, dir, "N 8 24 struct\n2 2 true true string error\n8 1 8\ntrue false true\ntrue true\ntrue true\n1\n2\ntrue\n")
+}
+
+func TestReflectionTypeForReject(t *testing.T) {
+	for _, tc := range []struct{ name, decl, body string }{
+		{"mutate", "var t=reflect.TypeFor[int]()", "t=reflect.TypeFor[bool](); println(t.Size())"},
+		{"address", "var t=reflect.TypeFor[int]()", "p:=&t; *p=nil; println(t.Size())"},
+		{"escape", "var t=reflect.TypeFor[int]()", "println(t)"},
+		{"function", "", "f:=reflect.TypeFor[int];println(f().Name())"},
+		{"shape", "func name[T any]()string{return reflect.TypeFor[T]().Name()}", "println(name[int]())"},
+		{"pointerShape", "func width[T any]()uintptr{return reflect.TypeFor[T]().Elem().Size()}", "println(width[*int](),width[*byte]())"},
+		{"identity", "func same[T any]()bool{return reflect.TypeFor[T]()==reflect.TypeFor[int]()}", "println(same[int]())"},
+		{"signature", "", "println(reflect.TypeFor[func(int)]().In(1).Name())"},
+		{"implements", "", "println(reflect.TypeFor[int]().Implements(reflect.TypeFor[int]()))"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", "package main\nimport \"reflect\"\n"+tc.decl+"\nfunc main(){"+tc.body+"}")
+			rejectProfiles(t, dir)
+		})
+	}
+}
+
+// Use a GOROOT overlay so the probe imports the real internal/abi archive.
+func TestReflectionABI(t *testing.T) {
+	dir := setup(t)
+	src := filepath.Join(testenv.GOROOT(t), "src")
+	const probe = "ownershipmetadata"
+	files := map[string]string{filepath.Join(src, probe, "query.go"): filepath.Join(dir, "query.txt")}
+	overlay := "-overlay=" + filepath.Join(dir, "overlay.json")
+	update := func() {
+		spec, err := json.Marshal(map[string]map[string]string{"Replace": files})
+		if err != nil {
+			t.Fatal(err)
+		}
+		write(t, dir, "overlay.json", string(spec))
+	}
+	update()
+	write(t, dir, "main.go", `package main
+import "ownershipmetadata"
+func main(){ownershipmetadata.Run()}`)
+	const header = "package ownershipmetadata\nimport \"internal/abi\"\n"
+	const query = header + `type Row struct{X int;Y bool}
+func Run(){
+ t:=abi.TypeFor[Row]()
+ println(t.Size(),t.Align(),t.FieldAlign(),t.Kind()==abi.Struct,t.Pointers(),t.HasName(),t.IsDirectIface())
+ println(t==abi.TypeOf((*Row)(nil)).Elem(),abi.TypeFor[any]().HasName(),abi.TypeFor[*Row]().IsDirectIface())
+}`
+	write(t, dir, "query.txt", query)
+	for _, flags := range [][]string{{overlay}, {overlay, "-ownership"}, {overlay, "-ownership", "-gcflags=all=-N -l"}} {
+		if out, err := build(t, dir, flags...); err != nil {
+			t.Fatalf("%v: %v %s", flags, err, out)
+		}
+		if out, err := testenv.Command(t, filepath.Join(dir, "app")).CombinedOutput(); err != nil || string(out) != "16 8 8 true false true false\ntrue false true\n" {
+			t.Fatalf("%v: %v %s", flags, err, out)
+		}
+	}
+	reject := func(want string) {
+		t.Helper()
+		out, err := build(t, dir, overlay, "-ownership", probe)
+		if err == nil || !strings.Contains(out, want) || strings.Contains(out, "internal compiler error") {
+			t.Errorf("expected %q: %v %s", want, err, out)
+		}
+	}
+	for _, tc := range []struct{ body, want string }{
+		{"if false { abi.NoEscape(nil) }", "ABI operation"},
+		{"println(abi.TypeFor[int]())", "statically resolved"},
+		{"println(abi.TypeOf(nil).Size())", "statically resolved"},
+		{"_ = abi.TypeFor[int]", "direct static query"},
+	} {
+		write(t, dir, "query.txt", header+"func Run(){"+tc.body+"}")
+		reject(tc.want)
+	}
+	files[filepath.Join(src, "internal", "abi", "ownership_init.go")] = filepath.Join(dir, "init.txt")
+	write(t, dir, "init.txt", "package abi\nfunc init(){println(1)}")
+	write(t, dir, "query.txt", query)
+	update()
+	reject("ABI metadata requires initialization")
 }

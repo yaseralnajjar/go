@@ -68,6 +68,21 @@ func reflectionType(t *types.Type, names ...string) bool {
 	return t != nil && t.Sym() != nil && t.Sym().Pkg != nil && t.Sym().Pkg.Path == "reflect" && slices.Contains(names, t.Sym().Name)
 }
 
+// Both reflection APIs describe the same compiler type. Only the ABI
+// uses a concrete pointer as its descriptor. Never materialize one in
+// checked code.
+func abiDescriptor(t *types.Type) bool {
+	if t == nil || !t.IsPtr() || t.Sym() != nil {
+		return false
+	}
+	s := t.Elem().Sym()
+	return s != nil && s.Pkg != nil && s.Pkg.Path == "internal/abi" && s.Name == "Type"
+}
+
+func descriptorType(t *types.Type) bool {
+	return reflectionType(t, "Type") || abiDescriptor(t)
+}
+
 // Only exact, synchronous calls can be replaced. Leave calls with hidden
 // initializers or a deferred invocation to the ordinary rejection path.
 func reflectionMethod(n ir.Node) (ir.Node, string, ir.Nodes) {
@@ -98,7 +113,7 @@ func reflectionMethod(n ir.Node) (ir.Node, string, ir.Nodes) {
 	}
 	if len(call.Init()) == 0 && call.Op() == ir.OCALLFUNC && s.Op() == ir.OMETHEXPR && len(call.Args) > 0 {
 		x := call.Args[0]
-		if reflectionType(x.Type(), "Value", "Kind", "StructTag", "StructField") {
+		if reflectionType(x.Type(), "Value", "Kind", "StructTag", "StructField") || abiDescriptor(x.Type()) {
 			return x, s.Sel.Name, call.Args[1:]
 		}
 	}
@@ -108,7 +123,7 @@ func reflectionMethod(n ir.Node) (ir.Node, string, ir.Nodes) {
 // A checked template may forward its interface parameter to one of
 // these operations. Only its concrete instance can answer the query.
 func reflectionIntrinsic(fn *ir.Func) bool {
-	if fn == nil || fn.Sym() == nil || fn.Sym().Pkg == nil || fn.Sym().Pkg.Path != "reflect" || fn.Sym().Linkname != "" {
+	if fn == nil || fn.Sym() == nil || fn.Sym().Pkg == nil || fn.Sym().Pkg.Path != "reflect" && fn.Sym().Pkg.Path != "internal/abi" || fn.Sym().Linkname != "" {
 		return false
 	}
 	sig := fn.Type()
@@ -116,6 +131,9 @@ func reflectionIntrinsic(fn *ir.Func) bool {
 		return false
 	}
 	t := sig.Result(0).Type
+	if fn.Sym().Pkg.Path == "internal/abi" {
+		return fn.Sym().Name == "TypeOf" && abiDescriptor(t)
+	}
 	return fn.Sym().Name == "TypeOf" && reflectionType(t, "Type") && t.IsInterface() || fn.Sym().Name == "ValueOf" && reflectionType(t, "Value") && t.IsStruct()
 }
 
@@ -132,7 +150,9 @@ func reflectedOperand(n ir.Node) ir.Node {
 		return nil
 	}
 	t := box.X.Type()
-	if t.IsInterface() || t.HasShape() || t.IsUntyped() {
+	// A typed nil *T has a known layout even in a shared body.
+	// Only representation-independent operations may use a shape.
+	if t.IsInterface() || t.IsUntyped() || t.HasShape() && !(t.IsPtr() && !t.IsShape() && ir.IsNil(box.X) && descriptorType(call.Type())) {
 		return nil
 	}
 	return box.X
@@ -154,6 +174,7 @@ func valueGetter(name string, t *types.Type) bool {
 
 type reflectionBindings struct {
 	names      map[*ir.Name]reflectionQuery
+	globals    map[*ir.Name]reflectionQuery
 	captured   ir.NameSet
 	limits     map[*ir.Name]int64
 	operations map[reflectionResult]*ir.Func
@@ -231,6 +252,9 @@ func (b reflectionBindings) query(n ir.Node) (reflectionQuery, bool) {
 	}
 	if x, ok := n.(*ir.Name); ok {
 		q, found := b.names[x]
+		if !found {
+			q, found = b.globals[x]
+		}
 		return q, found
 	}
 	if x := reflectedOperand(n); x != nil {
@@ -258,13 +282,29 @@ func (b reflectionBindings) query(n ir.Node) (reflectionQuery, bool) {
 			return q, true
 		}
 	case "Elem":
-		if reflectionType(x.Type(), "Type") && len(args) == 0 && (t.IsPtr() || t.IsSlice() || t.IsMap() || t.IsChan() || t.IsArray()) {
+		// Shapify may coalesce pointers with different element types.
+		if t.IsPtr() && t.IsShape() {
+			return reflectionQuery{}, false
+		}
+		if descriptorType(x.Type()) && len(args) == 0 && (t.IsPtr() || t.IsSlice() || t.IsMap() || t.IsChan() || t.IsArray()) {
 			q.typ = t.Elem()
 			return q, true
 		}
 	case "Key":
 		if t.IsMap() && len(args) == 0 {
 			q.typ = t.Key()
+			return q, true
+		}
+	case "In", "Out":
+		if len(args) != 1 || len(args[0].Init()) != 0 || t.Kind() != types.TFUNC || !reflectionType(x.Type(), "Type") {
+			break
+		}
+		fields := t.Params()
+		if name == "Out" {
+			fields = t.Results()
+		}
+		if i := bound(args[0], -1); i >= 0 && i < int64(len(fields)) {
+			q.typ = fields[i].Type
 			return q, true
 		}
 	case "Field":
@@ -289,11 +329,11 @@ func (b reflectionBindings) query(n ir.Node) (reflectionQuery, bool) {
 }
 
 func (b reflectionBindings) fold(n ir.Node) ir.Node {
-	if eq, ok := n.(*ir.BinaryExpr); ok && (eq.Op() == ir.OEQ || eq.Op() == ir.ONE) && len(eq.Init()) == 0 && reflectionType(eq.X.Type(), "Type") && reflectionType(eq.Y.Type(), "Type") {
+	if eq, ok := n.(*ir.BinaryExpr); ok && (eq.Op() == ir.OEQ || eq.Op() == ir.ONE) && len(eq.Init()) == 0 && descriptorType(eq.X.Type()) && descriptorType(eq.Y.Type()) {
 		left, ok1 := b.query(eq.X)
 		right, ok2 := b.query(eq.Y)
-		if ok1 && ok2 {
-			return b.result(n, constant.MakeBool(types.Identical(left.typ, right.typ) == (eq.Op() == ir.OEQ)), left.input, right.input)
+		if ok1 && ok2 && !left.typ.HasShape() && !right.typ.HasShape() {
+			return b.result(n, constant.MakeBool(types.IdenticalStrict(left.typ, right.typ) == (eq.Op() == ir.OEQ)), left.input, right.input)
 		}
 	}
 	if s, ok := n.(*ir.SelectorExpr); ok && s.Op() == ir.ODOT && len(s.Init()) == 0 && reflectionType(s.X.Type(), "StructField") {
@@ -341,6 +381,23 @@ func (b reflectionBindings) fold(n ir.Node) ir.Node {
 			}
 		}
 	}
+	if len(args) == 1 && reflectionType(x.Type(), "Type") && (name == "Implements" || name == "AssignableTo") {
+		src, ok := b.query(x)
+		dst, valid := b.query(args[0])
+		if !ok || !valid || src.typ.HasShape() || dst.typ.HasShape() {
+			return nil
+		}
+		var match bool
+		if name == "Implements" {
+			if !dst.typ.IsInterface() {
+				return nil
+			}
+			match = typecheck.Implements(src.typ, dst.typ)
+		} else {
+			match = typecheck.AssignableTo(src.typ, dst.typ)
+		}
+		return b.result(n, constant.MakeBool(match), src.input, dst.input)
+	}
 	if len(args) != 0 {
 		return nil
 	}
@@ -348,7 +405,7 @@ func (b reflectionBindings) fold(n ir.Node) ir.Node {
 	if !ok {
 		return nil
 	}
-	t := q.typ
+	t := reflectdata.FormalType(q.typ)
 	if reflectionType(x.Type(), "StructField") && name == "IsExported" && q.field != nil && q.field.Sym != nil {
 		return b.result(n, constant.MakeBool(types.IsExported(q.field.Sym.Name)), q.input)
 	}
@@ -368,6 +425,26 @@ func (b reflectionBindings) fold(n ir.Node) ir.Node {
 			}
 		case "IsValid":
 			return b.result(n, constant.MakeBool(true), q.input)
+		}
+	}
+	if t.HasShape() {
+		switch name {
+		case "Name", "String", "PkgPath", "HasName":
+			return nil
+		}
+	}
+	if abiDescriptor(x.Type()) {
+		switch name {
+		case "Pointers":
+			return b.result(n, constant.MakeBool(t.HasPointers()), q.input)
+		case "IsDirectIface":
+			return b.result(n, constant.MakeBool(types.IsDirectIface(t)), q.input)
+		case "HasName":
+			return b.result(n, constant.MakeBool(t.Sym() != nil), q.input)
+		case "Kind", "Size", "Len", "Align", "FieldAlign", "ChanDir":
+			// Shared layout operations below.
+		default:
+			return nil
 		}
 	}
 	switch name {
@@ -396,6 +473,21 @@ func (b reflectionBindings) fold(n ir.Node) ir.Node {
 	case "Comparable":
 		if reflectionType(x.Type(), "Type") {
 			return b.result(n, constant.MakeBool(types.IsComparable(t)), q.input)
+		}
+	case "NumIn", "NumOut", "IsVariadic":
+		if t.Kind() == types.TFUNC {
+			if name == "IsVariadic" {
+				return b.result(n, constant.MakeBool(t.IsVariadic()), q.input)
+			}
+			count := t.NumParams()
+			if name == "NumOut" {
+				count = t.NumResults()
+			}
+			return b.result(n, constant.MakeInt64(int64(count)), q.input)
+		}
+	case "ChanDir":
+		if t.IsChan() {
+			return b.result(n, constant.MakeInt64(int64(t.ChanDir())), q.input)
 		}
 	case "Bits":
 		if t.IsInteger() || t.IsFloat() || t.IsComplex() {
@@ -429,7 +521,7 @@ func (b reflectionBindings) bind(fn *ir.Func, n ir.Node, writes func() *ir.Reass
 	if !ok || !sourceName(fn, x) || x.Defn != as || !recordDecl(as, x) || x.Addrtaken() || b.captured.Has(x) {
 		return nil
 	}
-	if !reflectionType(x.Type(), "Type", "StructField", "Value") || writes().Reassigned(x) {
+	if !descriptorType(x.Type()) && !reflectionType(x.Type(), "StructField", "Value") || writes().Reassigned(x) {
 		return nil
 	}
 	q, ok := b.query(as.Y)
@@ -484,7 +576,7 @@ func (b reflectionBindings) loop(fn *ir.Func, n ir.Node) {
 // Metadata cannot escape into the linked program. Turn each query into
 // ordinary typed Go IR before borrowing and cleanup are checked.
 func lowerReflection(pkg *ir.Package) {
-	if types.PkgMap()["reflect"] == nil {
+	if types.PkgMap()["reflect"] == nil && types.PkgMap()["internal/abi"] == nil {
 		return
 	}
 	// A closure refers to its own copy of a name. Do not remove its
@@ -495,12 +587,13 @@ func lowerReflection(pkg *ir.Package) {
 			captured.Add(x.Canonical())
 		}
 	}
+	globals := staticDescriptors(pkg)
 	operations := make(map[reflectionResult]*ir.Func)
 	fields := make(map[reflectionProjection]*ir.Func)
 	for _, fn := range pkg.Funcs {
 		ir.WithFunc(fn, func() {
 			b := reflectionBindings{
-				names:      make(map[*ir.Name]reflectionQuery),
+				names: make(map[*ir.Name]reflectionQuery), globals: globals,
 				captured:   captured,
 				operations: operations,
 				limits:     make(map[*ir.Name]int64),
@@ -509,6 +602,47 @@ func lowerReflection(pkg *ir.Package) {
 			b.lower(fn)
 		})
 	}
+	if base.Errors() == 0 {
+		dischargeABI(pkg)
+	}
+}
+
+// The runtime owns internal/abi. Its archive is a source of type
+// information only. A checked caller cannot run initializers or retain
+// any address, method or call into the native archive.
+func dischargeABI(pkg *ir.Package) {
+	dep := types.PkgMap()["internal/abi"]
+	if dep == nil || !slices.Contains(pkg.Imports, dep) {
+		return
+	}
+	if dep.Lookup(".inittask").Def != nil {
+		base.Errorf("ownership: ABI metadata requires initialization")
+		return
+	}
+	var visit func(ir.Node) bool
+	visit = func(n ir.Node) bool {
+		var x *ir.Name
+		switch v := n.(type) {
+		case *ir.Name:
+			x = v
+		case *ir.SelectorExpr:
+			if v.Selection != nil && (v.Op() == ir.OMETHEXPR || v.Op() == ir.OMETHVALUE) {
+				x, _ = v.Selection.Nname.(*ir.Name)
+			}
+		}
+		if x != nil && (x.Class == ir.PFUNC || x.Class == ir.PEXTERN) && x.Sym().Pkg == dep {
+			reject(n, "ABI metadata requires a statically resolved query")
+			return true
+		}
+		return ir.DoChildrenWithHidden(n, visit)
+	}
+	for _, fn := range pkg.Funcs {
+		if visit(fn) {
+			return
+		}
+	}
+	pkg.Imports = slices.DeleteFunc(pkg.Imports, func(p *types.Pkg) bool { return p == dep })
+	base.Ctxt.Imports = slices.DeleteFunc(base.Ctxt.Imports, func(p goobj.ImportedPkg) bool { return p.Pkg == dep.Path })
 }
 
 func (b reflectionBindings) lower(fn *ir.Func) {
@@ -547,7 +681,8 @@ func (b reflectionBindings) lower(fn *ir.Func) {
 	for i, stmt := range fn.Body {
 		fn.Body[i] = edit(stmt)
 	}
-	ir.VisitList(fn.Body, func(n ir.Node) {
+	var audit func(ir.Node) bool
+	audit = func(n ir.Node) bool {
 		if call, ok := n.(*ir.CallExpr); ok && reflectionIntrinsic(directTarget(call)) {
 			reject(n, "reflection requires a statically resolved operand and operation")
 		}
@@ -555,10 +690,13 @@ func (b reflectionBindings) lower(fn *ir.Func) {
 			if x.Class == ir.PFUNC && reflectionIntrinsic(x.Func) && base.Errors() == 0 {
 				reject(x, "reflection function requires a direct statically resolved call")
 			}
-			if _, bound := b.names[x]; bound {
+			_, global := b.globals[x]
+			if _, bound := b.names[x]; bound || global {
 				reject(n, "reflection result requires a statically resolved use")
 			}
 		}
-	})
+		return ir.DoChildrenWithHidden(n, audit)
+	}
+	audit(fn)
 	fn.Dcl = slices.DeleteFunc(fn.Dcl, func(x *ir.Name) bool { _, bound := b.names[x]; return bound })
 }
