@@ -2,6 +2,33 @@
 
 [Ownership mode](README.md) · [Runtime](RUNTIME.md) · [Compatibility](COMPATIBILITY.md)
 
+## Forward exits and cleanup
+
+A forward `goto` to a label in the outer function body can leave
+nested blocks and loops. The compiler represents each jump as a
+labelled break from a single-entry region. Overlapping regions nest
+so that an exit never jumps into the middle of a cleanup scope.
+The checker joins the ownership states at each target. A move along
+just one incoming path can make a later dereference invalid.
+
+The [release trace](fixedslice_linux_amd64_test.go) exercises a branch
+that skips a buffer allocation and one that leaves the buffer's scope
+after acquiring it. The inner buffer is released only on the second
+path. Both paths retain the outer buffer until its final use.
+Backward jumps and jumps to labels inside nested blocks still require
+a more general proof.
+
+## Scalar representations
+
+A single-return function may reinterpret a by-value `float32` and
+`uint32`, or `float64` and `uint64`, using the standard library idiom
+`return *(*uint64)(unsafe.Pointer(&f))`. The frontend checks the
+complete expression. The IR pass verifies the original parameter,
+both conversions and the load, then uses the same bit operations as
+the checked math package. No pointer crosses that expression.
+The [representation tests](mathbits_test.go) include unequal widths,
+stored pointers and unrelated uses of `unsafe`.
+
 ## Records and arrays in channels and maps
 
 ```go
@@ -484,6 +511,19 @@ The [forward model](drainloop_internal_test.go) checks this backward
 analysis against independently enumerated paths.
 
 ## Read-only tables of records
+
+A private pointer-free record with a constant initializer can be
+borrowed directly by address. Passing it to a helper preserves identity,
+including when another record has identical contents. Write effects
+propagate through callers and disqualify the borrow.
+
+For a projection such as `rows[i].value`, a private helper can use
+a bound established at every direct call. The [caller analysis](privateindex.go)
+checks the actual arguments again after lowering. A reassigned index,
+an unknown caller or a possible negative value converted to unsigned
+can invalidate the proof. Returning a pointer to a row still requires
+a local bounds proof.
+
 
 A [record table](rowtable.go) can be a package array or slice of small structs containing strings and scalars. The initializer must use static values. The checker proves each index against the array bound, an observed slice length or a [verified static length](frozen.go). A field read can outlive the lookup because the table and all its strings have program lifetime.
 
