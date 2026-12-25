@@ -164,6 +164,12 @@ func main() {
 				if fd < 0 {
 					break
 				}
+				// Match net.TCPConn. An immediate result must not sit behind
+				// the client's delayed acknowledgement of the waiting reply.
+				if err := syscall.SetsockoptInt(fd, syscall.IPPROTO_TCP, syscall.TCP_NODELAY, 1); err != nil {
+					syscall.Close(fd)
+					continue
+				}
 				n := hub.watch(root, blue, green, fd)
 				total += n
 				syscall.Close(fd)
