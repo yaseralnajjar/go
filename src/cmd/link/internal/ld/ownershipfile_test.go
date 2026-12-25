@@ -72,44 +72,74 @@ func checkDescriptorScheduling(t *testing.T, root string) {
 	}
 }
 
-// Assemble for the target even when testing on a different host. Every
-// permitted entry must have a unique implementation. Changing any bit,
-// truncating the leaf or substituting another operation must fail.
+// Assemble the release's target code even when testing the linker on
+// another host. The returned slices belong to the test and can be altered.
+func ownershipAssemblyLeaves(t *testing.T, pkg, file, level string) map[string][]byte {
+	t.Helper()
+	root := testenv.GOROOT(t)
+	leaves := make(map[string][]byte)
+	path := filepath.Join(t.TempDir(), "leaf.o")
+	cmd := testenv.Command(t, testenv.GoToolPath(t), "tool", "asm", "-p", pkg, "-D", "GOAMD64_"+level, "-I", filepath.Join(root, "pkg", "include"), "-o", path, filepath.Join(root, "src", pkg, file))
+	cmd.Env = append(os.Environ(), "GOOS=linux", "GOARCH=amd64", "GOAMD64="+level)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("assemble %s: %v\n%s", file, err, out)
+	}
+	f, err := objfile.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	base, data, err := f.Text()
+	if err != nil {
+		t.Fatal(err)
+	}
+	syms, err := f.Symbols()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range syms {
+		if s.Code != 'T' {
+			continue
+		}
+		if s.Size <= 0 || leaves[s.Name] != nil {
+			t.Fatalf("invalid assembly entry %s", s.Name)
+		}
+		start := s.Addr - base
+		leaves[s.Name] = data[start : start+uint64(s.Size)]
+	}
+	return leaves
+}
+
+func TestOwnershipCPULeaves(t *testing.T) {
+	testenv.MustHaveGoBuild(t)
+	for i, level := range []string{"v1", "v2", "v3", "v4"} {
+		leaves := ownershipAssemblyLeaves(t, "internal/cpu", "cpu_x86.s", level)
+		for _, name := range []string{"internal/cpu.cpuid", "internal/cpu.xgetbv", "internal/cpu.getGOAMD64level"} {
+			code := leaves[name]
+			checkOwnershipLeaf(t, name, code, func(op string, b []byte) bool { return ownershipCPULeaf(op, b, i+1) })
+			if name == "internal/cpu.getGOAMD64level" && ownershipCPULeaf(name, code, (i+1)%4+1) {
+				t.Errorf("accepted %s at wrong level", name)
+			}
+			delete(leaves, name)
+		}
+		if len(leaves) != 0 {
+			t.Errorf("unexpected CPU leaves %v", leaves)
+		}
+	}
+}
+
 func TestOwnershipDescriptorABI(t *testing.T) {
 	testenv.MustHaveGoBuild(t)
 	root := testenv.GOROOT(t)
 	checkDescriptorScheduling(t, root)
 	leaves := make(map[string][]byte)
 	for _, file := range []string{"ownership_file_linux_amd64.s", "ownership_socket_linux_amd64.s", "ownership_transfer_linux_amd64.s", "ownership_system_linux_amd64.s"} {
-		path := filepath.Join(t.TempDir(), "descriptor.o")
-		cmd := testenv.Command(t, testenv.GoToolPath(t), "tool", "asm", "-p", "runtime", "-I", filepath.Join(root, "pkg", "include"), "-o", path, filepath.Join(root, "src", "runtime", file))
-		cmd.Env = append(os.Environ(), "GOOS=linux", "GOARCH=amd64", "GOAMD64=v1")
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("assemble %s: %v\n%s", file, err, out)
-		}
-		f, err := objfile.Open(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer f.Close()
-		base, data, err := f.Text()
-		if err != nil {
-			t.Fatal(err)
-		}
-		syms, err := f.Symbols()
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, s := range syms {
-			if s.Code != 'T' {
-				continue
+		for name, data := range ownershipAssemblyLeaves(t, "runtime", file, "v1") {
+			op, ok := strings.CutPrefix(name, "runtime.ownershipSys")
+			if !ok || leaves[op] != nil {
+				t.Fatalf("unexpected assembly entry %s", name)
 			}
-			op, ok := strings.CutPrefix(s.Name, "runtime.ownershipSys")
-			if !ok || s.Size <= 0 || leaves[op] != nil {
-				t.Fatalf("unexpected assembly entry %s", s.Name)
-			}
-			start := s.Addr - base
-			leaves[op] = data[start : start+uint64(s.Size)]
+			leaves[op] = data
 		}
 	}
 	// Scheduler waits and their wakeup operations have no application wrappers.
@@ -132,29 +162,34 @@ func TestOwnershipDescriptorABI(t *testing.T) {
 	}
 	for _, op := range ops {
 		code := leaves[op]
-		if !ownershipFileLeafAMD64(op, code) {
-			t.Fatalf("missing or invalid %s entry %x", op, code)
-		}
+		checkOwnershipLeaf(t, op, code, ownershipFileLeafAMD64)
 		for other, body := range leaves {
 			if other != op && (ownershipFileLeafAMD64(op, body) || ownershipFileLeafAMD64(other, code)) {
 				t.Errorf("%s and %s are interchangeable", op, other)
-			}
-		}
-		for i := range code {
-			if ownershipFileLeafAMD64(op, code[:i]) {
-				t.Errorf("accepted %s truncated at byte %d", op, i)
-			}
-			for bit := byte(1); bit != 0; bit <<= 1 {
-				code[i] ^= bit
-				if ownershipFileLeafAMD64(op, code) {
-					t.Errorf("accepted altered %s entry %x", op, code)
-				}
-				code[i] ^= bit
 			}
 		}
 		delete(leaves, op)
 	}
 	for op := range leaves {
 		t.Errorf("undeclared descriptor operation %s", op)
+	}
+}
+
+func checkOwnershipLeaf(t *testing.T, op string, code []byte, accepts func(string, []byte) bool) {
+	t.Helper()
+	if !accepts(op, code) {
+		t.Fatalf("missing or invalid %s entry %x", op, code)
+	}
+	for i := range code {
+		if accepts(op, code[:i]) {
+			t.Errorf("accepted %s truncated at byte %d", op, i)
+		}
+		for bit := byte(1); bit != 0; bit <<= 1 {
+			code[i] ^= bit
+			if accepts(op, code) {
+				t.Errorf("accepted altered %s entry %x", op, code)
+			}
+			code[i] ^= bit
+		}
 	}
 }

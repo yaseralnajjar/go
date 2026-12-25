@@ -71,6 +71,10 @@ func checkBootstrapThread(t *testing.T, owned bool, flags ...string) {
 	runtime.LockOSThread() // ptrace requests must come from the tracing thread
 	defer runtime.UnlockOSThread()
 	cmd := testenv.Command(t, path)
+	// Single-step a deterministic startup path. Otherwise scanning
+	// the host's environment can consume an arbitrary number of steps.
+	// TestOwnershipCPUFeatures covers non-empty option strings.
+	cmd.Env = []string{}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Ptrace: true}
 	if err := cmd.Start(); err != nil {
 		if errors.Is(err, syscall.EPERM) {
@@ -116,6 +120,10 @@ func checkBootstrapThread(t *testing.T, owned bool, flags ...string) {
 			}
 			wait()
 		}
+	}
+	stepTo(addr["runtime.ownershipInitCPU"], "runtime.ownershipInitCPU")
+	if regs.R14 != addr["runtime.g0"] || regs.Fs_base != addr["runtime.m0"]+offset("runtime.m", "tls")+8 {
+		t.Fatal("CPU initialization must run on g0 after TLS setup")
 	}
 	stepTo(addr["main.main"], "main.main")
 	word := func(addr uint64) uint64 {

@@ -41,6 +41,9 @@ func (c *checker) value(v ir.Node) {
 		reject(v, "expected a scalar value")
 		return
 	}
+	if cpuFeature(v) {
+		return
+	}
 	if field, ok := v.(*ir.SelectorExpr); ok && c.readRowField(field) {
 		return
 	}
@@ -273,6 +276,24 @@ func (l loan) field(n *ir.SelectorExpr) loan {
 	return l
 }
 
+// Read the feature value directly. No location or pointer can be
+// borrowed from these tables, including during initialization.
+func cpuStorage(x *ir.Name) bool {
+	return x.Class == ir.PEXTERN && x.Sym().Pkg != nil && x.Sym().Pkg.Path == "internal/cpu"
+}
+
+func cpuFeature(n ir.Node) bool {
+	switch x := n.(type) {
+	case *ir.Name:
+		return cpuStorage(x) && !x.Addrtaken() && x.Sym().Name == "CacheLineSize" && x.Type().IsUintptr()
+	case *ir.SelectorExpr:
+		v, ok := x.X.(*ir.Name)
+		return x.Op() == ir.ODOT && ok && cpuStorage(v) && !v.Addrtaken() && objabi.OwnershipCPURecord(v.Sym().Name) &&
+			!v.Type().HasPointers() && x.Type() == types.Types[types.TBOOL]
+	}
+	return false
+}
+
 // Package state can cross a call boundary by value. An address would
 // conceal aliases from the callee, including through another package.
 // Workers require a separate synchronization proof in UsesPackageState.
@@ -355,6 +376,10 @@ func (c *checker) projection(v ir.Node) loan {
 	switch n := v.(type) {
 	case *ir.Name:
 		if ir.IsBlank(n) {
+			return loan{}
+		}
+		if cpuStorage(n) {
+			reject(v, "CPU feature storage is read-only")
 			return loan{}
 		}
 		if stackRecord(n.Type()) && c.live[n] > 0 || packageValue(n) || n.IsClosureVar() && ValueCapture(n.Type()) ||

@@ -9,6 +9,7 @@ import (
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/types"
+	"cmd/internal/obj"
 	"cmd/internal/src"
 	"internal/abi/ownershipabi"
 	"slices"
@@ -568,6 +569,12 @@ func (c *checker) finishWorkers() {
 	pos := w.sites[0].stmt.Pos()
 	adapter := ir.NewFunc(pos, pos, typecheck.Lookup("ownership.worker"), types.NewSignature(nil, nil, nil))
 	adapter.Pragma = ir.Nosplit | ir.Noinline
+	if base.Flag.Std {
+		// The runtime dispatch trampoline calls this generated symbol
+		// by name. Permit that standard-library reference for commands
+		// built in GOROOT too. The linker checks its exact caller.
+		adapter.Linksym().Set(obj.AttrLinknameStd, true)
+	}
 	typecheck.DeclFunc(adapter)
 	defer typecheck.FinishFuncBody()
 	var id *ir.Name

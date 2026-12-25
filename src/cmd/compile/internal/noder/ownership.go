@@ -89,9 +89,22 @@ func (pw *pkgWriter) checkOwnershipSyntax(noders []*noder) {
 	addressed := false
 	asserted := make(map[*syntax.Name]bool)
 	launchers := pw.entryLaunchers(allowed)
+	cpu := slices.ContainsFunc(pw.curpkg.Imports(), func(p *types2.Package) bool { return p.Path() == "internal/cpu" })
 	for _, p := range noders {
 		syntax.Inspect(p.file, func(n syntax.Node) bool {
 			switch n := n.(type) {
+			case *syntax.AssignStmt:
+				if cpu {
+					pw.checkCPUWrite(n.Lhs)
+				}
+			case *syntax.RangeClause:
+				if cpu && n.Lhs != nil {
+					pw.checkCPUWrite(n.Lhs)
+				}
+			case *syntax.Operation:
+				if cpu && n.Op == syntax.And && n.Y == nil {
+					pw.checkCPUWrite(n.X)
+				}
 			case *syntax.AssertExpr:
 				// Only an assertion can refer to runtime.Error. The IR
 				// checker must eliminate the assertion and its receiver.
@@ -110,6 +123,16 @@ func (pw *pkgWriter) checkOwnershipSyntax(noders []*noder) {
 				// dropping type references. The IR pass separately checks
 				// every use of Goexit before eliminating the runtime import.
 				obj := pw.info.Uses[n]
+				if obj != nil && obj.Pkg() != nil && obj.Pkg().Path() == "internal/cpu" {
+					switch x := obj.(type) {
+					case *types2.Func:
+						pw.errorf(n, "ownership: CPU startup function %s is private to the runtime", x.Name())
+					case *types2.Var:
+						if !x.IsField() && !objabi.OwnershipCPURecord(x.Name()) && x.Name() != "CacheLineSize" {
+							pw.errorf(n, "ownership: private CPU storage %s", x.Name())
+						}
+					}
+				}
 				if fn, ok := obj.(*types2.Func); ok && fn.Pkg() != nil && ownership.FrameIntrinsic(fn.Pkg().Path(), fn.Name()) {
 					pw.errorf(n, "ownership: cannot expose runtime frame intrinsic %s", fn.Name())
 				}
@@ -157,6 +180,36 @@ func (pw *pkgWriter) checkOwnershipSyntax(noders []*noder) {
 		// unsafe supplies no code or initialization. Keep its types in
 		// export data. Every executable use still needs an IR proof.
 		typecheck.Target.Imports = slices.DeleteFunc(typecheck.Target.Imports, func(p *types.Pkg) bool { return p.Path == "unsafe" })
+	}
+}
+
+// Check writes and address taking before folding. Look through field
+// selections, but stop at local copies of a feature. The IR audit
+// independently checks imported templates and lowered assignments.
+func (pw *pkgWriter) checkCPUWrite(lhs syntax.Expr) {
+	for _, x := range syntax.UnpackListExpr(lhs) {
+		for {
+			sel, ok := syntax.Unparen(x).(*syntax.SelectorExpr)
+			if !ok {
+				break
+			}
+			if v, ok := pw.info.Uses[sel.Sel].(*types2.Var); ok && !v.IsField() {
+				pw.rejectCPUWrite(sel.Sel, v)
+				break
+			}
+			x = sel.X
+		}
+		if id, ok := syntax.Unparen(x).(*syntax.Name); ok {
+			if v, ok := pw.info.Uses[id].(*types2.Var); ok {
+				pw.rejectCPUWrite(id, v)
+			}
+		}
+	}
+}
+
+func (pw *pkgWriter) rejectCPUWrite(id *syntax.Name, v *types2.Var) {
+	if v.Pkg() != nil && v.Pkg().Path() == "internal/cpu" {
+		pw.errorf(id, "ownership: CPU feature storage is read-only")
 	}
 }
 

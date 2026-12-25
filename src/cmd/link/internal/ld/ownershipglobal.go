@@ -129,7 +129,7 @@ func (g ownershipGlobals) inspect(ldr *loader.Loader, from loader.Sym, rs loader
 		// verified startup sequence. Their read-only uses can coexist
 		// with certified globals. They never certify another symbol
 		// or permit a reference to the private startup slots.
-		table := x == g.args || x == g.env
+		table := x == g.args || x == g.env || ownershipCPURead(ldr, r)
 		if !reads[x] && !table || !direct {
 			g.mutable[x] = true
 			eligible = false

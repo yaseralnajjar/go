@@ -123,6 +123,9 @@ func UsesPackageState(fn *ir.Func) bool {
 	w.visit = func(n ir.Node) bool {
 		parent, grand, outer := w.parent, w.grand, w.outer
 		packageWrites(n, func(x *ir.Name) {
+			if cpuStorage(x) {
+				reject(n, "CPU feature storage is read-only")
+			}
 			if staticRecord(x) && (n != x.Defn || !fn.IsPackageInit()) {
 				reject(n, "cannot replace or take the address of a static record binding")
 			}
@@ -150,6 +153,10 @@ func UsesPackageState(fn *ir.Func) bool {
 				}
 			} else if x.Op() == ir.ONAME && x.Class == ir.PEXTERN {
 				switch {
+				case cpuStorage(x):
+					if !cpuFeature(x) && !cpuFeature(parent) {
+						reject(x, "expected a read of a published CPU feature")
+					}
 				case staticRecord(x):
 					private = true
 					globals.access(x, false)

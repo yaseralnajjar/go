@@ -40,6 +40,11 @@ func (ctxt *Link) selectOwnershipEntry() {
 			Exitf("ownership: checked package %s requires a checked main", lib.Pkg)
 		}
 		for _, dep := range lib.Imports {
+			// Feature storage belongs to the native runtime. No
+			// package initializer or callable API crosses this edge.
+			if dep.Pkg == "internal/cpu" && !dep.Ownership && ctxt.loader.Lookup("internal/cpu..inittask", 0) == 0 {
+				continue
+			}
 			if !dep.Ownership {
 				Exitf("ownership: %s requires checked import %s", lib.Pkg, dep.Pkg)
 			}
@@ -449,6 +454,12 @@ func (ctxt *Link) checkOwnershipText() {
 	var forks, joins, childCalls, returns, yields int
 	var serves, stops, waits, completions int
 	cpuCheck := lookup("CheckCPU")
+	initCPU := lookup("InitCPU")
+	cpu := ctxt.ownershipPaths("CPU startup")
+	cpu.add("runtime.ownershipInitCPU", "internal/cpu.OwnershipDetect", "internal/cpu.OwnershipDerive", "runtime.ownershipCPUOptions")
+	const cpuid = "internal/cpu.cpuid"
+	cpu.add("internal/cpu.OwnershipDetect", "internal/cpu.getGOAMD64level", cpuid, cpuid, cpuid,
+		"internal/cpu.xgetbv", cpuid, cpuid, cpuid, cpuid)
 	var pollWakes, timerParks, timerWakes, yieldParks, quantumParks int
 	var computeJobs, fileJobs, fileChecks, fileWaits, fileWakes, filePuts int
 	timers := ctxt.ownershipTimerPaths()
@@ -476,6 +487,7 @@ func (ctxt *Link) checkOwnershipText() {
 		env = ctxt.bindOwnershipTable("os.environ", "runtime.ownershipEnvTarget")
 		entryCalls = slices.Concat([]loader.Sym{initArgs}, entryCalls, []loader.Sym{releaseArgs})
 	}
+	entryCalls = append([]loader.Sym{initCPU}, entryCalls...)
 	canPark := ctxt.ownershipCanPark()
 	checkedCPU := false
 	var pollPCs []loader.Sym
@@ -558,11 +570,19 @@ func (ctxt *Link) checkOwnershipText() {
 			if target == 0 {
 				continue
 			}
-			if target == initArgs || target == releaseArgs || s == entry && (target == root || handoff && target == shutdown) {
+			if target == initCPU || target == initArgs || target == releaseArgs || s == entry && (target == root || handoff && target == shutdown) {
 				if s != entry || len(entryCalls) == 0 || entryCalls[0] != target || !ctxt.ownershipCall(s, r) {
 					Exitf("ownership: invalid entry call sequence in %s", ldr.SymName(s))
 				}
 				entryCalls = entryCalls[1:]
+			}
+			if cpu.private[target] && (!isText || !ctxt.ownershipCall(s, r) || !cpu.consume(s, target)) {
+				Exitf("ownership: invalid CPU startup call from %s to %s", ldr.SymName(s), ldr.SymName(target))
+			}
+			if to := ldr.SymUnit(target); to != nil && to.Lib.Pkg == "internal/cpu" {
+				if from := ldr.SymUnit(s); from != nil && from.Lib.Ownership && (!isText || !ownershipCPURead(ldr, r)) {
+					Exitf("ownership: %s cannot access private CPU symbol %s", ldr.SymName(s), ldr.SymName(target))
+				}
 			}
 			if (target == args.slot || target == env.slot) && s != initArgs && s != releaseArgs {
 				Exitf("ownership: %s references private argument storage", ldr.SymName(s))
@@ -999,6 +1019,7 @@ func (ctxt *Link) checkOwnershipText() {
 	}
 	globals.checkRecords(ldr)
 	files.finish()
+	cpu.finish()
 	tables.finish()
 	if unsupported != 0 {
 		Exitf("ownership: generated code requires unsupported function %s", ldr.SymName(unsupported))
@@ -1356,6 +1377,9 @@ func (ctxt *Link) ownershipTextOK(s loader.Sym) bool {
 		// symbols. Only the ABI0 entries can originate in assembly.
 		return !ldr.IsFromAssembly(s) || unit.Lib.OwnershipAssembly != nil && ldr.SymVersion(s) == sym.SymVerABI0
 	}
+	if unit.Lib.Pkg == "internal/cpu" {
+		return ownershipCPUText(ldr, s)
+	}
 	// These upstream amd64 leaf routines read the two byte ranges and
 	// retain neither pointer. Startup probes optional vector support
 	// before making the first call into checked code.
@@ -1393,7 +1417,8 @@ func (ctxt *Link) ownershipTextOK(s loader.Sym) bool {
 		return *flagEntrySymbol == ownershipHandoffEntry && !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
 	case "runtime.ownershipReadTime", "runtime.ownershipDeadline", "runtime.ownershipNow", "runtime.ownershipWaitUntil", "runtime.ownershipDelay":
 		return !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
-	case "runtime.ownershipInitArgs", "runtime.ownershipReleaseArgs", "runtime.ownershipStartTable", "runtime.ownershipDropTable",
+	case "runtime.ownershipInitCPU", "runtime.ownershipCPUOptions",
+		"runtime.ownershipInitArgs", "runtime.ownershipReleaseArgs", "runtime.ownershipStartTable", "runtime.ownershipDropTable",
 		"runtime.ownershipEnvSize", "runtime.ownershipTestArgs", "runtime.ownershipTestFail":
 		return !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
 	case "runtime.ownershipWall", "runtime.ownershipClock", "runtime.ownershipClockSleep":

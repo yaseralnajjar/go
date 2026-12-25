@@ -66,7 +66,8 @@ func (p ownershipPaths) record(caller string, private bool, targets ...string) {
 	fn := ldr.Lookup(caller, sym.SymVerABIInternal)
 	for _, name := range targets {
 		abi := sym.SymVerABIInternal
-		if name == "runtime.rt_sigaction" || name == "runtime.sched_getaffinity" {
+		switch name {
+		case "runtime.rt_sigaction", "runtime.sched_getaffinity", "internal/cpu.cpuid", "internal/cpu.xgetbv", "internal/cpu.getGOAMD64level":
 			abi = sym.SymVerABI0
 		}
 		target := ldr.Lookup(name, abi)

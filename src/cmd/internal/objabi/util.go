@@ -56,9 +56,19 @@ const (
 	OwnershipClockSymbol  = OwnershipClockPackage + ".monoTime·ownership"
 )
 
+// OwnershipCPURecord reports which internal/cpu records are initialized
+// by runtime startup and immutable throughout checked execution.
+func OwnershipCPURecord(name string) bool {
+	switch name {
+	case "X86", "ARM", "ARM64", "Loong64", "MIPS64X", "PPC64", "RISCV64", "S390X":
+		return true
+	}
+	return false
+}
+
 // OwnershipVersion identifies the checked calling and reclamation contract.
 // A change to the meaning of an export summary also requires a new link header.
-const OwnershipVersion = 208
+const OwnershipVersion = 209
 
 // OwnershipLinkHeader identifies compiler code that requires checked startup
 // and the ownership linker's reachability checks. Export data keeps the

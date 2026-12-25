@@ -3301,12 +3301,12 @@ func setToolFlags(ld *modload.Loader, pkgs ...*Package) {
 		p.Internal.Asmflags = BuildAsmflags.For(ld, p)
 		gc := BuildGcflags.forPackage(ld, p)
 		p.Internal.Gcflags = gc.flags
-		if cfg.BuildOwnership && p.Standard && (p.ImportPath == "runtime" || p.ImportPath == "internal/runtime/atomic") {
-			// Native queue admission checks the optimized upstream machine code.
+		if cfg.BuildOwnership && p.Standard && (p.ImportPath == "runtime" || p.ImportPath == "internal/runtime/atomic" || p.ImportPath == "internal/cpu") {
+			// The native queue and CPU startup paths require optimized code.
 			// Keep ordinary debug settings on all checked application packages.
 			// The channel dequeue also needs the atomic CAS inline body.
 			disablesOptimization := func(flag string) bool {
-				return flag == "-l" || flag == "-N" && p.ImportPath == "runtime"
+				return flag == "-l" || flag == "-N" && p.ImportPath != "internal/runtime/atomic"
 			}
 			if slices.ContainsFunc(gc.flags, disablesOptimization) {
 				if gc.pattern == p.ImportPath {
@@ -3335,6 +3335,12 @@ func setToolFlags(ld *modload.Loader, pkgs ...*Package) {
 				// declarations only. The compiler verifies that this archive
 				// contains no executable code or package variables.
 				if p.Standard && p.ImportPath == "reflect" && dep.Standard && (dep.ImportPath == "internal/abi" || dep.ImportPath == "internal/runtime/maps") {
+					continue
+				}
+				// CPU detection is part of native runtime startup. Keep
+				// one archive with the assembly routines and feature data.
+				// Checked importers can read only the published fields.
+				if dep.Standard && dep.ImportPath == "internal/cpu" {
 					continue
 				}
 				if dep.Standard && dep.ImportPath == "internal/race" {

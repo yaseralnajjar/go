@@ -135,7 +135,7 @@ func TestOwnershipCPUFailure(t *testing.T) {
 
 // Replace feature probes in the startup code, never in ordinary Go.
 // Advertise AVX2 but withhold the OS support needed to use vector
-// registers. An unexpected read of XCR0 traps in the no-OSXSAVE case.
+// registers. An unexpected XCR0 read would enable AVX in the no-OSXSAVE case.
 func TestOwnershipCopyFallback(t *testing.T) {
 	dir := setup(t)
 	write(t, dir, "main.go", `package main
@@ -161,19 +161,37 @@ func main(){
 		t.Fatal(err)
 	}
 	const include = `#include "ownership_g0_amd64.h"`
-	if !strings.Contains(string(asm), include) || strings.Count(string(header), "\tCPUID") != 3 || !strings.Contains(string(header), "\tXGETBV") {
-		t.Fatal("missing probe sites")
+	if !strings.Contains(string(asm), include) {
+		t.Fatal("missing startup header")
 	}
-	for _, tc := range []struct{ name, cpu, xcr string }{
-		{"missing OSXSAVE", "MOVL $(1<<28), CX", "HLT"},
-		{"missing YMM state", "MOVL $((1<<27)|(1<<28)), CX", "MOVL $2, AX"},
+	probe := filepath.Join(runtime.GOROOT(), "src/internal/cpu/ownership_linux_amd64.go")
+	detect, err := os.ReadFile(probe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ name, flags string }{
+		{"missing OSXSAVE", "cpuid_OSXSAVE"},
+		{"missing YMM state", "0"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			body := string(header)
-			for _, probe := range []string{"MOVL $7, AX", "MOVL $(1<<5), BX", tc.cpu} {
-				body = strings.Replace(body, "\tCPUID", "\t"+probe, 1)
+			// Keep the real assembly leaves and call graph. Substitute
+			// the feature words at the register-to-Go boundary. Never
+			// execute XGETBV on a host with unknown OS support.
+			test := string(detect)
+			for _, edit := range [][2]string{
+				{"_, _, ecx1, _ := cpuid(1, 0)", "_, _, ecx1, _ := cpuid(1, 0); ecx1 = (ecx1 | cpuid_AVX) &^ testClear"},
+				// Simulate only XMM state. In the no-OSXSAVE case
+				// reaching this instruction would enable YMM too.
+				{"eax, _ := xgetbv()", "eax, _ := xgetbv(); eax = 2 | (testClear >> 25)"},
+				{"eax7, ebx7, ecx7, edx7 := cpuid(7, 0)", "eax7, ebx7, ecx7, edx7 := cpuid(7, 0); ebx7 |= cpuid_AVX2"},
+			} {
+				if strings.Count(test, edit[0]) != 1 {
+					t.Fatalf("missing feature probe %q", edit[0])
+				}
+				test = strings.Replace(test, edit[0], edit[1], 1)
 			}
-			body = strings.Replace(body, "\tXGETBV", "\t"+tc.xcr, 1)
+			write(t, dir, "features.txt", test+"\nvar testClear uint32 = "+tc.flags+"\n")
+			body := string(header)
 			body += `
 	CMPB runtime·memmoveBits(SB), $0
 	JNE copy_bad
@@ -184,7 +202,7 @@ copy_bad:
 copy_ok:
 `
 			write(t, dir, "entry.txt", strings.ReplaceAll(string(asm), include, body))
-			overlay, err := json.Marshal(map[string]map[string]string{"Replace": {path: filepath.Join(dir, "entry.txt")}})
+			overlay, err := json.Marshal(map[string]map[string]string{"Replace": {path: filepath.Join(dir, "entry.txt"), probe: filepath.Join(dir, "features.txt")}})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -197,5 +215,105 @@ copy_ok:
 				t.Fatalf("run: %v %s", err, out)
 			}
 		})
+	}
+}
+
+// The same program must see the same flags before main, in a worker,
+// and with the normal runtime's option processing. The overlay supplies
+// only the imported library. All feature data comes from internal/cpu.
+func TestOwnershipCPUFeatures(t *testing.T) {
+	dir := setup(t)
+	src := filepath.Join(testenv.GOROOT(t), "src")
+	const probe = "ownershipcpuprobe"
+	spec, err := json.Marshal(map[string]map[string]string{"Replace": {
+		filepath.Join(src, probe, "read.go"): filepath.Join(dir, "read.txt"),
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, dir, "overlay.json", string(spec))
+	overlay := "-overlay=" + filepath.Join(dir, "overlay.json")
+	write(t, dir, "read.txt", `package ownershipcpuprobe
+import "internal/cpu"
+func init(){ println(cpu.X86.HasAVX2,cpu.X86.HasSSE41,cpu.X86.HasAVX512,cpu.CacheLineSize) }
+func AVX2() bool { return cpu.X86.HasAVX2 }
+func Features(){
+	println(cpu.X86.HasAES,cpu.X86.HasAVX,cpu.X86.HasAVX512F,cpu.X86.HasERMS,cpu.X86.HasPOPCNT,cpu.X86.HasSHA,cpu.ARM64.HasAES)
+}`)
+	write(t, dir, "main.go", `package main
+import "ownershipcpuprobe"
+func read(c chan bool) { c <- ownershipcpuprobe.AVX2() }
+func main(){
+	c:=make(chan bool)
+	go read(c)
+	println(<-c)
+	ownershipcpuprobe.Features()
+}`)
+	settings := []string{"", strings.Repeat("other=value,", 1024) + "cpu.all=off", "cpu.all=off", "cpu.all=off,cpu.aes=on", "cpu.avx512f=off,cpu.avx512f=on", "cpu.avx=off,other=1,cpu.avx2=off", "cpu.,cpu.unknown=off,cpu.aes=bad,cpu.avx=off,"}
+	expected := make(map[string]string)
+	for _, mode := range []string{"ordinary", "optimized", "debug"} {
+		args := []string{overlay}
+		if mode != "ordinary" {
+			args = append(args, "-ownership")
+		}
+		if mode == "debug" {
+			args = append(args, "-gcflags=all=-N -l")
+		}
+		if out, err := build(t, dir, args...); err != nil {
+			t.Fatalf("build %s: %v %s", mode, err, out)
+		}
+		for _, setting := range settings {
+			cmd := testenv.Command(t, filepath.Join(dir, "app"))
+			cmd.Env = append(cmd.Environ(), "GODEBUG="+setting)
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("%s %s: %v %q", mode, setting, err, out)
+			}
+			if mode == "ordinary" {
+				expected[setting] = string(out)
+			} else if string(out) != expected[setting] {
+				t.Errorf("%s %q: got %q, want %q", mode, setting, out, expected[setting])
+			}
+		}
+	}
+	for _, tc := range []struct{ body, want string }{
+		{"cpu.X86.HasAES=true", "read-only"},
+		{"cpu.CacheLineSize++", "read-only"},
+		{"_ = &cpu.X86.HasAES", "read-only"},
+		{"cpu.Initialize(\"\")", "CPU startup function"},
+		{"_ = cpu.OwnershipOptions", "private CPU storage"},
+	} {
+		write(t, dir, "read.txt", "package ownershipcpuprobe\nimport \"internal/cpu\"\nfunc Bad(){"+tc.body+"}\n")
+		if out, err := build(t, dir, "-ownership", overlay, probe); err == nil || !strings.Contains(out, tc.want) {
+			t.Errorf("accepted or misdiagnosed %s: %v %s", tc.body, err, out)
+		}
+	}
+}
+
+// Commands installed in GOROOT are compiled with -std. The standard
+// library's linkname checks also apply to their worker entry point.
+func TestStandardWorkerStartup(t *testing.T) {
+	dir := setup(t)
+	const probe = "ownershipworkerprobe"
+	write(t, dir, "main.go", `package main
+import "internal/cpu"
+func worker(ch chan bool){ ch <- cpu.X86.HasAVX2 }
+func main(){
+	ch:=make(chan bool)
+	go worker(ch)
+	enabled:=<-ch
+	println(enabled==cpu.X86.HasAVX2)
+}`)
+	path := filepath.Join(testenv.GOROOT(t), "src", probe, "main.go")
+	spec, err := json.Marshal(map[string]map[string]string{"Replace": {path: filepath.Join(dir, "main.go")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, dir, "overlay.json", string(spec))
+	if out, err := build(t, dir, "-ownership", "-overlay="+filepath.Join(dir, "overlay.json"), probe); err != nil {
+		t.Fatalf("build: %v %s", err, out)
+	}
+	if out, err := testenv.Command(t, filepath.Join(dir, "app")).CombinedOutput(); err != nil || string(out) != "true\n" {
+		t.Fatalf("run: %v %s", err, out)
 	}
 }
