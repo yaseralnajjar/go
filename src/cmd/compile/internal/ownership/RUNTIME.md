@@ -127,6 +127,36 @@ A parked G cannot change its descriptor or interest. Linux overwrites only the r
 
 An empty nonblocking probe of a large set still costs a kernel scan. While there is runnable work, the scheduler spreads that cost over one turn per eight distinct descriptors in the last probe, rounded up and capped at 16 turns. New arrivals have each just missed a private probe. They can use the remaining turns without restarting the interval. It checks the monotonic clock before skipping a probe. It retries at the first scheduling opportunity after 16 microseconds or the earliest finite deadline, whichever comes first. This bounds skipped opportunities, not the time taken by a running goroutine. The clock check uses the current earliest deadline, including new arrivals. The scheduler checks helper completions independently on every turn and always probes before sleeping. The two bounds use 16 bytes per scheduler. [Clock and turn checks](../../../../runtime/ownership_readiness_linux_amd64_test.go) and [progress under load](poll_linux_amd64_test.go) exercise both limits.
 
+### Standard streams
+
+The checked [os package](../../../../os/ownership_linux_amd64.go) borrows
+the process descriptors through os.Stdin, os.Stdout and os.Stderr.
+The [compiler](CHECKING.md#requiring-an-initialized-handle) verifies
+initialized receivers. These handles support Read, Write, WriteString,
+Name and Fd. File creation, replacing the bindings and closing the
+handles through File.Close require further lifetime support.
+
+[Startup](../../../../runtime/ownership_args_linux_amd64.go) records
+which descriptors were inherited with O_NONBLOCK. The
+[poller](../../../../internal/poll/ownership_linux_amd64.go) can wait
+for readiness on those streams. If a program sets nonblocking mode on
+a previously blocking descriptor, a read can instead return EAGAIN.
+A lock bit covers a complete transfer, including retries and partial
+writes. Read and write directions are independent. Waiters take a poll
+ticket before inspecting the lock, and the last transfer wakes waiters
+after releasing it. The mutex protects only the bit sets. Neither the
+kernel nor the scheduler waits while holding it.
+
+After EPIPE on standard output or standard error, File.Write restores
+the default disposition, unblocks SIGPIPE and signals the writing
+thread. The [linker](../../../link/internal/ld/ownershipfile.go) checks
+the private wrapper path and the entire Linux/amd64 leaf. The
+[stream tests](stdio_linux_amd64_test.go) compare the terminating signal,
+EOF, wrapped errors and concurrent writes with ordinary Go. They also
+read buffered lines and encode JSON through the standard streams.
+General signal handling and management of dynamically opened files
+remain open.
+
 ### Interruptible descriptor operations
 
 [The checked FD](../../../../internal/poll/ownership_linux_amd64.go) retains
@@ -288,7 +318,11 @@ Read and Pread borrow the buffer exclusively. Write and Pwrite borrow the bytes 
 
 Openat checks the entire name for embedded NUL bytes. A conversion failure returns descriptor zero and EINVAL. Otherwise the caller lends the kernel a private NUL-terminated copy of up to the first 4096 bytes. Linux can reject flags before inspecting the name and reports ENAMETOOLONG if it finds no terminator in that prefix. The caller releases the copy after reacquiring the P, whether the call succeeds or fails. Close makes one attempt even on interruption because another goroutine can already have reused the descriptor. The [descriptor tests](descriptor_linux_amd64_test.go) check the path allocation lifetime, relative opens, concurrent reads, offset handling, compiler effects, linker transitions and deferred cleanup.
 
-A write to a closed pipe reports EPIPE on all descriptors, including stdout. The runtime ignores SIGPIPE before Write, Sendfile, Splice or Tee can signal. It has no general signal handler or os.File policy. Programs requiring a different signal disposition, cancellation of an active system call, deadlines or network polling are outside this implementation.
+A raw syscall write to a closed pipe reports EPIPE, including on stdout.
+The runtime ignores SIGPIPE before Write, Sendfile, Splice or Tee can
+signal. The first writer installs this policy before releasing other
+writers. This prevents a late installer from overwriting the default
+action during a broken standard stream write.
 
 Before a potentially blocking operation both main and workers park at the call boundary in a scheduled program. The scheduler finishes any parallel batch before deciding which M will execute the system call. The buffer stays in the caller’s ownership through the entire call. Without the P, a helper runs only the syscall and its setup. The G parks again before it can process results or expose the buffer to another goroutine. A program without a scheduler still executes directly.
 

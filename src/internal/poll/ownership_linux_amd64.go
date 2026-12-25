@@ -16,6 +16,9 @@ import (
 )
 
 //go:noescape
+func standardPollable(fd int) bool
+
+//go:noescape
 func pollTicket() uint64
 
 //go:noescape
@@ -320,4 +323,86 @@ func (f *FD) Write(p []byte) (int, error) {
 		p = p[n:]
 		wait = false
 	}
+}
+
+// The standard streams outlive every caller. Keep just their direction
+// locks in process storage. No buffer or waiter address escapes into
+// the shared state. Each descriptor has two bits, as in FD.busy.
+var (
+	standardMu                    sync.Mutex
+	standardBusy, standardWaiting int
+)
+
+func acquireStandard(fd, bit int) {
+	for {
+		ticket := pollTicket()
+		standardMu.Lock()
+		busy := standardBusy&bit != 0
+		if busy {
+			standardWaiting |= bit
+		} else {
+			standardBusy |= bit
+		}
+		standardMu.Unlock()
+		if !busy {
+			return
+		}
+		pollWait(fd, 'c', 0, ticket)
+	}
+}
+
+func releaseStandard(fd, bit int) {
+	standardMu.Lock()
+	standardBusy &^= bit
+	wake := standardWaiting&bit != 0
+	standardWaiting &^= bit
+	standardMu.Unlock()
+	if wake {
+		pollNotify(fd, 'c')
+	}
+}
+
+// ReadStandard reads a nonempty buffer from descriptor 0, 1 or 2.
+// The standard streams have no pending close or deadline. Wait for
+// readiness only when an inherited nonblocking descriptor needs it.
+func ReadStandard(fd int, p []byte) (int, error) {
+	bit := readLock << uint(2*fd)
+	acquireStandard(fd, bit)
+	defer releaseStandard(fd, bit)
+	if len(p) > maxRW {
+		p = p[:maxRW]
+	}
+	for {
+		n, err := syscall.Read(fd, p)
+		if err == syscall.EINTR {
+			continue
+		}
+		if err == syscall.EAGAIN && standardPollable(fd) {
+			if pollWait(fd, 'r', 0, pollTicket()) != 0 {
+				return 0, ErrNotPollable
+			}
+			continue
+		}
+		if err != nil {
+			return 0, err
+		}
+		if n == 0 {
+			return 0, io.EOF
+		}
+		return n, nil
+	}
+}
+
+// WriteStandard keeps a single logical write serialized across partial
+// transfers. A reader of the same descriptor can still make progress.
+func WriteStandard(fd int, p []byte) (int, error) {
+	if uint(fd) > 2 {
+		return 0, syscall.EBADF
+	}
+	bit := writeLock << uint(2*fd)
+	acquireStandard(fd, bit)
+	defer releaseStandard(fd, bit)
+	f := &FD{Sysfd: fd, IsStream: true, ZeroReadIsEOF: true}
+	f.Init("file", standardPollable(fd))
+	return f.Write(p)
 }

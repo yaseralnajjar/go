@@ -8,8 +8,96 @@ package os
 
 import (
 	"internal/oserror"
+	"internal/poll"
+	"io"
 	"syscall"
 )
+
+// File represents an open file descriptor. A standard stream borrows
+// its descriptor from the process. The one-based index distinguishes an
+// initialized handle from the zero value.
+type File struct {
+	index int
+}
+
+// Stdin, Stdout, and Stderr are the process standard streams.
+var (
+	Stdin  = &File{index: 1}
+	Stdout = &File{index: 2}
+	Stderr = &File{index: 3}
+)
+
+// Fd returns the system file descriptor for f.
+func (f *File) Fd() uintptr {
+	if f.index == 0 {
+		panic("uninitialized file")
+	}
+	return uintptr(f.index - 1)
+}
+
+// Name returns the name of the standard stream.
+func (f *File) Name() string {
+	if f.index == 0 {
+		panic("uninitialized file")
+	}
+	switch f.index {
+	case 1:
+		return "/dev/stdin"
+	case 2:
+		return "/dev/stdout"
+	default:
+		return "/dev/stderr"
+	}
+}
+
+// Read reads up to len(b) bytes from f. At end of file it returns 0, io.EOF.
+func (f *File) Read(b []byte) (int, error) {
+	if f.index == 0 {
+		panic("uninitialized file")
+	}
+	if len(b) == 0 {
+		return 0, nil
+	}
+	fd := f.index - 1
+	name := f.Name()
+	n, err := poll.ReadStandard(fd, b)
+	if err != nil && err != io.EOF {
+		return n, &PathError{Op: "read", Path: name, Err: err}
+	}
+	return n, err
+}
+
+//go:noescape
+func raiseSigpipe()
+
+// Write writes len(b) bytes to f. It returns a non-nil error on a short write.
+func (f *File) Write(b []byte) (int, error) {
+	if f.index == 0 {
+		panic("uninitialized file")
+	}
+	fd := f.index - 1
+	name := f.Name()
+	n, err := poll.WriteStandard(fd, b)
+	if err != nil {
+		if err == syscall.EPIPE && (fd == 1 || fd == 2) {
+			raiseSigpipe()
+		}
+		return n, &PathError{Op: "write", Path: name, Err: err}
+	}
+	if n != len(b) {
+		return n, io.ErrShortWrite
+	}
+	return n, nil
+}
+
+// WriteString is like Write, but writes the contents of s.
+func (f *File) WriteString(s string) (int, error) {
+	if f.index == 0 {
+		panic("uninitialized file")
+	}
+	b := []byte(s)
+	return f.Write(b)
+}
 
 // Args holds the command-line arguments, starting with the program name.
 // In ownership builds the runtime supplies this read-only table before init.

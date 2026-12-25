@@ -175,6 +175,8 @@ func ownershipUnameFD(buf *any, table string) (string, string)
 
 func ownershipLocalCause(deadline uint64, outcome int) int
 
+func ownershipStandardPollable(fd int) bool
+func ownershipSigpipe()
 func ownershipPollTicket() uint64
 func ownershipPollWait(fd, mode int, ns int64, ticket uint64) int
 func ownershipPollNotify(fd, mode int)

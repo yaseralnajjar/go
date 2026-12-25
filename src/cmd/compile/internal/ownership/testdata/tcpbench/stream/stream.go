@@ -10,18 +10,6 @@ import (
 	"syscall"
 )
 
-type input struct{ fd int }
-
-// Stdin supplies the process input used to signal listener shutdown.
-var Stdin = &input{fd: 0}
-
-func (s *input) Read(p []byte) (int, error) {
-	if len(p) == 0 {
-		return 0, nil
-	}
-	return Read(s.fd, p)
-}
-
 // Read retries interrupted calls and translates a successful empty
 // read on a nonempty buffer to io.EOF.
 func Read(fd int, p []byte) (int, error) {

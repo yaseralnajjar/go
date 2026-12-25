@@ -11,12 +11,11 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"os"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
-
-	"example.org/tcpbench/stream"
 )
 
 const connectionsPerWorker = 1
@@ -151,7 +150,7 @@ func main() {
 	hub.mu.Unlock()
 	done := make(chan int)
 	go func() {
-		_, _ = io.Copy(io.Discard, stream.Stdin)
+		_, _ = io.Copy(io.Discard, os.Stdin)
 		stop()
 		syscall.Shutdown(listener, syscall.SHUT_RDWR)
 	}()

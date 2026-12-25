@@ -156,6 +156,8 @@ func (ctxt *Link) ownershipFilePaths() ownershipPaths {
 			p.add(wrapper, "runtime.ownershipSocketAddress")
 		}
 	}
+	p.add("runtime.ownershipInitArgs", "runtime.ownershipSysFcntl")
+	p.add("internal/poll.standardPollable", "runtime.ownershipStandardPollable")
 	p.add("internal/poll.pollTicket", "runtime.ownershipPollTicket")
 	p.add("internal/poll.pollWait", "runtime.ownershipPollWait")
 	p.add("internal/poll.pollNotify", "runtime.ownershipPollNotify")
@@ -169,6 +171,8 @@ func (ctxt *Link) ownershipFilePaths() ownershipPaths {
 		"runtime.ownershipPollSlot", "runtime.ownershipPollProject", "runtime.ownershipPollMasks", "runtime.ownershipPollMatch")
 	p.add("runtime.ownershipPollGroup", "runtime.ownershipPollIndex")
 	p.add("runtime.ownershipIgnorePipe", "runtime.rt_sigaction")
+	p.add("os.raiseSigpipe", "runtime.ownershipSigpipe")
+	p.add("runtime.ownershipSigpipe", "runtime.rt_sigaction", "runtime.ownershipSysRaisePipe")
 	p.add("runtime.ownershipInitPollWake", "runtime.rt_sigaction", "runtime.ownershipSysBlockPoll",
 		"runtime.ownershipSysPollPID", "runtime.ownershipSysNotifyPoll", "runtime.rt_sigaction")
 	p.add("runtime.ownershipFinishFile", "runtime.ownershipSysNotifyPoll")
@@ -351,6 +355,12 @@ func ownershipFileLeafAMD64(op string, code []byte) bool {
 		number = 39
 	case "PollInterrupt":
 		return string(code) == "\xc3" // RET to the Linux signal restorer
+	case "RaisePipe":
+		// rt_sigprocmask(SIG_UNBLOCK, mask, nil, 8), then
+		// tkill(gettid(), SIGPIPE). All three operations must be adjacent.
+		args = "\xbf\x01\x00\x00\x00\x48\x89\xc6\x31\xd2\x41\xba\x08\x00\x00\x00" +
+			"\xb8\x0e\x00\x00\x00\x0f\x05\xb8\xba\x00\x00\x00\x0f\x05\x89\xc7\xbe\x0d\x00\x00\x00"
+		number = 200
 	case "BlockPoll":
 		args, number = "\x31\xff\x48\x89\xc6\x48\x89\xda\x41\xba\x08\x00\x00\x00", 14
 	case "NotifyPoll":

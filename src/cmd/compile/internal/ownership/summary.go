@@ -216,6 +216,10 @@ func recordSummaries(pkg *ir.Package, checked []*ir.Func, writes map[*ir.Name]bo
 				}
 			}
 		}
+		if fact.StaticReceiver && !validStaticReceiver(fn, fact) {
+			reject(fn, "initialized record method must borrow its receiver read-only")
+			continue
+		}
 		if fact.ErrorResult {
 			fact.Schedules = progress.schedules(fn)
 			fact.SchedulesNonempty = !fact.Schedules && progress.schedulesNonempty(fn)

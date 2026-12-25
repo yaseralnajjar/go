@@ -151,7 +151,7 @@ func TestOwnershipDescriptorABI(t *testing.T) {
 		}
 	}
 	// Scheduler waits and their wakeup operations have no application wrappers.
-	ops := []string{"Ppoll", "PollPID", "PollInterrupt", "BlockPoll", "NotifyPoll", "WaitPoll"}
+	ops := []string{"Ppoll", "PollPID", "PollInterrupt", "BlockPoll", "NotifyPoll", "WaitPoll", "RaisePipe"}
 	for i := range objabi.OwnershipFDs {
 		fd := &objabi.OwnershipFDs[i]
 		ops = append(ops, fd.Op)

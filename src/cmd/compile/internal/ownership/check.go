@@ -217,6 +217,9 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 	for _, fn := range pkg.Funcs {
 		ir.WithFunc(fn, func() {
 			lowerLocalInterfaces(fn, traps, ownerSlots[fn], receivers)
+			if len(pkg.OwnershipStaticRecords) != 0 {
+				foldStaticAliases(fn)
+			}
 			// Canonicalize pointer copies before splitting a reset into
 			// two lifetimes. Later reads through either name must see
 			// the new receiver, including reads through an interface.
@@ -446,6 +449,9 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 				ownerSlots[fn] = plan
 			}
 			lowerLocalInterfaces(fn, traps, plan, nil)
+			if len(pkg.OwnershipStaticRecords) != 0 {
+				foldStaticAliases(fn)
+			}
 		})
 	}
 	if base.Errors() != before {
@@ -562,6 +568,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 	}
 	tables.recordLookups(pkg, checked)
 	effects.indices = planIndices(pkg, lengths)
+	checkStaticReceivers(pkg, checked)
 	stable := stableAddresses(pkg, checked, functions)
 	recursive := recursiveEntries(checked)
 	writers, signals := planExits(pkg, handlers, functions, recursive)
@@ -625,8 +632,8 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 			installTestOperation(fn)
 			continue
 		}
-		if op := PollOperation(fn.Sym().Name); base.Ctxt.Pkgpath == "internal/poll" && op != "" {
-			installPollOperation(fn, op)
+		if op := IOOperation(base.Ctxt.Pkgpath, fn.Sym().Name); op != "" {
+			installIOOperation(fn, op)
 			continue
 		}
 		if signedClock(fn) || base.Ctxt.Pkgpath == "time" && !fn.IsPackageInit() && (len(fn.Body) == 0 || TimeOperation(fn.Sym().Name) || timerMethod(fn)) {
@@ -674,7 +681,8 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 		if base.Flag.Std && fn.Pragma&ir.Nosplit != 0 {
 			fn.Pragma &^= ir.NoCheckPtr
 		}
-		if fn.RangeParent != nil || fn.Type().Recv() != nil && (!supportedMethod(fn) || markerSignature(fn.Type()) && !literalMethod(fn)) ||
+		if fn.RangeParent != nil || fn.Type().Recv() != nil && (!supportedMethod(fn) || markerSignature(fn.Type()) && !literalMethod(fn) ||
+			recordTextSignature(fn.Type()) && !literalReturns(fn)) ||
 			fn.Sym().Linkname != "" ||
 			fn.Pragma&^(ir.Noinline|ir.Nosplit) != 0 {
 			reject(fn, "unsupported function declaration or initializer")

@@ -40,7 +40,7 @@ func supportedMethod(fn *ir.Func) bool {
 			return false
 		}
 	}
-	return plainResults(t) || markerSignature(t) || errorSignature(t) ||
+	return plainResults(t) || markerSignature(t) || recordTextSignature(t) || errorSignature(t) ||
 		checkedErrorSignature(t) && typecheck.Target.OwnershipSummaries[fn].ErrorResult
 }
 
@@ -51,6 +51,21 @@ func markerSignature(sig *types.Type) bool {
 	recv := sig.Recv().Type
 	return recv.IsStruct() && recv.Size() == 0 && !recv.HasPointers() && sig.NumParams() == 0 && sig.NumResults() == 1 &&
 		sig.Result(0).Sym == nil && sig.Result(0).Type.IsString()
+}
+
+// A pointer-free record can select static text by inspecting its
+// fields. Only a string literal may cross the result boundary.
+func recordTextSignature(sig *types.Type) bool {
+	t := sig.Recv().Type
+	return pointer(t) && t.Elem().IsStruct() && sig.NumParams() == 0 &&
+		sig.NumResults() == 1 && sig.Result(0).Sym == nil && sig.Result(0).Type.IsString()
+}
+
+func literalReturns(fn *ir.Func) bool {
+	return !ir.Any(fn, func(n ir.Node) bool {
+		ret, ok := n.(*ir.ReturnStmt)
+		return ok && (len(ret.Results) != 1 || ret.Results[0].Op() != ir.OLITERAL)
+	})
 }
 
 // Verify the literal in the declaring package. Imported calls also

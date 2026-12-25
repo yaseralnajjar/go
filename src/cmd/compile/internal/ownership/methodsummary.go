@@ -48,6 +48,7 @@ const projectedErrorMethod = recordAccessTemplate - 1
 const workMethod = recordAccessTemplate - 2
 const countMethod = recordAccessTemplate - 3
 const nonemptyMethod = recordAccessTemplate - 4
+const staticReceiverMethod = recordAccessTemplate - 5
 
 // A method may forward a count from any slice argument. Keep the
 // earlier one-buffer encoding for an unconditional bound. In
@@ -127,6 +128,12 @@ func WriteMethodSummaries(w *bytes.Buffer, methods []*types.Field) {
 				}
 			}
 			w.Write(binary.AppendUvarint(tmp[:0], uint64(field)))
+		}
+		if fact.StaticReceiver {
+			if template || count == 0 || !validStaticReceiver(fn, fact) {
+				base.FatalfAt(fn.Pos(), "invalid static receiver for %v", fn)
+			}
+			w.Write(binary.AppendUvarint(tmp[:0], staticReceiverMethod))
 		}
 		if !template && count != 0 && fact.OwnershipWork != (ir.OwnershipWork{}) {
 			w.Write(binary.AppendUvarint(tmp[:0], workMethod))
@@ -270,6 +277,10 @@ func ReadMethodSummaries(r *strings.Reader, methods []*types.Field) error {
 			return errors.New("method requires a checked template")
 		}
 		var fact ir.OwnershipSummary
+		if ok && count == staticReceiverMethod {
+			fact.StaticReceiver = true
+			count, ok = summaryUint(r)
+		}
 		if ok && count == workMethod {
 			fact.OwnershipWork, ok = readWork(r, len(params))
 			if !ok || !validWork(fn.Type(), fact.OwnershipWork) {
@@ -381,6 +392,9 @@ func ReadMethodSummaries(r *strings.Reader, methods []*types.Field) error {
 			return errors.New("empty receiver access set")
 		}
 		fact.ReadOnly, fact.ReceiverFields = bits, fields
+		if fact.StaticReceiver && !validStaticReceiver(fn, fact) {
+			return errors.New("invalid static receiver")
+		}
 		if fact.AppendWriter {
 			if !validAppendWriter(fn, fact, false) {
 				return errors.New("invalid append method bound or access")

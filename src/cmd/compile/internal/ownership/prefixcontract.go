@@ -367,6 +367,7 @@ func (calls contractCalls) verify(pkg *ir.Package) {
 	if !hasContract(pkg) {
 		return
 	}
+	var records receiverProof
 	var visit func(ir.Node, ir.Node) bool
 	visit = func(n, parent ir.Node) bool {
 		var fn *ir.Func
@@ -382,9 +383,19 @@ func (calls contractCalls) verify(pkg *ir.Package) {
 				}
 			}
 		}
-		if fact, ok := pkg.OwnershipSummaries[fn]; ok && (requiresContract(fact) || len(descriptorLimits(fn)) != 0) {
+		fact, ok := pkg.OwnershipSummaries[fn]
+		if fn != nil {
 			call, direct := parent.(*ir.CallExpr)
-			if !direct || call.Op() != ir.OCALLFUNC || call.Fun != n || !calls[call].matches(fn, fact, call.Args) {
+			if !direct || call.Op() != ir.OCALLFUNC || call.Fun != n {
+				call = nil
+			}
+			if fact.StaticReceiver && call == nil {
+				reject(parent, "static receiver requires a direct call")
+			} else {
+				records.record(fn, call, fact.StaticReceiver)
+			}
+			if ok && (requiresContract(fact) || len(descriptorLimits(fn)) != 0) &&
+				(call == nil || !calls[call].matches(fn, fact, call.Args)) {
 				reject(parent, "argument contract requires a verified direct call")
 			}
 		}
@@ -395,6 +406,7 @@ func (calls contractCalls) verify(pkg *ir.Package) {
 			visit(stmt, fn)
 		}
 	}
+	records.verify(pkg)
 }
 
 // Every checked operand must survive lowering. A fixed-rate writer
@@ -439,7 +451,7 @@ func (p contractProof) matches(fn *ir.Func, fact ir.OwnershipSummary, args ir.No
 
 func hasContract(pkg *ir.Package) bool {
 	for fn, fact := range pkg.OwnershipSummaries {
-		if requiresContract(fact) || len(descriptorLimits(fn)) != 0 {
+		if fact.StaticReceiver || requiresContract(fact) || len(descriptorLimits(fn)) != 0 {
 			return true
 		}
 	}

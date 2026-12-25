@@ -11,10 +11,18 @@ import (
 	"cmd/compile/internal/types"
 )
 
-// PollOperation identifies the scalar-only scheduler interface of the
-// checked internal/poll package. Descriptor ownership stays in Go.
-func PollOperation(name string) string {
+// IOOperation identifies the scalar-only runtime interface of the
+// standard I/O packages. Descriptor ownership stays in Go.
+func IOOperation(path, name string) string {
+	if path == "os" && name == "raiseSigpipe" {
+		return "ownershipSigpipe"
+	}
+	if path != "internal/poll" {
+		return ""
+	}
 	switch name {
+	case "standardPollable":
+		return "ownershipStandardPollable"
 	case "pollTicket":
 		return "ownershipPollTicket"
 	case "pollWait":
@@ -25,19 +33,19 @@ func PollOperation(name string) string {
 	return ""
 }
 
-func installPollOperation(fn *ir.Func, op string) {
+func installIOOperation(fn *ir.Func, op string) {
 	target := typecheck.LookupRuntime(op)
 	sig := fn.Type()
 	if !base.Flag.Std || fn.Sym().Pkg != types.LocalPkg || fn.Sym().Linkname != "" || len(fn.Body) != 0 ||
 		fn.Pragma != ir.Noescape || sig.Recv() != nil || sig.HasShape() || !types.IdenticalStrict(sig, target.Type()) {
-		reject(fn, "invalid internal/poll operation")
+		reject(fn, "invalid I/O operation")
 		return
 	}
 	var args ir.Nodes
 	for _, param := range sig.Params() {
 		x, ok := param.Nname.(*ir.Name)
 		if !ok || x.Class != ir.PPARAM || x.Curfn != fn || ir.IsBlank(x) {
-			reject(fn, "missing poll operation argument")
+			reject(fn, "missing I/O operation argument")
 			return
 		}
 		args.Append(x)

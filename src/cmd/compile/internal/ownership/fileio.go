@@ -209,7 +209,7 @@ func descriptorABI(path, name string) *objabi.OwnershipFD {
 // cannot establish progress or split a computation into shorter phases.
 func schedulesDescriptor(fn *ir.Func) bool {
 	sym := fn.Sym()
-	if sym.Pkg.Path == "internal/poll" && PollOperation(sym.Name) != "" {
+	if sym.Pkg.Path == "internal/poll" && IOOperation(sym.Pkg.Path, sym.Name) != "" {
 		return sym.Name == "pollWait" || sym.Name == "pollNotify"
 	}
 	op := descriptorABI(sym.Pkg.Path, sym.Name)

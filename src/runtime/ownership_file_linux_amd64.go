@@ -147,19 +147,46 @@ func ownershipReadFD(fd int, p []byte, table string) (int, string, string) {
 // descriptors 1 and 2. The hosted runtime catches SIGPIPE and leaves
 // any decision to re-raise it to os.File. The checked executable has
 // no signal handlers. Ignore SIGPIPE before the first write instead.
-// Concurrent first writers can install the same disposition.
-var ownershipPipeReady uint8
+// Publish the disposition once. A late first writer must not overwrite
+// a concurrent os.File.Write restoring the default action.
+var ownershipPipeReady uint32
 
 //go:nosplit
 //go:noinline
 func ownershipIgnorePipe() {
-	if atomic.Load8(&ownershipPipeReady) == 0 {
+	if atomic.Load(&ownershipPipeReady) == 2 {
+		return
+	}
+	if atomic.Cas(&ownershipPipeReady, 0, 1) {
 		sa := sigactiont{sa_handler: _SIG_IGN}
 		if rt_sigaction(_SIGPIPE, &sa, nil, unsafe.Sizeof(sa.sa_mask)) != 0 {
 			ownershipFatal()
 		}
-		atomic.Store8(&ownershipPipeReady, 1)
+		atomic.Store(&ownershipPipeReady, 2)
+		return
 	}
+	// The installer is on an M and performs only rt_sigaction.
+	for atomic.Load(&ownershipPipeReady) != 2 {
+	}
+}
+
+//go:noescape
+func ownershipSysRaisePipe(mask *uint64)
+
+// Like sigpipe in the hosted runtime, restore the default action and
+// deliver SIGPIPE on the writing thread. There are no registered Go
+// signal handlers in checked programs.
+//
+//go:nosplit
+//go:noinline
+func ownershipSigpipe() {
+	sa := sigactiont{sa_handler: _SIG_DFL}
+	if rt_sigaction(_SIGPIPE, &sa, nil, unsafe.Sizeof(sa.sa_mask)) != 0 {
+		ownershipFatal()
+	}
+	mask := uint64(1 << (_SIGPIPE - 1))
+	ownershipSysRaisePipe(&mask)
+	ownershipFatal()
 }
 
 //go:nosplit

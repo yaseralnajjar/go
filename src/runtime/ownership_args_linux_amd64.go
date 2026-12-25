@@ -17,6 +17,16 @@ var ownershipArgTarget, ownershipEnvTarget *slice
 //
 //go:nosplit
 func ownershipInitArgs(argv **byte) {
+	// Match os.NewFile. Only streams inherited in nonblocking mode
+	// are pollable. A later SetNonblock must not turn a plain read
+	// returning EAGAIN into an indefinite wait for readiness.
+	const getfl = 3 // F_GETFL on Linux/amd64
+	for fd := range 3 {
+		flags := ownershipSysFcntl(fd, getfl, 0)
+		if flags >= 0 && flags&_O_NONBLOCK != 0 {
+			ownershipProcess.nonblock |= 1 << uint(fd)
+		}
+	}
 	if ownershipArgTarget == nil && ownershipEnvTarget == nil {
 		return
 	}
@@ -42,6 +52,12 @@ func ownershipInitArgs(argv **byte) {
 		}
 		ownershipStartTable(ownershipEnvTarget, envp, count, capacity, secure)
 	}
+}
+
+//go:nosplit
+//go:noinline
+func ownershipStandardPollable(fd int) bool {
+	return uint(fd) < 3 && ownershipProcess.nonblock&(1<<uint(fd)) != 0
 }
 
 // Each pointer vector ends with a nil word. The auxiliary vector follows

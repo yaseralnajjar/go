@@ -670,7 +670,7 @@ func (ctxt *Link) checkOwnershipText() {
 				target == spans && s != claimSpan && s != free {
 				Exitf("ownership: %s references private pool storage %s", ldr.SymName(s), ldr.SymName(target))
 			}
-			if target == process && s != entry && s != initArgs && s != testArgs && s != testFail {
+			if target == process && s != entry && s != initArgs && s != lookup("StandardPollable") && s != testArgs && s != testFail {
 				Exitf("ownership: %s references private process state", ldr.SymName(s))
 			}
 			if target == testArgs || target == testFail {
@@ -1254,7 +1254,9 @@ func (ctxt *Link) checkOwnershipGoroutine(root loader.Sym, role string, globals 
 				continue
 			}
 			switch name {
-			case "runtime.ownershipPollWait", "runtime.ownershipPollNotify", "runtime.ownershipPollTicket":
+			case "runtime.ownershipSigpipe":
+				// The file path audit requires a direct call from os.raiseSigpipe.
+			case "runtime.ownershipPollWait", "runtime.ownershipPollNotify", "runtime.ownershipPollTicket", "runtime.ownershipStandardPollable":
 				// Only the checked internal/poll wrappers can reach these scalar operations.
 			case "runtime.ownershipMutexLock", "runtime.ownershipMutexUnlock",
 				"runtime.ownershipRWMutexLock", "runtime.ownershipRWMutexUnlock",
@@ -1436,12 +1438,12 @@ func (ctxt *Link) ownershipTextOK(s loader.Sym) bool {
 		return !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
 	case "runtime.ownershipInitCPU", "runtime.ownershipCPUOptions",
 		"runtime.ownershipInitArgs", "runtime.ownershipReleaseArgs", "runtime.ownershipStartTable", "runtime.ownershipDropTable",
-		"runtime.ownershipEnvSize", "runtime.ownershipTestArgs", "runtime.ownershipTestFail":
+		"runtime.ownershipEnvSize", "runtime.ownershipStandardPollable", "runtime.ownershipTestArgs", "runtime.ownershipTestFail":
 		return !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
 	case "runtime.ownershipWall", "runtime.ownershipClock", "runtime.ownershipClockSleep":
 		relocs := ldr.Relocs(s)
 		return ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal && relocs.Count() == 0 && ownershipClockLeafAMD64(name, ldr.Data(s))
-	case "runtime.ownershipPollTicket", "runtime.ownershipPollWait", "runtime.ownershipPollNotify", "runtime.ownershipPollMode", "runtime.ownershipCopySets", "runtime.ownershipPollMasks", "runtime.ownershipPollSlot", "runtime.ownershipSocketAddress", "runtime.ownershipWaitFile", "runtime.ownershipImmediateFile", "runtime.ownershipWaitPoll", "runtime.ownershipEndFile", "runtime.ownershipFileResult", "runtime.ownershipErrnoText", "runtime.ownershipIgnorePipe":
+	case "runtime.ownershipPollTicket", "runtime.ownershipPollWait", "runtime.ownershipPollNotify", "runtime.ownershipPollMode", "runtime.ownershipCopySets", "runtime.ownershipPollMasks", "runtime.ownershipPollSlot", "runtime.ownershipSocketAddress", "runtime.ownershipWaitFile", "runtime.ownershipImmediateFile", "runtime.ownershipWaitPoll", "runtime.ownershipEndFile", "runtime.ownershipFileResult", "runtime.ownershipErrnoText", "runtime.ownershipIgnorePipe", "runtime.ownershipSigpipe":
 		return !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
 	case "runtime.memclrNoHeapPointers":
 		// The stock amd64 leaf reads only the CPU feature table.

@@ -3008,6 +3008,35 @@ references. The linker checks every live use of the binding, including
 startup code, even without a worker. A zero addend still denotes a
 read of a pointer-free package value.
 
+### Requiring an initialized handle
+
+Some handles use a private integer field to distinguish the zero value
+from an initialized instance. A method can begin with a check such as
+
+    if h.key == 0 {
+        panic("uninitialized handle")
+    }
+
+The [receiver proof](staticrecord.go) can discharge this guard when
+every published record of the receiver type in its defining package
+has a nonzero constant in that field. The method must borrow its
+receiver read-only. The compiler exports this requirement in the
+[method directory](methodsummary.go) starting at object version 212.
+
+After specialization and lowering, the compiler checks the origin of
+every receiver. Forwarding through private helpers requires proof for
+every incoming argument. A method subject to the same requirement may
+forward its original receiver. A record constructed by another package,
+a private copy of the contents, an indirect call or a cycle cannot
+supply this proof. The [negative controls](staticrecord_test.go)
+include a foreign static binding and a helper with one invalid caller.
+
+A saved interface can carry a published handle. After resolving the
+method, the [alias pass](stablealias.go) follows unchanged local copies
+back to their static source. This keeps the original package variable
+visible to the mutation checks. A nonstatic owner of the same type
+retains its ordinary move and borrow obligations.
+
 ## Publishing package values to workers
 
 Checked packages can share unaddressed integers, booleans, floating-point values and small records by value, including across imports. Records and exported arrays may contain nested records and arrays with scalar leaves. The complete value must occupy 1 to 128 bytes. Zero-size members, synchronization cells and pointer fields are excluded. Private arrays retain their separate read-only table rules.
@@ -5194,7 +5223,7 @@ require a poll or a separate progress proof for a worker. A scheduling
 point alone promises neither a positive count nor eventual EOF.
 
 The [TCP service](testdata/tcpbench/handlers.go) drains a descriptor
-through `io.Copy(io.Discard, stream.Stdin)` in a worker. The
+through `io.Copy(io.Discard, os.Stdin)` in a worker. The
 [loader](../../../go/internal/load/ownershiptemplate.go) follows
 optional method calls through private helpers. When all calls supply
 qualified package values, it searches those packages, the callee and

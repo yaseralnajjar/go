@@ -17,6 +17,17 @@ import (
 // Go declaration order keeps the source live throughout the copy's
 // scope. All reads, writes and call operands remain visible on the root.
 func foldStableAliases(fn *ir.Func, eligible func(*types.Type) bool) {
+	foldAliasChains(fn, eligible, false)
+}
+
+// A saved interface can contain a published pointer. After dispatch
+// specialization, substitute only chains ending at an immutable package
+// record. A different pointer of the same type can still be an owner.
+func foldStaticAliases(fn *ir.Func) {
+	foldAliasChains(fn, pointer, true)
+}
+
+func foldAliasChains(fn *ir.Func, eligible func(*types.Type) bool, requireStatic bool) {
 	var aliases map[*ir.Name]*ir.Name
 	var oracle ir.ReassignOracle
 	for _, p := range fn.Dcl {
@@ -32,15 +43,18 @@ func foldStableAliases(fn *ir.Func, eligible func(*types.Type) bool) {
 			continue
 		}
 		q, ok := as.Y.(*ir.Name)
-		if !ok || q == p || q.Class != ir.PAUTO && q.Class != ir.PPARAM || q.IsClosureVar() || q.Curfn != fn ||
-			p.DictIndex != q.DictIndex || !types.IdenticalStrict(p.Type(), q.Type()) {
+		if !ok || q == p || !types.IdenticalStrict(p.Type(), q.Type()) {
+			continue
+		}
+		published := requireStatic && staticRecord(q)
+		if !published && (q.Class != ir.PAUTO && q.Class != ir.PPARAM || q.IsClosureVar() || q.Curfn != fn || p.DictIndex != q.DictIndex) {
 			continue
 		}
 		if aliases == nil {
 			aliases = make(map[*ir.Name]*ir.Name)
 			oracle.Init(fn)
 		}
-		if !oracle.Reassigned(p) && !oracle.Reassigned(q) {
+		if !oracle.Reassigned(p) && (published || !oracle.Reassigned(q)) {
 			aliases[p] = q
 		}
 	}
@@ -67,7 +81,16 @@ func foldStableAliases(fn *ir.Func, eligible func(*types.Type) bool) {
 			p = next
 		}
 	}
-	substituteAliases(fn, aliases)
+	if requireStatic {
+		for p, root := range aliases {
+			if !staticRecord(root) {
+				delete(aliases, p)
+			}
+		}
+	}
+	if len(aliases) != 0 {
+		substituteAliases(fn, aliases)
+	}
 }
 
 // Replace a checked local copy with its stable source. The declaration

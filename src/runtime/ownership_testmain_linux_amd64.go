@@ -9,8 +9,9 @@ package runtime
 // Only the generated test main can request a nonzero status. Main must
 // still return through the scheduler and release its stack on failure.
 type ownershipProcessState struct {
-	argc   uintptr
-	status uint32
+	argc     uintptr
+	status   uint32
+	nonblock uint32 // initial O_NONBLOCK bits for descriptors 0, 1 and 2
 }
 
 var ownershipProcess ownershipProcessState

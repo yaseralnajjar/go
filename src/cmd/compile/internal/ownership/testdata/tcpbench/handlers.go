@@ -9,11 +9,11 @@ package main
 import (
 	"context"
 	"io"
+	"os"
 	"syscall"
 	"time"
 
 	"example.org/tcpbench/stats"
-	"example.org/tcpbench/stream"
 )
 
 const connectionsPerWorker = 1
@@ -86,7 +86,7 @@ func main() {
 	stopped := make(chan bool)
 	go s.acceptAll()
 	go func() {
-		if _, err := io.Copy(io.Discard, stream.Stdin); err != nil {
+		if _, err := io.Copy(io.Discard, os.Stdin); err != nil {
 			stop(nil)
 			return
 		}

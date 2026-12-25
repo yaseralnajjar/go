@@ -100,3 +100,20 @@ TEXT runtime·ownershipSysSend<ABIInternal>(SB),NOSPLIT|NOFRAME,$0
 	MOVL $44, AX // sendto
 	SYSCALL
 	RET
+
+// Unblock SIGPIPE even if inherited blocked. Use the current thread
+// ID from the kernel, with no caller-supplied signal or destination.
+TEXT runtime·ownershipSysRaisePipe<ABIInternal>(SB),NOSPLIT|NOFRAME,$0
+	MOVL $1, DI // SIG_UNBLOCK
+	MOVQ AX, SI
+	XORL DX, DX
+	MOVL $8, R10
+	MOVL $14, AX // rt_sigprocmask
+	SYSCALL
+	MOVL $186, AX // gettid
+	SYSCALL
+	MOVL AX, DI
+	MOVL $13, SI // SIGPIPE
+	MOVL $200, AX // tkill
+	SYSCALL
+	RET

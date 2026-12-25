@@ -59,6 +59,9 @@ func take(v *leaf.Config)*leaf.Config{return v}
 		{"import", "leaf.Set(leaf.Default)"},
 		{"indirect", "indirect(leaf.Default)"},
 		{"interface", "change(leaf.Default)"},
+		{"saved interface", "var s setter=leaf.Default;s.Set(2)"},
+		{"forwarded interface", "var s setter=leaf.Default;change(s)"},
+		{"copied alias", "p:=leaf.Default;q:=p;q.N++"},
 		{"returned", "take(leaf.Default).N=1"},
 		{"closure", "f:=func(){leaf.Default.N=1};f()"},
 		{"worker", "go change(leaf.Default)"},
@@ -112,6 +115,59 @@ func forward(p *scale){change(p)}
 func read(p *scale)int{return p.bits}
 func main(){println(read(&small));`+tc.stmt+`}`)
 			rejectProfilesWith(t, d, "ownership:")
+		})
+	}
+}
+
+const initializedHandle = `package leaf
+type Handle struct { key int }
+var A = &Handle{key: 7}
+var B = &Handle{key: 13}
+func (h *Handle) Key() int {
+ if h.key == 0 { panic("uninitialized") }
+ return h.key
+}
+`
+
+func TestStaticHandle(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", initializedHandle)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func key(h *leaf.Handle) int { return h.Key() }
+func forward(h *leaf.Handle) int { return key(h) }
+type handle interface{ Key() int }
+func main(){
+ var h handle=leaf.A
+ p:=leaf.B
+ q:=p
+ println(h.Key(),forward(leaf.A),forward(q))
+}`)
+	checkProfiles(t, dir, "7 7 13\n")
+}
+
+func TestStaticHandleReject(t *testing.T) {
+	for _, tc := range []struct{ name, leaf, decl, use string }{
+		{"uninitialized", "", "", "var h leaf.Handle; println(h.Key())"},
+		{"foreign", "", "var C = &leaf.Handle{}", "println(C.Key())"},
+		{"foreign through helper", "", "var C = &leaf.Handle{}", "println(key(leaf.A),key(C))"},
+		{"reassigned", "", "", "p:=leaf.A;var h leaf.Handle;p=&h;println(key(p))"},
+		{"mutating", `func (h *Handle) Change(){if h.key==0{panic("zero")};h.key++}`, "", "leaf.A.Change()"},
+		{"dynamic text", `func (h *Handle) Text() string {if h.key==0{panic("zero")};p:=make([]byte,1);return string(p)}`, "", "println(leaf.A.Text())"},
+		{"missing field", "var C = &Handle{}", "", "println(leaf.C.Key())"},
+		{"zero", "var C = &Handle{key:0}", "", "println(leaf.C.Key())"},
+		{"one bad caller", "", "", "var h leaf.Handle;println(key(leaf.A),key(&h))"},
+		{"interface", "", "type I interface{ Key() int };func get(i I) int {return i.Key()}", "var h leaf.Handle;println(get(&h))"},
+		{"rebind", "", "", "leaf.A=leaf.B;println(leaf.A.Key())"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "leaf/leaf.go", initializedHandle+tc.leaf)
+			write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func key(h *leaf.Handle) int{return h.Key()}
+`+tc.decl+"\nfunc main(){"+tc.use+"}")
+			rejectProfiles(t, dir)
 		})
 	}
 }

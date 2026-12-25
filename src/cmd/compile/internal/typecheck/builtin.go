@@ -582,13 +582,15 @@ var ownershipDecls = [...]builtinDecl{
 	{"ownershipSysinfoFD", funcTag, 129},
 	{"ownershipUnameFD", funcTag, 129},
 	{"ownershipLocalCause", funcTag, 130},
+	{"ownershipStandardPollable", funcTag, 131},
+	{"ownershipSigpipe", funcTag, 24},
 	{"ownershipPollTicket", funcTag, 120},
-	{"ownershipPollWait", funcTag, 131},
+	{"ownershipPollWait", funcTag, 132},
 	{"ownershipPollNotify", funcTag, 121},
 }
 
 func ownershipTypes() []*types.Type {
-	var typs [132]*types.Type
+	var typs [133]*types.Type
 	typs[0] = types.Types[types.TUINTPTR]
 	typs[1] = types.Types[types.TANY]
 	typs[2] = types.NewPtr(typs[1])
@@ -720,7 +722,8 @@ func ownershipTypes() []*types.Type {
 	typs[128] = newSig(params(typs[36], typs[36], typs[9]), params(typs[36], typs[9], typs[9]))
 	typs[129] = newSig(params(typs[2], typs[9]), params(typs[9], typs[9]))
 	typs[130] = newSig(params(typs[5], typs[36]), params(typs[36]))
-	typs[131] = newSig(params(typs[36], typs[36], typs[66], typs[5]), params(typs[36]))
+	typs[131] = newSig(params(typs[36]), params(typs[11]))
+	typs[132] = newSig(params(typs[36], typs[36], typs[66], typs[5]), params(typs[36]))
 	return typs[:]
 }
 
