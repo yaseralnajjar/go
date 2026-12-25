@@ -6,11 +6,14 @@ package noder
 
 import (
 	"maps"
-	"strconv"
+	"slices"
 
 	"cmd/compile/internal/base"
 	"cmd/compile/internal/syntax"
+	"cmd/compile/internal/typecheck"
+	"cmd/compile/internal/types"
 	"cmd/compile/internal/types2"
+	"cmd/internal/objabi"
 )
 
 // The checked reflect declarations retain the upstream method sets
@@ -51,7 +54,9 @@ func (pw *pkgWriter) checkOwnershipSyntax(noders []*noder) {
 		pw.checkReflectionDecls(noders)
 		return
 	}
+	pw.bindOwnershipClock()
 	allowed := make(map[*syntax.CallStmt]bool)
+	addressed := false
 	asserted := make(map[*syntax.Name]bool)
 	launchers := pw.entryLaunchers(allowed)
 	for _, p := range noders {
@@ -83,8 +88,12 @@ func (pw *pkgWriter) checkOwnershipSyntax(noders []*noder) {
 			case *syntax.ImportDecl:
 				// A blank import can accompany unused linkname declarations.
 				// It cannot supply an identifier, including to generic bodies.
-				if path, err := strconv.Unquote(n.Path.Value); err == nil && path == "unsafe" && (n.LocalPkgName == nil || n.LocalPkgName.Value != "_") {
-					pw.errorf(n, "ownership: import of %q is unsupported", path)
+				if path := ownershipImportPath(n); path == "unsafe" && (n.LocalPkgName == nil || n.LocalPkgName.Value != "_") {
+					if pw.checkAddressUses(p.file) {
+						addressed = true
+					} else {
+						pw.errorf(n, "ownership: import of %q is unsupported", path)
+					}
 				}
 			case *syntax.FuncDecl:
 				if n.Body != nil {
@@ -111,6 +120,33 @@ func (pw *pkgWriter) checkOwnershipSyntax(noders []*noder) {
 			return true
 		})
 	}
+	if addressed && base.Errors() == 0 {
+		// unsafe supplies no code or initialization. Keep its types in
+		// export data. Every executable use still needs an IR proof.
+		typecheck.Target.Imports = slices.DeleteFunc(typecheck.Target.Imports, func(p *types.Pkg) bool { return p.Path == "unsafe" })
+	}
+}
+
+// A runtime-provided clock has an existing definition at its public
+// link name. Give the checked implementation a distinct private symbol
+// before writing export data, so even an imported body cannot select
+// the ordinary runtime definition. Accept only the original declaration.
+func (pw *pkgWriter) bindOwnershipClock() {
+	if !base.Flag.Std || pw.curpkg.Path() != objabi.OwnershipClockPackage {
+		return
+	}
+	fn, ok := pw.curpkg.Scope().Lookup("monoTime").(*types2.Func)
+	if !ok {
+		return
+	}
+	link, ok := pw.linknames[fn]
+	d := pw.funDecls[fn]
+	if !ok || link.std || link.remote != pw.curpkg.Path()+".monoTime" || d == nil || d.Body != nil || len(d.TParamList) != 0 {
+		base.Errorf("ownership: invalid monotonic clock declaration")
+		return
+	}
+	link.remote = objabi.OwnershipClockSymbol
+	pw.linknames[fn] = link
 }
 
 // Only descend through the structured statements in the launch plan.

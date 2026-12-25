@@ -28,19 +28,18 @@ func FuzzSliceOrder(f *testing.F) {
 	length := ir.NewUnaryExpr(pos, ir.OLEN, s)
 	length.SetType(word)
 	operands := []ir.Node{indexInt(0), i, j, length}
-	v := orderVars{i: 1, j: 2, s: 3}
+	// Include constants on either side of the clipping threshold
+	// and within one increment of machine overflow.
+	v := orderVars{
+		locals:  map[*ir.Name]int{i: 1, j: 2, s: 3},
+		lengths: map[int64]int{1: 4, 11: 5, 22: 6, math.MaxInt - 1: 7, math.MaxInt: 8},
+	}
 	for _, start := range []int{math.MinInt, -2, -1, 0, 1, 2, math.MaxInt - 1, math.MaxInt} {
 		f.Add(start, 1, 4, []byte{1, 6, 11, 16, 21, 26, 31, 36, 41, 46, 51, 56, 61, 64, 69, 74, 79, 89, 94, 99, 104, 109, 114, 119, 124})
 	}
 	f.Fuzz(func(t *testing.T, a, b, n int, program []byte) {
-		values := [4]int{0, a, b, n & math.MaxInt}
-		state := orderState{4, make([]int8, 16)}
-		for k := range state.dist {
-			if k%5 != 0 {
-				state.dist[k] = noOrder
-			}
-		}
-		state.put(0, 3, 0)
+		values := [...]int{0, a, b, n & math.MaxInt, 1, 11, 22, math.MaxInt - 1, math.MaxInt}
+		state := v.initial()
 		for pc, op := range program[:min(len(program), 128)] {
 			x, y := op&3, op>>2&3
 			old := state
@@ -98,6 +97,9 @@ func FuzzSliceOrder(f *testing.F) {
 					break
 				}
 				values[1] = int(y)*11 - 1
+				if x != 0 {
+					values[1] = values[4+int(y)]
+				}
 				state = v.transfer(state, ir.NewAssignStmt(pos, i, indexInt(int64(values[1]))))
 			}
 			if op&128 != 0 {
@@ -116,4 +118,17 @@ func FuzzSliceOrder(f *testing.F) {
 			}
 		}
 	})
+}
+
+func TestOrderLimitSteps(t *testing.T) {
+	for _, limit := range []int64{1, 4096, math.MaxInt64 - 3, math.MaxInt64 - 1, math.MaxInt64} {
+		v := orderVars{lengths: map[int64]int{limit: 1}}
+		s := v.initial()
+		for step := int8(1); step < noOrder; step++ {
+			got := v.shift(s, 1, step).id >= 0
+			if want := limit <= math.MaxInt64-int64(step); got != want {
+				t.Errorf("shift(%d,%d) = %t, want %t", limit, step, got, want)
+			}
+		}
+	}
 }

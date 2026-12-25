@@ -584,6 +584,29 @@ For a private local slice, `s = append(s, make([]T, n)...)[:len(s)]` combines th
 
 An [integer result](lengthresult.go) can have the upper bound `len(p)` for the original slice or string argument. A search can save that length on entry and subtract the length of a remaining suffix. The difference of two lengths fits in an `int`. All returns must agree on the source parameter or return a nonpositive constant. A checked call can forward the bound through a byte slice to string conversion because it preserves the byte count.
 
+### Comparing addresses without retaining pointers
+
+Two element addresses can be compared directly. For an ordering test,
+both operands can have the form `uintptr(unsafe.Pointer(&s[i]))`.
+The [source check](../noder/ownershipaddress.go) resolves the actual
+predeclared conversion and every unsafe reference, including references
+in generic bodies. A named struct field may describe an opaque
+`unsafe.Pointer`. This does not authorize pointer aliases, integer
+arithmetic on addresses, storage of an address word or a conversion back
+to a pointer.
+
+The [IR check](address.go) requires two live slice headers and checks
+each indexed location as a read. Neither index can call a function
+or suspend the caller. The comparison ends both temporary loans. It gives
+the compiler no permission to mutate overlapping storage.
+
+The [order analysis](orderflow.go) keeps constant allocation lengths in
+the same relation as the mutable indices. This preserves the order of
+nested intervals across loop backedges even when a literal is larger
+than the maximum tracked difference. The remaining distance to MaxInt
+must accommodate a positive step. A replacement header loses its old
+bounds. Immutable columns do not count as loop progress.
+
 ### Byte matches and guarded positions
 
 A [search summary](matchbyte.go) can establish both `i < len(s)`

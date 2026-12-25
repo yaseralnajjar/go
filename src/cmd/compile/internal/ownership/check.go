@@ -575,7 +575,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 			installTestOperation(fn)
 			continue
 		}
-		if base.Ctxt.Pkgpath == "time" && !fn.IsPackageInit() && (len(fn.Body) == 0 || TimeOperation(fn.Sym().Name) || timerMethod(fn)) {
+		if signedClock(fn) || base.Ctxt.Pkgpath == "time" && !fn.IsPackageInit() && (len(fn.Body) == 0 || TimeOperation(fn.Sym().Name) || timerMethod(fn)) {
 			installTimer(fn)
 			continue
 		}

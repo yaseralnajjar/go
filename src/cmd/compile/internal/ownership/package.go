@@ -63,8 +63,8 @@ func checkPackageVariables(pkg *ir.Package, tables frozenTables) {
 }
 
 // checkPackageImports defers the runtime import check until worker exits
-// are lowered. Only the syntax pass can admit a blank unsafe import, and
-// only dropping private aliases can make it unnecessary here.
+// are lowered. A blank unsafe import needs an explanation for each
+// linked symbol, including those removed by dependency selection.
 func checkPackageImports(pkg *ir.Package, droppedAliases bool) *types.Pkg {
 	var runtimePkg *types.Pkg
 	for _, dep := range pkg.Imports {
@@ -72,18 +72,22 @@ func checkPackageImports(pkg *ir.Package, droppedAliases bool) *types.Pkg {
 		case "runtime":
 			runtimePkg = dep
 		case "unsafe":
-			if droppedAliases {
-				continue
-			}
 			// Prefer the retained declaration to the blank import that
 			// permits it. Linked variables were diagnosed above.
 			for _, fn := range pkg.Funcs {
+				if signedClock(fn) {
+					droppedAliases = true
+					continue
+				}
 				if link := fn.Sym().Linkname; link != "" {
 					base.ErrorfAt(fn.Pos(), 0, "ownership: cannot verify function %s linked to %s by //go:linkname", fn.Sym().Name, link)
 				}
 			}
 			if base.Errors() != 0 {
 				return nil
+			}
+			if droppedAliases {
+				continue
 			}
 			fallthrough
 		case "internal/race":

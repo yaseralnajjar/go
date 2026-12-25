@@ -9,6 +9,7 @@ import (
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/types"
+	"cmd/internal/objabi"
 )
 
 func sleepFunction(fn *ir.Func) bool {
@@ -47,6 +48,13 @@ func clockOperation(name string) string {
 	return ""
 }
 
+// The runtime clock rejects negative readings before returning its
+// unsigned count, so the signed and unsigned APIs observe the same value.
+func signedClock(fn *ir.Func) bool {
+	return base.Flag.Std && base.Ctxt.Pkgpath == objabi.OwnershipClockPackage &&
+		fn.Sym().Pkg == types.LocalPkg && fn.Sym().Name == "monoTime" && fn.Sym().Linkname == objabi.OwnershipClockSymbol
+}
+
 // Only substitute bodyless declarations controlled by the toolchain.
 func installTimer(fn *ir.Func) {
 	clock := clockOperation(fn.Sym().Name)
@@ -61,16 +69,26 @@ func installTimer(fn *ir.Func) {
 		valid = fn.Type().Recv() == nil && !fn.Type().HasShape() &&
 			types.Identical(fn.Type(), typecheck.LookupRuntime(clock).Type())
 	}
-	if !base.Flag.Std || fn.Sym().Pkg != types.LocalPkg || fn.Sym().Linkname != "" ||
+	signed := signedClock(fn)
+	if signed {
+		clock = "ownershipNow"
+		pragma = 0
+		sig := fn.Type()
+		valid = sig.Recv() == nil && !sig.HasShape() && sig.NumParams() == 0 && sig.NumResults() == 1 && sig.Result(0).Type == types.Types[types.TINT64]
+	}
+	if !base.Flag.Std || fn.Sym().Pkg != types.LocalPkg || fn.Sym().Linkname != "" && !signed ||
 		len(fn.Body) != 0 || fn.Pragma != pragma || !valid {
-		reject(fn, "invalid time."+fn.Sym().Name+" declaration")
+		reject(fn, "invalid "+base.Ctxt.Pkgpath+"."+fn.Sym().Name+" declaration")
 		return
 	}
 	// Reading either clock cannot suspend or require a scheduler.
 	if clock != "" {
 		ir.WithFunc(fn, func() {
 			fn.Pragma = ir.Nosplit | ir.Noinline
-			call := typecheck.Call(fn.Pos(), typecheck.LookupRuntime(clock), nil, false)
+			var call ir.Node = typecheck.Call(fn.Pos(), typecheck.LookupRuntime(clock), nil, false)
+			if signed {
+				call = typecheck.Conv(call, types.Types[types.TINT64])
+			}
 			fn.Body = ir.Nodes{typecheck.Stmt(ir.NewReturnStmt(fn.Pos(), ir.Nodes{call}))}
 		})
 		return

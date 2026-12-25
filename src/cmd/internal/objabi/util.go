@@ -49,6 +49,13 @@ func CheckOwnershipTarget(goos, goarch string) error {
 	return nil
 }
 
+// A signed monotonic clock reading supplied by the runtime in ordinary
+// builds. The checked compiler and linker agree on a private entry.
+const (
+	OwnershipClockPackage = "crypto/internal/fips140deps/time"
+	OwnershipClockSymbol  = OwnershipClockPackage + ".monoTime·ownership"
+)
+
 // OwnershipVersion identifies the checked calling and reclamation contract.
 // A change to the meaning of an export summary also requires a new link header.
 const OwnershipVersion = 207

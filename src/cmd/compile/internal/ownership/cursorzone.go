@@ -78,7 +78,7 @@ func (p *cursorPartition) transfer(z cursorZone, stmt ir.Node) cursorZone {
 		var step int8
 		if as, ok := stmt.(*ir.AssignOpStmt); ok {
 			k := orderStep(as.AsOp, as.Y)
-			if k != 0 && z.shift(p.vars.id(x), k).id >= 0 {
+			if k != 0 && p.vars.shift(z.orderState, p.vars.id(x), k).id >= 0 {
 				step = k
 			}
 		}
@@ -245,18 +245,19 @@ func (a *cursorAnalysis) savedComparison(stmt ir.Node) (*ir.Name, *ir.BinaryExpr
 // mention a comparison in the function or the current byte after a
 // shift. Joining states with identical tests preserves those tests.
 func (a *cursorAnalysis) zones(r *reachingValues, pred map[zonePoint][]zonePoint) (orderVars, map[*flowPoint][]cursorZone) {
-	v := make(orderVars)
+	v := orderVars{locals: make(map[*ir.Name]int)}
 	for x := range a.names {
 		if x.Type() == types.Types[types.TINT] || cursorHeaderType(x.Type()) {
-			v[x] = len(v) + 1
+			v.locals[x] = v.size()
 		}
 	}
 	if !v.fits(r) {
-		return nil, nil
+		return orderVars{}, nil
 	}
 	// Charge every alternative to the same budget as an ordinary
 	// order analysis, including space for nonnumeric facts.
 	budget := orderBudget
+	v = v.withLengths(r)
 	start := v.initial()
 	part := cursorPartition{a, v, nil}
 	// Bounds can depend on a specific position at a join. For
@@ -313,7 +314,7 @@ func (a *cursorAnalysis) zones(r *reachingValues, pred map[zonePoint][]zonePoint
 			if j < 0 {
 				budget -= len(z.dist) + 64 + 32*len(z.tests)
 				if budget < 0 {
-					return nil, nil
+					return orderVars{}, nil
 				}
 				j = len(states[next])
 				z.dist = slices.Clone(z.dist)

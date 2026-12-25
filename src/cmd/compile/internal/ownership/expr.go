@@ -100,6 +100,9 @@ func (c *checker) value(v ir.Node) {
 	case ir.OEQ, ir.ONE, ir.OLT, ir.OLE, ir.OGT, ir.OGE,
 		ir.OADD, ir.OSUB, ir.OMUL, ir.ODIV, ir.OMOD, ir.OLSH, ir.ORSH, ir.OAND, ir.OOR, ir.OXOR, ir.OANDNOT:
 		n := v.(*ir.BinaryExpr)
+		if n.Op().IsCmp() && c.compareAddresses(n) {
+			return
+		}
 		if (n.X.Op() == ir.OBYTES2STR || n.Y.Op() == ir.OBYTES2STR) && byteViewComparison(n) {
 			for i, arg := range []ir.Node{n.X, n.Y} {
 				if arg.Op() == ir.OBYTES2STR {

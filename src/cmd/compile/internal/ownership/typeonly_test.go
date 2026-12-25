@@ -10,11 +10,14 @@ import (
 	"testing"
 )
 
+// Use a pointer alias in the negative controls. An opaque struct
+// field alone is legal even in a checked executable dependency.
 func TestOwnershipTypeOnly(t *testing.T) {
 	dir := setup(t)
 	const leaf = `package leaf
 import "unsafe"
-type Header struct{ Data unsafe.Pointer }
+type Address = unsafe.Pointer
+type Header struct{ Data Address }
 func Read(p *int) int {return *p}
 `
 	write(t, dir, "leaf/leaf.go", leaf)
@@ -114,7 +117,8 @@ func TestGenericDependencyGraph(t *testing.T) {
 	dir := setup(t)
 	const leaf = `package leaf
 import "unsafe"
-type Header struct{Data unsafe.Pointer}
+type Address = unsafe.Pointer
+type Header struct{ Data Address }
 func Double(n int)int{return n*2}
 `
 	const api = `package api
@@ -289,7 +293,8 @@ func TestPrivateInterfaceDependency(t *testing.T) {
 	dir := setup(t)
 	const leaf = `package leaf
 import "unsafe"
-type Header struct{ Data unsafe.Pointer }
+type Address = unsafe.Pointer
+type Header struct{ Data Address }
 const key = 2
 var names = []string{key: "name"}
 func Read() int { return len(names) }

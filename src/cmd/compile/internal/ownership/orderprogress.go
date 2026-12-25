@@ -26,7 +26,7 @@ func RankedLoops(fn *ir.Func) map[*ir.ForStmt]bool {
 		return proved
 	}
 	v := orderedLocals(r)
-	if len(v) == 0 {
+	if len(v.locals) == 0 {
 		return proved
 	}
 	in := v.solve(r)
@@ -51,7 +51,7 @@ func (v orderVars) change(s orderState, stmt ir.Node) rankChange {
 		return rankChange{}
 	}
 	var change rankChange
-	for i, t := range terms[1:] {
+	for i, t := range terms[1 : 1+len(v.locals)] {
 		prev := orderTerm{i + 1, 0}
 		change.record(2*i, s.difference(prev, t.lo))
 		change.record(2*i+1, s.difference(t.hi, prev))

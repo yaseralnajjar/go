@@ -584,6 +584,15 @@ A descriptor call may resume soon enough to use the same pages for another recur
 
 [Checked durations](../../../../time/ownership_linux_amd64.go) support the integer and floating-point unit conversions, `Abs`, `Truncate` and `Round`. The [arithmetic tests](sleep_linux_amd64_test.go) use the ordinary library as an oracle, including the minimum signed input, halfway values, overflow and nonpositive rounding units.
 
+The standard library also exposes a signed monotonic reading through
+a runtime-linked declaration. The [compiler](../noder/ownership.go)
+checks the original declaration and gives the checked entry its own
+link name. The [linker](../../../link/internal/ld/ownershipfile.go)
+requires one direct call to the same nonnegative clock as
+`time.readMonotonic`. The [contract tests](address_test.go) change
+the signature, supply a body, redirect the link and add a second linked
+function. Each change must fail the build.
+
 [Clock reads](clock_linux_amd64_test.go) use the Linux realtime and monotonic clocks in that order. The [compiler](sleep.go) checks the private signatures against the runtime declarations. The [linker](../../../link/internal/ld/ownershipfile.go) checks the call paths and the complete clock syscall bodies, including the stack buffers and error branches. Neither read parks the worker or retains a reference. A failed read terminates execution before exposing an invalid timestamp.
 
 Checked `time.Time` uses the wall and monotonic encoding from [time.go](../../../../time/time.go). The location tag distinguishes UTC and local time. Named locations, zone rules and calendar formatting remain open. When both operands have monotonic readings, comparison and subtraction use their private monotonic values. Otherwise they use wall time. `Since` and `Until` read only the scheduler clock for a monotonic operand. `UTC` and `Local` strip the reading. `Add` also strips it when a packed second or a monotonic nanosecond would overflow.

@@ -183,6 +183,7 @@ func (ctxt *Link) ownershipTimerPaths() ownershipPaths {
 	// serial programs. Scheduled binaries reject Delay altogether.
 	p.share("time.Sleep", "runtime.ownershipDelay")
 	p.add("time.readMonotonic", "runtime.ownershipNow")
+	p.add(objabi.OwnershipClockSymbol, "runtime.ownershipNow")
 	p.add("time.readTime", "runtime.ownershipReadTime")
 	p.add("runtime.ownershipReadTime", "runtime.ownershipWall", "runtime.ownershipNow")
 	p.add("runtime.ownershipDeadline", "runtime.ownershipNow")

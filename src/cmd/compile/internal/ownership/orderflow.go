@@ -5,6 +5,8 @@
 package ownership
 
 import (
+	"go/constant"
+	"math"
 	"slices"
 
 	"cmd/compile/internal/ir"
@@ -77,7 +79,7 @@ func (s orderState) difference(a, b orderTerm) int8 {
 
 // An increment needs a strictly larger machine int as a witness.
 // Symmetrically a decrement needs a smaller one, or a nonnegative operand.
-func (s orderState) shift(x int, delta int8) orderTerm {
+func (v orderVars) shift(s orderState, x int, delta int8) orderTerm {
 	if x >= 0 {
 		if delta < 0 && s.get(0, x) <= 0 {
 			return orderTerm{x, delta}
@@ -85,6 +87,16 @@ func (s orderState) shift(x int, delta int8) orderTerm {
 		for y := range s.n {
 			if delta > 0 && s.get(x, y) <= -delta || delta < 0 && s.get(y, x) <= delta {
 				return orderTerm{x, delta}
+			}
+		}
+		// Inclusive bounds do not require a larger local when the
+		// limit is constant. Test the remaining room by subtraction,
+		// even for a length within one step of MaxInt.
+		if delta > 0 {
+			for limit, j := range v.lengths {
+				if d := s.get(x, j); d != noOrder && int64(d+delta) <= math.MaxInt64-limit {
+					return orderTerm{x, delta}
+				}
 			}
 		}
 	}
@@ -109,11 +121,50 @@ func orderStep(op ir.Op, n ir.Node) int8 {
 	return 0
 }
 
-type orderVars map[*ir.Name]int
+type orderVars struct {
+	locals  map[*ir.Name]int
+	lengths map[int64]int
+}
+
+func (v orderVars) size() int { return 1 + len(v.locals) + len(v.lengths) }
+
+// Keep a column for each constant allocation length. The finite
+// difference domain cannot otherwise represent both n <= len(buf)
+// and len(buf) <= n when n is large. The same column lets shift
+// prove that an inclusive upper bound leaves room for a step.
+// If the extra columns would exceed the analysis budget, keep the
+// original local-variable proof.
+func (v orderVars) withLengths(r *reachingValues) orderVars {
+	for _, stmt := range r.flow.stmt {
+		as, ok := stmt.(*ir.AssignStmt)
+		if !ok || v.id(as.X) < 0 {
+			continue
+		}
+		m, ok := as.Y.(*ir.MakeExpr)
+		if !ok || m.Op() != ir.OMAKESLICE || m.Len.Type().Kind() != types.TINT || !ir.IsConst(m.Len, constant.Int) {
+			continue
+		}
+		k := ir.Int64Val(m.Len)
+		if k <= 0 {
+			continue
+		}
+		if v.lengths == nil {
+			v.lengths = make(map[int64]int)
+		}
+		if _, ok := v.lengths[k]; !ok {
+			v.lengths[k] = v.size()
+		}
+		if !v.fits(r) {
+			v.lengths = nil
+			break
+		}
+	}
+	return v
+}
 
 func (v orderVars) id(n ir.Node) int {
 	if x, ok := n.(*ir.Name); ok {
-		if i, ok := v[x]; ok {
+		if i, ok := v.locals[x]; ok {
 			return i
 		}
 	}
@@ -128,7 +179,11 @@ func (v orderVars) term(s orderState, n ir.Node) orderTerm {
 		case *ir.BasicLit:
 			// Keep literals exact until the direction of the inequality
 			// is known. Two such offsets plus two path lengths fit int8.
-			if k := ir.Int64Val(n); -32 <= k && k <= 32 {
+			k := ir.Int64Val(n)
+			if id, ok := v.lengths[k]; ok {
+				return orderTerm{id, 0}
+			}
+			if -32 <= k && k <= 32 {
 				return orderTerm{0, int8(k)}
 			}
 		case *ir.UnaryExpr:
@@ -137,7 +192,7 @@ func (v orderVars) term(s orderState, n ir.Node) orderTerm {
 			}
 		case *ir.BinaryExpr:
 			if k := orderStep(n.Op(), n.Y); k != 0 && n.RType == nil {
-				return s.shift(v.id(n.X), k)
+				return v.shift(s, v.id(n.X), k)
 			}
 		}
 	}
@@ -207,7 +262,7 @@ func (v orderVars) assigned(s orderState, n ir.Node) orderRange {
 func (v orderVars) updates(s orderState, stmt ir.Node) []orderRange {
 	var terms []orderRange
 	directWrites(stmt, func(x *ir.Name) {
-		i, ok := v[x]
+		i, ok := v.locals[x]
 		if !ok {
 			return
 		}
@@ -231,7 +286,7 @@ func (v orderVars) updates(s orderState, stmt ir.Node) []orderRange {
 		terms[i] = v.assigned(s, rhs)
 		if a, ok := stmt.(*ir.AssignOpStmt); ok {
 			if k := orderStep(a.AsOp, a.Y); k != 0 {
-				t := s.shift(i, k)
+				t := v.shift(s, i, k)
 				terms[i] = orderRange{t, t}
 			}
 		}
@@ -252,7 +307,7 @@ func (v orderVars) transfer(s orderState, stmt ir.Node) orderState {
 			}
 		}
 	}
-	for x, i := range v {
+	for x, i := range v.locals {
 		if x.Type().Kind() != types.TINT {
 			out.put(0, i, min(out.get(0, i), 0))
 		}
@@ -292,24 +347,37 @@ func (v orderVars) rangeOrders(f *forwardFlow) map[*flowPoint]rangeOrder {
 	return steps
 }
 
+func orderDistance(d int64) int8 {
+	return int8(max(1-int64(noOrder), min(int64(noOrder), d)))
+}
+
 func (v orderVars) initial() orderState {
-	n := len(v) + 1
+	n := v.size()
 	initial := orderState{n, make([]int8, n*n)}
 	for i := range initial.dist {
 		if i%(n+1) != 0 {
 			initial.dist[i] = noOrder
 		}
 	}
-	for x, i := range v {
+	for x, i := range v.locals {
 		if x.Type().Kind() != types.TINT {
 			initial.put(0, i, 0)
+		}
+	}
+	// All constants here are nonnegative, so these differences
+	// fit in int64. Clamp only after taking the exact difference.
+	for x, i := range v.lengths {
+		initial.put(i, 0, orderDistance(x))
+		initial.put(0, i, orderDistance(-x))
+		for y, j := range v.lengths {
+			initial.put(i, j, orderDistance(x-y))
 		}
 	}
 	return initial
 }
 
 func (v orderVars) solve(r *reachingValues) map[*flowPoint]orderState {
-	n := len(v) + 1
+	n := v.size()
 	initial := v.initial()
 	steps := v.rangeOrders(r.flow)
 	return solveForward(r, initial, func(p *flowPoint, in orderState) orderState {
@@ -340,22 +408,22 @@ func (o callOrder) before(a, b *ir.Name) bool {
 
 func orderedLocals(r *reachingValues) orderVars {
 	fn := r.fn
-	v := make(orderVars)
+	v := orderVars{locals: make(map[*ir.Name]int)}
 	for _, x := range fn.Dcl {
 		if x.Curfn != fn || x.Class != ir.PAUTO && x.Class != ir.PPARAM || x.IsClosureVar() || x.AutoTemp() || x.Addrtaken() || r.blocked[x] {
 			continue
 		}
-		if _, ok := v[x]; ok {
+		if _, ok := v.locals[x]; ok {
 			continue
 		}
 		if t := x.Type(); t.Kind() == types.TINT || t.IsSlice() || t.IsString() {
-			v[x] = len(v) + 1
+			v.locals[x] = v.size()
 		}
 	}
 	if !v.fits(r) {
-		return nil
+		return orderVars{}
 	}
-	return v
+	return v.withLengths(r)
 }
 
 // Bound quadratic storage on generated code. An omitted proof
@@ -363,8 +431,8 @@ func orderedLocals(r *reachingValues) orderVars {
 const orderBudget = 1 << 20
 
 func (v orderVars) fits(r *reachingValues) bool {
-	n := len(v) + 1
-	return len(v) > 0 && len(v) <= 32 && len(r.flow.next) <= orderBudget/(n*n)
+	n := v.size()
+	return len(v.locals) > 0 && n <= 33 && len(r.flow.next) <= orderBudget/(n*n)
 }
 
 // Bounds apply to the current header, never to an owner or another view
@@ -376,7 +444,7 @@ func proveOrder(fn *ir.Func, points map[*ir.IndexExpr]*flowPoint, windows map[*i
 		return nil
 	}
 	v := orderedLocals(r)
-	if len(v) == 0 {
+	if len(v.locals) == 0 {
 		return nil
 	}
 	in := v.solve(r)
