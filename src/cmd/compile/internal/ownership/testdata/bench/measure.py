@@ -334,6 +334,7 @@ WORKLOADS = (
     ("readbytes", 4194304),
     ("bufferrebind", 2 * 32768),
     ("buffertransfer", 32768),
+    ("graphqueue", 16384),
     ("bufrecords", 2 * 32768),
     ("boundfn", 1 << 18),
     ("searchfn", 1 << 18),

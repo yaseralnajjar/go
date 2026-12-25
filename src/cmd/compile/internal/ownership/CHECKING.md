@@ -4200,6 +4200,66 @@ interface cache or a receiver passed through another interface still
 requires its own proof. Passing a buffered reader to `io.Copy` and
 calling `WriteTo` directly can therefore give different diagnostics.
 
+### Projecting a closed graph
+
+An ownership tree cannot represent a node with a link back into an
+enclosing record. When the compiler can identify every object and
+edge, it can instead keep the graph in the compiler and emit the
+scalar computations in the caller. There is then no allocation for a
+link to keep alive. This is a form of scalar replacement.
+
+For example, the ordinary `container/list` implementation links its
+elements to a list and uses an embedded element as a sentinel.
+
+```go
+func total(n int) int {
+    q := list.New()
+    a := q.PushBack(n)
+    q.PushFront(7)
+    q.MoveToFront(a)
+    sum := 0
+    for e := q.Front(); e != nil; e = e.Next() {
+        sum += e.Value.(int)
+    }
+    return sum
+}
+```
+
+[Graph discovery](graphbody.go) follows typed fields through named
+records, including inline fields. The compiler reads method bodies
+from the same typed representation used for other imported templates.
+A signature identifies a candidate. It gives no permission to emit
+an unchecked call. The [reader](../noder/ownershipsummary.go) delays
+checking summaries until the enclosing group of recursive types has
+its underlying types and methods.
+
+[Field storage](graphvalue.go) gives each object and each inline
+record a distinct identity. Copying a record copies the inline
+storage. A copied pointer still identifies its original target.
+Removing an edge never invalidates a different path to that target.
+The [call frame](graphplace.go) binds arguments before interpreting
+the body. It saves dynamic scalars at their point of use and leaves
+typed arithmetic in the caller. A later call that writes a field
+with an unsequenced read in the same expression prevents projection.
+The check compares the destination object and field even if the
+source paths have different spellings.
+
+A [traversal](graphwalk.go) must reach a false condition without
+revisiting an object or exceeding the expansion budget. Each emitted
+iteration retains the order of its scalar effects. No virtual address
+may reach a closure, worker, global, hidden operand or residual
+statement. A nil dereference, uncertain type assertion, unresolved
+branch or unproved traversal fails the check. Independent calls may
+build private graphs on different workers. This proof does not
+establish a lifetime for a dynamically growing or concurrently
+mutated graph.
+
+[Tests](graphplace_test.go) compare links with a flat sequence after
+each move. The [copy fuzzer](graphvalue_internal_test.go) uses actual
+Go value copies and pointer writes as a reference. The [ledger
+test](graphplace_linux_amd64_test.go) checks that repeated queue
+operations emit no heap events in either compiler profile.
+
 ### Switching a stored receiver
 
 A [buffered reader](testdata/bench/bufferrebind/main.go) can switch

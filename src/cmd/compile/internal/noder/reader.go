@@ -839,9 +839,11 @@ func (pr *pkgReader) objIdxMayFail(idx index, implicits, explicits []*types.Type
 
 		rext.funcExt(name, sel)
 		if base.Flag.Ownership && sel == nil && !r.hasTypeParams() && rext.Data.Len() != 0 {
-			if err := ownership.ReadSummary(&rext.Data, fn); err != nil {
-				base.ErrorfAt(fn.Pos(), 0, "ownership: invalid borrow summary for %v: %v", sym, err)
-			}
+			summaryReads.check(func() {
+				if err := ownership.ReadSummary(&rext.Data, fn); err != nil {
+					base.ErrorfAt(fn.Pos(), 0, "ownership: invalid borrow summary for %v: %v", sym, err)
+				}
+			})
 		}
 		return name, nil
 
@@ -858,6 +860,9 @@ func (pr *pkgReader) objIdxMayFail(idx index, implicits, explicits []*types.Type
 
 		// We need to defer CheckSize until we've called SetUnderlying to
 		// handle recursive types.
+		if base.Flag.Ownership {
+			summaryReads.depth++
+		}
 		types.DeferCheckSize()
 		typ.SetUnderlying(r.typWrapped(false))
 		types.ResumeCheckSize()
@@ -875,12 +880,17 @@ func (pr *pkgReader) objIdxMayFail(idx index, implicits, explicits []*types.Type
 		if len(methods) != 0 {
 			typ.SetMethods(methods)
 			if base.Flag.Ownership && !r.hasTypeParams() && rext.Data.Len() != 0 {
-				if err := ownership.ReadMethodSummaries(&rext.Data, methods); err != nil {
-					base.ErrorfAt(name.Pos(), 0, "ownership: invalid method summaries for %v: %v", sym, err)
-				}
+				summaryReads.check(func() {
+					if err := ownership.ReadMethodSummaries(&rext.Data, methods); err != nil {
+						base.ErrorfAt(name.Pos(), 0, "ownership: invalid method summaries for %v: %v", sym, err)
+					}
+				})
 			}
 		}
 
+		if base.Flag.Ownership {
+			summaryReads.finishType()
+		}
 		if !r.dict.shaped {
 			r.needWrapper(typ)
 		}

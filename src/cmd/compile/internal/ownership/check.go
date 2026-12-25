@@ -82,6 +82,10 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 		specializeWindows(pkg, readTemplate)
 	}
 	droppedAliases := selectFunctions(pkg, base.Flag.Cfg.OwnershipRoots)
+	placeGraphs(pkg, readTemplate)
+	if base.Errors() != 0 {
+		return
+	}
 	lowerContexts(pkg, readTemplate)
 	if base.Errors() != 0 {
 		return
