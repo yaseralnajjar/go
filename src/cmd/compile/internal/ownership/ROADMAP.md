@@ -258,6 +258,17 @@ Each traced profile closed all 1,025 descriptors and released all six mappings.
 
 ### Channel evidence
 
+At `ff90186a` the compiler [stages channel payloads](sendoperand.go)
+before computing the cancellation graph. On Linux/amd64 the
+[shutdown ledger](cancelslice_linux_amd64_test.go) saw one live allocation
+in the suspended producer and, for select, an additional earlier operand
+in the caller. Both checked profiles released them in reverse order without
+resuming the send. The pipeline, receive-order, fresh send and consumer
+bound checks passed. [Resolved local function calls](functionflow_test.go)
+retained their result and unwind contracts. Mutable, escaped and unproved
+targets still failed the negative checks. Full scheduler fault injection,
+sustained concurrent service shutdown and release qualification remain open.
+
 The [phase tests](taskcycle_test.go) cover explicit and implicit registration, zero-worker iterations, descendants, shifted storage, parent computation and owned messages retained across joins. The [schedule oracle](taskcycle_internal_test.go) perturbs both the plan and the actual loop together to check for a hidden launch, a forged completion and a jump past the drain.
 
 In 16 generated schedules, a worker updated an element reached through an imported accessor, the parent updated the same storage under its guard, and a later worker shared the drain. Each schedule included a zero-length range. Stock, ordinary and both checked builds agreed with an independent model. Both checked builds rejected all cases with an unguarded update, a skipped drain or an unmatched registration. The application matrix remains at 18 of 26 probes in both ownership profiles.
