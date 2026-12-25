@@ -16,7 +16,7 @@ import (
 // with an initializer, defer, indirect call or unsupported caller must
 // retain its original signature. The linker still requires every loop
 // in such a function to make progress independently.
-func cancellationSources(pkg *ir.Package, main *ir.Func) (map[*ir.Func][]*ir.Func, []*ir.Func) {
+func cancellationSources(pkg *ir.Package, main *ir.Func, waits contextSignals) (map[*ir.Func][]*ir.Func, []*ir.Func) {
 	poll := ir.Any(main, func(n ir.Node) bool {
 		launch, ok := n.(*ir.GoDeferStmt)
 		return ok && launch.Op() == ir.OGO && handoffWorker(directTarget(launch.Call))
@@ -25,6 +25,9 @@ func cancellationSources(pkg *ir.Package, main *ir.Func) (map[*ir.Func][]*ir.Fun
 	callers := make(map[*ir.Func][]*ir.Func)
 	calls := make(map[*ir.Func][]*ir.Func)
 	for _, fn := range pkg.Funcs {
+		if len(waits[fn]) != 0 {
+			roots = append(roots, fn)
+		}
 		if poll && (fn == main || handoffWorker(fn)) {
 			entries = append(entries, fn)
 		} else if poll && (!concreteBody(fn) || !privateHelper(fn) || !scalarResults(fn.Type())) {

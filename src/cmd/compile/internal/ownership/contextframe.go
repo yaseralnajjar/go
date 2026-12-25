@@ -40,9 +40,10 @@ func contextSignature(fn *ir.Func) bool {
 // until the consumer has bound every context to a checked scope. In
 // particular, an Err observation cannot be moved to the call boundary.
 type contextFrames struct {
-	read   func(*ir.Package, *ir.Func) *ir.Func
-	seen   map[*ir.Func]bool
-	budget int
+	signals contextSignals
+	read    func(*ir.Package, *ir.Func) *ir.Func
+	seen    map[*ir.Func]bool
+	budget  int
 }
 
 func planContextFrames(pkg *ir.Package, read func(*ir.Package, *ir.Func) *ir.Func) *contextFrames {

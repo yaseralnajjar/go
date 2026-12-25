@@ -234,6 +234,7 @@ WORKLOADS = (
     ("jsonwire", 32768),
     ("jsonstream", 32768),
     ("duration", 32768),
+    ("contextdeadline", 32768),
     ("validate", 512 * (1 << 17)),
     ("unwindheap", 100_000),
     ("rangedefer", 90_000),

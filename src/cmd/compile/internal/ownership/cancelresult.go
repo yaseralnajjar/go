@@ -28,7 +28,7 @@ func (r *cancelResults) stage(pkg *ir.Package, helpers map[*ir.Func]bool) {
 		}
 		sig := fn.Type()
 		if sig.Recv() != nil || sig.HasShape() {
-			reject(fn, "a cancellable helper requires an ordinary scalar signature")
+			reject(fn, "a cancellable helper requires a non-generic function without a receiver")
 			continue
 		}
 		r.fields[fn] = sig.Results()
@@ -158,7 +158,7 @@ func (r *cancelResults) verify(proof cancellationProof) bool {
 		}
 		for i, dst := range as.Lhs {
 			x := dst.(*ir.Name)
-			if seen[x] || x.Curfn != edge.caller || !scalar(x.Type()) || i < len(fields) && x.Type() != fields[i].Type {
+			if seen[x] || x.Curfn != edge.caller || !plainResult(x.Type()) || i < len(fields) && x.Type() != fields[i].Type {
 				return false
 			}
 			seen[x] = true

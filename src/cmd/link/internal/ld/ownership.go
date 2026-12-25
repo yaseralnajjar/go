@@ -199,7 +199,7 @@ func (ctxt *Link) checkOwnershipText() {
 	fileDone := ldr.Lookup("runtime.ownershipFileDone", 0)
 	startThread, stopThread := lookup("StartThread"), lookup("StopThread")
 	yield, quantum := lookup("Yield"), lookup("Quantum")
-	delay, deadline := lookup("Delay"), lookup("Deadline")
+	delay, deadline, localCause := lookup("Delay"), lookup("Deadline"), lookup("LocalCause")
 	sleep, timerSlot := lookup("Sleep"), lookup("TimerSlot")
 	waitDeadline := lookup("WaitDeadline")
 	timerCell, popTimer := lookup("TimerCell"), lookup("PopTimer")
@@ -599,7 +599,7 @@ func (ctxt *Link) checkOwnershipText() {
 			if tables.private[target] && (!isText || !ctxt.ownershipCall(s, r) || !tables.consume(s, target)) {
 				Exitf("ownership: unexpected process table operation %s from %s", ldr.SymName(target), ldr.SymName(s))
 			}
-			if target == delay || target == deadline {
+			if target == delay || target == deadline || target == localCause {
 				unit := ldr.SymUnit(s)
 				if !isText || !ctxt.ownershipCall(s, r) || unit == nil || !unit.Lib.Ownership || ldr.IsFromAssembly(s) {
 					Exitf("ownership: unexpected timer operation %s from %s", ldr.SymName(target), ldr.SymName(s))
@@ -1251,7 +1251,7 @@ func (ctxt *Link) checkOwnershipGoroutine(root loader.Sym, role string, globals 
 				// The compiler forbids suspension in a critical section.
 			case "runtime.ownershipReadTime", "runtime.ownershipNow":
 				// Private clock reads use only the calling worker's stack.
-			case "runtime.ownershipYield", "runtime.ownershipQuantum", "runtime.ownershipSleep", "runtime.ownershipDeadline", "runtime.ownershipSignalCause", "runtime.ownershipTimerClaim", "runtime.ownershipTimerWait", "runtime.ownershipChildLoop", "runtime.ownershipSpawnChild", "runtime.ownershipJoinChildren", "runtime.ownershipCompute", "runtime.ownershipStackCheck", "runtime.ownershipClose", "runtime.ownershipReceive", "runtime.ownershipChanReady", "runtime.ownershipChoose", "runtime.ownershipRegister", "runtime.ownershipAwait", "runtime.ownershipChanInfo", "runtime.ownershipWorkerExchange", "runtime.ownershipWorkerExchangePointer", "runtime.ownershipDrainPointer", "runtime.ownershipSendSlice", "runtime.ownershipOfferSlice", "runtime.ownershipReceiveSlice", "runtime.ownershipAlloc", "runtime.ownershipFree", "runtime.ownershipReturnSlice", "runtime.ownershipMoveSlice", "runtime.ownershipMakeSlice", "runtime.ownershipCloneSlice", "runtime.ownershipReplacePointer", "runtime.ownershipSwapPointers", "runtime.ownershipTakePointer", "runtime.ownershipDropPointers", "runtime.ownershipDropRows", "runtime.ownershipAppendSlice", "runtime.ownershipGrowSlice":
+			case "runtime.ownershipYield", "runtime.ownershipQuantum", "runtime.ownershipSleep", "runtime.ownershipDeadline", "runtime.ownershipLocalCause", "runtime.ownershipSignalCause", "runtime.ownershipTimerClaim", "runtime.ownershipTimerWait", "runtime.ownershipChildLoop", "runtime.ownershipSpawnChild", "runtime.ownershipJoinChildren", "runtime.ownershipCompute", "runtime.ownershipStackCheck", "runtime.ownershipClose", "runtime.ownershipReceive", "runtime.ownershipChanReady", "runtime.ownershipChoose", "runtime.ownershipRegister", "runtime.ownershipAwait", "runtime.ownershipChanInfo", "runtime.ownershipWorkerExchange", "runtime.ownershipWorkerExchangePointer", "runtime.ownershipDrainPointer", "runtime.ownershipSendSlice", "runtime.ownershipOfferSlice", "runtime.ownershipReceiveSlice", "runtime.ownershipAlloc", "runtime.ownershipFree", "runtime.ownershipReturnSlice", "runtime.ownershipMoveSlice", "runtime.ownershipMakeSlice", "runtime.ownershipCloneSlice", "runtime.ownershipReplacePointer", "runtime.ownershipSwapPointers", "runtime.ownershipTakePointer", "runtime.ownershipDropPointers", "runtime.ownershipDropRows", "runtime.ownershipAppendSlice", "runtime.ownershipGrowSlice":
 				// Compiler-generated operations on the worker's own storage.
 			default:
 				Exitf("ownership: worker reaches unsupported operation %s from %s", name, ldr.SymName(fn))
@@ -1421,7 +1421,7 @@ func (ctxt *Link) ownershipTextOK(s loader.Sym) bool {
 			string(ldr.Data(s)) == "\x48\xc7\xc0\x0f\x00\x00\x00\x0f\x05\xcd\x03"
 	case "runtime.ownershipInitPollWake", "runtime.ownershipWaitMixed", "runtime.ownershipWaitDeadline", "runtime.ownershipPollGroup", "runtime.ownershipPollProject", "runtime.ownershipPollMatch", "runtime.ownershipPollIndex", "runtime.ownershipPollBuffer", "runtime.ownershipQueuePoll", "runtime.ownershipPollFiles", "runtime.ownershipYield", "runtime.ownershipQuantum", "runtime.ownershipSleep", "runtime.ownershipSetTimer", "runtime.ownershipTimerSlot", "runtime.ownershipTimerCell", "runtime.ownershipTimerUp", "runtime.ownershipPopTimer", "runtime.ownershipWakeTimers":
 		return *flagEntrySymbol == ownershipHandoffEntry && !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
-	case "runtime.ownershipReadTime", "runtime.ownershipDeadline", "runtime.ownershipNow", "runtime.ownershipWaitUntil", "runtime.ownershipDelay":
+	case "runtime.ownershipReadTime", "runtime.ownershipDeadline", "runtime.ownershipLocalCause", "runtime.ownershipNow", "runtime.ownershipWaitUntil", "runtime.ownershipDelay":
 		return !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
 	case "runtime.ownershipInitCPU", "runtime.ownershipCPUOptions",
 		"runtime.ownershipInitArgs", "runtime.ownershipReleaseArgs", "runtime.ownershipStartTable", "runtime.ownershipDropTable",

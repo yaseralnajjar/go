@@ -55,6 +55,7 @@ func timerMethod(fn *ir.Func) bool {
 // A select that chooses a different arm leaves the deadline untouched.
 // The scheduler receives a copy of the deadline, never a frame pointer.
 type localTimers struct {
+	signals map[*ir.Name]*ir.Name // persistent deadlines of private cancellation signals
 	slots   map[*ir.Name]*ir.Name
 	changes map[*ir.CallExpr]*ir.Name
 }
@@ -83,11 +84,21 @@ func (p *localTimers) plan(fn *ir.Func) {
 	}
 }
 
-func (p *localTimers) receive(recv *ir.UnaryExpr) *ir.Name {
-	if len(p.slots) == 0 || recv.Op() != ir.ORECV || len(recv.Init()) != 0 {
-		return nil
+// A timer delivers one value. A closed Done channel remains ready
+// after every receive, including a successful select.
+type timerReceive struct {
+	slot       *ir.Name
+	persistent bool
+}
+
+func (p *localTimers) receive(recv *ir.UnaryExpr) timerReceive {
+	if recv.Op() != ir.ORECV || len(recv.Init()) != 0 {
+		return timerReceive{}
 	}
-	return p.channel(recv.X)
+	if x, ok := recv.X.(*ir.Name); ok && p.signals[x] != nil {
+		return timerReceive{slot: p.signals[x], persistent: true}
+	}
+	return timerReceive{slot: p.channel(recv.X)}
 }
 
 func (p *localTimers) channel(n ir.Node) *ir.Name {
@@ -102,14 +113,14 @@ func (p *localTimers) channel(n ir.Node) *ir.Name {
 	return p.slots[x]
 }
 
-func (p *localTimers) selected(cc *ir.CommClause) *ir.Name {
+func (p *localTimers) selected(cc *ir.CommClause) timerReceive {
 	as, ok := cc.Comm.(*ir.AssignListStmt)
 	if !ok || as.Op() != ir.OSELRECV2 || len(as.Rhs) != 1 || as.Def {
-		return nil
+		return timerReceive{}
 	}
 	recv, ok := as.Rhs[0].(*ir.UnaryExpr)
 	if !ok || !discardedReceive(recv, as) {
-		return nil
+		return timerReceive{}
 	}
 	return p.receive(recv)
 }
@@ -170,7 +181,7 @@ func (c *checker) changeTimer(call *ir.CallExpr) *ir.Name {
 // In particular, the right operand of && can be skipped. A reference
 // outside a checked operation invalidates the entire transformation.
 func (p *localTimers) finish(fn *ir.Func) {
-	if len(p.slots) == 0 {
+	if len(p.slots) == 0 && len(p.signals) == 0 {
 		return
 	}
 	var edit func(ir.Node) ir.Node
@@ -180,7 +191,7 @@ func (p *localTimers) finish(fn *ir.Func) {
 				return ir.NewZero(n.Pos(), n.Type())
 			}
 		}
-		if x, ok := n.(*ir.Name); ok && p.slots[x] != nil {
+		if x, ok := n.(*ir.Name); ok && (p.slots[x] != nil || p.signals[x] != nil) {
 			reject(x, "private timer cannot be aliased, captured or transferred")
 			return n
 		}
@@ -208,7 +219,7 @@ func (p *localTimers) finish(fn *ir.Func) {
 	for i, n := range fn.Body {
 		fn.Body[i] = edit(n)
 	}
-	fn.Dcl = slices.DeleteFunc(fn.Dcl, func(x *ir.Name) bool { return p.slots[x] != nil })
+	fn.Dcl = slices.DeleteFunc(fn.Dcl, func(x *ir.Name) bool { return p.slots[x] != nil || p.signals[x] != nil })
 }
 
 func timerDeadline(duration ir.Node) ir.Node {

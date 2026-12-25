@@ -603,7 +603,21 @@ Checked `time.Time` uses the wall and monotonic encoding from [time.go](../../..
 
 A positive [time.Sleep](sleep.go) computes one absolute deadline from CLOCK_MONOTONIC. The sum of two positive signed 64-bit counts fits in an unsigned 64-bit word. Retrying clock_nanosleep after an interruption uses the same deadline. A nonpositive duration returns without reading the clock. A program without scheduled workers waits directly in the calling thread.
 
-[Context cancellation](COMPATIBILITY.md#cancellation-and-timeouts) and
+When a [context tree](contextlocal.go) stays in one frame, its state
+lives in that frame. A manual tree needs one bit per scope. In a timed
+tree each scope also stores an absolute tick. A child inherits the earlier
+pending tick and its own copy of the parent's cancellation bit. Explicit
+cancellation reads the clock once for all live descendants. It sets the
+bit and clears the tick only in pending scopes. An earlier timeout keeps
+its original cause. Children created later inherit the outcome.
+
+A discarded receive waits on that tick through the same operation as a
+timer. A select takes a copy so committing a receive leaves the original
+signal ready. No worker, timer registration or channel allocation is
+needed at construction. Only an actual wait can suspend. When the frame
+exits there is no outstanding timer or escaping observer to cancel.
+
+Shared [context cancellation](COMPATIBILITY.md#cancellation-and-timeouts) and
 callback timers use the same scheduler operation to claim a signal.
 The operation joins any active parallel batch before checking the
 channel. With exclusive access it records the first cause and closes
@@ -614,7 +628,7 @@ caller. A positive timeout gives the worker an absolute deadline,
 so time spent waiting for its first scheduling turn counts toward it.
 The scheduler owns each shared signal until all workers have retired.
 
-For a [derived context](context.go), the compiler assigns a channel
+For a shared [derived context](context.go), the compiler assigns a channel
 slot to the parent before the child, even when no worker directly
 captures the parent. The [handle audit](context_internal_test.go) and
 [scheduler](../../../../runtime/ownership_timer_linux_amd64.go)
@@ -674,7 +688,7 @@ The mailbox records its heap position in the channel index while parked on a tim
 
 On shutdown the scheduler discards the heap before resuming cancelled workers into the same cleanup paths used by channel waits. A resumed wait must preserve its cancellation state until the scheduler verifies termination. The [shutdown test](sleep_linux_amd64_test.go) verifies that 65 workers holding distinct owners release them exactly once without waiting for the maximum duration.
 
-A [private helper](cancellation.go) in package main can suspend on behalf of a worker or main. It keeps its ordinary scalar results, including named results, and returns a final private cancellation flag. Normal returns and locally recovered panics let deferred calls read or change named results before the caller resumes. Shutdown drops each frame's live owners, bypasses user defers and returns zero values with the flag set. A helper that also needs to forward a panic or a goroutine exit requires another way to distinguish those outcomes and is rejected.
+A [private helper](cancellation.go) in package main can suspend on behalf of a worker or main. It keeps scalar and small pointer-free record and array results, including named results, and returns a final private cancellation flag. Normal returns and locally recovered panics let deferred calls read or change named results before the caller resumes. Shutdown drops each frame's live owners, bypasses user defers and returns zero values with the flag set. A helper that also needs to forward a panic or a goroutine exit requires another way to distinguish those outcomes and is rejected.
 
 The caller collects the [results](cancelresult.go) in distinct private temporaries. Panic and cancellation use the same [guard verification](unwindvalue.go). The flag must control an immediate exit before the caller can read any result. Only the successful path can assign a destination, forward results or send a value on an unaliased local channel. The [store planner](CHECKING.md#checking-indexed-writes) can separate an indexed destination from a scalar call. Calls that cannot be reduced to direct statements with a verified evaluation order are rejected.
 

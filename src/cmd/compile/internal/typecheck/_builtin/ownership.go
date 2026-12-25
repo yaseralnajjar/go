@@ -169,3 +169,5 @@ func ownershipGetrlimitFD(resource int, rlim *any, table string) (string, string
 func ownershipGetrusageFD(who int, rusage *any, table string) (string, string)
 func ownershipSysinfoFD(info *any, table string) (string, string)
 func ownershipUnameFD(buf *any, table string) (string, string)
+
+func ownershipLocalCause(deadline uint64, canceled int) int

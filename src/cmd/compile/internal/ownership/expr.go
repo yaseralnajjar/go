@@ -468,9 +468,11 @@ func (c *checker) temporarySlice(a ir.Node, deferred bool) bool {
 func (c *checker) call(n *ir.CallExpr, deferred bool) loan {
 	if !deferred {
 		switch name := borrowRuntimeCall(n); name {
-		case "ownershipDeadline":
-			if frameMain(c.fn) && plainRuntimeCall(n, name, 1) && n.Args[0].Type() == types.Types[types.TINT64] {
-				c.value(n.Args[0])
+		case "ownershipDeadline", "ownershipLocalCause":
+			if clockCall(n, name) {
+				for _, arg := range n.Args {
+					c.value(arg)
+				}
 				return loan{}
 			}
 		case "ownershipSignalLink":

@@ -407,20 +407,6 @@ func sliceTransfer(v ir.Node) (*ir.Name, *ir.CallExpr) {
 	return sliceTransferOwner(call.Args[0]), call
 }
 
-// Only accept the operand-free zero values emitted for recovery.
-// Even a literal whose fields all evaluate to zero can have effects.
-func zeroResultOperand(v ir.Node) bool {
-	if len(v.Init()) != 0 {
-		return false
-	}
-	if v.Op() == ir.OLITERAL {
-		return ir.IsZero(v)
-	}
-	lit, ok := v.(*ir.CompLitExpr)
-	return ok && (lit.Op() == ir.OSTRUCTLIT || lit.Op() == ir.OARRAYLIT) &&
-		smallAggregate(lit.Type()) && len(lit.List) == 0 && lit.Prealloc == nil && lit.RType == nil
-}
-
 // Reconstruct every transfer from the final IR. A header must match
 // the record seeded at acquisition and updated on each growth. No two
 // results may consume the same record, even through distinct views.

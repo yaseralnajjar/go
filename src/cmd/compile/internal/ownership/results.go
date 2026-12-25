@@ -488,3 +488,19 @@ func pendingSignalTuple(call *ir.CallExpr, sig *types.Type) bool {
 	return failureBit(sig) && call.Type() != nil && call.Type().IsFuncArgStruct() &&
 		slices.Equal(call.Type().Fields(), sig.Results()[:sig.NumResults()-1])
 }
+
+// Only accept the operand-free zero values emitted for recovery and cancellation.
+// Even a literal whose fields all evaluate to zero can have effects.
+func zeroResultOperand(v ir.Node) bool {
+	if len(v.Init()) != 0 {
+		return false
+	}
+	if v.Op() == ir.OLITERAL {
+		return ir.IsZero(v)
+	}
+	lit, ok := v.(*ir.CompLitExpr)
+	if !ok || !smallAggregate(lit.Type()) || len(lit.List) != 0 || lit.Prealloc != nil || lit.RType != nil {
+		return false
+	}
+	return lit.Op() == ir.OSTRUCTLIT && lit.Type().IsStruct() || lit.Op() == ir.OARRAYLIT && lit.Type().IsArray()
+}

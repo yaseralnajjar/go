@@ -50,7 +50,7 @@ func (c *checker) selectStmt(sel *ir.SelectStmt) ir.Node {
 		}
 		if cc.Comm == nil {
 			fallback = cc
-		} else if selectTimer(cc) != nil || c.timers.selected(cc) != nil {
+		} else if selectTimer(cc) != nil || c.timers.selected(cc).slot != nil {
 			timers++
 		}
 	}
@@ -87,16 +87,23 @@ func (c *checker) selectStmt(sel *ir.SelectStmt) ir.Node {
 		}
 		var transfer, channel, value ir.Node
 		var deadline *ir.Name
-		if call, slot := selectTimer(cc), c.timers.selected(cc); call != nil || slot != nil {
+		if call, timer := selectTimer(cc), c.timers.selected(cc); call != nil || timer.slot != nil {
 			if count == 1 && fallback == nil {
 				transfer = cc.Comm.(*ir.AssignListStmt).Rhs[0]
 			} else {
 				// Start the clock at operand evaluation. Probe all
 				// deadlines together after the channel probes have
 				// returned a parallel worker to the scheduler.
-				if slot != nil {
-					deadline = slot
-					transfer = timerStore(cc.Pos(), slot, timerOff(cc.Pos()))
+				if slot := timer.slot; slot != nil {
+					if timer.persistent {
+						// A closed signal stays ready. The scheduler
+						// receives a copy, never a reference to its slot.
+						deadline = typecheck.TempAt(cc.Pos(), c.fn, slot.Type())
+						body.Append(timerStore(cc.Pos(), deadline, slot))
+					} else {
+						deadline = slot
+						transfer = timerStore(cc.Pos(), slot, timerOff(cc.Pos()))
+					}
 				} else {
 					arg, _ := call.Args[0].(*ir.Name)
 					deadline = c.deadlines[arg]

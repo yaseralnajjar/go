@@ -234,6 +234,23 @@ func ownershipDeadline(ns int64) uint64 {
 	return ownershipNow() + uint64(max(ns, 0))
 }
 
+// A private context can be observed only by its current goroutine.
+// The compiler records a manual cancellation only while the deadline
+// is still pending. Once either outcome wins it cannot be overwritten.
+// Keep these return codes in sync with ownershipSignalCause.
+//
+//go:nosplit
+//go:noinline
+func ownershipLocalCause(deadline uint64, canceled int) int {
+	if canceled != 0 {
+		return 1
+	}
+	if ownershipNow() >= deadline {
+		return 2
+	}
+	return 0
+}
+
 // At most one timer is outstanding per G. Use one cell per worker and
 // one for main to store a binary min-heap of sleeping IDs, with the
 // deadline in the sleeper's idle mailbox. While parked in this heap the

@@ -188,6 +188,7 @@ func (ctxt *Link) ownershipTimerPaths() ownershipPaths {
 	p.add("time.readTime", "runtime.ownershipReadTime")
 	p.add("runtime.ownershipReadTime", "runtime.ownershipWall", "runtime.ownershipNow")
 	p.add("runtime.ownershipDeadline", "runtime.ownershipNow")
+	p.add("runtime.ownershipLocalCause", "runtime.ownershipNow")
 	p.add("runtime.ownershipSelectPeer", "runtime.ownershipFindSelector", "runtime.ownershipPopTimer", "runtime.ownershipClaimSelection")
 	p.add("runtime.ownershipAwait", "runtime.ownershipSetTimer")
 	// Check the two registrations before suspension. Withdrawal and

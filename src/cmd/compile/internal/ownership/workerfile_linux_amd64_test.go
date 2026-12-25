@@ -1374,7 +1374,7 @@ func main(){
 // Keep several handlers busy across listener shutdown. Only release
 // their final input after the kernel has stopped admitting connections.
 func TestWorkerTCPDrain(t *testing.T) {
-	for _, mode := range []string{"tcpbuffered", "tcplines,tcpsnapshots", "tcpcollect", "tcpcollect,tcpsnapshots", "tcprecords,tcpsnapshots", "tcptext,tcpsnapshots", "tcplatin1,tcpsnapshots", "tcpjson,tcpsnapshots", "tcpjson,tcpbuffered,tcpsnapshots", "tcpjson,tcpdurations,tcpbuffered,tcpsnapshots", "tcppaths,tcpsnapshots", "tcpnormalize,tcpsnapshots", "tcpvectors,tcpsnapshots", "tcptelemetry,tcpsnapshots", "tcpendpoints,tcpsnapshots"} {
+	for _, mode := range []string{"tcpbuffered", "tcplines,tcpsnapshots", "tcpcollect", "tcpcollect,tcpsnapshots", "tcprecords,tcpsnapshots", "tcptext,tcpsnapshots", "tcplatin1,tcpsnapshots", "tcpjson,tcpsnapshots", "tcpjson,tcpbuffered,tcpsnapshots", "tcpjson,tcpdurations,tcpbuffered,tcpsnapshots", "tcpjson,tcpalarms,tcpbuffered,tcpsnapshots", "tcppaths,tcpsnapshots", "tcpnormalize,tcpsnapshots", "tcpvectors,tcpsnapshots", "tcptelemetry,tcpsnapshots", "tcpendpoints,tcpsnapshots"} {
 		t.Run(mode, func(t *testing.T) { testWorkerTCPMode(t, mode) })
 	}
 }
@@ -1409,6 +1409,7 @@ func testWorkerTCPDrain(t *testing.T, app string, procs int, mode string) {
 	latin1 := strings.HasPrefix(mode, "tcplatin1")
 	receipts := strings.HasPrefix(mode, "tcpjson")
 	durations := strings.Contains(mode, "tcpdurations")
+	alarms := strings.Contains(mode, "tcpalarms")
 	paths := strings.HasPrefix(mode, "tcppaths")
 	normalize := strings.HasPrefix(mode, "tcpnormalize")
 	vectors := strings.HasPrefix(mode, "tcpvectors")
@@ -1478,7 +1479,7 @@ func testWorkerTCPDrain(t *testing.T, app string, procs int, mode string) {
 			}
 			return b
 		}
-		if durations {
+		if durations || alarms {
 			// A long run of leading zeros crosses buffer boundaries.
 			// Alternate valid and unknown units without changing length.
 			b = bytes.Repeat([]byte{'0'}, size)
@@ -1532,8 +1533,11 @@ func testWorkerTCPDrain(t *testing.T, app string, procs int, mode string) {
 		if paths {
 			return fmt.Appendf(nil, "{\"file\":%d,\"ext\":%d,\"absolute\":true}\n", 65+i, size-5)
 		}
-		if durations {
+		if durations || alarms {
 			d, err := time.ParseDuration(string(record(i)[:size-1]))
+			if alarms {
+				return fmt.Appendf(nil, "{\"delay\":%d,\"fired\":%t}\n", d, err == nil)
+			}
 			return fmt.Appendf(nil, "{\"timeout\":%d,\"valid\":%t}\n", d, err == nil)
 		}
 		if receipts {
@@ -1559,7 +1563,10 @@ func testWorkerTCPDrain(t *testing.T, app string, procs int, mode string) {
 	if paths {
 		final = []byte("{\"file\":0,\"ext\":1,\"absolute\":false}\n")
 	}
-	if durations {
+	if alarms {
+		last = '0'
+		final = []byte("{\"delay\":0,\"fired\":true}\n")
+	} else if durations {
 		last = '0'
 		final = []byte("{\"timeout\":0,\"valid\":true}\n")
 	} else if receipts {

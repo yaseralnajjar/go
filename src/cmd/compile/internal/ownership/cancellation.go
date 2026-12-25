@@ -17,7 +17,7 @@ import (
 // from a helper would resume user code. Carry cancellation back to
 // the scheduler entry, dropping the live owners of each intervening
 // frame. Unlike Goexit, process shutdown must not run user defers.
-func planCancellation(pkg *ir.Package, results *cancelResults) {
+func planCancellation(pkg *ir.Package, results *cancelResults, waits contextSignals) {
 	if base.Ctxt.Pkgpath != "main" {
 		return
 	}
@@ -33,7 +33,7 @@ func planCancellation(pkg *ir.Package, results *cancelResults) {
 	}
 	// Follow the reverse call graph once. A launch terminates the
 	// propagation. A normal call to the same worker is never a launch.
-	callers, work := cancellationSources(pkg, main)
+	callers, work := cancellationSources(pkg, main, waits)
 	helpers := make(map[*ir.Func]bool)
 	for len(work) > 0 {
 		fn := work[0]
@@ -41,8 +41,8 @@ func planCancellation(pkg *ir.Package, results *cancelResults) {
 		if fn == main || handoffWorker(fn) || helpers[fn] {
 			continue
 		}
-		if !privateHelper(fn) || !scalarResults(fn.Type()) || !concreteBody(fn) {
-			reject(fn, "scheduled time.Sleep requires a private helper with scalar results")
+		if !privateHelper(fn) || !plainResults(fn.Type()) || !concreteBody(fn) {
+			reject(fn, "suspension requires a private helper with scalar or small pointer-free results")
 			return
 		}
 		helpers[fn] = true
@@ -204,7 +204,7 @@ func cancelReturn(fn *ir.Func, ret *ir.ReturnStmt, stop bool) bool {
 	}
 	if stop {
 		for i, x := range ret.Results[:last] {
-			if x.Op() != ir.OLITERAL || len(x.Init()) != 0 || x.Type() != fn.Type().Result(i).Type || !ir.IsZero(x) {
+			if x.Type() != fn.Type().Result(i).Type || !zeroResultOperand(x) {
 				return false
 			}
 		}

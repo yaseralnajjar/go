@@ -41,10 +41,16 @@ calls, including `go cancel()` and `defer cancel()`, may race safely.
 A worker can receive from `Done` and compare `Err` to nil, `Canceled`
 or `DeadlineExceeded`. A saved error records the result at that call.
 
-A tree with only private manual cancellation uses local state words.
-A worker capture or timeout moves the whole tree to the scheduler.
-Only main can register a shared tree, in its outer function body.
-Receiving from `Done` requires a scheduler signal. Saved channels,
+A handler can create a private tree for each request, including in a
+loop or a worker. A context with an effective deadline supports repeated
+discarded receives from `Done`, including in a checked select. The
+[alarm server](testdata/tcpbench/alarm.go) parses a duration, waits for
+expiry and returns a record to a streaming JSON encoder. Run it with
+`python3 testdata/tcpbench/measure.py --handlers --alarms --buffered --snapshots`.
+
+A worker capture moves the whole tree to the scheduler. Only main can
+register a shared tree, in its outer function body. A context without a
+deadline needs a shared signal for a blocking receive. Saved channels,
 escaping callbacks, contexts stored in requests and `Value` still
 require more analysis. See [runtime behavior](RUNTIME.md#sleep-and-cancellation)
 and [tests](context_linux_amd64_test.go).

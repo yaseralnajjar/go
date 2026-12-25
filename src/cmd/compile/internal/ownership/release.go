@@ -205,7 +205,7 @@ func (a *releaseAudit) releasedExit(drop ir.Node, prefix, tail ir.Nodes, top boo
 }
 
 // An exceptional return may follow the release directly. It can
-// return only the failure bit and zero literals of the declared types.
+// return only the failure bit and inert zero values of the declared types.
 // Every normal result must still be staged before the release.
 func (a *releaseAudit) unwindResults(results ir.Nodes) bool {
 	if len(results) == 0 {
@@ -223,7 +223,7 @@ func (a *releaseAudit) unwindResults(results ir.Nodes) bool {
 		return false
 	}
 	for i, v := range results[:len(results)-1] {
-		if v.Op() != ir.OLITERAL || len(v.Init()) != 0 || !types.Identical(v.Type(), fn.Type().Result(i).Type) || !ir.IsZero(v) {
+		if !types.Identical(v.Type(), fn.Type().Result(i).Type) || !zeroResultOperand(v) {
 			return false
 		}
 	}

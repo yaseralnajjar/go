@@ -419,3 +419,42 @@ func FuzzGuardedRangeBudget(f *testing.F) {
 		}
 	})
 }
+
+// Empty record and array literals have no operands to evaluate after
+// cleanup. Even an explicit zero field or an initializer is unexpected.
+func TestCancellationAggregates(t *testing.T) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	pkg := types.NewPkg("cancel.aggregate", "aggregate")
+	word, flag := types.Types[types.TINT], types.Types[types.TBOOL]
+	for _, op := range []ir.Op{ir.OARRAYLIT, ir.OSTRUCTLIT} {
+		typ := types.NewArray(word, 2)
+		wrong := ir.OSTRUCTLIT
+		if op == ir.OSTRUCTLIT {
+			typ = types.NewStruct([]*types.Field{types.NewField(pos, pkg.Lookup("n"), word)})
+			wrong = ir.OARRAYLIT
+		}
+		types.CalcSize(typ)
+		fields := []*types.Field{types.NewField(pos, nil, typ), types.NewField(pos, nil, flag)}
+		fn := ir.NewFunc(pos, pos, pkg.Lookup(op.String()), types.NewSignature(nil, nil, fields))
+		lit := ir.NewCompLitExpr(pos, op, typ, nil)
+		ret := ir.NewReturnStmt(pos, ir.Nodes{lit, ir.NewBool(pos, true)})
+		check := func(name string, want bool) {
+			if got := cancelReturn(fn, ret, true); got != want {
+				t.Errorf("%v %s: accepted = %v, want %v", op, name, got, want)
+			}
+		}
+		check("empty", true)
+		lit.List = ir.Nodes{ir.NewZero(pos, word)}
+		check("explicit operand", false)
+		lit.List = nil
+		lit.SetInit(ir.Nodes{ir.NewBlockStmt(pos, nil)})
+		check("init", false)
+		lit.SetInit(nil)
+		lit.RType = ir.NewZero(pos, word)
+		check("runtime type", false)
+		lit.RType = nil
+		lit.SetOp(wrong)
+		check("wrong literal", false)
+	}
+}

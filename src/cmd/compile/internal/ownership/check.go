@@ -87,7 +87,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 	if base.Errors() != 0 {
 		return
 	}
-	lowerContexts(pkg, readTemplate)
+	contextWaits := lowerContexts(pkg, readTemplate)
 	if base.Errors() != 0 {
 		return
 	}
@@ -433,7 +433,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 		return
 	}
 	var results cancelResults
-	planCancellation(pkg, &results)
+	planCancellation(pkg, &results, contextWaits)
 	if base.Errors() != before {
 		return
 	}
@@ -827,6 +827,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 			var inputs boundInputs
 			c.boundInputs = &inputs
 			c.initialCounts = decoderCounts(fn, c.allocationCounts(converted))
+			c.timers.signals = contextWaits[fn]
 			c.timers.plan(fn)
 			fn.Body = c.block(fn.Body)
 			if base.Errors() == 0 {

@@ -211,8 +211,8 @@ func (a *fixedAudit) frameWordCall(call *ir.CallExpr, name string, parent ir.Nod
 		return p != nil
 	case "ownershipTimerClaim", "ownershipTimerWait", "ownershipSignalDeadline", "ownershipSignalCause":
 		return callbackChannel(a.viewCaller, call, name) != nil
-	case "ownershipDeadline":
-		return plainRuntimeCall(call, name, 1) && call.Args[0].Type() == types.Types[types.TINT64] && call.Type() == types.Types[types.TUINT64]
+	case "ownershipDeadline", "ownershipLocalCause":
+		return clockCall(call, name)
 	case "ownershipDelay":
 		return !handoffWorker(a.viewCaller) && plainRuntimeCall(call, name, 2) && timerWaitArgs(call)
 	case "ownershipSharedChan":

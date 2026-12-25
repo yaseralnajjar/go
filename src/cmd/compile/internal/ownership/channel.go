@@ -245,13 +245,22 @@ func (c *checker) compoundReceive(n *ir.AssignOpStmt, recv *ir.UnaryExpr, direct
 }
 
 func (c *checker) receiveLocal(n ir.Node, recv *ir.UnaryExpr, dst ir.Nodes, direct bool) ir.Node {
-	if slot := c.timers.receive(recv); slot != nil {
+	if timer := c.timers.receive(recv); timer.slot != nil {
+		slot := timer.slot
 		if n != recv && !discardedReceive(recv, n) {
-			reject(n, "time.Timer requires a discarded timestamp")
+			if timer.persistent {
+				reject(n, "context Done requires a discarded receive")
+			} else {
+				reject(n, "time.Timer requires a discarded timestamp")
+			}
 			return n
 		}
 		pos := recv.Pos()
-		return typecheck.Stmt(ir.NewBlockStmt(pos, ir.Nodes{c.timerWait(pos, ir.Nodes{ir.NewZero(pos, types.Types[types.TINT64]), slot}), timerStore(pos, slot, timerOff(pos))}))
+		wait := c.timerWait(pos, ir.Nodes{ir.NewZero(pos, types.Types[types.TINT64]), slot})
+		if timer.persistent {
+			return wait
+		}
+		return typecheck.Stmt(ir.NewBlockStmt(pos, ir.Nodes{wait, timerStore(pos, slot, timerOff(pos))}))
 	}
 	if call := afterReceive(recv); call != nil {
 		if n != recv && !discardedReceive(recv, n) {

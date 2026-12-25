@@ -106,7 +106,7 @@ func TestContextTransitions(t *testing.T) {
 			dir := setup(t)
 			write(t, dir, "main.go", `package main
 import("context";"time")
-func main(){ctx,cancel:=context.WithTimeout(context.Background(),time.Second);defer cancel();<-ctx.Done()}`)
+func main(){ctx,cancel:=context.WithTimeout(context.Background(),time.Second);go cancel();<-ctx.Done()}`)
 			overlay := runtimeSourceOverlay(t, "ownership_timer_linux_amd64.go", [2]string{tc.old, tc.replacement})
 			if out, err := build(t, dir, "-ownership", overlay); err == nil || !strings.Contains(out, "ownership: "+tc.want) {
 				t.Fatalf("want %q: %v %s", tc.want, err, out)
@@ -293,7 +293,7 @@ func main(){
  p,stop:=context.WithCancel(context.Background())
  a,cancel:=context.WithTimeout(p,time.Hour)
  defer cancel()
- stop()
+ go stop()
  <-a.Done()
 }`)
 			overlay := runtimeSourceOverlay(t, "ownership_timer_linux_amd64.go", [2]string{tc.old, tc.replacement})
@@ -463,6 +463,142 @@ func main(){ctx,cancel:=context.WithTimeout(context.Background(),1);defer cancel
 			overlay := packageSourceOverlay(t, "time", "ownership_linux_amd64.go", [2]string{tc.before, tc.after})
 			if out, err := build(t, dir, "-ownership", overlay); err == nil || !strings.Contains(out, "ownership: missing or invalid checked clock method "+tc.name) {
 				t.Fatalf("want clock signature rejection: %v %s", err, out)
+			}
+		})
+	}
+}
+
+// Local context families must be fresh on every iteration. Stopping a
+// parent reaches live children, preserves an earlier expiry, and applies
+// even to a later child whose own timeout is already expired.
+func TestContextLocalTree(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import ("context";"time")
+func run()bool{
+ for i:=range 16 {
+  p,stop:=context.WithTimeout(context.Background(),time.Hour)
+  alias:=p
+  a,ca:=context.WithTimeout(alias,2*time.Hour)
+  b,cb:=context.WithCancel(a)
+  c,cc:=context.WithTimeout(p,0)
+  d,ok:=p.Deadline()
+  e,also:=b.Deadline()
+  if !ok||!also||d!=e{return false}
+  before:=b.Err()
+  select{case <-a.Done():return false;default:}
+  if i%2==0 {cb();if a.Err()!=nil{return false}}
+  stop()
+  <-b.Done()
+  <-a.Done()
+  <-c.Done()
+  select{case <-a.Done():default:return false}
+  if before!=nil||a.Err()!=context.Canceled||b.Err()!=context.Canceled||c.Err()!=context.DeadlineExceeded{return false}
+  late,finish:=context.WithTimeout(p,0)
+  <-late.Done()
+  if late.Err()!=context.Canceled{return false}
+  cc();ca();cb();finish();stop()
+ }
+ return true
+}
+func main(){println(run())}`)
+	checkProfiles(t, dir, "true\n")
+}
+
+func TestContextLocalWorker(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import ("context";"time")
+type reply struct{ delay time.Duration; fired bool }
+func wait(d time.Duration)(reply,[2]int){
+ ctx,cancel:=context.WithTimeout(context.Background(),d)
+ defer cancel()
+ <-ctx.Done()
+ return reply{d,ctx.Err()==context.DeadlineExceeded},[2]int{2,3}
+}
+func main(){
+ out:=make(chan int)
+ go func(){
+  ctx,cancel:=context.WithDeadline(context.Background(),time.Now().Add(time.Millisecond))
+  defer cancel()
+  r,v:=wait(time.Millisecond)
+  <-ctx.Done()
+  if r.delay==time.Millisecond&&r.fired&&ctx.Err()==context.DeadlineExceeded{out<-v[0]+v[1]}else{out<-0}
+ }()
+ println(<-out)
+}`)
+	checkProfiles(t, dir, "5\n")
+}
+
+// Shutdown during a wait must bypass the record and array result stores,
+// while releasing the payloads in both frames exactly once.
+func TestContextLocalShutdown(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import ("context";"time")
+type reply struct{n int; ok bool}
+//go:noinline
+func cell(n int)*int{return new(n)}
+func pause()(reply,[2]int){
+ p:=cell(2)
+ ctx,cancel:=context.WithTimeout(context.Background(),time.Hour)
+ defer cancel()
+ <-ctx.Done()
+ return reply{*p,true},[2]int{1,2}
+}
+func work(c chan int){
+ p:=cell(1)
+ c<-1
+ r,a:=pause()
+ println(r.n,a[0],*p)
+}
+func main(){c:=make(chan int,1);go work(c);<-c;println("ok")}`)
+	checkSuspendedFrames(t, dir, 2, func(id uint64) uint64 { return id })
+}
+
+func TestContextLocalReject(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"controller", "f:=stop;f()"},
+		{"signal", "ch:=ctx.Done();<-ch"},
+		{"address", "println(&ctx)"},
+		{"mutable", "ctx=context.TODO()"},
+		{"snapshot", "e:=ctx.Err();println(&e)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+import("context";"time")
+func run(){
+ ctx,stop:=context.WithTimeout(context.Background(),0*time.Second)
+ defer stop()
+ <-ctx.Done()
+ `+tc.body+`
+}
+func main(){run()}`)
+			rejectProfilesWith(t, dir, "ownership:")
+		})
+	}
+}
+
+func TestContextLocalClock(t *testing.T) {
+	const read = "if ownershipNow() >= deadline {"
+	for _, tc := range []struct{ name, replace, want string }{
+		{"omitted", "if false {", "missing"},
+		{"duplicate", "ownershipNow();" + read, "unexpected"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+import "context"
+func main(){
+ ctx,c:=context.WithTimeout(context.Background(),0)
+ defer c()
+ println(ctx.Err()==context.DeadlineExceeded)
+}`)
+			overlay := runtimeSourceOverlay(t, "ownership_timer_linux_amd64.go", [2]string{read, tc.replace})
+			want := "ownership: " + tc.want + " timer operation runtime.ownershipNow"
+			if out, err := build(t, dir, "-ownership", overlay); err == nil || !strings.Contains(out, want) {
+				t.Fatalf("want %q: %v %s", want, err, out)
 			}
 		})
 	}
