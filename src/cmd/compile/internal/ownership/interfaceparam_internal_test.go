@@ -78,7 +78,7 @@ func FuzzInterfaceParams(f *testing.F) {
 }
 
 // Compare retained declarations with the transitive closure of a
-// reference graph. Some edges are visible only in hidden operands.
+// reference graph. Edges include hidden operands and pending methods.
 func FuzzHelperReachability(f *testing.F) {
 	initReleaseTestTypes()
 	for _, edges := range []uint64{0, 1, 0x0180402010080402, 0x0204081020408001, 0x8040201008040201, ^uint64(0)} {
@@ -96,7 +96,7 @@ func FuzzHelperReachability(f *testing.F) {
 			funcs[i] = ir.NewFunc(pos, pos, pkg.Lookup(string(rune('a'+i))), sig)
 			paths[i] = uint8(edges>>(8*i)) | 1<<i
 		}
-		var p ir.Package
+		p := ir.NewPackage(true)
 		candidates := make(map[*ir.Func]bool)
 		for i, fn := range funcs {
 			p.Funcs = append(p.Funcs, fn)
@@ -109,7 +109,15 @@ func FuzzHelperReachability(f *testing.F) {
 				call := ir.NewCallExpr(pos, ir.OCALLFUNC, target.Nname, nil)
 				if hidden&bit != 0 {
 					call.Fun = fn.Nname
-					call.KeepAlive = []*ir.Name{target.Nname}
+					if (i+j)%2 == 0 {
+						call.KeepAlive = []*ir.Name{target.Nname}
+					} else {
+						call.SetOp(ir.OCALLINTER)
+						if p.OwnershipMethodCalls == nil {
+							p.OwnershipMethodCalls = make(map[*ir.CallExpr]*ir.Func)
+						}
+						p.OwnershipMethodCalls[call] = target
+					}
 				}
 				fn.Body = append(fn.Body, call)
 			}
@@ -133,7 +141,7 @@ func FuzzHelperReachability(f *testing.F) {
 				want = append(want, fn)
 			}
 		}
-		discardUnreferenced(&p, func(fn *ir.Func) bool { return candidates[fn] })
+		discardUnreferenced(p, func(fn *ir.Func) bool { return candidates[fn] })
 		if !slices.Equal(p.Funcs, want) {
 			t.Fatalf("edges %x roots %x hidden %x: got %v, want %v", edges, roots, hidden, p.Funcs, want)
 		}

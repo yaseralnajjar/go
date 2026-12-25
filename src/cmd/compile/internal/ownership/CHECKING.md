@@ -4149,6 +4149,57 @@ call or receive prevents replacing the original calls with ordinary loads.
 The [tests](constructor_test.go) cover defaults, sizes, observable writes
 through a reused record and rejected cases.
 
+### Projecting stored receivers and optional methods
+
+A wrapper of existing record pointers can expose the original receivers
+to method calls. For example, this [transfer](testdata/bench/buffertransfer/main.go)
+writes the first byte through a buffered writer and forwards the rest
+of the input.
+
+```go
+rw := bufio.NewReadWriter(r, w)
+first, err := rw.ReadByte()
+if err != nil || rw.WriteByte(first) != nil || rw.Flush() != nil {
+    return
+}
+n, err := rw.WriteTo(dst)
+```
+
+The [projection pass](recordbundle.go) checks the typed constructor
+body, including imported bodies. Every parameter must initialize a
+distinct field directly. Each argument must name a stable local or
+parameter. The pass checks every use of the wrapper before replacing
+a field read with its original argument. If two fields refer to the
+same object, both reads still name that object. Field stores, identity
+tests, taking the field address and capturing the wrapper prevent this
+transformation. The ordinary loan and drop checks see the resulting
+calls and the original owners.
+
+A method that tests an optional interface can need information from
+both a stored field and a parameter. The [caller](recordprotocol.go)
+binds a fresh copy of the method body before selecting the concrete
+receivers. A directory entry provides access to a typed body only.
+The [local assertion check](localprotocol.go) follows a single chain of
+immutable definitions and verifies that the asserted value only
+supplies direct calls in the successful arm. Any trailing condition
+runs only after a successful assertion. The compiler preserves the
+method's branch order, so a source implementing `io.WriterTo` can take
+precedence over a destination implementing `io.ReaderFrom`. A method
+needed by another reachable call must remain available when a branch
+is discarded.
+
+For split records, an initial scalar comparison or a nil check on a
+freshly allocated slice can establish that an arm is unreachable.
+These facts apply only within one statement list and are invalidated
+on possible writes. A partial read can make the buffered prefix
+observable to the destination before the rest of a transfer.
+
+The [checks](recordprotocol_test.go) exercise the combined path and
+[track both buffers](recordprotocol_linux_amd64_test.go). A mutable
+interface cache or a receiver passed through another interface still
+requires its own proof. Passing a buffered reader to `io.Copy` and
+calling `WriteTo` directly can therefore give different diagnostics.
+
 ### Switching a stored receiver
 
 A [buffered reader](testdata/bench/bufferrebind/main.go) can switch

@@ -101,11 +101,26 @@ func discardUnreferenced(pkg *ir.Package, candidate func(*ir.Func) bool) {
 			work = append(work, fn)
 		}
 	}
+	retain := func(fn *ir.Func) {
+		if unused[fn] {
+			delete(unused, fn)
+			work = append(work, fn)
+		}
+	}
 	var visit func(ir.Node) bool
 	visit = func(n ir.Node) bool {
-		if x, ok := n.(*ir.Name); ok && x.Class == ir.PFUNC && unused[x.Func] {
-			delete(unused, x.Func)
-			work = append(work, x.Func)
+		switch n := n.(type) {
+		case *ir.Name:
+			if n.Class == ir.PFUNC {
+				retain(n.Func)
+			}
+		case *ir.CallExpr:
+			// A pending optional method is an edge only while its
+			// interface call is reachable. Once rewritten, the direct
+			// target is visible in the call itself.
+			if n.Op() == ir.OCALLINTER {
+				retain(pkg.OwnershipMethodCalls[n])
+			}
 		}
 		return ir.DoChildrenWithHidden(n, visit)
 	}

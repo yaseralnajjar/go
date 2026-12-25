@@ -791,7 +791,7 @@ func (sel recordSelection) lowerRecordScope(fn *ir.Func, list *ir.Nodes, roots l
 		}
 	}
 	if linear {
-		promoted.pruneNilGuards(list)
+		promoted.pruneRecordGuards(fn, list)
 	}
 }
 

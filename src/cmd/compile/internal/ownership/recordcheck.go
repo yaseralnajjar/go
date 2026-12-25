@@ -409,7 +409,7 @@ func (v *recordVerifier) loop(n *ir.ForStmt) bool {
 }
 
 func integerConversion(c *ir.ConvExpr) bool {
-	return c.Op() == ir.OCONV && len(c.Init()) == 0 && c.Type().IsInteger() && c.X.Type().IsInteger() &&
+	return (c.Op() == ir.OCONV || c.Op() == ir.OCONVNOP) && len(c.Init()) == 0 && c.Type().IsInteger() && c.X.Type().IsInteger() &&
 		c.TypeWord == nil && c.SrcRType == nil && c.ElemRType == nil && c.ElemElemRType == nil
 }
 

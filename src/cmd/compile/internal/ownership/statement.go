@@ -33,6 +33,18 @@ func statementLists(n ir.Node, visit func(*ir.Nodes)) {
 	}
 }
 
+// visitStatements visits exactly the statements that rewriteStatements
+// can replace. Use it when a transformation needs a separate proof pass.
+func visitStatements(fn *ir.Func, visit func(ir.Node)) {
+	ir.Visit(fn, func(n ir.Node) {
+		statementLists(n, func(list *ir.Nodes) {
+			for _, stmt := range *list {
+				visit(stmt)
+			}
+		})
+	})
+}
+
 // A path through a branch or a loop must not carry a borrow past
 // cleanup of its owner. The declaration of the owner must enclose
 // the declaration of the borrower, even if both are in a loop.

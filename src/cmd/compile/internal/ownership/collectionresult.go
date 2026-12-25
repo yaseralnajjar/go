@@ -18,6 +18,7 @@ import (
 // of the backing array and its elements. Run before method specialization
 // so calls on borrowed receivers see the enclosing function's bindings.
 func PlaceCollections(pkg *ir.Package, read func(*ir.Package, *ir.Func) *ir.Func) {
+	projectBundles(pkg, read)
 	p := collectionPlacement{
 		pkg: pkg, read: read,
 		costs: make(map[*ir.Func]int),
@@ -29,7 +30,7 @@ func PlaceCollections(pkg *ir.Package, read func(*ir.Package, *ir.Func) *ir.Func
 			return
 		}
 		for _, fn := range group {
-			if !collectionBuilder(fn) {
+			if !collectionBuilder(fn) && !(protocolMethod(fn) && testsProtocol(fn) && tailFrame(fn)) {
 				continue
 			}
 			p.costs[fn] = recordCost(fn)
@@ -43,6 +44,19 @@ func PlaceCollections(pkg *ir.Package, read func(*ir.Package, *ir.Func) *ir.Func
 		if concreteDeclaration(fn) && !exportCollection(fn) {
 			ir.WithFunc(fn, func() { p.expand(fn, fn) })
 		}
+	}
+	// A method placed in main must not also be compiled with
+	// unresolved receiver fields. As with an imported template,
+	// any remaining reference must be diagnosed by verifyTemplates.
+	if base.Ctxt.Pkgpath == "main" {
+		pkg.Funcs = slices.DeleteFunc(pkg.Funcs, func(fn *ir.Func) bool {
+			if !p.used[fn] || !protocolMethod(fn) || !testsProtocol(fn) {
+				return false
+			}
+			markTemplate(pkg, fn)
+			fn.Body = nil
+			return true
+		})
 	}
 	// Method retention belongs to selectFunctions. A method may still
 	// be needed for an interface even with no direct references.
@@ -113,7 +127,7 @@ func usesCollection(fn *ir.Func) bool {
 
 func exportCollection(fn *ir.Func) bool {
 	return base.Ctxt.Pkgpath != "main" && base.Flag.Cfg.OwnershipRoots != nil &&
-		(collectionBuilder(fn) || collectionMethod(fn) && fn.Pragma == 0 && tailFrame(fn) && usesCollection(fn))
+		(collectionBuilder(fn) || fn.Pragma == 0 && tailFrame(fn) && (collectionMethod(fn) && usesCollection(fn) || protocolMethod(fn) && testsProtocol(fn)))
 }
 
 // Select dependencies first. A checked archive carries a typed body,
@@ -178,7 +192,7 @@ func (p *collectionPlacement) expand(caller, body *ir.Func) {
 		}
 		target := collectionTarget(call)
 		cost := p.costs[target]
-		imported := p.pkg.OwnershipTemplates[target] && (collectionSignature(target) || collectionMethod(target))
+		imported := p.pkg.OwnershipTemplates[target] && (collectionSignature(target) || collectionMethod(target) || protocolMethod(target))
 		if cost == 0 && !imported || cost > p.budget || len(lhs) != target.Type().NumResults() {
 			return nil
 		}
@@ -186,8 +200,9 @@ func (p *collectionPlacement) expand(caller, body *ir.Func) {
 		if frame == nil || !tailFrame(frame) || !recordReturns(frame.Body) {
 			return nil
 		}
+		protocol := protocolMethod(target) && testsProtocol(frame)
 		if imported {
-			if !collectionSignature(target) && !usesCollection(frame) {
+			if !protocol && !collectionSignature(target) && !usesCollection(frame) {
 				return nil
 			}
 			if cost == 0 {
@@ -196,11 +211,16 @@ func (p *collectionPlacement) expand(caller, body *ir.Func) {
 				p.budget += 8 * cost
 			}
 		}
-		copies := sliceFrameBindings(caller, frame, call, false)
+		var copies map[*ir.Name]*ir.Name
+		if protocol {
+			copies = protocolBindings(caller, frame, call)
+		} else {
+			copies = sliceFrameBindings(caller, frame, call, false)
+		}
 		if copies == nil {
 			return nil
 		}
-		results := collectionResults{lhs: lhs, copies: copies}
+		results := collectionResults{lhs: lhs, copies: copies, protocol: protocol}
 		if !results.bind(frame) {
 			return nil
 		}
@@ -232,10 +252,11 @@ func (p *collectionPlacement) expand(caller, body *ir.Func) {
 }
 
 type collectionResults struct {
-	lhs     ir.Nodes
-	copies  map[*ir.Name]*ir.Name
-	outputs ir.NameSet // named outputs read or written in the frame
-	early   bool
+	lhs      ir.Nodes
+	copies   map[*ir.Name]*ir.Name
+	outputs  ir.NameSet // named outputs read or written in the frame
+	early    bool
+	protocol bool
 }
 
 // All exits must give each destination the same independent root.
@@ -261,6 +282,9 @@ func (r *collectionResults) bind(fn *ir.Func) bool {
 				t := fn.Type().Result(i).Type
 				if len(v.Init()) != 0 || !types.IdenticalStrict(v.Type(), t) {
 					return true
+				}
+				if r.protocol && !ir.IsBlank(r.lhs[i]) && protocolResult(fn, n.Results, i) {
+					continue
 				}
 				x, ok := v.(*ir.Name)
 				if !ok {

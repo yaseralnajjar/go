@@ -160,6 +160,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 		if dispatch.split(fn, interfaceField|functionField)&functionField != 0 {
 			resolveLocalFunctions(fn)
 		}
+		ir.WithFunc(fn, func() { selectLocalProtocols(fn) })
 	}
 	if base.Errors() != 0 {
 		return

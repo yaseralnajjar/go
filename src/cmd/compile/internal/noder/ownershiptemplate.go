@@ -36,6 +36,25 @@ type templateTypes struct {
 	projected map[*ir.Name]*types.Type
 }
 
+// A local assertion may select a method whose argument also needs
+// specialization. Only request the body here. The ownership pass
+// independently checks the receiver and the guarded use.
+func (m *templateTypes) optionalMethod(pkg *ir.Package, fn *ir.Func, call *ir.CallExpr, bindings map[*ir.Name]*types.Type) templateInstance {
+	src := ownership.OptionalReceiver(fn, call)
+	if src == nil {
+		return templateInstance{}
+	}
+	t := receiverType(m.origins.Lookup(src), bindings)
+	if field, ok := src.(*ir.SelectorExpr); ok && t == nil {
+		t = m.recordReceiver(field.X, bindings)
+	}
+	method := ownership.OptionalTarget(call, t)
+	if method == nil || !pkg.OwnershipTemplates[method] && !ownership.MethodTemplateBody(method) {
+		return templateInstance{}
+	}
+	return m.key(method, ir.Nodes{src, call.Args[0]}, bindings)
+}
+
 func (m *templateTypes) key(fn *ir.Func, args ir.Nodes, bindings map[*ir.Name]*types.Type) templateInstance {
 	key := templateInstance{fn: fn}
 	n := 0
@@ -206,22 +225,29 @@ func instantiateOwnershipTemplates(pkg *ir.Package) {
 		}
 		return fn
 	}
+	bindMethod := func(call *ir.CallExpr, key templateInstance) {
+		fn := instance(key, call)
+		if fn == nil {
+			return
+		}
+		if pkg.OwnershipMethodCalls == nil {
+			pkg.OwnershipMethodCalls = make(map[*ir.CallExpr]*ir.Func)
+		}
+		pkg.OwnershipMethodCalls[call] = fn
+	}
 	for i := 0; i < len(work); i++ {
 		if main {
 			if call, method, arg := ownership.OptionalMethod(work[i], bindings); method != nil {
-				key := templateInstance{fn: method, receivers: [2]templateReceiver{{1, arg}}}
-				fn := instance(key, call)
-				if fn == nil {
-					return
-				}
-				if pkg.OwnershipMethodCalls == nil {
-					pkg.OwnershipMethodCalls = make(map[*ir.CallExpr]*ir.Func)
-				}
-				pkg.OwnershipMethodCalls[call] = fn
+				bindMethod(call, templateInstance{fn: method, receivers: [2]templateReceiver{{1, arg}}})
 			}
 		}
 		ir.Visit(work[i], func(v ir.Node) {
 			call, ok := v.(*ir.CallExpr)
+			if ok && main && call.Op() == ir.OCALLINTER && pkg.OwnershipMethodCalls[call] == nil {
+				if key := receivers.optionalMethod(pkg, work[i], call, bindings); key.fn != nil {
+					bindMethod(call, key)
+				}
+			}
 			if !ok || call.Op() != ir.OCALLFUNC {
 				return
 			}

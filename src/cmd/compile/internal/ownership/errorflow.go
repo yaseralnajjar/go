@@ -150,7 +150,7 @@ func errorTarget(call *ir.CallExpr) *ir.Func {
 		return nil
 	}
 	name := ir.MethodExprName(sel)
-	if name == nil || name.Func == nil || !supportedMethod(name.Func) && !recordAccessMethod(name.Func) ||
+	if name == nil || name.Func == nil || !supportedMethod(name.Func) && !recordAccessMethod(name.Func) && !protocolMethod(name.Func) ||
 		!types.Identical(sel.X.Type(), name.Func.Type().Recv().Type) || len(call.Args) != 1+name.Func.Type().NumParams() {
 		return nil
 	}

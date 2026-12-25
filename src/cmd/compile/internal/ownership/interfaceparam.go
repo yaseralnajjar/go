@@ -42,10 +42,9 @@ func lowerInterfaceParams(pkg *ir.Package) map[*ir.Name]bool {
 		return nil
 	}
 	// An unreachable private helper has no concrete receiver to
-	// infer. Optional method instances can still be reached through
-	// guard metadata before their direct calls have been installed.
+	// infer. Include pending optional calls in the reachability walk.
 	discardUnreferenced(pkg, func(fn *ir.Func) bool {
-		return (main || pkg.OwnershipInstances[fn]) && pkg.OwnershipMethodOrigins[fn] == nil && LocalInterfaceTemplate(fn) &&
+		return (main || pkg.OwnershipInstances[fn]) && LocalInterfaceTemplate(fn) &&
 			!ir.Any(fn, func(n ir.Node) bool { return n.Op() == ir.OCLOSURE })
 	})
 	plan := interfacePlan{origins: make(receiverOrigins), entries: make(map[*ir.Func]*interfaceEntry), formals: make(map[*ir.Name]*interfaceParam)}

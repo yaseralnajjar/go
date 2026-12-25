@@ -192,6 +192,12 @@ func lowerLocalInterfaces(fn *ir.Func, traps map[*ir.Func]ir.Node, plan *ownerSl
 					}
 				}
 			}
+			if n.Op() == ir.OCALLFUNC && n.Fun.Op() == ir.OMETHEXPR && len(n.Args) != 0 {
+				name, _ := n.Args[0].(*ir.Name)
+				if v := locals[name]; v != nil && v.tag == nil && types.IdenticalStrict(v.slots[0].Type(), n.Fun.Type().Param(0).Type) {
+					n.Args[0] = v.slots[0]
+				}
+			}
 			if n.Op() == ir.OCALLINTER {
 				sel := n.Fun.(*ir.SelectorExpr)
 				name, _ := sel.X.(*ir.Name)

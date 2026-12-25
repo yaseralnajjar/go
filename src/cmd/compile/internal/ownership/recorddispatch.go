@@ -39,6 +39,9 @@ func recordForwardingInputs(fn *ir.Func) bool {
 				if as, ok := n.(*ir.AssignStmt); ok && as.Y == x && as.X.Op() == ir.ODOTPTR {
 					return false // recordAccessBody must verify the field
 				}
+				if sel, ok := n.(*ir.SelectorExpr); ok && sel.Op() == ir.ODOTINTER && sel.X == x {
+					return !recordTransferInputs(fn, false) // keep ordinary borrowed receivers intact
+				}
 				call, ok := n.(*ir.CallExpr)
 				return !ok || call.Op() != ir.OCALLFUNC || !slices.Contains(call.Args, child)
 			}
@@ -50,6 +53,19 @@ func recordForwardingInputs(fn *ir.Func) bool {
 		body = body[1:]
 	}
 	return !slices.ContainsFunc(body, invalid)
+}
+
+// A synchronous dispatch can use either a stored receiver or an
+// interface argument saved at the call. The concrete receiver is
+// resolved only after both have been projected into the caller.
+func (v *recordVerifier) dispatchReceiver(n ir.Node) bool {
+	if len(n.Init()) != 0 || !interfaceParameterType(n.Type()) {
+		return false
+	}
+	if x, ok := n.(*ir.Name); ok {
+		return v.interfaces.Has(x)
+	}
+	return v.boundField(n)
 }
 
 // A method can use a stored interface or function without passing the surrounding
@@ -67,7 +83,7 @@ func (v *recordVerifier) dispatchCall(call *ir.CallExpr) bool {
 	case ir.OCALLINTER:
 		sel, ok := call.Fun.(*ir.SelectorExpr)
 		if !ok || sel.Op() != ir.ODOTINTER || sel.Selection == nil || sel.Prealloc != nil ||
-			!v.boundField(sel.X) || !interfaceParameterType(sel.X.Type()) ||
+			!v.dispatchReceiver(sel.X) ||
 			!slices.Contains(sel.X.Type().AllMethods(), sel.Selection) {
 			return false
 		}

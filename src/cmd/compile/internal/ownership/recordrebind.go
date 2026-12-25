@@ -163,29 +163,63 @@ func (records localRecords) initialStore(branch *ir.IfStmt) *ir.AssignStmt {
 	return as
 }
 
-// A successful make returns a non-nil header, including at length zero.
-// Keep that fact within the defining statement list. Any intervening
-// header write, even on one arm of a branch, ends the proof. A write to
-// an element cannot change the header.
-func (promoted promotedSlices) pruneNilGuards(list *ir.Nodes) {
-	var made ir.NameSet
-	invalidate := func(x *ir.Name) { delete(made, x) }
+// A split record starts with exact scalar initializers and non-nil
+// headers for successful make operations, even at length zero. Keep
+// those facts within one statement list. Any possible write to a slot
+// invalidates its initial value, even on only one arm of a branch.
+func (promoted promotedSlices) pruneRecordGuards(fn *ir.Func, list *ir.Nodes) {
+	initial := make(map[*ir.Name]ir.Node)
+	invalidate := func(x *ir.Name) { delete(initial, x) }
+	var dead discardedLocals
 	*list = slices.DeleteFunc(*list, func(stmt ir.Node) bool {
-		if len(made) > 0 {
-			if branch, ok := stmt.(*ir.IfStmt); ok && len(branch.Init()) == 0 && len(branch.Else) == 0 {
-				if test, ok := branch.Cond.(*ir.BinaryExpr); ok && test.Op() == ir.OEQ && test.RType == nil {
-					if x, ok := nilOperand(test).(*ir.Name); ok && made.Has(x) {
-						return true
-					}
-				}
+		if len(initial) > 0 {
+			if branch, ok := stmt.(*ir.IfStmt); ok && unreachableRecordArm(branch, initial) {
+				ir.VisitList(branch.Body, dead.collect)
+				return true
 			}
-			anyWithHidden(stmt, func(n ir.Node) bool { directWrites(n, invalidate); return len(made) == 0 })
+			anyWithHidden(stmt, func(n ir.Node) bool {
+				directWrites(n, invalidate)
+				return len(initial) == 0
+			})
 		}
-		if as, ok := stmt.(*ir.AssignStmt); ok && as.Def && as.Y != nil && as.Y.Op() == ir.OMAKESLICE {
-			if x, ok := as.X.(*ir.Name); ok && x.Defn == as && !x.Addrtaken() && promoted[x] == recordFieldSlice {
-				made.Add(x)
-			}
+		as, ok := stmt.(*ir.AssignStmt)
+		if !ok || !as.Def || as.Y == nil || len(as.Y.Init()) != 0 {
+			return false
+		}
+		x, ok := as.X.(*ir.Name)
+		if !ok || x.Defn != as || x.Addrtaken() || x.Class != ir.PAUTO || x.Curfn != fn || x.IsClosureVar() {
+			return false
+		}
+		if as.Y.Op() == ir.OMAKESLICE && promoted[x] == recordFieldSlice ||
+			as.Y.Op() == ir.OLITERAL && x.Type().IsInteger() && x.Sym() != nil && ir.IsSynthetic(x) {
+			initial[x] = as.Y
 		}
 		return false
 	})
+	if len(dead.NameSet) != 0 {
+		dead.remove(fn)
+	}
+}
+
+func unreachableRecordArm(branch *ir.IfStmt, initial map[*ir.Name]ir.Node) bool {
+	test, ok := branch.Cond.(*ir.BinaryExpr)
+	if !ok || len(branch.Init()) != 0 || len(branch.Else) != 0 || test.RType != nil || len(test.Init()) != 0 ||
+		len(test.X.Init()) != 0 || len(test.Y.Init()) != 0 {
+		return false
+	}
+	if test.Op() == ir.OEQ {
+		if x, ok := nilOperand(test).(*ir.Name); ok {
+			return initial[x] != nil && initial[x].Op() == ir.OMAKESLICE
+		}
+	}
+	x, ok := test.X.(*ir.Name)
+	if !ok || initial[x] == nil || !x.Type().IsInteger() {
+		return false
+	}
+	y, ok := test.Y.(*ir.Name)
+	if !ok || initial[y] == nil || !y.Type().IsInteger() {
+		return false
+	}
+	value, known := compareConstants(test.Op(), initial[x], initial[y])
+	return known && !value
 }

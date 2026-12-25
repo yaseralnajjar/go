@@ -26,7 +26,7 @@ func recordInputs(ptr *types.Type, params []*types.Field) bool {
 func recordFactorySignature(fn *ir.Func) bool {
 	sig := fn.Type()
 	return sig.Recv() == nil && !sig.IsVariadic() && !sig.HasShape() && sig.NumResults() == 1 &&
-		recordInputs(sig.Result(0).Type, sig.Params()) && fn.Sym().Linkname == "" &&
+		(recordInputs(sig.Result(0).Type, sig.Params()) || bundleInputs(sig)) && fn.Sym().Linkname == "" &&
 		fn.Pragma&^ir.Noinline == 0 && !ir.IsIntrinsicSym(fn.Sym())
 }
 
