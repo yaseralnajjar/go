@@ -627,14 +627,77 @@ func shareOrder(fn *ir.Func, s *ir.OwnershipShare, body ir.Nodes, first, last in
 	return true
 }
 
-// The publication protocol needs two whole-object copies even when
-// the value is too large to pass as an argument. Only the original
-// transfer statements receive this treatment. The fixed audit also
-// verifies the source, destination, mutex, and order of each pair.
+// A slice argument cannot keep the address of a stack array beyond
+// a synchronous call with pointer-free results. The ordinary call
+// checks still verify the callee, the bounds and overlapping arguments.
+func arrayArgument(base, expr, use, outer ir.Node) bool {
+	s, ok := expr.(*ir.SliceExpr)
+	if !ok || s.X != base || s.Op() != ir.OSLICEARR && s.Op() != ir.OSLICE3ARR || len(s.Init()) != 0 {
+		return false
+	}
+	call, ok := use.(*ir.CallExpr)
+	return ok && localBorrowCall(s, call, outer) && frameBorrowArg(call, s) && plainResults(call.Fun.Type())
+}
+
+// Recheck every address use on the lowered body. An address passed
+// anywhere else could still be live when the cell changes hands.
+func privateArray(x *ir.Name) bool {
+	if !x.Type().IsArray() || x.Curfn == nil {
+		return false
+	}
+	found := false
+	var w nodeWalk
+	w.visit = func(n ir.Node) bool {
+		if addr, ok := n.(*ir.AddrExpr); ok && ir.OuterValue(addr.X) == x {
+			found = true
+			return addr.X != x || addr.Op() != ir.OADDR || len(addr.Init()) != 0 || !arrayArgument(addr, w.parent, w.grand, w.outer)
+		}
+		return w.children(n)
+	}
+	return !w.children(x.Curfn) && found
+}
+
+// sharedCopy recognizes whole-cell transfers that never cross the
+// argument ABI. The private side must have no aliases. The mutex audit
+// accounts for every byte of the shared side, including a reset to zero.
+func sharedCopy(as *ir.AssignStmt) (cell *ir.Name, write bool) {
+	dst, ok := as.X.(*ir.Name)
+	if !ok || as.Y == nil || as.Y.Type() == nil || dst.Type() != as.Y.Type() {
+		return nil, false
+	}
+	t := dst.Type()
+	if !t.IsArray() && !t.IsStruct() || !sharedField(t) {
+		return nil, false
+	}
+	private := func(x *ir.Name) bool {
+		return x.Class == ir.PAUTO && !x.IsClosureVar() && (!x.Addrtaken() || privateArray(x))
+	}
+	if src, ok := as.Y.(*ir.Name); ok {
+		if sharedStorage(src) && private(dst) {
+			return src, false
+		}
+		if sharedStorage(dst) && private(src) {
+			return dst, true
+		}
+	} else if lit, ok := as.Y.(*ir.CompLitExpr); ok && sharedStorage(dst) &&
+		(lit.Op() == ir.OARRAYLIT || lit.Op() == ir.OSTRUCTLIT) && len(lit.Init()) == 0 &&
+		lit.Prealloc == nil && lit.RType == nil && len(lit.List) == 0 {
+		return dst, true
+	}
+	return nil, false
+}
+
+// Copies outside a critical section require the original publication
+// pair, whose order, guard and operands are rechecked by transfers.
 func sharedTransfer(as *ir.AssignStmt) bool {
 	t := as.Y.Type()
 	if t == nil || !t.IsArray() && !t.IsStruct() || t.Size() <= maxAggregateSize {
 		return false
+	}
+	if _, ok := as.Y.(*ir.Name); ok {
+		if cell, _ := sharedCopy(as); cell != nil {
+			return true
+		}
 	}
 	for _, s := range typecheck.Target.OwnershipShares {
 		if as == s.Publish && as.X == s.Cell && as.Y == s.Local || as == s.Acquire && as.X == s.Local && as.Y == s.Cell {

@@ -745,6 +745,18 @@ func (a *mutexAudit) channel(n ir.Node) bool {
 }
 
 func (a *mutexAudit) statement(lock *ir.Name, n ir.Node, read bool) bool {
+	if as, ok := n.(*ir.AssignStmt); ok {
+		// deadlocals may discard a snapshot whose only observable
+		// result is the presence bit. Verify the entire replacement.
+		if a.fixed && as.X == ir.BlankNode && as.Y != nil && as.Y.Op() == ir.OLITERAL && len(as.Y.Init()) == 0 && ir.IsZero(as.Y) {
+			if len(as.Init()) == 0 {
+				return true
+			}
+			d, ok := as.Init()[0].(*ir.Decl)
+			return ok && d.Op() == ir.ODCL && d.X.Class == ir.PAUTO && d.X.Curfn == a.fn && recordDecl(as, d.X)
+		}
+	}
+
 	if lock != nil && a.channel(n) {
 		return true
 	}
@@ -792,6 +804,9 @@ func (a *mutexAudit) statement(lock *ir.Name, n ir.Node, read bool) bool {
 	}
 	switch s := n.(type) {
 	case *ir.AssignStmt:
+		if cell, write := sharedCopy(s); cell != nil {
+			return lock != nil && !(write && read) && a.access(lock, whole(cell))
+		}
 		return assign(s.X, s.Y)
 	case *ir.AssignListStmt:
 		// Certify each address and operand without changing evaluation

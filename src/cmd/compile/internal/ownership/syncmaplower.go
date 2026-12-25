@@ -177,18 +177,24 @@ func (p *mapPlan) results(fn *ir.Func) {
 		if !types.IdenticalStrict(test.Type(), c.payload) {
 			continue
 		}
-		proves := func(n ir.Node, yes bool) bool {
-			if n == p.status[x] {
-				return yes
-			}
-			cmp, ok := n.(*ir.BinaryExpr)
-			return ok && nilOperand(cmp) == x && (cmp.Op() == ir.ONE) == yes
-		}
-		points := g.forward.presence.sites[test]
-		if p.always.Has(x) || g.valid && len(points) == 1 && g.forward.guardEdges(entry, points[0], x, false, proves, nil) {
+		if p.always.Has(x) || guardedResult(g, entry, test, x, p.status[x]) {
 			p.permitted[test] = true
 		}
 	}
+}
+
+// A successful second result or a non-nil first result establishes
+// presence for this exact checkout. Callers verify immutable bindings.
+func guardedResult(g *flowGraph, entry *flowPoint, site ir.Node, x, flag *ir.Name) bool {
+	proves := func(n ir.Node, yes bool) bool {
+		if flag != nil && n == flag {
+			return yes
+		}
+		cmp, ok := n.(*ir.BinaryExpr)
+		return ok && nilOperand(cmp) == x && (cmp.Op() == ir.ONE) == yes
+	}
+	points := g.forward.presence.sites[site]
+	return g.valid && len(points) == 1 && g.forward.guardEdges(entry, points[0], x, false, proves, nil)
 }
 
 func (p *mapPlan) rewriteMap(fn *ir.Func, stmt ir.Node) ir.Node {

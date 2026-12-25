@@ -22,18 +22,11 @@ func syncMapType(t *types.Type) bool {
 
 // Check the intrinsic declaration again at the importing call site.
 func mapMethod(fn *ir.Func) string {
-	if fn == nil || fn.Sym().Pkg.Path != "sync" || fn.Sym().Linkname != "" || fn.Wrapper() || fn.ABIWrapper() || len(fn.Body) != 0 {
+	t := snapshotReceiver(fn, "sync", syncMapType)
+	if t == nil || !mutexType(t.Field(1).Type) {
 		return ""
 	}
 	sig := fn.Type()
-	recv := sig.Recv()
-	if recv == nil || !recv.Type.IsPtr() || sig.HasShape() || sig.IsVariadic() {
-		return ""
-	}
-	t := recv.Type.Elem()
-	if !syncMapType(t) || t.NumFields() != 2 || !mutexType(t.Field(1).Type) {
-		return ""
-	}
 	tag := t.Field(0).Type
 	if !tag.IsArray() || tag.NumElem() != 0 || tag.Elem().Kind() != types.TFUNC {
 		return ""

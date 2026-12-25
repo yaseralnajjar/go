@@ -69,7 +69,7 @@ func recordTemplateMethod(fn *ir.Func) bool {
 // because they can describe an error without a callable method.
 func methodContract(fn *ir.Func) bool {
 	// Mandatory operations have no callable entry or receiver loan.
-	if timerMethod(fn) || mapMethod(fn) != "" {
+	if timerMethod(fn) || mapMethod(fn) != "" || poolMethod(fn) != "" {
 		return false
 	}
 	return supportedMethod(fn) || methodTemplateSignature(fn) || appendSignature(fn, false) || recordTemplateMethod(fn)

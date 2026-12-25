@@ -110,6 +110,12 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 	if base.Errors() != 0 {
 		return
 	}
+	if types.PkgMap()["sync"] != nil && base.Ctxt.Pkgpath != "sync" {
+		lowerPools(pkg)
+		if base.Errors() != 0 {
+			return
+		}
+	}
 	frames := bindSyncMethods(pkg, readTemplate)
 	if base.Errors() != 0 {
 		return
@@ -614,7 +620,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 			markIntrinsic(pkg, fn)
 			continue
 		}
-		if base.Flag.Std && base.Ctxt.Pkgpath == "sync" && fn.Pragma == 0 && mapMethod(fn) != "" {
+		if base.Flag.Std && base.Ctxt.Pkgpath == "sync" && fn.Pragma == 0 && (mapMethod(fn) != "" || poolMethod(fn) != "") {
 			markIntrinsic(pkg, fn)
 			continue
 		}

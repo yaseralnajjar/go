@@ -1210,9 +1210,8 @@ func (w *writer) funcExt(obj *types2.Func) {
 				switch decl.Name.Value {
 				case "lock", "unlock", "rwlock", "rwunlock", "rlock", "runlock", "OnceFunc":
 					syncOp = decl.Recv == nil
-				case "Add", "Do", "Done", "Go", "Wait":
-					syncOp = decl.Recv != nil
-				case "Load", "Store", "Swap", "LoadOrStore", "LoadAndDelete", "Delete", "CompareAndSwap", "CompareAndDelete", "Clear":
+				case "Add", "Do", "Done", "Go", "Wait", "Get", "Put",
+					"Load", "Store", "Swap", "LoadOrStore", "LoadAndDelete", "Delete", "CompareAndSwap", "CompareAndDelete", "Clear":
 					syncOp = decl.Recv != nil
 				}
 			}

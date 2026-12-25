@@ -368,6 +368,7 @@ def build(directory, profile, flags, tags):
 def main():
     parser = argparse.ArgumentParser()
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--pool", action="store_true", help="reuse connection buffers through sync.Pool")
     mode.add_argument("--frames", action="store_true", help="cross-check the decoder against per-frame histograms")
     mode.add_argument("--decode", action="store_true", help="count packed runs with a recursive generic decoder")
     mode.add_argument("--peek", action="store_true", help="acknowledge complete frames with buffered lookahead")
@@ -401,6 +402,8 @@ def main():
     parser.add_argument("--procs", type=int, default=4, help="server GOMAXPROCS")
     parser.add_argument("--clients", type=int, default=8, help="maximum simultaneous client requests")
     args = parser.parse_args()
+    if args.pool and args.buffered:
+        parser.error("--pool and --buffered select different transfer implementations")
     if args.watch and (not args.handlers or not args.buffered or args.snapshots):
         parser.error("--watch requires --handlers --buffered and cannot use --snapshots")
     if args.snapshots and not args.handlers:
@@ -411,7 +414,7 @@ def main():
         parser.error("a custom connection count must be positive and requires --handlers")
     if args.rounds < 1:
         parser.error("--rounds must be positive")
-    options = ("frames", "decode", "groups", "queued", "handlers", "buffered", "peek", "lines", "collect", "records", "json", "durations", "alarms", "watch", "digest", "text", "latin1", "metrics", "paths", "normalize", "vectors", "telemetry", "endpoints", "snapshots")
+    options = ("pool", "frames", "decode", "groups", "queued", "handlers", "buffered", "peek", "lines", "collect", "records", "json", "durations", "alarms", "watch", "digest", "text", "latin1", "metrics", "paths", "normalize", "vectors", "telemetry", "endpoints", "snapshots")
     tags = ["tcp" + name for name in options if getattr(args, name)]
     if args.durations or args.alarms:
         tags.append("tcpjson")

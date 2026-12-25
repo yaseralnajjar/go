@@ -164,7 +164,7 @@ func selectFunctions(pkg *ir.Package, roots map[string]bool) bool {
 			reject(fn, "selected function has no implementation")
 			continue
 		}
-		if fn.Type().Recv() != nil && fn.Body == nil && syncOperation(fn) == "" && mapMethod(fn) == "" && !timerMethod(fn) {
+		if fn.Type().Recv() != nil && fn.Body == nil && syncOperation(fn) == "" && mapMethod(fn) == "" && poolMethod(fn) == "" && !timerMethod(fn) {
 			reject(fn, "selected method has no implementation")
 			continue
 		}

@@ -163,6 +163,52 @@ Under these conditions the reader can copy the value at the original pointer loa
 [Tests](sharedversion_test.go) cover repeated replacement, branches, readers and writers, and a million publications with the allocation ledger enabled. A [graph oracle](sharedversion_internal_test.go) checks selection against transitive closure. A [separate package](testdata/bench/versions/store/store.go) exercises concrete instantiations of a generic record.
 
 
+### Reusing private objects
+
+A [pool](syncpool.go) transfers exclusive access. An earlier checkout
+cannot be read, written or returned a second time after `Put`, even on a
+loop backedge. Each execution of `Get` begins a new lifetime. A caller
+can lend a checked-out array to a synchronous function that returns
+pointer-free values. The caller retains ownership through the call.
+
+```go
+var buffers = sync.Pool{New: func() any { return new([32768]byte) }}
+
+func handle() int {
+	b := buffers.Get().(*[32768]byte)
+	n := process(b[:])
+	buffers.Put(b)
+	return n
+}
+```
+
+The compiler must see every use of a private package pool or a pool
+declared at entry to main. It verifies the factory body and checks all
+producers and consumers against one concrete pointer type. Supported
+pointees have a positive size, scalar leaves and no embedded locks.
+The factory may only construct fresh zeroed storage. With no factory,
+use a comma-ok assertion and establish presence before accessing the
+pointee or giving it to a pool.
+
+[Transfer checking](syncpoolflow.go) uses the same backwards control-flow
+analysis as channel sends. Presence uses the branch proof for map
+lookups. An alias, address comparison, captured pointer, retained slice
+or unverified callee prevents the value transfer. No operation may
+observe whether the object changed addresses.
+
+Each pool keeps one typed value under a mutex. `Put` may evict the old
+value. `Get` copies the value to private storage and clears the slot in
+the same critical section. An empty pool with a verified factory thus
+returns fresh zeroes. A pool without a factory also stores a presence
+bit. All retained bytes belong to the pool, with no allocation per
+checkout and no cleanup callback or GC dependency. Copying costs time
+proportional to the payload size and concurrent callers contend for
+the same lock. The [lock audit](mutex.go) verifies the complete byte
+range before and after optimization.
+
+See the [TCP handler](testdata/tcpbench/pool.go) and the
+[acceptance and rejection cases](syncpool_test.go).
+
 ### Concurrent map publication
 
 For a stable `sync.Map`, [key analysis](syncmap.go) groups the operations

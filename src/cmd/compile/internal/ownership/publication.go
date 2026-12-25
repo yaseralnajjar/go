@@ -334,10 +334,38 @@ func (c *publication) declare(pkg *ir.Package, x *ir.Name) {
 	})
 }
 
+// A guard can cover multiple typed cells whose updates must be atomic
+// together. Keep storage independent of whether the operation copies a
+// shared snapshot or transfers the last private owner.
+type publicationStorage struct {
+	guard, value *ir.Name
+}
+
+func (c *publicationStorage) allocate(pkg *ir.Package, x *ir.Name, prefix string, t, lock *types.Type) int {
+	pos := x.Pos()
+	// Each publication pass can remove globals before the next one
+	// runs. Keep their synthesized symbols in distinct namespaces.
+	id := len(pkg.Externs)
+	value := ir.NewNameAt(pos, typecheck.LookupNum(prefix+"value", id), t)
+	value.Class = ir.PEXTERN
+	c.value = value
+	pkg.Externs = append(pkg.Externs, value)
+	if c.guard == nil {
+		c.guard = ir.NewNameAt(pos, typecheck.LookupNum(prefix+"guard", id), lock)
+		c.guard.Class = ir.PEXTERN
+		c.guard.SetAddrtaken(true)
+		pkg.Externs = append(pkg.Externs, c.guard)
+	}
+	if t.IsArray() || t.IsStruct() && !smallAggregate(t) {
+		pkg.OwnershipSharedStorage.Add(value)
+	}
+	return id
+}
+
 // Pointer publications compare identities. Value publications compare
 // concrete values. Both protocols serialize a typed copy at one address.
 type guardedPublication struct {
-	guard, value           *ir.Name
+	publicationStorage
 	loadOrStore            *ir.Func
 	insertIfAbsent         bool
 	load, store, swap, cas *ir.Func
@@ -366,22 +394,8 @@ func (c *guardedPublication) method(op string) *ir.Func {
 // paths. All helpers pass through the ordinary mutex and exit audits.
 func (c *guardedPublication) declare(pkg *ir.Package, x *ir.Name, prefix string, t, lock *types.Type, equal func(ir.Node, ir.Node) ir.Node) {
 	pos := x.Pos()
-	// Each publication pass can remove globals before the next one
-	// runs. Keep their synthesized symbols in distinct namespaces.
-	id := len(pkg.Externs)
-	value := ir.NewNameAt(pos, typecheck.LookupNum(prefix+"value", id), t)
-	value.Class = ir.PEXTERN
-	c.value = value
-	pkg.Externs = append(pkg.Externs, value)
-	if c.guard == nil {
-		c.guard = ir.NewNameAt(pos, typecheck.LookupNum(prefix+"guard", id), lock)
-		c.guard.Class = ir.PEXTERN
-		c.guard.SetAddrtaken(true)
-		pkg.Externs = append(pkg.Externs, c.guard)
-	}
-	if t.IsArray() {
-		pkg.OwnershipSharedStorage.Add(value)
-	}
+	id := c.allocate(pkg, x, prefix, t, lock)
+	value := c.value
 	helper := func(op string) *ir.Func {
 		var params, results []*types.Field
 		if op == "CAS" {

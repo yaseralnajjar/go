@@ -19,19 +19,28 @@ func atomicValueType(t *types.Type) bool {
 
 // The source declaration has no executable entry. Require the same
 // concrete receiver and interface signature on both sides of an import.
+func snapshotReceiver(fn *ir.Func, path string, matches func(*types.Type) bool) *types.Type {
+	if fn == nil || fn.Sym() == nil || fn.Sym().Pkg.Path != path || fn.Sym().Linkname != "" || fn.Wrapper() || fn.ABIWrapper() || len(fn.Body) != 0 {
+		return nil
+	}
+	sig := fn.Type()
+	r := sig.Recv()
+	if r == nil || !r.Type.IsPtr() || sig.HasShape() || sig.IsVariadic() {
+		return nil
+	}
+	t := r.Type.Elem()
+	if !matches(t) || t.NumFields() != 2 {
+		return nil
+	}
+	return t
+}
+
 func valueMethod(fn *ir.Func) string {
-	if fn == nil || fn.Sym().Pkg.Path != "sync/atomic" || fn.Sym().Linkname != "" || fn.Wrapper() || len(fn.Body) != 0 {
+	t := snapshotReceiver(fn, "sync/atomic", atomicValueType)
+	if t == nil || !mutexType(t.Field(1).Type) {
 		return ""
 	}
 	sig := fn.Type()
-	recv := sig.Recv()
-	if recv == nil || !recv.Type.IsPtr() || sig.HasShape() || sig.IsVariadic() {
-		return ""
-	}
-	t := recv.Type.Elem()
-	if !atomicValueType(t) || t.NumFields() != 2 || !mutexType(t.Field(1).Type) {
-		return ""
-	}
 	for _, p := range sig.Params() {
 		if !p.Type.IsEmptyInterface() {
 			return ""

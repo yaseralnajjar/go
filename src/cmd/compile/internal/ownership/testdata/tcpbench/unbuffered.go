@@ -8,8 +8,8 @@ package main
 
 import "syscall"
 
-func transfer(fd int) int {
-	p := make([]byte, bufferSize)
+// Only the bytes returned by Read belong to this connection.
+func echoStream(fd int, p []byte) int {
 	total := 0
 	for {
 		n, e := syscall.Read(fd, p)

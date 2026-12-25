@@ -146,3 +146,21 @@ func (m *Map) CompareAndDelete(key, old any) (deleted bool)
 
 // Clear deletes all mappings.
 func (m *Map) Clear()
+
+// A Pool holds temporary objects for reuse by concurrent callers.
+// A Pool must not be copied after first use. The compiler infers the
+// storage type and checks that Put ends the caller's access to an object.
+type Pool struct {
+	guard Mutex
+
+	// New optionally creates a value when Get would otherwise return nil.
+	// It may not be changed concurrently with calls to Get.
+	New func() any
+}
+
+// Get removes an arbitrary item from the pool or calls New on a miss.
+// If New is nil and no item is available, Get returns nil.
+func (p *Pool) Get() any
+
+// Put adds x to the pool. The pool can discard the item at any time.
+func (p *Pool) Put(x any)
