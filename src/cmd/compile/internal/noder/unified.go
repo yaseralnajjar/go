@@ -210,6 +210,13 @@ func unified(m posMap, noders []*noder) {
 	readBodies(target, false, nil)
 	if base.Flag.Ownership {
 		ownership.ResolveStaticFunctions(target)
+		// The implicit guard of a OnceFunc has no receiver in source.
+		// Load its declaration through the same reader as an explicit Once.
+		if p := types.PkgMap()["sync"]; p != nil && p != types.LocalPkg && p.Lookup("OnceFunc").Def != nil {
+			if r, ok := objReader[p.Lookup("Once")]; ok {
+				r.pr.objIdx(r.idx, nil, nil, false)
+			}
+		}
 		ownership.LowerLaunchers(target, ReadOwnershipTemplate)
 		base.ExitIfErrors()
 		ownership.PlaceCollections(target, ReadOwnershipTemplate)

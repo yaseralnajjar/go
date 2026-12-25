@@ -150,3 +150,102 @@ func TestOnceDeclaration(t *testing.T) {
 		}
 	}
 }
+
+func TestOnceFunc(t *testing.T) {
+	for _, tc := range []struct{ name, body, want string }{
+		{"call sites", `n:=0;f:=sync.OnceFunc(func(){k:=21;if k>0{n+=2*k}});g:=f; if n!=0{f()};g();f();println(n)`, "42"},
+		{"per declaration", `n:=0;for range 7{f:=sync.OnceFunc(func(){n++});g:=f;g();f()};println(n)`, "7"},
+		{"independent", `x,y:=0,0; f:=sync.OnceFunc(func(){x++});g:=sync.OnceFunc(func(){y++});f();g();f();g();println(x,y)`, "1 1"},
+		{"captured at use", `n,k:=0,1;f:=sync.OnceFunc(func(){n=k});k=42;f();k++;f();println(n)`, "42"},
+		{"worker argument", `n:=0;f:=sync.OnceFunc(func(){i:=41;n+=i+1}); g:=f; var w sync.WaitGroup;for range 32{w.Go(g)};w.Wait();f();println(n)`, "42"},
+		{"worker capture", `n:=0;f:=sync.OnceFunc(func(){n++});var w sync.WaitGroup;var a [8]int;for i:=range a{w.Go(func(){f();a[i]=n})};w.Wait();println(a[0],a[7],n)`, "1 1 1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", "package main\nimport \"sync\"\nfunc main(){"+tc.body+"}")
+			checkProfiles(t, dir, tc.want+"\n")
+		})
+	}
+}
+
+func TestOnceFuncPublication(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "config/config.go", `package config
+import "sync"
+
+var count int
+var load = sync.OnceFunc(func(){count++})
+var other = load
+
+func Read() int { load(); return count }
+func ReadAgain() int { other(); return count }
+`)
+	write(t, dir, "main.go", `package main
+import (
+ "example.org/check/config"
+ "sync"
+)
+func main(){
+ var w sync.WaitGroup
+ var values [16]int
+ for i:=range values{
+  w.Go(func(){values[i]=config.Read()})
+ }
+ w.Wait()
+ println(config.ReadAgain(),values[0],values[15])
+}`)
+	checkProfiles(t, dir, "1 1 1\n")
+}
+
+func TestOnceFuncReject(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"replace", `f:=sync.OnceFunc(func(){n++});f=func(){n--};f()`},
+		{"replace copy", `f:=sync.OnceFunc(func(){n++});g:=f;g=f;g()`},
+		{"saved address", `f:=sync.OnceFunc(func(){n++});p:=&f;(*p)()`},
+		{"defer", `f:=sync.OnceFunc(func(){n++});defer f()`},
+		{"panic", `f:=sync.OnceFunc(func(){panic(n)});f()`},
+		{"indirect fault", `f:=sync.OnceFunc(func(){n=10/n});f()`},
+		{"blocking", `c:=make(chan int);f:=sync.OnceFunc(func(){c<-n});f()`},
+		{"outside guard", `f:=sync.OnceFunc(func(){n++});var wg sync.WaitGroup;for range 8{wg.Go(func(){f();n++})};wg.Wait()`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", "package main\nimport \"sync\"\nfunc main(){n:=0;"+tc.body+";println(n)}")
+			rejectProfiles(t, dir)
+		})
+	}
+}
+
+func TestOnceNamedActions(t *testing.T) {
+	for _, init := range []struct{ name, decl, call string }{
+		{"factory", "var load=sync.OnceFunc(fill)", "load()"},
+		{"method", "var cell sync.Once", "cell.Do(fill)"},
+	} {
+		t.Run(init.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "config/config.go", `package config
+import "sync"
+var n int
+func fill(){x:=21;n+=2*x}
+`+init.decl+`
+func Get()int{`+init.call+`;return n}
+func Again()int{`+init.call+`;return n}
+`)
+			write(t, dir, "main.go", `package main
+import "example.org/check/config"
+func main(){println(config.Get(),config.Again())}`)
+			checkProfiles(t, dir, "42 42\n")
+		})
+	}
+}
+
+func TestOnceHelperOutsideGuard(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "sync"
+var n int
+func fill(){n++}
+var load = sync.OnceFunc(fill)
+func main(){load();fill();println(n)}`)
+	rejectProfiles(t, dir)
+}

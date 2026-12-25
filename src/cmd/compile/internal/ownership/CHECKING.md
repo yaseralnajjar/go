@@ -2741,11 +2741,36 @@ to the whole record. An alias, another writer or a jump around the call
 prevents that proof. A caller can read the snapshot in the rest of the same
 statement list. The compiler checks the generated reads again after lowering.
 
-Only direct calls with a synchronous function literal and checked fallthrough
-are covered. The checker rejects copies, escaping aliases, blocking operations
-and potentially panicking initializers. General callbacks require a proof of
-publication and release on exceptional exits. Go considers a panicking
-initializer complete even when a caller recovers.
+The [binding analysis](oncefunc.go) applies the same publication rule to
+`sync.OnceFunc`. A literal or a private named action can initialize a cell.
+The returned function can be copied to another immutable local or private
+binding. All copies refer to the same cell. For example, each worker below
+uses the same guard, and the join protects the final read.
+
+```go
+var group sync.WaitGroup
+count := 0
+load := sync.OnceFunc(func() { count++ })
+for range 8 {
+	group.Go(load)
+}
+group.Wait()
+println(count) // 1
+```
+
+The compiler records declarations and calls before expanding any action.
+Each call has fresh temporaries and uses the original captured variables.
+The [worker pass](waitgroup.go) checks the generated calls and their
+joins. A named action that remains callable elsewhere still needs a valid
+body outside the guard. At package scope the binding must precede any
+initializer that might observe the zero function value.
+
+Copies of a `sync.Once` cell, mutable or escaping function bindings,
+blocking operations and potentially panicking actions remain unsupported.
+A panic completes `Once.Do`. A function returned by `OnceFunc` must
+also replay the same panic on every later call. Admission of such paths
+requires a proof of unwinding, retention and eventual release of the
+panic value. [Tests](once_test.go) require a diagnostic for these paths.
 
 A worker can also return a value through its final assignment while sharing
 guarded state. The [join check](channeljoin.go) requires a terminal send

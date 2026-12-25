@@ -597,6 +597,13 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 			}
 			continue
 		}
+		if base.Flag.Std && base.Ctxt.Pkgpath == "sync" && fn.Sym().Name == "OnceFunc" {
+			if !onceFactory(fn) || fn.Pragma != 0 || fn.Body != nil {
+				reject(fn, "invalid OnceFunc declaration")
+			}
+			markIntrinsic(pkg, fn)
+			continue
+		}
 		if base.Ctxt.Pkgpath == "sync" && syncOperation(fn) != "" {
 			checkSyncOperation(pkg, fn)
 			continue

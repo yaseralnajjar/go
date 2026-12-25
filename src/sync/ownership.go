@@ -44,6 +44,11 @@ type Once struct {
 // Do runs f on the first call. Concurrent callers wait until f completes.
 func (o *Once) Do(f func())
 
+// OnceFunc returns a function that invokes f only once. Concurrent calls
+// wait for the first call to complete. The compiler requires proof that
+// the initializer cannot panic before lowering it to a guarded action.
+func OnceFunc(f func()) func()
+
 // A WaitGroup waits for a collection of tasks to finish.
 // A WaitGroup must not be copied after first use.
 //

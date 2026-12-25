@@ -622,15 +622,26 @@ func groupTask(pkg *ir.Package, fn *ir.Func, call *ir.CallExpr) *ir.Func {
 		}
 	case *ir.Name:
 		if a.Class == ir.PFUNC && a.Func != nil && a.Func.Type().Recv() == nil && !a.Func.Type().HasShape() {
-			pos := arg.Pos()
-			task := ir.NewClosureFunc(pos, pos, ir.OGO, types.NewSignature(nil, nil, nil), fn, pkg, 0)
-			task.DeclareParams(true)
-			task.Endlineno = pos
-			ir.WithFunc(task, func() { task.Body = ir.Nodes{typecheck.Call(pos, arg, nil, false)} })
-			return task
+			return groupCall(pkg, fn, a)
 		}
 	}
 	return nil
+}
+
+// Wrap a known target in a worker so both named functions and proved
+// closure bindings pass through the ordinary launch and join checks.
+func groupCall(pkg *ir.Package, fn *ir.Func, x *ir.Name) *ir.Func {
+	pos := x.Pos()
+	task := ir.NewClosureFunc(pos, pos, ir.OGO, types.NewSignature(nil, nil, nil), fn, pkg, 0)
+	task.DeclareParams(true)
+	task.Endlineno = pos
+	ir.WithFunc(task, func() {
+		if x.Class != ir.PFUNC && x.Class != ir.PEXTERN {
+			x = captureLocal(task, x.Canonical())
+		}
+		task.Body = ir.Nodes{typecheck.Call(pos, x, nil, false)}
+	})
+	return task
 }
 
 func taskLiteral(n ir.Node, fn *ir.Func) *ir.Func {

@@ -24,13 +24,27 @@ type initialization struct {
 type initializationSites map[*ir.IfStmt]*ir.CallExpr
 
 type initializationPlan struct {
+	bound    map[*ir.Name]boundInitialization
 	cells    map[*ir.Name]initialization
 	consumed map[*ir.Func]bool
+	helpers  map[*ir.Func]bool
 	sites    initializationSites
 }
 
 func lowerInitializations(pkg *ir.Package) initializationSites {
-	p := initializationPlan{cells: make(map[*ir.Name]initialization)}
+	p := initializationPlan{
+		cells:    make(map[*ir.Name]initialization),
+		bound:    make(map[*ir.Name]boundInitialization),
+		consumed: make(map[*ir.Func]bool),
+		helpers:  make(map[*ir.Func]bool),
+	}
+	factories := types.PkgMap()["sync"].Lookup("OnceFunc").Def != nil
+	if factories {
+		for _, fn := range pkg.Funcs {
+			p.bind(pkg, fn)
+		}
+	}
+
 	for _, x := range pkg.Externs {
 		if x.Class == ir.PEXTERN && onceType(x.Type()) && x.Sym().Pkg == types.LocalPkg && !types.IsExported(x.Sym().Name) &&
 			x.Sym().Linkname == "" && x.Defn == nil && x.Embed == nil {
@@ -44,33 +58,58 @@ func lowerInitializations(pkg *ir.Package) initializationSites {
 			}
 		}
 	}
-	if len(p.cells) == 0 {
+	if len(p.cells) == 0 && !factories {
 		return nil
 	}
-	p.consumed = make(map[*ir.Func]bool)
+	if len(p.bound) > 0 {
+		for _, fn := range pkg.Funcs {
+			if !p.consumed[fn] {
+				p.prepare(pkg, fn)
+			}
+		}
+	}
+	// Plan all replacements on the original IR. A copied initializer must
+	// not become a new expansion site, even if it calls another binding.
+	// Residual calls are rejected by the final walk.
+	replacements := make(map[ir.Node]ir.Nodes)
 	p.sites = make(initializationSites)
 	for _, fn := range pkg.Funcs {
+		if p.consumed[fn] {
+			continue
+		}
 		ir.WithFunc(fn, func() {
-			rewriteStatements(fn, func(stmt ir.Node) ir.Nodes { return p.lower(fn, stmt) })
+			visitStatements(fn, func(stmt ir.Node) {
+				if body := p.lower(fn, stmt); body != nil {
+					replacements[stmt] = body
+				}
+			})
 		})
 	}
+	for _, fn := range pkg.Funcs {
+		rewriteStatements(fn, func(stmt ir.Node) ir.Nodes { return replacements[stmt] })
+	}
 	pkg.Funcs = slices.DeleteFunc(pkg.Funcs, func(fn *ir.Func) bool { return p.consumed[fn] })
-	remove := func(v *ir.Name) bool { return p.cells[v.Canonical()].lock != nil }
+	remove := func(v *ir.Name) bool { return p.cells[v.Canonical()].lock != nil || p.bound[v.Canonical()].root != nil }
 	pkg.Externs = slices.DeleteFunc(pkg.Externs, remove)
 	for _, fn := range pkg.Funcs {
 		fn.Dcl = slices.DeleteFunc(fn.Dcl, remove)
 		fn.ClosureVars = slices.DeleteFunc(fn.ClosureVars, remove)
-		ir.DoChildrenWithHidden(fn, remainingOnce)
+		ir.DoChildrenWithHidden(fn, p.remainingOnce)
 	}
+	p.retireHelpers(pkg)
 	return p.sites
 }
 
-func remainingOnce(n ir.Node) bool {
+func (p *initializationPlan) remainingOnce(n ir.Node) bool {
+	if x, ok := n.(*ir.Name); ok && (p.bound[x.Canonical()].def != nil || x.Class == ir.PFUNC && onceFactory(x.Func)) {
+		reject(x, "OnceFunc requires an immutable private binding and synchronous calls")
+		return true
+	}
 	if x, ok := n.(*ir.Name); ok && x.Op() == ir.ONAME && onceType(x.Type()) {
 		reject(x, "Once requires a stable private declaration and direct Do calls")
 		return true
 	}
-	return ir.DoChildrenWithHidden(n, remainingOnce)
+	return ir.DoChildrenWithHidden(n, p.remainingOnce)
 }
 
 func (p *initializationPlan) declare(pkg *ir.Package, x *ir.Name) {
@@ -78,6 +117,10 @@ func (p *initializationPlan) declare(pkg *ir.Package, x *ir.Name) {
 		reject(x, "invalid Once representation")
 		return
 	}
+	p.allocate(pkg, x, x.Type().Field(1).Type)
+}
+
+func (p *initializationPlan) allocate(pkg *ir.Package, x *ir.Name, lock *types.Type) {
 	id := len(p.cells)
 	slot := func(name string, t *types.Type) *ir.Name {
 		sym := typecheck.LookupNum(".once"+name, id)
@@ -89,14 +132,17 @@ func (p *initializationPlan) declare(pkg *ir.Package, x *ir.Name) {
 		pkg.Externs = append(pkg.Externs, v)
 		return v
 	}
-	v := initialization{slot("Lock", x.Type().Field(1).Type), slot("Done", types.Types[types.TBOOL])}
+	v := initialization{slot("Lock", lock), slot("Done", types.Types[types.TBOOL])}
 	v.lock.SetAddrtaken(true)
 	p.cells[x] = v
 }
 
 func (p *initializationPlan) lower(fn *ir.Func, stmt ir.Node) ir.Nodes {
 	if as, ok := stmt.(*ir.AssignStmt); ok {
-		x := syncDecl(fn, as, onceType)
+		x, _ := as.X.(*ir.Name)
+		if p.bound[x].def != as {
+			x = syncDecl(fn, as, onceType)
+		}
 		v, ok := p.cells[x]
 		if !ok {
 			return nil
@@ -108,69 +154,39 @@ func (p *initializationPlan) lower(fn *ir.Func, stmt ir.Node) ir.Nodes {
 		}
 		return ir.Nodes{zero(v.lock), zero(v.done)}
 	}
+	call, ok := stmt.(*ir.CallExpr)
+	if !ok || call.Op() != ir.OCALLFUNC || len(call.Init()) != 0 || !synchronousCallback(call, nil) {
+		return nil
+	}
 	x, op := syncOperationCall(stmt, onceType)
-	if op != ".Do" {
-		return nil
+	var action *ir.Func
+	if op == ".Do" {
+		if p.cells[x.Canonical()].lock == nil {
+			return nil
+		}
+		action = p.action(fn, call.Args[1])
+		if action == nil {
+			reject(stmt, "Once.Do requires a synchronous initializer with a checked fallthrough path")
+			return nil
+		}
+	} else {
+		x, ok = call.Fun.(*ir.Name)
+		if !ok || len(call.Args) != 0 {
+			return nil
+		}
+		b := p.bound[x.Canonical()]
+		x, action = b.root, b.action
+		if action == nil {
+			return nil
+		}
 	}
-	v, ok := p.cells[x.Canonical()]
-	if !ok {
-		return nil
-	}
-	call := stmt.(*ir.CallExpr)
-	body := initializationBody(fn, call.Args[1], p.consumed)
-	if body == nil {
-		reject(stmt, "Once.Do requires a synchronous initializer with a checked fallthrough path")
-		return nil
-	}
-	if x.IsClosureVar() {
+	body := instantiateAction(fn, action)
+	v := p.cells[x.Canonical()]
+	if v.lock.Class != ir.PEXTERN && v.lock.Curfn != fn {
 		v.lock = captureLocal(fn, v.lock)
 		v.done = captureLocal(fn, v.done)
 	}
 	return v.expand(call, body, p.sites)
-}
-
-// Move a single-use literal into its synchronous call site. References
-// to captures become references to the original bindings, never copies.
-// The lock audit below must still prove the entire body fault-free,
-// nonblocking and bounded, including all paths through nested branches.
-func initializationBody(fn *ir.Func, arg ir.Node, consumed map[*ir.Func]bool) ir.Nodes {
-	lit, ok := arg.(*ir.ClosureExpr)
-	if !ok || len(lit.Init()) != 0 || lit.Func.ClosureParent != fn || lit.Func.OClosure != lit || consumed[lit.Func] {
-		return nil
-	}
-	f := lit.Func
-	if f.Type().NumParams() != 0 || f.Type().NumResults() != 0 || f.Pragma != 0 || ir.Any(f, func(n ir.Node) bool {
-		switch n.Op() {
-		case ir.OCLOSURE, ir.ORETURN, ir.ODEFER, ir.OGO, ir.OGOTO, ir.OLABEL:
-			return true
-		}
-		return false
-	}) {
-		return nil
-	}
-	for _, v := range f.Dcl {
-		if v.Class != ir.PAUTO || v.Curfn != f {
-			return nil
-		}
-	}
-	for _, v := range f.Dcl {
-		v.Curfn = fn
-		fn.Dcl = append(fn.Dcl, v)
-	}
-	var edit func(ir.Node) ir.Node
-	edit = func(n ir.Node) ir.Node {
-		if v, ok := n.(*ir.Name); ok {
-			if v.IsClosureVar() && v.Curfn == f {
-				return v.Outer
-			}
-			return n
-		}
-		ir.EditChildrenWithHidden(n, edit)
-		return n
-	}
-	ir.EditChildrenWithHidden(f, edit)
-	consumed[f] = true
-	return append(ir.Nodes{}, f.Body...)
 }
 
 // A failed try-lock is not proof of publication. Take the lock on every

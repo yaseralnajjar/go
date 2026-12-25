@@ -99,7 +99,7 @@ func planLaunchers(pkg *ir.Package, main *ir.Func, imports launchImports) launch
 			if !concreteBody(fn) || fn.Type().IsVariadic() || fn.Type().NumResults() > 1 {
 				continue
 			}
-			if fn != main && imports.source[fn] == nil && !privateLauncher(fn) {
+			if fn != main && imports.source[fn] == nil && !privateAction(fn) {
 				continue
 			}
 			var calls []*ir.Func
@@ -138,7 +138,7 @@ func planLaunchers(pkg *ir.Package, main *ir.Func, imports launchImports) launch
 	return plan
 }
 
-func privateLauncher(fn *ir.Func) bool {
+func privateAction(fn *ir.Func) bool {
 	return fn.Pragma == 0 && fn.Sym().Linkname == "" && !types.IsExported(fn.Sym().Name) && !fn.Nname.Addrtaken() && !fn.IsPackageInit()
 }
 
