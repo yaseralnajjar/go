@@ -491,6 +491,8 @@ var ownershipDecls = [...]builtinDecl{
 	{"ownershipCloseFD", funcTag, 65},
 	{"ownershipPreadFD", funcTag, 67},
 	{"ownershipPwriteFD", funcTag, 67},
+	{"ownershipRecvFD", funcTag, 68},
+	{"ownershipSendFD", funcTag, 68},
 	{"ownershipReadFD", funcTag, 68},
 	{"ownershipWriteFD", funcTag, 68},
 	{"ownershipMutexLock", funcTag, 70},

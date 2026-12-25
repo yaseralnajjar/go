@@ -109,7 +109,7 @@ func ownershipFileEntry(name string) *objabi.OwnershipFD {
 // Every other operation must park before entering the kernel.
 func ownershipFileStart(op string) string {
 	switch op {
-	case "Getpgid", "Getrusage", "Getrlimit", "Setrlimit", "Sysinfo", "Uname", "EpollCreate1", "EpollCtl", "Pipe2", "Socket", "Socketpair", "Getpeername", "Getsockname":
+	case "Recv", "Send", "Getpgid", "Getrusage", "Getrlimit", "Setrlimit", "Sysinfo", "Uname", "EpollCreate1", "EpollCtl", "Pipe2", "Socket", "Socketpair", "Getpeername", "Getsockname":
 		return "runtime.ownershipImmediateFile"
 	case "EpollWait", "Select":
 		return "runtime.ownershipWaitPoll"
@@ -125,7 +125,7 @@ func (ctxt *Link) ownershipFilePaths() ownershipPaths {
 	for _, fd := range objabi.OwnershipFDs {
 		op := fd.Op
 		wrapper := "runtime." + fd.Runtime()
-		p.add("syscall."+fd.Name, wrapper)
+		p.add(fd.Package()+"."+fd.Name, wrapper)
 		if fd.Result == objabi.FDRawInt {
 			continue
 		}
@@ -381,6 +381,15 @@ func ownershipFileLeafAMD64(op string, code []byte) bool {
 		args, number = inet6, 42
 	case "Fcntl":
 		args, number = three, 72
+	case "Recv", "Send":
+		// MSG_DONTWAIT on both paths, plus MSG_NOSIGNAL on send.
+		// No address or length pointer may reach the kernel.
+		flags := "\x41\xba\x40\x00\x00\x00"
+		number = 45
+		if op == "Send" {
+			flags, number = "\x41\xba\x40\x40\x00\x00", 44
+		}
+		args = buffer + flags + "\x45\x31\xc0\x45\x31\xc9"
 	case "Recvfrom":
 		// R8 holds the address. R9 points to the input/output length.
 		args, number = "\x41\xc7\x01\x70\x00\x00\x00"+positioned, 45

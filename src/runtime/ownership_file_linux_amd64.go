@@ -15,6 +15,12 @@ import (
 // short operations and EINTR visible to syscall.Read and syscall.Write.
 //
 //go:noescape
+func ownershipSysRecv(fd int, p []byte) int
+
+//go:noescape
+func ownershipSysSend(fd int, p []byte) int
+
+//go:noescape
 func ownershipSysRead(fd int, p []byte) int
 
 //go:noescape
@@ -107,6 +113,26 @@ func ownershipEndFile() {
 	if gp.waitreason != waitReasonZero || gp == &ownershipMainG && ownershipFileState != ownershipFileScheduled {
 		ownershipFatal()
 	}
+}
+
+// The poller waits separately after EAGAIN. MSG_DONTWAIT applies to
+// this call even if another descriptor shares the file status flags.
+// Keep the completion park on all paths, including short transfers.
+//
+//go:nosplit
+func ownershipRecvFD(fd int, p []byte, table string) (int, string, string) {
+	ownershipImmediateFile()
+	n := ownershipSysRecv(fd, p)
+	ownershipEndFile()
+	return ownershipFileResult(n, len(p), table)
+}
+
+//go:nosplit
+func ownershipSendFD(fd int, p []byte, table string) (int, string, string) {
+	ownershipImmediateFile()
+	n := ownershipSysSend(fd, p)
+	ownershipEndFile()
+	return ownershipFileResult(n, len(p), table)
 }
 
 //go:nosplit

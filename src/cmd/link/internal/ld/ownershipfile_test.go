@@ -66,6 +66,14 @@ func checkDescriptorScheduling(t *testing.T, root string) {
 			continue
 		}
 		got := ownershipFileStart(fd.Op) == "runtime.ownershipImmediateFile"
+		if fd.Package() == "internal/poll" {
+			// The assembly audit checks the unconditional MSG_DONTWAIT
+			// flag, which the general syscall wrappers do not require.
+			if !got || fd.Op != "Recv" && fd.Op != "Send" {
+				t.Errorf("unexpected poll transfer %s (immediate=%t)", fd.Op, got)
+			}
+			continue
+		}
 		if want := raw[name]; got != want {
 			t.Errorf("%s: immediate=%t, upstream RawSyscall=%t", fd.Op, got, want)
 		}

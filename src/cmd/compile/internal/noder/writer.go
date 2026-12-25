@@ -1217,8 +1217,8 @@ func (w *writer) funcExt(obj *types2.Func) {
 			}
 			pollOp := base.Flag.Ownership && base.Flag.Std && base.Ctxt.Pkgpath == "internal/poll" &&
 				decl.Recv == nil && ownership.PollOperation(decl.Name.Value) != ""
-			fileOp := base.Flag.Ownership && base.Flag.Std && base.Ctxt.Pkgpath == "syscall" &&
-				decl.Recv == nil && (ownership.DescriptorOperation(decl.Name.Value) || decl.Name.Value == "errnoText")
+			fileOp := base.Flag.Ownership && base.Flag.Std && decl.Recv == nil &&
+				(ownership.DescriptorOperation(base.Ctxt.Pkgpath, decl.Name.Value) || base.Ctxt.Pkgpath == "syscall" && decl.Name.Value == "errnoText")
 			timeOp := base.Flag.Ownership && base.Flag.Std && base.Ctxt.Pkgpath == "time" &&
 				(decl.Recv == nil && ownership.TimeOperation(decl.Name.Value) || decl.Recv != nil && (decl.Name.Value == "Stop" || decl.Name.Value == "Reset"))
 			testOp := base.Flag.Ownership && base.Flag.Std && base.Ctxt.Pkgpath == "testing/internal/testdeps" &&

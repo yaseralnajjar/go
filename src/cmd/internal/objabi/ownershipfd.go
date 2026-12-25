@@ -10,7 +10,7 @@ import "strings"
 // integer queries, its public Go result ends in error. The compiler checks
 // argument types and the linker checks the path to the kernel.
 type OwnershipFD struct {
-	Name   string // declaration in syscall
+	Name   string // declaration in Package()
 	Op     string // runtime symbol stem
 	Params fdParams
 	Result OwnershipFDResult
@@ -78,6 +78,16 @@ func (p OwnershipFDParam) Borrow() OwnershipFDBorrow {
 	return FDNoBorrow
 }
 
+// Package binds the entry to its declaring package. Only the poller
+// requests a per-call nonblocking transfer on a managed stream.
+func (fd *OwnershipFD) Package() string {
+	switch fd.Op {
+	case "Recv", "Send":
+		return "internal/poll"
+	}
+	return "syscall"
+}
+
 // Runtime returns the exact ABIInternal entry the compiler can call.
 // A parameterless query needs no Go shim or references into a user frame.
 func (fd *OwnershipFD) Runtime() string {
@@ -127,6 +137,8 @@ var OwnershipFDs = [...]OwnershipFD{
 	{"Getrusage", "Getrusage", fdParams{FDWord, FDRusage}, FDStatus},
 	{"Sysinfo", "Sysinfo", fdParams{FDSysinfo}, FDStatus},
 	{"Uname", "Uname", fdParams{FDUtsname}, FDStatus},
+	{"RecvStream", "Recv", fdParams{FDWord, FDDestination}, FDInt},
+	{"SendStream", "Send", fdParams{FDWord, FDSource}, FDInt},
 	{"Read", "Read", fdParams{FDWord, FDDestination}, FDInt},
 	{"Write", "Write", fdParams{FDWord, FDSource}, FDInt},
 	{"Pread", "Pread", fdParams{FDWord, FDDestination, FDOffset}, FDInt},

@@ -74,3 +74,29 @@ TEXT runtime·ownershipSysClose<ABIInternal>(SB),NOSPLIT|NOFRAME,$0
 	MOVL $3, AX // close
 	SYSCALL
 	RET
+
+TEXT runtime·ownershipSysRecv<ABIInternal>(SB),NOSPLIT|NOFRAME,$0
+	MOVQ AX, DI
+	MOVQ BX, SI
+	MOVQ CX, DX
+	TESTQ DX, DX
+	CMOVQEQ SP, SI
+	MOVL $0x40, R10 // MSG_DONTWAIT
+	XORL R8, R8
+	XORL R9, R9
+	MOVL $45, AX // recvfrom
+	SYSCALL
+	RET
+
+TEXT runtime·ownershipSysSend<ABIInternal>(SB),NOSPLIT|NOFRAME,$0
+	MOVQ AX, DI
+	MOVQ BX, SI
+	MOVQ CX, DX
+	TESTQ DX, DX
+	CMOVQEQ SP, SI
+	MOVL $0x4040, R10 // MSG_DONTWAIT | MSG_NOSIGNAL
+	XORL R8, R8
+	XORL R9, R9
+	MOVL $44, AX // sendto
+	SYSCALL
+	RET

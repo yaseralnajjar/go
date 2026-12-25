@@ -79,6 +79,8 @@ func ownershipOpenFD(dirfd int, path string, flags int, mode uint32, errors stri
 func ownershipCloseFD(fd int, errors string) (string, string)
 func ownershipPreadFD(fd int, p []any, offset int64, errors string) (int, string, string)
 func ownershipPwriteFD(fd int, p []any, offset int64, errors string) (int, string, string)
+func ownershipRecvFD(fd int, p []any, errors string) (int, string, string)
+func ownershipSendFD(fd int, p []any, errors string) (int, string, string)
 func ownershipReadFD(fd int, p []any, errors string) (int, string, string)
 func ownershipWriteFD(fd int, p []any, errors string) (int, string, string)
 func ownershipMutexLock(state *uint32)

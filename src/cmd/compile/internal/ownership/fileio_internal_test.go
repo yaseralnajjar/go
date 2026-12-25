@@ -5,7 +5,9 @@
 package ownership
 
 import (
+	"bytes"
 	"encoding/binary"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -13,8 +15,47 @@ import (
 
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/types"
+	"cmd/internal/objabi"
 	"cmd/internal/src"
 )
+
+func TestTargetErrnos(t *testing.T) {
+	names := map[int]string{1: "a", 9: "bad descriptor", maxErrno: "last"}
+	data := ExportErrnos(names)
+	if got := ImportErrnos(bytes.NewReader(data)); !maps.Equal(got, names) {
+		t.Fatalf("decoded %v, want %v", got, names)
+	}
+	reject := func(b []byte) {
+		t.Helper()
+		if ImportErrnos(bytes.NewReader(b)) != nil {
+			t.Fatalf("accepted %x", b)
+		}
+	}
+	for n := range len(data) {
+		reject(data[:n])
+	}
+	reject(append(slices.Clone(data), 0))
+	for _, tc := range []struct {
+		offset int
+		value  uint16
+	}{
+		{0, 0}, {4, 0}, {4, 2}, {4, 4}, {6, 0}, {8, 0}, {11, 1}, {11, maxErrno + 1}, {13, 65535},
+	} {
+		b := slices.Clone(data)
+		binary.LittleEndian.PutUint16(b[tc.offset:], tc.value)
+		reject(b)
+	}
+}
+
+func TestDescriptorPackages(t *testing.T) {
+	for _, op := range objabi.OwnershipFDs {
+		for _, path := range []string{"internal/poll", "syscall", "example.org/mirror"} {
+			if DescriptorOperation(path, op.Name) != (path == op.Package()) {
+				t.Errorf("incorrect binding for %s.%s", path, op.Name)
+			}
+		}
+	}
+}
 
 func TestFileErrorTable(t *testing.T) {
 	names := map[int]string{1: "first", 9: "repeated", 10: "repeated", 256: "embedded\x00byte", maxErrno: "last"}

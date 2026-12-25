@@ -106,6 +106,28 @@ func main(){
 	checkProfiles(t, dir, "none\nX\n")
 }
 
+// A returned constant and a kernel result must compare equal across
+// packages and retain the same target-specific error text.
+func TestImportedErrno(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/err.go", `package leaf
+import "syscall"
+func Error(known bool) error {
+	if known {return syscall.EBADF}
+	return syscall.Errno(4095)
+}`)
+	write(t, dir, "main.go", `package main
+import ("syscall";"example.org/check/leaf")
+func main() {
+	e:=leaf.Error(true)
+	_,err:=syscall.Read(-1,nil)
+	if e!=nil && err!=nil && e==syscall.EBADF && err==syscall.EBADF {println(e.Error(),err.Error())}
+	f:=leaf.Error(false)
+	if f!=nil && f==syscall.Errno(4095) {println(f.Error())}
+}`)
+	checkProfiles(t, dir, "bad file descriptor bad file descriptor\nerrno 4095\n")
+}
+
 func TestErrnoMethod(t *testing.T) {
 	dir := setup(t)
 	write(t, dir, "main.go", `package main

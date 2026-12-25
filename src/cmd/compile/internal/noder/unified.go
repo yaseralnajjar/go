@@ -502,6 +502,14 @@ func readPackage(pr *pkgReader, importpkg *types.Pkg, localStub bool) {
 		}
 
 		r.Sync(pkgbits.SyncEOF)
+		if base.Flag.Ownership && importpkg.Path == "syscall" && !base.Flag.Cfg.OwnershipTypeOnly[importpkg.Path] && r.Data.Len() != 0 {
+			names := ownership.ImportErrnos(&r.Data)
+			if names == nil {
+				base.Errorf("invalid ownership error table in syscall archive")
+				return
+			}
+			typecheck.Target.OwnershipErrnos = names
+		}
 		if (base.Flag.Cfg.OwnershipMetadata || base.Flag.Cfg.OwnershipTypeOnly[importpkg.Path]) && r.Data.Len() == len(runtimeOnlyInit) {
 			var proof [len(runtimeOnlyInit)]byte
 			if _, err := io.ReadFull(&r.Data, proof[:]); err == nil && string(proof[:]) == runtimeOnlyInit {
@@ -629,6 +637,8 @@ func writeUnifiedExport(out io.Writer) {
 		w.Sync(pkgbits.SyncEOF)
 		if types.LocalPkg.RuntimeOnlyInit {
 			w.Data.WriteString(runtimeOnlyInit)
+		} else if base.Flag.Ownership && base.Flag.Std && base.Ctxt.Pkgpath == "syscall" {
+			w.Data.Write(ownership.ExportErrnos(typecheck.Target.OwnershipErrnos))
 		}
 		w.Flush()
 	}

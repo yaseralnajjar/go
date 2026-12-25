@@ -7,6 +7,7 @@ package ownership
 import (
 	"encoding/binary"
 	"go/constant"
+	"io"
 	"math"
 	"slices"
 	"strconv"
@@ -47,6 +48,62 @@ func packErrnos(names map[int]string) string {
 	}
 	binary.LittleEndian.PutUint16(data[2*maxErrno:], uint16(len(data)))
 	return string(data)
+}
+
+// ExportErrnos records the target's named errors in the private root
+// of the checked syscall archive. Importers reconstruct numeric fallback
+// messages locally. Never use the host's Errno, even for constants.
+func ExportErrnos(names map[int]string) []byte {
+	if len(names) == 0 {
+		return nil
+	}
+	data := binary.LittleEndian.AppendUint16([]byte("GoEN"), uint16(len(names)))
+	for n := 1; n <= maxErrno; n++ {
+		if text := names[n]; text != "" {
+			if len(text) > math.MaxUint16 {
+				return nil
+			}
+			data = binary.LittleEndian.AppendUint16(data, uint16(n))
+			data = binary.LittleEndian.AppendUint16(data, uint16(len(text)))
+			data = append(data, text...)
+		}
+	}
+	return data
+}
+
+// ImportErrnos checks the record count and ordering before publishing
+// any messages. Do not expand the table in packages that only need a
+// constant. Only descriptor producers need the full offset table.
+func ImportErrnos(r io.Reader) map[int]string {
+	data, err := io.ReadAll(io.LimitReader(r, math.MaxUint16+1))
+	if err != nil || len(data) < 6 || len(data) > math.MaxUint16 || string(data[:4]) != "GoEN" {
+		return nil
+	}
+	count := int(binary.LittleEndian.Uint16(data[4:]))
+	if count == 0 || count > maxErrno {
+		return nil
+	}
+	names := make(map[int]string, count)
+	last := 0
+	data = data[6:]
+	for range count {
+		if len(data) < 4 {
+			return nil
+		}
+		n := int(binary.LittleEndian.Uint16(data))
+		size := int(binary.LittleEndian.Uint16(data[2:]))
+		data = data[4:]
+		if n <= last || n > maxErrno || size == 0 || size > len(data) {
+			return nil
+		}
+		names[n] = string(data[:size])
+		last = n
+		data = data[size:]
+	}
+	if len(data) != 0 {
+		return nil
+	}
+	return names
 }
 
 // Consume only the generated, private literal tables. Do not elide
@@ -122,20 +179,26 @@ func takeErrnos(pkg *ir.Package) string {
 		}
 	}
 	pkg.Externs = slices.DeleteFunc(pkg.Externs, func(x *ir.Name) bool { return tables[x] != nil })
-	pkg.OwnershipErrnos = names
-	return packErrnos(names)
+	table := packErrnos(names)
+	if table != "" {
+		pkg.OwnershipErrnos = names
+	}
+	return table
 }
 
-// DescriptorOperation reports whether the checked syscall package
-// reserves name for a synchronous descriptor operation.
-func DescriptorOperation(name string) bool {
-	return descriptorABI(name) != nil
+// DescriptorOperation reports whether the checked package reserves
+// name for a synchronous descriptor operation.
+func DescriptorOperation(path, name string) bool {
+	return descriptorABI(path, name) != nil
 }
 
-func descriptorABI(name string) *objabi.OwnershipFD {
+func descriptorABI(path, name string) *objabi.OwnershipFD {
+	if path != "syscall" && path != "internal/poll" {
+		return nil
+	}
 	for i := range objabi.OwnershipFDs {
 		op := &objabi.OwnershipFDs[i]
-		if op.Name == name {
+		if op.Name == name && op.Package() == path {
 			return op
 		}
 	}
@@ -145,19 +208,16 @@ func descriptorABI(name string) *objabi.OwnershipFD {
 // Raw integer queries stay on the calling thread. Their presence
 // cannot establish progress or split a computation into shorter phases.
 func schedulesDescriptor(fn *ir.Func) bool {
-	if fn.Sym().Pkg.Path == "internal/poll" {
-		op := PollOperation(fn.Sym().Name)
-		return op == "ownershipPollWait" || op == "ownershipPollNotify"
+	sym := fn.Sym()
+	if sym.Pkg.Path == "internal/poll" && PollOperation(sym.Name) != "" {
+		return sym.Name == "pollWait" || sym.Name == "pollNotify"
 	}
-	if fn.Sym().Pkg.Path != "syscall" {
-		return false
-	}
-	op := descriptorABI(fn.Sym().Name)
+	op := descriptorABI(sym.Pkg.Path, sym.Name)
 	return op != nil && op.Result != objabi.FDRawInt
 }
 
 func descriptorOperation(fn *ir.Func) bool {
-	return fn.Sym().Pkg.Path == "syscall" && DescriptorOperation(fn.Sym().Name)
+	return DescriptorOperation(fn.Sym().Pkg.Path, fn.Sym().Name)
 }
 
 // Declare the effects before error lowering. Ordinary Go wrappers in
@@ -166,7 +226,7 @@ func descriptorOperation(fn *ir.Func) bool {
 type fileOperations map[*ir.Func]string
 
 func planFileOperations(pkg *ir.Package, table string) fileOperations {
-	if base.Ctxt.Pkgpath != "syscall" || !base.Flag.Std {
+	if !base.Flag.Std || base.Ctxt.Pkgpath != "syscall" && base.Ctxt.Pkgpath != "internal/poll" {
 		return nil
 	}
 	ops := make(fileOperations)
@@ -174,7 +234,10 @@ func planFileOperations(pkg *ir.Package, table string) fileOperations {
 		if fn.IsPackageInit() || fn.Sym().Pkg != types.LocalPkg {
 			continue
 		}
-		if len(fn.Body) != 0 && !descriptorOperation(fn) && fn.Sym().Name != "errnoText" {
+		// In syscall every bodyless declaration needs a descriptor contract.
+		// internal/poll also has its own scalar scheduler operations.
+		system := base.Ctxt.Pkgpath == "syscall" && (len(fn.Body) == 0 || fn.Sym().Name == "errnoText")
+		if !system && !descriptorOperation(fn) {
 			continue
 		}
 		target, fact := fileOperation(fn, table)
@@ -213,7 +276,7 @@ func fileOperation(fn *ir.Func, table string) (string, ir.OwnershipSummary) {
 		}
 		return "ownershipErrnoText", fact
 	}
-	op := descriptorABI(name)
+	op := descriptorABI(fn.Sym().Pkg.Path, name)
 	if op == nil {
 		reject(fn, "unknown descriptor operation")
 		return "", fact
@@ -223,14 +286,14 @@ func fileOperation(fn *ir.Func, table string) (string, ir.OwnershipSummary) {
 		return "", fact
 	}
 	if !validDescriptorSignature(op, sig) {
-		reject(fn, "invalid file buffer or result type for syscall."+name)
+		reject(fn, "invalid file buffer or result type for "+op.Package()+"."+name)
 		return "", fact
 	}
 	if op.Result == objabi.FDRawInt {
 		return op.Runtime(), fact
 	}
 	switch name {
-	case "Read", "Write", "Pread", "Pwrite", "EpollWait":
+	case "RecvStream", "SendStream", "Read", "Write", "Pread", "Pwrite", "EpollWait":
 		fact.ElementsOnly = true
 		fact.CountParam = 2
 	}
@@ -518,9 +581,8 @@ func errnoConstant(v ir.Node) (string, bool) {
 	return errnoTag(n), true
 }
 
-// A boxed constant in syscall must have the same identity and message
-// as an error returned by the kernel. Other packages do not have the
-// verified target table. In particular, never use the host's Errno.
+// A boxed constant and a kernel error share the same identity and
+// target message, including when boxed by a direct importer.
 func staticErrno(v ir.Node) (text, tag string) {
 	pkg := typecheck.Target
 	if pkg == nil || pkg.PackageOwnership == nil || pkg.OwnershipErrnos == nil || v.Op() != ir.OCONVIFACE {

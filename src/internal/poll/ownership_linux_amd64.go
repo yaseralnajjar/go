@@ -24,6 +24,15 @@ func pollWait(fd, mode int, ns int64, ticket uint64) int
 //go:noescape
 func pollNotify(fd, mode int)
 
+// These operations borrow p for a single nonblocking stream transfer.
+// Readiness, deadlines and the descriptor reference stay with FD.
+//
+//go:noescape
+func RecvStream(fd int, p []byte) (int, error)
+
+//go:noescape
+func SendStream(fd int, p []byte) (int, error)
+
 var ErrNetClosing = errors.New("use of closed network connection")
 var ErrFileClosing = errors.New("use of closed file")
 var ErrNoDeadline = errors.New("file type does not support deadline")
@@ -213,6 +222,13 @@ func (f *FD) prepare(mode int, wait bool) (int, error) {
 // Keep individual stream operations below the Linux transfer limit.
 const maxRW = 1 << 30
 
+func (f *FD) read(fd int, p []byte, socket bool) (int, error) {
+	if socket {
+		return RecvStream(fd, p)
+	}
+	return syscall.Read(fd, p)
+}
+
 func (f *FD) Read(p []byte) (int, error) {
 	if err := f.acquire(readLock); err != nil {
 		return 0, err
@@ -222,6 +238,7 @@ func (f *FD) Read(p []byte) (int, error) {
 	managed := f.pollable
 	eof := f.ZeroReadIsEOF
 	stream := f.IsStream
+	socket := managed && stream && !f.isFile
 	f.mu.Unlock()
 	if len(p) == 0 {
 		return 0, nil
@@ -235,7 +252,7 @@ func (f *FD) Read(p []byte) (int, error) {
 		if err != nil {
 			return 0, err
 		}
-		n, e := syscall.Read(fd, p)
+		n, e := f.read(fd, p, socket)
 		if e == syscall.EINTR {
 			wait = false
 			continue
@@ -254,12 +271,12 @@ func (f *FD) Read(p []byte) (int, error) {
 	}
 }
 
-func (f *FD) write(fd int, p []byte) (int, error) {
-	f.mu.Lock()
-	stream := f.IsStream
-	f.mu.Unlock()
+func (f *FD) write(fd int, p []byte, stream, socket bool) (int, error) {
 	if stream && len(p) > maxRW {
-		return syscall.Write(fd, p[:maxRW])
+		p = p[:maxRW]
+	}
+	if socket {
+		return SendStream(fd, p)
 	}
 	return syscall.Write(fd, p)
 }
@@ -271,6 +288,8 @@ func (f *FD) Write(p []byte) (int, error) {
 	defer f.release(writeLock)
 	f.mu.Lock()
 	managed := f.pollable
+	stream := f.IsStream
+	socket := managed && stream && !f.isFile
 	f.mu.Unlock()
 	total := 0
 	wait := false
@@ -279,7 +298,7 @@ func (f *FD) Write(p []byte) (int, error) {
 		if err != nil {
 			return total, err
 		}
-		n, e := f.write(fd, p)
+		n, e := f.write(fd, p, stream, socket)
 		if e == syscall.EINTR {
 			wait = false
 			continue

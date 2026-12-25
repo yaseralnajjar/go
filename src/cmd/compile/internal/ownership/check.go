@@ -70,6 +70,8 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 	var errnoTable string
 	if base.Ctxt.Pkgpath == "syscall" && base.Flag.Std {
 		errnoTable = takeErrnos(pkg)
+	} else if base.Ctxt.Pkgpath == "internal/poll" && base.Flag.Std && pkg.OwnershipErrnos != nil {
+		errnoTable = packErrnos(pkg.OwnershipErrnos)
 	}
 	takeFieldIntrinsic(pkg)
 	takeContextIntrinsics(pkg)
