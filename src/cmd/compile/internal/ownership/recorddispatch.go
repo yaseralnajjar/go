@@ -115,17 +115,81 @@ func (v *recordVerifier) buffer(n ir.Node) bool {
 		if s.Op() != ir.OSLICE && s.Op() != ir.OSLICE3 || s.Bounded() || !v.buffer(s.X) {
 			return false
 		}
-		for _, b := range [...]ir.Node{s.Low, s.High, s.Max} {
-			if b != nil && (!b.Type().IsInteger() || !v.value(b, b.Type())) {
-				return false
-			}
-		}
-		return true
+		return v.bounds(s)
 	}
 	if x, ok := n.(*ir.Name); ok {
 		return v.buffers.Has(x)
 	}
 	return v.boundField(n)
+}
+
+func (v *recordVerifier) bounds(s *ir.SliceExpr) bool {
+	for _, b := range [...]ir.Node{s.Low, s.High, s.Max} {
+		if b != nil && (!b.Type().IsInteger() || !v.value(b, b.Type())) {
+			return false
+		}
+	}
+	return true
+}
+
+// A string can supply bytes for a copy or append. Keep the original
+// bounds in the caller and never expose a mutable view of the text.
+func (v *recordVerifier) text(n ir.Node) bool {
+	if !n.Type().IsString() || len(n.Init()) != 0 {
+		return false
+	}
+	if s, ok := n.(*ir.SliceExpr); ok {
+		return s.Op() == ir.OSLICESTR && !s.Bounded() && s.Max == nil && v.text(s.X) && v.bounds(s)
+	}
+	return n.Op() == ir.OLITERAL || v.boundField(n)
+}
+
+func (v *recordVerifier) copySource(src ir.Node, elem *types.Type) bool {
+	return v.buffer(src) && types.Identical(src.Type().Elem(), elem) ||
+		types.Identical(elem, types.ByteType) && v.text(src)
+}
+
+func recordBuiltin(call *ir.CallExpr) bool {
+	return call.Fun == nil && !call.GoDefer && call.DeferAt == nil && len(call.KeepAlive) == 0 &&
+		!call.UseBuf && !call.AppendNoAlias && len(call.Args) != 0 && len(call.Init()) == 0
+}
+
+// A fresh allocation and a growing append are candidates for projection,
+// not evidence that a field owns its backing store. After field splitting
+// the ordinary slice checker must prove the dimensions, old loans and
+// each transfer before it can retire the previous allocation.
+func (v *recordVerifier) acquireBuffer(n ir.Node) bool {
+	if !fixedSlice(n.Type()) || len(n.Init()) != 0 {
+		return false
+	}
+	t := n.Type().Elem()
+	switch n := n.(type) {
+	case *ir.MakeExpr:
+		if n.Op() != ir.OMAKESLICE || n.RType != nil && !staticAddr(n.RType, reflectdata.TypeLinksym(t)) {
+			return false
+		}
+		for _, size := range []ir.Node{n.Len, n.Cap} {
+			if size != nil && (!size.Type().IsInteger() || !v.value(size, size.Type())) {
+				return false
+			}
+		}
+		return n.Len != nil
+	case *ir.CallExpr:
+		if n.Op() != ir.OAPPEND || !recordBuiltin(n) || n.RType != nil && !staticAddr(n.RType, reflectdata.TypeLinksym(t)) ||
+			!types.Identical(n.Type(), n.Args[0].Type()) || !v.buffer(n.Args[0]) {
+			return false
+		}
+		if n.IsDDD {
+			return len(n.Args) == 2 && v.copySource(n.Args[1], t)
+		}
+		for _, arg := range n.Args[1:] {
+			if !v.value(arg, t) {
+				return false
+			}
+		}
+		return true
+	}
+	return false
 }
 
 // A copy can mutate storage and can fail while evaluating a bound.
@@ -134,7 +198,7 @@ func (v *recordVerifier) buffer(n ir.Node) bool {
 func (v *recordVerifier) copyBuffer(n ir.Node) bool {
 	e, ok := n.(*ir.BinaryExpr)
 	if !ok || e.Op() != ir.OCOPY || len(e.Init()) != 0 || e.Type() != types.Types[types.TINT] ||
-		!v.buffer(e.X) || !v.buffer(e.Y) || !types.Identical(e.X.Type().Elem(), e.Y.Type().Elem()) {
+		!v.buffer(e.X) || !v.copySource(e.Y, e.X.Type().Elem()) {
 		return false
 	}
 	t := e.X.Type().Elem()

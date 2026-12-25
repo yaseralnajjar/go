@@ -20,9 +20,10 @@ const (
 )
 
 type dispatchRecords struct {
-	fields   map[*types.Type]dispatchKind
-	promoted promotedSlices
-	slots    map[*ir.Func]*ownerSlotPlan
+	fields    map[*types.Type]dispatchKind
+	projected ir.NameSet // receivers exposed by checked method expansion
+	promoted  promotedSlices
+	slots     map[*ir.Func]*ownerSlotPlan
 }
 
 func (d *dispatchRecords) kind(t *types.Type) dispatchKind {
@@ -61,7 +62,7 @@ func (d *dispatchRecords) split(fn *ir.Func, want dispatchKind) dispatchKind {
 			t = t.Elem()
 		}
 		if t.IsStruct() || t.IsArray() {
-			if k := d.kind(t); k&want != 0 {
+			if k := d.kind(t); k&want != 0 || d.projected.Has(x) {
 				found |= k
 				roots.Add(x)
 			}

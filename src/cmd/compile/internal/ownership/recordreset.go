@@ -51,7 +51,9 @@ func lowerRecordResets(pkg *ir.Package) ir.NameSet {
 	var receivers ir.NameSet
 	var resets map[*ir.Func]*recordInit
 	for fn, original := range pkg.OwnershipMethodOrigins {
-		if !resetMethod(original) {
+		// A field transfer can have the same signature as a whole
+		// record replacement. Its checked body was already consumed.
+		if pkg.OwnershipTemplates[fn] || !resetMethod(original) {
 			continue
 		}
 		lit := resetBody(fn)

@@ -134,6 +134,26 @@ func (counts initialCounts) bounds(v ir.Node) sizeInterval {
 		// size still bounds each individual read. Use the full int
 		// range when its element width supplies no tighter bound.
 		return sizeInterval{0, countLimit(v)}
+	case ir.OMIN, ir.OMAX:
+		// A clamp preserves the order of each operand. Bound the
+		// endpoints separately, after checking every intermediate.
+		args := v.(*ir.CallExpr).Args
+		if len(args) == 0 {
+			return exactSize(-1)
+		}
+		r := counts.bounds(args[0])
+		for _, arg := range args[1:] {
+			b := counts.bounds(arg)
+			if r.high < 0 || b.high < 0 {
+				return exactSize(-1)
+			}
+			if v.Op() == ir.OMIN {
+				r.low, r.high = min(r.low, b.low), min(r.high, b.high)
+			} else {
+				r.low, r.high = max(r.low, b.low), max(r.high, b.high)
+			}
+		}
+		return r
 	case ir.OADD, ir.OSUB, ir.OMUL, ir.ODIV:
 		op := v.(*ir.BinaryExpr)
 		a, b := counts.bounds(op.X), counts.bounds(op.Y)

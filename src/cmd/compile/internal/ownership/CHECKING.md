@@ -3736,6 +3736,45 @@ To measure compiler scaling across 1, 128, 512 and 1,024 live slice results, run
 
 ## Method receivers and arguments
 
+### Replacing a buffer through a method
+
+A [method](buffermethod_test.go) can allocate a new slice, copy data
+and publish the new header to a private receiver. For example,
+
+```go
+func (b *Buffer) Grow(n int) {
+	if len(b.Data) < n {
+		next := make([]byte, n)
+		copy(next, b.Data)
+		b.Data = next
+	}
+}
+```
+
+The compiler checks the method body again in the importing package.
+It binds each argument once and splits the receiver into local fields.
+The caller's ordinary allocation, loan and cleanup checks then see
+the same sequence as a direct assignment. A method that only modifies
+elements through a borrowed header can retain its normal calling
+convention. Whole-record resets retain their separate identity checks.
+
+A [counted loop](counter.go) can supply the size when the initializer
+and guard bound the counter and the step cannot wrap. The interval
+expires before the post statement. A write in the body invalidates
+the induction proof. A clamp such as `min(len(text)/2, limit)` must
+account for the intermediate arithmetic as well as the final size.
+
+The old allocation remains live while the copy reads it. A failing
+size check leaves the old owner responsible for cleanup. On success
+the replacement takes that responsibility. The [allocation ledger](buffermethod_linux_amd64_test.go)
+checks both paths, including a panic after replacement. A live window
+into the old allocation can still prevent replacement.
+
+A [constructor](recordtree.go) can also install a top-level function
+in a field. The function type alone grants no borrowing rights. After
+field projection, all paths must identify the same target and its
+ordinary result contract must justify any returned view.
+
 ### Stateful calls in conditions
 
 A [checked record method](recordaccess.go) can advance a cursor, update

@@ -12,6 +12,21 @@ import (
 	"cmd/compile/internal/types"
 )
 
+// A function field can name a top-level function with no captured
+// state. This establishes only its identity. The caller still has to
+// prove which definition reaches every use and check the direct call.
+func constructorFunction(n ir.Node) *ir.Name {
+	if !callbackContract(n.Type()) || len(n.Init()) != 0 {
+		return nil
+	}
+	x, ok := callbackValue(n).(*ir.Name)
+	if !ok || x.Class != ir.PFUNC || x.Func == nil || x.Func.Nname != x || x.Func.OClosure != nil ||
+		!callbackTarget(x.Func) || !types.IdenticalStrict(n.Type().Underlying(), x.Func.Type().Underlying()) {
+		return nil
+	}
+	return x
+}
+
 // A constructor builds a finite tree even when its result type is
 // recursive. Distinguish independent allocations from references to
 // the caller's storage. Each reference retains the argument identity
@@ -30,7 +45,7 @@ func treeConstructor(fn *ir.Func) *ir.AddrExpr {
 
 func checkedTree(fn *ir.Func, addr *ir.AddrExpr) *ir.AddrExpr {
 	var pointers, buffers int
-	var references, interfaces bool
+	var references, dispatch bool
 	var valid func(ir.Node) bool
 	valid = func(n ir.Node) bool {
 		if init := newInitializer(fn, n); init != nil {
@@ -39,6 +54,10 @@ func checkedTree(fn *ir.Func, addr *ir.AddrExpr) *ir.AddrExpr {
 		}
 		if len(n.Init()) != 0 {
 			return false
+		}
+		if constructorFunction(n) != nil {
+			dispatch = true
+			return true
 		}
 		switch n.Op() {
 		case ir.OLITERAL:
@@ -50,7 +69,7 @@ func checkedTree(fn *ir.Func, addr *ir.AddrExpr) *ir.AddrExpr {
 			}
 			for i, p := range fn.Type().Params() {
 				if p.Nname == x && (i != 0 || !fn.Type().HasShape()) {
-					interfaces = interfaces || x.Type().IsInterface()
+					dispatch = dispatch || x.Type().IsInterface()
 					references = references || referenceInput(x.Type())
 					return true
 				}
@@ -113,14 +132,14 @@ func checkedTree(fn *ir.Func, addr *ir.AddrExpr) *ir.AddrExpr {
 		}
 		return false
 	}
-	// A stored interface needs a concrete receiver proof even when
+	// A stored interface or function requires projection even when
 	// the surrounding record has no other owned fields.
-	if !valid(addr) || pointers+buffers == 0 && !interfaces {
+	if !valid(addr) || pointers+buffers == 0 && !dispatch {
 		return nil
 	}
 	// Leave an independent single buffer to the record factory
 	// pass, which can also transfer the whole record over a channel.
-	if pointers == 0 && buffers == 1 && !references && !fn.Type().HasShape() {
+	if pointers == 0 && buffers == 1 && !references && !dispatch && !fn.Type().HasShape() {
 		return nil
 	}
 	return addr
@@ -220,6 +239,9 @@ func (b *treeBinder) bind(n ir.Node, t *types.Type) ir.Node {
 	pos := b.call.Pos()
 	if !types.Identical(n.Type(), t) || t.IsShape() && !scalar(t) {
 		return nil
+	}
+	if x := constructorFunction(n); x != nil && types.IdenticalStrict(n.Type(), t) {
+		return typecheck.Conv(x, t)
 	}
 	switch n.Op() {
 	case ir.OLITERAL:

@@ -122,11 +122,22 @@ func (c *checker) boundedWindow(n *ir.SliceExpr, base *ir.Name) bool {
 	if endpoint == nil {
 		endpoint = n.High
 	}
-	// Dividing a nonnegative length by a positive constant gives
-	// another valid endpoint, including for an empty input.
-	if div, ok := c.boundExpr(endpoint, ir.ODIV).(*ir.BinaryExpr); ok && div.Op() == ir.ODIV &&
-		len(div.Init()) == 0 && bound(div.Y, -1) > 0 && len(div.Y.Init()) == 0 && c.stableHeader(div.X) == base {
+	if c.dividedLength(endpoint, base) {
 		return true
+	}
+	// A minimum fits if one operand fits and none can be negative.
+	// Check the original header even for a saved endpoint: a later
+	// reassignment can make a previously valid length too large.
+	if m, ok := c.boundExpr(endpoint, ir.OMIN).(*ir.CallExpr); ok && m.Op() == ir.OMIN && len(m.Init()) == 0 {
+		fits := false
+		for _, arg := range m.Args {
+			if c.stableHeader(arg) == base || c.dividedLength(arg, base) {
+				fits = true
+			} else if countLimit(arg) < 0 {
+				return false
+			}
+		}
+		return fits
 	}
 	if end := c.rangeEnd(endpoint); end.key != nil && c.rangeBounds[end.key] == base {
 		return true
@@ -139,6 +150,14 @@ func (c *checker) boundedWindow(n *ir.SliceExpr, base *ir.Name) bool {
 	}
 	w := c.stableHeader(endpoint)
 	return w != nil && c.covers(w, base, 1)
+}
+
+// Dividing a nonnegative length by a positive constant gives
+// another valid endpoint, including for an empty input.
+func (c *checker) dividedLength(v ir.Node, base *ir.Name) bool {
+	div, ok := c.boundExpr(v, ir.ODIV).(*ir.BinaryExpr)
+	return ok && div.Op() == ir.ODIV && len(div.Init()) == 0 && bound(div.Y, -1) > 0 &&
+		len(div.Y.Init()) == 0 && c.stableHeader(div.X) == base
 }
 
 // Reversing an index in [0,len(s)) gives another index in the same

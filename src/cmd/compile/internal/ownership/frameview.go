@@ -152,11 +152,20 @@ func privateSliceDecl(as *ir.AssignStmt, x *ir.Name) bool {
 	return nilSlice(as.Y)
 }
 
-// An immutable local header initialized from fresh stack storage has
-// the lifetime of its declaration. No allocation record is involved.
-func stackSliceDef(x *ir.Name) *ir.AssignStmt {
+// A private header with an explicit immutable initializer has the
+// lifetime of its declaration. A typed nil can be the source of a
+// returned view, but supplies no storage to operations needing an array.
+func immutableSliceDef(x *ir.Name) *ir.AssignStmt {
 	as, ok := x.Defn.(*ir.AssignStmt)
-	if !ok || !privateSliceDecl(as, x) || nilSlice(as.Y) || ir.Reassigned(x) {
+	if !ok || as.Y == nil || !privateSliceDecl(as, x) || ir.Reassigned(x) {
+		return nil
+	}
+	return as
+}
+
+func stackSliceDef(x *ir.Name) *ir.AssignStmt {
+	as := immutableSliceDef(x)
+	if as == nil || nilSlice(as.Y) {
 		return nil
 	}
 	return as
@@ -292,8 +301,8 @@ func (a *fixedAudit) addView(dst, src *ir.Name) {
 		if borrowedStorage(src, true) {
 			a.defined[src] = true
 		} else {
-			def := stackSliceDef(src)
-			if def == nil || def.Y.Esc() != ir.EscNone {
+			def := immutableSliceDef(src)
+			if def == nil || !nilSlice(def.Y) && def.Y.Esc() != ir.EscNone {
 				return
 			}
 			if a.localSlices == nil {

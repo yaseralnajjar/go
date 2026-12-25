@@ -452,7 +452,12 @@ func (c *checker) loop(n ir.Node, defers *rangeDefers, root *ir.Name) {
 			c.loopIndices(n)
 		}
 		counter, span := counterInterval(c.fn, n)
+		limits := len(c.intLimits)
 		if counter != nil {
+			// The same non-wrapping interval bounds allocation sizes
+			// and arguments saved inside this iteration. The post
+			// statement invalidates both endpoints.
+			c.intLimits = append(c.intLimits, intLimit{x: counter, low: int64(span.lo), high: int64(span.hi)})
 			// An interval with a literal endpoint is nonempty on entry.
 			// A limit inferred from a length only bounds possible iterations.
 			_, end := counterBound(n.Cond.(*ir.BinaryExpr), true, counter)
@@ -464,6 +469,7 @@ func (c *checker) loop(n ir.Node, defers *rangeDefers, root *ir.Name) {
 			counter = nil
 		}
 		n.Body = c.guardedBlock(n.Body, n.Cond, true)
+		c.intLimits = c.intLimits[:limits]
 		delete(c.arrayIndices.indexIntervals, counter)
 		c.indices = c.indices[:mark]
 		c.loopPost(n)

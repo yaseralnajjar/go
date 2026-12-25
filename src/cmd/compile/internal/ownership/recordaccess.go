@@ -22,8 +22,9 @@ func recordAccessMethod(fn *ir.Func) bool {
 
 // The signature determines which inputs name records and which are
 // passed by value. Only the body can prove the operations on each root.
-// Only dispatch and error fields require caller-side specialization.
-func recordTransferInputs(fn *ir.Func) bool {
+// Mutable buffer headers, dispatch and errors need the actual caller
+// bindings before their ownership effects can be inferred.
+func recordTransferInputs(fn *ir.Func, buffers bool) bool {
 	t := fn.Type()
 	if t.HasShape() || t.IsVariadic() || fn.Wrapper() || fn.ABIWrapper() ||
 		fn.Sym().Linkname != "" || fn.Pragma&^ir.Noinline != 0 || ir.IsIntrinsicSym(fn.Sym()) ||
@@ -40,7 +41,8 @@ func recordTransferInputs(fn *ir.Func) bool {
 		}
 		if !found {
 			for _, f := range p.Type.Elem().Fields() {
-				if f.Type == types.ErrorType || interfaceParameterType(f.Type) || callbackContract(f.Type) {
+				if f.Type == types.ErrorType || interfaceParameterType(f.Type) || callbackContract(f.Type) ||
+					buffers && p == t.Recv() && fixedSlice(f.Type) && !builderMethod(fn) {
 					found = true
 					break
 				}
@@ -51,7 +53,7 @@ func recordTransferInputs(fn *ir.Func) bool {
 }
 
 func recordTransferSignature(fn *ir.Func) bool {
-	if !recordTransferInputs(fn) {
+	if !recordTransferInputs(fn, true) {
 		return false
 	}
 	t := fn.Type()
@@ -246,6 +248,11 @@ func recordTransfers(pkg *ir.Package) recordMethods {
 		if method == nil {
 			method = fn
 		}
+		// Whole-record replacement needs a new receiver identity.
+		// Keep the original literal intact for lowerRecordResets.
+		if resetMethod(method) && resetBody(fn) != nil {
+			continue
+		}
 		if recordTransferSignature(method) && recordForwardingInputs(fn) {
 			candidates = append(candidates, fn)
 			candidate[fn] = true
@@ -387,7 +394,7 @@ func (methods recordMethods) compose(fn *ir.Func, budget *int) bool {
 	return composed
 }
 
-func lowerRecordAccesses(pkg *ir.Package) {
+func (d *dispatchRecords) lowerRecordAccesses(pkg *ir.Package) {
 	methods := recordTransfers(pkg)
 	if len(methods) == 0 {
 		return
@@ -412,6 +419,12 @@ func lowerRecordAccesses(pkg *ir.Package) {
 			}
 			rewriteRecordCalls(fn, expand)
 			checkRecordAddresses(fn, addressed)
+			// Project newly private receivers along with dispatch records.
+			// Slice conversions and loan inference must see the fields
+			// of a literal before either is lowered.
+			for x := range addressed {
+				d.projected.Add(x)
+			}
 		})
 	}
 }
@@ -775,7 +788,7 @@ func recordProjector(call *ir.CallExpr, locals map[*ir.Name]ir.Node) func(ir.Nod
 	var project func(ir.Node) ir.Node
 	project = func(n ir.Node) ir.Node {
 		switch n.(type) {
-		case *ir.BinaryExpr, *ir.UnaryExpr, *ir.LogicalExpr, *ir.CallExpr, *ir.SliceExpr, *ir.IndexExpr, *ir.ConvExpr:
+		case *ir.BinaryExpr, *ir.UnaryExpr, *ir.LogicalExpr, *ir.CallExpr, *ir.SliceExpr, *ir.IndexExpr, *ir.ConvExpr, *ir.MakeExpr:
 			expr := ir.Copy(n)
 			ir.EditChildren(expr, project)
 			if call, ok := expr.(*ir.CallExpr); ok {

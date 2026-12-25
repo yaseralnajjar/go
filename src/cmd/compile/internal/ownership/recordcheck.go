@@ -17,13 +17,14 @@ import (
 // After expansion the ordinary flow checks decide which error
 // identities and guards reach the caller.
 type recordVerifier struct {
-	fn          *ir.Func
-	roots       ir.NameSet
-	buffers     ir.NameSet
-	interfaces  ir.NameSet
-	locals      ir.NameSet
-	specialized bool
-	loops       int // unlabeled branches target the innermost projected loop
+	fn              *ir.Func
+	roots           ir.NameSet
+	buffers         ir.NameSet
+	interfaces      ir.NameSet
+	locals          ir.NameSet
+	specialized     bool
+	transfersHeader bool
+	loops           int // unlabeled branches target the innermost projected loop
 }
 
 func recordAccessBody(fn *ir.Func) bool {
@@ -71,7 +72,10 @@ func recordAccessBody(fn *ir.Func) bool {
 			return false
 		}
 	}
-	return v.block(fn.Body, true) && (v.specialized || recordQuery(fn) != nil)
+	// An element store or a copy through a borrowed header can use the
+	// ordinary method ABI. Keep those calls intact unless the record
+	// also needs dispatch projection or the header itself crosses the call.
+	return v.block(fn.Body, true) && (v.transfersHeader || v.specialized && recordTransferInputs(fn, false) || recordQuery(fn) != nil)
 }
 
 func (v *recordVerifier) boundField(n ir.Node) bool {
@@ -116,10 +120,23 @@ func (v *recordVerifier) value(n ir.Node, t *types.Type) bool {
 		return v.locals.Has(x) || t == types.ErrorType && x.Class == ir.PEXTERN
 	}
 	if e, ok := n.(*ir.UnaryExpr); ok {
-		return (e.Op() == ir.OLEN || e.Op() == ir.OCAP) && t == types.Types[types.TINT] && v.buffer(e.X)
+		return t == types.Types[types.TINT] && (e.Op() == ir.OLEN && v.text(e.X) ||
+			(e.Op() == ir.OLEN || e.Op() == ir.OCAP) && v.buffer(e.X))
+	}
+	if e, ok := n.(*ir.CallExpr); ok {
+		if !t.IsInteger() || e.Op() != ir.OMIN && e.Op() != ir.OMAX || !recordBuiltin(e) || e.IsDDD || e.RType != nil {
+			return false
+		}
+		for _, arg := range e.Args {
+			if !v.value(arg, t) {
+				return false
+			}
+		}
+		return true
 	}
 	if e, ok := n.(*ir.BinaryExpr); ok {
-		return t.IsInteger() && e.RType == nil && nonTrappingArithmetic(e.Op()) && v.value(e.X, t) && v.value(e.Y, t)
+		safe := nonTrappingArithmetic(e.Op()) || (e.Op() == ir.ODIV || e.Op() == ir.OMOD) && ir.IsConst(e.Y, constant.Int) && !ir.IsZero(e.Y)
+		return t.IsInteger() && e.RType == nil && safe && v.value(e.X, t) && v.value(e.Y, t)
 	}
 	return n.Op() == ir.OLITERAL || ir.IsNil(n) || v.field(n)
 }
@@ -139,7 +156,12 @@ func (v *recordVerifier) condition(n ir.Node) bool {
 		return e.Op() == ir.ONOT && v.condition(e.X)
 	case *ir.BinaryExpr:
 		switch e.Op() {
-		case ir.OEQ, ir.ONE, ir.OLT, ir.OLE, ir.OGT, ir.OGE:
+		case ir.OEQ, ir.ONE:
+			if view(e.X.Type()) && types.Identical(e.X.Type(), e.Y.Type()) {
+				return e.RType == nil && (plainNil(e.X) && v.buffer(e.Y) || plainNil(e.Y) && v.buffer(e.X))
+			}
+			fallthrough
+		case ir.OLT, ir.OLE, ir.OGT, ir.OGE:
 			return e.RType == nil && types.Identical(e.X.Type(), e.Y.Type()) && v.operand(e.X) && v.operand(e.Y)
 		}
 		return false
@@ -226,10 +248,10 @@ func (v *recordVerifier) block(body ir.Nodes, outer bool) bool {
 				// Each exit can return a different header. After projection
 				// the caller must prove all of their bounds and lifetimes.
 				if view(t) && types.Identical(result.Type(), t) && (v.buffer(result) || plainNil(result)) {
-					v.specialized = true
+					v.transfersHeader = true
 					continue
 				}
-				if !types.Identical(result.Type(), t) || !dispatch && !v.value(result, t) {
+				if !types.Identical(result.Type(), t) || !dispatch && !v.value(result, t) && !(t.IsBoolean() && v.condition(result)) {
 					return false
 				}
 			}
@@ -274,7 +296,14 @@ func (v *recordVerifier) assign(n *ir.AssignStmt) bool {
 	if !types.Identical(n.X.Type(), n.Y.Type()) {
 		return false
 	}
-	if n.Def && v.buffer(n.Y) {
+	if !n.Def && len(n.Init()) == 0 && fixedSlice(n.X.Type()) && v.boundField(n.X) {
+		if !plainNil(n.Y) && !v.buffer(n.Y) && !v.acquireBuffer(n.Y) {
+			return false
+		}
+		v.transfersHeader = true
+		return true
+	}
+	if n.Def && (v.buffer(n.Y) || v.acquireBuffer(n.Y)) {
 		x := recordLocal(v.fn, n)
 		if x == nil || x.Defn != n || !recordDecl(n, x) {
 			return false
@@ -284,7 +313,7 @@ func (v *recordVerifier) assign(n *ir.AssignStmt) bool {
 	}
 	if x, ok := n.X.(*ir.Name); ok && v.buffers.Has(x) {
 		if x.Class == ir.PAUTO || x.Class == ir.PPARAMOUT {
-			return !n.Def && len(n.Init()) == 0 && (v.buffer(n.Y) || plainNil(n.Y))
+			return !n.Def && len(n.Init()) == 0 && (v.buffer(n.Y) || plainNil(n.Y) || v.acquireBuffer(n.Y))
 		}
 		// Re-slicing changes the private parameter header only.
 		s, ok := n.Y.(*ir.SliceExpr)
@@ -346,9 +375,9 @@ func (v *recordVerifier) loop(n *ir.ForStmt) bool {
 	if n.Label != nil || len(n.Init()) > 1 {
 		return false
 	}
-	parent := v.locals
-	v.locals = maps.Clone(parent)
-	defer func() { v.locals = parent }()
+	parent, buffers := v.locals, v.buffers
+	v.locals, v.buffers = maps.Clone(parent), maps.Clone(buffers)
+	defer func() { v.locals, v.buffers = parent, buffers }()
 	if len(n.Init()) != 0 {
 		init, ok := n.Init()[0].(*ir.AssignStmt)
 		if !ok || !init.Def || !v.assign(init) {

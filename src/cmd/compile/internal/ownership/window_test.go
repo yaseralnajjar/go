@@ -119,3 +119,24 @@ func TestGuardedIntervalReject(t *testing.T) {
 		})
 	}
 }
+
+// The smaller operand does not establish a lower bound. Nor does a
+// bound proved for one string authorize a slice of a shorter string.
+func TestClampedWindowFault(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func cut(s string, k int) (n int) {
+	defer func(){ if recover() != nil { n = -1 } }()
+	end := min(len(s)/2, k)
+	return len(s[:end])
+}
+func other(s, t string) (n int) {
+	defer func(){ if recover() != nil { n = -1 } }()
+	end := min(len(s)/2, 6)
+	return len(t[:end])
+}
+func main() {
+	println(cut("abcdefgh", 2), cut("abcdefgh", -1), other("abcdefgh", "a"))
+}`)
+	checkProfiles(t, dir, "2 -1 -1\n")
+}

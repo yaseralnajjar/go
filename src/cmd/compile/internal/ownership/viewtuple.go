@@ -272,7 +272,7 @@ func stableViewRoot(x *ir.Name, owned, lowered bool) bool {
 	if owned {
 		return !x.Addrtaken() && !ir.Reassigned(x)
 	}
-	return borrowedStorage(x, lowered) || stackSliceDef(x) != nil
+	return borrowedStorage(x, lowered) || immutableSliceDef(x) != nil
 }
 
 func (a *fixedAudit) validViewTuple(proof ir.OwnershipViewCall, call *ir.CallExpr, parent ir.Node) bool {

@@ -171,6 +171,7 @@ WORKLOADS = (
     ("retire", 1 << 17),
     ("defergrowth", 1 << 16),
     ("viewgrowth", 1 << 16),
+    ("bufferresize", 48 * 137),
     ("loopview", 1 << 16),
     ("stringviews", 4096 * 257),
     ("nestedborrow", 1_000_000),

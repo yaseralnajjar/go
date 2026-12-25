@@ -93,7 +93,7 @@ func collectionBuilder(fn *ir.Func) bool {
 // frame, where the concrete interface fields are known.
 func collectionMethod(fn *ir.Func) bool {
 	sig := fn.Type()
-	if sig.Recv() == nil || !recordTransferInputs(fn) {
+	if sig.Recv() == nil || !recordTransferInputs(fn, false) {
 		return false
 	}
 	return sig.NumResults() == 2 && sig.Result(1).Type == types.ErrorType &&
