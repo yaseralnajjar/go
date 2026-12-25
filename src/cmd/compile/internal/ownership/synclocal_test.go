@@ -79,3 +79,79 @@ func main(){done:=make(chan int,4);for i:=range 4{`+body+`;go work(i,done)}}`)
 		})
 	}
 }
+
+// Direct calls, local interface slots, stored fields and forwarded
+// parameters must all refer to the same object in each worker.
+func TestLocalSyncInterfaces(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+
+import "sync"
+
+type counter struct {
+	mu sync.Mutex
+	n  int
+}
+
+func (c *counter) Add(n int)  { c.mu.Lock(); c.n += n; c.mu.Unlock() }
+func (c *counter) Value() int { c.mu.Lock(); n := c.n; c.mu.Unlock(); return n }
+
+type adder interface{ Add(int) }
+type getter interface{ Value() int }
+type box struct{ target adder }
+
+func forward(n int, a adder) { consume(a,n) }
+func consume(a adder,n int) { a.Add(n) }
+func work(n int, done chan int) {
+	c := new(counter)
+	c.Add(n)
+	var a adder = c
+	a.Add(n)
+	b := box{target: c}
+	b.target.Add(n)
+	forward(n, c)
+	var g getter = c
+	done <- g.Value()
+}
+func main() {
+	done := make(chan int)
+	for i := range 16 {
+		go work(i, done)
+	}
+	total := 0
+	for range 16 {
+		x := <-done
+		total += x
+	}
+	println(total)
+}
+`)
+	checkProfiles(t, dir, "480\n")
+}
+
+func TestLocalSyncInterfaceReject(t *testing.T) {
+	for _, tc := range []struct{ name, extra, body string }{
+		{"store", "var saved adder", "saved=c"},
+		{"capture", "", "f:=func(){a.Add(1)};f()"},
+		{"rebind", "", "c=new(counter);c.Add(2);a.Add(1)"},
+		{"publish", "", "ch:=make(chan adder,1);ch<-a"},
+		{"launch", "func use(n int,a adder){a.Add(n)}", "go use(1,c)"},
+		{"return", "func save(a adder)adder{return a}", "save(c).Add(2)"},
+		{"indirect", "", "f:=a.Add;f(1)"},
+		{"replace", "", "a=new(counter);a.Add(2)"},
+		{"unbalanced", "func(c *counter) Leak(){c.mu.Lock()}", "type bad interface{Leak()};var b bad=c;b.Leak()"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+import "sync"
+type counter struct{mu sync.Mutex; n int}
+func(c *counter) Add(n int){c.mu.Lock();c.n+=n;c.mu.Unlock()}
+type adder interface{Add(int)}
+`+tc.extra+`
+func work(){c:=new(counter);var a adder=c;a.Add(1);`+tc.body+`}
+func main(){work()}`)
+			rejectProfiles(t, dir)
+		})
+	}
+}

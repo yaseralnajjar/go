@@ -203,11 +203,72 @@ func methodCountBound(fn *ir.Func) countBound {
 	return bound
 }
 
-// Build the graph only for results that need a path proof. A count
-// and the header it describes must each have a single definition.
+// Share one graph across projections and results requiring a path proof.
+// Counts need a single definition. The source header may be shortened.
 type countGuards struct {
 	flow  *forwardFlow
 	entry *flowPoint
+}
+
+func (g *countGuards) init(fn *ir.Func) {
+	if g.flow != nil {
+		return
+	}
+	graph := newForwardGraph()
+	g.flow = graph.forward
+	g.flow.events = make(map[ir.Node]*flowPoint)
+	ir.Visit(fn, func(v ir.Node) {
+		if v.Op() == ir.ORETURN || prefixTarget(v) != nil {
+			g.flow.events[v] = nil
+		}
+	})
+	entry := graph.list(fn.Body, new(flowPoint), flowTargets{})
+	if graph.valid {
+		g.entry = entry
+	}
+}
+
+// Every value of the parameter must fit inside its entry length.
+// Reslicing to capacity can grow a short input. Require a dominating
+// length check before a fixed cut, even on a loop backedge.
+func (g *countGuards) inputBound(fn *ir.Func, p *ir.Name) bool {
+	if !ir.Reassigned(p) {
+		return true
+	}
+	if p.Addrtaken() || p.IsClosureVar() {
+		return false
+	}
+	g.init(fn)
+	if g.entry == nil {
+		return false
+	}
+	return !ir.Any(fn, func(n ir.Node) bool {
+		if !writesIndex(n, p, nil) {
+			return false
+		}
+		if prefixTarget(n) != p {
+			return true
+		}
+		s := n.(*ir.AssignStmt).Y.(*ir.SliceExpr)
+		if s.Op() != ir.OSLICE || s.Max != nil || len(s.Init()) != 0 || len(n.Init()) != 0 {
+			return true
+		}
+		if s.High == nil || currentLength(s.High, p) {
+			return false
+		}
+		size := bound(s.High, -1)
+		at := g.flow.events[n]
+		if size < 0 || at == nil {
+			return true
+		}
+		// Prove the upper bound against the entry length, not
+		// the current header. Every intervening write is checked
+		// by the same induction, so earlier guards still apply.
+		return size != 0 && !g.flow.checkGuard(g.entry, at, nil, false, func(test *ir.BinaryExpr, yes bool) bool {
+			x, t, f := lengthBounds(test)
+			return x == p && (yes && t >= size || !yes && f >= size)
+		})
+	})
 }
 
 func (g *countGuards) prove(fn *ir.Func, ret *ir.ReturnStmt, p *ir.Name) bool {
@@ -216,26 +277,13 @@ func (g *countGuards) prove(fn *ir.Func, ret *ir.ReturnStmt, p *ir.Name) bool {
 	if len(ret.Init()) != 0 || size < 0 && (!ok || !stableCountLocal(fn, n) || n.Addrtaken()) {
 		return false
 	}
-	if g.flow == nil {
-		graph := newForwardGraph()
-		g.flow = graph.forward
-		g.flow.events = make(map[ir.Node]*flowPoint)
-		ir.Visit(fn, func(v ir.Node) {
-			if v.Op() == ir.ORETURN {
-				g.flow.events[v] = nil
-			}
-		})
-		entry := graph.list(fn.Body, new(flowPoint), flowTargets{})
-		if graph.valid {
-			g.entry = entry
-		}
-	}
+	g.init(fn)
 	at := g.flow.events[ret]
 	if g.entry == nil || at == nil {
 		return false
 	}
 
-	// The caller has checked that p is unchanged. A fixed-size
+	// The current length is bounded by the entry length. A fixed-size
 	// result needs a sufficient input on every edge to this return,
 	// including when the status is an error.
 	if size >= 0 {

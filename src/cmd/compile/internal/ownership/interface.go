@@ -42,7 +42,8 @@ func (v *interfaceLocal) add(t *types.Type) {
 // lowerLocalInterfaces replaces nonescaping interface bindings with private
 // typed slots. The ordinary ownership pass then checks every receiver,
 // argument, assignment and concrete method, including the new dispatchers.
-func lowerLocalInterfaces(fn *ir.Func, traps map[*ir.Func]ir.Node, plan *ownerSlotPlan, errorResults bool) {
+func lowerLocalInterfaces(fn *ir.Func, traps map[*ir.Func]ir.Node, plan *ownerSlotPlan, receivers *syncMethods) {
+	errorResults := receivers != nil
 	// Imported instantiations and their nested literals can share a linker
 	// identity across compilation units even when their signatures are scalar.
 	if fn.Type().HasShape() || fn.Dupok() || fn.IsClosure() && !concreteCaller(fn) {
@@ -58,7 +59,11 @@ func lowerLocalInterfaces(fn *ir.Func, traps map[*ir.Func]ir.Node, plan *ownerSl
 		// Handle empty interfaces in the second pass, after publication
 		// and interface argument specialization have consumed their inputs.
 		if !localInterfaceType(name.Type(), errorResults) && (errorResults || !name.Type().IsEmptyInterface()) {
-			continue
+			// A synchronized receiver must be bound before checking
+			// the lifetime of its owner, including void methods.
+			if receivers == nil || len(receivers.loans) == 0 || !localInterfaceType(name.Type(), false) || !receivers.loanType(origins.lookup(name)) {
+				continue
+			}
 		}
 		if t := origins.lookup(name); t != nil {
 			// The two passes remove declarations between them. Use disjoint

@@ -36,7 +36,7 @@ type interfacePlan struct {
 	params    []*interfaceParam
 }
 
-func lowerInterfaceParams(pkg *ir.Package) map[*ir.Name]bool {
+func lowerInterfaceParams(pkg *ir.Package, receivers *syncMethods) map[*ir.Name]bool {
 	main := base.Ctxt.Pkgpath == "main"
 	if !main && len(pkg.OwnershipInstances) == 0 {
 		return nil
@@ -112,6 +112,12 @@ func lowerInterfaceParams(pkg *ir.Package) map[*ir.Name]bool {
 				e.apply(fn)
 				plan.selectTypeTests(fn)
 			})
+		}
+	}
+	for _, p := range plan.params {
+		if receivers.loanType(p.concrete) {
+			receivers.inputs.Add(p.name)
+			receivers.used.Add(p.name)
 		}
 	}
 	return plan.bufferParams(pkg)

@@ -35,6 +35,17 @@ func (p *syncMethods) localMethod(sel *ir.SelectorExpr, arg ir.Node) *ir.Func {
 		return nil
 	}
 	p.used.Add(x)
+	return p.localBody(name, sel)
+}
+
+func bindLocalCall(call *ir.CallExpr, fn *ir.Func) {
+	call.Fun = fn.Nname
+	if fn.Type().NumResults() > 1 {
+		call.SetType(fn.Type().ResultsTuple())
+	}
+}
+
+func (p *syncMethods) localBody(name *ir.Name, sel ir.Node) *ir.Func {
 	if fn := p.local[name.Func]; fn != nil {
 		return fn
 	}
@@ -50,6 +61,74 @@ func (p *syncMethods) localMethod(sel *ir.SelectorExpr, arg ir.Node) *ir.Func {
 	p.pkg.OwnershipLocalReceivers.Add(recv)
 	markTemplate(p.pkg, name.Func)
 	return fn
+}
+
+// Load bodies while all the usual specialization passes are still
+// available. A concrete conversion is only a hint. Actual arguments are
+// checked after resolving interface calls and projecting stored fields.
+func (p *syncMethods) prepareLoan(v *ir.ConvExpr) {
+	if v.Op() != ir.OCONVIFACE || !interfaceParameterType(v.Type()) {
+		return
+	}
+	x, ok := v.X.(*ir.Name)
+	if !ok || !p.fresh.Has(x) || !x.Type().IsPtr() || interfaceSource(v, v.Type()) != x {
+		return
+	}
+	for _, m := range x.Type().Elem().Methods() {
+		name, _ := m.Nname.(*ir.Name)
+		if name == nil || !p.methods[name.Func] || !types.Identical(name.Type().Recv().Type, x.Type()) {
+			continue
+		}
+		for _, req := range v.Type().AllMethods() {
+			if req.Sym == m.Sym {
+				p.localBody(name, v)
+				if p.loans == nil {
+					p.loans = make(map[*types.Type]bool)
+				}
+				p.loans[x.Type().Elem()] = true
+				p.used.Add(x)
+				break
+			}
+		}
+	}
+}
+
+func (p *syncMethods) loanType(t *types.Type) bool {
+	return t != nil && t.IsPtr() && t.Sym() == nil && p.loans[t.Elem()]
+}
+
+// Interface lowering exposes direct method expressions and concrete
+// forwarding parameters. Reuse only an instance loaded before lowering.
+// Every call must still use a verified binding in the same frame.
+func (p *syncMethods) checkLoanCall(fn *ir.Func, call *ir.CallExpr, uses map[*ir.Name]int) {
+	if call.Op() != ir.OCALLFUNC || len(call.Args) == 0 {
+		return
+	}
+	if sel, ok := call.Fun.(*ir.SelectorExpr); ok && sel.Op() == ir.OMETHEXPR && sel.Selection != nil && sel.Prealloc == nil && len(sel.Init()) == 0 {
+		x, _ := call.Args[0].(*ir.Name)
+		if p.used.Has(x) && x.Curfn == fn && p.loanType(x.Type()) {
+			name := ir.MethodExprName(sel)
+			if name != nil && p.local[name.Func] != nil && types.Identical(x.Type(), name.Type().Recv().Type) {
+				bindLocalCall(call, p.local[name.Func])
+			}
+		}
+	}
+	target := directTarget(call)
+	if target == nil || target.Type().NumParams() != len(call.Args) {
+		return
+	}
+	for i, arg := range call.Args {
+		formal, _ := target.Type().Param(i).Nname.(*ir.Name)
+		if !p.inputs.Has(formal) {
+			continue
+		}
+		x, _ := arg.(*ir.Name)
+		if !p.used.Has(x) || x.Curfn != fn || call.GoDefer || !types.IdenticalStrict(formal.Type(), x.Type()) {
+			reject(call, "synchronized interface argument requires a local borrow")
+			continue
+		}
+		uses[x]--
+	}
 }
 
 // Account for every use, including hidden operands. A receiver may be
@@ -78,13 +157,18 @@ func (p *syncMethods) verifyLocalMethods() {
 				}
 			case *ir.GoDeferStmt:
 				if v.Op() == ir.OGO {
-					if call, ok := v.Call.(*ir.CallExpr); ok && len(call.Args) > 0 {
-						if x := receiverBinding(call.Args[0]); p.used.Has(x) {
-							reject(v, "cannot launch with a borrowed synchronization receiver")
+					if call, ok := v.Call.(*ir.CallExpr); ok {
+						for _, arg := range call.Args {
+							if p.used.Has(receiverBinding(arg)) {
+								reject(v, "cannot launch with a borrowed synchronization receiver")
+							}
 						}
 					}
 				}
 			case *ir.CallExpr:
+				if len(p.loans) != 0 {
+					p.checkLoanCall(fn, v, uses)
+				}
 				if lock, _ := mutexTarget(v); localSyncReceiver(lock.root) && lock.root.Curfn == fn && lock.field != nil {
 					uses[lock.root]--
 				}

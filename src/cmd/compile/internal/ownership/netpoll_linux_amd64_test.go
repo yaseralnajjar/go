@@ -8,6 +8,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
 	"internal/testenv"
 	"io"
 	"net"
@@ -22,6 +23,7 @@ import (
 // under both toolchains. Exercise the unmodified package in ordinary mode.
 func TestNetpoll(t *testing.T) {
 	testenv.MustHaveGoBuild(t)
+	overlay := ledgerOverlay(t)
 	for _, tc := range []struct {
 		name  string
 		flags []string
@@ -29,10 +31,17 @@ func TestNetpoll(t *testing.T) {
 		{"ordinary", nil}, {"ownership", []string{"-ownership"}}, {"debug", []string{"-ownership", "-gcflags=all=-N -l"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			for _, name := range []string{"workers", "relay", "interrupt", "serial", "disconnect"} {
+			for _, name := range []string{"workers", "receipts", "relay", "interrupt", "serial", "disconnect"} {
 				t.Run(name, func(t *testing.T) {
 					bin := filepath.Join(t.TempDir(), "app")
 					args := append([]string{"build", "-buildvcs=false", "-o", bin}, tc.flags...)
+					trace := name == "receipts" && len(tc.flags) != 0
+					if trace {
+						args = append(args, overlay)
+					}
+					if name == "workers" || name == "receipts" {
+						args = append(args, filepath.Join("testdata", "netpoll", "listener.go"))
+					}
 					args = append(args, filepath.Join("testdata", "netpoll", name+".go"))
 					build := testenv.Command(t, testenv.GoToolPath(t), args...)
 					build.Env = append(build.Environ(), "GOFLAGS=", "GOWORK=off", "CGO_ENABLED=0", "GOAMD64=v1")
@@ -42,8 +51,8 @@ func TestNetpoll(t *testing.T) {
 					ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 					defer cancel()
 					switch name {
-					case "workers":
-						testAcceptedTCP(t, ctx, bin)
+					case "workers", "receipts":
+						testAcceptedTCP(t, ctx, bin, name == "receipts", trace)
 						return
 					case "relay":
 						testRelay(t, ctx, bin)
@@ -146,7 +155,7 @@ func testRelay(t *testing.T, ctx context.Context, bin string) {
 
 // Unlike the relay, the child owns its listener and creates the
 // descriptor state inside each concurrently active handler.
-func testAcceptedTCP(t *testing.T, ctx context.Context, bin string) {
+func testAcceptedTCP(t *testing.T, ctx context.Context, bin string, receipts, trace bool) {
 	cmd := testenv.CommandContext(t, ctx, bin)
 	pipe, err := cmd.StderrPipe()
 	if err != nil {
@@ -162,6 +171,23 @@ func testAcceptedTCP(t *testing.T, ctx context.Context, bin string) {
 		}
 	}()
 	r := bufio.NewReader(pipe)
+	var log bytes.Buffer
+	if trace {
+		// The listener may allocate before printing its port. Keep
+		// complete events until the first digit of the port line.
+		for {
+			tag, err := r.Peek(1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if '0' <= tag[0] && tag[0] <= '9' {
+				break
+			}
+			if _, err := io.CopyN(&log, r, 32); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
 	line, err := r.ReadString('\n')
 	if err != nil {
 		t.Fatalf("listener: %v %q", err, line)
@@ -171,6 +197,13 @@ func testAcceptedTCP(t *testing.T, ctx context.Context, bin string) {
 		t.Fatalf("invalid port %q", line)
 	}
 	addr := &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: port}
+	// Drain the pipe while the clients run so that a full ledger
+	// cannot block a worker in the middle of a response.
+	drained := make(chan error, 1)
+	go func() {
+		_, err := log.ReadFrom(r)
+		drained <- err
+	}()
 	deadline, _ := ctx.Deadline()
 	var clients [8]*net.TCPConn
 	for i := range clients {
@@ -184,12 +217,78 @@ func testAcceptedTCP(t *testing.T, ctx context.Context, bin string) {
 		}
 		clients[i] = c
 	}
-	exchangeWorkerTCP(t, clients)
-	rest, err := io.ReadAll(r)
-	if err != nil {
+	want := 131072
+	if receipts {
+		want = exchangeReceipts(t, clients)
+	} else {
+		exchangeWorkerTCP(t, clients)
+	}
+	if err := <-drained; err != nil {
 		t.Fatal(err)
 	}
-	if err := cmd.Wait(); err != nil || string(rest) != "131072\n" {
-		t.Fatalf("completion: %q %v", rest, err)
+	if err := cmd.Wait(); err != nil {
+		t.Fatal(err)
 	}
+	marker := strconv.Itoa(want) + "\n"
+	if trace {
+		stats, err := readLedger(&log, marker, func(generation, uint64) {})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("socket handlers: %+v", stats)
+	} else if log.String() != marker {
+		t.Fatalf("completion: %q, want %q", &log, marker)
+	}
+}
+
+// Split messages at the reader boundary and pipeline the requests.
+// The final unterminated line arrives with EOF. Each connection has
+// its own byte total, but request numbers must be unique across all
+// handlers regardless of scheduling order.
+func exchangeReceipts(t *testing.T, clients [8]*net.TCPConn) int {
+	t.Helper()
+	sizes := []int{1, 255, 256, 257, 512, 4097, 19, 3}
+	var dec [8]*json.Decoder
+	for i, c := range clients {
+		dec[i] = json.NewDecoder(c)
+		for j, size := range sizes {
+			data := bytes.Repeat([]byte{'a' + byte(i)}, size+i)
+			if j < len(sizes)-1 {
+				data[len(data)-1] = '\n'
+			}
+			if len(data) > 256 {
+				if _, err := c.Write(data[:255]); err != nil {
+					t.Fatal(err)
+				}
+				data = data[255:]
+			}
+			if _, err := c.Write(data); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := c.CloseWrite(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seen := make([]bool, len(sizes)*len(clients)+1)
+	sum := 0
+	for i, d := range dec {
+		total := 0
+		for _, size := range sizes {
+			total += size + i
+			var r struct{ Request, Total, Size int }
+			if err := d.Decode(&r); err != nil {
+				t.Fatal(i, err)
+			}
+			if r.Request < 1 || r.Request >= len(seen) || seen[r.Request] || r.Total != total || r.Size != size+i {
+				t.Fatalf("connection %d: unexpected receipt %+v, want total %d, size %d", i, r, total, size+i)
+			}
+			seen[r.Request] = true
+		}
+		if err := d.Decode(new(any)); err != io.EOF {
+			t.Fatalf("connection %d: expected EOF, got %v", i, err)
+		}
+		sum += total
+	}
+	return sum
 }

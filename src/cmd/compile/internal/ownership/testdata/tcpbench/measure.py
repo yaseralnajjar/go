@@ -338,29 +338,30 @@ def sample(binary, decode=False, connections=1024, peek=False, *, receipts=False
                 proc.kill()
 
 
-def build(directory, profile, flags, tags, *, source=None):
+def build(directory, profile, flags, tags, *, sources=()):
     target = directory / profile
     root = Path(os.environ["STOCK" if profile == "stock" else "GOROOT"]).resolve()
     go = root / "bin" / "go"
     env = dict(os.environ, GOROOT=str(root), GOWORK="off", CGO_ENABLED="0",
                GOFLAGS="", GOTOOLCHAIN="local", GOAMD64="v1")
-    if profile == "stock":
-        env["GOCACHE"] = str(directory / "stock-cache")
+    # A previous non-overlay build can otherwise supply a main archive
+    # with different source paths, even with matching -trimpath settings.
+    if profile == "stock" or sources:
+        env["GOCACHE"] = str(directory / f"{profile}-cache")
     cmd = [go, "build", "-buildvcs=false", "-trimpath", "-ldflags=-buildid=",
            *flags, "-o", target, "."]
     if tags:
         cmd.insert(-1, "-tags=" + ",".join(tags))
     cwd = Path(__file__).resolve().parent
-    if source is not None:
-        # Place the test under each toolchain's GOROOT so it can import
-        # internal packages without editing the stock installation.
-        cwd = source.parent
-        cmd[-1] = source
-        if profile == "stock":
-            virtual = root / source.relative_to(Path(os.environ["GOROOT"]).resolve())
-            overlay = directory / "overlay.json"
-            overlay.write_text(json.dumps({"Replace": {str(virtual): str(source)}}))
-            cmd[-1:] = [f"-overlay={overlay}", virtual]
+    if sources:
+        # Place the same files at matching virtual paths in each GOROOT.
+        # Using an overlay only for stock changes the file names recorded
+        # by -trimpath and prevents byte-for-byte comparison.
+        base = root / cwd.relative_to(Path(os.environ["GOROOT"]).resolve()) / "netpoll"
+        replacements = {str(base / src.name): str(src) for src in sources}
+        overlay = directory / "overlay.json"
+        overlay.write_text(json.dumps({"Replace": replacements}))
+        cmd[-1:] = [f"-overlay={overlay}", *replacements]
     start = time.monotonic_ns()
     subprocess.run(cmd, cwd=cwd, env=env, check=True)
     elapsed = (time.monotonic_ns() - start) / 1e6

@@ -118,7 +118,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 			return
 		}
 	}
-	frames := bindSyncMethods(pkg, readTemplate)
+	frames, receivers := bindSyncMethods(pkg, readTemplate)
 	if base.Errors() != 0 {
 		return
 	}
@@ -191,7 +191,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 	}
 	// Resolve optional methods and concrete argument types before
 	// checking whether a helper forwards a private builder write.
-	buffers := lowerInterfaceParams(pkg)
+	buffers := lowerInterfaceParams(pkg, receivers)
 	if base.Errors() == 0 {
 		lowerReflection(pkg)
 	}
@@ -207,15 +207,26 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 	orders := make(map[*ir.Func]callOrders)
 	for _, fn := range pkg.Funcs {
 		ir.WithFunc(fn, func() {
-			lowerLocalInterfaces(fn, traps, ownerSlots[fn], true)
+			lowerLocalInterfaces(fn, traps, ownerSlots[fn], receivers)
 			// Canonicalize pointer copies before splitting a reset into
 			// two lifetimes. Later reads through either name must see
 			// the new receiver, including reads through an interface.
 			foldStableAliases(fn, borrowedRecord)
+			// Interface slots are now typed pointers. Collapse only
+			// stable copies before checking every access on the owner.
+			if len(receivers.loans) != 0 {
+				foldStableAliases(fn, receivers.loanType)
+			}
 		})
 	}
 	if base.Errors() != 0 {
 		return
+	}
+	if len(receivers.loans) != 0 {
+		receivers.verifyLocalMethods()
+		if base.Errors() != 0 {
+			return
+		}
 	}
 	// Borrow the original slot after resolving any stored writer interfaces.
 	encoders := lowerBuilders(pkg, privateCaps, readTemplate)
@@ -425,7 +436,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 			if plan.entries != nil || plan.drops != nil || plan.pending != nil || plan.guards != nil {
 				ownerSlots[fn] = plan
 			}
-			lowerLocalInterfaces(fn, traps, plan, false)
+			lowerLocalInterfaces(fn, traps, plan, nil)
 		})
 	}
 	if base.Errors() != before {

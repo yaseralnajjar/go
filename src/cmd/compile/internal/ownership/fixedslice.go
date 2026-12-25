@@ -185,7 +185,14 @@ func fixedHost(fn *ir.Func) bool {
 			if !ok || call.Op() != ir.OCALLFUNC && call.Op() != ir.OPRINT && call.Op() != ir.OPRINTLN {
 				return true
 			}
-			for _, v := range call.Args {
+			for i, v := range call.Args {
+				// A direct method can defer release of its pointer-free
+				// receiver. The defer checker pins that separate loan.
+				if i == 0 && pointer(v.Type()) {
+					if target := directTarget(call); target != nil && len(target.Dcl) > 0 && localSyncReceiver(target.Dcl[0]) {
+						continue
+					}
+				}
 				if p, ok := v.(*ir.Name); ok && p.Class == ir.PAUTO && p.Curfn == fn && view(p.Type()) {
 					// Only declarations with an independently verified
 					// allocation and an exact saved header can register.

@@ -4,6 +4,7 @@
 
 """Measure checked FD lifetimes under concurrent, persistent TCP traffic."""
 
+import argparse
 from contextlib import ExitStack
 import json
 import os
@@ -24,7 +25,20 @@ def child_cpu():
     return usage.ru_utime + usage.ru_stime
 
 
-def exercise(binary):
+def check_receipts(replies, batch):
+    first = batch * len(replies) + 1
+    remaining = set(range(first, first + len(replies)))
+    for line in replies:
+        reply = json.loads(line)
+        request = reply["Request"]
+        if request not in remaining or reply != {
+            "Request": request, "Total": (batch + 1) * 1024, "Size": 1024,
+        }:
+            raise RuntimeError(f"unexpected receipt in batch {batch}: {line!r}")
+        remaining.remove(request)
+
+
+def exercise(binary, receipts=False, rounds=1024):
     cpu = child_cpu()
     samples, batches = [], []
     env = dict(os.environ, GOMAXPROCS="4")
@@ -39,17 +53,26 @@ def exercise(binary):
                 readers = [stack.enter_context(c.makefile("rb")) for c in clients]
                 for c in clients:
                     c.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-                for i in range(1024):
-                    data = [(i * len(clients) + j).to_bytes(4, "little") * 256
-                            for j in range(len(clients))]
+                for i in range(rounds):
+                    if receipts:
+                        data = [f"{i:07d}{j}".encode().ljust(1023, b"x") + b"\n"
+                                for j in range(len(clients))]
+                    else:
+                        data = [(i * len(clients) + j).to_bytes(4, "little") * 256
+                                for j in range(len(clients))]
                     start = time.monotonic_ns()
                     for c, request in zip(clients, data):
                         c.sendall(request)
-                    for r, request in zip(readers, data):
-                        if r.read(len(request)) != request:
-                            raise RuntimeError("missing or crossed reply")
+                    if receipts:
+                        replies = [r.readline(256) for r in readers]
+                    else:
+                        replies = [r.read(len(request)) for r, request in zip(readers, data)]
                     batches.append(time.monotonic_ns() - start)
-                    if (i + 1) % 32 == 0:
+                    if receipts:
+                        check_receipts(replies, i)
+                    elif replies != data:
+                        raise RuntimeError("missing or crossed reply")
+                    if (i + 1) % 32 == 0 or i + 1 == rounds:
                         samples.append(snapshot(server.pid, (i + 1) * len(clients)))
                 for c in clients:
                     c.shutdown(socket.SHUT_WR)
@@ -70,20 +93,30 @@ def exercise(binary):
 
 
 def main():
-    source = Path(__file__).resolve().parents[1] / "netpoll" / "workers.go"
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--receipts", action="store_true",
+                        help="read buffered lines and return JSON receipts instead of echoing bytes")
+    parser.add_argument("--batches", type=int, default=1024, help="batches of eight concurrent requests")
+    parser.add_argument("--trials", type=int, default=7, help="trials per profile")
+    args = parser.parse_args()
+    if args.batches <= 0 or args.trials <= 0:
+        parser.error("batches and trials must be positive")
+    workload = "receipts" if args.receipts else "workers"
+    network = Path(__file__).resolve().parents[1] / "netpoll"
+    sources = [network / "listener.go", network / f"{workload}.go"]
     with tempfile.TemporaryDirectory() as tmp:
         directory = Path(tmp)
-        entries = {name: build(directory, name, flags, [], source=source)
+        entries = {name: build(directory, name, flags, [], sources=sources)
                    for name, flags in PROFILES.items()}
         if entries["stock"]["sha256"] != entries["ordinary"]["sha256"]:
             raise RuntimeError("ordinary build differs from stock")
         rng = random.Random(1)
-        for trial in range(7):
+        for trial in range(args.trials):
             order = list(entries)
             rng.shuffle(order)
             for name in order:
-                result = exercise(directory / name)
-                print(json.dumps(dict(entries[name], trial=trial, **result)), flush=True)
+                result = exercise(directory / name, args.receipts, args.batches)
+                print(json.dumps(dict(entries[name], workload=workload, trial=trial, **result)), flush=True)
 
 
 if __name__ == "__main__":

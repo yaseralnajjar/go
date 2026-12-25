@@ -795,6 +795,22 @@ Only a strict result that may be negative uses the last bit. The reader
 rejects inconsistent combinations. The [linker test](linkheader_test.go)
 also checks that an archive from version 205 cannot enter a new binary.
 
+A [count summary](countwindow.go) relates a returned byte count to
+the parameter length **at entry**. A callee can shorten its copy of
+the slice header. The [control-flow proof](readprogress.go) checks
+every definition, including loop backedges. A suffix fits by construction.
+A constant upper index requires a sufficient length on every incoming
+path. A length guard on an earlier header suffices by induction since
+that header also had to fit the entry length. Capacity alone proves
+nothing about the entry length. This invariant cannot prove a subscript
+is safe on the current, possibly shorter header.
+
+Direct deferred calls cannot change unnamed results. A recovered
+exit with zero results satisfies the count bound. Closures and deferred
+calls with named results require a separate proof. The [regressions](countwindow_linux_amd64_test.go)
+exercise imported summaries, empty inputs, header replacement and guards
+on a different input.
+
 A caller may replace a read count on one branch and use the resulting prefix after the branches join. The [reaching definition check](readcount.go) follows both values through local copies. It reads the incoming values of parallel assignments. A successful error test establishes a nonnegative count only at the call that assigned both reaching values. Overwriting the original error leaves a saved copy intact. Overwriting that copy with nil proves nothing about the count. A replacement constant needs a separate length proof on its own path. For example, assigning `n = 3` before slicing `p[:n]` requires at least three elements. Indexing `p[n]` requires four. A preceding length guard or the allocation itself can establish that minimum. A shortened or replaced header needs a new proof. [Tests](countwindow_linux_amd64_test.go) cover copied counts, successive reads, unrelated errors and guards on the wrong branch.
 
 A comparison can follow a copy. For example, after `saved := n`, testing `n >= 0` can establish the lower bound of `saved`. The [solver](reaching.go) follows both values backwards. A count comparison applies only when the two paths meet at the same binding at the same program point. A write to either name can separate the paths. A successful status check must still lead to the same producer as the count. Neither proof transfers an upper bound to a different buffer.
@@ -3156,10 +3172,25 @@ A direct call passes the address as the first argument of a checked
 method body. Recursive and nested calls use the same convention.
 The compiler accounts for every receiver occurrence, including implicit
 addresses, hidden operands and closure captures. Only its declaration,
-initialization, direct calls, checked mutex operations and data field
+initialization, verified calls, checked mutex operations and data field
 projections can account for a use. Copying the record, changing the
 pointer or publishing it into a worker fails this proof. The usual
 borrow and escape checks still govern addresses of individual fields.
+
+A fresh pointer can be borrowed through several local interfaces.
+For example, the [socket handler](testdata/netpoll/receipts.go) gives
+the same descriptor to a buffered reader and a JSON encoder. The
+conversion identifies candidate methods early enough to check their
+bodies alongside ordinary direct calls. It does not establish a loan.
+
+After [parameter specialization](interfaceparam.go) and projection
+of stored fields, the compiler follows stable copies back to their
+original binding. A forwarded argument must identify the same concrete
+type and a verified binding in the caller. Each specialized parameter
+is itself subject to the receiver audit. All uses must be accounted for
+before the caller's frame can end. [Tests](synclocal_test.go) cover
+multiple callers, forwarding, hidden captures, mutable slots, returned
+interfaces, asynchronous publication and unbalanced locking.
 
 The [mutex audit](mutex.go) requires an acquisition and release on the
 same parameter and the same field. While holding the lock, access to

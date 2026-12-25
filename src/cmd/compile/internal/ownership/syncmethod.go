@@ -25,6 +25,8 @@ type syncMethodKey struct {
 
 type syncMethods struct {
 	fresh, used ir.NameSet
+	loans       map[*types.Type]bool // concrete receiver types in interface conversions
+	inputs      ir.NameSet           // specialized formals that must borrow a local receiver
 	local       map[*ir.Func]*ir.Func
 	pkg         *ir.Package
 	read        func(*ir.Package, *ir.Func) *ir.Func
@@ -64,7 +66,7 @@ func SyncMethodTemplate(pkg *ir.Package, fn *ir.Func) bool {
 // receiver binding and argument order as the selected instance.
 type methodFrames map[*ir.Func]func() *ir.Func
 
-func bindSyncMethods(pkg *ir.Package, read func(*ir.Package, *ir.Func) *ir.Func) methodFrames {
+func bindSyncMethods(pkg *ir.Package, read func(*ir.Package, *ir.Func) *ir.Func) (methodFrames, *syncMethods) {
 	records := syncRecords{channels: true, contains: make(map[*types.Type]bool)}
 	p := syncMethods{pkg: pkg, read: read, methods: make(map[*ir.Func]bool)}
 	for fn := range pkg.OwnershipTemplates {
@@ -94,7 +96,7 @@ func bindSyncMethods(pkg *ir.Package, read func(*ir.Package, *ir.Func) *ir.Func)
 		}
 	}
 	if len(p.methods) == 0 && (base.Ctxt.Pkgpath != "main" || types.PkgMap()["sync"] == nil) {
-		return nil
+		return nil, &p
 	}
 	p.instances = make(map[syncMethodKey]*ir.Func)
 	p.local = make(map[*ir.Func]*ir.Func)
@@ -140,7 +142,7 @@ func bindSyncMethods(pkg *ir.Package, read func(*ir.Package, *ir.Func) *ir.Func)
 		}
 	}
 	if !export && len(p.locals)+len(p.roots)+len(p.fresh) == 0 {
-		return nil
+		return nil, &p
 	}
 
 	// The reader appends private copies and their nested closures. A
@@ -152,11 +154,12 @@ func bindSyncMethods(pkg *ir.Package, read func(*ir.Package, *ir.Func) *ir.Func)
 		}
 	}
 	direct := p.bindPublishedFields()
-	if len(p.local) != 0 {
+	if len(p.local) != 0 && len(p.loans) == 0 {
 		p.verifyLocalMethods()
 	}
+
 	if !export && len(p.instances)+len(p.local) == 0 && !direct {
-		return nil
+		return nil, &p
 	}
 	// The main package has no importers. Retire the entire method
 	// set for a specialized receiver, including unused methods that
@@ -186,7 +189,7 @@ func bindSyncMethods(pkg *ir.Package, read func(*ir.Package, *ir.Func) *ir.Func)
 		return false
 	})
 	if len(p.instances) == 0 && !direct {
-		return nil
+		return nil, &p
 	}
 	var inputs receiverInputs
 	for _, fn := range pkg.Funcs {
@@ -214,7 +217,7 @@ func bindSyncMethods(pkg *ir.Package, read func(*ir.Package, *ir.Func) *ir.Func)
 			}
 		}
 	}
-	return frames
+	return frames, &p
 }
 
 // Expose fresh receiver bindings before specializing method calls.
@@ -409,13 +412,12 @@ func (p *syncMethods) frame(key syncMethodKey, instance *ir.Func, in *receiverIn
 
 func (p *syncMethods) bind(n ir.Node) ir.Node {
 	switch v := n.(type) {
+	case *ir.ConvExpr:
+		p.prepareLoan(v)
 	case *ir.CallExpr:
 		if sel, ok := v.Fun.(*ir.SelectorExpr); ok && v.Op() == ir.OCALLFUNC && sel.Op() == ir.OMETHEXPR && len(v.Args) != 0 {
 			if fn := p.localMethod(sel, v.Args[0]); fn != nil {
-				v.Fun = fn.Nname
-				if fn.Type().NumResults() > 1 {
-					v.SetType(fn.Type().ResultsTuple())
-				}
+				bindLocalCall(v, fn)
 			} else if fn := p.instance(sel, v.Args[0]); fn != nil {
 				v.Fun = fn.Nname
 				v.Args = v.Args[1:]

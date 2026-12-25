@@ -104,7 +104,9 @@ func inferCountParams(pkg *ir.Package, checked map[*ir.Func]bool) {
 					}
 					returns = append(returns, ret)
 				}
-				return n.Op() == ir.ODEFER || n.Op() == ir.OCLOSURE
+				// A direct defer cannot replace unnamed results. A
+				// recovered exit returns zeroes, which satisfy the bound.
+				return n.Op() == ir.OCLOSURE || n.Op() == ir.ODEFER && (sig.Result(0).Sym != nil || sig.Result(1).Sym != nil)
 			}) || len(returns) == 0 {
 				continue
 			}
@@ -112,7 +114,7 @@ func inferCountParams(pkg *ir.Package, checked map[*ir.Func]bool) {
 		params:
 			for i, param := range sig.Params() {
 				p, _ := param.Nname.(*ir.Name)
-				if p == nil || p.Class != ir.PPARAM || p.Curfn != fn || !view(param.Type) || ir.Reassigned(p) {
+				if p == nil || p.Class != ir.PPARAM || p.Curfn != fn || !view(param.Type) || !guards.inputBound(fn, p) {
 					continue
 				}
 				// A progress loop also covers bare returns of its named

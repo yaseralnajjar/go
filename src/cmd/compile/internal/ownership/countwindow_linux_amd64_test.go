@@ -532,3 +532,40 @@ func TestByteSpan(t *testing.T) {
 		}
 	}
 }
+
+// An exported count may refer to the initial length after guarded
+// clipping and a deferred call. Spare capacity cannot justify a cut.
+func TestCountWindowClipped(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "part/part.go", `package part
+func finish(){}
+func Size(p []byte)(int,error){
+ defer finish()
+ if len(p)>3{p=p[:3]}
+ return len(p),nil
+}`)
+	write(t, dir, "main.go", `package main
+import "example.org/check/part"
+func consume(p []byte)int{n,e:=part.Size(p);if e!=nil{return -1};return len(p[:n])}
+func main(){p:=make([]byte,5);println(consume(p),consume(p[:1]),consume(p[:0]))}`)
+	checkProfiles(t, dir, "3 1 0\n")
+}
+
+func TestCountWindowGrowthReject(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"capacity", "if cap(p)>3{p=p[:3]}"},
+		{"different input", "if len(q)>3{p=p[:3]}"},
+		{"alternative", "if len(p)>3 || len(q)>3{p=p[:3]}"},
+		{"replacement", "p=q"},
+		{"loop", "for i:=range 2{if i>0{p=q}}"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+func size(p,q []byte)(int,error){`+tc.body+`;return len(p),nil}
+func consume(p,q []byte)int{n,e:=size(p,q);if e!=nil{return -1};return len(p[:n:n])}
+func main(){p:=make([]byte,4);q:=make([]byte,5);println(consume(p[:0],q))}`)
+			rejectProfiles(t, dir)
+		})
+	}
+}

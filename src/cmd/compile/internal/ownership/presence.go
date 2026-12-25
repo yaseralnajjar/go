@@ -113,6 +113,9 @@ func (f *forwardFlow) guardSince(entry, read *flowPoint, x *ir.Name, cache bool,
 
 // A bare boolean can also establish a fact about a sibling result.
 // Both successor edges must remain distinguishable after graph construction.
+// A nil binding requests an entry invariant. The caller must prove
+// separately that every definition preserves it. Never cache such a
+// proof in the per-binding cache.
 func (f *forwardFlow) guardEdges(entry, read *flowPoint, x *ir.Name, cache bool, proves func(ir.Node, bool) bool, establishes func(ir.Node) bool) bool {
 	// Cache only completed proofs. A failed query for a local
 	// slot must not establish presence for a subsequent query.
@@ -121,17 +124,17 @@ func (f *forwardFlow) guardEdges(entry, read *flowPoint, x *ir.Name, cache bool,
 	for len(work) != 0 {
 		p := work[len(work)-1]
 		work = work[:len(work)-1]
-		if cache && p.seen == x || seen[p] {
+		if cache && x != nil && p.seen == x || seen[p] {
 			continue
 		}
 		seen[p] = true
 		if establishes != nil && p != read && establishes(f.stmt[p]) {
 			continue
 		}
-		if p == entry || p.def == x || x.Defn != nil && f.stmt[p] == x.Defn {
+		if p == entry {
 			return false
 		}
-		if writesIndex(f.stmt[p], x, nil) {
+		if x != nil && (p.def == x || x.Defn != nil && f.stmt[p] == x.Defn || writesIndex(f.stmt[p], x, nil)) {
 			return false
 		}
 		for _, pred := range p.pred {
@@ -143,7 +146,7 @@ func (f *forwardFlow) guardEdges(entry, read *flowPoint, x *ir.Name, cache bool,
 			work = append(work, pred)
 		}
 	}
-	if cache {
+	if cache && x != nil {
 		for p := range seen {
 			p.seen = x
 		}
