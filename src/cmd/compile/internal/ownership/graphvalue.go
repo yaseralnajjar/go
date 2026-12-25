@@ -72,13 +72,19 @@ func (g *closedGraph) conflict(n ir.Node, reason string) graphValue {
 
 // An inline value copy duplicates only the materialized fields. A link
 // continues to point to its original object, including a back edge.
-func (v graphValue) copied() graphValue {
+// When the copy is an operand in a larger expression, record a read
+// of each whole inline object. A later call can change even a field
+// that has never been materialized. A nil field denotes such a read.
+func (v graphValue) copied(reads map[graphField]bool) graphValue {
 	if !v.typ.IsStruct() {
 		return v
 	}
+	if reads != nil {
+		reads[graphField{object: v.object}] = true
+	}
 	next := &graphObject{fields: make(map[*types.Field]graphValue, len(v.object.fields))}
 	for k, field := range v.object.fields {
-		next.fields[k] = field.copied()
+		next.fields[k] = field.copied(reads)
 	}
 	v.object = next
 	return v
@@ -143,32 +149,32 @@ func (f *graphFrame) expr(n ir.Node) graphValue {
 		if n.Prealloc != nil {
 			break
 		}
-		if n.Op() == ir.OADDR && graphFamily(n.X.Type()) {
+		if (n.Op() == ir.OADDR || n.Op() == ir.OPTRLIT && n.X.Op() == ir.OSTRUCTLIT) && graphFamily(n.X.Type()) {
 			v := f.expr(n.X)
 			if v.object != nil {
 				return graphValue{typ: t, object: v.object}
 			}
 		}
-		if n.Op() == ir.OPTRLIT {
-			lit, ok := n.X.(*ir.CompLitExpr)
-			if !ok || lit.Op() != ir.OSTRUCTLIT || lit.Prealloc != nil || len(lit.Init()) != 0 || !graphFamily(lit.Type()) {
-				break
-			}
-			v := graphZero(n, lit.Type())
-			v.typ = t
-			for _, elt := range lit.List {
-				k, ok := elt.(*ir.StructKeyExpr)
-				if !ok || k.Field == nil || len(k.Init()) != 0 || k.Field.Type.IsStruct() {
-					return f.fail(elt)
-				}
-				val := f.expr(k.Value)
-				if val.typ == nil || !types.IdenticalStrict(k.Field.Type, val.typ) {
-					return f.fail(elt)
-				}
-				v.object.fields[k.Field] = val
-			}
-			return v
+	case *ir.CompLitExpr:
+		if n.Op() != ir.OSTRUCTLIT || n.Prealloc != nil || !graphFamily(t) {
+			break
 		}
+		v := graphZero(n, t)
+		for _, elt := range n.List {
+			k, ok := elt.(*ir.StructKeyExpr)
+			if !ok || k.Field == nil || len(k.Init()) != 0 {
+				return f.fail(elt)
+			}
+			val := f.expr(k.Value)
+			if val.typ == nil || !types.IdenticalStrict(k.Field.Type, val.typ) {
+				return f.fail(elt)
+			}
+			if val.typ.IsStruct() && f.reads == nil {
+				f.reads = make(map[graphField]bool)
+			}
+			v.object.fields[k.Field] = val.copied(f.reads)
+		}
+		return v
 	case *ir.StarExpr:
 		if n.Op() == ir.ODEREF && graphFamily(t) {
 			v := f.expr(n.X)
@@ -273,7 +279,7 @@ func (f *graphFrame) assign(dst, src ir.Node, op ir.Op) {
 		// Do not freeze a read across a competing store, even when it
 		// reaches the field through a different alias or a nested call.
 		for caller := f.parent; caller != nil; caller = caller.parent {
-			if caller.reads[graphField{r, n.Selection}] {
+			if caller.reads[graphField{r, n.Selection}] || caller.reads[graphField{object: r}] {
 				f.conflict(n, "graph field read and replacement in the same expression require separate statements")
 				return
 			}

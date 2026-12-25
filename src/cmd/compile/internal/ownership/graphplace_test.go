@@ -104,6 +104,64 @@ func main(){
 	checkProfiles(t, dir, "7 66 true false false 66 true\n")
 }
 
+// A literal copies inline state at construction and keeps the original
+// targets of its links. Conditional mutations must follow only the arm
+// selected by the graph, including short-circuit evaluation.
+func TestClosedGraphLiterals(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", embeddedGraph+`
+func(r *Root) Value()int{return r.X.value}
+func classify(n int) int {
+ r:=Root{X: Item{value:n}}
+ if r.Value()>0 { return 1 }
+ return 0
+}
+func main(){
+ a:=Root{}
+ a.Init()
+ b:=Root{X:a.X}
+ c:=&Root{X:Item{p:&a,next:&b.X,value:6}}
+ if b.X.p==&a && b.X.next==&a.X {
+    b.X.value=42
+    if c.X.next==&a.X { a.X.value=100 } else { c.X.value=5 }
+ } else { b.X.value=0 }
+ if c.X.p==&a || a.Change()==1 {println(a.X.value,b.X.value,c.X.next.value,c.X.value)}
+ println(classify(1),classify(-1))
+}
+`)
+	checkProfiles(t, dir, "7 42 42 5\n1 0\n")
+}
+
+// A call can replace a field of the copied object before the implicit
+// load, even though no single field read occurs in the source.
+func TestClosedGraphLiteralConflict(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", embeddedGraph+`
+func consume(r *Root,n int)int{return r.X.value+n}
+func main(){
+ a:=new(Root)
+ a.Init()
+ println(consume(&Root{X:a.X}, a.Change()))
+}
+`)
+	rejectProfilesWith(t, dir, "graph field read and replacement")
+}
+
+func TestClosedGraphConditionalEscape(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", embeddedGraph+`
+func update(n int) int {
+ a:=Root{}
+ a.Init()
+ a.X.value=n
+ if a.X.value>0 {a.Change()}
+ return a.X.value
+}
+func main(){println(update(1))}
+`)
+	rejectProfiles(t, dir)
+}
+
 func TestClosedGraphReject(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
 		{"assertion", "println(x.Value.(uint))"},

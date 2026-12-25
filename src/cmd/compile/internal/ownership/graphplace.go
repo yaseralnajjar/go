@@ -5,7 +5,10 @@
 package ownership
 
 import (
+	"go/constant"
+
 	"cmd/compile/internal/ir"
+	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/types"
 )
 
@@ -155,7 +158,7 @@ func (f *graphFrame) statement(stmt ir.Node) ir.Node {
 					f.fail(as)
 				}
 				if f.bad == nil {
-					f.vars[x] = v.copied()
+					f.vars[x] = v.copied(nil)
 				}
 				return nil
 			}
@@ -180,6 +183,28 @@ func (f *graphFrame) statement(stmt ir.Node) ir.Node {
 			n.Y = f.output(n.Y)
 			return n
 		}
+	case *ir.BlockStmt:
+		if len(n.Init()) != 0 {
+			break
+		}
+		n.List = f.statements(n.List)
+		return n
+	case *ir.IfStmt:
+		// Materialize the condition once. A dynamic condition may
+		// select ordinary code, but cannot split the graph state.
+		// The final reference audit checks both remaining arms.
+		if len(n.Init()) != 0 || !f.touches(n.Cond) {
+			break
+		}
+		n.Cond = f.output(n.Cond)
+		if f.bad == nil && ir.IsConst(n.Cond, constant.Bool) {
+			branch := n.Else
+			if ir.BoolVal(n.Cond) {
+				branch = n.Body
+			}
+			return typecheck.Stmt(ir.NewBlockStmt(n.Pos(), f.statements(branch)))
+		}
+		return n
 	case *ir.ForStmt:
 		f.walk(n)
 		return nil
@@ -217,6 +242,29 @@ func (f *graphFrame) statement(stmt ir.Node) ir.Node {
 	return stmt
 }
 
+// Isolate each statement list's prefix. In particular, evaluating a
+// condition can generate scalar stores that must precede the first
+// statement of the selected branch.
+func (f *graphFrame) statements(list ir.Nodes) ir.Nodes {
+	outer := f.prefix
+	f.prefix = nil
+	var body ir.Nodes
+	for _, stmt := range list {
+		clear(f.reads)
+		op := f.statement(stmt)
+		if f.bad != nil {
+			break
+		}
+		body = append(body, f.prefix...)
+		f.prefix = nil
+		if op != nil {
+			body = append(body, op)
+		}
+	}
+	f.prefix = outer
+	return body
+}
+
 func (b *graphBodies) project(fn *ir.Func) {
 	g := closedGraph{bodies: b, caller: fn, active: make(map[*ir.Func]bool)}
 	f := graphFrame{closedGraph: &g, fn: fn, vars: make(map[*ir.Name]graphValue)}
@@ -229,19 +277,10 @@ func (b *graphBodies) project(fn *ir.Func) {
 	}
 	// Bound the work through diamonds in the acyclic call graph.
 	g.budget = 8 * recordCost(fn)
-	var body ir.Nodes
-	for _, stmt := range fn.Body {
-		clear(f.reads)
-		op := f.statement(stmt)
-		if g.bad != nil {
-			reject(g.bad, g.reason)
-			return
-		}
-		body = append(body, g.prefix...)
-		g.prefix = nil
-		if op != nil {
-			body = append(body, op)
-		}
+	body := f.statements(fn.Body)
+	if g.bad != nil {
+		reject(g.bad, g.reason)
+		return
 	}
 	// A hidden operand or capture still pointing at a virtual object
 	// would outlive the binding. Audit all resulting statements before

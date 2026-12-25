@@ -83,7 +83,7 @@ func validRowUses(fn *ir.Func, storage map[*ir.Name]*ir.Name) bool {
 			case *ir.UnaryExpr:
 				return p.Op() != ir.OLEN && p.Op() != ir.OCAP
 			case *ir.IndexExpr:
-				return p.Op() != ir.OINDEX || p.X != x || !rowConsumer(p, w.grand, w.outer, &snapshots)
+				return p.Op() != ir.OINDEX || p.X != x || !rowConsumer(fn, p, w.grand, w.outer, &snapshots)
 			case *ir.CallExpr:
 				if p.Op() == ir.OAPPEND {
 					as, ok := w.grand.(*ir.AssignStmt)
@@ -97,7 +97,7 @@ func validRowUses(fn *ir.Func, storage map[*ir.Name]*ir.Name) bool {
 			s, _ := loop.X.(*ir.Name)
 			if rows.Has(s) && w.parent != loop {
 				if _, decl := w.parent.(*ir.Decl); !decl {
-					return !rowConsumer(x, w.parent, w.grand, &snapshots)
+					return !rowConsumer(fn, x, w.parent, w.grand, &snapshots)
 				}
 			}
 		}
@@ -116,7 +116,9 @@ func validRowUses(fn *ir.Func, storage map[*ir.Name]*ir.Name) bool {
 		}
 		w.children(fn)
 		for x := range snapshots {
-			if counts[x] != 2 {
+			// One declaration, one store and one conversion. Hidden
+			// operands and extra reads count as uses too.
+			if counts[x] != 3 {
 				return false
 			}
 		}
@@ -124,7 +126,7 @@ func validRowUses(fn *ir.Func, storage map[*ir.Name]*ir.Name) bool {
 	return true
 }
 
-func rowConsumer(row, parent, grand ir.Node, snapshots *ir.NameSet) bool {
+func rowConsumer(fn *ir.Func, row, parent, grand ir.Node, snapshots *ir.NameSet) bool {
 	switch p := parent.(type) {
 	case *ir.UnaryExpr:
 		return p.Op() == ir.OLEN && p.X == row
@@ -147,15 +149,18 @@ func rowConsumer(row, parent, grand ir.Node, snapshots *ir.NameSet) bool {
 		return spreadSource(p, row)
 	case *ir.AssignStmt:
 		tmp, ok := p.X.(*ir.Name)
-		if !ok || !tmp.AutoTemp() || tmp.Addrtaken() || p.Y != row || p.Def || len(p.Init()) != 0 {
+		// bindString declares the borrowed header at the copy site.
+		// Its lifetime cannot extend across iterations or another store.
+		if !ok || !tmp.AutoTemp() || tmp.Curfn != fn || tmp.Class != ir.PAUTO || tmp.IsClosureVar() || tmp.Addrtaken() ||
+			!types.IdenticalStrict(tmp.Type(), row.Type()) || p.Y != row || p.Def || !recordDecl(p, tmp) || p.Init()[0].Op() != ir.ODCL {
 			return false
 		}
 		out, ok := grand.(*ir.AssignStmt)
-		if !ok {
+		if !ok || len(out.Init()) == 0 || out.Init()[len(out.Init())-1] != p {
 			return false
 		}
 		conv, ok := out.Y.(*ir.ConvExpr)
-		if !ok || conv.X != tmp || !ir.StringSnapshotSource(conv) {
+		if !ok || conv.X != tmp || len(conv.Init()) != 0 || !ir.StringSnapshotSource(conv) {
 			return false
 		}
 		info := typecheck.Target.OwnershipStringSnapshots[conv]

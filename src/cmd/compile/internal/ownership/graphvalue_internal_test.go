@@ -54,7 +54,7 @@ func FuzzClosedGraphCopy(f *testing.F) {
 			case 0:
 				copy := *model[b]
 				model[a] = &copy
-				roots[a] = roots[b].copied()
+				roots[a] = roots[b].copied(nil)
 			case 1:
 				model[a].link = &model[b].item
 				r[link] = graphValue{typ: link.Type, object: s[item].object}
