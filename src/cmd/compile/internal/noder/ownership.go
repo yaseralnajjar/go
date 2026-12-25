@@ -362,8 +362,14 @@ func (pw *pkgWriter) allowEntryLaunch(stmt syntax.Stmt, allowed map[*syntax.Call
 	if len(body) == 0 {
 		return
 	}
+	// Permit one direct launch. Input preparation can precede it
+	// in a range. The typed pass checks the path and range key.
 	if call, ok := body[0].(*syntax.CallStmt); ok && call.Tok == syntax.Go {
 		allowed[call] = true
+	} else if _, ok := loop.Init.(*syntax.RangeClause); ok && len(body) > 1 {
+		if call, ok := body[len(body)-1].(*syntax.CallStmt); ok && call.Tok == syntax.Go {
+			allowed[call] = true
+		}
 	}
 	// The final Wait bounds all possible registration intervals. The
 	// typed pass checks intervening parent work and each matching drain.

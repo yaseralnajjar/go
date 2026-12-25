@@ -24,14 +24,16 @@ type syncMethodKey struct {
 }
 
 type syncMethods struct {
-	pkg       *ir.Package
-	read      func(*ir.Package, *ir.Func) *ir.Func
-	methods   map[*ir.Func]bool
-	instances map[syncMethodKey]*ir.Func
-	locals    map[*ir.Name]*ir.AssignStmt
-	roots     map[*ir.Name]ir.Node
-	paths     map[receiverStep]ir.Node
-	bound     map[*ir.Name]*ir.Name
+	fresh, used ir.NameSet
+	local       map[*ir.Func]*ir.Func
+	pkg         *ir.Package
+	read        func(*ir.Package, *ir.Func) *ir.Func
+	methods     map[*ir.Func]bool
+	instances   map[syncMethodKey]*ir.Func
+	locals      map[*ir.Name]*ir.AssignStmt
+	roots       map[*ir.Name]ir.Node
+	paths       map[receiverStep]ir.Node
+	bound       map[*ir.Name]*ir.Name
 }
 
 // A synchronization method needs the identity of its receiver. Its
@@ -95,6 +97,7 @@ func bindSyncMethods(pkg *ir.Package, read func(*ir.Package, *ir.Func) *ir.Func)
 		return nil
 	}
 	p.instances = make(map[syncMethodKey]*ir.Func)
+	p.local = make(map[*ir.Func]*ir.Func)
 	p.locals = make(map[*ir.Name]*ir.AssignStmt)
 	p.roots = make(map[*ir.Name]ir.Node)
 	p.paths = make(map[receiverStep]ir.Node)
@@ -105,16 +108,25 @@ func bindSyncMethods(pkg *ir.Package, read func(*ir.Package, *ir.Func) *ir.Func)
 			p.roots[x] = x
 		}
 	}
-	// A top-level declaration in a single-entry main has one
-	// lifetime. Never hoist an initializer or merge loop iterations.
+	// Only a single-entry main can use a fixed storage identity.
+	// In other frames retain the original fresh allocation per invocation.
 	for _, fn := range pkg.Funcs {
-		if !frameMain(fn) || !entryFrame(fn) || ir.Any(fn, func(n ir.Node) bool { return n.Op() == ir.OGOTO }) {
+		if !concreteDeclaration(fn) || p.original(fn) || ir.Any(fn, func(n ir.Node) bool { return n.Op() == ir.OGOTO }) {
 			continue
 		}
-		fn.Body = records.splitDeclarations(fn)
+		fixed := frameMain(fn) && entryFrame(fn)
+		if fixed {
+			fn.Body = records.splitDeclarations(fn)
+		}
 		for _, stmt := range fn.Body {
 			x := records.declaration(fn, stmt)
 			if x == nil {
+				continue
+			}
+			if !fixed {
+				if pointer(x.Type()) && !x.Addrtaken() || x.Type().IsStruct() && plain(x.Type()) {
+					p.fresh.Add(x)
+				}
 				continue
 			}
 			as := stmt.(*ir.AssignStmt)
@@ -127,7 +139,7 @@ func bindSyncMethods(pkg *ir.Package, read func(*ir.Package, *ir.Func) *ir.Func)
 			}
 		}
 	}
-	if !export && len(p.locals)+len(p.roots) == 0 {
+	if !export && len(p.locals)+len(p.roots)+len(p.fresh) == 0 {
 		return nil
 	}
 
@@ -140,7 +152,10 @@ func bindSyncMethods(pkg *ir.Package, read func(*ir.Package, *ir.Func) *ir.Func)
 		}
 	}
 	direct := p.bindPublishedFields()
-	if !export && len(p.instances) == 0 && !direct {
+	if len(p.local) != 0 {
+		p.verifyLocalMethods()
+	}
+	if !export && len(p.instances)+len(p.local) == 0 && !direct {
 		return nil
 	}
 	// The main package has no importers. Retire the entire method
@@ -149,6 +164,9 @@ func bindSyncMethods(pkg *ir.Package, read func(*ir.Package, *ir.Func) *ir.Func)
 	// left without a checked instance.
 	if base.Ctxt.Pkgpath == "main" {
 		bound := make(map[*types.Type]bool)
+		for method := range p.local {
+			bound[method.Type().Recv().Type.Elem()] = true
+		}
 		for key := range p.instances {
 			bound[key.method.Type().Recv().Type.Elem()] = true
 		}
@@ -323,23 +341,36 @@ func (p *syncMethods) location(n ir.Node) ir.Node {
 	return node
 }
 
+// Both fixed and borrowed instances come from the same typed method
+// template. Verify the origin and explicit receiver before changing
+// its calling convention or borrowing any fields.
+func (p *syncMethods) receiver(fn, method *ir.Func) *ir.Name {
+	if fn == nil || len(fn.Dcl) == 0 || p.pkg.OwnershipMethodOrigins[fn] != method {
+		return nil
+	}
+	recv := fn.Dcl[0]
+	sig := fn.Type()
+	if sig.NumParams() != method.Type().NumParams()+1 || sig.Param(0).Nname != recv ||
+		recv.Class != ir.PPARAM || recv.Curfn != fn || recv.Addrtaken() ||
+		!types.Identical(recv.Type(), method.Type().Recv().Type) {
+		return nil
+	}
+	delete(p.pkg.OwnershipMethodOrigins, fn)
+	if method.Sym().Pkg != types.LocalPkg {
+		RecordTemplateCalls(p.pkg, fn)
+	}
+	return recv
+}
+
 func (p *syncMethods) attach(fn *ir.Func, key syncMethodKey) bool {
-	if fn == nil || len(fn.Dcl) == 0 || p.pkg.OwnershipMethodOrigins[fn] != key.method {
+	recv := p.receiver(fn, key.method)
+	if recv == nil || !types.Identical(recv.Type().Elem(), key.root.Type()) {
 		return false
 	}
 	sig := fn.Type()
-	recv := fn.Dcl[0]
-	if sig.NumParams() != key.method.Type().NumParams()+1 || sig.Param(0).Nname != recv || recv.Addrtaken() ||
-		!types.Identical(recv.Type(), key.method.Type().Recv().Type) || !types.Identical(recv.Type().Elem(), key.root.Type()) {
-		return false
-	}
-	delete(p.pkg.OwnershipMethodOrigins, fn)
 	p.roots[recv] = key.root
 	fn.Dcl = fn.Dcl[1:]
 	fn.Nname.SetType(types.NewSignature(nil, sig.Params()[1:], sig.Results()))
-	if key.method.Sym().Pkg != types.LocalPkg {
-		RecordTemplateCalls(p.pkg, fn)
-	}
 	return true
 }
 
@@ -380,7 +411,12 @@ func (p *syncMethods) bind(n ir.Node) ir.Node {
 	switch v := n.(type) {
 	case *ir.CallExpr:
 		if sel, ok := v.Fun.(*ir.SelectorExpr); ok && v.Op() == ir.OCALLFUNC && sel.Op() == ir.OMETHEXPR && len(v.Args) != 0 {
-			if fn := p.instance(sel, v.Args[0]); fn != nil {
+			if fn := p.localMethod(sel, v.Args[0]); fn != nil {
+				v.Fun = fn.Nname
+				if fn.Type().NumResults() > 1 {
+					v.SetType(fn.Type().ResultsTuple())
+				}
+			} else if fn := p.instance(sel, v.Args[0]); fn != nil {
 				v.Fun = fn.Nname
 				v.Args = v.Args[1:]
 				if fn.Type().NumResults() > 1 {

@@ -12,6 +12,8 @@ import (
 	"io"
 	"net"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -27,7 +29,7 @@ func TestNetpoll(t *testing.T) {
 		{"ordinary", nil}, {"ownership", []string{"-ownership"}}, {"debug", []string{"-ownership", "-gcflags=all=-N -l"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			for _, name := range []string{"relay", "interrupt", "serial"} {
+			for _, name := range []string{"workers", "relay", "interrupt", "serial"} {
 				t.Run(name, func(t *testing.T) {
 					bin := filepath.Join(t.TempDir(), "app")
 					args := append([]string{"build", "-buildvcs=false", "-o", bin}, tc.flags...)
@@ -39,7 +41,11 @@ func TestNetpoll(t *testing.T) {
 					}
 					ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 					defer cancel()
-					if name == "relay" {
+					switch name {
+					case "workers":
+						testAcceptedTCP(t, ctx, bin)
+						return
+					case "relay":
 						testRelay(t, ctx, bin)
 						return
 					}
@@ -135,5 +141,55 @@ func testRelay(t *testing.T, ctx context.Context, bin string) {
 	}
 	if err := cmd.Wait(); err != nil || string(out) != "131072 true true\n" {
 		t.Fatalf("relay: %v %q", err, out)
+	}
+}
+
+// Unlike the relay, the child owns its listener and creates the
+// descriptor state inside each concurrently active handler.
+func testAcceptedTCP(t *testing.T, ctx context.Context, bin string) {
+	cmd := testenv.CommandContext(t, ctx, bin)
+	pipe, err := cmd.StderrPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if cmd.ProcessState == nil {
+			cmd.Process.Kill()
+			cmd.Wait()
+		}
+	}()
+	r := bufio.NewReader(pipe)
+	line, err := r.ReadString('\n')
+	if err != nil {
+		t.Fatalf("listener: %v %q", err, line)
+	}
+	port, err := strconv.Atoi(strings.TrimSpace(line))
+	if err != nil || port < 1 || port > 65535 {
+		t.Fatalf("invalid port %q", line)
+	}
+	addr := &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: port}
+	deadline, _ := ctx.Deadline()
+	var clients [8]*net.TCPConn
+	for i := range clients {
+		c, err := net.DialTCP("tcp4", nil, addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		if err := c.SetDeadline(deadline); err != nil {
+			t.Fatal(err)
+		}
+		clients[i] = c
+	}
+	exchangeWorkerTCP(t, clients)
+	rest, err := io.ReadAll(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Wait(); err != nil || string(rest) != "131072\n" {
+		t.Fatalf("completion: %q %v", rest, err)
 	}
 }

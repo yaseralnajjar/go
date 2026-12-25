@@ -681,30 +681,7 @@ func runWorkerTCP(t *testing.T, dir string) {
 			if s, err := trace.ReadString('\n'); err != nil || s != "ready\n" {
 				t.Fatalf("timer: %q %v", s, err)
 			}
-			// Let every socket become ready before collecting the replies.
-			var requests [len(clients)][]byte
-			reply := make([]byte, 1024)
-			for round := range 16 {
-				for i, c := range clients {
-					requests[i] = bytes.Repeat([]byte{byte(i), byte(round)}, len(reply)/2)
-					if _, err := c.Write(requests[i]); err != nil {
-						t.Fatal(err)
-					}
-				}
-				for i, c := range clients {
-					if _, err := io.ReadFull(c, reply); err != nil || !bytes.Equal(reply, requests[i]) {
-						t.Fatalf("worker %d round %d: reply mismatch, %v", i, round, err)
-					}
-				}
-			}
-			for i, c := range clients {
-				if err := c.CloseWrite(); err != nil {
-					t.Fatal(err)
-				}
-				if n, err := c.Read(make([]byte, 1)); n != 0 || err != io.EOF {
-					t.Fatalf("worker %d: expected EOF, got %d %v", i, n, err)
-				}
-			}
+			exchangeWorkerTCP(t, clients)
 			rest, err := io.ReadAll(trace)
 			if err != nil {
 				t.Fatal(err)
@@ -713,6 +690,34 @@ func runWorkerTCP(t *testing.T, dir string) {
 				t.Fatalf("completion: %q %v", rest, err)
 			}
 		})
+	}
+}
+
+func exchangeWorkerTCP(t *testing.T, clients [8]*net.TCPConn) {
+	t.Helper()
+	// Let every socket become ready before collecting the replies.
+	var requests [len(clients)][]byte
+	reply := make([]byte, 1024)
+	for round := range 16 {
+		for i, c := range clients {
+			requests[i] = bytes.Repeat([]byte{byte(i), byte(round)}, len(reply)/2)
+			if _, err := c.Write(requests[i]); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for i, c := range clients {
+			if _, err := io.ReadFull(c, reply); err != nil || !bytes.Equal(reply, requests[i]) {
+				t.Fatalf("worker %d round %d: reply mismatch, %v", i, round, err)
+			}
+		}
+	}
+	for i, c := range clients {
+		if err := c.CloseWrite(); err != nil {
+			t.Fatal(err)
+		}
+		if n, err := c.Read(make([]byte, 1)); n != 0 || err != io.EOF {
+			t.Fatalf("worker %d: expected EOF, got %d %v", i, n, err)
+		}
 	}
 }
 

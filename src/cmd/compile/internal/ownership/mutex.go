@@ -76,15 +76,15 @@ func mutexType(t *types.Type) bool {
 
 func mutexCall(n ir.Node) (*ir.Name, string) {
 	target, method := mutexTarget(n)
-	if target.field != nil {
+	if target.field != nil && !localSyncReceiver(target.root) {
 		return nil, ""
 	}
 	return target.root, method
 }
 
-// The deferred release pass can run before a receiver is split into
-// cells. Only a direct field of a static record has a stable identity
-// at both points. The final mutex audit still requires the actual cell.
+// Static records are split after deferred releases are resolved.
+// A borrowed receiver retains its real storage through both audits.
+// Keep the selected field to distinguish locks on the same receiver.
 func mutexTarget(n ir.Node) (receiverField, string) {
 	call, ok := n.(*ir.CallExpr)
 	if !ok || len(call.Args) != 1 || len(call.Init()) != 0 || call.DeferAt != nil || call.RType != nil || call.IsDDD {
@@ -102,11 +102,18 @@ func mutexTarget(n ir.Node) (receiverField, string) {
 		}
 	} else {
 		field, ok := receiver.(*ir.SelectorExpr)
-		if !ok || field.Op() != ir.ODOT || len(field.Init()) != 0 || field.Prealloc != nil || field.Selection == nil {
+		if !ok || len(field.Init()) != 0 || field.Prealloc != nil || field.Selection == nil {
 			return receiverField{}, ""
 		}
 		root, ok := field.X.(*ir.Name)
-		if !ok || root.Class != ir.PEXTERN || !root.Type().IsStruct() || !slices.Contains(root.Type().Fields(), field.Selection) {
+		if !ok {
+			return receiverField{}, ""
+		}
+		if localSyncReceiver(root) {
+			if !directReceiverField(field, root) {
+				return receiverField{}, ""
+			}
+		} else if field.Op() != ir.ODOT || root.Class != ir.PEXTERN || !root.Type().IsStruct() || !slices.Contains(root.Type().Fields(), field.Selection) {
 			return receiverField{}, ""
 		}
 		target = receiverField{root, field.Selection}
@@ -485,9 +492,18 @@ func (a *mutexAudit) region(held heldMutex, body ir.Nodes) bool {
 				a.fail(stmt, "mutex unlock does not match the innermost acquisition")
 				return false
 			}
+			if localSyncReceiver(x) {
+				start, _ := mutexTarget(held.start)
+				end, _ := mutexTarget(stmt)
+				if start != end {
+					a.fail(stmt, "mutex unlock requires the same receiver field")
+					return false
+				}
+			} else {
+				a.uses[x] -= 2
+			}
 			a.calls[held.start] = true
 			a.calls[stmt.(*ir.CallExpr)] = true
-			a.uses[x] -= 2
 			if len(stack) == 0 {
 				return true
 			}
@@ -516,6 +532,9 @@ func (a *mutexAudit) region(held heldMutex, body ir.Nodes) bool {
 func (a *mutexAudit) place(lock *ir.Name, n ir.Node, write bool) *ir.Name {
 	if n == nil || n.Type() == nil || !packageField(n.Type()) {
 		return nil
+	}
+	if localSyncReceiver(lock) && lock.Curfn == a.fn && directReceiverField(n, lock) {
+		return lock
 	}
 	x, ok := ir.OuterValue(n).(*ir.Name)
 	if !ok || x.Type() == nil || !sharedField(x.Type()) {

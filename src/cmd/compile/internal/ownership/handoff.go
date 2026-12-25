@@ -213,7 +213,7 @@ func (c *checker) initHandoff(tasks *taskChecks) {
 						reject(s, "worker range requires a bounded integer or a fixed-length local array or slice")
 						return
 					}
-					site.prefix = tasks.inputs[loop]
+					site.prefix = tasks.launchIndex(loop)
 					if s == loop.Body[site.prefix] && !workerKey(c.fn, loop) {
 						reject(s, "worker range requires a fresh index")
 						return

@@ -35,6 +35,9 @@ func (a *mutexAudit) readValue(lock *ir.Name, n ir.Node) bool {
 		case *ir.CallExpr:
 			return a.guardedCall(lock, x)
 		case *ir.SelectorExpr:
+			if x.Op() == ir.ODOTPTR {
+				return a.place(lock, n, false) != nil
+			}
 			if x.Op() != ir.ODOT || x.Prealloc != nil || len(x.Init()) != 0 || x.Selection == nil {
 				return false
 			}

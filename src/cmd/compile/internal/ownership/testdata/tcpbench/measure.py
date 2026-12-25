@@ -338,7 +338,7 @@ def sample(binary, decode=False, connections=1024, peek=False, *, receipts=False
                 proc.kill()
 
 
-def build(directory, profile, flags, tags):
+def build(directory, profile, flags, tags, *, source=None):
     target = directory / profile
     root = Path(os.environ["STOCK" if profile == "stock" else "GOROOT"]).resolve()
     go = root / "bin" / "go"
@@ -350,8 +350,19 @@ def build(directory, profile, flags, tags):
            *flags, "-o", target, "."]
     if tags:
         cmd.insert(-1, "-tags=" + ",".join(tags))
+    cwd = Path(__file__).resolve().parent
+    if source is not None:
+        # Place the test under each toolchain's GOROOT so it can import
+        # internal packages without editing the stock installation.
+        cwd = source.parent
+        cmd[-1] = source
+        if profile == "stock":
+            virtual = root / source.relative_to(Path(os.environ["GOROOT"]).resolve())
+            overlay = directory / "overlay.json"
+            overlay.write_text(json.dumps({"Replace": {str(virtual): str(source)}}))
+            cmd[-1:] = [f"-overlay={overlay}", virtual]
     start = time.monotonic_ns()
-    subprocess.run(cmd, cwd=Path(__file__).resolve().parent, env=env, check=True)
+    subprocess.run(cmd, cwd=cwd, env=env, check=True)
     elapsed = (time.monotonic_ns() - start) / 1e6
     if flags:
         output = subprocess.check_output([go, "tool", "nm", target], env=env, text=True)

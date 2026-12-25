@@ -13,12 +13,44 @@ import (
 	"cmd/compile/internal/types"
 )
 
+// launchIndex also admits an unregistered worker after per-iteration
+// input evaluation. The range key selects its capture slot. A returning
+// caller can abandon the remaining launches, but no path may change
+// the key, skip a slot and carry on, or launch twice with the same key.
+// Counted joins have a separate, stricter proof of their inputs.
+func (c *taskChecks) launchIndex(loop *ir.RangeStmt) int {
+	if n := c.inputs[loop]; n != 0 || loop == nil || len(loop.Body) < 2 || loop.Body[0].Op() == ir.OGO {
+		return n
+	}
+	last := len(loop.Body) - 1
+	launch, ok := loop.Body[last].(*ir.GoDeferStmt)
+	if !ok || launch.Op() != ir.OGO || c.launches[launch] != nil || c.batches[loop] != nil {
+		return 0
+	}
+	key, _ := loop.Key.(*ir.Name)
+	if key != nil && !ir.IsBlank(key) && (!loop.Def || key.Defn != loop || key.Addrtaken()) {
+		return 0
+	}
+	for _, stmt := range loop.Body[:last] {
+		if ir.Any(stmt, func(n ir.Node) bool {
+			switch n.Op() {
+			case ir.OGO, ir.OGOTO, ir.OLABEL, ir.OBREAK, ir.OCONTINUE:
+				return true
+			}
+			return key != nil && !ir.IsBlank(key) && writesIndex(n, key, nil)
+		}) {
+			return 0
+		}
+	}
+	return last
+}
+
 // The first launch can use the range key even if later statements
 // change it. A following receive is not a join.
 func (c *taskChecks) workerLaunch(n ir.Node) (*ir.GoDeferStmt, *ir.RangeStmt) {
 	loop, _ := n.(*ir.RangeStmt)
 	if loop != nil {
-		start := c.inputs[loop]
+		start := c.launchIndex(loop)
 		if start >= len(loop.Body) {
 			return nil, nil
 		}

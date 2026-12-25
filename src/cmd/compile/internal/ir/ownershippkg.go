@@ -44,6 +44,9 @@ type PackageOwnership struct {
 	// OwnershipIntrinsics identifies declarations that can only occur
 	// as direct calls. The back end must not emit addressable copies.
 	OwnershipIntrinsics map[*Func]bool
+	// OwnershipLocalReceivers are private synchronization records
+	// borrowed for one invocation of a checked method.
+	OwnershipLocalReceivers NameSet
 	// OwnershipLockRanks strictly increase across nested package mutexes.
 	OwnershipLockRanks map[*Name]int
 	// OwnershipLockHelpers records the entry lock and loop budget of
