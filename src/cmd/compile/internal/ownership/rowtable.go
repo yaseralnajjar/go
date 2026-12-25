@@ -169,7 +169,11 @@ func (c *checker) readRowField(field *ir.SelectorExpr) bool {
 		if row.Op() != ir.OINDEX || row.Assigned || len(row.Init()) != 0 || !rowTable(row.X) || !rowField(field, row) {
 			return false
 		}
-		c.checkRowIndex(row)
+		c.value(row.Index)
+		c.proveIndex(row)
+		if !row.Bounded() && !c.effects.indices.requireRow(c.fn, row) {
+			reject(row, "record table requires a proven index")
+		}
 		return true
 	}
 	return false

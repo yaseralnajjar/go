@@ -65,3 +65,65 @@ func TestFloatOperationSignature(t *testing.T) {
 		}
 	}
 }
+
+func TestScalarBitConversions(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "bits/bits.go", `package bits
+import u "unsafe"
+func Pack32(v float32)uint32{return *(*uint32)(u.Pointer(&v))}
+func Unpack32(b uint32)float32{return *(*float32)(u.Pointer(&b))}
+func Pack64(v float64)uint64{return *(*uint64)(u.Pointer(&v))}
+func Unpack64(b uint64)float64{return *(*float64)(u.Pointer(&b))}`)
+	write(t, dir, "main.go", `package main
+import "example.org/check/bits"
+func main(){
+ x:=uint64(7)
+ for range 4096{
+  x=x*6364136223846793005+1
+  if bits.Pack64(bits.Unpack64(x))!=x || bits.Pack32(bits.Unpack32(uint32(x)))!=uint32(x){return}
+ }
+ println("ok")
+}`)
+	checkProfiles(t, dir, "ok\n")
+}
+
+func TestScalarBitConversionReject(t *testing.T) {
+	for _, tc := range []struct{ name, decl string }{
+		{"width", "func f(x float32)uint64{return *(*uint64)(unsafe.Pointer(&x))}"},
+		{"stored", "func f(x float32)*uint32{return (*uint32)(unsafe.Pointer(&x))}"},
+		{"pointer", "func f(x *float32)uint32{return *(*uint32)(unsafe.Pointer(x))}"},
+		{"nested", "func f(x float64)uint64{var y=x;return *(*uint64)(unsafe.Pointer(&y))}"},
+		{"unrelated", "func f(x float64)uint64{return *(*uint64)(unsafe.Pointer(&x))};var p unsafe.Pointer"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := setup(t)
+			write(t, d, "main.go", "package main\nimport \"unsafe\"\n"+tc.decl+"\nfunc main(){}")
+			rejectProfilesWith(t, d, "ownership:")
+		})
+	}
+}
+
+func TestStandardLayoutQueries(t *testing.T) {
+	d := setup(t)
+	run, _ := archiveCommands(t, d)
+	const src = `package layout
+import "unsafe"
+type pair struct{x int32;y uint64}
+func size[T float32 | float64]()uintptr{return unsafe.Sizeof(T(0))}
+func Width() uintptr {return size[float32]()+size[float64]()+unsafe.Alignof(pair{})+unsafe.Offsetof(pair{}.y)}
+`
+	for _, tc := range []struct {
+		extra string
+		pass  bool
+	}{
+		{"", true},
+		{"var p unsafe.Pointer", false},
+		{"func leak(x *int)uintptr{return uintptr(unsafe.Pointer(x))}", false},
+	} {
+		write(t, d, "layout.go", src+tc.extra)
+		out, err := run(testenv.GoToolPath(t), "tool", "compile", "-complete", "-ownership", "-std", "-p", "layout", "layout.go")
+		if (err == nil) != tc.pass || err != nil && (!strings.Contains(out, "ownership:") || strings.Contains(out, "internal compiler error")) {
+			t.Fatalf("extra %q: %v\n%s", tc.extra, err, out)
+		}
+	}
+}

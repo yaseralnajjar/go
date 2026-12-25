@@ -55,6 +55,9 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 			return
 		}
 	}
+	for _, fn := range pkg.Funcs {
+		ir.WithFunc(fn, func() { structureForwardExits(fn) })
+	}
 	validateSingletons(pkg)
 	if base.Errors() != 0 {
 		return
@@ -558,7 +561,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 		}
 	}
 	tables.recordLookups(pkg, checked)
-	effects.indices = planIndices(pkg)
+	effects.indices = planIndices(pkg, lengths)
 	stable := stableAddresses(pkg, checked, functions)
 	recursive := recursiveEntries(checked)
 	writers, signals := planExits(pkg, handlers, functions, recursive)
@@ -613,6 +616,9 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 		}
 		if base.Ctxt.Pkgpath == "math" && FloatOperation(fn.Sym().Name) {
 			installFloatOperation(fn)
+			continue
+		}
+		if installScalarBits(fn) {
 			continue
 		}
 		if base.Ctxt.Pkgpath == "testing/internal/testdeps" && !fn.IsPackageInit() {
@@ -1060,7 +1066,7 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 		}
 		contracts.verify(pkg)
 		effects.verifyLookups(pkg)
-		effects.indices.verify(pkg)
+		effects.indices.verify(pkg, lengths)
 		if checkLocks {
 			tasks.auditMutexes(pkg)
 		}

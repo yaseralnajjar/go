@@ -47,9 +47,53 @@ func installFloatOperation(fn *ir.Func) {
 		reject(fn, "expected a named floating-point conversion parameter")
 		return
 	}
+	installFloatBits(fn, x, types.Types[out])
+}
+
+func installFloatBits(fn *ir.Func, x *ir.Name, out *types.Type) {
 	ir.WithFunc(fn, func() {
 		fn.Pragma = ir.Nosplit | ir.Noinline
-		value := UnpackScalar(PackScalar(x), types.Types[out])
+		value := UnpackScalar(PackScalar(x), out)
 		fn.Body = ir.Nodes{typecheck.Stmt(ir.NewReturnStmt(fn.Pos(), ir.Nodes{value}))}
 	})
+}
+
+// installScalarBits removes the two pointer conversions and the load in
+// return *(*T)(unsafe.Pointer(&x)). The parameter is evaluated by the
+// caller. Its address cannot appear elsewhere in this body.
+func installScalarBits(fn *ir.Func) bool {
+	sig := fn.Type()
+	if len(fn.Body) != 1 || fn.Pragma&^ir.Noinline != 0 || fn.Sym().Linkname != "" || sig.Recv() != nil || sig.NumParams() != 1 || sig.NumResults() != 1 || sig.HasShape() || sig.IsVariadic() {
+		return false
+	}
+	load, ok := singleReturn(fn.Body[0]).(*ir.StarExpr)
+	if !ok || load.Op() != ir.ODEREF || load.Type() != sig.Result(0).Type {
+		return false
+	}
+	cast, ok := load.X.(*ir.ConvExpr)
+	if !ok || cast.Op() != ir.OCONVNOP || len(cast.Init()) != 0 || !cast.Type().IsPtr() || cast.Type().Elem() != load.Type() {
+		return false
+	}
+	ptr, ok := cast.X.(*ir.ConvExpr)
+	if !ok || ptr.Op() != ir.OCONVNOP || len(ptr.Init()) != 0 || ptr.Type() != types.Types[types.TUNSAFEPTR] {
+		return false
+	}
+	addr, ok := ptr.X.(*ir.AddrExpr)
+	if !ok || addr.Op() != ir.OADDR || len(addr.Init()) != 0 {
+		return false
+	}
+	x, ok := addr.X.(*ir.Name)
+	if !ok || x.Class != ir.PPARAM || x.Curfn != fn || sig.Param(0).Nname != x {
+		return false
+	}
+	in, out := x.Type(), load.Type()
+	if !(in == types.Types[types.TFLOAT32] && out == types.Types[types.TUINT32] ||
+		in == types.Types[types.TUINT32] && out == types.Types[types.TFLOAT32] ||
+		in == types.Types[types.TFLOAT64] && out == types.Types[types.TUINT64] ||
+		in == types.Types[types.TUINT64] && out == types.Types[types.TFLOAT64]) {
+		return false
+	}
+	x.SetAddrtaken(false)
+	installFloatBits(fn, x, out)
+	return true
 }

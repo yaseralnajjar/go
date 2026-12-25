@@ -410,7 +410,12 @@ func (r *reachingValues) indexPathsFrom(uses map[*flowPoint][]indexUse, entry in
 
 func knownIndexPath(paths []indexState, facts indexState) bool {
 	for _, old := range paths {
-		if maps.Equal(old.values, facts.values) && maps.Equal(old.signed, facts.signed) {
+		// A loop can revisit a state with a strictly smaller interval
+		// on every trip. The earlier, wider state already covers all
+		// of these paths. Check stride and alignment as well as bounds.
+		if maps.Equal(old.signed, facts.signed) && maps.EqualFunc(old.values, facts.values, func(a, b indexInterval) bool {
+			return a.hull(b) == a
+		}) {
 			return true
 		}
 	}

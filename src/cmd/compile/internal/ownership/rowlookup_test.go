@@ -199,6 +199,20 @@ func main(){
 	checkProfiles(t, d, "a d y ok\n")
 }
 
+// A dynamic initializer may observe earlier immutable headers. It
+// cannot invalidate the proof of their length.
+func TestRowLookupInitializationOrder(t *testing.T) {
+	d := setup(t)
+	write(t, d, "main.go", `package main
+type Row struct{Name string}
+var rows=[]Row{{"x"}}
+func mark()int{println(1);return 1}
+var total=mark()
+func get(i int)*Row{return &rows[0]}
+func main(){p:=get(total);if p!=nil{println(p.Name)}}`)
+	checkProfiles(t, d, "1\nx\n")
+}
+
 func TestRowLookupStaticBoundsReject(t *testing.T) {
 	for _, tc := range []struct{ name, decl, expr string }{
 		{"at end", `var rows=[]Row{{"x"}}`, `&rows[1]`},
@@ -209,7 +223,7 @@ func TestRowLookupStaticBoundsReject(t *testing.T) {
 		{"negative", `var rows=[]Row{{"x"}}`, `&rows[-i]`},
 		{"array", `var rows=[1]Row{{"x"}}`, `&rows[i]`},
 		{"other header", `var rows=[]Row{{"x"}};var other=[]Row{{"x"},{"y"}}`, `&rows[len(other)-1]`},
-		{"initializer", `var rows=[]Row{{"x"}};func mark()int{println(1);return 1};var total=mark()`, `&rows[0]`},
+		{"earlier initializer", `func mark()int{println(1);return 1};var total=mark();var rows=[]Row{{"x"}}`, `&rows[0]`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			d := setup(t)

@@ -117,7 +117,7 @@ func (c *checker) value(v ir.Node) {
 			return
 		}
 		if n.Op() == ir.OEQ || n.Op() == ir.ONE {
-			if c.testLookup(n) || c.errorProjection(n) {
+			if c.testLookup(n) || c.errorProjection(n) || c.recordIdentity(n.X, n.Y) || c.recordIdentity(n.Y, n.X) {
 				return
 			}
 			if p := nilTest(n); p != nil {
@@ -719,7 +719,9 @@ func (c *checker) checkedCall(n *ir.CallExpr, deferred bool) (result loan) {
 			continue
 		}
 		var l loan
-		if x := tableArgument(n, a, false); x != nil && !deferred {
+		if x := c.tables.recordAddress(a); x != nil && !deferred {
+			l = whole(x)
+		} else if x := tableArgument(n, a, false); x != nil && !deferred {
 			if s, ok := a.(*ir.SliceExpr); ok {
 				s.SetBounded(true)
 			}

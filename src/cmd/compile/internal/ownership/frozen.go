@@ -103,11 +103,21 @@ initializers:
 			if constantTable(as.Y) || packageText(v) || scalar(v.Type()) && as.Y.Op() == ir.OLITERAL {
 				continue
 			}
-			if v.Addrtaken() || v.Sym().Linkname != "" ||
+			if v.Sym().Linkname != "" || v.Embed != nil ||
 				roots[v.Sym().Name] || full && types.IsExported(v.Sym().Name) {
 				break initializers
 			}
 			lit := frozenLiteral(as.Y)
+			// A private value record has a stable address just like an
+			// array in the program image. Preserve its identity and
+			// admit the address only for checked, read-only calls.
+			if v.Addrtaken() {
+				if !v.Type().IsStruct() || !packageField(v.Type()) || types.IsExported(v.Sym().Name) ||
+					as.Y.Op() != ir.OSTRUCTLIT || !constantElements(as.Y) {
+					break initializers
+				}
+				lit = as.Y.(*ir.CompLitExpr)
+			}
 			if view(v.Type()) && as.Y.Op() == ir.OSLICELIT && constantElements(as.Y) {
 				lit = as.Y.(*ir.CompLitExpr)
 			}
@@ -199,6 +209,33 @@ initializers:
 		}
 	}
 	return tables, lengths
+}
+
+// recordAddress identifies a direct borrow of the whole record. Field
+// addresses and indirect aliases do not carry this proof.
+func (t frozenTables) recordAddress(n ir.Node) *ir.Name {
+	addr, ok := n.(*ir.AddrExpr)
+	if !ok || addr.Op() != ir.OADDR || len(addr.Init()) != 0 {
+		return nil
+	}
+	x, ok := addr.X.(*ir.Name)
+	if !ok || x.Class != ir.PEXTERN || !x.Type().IsStruct() || len(t[x]) != 1 {
+		return nil
+	}
+	return x
+}
+
+// A proven parameter may compare its identity with a package record.
+// The operand stays a pointer comparison, including for equal contents.
+func (c *checker) recordIdentity(a, b ir.Node) bool {
+	if c.tables.recordAddress(a) == nil || a.Type() != b.Type() {
+		return false
+	}
+	if c.tables.recordAddress(b) != nil {
+		return true
+	}
+	x, ok := b.(*ir.Name)
+	return ok && x.Class == ir.PPARAM && x.Curfn == c.fn && c.live[x] == -1 && !ir.Reassigned(x)
 }
 
 func (t frozenTables) collect(p *ir.Name, args ir.Nodes, source func(ir.Node) frozenSet) {

@@ -281,7 +281,7 @@ func (c *checker) readTable(v ir.Node) bool {
 	}
 	switch n := v.(type) {
 	case *ir.Name:
-		return privateTable(n)
+		return privateTable(n) || n.Class == ir.PEXTERN && n.Type().IsStruct() && len(c.tables[n]) == 1
 	case *ir.SelectorExpr:
 		return n.Op() == ir.ODOT && c.readTable(n.X)
 	case *ir.IndexExpr:

@@ -39,7 +39,7 @@ func TestRejectNamedBranch(t *testing.T) {
 		{"pin on break", `L:switch n{case 1:switch n{case 1:defer inc(p);break L}};q:=p;_=*q`},
 		{"closure across turn", `f:=func()int{return *p};L:for range 2{_=f();for range 1{q:=p;c:=make(chan *int,1);c<-q;continue L}}`},
 		{"backward goto", `L:for range 2{q:=p;_=*q;goto L}`},
-		{"forward goto", `goto L;L:_=*p`},
+		{"forward move", `if n==1{q:=p;c:=make(chan *int,1);c<-q;goto L};L:_=*p`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := setup(t)
@@ -50,4 +50,37 @@ func main(){test(1)}`)
 			rejectProfiles(t, dir)
 		})
 	}
+}
+
+func TestForwardExits(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+//go:noinline
+func cell(v int)*int{return new(v)}
+func classify(n int)int{
+ p:=cell(10)
+ sum:=0
+ if n==0 {goto finish}
+ for range 3{
+  q:=cell(n)
+  if *q==1{goto middle}
+  if *q==2{goto finish}
+  sum+=*q
+ }
+ if n==4{goto last}
+middle:
+ sum+=*p
+finish:
+ sum++
+last:
+ return sum
+}
+func main(){
+ for i:=range 5 {println(classify(i))}
+ p:=cell(42)
+ goto end
+end:
+ println(*p)
+}`)
+	checkProfiles(t, dir, "1\n11\n1\n20\n12\n42\n")
 }

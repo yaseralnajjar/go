@@ -90,3 +90,43 @@ func TestPrivateIndexReject(t *testing.T) {
 		})
 	}
 }
+
+const rowArguments = `package main
+type row struct{name string;value int}
+var levels=[]row{{"zero",0},{"one",1},{"two",2},{"three",3}}
+func value(i uint)int{return levels[i].value}
+func count(n int)int{
+ total:=0
+ switch {
+ case n>0:
+  for n>3 {total+=value(3);n-=3}
+  total+=value(uint(n))
+ }
+ return total
+}
+func main(){println(count(-1),count(0),count(2),count(99),count(10000))}
+`
+
+func TestRowArguments(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", rowArguments)
+	checkProfiles(t, dir, "0 0 2 99 10000\n")
+}
+
+func TestRowArgumentsReject(t *testing.T) {
+	for _, tc := range []struct{ name, from, to string }{
+		{"large", "n>3", "n>4"},
+		{"wrap", "n-=3", "n-=5"},
+		{"negative", "n>0", "n>-2"},
+		{"escape", "for n>3 {", "for n>3 {if n==4{break};"},
+		{"second caller", "func main(){", "func main(){println(value(4));"},
+		{"mutated", "return levels[i].value", "i++;return levels[i].value"},
+		{"unstable", "uint(n)", "uint(n+1)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := setup(t)
+			write(t, d, "main.go", strings.Replace(rowArguments, tc.from, tc.to, 1))
+			rejectProfilesWith(t, d, "ownership:")
+		})
+	}
+}
