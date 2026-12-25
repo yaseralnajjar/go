@@ -128,6 +128,18 @@ func markTemplate(pkg *ir.Package, fn *ir.Func) {
 	pkg.OwnershipTemplates[fn] = true
 }
 
+// LibraryInterfaceTemplate identifies calls that need a private copy
+// in the defining package. Record operations have a separate pass that
+// composes methods before checking field transfers. Preserve its original
+// method references until then.
+func LibraryInterfaceTemplate(fn *ir.Func) bool {
+	if fn.Type().Recv() != nil {
+		return methodTemplateSignature(fn) && !builderMethod(fn) && MethodTemplateBody(fn)
+	}
+	return concreteBody(fn) && interfaceTemplate(fn) &&
+		!ir.Any(fn, func(n ir.Node) bool { return n.Op() == ir.OCLOSURE })
+}
+
 // A library can export a typed body in place of machine
 // code. No borrow facts are available for the original symbol. Only a
 // private copy in the consumer can acquire a checked calling convention.
@@ -139,8 +151,7 @@ func exportInterfaceTemplates(pkg *ir.Package) {
 			}
 			continue
 		}
-		if types.LocalPkg.Name != "main" && !pkg.OwnershipInstances[fn] && concreteBody(fn) && interfaceTemplate(fn) &&
-			!ir.Any(fn, func(n ir.Node) bool { return n.Op() == ir.OCLOSURE }) {
+		if types.LocalPkg.Name != "main" && !pkg.OwnershipInstances[fn] && LibraryInterfaceTemplate(fn) {
 			markTemplate(pkg, fn)
 		}
 	}

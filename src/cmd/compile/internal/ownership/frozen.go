@@ -66,18 +66,23 @@ func collectTables(pkg *ir.Package, roots map[string]bool) (frozenTables, tableL
 	full := roots == nil || types.LocalPkg.Name == "main"
 	var tables frozenTables
 	var lengths tableLengths
+	// A later dynamic initializer can read earlier immutable tables,
+	// but it might also observe the zero header of a later one. Stop
+	// recording facts at that boundary. The ordinary checks still
+	// validate every subsequent read, write and initializer.
+initializers:
 	for _, fn := range pkg.Inits {
 		if !fn.IsPackageInit() {
 			continue
 		}
 		for _, stmt := range fn.Body {
 			as, ok := stmt.(*ir.AssignStmt)
-			if !ok || as.Y == nil || len(as.Init()) != 0 {
-				return nil, nil
+			if !ok || as.Y == nil || len(as.Init()) != 0 || len(as.Y.Init()) != 0 {
+				break initializers
 			}
 			v, ok := as.X.(*ir.Name)
 			if !ok || v.Class != ir.PEXTERN || v.Sym().Pkg != types.LocalPkg || v.Defn != as {
-				return nil, nil
+				break initializers
 			}
 			if staticTable(v) {
 				if v.Type().IsSlice() {
@@ -100,7 +105,7 @@ func collectTables(pkg *ir.Package, roots map[string]bool) (frozenTables, tableL
 			}
 			if v.Addrtaken() || v.Sym().Linkname != "" ||
 				roots[v.Sym().Name] || full && types.IsExported(v.Sym().Name) {
-				return nil, nil
+				break initializers
 			}
 			lit := frozenLiteral(as.Y)
 			if view(v.Type()) && as.Y.Op() == ir.OSLICELIT && constantElements(as.Y) {
@@ -112,7 +117,7 @@ func collectTables(pkg *ir.Package, roots map[string]bool) (frozenTables, tableL
 				}
 			}
 			if lit == nil {
-				return nil, nil
+				break initializers
 			}
 			if tables == nil {
 				tables = make(frozenTables)

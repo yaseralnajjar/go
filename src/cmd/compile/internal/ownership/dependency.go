@@ -104,6 +104,15 @@ func selectFunctions(pkg *ir.Package, roots map[string]bool) bool {
 	var visit func(ir.Node) bool
 	visit = func(n ir.Node) bool {
 		switch n := n.(type) {
+		case *ir.CallExpr:
+			// Optional interface calls still name the original selector.
+			// The receiver proof below needs the candidate's checked body.
+			if instance := pkg.OwnershipMethodCalls[n]; instance != nil {
+				add(instance)
+				if method := pkg.OwnershipMethodOrigins[instance]; method != nil && method.Sym().Pkg == types.LocalPkg {
+					add(method)
+				}
+			}
 		case *ir.Name:
 			delete(unused, n)
 			if def, ok := pending[n]; ok {

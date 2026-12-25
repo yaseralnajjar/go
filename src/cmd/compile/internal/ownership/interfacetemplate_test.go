@@ -368,3 +368,92 @@ func main(){
 }`)
 	rejectProfiles(t, dir)
 }
+
+// The same source bodies are instantiated in the declaring package and
+// in its importer. Each position can have a different concrete type,
+// even when multiple arguments have the same static interface type.
+func TestLibraryReceiverTuples(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", `package leaf
+import "reflect"
+type Reader interface{Get() int}
+type A int
+type B int
+func(x A)Get()int{return int(x)}
+func(x B)Get()int{return int(x)*2}
+func(x A)Plus(y Reader)int{return int(x)+y.Get()}
+func(x A)String()string{if x>0{return "ok"};return "zero"}
+func Label(x int)string{return A(x).String()}
+func mix(a Reader, extra int, b,c,d Reader)int{return extra+1000*a.Get()+100*b.Get()+10*c.Get()+d.Get()}
+func Combine(a,b,c,d Reader)int{return mix(a,7,c,b,d)}
+func Width(v any)uintptr{return reflect.TypeOf(v).Size()}
+func Widths()uintptr{return Width(A(0))+Width(true)}
+type Plus interface{Plus(Reader)int}
+func Read(x,y Reader)int{
+ if p,ok:=x.(Plus);ok{return p.Plus(y)}
+ return x.Get()
+}
+var Sum=A(2).Plus(B(20))
+func Exercise()int{return Read(A(2),B(20))+Read(B(2),A(20))}
+func Run()int{return Combine(A(1),A(2),B(2),B(4))+Combine(B(1),B(2),A(2),A(4))}`)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+type N int
+func(x N)Get()int{return int(x)+1}
+func main(){
+ println(leaf.Run(),leaf.Combine(N(1),N(2),N(3),N(4)))
+ println(leaf.Label(2),leaf.A(0).String(),leaf.Widths(),leaf.Width(uint16(0)))
+ println(leaf.Sum,leaf.Exercise(),leaf.Read(N(9),N(0)),leaf.A(2).Plus(N(39)))
+}`)
+	checkProfiles(t, dir, "3686 2442\nok zero 9 2\n42 46 10 42\n")
+}
+
+// Calls with mutable borrows must still be checked in every instance.
+func TestLibraryReceiverLoans(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func main(){b:=make([]byte,2);n,e:=leaf.Run(b);println(n,e==nil,b[0])}`)
+	const source = `package leaf
+import "io"
+type S int
+func(s S)Read(b []byte)(int,error){if len(b)==0{return 0,nil};b[0]=byte(s);return 1,nil}
+func Read(r io.Reader,b []byte)(int,error){return r.Read(b)}
+func Run(b []byte)(int,error){return Read(S(42),b)}`
+	write(t, dir, "leaf/leaf.go", source)
+	checkProfiles(t, dir, "1 true 42\n")
+	for _, tc := range []struct{ name, from, to string }{
+		{"saveBuffer", "b[0]=byte(s)", "saved=b; b[0]=byte(s)"},
+		{"saveReceiver", "return r.Read(b)", "slot=r; return r.Read(b)"},
+		{"otherIndex", "b[0]=byte(s)", "b[3]=byte(s)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			decl := strings.Replace(source, tc.from, tc.to, 1)
+			if tc.name == "saveBuffer" {
+				decl += "\nvar saved []byte"
+			}
+			if tc.name == "saveReceiver" {
+				decl += "\nvar slot io.Reader"
+			}
+			write(t, dir, "leaf/leaf.go", decl)
+			rejectProfiles(t, dir)
+		})
+	}
+}
+
+func TestLibraryReceiverCycle(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "leaf/leaf.go", `package leaf
+type Reader interface{Get()int}
+type A int
+type B int
+func(a A)Get()int{return int(a)}
+func(b B)Get()int{return int(b)}
+func first(a,b,c Reader)int{return second(b,c,a)}
+func second(a,b,c Reader)int{return first(a,b,c)}
+func Run()int{return first(A(1),B(2),A(3))}`)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func main(){println(leaf.Run())}`)
+	rejectProfiles(t, dir)
+}

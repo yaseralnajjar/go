@@ -403,3 +403,21 @@ func main(){
 }`)
 	checkProfiles(t, dir, "ok\n")
 }
+
+func TestFrozenInitializerOrder(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import "example.org/check/leaf"
+func main(){println(leaf.Run())}`)
+	const source = `package leaf
+var codes=[]byte{1:11,4:32}
+func initial()int {println(31);return int(codes[4])}
+var value=initial()
+func Run()int{return int(codes[1])+value}`
+	write(t, dir, "leaf/leaf.go", source)
+	checkProfiles(t, dir, "31\n43\n")
+	for _, body := range []string{"codes[1]=9", "v:=codes;v[1]=9", "p:=&codes[1];*p=9", "codes=nil"} {
+		write(t, dir, "leaf/leaf.go", strings.Replace(source, "println(31)", body, 1))
+		rejectProfiles(t, dir)
+	}
+}

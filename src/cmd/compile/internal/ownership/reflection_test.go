@@ -263,4 +263,16 @@ func Run(){
 	write(t, dir, "query.txt", query)
 	update()
 	reject("ABI metadata requires initialization")
+
+	// An unused body in sort depends on internal/reflectlite, which
+	// imports internal/abi. A type-only edge must preserve transitive
+	// initialization, even though Search itself needs no reflection.
+	write(t, dir, "main.go", `package main
+import "sort"
+func main(){println(sort.Search(4,func(i int)bool{return i>=2}))}`)
+	out, err := build(t, dir, overlay, "-ownership")
+	if err == nil || !strings.Contains(out, `type-only import "internal/reflectlite" requires initialization`) {
+		t.Fatalf("lost transitive ABI initialization: %v %s", err, out)
+	}
+	checkProfiles(t, dir, "2\n")
 }

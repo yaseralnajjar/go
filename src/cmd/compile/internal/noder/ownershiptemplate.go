@@ -12,16 +12,16 @@ import (
 	"cmd/compile/internal/types"
 )
 
-// Group by concrete receiver types in parameter order. At most two
-// independently varying receivers keep the number of instances per
-// declaration at most quadratic even if recursive calls permute them.
-// Wider signatures retain one shared instance, checked as before.
+// Key an instance by the declaration and its concrete arguments.
+// Intern the prefixes so equal tuples share a comparable key regardless
+// of the number or positions of the interface parameters.
 type templateInstance struct {
 	fn        *ir.Func
-	receivers [2]templateReceiver
+	receivers *templateReceiver
 }
 
 type templateReceiver struct {
+	prev  *templateReceiver
 	index int
 	typ   *types.Type
 }
@@ -31,6 +31,7 @@ type templateReceiver struct {
 // reuse the original key. The ownership pass verifies type identity
 // independently before changing a signature.
 type templateTypes struct {
+	tuples    map[templateReceiver]*templateReceiver
 	origins   ownership.TemplateOrigins
 	unnamed   map[string]*types.Type
 	projected map[*ir.Name]*types.Type
@@ -57,7 +58,6 @@ func (m *templateTypes) optionalMethod(pkg *ir.Package, fn *ir.Func, call *ir.Ca
 
 func (m *templateTypes) key(fn *ir.Func, args ir.Nodes, bindings map[*ir.Name]*types.Type) templateInstance {
 	key := templateInstance{fn: fn}
-	n := 0
 	for i, p := range fn.Type().RecvParams() {
 		if i >= len(args) {
 			return templateInstance{fn: fn}
@@ -81,24 +81,33 @@ func (m *templateTypes) key(fn *ir.Func, args ir.Nodes, bindings map[*ir.Name]*t
 		default:
 			continue
 		}
-		if n == len(key.receivers) {
-			return templateInstance{fn: fn}
-		}
-		if t != nil && t.Sym() == nil {
-			if m.unnamed == nil {
-				m.unnamed = make(map[string]*types.Type)
-			}
-			id := t.LinkString()
-			if prev := m.unnamed[id]; prev != nil {
-				t = prev
-			} else {
-				m.unnamed[id] = t
-			}
-		}
-		key.receivers[n] = templateReceiver{i, t}
-		n++
+		key.receivers = m.intern(key.receivers, i, t)
 	}
 	return key
+}
+
+func (m *templateTypes) intern(prev *templateReceiver, i int, t *types.Type) *templateReceiver {
+	if t != nil && t.Sym() == nil {
+		if m.unnamed == nil {
+			m.unnamed = make(map[string]*types.Type)
+		}
+		id := t.LinkString()
+		if canonical := m.unnamed[id]; canonical != nil {
+			t = canonical
+		} else {
+			m.unnamed[id] = t
+		}
+	}
+
+	if m.tuples == nil {
+		m.tuples = make(map[templateReceiver]*templateReceiver)
+	}
+	r := templateReceiver{prev, i, t}
+	if old := m.tuples[r]; old != nil {
+		return old
+	}
+	m.tuples[r] = &r
+	return &r
 }
 
 // A constructor may hide the concrete receiver of a subsequent
@@ -125,23 +134,23 @@ func (m *templateTypes) recordReceiver(arg ir.Node, bindings map[*ir.Name]*types
 	return nil
 }
 
-// concrete reports whether the key accounts for every interface
-// parameter of a free function. An unknown or wider signature stays
-// a template until a consumer can prove its calling convention.
+// A library can specialize a call if every interface parameter has a
+// concrete binding. A method's receiver occupies the first slot.
 func (key templateInstance) concrete() bool {
-	if key.fn.Type().Recv() != nil {
-		return false
-	}
-	n := 0
-	for i, p := range key.fn.Type().Params() {
-		if p.Type.IsInterface() {
-			if n == len(key.receivers) || key.receivers[n].index != i || key.receivers[n].typ == nil {
-				return false
-			}
-			n++
+	params := key.fn.Type().RecvParams()
+	r := key.receivers
+	found := false
+	for i := len(params) - 1; i >= 0; i-- {
+		if !params[i].Type.IsInterface() {
+			continue
 		}
+		if r == nil || r.index != i || r.typ == nil {
+			return false
+		}
+		r = r.prev
+		found = true
 	}
-	return n != 0
+	return found
 }
 
 // instantiateOwnershipTemplates materializes each referenced instance
@@ -156,14 +165,19 @@ func instantiateOwnershipTemplates(pkg *ir.Package) {
 	// A library can also close the set of callers of a private copy
 	// when it supplies all its concrete receiver types.
 	main := types.LocalPkg.Name == "main"
-	if !main && len(pkg.OwnershipTemplates) == 0 {
-		return
-	}
 	var work []*ir.Func
 	local := make(map[*ir.Func]bool)
 	for _, fn := range pkg.Funcs {
-		if _, ok := bodyReader[fn]; ok && main {
+		if _, ok := bodyReader[fn]; ok {
 			switch {
+			case !main:
+				// A library's original declaration may be requested by
+				// a later importer. Its parameter slots and forwarding
+				// edges must stay independent of private instantiations.
+				if ownership.LibraryInterfaceTemplate(fn) {
+					local[fn] = false
+					continue
+				}
 			case ownership.LocalInterfaceTemplate(fn):
 				local[fn] = true
 				continue
@@ -182,9 +196,21 @@ func instantiateOwnershipTemplates(pkg *ir.Package) {
 	var receivers templateTypes
 	copies := make(map[templateInstance]*ir.Func)
 	bindings := make(map[*ir.Name]*types.Type)
+	// Scanning a fresh body can reveal recursive calls with permuted
+	// receivers. Close a back edge on the active declaration instead
+	// of expanding every permutation. The parameter solver checks
+	// that the incoming types agree, including on recursive edges.
+	type expansion struct{ decl, caller *ir.Func }
+	parents := make(map[*ir.Func]expansion)
+	var caller *ir.Func
 	instance := func(key templateInstance, site ir.Node) *ir.Func {
 		if fn := copies[key]; fn != nil {
 			return fn
+		}
+		for f := caller; f != nil; f = parents[f].caller {
+			if parents[f].decl == key.fn {
+				return f
+			}
 		}
 		fn := key.fn
 		if local[fn] {
@@ -210,7 +236,14 @@ func instantiateOwnershipTemplates(pkg *ir.Package) {
 			ownership.RecordTemplateCalls(pkg, fn)
 		}
 		copies[key] = fn
-		for _, r := range key.receivers {
+		parents[fn] = expansion{key.fn, caller}
+		if !main && !ownership.StandaloneTemplate(key.fn) {
+			if pkg.OwnershipInstances == nil {
+				pkg.OwnershipInstances = make(map[*ir.Func]bool)
+			}
+			pkg.OwnershipInstances[fn] = true
+		}
+		for r := key.receivers; r != nil; r = r.prev {
 			if r.typ != nil {
 				x := fn.Type().Param(r.index).Nname.(*ir.Name)
 				if x.Type().IsInterface() {
@@ -236,15 +269,14 @@ func instantiateOwnershipTemplates(pkg *ir.Package) {
 		pkg.OwnershipMethodCalls[call] = fn
 	}
 	for i := 0; i < len(work); i++ {
-		if main {
-			if call, method, arg := ownership.OptionalMethod(work[i], bindings); method != nil {
-				bindMethod(call, templateInstance{fn: method, receivers: [2]templateReceiver{{1, arg}}})
-			}
+		caller = work[i]
+		if call, method, arg := ownership.OptionalMethod(caller, bindings); method != nil {
+			bindMethod(call, templateInstance{fn: method, receivers: receivers.intern(nil, 1, arg)})
 		}
-		ir.Visit(work[i], func(v ir.Node) {
+		ir.Visit(caller, func(v ir.Node) {
 			call, ok := v.(*ir.CallExpr)
-			if ok && main && call.Op() == ir.OCALLINTER && pkg.OwnershipMethodCalls[call] == nil {
-				if key := receivers.optionalMethod(pkg, work[i], call, bindings); key.fn != nil {
+			if ok && call.Op() == ir.OCALLINTER && pkg.OwnershipMethodCalls[call] == nil {
+				if key := receivers.optionalMethod(pkg, caller, call, bindings); key.fn != nil {
 					bindMethod(call, key)
 				}
 			}
@@ -270,17 +302,10 @@ func instantiateOwnershipTemplates(pkg *ir.Package) {
 				return
 			}
 			key := receivers.key(name.Func, call.Args, bindings)
-			specialize := !main && !ownership.StandaloneTemplate(name.Func)
-			if specialize && !key.concrete() {
+			if !main && !ownership.StandaloneTemplate(name.Func) && !key.concrete() {
 				return
 			}
 			if fn := instance(key, call); fn != nil {
-				if specialize {
-					if pkg.OwnershipInstances == nil {
-						pkg.OwnershipInstances = make(map[*ir.Func]bool)
-					}
-					pkg.OwnershipInstances[fn] = true
-				}
 				call.Fun = fn.Nname
 			}
 		})

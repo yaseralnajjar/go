@@ -92,6 +92,13 @@ func ownershipTypeOnly(all []*Package, checked, explicit map[*Package]bool, impo
 			e.init = true
 		}
 		for _, dep := range p.Internal.Imports {
+			// Checked code uses the native ABI archive for type information.
+			// Its unverified implementation does not by itself make a dead
+			// importer live. The compiler still verifies the actual init
+			// task before removing either the ABI or a type-only import.
+			if dep.Standard && dep.ImportPath == "internal/abi" && !checked[dep] {
+				continue
+			}
 			if p.Standard && dep.Standard && dep.ImportPath == "runtime" {
 				e.runtimeInit = true
 				continue
