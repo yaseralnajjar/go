@@ -31,7 +31,7 @@ func TestNetpoll(t *testing.T) {
 		{"ordinary", nil}, {"ownership", []string{"-ownership"}}, {"debug", []string{"-ownership", "-gcflags=all=-N -l"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			for _, name := range []string{"workers", "collected", "receipts", "bounded", "relay", "interrupt", "serial", "disconnect"} {
+			for _, name := range []string{"workers", "collected", "receipts", "bounded", "relay", "accept", "interrupt", "serial", "disconnect"} {
 				t.Run(name, func(t *testing.T) {
 					bin := filepath.Join(t.TempDir(), "app")
 					args := append([]string{"build", "-buildvcs=false", "-o", bin}, tc.flags...)
@@ -69,6 +69,36 @@ func TestNetpoll(t *testing.T) {
 				})
 			}
 		})
+	}
+}
+
+// A panic from Accept4 must run the poller's deferred read unlock
+// before the caller closes the descriptor. Close waits for the last
+// reference, so a missing release prevents the recovery message.
+func TestNetpollAcceptUnwind(t *testing.T) {
+	testenv.MustHaveGoBuild(t)
+	// Preserve the syscall's scheduling point. The listener has no
+	// clients, so the real nonblocking call reports EAGAIN.
+	const call = "nfd, size, sa, err := accept4(fd, flags)"
+	overlay := packageSourceOverlay(t, "syscall", "ownership_linux_amd64.go",
+		[2]string{call, call + `; if err == EAGAIN { panic("accept failure") }`})
+	for _, flags := range [][]string{{"-ownership"}, {"-ownership", "-gcflags=all=-N -l"}} {
+		bin := filepath.Join(t.TempDir(), "listener")
+		args := append([]string{"build", "-buildvcs=false", "-o", bin, overlay}, flags...)
+		args = append(args, "testdata/netpoll/listener.go", "testdata/netpoll/workers.go")
+		cmd := testenv.Command(t, testenv.GoToolPath(t), args...)
+		cmd.Env = append(cmd.Environ(), "GOFLAGS=", "GOWORK=off", "CGO_ENABLED=0", "GOAMD64=v1")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%v: build: %v\n%s", flags, err, out)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		out, err := testenv.CommandContext(t, ctx, bin).CombinedOutput()
+		cancel()
+		port, message, ok := strings.Cut(string(out), "\n")
+		n, parseErr := strconv.Atoi(port)
+		if err != nil || !ok || parseErr != nil || n < 1 || n > 65535 || message != "accept panic\n" {
+			t.Fatalf("%v: listener: %v %q", flags, err, out)
+		}
 	}
 }
 

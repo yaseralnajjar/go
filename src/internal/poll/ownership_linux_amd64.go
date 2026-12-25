@@ -222,6 +222,41 @@ func (f *FD) prepare(mode int, wait bool) (int, error) {
 	}
 }
 
+// Accept holds the read side through both the system call and any
+// readiness wait. Close can wake the waiter without reusing its fd.
+func (f *FD) Accept() (int, syscall.Sockaddr, string, error) {
+	if err := f.acquire(readLock); err != nil {
+		return -1, nil, "", err
+	}
+	defer f.release(readLock)
+	f.mu.Lock()
+	managed := f.pollable
+	f.mu.Unlock()
+	wait := false
+	for {
+		fd, err := f.prepare('r', wait)
+		if err != nil {
+			if wait {
+				return -1, nil, "accept4", err
+			}
+			return -1, nil, "", err
+		}
+		n, sa, e := syscall.Accept4(fd, syscall.SOCK_NONBLOCK|syscall.SOCK_CLOEXEC)
+		if e == nil {
+			return n, sa, "", nil
+		}
+		if e == syscall.EINTR || e == syscall.ECONNABORTED {
+			wait = false
+			continue
+		}
+		if managed && e == syscall.EAGAIN {
+			wait = true
+			continue
+		}
+		return -1, nil, "accept4", e
+	}
+}
+
 // Keep individual stream operations below the Linux transfer limit.
 const maxRW = 1 << 30
 

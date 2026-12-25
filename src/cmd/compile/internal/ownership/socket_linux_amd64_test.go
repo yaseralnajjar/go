@@ -492,3 +492,62 @@ func main(){a,e:=addr(-1);println(a==nil,e==nil)}`)
 		})
 	}
 }
+
+// Concrete methods retain their declaration in the method directory.
+// Only the address slot changes representation before error lowering.
+func TestSocketMethodResults(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "endpoint/query.go", `package endpoint
+import "syscall"
+type Descriptor int
+func (d Descriptor) Local() (int, syscall.Sockaddr, string, error) {
+ if d < 0 { return -1,nil,"invalid",syscall.EBADF }
+ a, e := syscall.Getsockname(int(d))
+ return int(d),a,"local",e
+}
+func Query(fd int) (syscall.Sockaddr, int, error) {
+ a, e := syscall.Getsockname(fd)
+ return a,fd,e
+}`)
+	write(t, dir, "main.go", `package main
+import ("syscall";"example.org/check/endpoint")
+func main() {
+ bad, empty, op, err := endpoint.Descriptor(-1).Local()
+ if bad != -1 || empty != nil || op != "invalid" || err != syscall.EBADF {return}
+ fd,e:=syscall.Socket(syscall.AF_INET,syscall.SOCK_STREAM,0)
+ if e!=nil{return}
+ defer syscall.Close(fd)
+ n,sa,name,status:=endpoint.Descriptor(fd).Local()
+ if n!=fd || status!=nil || name!="local" {return}
+ if v, ok:=sa.(*syscall.SockaddrInet4);ok {println(v.Port)}
+ addr,copyFD,f:=endpoint.Query(fd)
+ if copyFD!=fd || f!=nil {return}
+ if v,ok:=addr.(*syscall.SockaddrInet4);ok {println(v.Port)}
+}`)
+	checkProfiles(t, dir, "0\n0\n")
+}
+
+func TestSocketMethodReject(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"fabricated", "return &syscall.SockaddrInet4{}, \"new\", nil"},
+		{"materialized", "if p,ok:=a.(*syscall.SockaddrInet4);ok{p.Port=42};return a,\"local\",e"},
+		{"borrowed status", "return a,label,e"},
+		{"compared", "b,f:=syscall.Getsockname(int(d));println(a==b,f==nil);return a,\"local\",e"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+import "syscall"
+type descriptor int
+func (d descriptor) Local(label string)(syscall.Sockaddr,string,error) {
+ a,e := syscall.Getsockname(int(d))
+ if e!=nil {return a,"failed",e}
+ `+tc.body+`
+}
+func main(){a,s,e:=descriptor(-1).Local("name");println(a==nil,s,e==nil)}`)
+			if out, err := build(t, dir, "-ownership"); err == nil || !strings.Contains(out, "ownership:") || strings.Contains(out, "internal compiler error") {
+				t.Fatalf("expected checked rejection: %v %s", err, out)
+			}
+		})
+	}
+}

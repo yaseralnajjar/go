@@ -50,6 +50,13 @@ func checkedIntrinsic(fn *ir.Func) bool {
 }
 
 func replaceResultTypes(fn *ir.Func, drop int, extra ...*types.Type) {
+	end := fn.Type().NumResults()
+	replaceResultRange(fn, end-drop, end, extra...)
+}
+
+// Replace only [start,end). Untouched result fields retain their
+// identity in both the method directory and the caller's tuple.
+func replaceResultRange(fn *ir.Func, start, end int, extra ...*types.Type) {
 	// A checked, exported Go implementation can carry a failure
 	// result. Its summary disables SSA substitution on both sides of
 	// the package boundary. Intrinsic-only stubs have no such ABI.
@@ -58,12 +65,11 @@ func replaceResultTypes(fn *ir.Func, drop int, extra ...*types.Type) {
 		return
 	}
 	sig := fn.Type()
-	keep := sig.NumResults() - drop
-	results := slices.Clone(sig.Results()[:keep])
+	results := slices.Clone(sig.Results()[:start])
 	local := fn.Sym().Pkg == types.LocalPkg || shapeBody(fn)
 	firstResult := len(sig.RecvParams())
-	if local && drop != 0 {
-		fn.Dcl = slices.Delete(fn.Dcl, firstResult+keep, firstResult+sig.NumResults())
+	if local && start != end {
+		fn.Dcl = slices.Delete(fn.Dcl, firstResult+start, firstResult+end)
 	}
 	for _, t := range extra {
 		f := types.NewField(fn.Pos(), nil, t)
@@ -75,6 +81,7 @@ func replaceResultTypes(fn *ir.Func, drop int, extra ...*types.Type) {
 		}
 		results = append(results, f)
 	}
+	results = append(results, sig.Results()[end:]...)
 	fn.Pragma |= ir.Noinline
 	next := types.NewSignature(sig.Recv(), sig.Params(), results)
 	if sig.HasShape() {

@@ -105,9 +105,6 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 	exportCollections(pkg)
 	intrinsic := takeIntrinsicStub(pkg)
 	files := planFileOperations(pkg, errnoTable)
-	if base.Errors() == 0 {
-		lowerSocketResults(pkg)
-	}
 	if base.Errors() != 0 {
 		return
 	}
@@ -122,6 +119,11 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 		}
 	}
 	frames, receivers := bindSyncMethods(pkg, readTemplate)
+	// Receiver specialization can expose new calls with address
+	// results. Check their source tuples before lowering errors.
+	if base.Errors() == 0 {
+		lowerSocketResults(pkg)
+	}
 	if base.Errors() != 0 {
 		return
 	}

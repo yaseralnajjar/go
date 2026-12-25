@@ -180,13 +180,29 @@ remain open.
 ### Interruptible descriptor operations
 
 [The checked FD](../../../../internal/poll/ownership_linux_amd64.go) retains
-a descriptor from the start of a read or write through its deferred release.
+a descriptor from the start of a read, write or accept through its deferred release.
 The caller sets nonblocking mode before publishing a pollable descriptor.
 One reader and one writer can run concurrently. Additional callers park on
 the operation lock. No caller holds the state mutex across a system call
 or a wait. Close prevents new acquisitions, wakes pending operations and
 waits for both directions to release the descriptor before closing it.
 For a blocking file the last active caller performs the close.
+
+[Accept](testdata/netpoll/listener.go) shares the read lock and deadline.
+It retries interrupted calls and aborted connections, and waits for read
+readiness on a pollable listener after `EAGAIN`. The listening socket must
+stay nonblocking, including through duplicate descriptors. The flags in
+`accept4` apply to the new socket. They set nonblocking and close-on-exec
+atomically. The caller owns the new descriptor on success.
+
+The compiler projects the peer address into a private result slot. Only
+the kernel or an explicit nil can supply that slot. A checked assertion
+materializes one local address per family. A materialized address cannot
+be forwarded as a new result. Operation names in the poller are static
+strings. A panic in `syscall.Accept4` must reach a verified recovery
+handler. The poller releases its lock before the handler runs. The
+[tests](netpoll_linux_amd64_test.go) inject a panic on a nonblocking retry
+and exercise deadline changes and close with queued callers.
 
 Managed stream sockets use [single transfers](../../../../runtime/ownership_file_linux_amd64.s)
 with `MSG_DONTWAIT`. A duplicated descriptor can share file status flags.

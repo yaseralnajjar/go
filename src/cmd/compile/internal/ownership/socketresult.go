@@ -15,45 +15,58 @@ import (
 // selects the concrete type and zero means nil. It is important that
 // a caller cannot construct the representation, compare payload bytes
 // for pointer equality, or observe two independently materialized copies.
-func socketResult(sig *types.Type) bool {
-	if sig.Recv() != nil || sig.HasShape() || sig.IsVariadic() || sig.NumResults() < 2 {
-		return false
+func socketResult(sig *types.Type) bool { return socketResultIndex(sig) >= 0 }
+
+// Identify the address by its type. Status words and operation names
+// can occur on either side of it. Only one slot may carry identity.
+func socketResultIndex(sig *types.Type) int {
+	if sig.HasShape() || sig.IsVariadic() {
+		return -1
 	}
-	prefix := errorPrefix(sig.Results(), false)
-	if len(prefix) == 0 {
-		return false
+	index := -1
+	for i, f := range errorPrefix(sig.Results(), false) {
+		t := f.Type
+		if copyResult(t) {
+			continue
+		}
+		if index >= 0 || !t.IsInterface() || t.Sym() == nil || t.Sym().Pkg == nil || t.Sym().Pkg.Path != "syscall" || t.Sym().Name != "Sockaddr" {
+			return -1
+		}
+		index = i
 	}
-	t := prefix[len(prefix)-1].Type
-	return t.IsInterface() && t.Sym() != nil && t.Sym().Pkg != nil && t.Sym().Pkg.Path == "syscall" && t.Sym().Name == "Sockaddr" &&
-		plainPrefix(prefix[:len(prefix)-1])
+	return index
+}
+
+func rawSocketAddress() *types.Type {
+	return types.NewArray(types.Types[types.TUINT8], 112)
 }
 
 // Lower complete tuples before inferring the ordinary error convention.
 // The interface can cross package boundaries through direct forwarding
-// functions. No method, function value or unchecked producer gets this ABI.
+// functions and methods. No function value or unchecked producer
+// gets this ABI.
 func lowerSocketResults(pkg *ir.Package) {
-	changed := make(map[*ir.Func]bool)
+	changed := make(map[*ir.Func]int)
 	for _, fn := range pkg.Funcs {
-		if socketResult(fn.Type()) && fn.Sym().Pkg == types.LocalPkg && fn.Sym().Linkname == "" && !fn.IsClosure() && !fn.Wrapper() {
-			changed[fn] = true
+		if i := socketResultIndex(fn.Type()); i >= 0 && fn.Sym().Pkg == types.LocalPkg && fn.Sym().Linkname == "" && !fn.IsClosure() && !fn.Wrapper() {
+			changed[fn] = i
 		}
 	}
 	for fn, fact := range pkg.OwnershipSummaries {
-		if fact.ErrorResult && socketResult(fn.Type()) {
-			changed[fn] = true
+		if i := socketResultIndex(fn.Type()); fact.ErrorResult && i >= 0 {
+			changed[fn] = i
 		}
 	}
 	if len(changed) == 0 {
 		return
 	}
-	raw := types.NewArray(types.Types[types.TUINT8], 112)
-	for fn := range changed {
-		i := fn.Type().NumResults() - 2
-		if fn.Sym().Pkg == types.LocalPkg && (fn.Type().Result(i).Sym != nil || fn.Type().Result(i+1).Sym != nil) {
+	raw := rawSocketAddress()
+	for fn, i := range changed {
+		if fn.Sym().Pkg == types.LocalPkg && fn.Type().Result(i).Sym != nil {
 			reject(fn, "named socket address results are unsupported")
 			return
 		}
-		replaceResultTypes(fn, 2, raw, types.ErrorType)
+		replaceResultRange(fn, i, i+1, raw)
 	}
 	for _, fn := range pkg.Funcs {
 		ir.WithFunc(fn, func() { lowerSocketBindings(fn, changed, raw) })
@@ -63,14 +76,14 @@ func lowerSocketResults(pkg *ir.Package) {
 	}
 }
 
-func lowerSocketBindings(fn *ir.Func, changed map[*ir.Func]bool, raw *types.Type) {
+func lowerSocketBindings(fn *ir.Func, changed map[*ir.Func]int, raw *types.Type) {
 	locals := make(ir.NameSet)
 	calls := make(map[*ir.CallExpr]bool)
 	ir.VisitList(fn.Body, func(n ir.Node) {
 		var values, dst ir.Nodes
 		switch as := n.(type) {
 		case *ir.ReturnStmt:
-			if !changed[fn] {
+			if _, ok := changed[fn]; !ok {
 				return
 			}
 			values = as.Results
@@ -90,11 +103,15 @@ func lowerSocketBindings(fn *ir.Func, changed map[*ir.Func]bool, raw *types.Type
 			return
 		}
 		call, ok := inner.Rhs[0].(*ir.CallExpr)
-		if !ok || !directErrorCall(call) || !changed[errorTarget(call)] {
+		if !ok || !directErrorCall(call) {
 			return
 		}
-		sig := call.Fun.Type()
-		i := len(values) - 2
+		target := errorTarget(call)
+		i, ok := changed[target]
+		if !ok {
+			return
+		}
+		sig := target.Type()
 		if !inner.Def || sig.NumResults() != len(values) || !verifiedTemps(fn, call.Type().Fields(), inner, values) {
 			reject(n, "invalid socket address result tuple")
 			return
@@ -109,7 +126,7 @@ func lowerSocketBindings(fn *ir.Func, changed map[*ir.Func]bool, raw *types.Type
 			locals.Add(x)
 		}
 		calls[call] = true
-		call.SetType(sig.ResultsTuple())
+		refreshErrorCall(call, target)
 		inner.Lhs[i].SetType(raw)
 		if i == 0 {
 			values[0].SetType(raw)
@@ -130,11 +147,19 @@ func lowerSocketBindings(fn *ir.Func, changed map[*ir.Func]bool, raw *types.Type
 	ir.VisitList(fn.Body, func(n ir.Node) {
 		switch v := n.(type) {
 		case *ir.Name:
-			if v.Class == ir.PFUNC && changed[v.Func] {
+			if _, ok := changed[v.Func]; v.Class == ir.PFUNC && ok {
 				references[v]++
 			}
 			if locals.Has(v) {
 				uses[v]++
+			}
+		case *ir.SelectorExpr:
+			if v.Selection != nil && (v.Op() == ir.OMETHEXPR || v.Op() == ir.OMETHVALUE || v.Op() == ir.ODOTMETH) {
+				if x := ir.MethodExprName(v); x != nil {
+					if _, ok := changed[x.Func]; ok {
+						references[x]++
+					}
+				}
 			}
 		case *ir.ClosureExpr:
 			for _, captured := range v.Func.ClosureVars {
@@ -164,10 +189,13 @@ func lowerSocketBindings(fn *ir.Func, changed map[*ir.Func]bool, raw *types.Type
 				v.Y = typecheck.Conv(ir.NewInt(pos, 0), v.X.Type())
 			}
 		case *ir.ReturnStmt:
-			if changed[fn] {
-				i := fn.Type().NumResults() - 2
-				if len(v.Results) != i+2 {
+			if i, ok := changed[fn]; ok {
+				if len(v.Results) != fn.Type().NumResults() {
 					reject(v, "invalid socket address return")
+					return
+				}
+				if val := v.Results[i]; ir.IsNil(val) && len(val.Init()) == 0 {
+					v.Results[i] = typecheck.Expr(ir.NewZero(val.Pos(), raw))
 					return
 				}
 				if x, ok := v.Results[i].(*ir.Name); ok && locals.Has(x) {
@@ -182,11 +210,12 @@ func lowerSocketBindings(fn *ir.Func, changed map[*ir.Func]bool, raw *types.Type
 				}
 			}
 		case *ir.CallExpr:
-			if v.Op() == ir.OCALLFUNC && changed[errorTarget(v)] {
+			target := errorTarget(v)
+			if _, ok := changed[target]; ok {
 				if !calls[v] {
 					reject(v, "assign the socket address results to local variables")
 				}
-				references[errorTarget(v).Nname]--
+				references[target.Nname]--
 			}
 		}
 	})

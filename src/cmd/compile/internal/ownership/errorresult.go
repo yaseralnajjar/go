@@ -39,11 +39,11 @@ func errorViewType(sig *types.Type, lowered bool) *types.Type {
 }
 
 func errorSignature(sig *types.Type) bool {
-	return !sig.IsVariadic() && !sig.HasShape() && plainPrefix(errorPrefix(sig.Results(), false))
+	return !sig.IsVariadic() && !sig.HasShape() && statusPrefix(sig, false)
 }
 
 func checkedErrorSignature(sig *types.Type) bool {
-	return plainPrefix(errorPrefix(sig.Results(), true))
+	return statusPrefix(sig, true)
 }
 
 func errorCallSignature(sig *types.Type) bool {
@@ -59,10 +59,63 @@ func loweredErrorCall(sig *types.Type) bool {
 // individual allocation proofs and can have different element types.
 func validErrorResults(sig *types.Type, lowered bool) bool {
 	fields := errorPrefix(sig.Results(), lowered)
-	if plainPrefix(fields) {
+	if statusPrefix(sig, lowered) {
 		return true
 	}
 	return sig.Recv() == nil && !sig.IsVariadic() && (ownedSliceResults(fields) || sliceResultType(fields) != nil || tupleText(sig, true, lowered) != nil)
+}
+
+// Methods can return static operation names alongside ordinary values
+// and an error. Their literal origins are checked before any signature
+// changes. Free functions can instead return owned or borrowed strings.
+func statusPrefix(sig *types.Type, lowered bool) bool {
+	fields := errorPrefix(sig.Results(), lowered)
+	if sig.Recv() == nil {
+		return plainPrefix(fields)
+	}
+	for _, f := range fields {
+		if !copyResult(f.Type) {
+			return false
+		}
+	}
+	return fields != nil
+}
+
+// A private frame (including a specialized receiver) can prove static
+// text directly from its body. Exported free functions retain their
+// existing snapshot or view contract.
+func literalStatus(fn *ir.Func, fields []*types.Field) bool {
+	if fn.Sym().Pkg != types.LocalPkg || types.IsExported(fn.Sym().Name) || !concreteBody(fn) ||
+		!slices.ContainsFunc(fields, func(f *types.Field) bool { return f.Type.IsString() }) {
+		return false
+	}
+	return returnsLiteralText(fn, fields)
+}
+
+func returnsLiteralText(fn *ir.Func, fields []*types.Field) bool {
+	for _, f := range fields {
+		if !copyResult(f.Type) || f.Type.IsString() && f.Sym != nil {
+			return false
+		}
+	}
+	found := false
+	bad := ir.Any(fn, func(n ir.Node) bool {
+		ret, ok := n.(*ir.ReturnStmt)
+		if !ok {
+			return false
+		}
+		found = true
+		if len(ret.Results) != fn.Type().NumResults() || len(ret.Init()) != 0 {
+			return true
+		}
+		for i, f := range fields {
+			if f.Type.IsString() && (!ir.IsConst(ret.Results[i], constant.String) || len(ret.Results[i].Init()) != 0) {
+				return true
+			}
+		}
+		return false
+	})
+	return found && !bad
 }
 
 func plainPrefix(fields []*types.Field) bool {
@@ -100,6 +153,11 @@ func lowerErrorResults(pkg *ir.Package, matches errorMatches, counts countProofs
 	named := make(map[*ir.Func]*ir.Name)
 	for fn := range changed {
 		if fn.Sym().Pkg == types.LocalPkg || shapeBody(fn) {
+			fields := errorPrefix(fn.Type().Results(), false)
+			if fn.Type().Recv() != nil && !plainPrefix(fields) && !returnsLiteralText(fn, fields) {
+				reject(fn, "method returning text with an error requires an unnamed literal text result")
+				return
+			}
 			named[fn] = errorOutput(fn)
 			fact := pkg.OwnershipSummaries[fn]
 			fact.ErrorResult = true
@@ -406,15 +464,18 @@ func (g *errorGuards) bindError(n ir.Node, x *ir.Name, b errorBinding, call *ir.
 // Use the same result temporaries for binding and forwarding. The
 // ordinary tuple verifier checks the complete assignment after lowering.
 func checkedErrorValues(fn *ir.Func, call *ir.CallExpr) ir.Nodes {
+	refreshErrorCall(call, errorTarget(call))
+	return callValues(fn, call)
+}
+
+func refreshErrorCall(call *ir.CallExpr, target *ir.Func) {
 	if sel, ok := call.Fun.(*ir.SelectorExpr); ok {
 		// The method expression has an explicit receiver parameter.
 		// Preserve that argument list and share the verified result
 		// fields with the concrete method.
-		fn := errorTarget(call)
-		sel.SetType(types.NewSignature(nil, sel.Type().Params(), fn.Type().Results()))
+		sel.SetType(types.NewSignature(nil, sel.Type().Params(), target.Type().Results()))
 	}
 	call.SetType(call.Fun.Type().ResultsTuple())
-	return callValues(fn, call)
 }
 
 // Build the same N:1 tuple as noder.multiExpr, with no conversions.

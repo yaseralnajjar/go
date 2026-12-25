@@ -40,7 +40,7 @@ func supportedMethod(fn *ir.Func) bool {
 			return false
 		}
 	}
-	return plainResults(t) || markerSignature(t) || recordTextSignature(t) || errorSignature(t) ||
+	return plainResults(t) || socketResult(t) || markerSignature(t) || recordTextSignature(t) || errorSignature(t) ||
 		checkedErrorSignature(t) && typecheck.Target.OwnershipSummaries[fn].ErrorResult
 }
 
@@ -243,13 +243,25 @@ func importedMethod(sel *ir.SelectorExpr, name *ir.Name) bool {
 	if t.Sym() == nil || t.Sym().Pkg == types.LocalPkg || t.Sym().Pkg != name.Sym().Pkg || ir.MethodSymSuffix(recv, sel.Sel, "") != name.Sym() {
 		return false
 	}
-	// An error method keeps its source declaration in the directory.
-	// Only the final error changes to the checked text and identity pair.
+	// The method directory retains the source result types. Verify
+	// each changed slot against its original declaration.
 	decl := sel.Selection.Type
 	if !fact.ErrorResult {
 		return types.Identical(decl, sig)
 	}
-	return errorSignature(decl) && checkedErrorSignature(sig) && sig.NumResults() == decl.NumResults()+1 &&
-		slices.Equal(decl.RecvParams(), sig.RecvParams()) &&
-		slices.Equal(decl.Results()[:decl.NumResults()-1], sig.Results()[:sig.NumResults()-2])
+	addr := socketResultIndex(decl)
+	if addr < 0 && !errorSignature(decl) || !checkedErrorSignature(sig) || sig.NumResults() != decl.NumResults()+1 ||
+		!slices.Equal(decl.RecvParams(), sig.RecvParams()) {
+		return false
+	}
+	for i, field := range decl.Results()[:decl.NumResults()-1] {
+		if i == addr {
+			if !types.IdenticalStrict(sig.Result(i).Type, rawSocketAddress()) {
+				return false
+			}
+		} else if field != sig.Result(i) {
+			return false
+		}
+	}
+	return true
 }

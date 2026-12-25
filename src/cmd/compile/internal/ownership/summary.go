@@ -600,7 +600,15 @@ func ReadSummary(r *strings.Reader, fn *ir.Func) error {
 			validResult = tupleText(sig, true, false) != nil
 		}
 		if socketResult(sig) {
-			validResult = fact.Result == 0 && fact.CountParam == 0 && fact.ErrorMode == ir.ErrorFull
+			var want uint64
+			if sig.Recv() == nil {
+				for _, f := range sig.Results() {
+					if f.Type.IsString() {
+						want = freshResult
+					}
+				}
+			}
+			validResult = fact.Result == want && fact.CountParam == 0 && fact.ErrorMode == ir.ErrorFull
 		}
 		if fact.View.Dynamic {
 			validResult = !sig.HasShape() && !fn.Wrapper() && viewSignatureFor(fn, fact.View, errorViewType(sig, false)) && !readsParam(fact.ReadOnly, fact.View.Source)

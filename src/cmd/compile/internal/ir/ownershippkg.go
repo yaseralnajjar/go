@@ -363,6 +363,9 @@ type OwnershipWork struct {
 // Each ReadOnly bit certifies a call-duration borrow that is neither
 // written through nor returned.
 type OwnershipSummary struct {
+	// StaticStatus certifies literal text results of a private frame
+	// before unwind lowering rewrites its return values. Never exported.
+	StaticStatus bool
 	// StaticReceiver requires a read-only record declared by the method's package.
 	StaticReceiver bool
 

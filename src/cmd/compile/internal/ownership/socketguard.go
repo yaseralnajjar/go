@@ -96,16 +96,19 @@ func (s socketSlots) materialize(fn *ir.Func, locals ir.NameSet) {
 		if !ok || len(as.Lhs) < 2 {
 			return nil
 		}
-		x, _ := as.Lhs[len(as.Lhs)-2].(*ir.Name)
-		if len(s.bySource[x]) == 0 || x.Defn != as {
-			return nil
+		for _, dst := range as.Lhs {
+			x, _ := dst.(*ir.Name)
+			if len(s.bySource[x]) == 0 || x.Defn != as {
+				continue
+			}
+			installed++
+			out := ir.Nodes{as}
+			for _, slot := range s.bySource[x] {
+				out.Append(s.decode(x, slot)...)
+			}
+			return out
 		}
-		installed++
-		out := ir.Nodes{as}
-		for _, slot := range s.bySource[x] {
-			out.Append(s.decode(x, slot)...)
-		}
-		return out
+		return nil
 	})
 	if installed != len(s.bySource) {
 		reject(fn, "materialized socket address needs a standalone declaration")

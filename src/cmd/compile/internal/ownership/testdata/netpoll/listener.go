@@ -5,34 +5,33 @@
 // Serve eight simultaneous connections and drain every handler before exit.
 package main
 
-import "syscall"
+import (
+	"internal/poll"
+	"syscall"
+	"time"
+)
 
 func handle(fd int, done chan int) { done <- serve(fd) }
 
-func accept(l int) (fd int) {
+func main() {
 	defer func() {
 		if recover() != nil {
-			fd = -1
+			println("accept panic")
 		}
 	}()
-	for {
-		n, _, e := syscall.Accept4(l, syscall.SOCK_NONBLOCK|syscall.SOCK_CLOEXEC)
-		if e == syscall.EINTR {
-			continue
-		}
-		if e != nil {
-			return -1
-		}
-		return n
-	}
-}
-
-func main() {
-	l, e := syscall.Socket(syscall.AF_INET, syscall.SOCK_STREAM|syscall.SOCK_CLOEXEC, 0)
+	l, e := syscall.Socket(syscall.AF_INET, syscall.SOCK_STREAM|syscall.SOCK_CLOEXEC|syscall.SOCK_NONBLOCK, 0)
 	if e != nil {
 		return
 	}
-	defer syscall.Close(l)
+	listener := &poll.FD{Sysfd: l, IsStream: true, ZeroReadIsEOF: true}
+	if listener.Init("tcp", true) != nil {
+		syscall.Close(l)
+		return
+	}
+	defer listener.Close()
+	if listener.SetReadDeadline(time.Now().Add(10*time.Second)) != nil {
+		return
+	}
 	var addr syscall.SockaddrInet4
 	addr.Addr = [4]byte{127, 0, 0, 1}
 	if syscall.Bind(l, &addr) != nil || syscall.Listen(l, 16) != nil {
@@ -49,8 +48,18 @@ func main() {
 	}
 	done := make(chan int, 8)
 	for range 8 {
-		fd := accept(l)
-		if fd < 0 {
+		fd, peer, op, err := listener.Accept()
+		if err != nil {
+			println(op, err.Error())
+			return
+		}
+		if ip, ok := peer.(*syscall.SockaddrInet4); ok {
+			if ip.Port == 0 || ip.Addr[0] != 127 {
+				syscall.Close(fd)
+				return
+			}
+		} else {
+			syscall.Close(fd)
 			return
 		}
 		go handle(fd, done)

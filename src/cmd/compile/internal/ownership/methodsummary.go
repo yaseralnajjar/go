@@ -101,7 +101,7 @@ func WriteMethodSummaries(w *bytes.Buffer, methods []*types.Field) {
 			}
 		} else if !ok && len(fn.Body) == 0 {
 			count = 0
-		} else if !ok || fact.AppendWriter && !validAppendWriter(fn, fact, true) || fact.ErrorResult != errorSignature(m.Type) || (fact.FiniteRead || fact.ProgressRead) && !fact.BoundedRead || fact.BoundedRead && !readCountSignature(m.Type) ||
+		} else if !ok || fact.AppendWriter && !validAppendWriter(fn, fact, true) || fact.ErrorResult != (errorSignature(m.Type) || socketResult(m.Type)) || (fact.FiniteRead || fact.ProgressRead) && !fact.BoundedRead || fact.BoundedRead && !readCountSignature(m.Type) ||
 			!validMethodCount(m.Type, fact) ||
 			fact.ElementsOnly && !sliceReceiverOnly(fn) && !(fact.ErrorResult && errorBufferMethod(m.Type)) ||
 			fact.ReceiverElementsOnly && !bufferRecord(fn.Type().Recv().Type) ||
@@ -314,7 +314,7 @@ func ReadMethodSummaries(r *strings.Reader, methods []*types.Field) error {
 		if !ok || count != uint64(len(params)) {
 			return errors.New("invalid method arity")
 		}
-		if errorSignature(fn.Type()) {
+		if errorSignature(fn.Type()) || socketResult(fn.Type()) {
 			kind, err := r.ReadByte()
 			fact.Schedules = kind&methodSchedules != 0
 			if fact.Schedules && fact.SchedulesNonempty {

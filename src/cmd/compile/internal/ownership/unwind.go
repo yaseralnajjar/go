@@ -178,7 +178,11 @@ func staticErrorSignal(fn *ir.Func, fact ir.OwnershipSummary) bool {
 		}
 		fields = fields[:len(fields)-1]
 	}
-	return plainPrefix(errorPrefix(fields, true))
+	prefix := errorPrefix(fields, true)
+	if fact.StaticStatus && fn.Sym().Pkg == types.LocalPkg && !types.IsExported(fn.Sym().Name) {
+		return prefix != nil && !slices.ContainsFunc(prefix, func(f *types.Field) bool { return !copyResult(f.Type) })
+	}
+	return plainPrefix(prefix)
 }
 
 func errorSignal(fn *ir.Func) bool {

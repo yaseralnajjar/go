@@ -115,6 +115,11 @@ func recordStringResults(pkg *ir.Package, funcs []*ir.Func) {
 				fact.Result != 0 || fact.Unwinds {
 				return false
 			}
+			if fact.ErrorResult && literalStatus(fn, text) {
+				fact.StaticStatus = true
+				saveSummary(pkg, fn, fact)
+				return false
+			}
 		}
 		if fn.Type().NumResults() > 1 {
 			ir.WithFunc(fn, func() { bindBorrowedReturns(fn) })
@@ -158,7 +163,7 @@ func recordStringResults(pkg *ir.Package, funcs []*ir.Func) {
 			for i, v := range r.Results {
 				if !text.owns(i) {
 					// Never stage a string ahead of a call, fault or receive.
-					if len(v.Init()) != 0 || v.Op() != ir.ONAME && v.Op() != ir.OLITERAL && !scalar(v.Type()) {
+					if len(v.Init()) != 0 || v.Op() != ir.ONAME && v.Op() != ir.OLITERAL && !scalar(v.Type()) && !zeroResultOperand(v) {
 						canStage = false
 					}
 					continue
@@ -197,7 +202,7 @@ func recordStringResults(pkg *ir.Package, funcs []*ir.Func) {
 	for _, fn := range funcs {
 		fresh(fn)
 		fact := pkg.OwnershipSummaries[fn]
-		if fact.ErrorResult && fact.Result != freshResult && fact.Result != stringViewResult && tupleText(fn.Type(), true, true) != nil {
+		if fact.ErrorResult && fact.Result != freshResult && fact.Result != stringViewResult && tupleText(fn.Type(), true, true) != nil && !fact.StaticStatus {
 			reject(fn, "cannot establish independent storage for string results preceding error")
 		}
 	}
@@ -322,24 +327,7 @@ func literalTextTuple(fn *ir.Func) bool {
 			return false
 		}
 	}
-	found := false
-	bad := ir.Any(fn, func(n ir.Node) bool {
-		ret, ok := n.(*ir.ReturnStmt)
-		if !ok {
-			return false
-		}
-		found = true
-		if len(ret.Init()) != 0 || len(ret.Results) != len(text) {
-			return true
-		}
-		for i, v := range ret.Results {
-			if text.owns(i) && (len(v.Init()) != 0 || !ir.IsConst(v, constant.String)) {
-				return true
-			}
-		}
-		return false
-	})
-	return found && !bad
+	return returnsLiteralText(fn, text)
 }
 
 // Follow only immutable full-header copies. A view, even of the entire
