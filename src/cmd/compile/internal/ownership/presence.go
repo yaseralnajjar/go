@@ -106,8 +106,8 @@ func (f *forwardFlow) checkGuard(entry, read *flowPoint, x *ir.Name, cache bool,
 // arguments of a replacement read the previous value.
 func (f *forwardFlow) guardSince(entry, read *flowPoint, x *ir.Name, cache bool, proves func(*ir.BinaryExpr, bool) bool, establishes func(ir.Node) bool) bool {
 	return f.guardEdges(entry, read, x, cache, func(n ir.Node, yes bool) bool {
-		test, ok := n.(*ir.BinaryExpr)
-		return ok && proves(test, yes)
+		test, _ := n.(*ir.BinaryExpr)
+		return test != nil && proves(test, yes)
 	}, establishes)
 }
 
