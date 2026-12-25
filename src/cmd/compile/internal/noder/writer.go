@@ -1215,6 +1215,8 @@ func (w *writer) funcExt(obj *types2.Func) {
 					syncOp = decl.Recv != nil
 				}
 			}
+			pollOp := base.Flag.Ownership && base.Flag.Std && base.Ctxt.Pkgpath == "internal/poll" &&
+				decl.Recv == nil && ownership.PollOperation(decl.Name.Value) != ""
 			fileOp := base.Flag.Ownership && base.Flag.Std && base.Ctxt.Pkgpath == "syscall" &&
 				decl.Recv == nil && (ownership.DescriptorOperation(decl.Name.Value) || decl.Name.Value == "errnoText")
 			timeOp := base.Flag.Ownership && base.Flag.Std && base.Ctxt.Pkgpath == "time" &&
@@ -1227,7 +1229,7 @@ func (w *writer) funcExt(obj *types2.Func) {
 				decl.Recv == nil && ownership.FloatOperation(decl.Name.Value)
 			fieldOp := base.Flag.Ownership && base.Flag.Std && base.Ctxt.Pkgpath == "internal/ownership" &&
 				decl.Recv == nil && (decl.Name.Value == "Field" || decl.Name.Value == "NumField")
-			if _, ok := w.p.linknames[obj]; !ok && wi == nil && !atomic && !syncOp && !fileOp && !timeOp && !testOp && !contextOp && !floatOp && !fieldOp && !reflectionDeclarations() {
+			if _, ok := w.p.linknames[obj]; !ok && wi == nil && !atomic && !syncOp && !fileOp && !pollOp && !timeOp && !testOp && !contextOp && !floatOp && !fieldOp && !reflectionDeclarations() {
 				w.p.errorf(decl, "missing function body")
 			}
 		}

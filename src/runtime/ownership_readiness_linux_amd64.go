@@ -354,9 +354,9 @@ func ownershipQueuePoll(gp *g, interest ownershipInterest) {
 	q.wait.pushBack(gp)
 }
 
-// The poll vector holds epoll instances and individual descriptors
-// from select masks. Neither form consumes an event, alters a caller's
-// output buffer, or installs a private descriptor in the application.
+// Merge epoll instances, select masks and internal/poll interests.
+// A probe consumes no event and never writes to a caller's buffer.
+// Waiters on descriptor locks have no kernel entry.
 //
 //go:nosplit
 //go:noinline
@@ -393,10 +393,18 @@ func ownershipPollFiles(idle, mixed bool) {
 			ownershipFatal()
 		}
 		slot := ownershipPollSlot(gp)
+		if slot.events == ownershipPollControl {
+			link = gp.schedlink
+			continue
+		}
 		if slot.fd >= ownershipSelectBase {
 			used = ownershipPollGroup(&q.bits, ownershipPollMasks(gp), int(slot.fd-ownershipSelectBase), fds, links, used)
 		} else {
-			index := ownershipPollIndex(fds, links, used, int32(slot.fd-1), 1)
+			events := slot.events
+			if events == 0 {
+				events = ownershipPollRead
+			}
+			index := ownershipPollIndex(fds, links, used, int32(slot.fd-1), events)
 			slot.entry = int32(index)
 			if index == used {
 				used++
@@ -458,7 +466,7 @@ func ownershipPollFiles(idle, mixed bool) {
 					}
 					ready, handoff = ownershipPollMatch(&q.bits, ownershipPollMasks(gp), int(slot.fd-ownershipSelectBase))
 				}
-			} else {
+			} else if slot.events != ownershipPollControl {
 				if uint(slot.entry) >= uint(used) {
 					ownershipFatal()
 				}
@@ -466,7 +474,11 @@ func ownershipPollFiles(idle, mixed bool) {
 				if entry.fd != int32(slot.fd-1) {
 					ownershipFatal()
 				}
-				ready = entry.revents&(1|ownershipPollErrors) != 0
+				events := slot.events
+				if events == 0 {
+					events = ownershipPollRead
+				}
+				ready = entry.revents&(events|ownershipPollErrors) != 0
 			}
 			// Do not let a stale notification from another waiter
 			// restart the timeout. Once the deadline has passed the
@@ -481,6 +493,9 @@ func ownershipPollFiles(idle, mixed bool) {
 			} else if !handoff {
 				*slot = ownershipInterest{}
 			}
+		} else if slot.events != 0 && n == -_EINTR {
+			// A cancellable wait must retry through the descriptor state.
+			*slot = ownershipInterest{}
 		}
 		ownershipReady(gp)
 	}

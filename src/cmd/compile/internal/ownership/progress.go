@@ -88,7 +88,7 @@ func (g *flowGraph) mustSchedule(entry, end *flowPoint, proofs scheduleProofs, n
 			found = true
 			continue
 		}
-		if call := statementCall(stmt); call != nil && (proofs.schedules(errorTarget(call)) || proofs == nil && schedulesWithBuffer(call)) {
+		if call := statementCall(stmt); call != nil && (pollWaitCall(call) || proofs.schedules(errorTarget(call)) || proofs == nil && schedulesWithBuffer(call)) {
 			found = true
 			continue
 		}
@@ -106,6 +106,10 @@ func (g *flowGraph) mustSchedule(entry, end *flowPoint, proofs scheduleProofs, n
 // Only a direct, unconditional call qualifies. In particular a channel
 // operation can complete immediately on every iteration.
 func statementCall(stmt ir.Node) *ir.CallExpr {
+	if as, ok := stmt.(*ir.AssignStmt); ok && as.Op() == ir.OAS {
+		stmt = as.Y
+	}
+
 	if as, ok := stmt.(*ir.AssignListStmt); ok && as.Op() == ir.OAS2FUNC && len(as.Rhs) == 1 {
 		stmt = as.Rhs[0]
 	}

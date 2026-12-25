@@ -57,6 +57,8 @@ func ownershipSources(path string) []string {
 		return []string{"ownership_encode.go", "ownership_scan.go"}
 	case "errors":
 		return []string{"errors.go", "ownership.go"}
+	case "internal/poll":
+		return []string{"ownership_linux_amd64.go"}
 	case "math":
 		// Use upstream's portable Go implementations. The checked
 		// declarations replace only the unsafe bit conversions.

@@ -64,3 +64,27 @@ func (r *OwnershipTestPollRetry) Idle(now uint64) uint64 {
 	r.idle(now, r.delay)
 	return r.until
 }
+
+// Use the checked runtime's dormant main slot to exercise both orders
+// of registration and invalidation under the ordinary test scheduler.
+func OwnershipTestPollRegistration(mode, notify int, sameFD bool) (before, after bool) {
+	var q ownershipPollSet
+	wait := ownershipInterest{fd: 1, events: ownershipPollMode(mode), ticket: ownershipPollTicket()}
+	ownershipMainInterest = wait
+	if !ownershipPollSubmit(&q, &ownershipMainInterest) {
+		panic("fresh interest rejected")
+	}
+	q.wait.pushBack(&ownershipMainG)
+	event := ownershipInterest{fd: 1, events: ownershipPollMode(notify), notify: true}
+	if !sameFD {
+		event.fd++
+	}
+	if ownershipPollSubmit(&q, &event) || event != (ownershipInterest{}) {
+		panic("notification retained")
+	}
+	before = q.deadline != 0 && q.deadline == ownershipMainInterest.deadline
+	q.wait.pop()
+	ownershipMainInterest = ownershipInterest{}
+	after = !ownershipPollSubmit(&q, &wait) && wait == (ownershipInterest{})
+	return
+}

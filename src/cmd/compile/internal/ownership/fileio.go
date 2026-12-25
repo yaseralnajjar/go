@@ -145,6 +145,10 @@ func descriptorABI(name string) *objabi.OwnershipFD {
 // Raw integer queries stay on the calling thread. Their presence
 // cannot establish progress or split a computation into shorter phases.
 func schedulesDescriptor(fn *ir.Func) bool {
+	if fn.Sym().Pkg.Path == "internal/poll" {
+		op := PollOperation(fn.Sym().Name)
+		return op == "ownershipPollWait" || op == "ownershipPollNotify"
+	}
 	if fn.Sym().Pkg.Path != "syscall" {
 		return false
 	}

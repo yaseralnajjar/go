@@ -980,8 +980,8 @@ func ownershipSchedule(envp **byte) bool {
 			if gp != &ownershipMainG {
 				own.state = ownershipInFile
 			}
-			if interest := *ownershipPollSlot(gp); interest.fd != 0 {
-				ownershipQueuePoll(gp, interest)
+			if interest := ownershipPollSlot(gp); ownershipPollSubmit(&h.polls, interest) {
+				ownershipQueuePoll(gp, *interest)
 				status = _Gwaiting
 			} else {
 				status, runnable = _Grunnable, true

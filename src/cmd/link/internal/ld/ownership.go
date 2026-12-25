@@ -183,6 +183,9 @@ func (ctxt *Link) checkOwnershipText() {
 	pollRestorer := ldr.Lookup("runtime.sigreturn__sigaction", sym.SymVerABI0)
 	pollSlot, pollFiles, queuePoll := lookup("PollSlot"), lookup("PollFiles"), lookup("QueuePoll")
 	epollWait, selectWait := lookup("EpollWaitFD"), lookup("SelectFD")
+	pollWait, pollNotify := lookup("PollWait"), lookup("PollNotify")
+	pollSequence := ldr.Lookup("runtime.ownershipPollSequence", 0)
+	pollTicket, pollSubmit := lookup("PollTicket"), lookup("PollSubmit")
 	pollMasks, selectionAt := lookup("PollMasks"), lookup("SelectionAt")
 	scratchAt := lookup("ScratchAt")
 	features := ldr.Lookup("runtime.ownershipWorkerFeatures", 0)
@@ -657,7 +660,7 @@ func (ctxt *Link) checkOwnershipText() {
 			}
 			// Only the two entries without a scheduler can select ordinary
 			// bitmap stores. The load may be inlined into a pool caller.
-			if target == serial && (s != entry || handoff) && s != poolUpdate && s != waitFile && s != immediateFile && s != epollWait && s != selectWait && s != endFile && !slices.Contains(bitmapUsers, s) {
+			if target == serial && (s != entry || handoff) && s != poolUpdate && s != waitFile && s != immediateFile && s != epollWait && s != selectWait && s != pollWait && s != pollNotify && s != endFile && !slices.Contains(bitmapUsers, s) {
 				Exitf("ownership: %s references private allocation mode", ldr.SymName(s))
 			}
 			// Slice growth can test whether its old storage belongs to the
@@ -724,6 +727,9 @@ func (ctxt *Link) checkOwnershipText() {
 			}
 			if target == idleStacks && s != allocStack && s != freeStack && (!handoff || s != cycleStacks && s != schedule && s != shutdown) {
 				Exitf("ownership: %s references private worker stack storage", ldr.SymName(s))
+			}
+			if target == pollSequence && pollSequence != 0 && s != pollTicket && s != pollSubmit {
+				Exitf("ownership: unexpected poll sequence access in %s", ldr.SymName(s))
 			}
 			if target == mainInterest && mainInterest != 0 && s != pollSlot || target == mainMasks && mainMasks != 0 && s != pollMasks {
 				Exitf("ownership: %s references private poll storage", ldr.SymName(s))
@@ -1061,6 +1067,7 @@ func (ctxt *Link) checkOwnershipText() {
 			{lookup("SelectionSlot"), ownershipabi.WorkerSelect},
 			{selectWait, ownershipabi.WorkerMasks},
 			{epollWait, ownershipabi.WorkerEpoll},
+			{pollWait, ownershipabi.WorkerEpoll},
 		} {
 			if use.entry != 0 && ldr.AttrReachable(use.entry) {
 				mask |= use.bit
@@ -1247,6 +1254,8 @@ func (ctxt *Link) checkOwnershipGoroutine(root loader.Sym, role string, globals 
 				continue
 			}
 			switch name {
+			case "runtime.ownershipPollWait", "runtime.ownershipPollNotify", "runtime.ownershipPollTicket":
+				// Only the checked internal/poll wrappers can reach these scalar operations.
 			case "runtime.ownershipMutexLock", "runtime.ownershipMutexUnlock",
 				"runtime.ownershipRWMutexLock", "runtime.ownershipRWMutexUnlock",
 				"runtime.ownershipRWMutexRLock", "runtime.ownershipRWMutexRUnlock":
@@ -1421,7 +1430,7 @@ func (ctxt *Link) ownershipTextOK(s loader.Sym) bool {
 		relocs := ldr.Relocs(s)
 		return *flagEntrySymbol == ownershipHandoffEntry && ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABI0 && relocs.Count() == 0 &&
 			string(ldr.Data(s)) == "\x48\xc7\xc0\x0f\x00\x00\x00\x0f\x05\xcd\x03"
-	case "runtime.ownershipInitPollWake", "runtime.ownershipWaitMixed", "runtime.ownershipWaitDeadline", "runtime.ownershipPollGroup", "runtime.ownershipPollProject", "runtime.ownershipPollMatch", "runtime.ownershipPollIndex", "runtime.ownershipPollBuffer", "runtime.ownershipQueuePoll", "runtime.ownershipPollFiles", "runtime.ownershipYield", "runtime.ownershipQuantum", "runtime.ownershipSleep", "runtime.ownershipSetTimer", "runtime.ownershipTimerSlot", "runtime.ownershipTimerCell", "runtime.ownershipTimerUp", "runtime.ownershipPopTimer", "runtime.ownershipWakeTimers":
+	case "runtime.ownershipPollSubmit", "runtime.ownershipInitPollWake", "runtime.ownershipWaitMixed", "runtime.ownershipWaitDeadline", "runtime.ownershipPollGroup", "runtime.ownershipPollProject", "runtime.ownershipPollMatch", "runtime.ownershipPollIndex", "runtime.ownershipPollBuffer", "runtime.ownershipQueuePoll", "runtime.ownershipPollFiles", "runtime.ownershipYield", "runtime.ownershipQuantum", "runtime.ownershipSleep", "runtime.ownershipSetTimer", "runtime.ownershipTimerSlot", "runtime.ownershipTimerCell", "runtime.ownershipTimerUp", "runtime.ownershipPopTimer", "runtime.ownershipWakeTimers":
 		return *flagEntrySymbol == ownershipHandoffEntry && !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
 	case "runtime.ownershipReadTime", "runtime.ownershipDeadline", "runtime.ownershipLocalCause", "runtime.ownershipNow", "runtime.ownershipWaitUntil", "runtime.ownershipDelay":
 		return !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
@@ -1432,7 +1441,7 @@ func (ctxt *Link) ownershipTextOK(s loader.Sym) bool {
 	case "runtime.ownershipWall", "runtime.ownershipClock", "runtime.ownershipClockSleep":
 		relocs := ldr.Relocs(s)
 		return ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal && relocs.Count() == 0 && ownershipClockLeafAMD64(name, ldr.Data(s))
-	case "runtime.ownershipCopySets", "runtime.ownershipPollMasks", "runtime.ownershipPollSlot", "runtime.ownershipSocketAddress", "runtime.ownershipWaitFile", "runtime.ownershipImmediateFile", "runtime.ownershipWaitPoll", "runtime.ownershipEndFile", "runtime.ownershipFileResult", "runtime.ownershipErrnoText", "runtime.ownershipIgnorePipe":
+	case "runtime.ownershipPollTicket", "runtime.ownershipPollWait", "runtime.ownershipPollNotify", "runtime.ownershipPollMode", "runtime.ownershipCopySets", "runtime.ownershipPollMasks", "runtime.ownershipPollSlot", "runtime.ownershipSocketAddress", "runtime.ownershipWaitFile", "runtime.ownershipImmediateFile", "runtime.ownershipWaitPoll", "runtime.ownershipEndFile", "runtime.ownershipFileResult", "runtime.ownershipErrnoText", "runtime.ownershipIgnorePipe":
 		return !ldr.IsFromAssembly(s) && ldr.SymVersion(s) == sym.SymVerABIInternal
 	case "runtime.memclrNoHeapPointers":
 		// The stock amd64 leaf reads only the CPU feature table.

@@ -46,6 +46,9 @@ const ownershipSelectBase = ownershipMaxFD + 2
 // Keep the descriptor in the same stable record as its G. No event
 // buffer or pointer into a suspended frame enters the poll set.
 type ownershipInterest struct {
+	ticket   uint64 // poll generation before the descriptor snapshot
+	events   int16  // nonzero only for internal/poll
+	notify   bool   // invalidate parked operations in these directions
 	deadline uint64 // absolute monotonic time, zero for an indefinite wait
 	fd       uint32 // encoded descriptor or mask width while queued
 	entry    int32  // shared poll vector position, -1 after expiration

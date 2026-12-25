@@ -156,7 +156,13 @@ func (ctxt *Link) ownershipFilePaths() ownershipPaths {
 			p.add(wrapper, "runtime.ownershipSocketAddress")
 		}
 	}
-	p.add("runtime.ownershipSchedule", "runtime.ownershipPollFiles", "runtime.ownershipPollSlot")
+	p.add("internal/poll.pollTicket", "runtime.ownershipPollTicket")
+	p.add("internal/poll.pollWait", "runtime.ownershipPollWait")
+	p.add("internal/poll.pollNotify", "runtime.ownershipPollNotify")
+	p.add("runtime.ownershipPollWait", "runtime.ownershipPollMode", "runtime.ownershipSysPpoll", "runtime.ownershipPollSlot", "runtime.ownershipImmediateFile", "runtime.ownershipEndFile")
+	p.add("runtime.ownershipPollNotify", "runtime.ownershipPollSlot", "runtime.ownershipPollMode", "runtime.ownershipImmediateFile", "runtime.ownershipEndFile")
+	p.add("runtime.ownershipSchedule", "runtime.ownershipPollFiles", "runtime.ownershipPollSlot", "runtime.ownershipPollSubmit")
+	p.add("runtime.ownershipPollSubmit", "runtime.ownershipPollSlot")
 	p.add("runtime.ownershipPollFiles",
 		"runtime.ownershipPollSlot", "runtime.ownershipPollMasks", "runtime.ownershipPollGroup", "runtime.ownershipPollIndex",
 		"runtime.ownershipSysPpoll",
@@ -204,6 +210,7 @@ func (ctxt *Link) ownershipTimerPaths() ownershipPaths {
 	p.add("runtime.ownershipNow", "runtime.ownershipClock")
 	p.add("runtime.ownershipPollFiles", "runtime.ownershipNow", "runtime.ownershipNow", "runtime.ownershipNow")
 	p.add("runtime.ownershipSelectFD", "runtime.ownershipNow", "runtime.ownershipNow", "runtime.ownershipNow")
+	p.add("runtime.ownershipPollWait", "runtime.ownershipNow")
 	p.add("runtime.ownershipEpollWaitFD", "runtime.ownershipNow", "runtime.ownershipNow")
 	p.add("runtime.ownershipFileReady", "runtime.ownershipNow")
 	p.add("runtime.ownershipWaitMixed", "runtime.ownershipNow")

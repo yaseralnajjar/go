@@ -392,3 +392,17 @@ func TestOwnershipPollInterests(t *testing.T) {
 		}
 	}
 }
+
+func TestOwnershipPollRegistration(t *testing.T) {
+	for _, mode := range []int{'r', 'w', 'c'} {
+		for _, notify := range []int{'r', 'w', 'c', 'r' + 'w', 'x'} {
+			for _, same := range []bool{false, true} {
+				parked, retry := runtime.OwnershipTestPollRegistration(mode, notify, same)
+				want := same && (notify == mode || notify == 'x' || notify == 'r'+'w' && mode != 'c')
+				if parked != want || !retry {
+					t.Errorf("mode %d notify %d same fd %t: wake %t, want %t, retry %t", mode, notify, same, parked, want, retry)
+				}
+			}
+		}
+	}
+}
