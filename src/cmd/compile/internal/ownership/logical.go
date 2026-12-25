@@ -147,9 +147,32 @@ func storeLogical(body *ir.Nodes, result *ir.Name, v ir.Node) {
 // head of the body so its failure edges are visible to the frame audit.
 // Keep the original loop and post, including labeled continue targets.
 func loopTest(loop *ir.ForStmt) *ir.IfStmt {
-	pos := loop.Cond.Pos()
+	return exitUnless(loop.Cond)
+}
+
+func exitUnless(cond ir.Node) *ir.IfStmt {
+	pos := cond.Pos()
 	stop := ir.NewBranchStmt(pos, ir.OBREAK, nil)
-	return ir.NewIfStmt(pos, loop.Cond, nil, ir.Nodes{stop})
+	return ir.NewIfStmt(pos, cond, nil, ir.Nodes{stop})
+}
+
+// Keep a conjunction as a sequence of guards when a call in the test
+// expands to several statements. A temporary for the whole condition
+// would hide the bounds established by earlier operands from both the
+// expanded call and the loop body.
+func loopGuards(cond ir.Node) ir.Nodes {
+	var guards ir.Nodes
+	var add func(ir.Node)
+	add = func(test ir.Node) {
+		if e, ok := test.(*ir.LogicalExpr); ok && e.Op() == ir.OANDAND && len(e.Init()) == 0 {
+			add(e.X)
+			add(e.Y)
+			return
+		}
+		guards.Append(typecheck.Stmt(exitUnless(test)))
+	}
+	add(cond)
+	return guards
 }
 
 func (c *checker) guardLoop(loop *ir.ForStmt) {

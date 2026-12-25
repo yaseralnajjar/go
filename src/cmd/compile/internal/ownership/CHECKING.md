@@ -4200,6 +4200,72 @@ interface cache or a receiver passed through another interface still
 requires its own proof. Passing a buffered reader to `io.Copy` and
 calling `WriteTo` directly can therefore give different diagnostics.
 
+### Filtering into a private buffer
+
+A loop can consume one byte on each iteration and write at most one.
+For example, this function removes zero bytes while preserving order.
+
+```go
+func compact(p []byte) string {
+    b := make([]byte, len(p))
+    n := 0
+    for _, c := range p {
+        if c != 0 {
+            b[n] = c
+            n++
+        }
+    }
+    return string(b[:n])
+}
+```
+
+The [range model](cursorrange.go) gives the proof graph a private
+counter and the original trip count. These never appear in the
+executable. Assigning to the source or the user-visible key cannot
+change the saved count. Only a successful step assigns the key.
+An empty range leaves an existing key alone. A continue advances
+the internal counter even when the loop body reassigns the key.
+The model applies to dense integer and slice iterations. Iterating
+over the runes of a string has a different step.
+
+At entry to the body, the output position is at most the input
+position. Immediately after a write it may be one ahead. The
+[order analysis](cursororder.go) keeps that weaker inequality at
+joins with paths that skipped the write. It can reestablish the
+original order after the next non-wrapping increment of the input
+position. The one-step difference is a mathematical bound. It does
+not authorize an extra subscript or a machine addition.
+
+A reverse traversal needs a strict upper bound. For `0 <= i < end`,
+each operation in `end-1-i`, `end-i-1` and `end-(i+1)` fits in an
+int. The result stays within the original interval. If the result
+overwrites the key, it still has that bound. Overwriting the endpoint
+itself invalidates the proof against that endpoint.
+
+A [lazy buffer](testdata/bench/fieldspace/main.go) can borrow a string
+until its first change. After [expanding the methods](recordaccess.go),
+the original input, write position and mutable backing store have
+separate bindings. The [flow analysis](cursorflow.go) keeps paths
+with a nil slice separate from paths that made a slice, including
+a non-nil slice of length zero. A replacement kills the old facts.
+The compiler checks both arms of a returned string, including the
+borrowed prefix and the copied bytes. Both use the usual rules for
+string results and cleanup. A window still requires proof against
+the current length whenever changing the capacity could be observed.
+
+A method call in a loop condition stays behind any preceding
+short-circuit guards. For an eager expression such as a comparison
+between owned strings in a print argument, the compiler binds each
+call in source order and keeps its result alive through the print.
+A conditional operand cannot join that group of unconditional calls.
+
+The [model test](cursorcompact_internal_test.go) enumerates concrete
+executions with alternate lengths and changes to the source, key and
+destination. [Compiled examples](cursorcompact_test.go) check skipped
+writes, short-circuited receiver calls and invalidated bounds. The
+[allocation trace](cursorcompact_linux_amd64_test.go) checks the live
+storage limit and retirement on repeated calls.
+
 ### Projecting a closed graph
 
 An ownership tree cannot represent a node with a link back into an

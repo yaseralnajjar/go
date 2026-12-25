@@ -12,7 +12,7 @@ import (
 	"cmd/compile/internal/types"
 )
 
-// Slice names stand for current lengths and nil stands for zero.
+// Slice and string names stand for current lengths and nil stands for zero.
 // All sums are mathematical. Only a proved bound authorizes using
 // the corresponding machine operation without an overflow check.
 type cursorRelation struct {
@@ -29,6 +29,7 @@ const (
 	// and the second to an exact measurement.
 	cursorBound cursorKind = iota
 	cursorLimit            // hi - lo <= width, strict when the map value is true
+	cursorAhead            // width <= hi + 1 in mathematical integers
 	cursorFloor            // floor <= width, from an integer comparison
 	cursorNil              // width is a nil error on every reaching path
 	cursorIndex            // lo + offset + width < hi, width is a signed result
@@ -42,6 +43,17 @@ func (o cursorOrder) meet(in cursorOrder) bool {
 	changed := false
 	for pair, strict := range o {
 		if other, ok := in[pair]; !ok {
+			// A cursor that did not advance satisfies the same one-step
+			// bound as one that did. Preserve it in either join order.
+			if pair.kind == cursorAhead && in.holds(pair.width, pair.hi, false) {
+				continue
+			}
+			if pair.width == nil && pair.lo != nil && pair.hi != nil {
+				ahead := cursorRelation{kind: cursorAhead, width: pair.lo, hi: pair.hi}
+				if _, ok := in[ahead]; ok {
+					o[ahead] = false
+				}
+			}
 			delete(o, pair)
 			changed = true
 		} else if strict && !other {
@@ -115,10 +127,13 @@ func (o cursorOrder) sameError(x, y *ir.Name) bool {
 
 type cursorAnalysis struct {
 	names  ir.NameSet
+	tested ir.NameSet // slice headers compared with nil
 	live   map[*flowPoint]ir.NameSet
 	widths map[*ir.AssignListStmt]cursorWidth
 	starts []cursorRelation // computed lower bounds on slice expressions
 }
+
+func cursorHeaderType(t *types.Type) bool { return view(t) || t.IsString() }
 
 func (a *cursorAnalysis) operand(n ir.Node) (*ir.Name, bool) {
 	if n == nil || len(n.Init()) != 0 || n.Type() != types.Types[types.TINT] {
@@ -129,7 +144,7 @@ func (a *cursorAnalysis) operand(n ir.Node) (*ir.Name, bool) {
 	}
 	if l, ok := n.(*ir.UnaryExpr); ok && l.Op() == ir.OLEN {
 		x, ok := l.X.(*ir.Name)
-		return x, ok && a.names.Has(x) && view(x.Type())
+		return x, ok && a.names.Has(x) && cursorHeaderType(x.Type())
 	}
 	x, ok := n.(*ir.Name)
 	return x, ok && a.names.Has(x)
@@ -322,14 +337,14 @@ func (a *cursorAnalysis) sum(o cursorOrder, dst *ir.Name, add *ir.BinaryExpr) bo
 }
 
 func (a *cursorAnalysis) window(n ir.Node) (lo, hi *ir.Name, ok bool) {
-	if n == nil || len(n.Init()) != 0 || !view(n.Type()) {
+	if n == nil || len(n.Init()) != 0 || !cursorHeaderType(n.Type()) {
 		return
 	}
 	if x, isName := n.(*ir.Name); isName {
 		return nil, x, a.names.Has(x)
 	}
 	s, isSlice := n.(*ir.SliceExpr)
-	if !isSlice || s.Op() != ir.OSLICE || s.Max != nil {
+	if !isSlice || s.Op() != ir.OSLICE && s.Op() != ir.OSLICESTR || s.Max != nil {
 		return
 	}
 	header, isName := s.X.(*ir.Name)
@@ -437,6 +452,15 @@ func (o cursorOrder) advance(x, width *ir.Name, one bool) bool {
 	for p, lt := range old {
 		if p.hi == x && p.width == nil {
 			o.add(p.lo, x, positive || lt)
+		}
+		// In a compaction loop, the output position may advance
+		// before the input position. No machine addition is implied
+		// by this fact. Consume it only on a proven non-wrapping step.
+		if one && p.width == nil && p.lo == x && !lt && p.hi != nil && p.hi.Type() == types.Types[types.TINT] {
+			o[cursorRelation{kind: cursorAhead, width: x, hi: p.hi}] = false
+		}
+		if positive && p.kind == cursorAhead && p.hi == x {
+			o.add(p.width, x, false)
 		}
 	}
 	for _, hi := range upper {

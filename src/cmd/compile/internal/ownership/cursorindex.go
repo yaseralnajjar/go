@@ -15,6 +15,37 @@ func intSum(n ir.Node) (*ir.BinaryExpr, bool) {
 	return b, ok && b.Op() == ir.OADD && b.Type() == types.Types[types.TINT] && len(b.Init()) == 0 && b.RType == nil
 }
 
+// reverseEnd proves that a reversed index is in [0, end). The
+// condition 0 <= i < end also proves that each intermediate result
+// in end-1-i, end-i-1 or end-(i+1) is representable as an int.
+func (a *cursorAnalysis) reverseEnd(o cursorOrder, index ir.Node) *ir.Name {
+	sub, ok := index.(*ir.BinaryExpr)
+	if !ok || sub.Op() != ir.OSUB || sub.Type() != types.Types[types.TINT] || len(sub.Init()) != 0 || sub.RType != nil {
+		return nil
+	}
+	end, i := sub.X, sub.Y
+	if b, ok := end.(*ir.BinaryExpr); ok && b.Op() == ir.OSUB && len(b.Init()) == 0 && b.RType == nil && b.Type() == sub.Type() {
+		end = b.X
+		if integerLiteral(b.Y, 1) {
+			i = sub.Y
+		} else if integerLiteral(sub.Y, 1) {
+			i = b.Y
+		} else {
+			return nil
+		}
+	} else if b, ok := intSum(i); ok && integerLiteral(b.Y, 1) {
+		i = b.X
+	} else {
+		return nil
+	}
+	hi, known := a.operand(end)
+	pos, valid := a.operand(i)
+	if !known || !valid || !o.holds(nil, pos, false) || !o.holds(pos, hi, true) {
+		return nil
+	}
+	return hi
+}
+
 // For data[base+skip:end], require the addition itself to fit.
 // A comparison of the wrapped sum with end would not suffice.
 func (a *cursorAnalysis) computedStart(s *ir.SliceExpr) (cursorRelation, bool) {

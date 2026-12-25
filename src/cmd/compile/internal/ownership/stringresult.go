@@ -504,21 +504,34 @@ func printOperands(args ir.Nodes) []*ir.Node {
 	// unaddressed locals can stay in place across intervening calls.
 	var calls []*ir.Node
 	var owned bool
-	for i, v := range args {
-		if fn := directTarget(v); fn != nil && len(v.Init()) == 0 &&
-			fn.Type().NumResults() == 1 && copyValue(fn.Type().Result(0).Type) {
+	// Walk eager operations only. A conditional operand or a fault
+	// would need a separate evaluation point and cleanup path.
+	var collect func(*ir.Node) bool
+	collect = func(slot *ir.Node) bool {
+		v := *slot
+		if len(v.Init()) != 0 {
+			return false
+		}
+		if fn := directTarget(v); fn != nil && fn.Type().NumResults() == 1 && copyValue(fn.Type().Result(0).Type) {
 			owned = owned || ownsString(fn)
-			calls = append(calls, &args[i])
-			continue
+			calls = append(calls, slot)
+			return true
 		}
-		if v.Op() == ir.OLITERAL && len(v.Init()) == 0 {
-			continue
+		switch x := v.(type) {
+		case *ir.Name:
+			return (x.Class == ir.PAUTO || x.Class == ir.PPARAM) && !x.Addrtaken() && !x.IsClosureVar()
+		case *ir.UnaryExpr:
+			if x.Op() == ir.OLEN && x.X.Type().IsString() {
+				return collect(&x.X)
+			}
 		}
-		if x, ok := v.(*ir.Name); ok && (x.Class == ir.PAUTO || x.Class == ir.PPARAM) && !x.Addrtaken() && !x.IsClosureVar() {
-			continue
+		return (scalar(v.Type()) || v.Type().IsString()) && eagerOperands(v, collect)
+	}
+	for i := range args {
+		if !collect(&args[i]) {
+			calls = nil
+			break
 		}
-		calls = nil
-		break
 	}
 	if owned && len(calls) != 0 {
 		return calls

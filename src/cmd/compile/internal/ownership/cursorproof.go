@@ -19,8 +19,11 @@ func (a *cursorAnalysis) proves(o cursorOrder, site ir.Node) bool {
 	switch s := site.(type) {
 	case *ir.IndexExpr:
 		buf, ok := s.X.(*ir.Name)
-		if !ok || !a.names.Has(buf) || !view(buf.Type()) {
+		if !ok || !a.names.Has(buf) || !cursorHeaderType(buf.Type()) {
 			return false
+		}
+		if end := a.reverseEnd(o, s.Index); end != nil {
+			return o.holds(end, buf, false)
 		}
 		if sub, ok := s.Index.(*ir.BinaryExpr); ok && sub.Op() == ir.OSUB && sub.Type() == types.Types[types.TINT] && sub.RType == nil && len(sub.Init()) == 0 && len(sub.Y.Init()) == 0 {
 			x, ok := a.operand(sub.X)
@@ -84,17 +87,24 @@ func (a *cursorAnalysis) remaining(o cursorOrder, s *ir.SliceExpr) bool {
 	return fits || o.holds(start, nil, false)
 }
 
-func (a *cursorAnalysis) deadWindow(site ir.Node) bool {
-	s, ok := site.(*ir.SliceExpr)
-	if !ok {
+func (a *cursorAnalysis) deadAccess(site ir.Node) bool {
+	var base ir.Node
+	switch s := site.(type) {
+	case *ir.IndexExpr:
+		if !a.pureBound(s.Index) {
+			return false
+		}
+		base = s.X
+	case *ir.SliceExpr:
+		if s.Max != nil || len(s.Init()) != 0 || !a.pureBound(s.Low) || !a.pureBound(s.High) {
+			return false
+		}
+		base = s.X
+	default:
 		return false
 	}
-	// Even unoptimized builds must be able to omit bounds calls on
-	// unreachable edges. Restrict this to pure integer bounds and an
-	// identified header, just as on a reachable path.
-	header, ok := s.X.(*ir.Name)
-	return ok && a.names.Has(header) && view(header.Type()) && s.Op() == ir.OSLICE &&
-		s.Max == nil && len(s.Init()) == 0 && a.pureBound(s.Low) && a.pureBound(s.High)
+	header, ok := base.(*ir.Name)
+	return ok && a.names.Has(header) && cursorHeaderType(header.Type())
 }
 
 func (a *cursorAnalysis) pureBound(n ir.Node) bool {
@@ -127,11 +137,11 @@ func (c countProofs) cursorBounds(fn *ir.Func) {
 				sites[test] = nil
 			}
 		case *ir.SliceExpr:
-			if !v.Bounded() && v.Op() == ir.OSLICE && view(v.Type()) {
+			if !v.Bounded() && (v.Op() == ir.OSLICE || v.Op() == ir.OSLICESTR) && cursorHeaderType(v.Type()) {
 				sites[v] = nil
 			}
 		case *ir.IndexExpr:
-			if !v.Bounded() && v.Op() == ir.OINDEX && len(v.Init()) == 0 && v.RType == nil && view(v.X.Type()) {
+			if !v.Bounded() && v.Op() == ir.OINDEX && len(v.Init()) == 0 && v.RType == nil && cursorHeaderType(v.X.Type()) {
 				sites[v] = nil
 			}
 		}
@@ -154,8 +164,8 @@ func (c countProofs) cursorBounds(fn *ir.Func) {
 		// incoming states is unreachable, for example the nonempty
 		// arm of an initially empty buffer. The backend still emits
 		// bounds calls there in unoptimized builds. Only certify
-		// ordinary windows with a known header on such paths.
-		if p == nil || len(at[p]) == 0 && !a.deadWindow(site) {
+		// pure bounds on a known header on such paths.
+		if p == nil || len(at[p]) == 0 && !a.deadAccess(site) {
 			delete(sites, site)
 			continue
 		}
@@ -172,7 +182,9 @@ func (c countProofs) cursorBounds(fn *ir.Func) {
 			v.SetBounded(true)
 		case *ir.SliceExpr:
 			v.SetBounded(true)
-			c.windows[v] = v.X.(*ir.Name)
+			if v.Op() == ir.OSLICE {
+				c.windows[v] = v.X.(*ir.Name)
+			}
 		}
 	}
 	if len(guards) != 0 {

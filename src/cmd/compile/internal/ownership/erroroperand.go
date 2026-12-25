@@ -138,7 +138,7 @@ func (methods recordMethods) bindOperands(fn *ir.Func) {
 		switch n := stmt.(type) {
 		case *ir.ForStmt:
 			if methods.hasOperand(n.Cond) {
-				n.Body.Prepend(typecheck.Stmt(loopTest(n)))
+				n.Body.Prepend(loopGuards(n.Cond)...)
 				n.Cond = nil
 			}
 		case *ir.IfStmt:

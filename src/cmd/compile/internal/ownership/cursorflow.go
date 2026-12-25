@@ -24,6 +24,10 @@ type cursorPath struct {
 	yes    bool
 	err    *ir.Name
 	failed bool
+	// Partition on a tested slice so an empty nil path does not
+	// erase length facts from paths that allocated a backing store.
+	header  *ir.Name
+	present bool
 }
 
 func (a *cursorAnalysis) transfer(path *cursorPath, o cursorOrder, n ir.Node) {
@@ -34,6 +38,9 @@ func (a *cursorAnalysis) transfer(path *cursorPath, o cursorOrder, n ir.Node) {
 	directWrites(n, func(x *ir.Name) {
 		if !a.names.Has(x) {
 			return
+		}
+		if path.header == x {
+			path.header, path.present = nil, false
 		}
 		if path.err == x {
 			path.err, path.failed = nil, false
@@ -95,7 +102,7 @@ func (a *cursorAnalysis) transfer(path *cursorPath, o cursorOrder, n ir.Node) {
 		}
 		return
 	}
-	if view(dst.Type()) {
+	if cursorHeaderType(dst.Type()) {
 		// Evaluate both endpoints before replacing the destination.
 		// A successful slice has positive length exactly when the
 		// high endpoint is strictly greater than the low endpoint.
@@ -114,10 +121,26 @@ func (a *cursorAnalysis) transfer(path *cursorPath, o cursorOrder, n ir.Node) {
 		if as != nil {
 			switch v := as.Y.(type) {
 			case *ir.MakeExpr:
-				o.add(nil, dst, v.Op() == ir.OMAKESLICE && bound(v.Len, -1) > 0)
+				if v.Op() == ir.OMAKESLICE {
+					o.add(nil, dst, bound(v.Len, -1) > 0)
+					// make returns a non-nil slice even at length zero.
+					// The length operand must still denote the same value
+					// when the result header is committed.
+					if size, ok := a.operand(v.Len); ok && size != dst && (v.Cap == nil || stableOffset(v.Cap)) {
+						o.equal(dst, size)
+					}
+					if a.tested.Has(dst) {
+						path.header, path.present = dst, true
+					}
+				}
 			case *ir.Name:
-				if a.names.Has(v) && view(v.Type()) {
+				if a.names.Has(v) && cursorHeaderType(v.Type()) && v != dst {
 					o.equal(dst, v)
+				}
+			case nil, *ir.NilExpr:
+				o.equal(dst, nil)
+				if a.tested.Has(dst) {
+					path.header, path.present = dst, false
 				}
 			}
 		}
@@ -178,6 +201,12 @@ func (a *cursorAnalysis) transfer(path *cursorPath, o cursorOrder, n ir.Node) {
 		return
 	}
 	if as != nil {
+		if end := a.reverseEnd(o, as.Y); end != nil && end != dst {
+			o.forget(dst)
+			o.add(nil, dst, false)
+			o.add(dst, end, true)
+			return
+		}
 		if expr, ok := as.Y.(*ir.BinaryExpr); ok && (a.difference(o, dst, expr) || a.sum(o, dst, expr)) {
 			return
 		}
@@ -190,7 +219,11 @@ func (a *cursorAnalysis) transfer(path *cursorPath, o cursorOrder, n ir.Node) {
 		}
 	}
 	o.forget(dst)
-	if as == nil || as.Y == nil {
+	if as == nil {
+		return
+	}
+	if as.Y == nil {
+		o.equal(dst, nil)
 		return
 	}
 	a.indexValue(o, dst, as.Y)
@@ -298,6 +331,9 @@ func (o cursorOrder) assignCursor(dst, src *ir.Name) {
 // intermediate does not lose its consequences for surviving endpoints.
 func (a *cursorAnalysis) trim(path *cursorPath, o cursorOrder) {
 	live := a.live[path.at]
+	if !live.Has(path.header) {
+		path.header, path.present = nil, false
+	}
 	if !live.Has(path.err) {
 		path.err, path.failed = nil, false
 	}
@@ -344,7 +380,7 @@ func (a *cursorAnalysis) solve(r *reachingValues) map[cursorPath]cursorOrder {
 	first := cursorPath{at: r.entry}
 	start := make(cursorOrder)
 	for x := range a.names {
-		if x.Class == ir.PPARAM && view(x.Type()) {
+		if x.Class == ir.PPARAM && cursorHeaderType(x.Type()) {
 			start.add(nil, x, false)
 		}
 	}
@@ -366,7 +402,16 @@ func (a *cursorAnalysis) solve(r *reachingValues) map[cursorPath]cursorOrder {
 			if len(edges) == 2 {
 				switch cond := r.flow.predicate[p].(type) {
 				case *ir.BinaryExpr:
-					if x, ok := nilOperand(cond).(*ir.Name); ok && x.Type() == types.ErrorType && a.names.Has(x) {
+					if x, ok := nilOperand(cond).(*ir.Name); ok && a.tested.Has(x) {
+						present := (cond.Op() == ir.ONE) == (i == 0)
+						if path.header == x && path.present != present {
+							continue
+						}
+						dest.header, dest.present = x, present
+						if !present {
+							state.equal(x, nil)
+						}
+					} else if ok && x.Type() == types.ErrorType && a.names.Has(x) {
 						failed := (cond.Op() == ir.ONE) == (i == 0)
 						if state.sameError(path.err, x) && path.failed != failed {
 							continue
@@ -406,11 +451,12 @@ func (a *cursorAnalysis) solve(r *reachingValues) map[cursorPath]cursorOrder {
 func (a *cursorAnalysis) graph(fn *ir.Func, sites map[ir.Node]*flowPoint) *reachingValues {
 	var flow *flowGraph
 	var values valueFlow
+	values.rangeOwner = fn
 	r := values.region(fn, sites, func(g *flowGraph) *flowPoint {
 		flow = g
 		for _, x := range fn.Dcl {
 			if x.Curfn == fn && (x.Class == ir.PAUTO || x.Class == ir.PPARAM) && !x.AutoTemp() && !x.Addrtaken() && !x.IsClosureVar() &&
-				(x.Type() == types.Types[types.TINT] || x.Type().IsBoolean() || x.Type() == types.ErrorType || view(x.Type())) {
+				(x.Type() == types.Types[types.TINT] || x.Type().IsBoolean() || x.Type() == types.ErrorType || cursorHeaderType(x.Type())) {
 				g.uses[x] = nil
 			}
 		}
@@ -425,6 +471,11 @@ func (a *cursorAnalysis) graph(fn *ir.Func, sites map[ir.Node]*flowPoint) *reach
 			continue
 		}
 		a.names.Add(x)
+	}
+	for _, cond := range r.flow.predicate {
+		if x, ok := nilOperand(cond).(*ir.Name); ok && a.names.Has(x) && view(x.Type()) {
+			a.tested.Add(x)
+		}
 	}
 	for p, stmt := range r.flow.stmt {
 		as, ok := stmt.(*ir.AssignListStmt)

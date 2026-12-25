@@ -791,6 +791,12 @@ func (g *flowGraph) stmt(stmt ir.Node, next *flowPoint, targets flowTargets) *fl
 		}
 		return g.list(stmt.Init(), head, targets)
 	case *ir.RangeStmt:
+		if f := g.forward; f != nil && f.values != nil && f.values.rangeOwner != nil {
+			if loop := g.cursorRange(f.values.rangeOwner, n); loop != nil {
+				delete(f.stmt, p)
+				return g.stmt(loop, next, targets)
+			}
+		}
 		g.record(p, n.Key)
 		g.record(p, n.Value)
 		// The range expression is evaluated once. Its saved header

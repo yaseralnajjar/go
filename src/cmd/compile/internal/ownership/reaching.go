@@ -14,6 +14,7 @@ import (
 // A use reads a value before the surrounding assignment commits.
 // Each analysis records its own evaluation sites on the same graph.
 type valueFlow struct {
+	rangeOwner *ir.Func // optional induction model, never emitted
 	switchCase func(*flowPoint, ir.Node, ir.Node)
 	loops      map[*ir.ForStmt]loopEdges
 	points     map[*ir.IndexExpr]*flowPoint

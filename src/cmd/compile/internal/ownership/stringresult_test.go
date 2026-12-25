@@ -124,6 +124,17 @@ func main(){
 	checkProfiles(t, dir, "aa\nbb\ncc\nddd\n\x00\x00\x00\n")
 }
 
+func TestReturnedStringOrder(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+func text(x string)string{print(x);return x+x}
+func step()int{print("!");return 2}
+func main(){
+ println(text("a"),text("b")==text("c"),step()+len(text("d")))
+}`)
+	checkProfiles(t, dir, "abc!daa false 4\n")
+}
+
 func TestReturnedStringMixed(t *testing.T) {
 	dir := setup(t)
 	write(t, dir, "leaf/leaf.go", stringFactories)

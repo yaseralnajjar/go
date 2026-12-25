@@ -17,14 +17,14 @@ import (
 // After expansion the ordinary flow checks decide which error
 // identities and guards reach the caller.
 type recordVerifier struct {
-	fn              *ir.Func
-	roots           ir.NameSet
-	buffers         ir.NameSet
-	interfaces      ir.NameSet
-	locals          ir.NameSet
-	specialized     bool
-	transfersHeader bool
-	loops           int // unlabeled branches target the innermost projected loop
+	fn             *ir.Func
+	roots          ir.NameSet
+	buffers        ir.NameSet
+	interfaces     ir.NameSet
+	locals         ir.NameSet
+	specialized    bool
+	projectsHeader bool
+	loops          int // unlabeled branches target the innermost projected loop
 }
 
 func recordAccessBody(fn *ir.Func) bool {
@@ -79,7 +79,7 @@ func recordAccessBody(fn *ir.Func) bool {
 	if recordIdentityGuard(fn) {
 		body = body[1:]
 	}
-	return v.block(body, true) && (v.transfersHeader || v.specialized && recordTransferInputs(fn, false) || recordQuery(fn) != nil)
+	return v.block(body, true) && (v.projectsHeader || v.specialized && recordTransferInputs(fn, false) || recordQuery(fn) != nil)
 }
 
 func (v *recordVerifier) boundField(n ir.Node) bool {
@@ -251,11 +251,15 @@ func (v *recordVerifier) block(body ir.Nodes, outer bool) bool {
 				t := v.fn.Type().Result(i).Type
 				// Each exit can return a different header. After projection
 				// the caller must prove all of their bounds and lifetimes.
-				if view(t) && types.Identical(result.Type(), t) && (v.buffer(result) || plainNil(result)) {
-					v.transfersHeader = true
+				if types.Identical(result.Type(), t) && t.IsString() && v.textResult(result) {
+					v.projectsHeader = true
 					continue
 				}
-				if !types.Identical(result.Type(), t) || !dispatch && !v.value(result, t) && !(t.IsBoolean() && v.condition(result)) {
+				if view(t) && types.Identical(result.Type(), t) && (v.buffer(result) || plainNil(result)) {
+					v.projectsHeader = true
+					continue
+				}
+				if !types.Identical(result.Type(), t) || !dispatch && !v.value(result, t) && !v.element(result) && !(t.IsBoolean() && v.condition(result)) {
 					return false
 				}
 			}
@@ -300,6 +304,18 @@ func (v *recordVerifier) assign(n *ir.AssignStmt) bool {
 	if !types.Identical(n.X.Type(), n.Y.Type()) {
 		return false
 	}
+	// Joining exits can turn a result into a sequence of assignments.
+	// Only a private local may receive both a borrow and a snapshot.
+	if x, ok := n.X.(*ir.Name); ok && x.Type().IsString() && v.textResult(n.Y) {
+		if n.Def {
+			if recordLocal(v.fn, n) != x || x.Defn != n || !recordDecl(n, x) {
+				return false
+			}
+			v.locals.Add(x)
+			return true
+		}
+		return len(n.Init()) == 0 && v.locals.Has(x) && x.Class == ir.PAUTO
+	}
 	if !n.Def && len(n.Init()) == 0 && templateParameter(n.X.Type()) && v.boundField(n.X) {
 		x, ok := n.Y.(*ir.Name)
 		if !ok || !v.interfaces.Has(x) || len(x.Init()) != 0 {
@@ -312,7 +328,7 @@ func (v *recordVerifier) assign(n *ir.AssignStmt) bool {
 		if !plainNil(n.Y) && !v.buffer(n.Y) && !v.acquireBuffer(n.Y) {
 			return false
 		}
-		v.transfersHeader = true
+		v.projectsHeader = true
 		return true
 	}
 	if n.Def && (v.buffer(n.Y) || v.acquireBuffer(n.Y)) {
@@ -337,7 +353,7 @@ func (v *recordVerifier) assign(n *ir.AssignStmt) bool {
 	// Keep element stores as single assignments. The ordinary bounds
 	// and loan checks see the actual buffer after field projection.
 	if e, ok := n.X.(*ir.IndexExpr); ok {
-		if n.Def || len(n.Init()) != 0 || !v.bufferIndex(e) || !v.value(n.Y, e.Type()) {
+		if n.Def || len(n.Init()) != 0 || !v.index(e) || !v.buffer(e.X) || !v.value(n.Y, e.Type()) {
 			return false
 		}
 		v.specialized = true
@@ -413,7 +429,7 @@ func integerConversion(c *ir.ConvExpr) bool {
 		c.TypeWord == nil && c.SrcRType == nil && c.ElemRType == nil && c.ElemElemRType == nil
 }
 
-// An element load may fault. Only project a direct assignment and
+// An element load may fault. Project only a checked source and
 // keep the index and conversion at their original evaluation point.
 func (v *recordVerifier) element(n ir.Node) bool {
 	if c, ok := n.(*ir.ConvExpr); ok {
@@ -423,12 +439,18 @@ func (v *recordVerifier) element(n ir.Node) bool {
 		n = c.X
 	}
 	e, ok := n.(*ir.IndexExpr)
-	return ok && v.bufferIndex(e)
+	if !ok || !v.index(e) || !v.buffer(e.X) && !v.text(e.X) {
+		return false
+	}
+	if v.boundField(e.X) {
+		v.projectsHeader = true
+	}
+	return true
 }
 
-func (v *recordVerifier) bufferIndex(e *ir.IndexExpr) bool {
+func (v *recordVerifier) index(e *ir.IndexExpr) bool {
 	return e.Op() == ir.OINDEX && !e.Bounded() && !e.Assigned && e.RType == nil && len(e.Init()) == 0 &&
-		scalar(e.Type()) && v.buffer(e.X) && e.Index.Type().IsInteger() && v.value(e.Index, e.Index.Type())
+		scalar(e.Type()) && e.Index.Type().IsInteger() && v.value(e.Index, e.Index.Type())
 }
 
 func recordPanic(n *ir.UnaryExpr) bool {

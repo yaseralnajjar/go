@@ -11,7 +11,7 @@ import (
 
 // A scalar query on a split record can occur inside a larger expression.
 // The body verifier has already checked every field and operation. Only
-// admit a single return without calls or slice bounds that could fault.
+// admit a single return without calls or bounds checks that could fault.
 func recordQuery(fn *ir.Func) ir.Node {
 	params := fn.Type().RecvParams()
 	if len(params) != 1 || !recordReceiver(params[0].Type) || len(fn.Body) != 1 || fn.Type().NumResults() != 1 ||
@@ -21,7 +21,7 @@ func recordQuery(fn *ir.Func) ir.Node {
 	ret, ok := fn.Body[0].(*ir.ReturnStmt)
 	if !ok || len(ret.Results) != 1 || ir.Any(ret, func(n ir.Node) bool {
 		switch n.(type) {
-		case *ir.CallExpr, *ir.SliceExpr:
+		case *ir.CallExpr, *ir.SliceExpr, *ir.IndexExpr:
 			return true
 		}
 		return false

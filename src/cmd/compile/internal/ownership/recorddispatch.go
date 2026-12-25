@@ -164,7 +164,18 @@ func (v *recordVerifier) text(n ir.Node) bool {
 	if s, ok := n.(*ir.SliceExpr); ok {
 		return s.Op() == ir.OSLICESTR && !s.Bounded() && s.Max == nil && v.text(s.X) && v.bounds(s)
 	}
+	if x, ok := n.(*ir.Name); ok {
+		return v.locals.Has(x)
+	}
 	return n.Op() == ir.OLITERAL || v.boundField(n)
+}
+
+func (v *recordVerifier) textResult(n ir.Node) bool {
+	if v.text(n) {
+		return true
+	}
+	c, ok := n.(*ir.ConvExpr)
+	return ok && c.Op() == ir.OBYTES2STR && len(c.Init()) == 0 && c.TypeWord == nil && c.SrcRType == nil && c.ElemRType == nil && c.ElemElemRType == nil && v.buffer(c.X)
 }
 
 func (v *recordVerifier) copySource(src ir.Node, elem *types.Type) bool {

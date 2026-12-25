@@ -60,6 +60,11 @@ func recordTransferSignature(fn *ir.Func) bool {
 	// A returned view remains a borrow at the call site. Keep the
 	// ordinary result convention for scalar fields and a trailing error.
 	results := t.Results()
+	// A text result may select borrowed input or a snapshot of the
+	// writable buffer. Check the actual lifetime in the caller.
+	if len(results) == 1 && results[0].Sym == nil && results[0].Type.IsString() && t.Recv() != nil && textRecord(t.Recv().Type) {
+		return true
+	}
 	for i, r := range results {
 		if r.Sym != nil && r.Sym.IsBlank() {
 			return false
