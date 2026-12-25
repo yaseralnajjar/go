@@ -127,6 +127,45 @@ A parked G cannot change its descriptor or interest. Linux overwrites only the r
 
 An empty nonblocking probe of a large set still costs a kernel scan. While there is runnable work, the scheduler spreads that cost over one turn per eight distinct descriptors in the last probe, rounded up and capped at 16 turns. New arrivals have each just missed a private probe. They can use the remaining turns without restarting the interval. It checks the monotonic clock before skipping a probe. It retries at the first scheduling opportunity after 16 microseconds or the earliest finite deadline, whichever comes first. This bounds skipped opportunities, not the time taken by a running goroutine. The clock check uses the current earliest deadline, including new arrivals. The scheduler checks helper completions independently on every turn and always probes before sleeping. The two bounds use 16 bytes per scheduler. [Clock and turn checks](../../../../runtime/ownership_readiness_linux_amd64_test.go) and [progress under load](poll_linux_amd64_test.go) exercise both limits.
 
+### Interruptible descriptor operations
+
+[The checked FD](../../../../internal/poll/ownership_linux_amd64.go) retains
+a descriptor from the start of a read or write through its deferred release.
+The caller sets nonblocking mode before publishing a pollable descriptor.
+One reader and one writer can run concurrently. Additional callers park on
+the operation lock. No caller holds the state mutex across a system call
+or a wait. Close prevents new acquisitions, wakes pending operations and
+waits for both directions to release the descriptor before closing it.
+For a blocking file the last active caller performs the close.
+
+[Registration](../../../../runtime/ownership_netpoll_linux_amd64.go) uses
+a scheduler generation. A waiter samples it before inspecting the descriptor.
+The scheduler serializes registration with notifications. A notification
+that won the race makes the ticket stale, so the waiter checks its state
+again. After registration only a matching descriptor and direction can
+invalidate the wait. Close also invalidates lock waits. A generation
+change on an unrelated descriptor can cause an extra retry during
+registration. Each notification scans the current queue.
+
+The scheduler merges read and write interests with select masks and
+epoll descriptors in its existing readiness vector. Lock waits need no
+kernel entry. The queue holds no pointer into a caller's data. Readiness
+and interruption both require a fresh state check. An expired deadline
+takes effect even if another caller consumed a previous readiness event.
+The caller retains the original absolute deadline across retries.
+
+The [compiler](netpoll.go) checks the three private scalar declarations.
+A worker wait returns through the scheduler even if its ticket was stale
+or its arguments were invalid. Only that unconditional handoff can discharge
+a loop progress obligation. The [linker](../../../link/internal/ld/ownershipfile.go)
+verifies the wrapper and runtime calls. A serial program uses a direct
+bounded or indefinite kernel wait.
+
+The [tests](netpoll_linux_amd64_test.go) use stable, entry-bound descriptors
+and inherited TCP sockets. General worker-local and returned descriptors,
+dynamic network error types and the public listener path remain open.
+Raw syscall callers must still coordinate descriptor reuse.
+
 ### Waiting for descriptor readiness and blocking calls together
 
 The scheduler probes the [readiness vector](../../../../runtime/ownership_readiness_linux_amd64.go)
