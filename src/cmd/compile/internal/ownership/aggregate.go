@@ -872,7 +872,7 @@ func (p *localRecord) initialize(fn *ir.Func, v ir.Node, body *ir.Nodes, edit fu
 		case elt.Type() == types.ErrorType:
 			slot := p.zeroField(fn, key, elt.Type(), promoted)
 			body.Append(edit(typecheck.Stmt(ir.NewAssignStmt(elt.Pos(), slot, elt))))
-		case pointer(elt.Type()), view(elt.Type()), copyValue(elt.Type()), templateParameter(elt.Type()), elt.Type().Kind() == types.TFUNC:
+		case pointer(elt.Type()), view(elt.Type()), copyValue(elt.Type()), contextType(elt.Type()), templateParameter(elt.Type()), elt.Type().Kind() == types.TFUNC:
 			as := ir.NewAssignStmt(elt.Pos(), nil, elt)
 			t := elt.Type()
 			if t.Kind() == types.TFUNC {

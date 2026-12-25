@@ -18,7 +18,7 @@ import (
 // ownership compiler. Only the checked standard library declares them.
 func ContextOperation(name string) bool {
 	switch name {
-	case "Background", "TODO", "WithCancel", "WithTimeout", "WithDeadline":
+	case "Background", "TODO", "WithCancel", "WithTimeout", "WithDeadline", "WithValue":
 		return true
 	}
 	return false
@@ -40,6 +40,10 @@ func contextOperation(fn *ir.Func) string {
 	switch name {
 	case "Background", "TODO":
 		if sig.NumParams() == 0 && sig.NumResults() == 1 {
+			return name
+		}
+	case "WithValue":
+		if sig.NumParams() == 3 && sig.NumResults() == 1 && contextType(sig.Param(0).Type) && sig.Param(1).Type.IsEmptyInterface() && sig.Param(2).Type.IsEmptyInterface() {
 			return name
 		}
 	case "WithCancel", "WithTimeout", "WithDeadline":
@@ -80,6 +84,7 @@ type cancelScope struct {
 }
 
 type contextPlan struct {
+	data      map[*ir.Name]*contextEntry
 	frames    *contextFrames
 	sites     map[ir.Node]contextSite
 	fn        *ir.Func
@@ -185,6 +190,7 @@ func (s contextSite) live(at contextSite) bool {
 }
 
 type contextBinding struct {
+	init  ir.Nodes
 	scope *cancelScope
 	call  *ir.CallExpr
 	timed bool
@@ -194,9 +200,15 @@ type contextBinding struct {
 // introduce a timer or a worker after their parent was declared. Only
 // derived contexts share a family, never unrelated children of Background.
 func (p *contextPlan) bind(pkg *ir.Package) {
+	if p.data == nil {
+		p.data = make(map[*ir.Name]*contextEntry)
+	}
 	// Expose lexical declarations in callees before choosing storage.
 	// Validate every substituted context, even an unused parameter.
 	p.expandContextCalls()
+	if base.Errors() == 0 {
+		projectContextRecords(p.fn)
+	}
 	if base.Errors() != 0 {
 		return
 	}
@@ -229,6 +241,18 @@ func (p *contextPlan) bind(pkg *ir.Package) {
 		if as, ok := stmt.(*ir.AssignStmt); ok && as.Def && as.Y != nil {
 			x := recordLocal(fn, as)
 			if x != nil && x.Defn == as && contextType(x.Type()) && recordDecl(as, x) && !ir.Reassigned(x) {
+				if contextOperation(directTarget(as.Y)) == "WithValue" {
+					b, ok := p.withValue(as.Y.(*ir.CallExpr), x)
+					if !ok {
+						reject(as, "WithValue requires a checked parent, a constant or empty struct key and a copyable payload")
+						return
+					}
+					if s := p.values[x]; s.family != nil && captured.Has(x) {
+						s.family.shared = true
+					}
+					bindings[stmt] = b
+					continue
+				}
 				if s := p.parent(as.Y); s != nil {
 					// Every immutable alias observes the same signal. An
 					// alias captured later can make the whole tree shared.
@@ -236,6 +260,7 @@ func (p *contextPlan) bind(pkg *ir.Package) {
 						s.family.shared = true
 					}
 					p.values[x] = s
+					p.data[x] = p.entries(as.Y)
 					bindings[stmt] = contextBinding{}
 					continue
 				}
@@ -285,7 +310,8 @@ func (p *contextPlan) bind(pkg *ir.Package) {
 			scope.family.shared = true
 		}
 		p.values[ctx], p.controls[cancel] = scope, scope
-		bindings[stmt] = contextBinding{scope, call, timed}
+		p.data[ctx] = p.entries(call.Args[0])
+		bindings[stmt] = contextBinding{scope: scope, call: call, timed: timed}
 	}
 	for _, v := range p.arguments {
 		if p.values[v] == nil {
@@ -302,6 +328,9 @@ func (p *contextPlan) bind(pkg *ir.Package) {
 		}
 		scope, call := binding.scope, binding.call
 		if scope == nil {
+			if len(binding.init) > 0 {
+				return binding.init
+			}
 			return ir.Nodes{typecheck.Stmt(ir.NewBlockStmt(stmt.Pos(), nil))}
 		}
 		var body ir.Nodes
@@ -458,14 +487,18 @@ func (p *contextPlan) readDeadline(as *ir.AssignListStmt) {
 
 // Observe only methods dispatched on the original, immutable Context.
 // In particular, a user implementation may have effects even in Err.
+func contextMethod(sel *ir.SelectorExpr, method string) bool {
+	return sel.Op() == ir.ODOTINTER && len(sel.Init()) == 0 && sel.Sel.Name == method &&
+		contextType(sel.X.Type()) && slices.Contains(sel.X.Type().AllMethods(), sel.Selection)
+}
+
 func (p *contextPlan) observer(n ir.Node, method string) *cancelScope {
 	c, ok := n.(*ir.CallExpr)
 	if !ok || c.Op() != ir.OCALLINTER || c.GoDefer || c.IsDDD || c.DeferAt != nil || c.RType != nil || len(c.KeepAlive) != 0 || len(c.Args) != 0 {
 		return nil
 	}
 	sel, ok := c.Fun.(*ir.SelectorExpr)
-	if !ok || sel.Op() != ir.ODOTINTER || len(sel.Init()) != 0 || sel.Sel.Name != method ||
-		!contextType(sel.X.Type()) || !slices.Contains(sel.X.Type().AllMethods(), sel.Selection) {
+	if !ok || !contextMethod(sel, method) {
 		return nil
 	}
 	// The channel representation is fixed by the scheduler. No adapter
@@ -487,22 +520,24 @@ func (p *contextPlan) observer(n ir.Node, method string) *cancelScope {
 	default:
 		return nil
 	}
-	// The frontend snapshots a non-trivial receiver before dispatch.
-	if len(c.Init()) != 0 {
-		if len(c.Init()) == 1 {
-			as, ok := c.Init()[0].(*ir.AssignStmt)
-			tmp, named := sel.X.(*ir.Name)
-			if ok && named && tmp.AutoTemp() && as.X == tmp && recordDecl(as, tmp) && rootCall(as.Y) {
-				return new(cancelScope)
-			}
+	return p.parent(contextReceiver(c, sel))
+}
+
+// A non-trivial receiver is evaluated into a compiler temporary before
+// dispatch. After projection the source must itself be a proven handle.
+// Never discard additional statements in the call's initializer.
+func contextReceiver(c *ir.CallExpr, sel *ir.SelectorExpr) ir.Node {
+	switch len(c.Init()) {
+	case 0:
+		return sel.X
+	case 1:
+		as, ok := c.Init()[0].(*ir.AssignStmt)
+		tmp, named := sel.X.(*ir.Name)
+		if ok && named && tmp.AutoTemp() && as.X == tmp && recordDecl(as, tmp) && as.Y != nil && len(as.Y.Init()) == 0 && contextType(as.Y.Type()) {
+			return as.Y
 		}
-		return nil
 	}
-	if rootCall(sel.X) {
-		return new(cancelScope)
-	}
-	x, _ := sel.X.(*ir.Name)
-	return p.values[x]
+	return nil
 }
 
 func (s *cancelScope) cause(pos src.XPos) ir.Node {
@@ -532,6 +567,9 @@ func (p *contextPlan) compare(b *ir.BinaryExpr, x, y ir.Node) ir.Node {
 		return nil
 	}
 	if y.Op() == ir.ONIL {
+		if slot, ok := p.lookup(x); ok {
+			return typecheck.DefaultLit(ir.NewBool(b.Pos(), (b.Op() == ir.OEQ) == (slot == nil)), b.Type())
+		}
 		if s := p.observer(x, "Done"); s != nil {
 			return typecheck.DefaultLit(ir.NewBool(b.Pos(), (b.Op() == ir.OEQ) == (s.gate == nil && s.local == nil)), b.Type())
 		}
@@ -578,13 +616,14 @@ func (p *contextPlan) capture(fn *ir.Func) {
 	}) {
 		return
 	}
-	child := contextPlan{frames: p.frames, fn: fn, values: make(map[*ir.Name]*cancelScope), controls: make(map[*ir.Name]*cancelScope)}
+	child := contextPlan{data: make(map[*ir.Name]*contextEntry), frames: p.frames, fn: fn, values: make(map[*ir.Name]*cancelScope), controls: make(map[*ir.Name]*cancelScope)}
 	// A worker can both cancel and observe one signal. Capture its handle
 	// once, preserving the distinct operations allowed on each source name.
 	handles := make(map[*cancelScope]*cancelScope)
 	captures := fn.ClosureVars
 	fn.ClosureVars = nil
 	for _, x := range captures {
+		child.data[x] = p.data[x.Outer]
 		if p.snapshots[x.Outer] != nil {
 			reject(x, "cannot capture a saved cancellation error")
 		}
@@ -637,6 +676,7 @@ func (p *contextPlan) snapshot(as *ir.AssignStmt) ir.Node {
 }
 
 func (p *contextPlan) rewrite() {
+	var dead discardedLocals
 	var at contextSite
 	var edit func(ir.Node) ir.Node
 	edit = func(n ir.Node) ir.Node {
@@ -648,6 +688,11 @@ func (p *contextPlan) rewrite() {
 		switch v := n.(type) {
 		case *ir.AssignListStmt:
 			p.readDeadline(v)
+			p.readValue(v, &dead)
+		case *ir.TypeAssertExpr:
+			if r := p.assertedValue(v); r != nil {
+				return r
+			}
 		case *ir.AssignStmt:
 			if stmt := p.snapshot(v); stmt != nil {
 				return stmt
@@ -724,5 +769,6 @@ func (p *contextPlan) rewrite() {
 	for i, n := range p.fn.Body {
 		p.fn.Body[i] = edit(n)
 	}
+	dead.remove(p.fn)
 	p.fn.Dcl = slices.DeleteFunc(p.fn.Dcl, func(v *ir.Name) bool { return p.values[v] != nil || p.controls[v] != nil || p.snapshots[v] != nil })
 }

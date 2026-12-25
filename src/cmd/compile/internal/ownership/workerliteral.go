@@ -6,12 +6,48 @@ package ownership
 
 import (
 	"slices"
+	"sync"
 
 	"cmd/compile/internal/base"
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/types"
 )
+
+// lastScalarWrites records the last top-level statement that might
+// modify each local. A closure can outlive its creation statement,
+// so writes through captures have no finite end here. A jump could
+// re-enter the prefix after publication.
+func lastScalarWrites(fn *ir.Func) map[*ir.Name]int {
+	last := make(map[*ir.Name]int)
+	var scan func(ir.Node, int) bool
+	scan = func(n ir.Node, end int) bool {
+		if n.Op() == ir.OGOTO {
+			return true
+		}
+		if lit, ok := n.(*ir.ClosureExpr); ok {
+			if scan(lit.Func, len(fn.Body)) {
+				return true
+			}
+		}
+		writesTarget(n, func(dst ir.Node) bool {
+			if x, ok := dst.(*ir.Name); ok && x.Type() != nil && scalar(x.Type()) {
+				root := x.Canonical()
+				if root.Curfn == fn {
+					last[root] = max(last[root], end)
+				}
+			}
+			return false
+		})
+		return ir.DoChildrenWithHidden(n, func(child ir.Node) bool { return scan(child, end) })
+	}
+	for i, stmt := range fn.Body {
+		if scan(stmt, i+1) {
+			return nil
+		}
+	}
+	return last
+}
 
 // Lift direct go literals into ordinary worker entries before planning
 // close rights, argument storage, and cancellation. Never retain a
@@ -27,7 +63,8 @@ func lowerWorkerLiterals(pkg *ir.Package, tasks *taskChecks) {
 		}
 		var writes *ir.ReassignOracle
 		var forwarders []workerForwarder
-		for _, w := range tasks.workerStarts(fn.Body) {
+		last := sync.OnceValue(func() map[*ir.Name]int { return lastScalarWrites(fn) })
+		for i, w := range tasks.workerStarts(fn.Body) {
 			goStmt := w.site
 			call, ok := goStmt.Call.(*ir.CallExpr)
 			if !ok || call.Op() != ir.OCALLFUNC || len(call.Init()) != 0 || call.IsDDD {
@@ -40,6 +77,21 @@ func lowerWorkerLiterals(pkg *ir.Package, tasks *taskChecks) {
 			if writes == nil {
 				writes = new(ir.ReassignOracle)
 				writes.Init(fn)
+			}
+			// A scalar may have changed while preparing a request.
+			// Freeze it only if every write precedes the entire launch
+			// statement, including all arguments and loop iterations.
+			for _, v := range lit.Func.ClosureVars {
+				x := workerSource(lit.Func, v, w.loop, w.outer)
+				if x == nil || !scalar(x.Type()) || !writes.Reassigned(x) || tasks.snapshots[v] {
+					continue
+				}
+				if end, ok := last()[x]; ok && end <= i {
+					if tasks.snapshots == nil {
+						tasks.snapshots = make(map[*ir.Name]bool)
+					}
+					tasks.snapshots[v] = true
+				}
 			}
 			capturesOnly := len(call.Args) == 0
 			if !liftWorker(call, lit.Func, w.loop, w.outer, writes, tasks) {

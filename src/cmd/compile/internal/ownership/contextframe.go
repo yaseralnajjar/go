@@ -20,15 +20,54 @@ func ContextTemplate(pkg *ir.Package, fn *ir.Func) bool {
 	return pkg.OwnershipTemplates[fn] && contextSignature(fn)
 }
 
+// A private record can carry several independent contexts. Project
+// only copyable siblings here. Owning siblings require the later
+// record pass, which has the caller's drop and slice provenance maps.
+func contextRecord(t *types.Type) bool {
+	if t.IsPtr() {
+		t = t.Elem()
+	}
+	if !t.IsStruct() || t.HasShape() {
+		return false
+	}
+	found := false
+	for _, f := range t.Fields() {
+		if contextType(f.Type) {
+			found = true
+		} else if !scalar(f.Type) {
+			return false
+		}
+	}
+	return found
+}
+
+func projectContextRecords(fn *ir.Func) {
+	var only ir.NameSet
+	for _, x := range fn.Dcl {
+		if x.Class == ir.PAUTO && contextRecord(x.Type()) {
+			only.Add(x)
+		}
+	}
+	if len(only) != 0 {
+		recordSelection{only: only}.lowerLocalRecords(fn, nil, new(ownerSlotPlan))
+	}
+}
+
 func contextSignature(fn *ir.Func) bool {
 	sig := fn.Type()
-	if sig.Recv() != nil || sig.IsVariadic() || sig.HasShape() || fn.Sym().Linkname != "" || fn.Pragma&^ir.Noinline != 0 || ir.IsIntrinsicSym(fn.Sym()) ||
+	if sig.IsVariadic() || sig.HasShape() || fn.Sym().Linkname != "" || fn.Pragma&^ir.Noinline != 0 || ir.IsIntrinsicSym(fn.Sym()) ||
 		sig.NumResults() > 1 || sig.NumResults() == 1 && (sig.Result(0).Sym != nil || !plainResult(sig.Result(0).Type)) {
 		return false
 	}
 	found := false
-	for _, f := range sig.Params() {
-		if contextType(f.Type) {
+	for _, f := range sig.RecvParams() {
+		if contextRecord(f.Type) {
+			found = true
+		} else if f == sig.Recv() {
+			if !syncRecordMethod(fn) {
+				return false
+			}
+		} else if contextType(f.Type) {
 			found = true
 		} else if !plainResult(f.Type) && !f.Type.IsChan() {
 			return false
@@ -54,7 +93,7 @@ func planContextFrames(pkg *ir.Package, read func(*ir.Package, *ir.Func) *ir.Fun
 	}
 	var helpers []*ir.Func
 	for _, fn := range pkg.Funcs {
-		if concreteBody(fn) && contextSignature(fn) {
+		if concreteDeclaration(fn) && contextSignature(fn) {
 			helpers = append(helpers, fn)
 		}
 	}
@@ -63,7 +102,7 @@ func planContextFrames(pkg *ir.Package, read func(*ir.Package, *ir.Func) *ir.Fun
 	}
 	ir.VisitFuncsBottomUp(helpers, func(group []*ir.Func, recursive bool) {
 		for _, fn := range group {
-			if !concreteBody(fn) || !contextSignature(fn) {
+			if !concreteDeclaration(fn) || !contextSignature(fn) {
 				continue
 			}
 			if recursive || !contextFrameBody(fn) {
@@ -95,8 +134,12 @@ func contextFrameBody(fn *ir.Func) bool {
 	if !frameParameters(fn) {
 		return false
 	}
-	for _, f := range fn.Type().Params() {
-		if contextType(f.Type) && ir.Reassigned(f.Nname.(*ir.Name)) {
+	for _, f := range fn.Type().RecvParams() {
+		if !contextType(f.Type) && !f.Type.IsPtr() {
+			continue
+		}
+		x, _ := f.Nname.(*ir.Name)
+		if x == nil || x.Addrtaken() || x.Curfn != fn || x.Class != ir.PPARAM || ir.Reassigned(x) {
 			return false
 		}
 	}
@@ -131,15 +174,46 @@ func localContextDefer(fn *ir.Func, d *ir.GoDeferStmt) bool {
 	return ctor != nil && contextOperation(directTarget(ctor)) != ""
 }
 
+// The unified reader turns a method into a template with the receiver
+// as its first parameter. Require an exact receiver, with no implicit
+// indirection or promotion, before using that representation.
+func contextTarget(call *ir.CallExpr) *ir.Func {
+	if call == nil || call.Op() != ir.OCALLFUNC {
+		return nil
+	}
+	if sel, ok := call.Fun.(*ir.SelectorExpr); ok && sel.Op() == ir.OMETHEXPR && sel.Selection != nil && sel.Prealloc == nil && len(sel.Init()) == 0 && len(call.Args) > 0 {
+		name := ir.MethodExprName(sel)
+		if name != nil && name.Type().Recv() != nil && types.IdenticalStrict(name.Type().Recv().Type, call.Args[0].Type()) {
+			return name.Func
+		}
+		return nil
+	}
+	return directTarget(call)
+}
+
+func stableHandle(fn *ir.Func, arg ir.Node) *ir.Name {
+	x, ok := arg.(*ir.Name)
+	if !ok || x.Curfn != fn || len(x.Init()) != 0 || x.Addrtaken() || x.Canonical().Addrtaken() || ir.Reassigned(x.Canonical()) {
+		return nil
+	}
+	return x
+}
+
 func (p *contextPlan) expandContextCalls() {
 	pkg := typecheck.Target
 	frames := p.frames
 	frames.budget += 8 * recordCost(p.fn)
 	rewriteStatements(p.fn, func(stmt ir.Node) ir.Nodes {
 		call, use := launcherCall(stmt)
+		// A send evaluates its channel first. Only a stable local handle
+		// can be re-read after the helper has finished.
+		if send, ok := stmt.(*ir.SendStmt); ok && len(send.Init()) == 0 && stableHandle(p.fn, send.Chan) != nil {
+			call, _ = send.Value.(*ir.CallExpr)
+			use = &send.Value
+		}
 		// The first argument of a direct call is evaluated unconditionally
 		// before all later arguments. Never move it across a callee load.
-		if call != nil && !ContextTemplate(pkg, directTarget(call)) && len(call.Args) > 0 && frameOperation(call) &&
+		if call != nil && !ContextTemplate(pkg, contextTarget(call)) && len(call.Args) > 0 && frameOperation(call) &&
 			(call.Op() == ir.OPRINT || call.Op() == ir.OPRINTLN || directTarget(call) != nil) {
 			use = &call.Args[0]
 			call, _ = (*use).(*ir.CallExpr)
@@ -147,16 +221,16 @@ func (p *contextPlan) expandContextCalls() {
 		if call == nil || base.Errors() != 0 {
 			return nil
 		}
-		target := directTarget(call)
+		target := contextTarget(call)
 		if !ContextTemplate(pkg, target) {
 			return nil
 		}
-		if call.Fun != target.Nname || !frameOperation(call) || !synchronousCallback(call, nil) || call.Reshape {
+		if target.Type().Recv() == nil && call.Fun != target.Nname || !frameOperation(call) || !synchronousCallback(call, nil) || call.Reshape {
 			reject(call, "context helper requires a direct synchronous call")
 			return nil
 		}
 		fn := readFrame(pkg, target, frames.read)
-		if fn == nil || !contextFrameBody(fn) {
+		if fn == nil || fn.Type().NumParams() != len(call.Args) || !contextFrameBody(fn) {
 			reject(call, "missing or invalid context helper body")
 			return nil
 		}
@@ -196,6 +270,11 @@ func (p *contextPlan) contextBody(fn *ir.Func, call *ir.CallExpr, use *ir.Node, 
 		x := f.Nname.(*ir.Name)
 		switch {
 		case contextType(f.Type):
+			// Leave a field projection in argument order. The record pass
+			// rewrites its source before bind verifies the new local alias.
+			if _, ok := arg.(*ir.SelectorExpr); ok {
+				continue
+			}
 			v, _ := arg.(*ir.Name)
 			if rootCall(arg) {
 				v = p.fn.NewLocal(arg.Pos(), typecheck.LookupNum(".root", len(p.fn.Dcl)), f.Type)
@@ -205,8 +284,17 @@ func (p *contextPlan) contextBody(fn *ir.Func, call *ir.CallExpr, use *ir.Node, 
 				reject(arg, "context helper requires a checked immutable context")
 				return nil
 			}
-			p.arguments = append(p.arguments, v)
 			copies[x] = v
+		case f.Type.IsPtr():
+			// No pointer copy is needed. Both names must denote the same
+			// location throughout the call. All uses of the pointee remain
+			// visible to the record or synchronization checker.
+			r := stableHandle(p.fn, arg)
+			if r == nil {
+				reject(arg, "context helper requires a stable receiver")
+				return nil
+			}
+			copies[x] = r
 		case f.Type.IsChan():
 			ch := workerChannel(arg)
 			if ch == nil || ch.Addrtaken() || ch.Curfn != p.fn || ir.Reassigned(ch.Canonical()) {
@@ -239,6 +327,11 @@ func (p *contextPlan) contextBody(fn *ir.Func, call *ir.CallExpr, use *ir.Node, 
 	}
 	adoptFrameLocals(p.fn, fn)
 	body = bindFrame(p.fn, fn, call, body, copies)
+	for _, f := range fn.Type().Params() {
+		if contextType(f.Type) {
+			p.arguments = append(p.arguments, copies[f.Nname.(*ir.Name)])
+		}
+	}
 	out.Append(typecheck.Stmt(ir.NewBlockStmt(call.Pos(), body)))
 	if use != nil {
 		out.Append(stmt)

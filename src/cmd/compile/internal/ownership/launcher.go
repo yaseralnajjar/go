@@ -377,6 +377,21 @@ func frameTail(body ir.Nodes, typ *types.Type, dst *ir.Name, valid func(ir.Node)
 		if dst != nil {
 			last.List = inner
 		}
+	case *ir.SelectStmt:
+		// Selection has no fallthrough. Every completing arm must
+		// initialize the same result before reaching the continuation.
+		if len(last.Init()) != 0 || len(last.Cases) == 0 {
+			return nil
+		}
+		for _, arm := range last.Cases {
+			branch := frameTail(arm.Body, typ, dst, valid)
+			if branch == nil {
+				return nil
+			}
+			if dst != nil {
+				arm.Body = branch
+			}
+		}
 	case *ir.IfStmt:
 		if len(last.Init()) != 0 || !valid(last.Cond) {
 			return nil

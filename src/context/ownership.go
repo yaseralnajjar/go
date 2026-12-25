@@ -63,3 +63,6 @@ func WithTimeout(parent Context, timeout time.Duration) (Context, CancelFunc)
 // WithDeadline returns a child whose deadline is the earlier of d and
 // the parent deadline. Cancel releases the associated timer.
 func WithDeadline(parent Context, d time.Time) (Context, CancelFunc)
+
+// WithValue returns a child of parent with the associated key and value.
+func WithValue(parent Context, key, val any) Context

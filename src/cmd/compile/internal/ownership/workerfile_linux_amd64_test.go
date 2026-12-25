@@ -1689,19 +1689,26 @@ func testWatchRequests(t *testing.T, dial func() (net.Conn, error), stop io.Clos
 			t.Fatal(err)
 		}
 	}
+	var completed [len(clients)]int
 	want := func(i int, key string) {
 		t.Helper()
-		var v map[string]bool
+		var v struct {
+			Sequence                                     int
+			Waiting, Changed, Expired, Canceled, Invalid bool
+		}
 		if err := replies[i].Decode(&v); err != nil {
 			t.Fatalf("client %d waiting for %s: %v", i, key, err)
 		}
-		if !v[key] {
-			t.Fatalf("client %d: got %v, want %s", i, v, key)
+		if v.Sequence != completed[i]+1 {
+			t.Fatalf("client %d: reply %d, want %d", i, v.Sequence, completed[i]+1)
 		}
-		for k, value := range v {
-			if value && k != key {
-				t.Fatalf("conflicting states %v", v)
+		for k, value := range map[string]bool{"waiting": v.Waiting, "changed": v.Changed, "expired": v.Expired, "canceled": v.Canceled, "invalid": v.Invalid} {
+			if value != (k == key) {
+				t.Fatalf("client %d: got %+v, want %s", i, v, key)
 			}
+		}
+		if !v.Waiting {
+			completed[i]++
 		}
 	}
 	send(0, strings.Repeat("x", 257)+"\n0s\n1h\n")

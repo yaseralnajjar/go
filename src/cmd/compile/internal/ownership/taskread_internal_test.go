@@ -219,3 +219,76 @@ func FuzzTaskArray(f *testing.F) {
 		}
 	})
 }
+
+// At every possible launch point compare the compiler's index with
+// an independent suffix scan. A closure store can run on either side
+// of any cut, even if its declaration precedes the launch.
+func FuzzScalarPublication(f *testing.F) {
+	initReleaseTestTypes()
+	pos := src.NoXPos
+	pkg := types.NewPkg("task.publication", "publication")
+	sig := types.NewSignature(nil, nil, nil)
+	word := types.Types[types.TINT]
+	for _, input := range [][]byte{{0}, {0, 1, 2, 3}, {0, 4, 8, 12, 16, 20}, {4, 6, 18, 1}, {8, 24}, {0, 28}, {0, 16, 9, 11, 22, 13, 7}} {
+		f.Add(input)
+	}
+	f.Fuzz(func(t *testing.T, input []byte) {
+		if len(input) > 64 {
+			return
+		}
+		fn := ir.NewFunc(pos, pos, pkg.Lookup("main"), sig)
+		var names [4]*ir.Name
+		for i := range names {
+			v := ir.NewNameAt(pos, pkg.LookupNum("v", i), word)
+			v.Curfn, v.Class = fn, ir.PAUTO
+			names[i] = v
+		}
+		for _, code := range input {
+			x := names[code&3]
+			value := ir.NewInt(pos, 1)
+			var stmt ir.Node = ir.NewAssignStmt(pos, x, value)
+			switch code >> 2 & 7 {
+			case 1:
+				stmt = ir.NewAssignOpStmt(pos, ir.OADD, x, value)
+			case 2:
+				stmt = ir.NewAssignListStmt(pos, ir.OAS2, ir.Nodes{x}, ir.Nodes{value})
+			case 3:
+				stmt = ir.NewRangeStmt(pos, x, nil, value, nil, false)
+			case 4:
+				stmt = ir.NewIfStmt(pos, ir.NewBool(pos, true), ir.Nodes{stmt}, nil)
+			case 5:
+				child := ir.NewFunc(pos, pos, pkg.Lookup("child"), sig)
+				child.Body = ir.Nodes{ir.NewAssignStmt(pos, ir.NewClosureVar(pos, child, x), value)}
+				stmt = &ir.ClosureExpr{Func: child}
+			case 6:
+				stmt = ir.NewBranchStmt(pos, ir.OGOTO, pkg.Lookup("loop"))
+			case 7:
+				stmt = ir.NewBlockStmt(pos, nil)
+			}
+			fn.Body.Append(stmt)
+		}
+		last := lastScalarWrites(fn)
+		for i, x := range names {
+			end, ok := last[x]
+			for cut := range input {
+				seen, stable := false, true
+				for j, code := range input {
+					op := code >> 2 & 7
+					if op == 6 {
+						stable = false
+					}
+					if int(code&3) != i || op >= 6 {
+						continue
+					}
+					seen = true
+					if op == 5 || j >= cut {
+						stable = false
+					}
+				}
+				if (ok && end <= cut) != (seen && stable) {
+					t.Fatalf("input %x, v%d at %d: got end %d, seen=%t stable=%t", input, i, cut, end, seen, stable)
+				}
+			}
+		}
+	})
+}

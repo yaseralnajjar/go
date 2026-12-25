@@ -21,6 +21,7 @@ import (
 const connectionsPerWorker = 1
 
 type reply struct {
+	Sequence int  `json:"sequence"`
 	Waiting  bool `json:"waiting"`
 	Changed  bool `json:"changed"`
 	Expired  bool `json:"expired"`
@@ -28,10 +29,17 @@ type reply struct {
 	Invalid  bool `json:"invalid"`
 }
 
-func waitForChange(parent context.Context, changed <-chan struct{}, d time.Duration) reply {
-	ctx, cancel := context.WithTimeout(parent, d)
+type sequenceKey struct{}
+
+type request struct {
+	ctx  context.Context
+	wait time.Duration
+}
+
+func (r *request) waitForChange(changed <-chan struct{}) reply {
+	ctx, cancel := context.WithTimeout(r.ctx, r.wait)
 	defer cancel()
-	var state reply
+	state := reply{Sequence: ctx.Value(sequenceKey{}).(int)}
 	select {
 	case <-changed:
 		state.Changed = true
@@ -51,7 +59,8 @@ func watch(root context.Context, changed chan struct{}, fd int) int {
 		if err != nil {
 			break
 		}
-		var response reply
+		sequence := total + 1
+		response := reply{Sequence: sequence}
 		raw := string(line)
 		command := strings.TrimSuffix(raw, "\n")
 		if command == "publish" {
@@ -66,10 +75,12 @@ func watch(root context.Context, changed chan struct{}, fd int) int {
 			if e != nil || d < 0 {
 				response.Invalid = true
 			} else {
-				if err := enc.Encode(reply{Waiting: true}); err != nil {
+				if err := enc.Encode(reply{Sequence: sequence, Waiting: true}); err != nil {
 					break
 				}
-				response = waitForChange(root, changed, d)
+				ctx := context.WithValue(root, sequenceKey{}, sequence)
+				poll := &request{ctx: ctx, wait: d}
+				response = poll.waitForChange(changed)
 			}
 		}
 		if err := enc.Encode(response); err != nil {

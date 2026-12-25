@@ -60,13 +60,16 @@ def watch_exchange(i):
     # Each valid line produces an acknowledgement and a final status.
     # Cross-connection publication and cancellation need a coordinated
     # client and are checked separately by TestWorkerTCPDrain.
-    def record(active):
-        flags = {k: k == active for k in ("waiting", "changed", "expired", "canceled", "invalid")}
+    def record(sequence, active):
+        flags = {"sequence": sequence}
+        flags.update({k: k == active for k in ("waiting", "changed", "expired", "canceled", "invalid")})
         return json.dumps(flags, separators=(",", ":")).encode() + b"\n"
 
     data = f"{i % 100 + 1}us\nbad\n0s\n".encode()
-    pair = record("waiting") + record("expired")
-    return data, pair + record("invalid") + pair
+    def pair(sequence):
+        return record(sequence, "waiting") + record(sequence, "expired")
+
+    return data, pair(1) + record(2, "invalid") + pair(3)
 
 
 def json_exchange(i):

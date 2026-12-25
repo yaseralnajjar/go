@@ -19,6 +19,7 @@ func TestWorkerLiterals(t *testing.T) {
 		{"array", `c:=make(chan int);x:=[2]int{40,2};go func(){c<-x[0]+x[1]}();if <-c==42{println("pass")}`},
 		{"aggregate group", `c:=make(chan int);for i:=range 16{go func(v pair){c<-v.a+v.b}(pair{i,1})};sum:=0;for range 16{x:=<-c;sum+=x};if sum==136{println("pass")}`},
 		{"close", `c:=make(chan int);go func(){c<-42;close(c)}();n:=0;for v:=range c{n+=v};if n==42{println("pass")}`},
+		{"published", `c:=make(chan int);x:=2;x+=40;go func(){c<-x}();go func(){c<-x}();a:=<-c;b:=<-c;if a==42&&b==42{println("pass")}`},
 		{"two captures", `c:=make(chan int);x:=40;y:=2;go func(){c<-x}();go func(){c<-y}();a:=<-c;b:=<-c;if a+b==42{println("pass")}`},
 		{"channel", "c:=make(chan int);go func(){c<-42}();if <-c==42{println(\"pass\")}"},
 		{"explicit", "c:=make(chan int);go func(c chan<- int,x int){c<-x}(c,42);if <-c==42{println(\"pass\")}"},
@@ -42,6 +43,9 @@ func TestWorkerLiterals(t *testing.T) {
 
 func TestWorkerLiteralReject(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
+		{"before and after", "x:=1;x++;go func(){c<-x}();x++"},
+		{"concurrent write", "x:=1;x++;go func(){c<-x}();go func(){x++;c<-x}()"},
+		{"write in launch loop", "x:=1;for range 2{x++;go func(){c<-x}()}"},
 		{"read after mutation", "x:=2;go func(){c<-x}();x=3"},
 		{"mutating worker", "x:=2;go func(){x++;c<-x}()"},
 		{"address", "x:=2;p:=&x;go func(){c<-x}();*p=3"},
