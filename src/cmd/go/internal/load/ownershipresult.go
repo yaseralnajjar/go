@@ -98,11 +98,13 @@ func (g templateGraph) recordResults(p *Package, d ast.Decl, imports map[string]
 		for _, spec := range d.Specs {
 			t := spec.(*ast.TypeSpec)
 			key := templateFunc{p, t.Name.Name}
+			u := g[key]
+			u.declared = true
 			if !t.Assign.IsValid() && t.TypeParams == nil {
-				u := g[key]
 				u.defined = true
-				g[key] = u
+				u.components = valueComponents(t.Type)
 			}
+			g[key] = u
 			connect(key, "", t.Type)
 		}
 	case *ast.FuncDecl:
@@ -148,6 +150,7 @@ func (g templateGraph) recordResults(p *Package, d ast.Decl, imports map[string]
 		if d.Recv == nil && d.Type.TypeParams == nil && d.Type.Results.NumFields() == 1 {
 			u := g[key]
 			u.result = receiverName(d.Type.Results.List[0].Type)
+			u.constructor = freshReceiver(d, u.result)
 			g[key] = u
 		}
 		if d.Type.Results != nil {

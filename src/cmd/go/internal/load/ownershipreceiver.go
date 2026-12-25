@@ -126,18 +126,32 @@ func (bindings receiverBindings) record(n ast.Node, stack []ast.Node) {
 	}
 }
 
-func (s *ownershipSyntax) receiver(f ownershipFile, bindings receiverBindings, sel *ast.SelectorExpr) templateFunc {
-	x := ast.Unparen(sel.X)
-	if id, ok := x.(*ast.Ident); ok {
-		if binding, bound := bindings[id.Name]; bound {
-			if binding.expr == nil || id.Pos() < binding.start || id.Pos() >= binding.end {
-				return templateFunc{}
-			}
-			x = ast.Unparen(binding.expr)
+// Follow copies through unambiguous declarations only. Each step
+// refers to an earlier initializer in the same declaration. Reassignment
+// can change the value but cannot change its static type.
+func (bindings receiverBindings) origin(x ast.Expr) ast.Expr {
+	for {
+		x = ast.Unparen(x)
+		id, ok := x.(*ast.Ident)
+		if !ok {
+			return x
 		}
+		b, bound := bindings[id.Name]
+		if !bound {
+			return x
+		}
+		if b.expr == nil || id.Pos() < b.start || id.Pos() >= b.end {
+			return nil
+		}
+		x = b.expr
 	}
+}
+
+// Resolve a type name or a function with a single named result.
+func (s *ownershipSyntax) source(f ownershipFile, bindings receiverBindings, expr ast.Expr) templateFunc {
+	x := bindings.origin(expr)
 	if addr, ok := x.(*ast.UnaryExpr); ok && addr.Op == token.AND {
-		x = ast.Unparen(addr.X)
+		x = bindings.origin(addr.X)
 	}
 	switch v := x.(type) {
 	case *ast.CompositeLit:
@@ -181,13 +195,17 @@ func (g templateGraph) methodRoot(r receiverRequest) (templateFunc, bool) {
 // Keep an exact method out of the caller's unqualified selector set.
 // The method's own calls and results still participate in dispatch.
 func (g templateGraph) resolveReceivers(caller *Package, edges *ownershipImports, uses map[*Package]map[string]bool, calls []templateFunc) []templateFunc {
-	for r := range edges.receivers {
+	for r, inputs := range edges.receivers {
 		if target, ok := g.methodRoot(r); ok {
 			// The local body walk already retains the selected method.
 			// Its forwarding edges still matter to the import graph.
 			if target.pkg != caller {
 				uses[target.pkg][target.name] = true
 			}
+			if !g[r.source].constructor {
+				inputs = nil
+			}
+			addSources(edges.arguments, target, inputs)
 			calls = append(calls, target)
 			continue
 		}

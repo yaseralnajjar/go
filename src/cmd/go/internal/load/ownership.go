@@ -311,7 +311,7 @@ func ownershipPackageUses(p *Package, explicit bool, checked map[*Package]bool, 
 	var files []ownershipFile
 	syntax := ownershipSyntax{pkg: p}
 	edges.arguments = make(templateArguments)
-	edges.receivers = make(map[receiverRequest]bool)
+	edges.receivers = make(map[receiverRequest]argumentSources)
 	var linked map[string]bool
 	prune := !explicit && roots != nil && len(deps) != 0
 	for _, file := range p.mkAbs(slices.Clone(p.GoFiles)) {
@@ -469,7 +469,7 @@ func (s *ownershipSyntax) uses(p *Package, f ownershipFile, uses map[*Package]ma
 			}
 			if live && n.Sel.IsExported() {
 				if source, ok := s.receivers[n]; ok && edges.receivers != nil {
-					edges.receivers[receiverRequest{source, "." + n.Sel.Name}] = true
+					addSources(edges.receivers, receiverRequest{source, "." + n.Sel.Name}, s.inputs[n])
 				} else {
 					methods["."+n.Sel.Name] = true
 				}
@@ -497,7 +497,9 @@ func (s *ownershipSyntax) uses(p *Package, f ownershipFile, uses map[*Package]ma
 		record(n, true)
 		if arguments != nil {
 			if sel, ok := n.(*ast.SelectorExpr); ok {
-				arguments.record(s, f, sel, stack[len(stack)-1])
+				if x, ok := sel.X.(*ast.Ident); ok && f.names[x.Name] != nil {
+					addSources(arguments, templateFunc{f.names[x.Name], sel.Sel.Name}, s.inputs[sel])
+				}
 			}
 		}
 		return true

@@ -59,6 +59,7 @@ type ownershipSyntax struct {
 	pkg       *Package
 	qualified map[*ast.SelectorExpr]bool
 	receivers map[*ast.SelectorExpr]templateFunc
+	inputs    map[*ast.SelectorExpr]argumentSources
 	protected map[*ast.FuncDecl]bool
 }
 
@@ -101,16 +102,24 @@ func (s *ownershipSyntax) index(f *ast.File, deps map[string]*Package) ownership
 	// This can affect any selector in the same declaration but cannot
 	// affect a sibling. Ambiguous selectors keep both candidates.
 	var selectors, methods []*ast.SelectorExpr
+	var calls []*ast.CallExpr
 	bindings := make(receiverBindings)
+	counts := make(map[string]int)
 	shadow := make(map[string]bool)
 	for _, d := range f.Decls {
 		selectors = selectors[:0]
 		clear(shadow)
 		clear(bindings)
+		clear(counts)
 		methods = methods[:0]
+		calls = calls[:0]
 		ast.PreorderStack(d, nil, func(n ast.Node, stack []ast.Node) bool {
 			bindings.record(n, stack)
 			switch x := n.(type) {
+			case *ast.CallExpr:
+				if sel, ok := x.Fun.(*ast.SelectorExpr); ok && sel.Sel.IsExported() {
+					calls = append(calls, x)
+				}
 			case *ast.SelectorExpr:
 				if x.Sel.IsExported() {
 					methods = append(methods, x)
@@ -119,6 +128,7 @@ func (s *ownershipSyntax) index(f *ast.File, deps map[string]*Package) ownership
 					selectors = append(selectors, x)
 				}
 			case *ast.Ident:
+				counts[x.Name]++
 				if _, sel := stack[len(stack)-1].(*ast.SelectorExpr); !sel && file.names[x.Name] != nil {
 					shadow[x.Name] = true
 				}
@@ -136,13 +146,16 @@ func (s *ownershipSyntax) index(f *ast.File, deps map[string]*Package) ownership
 		}
 		for _, sel := range methods {
 			if !s.qualified[sel] {
-				if source := s.receiver(file, bindings, sel); source.pkg != nil {
+				if source := s.source(file, bindings, sel.X); source.pkg != nil {
 					if s.receivers == nil {
 						s.receivers = make(map[*ast.SelectorExpr]templateFunc)
 					}
 					s.receivers[sel] = source
 				}
 			}
+		}
+		for _, call := range calls {
+			s.callSources(file, bindings, counts, call)
 		}
 	}
 	return file

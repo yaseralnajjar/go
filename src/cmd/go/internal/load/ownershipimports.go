@@ -13,13 +13,13 @@ import (
 
 // Recompute the edge classification whenever a new root makes a body live.
 type ownershipImports struct {
-	sources     []*Package               // direct checked imports for unresolved selectors
-	receivers   map[receiverRequest]bool // selectors with a candidate declaring type
-	arguments   templateArguments        // imported values passed to direct calls
-	bootstrap   map[*Package]*Package    // imports redirected to private runtime archives
-	dead        map[*Package]bool        // named imports seen only in unused bodies
-	init        bool                     // a possible initialization effect
-	runtimeInit bool                     // a transitive runtime edge to verify in the archive
+	sources     []*Package                          // direct checked imports for unresolved selectors
+	receivers   map[receiverRequest]argumentSources // selectors with a candidate declaring type
+	arguments   templateArguments                   // imported values passed to direct calls
+	bootstrap   map[*Package]*Package               // imports redirected to private runtime archives
+	dead        map[*Package]bool                   // named imports seen only in unused bodies
+	init        bool                                // a possible initialization effect
+	runtimeInit bool                                // a transitive runtime edge to verify in the archive
 }
 
 // The driver can rule out executable code for literal expressions

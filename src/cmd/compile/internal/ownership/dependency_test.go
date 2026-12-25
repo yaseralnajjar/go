@@ -468,3 +468,49 @@ func main(){}`)
 		})
 	}
 }
+
+// Changing only the origin of a writer must change the selected bodies
+// in the archive. A matching method on a sibling dependency cannot
+// supply the receiver when only a predeclared result crosses the call.
+func TestDependencyArgumentSources(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "peer/peer.go", `package peer
+type Writer int
+func (Writer) Write(p []byte) (int,error) {
+	m:=make(map[float64]int)
+	m[0]=len(p)
+	return m[0],nil
+}
+func Number() uint64 {return 42}
+`)
+	write(t, dir, "output/output.go", `package output
+func Record(p []byte) {print(string(p))}
+`)
+	write(t, dir, "sink/sink.go", `package sink
+import ("encoding/json"; "example.org/check/output"; "example.org/check/peer")
+type file int
+func (file) Write(p []byte)(int,error) {
+	output.Record(p)
+	return len(p),nil
+}
+func Run(){
+	n:=peer.Number()
+	enc:=json.NewEncoder(file(1))
+	if err:=enc.Encode(n);err!=nil{println("failed")}
+}
+`)
+	const src = `package main
+import "example.org/check/sink"
+func main(){sink.Run()}`
+	write(t, dir, "main.go", src)
+	checkProfiles(t, dir, "42\n")
+	write(t, dir, "main.go", `package main
+import ("encoding/json";"example.org/check/peer";"example.org/check/sink")
+func main(){
+	sink.Run()
+	if err:=json.NewEncoder(peer.Writer(1)).Encode(1);err!=nil{println("failed")}
+}`)
+	rejectProfilesWith(t, dir, "peer/peer.go:")
+	write(t, dir, "main.go", src)
+	compareOutputs(t, dir, "42\n")
+}

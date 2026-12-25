@@ -151,6 +151,7 @@ type Embedded struct{A}
 type Reader interface { Read() }
 func(A) Read(){}
 func(*B) Read(){}
+func Send(x any) {}
 func NewA() A {return A{}}
 func NewB() *B {return &B{}}`
 	fset := token.NewFileSet()
@@ -179,7 +180,7 @@ func New() A {return 0}
 		f.Fatal(err)
 	}
 	graph.record(client, localFile, nil, nil)
-	for _, seed := range [][]byte{{0}, {1, 0, 1}, {2, 4, 5, 1}, {3, 2, 1, 3}, {5, 7, 9}, {6, 1, 4, 5}, {7, 2, 3}, {8, 10}, {9, 11, 12}, {10, 13}} {
+	for _, seed := range [][]byte{{0}, {1, 0, 1}, {2, 4, 5, 1}, {3, 2, 1, 3}, {5, 7, 9}, {6, 1, 4, 5}, {7, 2, 3}, {8, 10}, {9, 11, 12}, {10, 13}, {11, 14, 15}, {12, 15, 16}, {13, 16, 17}} {
 		f.Add(seed)
 	}
 	f.Fuzz(func(t *testing.T, steps []byte) {
@@ -188,8 +189,8 @@ func New() A {return 0}
 		}
 		const head = local + `var x p.A
 func use(){`
-		declarations := []string{"x:=p.NewA()", "var x p.B", "x:=p.NewB()", "var x p.Alias", "var x p.Embedded", "var x p.Reader=p.NewA()", "var x *p.B=p.NewB()", "x:=&p.B{}", "x:=A(1)", "var x A", "x:=New()"}
-		actions := []string{"x.Read()", "_=x.Read", "p.NewA().Read()", "p.NewB().Read()", "func(){x.Read()}()", "{x:=p.NewB();x.Read()}", "for _,x:=range []p.A{{}}{x.Read()}", "func(x p.B){x.Read()}(p.B{})", "if x:=p.NewA();true{x.Read()}", "_=(*p.B).Read", "A(1).Read()", "{type A=p.B;var y A;y.Read()}", "func(A func()p.A){A().Read()}(p.NewA)", "New().Read()"}
+		declarations := []string{"x:=p.NewA()", "var x p.B", "x:=p.NewB()", "var x p.Alias", "var x p.Embedded", "var x p.Reader=p.NewA()", "var x *p.B=p.NewB()", "x:=&p.B{}", "x:=A(1)", "var x A", "x:=New()", "original:=A(1);x:=original", "a:=p.NewB();b:=a;x:=b", "var a p.Reader=p.NewA(); x:=a"}
+		actions := []string{"x.Read()", "_=x.Read", "p.NewA().Read()", "p.NewB().Read()", "func(){x.Read()}()", "{x:=p.NewB();x.Read()}", "for _,x:=range []p.A{{}}{x.Read()}", "func(x p.B){x.Read()}(p.B{})", "if x:=p.NewA();true{x.Read()}", "_=(*p.B).Read", "A(1).Read()", "{type A=p.B;var y A;y.Read()}", "func(A func()p.A){A().Read()}(p.NewA)", "New().Read()", "{y:=x;z:=y;z.Read();p.Send(z)}", "p.Send(x)", "{type A=p.B;var y A;p.Send(y)}", "func(A func()p.A){p.Send(A())}(p.NewA)"}
 		src := head + declarations[int(steps[0])%len(declarations)] + ";x.Read();"
 		for _, step := range steps[1:] {
 			src += actions[int(step)%len(actions)] + ";"
@@ -200,7 +201,7 @@ func use(){`
 		if err != nil {
 			t.Fatal(err)
 		}
-		info := types.Info{Selections: make(map[*ast.SelectorExpr]*types.Selection)}
+		info := types.Info{Types: make(map[ast.Expr]types.TypeAndValue), Selections: make(map[*ast.SelectorExpr]*types.Selection)}
 		cfg := types.Config{Importer: receiverImporter{target}}
 		checked, err := cfg.Check("client", fset, []*ast.File{file}, &info)
 		if err != nil {
@@ -208,6 +209,33 @@ func use(){`
 		}
 		syn := ownershipSyntax{pkg: client}
 		syn.index(file, map[string]*Package{"ports": dep})
+		// For any narrowed call, verify that a local type carrying
+		// methods remains visible to the called package. An interface
+		// parameter can carry a different dynamic type entirely.
+		for n := range ast.Preorder(file) {
+			call, ok := n.(*ast.CallExpr)
+			if !ok {
+				continue
+			}
+			sel, ok := call.Fun.(*ast.SelectorExpr)
+			if !ok || sel.Sel.Name != "Send" || syn.inputs[sel] == nil {
+				continue
+			}
+			scope := graph.receiverScope(client, templateFunc{dep, "Send"}, syn.inputs[sel])
+			if scope == nil {
+				continue
+			}
+			typ := info.TypeOf(call.Args[0])
+			if types.IsInterface(typ) {
+				t.Fatalf("closed source for interface %v in %s", typ, src)
+			}
+			if ptr, ok := typ.(*types.Pointer); ok {
+				typ = ptr.Elem()
+			}
+			if named, ok := types.Unalias(typ).(*types.Named); ok && named.Obj().Pkg() == checked && !scope.types[templateFunc{client, named.Obj().Name()}] {
+				t.Fatalf("missing local type %v in %s", named, src)
+			}
+		}
 		for site, source := range syn.receivers {
 			method, ok := graph.methodRoot(receiverRequest{source, "." + site.Sel.Name})
 			if !ok {
