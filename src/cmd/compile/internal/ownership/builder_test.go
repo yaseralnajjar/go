@@ -435,15 +435,9 @@ func TestBuilderForwardReject(t *testing.T) {
 	for _, tc := range []struct{ name, helper, body string }{
 		{"unused", "return 0,nil", "send(&b,s)"},
 		{"reassigned", "", "p:=&b;p=nil;io.WriteString(p,s)"},
-		{"stored", "", "var w io.Writer=&b;io.WriteString(w,s)"},
 		{"defer", "", "defer io.WriteString(&b,s)"},
 		{"worker", "", "go io.WriteString(&b,s)"},
 		{"nil", "", "var p *bytes.Buffer;io.WriteString(p,s);println(b.Len())"},
-		{"twice", "io.WriteString(w,s);return io.WriteString(w,s)", "send(&b,s)"},
-		{"substitution", "return io.WriteString(w,s[1:])", "send(&b,s)"},
-		{"initializer", "println(s);return io.WriteString(w,s)", "send(&b,s)"},
-		{"altered count", "n,e:=io.WriteString(w,s);return n-1,e", "send(&b,s)"},
-		{"altered error", "n,_:=io.WriteString(w,s);return n,io.EOF", "send(&b,s)"},
 		{"deferred effect", "defer println(s);return io.WriteString(w,s)", "send(&b,s)"},
 		{"cycle", "return send(w,s)", "send(&b,s)"},
 		{"function value", "return io.WriteString(w,s)", "f:=send;fp:=&f;(*fp)(&b,s)"},
@@ -490,4 +484,81 @@ import "bytes"
 func makeBuffer()bytes.Buffer{println("called");return bytes.Buffer{}}
 func main(){p:=new(makeBuffer());p.WriteByte(1);println(p.Len())}`)
 	rejectProfiles(t, dir)
+}
+
+func TestBuilderFrame(t *testing.T) {
+	for _, tc := range []struct{ name, helper, want string }{
+		{"stored", "return io.WriteString(w,s)", "abc 3 true false\n"},
+		{"twice", "io.WriteString(w,s);return io.WriteString(w,s)", "abcabc 3 true false\n"},
+		{"substitution", "return io.WriteString(w,s[1:])", "bc 2 true false\n"},
+		{"initializer", "println(s);return io.WriteString(w,s)", "abc\nabc 3 true false\n"},
+		{"altered count", "n,e:=io.WriteString(w,s);return n-1,e", "abc 2 true false\n"},
+		{"altered error", "n,_:=io.WriteString(w,s);return n,io.EOF", "abc 3 false true\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			write(t, dir, "main.go", `package main
+import ("io";"bytes")
+func send(w io.Writer,s string)(int,error){`+tc.helper+`}
+func main(){
+ var b bytes.Buffer
+ var dst io.Writer=&b
+ n,e:=send(dst,"abc")
+ println(b.String(),n,e==nil,e==io.EOF)
+}`)
+			checkProfiles(t, dir, tc.want)
+		})
+	}
+}
+
+func TestBuilderFrameInputs(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import ("io";"bytes";"strings")
+func write(w io.Writer,b []byte)error{
+ if len(b)==0{return io.ErrShortWrite}
+ _,err:=w.Write(b)
+ return err
+}
+func pair(a,b io.Writer,p []byte) error{
+ if err:=write(a,p);err!=nil{return err}
+ return write(b,p)
+}
+func input()[]byte{println("input");p:=[]byte("abc");return p}
+func main(){
+ var a bytes.Buffer
+ var b strings.Builder
+ p:=input()
+ short:=pair(&a,&b,nil)
+ e:=pair(&a,&b,p)
+ f:=pair(&a,&a,p)
+ if len(p)==0{return}
+ p[0]='!'
+ println(short==io.ErrShortWrite,e==nil,f==nil,a.String(),b.String(),string(p))
+}`)
+	checkProfiles(t, dir, "input\ntrue true true abcabcabc abc !bc\n")
+}
+
+func TestBuilderFrameReject(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"live view", "b.WriteString(\"a\");v:=b.Bytes();send(w);println(string(v))"},
+		{"retained", "save(w)"},
+		{"delayed", "defer send(w)"},
+		{"concurrent", "go send(w)"},
+		{"changed", "var other bytes.Buffer;w=&other;send(w)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setup(t)
+			var decl string
+			if tc.name == "retained" {
+				decl = "var saved io.Writer\nfunc save(w io.Writer){saved=w}"
+			}
+			write(t, dir, "main.go", `package main
+import ("bytes";"io")
+`+decl+`
+func send(w io.Writer)error{_,e:=w.Write([]byte("data"));return e}
+func main(){var b bytes.Buffer;var w io.Writer=&b;`+tc.body+`}`)
+			rejectProfiles(t, dir)
+		})
+	}
 }

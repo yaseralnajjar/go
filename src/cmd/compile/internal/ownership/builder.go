@@ -205,6 +205,7 @@ func lowerBuilders(pkg *ir.Package, privateCaps map[*ir.Name]bool, read func(*ir
 		return nil
 	}
 	forwardBuilderWrites(plans, users)
+	expandBuilderFrames(pkg, plans)
 	pkg.Funcs = slices.DeleteFunc(pkg.Funcs, func(fn *ir.Func) bool {
 		if plans[fn].op == ir.OXXX {
 			return false

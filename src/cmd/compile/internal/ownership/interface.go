@@ -417,11 +417,11 @@ func concreteArgument(n ir.Node, iface *types.Type, immediate bool) ir.Node {
 			if borrowedPointer(x) != nil {
 				break
 			}
-			// Specialization passes the original address expression to
-			// the ordinary direct-call loan and alias checks. A stored
-			// interface could outlive the slot.
+			// A stored address could outlive the slot. Only a private
+			// builder can account for every alias through its own
+			// lowering pass, including copies in interface fields.
 			slot, ok := x.X.(*ir.Name)
-			if !immediate || x.Op() != ir.OADDR || len(x.Init()) != 0 || !ok || slot.Class != ir.PAUTO || slot.AutoTemp() || slot.IsClosureVar() || !scalar(base) && !smallAggregate(base) && !builderType(base) {
+			if !immediate && !builderType(base) || x.Op() != ir.OADDR || len(x.Init()) != 0 || !ok || slot.Class != ir.PAUTO || slot.AutoTemp() || slot.IsClosureVar() || !scalar(base) && !smallAggregate(base) && !builderType(base) {
 				return nil
 			}
 			// The builder pass must be able to replace this exact slot

@@ -199,7 +199,17 @@ func instantiateAction(fn, action *ir.Func) ir.Nodes {
 	for _, v := range action.ClosureVars {
 		copies[v] = captureLocal(fn, v.Canonical())
 	}
+	return copyFrameBody(fn, action, copies)
+}
+
+// Copy the checked body, keeping the identity of shared nodes and
+// reconnecting each declaration to the corresponding copied statement.
+// The caller supplies the bindings for all parameters and captures.
+func copyFrameBody(fn, action *ir.Func, copies map[ir.Node]ir.Node) ir.Nodes {
 	for _, v := range action.Dcl {
+		if v.Class != ir.PAUTO {
+			continue
+		}
 		local := fn.NewLocal(v.Pos(), v.Sym(), v.Type())
 		local.SetAddrtaken(v.Addrtaken())
 		local.SetAutoTemp(v.AutoTemp())
@@ -224,7 +234,9 @@ func instantiateAction(fn, action *ir.Func) ir.Nodes {
 		body[i] = copyNode(n)
 	}
 	for _, v := range action.Dcl {
-		copies[v].(*ir.Name).Defn = copies[v.Defn]
+		if v.Class == ir.PAUTO {
+			copies[v].(*ir.Name).Defn = copies[v.Defn]
+		}
 	}
 	return body
 }

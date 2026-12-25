@@ -2,7 +2,7 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-//go:build tcpjson
+//go:build tcpjson && !tcpbuffered
 
 package main
 
@@ -12,13 +12,6 @@ import (
 	"io"
 )
 
-type receipt struct {
-	Bytes int  `json:"bytes"`
-	Valid bool `json:"valid"`
-}
-
-// Each request is one line. A partial final line still gets a receipt.
-// Count bytes consumed so the handler totals cover invalid input too.
 func transfer(fd int) int {
 	r := bufio.NewReaderSize(descriptor(fd), 64)
 	enc := json.NewEncoder(descriptor(fd))
@@ -29,7 +22,7 @@ func transfer(fd int) int {
 			return -4
 		}
 		if len(line) > 0 {
-			reply := receipt{len(line), json.Valid(line)}
+			reply := checkReceipt(line)
 			if err := enc.Encode(reply); err != nil {
 				return -5
 			}

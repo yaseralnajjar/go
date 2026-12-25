@@ -2630,7 +2630,13 @@ q.WriteByte('!')
 println(p.String()) // Abc!
 ```
 
-A synchronous helper such as `io.WriteString(&b, text)` may [forward a write](builderforward.go). First resolve optional methods in source order using the concrete receiver. Each helper on the selected path must return the checked call unchanged, with the same receiver, input and result order. The compiler verifies the selected method body before replacing the chain with a write to the private slice. A writer that lacks the optional method still runs its own fallback. Storing the interface, changing the arguments or results, and adding other effects are outside this rule.
+A synchronous helper such as `io.WriteString(&b, text)` may [forward a write](builderforward.go). Resolve optional methods in source order using the concrete receiver. A direct chain that passes both inputs and both results unchanged can collapse to one verified write. A writer that lacks the optional method still runs its own fallback.
+
+More generally, an interface can hold a stable pointer to a private builder, including in a local record such as a JSON encoder. Resolve the interface before checking the builder. A typed method body from the package reader must pass the same checks as a direct call. A known method name or signature alone cannot justify a write.
+
+For a [synchronous helper](builderframe.go) that does more work, expose its body at the call site in dependency order. Preserve the identity of the receiver and immutable slice headers. Evaluate the remaining arguments once in order. Each invocation has fresh locals in its own block. Structured returns save the full result tuple before updating any caller destinations. This keeps the destination alive in the caller while allowing a temporary serialization buffer to die after the write. Multiple writes, branches, errors and other effects remain visible to the ordinary analysis.
+
+All uses of the receiver must still resolve to the same checked local storage. A view from `Bytes` cannot survive incompatible growth through any alias. The expansion does not apply to recursive components, deferred or asynchronous calls, or helpers that capture their arguments. An unresolved use must fail the final builder audit. The [stream benchmark](testdata/bench/jsonstream/main.go) reuses one encoder and one buffer and checks every byte of the responses.
 
 In `dst.WriteString(src.String())`, a snapshot used only by this write need not survive it. The [compiler](clone.go) handles the equivalent `dst = append(dst, string(src)...)` when the destination is a private local and the source is a checked byte view. Ordinary spread append handles overlap, including a write to the same buffer. A saved string still owns its snapshot.
 

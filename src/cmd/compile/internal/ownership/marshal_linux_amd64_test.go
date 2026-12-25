@@ -326,3 +326,33 @@ func(sink)Write(b []byte)(int,error){if len(b)==0{return 0,io.ErrShortWrite};sav
 		})
 	}
 }
+
+func TestJSONEncoderBuffer(t *testing.T) {
+	dir := setup(t)
+	write(t, dir, "main.go", `package main
+import ("bytes";"encoding/json")
+type packet struct{Count int; Flag bool}
+func main(){
+ var b bytes.Buffer
+ enc:=json.NewEncoder(&b)
+ for i:=range 512{
+  b.Reset()
+  if err:=enc.Encode(packet{i,i==0});err!=nil{return}
+  if err:=enc.Encode(false);err!=nil{return}
+ }
+ if b.String()=="{\"Count\":511,\"Flag\":false}\nfalse\n"{println("ok")}
+}`)
+	const want = "ok\n"
+	checkProfiles(t, dir, want)
+	checkLedgerProfiles(t, dir, func(in io.Reader) error {
+		stats, err := readLedger(in, want, func(generation, uint64) {})
+		if err != nil {
+			return err
+		}
+		t.Logf("buffered stream: %+v", stats)
+		if stats.acquired < 1024 || stats.acquired != stats.released || stats.peakObjects > 3 || stats.peakBytes > 128 {
+			return fmt.Errorf("unexpected stream lifetime: %+v", stats)
+		}
+		return nil
+	})
+}

@@ -185,10 +185,30 @@ their arguments but return the first error without writing again.
 The buffer stays live until the write returns, including a short write.
 The writer must not retain the slice.
 
+Run the [buffered receipt server](testdata/tcpbench/jsonbuffer.go) with
+`python3 testdata/tcpbench/measure.py --json --buffered --handlers --snapshots --clients 8 --procs 4 --rounds 5`.
+Each handler resets its own buffer, encodes the receipt and borrows
+the bytes for one synchronous write. The [shutdown test](workerfile_linux_amd64_test.go)
+keeps eight connections open, checks that each handler starts replying,
+then closes the listener before sending the final input. This workload
+uses the syscall descriptor adapter. The HTTP service still needs
+`net.Listen` and the full `net/http` stack.
+
+An encoder can also [write into a private buffer](testdata/bench/jsonstream/main.go).
+Keep the buffer in the caller. A view from `Bytes` must finish before a
+later write that could invalidate it.
+
+```go
+var buf bytes.Buffer
+enc := json.NewEncoder(&buf)
+if err := enc.Encode(snapshot{43, 4}); err != nil {
+    return err
+}
+```
+
 The supported values are the same as for Marshal. Options such as
-SetIndent and SetEscapeHTML, general writer dispatch, nested buffered
-writers and storing a pointer to a bytes.Buffer in the encoder still
-need additional lifetime and method support.
+SetIndent and SetEscapeHTML, general writer dispatch and nested
+buffered writers still need additional lifetime and method support.
 
 ## Validating JSON
 

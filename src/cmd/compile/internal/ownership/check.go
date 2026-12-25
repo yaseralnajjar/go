@@ -188,10 +188,6 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 	if base.Errors() != 0 {
 		return
 	}
-	encoders := lowerBuilders(pkg, privateCaps, readTemplate)
-	if base.Errors() != 0 {
-		return
-	}
 	// Resolve interfaces with error results before inferring the error
 	// convention. Include synthesized dispatchers in the same proof.
 	traps := make(map[*ir.Func]ir.Node)
@@ -205,6 +201,11 @@ func Check(pkg *ir.Package, readTemplate func(*ir.Package, *ir.Func) *ir.Func) (
 			foldStableAliases(fn, borrowedRecord)
 		})
 	}
+	if base.Errors() != 0 {
+		return
+	}
+	// Borrow the original slot after resolving any stored writer interfaces.
+	encoders := lowerBuilders(pkg, privateCaps, readTemplate)
 	if base.Errors() != 0 {
 		return
 	}

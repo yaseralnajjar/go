@@ -346,7 +346,7 @@ def main():
     workers.add_argument("--queued", action="store_true", help="retain owned worker results across 32 joins")
     workers.add_argument("--groups", action="store_true", help="join 32 successive groups of four workers")
     parser.add_argument("--snapshots", action="store_true", help="publish connection and byte totals with atomic.Value")
-    parser.add_argument("--buffered", action="store_true", help="relay data through standard bufio readers and writers")
+    parser.add_argument("--buffered", action="store_true", help="relay data through bufio or buffer each receipt with --json")
     parser.add_argument("--rounds", type=int, default=9, help="randomized blocks of all four profiles")
     parser.add_argument("--rebuild", action="store_true", help="time warm builds in a separate shuffle each round")
     parser.add_argument("--seed", type=int, default=582, help="seed for profile order")

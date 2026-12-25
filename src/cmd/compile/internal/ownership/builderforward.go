@@ -23,27 +23,41 @@ func builderDelegates(pkg *ir.Package, read func(*ir.Package, *ir.Func) *ir.Func
 			instances[method] = fn
 		}
 	}
+	// The early interface pass may have exposed method calls in the
+	// middle of a frame as well as direct tail forwards. Give both the
+	// same checked target used by the ordinary builder pass.
 	users := make(map[*ir.Func][]*ir.Func)
 	for _, fn := range pkg.Funcs {
-		target := builderForward(fn)
-		if target == nil {
+		if !concreteBody(fn) {
 			continue
 		}
-		if builderMethod(target) {
-			if !pkg.OwnershipTemplates[target] {
-				reject(fn, "forwarded builder method requires a verified template")
-				continue
+		ir.Visit(fn, func(n ir.Node) {
+			call, ok := n.(*ir.CallExpr)
+			if !ok || call.Op() != ir.OCALLFUNC || call.Fun.Op() != ir.OMETHEXPR || len(call.Fun.Init()) != 0 {
+				return
+			}
+			target := staticTarget(call)
+			if target == nil || !builderMethod(target) {
+				return
+			}
+			sel := call.Fun.(*ir.SelectorExpr)
+			if sel.Selection == nil || sel.X.Op() != ir.OTYPE || len(sel.X.Init()) != 0 || !types.Identical(sel.X.Type(), target.Type().Recv().Type) || !pkg.OwnershipTemplates[target] {
+				reject(call, "forwarded builder method requires a verified template")
+				return
 			}
 			if instances[target] == nil {
 				instances[target] = read(pkg, target)
 			}
-			if !methodInstance(target, instances[target]) {
-				reject(fn, "forwarded builder method requires a matching body")
-				continue
+			instance := instances[target]
+			if !methodInstance(target, instance) || !types.Identical(call.Fun.Type(), instance.Type()) {
+				reject(call, "forwarded builder method requires a matching body")
+				return
 			}
-			target = instances[target]
+			call.Fun = instance.Nname
+		})
+		if target := builderForward(fn); target != nil {
+			users[target] = append(users[target], fn)
 		}
-		users[target] = append(users[target], fn)
 	}
 	return users
 }
@@ -96,16 +110,6 @@ func builderForward(fn *ir.Func) *ir.Func {
 		if !ok || x == nil || x.Curfn != fn || x.Class != ir.PPARAM || x.Addrtaken() || x.IsClosureVar() || call.Args[i] != x {
 			return nil
 		}
-	}
-	if sel, ok := call.Fun.(*ir.SelectorExpr); ok {
-		if sel.Op() != ir.OMETHEXPR || sel.Selection == nil || sel.X.Op() != ir.OTYPE || len(sel.X.Init()) != 0 {
-			return nil
-		}
-		target := staticTarget(call)
-		if target == nil || !builderMethod(target) || !types.Identical(sel.X.Type(), target.Type().Recv().Type) {
-			return nil
-		}
-		return target
 	}
 	return directTarget(call)
 }

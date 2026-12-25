@@ -84,6 +84,10 @@ func recordTransferSignature(fn *ir.Func) bool {
 // on its first result. Only unpack the exact verified sequence. A final
 // call after independent scalar results can also be expanded in place.
 func recordAccessCall(fn *ir.Func, stmt ir.Node) *ir.CallExpr {
+	return boundFrameCall(fn, stmt, recordResultBindings)
+}
+
+func boundFrameCall(fn *ir.Func, stmt ir.Node, bindings func(*ir.Func, *ir.AssignListStmt) bool) *ir.CallExpr {
 	var values ir.Nodes
 	switch n := stmt.(type) {
 	case *ir.CallExpr:
@@ -95,7 +99,7 @@ func recordAccessCall(fn *ir.Func, stmt ir.Node) *ir.CallExpr {
 		}
 		values = ir.Nodes{n.Y}
 	case *ir.AssignListStmt:
-		if !recordResultBindings(fn, n) {
+		if !bindings(fn, n) {
 			return nil
 		}
 		values = n.Rhs
