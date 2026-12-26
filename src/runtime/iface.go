@@ -146,6 +146,9 @@ func itabAdd(m *itab) {
 		// all the pointed-to values are not in the heap.
 		t2 := (*itabTableType)(mallocgc((2+2*t.size)*goarch.PtrSize, nil, true))
 		t2.size = t.size * 2
+		if ownheap {
+			ownkeep(unsafe.Pointer(t2))
+		}
 
 		// Copy over entries.
 		// Note: while copying, other threads may look for an itab and
@@ -542,6 +545,9 @@ func buildTypeAssertCache(oldC *abi.TypeAssertCache, typ *_type, tab *itab) *abi
 	// Allocate the new table.
 	newSize := unsafe.Sizeof(abi.TypeAssertCache{}) + uintptr(newN-1)*unsafe.Sizeof(abi.TypeAssertCacheEntry{})
 	newC := (*abi.TypeAssertCache)(mallocgc(newSize, nil, true))
+	if ownheap {
+		ownkeep(unsafe.Pointer(newC))
+	}
 	newC.Mask = uintptr(newN - 1)
 	newEntries := unsafe.Slice(&newC.Entries[0], newN)
 
@@ -648,6 +654,9 @@ func buildInterfaceSwitchCache(oldC *abi.InterfaceSwitchCache, typ *_type, case_
 	// Allocate the new table.
 	newSize := unsafe.Sizeof(abi.InterfaceSwitchCache{}) + uintptr(newN-1)*unsafe.Sizeof(abi.InterfaceSwitchCacheEntry{})
 	newC := (*abi.InterfaceSwitchCache)(mallocgc(newSize, nil, true))
+	if ownheap {
+		ownkeep(unsafe.Pointer(newC))
+	}
 	newC.Mask = uintptr(newN - 1)
 	newEntries := unsafe.Slice(&newC.Entries[0], newN)
 

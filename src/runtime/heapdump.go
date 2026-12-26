@@ -20,6 +20,10 @@ import (
 
 //go:linkname runtime_debug_WriteHeapDump runtime/debug.WriteHeapDump
 func runtime_debug_WriteHeapDump(fd uintptr) {
+	if ownheap {
+		// It would have no objects.
+		panic(errorString("WriteHeapDump: objects have no pointer information"))
+	}
 	stw := stopTheWorld(stwWriteHeapDump)
 
 	// Keep m on this G's stack instead of the system stack.

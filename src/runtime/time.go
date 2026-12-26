@@ -341,6 +341,9 @@ func timeSleep(ns int64) {
 	t := gp.timer
 	if t == nil {
 		t = new(timer)
+		if ownheap {
+			ownkeep(unsafe.Pointer(t))
+		}
 		t.init(goroutineReady, gp)
 		if gp.bubble != nil {
 			t.isFake = true
@@ -398,6 +401,12 @@ type timeTimer struct {
 //go:linkname newTimer time.newTimer
 func newTimer(when, period int64, f func(arg any, seq uintptr, delay int64), arg any, c *hchan) *timeTimer {
 	t := new(timeTimer)
+	if ownheap {
+		ownhold(unsafe.Pointer(t))
+		if c != nil {
+			ownhold(unsafe.Pointer(c))
+		}
+	}
 	t.timer.init(nil, nil)
 	t.trace("new")
 	if raceenabled {
@@ -470,6 +479,10 @@ func (ts *timers) addHeap(t *timer) {
 	}
 	t.ts = ts
 	ts.heap = append(ts.heap, timerWhen{t, t.when})
+	if ownheap {
+		// The array may be new. This has no effect if it is not.
+		ownkeep(unsafe.Pointer(&ts.heap[0]))
+	}
 	ts.siftUp(len(ts.heap) - 1)
 	if t == ts.heap[0].timer {
 		ts.updateMinWhenHeap()

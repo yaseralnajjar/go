@@ -282,6 +282,10 @@ func main() {
 	needUnlock = false
 	unlockOSThread()
 
+	if ownheap {
+		ownkeepall()
+	}
+
 	if isarchive || islibrary {
 		// A program compiled with -buildmode=c-archive or c-shared
 		// has a main, but it is not executed.
@@ -2308,6 +2312,15 @@ type cgothreadstart struct {
 //
 //go:yeswritebarrierrec
 func allocm(pp *p, fn func(), id int64) *m {
+	if ownheap && getg() == getg().m.curg {
+		// Allocate on the system stack, where mallocgc uses the ordinary heap.
+		// An M needs the malloc header, since mutexWaitListHead assumes its
+		// size. The M also must not count as an object of the program.
+		var mp *m
+		systemstack(func() { mp = allocm(pp, fn, id) })
+		return mp
+	}
+
 	allocmLock.rlock()
 
 	// The caller owns pp, but we may borrow (i.e., acquirep) it. We must

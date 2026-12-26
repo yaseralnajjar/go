@@ -95,8 +95,9 @@ type ownList struct {
 // An ownCache holds the free objects cached by a P. Only the M that has
 // the P may access it, unless the P is at a safe point (see ownflush).
 type ownCache struct {
-	_    sys.NotInHeap
-	list [gc.NumSizeClasses]ownList
+	_      sys.NotInHeap
+	counts ownCounts // if ownheap is set; it comes first since it has size 0 otherwise
+	list   [gc.NumSizeClasses]ownList
 }
 
 // ownCaches maps the ID of a P to its cache, or nil if the P has not used
@@ -149,12 +150,18 @@ func ownalloc(size uintptr) unsafe.Pointer {
 	l := &c.list[class]
 	if l.head == 0 {
 		systemstack(func() {
+			if ownheap {
+				ownflushcounts(&c.counts, class)
+			}
 			l.refill(class)
 		})
 	}
 	x := l.head
 	l.head = x.ptr().next
 	l.n--
+	if ownheap {
+		owncount(&c.counts, class, true)
+	}
 	s := spanOfUnchecked(uintptr(x))
 	word, bit := s.ownbit(s.objIndex(uintptr(x)))
 	if atomic.Or64(word, bit)&bit != 0 {
@@ -188,6 +195,10 @@ func ownallocLarge(size uintptr) unsafe.Pointer {
 		s.allocCount = 1
 		s.allocCache = 1
 		ownLargeBytes.Add(int64(s.elemsize))
+		if ownheap {
+			owncountspan(int64(s.elemsize))
+			owncountlarge(s.elemsize, true)
+		}
 	})
 	needzero := s.needzero != 0
 	releasem(mp)
@@ -222,6 +233,9 @@ func ownfree(p unsafe.Pointer, size uintptr) {
 	mp, c := owncache()
 	s, i := ownlookup(p, size, elemsize)
 	s.ownclaim(i, p, size, elemsize)
+	if ownheap {
+		ownclearkept(s, i)
+	}
 	if raceenabled {
 		racefree(p, elemsize)
 	}
@@ -236,6 +250,9 @@ func ownfree(p unsafe.Pointer, size uintptr) {
 		systemstack(func() {
 			s.allocCount = 0
 			ownLargeBytes.Add(-int64(elemsize))
+			if ownheap {
+				owncountlarge(elemsize, false)
+			}
 			ownfreespan(s)
 		})
 		releasem(mp)
@@ -246,8 +263,14 @@ func ownfree(p unsafe.Pointer, size uintptr) {
 	x.ptr().next = l.head
 	l.head = x
 	l.n++
+	if ownheap {
+		owncount(&c.counts, class, false)
+	}
 	if l.n > l.limit {
 		systemstack(func() {
+			if ownheap {
+				ownflushcounts(&c.counts, class)
+			}
 			l.release(class, l.limit/2)
 		})
 	}
@@ -485,6 +508,9 @@ func ownallocspan(class uint8) *mspan {
 		memclrNoHeapPointers(unsafe.Pointer(s.base()+nbytes-bitmap), bitmap)
 	}
 	s.owninit(size, n, gc.SizeClassToDivMagic[class])
+	if ownheap {
+		owncountspan(int64(nbytes))
+	}
 	for i := n; i > 0; i-- {
 		x := gclinkptr(s.base() + (i-1)*size)
 		x.ptr().next = s.manualFreeList
@@ -501,6 +527,9 @@ func ownfreespan(s *mspan) {
 		throw("ownfree: garbage collector is running")
 	}
 	s.manualFreeList = 0
+	if ownheap {
+		owncountspan(-int64(s.npages * pageSize))
+	}
 	mheap_.freeManual(s, ownSpanType)
 }
 
@@ -542,6 +571,9 @@ func ownflushcache(id int32) {
 	}
 	c := (*t)[id]
 	for class := range c.list {
+		if ownheap {
+			ownflushcounts(&c.counts, uint8(class))
+		}
 		c.list[class].release(uint8(class), 0)
 	}
 }

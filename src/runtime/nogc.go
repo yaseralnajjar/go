@@ -14,7 +14,8 @@
 // This runtime does not free the memory that a program allocates with new,
 // make and so on. That memory comes from mallocgc and stays allocated until
 // the program exits. Finalizers and cleanups never run, and weak pointers
-// never become nil. Only memory from ownalloc can be freed.
+// never become nil. Only memory from ownalloc can be freed. With the build tag
+// goownership.heap too, mallocgc uses ownalloc. See ownheap.go.
 //
 // # Records of the runtime
 //
@@ -283,6 +284,9 @@ func newrecord(size uintptr) unsafe.Pointer {
 	mp := acquirem()
 	p := ownalloc(size)
 	ownRecordBytes.Add(int64(roundupsize(size, true)))
+	if ownheap {
+		owncountrecord(1)
+	}
 	releasem(mp)
 	return p
 }
@@ -292,6 +296,9 @@ func freerecord(p unsafe.Pointer, size uintptr) {
 	mp := acquirem()
 	ownfree(p, size)
 	ownRecordBytes.Add(-int64(roundupsize(size, true)))
+	if ownheap {
+		owncountrecord(-1)
+	}
 	releasem(mp)
 }
 

@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -28,6 +29,18 @@ const noGCTag = "-tags=goownership.nogc"
 // for a runtime without a garbage collector. It must be the same, byte for
 // byte, if that code is replaced by spaces.
 func TestNoGCOrdinary(t *testing.T) {
+	testNoGCUnused(t, "", "nogc", "ownheap")
+}
+
+// TestNoGCWithoutOwnHeap checks the same for a runtime without a garbage
+// collector and the code for objects that are released one by one.
+func TestNoGCWithoutOwnHeap(t *testing.T) {
+	testNoGCUnused(t, noGCTag, "ownheap")
+}
+
+// testNoGCUnused checks that a runtime built with the given flag does not
+// depend on the code for the given constants, which must be false in it.
+func testNoGCUnused(t *testing.T, flag string, consts ...string) {
 	if testing.Short() {
 		t.Skip("skipping in short mode; compiles package runtime")
 	}
@@ -39,35 +52,36 @@ func TestNoGCOrdinary(t *testing.T) {
 	}
 	with, without := make(map[string][]byte), make(map[string][]byte)
 	for _, name := range files {
-		if strings.HasSuffix(name, "_test.go") || name == "nogc.go" || name == "nogc0.go" {
+		// The constants themselves are defined in x.go and x0.go.
+		if strings.HasSuffix(name, "_test.go") || slices.Contains(consts, strings.TrimSuffix(strings.TrimSuffix(name, ".go"), "0")) {
 			continue
 		}
 		src, err := os.ReadFile(name)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if blanked := blankNoGC(t, name, src); !bytes.Equal(src, blanked) {
+		if blanked := blankNoGC(t, name, src, consts); !bytes.Equal(src, blanked) {
 			with[name], without[name] = src, blanked
 		}
 	}
 	if len(with) == 0 {
-		t.Fatal("found no use of nogc")
+		t.Fatalf("found no use of %v", consts)
 	}
 
-	a, b := buildRuntime(t, with), buildRuntime(t, without)
+	a, b := buildRuntime(t, flag, with), buildRuntime(t, flag, without)
 	if !bytes.Equal(a, b) {
 		i := 0
 		for i < min(len(a), len(b)) && a[i] == b[i] {
 			i++
 		}
 		excerpt := func(data []byte) []byte { return data[max(i-100, 0):min(i+100, len(data))] }
-		t.Errorf("package runtime differs at offset %d without the code for nogc:\nwith:    %q\nwithout: %q", i, excerpt(a), excerpt(b))
+		t.Errorf("package runtime differs at offset %d without the code for %v:\nwith:    %q\nwithout: %q", i, consts, excerpt(a), excerpt(b))
 	}
 }
 
-// buildRuntime returns the archive of an ordinary package runtime, in which
-// the given files are replaced, without its build ID.
-func buildRuntime(t *testing.T, files map[string][]byte) []byte {
+// buildRuntime returns the archive of package runtime built with the given
+// flag, if any, in which the given files are replaced, without its build ID.
+func buildRuntime(t *testing.T, flag string, files map[string][]byte) []byte {
 	testenv.MustHaveGoBuild(t)
 	dir := t.TempDir()
 	write := func(name string, data []byte) string {
@@ -95,7 +109,11 @@ func buildRuntime(t *testing.T, files map[string][]byte) []byte {
 	}
 
 	archive := filepath.Join(dir, "runtime.a")
-	cmd := testenv.Command(t, testenv.GoToolPath(t), "build", "-o", archive, "-overlay="+write("overlay.json", js), "runtime")
+	cmd := testenv.Command(t, testenv.GoToolPath(t), "build", "-o", archive, "-overlay="+write("overlay.json", js))
+	if flag != "" {
+		cmd.Args = append(cmd.Args, flag)
+	}
+	cmd.Args = append(cmd.Args, "runtime")
 	if out, err := testenv.CleanCmdEnv(cmd).CombinedOutput(); err != nil {
 		t.Fatalf("%v: %v\n%s", cmd, err, out)
 	}
@@ -107,9 +125,10 @@ func buildRuntime(t *testing.T, files map[string][]byte) []byte {
 	return regexp.MustCompile(`build id "[^"]*"`).ReplaceAll(data, nil)
 }
 
-// blankNoGC replaces code that depends on nogc by spaces, assuming that nogc is
-// false. All other code keeps its position.
-func blankNoGC(t *testing.T, name string, src []byte) []byte {
+// blankNoGC replaces code that depends on nogc, or another one of the given
+// constants, by spaces, assuming that they are false. All other code keeps its
+// position.
+func blankNoGC(t *testing.T, name string, src []byte, consts []string) []byte {
 	fset := token.NewFileSet()
 	f, err := parser.ParseFile(fset, name, src, parser.SkipObjectResolution)
 	if err != nil {
@@ -125,7 +144,7 @@ func blankNoGC(t *testing.T, name string, src []byte) []byte {
 	}
 	isNoGC := func(x ast.Expr) bool {
 		id, ok := x.(*ast.Ident)
-		return ok && id.Name == "nogc"
+		return ok && slices.Contains(consts, id.Name)
 	}
 	isNotNoGC := func(x ast.Expr) bool {
 		not, ok := x.(*ast.UnaryExpr)
@@ -165,17 +184,18 @@ func blankNoGC(t *testing.T, name string, src []byte) []byte {
 		case *ast.UnaryExpr:
 			if i := fset.Position(n.Pos()).Offset; isNotNoGC(n) && out[i] == '!' { // !nogc elsewhere
 				uses--
-				copy(out[i:], "true ")
+				blank(n.Pos(), n.End())
+				copy(out[i:], "true")
 			}
 		case *ast.Ident:
-			if n.Name == "nogc" {
+			if isNoGC(n) {
 				uses++
 			}
 		}
 		return true
 	})
 	if uses != 0 {
-		t.Errorf("%s: this test does not understand each use of nogc", name)
+		t.Errorf("%s: this test does not understand each use of %v", name, consts)
 	}
 	return out
 }

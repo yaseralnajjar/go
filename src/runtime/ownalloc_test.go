@@ -2,7 +2,10 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-//go:build goownership || goownership.nogc
+// With goownership.heap, the statistics would include the objects of the tests
+// themselves.
+
+//go:build (goownership || goownership.nogc) && !goownership.heap
 
 package runtime_test
 

@@ -73,6 +73,13 @@ func mallocStub(size uintptr, typ *_type, needzero bool) unsafe.Pointer {
 	if !isSlowPath_ {
 		// Fast path.
 
+		// Compiled code calls this instead of mallocgc.
+		if ownheap {
+			if x := ownmalloc(size, typ); x != nil {
+				return x
+			}
+		}
+
 		// The fast path assumes that GC marking is not running. We
 		// must acquirem to ensure the GC does not start after we
 		// check.
