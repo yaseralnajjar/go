@@ -16,6 +16,7 @@ import (
 	"cmd/compile/internal/inline"
 	"cmd/compile/internal/inline/interleaved"
 	"cmd/compile/internal/ir"
+	"cmd/compile/internal/lifetime"
 	"cmd/compile/internal/logopt"
 	"cmd/compile/internal/loopvar"
 	"cmd/compile/internal/noder"
@@ -237,6 +238,12 @@ func Main(archInit func(*ssagen.ArchInfo)) {
 		base.Ctxt.Pkgpath = "main"
 		types.LocalPkg.Path = "main"
 		types.LocalPkg.Prefix = "main"
+	}
+
+	// Report on the program as written, before ownership checking or
+	// inlining rewrites it.
+	if base.Debug.Lifetime != 0 {
+		lifetime.Report(typecheck.Target.Funcs)
 	}
 
 	var optimizeOwnership bool
