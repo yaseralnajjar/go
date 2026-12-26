@@ -887,7 +887,12 @@ func writeFuncs(ctxt *Link, sb *loader.SymbolBuilder, funcs []loader.Sym, inlSym
 		// flag uint8
 		var flag abi.FuncFlag
 		if fi.Valid() {
-			flag = fi.FuncFlag() &^ (ownershipabi.FuncFlagUnbounded | ownershipabi.FuncFlagGlobal | ownershipabi.WorkerChannelMask) // object-only proof metadata
+			flag = fi.FuncFlag()
+			if ctxt.ownership {
+				// These bits carry proofs from the compiler to the linker.
+				// The runtime must not see them.
+				flag &^= ownershipabi.FuncFlagUnbounded | ownershipabi.FuncFlagGlobal | ownershipabi.WorkerChannelMask
+			}
 		}
 		off = sb.SetUint8(ctxt.Arch, off, uint8(flag))
 
