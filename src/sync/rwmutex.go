@@ -148,10 +148,19 @@ func (rw *RWMutex) Lock() {
 	}
 	// First, resolve competition with other writers.
 	rw.w.Lock()
+	if ownheap {
+		// The last writer unlocks rw.w a moment before it is done.
+		for i := 0; i < 100 && rw.readerCount.Load() < 0; i++ {
+		}
+	}
 	// Announce to readers there is a pending writer.
 	r := rw.readerCount.Add(-rwmutexMaxReaders) + rwmutexMaxReaders
 	// Wait for active readers.
-	if r != 0 && rw.readerWait.Add(r) != 0 {
+	if ownheap && r < 0 {
+		// The last writer has unlocked rw.w, but not yet let the readers in
+		// that wait for it. It will see that this one waits.
+		runtime_SemacquireRWMutex(&rw.writerSem, false, 0)
+	} else if r != 0 && rw.readerWait.Add(r) != 0 {
 		runtime_SemacquireRWMutex(&rw.writerSem, false, 0)
 	}
 	if race.Enabled {
@@ -205,18 +214,35 @@ func (rw *RWMutex) Unlock() {
 		race.Disable()
 	}
 
+	if ownheap && rw.readerCount.Load() < 0 {
+		// Do this before others can lock rw. Until then, another writer that
+		// has locked rw.w waits in Lock, and a TryLock fails.
+		rw.w.Unlock()
+	}
 	// Announce to readers there is no active writer.
 	r := rw.readerCount.Add(rwmutexMaxReaders)
 	if r >= rwmutexMaxReaders {
 		race.Enable()
 		fatal("sync: Unlock of unlocked RWMutex")
 	}
+	if ownheap && r < 0 {
+		// There is such a writer. It is next, but after the readers that wait
+		// already, as if it had locked rw.w after this.
+		r += rwmutexMaxReaders
+		if r == 0 {
+			runtime_Semrelease(&rw.writerSem, false, 1)
+		} else {
+			rw.readerWait.Add(r)
+		}
+	}
 	// Unblock blocked readers, if any.
 	for i := 0; i < int(r); i++ {
 		runtime_Semrelease(&rw.readerSem, false, 0)
 	}
 	// Allow other writers to proceed.
-	rw.w.Unlock()
+	if !ownheap {
+		rw.w.Unlock()
+	}
 	if race.Enabled {
 		race.Enable()
 	}

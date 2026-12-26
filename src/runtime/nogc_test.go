@@ -27,7 +27,8 @@ const noGCTag = "-tags=goownership.nogc"
 
 // TestNoGCOrdinary checks that an ordinary runtime does not depend on the code
 // for a runtime without a garbage collector. It must be the same, byte for
-// byte, if that code is replaced by spaces.
+// byte, if that code is replaced by spaces. The same goes for the packages of
+// sync, which have code for objects that are released one by one.
 func TestNoGCOrdinary(t *testing.T) {
 	testNoGCUnused(t, "", "nogc", "ownheap")
 }
@@ -38,22 +39,28 @@ func TestNoGCWithoutOwnHeap(t *testing.T) {
 	testNoGCUnused(t, noGCTag, "ownheap")
 }
 
-// testNoGCUnused checks that a runtime built with the given flag does not
-// depend on the code for the given constants, which must be false in it.
+// testNoGCUnused checks that packages built with the given flag do not depend
+// on the code for the given constants, which must be false in them.
 func testNoGCUnused(t *testing.T, flag string, consts ...string) {
 	if testing.Short() {
 		t.Skip("skipping in short mode; compiles package runtime")
 	}
 	t.Parallel()
+	for _, pkg := range []string{"runtime", "internal/sync", "sync"} {
+		testNoGCUnusedIn(t, pkg, flag, consts...)
+	}
+}
 
-	files, err := filepath.Glob("*.go")
+func testNoGCUnusedIn(t *testing.T, pkg, flag string, consts ...string) {
+	files, err := filepath.Glob(filepath.Join("..", filepath.FromSlash(pkg), "*.go"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	with, without := make(map[string][]byte), make(map[string][]byte)
 	for _, name := range files {
 		// The constants themselves are defined in x.go and x0.go.
-		if strings.HasSuffix(name, "_test.go") || slices.Contains(consts, strings.TrimSuffix(strings.TrimSuffix(name, ".go"), "0")) {
+		base := strings.TrimSuffix(filepath.Base(name), ".go")
+		if strings.HasSuffix(base, "_test") || slices.Contains(consts, strings.TrimSuffix(base, "0")) {
 			continue
 		}
 		src, err := os.ReadFile(name)
@@ -65,23 +72,23 @@ func testNoGCUnused(t *testing.T, flag string, consts ...string) {
 		}
 	}
 	if len(with) == 0 {
-		t.Fatalf("found no use of %v", consts)
+		t.Fatalf("package %s: found no use of %v", pkg, consts)
 	}
 
-	a, b := buildRuntime(t, flag, with), buildRuntime(t, flag, without)
+	a, b := buildNoGC(t, pkg, flag, with), buildNoGC(t, pkg, flag, without)
 	if !bytes.Equal(a, b) {
 		i := 0
 		for i < min(len(a), len(b)) && a[i] == b[i] {
 			i++
 		}
 		excerpt := func(data []byte) []byte { return data[max(i-100, 0):min(i+100, len(data))] }
-		t.Errorf("package runtime differs at offset %d without the code for %v:\nwith:    %q\nwithout: %q", i, consts, excerpt(a), excerpt(b))
+		t.Errorf("package %s differs at offset %d without the code for %v:\nwith:    %q\nwithout: %q", pkg, i, consts, excerpt(a), excerpt(b))
 	}
 }
 
-// buildRuntime returns the archive of package runtime built with the given
-// flag, if any, in which the given files are replaced, without its build ID.
-func buildRuntime(t *testing.T, flag string, files map[string][]byte) []byte {
+// buildNoGC returns the archive of a package built with the given flag, if any,
+// in which the given files are replaced, without its build ID.
+func buildNoGC(t *testing.T, pkg, flag string, files map[string][]byte) []byte {
 	testenv.MustHaveGoBuild(t)
 	dir := t.TempDir()
 	write := func(name string, data []byte) string {
@@ -101,19 +108,19 @@ func buildRuntime(t *testing.T, flag string, files map[string][]byte) []byte {
 		// The archive has the names of files in an overlay in another form.
 		// Change each file, or an archive built without the overlay may
 		// be found in the build cache.
-		overlay.Replace[abs] = write(name, append(src, "//\n"...))
+		overlay.Replace[abs] = write(filepath.Base(name), append(src, "//\n"...))
 	}
 	js, err := json.Marshal(overlay)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	archive := filepath.Join(dir, "runtime.a")
+	archive := filepath.Join(dir, "x.a")
 	cmd := testenv.Command(t, testenv.GoToolPath(t), "build", "-o", archive, "-overlay="+write("overlay.json", js))
 	if flag != "" {
 		cmd.Args = append(cmd.Args, flag)
 	}
-	cmd.Args = append(cmd.Args, "runtime")
+	cmd.Args = append(cmd.Args, pkg)
 	if out, err := testenv.CleanCmdEnv(cmd).CombinedOutput(); err != nil {
 		t.Fatalf("%v: %v\n%s", cmd, err, out)
 	}

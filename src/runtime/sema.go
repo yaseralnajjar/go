@@ -586,11 +586,19 @@ func notifyListAdd(l *notifyList) uint32 {
 //
 //go:linkname notifyListWait sync.runtime_notifyListWait
 func notifyListWait(l *notifyList, t uint32) {
-	lockWithRank(&l.lock, lockRankNotifyList)
+	if ownheap {
+		lockWithRank(ownnotifylock(&l.notify), lockRankNotifyList)
+	} else {
+		lockWithRank(&l.lock, lockRankNotifyList)
+	}
 
 	// Return right away if this ticket has already been notified.
 	if less(t, l.notify) {
-		unlock(&l.lock)
+		if ownheap {
+			unlock(ownnotifylock(&l.notify))
+		} else {
+			unlock(&l.lock)
+		}
 		return
 	}
 
@@ -614,7 +622,11 @@ func notifyListWait(l *notifyList, t uint32) {
 		l.tail.next = s
 	}
 	l.tail = s
-	goparkunlock(&l.lock, waitReasonSyncCondWait, traceBlockCondWait, 3)
+	if ownheap {
+		goparkunlock(ownnotifylock(&l.notify), waitReasonSyncCondWait, traceBlockCondWait, 3)
+	} else {
+		goparkunlock(&l.lock, waitReasonSyncCondWait, traceBlockCondWait, 3)
+	}
 	if t0 != 0 {
 		blockevent(s.releasetime-t0, 2)
 	}
@@ -637,7 +649,11 @@ func notifyListNotifyAll(l *notifyList) {
 
 	// Pull the list out into a local variable, waiters will be readied
 	// outside the lock.
-	lockWithRank(&l.lock, lockRankNotifyList)
+	if ownheap {
+		lockWithRank(ownnotifylock(&l.notify), lockRankNotifyList)
+	} else {
+		lockWithRank(&l.lock, lockRankNotifyList)
+	}
 	s := l.head
 	l.head = nil
 	l.tail = nil
@@ -647,7 +663,11 @@ func notifyListNotifyAll(l *notifyList) {
 	// or will notice that they have already been notified when trying to
 	// add themselves to the list.
 	atomic.Store(&l.notify, l.wait.Load())
-	unlock(&l.lock)
+	if ownheap {
+		unlock(ownnotifylock(&l.notify))
+	} else {
+		unlock(&l.lock)
+	}
 
 	// Go through the local list and ready all waiters.
 	for s != nil {
@@ -672,12 +692,20 @@ func notifyListNotifyOne(l *notifyList) {
 		return
 	}
 
-	lockWithRank(&l.lock, lockRankNotifyList)
+	if ownheap {
+		lockWithRank(ownnotifylock(&l.notify), lockRankNotifyList)
+	} else {
+		lockWithRank(&l.lock, lockRankNotifyList)
+	}
 
 	// Re-check under the lock if we need to do anything.
 	t := l.notify
 	if t == l.wait.Load() {
-		unlock(&l.lock)
+		if ownheap {
+			unlock(ownnotifylock(&l.notify))
+		} else {
+			unlock(&l.lock)
+		}
 		return
 	}
 
@@ -708,7 +736,11 @@ func notifyListNotifyOne(l *notifyList) {
 			if n == nil {
 				l.tail = p
 			}
-			unlock(&l.lock)
+			if ownheap {
+				unlock(ownnotifylock(&l.notify))
+			} else {
+				unlock(&l.lock)
+			}
 			s.next = nil
 			if s.g.bubble != nil && getg().bubble != s.g.bubble {
 				println("semaphore wake of synctest goroutine", s.g.goid, "from outside bubble")
@@ -718,7 +750,11 @@ func notifyListNotifyOne(l *notifyList) {
 			return
 		}
 	}
-	unlock(&l.lock)
+	if ownheap {
+		unlock(ownnotifylock(&l.notify))
+	} else {
+		unlock(&l.lock)
+	}
 }
 
 //go:linkname notifyListCheck sync.runtime_notifyListCheck

@@ -45,3 +45,4 @@ func ownsudoghi(sg *sudog, stk stack) uintptr
 func ownchanof(sg *sudog) *hchan
 func ownunlink(sg *sudog)
 func owndropselects(q *waitq)
+func ownnotifylock(notify *uint32) *mutex

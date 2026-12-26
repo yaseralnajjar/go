@@ -62,6 +62,24 @@
 // after the object became idle. forEachP brings that about, once for each
 // ownWaitLimit bytes of idle objects. See ownretire and ownreclaim.
 //
+// # Locks
+//
+// A goroutine that locks a sync.Mutex may be the last one to use the object that
+// the mutex is part of, and release it. The one that has unlocked it may then
+// still be in Unlock, but no longer accesses the object. The same goes for the
+// other types of package sync:
+//
+//   - The last access is the step that lets others go on. It may be the atomic
+//     operation in semrelease, since dequeue only compares the address after it.
+//     If the memory is in use as another semaphore by then, at worst a goroutine
+//     wakes up and waits again.
+//   - Mutex and RWMutex keep others out until then (see internal/sync and sync).
+//   - A Cond contains a mutex of the runtime. unlock2Wake may read it after giving
+//     it up. So notifyList uses a mutex that is not part of an object instead.
+//
+// This does not make a sync.Once a proof that others are done with an object. Do
+// unlocks a mutex after other calls of Do may have returned.
+//
 // # Limits
 //
 //   - The channel of a timer and the timer itself refer to each other. Each has
@@ -811,6 +829,11 @@ func ownselectdone(lockorder []uint16, nsends int) (casi int, success bool, rele
 	}
 	return casi, success, releasetime, elemsize
 }
+
+// ownnotifylock returns the mutex to use instead of the one in a notifyList,
+// given the address of its field notify. See Locks at the top of this file. The
+// code that holds it does not use semaphores.
+func ownnotifylock(notify *uint32) *mutex { return &semtable.rootFor(notify).lock }
 
 // ownwaitcount returns the number and size of the objects that have been
 // released and are not yet free. The world must be stopped.

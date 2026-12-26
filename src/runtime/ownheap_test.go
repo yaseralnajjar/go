@@ -46,6 +46,17 @@ func TestOwnHeapWait(t *testing.T) {
 	}
 }
 
+// TestOwnHeapSync checks that a goroutine does not access a lock or condition
+// any more when another one can know that it is done with it.
+func TestOwnHeapSync(t *testing.T) {
+	exe := buildOwnHeap(t, ownHeapTags)
+	var env []string
+	if testing.Short() {
+		env = append(env, "RUNTIME_TEST_SHORT=1")
+	}
+	runOwnHeap(t, exe, "OwnHeapSync", env...)
+}
+
 // TestOwnHeapSkip checks that TestOwnHeap notices a single missing release of
 // an object, and reports the size of the object.
 func TestOwnHeapSkip(t *testing.T) {
@@ -159,7 +170,7 @@ func TestOwnHeapRace(t *testing.T) {
 	}
 	testenv.MustHaveCGO(t)
 	exe := buildOwnHeap(t, ownHeapTags, "-race")
-	for _, name := range []string{"OwnHeapExchange", "OwnHeapLookup", "OwnHeapChannels", "OwnHeapTimers"} {
+	for _, name := range []string{"OwnHeapExchange", "OwnHeapLookup", "OwnHeapChannels", "OwnHeapTimers", "OwnHeapSync"} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			runOwnHeap(t, exe, name, "RUNTIME_TEST_SHORT=1")
@@ -182,7 +193,7 @@ func TestOwnHeapLockRank(t *testing.T) {
 	t.Setenv("GOEXPERIMENT", "staticlockranking")
 	// The additional tag makes buildTestProg build another program.
 	exe := buildOwnHeap(t, ownHeapTags+",lockrank")
-	for _, name := range []string{"OwnHeapForms", "OwnHeapKept", "OwnHeapExchange", "OwnHeapLookup", "OwnHeapStats", "OwnHeapChannels", "OwnHeapTimers", "OwnHeapWaiting"} {
+	for _, name := range []string{"OwnHeapForms", "OwnHeapKept", "OwnHeapExchange", "OwnHeapLookup", "OwnHeapStats", "OwnHeapChannels", "OwnHeapTimers", "OwnHeapWaiting", "OwnHeapSync"} {
 		t.Run(name, func(t *testing.T) {
 			out := runOwnHeap(t, exe, name, "RUNTIME_TEST_SHORT=1")
 			if name == "OwnHeapExchange" && !strings.Contains(out, "lock ranking: true\n") {
