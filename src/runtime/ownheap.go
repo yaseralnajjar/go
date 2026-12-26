@@ -66,19 +66,22 @@
 //
 // A goroutine that locks a sync.Mutex may be the last one to use the object that
 // the mutex is part of, and release it. The one that has unlocked it may then
-// still be in Unlock, but no longer accesses the object. The same goes for the
-// other types of package sync:
+// still be in Unlock, but no longer accesses the object. The same goes for
+// RWMutex, Cond, WaitGroup and Pool:
 //
 //   - The last access is the step that lets others go on. It may be the atomic
 //     operation in semrelease, since dequeue only compares the address after it.
 //     If the memory is in use as another semaphore by then, at worst a goroutine
 //     wakes up and waits again.
-//   - Mutex and RWMutex keep others out until then (see internal/sync and sync).
+//   - Mutex keeps others out until then (see internal/sync). So does RWMutex,
+//     except if another writer waits in Lock. That one uses the object until
+//     Unlock is done (see sync).
 //   - A Cond contains a mutex of the runtime. unlock2Wake may read it after giving
 //     it up. So notifyList uses a mutex that is not part of an object instead.
 //
-// This does not make a sync.Once a proof that others are done with an object. Do
-// unlocks a mutex after other calls of Do may have returned.
+// This does not make a sync.Once or a sync.Map a proof that others are done with
+// an object. Do unlocks a mutex after other calls of Do may have returned, and
+// so does Store after a Load may have found the value.
 //
 // # Limits
 //

@@ -8,3 +8,5 @@ package sync
 
 // ownheap is false if a collector frees the memory, or nobody does.
 const ownheap = false
+
+const ownRWMutexBits = 0

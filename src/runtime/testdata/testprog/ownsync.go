@@ -194,7 +194,52 @@ func OwnHeapSync() {
 		wg.Wait()
 		fmt.Printf("%s: %d objects\n", form.name, 2*n)
 	}
+	ownWriterTurn()
 	fmt.Println("OK")
+}
+
+// ownWriterTurn checks that readers that lock an RWMutex again and again do not
+// delay a writer that waited for another one. Unlock must wake the writer last,
+// so that it runs first and stops the readers. Otherwise, with a single P, the
+// first reader goes on until it is preempted.
+func ownWriterTurn() {
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
+	const rounds, limit = 9, 10000
+	late := 0
+	for range rounds {
+		var (
+			rw    sync.RWMutex
+			wg    sync.WaitGroup
+			done  atomic.Bool
+			reads atomic.Int64
+		)
+		rw.Lock()
+		wg.Go(func() {
+			rw.Lock()
+			done.Store(true)
+			rw.Unlock()
+		})
+		for range 4 {
+			wg.Go(func() {
+				for !done.Load() {
+					rw.RLock()
+					reads.Add(1)
+					rw.RUnlock()
+				}
+			})
+		}
+		for range 10 {
+			runtime.Gosched() // all others start to wait
+		}
+		rw.Unlock()
+		wg.Wait()
+		if reads.Load() > limit {
+			late++
+		}
+	}
+	if late > rounds/2 {
+		ownFail("a writer that waited had to let readers in more than %d times, in %d of %d rounds", limit, late, rounds)
+	}
 }
 
 // An ownSharedReuse has the memory of the objects that one worker has released
