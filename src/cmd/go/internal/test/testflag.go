@@ -30,7 +30,7 @@ import (
 var gotestjsonbuildtext = godebug.New("gotestjsonbuildtext")
 
 func init() {
-	work.AddBuildFlags(CmdTest, work.OmitVFlag|work.OmitJSONFlag)
+	work.AddBuildFlags(CmdTest, work.OmitVFlag|work.OmitJSONFlag|work.WithOwnershipFlag)
 
 	cf := CmdTest.Flag
 	cf.BoolVar(&testC, "c", false, "")
@@ -236,6 +236,9 @@ func testFlags(args []string) (packageNames, passToTest []string) {
 	// test' are used along with -i or -c.
 	firstUnknownFlag := ""
 
+	// Count parsed flags separately from raw arguments. In particular,
+	// -args -test.run=... is not a request to filter at build time.
+	var parsed int
 	explicitArgs := make([]string, 0, len(args))
 	inPkgList := false
 	afterFlagWithoutValue := false
@@ -330,6 +333,7 @@ func testFlags(args []string) (packageNames, passToTest []string) {
 		}
 
 		if short := strings.TrimPrefix(f.Name, "test."); passFlagToTest[short] {
+			parsed++
 			explicitArgs = append(explicitArgs, fmt.Sprintf("-test.%s=%v", short, f.Value))
 
 			// This flag has been overridden explicitly, so don't forward its implicit
@@ -343,6 +347,29 @@ func testFlags(args []string) (packageNames, passToTest []string) {
 	if firstUnknownFlag != "" && testC {
 		fmt.Fprintf(os.Stderr, "go: unknown flag %s cannot be used with -c\n", firstUnknownFlag)
 		exitWithUsage()
+	}
+
+	if cfg.BuildOwnership {
+		if len(explicitArgs) != parsed || testV.json || testJSON || testArtifacts {
+			base.Fatalf("go: -ownership does not support test binary arguments or instrumentation")
+		}
+		CmdTest.Flag.Visit(func(f *flag.Flag) {
+			name := strings.TrimPrefix(f.Name, "test.")
+			if !passFlagToTest[name] {
+				return
+			}
+			switch name {
+			case "timeout":
+				// Enforced by the parent process.
+				return
+			case "run", "skip", "count", "v", "list", "failfast":
+				if !testC && testO == "" {
+					return
+				}
+			}
+			base.Fatalf("go: unsupported test flag -%s with -ownership", name)
+		})
+		return packageNames, nil
 	}
 
 	var injectedFlags []string

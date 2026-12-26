@@ -104,15 +104,17 @@ func RunSchedLocalQueueTest() {
 	pp := new(p)
 	gs := make([]g, len(pp.runq))
 	Escape(gs) // Ensure gs doesn't move, since we use guintptrs
-	for i := 0; i < len(pp.runq); i++ {
+	pp.runqhead = ^uint32(0) - uint32(len(pp.runq)/2)
+	pp.runqtail = pp.runqhead
+	for i := len(pp.runq); i >= 0; i-- {
 		if g, _ := runqget(pp); g != nil {
 			throw("runq is not empty initially")
 		}
 		for j := 0; j < i; j++ {
-			runqput(pp, &gs[i], false)
+			runqput(pp, &gs[j], false)
 		}
 		for j := 0; j < i; j++ {
-			if g, _ := runqget(pp); g != &gs[i] {
+			if g, _ := runqget(pp); g != &gs[j] {
 				print("bad element at iter ", i, "/", j, "\n")
 				throw("bad element")
 			}
@@ -120,6 +122,55 @@ func RunSchedLocalQueueTest() {
 		if g, _ := runqget(pp); g != nil {
 			throw("runq is not empty afterwards")
 		}
+	}
+}
+
+func RunSchedLocalQueueBatchTest() {
+	pp := new(p)
+	n := len(pp.runq)
+	pp.runqhead = ^uint32(0) - uint32(n)
+	pp.runqtail = pp.runqhead
+	gs := make([]g, n+3)
+	Escape(gs) // the queues hold guintptrs
+	for i := range pp.runq {
+		runqput(pp, &gs[i], false)
+	}
+	var pending gQueue
+	for i := n; i < len(gs); i++ {
+		pending.pushBack(&gs[i])
+	}
+	get := func() *g {
+		gp, inherit := runqget(pp)
+		if inherit {
+			throw("batch goroutine inherited a time slice")
+		}
+		return gp
+	}
+	runqputbatch(pp, &pending)
+	if pending.size != 3 || get() != &gs[0] || get() != &gs[1] {
+		throw("batch changed a full local run queue")
+	}
+	// Only two slots are free. Both the counters and the destination
+	// slots wrap on this publication.
+	runqputbatch(pp, &pending)
+	if pp.runqtail != 1 || pending.size != 1 || pending.head.ptr() != &gs[n+2] || pending.tail != pending.head {
+		throw("incorrect partial batch")
+	}
+	for i := 2; i < n; i++ {
+		if get() != &gs[i] {
+			throw("batch overwrote an older goroutine")
+		}
+	}
+	first, second := get(), get()
+	if randomizeScheduler && first == &gs[n+1] {
+		first, second = second, first
+	}
+	if first != &gs[n] || second != &gs[n+1] {
+		throw("incorrect goroutines in published batch")
+	}
+	runqputbatch(pp, &pending)
+	if get() != &gs[n+2] || get() != nil || !pending.empty() || pending.tail != 0 || pending.size != 0 {
+		throw("local run queue did not drain")
 	}
 }
 

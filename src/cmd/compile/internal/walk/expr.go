@@ -501,6 +501,21 @@ func walkAddString(x *ir.AddStringExpr, init *ir.Nodes, conv *ir.ConvExpr) ir.No
 	default:
 		base.FatalfAt(x.Pos(), "unexpected type: %v", typ)
 	case typ.IsString():
+		if base.Flag.Ownership {
+			if typecheck.Target.OwnershipConcats[x] != c || conv != nil || x.Prealloc == nil {
+				base.ErrorfAt(x.Pos(), 0, "ownership: unverified string concatenation")
+				base.ErrorExit()
+			}
+			// Write the ordered arguments directly into the reserved
+			// array. Indirect stores through a temporary slice can
+			// introduce write barriers in unoptimized builds.
+			for i, v := range x.List {
+				slot := ir.NewIndexExpr(x.Pos(), x.Prealloc, ir.NewInt(x.Pos(), int64(i)))
+				appendWalkStmt(init, ir.NewAssignStmt(v.Pos(), slot, typecheck.Conv(v, types.Types[types.TSTRING])))
+			}
+			parts := ir.NewSliceExpr(x.Pos(), ir.OSLICE, x.Prealloc, nil, nil, nil)
+			return mkcall("ownershipConcat", typ, init, typecheck.Expr(parts))
+		}
 		if x.Esc() == ir.EscNone {
 			sz := int64(0)
 			for _, n1 := range x.List {

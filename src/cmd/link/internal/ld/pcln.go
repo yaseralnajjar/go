@@ -13,6 +13,7 @@ import (
 	"cmp"
 	"fmt"
 	"internal/abi"
+	"internal/abi/ownershipabi"
 	"internal/buildcfg"
 	"path/filepath"
 	"slices"
@@ -887,6 +888,11 @@ func writeFuncs(ctxt *Link, sb *loader.SymbolBuilder, funcs []loader.Sym, inlSym
 		var flag abi.FuncFlag
 		if fi.Valid() {
 			flag = fi.FuncFlag()
+			if ctxt.ownership {
+				// These bits carry proofs from the compiler to the linker.
+				// The runtime must not see them.
+				flag &^= ownershipabi.FuncFlagUnbounded | ownershipabi.FuncFlagGlobal | ownershipabi.WorkerChannelMask
+			}
 		}
 		off = sb.SetUint8(ctxt.Arch, off, uint8(flag))
 

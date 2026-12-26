@@ -325,3 +325,5 @@ func loopbackIP(net string) IP {
 	}
 	return IP{127, 0, 0, 1}
 }
+
+//go:generate go run genownership.go

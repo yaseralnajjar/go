@@ -1,0 +1,301 @@
+{
+  "host": "Linux-6.18.64-x86_64-with-glibc2.41",
+  "affinity": [
+    1,
+    2,
+    3,
+    4
+  ],
+  "gomaxprocs": "4",
+  "source": "copybuffer",
+  "source_sha256": "39a69a8a0235c052fcb299eed7c2c50de14dbef8cf9aab0a74fa3f0e40948849",
+  "versions": {
+    "ordinary": "go version go1.27.5 linux/amd64",
+    "stock": "go version go1.27.5 linux/amd64",
+    "ownership": "go version go1.27.5 linux/amd64"
+  },
+  "sha256": {
+    "ordinary": "9bc51254017bd456c9810494c65f726b463b71ff42834a9d28887dae6b7009e3",
+    "stock": "9bc51254017bd456c9810494c65f726b463b71ff42834a9d28887dae6b7009e3",
+    "ownership": "f9e6d720f09ab919856956ecba710da0157fd0015aaccfde2ad146ae9e1b631c"
+  },
+  "order": [
+    [
+      "ordinary",
+      "stock",
+      "ownership"
+    ],
+    [
+      "ordinary",
+      "ownership",
+      "stock"
+    ],
+    [
+      "ownership",
+      "ordinary",
+      "stock"
+    ],
+    [
+      "ownership",
+      "stock",
+      "ordinary"
+    ],
+    [
+      "stock",
+      "ownership",
+      "ordinary"
+    ],
+    [
+      "stock",
+      "ordinary",
+      "ownership"
+    ]
+  ],
+  "runs": {
+    "ordinary": [
+      {
+        "cold": {
+          "wall_ns": 3258263800,
+          "cpu_ns": 7407300000
+        },
+        "warm": {
+          "wall_ns": 116066014,
+          "cpu_ns": 147245000
+        },
+        "cache_bytes": 18719997
+      },
+      {
+        "cold": {
+          "wall_ns": 2982426709,
+          "cpu_ns": 7021406000
+        },
+        "warm": {
+          "wall_ns": 114589678,
+          "cpu_ns": 139894000
+        },
+        "cache_bytes": 18719997
+      },
+      {
+        "cold": {
+          "wall_ns": 3763908492,
+          "cpu_ns": 7951051000
+        },
+        "warm": {
+          "wall_ns": 115091499,
+          "cpu_ns": 141741000
+        },
+        "cache_bytes": 18719997
+      },
+      {
+        "cold": {
+          "wall_ns": 2988923152,
+          "cpu_ns": 7164279000
+        },
+        "warm": {
+          "wall_ns": 116081986,
+          "cpu_ns": 152652000
+        },
+        "cache_bytes": 18719997
+      },
+      {
+        "cold": {
+          "wall_ns": 3378012564,
+          "cpu_ns": 7159426000
+        },
+        "warm": {
+          "wall_ns": 114882800,
+          "cpu_ns": 141790000
+        },
+        "cache_bytes": 18719997
+      },
+      {
+        "cold": {
+          "wall_ns": 2946399666,
+          "cpu_ns": 6518679000
+        },
+        "warm": {
+          "wall_ns": 272680055,
+          "cpu_ns": 334711000
+        },
+        "cache_bytes": 18719997
+      }
+    ],
+    "stock": [
+      {
+        "cold": {
+          "wall_ns": 3068184733,
+          "cpu_ns": 6845250000
+        },
+        "warm": {
+          "wall_ns": 165366920,
+          "cpu_ns": 185444000
+        },
+        "cache_bytes": 18701790
+      },
+      {
+        "cold": {
+          "wall_ns": 3146374521,
+          "cpu_ns": 7124015000
+        },
+        "warm": {
+          "wall_ns": 115512460,
+          "cpu_ns": 143463000
+        },
+        "cache_bytes": 18701790
+      },
+      {
+        "cold": {
+          "wall_ns": 2830633111,
+          "cpu_ns": 6268964000
+        },
+        "warm": {
+          "wall_ns": 117124269,
+          "cpu_ns": 133988000
+        },
+        "cache_bytes": 18701790
+      },
+      {
+        "cold": {
+          "wall_ns": 3052936472,
+          "cpu_ns": 7082853000
+        },
+        "warm": {
+          "wall_ns": 114632923,
+          "cpu_ns": 151033000
+        },
+        "cache_bytes": 18701790
+      },
+      {
+        "cold": {
+          "wall_ns": 3047819019,
+          "cpu_ns": 6644480000
+        },
+        "warm": {
+          "wall_ns": 116357415,
+          "cpu_ns": 141141000
+        },
+        "cache_bytes": 18701790
+      },
+      {
+        "cold": {
+          "wall_ns": 2845175352,
+          "cpu_ns": 6453232000
+        },
+        "warm": {
+          "wall_ns": 114565397,
+          "cpu_ns": 130954000
+        },
+        "cache_bytes": 18701790
+      }
+    ],
+    "ownership": [
+      {
+        "cold": {
+          "wall_ns": 3188739469,
+          "cpu_ns": 7016751000
+        },
+        "warm": {
+          "wall_ns": 114493133,
+          "cpu_ns": 101997000
+        },
+        "cache_bytes": 17075240
+      },
+      {
+        "cold": {
+          "wall_ns": 2940657607,
+          "cpu_ns": 6161193000
+        },
+        "warm": {
+          "wall_ns": 114736284,
+          "cpu_ns": 132397000
+        },
+        "cache_bytes": 17075240
+      },
+      {
+        "cold": {
+          "wall_ns": 3036593082,
+          "cpu_ns": 6498194000
+        },
+        "warm": {
+          "wall_ns": 115984503,
+          "cpu_ns": 94721000
+        },
+        "cache_bytes": 17075240
+      },
+      {
+        "cold": {
+          "wall_ns": 2781526853,
+          "cpu_ns": 5925586000
+        },
+        "warm": {
+          "wall_ns": 65221736,
+          "cpu_ns": 91351000
+        },
+        "cache_bytes": 17075240
+      },
+      {
+        "cold": {
+          "wall_ns": 3393412030,
+          "cpu_ns": 7013083000
+        },
+        "warm": {
+          "wall_ns": 114577664,
+          "cpu_ns": 111989000
+        },
+        "cache_bytes": 17075240
+      },
+      {
+        "cold": {
+          "wall_ns": 2939261654,
+          "cpu_ns": 6484397000
+        },
+        "warm": {
+          "wall_ns": 114375314,
+          "cpu_ns": 123865000
+        },
+        "cache_bytes": 17075240
+      }
+    ]
+  },
+  "summary": {
+    "ordinary": {
+      "cache_bytes_median": 18719997.0,
+      "cold": {
+        "wall_ms_median": 3123.593476,
+        "cpu_ms_median": 7161.8525,
+        "cpu_percent": 223.7
+      },
+      "warm": {
+        "wall_ms_median": 115.5787565,
+        "cpu_ms_median": 144.5175,
+        "cpu_percent": 124.6
+      }
+    },
+    "stock": {
+      "cache_bytes_median": 18701790.0,
+      "cold": {
+        "wall_ms_median": 3050.3777455,
+        "cpu_ms_median": 6744.865,
+        "cpu_percent": 224.7
+      },
+      "warm": {
+        "wall_ms_median": 115.9349375,
+        "cpu_ms_median": 142.302,
+        "cpu_percent": 119.2
+      }
+    },
+    "ownership": {
+      "cache_bytes_median": 17075240.0,
+      "cold": {
+        "wall_ms_median": 2988.6253445,
+        "cpu_ms_median": 6491.2955,
+        "cpu_percent": 213.9
+      },
+      "warm": {
+        "wall_ms_median": 114.5353985,
+        "cpu_ms_median": 106.993,
+        "cpu_percent": 102.6
+      }
+    }
+  }
+}

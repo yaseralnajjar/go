@@ -1,0 +1,85 @@
+{
+  "baseline_commit": "f6309ca193037fb36abeebd0cdf786335d2bd47c",
+  "compiler_commit": "f22b1ecb27034e4bd3e950a6dec528b0d452501b",
+  "cpu_affinity": "3",
+  "paired_ownership": {
+    "toolchain": "go version go1.27.5 linux/amd64",
+    "host": "Linux-6.18.64-x86_64-with-glibc2.41",
+    "samples": 51,
+    "environment": {
+      "GOGC": null,
+      "GOMEMLIMIT": null,
+      "GOMAXPROCS": "1",
+      "GOAMD64": "v1",
+      "GOFLAGS": null
+    },
+    "baseline_toolchain": "go version go1.27.5 linux/amd64",
+    "release": {
+      "baseline_ownership": {
+        "compiler_ms_median": 10.64,
+        "process_ms_median": 8.53,
+        "process_ms_p95": 9.31,
+        "operations_per_second_median": 117183275,
+        "cpu_seconds_median": 0.0075569999999999995,
+        "cpu_percent_over_all_runs": 87.3,
+        "maxrss_kib_median": 20,
+        "executable_bytes": 41279
+      },
+      "ownership": {
+        "compiler_ms_median": 9.84,
+        "process_ms_median": 8.54,
+        "process_ms_p95": 9.34,
+        "operations_per_second_median": 117149600,
+        "cpu_seconds_median": 0.007606,
+        "cpu_percent_over_all_runs": 86.8,
+        "maxrss_kib_median": 20,
+        "executable_bytes": 41303
+      }
+    }
+  },
+  "ordinary_and_ownership": {
+    "toolchain": "go version go1.27.5 linux/amd64",
+    "host": "Linux-6.18.64-x86_64-with-glibc2.41",
+    "samples": 51,
+    "environment": {
+      "GOGC": null,
+      "GOMEMLIMIT": null,
+      "GOMAXPROCS": "1",
+      "GOAMD64": "v1",
+      "GOFLAGS": null
+    },
+    "release": {
+      "ordinary": {
+        "compiler_ms_median": 9.9,
+        "process_ms_median": 11.55,
+        "process_ms_p95": 15.26,
+        "operations_per_second_median": 86569998,
+        "cpu_seconds_median": 0.009887,
+        "cpu_percent_over_all_runs": 86.0,
+        "maxrss_kib_median": 5824,
+        "executable_bytes": 1900274
+      },
+      "ownership": {
+        "compiler_ms_median": 9.94,
+        "process_ms_median": 8.63,
+        "process_ms_p95": 13.04,
+        "operations_per_second_median": 115900077,
+        "cpu_seconds_median": 0.007653,
+        "cpu_percent_over_all_runs": 85.7,
+        "maxrss_kib_median": 20,
+        "executable_bytes": 41303
+      }
+    }
+  },
+  "normalized_ownership_executable": {
+    "flags": [
+      "-buildvcs=false",
+      "-trimpath",
+      "-ldflags=-buildid=",
+      "-ownership"
+    ],
+    "bytes": 41147,
+    "sha256": "08dcf2be915699e47384ca92c9efce6d23b920804541a6866e09f273ee0e29ef",
+    "identical_across_revisions": true
+  }
+}

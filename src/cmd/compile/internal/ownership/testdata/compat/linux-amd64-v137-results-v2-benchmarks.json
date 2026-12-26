@@ -1,0 +1,2072 @@
+{
+  "aggregate": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "a3a77c713ab20cb0ad52a907468d5ffd19acc100a87fb1921f1fbd106951a384",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "append": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "c2dda0a2c2221fe89b122f7c6415824de1d59049c570458ab777a068dfb9c0a0",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "appendencoded": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "f8b2da778ed09e9f0fdc9c0149a27e578fd1e44a78bc551f669e03fe1b5c83df",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "appendrune": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "2529f54f89dc69ca7650b5d91e5adc59463e7cb6eca19a3a2f73743e96eb3dcd",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "argtable": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "5f8d82aff2af8e195075efe9211369fd6d1c86b1cc4ef9b7fbac807293974a69",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "atomic": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "f66a949751800144ceab3fac7cadbf48cbdf780a08417f366cce9d268613ad6b",
+      "startup_symbol": "_rt0_amd64_linux_ownership_handoff",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "batchjoin": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "def337e07495e6167e0c7f7c15e65a3f99fc9ef4ffd0ac0675bb825e8991c1fa",
+      "startup_symbol": "_rt0_amd64_linux_ownership_handoff",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "blockid": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "a27a53e27d0949a83ce605627f6f482fb0b78992633093c55bfbc26d649950bc",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "boolmap": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "22fcb87ab198166aaad566cd7d1977fd1b62337a94a99b605ff6da2fe14fec47",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "borrowclosure": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "f8e3d6c41d90c5f7ce9534b121e0159746097e478dafd8aca3369296ac3e54ff",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "borrowflow": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "e49648f49d131cd6868ebf91c8cfd98f7b03cbbf02645adcb302cd3886a61a53",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "boundfn": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "b9034c71b3072777f04dab884ddddc6c20b8c0920ef21b54084a586d2d879844",
+      "startup_symbol": "_rt0_amd64_linux_ownership_handoff",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "boxed": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "cc39d9acd3403e467274824f6c8664c40fb402178b197bbe8417184cd1bf58f8",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "branchworkers": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "5a303aedd44b267790167e5564eb485517e9c098191e2f7dcc3b142ae6b0bf82",
+      "startup_symbol": "_rt0_amd64_linux_ownership_handoff",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "buildtext": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "176c10353c188b6a1f76ee407ed1ea7a52726b168dabcd372d725f899835b43e",
+      "startup_symbol": "_rt0_amd64_linux_ownership_handoff",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "bulk": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "eeeac26c7326974982f31fb2fb8a838c0e949ea55fa7855e47a6cc9ffb58a232",
+      "startup_symbol": "_rt0_amd64_linux_ownership_stack",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "byteindex": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "5fe38ef68c1a63a15e93864370d00ff6b1710453daf711a953d92efe7630711d",
+      "startup_symbol": "_rt0_amd64_linux_ownership_stack",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "bytetrim": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "b1ad03a511077fbf6482f650e6cde2a78a8db1f8e8d2d5b353afd84b57e11930",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "byteview": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "6ae701542470dcc8a3e432c9a9f8142dbbe7cfabf193a713841c5be098e11f3f",
+      "startup_symbol": "_rt0_amd64_linux_ownership_stack",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "caseconvert": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "36d6dc53fe72a2c376c2657859219484e3517c86d6402cbbdf4398e43fe97c21",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "casefold": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "8f475b13054a078e86fe283bbcc2ad78ccae4162f3b6098a294819a840de3d7a",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "catalog": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "d52211055f76fa27e7f5ef5b981dd6fe947fe1c3e8eae4ccd03c752f6bfe44e4",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "chain": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "1a9be85e5f772f9248388fef17d1ca08f7d3c6d7e515a5023cfc082d323213fe",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "channel": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "30b589ed48d7abd90a44d3ebbd45d67a999d20006863febd14dfe881a5d02e82",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "checksum": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "683abb070010c0f4bfd6bdfc9527593220b18a9049b27a0ea7e6e8f47997dd94",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "childexit": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "1496ac703d674e803658bc1037f013f83e4f9f5e445c01501d1a83f694706ddf",
+      "startup_symbol": "_rt0_amd64_linux_ownership_handoff",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "childworkers": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "373c70bb122b0245e9f4aa3ec6deeeb6fcee19f89b342cb263f1f0df6b53f20b",
+      "startup_symbol": "_rt0_amd64_linux_ownership_handoff",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "choose": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "e167efea901a2bac57dc6877e06d30c231cf6cde3a5491adee97b0ac845f4b10",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "clip": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "34a386dfc0a11de31e0db4323b20d0beb54c2dbc10e9def5851a416a69c17ea3",
+      "startup_symbol": "_rt0_amd64_linux_ownership_stack",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "clone": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "ee21c2f1af00df623e7afb72462152914e5abe308311f19ba89763e260db974e",
+      "startup_symbol": "_rt0_amd64_linux_ownership_stack",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "closure": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "388ee301103819aa651a134d29e23cde0b6cd7db88ca7ebff81c5850371c81aa",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "commit": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "e2469610e71283b12f978b65701213d71203b0226bce0b930fbd4f27b0e7a9e4",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "copybuffer": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "694096af19932d449fbcf7a25dd6f66ffd2e9520c84e40136c8386bb3bb6058e",
+      "startup_symbol": "_rt0_amd64_linux_ownership_stack",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "copyio": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "312eed2ab58335abbdd71666a201e6a4b402f835651d4cf0285cd1ec85f99e6b",
+      "startup_symbol": "_rt0_amd64_linux_ownership_stack",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "cut": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "1dbd9be633b5a4df9d6c3576dbbbca334cd40af711638f084a0865d8e4d9d02e",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "deadlines": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "2e0fbba05ecb49a996cb681e0710c7f7427dd5c2ef8a80d541af151782d7b865",
+      "startup_symbol": "_rt0_amd64_linux_ownership_handoff",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "decode": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "81709288e3c0608e39f670cef74e4b738e9a8cc2728f3bee99fb0da954a6e224",
+      "startup_symbol": "_rt0_amd64_linux_ownership_stack",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "deepstack": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "a3ee7a8bef45d448492e909c5db2738ec299bd6bbeec54da00905613711e6a96",
+      "startup_symbol": "_rt0_amd64_linux_ownership_stack",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "defergrowth": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "dc75e5fab8831fc6391499b88bddef45516fd869edda352f53f731d5ff5137dd",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "defermask": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "1fbbf90ddf9197ba09395616254b7bc7a900453a446983b8362801472a4c04f1",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "deferpipe": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "58e7dead382c6b96530fb660756f3b215052c2816a532728b6ed28ccfc880c30",
+      "startup_symbol": "_rt0_amd64_linux_ownership_handoff",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "deferred": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "834579da7fd33ab1967f681899cc3f4ecf3d5252d8efe898354c06fcd755b8f7",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "descent": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "c3102ead5c33b965089d4c6c402bc56d1785fea899e0ca732cd2106f556e9dd6",
+      "startup_symbol": "_rt0_amd64_linux_ownership_stack",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "digits": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "1aea7a0147a590aa20a327564bcda06dbef2946d4f2cd043637120a1717bcdae",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "discard": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "fcb197697a43ab2f3e4262af8ff9f519ea43049475523389130d33de373c608c",
+      "startup_symbol": "_rt0_amd64_linux_ownership_handoff",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "discardio": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "d81e5ee3eaee26fcff448d4c6764c8cc1535d123b1a65fc0e92804f0ad5576b9",
+      "startup_symbol": "_rt0_amd64_linux_ownership_stack",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "divmod": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "37269c825575902e934265fa4500b48560b518ec44213a5a26c7c0a6a43df17e",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "encode": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "5aafb9f10357fb424b8857b4f9c07f8b40272d73b0a3eef14ec9fb9c5468d3df",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "entryupdate": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "f2d751827d16d52d75327298dbb9614ea740c60abbadac8698ad0b8a00a259dc",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "errorflow": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "5cc3aa255999bc488052ee386605b6aebf6d33a56fd8808bca29f35fb607148e",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "fanin": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "92ef0b3404f5d3bd9d2002eedc1c8600e68d82c026c01690fa58ff2ebee91766",
+      "startup_symbol": "_rt0_amd64_linux_ownership_handoff",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "fdwrite": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "b7208bb01aa4ed22f2aa9018dc9c61187e3e8bea36b44992af203c0e1d76943a",
+      "startup_symbol": "_rt0_amd64_linux_ownership_stack",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "fieldcall": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "0fa4791fcb0ca5aed4587d499da6dc282353de5ee10eba4c0ab88402816d480c",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "fieldreturn": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "3cc7423fea8fb45279f6c5f6e2039f9de29ac03759b2c9f2f1f8d41ac4b217f1",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "fields": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "0c88ba0f9450ce59e4c985de8e21a79cb7a2d37e7ee0c714db484173fb31a30b",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "fieldsplit": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "b4b1b88ef96dd373efc4cb1b9928afa8b34cdaedf4c25bcfb269edba062011ea",
+      "startup_symbol": "_rt0_amd64_linux_ownership_stack",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "filemode": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "c669884a28068cef88029ffe87e673457bd84499346d08b0f33f3f5c49c6f821",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "fillworker": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "1ec0476df4cb17c3128de25a84767335958ee6dbd95e82e83300fbcda85db01a",
+      "startup_symbol": "_rt0_amd64_linux_ownership_handoff",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "filterfn": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "2c71379e22c21158f088891f0b49b88ed5185844835165c9c98515e538f839e0",
+      "startup_symbol": "_rt0_amd64_linux_ownership_handoff",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "fixedslice": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "b4c124fe70876a2f50953664785ccefd3c92f49157200474ed1fa4fba6b43411",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "floatmap": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "c661350092a8afb44047b874a59664011f61ec75dc87757f2c78e3715e5b14d9",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "formatrows": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "ebd35812ab49408a0f03d29959870f1fc3e82ec2f58407198c181a59ec56ebdd",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "forwardpipe": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "8667b0a0d133b3b6ee6bc36a90c16661e3e42b3656cdc450e39dc4edcff1440c",
+      "startup_symbol": "_rt0_amd64_linux_ownership_handoff",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "framehist": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "6f8c43d8b6ed0997ce75fada60ab56e33d50c4db5ad0ee75e108be2171551b1e",
+      "startup_symbol": "_rt0_amd64_linux_ownership_handoff",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "freeze": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "84b9aa9f9e2ea5545467b93f1ba6c3984f81d362fc3c6a88ace4f3290c3aee00",
+      "startup_symbol": "_rt0_amd64_linux_ownership_stack",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "freshselect": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "9f6b693033de0c7797eacdbcfc90b48178ed067f08094b098b36f46682191232",
+      "startup_symbol": "_rt0_amd64_linux_ownership_handoff",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "frozenrange": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "bb42a6a81a6940b9d0726c4e822a7d9a4271d24130d88ddb60cdfe48775f5132",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "guarded": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "88aadb1b1bef42651df91343d0f16aee8f04b06fe939c55aeca7827c6bdf60b5",
+      "startup_symbol": "_rt0_amd64_linux_ownership_stack",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "guardhex": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "46af57f9674906b3ae8f0a53676b06666bcf83a229ce22d9ef310fcafb4b4509",
+      "startup_symbol": "_rt0_amd64_linux_ownership_stack",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "guardloop": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "93be52fd7e4927ddb9df9dee58859dd0a9bba58d0c93b06a9958f5482217d660",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "guardpair": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "45cd66011ab37b27b28aa13571520a325b4a24a2ab008718bb695bfd81974c45",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "guardstream": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "5ba57a9f49f81fe28fa087b01650e0da6507ea8bcf11567abc208e52f536fd27",
+      "startup_symbol": "_rt0_amd64_linux_ownership_handoff",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "guardtuple": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "14853b5cb3e3a90ffa5d9d035e86ff06a1612590426d81cc27ebd61f76fd5a0e",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "handoff": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "6f731fdd85b25b1ead313cde5ed96c5b69da850be0fe141bde9ccbaeb6ffb14d",
+      "startup_symbol": "_rt0_amd64_linux_ownership_handoff",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "helperbatch": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "15e42591a02fb7de9591e99b0a2340a92acc3689d3a22d5fa88cb57927d87b47",
+      "startup_symbol": "_rt0_amd64_linux_ownership_handoff",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "hexencode": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "4b4a6dfe545dda1877357e4bf00811b5a67ff06742b2a033349c2d66b0015e8c",
+      "startup_symbol": "_rt0_amd64_linux_ownership_stack",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "indexrotate": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "bd220b75278231324f3843e2e1532575d741324dd71c313f9c22571381f18b5d",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "interface": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "6506250a516030deeadce79de39b5fd4d2839eee89ba3b04de97df6724c19df9",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "interfaceparams": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "396ff858247fd55cfd1026003be06a6d0b72a90d4d994cd4d56a91f79470dfe9",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "intmap": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "5ea38dcb1ff925d099527a395928b8672c659f463939e3beeb68e7c51f312e13",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "itoa": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "62cace8729329a9a33bdfc9958aec0ea861bc9f3954d498b9ca955a1f4c3c295",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "join": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "e3e4d8ba3f09e712e43f8f2e2199dc1651401092150e81be89636eb1cdb343a6",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "joinedclose": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "741b283fe983ef9f8293b09c33e1c91631b3ae54bf4770e07d1183dca12a3091",
+      "startup_symbol": "_rt0_amd64_linux_ownership_handoff",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "joinrelay": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "6bc01f5e048bc858c95960bae180e67cdbba47b5d14420fc1a6be70045d9f8e5",
+      "startup_symbol": "_rt0_amd64_linux_ownership_handoff",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "jumpframe": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "ac96cf87b1fb36692febdcb5772c17645b74015faa24e08a8c0cc042dd2d4410",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "keycopy": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "31eb09a98087de5b1d34828669de87b3473c1507167c088daaec81d956e2f4d2",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "large": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "89238f259c95126d733a73e4b2da9df8d5899942d5e8d1c2bbae4815fca7c0e8",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "launchbatch": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "b0223f35a6aef74509f91664e0972b33038f3fcbfe35d7c14145f2080e1e7f38",
+      "startup_symbol": "_rt0_amd64_linux_ownership_handoff",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "launchsum": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "c87268909ca314ef78445013eadbc5442c4af778de8c92e55ce1150a12039d30",
+      "startup_symbol": "_rt0_amd64_linux_ownership_handoff",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "lendbytes": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "d5390fea11c85b6b9d9f5248063df111d80b80f0117282c9d09557e745fab3d3",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "linkinit": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "40899ed2be903489819b31a2dea1470d7daa88e4e252927963612b1a573fda05",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "listborrow": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "8536d174c86cae8f3998eddd1568b04f3e6c4a18bb252d8fe5d160ee0de4ac03",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "listgrow": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "4cc7810a53e5fe699944ce693952afbf1ca644b7cdd342869f061fe2492161e6",
+      "startup_symbol": "_rt0_amd64_linux_ownership_stack",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "listview": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "fbf3c16f8f16a8df2580589e4514d71e6d0e0c40402a9b8a7d166de979afdbab",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "loanstream": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "2e9f3e7d2a655cf6c7d9265de126e65f6f32dee3a6a1383dc896e9adb0497f8c",
+      "startup_symbol": "_rt0_amd64_linux_ownership_handoff",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "localborrow": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "6bfd1f8bf36990b14eae768962047b27731a707702983dcaff444e194c71c862",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "longjoin": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "749dac8cafddf71a11416f39607097b8246c41efbe9ed5f9c06e13a7e200a2b6",
+      "startup_symbol": "_rt0_amd64_linux_ownership_stack",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "loopview": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "bd133492a21a85ed1b8ea7cd861df61b08e77f3a46813bdaa74fcc431545e49e",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "mainstack": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "1d8edc0b38f4be307a832cddb2ec197c1ba66df04bbc0545b2dd0b2117600a59",
+      "startup_symbol": "_rt0_amd64_linux_ownership_stack",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "mapcopy": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "65cde3de4377daf3c92e582b0f6152c9c11ea405fc641fbe99a31126920fb08c",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "mapequal": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "ea65135f122276210baaf60284a97fddae83bf388480f62ec9fbfddd7d14e460",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "maploan": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "01a745ac51620b6bbc74f63304c98e9b0389c2665c517666bf1193030c56cc22",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "maprange": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "359ee0fe132a71780ac4354b07c3559e3c7ce20fec1ae8434017415534bd57f7",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "maptrim": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "58f2a1cc58d2f97a5e73e16a6f07454b978cc983675c6ad92ea1345f7613b972",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "messages": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "90971f98286bc32184fc452aac38f344ebd35c38978de5f0ec09aa18186924d1",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "meters": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "be52aca6d30d639103ad4b2e7f801d7b55a7198feddcbcaf206fecca4f3fdc49",
+      "startup_symbol": "_rt0_amd64_linux_ownership_handoff",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "mixed": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "e9adb8177d609517306540bb67069d2a84f541f8ef047ccbbe5be2fbd37a1b2c",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "mixedframe": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "467d42b1e579987fe95336942adf4d56c2b85b93c107812504029d08cd60ed6a",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "mixedread": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "fef0998340673f5eac872106ebbf324a60f965cf39dcd73e5e93ba209ea9a9fe",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "movebatch": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "9a3aed4f466af3baf68d50c1926037c5c2c4f8a647c0c5f875f4473ad37a17e1",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "multiselect": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "001fb9d9b36e6033808ea3defe9eda8f3efa8b57abebc511987885ddfe951758",
+      "startup_symbol": "_rt0_amd64_linux_ownership_handoff",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "mutex": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "4aa630f284cc99256bac1b4246e7176e108fa250df7f13d63b83adab132eb87f",
+      "startup_symbol": "_rt0_amd64_linux_ownership_handoff",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "nestedargs": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "273ef8e6955423a822f577cfc96fd8a6d2a2028836bb7a23f89271e82aa7376e",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "nestedborrow": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "46cfc88c4825a59ea39f9259ebe55173a4fe671a36b9a5961bcb410a3fa4de55",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "newhandoff": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "9c0b8e4860e1003773df89e819238db01e4f154d3c1d4d65d4bb04492ca9296f",
+      "startup_symbol": "_rt0_amd64_linux_ownership_handoff",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "ownerfanin": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "4d4e04dbcf05e2c609e6504b11edf78175720714a8d860db60ae6677db24f844",
+      "startup_symbol": "_rt0_amd64_linux_ownership_handoff",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "packet": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "32d15c948c64133588688e5831ef647b4341770f0c0dd3b890854201674fd976",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "packetdecode": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "5a3ad8cff0df628f7126549639dc1d182d9b05ef637c8bd2b1be2f9db1dcac21",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "packetpipe": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "5efd0cd382b864ee1699a14abaa7668812d35939a0c3f812eaf8d6512d3b9a1c",
+      "startup_symbol": "_rt0_amd64_linux_ownership_handoff",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "packetselect": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "ab0d529235bbc3e2beb6393028aa49233abd4bd2318a0afb6642ee55b97f86b7",
+      "startup_symbol": "_rt0_amd64_linux_ownership_handoff",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "pairqueue": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "beb58db8e0075a70e022ce3787cc1fcd591a45636771a6539db516b905e12a3d",
+      "startup_symbol": "_rt0_amd64_linux_ownership_handoff",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "parallel": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "b2ed54fd052ecf0878dabfad2a00309d17981cfa4ca1a8392de96d73e23585af",
+      "startup_symbol": "_rt0_amd64_linux_ownership_handoff",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "parallel4": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "6a214552a89a39c89e2c6ef7e698dd4fd81b7e621a63510c7b4b683f7eb94ccb",
+      "startup_symbol": "_rt0_amd64_linux_ownership_handoff",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "partial": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "2e344e6f4a7ba2f3fb3fb5cef98a90d21096aafe13817386f1f699e41a42837d",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "partition": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "118c796060648b0a57f305f282e701b70687f7af2ce88a88022f55bf35d66313",
+      "startup_symbol": "_rt0_amd64_linux_ownership_stack",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "pathvalid": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "632a31278df655a7cd82fc4ad76e5165b3a565e31e3d9af19eb06e8c51b47aaf",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "pickslot": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "287cf1cde5d68a2c530846e7ca57c044946923d173b3317431f45d1320569532",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "pipeline": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "a64f05b87d11ce786028b576d10a93c337b081c16b1137fcef683126940ac12a",
+      "startup_symbol": "_rt0_amd64_linux_ownership_handoff",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "pointercycle": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "7044cd96b4d2e67e4adbfd2162f0b87d0fe81ce48c8f98967396145aac69a31e",
+      "startup_symbol": "_rt0_amd64_linux_ownership_stack",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "pointerdrain": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "7250ddb4bef76b281fbf9e6b4c3ea1b6b5e5e3de9ee67aa79fafaae1ddbb0ea0",
+      "startup_symbol": "_rt0_amd64_linux_ownership_handoff",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "pointerhandoff": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "10e67097248ef798d9bfca69a87a9ee81be0193749dbc33c49810d7f3d33564f",
+      "startup_symbol": "_rt0_amd64_linux_ownership_handoff",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "pointerlist": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "3ca54fa33d0f8c66a01e9e2f9ef7a02104f9f51b1631d3d595922a57c700e705",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "pointermap": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "e17ad9754f929bb81113b0a64040c8e9bf3deaf03b40cdd420e76816724d55b7",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "pointerreplace": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "6bd110106ef1f0b00db609b4341265ccc52aa1ea1eca20b0e051c4b059440ece",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "pointerselect": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "4ee77008a763aa024a060f6a5f29d0943eb609d975d9f32c8fff2f31eb6d4dc9",
+      "startup_symbol": "_rt0_amd64_linux_ownership_handoff",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "popchain": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "fcf14b4bfab5653e606fd456f87830d9bb66ccb1540c436e68a72108b3ddf350",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "postjoin": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "9ab1767d7eb1369d0e2b188230a9c8f4bf539a26f2c07aeb144d14848b491f68",
+      "startup_symbol": "_rt0_amd64_linux_ownership_handoff",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "prefixinit": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "41ce608f6cc1d35d0ff0484e81ad33ebb59b1c6e61bf7cf53976da871d361f37",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "printrows": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "541fe0c3292fcefc34a784962967eeb156b204e27482a5d53a797dc1b7654729",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "queues": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "a5d4c68989d86395314491311275793259522f1f128efef68f47308f03d4293c",
+      "startup_symbol": "_rt0_amd64_linux_ownership_handoff",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "rangedefer": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "1ea988be67297b133cdb19d591d5f431c028da460dbb024ba8be1eb950bfd422",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "readbytes": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "5ff853161de0e6ec120ed56ef8796f7a843829151adac3776c89201dc548cb95",
+      "startup_symbol": "_rt0_amd64_linux_ownership_handoff",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "readerpair": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "f758331334b9cc80700ae1cdc9ff84d0eb7f4255adba16c6700a1ace00da5666",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "readfull": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "d93a4958c56d31d629f2b7e6cdb3890f95964ee19e3910e34289d48a86b384e0",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "readloop": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "feeaadb7ddc625d63863ddb9867eae6988449c0e361fdbf35326a35f570ab2be",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "readtext": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "eeae62c874ac4c055be8ab518c000257f6e321e588525b57b0081e55609ebe83",
+      "startup_symbol": "_rt0_amd64_linux_ownership_handoff",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "receivework": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "c796a437817a787e926204f94be1300c258672519811b02e7f9bf5642ff5a33e",
+      "startup_symbol": "_rt0_amd64_linux_ownership_handoff",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "recordchan": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "b0e496bc87f17767a1197274d1cddc82e259612efaa2608c312a89c7b67c47fa",
+      "startup_symbol": "_rt0_amd64_linux_ownership_handoff",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "recordmap": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "b271d0fbbe420fc9d8486b72b98f8721ac6e9358a21f1e95b33c3f0a63306596",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "recordparse": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "8c98faef3fbe12744272a57fe751cc0c8df625cfdb5009b1b0189a9c75f39280",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "recordreplace": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "eb59359f220ac6ed5a5111798cf4f3fbe951fbc52e11d789bd6bc87087750b80",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "recordsend": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "76ece0a7ba79dcb26fbd79a5b3b0e270278b3df934279556c29e298a9d0eaef7",
+      "startup_symbol": "_rt0_amd64_linux_ownership_handoff",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "recordshift": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "17e2db2c8d93758bf3beefa40c56595f603ccde8aa3cc91e8a91ffc253b7a6e1",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "recordstage": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "9eb01cfa35d6dffce3c57d87c74a4cb73c9c85e9ec243f60422a79fe4ceef504",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "recoverbranch": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "92ade8dc9ba63bc404b006ef07fd76f112c486c6620b00641cc3dce2c9c03e54",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "recoverymap": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "f249923bea2cacef09796aaffc626285ffb979096d5b7e089df5138e8b53ecd1",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "recursion": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "5b60f3828947a967a811a8e56429241826feddd5f42e51d1c5545a69c94766a2",
+      "startup_symbol": "_rt0_amd64_linux_ownership_stack",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "release": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "34dbba2e104f756ae19a1ca88c5846970c6a276f23cc34627ac8305601fbda4b",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "repeatjoin": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "4a78260bb9d056d6c976ecf6d47b0f7817fa8a2d47545234d9c61182cfb3caaa",
+      "startup_symbol": "_rt0_amd64_linux_ownership_handoff",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "repeattext": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "4e3338bd12148a8cf3881d6973b4b9c906da9dd812a9f554ad25c7e188cda9b1",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "replace": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "1d7e36e00daefd2b333e9d2f3945a1842f30e48f60b643344ddf84b9f7026351",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "resultlookup": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "94635739186da9e9aeebf83f3b3f29af011b7ba28daf4356b23c8ddc416045a8",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "retain": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "4c464cbb4871a1a2cb78afe66ed82604f0be8dcbc82843a1be8533432ca1770d",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "retarget": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "be2a2d6bdb4837fbef5c5e3699f1d88c33c315c8772413286e3782b0a3902d3a",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "retire": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "6290021af3536fd1b9290793a289fa919904d3ae1283c9fce802c8889efab97a",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "returned": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "f2d1f0453404443d02df96a362578757be00eda237604c154827bd4fe8b19d57",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "reversefn": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "0c3fb3b76eca9c0167e861dea6e099599eeb60ab49c79e31a7cf81cdb5e09d3f",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "rewrite": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "aa609f49a71ea53853751c9dfc71ede7a199990a336884784e14e13a95bcafa5",
+      "startup_symbol": "_rt0_amd64_linux_ownership_stack",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "roundtrip": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "e5d306a635517d79f8819dccbdc524df1f9b2545b0ae6011d1233d401c72bafa",
+      "startup_symbol": "_rt0_amd64_linux_ownership_stack",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "runerange": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "8444744fc30df650a0052c8fafb0d749d76ca31cc0e5fdc7640fa9993c89d288",
+      "startup_symbol": "_rt0_amd64_linux_ownership_stack",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "rwmutex": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "99476e61616d3da3d5ca047687b007c749a48f6e5bd8b035be871a0658911a03",
+      "startup_symbol": "_rt0_amd64_linux_ownership_handoff",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "scalarresults": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "aafea399b8fe57b2e5397ccdde6e0daf9c85bdd81964c7b89cb80bdddd4f987c",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "scan": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "42775aea715f18e1af603f4cb1ab0bdabddc294bac052a89a72ab78a377f41f1",
+      "startup_symbol": "_rt0_amd64_linux_ownership_stack",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "search": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "0c4213210386472e7ae32ab4a1ae9f563e22b0c236d194ca85165386fe3752e8",
+      "startup_symbol": "_rt0_amd64_linux_ownership_stack",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "searchfn": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "c2fd80f398d271334fa6157f2007b9854d45aec2c43815c4d38e54e7d50bd60b",
+      "startup_symbol": "_rt0_amd64_linux_ownership_stack",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "seedhist": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "0a9f04b636735c60b04b4a728ed59d80049cd69202ceb9040c7392f1bb91831c",
+      "startup_symbol": "_rt0_amd64_linux_ownership_handoff",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "sharedread": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "d43a85e939627291e9ee5d1eb328056c8f099b6ed68840327306e12d8463d9a5",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "siblings": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "6e3ea819d6c09488f25b5c6c0d9e666551fd04b8e22593f7d35a6126ce2af9b9",
+      "startup_symbol": "_rt0_amd64_linux_ownership_handoff",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "signal": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "f0b9fc1b894249336d431abd2dc8abc171e8403f316a9394c223ca1e76930e10",
+      "startup_symbol": "_rt0_amd64_linux_ownership_handoff",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "sleepresult": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "cdab59c1bc1294443d5e1111de0b487e6df9ff7e4714f30a91387e3d348c3a81",
+      "startup_symbol": "_rt0_amd64_linux_ownership_handoff",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "slicepipe": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "65e9d8da83b00098714e12b29f78f08989b4e925dcbee705a8e2c5bd50a9ddda",
+      "startup_symbol": "_rt0_amd64_linux_ownership_handoff",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "slicetasks": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "c15adee8300417652bab4cca9d9becf07e55c91f9769668e92c2639dafdb9648",
+      "startup_symbol": "_rt0_amd64_linux_ownership_handoff",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "small": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "d946ef77c5c38e3d8475208014b7121486816decc76777d123db0df898cabe7b",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "snapshot": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "45b8eaeb96f39f5fbf0aee3410f349a73bdd58786a915e9277c8346331e669bf",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "splitgate": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "bb2b3e6db9c8aca9badaf2d71c120a80755361590f8a85b8926644a5d4029d0a",
+      "startup_symbol": "_rt0_amd64_linux_ownership_handoff",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "splitwork": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "09e9bab49ecf0ab1a43111bcc00be45e06bcaad4dd6618a88bd0075eaf012d9b",
+      "startup_symbol": "_rt0_amd64_linux_ownership_handoff",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "spread": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "f358b984bcc249278d5ecfb08da0dee0e5c51dbf8c330fff31ecca173e5885ee",
+      "startup_symbol": "_rt0_amd64_linux_ownership_stack",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "stackappend": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "b3a81fdf05257596436e5123c693ae05303aa81db529f7996c6c786c351638f3",
+      "startup_symbol": "_rt0_amd64_linux_ownership_stack",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "stackpause": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "eea2fc20e83beb0d667d65ae9cf78b3d1da63e01dc04a61162530ed78e7af6c9",
+      "startup_symbol": "_rt0_amd64_linux_ownership_handoff",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "status": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "f02fe2991480d82a560549900dcfe0d7a72e5b00bf9f9e1afa44ba98489cf536",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "stringmap": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "ece78d93d11e8c303ff8201f61a1537f86f691cb4091908abde048efac09c6da",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "stringresult": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "8e7336285f0a5a46644dd18c54589673ee008a833e29ea40ff17d3ec0dfed7f3",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "subtree": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "d1bcacc0ca7b1d89660d6ea2cc1b712283bf08a9d98f5eb9ba72c3d8ecb47efa",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "swapgate": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "c5fe7048f5d063ae818a6acbd3c6c1e9860b673c087a53e3f8005beae167b097",
+      "startup_symbol": "_rt0_amd64_linux_ownership_handoff",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "tablepick": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "1f4c290fa4916b413e7091366afa35dd7b018d64d8f67cdbbe15bb3706bb67a8",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "take": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "f818b4f00ddb2801ce84ff4fad2d78341fa9a035b019cd6b8ec33c93495e6e71",
+      "startup_symbol": "_rt0_amd64_linux_ownership_stack",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "taskbatch": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "66f97192cdbbcb6493101da183064fcf5a16b98b54ac77a110fa9736f56d0915",
+      "startup_symbol": "_rt0_amd64_linux_ownership_handoff",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "taskfields": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "cace07dace9838c200d5df3d0f4c7cd2f1f8631c6dc070b70e561477479a8bbc",
+      "startup_symbol": "_rt0_amd64_linux_ownership_handoff",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "taskmatrix": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "b9fffff258ca0f592c699dd5274bfcf1b7d45d3e81c0b246741a85a37ae0e0f9",
+      "startup_symbol": "_rt0_amd64_linux_ownership_handoff",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "temporaries": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "9ec717a7dd08811abf8753cde63bcab79e33bd4f2bdeab851573f24d74ded6d5",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "textsink": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "4fbbed71f6dbfd502cef7da9b37d751408c8e86cf8fec5b5fc41b10176fc5580",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "threadbuf": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "24886580ede7c63227dbe8d1e3ef1b04db5f175cdcb7175e199c9100c614e30e",
+      "startup_symbol": "_rt0_amd64_linux_ownership_handoff",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "threadrelay": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "e7b78da2758372bbdb9fe9e45511d4453ae86ce9bc460f3ca7253af105fc9a7b",
+      "startup_symbol": "_rt0_amd64_linux_ownership_handoff",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "transform": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "ba3f4bf03ee7df5d58b6c5d7a24c2736e83682a43723e2cb848ed5107b252bf2",
+      "startup_symbol": "_rt0_amd64_linux_ownership_stack",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "traverse": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "698a8848d1dfe4acce17b92cbab3026ecb86836b2e4682e7b3745e246bb5ef66",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "treeleaf": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "cd957d42f6f46cf106691704a8e65f5438236ea3f6e108be5827e00b3e1a2239",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "treepipe": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "78c72686577bbc09f0afc7025c5e76b117675465ffdaab366d20d5856f6b2b85",
+      "startup_symbol": "_rt0_amd64_linux_ownership_handoff",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "trim": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "cb4265a8b0dbfe03a2eae3b0e26096970ce72303b9b9962dc473e464432624bb",
+      "startup_symbol": "_rt0_amd64_linux_ownership_stack",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "tuple": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "e5871339bac059ca36ae2175d7a08e705db1ed9e7dfc387cc3bfd1ffbd9bd062",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "typedatomic": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "33076897f7057cac9ac176f93cba5bc87bc3171b8cd74068f57e3447934464a7",
+      "startup_symbol": "_rt0_amd64_linux_ownership_handoff",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "unwind": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "33042d902a1ce0551a42bd629609bbabf68eea5ee3ec20e5e8387026bb276b4b",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "unwindheap": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "da3b1c3b45959016cd7548338addbbbb2bce7eb48a3df5aa6441cbfe11f67fd4",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "unwindstack": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "923a8640e8caeb3deafb4e7efe9b16d528459ff90cb7237543c7ee1516fa0aac",
+      "startup_symbol": "_rt0_amd64_linux_ownership_stack",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "utf8decode": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "0ff73edf3d88103dac446e458b39912e89b8eb3ee725b12a0b361eff1da15be8",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "validate": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "7779cd20b12636310850cc81aed179f5e0ac975e2c57d45dbbe8f4ad124c715f",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "variadic": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "771d1446a8d2bc69d3df6b2827b79ccdbe81f748ea1afca3289b14dd55caf887",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "varmake": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "638aca935427101f21e7cdd9faf9e59406079e99436cedb91255b2f72bceadb7",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "viewgrowth": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "828f21d8f37fe0eb637220a75f2f4d7296f634e219e0b8c76a4cc70a3f9e32cc",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "viewpipe": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "db4325f5eef4d6f9bc6feaa2f8190e02b942a75e31117a7bfe16bcb2decc787a",
+      "startup_symbol": "_rt0_amd64_linux_ownership_handoff",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "waitgroup": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "6079eff6fc9c5b5f8b6f2e117400e9a5f350814130ab0384ebb1a340f3513540",
+      "startup_symbol": "_rt0_amd64_linux_ownership_handoff",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "waves": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "a8d621b3e3a1c5d18b9447586c6e5a4611a94b4ad1bcdf411f7ea2851caae7d3",
+      "startup_symbol": "_rt0_amd64_linux_ownership_handoff",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "wideframe": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "ed79bd7b2758aaf0817497b1da54589354997a9e41b91d25d38be955c9d7a83b",
+      "startup_symbol": "_rt0_amd64_linux_ownership_stack",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "widegate": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "7d3e6b42db84d383580167f51e32456cde6ac9521a2b7a8109a980d85e218860",
+      "startup_symbol": "_rt0_amd64_linux_ownership_handoff",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "widejoin": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "f46f1f379a6fc11d91a96253d04024ef5466ceb1ff6e4bd640e73e44a657ca5e",
+      "startup_symbol": "_rt0_amd64_linux_ownership_handoff",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "wideselect": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "48a835430233599eea7351139b0cb869ae7634e4486082789cd7c79ec4581694",
+      "startup_symbol": "_rt0_amd64_linux_ownership_handoff",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "wordrange": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "2010c8007680cdc869c93021f42ca1a7f9f1eec4b912619121abc20ec6630c94",
+      "startup_symbol": "_rt0_amd64_linux_ownership",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "workerappend": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "601191228c6b00c0e9fa8ac44be5942d61fbd905f213cff9780ef4e321845ea8",
+      "startup_symbol": "_rt0_amd64_linux_ownership_handoff",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "workerchain": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "ac414ab92f64cde2a77b6340e54bba93bebf03de01a7003b7af71c88689ece01",
+      "startup_symbol": "_rt0_amd64_linux_ownership_handoff",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "workerheap": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "375a2dcd9eabe2876414a76dbcdf9a0dd53e40d8a6ed81ada4f43616048cae26",
+      "startup_symbol": "_rt0_amd64_linux_ownership_handoff",
+      "checked_cpu_level": "v2"
+    }
+  },
+  "workerpipe": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "d1975c4571cec6571381774005c6a3aac8486349faa83ee6148dd715ae3e7340",
+      "startup_symbol": "_rt0_amd64_linux_ownership_handoff",
+      "checked_cpu_level": "v2"
+    }
+  }
+}

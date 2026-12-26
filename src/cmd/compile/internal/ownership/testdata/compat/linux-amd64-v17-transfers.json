@@ -1,0 +1,159 @@
+{
+  "cmp.Or": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "b7d1e375d7377371d4f39a0764d65619b259e07b12bbf84c3ac51e94fac849b6",
+      "startup_symbol": "_rt0_amd64_linux_ownership"
+    }
+  },
+  "cmp.Compare and Less": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "b5b188f34efc472d238ba528eacfa7ea2c895a4b7c4e995b680886d5ed4b3106",
+      "startup_symbol": "_rt0_amd64_linux_ownership"
+    }
+  },
+  "slices.Contains": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "b8336dfdf6d0cc85e162c51f4b6be232cdd2c6398ebfc7285c79bee2b12400e5",
+      "startup_symbol": "_rt0_amd64_linux_ownership"
+    }
+  },
+  "bits.OnesCount64": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "493616a19f409e179e1dbb4bc28f14675f8d4a9385fac4ee604c8e5fd950f5c8",
+      "startup_symbol": "_rt0_amd64_linux_ownership"
+    }
+  },
+  "binary.BigEndian": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "rejected",
+      "diagnostics": [
+        "cannot return a slice borrow",
+        "expected a scalar value",
+        "import of \"unsafe\" is unsupported",
+        "requires linux/amd64, complete Go sources, and no instrumentation",
+        "unsupported storage location NAME"
+      ]
+    }
+  },
+  "strings.Index": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "rejected",
+      "diagnostics": [
+        "cannot return a slice borrow",
+        "expected a scalar value",
+        "import of \"unsafe\" is unsupported",
+        "package variables are unsupported",
+        "pointer binding requires a fresh owner",
+        "requires linux/amd64, complete Go sources, and no instrumentation",
+        "unsupported storage location NAME"
+      ]
+    }
+  },
+  "sync.Mutex": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "rejected",
+      "diagnostics": [
+        "import of \"unsafe\" is unsupported"
+      ]
+    }
+  },
+  "list.Len": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "ea30a43316fafa844e4834a2a63f00abf837af112f0ad1860c49018a5ff711f7",
+      "startup_symbol": "_rt0_amd64_linux_ownership"
+    }
+  },
+  "ring.Len": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "40b65822734a69bf169b9cc11f8529218fb359151e80dfe8c7989507223de038",
+      "startup_symbol": "_rt0_amd64_linux_ownership"
+    }
+  },
+  "color.Gray.RGBA": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "6412366e3836899e739390d4e4b19f705c8797a18fdb1c78e84ab759d34fb4b7",
+      "startup_symbol": "_rt0_amd64_linux_ownership"
+    }
+  },
+  "unicode.IsDigit": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "97a39dcd099f2d2015c33a14d3ac65fa891d9a88ae60dd38ebe2b0a85ff1ecac",
+      "startup_symbol": "_rt0_amd64_linux_ownership"
+    }
+  },
+  "utf16.IsSurrogate": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "ef5700003bf0f067e98e38245ea6a1f02ef202ed729a898b583c05c5da4a342e",
+      "startup_symbol": "_rt0_amd64_linux_ownership"
+    }
+  },
+  "utf8.ValidRune": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "fe1903605a18be24bce84f15a8c58bef6910a40cb6ceddb5e354aa0fabc88c30",
+      "startup_symbol": "_rt0_amd64_linux_ownership"
+    }
+  },
+  "constraints.Integer": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "0f60c22e60a9e06c00c6a666184e97a50e619e308a28ff358e962882b824b357",
+      "startup_symbol": "_rt0_amd64_linux_ownership"
+    }
+  },
+  "xxhash.Sum64": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "rejected",
+      "diagnostics": [
+        "cannot return a slice borrow",
+        "expected a scalar value",
+        "import of \"unsafe\" is unsupported",
+        "requires linux/amd64, complete Go sources, and no instrumentation",
+        "unsupported storage location NAME"
+      ]
+    }
+  },
+  "uuid.MustParse": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "rejected",
+      "diagnostics": [
+        "cannot return a borrow or stack owner",
+        "cannot return a slice borrow",
+        "expected a scalar value",
+        "import of \"unsafe\" is unsupported",
+        "package variables are unsupported",
+        "panic requires a recovery handler and integer or boolean results",
+        "requires linux/amd64, complete Go sources, and no instrumentation",
+        "string requires immutable program-lifetime storage",
+        "unsupported length operand",
+        "unsupported parameter or result type",
+        "unsupported storage location NAME"
+      ]
+    }
+  }
+}

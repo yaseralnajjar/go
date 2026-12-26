@@ -1,0 +1,18 @@
+{
+  "fresh_stacks": {
+    "sha256": "095568291a429a07b8aa93aa24bc37f7dbd09d4e3bf014cbf96dfaf3ac19370a",
+    "calls": {
+      "munmap": 1025,
+      "mprotect": 1025,
+      "mmap": 1025
+    }
+  },
+  "ownership": {
+    "sha256": "32e2e8e9aa6fbe17ee7a14dde6760996b0853e8615c2a12a09cd184e9ad67190",
+    "calls": {
+      "mmap": 2,
+      "mprotect": 2,
+      "munmap": 2
+    }
+  }
+}

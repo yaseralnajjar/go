@@ -6,6 +6,7 @@ package gc
 
 import (
 	"cmp"
+	"internal/abi/ownershipabi"
 	"internal/race"
 	"math/rand"
 	"slices"
@@ -15,9 +16,11 @@ import (
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/liveness"
 	"cmd/compile/internal/objw"
+	"cmd/compile/internal/ownership"
 	"cmd/compile/internal/pgoir"
 	"cmd/compile/internal/ssagen"
 	"cmd/compile/internal/staticinit"
+	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/types"
 	"cmd/compile/internal/walk"
 	"cmd/internal/obj"
@@ -50,6 +53,12 @@ func enqueueFunc(fn *ir.Func, symABIs *ssagen.SymABIs) {
 
 	if len(fn.Body) == 0 {
 		if ir.IsIntrinsicSym(fn.Sym()) && fn.Sym().Linkname == "" && !symABIs.HasDef(fn.Sym()) {
+			// Checked direct-only intrinsics have no addressable copy.
+			// In particular, do not define atomic entry points that the
+			// ordinary runtime also references via linkname.
+			if base.Flag.Ownership && typecheck.Target.OwnershipIntrinsics[fn] {
+				return
+			}
 			// Generate the function body for a bodyless intrinsic, in case it
 			// is used in a non-call context (e.g. as a function pointer).
 			// We skip functions defined in assembly, or has a linkname (which
@@ -102,6 +111,44 @@ func prepareFunc(fn *ir.Func) {
 	// Do this before walk, as walk needs the LSym to set attributes/relocations
 	// (e.g. in MarkTypeUsedInInterface).
 	ir.InitLSym(fn, true)
+	// Check each final IR body, including generated functions, before walk
+	// lowers bounded range loops to general for loops.
+	if base.Flag.Ownership {
+		fn.LSym.Func().OwnershipCancel = typecheck.Target.OwnershipCancel[fn]
+		fn.LSym.Func().OwnershipValueWorker = typecheck.Target.OwnershipValueWorkers[fn]
+		for _, param := range ownership.WorkerParams(fn) {
+			if !param.Type.IsChan() {
+				continue
+			}
+			fn.LSym.Func().FuncFlag += ownershipabi.WorkerChannelUnit
+		}
+		if ownership.UsesPackageState(fn) {
+			fn.LSym.Func().FuncFlag |= ownershipabi.FuncFlagGlobal
+		}
+		var ranked map[*ir.ForStmt]bool
+		ir.Visit(fn, func(n ir.Node) {
+			switch n.Op() {
+			case ir.OFOR, ir.OGOTO:
+				// A drain consumes one message or exits on each iteration.
+				// Recheck termination or a guaranteed scheduling point
+				// on every other loop before walk.
+				if loop, ok := n.(*ir.ForStmt); ok {
+					if typecheck.Target.OwnershipDrains[loop] || ownership.LoopProgress(fn, loop) {
+						break
+					}
+					if ranked == nil {
+						ranked = ownership.RankedLoops(fn)
+					}
+					if ranked[loop] {
+						break
+					}
+				}
+				fn.LSym.Func().FuncFlag |= ownershipabi.FuncFlagUnbounded
+			case ir.OGO, ir.ODEFER:
+				base.FatalfAt(n.Pos(), "unlowered %v in ownership mode", n.Op())
+			}
+		})
+	}
 
 	// If this function is a compiler-generated outlined global map
 	// initializer function, register its LSym for later processing.
@@ -121,6 +168,9 @@ func prepareFunc(fn *ir.Func) {
 
 	ir.CurFunc = fn
 	walk.Walk(fn)
+	if base.Flag.Ownership && fn.HasDefer() {
+		base.FatalfAt(fn.Pos(), "ownership function retains runtime defer state after walk")
+	}
 	if ir.MatchAstDump(fn, "walk") {
 		ir.AstDump(fn, "walk, "+ir.FuncName(fn))
 	}

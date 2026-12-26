@@ -11,10 +11,13 @@ import (
 
 	"cmd/compile/internal/base"
 	"cmd/compile/internal/ir"
+	"cmd/compile/internal/ownership"
 	"cmd/compile/internal/reflectdata"
+	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/types"
 	"cmd/internal/goobj"
 	"cmd/internal/obj"
+	"cmd/internal/objabi"
 )
 
 // This file implements the unified IR linker, which combines the
@@ -42,6 +45,7 @@ type linker struct {
 	pkgs   map[string]index
 	decls  map[*types.Sym]index
 	bodies map[*types.Sym]index
+	poll   map[*ir.Func]bool
 }
 
 // relocAll ensures that all elements specified by pr and relocs are
@@ -182,14 +186,53 @@ func (l *linker) relocObj(pr *pkgReader, idx index) index {
 		switch tag {
 		case pkgbits.ObjFunc:
 			l.relocFuncExt(wext, obj)
+			if base.Flag.Ownership {
+				ownership.WriteSummary(&wext.Data, obj.Func)
+			}
 		case pkgbits.ObjType:
 			l.relocTypeExt(wext, obj)
 		case pkgbits.ObjVar:
 			l.relocVarExt(wext, obj)
+			if base.Flag.Ownership {
+				// Relocate the declaration itself. Its name need not
+				// appear in any exported signature.
+				var binding *types.Sym
+				if t := typecheck.Target.OwnershipSingletons[obj]; t != nil {
+					binding = t.Sym()
+				} else if fn := typecheck.Target.OwnershipStaticFuncs[obj]; fn != nil {
+					binding = fn.Sym()
+				}
+				if typecheck.Target.OwnershipStaticRecords.Has(obj) {
+					wext.Uint64(objabi.OwnershipVersion)
+				} else if typecheck.Target.OwnershipUnusedFuncs.Has(obj) {
+					wext.Uint64(objabi.OwnershipVersion)
+					wext.Bool(true)
+				} else if binding != nil {
+					pri, ok := objReader[binding]
+					assert(ok)
+					wext.Uint64(objabi.OwnershipVersion)
+					if obj.Type().Kind() == types.TFUNC {
+						wext.Bool(false)
+					}
+					wext.Reloc(pkgbits.SectionObj, l.relocObj(pri.pr, pri.idx))
+				} else {
+					ownership.WriteSentinel(&wext.Data, obj)
+				}
+			}
 		}
 		wext.Flush()
 	} else {
 		l.relocCommon(pr, wext, pkgbits.SectionObjExt, idx)
+	}
+
+	// A transitive reference from an imported template can name a
+	// declaration the intermediate package never read. Preserve its
+	// serialized body with the relocated object. The receiving compiler
+	// must still validate the declaration and its ownership extension.
+	if base.Flag.Ownership && !local && tag == pkgbits.ObjFunc && obj == nil {
+		if pri, ok := importBodyReader[sym]; ok {
+			l.bodies[sym] = l.relocIdx(pri.pr, pkgbits.SectionBody, pri.idx)
+		}
 	}
 
 	// Check if we need to export the inline bodies for functions and
@@ -220,8 +263,11 @@ func (l *linker) exportBody(obj *ir.Name, local bool) {
 	assert(obj.Op() == ir.ONAME && obj.Class == ir.PFUNC)
 
 	fn := obj.Func
-	if fn.Inl == nil {
-		return // not inlinable anyway
+	template := base.Flag.Ownership && (typecheck.Target.OwnershipTemplates[fn] || l.poll[fn])
+	// An ownership inline copy is local to its checked caller. Keep
+	// the metadata for DWARF, but never export an unchecked body.
+	if (fn.Inl == nil || base.Flag.Ownership) && !template {
+		return // neither an inline body nor a checked template
 	}
 
 	// As a simple heuristic, if the function was declared in this
@@ -233,7 +279,7 @@ func (l *linker) exportBody(obj *ir.Name, local bool) {
 	//
 	// TODO(mdempsky): Reimplement the reachable method crawling logic
 	// from typecheck/crawler.go.
-	exportBody := local || fn.Inl.HaveDcl
+	exportBody := local || template || fn.Inl.HaveDcl
 	if !exportBody {
 		return
 	}
@@ -246,6 +292,10 @@ func (l *linker) exportBody(obj *ir.Name, local bool) {
 	}
 
 	pri, ok := bodyReaderFor(fn)
+	if !ok && template {
+		base.ErrorfAt(obj.Pos(), 0, "ownership: missing interface template body for %v", obj)
+		return
+	}
 	assert(ok)
 	l.bodies[sym] = l.relocIdx(pri.pr, pkgbits.SectionBody, pri.idx)
 }
@@ -267,7 +317,13 @@ func (l *linker) pragmaFlag(w *pkgbits.Encoder, pragma ir.PragmaFlag) {
 func (l *linker) relocFuncExt(w *pkgbits.Encoder, name *ir.Name) {
 	w.Sync(pkgbits.SyncFuncExt)
 
-	l.pragmaFlag(w, name.Func.Pragma)
+	pragma := name.Func.Pragma
+	inl := name.Func.Inl
+	if base.Flag.Ownership {
+		inl = nil
+		pragma = ownership.SourcePragmas(name.Func)
+	}
+	l.pragmaFlag(w, pragma)
 	l.linkname(w, name)
 
 	if buildcfg.GOARCH == "wasm" {
@@ -298,7 +354,7 @@ func (l *linker) relocFuncExt(w *pkgbits.Encoder, name *ir.Name) {
 		w.String(f.Note)
 	}
 
-	if inl := name.Func.Inl; w.Bool(inl != nil) {
+	if w.Bool(inl != nil) {
 		w.Len(int(inl.Cost))
 		w.Bool(inl.CanDelayResults)
 		if buildcfg.Experiment.NewInliner {
@@ -323,6 +379,9 @@ func (l *linker) relocTypeExt(w *pkgbits.Encoder, name *ir.Name) {
 	if typ.Kind() != types.TINTER {
 		for _, method := range typ.Methods() {
 			l.relocFuncExt(w, method.Nname.(*ir.Name))
+		}
+		if base.Flag.Ownership {
+			ownership.WriteMethodSummaries(&w.Data, typ.Methods())
 		}
 	}
 }

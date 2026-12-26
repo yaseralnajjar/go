@@ -117,6 +117,7 @@ type CmdFlags struct {
 	NoLocalImports     bool         "help:\"reject local (relative) imports\""
 	CoverageCfg        func(string) "help:\"read coverage configuration from `file`\""
 	Pack               bool         "help:\"write to file.a instead of file.o\""
+	Ownership          bool         "help:\"check ownership and emit a GC-free executable (experimental)\""
 	Race               bool         "help:\"enable race detector\""
 	Shared             *bool        "help:\"generate code that can be linked into a shared library\"" // &Ctxt.Flag_shared, set below
 	SmallFrames        bool         "help:\"reduce the size limit for stack allocated objects\""      // small stacks, to diagnose GC latency; see golang.org/issue/27732
@@ -135,11 +136,15 @@ type CmdFlags struct {
 			Patterns map[string][]string
 			Files    map[string]string
 		}
-		ImportDirs   []string                 // appended to by -I
-		ImportMap    map[string]string        // set by -importcfg
-		PackageFile  map[string]string        // set by -importcfg; nil means not in use
-		CoverageInfo *covcmd.CoverFixupConfig // set by -coveragecfg
-		SpectreIndex bool                     // set by -spectre=index or -spectre=all
+		OwnershipMetadata   bool                     // report runtime-only initialization in a type-checking archive
+		OwnershipRoots      map[string]bool          // nil for complete packages
+		OwnershipTypeOnly   map[string]bool          // imports used only to check omitted bodies
+		OwnershipSignatures map[string]bool          // names required only for type checking
+		ImportDirs          []string                 // appended to by -I
+		ImportMap           map[string]string        // set by -importcfg
+		PackageFile         map[string]string        // set by -importcfg; nil means not in use
+		CoverageInfo        *covcmd.CoverFixupConfig // set by -coveragecfg
+		SpectreIndex        bool                     // set by -spectre=index or -spectre=all
 		// Whether we are adding any sort of code instrumentation, such as
 		// when the race detector is enabled.
 		Instrumenting bool
@@ -514,6 +519,10 @@ func readImportCfg(file string) {
 		Flag.Cfg.ImportMap = make(map[string]string)
 	}
 	Flag.Cfg.PackageFile = map[string]string{}
+	Flag.Cfg.OwnershipMetadata = false
+	Flag.Cfg.OwnershipRoots = nil
+	Flag.Cfg.OwnershipTypeOnly = nil
+	Flag.Cfg.OwnershipSignatures = nil
 	data, err := os.ReadFile(file)
 	if err != nil {
 		log.Fatalf("-importcfg: %v", err)
@@ -535,6 +544,34 @@ func readImportCfg(file string) {
 		switch verb {
 		default:
 			log.Fatalf("%s:%d: unknown directive %q", file, lineNum, verb)
+		case "ownershipmetadata":
+			if args != "" || Flag.Cfg.OwnershipMetadata || Flag.Cfg.OwnershipRoots != nil {
+				log.Fatalf("%s:%d: invalid ownershipmetadata directive", file, lineNum)
+			}
+			Flag.Cfg.OwnershipMetadata = true
+		case "ownershiptypeonly":
+			if args == "" || Flag.Cfg.OwnershipRoots == nil || Flag.Cfg.OwnershipTypeOnly[args] {
+				log.Fatalf("%s:%d: invalid ownershiptypeonly directive", file, lineNum)
+			}
+			if Flag.Cfg.OwnershipTypeOnly == nil {
+				Flag.Cfg.OwnershipTypeOnly = make(map[string]bool)
+			}
+			Flag.Cfg.OwnershipTypeOnly[args] = true
+		case "ownershiproots":
+			if Flag.Cfg.OwnershipMetadata || Flag.Cfg.OwnershipRoots != nil {
+				log.Fatalf("%s:%d: duplicate ownershiproots directive", file, lineNum)
+			}
+			Flag.Cfg.OwnershipRoots = make(map[string]bool)
+			for _, name := range strings.Fields(args) {
+				if sig, ok := strings.CutPrefix(name, "@"); ok {
+					if Flag.Cfg.OwnershipSignatures == nil {
+						Flag.Cfg.OwnershipSignatures = make(map[string]bool)
+					}
+					Flag.Cfg.OwnershipSignatures[sig] = true
+					continue
+				}
+				Flag.Cfg.OwnershipRoots[name] = true
+			}
 		case "importmap":
 			if !hasEq || before == "" || after == "" {
 				log.Fatalf(`%s:%d: invalid importmap: syntax is "importmap old=new"`, file, lineNum)

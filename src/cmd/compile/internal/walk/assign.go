@@ -155,7 +155,7 @@ func walkAssignFunc(init *ir.Nodes, n *ir.AssignListStmt) ir.Node {
 // walkAssignList walks an OAS2 node.
 func walkAssignList(init *ir.Nodes, n *ir.AssignListStmt) ir.Node {
 	init.Append(ir.TakeInit(n)...)
-	return ir.NewBlockStmt(src.NoXPos, ascompatee(ir.OAS, n.Lhs, n.Rhs))
+	return ir.NewBlockStmt(src.NoXPos, ascompatee(ir.OAS, n.Lhs, n.Rhs, nil))
 }
 
 // walkAssignMapRead walks an OAS2MAPR node.
@@ -241,15 +241,20 @@ func walkReturn(n *ir.ReturnStmt) ir.Node {
 		return n
 	}
 
-	results := fn.Type().Results()
+	n.Results = assignResults(n, nil)
+	return n
+}
+
+// assignResults returns the assignments of n.Results to the result
+// variables of the current function. For o, see ascompatee.
+func assignResults(n *ir.ReturnStmt, o *orderState) []ir.Node {
+	results := ir.CurFunc.Type().Results()
 	dsts := make([]ir.Node, len(results))
 	for i, v := range results {
 		// TODO(mdempsky): typecheck should have already checked the result variables.
 		dsts[i] = typecheck.AssignExpr(v.Nname.(*ir.Name))
 	}
-
-	n.Results = ascompatee(n.Op(), dsts, n.Results)
-	return n
+	return ascompatee(n.Op(), dsts, n.Results, o)
 }
 
 // check assign type list to
@@ -288,39 +293,29 @@ func ascompatet(nl ir.Nodes, nr *types.Type) []ir.Node {
 // an expression list. called in
 //
 //	expr-list = expr-list
-func ascompatee(op ir.Op, nl, nr []ir.Node) []ir.Node {
+//
+// With o set, the caller is order. Then early copies go to o.out, and the
+// assignments are returned as they are, for order to finish them. Otherwise
+// all statements are walked.
+func ascompatee(op ir.Op, nl, nr []ir.Node, o *orderState) []ir.Node {
 	// cannot happen: should have been rejected during type checking
 	if len(nl) != len(nr) {
 		base.Fatalf("assignment operands mismatch: %+v / %+v", ir.Nodes(nl), ir.Nodes(nr))
 	}
 
-	var assigned ir.NameSet
-	var memWrite, deferResultWrite bool
-
-	// affected reports whether expression n could be affected by
-	// the assignments applied so far.
-	affected := func(n ir.Node) bool {
-		if deferResultWrite {
-			return true
-		}
-		return ir.Any(n, func(n ir.Node) bool {
-			if n.Op() == ir.ONAME && assigned.Has(n.(*ir.Name)) {
-				return true
-			}
-			if memWrite && readsMemory(n) {
-				return true
-			}
-			return false
-		})
-	}
+	var writes ir.AssignmentWrites
 
 	// If a needed expression may be affected by an
 	// earlier assignment, make an early copy of that
 	// expression and use the copy instead.
 	var early ir.Nodes
 	save := func(np *ir.Node) {
-		if n := *np; affected(n) {
-			*np = copyExpr(n, n.Type(), &early)
+		if n := *np; ir.Any(n, writes.Affects) {
+			if o != nil {
+				*np = o.copyExpr(n)
+			} else {
+				*np = copyExpr(n, n.Type(), &early)
+			}
 		}
 	}
 
@@ -383,88 +378,18 @@ func ascompatee(op ir.Op, nl, nr []ir.Node) []ir.Node {
 		// Save expression on right side.
 		save(&r)
 
-		appendWalkStmt(&late, convas(ir.NewAssignStmt(base.Pos, lorig, r), &late))
-
-		// Check for reasons why we may need to compute later expressions
-		// before this assignment happens.
-
-		if name == nil {
-			// Not a direct assignment to a declared variable.
-			// Conservatively assume any memory access might alias.
-			memWrite = true
-			continue
+		as := ir.NewAssignStmt(base.Pos, lorig, r)
+		if o != nil {
+			late.Append(as)
+		} else {
+			appendWalkStmt(&late, convas(as, &late))
 		}
 
-		if name.Class == ir.PPARAMOUT && ir.CurFunc.HasDefer() {
-			// Assignments to a result parameter in a function with defers
-			// becomes visible early if evaluation of any later expression
-			// panics (#43835).
-			deferResultWrite = true
-			continue
-		}
-
-		if ir.IsBlank(name) {
-			// We can ignore assignments to blank or anonymous result parameters.
-			// These can't appear in expressions anyway.
-			continue
-		}
-
-		if name.Addrtaken() || !name.OnStack() {
-			// Global variable, heap escaped, or just addrtaken.
-			// Conservatively assume any memory access might alias.
-			memWrite = true
-			continue
-		}
-
-		// Local, non-addrtaken variable.
-		// Assignments can only alias with direct uses of this variable.
-		assigned.Add(name)
+		writes.Record(name, ir.CurFunc.HasDefer())
 	}
 
 	early.Append(late.Take()...)
 	return early
-}
-
-// readsMemory reports whether the evaluation n directly reads from
-// memory that might be written to indirectly.
-func readsMemory(n ir.Node) bool {
-	switch n.Op() {
-	case ir.ONAME:
-		n := n.(*ir.Name)
-		if n.Class == ir.PFUNC {
-			return false
-		}
-		return n.Addrtaken() || !n.OnStack()
-
-	case ir.OADD,
-		ir.OAND,
-		ir.OANDAND,
-		ir.OANDNOT,
-		ir.OBITNOT,
-		ir.OCONV,
-		ir.OCONVIFACE,
-		ir.OCONVNOP,
-		ir.ODIV,
-		ir.ODOT,
-		ir.ODOTTYPE,
-		ir.OLITERAL,
-		ir.OLSH,
-		ir.OMOD,
-		ir.OMUL,
-		ir.ONEG,
-		ir.ONIL,
-		ir.OOR,
-		ir.OOROR,
-		ir.OPAREN,
-		ir.OPLUS,
-		ir.ORSH,
-		ir.OSUB,
-		ir.OXOR:
-		return false
-	}
-
-	// Be conservative.
-	return true
 }
 
 // expand append(l1, l2...) to
@@ -490,6 +415,26 @@ func appendSlice(n *ir.CallExpr, init *ir.Nodes) ir.Node {
 	l2 := n.Args[1]
 	l2 = cheapExpr(l2, init)
 	n.Args[1] = l2
+
+	var owned *ir.Name
+	var args ir.Nodes
+	if base.Flag.Ownership {
+		record := typecheck.Target.OwnershipAppends[n]
+		elem := l1.Type().Elem()
+		if record == nil || record.Curfn != ir.CurFunc || elem.HasPointers() {
+			base.ErrorfAt(n.Pos(), 0, "ownership: unchecked slice append")
+			return l1
+		}
+		ptr, count := backingArrayPtrLen(l2)
+		fn := typecheck.LookupRuntime("ownershipAppendSlice", elem, ptr.Type().Elem(), record.Type(), elem)
+		args = ir.Nodes{l1, ptr, count, ir.NewUintptr(n.Pos(), elem.Size()), typecheck.NodAddr(record)}
+		// Without optimization the extra temporaries for an in-place
+		// copy can force the program onto a larger stack.
+		if base.Flag.N != 0 {
+			return mkcall1(fn, n.Type(), init, args...)
+		}
+		owned = fn
+	}
 
 	var nodes ir.Nodes
 
@@ -522,6 +467,27 @@ func appendSlice(n *ir.CallExpr, init *ir.Nodes) ir.Node {
 	slice := ir.NewSliceExpr(base.Pos, ir.OSLICE, s, nil, newLen, nil)
 	slice.SetBounded(true)
 	nif.Body = []ir.Node{ir.NewAssignStmt(base.Pos, s, slice)}
+
+	if owned != nil {
+		// Without growth, the old storage remains live and copy handles
+		// overlap. Use the saved header s so even append(x, x...) reads
+		// the original length from the source.
+		start := ir.NewBinaryExpr(base.Pos, ir.OSUB, newLen, ir.NewUnaryExpr(base.Pos, ir.OLEN, l2))
+		tail := ir.NewSliceExpr(base.Pos, ir.OSLICE, s, start, nil, nil)
+		tail.SetBounded(true)
+		nif.Body.Append(ir.NewBinaryExpr(base.Pos, ir.OCOPY, tail, l2))
+
+		// Growth may retire the source. Keep its copy and the release
+		// together in the runtime, with the original header as input.
+		args[0] = s
+		call := typecheck.Call(n.Pos(), owned, args, false)
+		nif.Else = ir.Nodes{ir.NewAssignStmt(n.Pos(), s, call)}
+		nodes.Append(nif)
+		typecheck.Stmts(nodes)
+		walkStmtList(nodes)
+		init.Append(nodes...)
+		return s
+	}
 
 	// else { s = growslice(oldPtr, newLen, oldCap, num, T) }
 	call := walkGrowslice(s, nif.PtrInit(), oldPtr, newLen, oldCap, num)
@@ -590,7 +556,7 @@ func appendSlice(n *ir.CallExpr, init *ir.Nodes) ir.Node {
 // isAppendOfMake reports whether n is of the form append(x, make([]T, y)...).
 // isAppendOfMake assumes n has already been typechecked.
 func isAppendOfMake(n ir.Node) bool {
-	if base.Flag.N != 0 || base.Flag.Cfg.Instrumenting {
+	if base.Flag.N != 0 && !base.Flag.Ownership || base.Flag.Cfg.Instrumenting {
 		return false
 	}
 
@@ -657,6 +623,18 @@ func isAppendOfMake(n ir.Node) bool {
 //	growslice will have done the clearing for us.
 
 func extendSlice(n *ir.CallExpr, init *ir.Nodes) ir.Node {
+	// Ownership checking has proved or guarded the length at the
+	// original evaluation point. Preserve this lowering even with -N:
+	// there is no separate allocation for the temporary zero slice.
+	var record *ir.Name
+	if base.Flag.Ownership {
+		record = typecheck.Target.OwnershipAppends[n]
+		if record == nil || record.Curfn != ir.CurFunc || n.Type().Elem().HasPointers() || !n.Args[1].(*ir.MakeExpr).Bounded() {
+			base.ErrorfAt(n.Pos(), 0, "ownership: unchecked slice extension")
+			return n.Args[0]
+		}
+	}
+
 	// isAppendOfMake made sure all possible positive values of l2 fit into a uint.
 	// The case of l2 overflow when converting from e.g. uint to int is handled by an explicit
 	// check of l2 < 0 at runtime which is generated below.
@@ -671,13 +649,15 @@ func extendSlice(n *ir.CallExpr, init *ir.Nodes) ir.Node {
 
 	var nodes []ir.Node
 
-	// if l2 >= 0 (likely happens), do nothing
-	nifneg := ir.NewIfStmt(base.Pos, ir.NewBinaryExpr(base.Pos, ir.OGE, l2, ir.NewInt(base.Pos, 0)), nil, nil)
-	nifneg.Likely = true
+	if record == nil {
+		// if l2 >= 0 (likely happens), do nothing
+		nifneg := ir.NewIfStmt(base.Pos, ir.NewBinaryExpr(base.Pos, ir.OGE, l2, ir.NewInt(base.Pos, 0)), nil, nil)
+		nifneg.Likely = true
 
-	// else panicmakeslicelen()
-	nifneg.Else = []ir.Node{mkcall("panicmakeslicelen", nil, init)}
-	nodes = append(nodes, nifneg)
+		// else panicmakeslicelen()
+		nifneg.Else = []ir.Node{mkcall("panicmakeslicelen", nil, init)}
+		nodes = append(nodes, nifneg)
+	}
 
 	// s := l1
 	s := typecheck.TempAt(base.Pos, ir.CurFunc, l1.Type())
@@ -707,14 +687,18 @@ func extendSlice(n *ir.CallExpr, init *ir.Nodes) ir.Node {
 	nt.SetBounded(true)
 	nif.Body = []ir.Node{ir.NewAssignStmt(base.Pos, s, nt)}
 
-	// else { s = growslice(s.ptr, n, s.cap, l2, T) }
-	nif.Else = []ir.Node{
-		ir.NewAssignStmt(base.Pos, s, walkGrowslice(s, nif.PtrInit(),
-			ir.NewUnaryExpr(base.Pos, ir.OSPTR, s),
-			nn,
-			ir.NewUnaryExpr(base.Pos, ir.OCAP, s),
-			l2)),
+	// Only the allocation convention changes. Both paths use the
+	// same in-place extension and clear the newly visible elements.
+	oldPtr := ir.NewUnaryExpr(base.Pos, ir.OSPTR, s)
+	oldCap := ir.NewUnaryExpr(base.Pos, ir.OCAP, s)
+	var grow *ir.CallExpr
+	if record != nil {
+		fn := typecheck.LookupRuntime("ownershipGrowSlice", elemtype, record.Type(), elemtype)
+		grow = mkcall1(fn, s.Type(), nif.PtrInit(), oldPtr, nn, oldCap, l2, ir.NewUintptr(base.Pos, elemtype.Size()), typecheck.NodAddr(record), ir.NewBool(base.Pos, false), ir.NewInt(base.Pos, 0))
+	} else {
+		grow = walkGrowslice(s, nif.PtrInit(), oldPtr, nn, oldCap, l2)
 	}
+	nif.Else = []ir.Node{ir.NewAssignStmt(base.Pos, s, grow)}
 
 	nifnz.Body = append(nifnz.Body, nif)
 

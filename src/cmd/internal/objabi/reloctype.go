@@ -438,6 +438,16 @@ const (
 	R_DWTXTADDR_U3
 	R_DWTXTADDR_U4
 
+	// R_OWNERSHIPREAD marks a checked function that only reads a
+	// particular package variable. It carries no instruction bytes.
+	// A positive addend gives the size of the pointer-free backing
+	// object of a statically initialized package pointer.
+	R_OWNERSHIPREAD
+
+	// R_OWNERSHIPDEPTH references the recursive stack check. Its addend
+	// bounds simultaneous activations of the enclosing checked function.
+	R_OWNERSHIPDEPTH
+
 	// R_WEAK marks the relocation as a weak reference.
 	// A weak relocation does not make the symbol it refers to reachable,
 	// and is only honored by the linker if the symbol is in some other way

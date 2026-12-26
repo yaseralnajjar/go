@@ -475,16 +475,18 @@ type LSym struct {
 
 // A FuncInfo contains extra fields for STEXT symbols.
 type FuncInfo struct {
-	Args      int32
-	Locals    int32
-	FuncID    abi.FuncID
-	FuncFlag  abi.FuncFlag
-	StartLine int32
-	Text      *Prog
-	Autot     map[*LSym]struct{}
-	Pcln      Pcln
-	InlMarks  []InlMark
-	spills    []RegSpill
+	Args                 int32
+	Locals               int32
+	FuncID               abi.FuncID
+	FuncFlag             abi.FuncFlag
+	OwnershipCancel      bool
+	OwnershipValueWorker bool
+	StartLine            int32
+	Text                 *Prog
+	Autot                map[*LSym]struct{}
+	Pcln                 Pcln
+	InlMarks             []InlMark
+	spills               []RegSpill
 
 	dwarfInfoSym       *LSym
 	dwarfLocSym        *LSym
@@ -1204,10 +1206,12 @@ type Link struct {
 	GenAbstractFunc func(fn *LSym)
 	Errors          int
 
-	InParallel    bool // parallel backend phase in effect
-	UseBASEntries bool // use Base Address Selection Entries in location lists and PC ranges
-	IsAsm         bool // is the source assembly language, which may contain surprising idioms (e.g., call tables)
-	Std           bool // is standard library package
+	InParallel        bool            // parallel backend phase in effect
+	UseBASEntries     bool            // use Base Address Selection Entries in location lists and PC ranges
+	Ownership         bool            // compiled with ownership checks
+	OwnershipAssembly map[string]bool // declared ABI0 entries requiring object verification
+	IsAsm             bool            // is the source assembly language, which may contain surprising idioms (e.g., call tables)
+	Std               bool            // is standard library package
 
 	// state for writing objects
 	Text []*LSym

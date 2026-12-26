@@ -39,4 +39,17 @@ type Package struct {
 	// for -buildmode=plugin (i.e., compiling package main and -dynlink
 	// is set).
 	PluginExports []*Name
+
+	// Only checked compilations carry ownership state.
+	*PackageOwnership
+}
+
+// NewPackage creates the IR for a compilation. Set up ownership state
+// before reading imports, which may supply summaries for local calls.
+func NewPackage(ownership bool) *Package {
+	p := new(Package)
+	if ownership {
+		p.PackageOwnership = new(PackageOwnership)
+	}
+	return p
 }

@@ -1,0 +1,167 @@
+{
+  "cmp.Or": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "9d6458660e8d9c8d25c53fcd2f1f6754866c7b0b483ba71b058e314ab115b024",
+      "startup_symbol": "_rt0_amd64_linux_ownership"
+    }
+  },
+  "cmp.Compare and Less": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "4b2ce6dd2c47b6130fdb0d2028246f4f0712cce62aef80a98923db03a4b941a0",
+      "startup_symbol": "_rt0_amd64_linux_ownership"
+    }
+  },
+  "slices.Contains": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "rejected",
+      "diagnostics": [
+        "import of \"unsafe\" is unsupported"
+      ]
+    }
+  },
+  "bits.OnesCount64": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "e033c1013d9518d1fed32bcb5078ccbfff6fb00884d98e9ea899f6531d27cc67",
+      "startup_symbol": "_rt0_amd64_linux_ownership"
+    }
+  },
+  "binary.BigEndian": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "rejected",
+      "diagnostics": [
+        "cannot return a slice borrow",
+        "expected a scalar value",
+        "import of \"unsafe\" is unsupported",
+        "package variables are unsupported",
+        "requires linux/amd64 (v1), complete Go sources, and no instrumentation",
+        "unsupported storage location NAME"
+      ]
+    }
+  },
+  "strings.Index": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "rejected",
+      "diagnostics": [
+        "cannot return a slice borrow",
+        "expected a scalar value",
+        "import of \"unsafe\" is unsupported",
+        "package variables are unsupported",
+        "requires linux/amd64 (v1), complete Go sources, and no instrumentation",
+        "unsupported expression MAX",
+        "unsupported storage location NAME"
+      ]
+    }
+  },
+  "sync.Mutex": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "rejected",
+      "diagnostics": [
+        "import of \"unsafe\" is unsupported"
+      ]
+    }
+  },
+  "list.Len": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "d77ffafe630ace203219e8f4bbc290d358a41b314d5868e395a46f8584d6bdc9",
+      "startup_symbol": "_rt0_amd64_linux_ownership"
+    }
+  },
+  "ring.Len": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "rejected",
+      "diagnostics": [
+        "record receiver requires scalar projections",
+        "unsupported function declaration or initializer"
+      ]
+    }
+  },
+  "color.Gray.RGBA": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "rejected",
+      "diagnostics": [
+        "package variables are unsupported"
+      ]
+    }
+  },
+  "unicode.IsDigit": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "rejected",
+      "diagnostics": [
+        "package variables are unsupported"
+      ]
+    }
+  },
+  "utf16.IsSurrogate": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "e1036a3a71efa66d41b8c242722c922ae09c6ef0bc8415b9dfef086930a3f4e6",
+      "startup_symbol": "_rt0_amd64_linux_ownership"
+    }
+  },
+  "utf8.ValidRune": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "a777e43b4a76c473415943099c7ebf482d468378308b65e5a952bac6eef1f658",
+      "startup_symbol": "_rt0_amd64_linux_ownership"
+    }
+  },
+  "constraints.Integer": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "passed",
+      "sha256": "871a6d4bae91c78315e8780eebe8b29d4caac26f1bba806bcca45b7004aaedae",
+      "startup_symbol": "_rt0_amd64_linux_ownership"
+    }
+  },
+  "xxhash.Sum64": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "rejected",
+      "diagnostics": [
+        "cannot return a slice borrow",
+        "expected a scalar value",
+        "import of \"unsafe\" is unsupported",
+        "package variables are unsupported",
+        "requires linux/amd64 (v1), complete Go sources, and no instrumentation",
+        "unsupported storage location NAME"
+      ]
+    }
+  },
+  "uuid.MustParse": {
+    "ordinary_matches_official": true,
+    "ownership": {
+      "status": "rejected",
+      "diagnostics": [
+        "cannot return a borrow or stack owner",
+        "cannot return a slice borrow",
+        "expected a scalar value",
+        "import of \"unsafe\" is unsupported",
+        "package variables are unsupported",
+        "panic requires a recovery handler and integer or boolean results",
+        "requires linux/amd64 (v1), complete Go sources, and no instrumentation",
+        "string requires immutable program-lifetime storage",
+        "unsupported expression MAX",
+        "unsupported length operand",
+        "unsupported parameter or result type",
+        "unsupported storage location NAME"
+      ]
+    }
+  }
+}

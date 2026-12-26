@@ -1044,7 +1044,7 @@ const sizeSpecializedMallocEnabled = goexperiment.SizeSpecializedMalloc && GOOS 
 // in contrast to sizeSpecializedMallocEnabled.
 // TODO(thepudds): it would be nice to check Valgrind integration, though there are some hints
 // there might not be any canned tests in tree for Go's integration with Valgrind.
-const runtimeFreegcEnabled = goexperiment.RuntimeFreegc && !asanenabled && !msanenabled && !valgrindenabled
+const runtimeFreegcEnabled = goexperiment.RuntimeFreegc && !asanenabled && !msanenabled && !valgrindenabled && !ownheap
 
 // Allocate an object of size bytes.
 // Small objects are allocated from the per-P cache's free lists.
@@ -1074,6 +1074,12 @@ func mallocgc(size uintptr, typ *_type, needzero bool) unsafe.Pointer {
 	// Short-circuit zero-sized allocation requests.
 	if size == 0 {
 		return unsafe.Pointer(&zerobase)
+	}
+
+	if ownheap {
+		if x := ownmalloc(size, typ); x != nil {
+			return x
+		}
 	}
 
 	if sizeSpecializedMallocEnabled && size < uintptr(len(mallocNoScanTable)) {

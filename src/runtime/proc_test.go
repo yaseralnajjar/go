@@ -626,6 +626,10 @@ func TestSchedLocalQueue(t *testing.T) {
 	runtime.RunSchedLocalQueueTest()
 }
 
+func TestSchedLocalQueueBatch(t *testing.T) {
+	runtime.RunSchedLocalQueueBatchTest()
+}
+
 func TestSchedLocalQueueSteal(t *testing.T) {
 	runtime.RunSchedLocalQueueStealTest()
 }

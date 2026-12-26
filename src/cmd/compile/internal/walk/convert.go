@@ -246,6 +246,16 @@ func dataWord(conv *ir.ConvExpr, init *ir.Nodes) ir.Node {
 
 // walkBytesRunesToString walks an OBYTES2STR or ORUNES2STR node.
 func walkBytesRunesToString(n *ir.ConvExpr, init *ir.Nodes) ir.Node {
+	if base.Flag.Ownership {
+		if b := typecheck.Target.OwnershipStringSnapshots[n].Source; b == nil || n.X != b || !ir.StringSnapshotSource(n) {
+			base.ErrorfAt(n.Pos(), 0, "ownership: unverified string snapshot")
+			base.ErrorExit()
+		}
+		if n.Op() == ir.ORUNES2STR {
+			return mkcall("ownershipRunesString", n.Type(), init, n.X)
+		}
+		return mkcall("ownershipBytesString", n.Type(), init, n.X)
+	}
 	a := typecheck.NodNil()
 	if n.Esc() == ir.EscNone {
 		// Create temporary buffer for string on stack.

@@ -302,6 +302,9 @@ func (t *timer) updateHeap() (updated bool) {
 		t.state &^= timerHeaped | timerZombie | timerModified
 		ts.zombies.Add(-1)
 		ts.deleteMin()
+		if ownheap {
+			ownretiretimer(t)
+		}
 		return true
 	}
 
@@ -331,7 +334,7 @@ const verifyTimers = false
 
 // timeSleep puts the current goroutine to sleep for at least ns nanoseconds.
 //
-//go:linkname timeSleep time.Sleep
+// The ordinary time.Sleep binding is in time_sleep.go.
 func timeSleep(ns int64) {
 	if ns <= 0 {
 		return
@@ -341,11 +344,19 @@ func timeSleep(ns int64) {
 	t := gp.timer
 	if t == nil {
 		t = new(timer)
+		if ownheap {
+			ownkeep(unsafe.Pointer(t))
+		}
 		t.init(goroutineReady, gp)
 		if gp.bubble != nil {
 			t.isFake = true
 		}
 		gp.timer = t
+	}
+	if nogc {
+		// The timer may be from an earlier goroutine with the same g.
+		// It is not in a heap, so nothing else reads isFake.
+		t.isFake = gp.bubble != nil
 	}
 	var now int64
 	if bubble := gp.bubble; bubble != nil {
@@ -392,7 +403,12 @@ type timeTimer struct {
 //
 //go:linkname newTimer time.newTimer
 func newTimer(when, period int64, f func(arg any, seq uintptr, delay int64), arg any, c *hchan) *timeTimer {
-	t := new(timeTimer)
+	var t *timeTimer
+	if ownheap {
+		t = ownnewtimer()
+	} else {
+		t = new(timeTimer)
+	}
 	t.timer.init(nil, nil)
 	t.trace("new")
 	if raceenabled {
@@ -465,6 +481,10 @@ func (ts *timers) addHeap(t *timer) {
 	}
 	t.ts = ts
 	ts.heap = append(ts.heap, timerWhen{t, t.when})
+	if ownheap {
+		// The array may be new. This has no effect if it is not.
+		ownkeep(unsafe.Pointer(&ts.heap[0]))
+	}
 	ts.siftUp(len(ts.heap) - 1)
 	if t == ts.heap[0].timer {
 		ts.updateMinWhenHeap()
@@ -770,6 +790,9 @@ func (ts *timers) cleanHead() {
 				ts.zombies.Add(-1)
 				ts.heap[n-1] = timerWhen{}
 				ts.heap = ts.heap[:n-1]
+				if ownheap {
+					ownretiretimer(t)
+				}
 			}
 			t.unlock()
 			continue
@@ -812,12 +835,21 @@ func (ts *timers) take(src *timers) {
 			t.ts = nil
 			if t.state&timerZombie != 0 {
 				t.state &^= timerHeaped | timerZombie | timerModified
+				if ownheap {
+					ownretiretimer(t)
+				}
 			} else {
 				t.state &^= timerModified
 				ts.addHeap(t)
 			}
 		}
-		src.heap = nil
+		if nogc {
+			// Keep the array for the next P with the same ID.
+			clear(src.heap)
+			src.heap = src.heap[:0]
+		} else {
+			src.heap = nil
+		}
 		src.zombies.Store(0)
 		src.minWhenHeap.Store(0)
 		src.minWhenModified.Store(0)
@@ -930,6 +962,9 @@ func (ts *timers) adjust(now int64, force bool) {
 			t.ts = nil
 			i--
 			changed = true
+			if ownheap {
+				ownretiretimer(t)
+			}
 
 		case t.state&timerModified != 0:
 			tw.when = t.when
@@ -1489,6 +1524,9 @@ func unblockTimerChan(c *hchan) {
 		// so that we know what time it is still meant to trigger.
 		t.state |= timerZombie
 		t.ts.zombies.Add(1)
+	}
+	if ownheap {
+		ownretiretimer(t)
 	}
 	t.unlock()
 }

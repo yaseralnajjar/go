@@ -59,7 +59,13 @@ in the last two paragraphs. If the named output is an existing directory or
 ends with a slash or backslash, then any resulting executables
 will be written to that directory.
 
-The build flags are shared by the build, clean, get, install, list, run,
+The -ownership flag selects the experimental GC-free linux/amd64 mode.
+It checks the packages being built and their explicit dependencies.
+It enables the purego build tag to select Go alternatives to assembly.
+The flag also applies to go run, go install and go test.
+See 'go help test' for restrictions on checked tests.
+
+The following build flags are shared by the build, clean, get, install, list, run,
 and test commands:
 
 	-C dir
@@ -247,8 +253,8 @@ func init() {
 
 	CmdBuild.Flag.StringVar(&cfg.BuildO, "o", "", "output file or directory")
 
-	AddBuildFlags(CmdBuild, DefaultBuildFlags)
-	AddBuildFlags(CmdInstall, DefaultBuildFlags)
+	AddBuildFlags(CmdBuild, WithOwnershipFlag)
+	AddBuildFlags(CmdInstall, WithOwnershipFlag)
 	AddCoverFlags(CmdBuild, nil)
 	AddCoverFlags(CmdInstall, nil)
 }
@@ -305,6 +311,7 @@ const (
 	OmitVFlag
 	OmitBuildOnlyFlags // Omit flags that only affect building packages
 	OmitJSONFlag
+	WithOwnershipFlag
 )
 
 // AddBuildFlags adds the flags common to the build, clean, get,
@@ -318,6 +325,9 @@ func AddBuildFlags(cmd *base.Command, mask BuildFlagMask) {
 		cmd.Flag.BoolVar(&cfg.BuildV, "v", false, "")
 	}
 
+	if mask&WithOwnershipFlag != 0 {
+		cmd.Flag.BoolVar(&cfg.BuildOwnership, "ownership", false, "")
+	}
 	cmd.Flag.BoolVar(&cfg.BuildASan, "asan", false, "")
 	cmd.Flag.Var(&load.BuildAsmflags, "asmflags", "")
 	cmd.Flag.Var(buildCompiler{}, "compiler", "")

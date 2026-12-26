@@ -58,6 +58,20 @@ func BuildInit(ld *modload.Loader) {
 	base.AtExit(closeBuilders)
 
 	modload.Init(ld)
+	if cfg.BuildOwnership {
+		checkOwnershipFlags()
+		// Shared libraries retain every runtime text symbol. Keep the process
+		// entry and allocator out of ordinary runtime archives altogether.
+		// Runtime tests enable goownership alone against the ordinary
+		// library. Select the checked library only for ownership builds.
+		// Use the conventional portable implementation when a package
+		// supplies one. The compiler still checks every selected body.
+		cfg.BuildContext.ToolTags = append(cfg.BuildContext.ToolTags, "goownership", "goownership.std", "purego")
+		if cfg.BuildContext.InstallSuffix != "" {
+			cfg.BuildContext.InstallSuffix += "_"
+		}
+		cfg.BuildContext.InstallSuffix += "ownership"
+	}
 	instrumentInit()
 	buildModeInit()
 	initCompilerConcurrencyPool()

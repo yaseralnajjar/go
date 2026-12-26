@@ -9,7 +9,9 @@ import (
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/types"
+	"cmd/internal/objabi"
 	"cmd/internal/src"
+	"slices"
 	"strings"
 )
 
@@ -398,6 +400,38 @@ func (e *escape) tagHole(ks []hole, fn *ir.Name, param *types.Field) hole {
 			return e.discardHole()
 		}
 		return e.addr(param.Nname.(*ir.Name))
+	}
+
+	// A parked goroutine retains its frame through a synchronous
+	// operation. Only the checked descriptor wrappers can pass their
+	// caller's storage directly to the kernel.
+	if base.Flag.Ownership && fn.Sym().Pkg == ir.Pkgs.Runtime && (param.Type.IsPtr() || param.Type.IsSlice()) {
+		if param.Type.IsSlice() && (fn.Sym().Name == "ownershipSpawnChild" || fn.Sym().Name == "ownershipCloneSlice") {
+			// Both helpers finish copying the input before returning.
+			return e.discardHole()
+		}
+		if fd := objabi.OwnershipFDEntry(fn.Sym().Name); fd != nil {
+			i := slices.Index(fn.Type().Params(), param)
+			if i < 0 || i >= len(fd.Params) {
+				return e.heapHole()
+			}
+			switch fd.Params[i].Borrow() {
+			case objabi.FDReadOnly:
+				return e.discardHole()
+			case objabi.FDWritable:
+				return e.mutatorHole()
+			}
+		}
+		// These operations mutate a record but never retain its address.
+		if param.Type.IsPtr() {
+			switch fn.Sym().Name {
+			case "ownershipMutexLock", "ownershipMutexUnlock", "ownershipMoveSlice", "ownershipReturnSlice", "ownershipSendSlice", "ownershipReceiveSlice", "ownershipOfferSlice":
+				return e.mutatorHole()
+			}
+		}
+	}
+	if base.Flag.Ownership && param.Type.IsSlice() && ir.IsOwnershipSliceMutator(fn.Sym()) {
+		return e.mutatorHole()
 	}
 
 	// Call to previously tagged function.

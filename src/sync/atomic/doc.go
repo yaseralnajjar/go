@@ -220,3 +220,5 @@ func StoreUintptr(addr *uintptr, val uintptr)
 // StorePointer atomically stores val into *addr.
 // Consider using the more ergonomic and less error-prone [Pointer.Store] instead.
 func StorePointer(addr *unsafe.Pointer, val unsafe.Pointer)
+
+//go:generate go run genownership.go

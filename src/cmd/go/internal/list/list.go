@@ -196,6 +196,11 @@ The -export flag causes list to set the Export field to the name of a
 file containing up-to-date export information for the given package,
 and the BuildID field to the build ID of the compiled package.
 
+The -ownership flag selects the same sources and dependency exports as
+go build -ownership. Use -export to compile packages. Listing packages
+does not check the final executable. The flag cannot be combined with
+-m.
+
 The -find flag causes list to identify the named packages but not
 resolve their dependencies: the Imports and Deps lists will be empty.
 With the -find flag, the -deps, -test and -export commands cannot be
@@ -346,7 +351,7 @@ For more about modules, see https://go.dev/ref/mod.
 func init() {
 	CmdList.Run = runList // break init cycle
 	// Omit build -json because list has its own -json
-	work.AddBuildFlags(CmdList, work.OmitJSONFlag)
+	work.AddBuildFlags(CmdList, work.OmitJSONFlag|work.WithOwnershipFlag)
 	work.AddCoverFlags(CmdList, nil)
 	CmdList.Flag.Var(&listJsonFields, "json", "")
 }
@@ -438,6 +443,9 @@ func runList(ctx context.Context, cmd *base.Command, args []string) {
 		base.Fatalf("go list -reuse cannot be used inside a module")
 	}
 
+	if cfg.BuildOwnership && *listM {
+		base.Fatalf("go list -ownership cannot be used with -m")
+	}
 	work.BuildInit(moduleLoader)
 	out := newTrackingWriter(os.Stdout)
 	defer out.w.Flush()
@@ -620,6 +628,10 @@ func runList(ctx context.Context, cmd *base.Command, args []string) {
 		SuppressBuildInfo:  !*listExport && !listJsonFields.needAny("Stale", "StaleReason"),
 		SuppressEmbedFiles: !*listExport && !listJsonFields.needAny("EmbedFiles", "TestEmbedFiles", "XTestEmbedFiles"),
 	}
+	if cfg.BuildOwnership && *listTest {
+		// Match go test -c. There are no test selection flags in list.
+		pkgOpts.OwnershipTests = &load.OwnershipTestOptions{Count: 1, Match: func(string) bool { return true }}
+	}
 	pkgs := load.PackagesAndErrors(moduleLoader, ctx, pkgOpts, args)
 	if !*listE {
 		w := 0
@@ -697,6 +709,9 @@ func runList(ctx context.Context, cmd *base.Command, args []string) {
 		}
 
 		wg.Wait()
+		if cfg.BuildOwnership {
+			load.SetOwnershipTestFlags(moduleLoader, pkgs)
+		}
 	}
 
 	// Remember which packages are named on the command line.

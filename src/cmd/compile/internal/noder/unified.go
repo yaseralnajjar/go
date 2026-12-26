@@ -17,7 +17,9 @@ import (
 	"cmd/compile/internal/base"
 	"cmd/compile/internal/inline"
 	"cmd/compile/internal/ir"
+	"cmd/compile/internal/ownership"
 	"cmd/compile/internal/pgoir"
+	"cmd/compile/internal/syntax"
 	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/types"
 	"cmd/compile/internal/types2"
@@ -206,6 +208,25 @@ func unified(m posMap, noders []*noder) {
 	r.pkgInit(types.LocalPkg, target)
 
 	readBodies(target, false, nil)
+	if base.Flag.Ownership {
+		ownership.ResolveStaticFunctions(target)
+		// The implicit guard of a OnceFunc has no receiver in source.
+		// Load its declaration through the same reader as an explicit Once.
+		if p := types.PkgMap()["sync"]; p != nil && p != types.LocalPkg && p.Lookup("OnceFunc").Def != nil {
+			if r, ok := objReader[p.Lookup("Once")]; ok {
+				r.pr.objIdx(r.idx, nil, nil, false)
+			}
+		}
+		ownership.LowerLaunchers(target, ReadOwnershipTemplate)
+		base.ExitIfErrors()
+		ownership.PrepareContexts(target, ReadOwnershipTemplate)
+		base.ExitIfErrors()
+		ownership.PlaceCollections(target, ReadOwnershipTemplate)
+		base.ExitIfErrors()
+		ownership.CollectSingletons(target)
+		instantiateOwnershipTemplates(target)
+		preparePollBodies(target)
+	}
 
 	// Check that nothing snuck past typechecking.
 	for _, fn := range target.Funcs {
@@ -319,11 +340,28 @@ func readBodies(target *ir.Package, duringInlining bool, profile *pgoir.Profile)
 // writes an export data package stub representing them,
 // and returns the result.
 func writePkgStub(m posMap, noders []*noder) string {
-	pkg, info, otherInfo := checkFiles(m, noders)
+	pkg, info, files := checkFiles(m, noders)
+	var otherInfo map[*syntax.FuncLit]bool
+	if !base.Flag.Ownership {
+		otherInfo = rewriteRangeFuncs(pkg, info, files)
+	}
 
 	pw := newPkgWriter(m, pkg, info, otherInfo)
 
 	pw.collectDecls(noders)
+	var omitted map[string]bool
+	if base.Flag.Ownership {
+		pw.checkAssemblyDecls()
+		omitted = pw.selectOwnershipDecls(noders, base.Flag.Cfg.OwnershipRoots)
+		// Source restrictions and dependency selection must see the
+		// original iterator, including types that disappear during fusion.
+		pw.checkOwnershipSyntax(noders)
+		pw.lowerForwardingRanges(files)
+		pw.rangeFuncBodyClosures = rewriteRangeFuncs(pkg, info, files)
+	}
+	if base.Flag.Ownership && base.Flag.Cfg.OwnershipRoots != nil {
+		typecheck.Target.OwnershipGenericGlobals = pw.keepOwnershipHelpers(base.Flag.Cfg.OwnershipRoots)
+	}
 
 	publicRootWriter := pw.newWriter(pkgbits.SectionMeta, pkgbits.SyncPublic)
 	privateRootWriter := pw.newWriter(pkgbits.SectionMeta, pkgbits.SyncPrivate)
@@ -341,6 +379,9 @@ func writePkgStub(m posMap, noders []*noder) string {
 
 		scope := pkg.Scope()
 		names := scope.Names()
+		if len(omitted) != 0 {
+			names = slices.DeleteFunc(names, func(name string) bool { return omitted[name] })
+		}
 		w.Len(len(names))
 		for _, name := range names {
 			w.obj(scope.Lookup(name), nil)
@@ -461,8 +502,26 @@ func readPackage(pr *pkgReader, importpkg *types.Pkg, localStub bool) {
 		}
 
 		r.Sync(pkgbits.SyncEOF)
+		if base.Flag.Ownership && importpkg.Path == "syscall" && !base.Flag.Cfg.OwnershipTypeOnly[importpkg.Path] && r.Data.Len() != 0 {
+			names := ownership.ImportErrnos(&r.Data)
+			if names == nil {
+				base.Errorf("invalid ownership error table in syscall archive")
+				return
+			}
+			typecheck.Target.OwnershipErrnos = names
+		}
+		if (base.Flag.Cfg.OwnershipMetadata || base.Flag.Cfg.OwnershipTypeOnly[importpkg.Path]) && r.Data.Len() == len(runtimeOnlyInit) {
+			var proof [len(runtimeOnlyInit)]byte
+			if _, err := io.ReadFull(&r.Data, proof[:]); err == nil && string(proof[:]) == runtimeOnlyInit {
+				importpkg.RuntimeOnlyInit = true
+			}
+		}
 	}
 }
+
+// Only archives requested for type checking can carry this optional
+// extension. Absence of the proof preserves the usual init obligation.
+const runtimeOnlyInit = "go:ownership.runtime-init.v1"
 
 // writeUnifiedExport writes to `out` the finalized, self-contained
 // Unified IR export data file for the current compilation unit.
@@ -473,6 +532,10 @@ func writeUnifiedExport(out io.Writer) {
 		pkgs:   make(map[string]index),
 		decls:  make(map[*types.Sym]index),
 		bodies: make(map[*types.Sym]index),
+	}
+
+	if base.Flag.Ownership {
+		l.poll = exportPollBodies(typecheck.Target)
 	}
 
 	publicRootWriter := l.pw.NewEncoder(pkgbits.SectionMeta, pkgbits.SyncPublic)
@@ -572,6 +635,11 @@ func writeUnifiedExport(out io.Writer) {
 		}
 
 		w.Sync(pkgbits.SyncEOF)
+		if types.LocalPkg.RuntimeOnlyInit {
+			w.Data.WriteString(runtimeOnlyInit)
+		} else if base.Flag.Ownership && base.Flag.Std && base.Ctxt.Pkgpath == "syscall" {
+			w.Data.Write(ownership.ExportErrnos(typecheck.Target.OwnershipErrnos))
+		}
 		w.Flush()
 	}
 

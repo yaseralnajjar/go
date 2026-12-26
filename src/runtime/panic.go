@@ -599,7 +599,11 @@ func newdefer() *_defer {
 
 	if d == nil {
 		// Allocate new defer.
-		d = new(_defer)
+		if nogc {
+			d = (*_defer)(newrecord(unsafe.Sizeof(*d)))
+		} else {
+			d = new(_defer)
+		}
 	}
 	d.heap = true
 	return d
@@ -904,6 +908,9 @@ func (p *_panic) start(pc uintptr, sp unsafe.Pointer) {
 			p.retpc = s.retpc
 			p.deferBitsPtr = (*byte)(add(sp, s.deferBitsOffset))
 			p.slotsPtr = add(sp, s.slotsOffset)
+			if nogc {
+				freerecord(unsafe.Pointer(s), unsafe.Sizeof(*s))
+			}
 		}
 
 		return
@@ -1365,7 +1372,13 @@ func recovery(gp *g) {
 		// If we're returning to deferreturn and there are more open-coded
 		// defers for it to call, save enough state for it to be able to
 		// pick up where p0 left off.
-		gp.param = unsafe.Pointer(&savedOpenDeferState{
+		var s *savedOpenDeferState
+		if nogc {
+			s = (*savedOpenDeferState)(newrecord(unsafe.Sizeof(*s)))
+		} else {
+			s = new(savedOpenDeferState)
+		}
+		*s = savedOpenDeferState{
 			retpc: p0.retpc,
 
 			// We need to save deferBitsPtr and slotsPtr too, but those are
@@ -1373,7 +1386,8 @@ func recovery(gp *g) {
 			// to the stack, save them as offsets from SP.
 			deferBitsOffset: uintptr(unsafe.Pointer(p0.deferBitsPtr)) - uintptr(p0.sp),
 			slotsOffset:     uintptr(p0.slotsPtr) - uintptr(p0.sp),
-		})
+		}
+		gp.param = unsafe.Pointer(s)
 	}
 
 	// TODO(mdempsky): Currently, we rely on frames containing "defer"

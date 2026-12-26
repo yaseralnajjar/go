@@ -57,6 +57,13 @@ func WriteObjFile(ctxt *Link, b *bio.Writer) {
 	if w.pkgpath == "" {
 		log.Fatal("empty package path")
 	}
+	if ctxt.Ownership {
+		// Stock linkers must also reject this object when invoked with -f.
+		flags |= goobj.ObjFlagOwnership | goobj.ObjFlagUnlinkable
+		if ctxt.OwnershipAssembly != nil {
+			flags |= goobj.ObjFlagOwnershipAssembly
+		}
+	}
 	if ctxt.IsAsm {
 		flags |= goobj.ObjFlagFromAssembly
 	}
@@ -357,6 +364,9 @@ func (w *writer) Sym(s *LSym) {
 	}
 	if s.IsGoType() && s.Type == objabi.SRODATA {
 		flag |= goobj.SymFlagGoType
+	}
+	if w.ctxt.Ownership && s.Type == objabi.STEXT && s.Func() != nil && s.Func().OwnershipCancel {
+		flag |= goobj.SymFlagOwnershipCancel
 	}
 	flag2 := uint8(0)
 	if s.UsedInIface() {
@@ -777,6 +787,9 @@ func genFuncInfoSyms(ctxt *Link) {
 			FuncID:    fn.FuncID,
 			FuncFlag:  fn.FuncFlag,
 			StartLine: fn.StartLine,
+		}
+		if fn.OwnershipValueWorker {
+			o.OwnershipValueWorker = 1
 		}
 		pc := &fn.Pcln
 		i := 0

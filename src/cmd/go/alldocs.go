@@ -103,7 +103,13 @@
 // ends with a slash or backslash, then any resulting executables
 // will be written to that directory.
 //
-// The build flags are shared by the build, clean, get, install, list, run,
+// The -ownership flag selects the experimental GC-free linux/amd64 mode.
+// It checks the packages being built and their explicit dependencies.
+// It enables the purego build tag to select Go alternatives to assembly.
+// The flag also applies to go run, go install and go test.
+// See 'go help test' for restrictions on checked tests.
+//
+// The following build flags are shared by the build, clean, get, install, list, run,
 // and test commands:
 //
 //	-C dir
@@ -992,6 +998,11 @@
 // file containing up-to-date export information for the given package,
 // and the BuildID field to the build ID of the compiled package.
 //
+// The -ownership flag selects the same sources and dependency exports as
+// go build -ownership. Use -export to compile packages. Listing packages
+// does not check the final executable. The flag cannot be combined with
+// -m.
+//
 // The -find flag causes list to identify the named packages but not
 // resolve their dependencies: the Imports and Deps lists will be empty.
 // With the -find flag, the -deps, -test and -export commands cannot be
@@ -1624,6 +1635,14 @@
 // tests and example functions. See 'go help testfunc' for more.
 // Each listed package causes the execution of a separate test binary.
 // Files whose names begin with "_" (including "_test.go") or "." are ignored.
+//
+// With -ownership, go test builds a checked executable that runs top-level
+// Test functions sequentially. The experimental testing.T supports Fail
+// and Failed. The driver supports -run and -skip for top-level names,
+// -count, -failfast, -list, -timeout and -v. Test results are never cached.
+// With -c or -o,
+// the binary runs the full suite and accepts no arguments. TestMain,
+// benchmarks, fuzz targets and runnable examples are unsupported.
 //
 // Test files that declare a package with the suffix "_test" will be compiled as a
 // separate package, and then linked and run with the main test binary.

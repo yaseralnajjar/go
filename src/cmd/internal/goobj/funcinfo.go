@@ -17,13 +17,14 @@ type CUFileIndex uint32
 // FuncInfo is serialized as a symbol (aux symbol). The symbol data is
 // the binary encoding of the struct below.
 type FuncInfo struct {
-	Args      uint32
-	Locals    uint32
-	FuncID    abi.FuncID
-	FuncFlag  abi.FuncFlag
-	StartLine int32
-	File      []CUFileIndex
-	InlTree   []InlTreeNode
+	Args                 uint32
+	Locals               uint32
+	FuncID               abi.FuncID
+	FuncFlag             abi.FuncFlag
+	OwnershipValueWorker uint8 // 1 for a checked worker with no shared channels
+	StartLine            int32
+	File                 []CUFileIndex
+	InlTree              []InlTreeNode
 }
 
 func (a *FuncInfo) Write(w *bytes.Buffer) {
@@ -40,8 +41,8 @@ func (a *FuncInfo) Write(w *bytes.Buffer) {
 	writeUint32(a.Locals)
 	writeUint8(uint8(a.FuncID))
 	writeUint8(uint8(a.FuncFlag))
+	writeUint8(a.OwnershipValueWorker)
 	writeUint8(0) // pad to uint32 boundary
-	writeUint8(0)
 	writeUint32(uint32(a.StartLine))
 
 	writeUint32(uint32(len(a.File)))
@@ -92,6 +93,8 @@ func (*FuncInfo) ReadLocals(b []byte) uint32 { return binary.LittleEndian.Uint32
 func (*FuncInfo) ReadFuncID(b []byte) abi.FuncID { return abi.FuncID(b[8]) }
 
 func (*FuncInfo) ReadFuncFlag(b []byte) abi.FuncFlag { return abi.FuncFlag(b[9]) }
+
+func (*FuncInfo) ReadOwnershipValueWorker(b []byte) uint8 { return b[10] }
 
 func (*FuncInfo) ReadStartLine(b []byte) int32 { return int32(binary.LittleEndian.Uint32(b[12:])) }
 

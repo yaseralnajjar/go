@@ -124,6 +124,9 @@ func InitConfig() {
 	ir.Syms.GCWriteBarrier[6] = typecheck.LookupRuntimeFunc("gcWriteBarrier7")
 	ir.Syms.GCWriteBarrier[7] = typecheck.LookupRuntimeFunc("gcWriteBarrier8")
 	ir.Syms.Goschedguarded = typecheck.LookupRuntimeFunc("goschedguarded")
+	if base.Flag.Ownership {
+		ir.Syms.OwnershipGrowSlice = typecheck.LookupRuntimeFunc("ownershipGrowSlice")
+	}
 	ir.Syms.Growslice = typecheck.LookupRuntimeFunc("growslice")
 	ir.Syms.GrowsliceBuf = typecheck.LookupRuntimeFunc("growsliceBuf")
 	ir.Syms.GrowsliceBufNoAlias = typecheck.LookupRuntimeFunc("growsliceBufNoAlias")
@@ -588,6 +591,11 @@ func buildssa(fn *ir.Func, worker int, isPgoHot bool) *ssa.Func {
 	s.f.HTMLWriter.WritePhase("before insert phis", "before insert phis")
 
 	s.insertPhis()
+	if base.Flag.Ownership {
+		if plan := typecheck.Target.OwnershipBorrowEntries[fn]; plan != nil {
+			plan.BorrowSSAError = verifyBorrowUses(s.f, plan)
+		}
+	}
 
 	// Main call to ssa package to compile function
 	ssa.Compile(s.f)
@@ -712,7 +720,7 @@ func allocAlign(t *types.Type) int64 {
 // newHeapaddr allocates heap memory for n and sets its heap address.
 func (s *state) newHeapaddr(n *ir.Name) {
 	size := allocSize(n.Type())
-	if n.Type().HasPointers() || size >= maxAggregatedHeapAllocation || size == 0 {
+	if n.Type().HasPointers() || size >= maxAggregatedHeapAllocation || size == 0 || base.LowerLifetime() {
 		s.setHeapaddr(n.Pos(), n, s.newObject(n.Type()))
 		return
 	}
@@ -832,7 +840,7 @@ func (s *state) sizeSpecializedMallocEnabled() bool {
 		return false
 	}
 
-	return buildcfg.Experiment.SizeSpecializedMalloc && !base.Flag.Cfg.Instrumenting
+	return buildcfg.Experiment.SizeSpecializedMalloc && !base.Flag.Cfg.Instrumenting && !base.LowerLifetime()
 }
 
 // setHeapaddr allocates a new PAUTO variable to store ptr (which must be non-nil)
@@ -3780,6 +3788,12 @@ func (s *state) getBackingStoreInfoForAppend(n *ir.CallExpr) *backingStoreInfo {
 	if n.Esc() != ir.EscNone {
 		return nil
 	}
+	// Splitting a received record makes its slice header local. Keep
+	// the original heap growth policy, since cap can observe the first
+	// append to an empty slice even when no element aliases survive.
+	if base.Flag.Ownership && typecheck.Target.OwnershipHeapGrowth[n] {
+		return nil
+	}
 	return s.getBackingStoreInfo(n.Args[0])
 }
 func (s *state) getBackingStoreInfo(n ir.Node) *backingStoreInfo {
@@ -4035,24 +4049,43 @@ func (s *state) append(n *ir.CallExpr, inplace bool) *ssa.Value {
 		grow = growSlice
 	}
 
+	var record *ir.Name
+	var bufferLimit int64
+	if base.Flag.Ownership {
+		record = typecheck.Target.OwnershipAppends[n]
+		// As with growsliceBuf, only a non-inplace append has a frame buffer.
+		if record != nil && info != nil && n.UseBuf {
+			// A literal can start outside the buffer, and a deferred
+			// argument can still point into it. Preserve growsliceBuf's
+			// capacity policy even when growth needs fresh storage.
+			bufferLimit = info.K
+			if !typecheck.Target.OwnershipRetainedAppends[n] {
+				grow = s.ownershipAppendBuffer(grow, assign, info, p, l, c, et)
+			}
+		}
+	}
+
 	// Call growslice
 	s.startBlock(grow)
 	taddr := s.expr(n.Fun)
 	var r []*ssa.Value
-	if info != nil && n.UseBuf {
+	if info != nil && n.UseBuf && et.HasPointers() && !info.usedStatic {
+		// Initialize in the function header. Not the best place,
+		// but it makes sure we don't scan this area before it is
+		// initialized.
+		mem := s.defvars[s.f.Entry.ID][memVar]
+		mem = s.f.Entry.NewValue1A(n.Pos(), ssa.OpVarDef, types.TypeMem, info.store, mem)
+		addr := s.f.Entry.NewValue2A(n.Pos(), ssa.OpLocalAddr, types.NewPtr(info.store.Type()), info.store, s.sp, mem)
+		mem = s.f.Entry.NewValue2I(n.Pos(), ssa.OpZero, types.TypeMem, info.store.Type().Size(), addr, mem)
+		mem.Aux = info.store.Type()
+		s.defvars[s.f.Entry.ID][memVar] = mem
+		info.usedStatic = true
+	}
+	if record != nil {
+		width := s.constInt(types.Types[types.TUINTPTR], et.Size())
+		r = s.rtcall(ir.Syms.OwnershipGrowSlice, true, []*types.Type{n.Type()}, p, l, c, nargs, width, s.addr(record), s.constBool(et.HasPointers()), s.constInt(types.Types[types.TINT], bufferLimit))
+	} else if info != nil && n.UseBuf {
 		// Use stack-allocated buffer as backing store, if we can.
-		if et.HasPointers() && !info.usedStatic {
-			// Initialize in the function header. Not the best place,
-			// but it makes sure we don't scan this area before it is
-			// initialized.
-			mem := s.defvars[s.f.Entry.ID][memVar]
-			mem = s.f.Entry.NewValue1A(n.Pos(), ssa.OpVarDef, types.TypeMem, info.store, mem)
-			addr := s.f.Entry.NewValue2A(n.Pos(), ssa.OpLocalAddr, types.NewPtr(info.store.Type()), info.store, s.sp, mem)
-			mem = s.f.Entry.NewValue2I(n.Pos(), ssa.OpZero, types.TypeMem, info.store.Type().Size(), addr, mem)
-			mem.Aux = info.store.Type()
-			s.defvars[s.f.Entry.ID][memVar] = mem
-			info.usedStatic = true
-		}
 		fn := ir.Syms.GrowsliceBuf
 		if goexperiment.RuntimeFreegc && n.AppendNoAlias && !et.HasPointers() {
 			// The append is for a non-aliased slice where the runtime knows how to free
@@ -4135,7 +4168,32 @@ func (s *state) append(n *ir.CallExpr, inplace bool) *ssa.Value {
 	p2 := s.newValue2(ssa.OpPtrIndex, pt, p, oldLen)
 	for i, arg := range args {
 		addr := s.newValue2(ssa.OpPtrIndex, pt, p2, s.constInt(types.Types[types.TINT], int64(i)))
-		if arg.store {
+		if record != nil && et.HasPointers() {
+			// The nonmoving backing store is outside the GC heap. Only
+			// checked owner transfers and immutable string loans can
+			// put addresses there. Emit the address word without a barrier.
+			if !arg.store || n.IsDDD || !types.Identical(et, arg.v.Type) {
+				base.FatalfAt(n.Pos(), "invalid ownership pointer append")
+			}
+			ptr := arg.v
+			switch {
+			case et.IsString():
+				ptr = s.newValue1(ssa.OpStringPtr, s.f.Config.Types.BytePtr, arg.v)
+				size := s.newValue1(ssa.OpStringLen, types.Types[types.TINT], arg.v)
+				length := s.newValue1I(ssa.OpOffPtr, s.f.Config.Types.IntPtr, int64(types.PtrSize), addr)
+				s.store(types.Types[types.TINT], length, size)
+			case et.IsSlice():
+				ptr = s.newValue1(ssa.OpSlicePtr, types.NewPtr(et.Elem()), arg.v)
+				for j, op := range [...]ssa.Op{ssa.OpSliceLen, ssa.OpSliceCap} {
+					field := s.newValue1I(ssa.OpOffPtr, s.f.Config.Types.IntPtr, int64((j+1)*types.PtrSize), addr)
+					s.store(types.Types[types.TINT], field, s.newValue1(op, types.Types[types.TINT], arg.v))
+				}
+			case !et.IsPtr():
+				base.FatalfAt(n.Pos(), "invalid ownership append element")
+			}
+			word := types.Types[types.TUINTPTR]
+			s.store(word, addr, s.newValue2(ssa.OpConvert, word, ptr, s.mem()))
+		} else if arg.store {
 			s.storeType(et, addr, arg.v, 0, true)
 		} else {
 			s.move(et, addr, arg.v)
@@ -4171,6 +4229,10 @@ func (s *state) move2heap(n *ir.MoveToHeapExpr) *ssa.Value {
 	slice := s.expr(n.Slice)
 	et := slice.Type.Elem()
 	pt := types.NewPtr(et)
+
+	if n.BorrowFrame {
+		return s.ownershipBorrowFrame(n.Slice, slice)
+	}
 
 	info := s.getBackingStoreInfo(n)
 	if info == nil {
@@ -5587,8 +5649,10 @@ func (s *state) check(cmp *ssa.Value, fn *obj.LSym) {
 	s.startBlock(bNext)
 }
 
-func (s *state) intDivide(n ir.Node, a, b *ssa.Value) *ssa.Value {
-	needcheck := true
+func (s *state) intDivide(n *ir.BinaryExpr, a, b *ssa.Value) *ssa.Value {
+	// Ownership lowering may already have routed a zero divisor to a
+	// local recovery handler before evaluating this expression.
+	needcheck := !(base.Flag.Ownership && n.Bounded())
 	switch b.Op {
 	case ssa.OpConst8, ssa.OpConst16, ssa.OpConst32, ssa.OpConst64:
 		if b.AuxInt != 0 {
@@ -7094,6 +7158,8 @@ func genssa(f *ssa.Func, pp *objw.Progs) {
 			p := s.pp.Prog(obj.APCALIGNMAX)
 			p.From.SetConst(hotAlign)
 			p.To.SetConst(hotRequire)
+		} else if hotAlign > 0 && base.Flag.Ownership && ownershipAlignLoop(b) {
+			s.pp.Prog(obj.APCALIGN).From.SetConst(32)
 		}
 
 		s.bstart[b.ID] = s.pp.Next

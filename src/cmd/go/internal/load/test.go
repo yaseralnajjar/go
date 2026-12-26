@@ -23,6 +23,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"cmd/go/internal/cfg"
 	"cmd/go/internal/fsys"
 	"cmd/go/internal/modload"
 	"cmd/go/internal/str"
@@ -289,6 +290,8 @@ func TestPackagesAndErrors(ld *modload.Loader, ctx context.Context, done func(),
 
 				Asmflags:       p.Internal.Asmflags,
 				Gcflags:        p.Internal.Gcflags,
+				Ownership:      p.Internal.Ownership,
+				InheritFlags:   p.Internal.Ownership,
 				Ldflags:        p.Internal.Ldflags,
 				Gccgoflags:     p.Internal.Gccgoflags,
 				Embed:          xtestEmbed,
@@ -305,6 +308,12 @@ func TestPackagesAndErrors(ld *modload.Loader, ctx context.Context, done func(),
 	ldflags := append(p.Internal.Ldflags, "-X", "testing.testBinary=1")
 	gccgoflags := append(p.Internal.Gccgoflags, "-Wl,--defsym,testing.gccgoTestBinary=1")
 
+	mainDeps := TestMainDeps
+	if cfg.BuildOwnership {
+		mainDeps = []string{"testing", "testing/internal/testdeps"}
+		ldflags = p.Internal.Ldflags
+	}
+
 	// Build main package.
 	pmain = &Package{
 		PackagePublic: PackagePublic{
@@ -313,7 +322,7 @@ func TestPackagesAndErrors(ld *modload.Loader, ctx context.Context, done func(),
 			GoFiles:    []string{"_testmain.go"},
 			ImportPath: p.ImportPath + ".test",
 			Root:       p.Root,
-			Imports:    str.StringList(TestMainDeps),
+			Imports:    str.StringList(mainDeps),
 			Module:     p.Module,
 		},
 		Internal: PackageInternal{
@@ -321,6 +330,8 @@ func TestPackagesAndErrors(ld *modload.Loader, ctx context.Context, done func(),
 			BuildInfo:      p.Internal.BuildInfo,
 			Asmflags:       p.Internal.Asmflags,
 			Gcflags:        p.Internal.Gcflags,
+			Ownership:      p.Internal.Ownership,
+			InheritFlags:   p.Internal.Ownership,
 			Ldflags:        ldflags,
 			Gccgoflags:     gccgoflags,
 			OrigImportPath: p.Internal.OrigImportPath,
@@ -334,7 +345,7 @@ func TestPackagesAndErrors(ld *modload.Loader, ctx context.Context, done func(),
 	// The generated main also imports testing, regexp, and os.
 	// Also the linker introduces implicit dependencies reported by LinkerDeps.
 	stk.Push(ImportInfo{Pkg: "testmain"})
-	deps := TestMainDeps // cap==len, so safe for append
+	deps := mainDeps // cap==len, so safe for append
 	if cover != nil {
 		deps = append(deps, "internal/coverage/cfile")
 	}
@@ -368,6 +379,7 @@ func TestPackagesAndErrors(ld *modload.Loader, ctx context.Context, done func(),
 		if err != nil && pmain.Error == nil {
 			pmain.setLoadPackageDataError(err, p.ImportPath, &stk, nil)
 		}
+		t.Ownership = opts.OwnershipTests
 		t.Cover = cover
 		if len(ptest.GoFiles)+len(ptest.CgoFiles) > 0 {
 			pmain.Internal.Imports = append(pmain.Internal.Imports, ptest)
@@ -647,6 +659,12 @@ func loadTestFuncs(ptest *Package) (*testFuncs, error) {
 func formatTestmain(t *testFuncs) ([]byte, error) {
 	var buf bytes.Buffer
 	tmpl := testmainTmpl
+	if cfg.BuildOwnership {
+		if t.TestMain != nil || len(t.Benchmarks)+len(t.FuzzTargets)+len(t.Examples) > 0 || t.Cover != nil {
+			return nil, errors.New("-ownership supports only ordinary Test functions")
+		}
+		tmpl = ownershipTestmainTmpl
+	}
 	if err := tmpl.Execute(&buf, t); err != nil {
 		return nil, err
 	}
@@ -654,6 +672,7 @@ func formatTestmain(t *testFuncs) ([]byte, error) {
 }
 
 type testFuncs struct {
+	Ownership   *OwnershipTestOptions
 	Tests       []testFunc
 	Benchmarks  []testFunc
 	FuzzTargets []testFunc

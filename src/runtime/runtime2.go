@@ -753,6 +753,11 @@ type mWeakPointer struct {
 }
 
 func newMWeakPointer(mp *m) mWeakPointer {
+	if nogc && mp.self.m != nil {
+		// mp is from a thread that has exited. See recyclem.
+		mp.self.m.Store(mp)
+		return mp.self
+	}
 	w := mWeakPointer{m: new(atomic.Pointer[m])}
 	w.m.Store(mp)
 	return w

@@ -961,6 +961,11 @@ func memProfileInternal(size int, inuseZero bool, copyFn func(profilerecord.MemP
 			clear = false
 		}
 	}
+	if nogc {
+		// There are no cycles to wait for. Every free that the profile
+		// knows of has been counted.
+		clear = true
+	}
 	if clear {
 		// Absolutely no data, suggesting that a garbage collection
 		// has not yet happened. In order to allow profiling when
@@ -1212,6 +1217,9 @@ func ThreadCreateProfile(p []StackRecord) (n int, ok bool) {
 // If there are less than size records, copyFn is invoked for each record, and
 // ok returns true.
 func threadCreateProfileInternal(size int, copyFn func(profilerecord.StackRecord)) (n int, ok bool) {
+	if nogc {
+		lock(&sched.lock) // See recyclem.
+	}
 	first := (*m)(atomic.Loadp(unsafe.Pointer(&allm)))
 	for mp := first; mp != nil; mp = mp.alllink {
 		n++
@@ -1220,8 +1228,16 @@ func threadCreateProfileInternal(size int, copyFn func(profilerecord.StackRecord
 		ok = true
 		for mp := first; mp != nil; mp = mp.alllink {
 			r := profilerecord.StackRecord{Stack: mp.createstack[:]}
+			if nogc {
+				// The caller may keep the stack for longer than mp
+				// belongs to this thread.
+				r.Stack = append([]uintptr(nil), r.Stack...)
+			}
 			copyFn(r)
 		}
+	}
+	if nogc {
+		unlock(&sched.lock)
 	}
 	return
 }

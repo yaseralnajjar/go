@@ -361,7 +361,10 @@ func walkCompareString(n *ir.BinaryExpr, init *ir.Nodes) ir.Node {
 		cs = n.Y
 		ncs = n.X
 	}
-	if cs != nil {
+	// Without optimization the byte comparisons below retain bounds
+	// panic calls, even though the length guard dominates all reads.
+	// Checked debug builds can use the same leaf as two variable strings.
+	if cs != nil && (!base.Flag.Ownership || base.Flag.N == 0) {
 		cmp := n.Op()
 		// Our comparison below assumes that the non-constant string
 		// is on the left hand side, so rewrite "" cmp x to x cmp "".

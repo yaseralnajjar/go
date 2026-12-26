@@ -1334,6 +1334,10 @@ func ssaGenValue(s *ssagen.State, v *ssa.Value) {
 			s.TailCall(v)
 			break
 		}
+		if base.Flag.Ownership && v.Aux.(*ssa.AuxCall).Fn.Name == "runtime.ownershipStackCheck" {
+			ownershipStackCheck(s, v)
+			break
+		}
 		s.Call(v)
 		if s.ABI == obj.ABIInternal && v.Aux.(*ssa.AuxCall).Fn.ABI() == obj.ABI0 {
 			// zeroing X15 when entering ABIInternal from ABI0

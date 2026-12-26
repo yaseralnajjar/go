@@ -115,6 +115,11 @@ func (p *pinner) unpin() {
 	for i := range p.refs {
 		setPinned(p.refs[i], false)
 	}
+	if nogc {
+		// Keep the array for the next use.
+		p.refs = p.refs[:0]
+		return
+	}
 	// The following two lines make all pointers to references
 	// in p.refs unreachable, either by deleting them or dropping
 	// p.refs' backing store (if it was not backed by refStore).

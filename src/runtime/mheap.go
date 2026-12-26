@@ -646,7 +646,8 @@ func (i arenaIdx) l2() uint {
 }
 
 // inheap reports whether b is a pointer into a (potentially dead) heap object.
-// It returns false for pointers into mSpanManual spans.
+// It returns false for pointers into mSpanManual spans, other than those from
+// ownalloc if ownheap is set.
 // Non-preemptible because it is used by write barriers.
 //
 //go:nowritebarrier
@@ -732,6 +733,9 @@ func spanOfUnchecked(p uintptr) *mspan {
 //go:nosplit
 func spanOfHeap(p uintptr) *mspan {
 	s := spanOf(p)
+	if ownheap && s != nil && isown(s) && s.base() <= p && p < s.limit {
+		return s
+	}
 	// s is nil if it's never been allocated. Otherwise, we check
 	// its state first because we don't trust this pointer, so we
 	// have to synchronize with span initialization. Then, it's
@@ -821,6 +825,10 @@ func (h *mheap) init() {
 //
 // h.lock must NOT be held.
 func (h *mheap) reclaim(npage uintptr) {
+	if nogc {
+		return
+	}
+
 	// TODO(austin): Half of the time spent freeing spans is in
 	// locking/unlocking the heap (even with low contention). We
 	// could make the slow path here several times faster by

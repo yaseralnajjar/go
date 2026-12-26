@@ -1034,3 +1034,5 @@ func ensure(buf []byte, n int) (buf2, pos []byte) {
 	buf = slices.Grow(buf, n)[:l+n]
 	return buf, buf[l:]
 }
+
+//go:generate go run genownership.go

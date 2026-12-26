@@ -78,8 +78,12 @@ func dumpobj1(outfile string, mode int) {
 	}
 }
 
-func printObjHeader(bout *bio.Writer) {
-	bout.WriteString(objabi.HeaderString())
+func printObjHeader(bout *bio.Writer, linker bool) {
+	if linker && base.Ctxt.Ownership && base.Ctxt.Pkgpath != obj.UnlinkablePkg {
+		bout.WriteString(objabi.OwnershipLinkHeader())
+	} else {
+		bout.WriteString(objabi.HeaderString())
+	}
 	if base.Flag.BuildID != "" {
 		fmt.Fprintf(bout, "build id %q\n", base.Flag.BuildID)
 	}
@@ -111,7 +115,7 @@ func finishArchiveEntry(bout *bio.Writer, start int64, name string) {
 }
 
 func dumpCompilerObj(bout *bio.Writer) {
-	printObjHeader(bout)
+	printObjHeader(bout, false)
 	noder.WriteExports(bout)
 }
 
@@ -131,7 +135,7 @@ func dumpdata() {
 }
 
 func dumpLinkerObj(bout *bio.Writer) {
-	printObjHeader(bout)
+	printObjHeader(bout, true)
 
 	if len(typecheck.Target.CgoPragmas) != 0 {
 		// write empty export section; must be before cgo section

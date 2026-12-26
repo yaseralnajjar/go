@@ -78,6 +78,7 @@ package pprof
 import (
 	"bufio"
 	"cmp"
+	"errors"
 	"fmt"
 	"internal/abi"
 	"internal/profilerecord"
@@ -784,6 +785,10 @@ func writeGoroutine(w io.Writer, debug int) error {
 // writeGoroutineLeak first invokes a GC cycle that performs goroutine leak detection.
 // It then writes the goroutine profile, filtering for leaked goroutines.
 func writeGoroutineLeak(w io.Writer, debug int) error {
+	if nogc {
+		return errors.New("goroutineleak profile: built without a garbage collector, which finds the leaks")
+	}
+
 	// Acquire the goroutine leak detection lock and release
 	// it after the goroutine leak profile is written.
 	//

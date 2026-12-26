@@ -69,7 +69,7 @@ See also: go build.
 func init() {
 	CmdRun.Run = runRun // break init loop
 
-	work.AddBuildFlags(CmdRun, work.DefaultBuildFlags)
+	work.AddBuildFlags(CmdRun, work.WithOwnershipFlag)
 	work.AddCoverFlags(CmdRun, nil)
 	CmdRun.Flag.Var((*base.StringsFlag)(&work.ExecCmd), "exec", "")
 }

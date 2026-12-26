@@ -687,6 +687,12 @@ func (a *heapStatsAggregate) compute() {
 	for i := range a.smallAllocCount {
 		na := a.smallAllocCount[i]
 		nf := a.smallFreeCount[i]
+		if ownheap && na < nf {
+			// Each P adds its counts late, so those of the P that has
+			// allocated an object can be missing.
+			na = nf
+			a.smallAllocCount[i] = na
+		}
 		a.totalAllocs += na
 		a.totalFrees += nf
 		a.totalAllocated += na * uint64(gc.SizeClassToSize[i])

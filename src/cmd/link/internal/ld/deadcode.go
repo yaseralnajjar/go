@@ -44,6 +44,11 @@ func (d *deadcodePass) init() {
 	}
 	d.dynlink = d.ctxt.DynlinkingGo()
 
+	if d.ctxt.ownership {
+		d.mark(d.ldr.Lookup(*flagEntrySymbol, 0), 0)
+		return
+	}
+
 	if d.ctxt.BuildMode == BuildModeShared {
 		// Mark all symbols defined in this library as reachable when
 		// building a shared library.

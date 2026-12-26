@@ -22,7 +22,8 @@ type stackCheck struct {
 
 	// height records the maximum number of bytes a function and
 	// its callees can add to the stack without a split check.
-	height map[loader.Sym]int16
+	height           map[loader.Sym]int16
+	ownershipGuarded map[loader.Sym]*ownershipGuard // entries with a checked stack budget
 
 	// graph records the out-edges from each symbol. This is only
 	// populated on a second pass if the first pass reveals an
@@ -54,17 +55,11 @@ const stackCheckIndirect loader.Sym = ^loader.Sym(0)
 func (ctxt *Link) doStackCheck() {
 	sc := newStackCheck(ctxt, false)
 
-	// limit is number of bytes a splittable function ensures are
-	// available on the stack. If any call chain exceeds this
-	// depth, the stack check test fails.
-	//
-	// The call to morestack in every splittable function ensures
-	// that there are at least StackLimit bytes available below SP
-	// when morestack returns.
-	limit := objabi.StackNosplit(*flagRace) - sc.callSize
-	if buildcfg.GOARCH == "arm64" {
-		// Need an extra 8 bytes below SP to save FP.
-		limit -= 8
+	limit := sc.nosplitLimit()
+
+	if ctxt.ownership && ownershipUserStacks() {
+		ctxt.checkOwnershipStackHeights(sc, limit)
+		return
 	}
 
 	// Compute stack heights without any back-tracking information.
@@ -106,6 +101,22 @@ func (ctxt *Link) doStackCheck() {
 			sc.report(root, limit, &chain)
 		}
 	}
+}
+
+func (sc *stackCheck) nosplitLimit() int {
+	// limit is number of bytes a splittable function ensures are
+	// available on the stack. If any call chain exceeds this
+	// depth, the stack check test fails.
+	//
+	// The call to morestack in every splittable function ensures
+	// that there are at least StackLimit bytes available below SP
+	// when morestack returns.
+	limit := objabi.StackNosplit(*flagRace) - sc.callSize
+	if buildcfg.GOARCH == "arm64" {
+		// Need an extra 8 bytes below SP to save FP.
+		limit -= 8
+	}
+	return limit
 }
 
 func newStackCheck(ctxt *Link, graph bool) *stackCheck {
@@ -262,9 +273,21 @@ func (sc *stackCheck) computeHeight(sym loader.Sym, graph bool) (int, []stackChe
 				growth := height + sc.callSize
 				var target loader.Sym
 				if t == objabi.R_CALLIND {
+					if sym == ctxt.ownershipInitRunner {
+						// The linker constructed this immutable list before stack
+						// selection. Account for every concrete target.
+						for _, fn := range ctxt.ownershipInitTargets {
+							addEdge(growth, fn)
+						}
+						continue
+					}
 					target = stackCheckIndirect
 				} else {
 					target = r.Sym()
+					if sc.ownershipGuarded != nil && sc.ownershipGuarded[sym] != nil && sc.ownershipGuarded[target] != nil {
+						// The next activation receives a separate budget.
+						target = 0
+					}
 				}
 				addEdge(growth, target)
 			}
