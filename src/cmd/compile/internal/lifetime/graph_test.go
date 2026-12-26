@@ -19,9 +19,10 @@ func TestGraph(t *testing.T) {
 		}
 	}
 	for _, test := range []struct{ fn, want string }{
+		// The condition is a bool, which is assigned in two places.
 		{"and", `
 b0: entry
-	goto b6 b4
+	goto b6 b7
 b1: fail
 	unwind
 	goto
@@ -29,17 +30,20 @@ b2:
 	return
 	goto
 b3:
-	end t4
 	~r0 = copy q
 	goto b2
 b4:
-	end t4
 	goto b5
 b5:
 	~r0 = copy p
 	goto b2
 b6:
-	t4 = load *p+0 !
+	t5 = load *p+0 !
+	end t5
+	goto b8
+b7:
+	goto b8
+b8:
 	goto b3 b4
 `},
 		// The call runs both on return and after a panic.
@@ -77,13 +81,15 @@ b10:
 		{"grow", `
 b0: entry
 	check !
-	t4 = alloc
-	t5 = load *s+0
-	store *t4+0 t5 weak
-	t6 = copy s
-	t6 = copy t4 maybe
-	store *t6+0 p weak
-	~r0 = copy t6
+	t5 = alloc
+	t6 = load *s+0
+	store *t5+0 t6 weak
+	t7 = copy s
+	t7 = copy t5 maybe
+	store *t7+0 p weak
+	.autotmp_3 = copy t7
+	end t5 t6 t7
+	~r0 = copy .autotmp_3
 	goto b2
 b1: fail
 	unwind

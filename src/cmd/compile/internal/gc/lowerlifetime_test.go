@@ -151,9 +151,13 @@ func TestLowerLifetimeRuntime(t *testing.T) {
 
 func TestLowerLifetimeOwnership(t *testing.T) {
 	file := writeSource(t, "package p\n")
-	out, err := compile(t, filepath.Join(t.TempDir(), "x.o"), "-p=p", "-ownership", lowerLifetime, file)
-	if err == nil || !strings.Contains(out, "-d=lowerlifetime cannot be used with -ownership") {
-		t.Errorf("no error for both settings: %v\n%s", err, out)
+	for _, setting := range []string{lowerLifetime, "-d=lifetime=1"} {
+		for _, pkg := range []string{"p", "internal/byteorder"} {
+			out, err := compile(t, filepath.Join(t.TempDir(), "x.o"), "-p="+pkg, "-ownership", setting, file)
+			if err == nil || !strings.Contains(out, "-d=lowerlifetime and -d=lifetime cannot be used with -ownership") {
+				t.Errorf("package %s: no error for -ownership and %s: %v\n%s", pkg, setting, err, out)
+			}
+		}
 	}
 }
 

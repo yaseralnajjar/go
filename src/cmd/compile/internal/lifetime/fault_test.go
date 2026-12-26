@@ -383,14 +383,6 @@ func TestSolverFaults(t *testing.T) {
 			summary: same,
 		},
 		{
-			name: "conversions without a copy",
-			graph: without(func(e *Event) bool {
-				op := e.Node.Op()
-				return e.Op == OpCopy && (op == ir.OSTR2BYTES || op == ir.OBYTES2STR) && !e.Maybe
-			}),
-			summary: same,
-		},
-		{
 			name:    "maps in use by a loop",
 			graph:   without(func(e *Event) bool { return e.Op == OpUse && e.Node.Op() == ir.ORANGE }),
 			summary: same,

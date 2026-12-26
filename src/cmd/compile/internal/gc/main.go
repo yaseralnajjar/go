@@ -92,8 +92,10 @@ func Main(archInit func(*ssagen.ArchInfo)) {
 			base.ErrorfAt(src.NoXPos, 0, "ownership: %v", err)
 			base.ExitIfErrors()
 		}
-		if base.Debug.LowerLifetime != 0 {
-			base.ErrorfAt(src.NoXPos, 0, "-d=lowerlifetime cannot be used with -ownership")
+		// Not base.LowerLifetime: the settings would be ignored silently in
+		// the packages of the runtime.
+		if base.Debug.LowerLifetime != 0 || base.Debug.Lifetime != 0 {
+			base.ErrorfAt(src.NoXPos, 0, "-d=lowerlifetime and -d=lifetime cannot be used with -ownership")
 			base.ExitIfErrors()
 		}
 	}
@@ -248,12 +250,6 @@ func Main(archInit func(*ssagen.ArchInfo)) {
 		types.LocalPkg.Prefix = "main"
 	}
 
-	// Report on the program as written, before ownership checking or
-	// inlining rewrites it.
-	if base.Debug.Lifetime != 0 {
-		lifetime.Report(typecheck.Target.Funcs)
-	}
-
 	var optimizeOwnership bool
 	var drops ownership.DropPlan
 	if base.Flag.Ownership {
@@ -339,7 +335,7 @@ func Main(archInit func(*ssagen.ArchInfo)) {
 	escape.Funcs(typecheck.Target.Funcs)
 
 	if base.LowerLifetime() {
-		orderFuncs(typecheck.Target.Funcs)
+		lifetime.Lower(typecheck.Target.Funcs)
 	} else {
 		slice.Funcs(typecheck.Target.Funcs)
 	}

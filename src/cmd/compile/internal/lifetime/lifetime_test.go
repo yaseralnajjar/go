@@ -124,19 +124,26 @@ func stdArgs(t *testing.T) map[string][]string {
 }
 
 // TestVariables checks that the analysis considers every variable that the
-// compiler moves to the heap.
+// compiler moves to the heap, and that it takes no other for one of them.
 func TestVariables(t *testing.T) {
 	check := func(t *testing.T, args ...string) {
 		// Without inlining, each variable has one position.
-		out, _ := lifetime.Compile(t, append([]string{"-l", "-m", "-d=lifetime=2"}, args...)...)
-		reported := make(map[string]bool)
-		for _, m := range regexp.MustCompile(`(?m)^(.*): lifetime: variable: `).FindAllStringSubmatch(string(out), -1) {
-			reported[m[1]] = true
+		out, _ := lifetime.Compile(t, append([]string{"-m", "-d=lifetime=2"}, args...)...)
+		reported := make(map[string]string)
+		for _, m := range regexp.MustCompile(`(?m)^(.*): lifetime: variable: (.*)$`).FindAllStringSubmatch(string(out), -1) {
+			reported[m[1]] = m[2]
 		}
 		moved := regexp.MustCompile(`(?m)^(.*): moved to heap: (.*)$`).FindAllStringSubmatch(string(out), -1)
+		inHeap := make(map[string]bool)
 		for _, m := range moved {
-			if !reported[m[1]] {
+			inHeap[m[1]] = true
+			if reported[m[1]] == "" {
 				t.Errorf("%s: no report for variable %s", m[1], m[2])
+			}
+		}
+		for pos, r := range reported {
+			if inFrame := strings.HasSuffix(r, "; in the frame"); inFrame == inHeap[pos] {
+				t.Errorf("%s: moved to heap: %v, but the report is: %s", pos, inHeap[pos], r)
 			}
 		}
 		t.Logf("%d of %d variables move to the heap", len(moved), len(reported))
@@ -147,36 +154,30 @@ func TestVariables(t *testing.T) {
 	}
 }
 
-// TestConversions checks that the analysis considers every conversion
-// between string and []byte for which the compiler makes no copy. For the
-// others there has to be a call that makes one.
+// TestConversions checks that the compiler makes a copy for every conversion
+// between string and []byte that the analysis reports: there has to be a call
+// that does it. A copy of the constant "" is an object without a size, which
+// the compiler does not need a call for.
 func TestConversions(t *testing.T) {
 	report := regexp.MustCompile(`(?m)^(.*?):(\d+):\d+: lifetime: string or byte conversion: (.*)$`)
-	call := regexp.MustCompile(`(?m)\((.*?):(\d+)\)\tCALL\truntime\.(slicebytetostring|stringtoslicebyte|concatstring.*|concatbyte.*|intstring|slicerunetostring|stringtoslicerune)\(SB\)`)
+	call := regexp.MustCompile(`(?m)\((.*?):(\d+)\)\t(?:CALL\truntime\.(?:slicebytetostring|stringtoslicebyte|concatstring.*|concatbyte.*|intstring|slicerunetostring|stringtoslicerune)|LEAQ\truntime\.zerobase)\(SB\)`)
 	check := func(t *testing.T, args ...string) {
 		// Without inlining, a call is on the line of its conversion.
-		out, _ := lifetime.Compile(t, append([]string{"-l", "-S", "-d=lifetime=2"}, args...)...)
+		out, _ := lifetime.Compile(t, append([]string{"-S", "-d=lifetime=2"}, args...)...)
 		calls := make(map[string]int)
 		for _, m := range call.FindAllStringSubmatch(string(out), -1) {
 			calls[m[1]+":"+m[2]]++
 		}
-		copies, others := make(map[string]int), 0
+		copies := make(map[string]int)
 		for _, m := range report.FindAllStringSubmatch(string(out), -1) {
-			switch {
-			case strings.Contains(m[3], "may use older storage instead"):
-				others++
-			case strings.HasPrefix(m[3], "shared: stored in a package-level variable"):
-				// It can be static data, but nobody releases it anyway.
-			default:
-				copies[m[1]+":"+m[2]]++
-			}
+			copies[m[1]+":"+m[2]]++
 		}
 		for pos, n := range copies {
 			if calls[pos] < n {
 				t.Errorf("%s: %d conversions are said to make a copy, but there are %d calls", pos, n, calls[pos])
 			}
 		}
-		t.Logf("%d lines have conversions that make a copy, and %d conversions may not", len(copies), others)
+		t.Logf("%d lines have conversions that make a copy", len(copies))
 	}
 	t.Run("owners", func(t *testing.T) { check(t, "-p=x", filepath.Join("testdata", "owners.go")) })
 	for pkg, args := range stdArgs(t) {
@@ -184,15 +185,15 @@ func TestConversions(t *testing.T) {
 	}
 }
 
-// TestStd analyzes packages of the standard library. It checks that the
-// report accounts for all functions, and that the analysis does not
-// change the program. The report itself is in the log.
+// TestStd analyzes packages of the standard library. It checks that all
+// functions are analyzed, and that this does not change the program. The
+// report itself is in the log.
 func TestStd(t *testing.T) {
 	counts := regexp.MustCompile(`(\d+) functions: (\d+) analyzed, (\d+) not analyzed, (\d+) without a body`)
 	args := stdArgs(t)
 	for _, pkg := range stdPackages {
 		t.Run(pkg, func(t *testing.T) {
-			_, off := lifetime.Compile(t, append([]string{"-d=lifetime=0"}, args[pkg]...)...)
+			_, off := lifetime.Compile(t, append([]string{"-d=lowerlifetime=1"}, args[pkg]...)...)
 			out, on := lifetime.Compile(t, append([]string{"-d=lifetime=1"}, args[pkg]...)...)
 			if !bytes.Equal(on, off) {
 				t.Errorf("the object file changes with the setting: %d and %d bytes", len(off), len(on))
@@ -207,6 +208,9 @@ func TestStd(t *testing.T) {
 			}
 			if n[0] == 0 || n[0] != n[1]+n[2]+n[3] {
 				t.Errorf("not all functions are accounted for: %s", m[0])
+			}
+			if n[2] != 0 {
+				t.Errorf("%d functions are not analyzed", n[2])
 			}
 			if strings.Contains(string(out), "missing from the graph") {
 				t.Error("allocations are missing from the graph")

@@ -181,7 +181,7 @@ func TestAliases(t *testing.T) {
 
 	// The storage is in use until the function returns. The analysis must
 	// either know that, or see that p takes over as the owner.
-	right := regexp.MustCompile(`: (bounded: |unique; released at exit( if still owned)?$)`)
+	right := regexp.MustCompile(`: (bounded: |unique; released at exit( if still owned)?(; in the frame)?$)`)
 	reports := regexp.MustCompile(`x\.go:(\d+):\d+: lifetime: (.*)`)
 	seen := make(map[int]bool)
 	for _, m := range reports.FindAllStringSubmatch(string(out), -1) {

@@ -40,14 +40,10 @@ const (
 
 func isBlankOrNil(n ir.Node) bool { return n == nil || ir.IsBlank(n) }
 
-// place evaluates the operands of an assignable expression, which has to
-// be prepared.
+// place evaluates the operands of an assignable expression.
 func (b *builder) place(n ir.Node) place {
 	if isBlankOrNil(n) {
 		return place{}
-	}
-	if r, ok := b.ready[n]; ok {
-		return place{kind: placeFrame, frame: r, typ: n.Type()}
 	}
 	switch n.Op() {
 	case ir.ONAME:
@@ -73,6 +69,11 @@ func (b *builder) place(n ir.Node) place {
 
 	case ir.ODEREF:
 		n := n.(*ir.StarExpr)
+		if x := throughPointer(n); x != nil {
+			p := b.namePlace(x)
+			p.typ = n.Type()
+			return p
+		}
 		return place{kind: placeMemory, ptr: b.value(n.X), fail: true, typ: n.Type()}
 
 	case ir.OINDEX:
@@ -98,7 +99,7 @@ func (b *builder) place(n ir.Node) place {
 	case ir.OINDEXMAP:
 		n := n.(*ir.IndexExpr)
 		p := place{kind: placeMap, ptr: b.value(n.X), elem: true, index: n, fail: true, typ: n.Type()}
-		p.key = b.key(n, n.Index)
+		p.key = b.value(n.Index)
 		t := n.X.Type()
 		p.off = b.layouts.of(t.Key()).len()
 		if b.layouts.mapEntry(t).mixed {
@@ -109,23 +110,6 @@ func (b *builder) place(n ir.Node) place {
 
 	// The value has no address, but its parts can be selected.
 	return place{kind: placeFrame, frame: b.evaluate(n), typ: n.Type()}
-}
-
-func (b *builder) places(list ir.Nodes) []place {
-	places := make([]place, len(list))
-	for i, n := range list {
-		places[i] = b.place(n)
-		// An earlier assignment of the statement may change a variable
-		// that supplies the address of a later one, or its key in a map.
-		p := &places[i]
-		if p.ptr.N != 0 {
-			p.ptr = b.snapshot(p.ptr, types.Types[types.TUNSAFEPTR], n)
-		}
-		if p.key.N != 0 {
-			p.key = b.snapshot(p.key, p.index.(*ir.IndexExpr).X.Type().Key(), n)
-		}
-	}
-	return places
 }
 
 func (b *builder) namePlace(n *ir.Name) place {
@@ -235,31 +219,10 @@ func (b *builder) insert(p *place, n ir.Node) {
 	}
 }
 
-// assign stores v, a value of type t, converting it if p is an
-// interface. Assignments in range and select statements leave that
-// conversion implicit.
-func (b *builder) assign(p place, v Ref, t *types.Type, n ir.Node) {
-	if p.kind != placeBlank && p.typ != nil && p.typ.IsInterface() && t != nil && t.Kind() != types.TNIL && !t.IsInterface() {
-		v = b.box(v, t, n)
-	}
-	b.store(p, v, n)
-}
-
 func (b *builder) copy(dst, src Ref, n ir.Node) {
 	if dst.N != 0 {
 		b.emit(&Event{Op: OpCopy, Node: n, Dst: dst, Src: src})
 	}
-}
-
-// snapshot returns a copy of v unless v is a temporary, which nothing
-// else can change.
-func (b *builder) snapshot(v Ref, t *types.Type, n ir.Node) Ref {
-	if v.N == 0 || b.Slots[v.Slot].Kind == slotTemp {
-		return v
-	}
-	dst := b.temp(t)
-	b.copy(dst, v, n)
-	return dst
 }
 
 // addr returns the address of p.
@@ -293,6 +256,7 @@ func (b *builder) variable(id slotID) siteID {
 }
 
 func (b *builder) addSite(s *Site) siteID {
+	s.frame = s.Kind != siteCall && inFrame(s.Node)
 	b.Sites = append(b.Sites, s)
 	return siteID(len(b.Sites) - 1)
 }
@@ -303,20 +267,13 @@ func (b *builder) alloc(s *Site) Ref {
 	return dst
 }
 
-// expr evaluates n, an expression that is not part of a larger one, and
-// returns the words of its value.
-func (b *builder) expr(n ir.Node) Ref {
-	b.prepare(n)
-	return b.value(n)
-}
-
-// value returns the words of the value of n, which has to be prepared.
+// value returns the words of the value of n.
 func (b *builder) value(n ir.Node) Ref {
 	if n == nil {
 		return none
 	}
-	if r, ok := b.ready[n]; ok {
-		return r
+	if len(n.Init()) != 0 {
+		b.unsupported(n, "%v with statements attached", n.Op())
 	}
 	return b.evaluate(n)
 }
@@ -329,8 +286,13 @@ func (b *builder) values(list ir.Nodes) []Ref {
 	return refs
 }
 
-// evaluate computes the value of n, whose operands have to be prepared.
+// evaluate computes the value of n. A call or another operation that can see
+// the order of evaluation is never part of a larger expression, so the order
+// of the operands does not matter.
 func (b *builder) evaluate(n ir.Node) Ref {
+	if isStatic(n) {
+		return none
+	}
 	switch n.Op() {
 	default:
 		b.unsupported(n, "expression %v", n.Op())
@@ -403,25 +365,9 @@ func (b *builder) evaluate(n ir.Node) Ref {
 		return p
 
 	case ir.OMAPLIT:
-		n := n.(*ir.CompLitExpr)
-		l := b.layouts.mapEntry(n.Type())
-		p := b.alloc(&Site{Kind: siteLiteral, Node: n, Type: n.Type(), words: l, many: true})
-		m := place{kind: placeMap, ptr: p, off: b.layouts.of(n.Type().Key()).len(), typ: n.Type().Elem()}
-		if l.mixed {
-			m.off = unknownOffset
-		}
-		for _, x := range n.List {
-			x := x.(*ir.KeyExpr)
-			m.index = x
-			mark := len(b.temps)
-			b.prepare(x.Key)
-			b.prepareKey(x, n.Type(), x.Key)
-			b.prepare(x.Value)
-			m.key = b.key(x, x.Key)
-			b.store(m, b.value(x.Value), x)
-			b.endTemps(mark)
-		}
-		return p
+		// The entries that are left are read-only data. For the others,
+		// assignments follow.
+		return b.alloc(&Site{Kind: siteLiteral, Node: n, Type: n.Type(), words: b.layouts.mapEntry(n.Type()), many: true})
 
 	case ir.ONEW:
 		return b.alloc(&Site{Kind: siteNew, Node: n, Type: n.Type(), words: b.layouts.of(n.Type().Elem())})
@@ -435,6 +381,20 @@ func (b *builder) evaluate(n ir.Node) Ref {
 		}
 		l, _ := b.layouts.pointee(n.Type())
 		return b.alloc(&Site{Kind: siteMake, Node: n, Type: n.Type(), words: l, many: true})
+
+	case ir.OMAKESLICECOPY:
+		// A make and the copy statement that followed it, from the slice Cap.
+		n := n.(*ir.MakeExpr)
+		b.value(n.Len)
+		src := b.value(n.Cap)
+		b.check(n)
+		l, _ := b.layouts.pointee(n.Type())
+		p := b.alloc(&Site{Kind: siteMake, Node: n, Type: n.Type(), words: l, many: true})
+		elem := n.Type().Elem()
+		v := b.temp(elem)
+		b.emit(&Event{Op: OpLoad, Node: n, Dst: v, Ptr: src})
+		b.emit(&Event{Op: OpStore, Node: n, Ptr: p, Src: v, Weak: true, Type: elem})
+		return p
 
 	case ir.OCLOSURE:
 		return b.closure(n.(*ir.ClosureExpr))
@@ -513,16 +473,15 @@ func (b *builder) evaluate(n ir.Node) Ref {
 		return b.concat(n, n.Type(), n.List, b.values(n.List))
 
 	case ir.OBYTES2STR, ir.ORUNES2STR, ir.OSTR2BYTES, ir.OSTR2RUNES, ir.ORUNESTR:
-		x := b.value(n.(*ir.ConvExpr).X)
-		b.examine(x, n)
-		made := b.alloc(&Site{Kind: siteString, Node: n, Type: n.Type(), words: new(layout), many: true, maybe: b.inPlace[n]})
-		if !b.inPlace[n] {
-			return made
+		if sum := notMade(n); sum != nil {
+			// The runtime does both in one step.
+			for _, v := range b.values(sum.(*ir.AddStringExpr).List) {
+				b.examine(v, n)
+			}
+		} else {
+			b.examine(b.value(n.(*ir.ConvExpr).X), n)
 		}
-		dst := b.temp(n.Type())
-		b.copy(dst, x, n)
-		b.emit(&Event{Op: OpCopy, Node: n, Dst: dst, Src: made, Maybe: true, Move: true})
-		return dst
+		return b.alloc(&Site{Kind: siteString, Node: n, Type: n.Type(), words: new(layout), many: true})
 
 	case ir.OBYTES2STRTMP, ir.OSTR2BYTESTMP:
 		return b.value(n.(*ir.ConvExpr).X)
@@ -536,8 +495,8 @@ func (b *builder) evaluate(n ir.Node) Ref {
 		if n.X.Type().IsInterface() {
 			return v
 		}
-		if n.X.Op() == ir.OLITERAL || n.X.Op() == ir.ONIL {
-			return none // read-only data
+		if isStatic(n.X) {
+			return none
 		}
 		return b.box(v, n.X.Type(), n)
 
@@ -585,6 +544,13 @@ func (b *builder) evaluate(n ir.Node) Ref {
 		return results[0]
 
 	case ir.OLEN, ir.OCAP:
+		if conv := notMade(n); conv != nil {
+			x := b.value(conv.(*ir.ConvExpr).X)
+			if conv.Op() == ir.OSTR2RUNES {
+				b.examine(x, n) // to count them
+			}
+			return none
+		}
 		n := n.(*ir.UnaryExpr)
 		x := b.value(n.X)
 		if t := n.X.Type(); t.IsMap() || t.IsChan() {
@@ -767,34 +733,17 @@ func arithmeticFails(op ir.Op, y ir.Node) bool {
 
 // cond evaluates a condition for its effect on control flow.
 func (b *builder) cond(n ir.Node, yes, no *Block) {
-	switch n.Op() {
-	case ir.OANDAND, ir.OOROR:
-		n := n.(*ir.LogicalExpr)
-		b.stmts(n.Init())
-		right := b.newBlock()
-		if n.Op() == ir.OANDAND {
-			b.cond(n.X, right, no)
-		} else {
-			b.cond(n.X, yes, right)
-		}
-		b.cur = right
-		b.cond(n.Y, yes, no)
-	case ir.ONOT:
-		b.stmts(n.Init())
-		b.cond(n.(*ir.UnaryExpr).X, no, yes)
-	case ir.OPAREN:
-		b.stmts(n.Init())
-		b.cond(n.(*ir.ParenExpr).X, yes, no)
-	case ir.OLITERAL:
+	if n.Op() == ir.OLITERAL {
 		if ir.BoolVal(n) {
 			b.jump(yes)
 		} else {
 			b.jump(no)
 		}
-	default:
-		b.expr(n)
-		b.branch(n, yes, no)
+		return
 	}
+	b.init(n)
+	b.evaluate(n)
+	b.branch(n, yes, no)
 }
 
 // valueLit builds a struct or array in a temporary.
@@ -838,7 +787,7 @@ func (b *builder) closure(n *ir.ClosureExpr) Ref {
 			b.unsupported(n, "closure with a hidden parameter")
 		}
 		var v Ref
-		if b.byValue(cv) {
+		if cv.Byval() {
 			if v = b.load(b.namePlace(cv.Outer), n); v.N == 0 {
 				continue
 			}
@@ -892,8 +841,8 @@ func (b *builder) box(v Ref, t *types.Type, n ir.Node) Ref {
 	if types.IsDirectIface(t) {
 		return v
 	}
-	if t.Size() == 0 {
-		return none
+	if t.Size() == 0 || isByte(t) {
+		return none // static data
 	}
 	p := b.alloc(&Site{Kind: siteBox, Node: n, Type: types.NewPtr(t), words: b.layouts.of(t)})
 	if t.HasPointers() {
@@ -928,7 +877,15 @@ func (b *builder) send(ch, v Ref, n ir.Node) {
 func (b *builder) append(n *ir.CallExpr) Ref {
 	s := b.value(n.Args[0])
 	elem := n.Args[0].Type().Elem()
-	vals := b.values(n.Args[1:])
+	var vals []Ref
+	made := notMade(n)
+	extend := made != nil
+	if extend {
+		// Package walk only makes room for more elements, which are zero.
+		b.value(made.(*ir.MakeExpr).Len)
+	} else {
+		vals = b.values(n.Args[1:])
+	}
 
 	// The result is the old array or a new one with the same elements.
 	// Growing fails if the length overflows.
@@ -945,12 +902,15 @@ func (b *builder) append(n *ir.CallExpr) Ref {
 	dst := b.temp(n.Type())
 	b.copy(dst, s, n)
 	b.emit(&Event{Op: OpCopy, Node: n, Dst: dst, Src: grown, Maybe: true, Move: true})
-	if n.IsDDD {
+	if n.IsDDD && !extend {
 		// The elements may be in the old array, which has to exist until
 		// they are copied.
 		v := b.temp(elem)
 		b.emit(&Event{Op: OpLoad, Node: n, Dst: v, Ptr: vals[0]})
 		vals[0] = v
+	}
+	if extend {
+		vals = []Ref{none} // the new elements may be in the old array
 	}
 	for _, v := range vals {
 		b.emit(&Event{Op: OpStore, Node: n, Ptr: dst, Src: v, Weak: true, Type: elem})
@@ -980,7 +940,6 @@ func (b *builder) concat(n ir.Node, t *types.Type, list []ir.Node, vals []Ref) R
 }
 
 func (b *builder) assignOp(n *ir.AssignOpStmt) {
-	b.prepare(n.X, n.Y)
 	p := b.place(n.X)
 	old := b.load(p, n)
 	v := b.value(n.Y)
@@ -997,8 +956,7 @@ func (b *builder) assignOp(n *ir.AssignOpStmt) {
 	b.store(p, none, n)
 }
 
-// operands evaluates the callee and arguments of a call, which have to be
-// prepared.
+// operands evaluates the callee and arguments of a call.
 func (b *builder) operands(n *ir.CallExpr) *Call {
 	call := &Call{Fun: none}
 	if n.Op() == ir.OCALLINTER {

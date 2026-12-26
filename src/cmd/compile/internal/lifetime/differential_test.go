@@ -33,6 +33,7 @@ type run struct {
 	generic   bool   // it got to a function that has a dictionary
 	dynamic   bool   // and there to a type that is only in the dictionary
 	outcome   string
+	held      string // a temporary that is not cleared in time
 }
 
 // randomFunctions returns the declared functions to run, without closures
@@ -119,7 +120,7 @@ func interpret(fn *ir.Func, seed int64) (r *run) {
 		_, panicked := in.call(f.mem.fn, f.mem, nil, nil)
 		in.outcome(nil, panicked)
 	}
-	return &run{fn, seed, in.log, in.choices, in.tosses.String(), in.unordered, in.generic, in.dynamic, in.describe(fn, args, results, panicked)}
+	return &run{fn, seed, in.log, in.choices, in.tosses.String(), in.unordered, in.generic, in.dynamic, in.describe(fn, args, results, panicked), in.held}
 }
 
 // replay executes the graph of r.fn along the same path. It returns the
@@ -230,7 +231,8 @@ func plansOf(t *testing.T, p *program) map[*ir.Func]*solver {
 }
 
 // TestDifferential compares the graphs with direct execution of the IR,
-// and checks that the plans for all storage are safe and complete.
+// and checks that the plans for all storage are safe and complete. It also
+// checks that the owner mode of package walk clears the temporaries.
 func TestDifferential(t *testing.T) {
 	fns := load(t)
 	start := time.Now()
@@ -261,8 +263,10 @@ func TestDifferential(t *testing.T) {
 			fail("graph", r, diff)
 		} else if len(errs) != 0 {
 			fail("plan", r, errs...)
+		} else if r.held != "" {
+			fail("temporary", r, r.held)
 		}
-		return diff == "" && len(errs) == 0
+		return diff == "" && len(errs) == 0 && r.held == ""
 	})
 	for what, list := range bad {
 		t.Errorf("wrong %s in %d functions: %s", what, len(list), strings.Join(list, " "))

@@ -52,12 +52,12 @@ type DebugFlags struct {
 	InlStaticInit         int    `help:"allow static initialization of inlined calls" concurrent:"ok"`
 	InterfaceCycles       int    `help:"allow anonymous interface cycles" concurrent:"ok"`
 	Libfuzzer             int    `help:"enable coverage instrumentation for libfuzzer"`
-	Lifetime              int    `help:"report who can own each heap allocation (>1: every site, >2: what each function leaves in memory)"`
+	Lifetime              int    `help:"report who can own each heap allocation (>1: every site, >2: what each function leaves in memory); implies lowerlifetime"`
 	LiteralAllocHash      string `help:"hash value for use in debugging literal allocation optimizations" concurrent:"ok"`
 	LoopVar               int    `help:"shared (0), 1 (private loop variables, default), 2, private + log" concurrent:"ok"`
 	LoopVarHash           string `help:"for debugging changes in loop behavior. Overrides experiment and loopvar flag." concurrent:"ok"`
 	LocationLists         int    `help:"print information about DWARF location list creation"`
-	LowerLifetime         int    `help:"compile without inlining and without shared or specialized heap allocations, and order all functions before any is walked; no effect in packages of the runtime" concurrent:"ok"`
+	LowerLifetime         int    `help:"compile without inlining and without shared or specialized heap allocations, and order and analyze all functions before any is walked; no effect in packages of the runtime" concurrent:"ok"`
 	MaxShapeLen           int    `help:"hash shape names longer than this threshold (default 500)" concurrent:"ok"`
 	MergeLocals           int    `help:"merge together non-interfering local stack slots" concurrent:"ok"`
 	MergeLocalsDumpFunc   string `help:"dump specified func in merge locals"`
@@ -98,11 +98,13 @@ type DebugFlags struct {
 	ConcurrentOk bool // true if only concurrentOk flags seen
 }
 
-// LowerLifetime reports whether -d=lowerlifetime applies to the package that
-// is being compiled. It does not in the packages of the runtime: they need
-// inlining, without which the collector becomes reachable.
+// LowerLifetime reports whether the package that is being compiled is lowered
+// for package lifetime. -d=lifetime implies that, since its report is about
+// the lowered program. The settings have no effect in the packages of the
+// runtime: they need inlining, without which the collector becomes reachable.
 func LowerLifetime() bool {
-	return Debug.LowerLifetime != 0 && !Flag.CompilingRuntime && !objabi.LookupPkgSpecial(Ctxt.Pkgpath).Runtime
+	return (Debug.LowerLifetime != 0 || Debug.Lifetime != 0) &&
+		!Flag.CompilingRuntime && !objabi.LookupPkgSpecial(Ctxt.Pkgpath).Runtime
 }
 
 // DebugSSA is called to set a -d ssa/... option.

@@ -33,7 +33,9 @@ var orderedFuncs = make(map[*ir.Func]*orderedFunc)
 
 // Order does the first part of Walk ahead of time: it puts fn into the order
 // of evaluation. A later call of Walk does the rest. Escape analysis must be
-// finished, since order uses its results.
+// finished, since order uses its results. Unlike Walk alone, Order leaves no
+// storage between two statements that only an expression refers to. See
+// owner.go.
 func Order(fn *ir.Func) {
 	if len(fn.Body) == 0 {
 		// Declared without a body. The compiler may still generate one.
@@ -49,7 +51,7 @@ func Order(fn *ir.Func) {
 	errorsBefore := base.Errors()
 	ir.WithFunc(fn, func() {
 		analyzePreWalk(fn)
-		order(fn)
+		order(fn, true)
 	})
 	if len(fn.Body) == 0 {
 		// order drops empty blocks, but an empty list means that fn has
@@ -103,7 +105,7 @@ func Walk(fn *ir.Func) {
 		// (At some point, it might be worthwhile to have a walkState structure
 		// that gets passed everywhere where things like this can go.)
 		analyzePreWalk(fn)
-		order(fn)
+		order(fn, false)
 		if base.Errors() > errorsBefore {
 			return
 		}

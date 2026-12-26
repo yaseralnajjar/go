@@ -12,7 +12,7 @@ import (
 )
 
 func text(a string) string {
-	return string([]byte(a)) // want "conversion: unique; .*may use older storage instead" "conversion: unique; returned to the caller$"
+	return string([]byte(a)) // want "conversion: unique; returned to the caller$"
 }
 
 func keep0(a string) {
@@ -175,7 +175,7 @@ func moved() int {
 
 func movedElement() int {
 	x := new(string)           // want "new: held: by an object"
-	list := make([]*string, 2) // want "make: unique; released at exit$"
+	list := make([]*string, 2) // want "make: unique; released at exit; in the frame$"
 	list[1] = x
 	dep.MoveElement(list)
 	list[1], x = nil, nil

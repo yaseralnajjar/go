@@ -155,7 +155,7 @@ func walkAssignFunc(init *ir.Nodes, n *ir.AssignListStmt) ir.Node {
 // walkAssignList walks an OAS2 node.
 func walkAssignList(init *ir.Nodes, n *ir.AssignListStmt) ir.Node {
 	init.Append(ir.TakeInit(n)...)
-	return ir.NewBlockStmt(src.NoXPos, ascompatee(ir.OAS, n.Lhs, n.Rhs))
+	return ir.NewBlockStmt(src.NoXPos, ascompatee(ir.OAS, n.Lhs, n.Rhs, nil))
 }
 
 // walkAssignMapRead walks an OAS2MAPR node.
@@ -241,15 +241,20 @@ func walkReturn(n *ir.ReturnStmt) ir.Node {
 		return n
 	}
 
-	results := fn.Type().Results()
+	n.Results = assignResults(n, nil)
+	return n
+}
+
+// assignResults returns the assignments of n.Results to the result
+// variables of the current function. For o, see ascompatee.
+func assignResults(n *ir.ReturnStmt, o *orderState) []ir.Node {
+	results := ir.CurFunc.Type().Results()
 	dsts := make([]ir.Node, len(results))
 	for i, v := range results {
 		// TODO(mdempsky): typecheck should have already checked the result variables.
 		dsts[i] = typecheck.AssignExpr(v.Nname.(*ir.Name))
 	}
-
-	n.Results = ascompatee(n.Op(), dsts, n.Results)
-	return n
+	return ascompatee(n.Op(), dsts, n.Results, o)
 }
 
 // check assign type list to
@@ -288,7 +293,11 @@ func ascompatet(nl ir.Nodes, nr *types.Type) []ir.Node {
 // an expression list. called in
 //
 //	expr-list = expr-list
-func ascompatee(op ir.Op, nl, nr []ir.Node) []ir.Node {
+//
+// With o set, the caller is order. Then early copies go to o.out, and the
+// assignments are returned as they are, for order to finish them. Otherwise
+// all statements are walked.
+func ascompatee(op ir.Op, nl, nr []ir.Node, o *orderState) []ir.Node {
 	// cannot happen: should have been rejected during type checking
 	if len(nl) != len(nr) {
 		base.Fatalf("assignment operands mismatch: %+v / %+v", ir.Nodes(nl), ir.Nodes(nr))
@@ -302,7 +311,11 @@ func ascompatee(op ir.Op, nl, nr []ir.Node) []ir.Node {
 	var early ir.Nodes
 	save := func(np *ir.Node) {
 		if n := *np; ir.Any(n, writes.Affects) {
-			*np = copyExpr(n, n.Type(), &early)
+			if o != nil {
+				*np = o.copyExpr(n)
+			} else {
+				*np = copyExpr(n, n.Type(), &early)
+			}
 		}
 	}
 
@@ -365,7 +378,12 @@ func ascompatee(op ir.Op, nl, nr []ir.Node) []ir.Node {
 		// Save expression on right side.
 		save(&r)
 
-		appendWalkStmt(&late, convas(ir.NewAssignStmt(base.Pos, lorig, r), &late))
+		as := ir.NewAssignStmt(base.Pos, lorig, r)
+		if o != nil {
+			late.Append(as)
+		} else {
+			appendWalkStmt(&late, convas(as, &late))
+		}
 
 		writes.Record(name, ir.CurFunc.HasDefer())
 	}

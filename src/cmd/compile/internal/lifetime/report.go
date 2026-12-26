@@ -20,12 +20,10 @@ import (
 	"cmd/internal/src"
 )
 
-// Report analyzes the functions of the package being compiled and prints
-// how many allocation sites have which kind of owner. If the debug
-// setting is above 1 it also describes every site, and above 2 also what
-// each function leaves in memory.
-func Report(fns []*ir.Func) {
-	p := analyze(fns)
+// report prints how many allocation sites have which kind of owner. If the
+// debug setting is above 1 it also describes every site, and above 2 also
+// what each function leaves in memory.
+func (p *program) report() {
 	reports := p.reports()
 	if base.Debug.Lifetime > 2 {
 		for _, r := range p.order {
@@ -87,8 +85,7 @@ type report struct {
 	where   src.XPos // where the reason applies, if known
 	detail  string
 
-	// The site is a variable that can stay in the frame although its
-	// address is taken. It does not count as an allocation.
+	// The storage is in the frame. It does not count as an allocation.
 	frame bool
 
 	// The present contract would reject the site, because storage is
@@ -116,6 +113,9 @@ func (r *report) String() string {
 	if r.exclusive {
 		s += "; written while aliased"
 	}
+	if r.frame {
+		s += "; in the frame"
+	}
 	return s
 }
 
@@ -129,7 +129,7 @@ func (p *program) reports() []*report {
 				if kind, ok := allocates(n); ok {
 					all = append(all, &report{
 						pos: n.Pos(), fn: r.fn, kind: kind.String(), class: classNotAnalyzed,
-						reasons: []string{r.failed.why}, where: r.failed.node.Pos(),
+						reasons: []string{r.failed.why}, where: r.failed.node.Pos(), frame: inFrame(n),
 					})
 				}
 			})
@@ -144,6 +144,9 @@ func (p *program) reports() []*report {
 		}
 		// The graph should have them all, but do not take that for granted.
 		ir.VisitList(r.fn.Body, func(n ir.Node) {
+			if x := notMade(n); x != nil {
+				inGraph[x] = true
+			}
 			if kind, ok := allocates(n); ok && !inGraph[n] {
 				all = append(all, &report{
 					pos: n.Pos(), fn: r.fn, kind: kind.String(), class: classNotAnalyzed,
@@ -172,7 +175,7 @@ var opaqueNames = []struct {
 // known not to be new.
 func (v *solver) report(id siteID) *report {
 	site, f := v.Sites[id], &v.facts[id]
-	r := &report{pos: site.Node.Pos(), fn: v.Fn, kind: site.Kind.String()}
+	r := &report{pos: site.Node.Pos(), fn: v.Fn, kind: site.Kind.String(), frame: site.frame}
 	if !f.created {
 		if site.Kind == siteCall && f.opaque != 0 {
 			r.class = classNotAnalyzed
@@ -191,7 +194,6 @@ func (v *solver) report(id siteID) *report {
 		if site.Kind == siteCall {
 			return nil
 		}
-		r.frame = site.Kind == siteVariable
 		r.class = classNotAnalyzed
 		r.reasons = []string{"unreachable code"}
 		return r
@@ -243,11 +245,9 @@ func (v *solver) report(id siteID) *report {
 		r.class = classBounded
 		r.reasons = []string{"in use when its owner ends"}
 		at(f.parked)
-	case site.Kind == siteVariable && len(f.returned) == 0:
-		r.frame, r.detail = true, "can stay in the frame"
-		return r
 	}
-	if r.class <= classBounded {
+	if r.class <= classBounded && !(r.frame && site.Kind == siteVariable) {
+		// Storage in the frame has an owner, too, but needs no release.
 		r.detail = f.place()
 	}
 	r.maybe = site.maybe
@@ -413,7 +413,7 @@ func allocates(n ir.Node) (siteKind, bool) {
 		return siteNew, true
 	case ir.OPTRLIT, ir.OSLICELIT, ir.OMAPLIT:
 		return siteLiteral, true
-	case ir.OMAKESLICE, ir.OMAKEMAP, ir.OMAKECHAN:
+	case ir.OMAKESLICE, ir.OMAKESLICECOPY, ir.OMAKEMAP, ir.OMAKECHAN:
 		return siteMake, true
 	case ir.OAPPEND:
 		return siteAppend, true
@@ -429,7 +429,7 @@ func allocates(n ir.Node) (siteKind, bool) {
 	case ir.OCONVIFACE:
 		x := n.(*ir.ConvExpr).X
 		t := x.Type()
-		return siteBox, x.Op() != ir.OLITERAL && x.Op() != ir.ONIL && !t.IsInterface() && !types.IsDirectIface(t) && t.Size() != 0
+		return siteBox, !isStatic(x) && !t.IsInterface() && !types.IsDirectIface(t) && t.Size() != 0 && !isByte(t)
 	}
 	return 0, false
 }

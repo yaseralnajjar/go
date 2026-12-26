@@ -19,11 +19,8 @@ type builder struct {
 	*Graph
 	names    map[*ir.Name]slotID // variables of this function, including captures by value
 	captures map[*ir.Name]int32  // captures by reference, as offsets into the closure
-	uses     map[*ir.Name]varUse // for the package
-	ready    map[ir.Node]Ref     // operands evaluated ahead of the rest of their statement
-	keys     map[ir.Node]Ref     // copies of map keys, by the operation that uses the key
-	inPlace  map[ir.Node]bool    // conversions that may not make a copy
 
+	at      position
 	cur     *Block // nil after a statement that does not complete
 	scopes  [][]slotID
 	temps   []slotID // in use by the statements being translated
@@ -60,17 +57,13 @@ func (b *builder) unsupported(n ir.Node, format string, args ...any) {
 	panic(&unsupported{n, fmt.Sprintf(format, args...)})
 }
 
-// build translates fn. If fn has a form that is not modeled it returns
-// the reason instead of a graph.
-func build(fn *ir.Func, l *layouts, uses map[*ir.Name]varUse) (g *Graph, fail *unsupported) {
+// build translates fn, which is ordered. If fn has a form that is not modeled
+// it returns the reason instead of a graph.
+func build(fn *ir.Func, l *layouts) (g *Graph, fail *unsupported) {
 	b := &builder{
 		Graph:    &Graph{Fn: fn, layouts: l},
 		names:    make(map[*ir.Name]slotID),
 		captures: make(map[*ir.Name]int32),
-		uses:     uses,
-		ready:    make(map[ir.Node]Ref),
-		keys:     make(map[ir.Node]Ref),
-		inPlace:  inPlace(fn),
 		free:     make(map[*types.Type][]slotID),
 		labels:   make(map[*types.Sym]*Block),
 	}
@@ -129,8 +122,9 @@ func (b *builder) function() {
 	b.Inputs = append(b.Inputs, operands(b.Fn.Type().RecvParams(), slotInput)...)
 	b.Results = operands(b.Fn.Type().Results(), slotResult)
 
-	b.scoped(func() { b.stmts(b.Fn.Body) })
+	b.block(&b.Fn.Body)
 	b.jump(b.ret)
+	b.at = position{}
 
 	// Deferred calls run on the way out. After a panic, one of them may
 	// recover, and then the function returns the current values of its
@@ -152,15 +146,12 @@ func (b *builder) function() {
 	b.emit(&Event{Op: OpUnwind, Node: b.Fn})
 }
 
-// captured gives each captured variable a place. A closure refers to the
-// variable itself, unless nothing assigns the variable once it has a
-// value. Then a copy is indistinguishable, and the closure does not
-// extend the life of the variable. The compiler does not copy large
-// variables.
+// captured gives each captured variable a place. Escape analysis has decided
+// whether the closure has a copy of it.
 func (b *builder) captured(ctx Ref) {
 	off := int32(0)
 	for _, cv := range b.Fn.ClosureVars {
-		if !b.byValue(cv) {
+		if !cv.Byval() {
 			b.captures[cv] = off
 			off++
 			continue
@@ -179,21 +170,12 @@ func (b *builder) captured(ctx Ref) {
 	}
 }
 
-func (b *builder) byValue(cv *ir.Name) bool {
-	v := cv.Canonical()
-	return !v.Addrtaken() && b.uses[v]&useAssigned == 0 && v.Class != ir.PPARAMOUT && v.Type().Size() <= maxCaptureByValue
-}
-
-// maxCaptureByValue is the size up to which package escape lets a closure
-// copy a variable. TestVariables fails if this one is larger.
-const maxCaptureByValue = 128
-
 // closureLayout returns the layout of a closure of fn. It must agree
 // with captured.
 func (b *builder) closureLayout(fn *ir.Func) *layout {
 	var parts []*layout
 	for _, cv := range fn.ClosureVars {
-		if b.byValue(cv) {
+		if cv.Byval() {
 			parts = append(parts, b.layouts.of(cv.Type()))
 		} else {
 			parts = append(parts, wordLayout(types.NewPtr(cv.Type())))
@@ -304,6 +286,7 @@ func (b *builder) emit(e *Event) *Event {
 		// allocation sites are accounted for.
 		b.cur = b.newBlock()
 	}
+	e.At = b.at
 	b.cur.Events = append(b.cur.Events, e)
 	return e
 }
@@ -327,14 +310,26 @@ func (b *builder) branch(n ir.Node, succs ...*Block) {
 
 // Statements.
 
-func (b *builder) stmts(list ir.Nodes) {
-	for _, n := range list {
+// stmts translates list. The statements of a function are in lists that stay
+// the same until package walk changes them.
+func (b *builder) stmts(list *ir.Nodes) {
+	for i, n := range *list {
+		b.at = position{list, i + 1}
 		b.stmt(n)
+	}
+	b.at = position{list, len(*list)}
+}
+
+// init translates the statements that order has attached to n, a condition or
+// the case of a switch statement, because they run whenever n is evaluated.
+func (b *builder) init(n ir.Node) {
+	if len(n.Init()) != 0 {
+		b.stmts(n.(ir.InitNode).PtrInit())
 	}
 }
 
 // block translates a list with a scope of its own.
-func (b *builder) block(list ir.Nodes) {
+func (b *builder) block(list *ir.Nodes) {
 	b.scoped(func() { b.stmts(list) })
 }
 
@@ -342,22 +337,25 @@ func (b *builder) stmt(n ir.Node) {
 	if n == nil {
 		return
 	}
-	mark := len(b.temps)
+	mark, at := len(b.temps), b.at
+	if len(n.Init()) != 0 {
+		b.unsupported(n, "%v with statements attached", n.Op())
+	}
 	switch n.Op() {
 	case ir.OIF:
-		b.scoped(func() { b.ifStmt(n.(*ir.IfStmt)) })
+		b.ifStmt(n.(*ir.IfStmt))
 	case ir.OFOR:
-		b.scoped(func() { b.forStmt(n.(*ir.ForStmt)) })
+		b.forStmt(n.(*ir.ForStmt))
 	case ir.ORANGE:
-		b.scoped(func() { b.rangeStmt(n.(*ir.RangeStmt)) })
+		b.rangeStmt(n.(*ir.RangeStmt))
 	case ir.OSWITCH:
-		b.scoped(func() { b.switchStmt(n.(*ir.SwitchStmt)) })
+		b.switchStmt(n.(*ir.SwitchStmt))
 	case ir.OSELECT:
-		b.scoped(func() { b.selectStmt(n.(*ir.SelectStmt)) })
+		b.selectStmt(n.(*ir.SelectStmt))
 	default:
-		b.stmts(n.Init())
 		b.simpleStmt(n)
 	}
+	b.at = at
 	b.endTemps(mark)
 }
 
@@ -370,7 +368,7 @@ func (b *builder) simpleStmt(n ir.Node) {
 		// No effect.
 
 	case ir.OBLOCK:
-		b.block(n.(*ir.BlockStmt).List)
+		b.block(&n.(*ir.BlockStmt).List)
 
 	case ir.ODCL:
 		b.declare(n.(*ir.Decl).X)
@@ -392,76 +390,56 @@ func (b *builder) simpleStmt(n ir.Node) {
 		if b.next == nil {
 			b.unsupported(n, "fallthrough outside a switch")
 		}
+		b.at.Index--
 		b.endScopes(b.targets[len(b.targets)-1].depth)
 		b.jump(b.next)
 
 	case ir.OAS:
 		n := n.(*ir.AssignStmt)
-		b.prepare(n.X, n.Y)
+		p := b.place(n.X)
 		if n.Y == nil {
-			b.store(b.place(n.X), none, n)
+			b.store(p, none, n)
 			break
 		}
-		p := b.place(n.X)
-		b.assign(p, b.value(n.Y), n.Y.Type(), n)
+		// Package walk adds the element before it evaluates the rest, unless
+		// that is a call, which has a statement of its own.
+		b.insert(&p, n)
+		b.store(p, b.value(n.Y), n)
 
 	case ir.OASOP:
 		b.assignOp(n.(*ir.AssignOpStmt))
 
-	case ir.OAS2:
-		n := n.(*ir.AssignListStmt)
-		if len(n.Lhs) != len(n.Rhs) {
-			b.unsupported(n, "assignment of %d values to %d variables", len(n.Rhs), len(n.Lhs))
-		}
-		b.prepare(n.Lhs...)
-		b.prepare(n.Rhs...)
-		places := b.places(n.Lhs)
-		b.assignEach(n, n.Lhs, places, n.Rhs)
-
 	case ir.OAS2FUNC:
 		n := n.(*ir.AssignListStmt)
-		b.prepare(n.Lhs...)
-		call := n.Rhs[0].(*ir.CallExpr)
-		b.stmts(call.Init())
-		b.prepare(operandsOf(call)...)
-		results := b.call(call)
-		places := b.places(n.Lhs)
-		if len(results) != len(places) {
-			b.unsupported(n, "call with %d results assigned to %d variables", len(results), len(places))
+		results := b.call(n.Rhs[0].(*ir.CallExpr))
+		if len(results) != len(n.Lhs) {
+			b.unsupported(n, "call with %d results assigned to %d variables", len(results), len(n.Lhs))
 		}
-		for i, p := range places {
-			b.assign(p, results[i], call.Fun.Type().Result(i).Type, n)
+		for i, x := range n.Lhs {
+			b.store(b.place(x), results[i], n)
 		}
 
 	case ir.OAS2DOTTYPE, ir.OAS2MAPR, ir.OAS2RECV:
 		n := n.(*ir.AssignListStmt)
-		b.prepare(n.Lhs...)
-		b.prepare(n.Rhs...)
-		v := b.value(n.Rhs[0])
-		places := b.places(n.Lhs)
-		b.assign(places[0], v, n.Rhs[0].Type(), n)
-		b.store(places[1], none, n)
+		b.store(b.place(n.Lhs[0]), b.value(n.Rhs[0]), n)
+		b.store(b.place(n.Lhs[1]), none, n)
 
 	case ir.ORETURN:
-		n := n.(*ir.ReturnStmt)
-		if len(n.Results) != 0 {
-			if len(n.Results) != len(b.Results) {
-				b.unsupported(n, "return of %d values for %d results", len(n.Results), len(b.Results))
-			}
-			b.prepare(n.Results...)
-			names := make([]ir.Node, len(b.Results))
-			places := make([]place, len(b.Results))
-			for i, f := range b.Fn.Type().Results() {
-				names[i] = f.Nname.(*ir.Name)
-				places[i] = place{kind: placeFrame, frame: b.Results[i], typ: f.Type}
-			}
-			b.assignEach(n, names, places, n.Results)
+		if n := n.(*ir.ReturnStmt); len(n.Results) != 0 {
+			b.unsupported(n, "return statement that assigns the results")
+		}
+		b.jump(b.ret)
+
+	case ir.OTAILCALL:
+		// The function ends, and passes the results on.
+		n := n.(*ir.TailCallStmt)
+		for i, r := range b.call(n.Call) {
+			b.copy(b.Results[i], r, n)
 		}
 		b.jump(b.ret)
 
 	case ir.OSEND:
 		n := n.(*ir.SendStmt)
-		b.prepare(n.Chan, n.Value)
 		ch := b.value(n.Chan)
 		b.send(ch, b.value(n.Value), n)
 
@@ -473,11 +451,9 @@ func (b *builder) simpleStmt(n ir.Node) {
 		b.deferStmt(n.(*ir.GoDeferStmt))
 
 	case ir.OCALLFUNC, ir.OCALLINTER:
-		b.prepare(operandsOf(n)...)
 		b.call(n.(*ir.CallExpr))
 
 	case ir.OCOPY, ir.ODELETE, ir.OCLEAR, ir.OCLOSE, ir.OPANIC, ir.OPRINT, ir.OPRINTLN, ir.ORECOVER, ir.ORECV, ir.OCHECKNIL:
-		b.prepare(operandsOf(n)...)
 		b.evaluate(n)
 	}
 }
@@ -501,6 +477,7 @@ func (b *builder) breakStmt(n *ir.BranchStmt) {
 		if to == nil || n.Label != nil && n.Label != t.label {
 			continue
 		}
+		b.at.Index--
 		b.endScopes(t.depth)
 		b.jump(to)
 		return
@@ -516,16 +493,15 @@ func (b *builder) within(t target, f func()) {
 }
 
 func (b *builder) ifStmt(n *ir.IfStmt) {
-	b.stmts(n.Init())
 	mark := len(b.temps)
 	yes, no, done := b.newBlock(), b.newBlock(), b.newBlock()
 	b.cond(n.Cond, yes, no)
 	b.arms(mark, func() {
-		b.block(n.Body)
+		b.block(&n.Body)
 		b.jump(done)
 	}, yes)
 	b.arms(mark, func() {
-		b.block(n.Else)
+		b.block(&n.Else)
 		b.jump(done)
 	}, no)
 	b.release(mark)
@@ -541,10 +517,11 @@ func (b *builder) arms(mark int, f func(), blk *Block) {
 }
 
 func (b *builder) forStmt(n *ir.ForStmt) {
-	b.stmts(n.Init())
+	if n.DistinctVars {
+		b.unsupported(n, "loop variables that each iteration has to copy")
+	}
 	head, body, post, done := b.newBlock(), b.newBlock(), b.newBlock(), b.newBlock()
 	exit := b.newBlock()
-	vars := append([]slotID(nil), b.scopes[len(b.scopes)-1]...)
 	b.jump(head)
 
 	b.cur = head
@@ -557,58 +534,22 @@ func (b *builder) forStmt(n *ir.ForStmt) {
 	b.arms(mark, func() { b.jump(done) }, exit)
 	b.arms(mark, func() {
 		b.within(target{label: n.Label, brk: done, cont: post}, func() {
-			b.block(n.Body)
+			b.block(&n.Body)
 		})
 		b.jump(post)
 	}, body)
 	b.release(mark)
 
 	b.cur = post
-	if n.DistinctVars {
-		b.renew(vars, n)
-	}
 	b.stmt(n.Post)
 	b.jump(head)
 	b.cur = done
 }
 
-// renew gives the next iteration its own copy of the loop variables.
-// The difference shows only if something refers to the variable.
-func (b *builder) renew(vars []slotID, n ir.Node) {
-	for _, id := range vars {
-		v := b.Slots[id].Name
-		if b.byValue(v) || b.Slots[id].words.len() == 0 && !v.Addrtaken() && b.uses[v]&useAssigned == 0 {
-			continue
-		}
-		mark := len(b.temps)
-		t := b.temp(v.Type())
-		if t != none {
-			b.emit(&Event{Op: OpCopy, Node: n, Dst: t, Src: b.whole(id), Move: true})
-		}
-		b.emit(&Event{Op: OpDecl, Node: v, Slots: []slotID{id}})
-		if t != none {
-			b.emit(&Event{Op: OpCopy, Node: n, Dst: b.whole(id), Src: t, Move: true})
-		}
-		b.endTemps(mark)
-	}
-}
-
 func (b *builder) rangeStmt(n *ir.RangeStmt) {
-	// The initializers declare the iteration variables.
-	var vars []*ir.Name
-	for _, init := range n.Init() {
-		if d, ok := init.(*ir.Decl); ok {
-			vars = append(vars, d.X)
-		} else {
-			b.stmt(init)
-		}
+	if n.DistinctVars {
+		b.unsupported(n, "loop variables that each iteration has to copy")
 	}
-	if !n.DistinctVars {
-		for _, v := range vars {
-			b.declare(v)
-		}
-	}
-
 	mark := len(b.temps)
 	t := n.X.Type()
 	elems := t // type whose elements are visited
@@ -616,12 +557,9 @@ func (b *builder) rangeStmt(n *ir.RangeStmt) {
 		elems = t.Elem()
 	}
 	x := none
-	if t.IsArray() && isBlankOrNil(n.Value) {
-		// Only the length of the array is needed. Calls still take place.
-		b.prepare(n.X)
-	} else {
-		x = b.snapshot(b.expr(n.X), t, n.X)
-	}
+	if !t.IsArray() || !isBlankOrNil(n.Value) {
+		x = b.value(n.X)
+	} // else only the length of the array is needed
 
 	head, body, exit, done := b.newBlock(), b.newBlock(), b.newBlock(), b.newBlock()
 	b.jump(head)
@@ -635,17 +573,11 @@ func (b *builder) rangeStmt(n *ir.RangeStmt) {
 
 	b.cur = body
 	b.within(target{label: n.Label, brk: exit, cont: head}, func() {
-		b.scoped(func() {
-			if n.DistinctVars {
-				for _, v := range vars {
-					b.declare(v)
-				}
-			}
-			inner := len(b.temps)
-			b.rangeAssign(n, x, elems)
-			b.endTemps(inner)
-			b.stmts(n.Body)
-		})
+		b.at = position{&n.Body, 0}
+		inner := len(b.temps)
+		b.rangeAssign(n, x, elems)
+		b.endTemps(inner)
+		b.block(&n.Body)
 	})
 	b.jump(head)
 	b.arms(mark, func() { b.jump(done) }, exit)
@@ -653,58 +585,44 @@ func (b *builder) rangeStmt(n *ir.RangeStmt) {
 	b.cur = done
 }
 
-// rangeAssign assigns the iteration values of the next element of x.
+// rangeAssign assigns the iteration values of the next element of x. The
+// variables are temporaries, or they have no pointers. Only a loop that clears
+// a map stays as it was written, since package walk recognizes it.
 func (b *builder) rangeAssign(n *ir.RangeStmt, x Ref, t *types.Type) {
-	if t.IsChan() {
-		v := b.receive(x, t, n)
-		b.prepare(n.Key)
-		b.assign(b.place(n.Key), v, t.Elem(), n)
-		return
-	}
-	b.prepare(n.Key, n.Value)
-	places := b.places(ir.Nodes{n.Key, n.Value})
-	key, val := places[0], places[1]
-	load := func(p place, elem *types.Type, off int32) Ref {
+	key, val := b.place(n.Key), b.place(n.Value)
+	load := func(p place, off int32) Ref {
 		if p.kind == placeBlank {
 			return none
 		}
-		dst := b.temp(elem)
+		dst := b.temp(p.typ)
 		b.emit(&Event{Op: OpLoad, Node: n, Dst: dst, Ptr: x, Off: off, Fail: n.X.Type().IsPtr(), Index: n})
 		return dst
 	}
-	// Read both values before assigning either, since x may refer to the
-	// variable for the key.
 	k, v := none, none
-	index, elem := types.Types[types.TINT], (*types.Type)(nil)
 	switch {
-	case t.IsInteger():
-		index = t
-	case t.IsString():
-		elem = types.RuneType
+	case t.IsInteger(), t.IsString():
+	case t.IsChan():
+		k = b.receive(x, t, n)
 	case t.IsArray() && !n.X.Type().IsPtr():
-		elem = t.Elem()
 		if val.kind != placeBlank {
-			v = b.load(place{kind: placeFrame, frame: x, elem: true, index: n, typ: elem}, n)
+			v = b.load(place{kind: placeFrame, frame: x, elem: true, index: n, typ: t.Elem()}, n)
 		}
 	case t.IsSlice(), t.IsArray():
-		elem = t.Elem()
-		v = load(val, elem, 0)
+		v = load(val, 0)
 	case t.IsMap():
-		index, elem = t.Key(), t.Elem()
-		off := b.layouts.of(index).len()
+		off := b.layouts.of(t.Key()).len()
 		if b.layouts.mapEntry(t).mixed {
 			off = unknownOffset
 		}
-		k, v = load(key, index, 0), load(val, elem, off)
+		k, v = load(key, 0), load(val, off)
 	default:
 		b.unsupported(n, "range over %v", t)
 	}
-	b.assign(key, k, index, n)
-	b.assign(val, v, elem, n)
+	b.store(key, k, n)
+	b.store(val, v, n)
 }
 
 func (b *builder) switchStmt(n *ir.SwitchStmt) {
-	b.stmts(n.Init())
 	mark := len(b.temps)
 	done, miss := b.newBlock(), b.newBlock()
 	bodies := make([]*Block, len(n.Cases))
@@ -718,10 +636,11 @@ func (b *builder) switchStmt(n *ir.SwitchStmt) {
 	switch {
 	case guard != nil:
 		tagType = guard.X.Type()
-		tag = b.snapshot(b.expr(guard.X), tagType, guard.X)
+		tag = b.value(guard.X)
 	case n.Tag != nil:
+		// If it has pointers, it is a temporary.
 		tagType = n.Tag.Type()
-		tag = b.snapshot(b.expr(n.Tag), tagType, n.Tag)
+		tag = b.value(n.Tag)
 	default:
 		tag = none
 	}
@@ -730,7 +649,7 @@ func (b *builder) switchStmt(n *ir.SwitchStmt) {
 	// them have failed, wherever it appears.
 	def := done
 	for i, cas := range n.Cases {
-		b.stmts(cas.Init())
+		b.init(cas)
 		if len(cas.List) == 0 {
 			def = bodies[i]
 		}
@@ -742,7 +661,8 @@ func (b *builder) switchStmt(n *ir.SwitchStmt) {
 			case n.Tag == nil:
 				b.cond(x, bodies[i], next)
 			default:
-				v := b.expr(x)
+				b.init(x)
+				v := b.evaluate(x)
 				b.compare(x, tag, v, tagType, x.Type())
 				b.branch(x, bodies[i], next)
 			}
@@ -764,13 +684,14 @@ func (b *builder) switchStmt(n *ir.SwitchStmt) {
 				b.next = bodies[i+1]
 			}
 			b.cur = bodies[i]
+			b.at = position{&cas.Body, 0}
 			b.scoped(func() {
 				if cas.Var != nil {
 					b.declare(cas.Var)
 					b.bindCase(cas, tag, tagType)
 				}
 				b.endSlots(b.temps[mark:])
-				b.stmts(cas.Body)
+				b.stmts(&cas.Body)
 			})
 			b.jump(done)
 		}
@@ -791,11 +712,10 @@ func (b *builder) bindCase(cas *ir.CaseClause, tag Ref, tagType *types.Type) {
 }
 
 func (b *builder) selectStmt(n *ir.SelectStmt) {
-	b.stmts(n.Init())
 	mark := len(b.temps)
 
-	// Channels and values to send are evaluated once, in source order,
-	// before a case is chosen.
+	// The channels, the values to send and the variables that receive one are
+	// temporaries.
 	type operands struct{ ch, val Ref }
 	ops := make([]operands, len(n.Cases))
 	recv := func(n *ir.AssignListStmt) *ir.UnaryExpr {
@@ -811,13 +731,10 @@ func (b *builder) selectStmt(n *ir.SelectStmt) {
 		}
 		switch comm := cas.Comm.(type) {
 		case *ir.SendStmt:
-			b.stmts(comm.Init())
-			ops[i].ch = b.snapshot(b.expr(comm.Chan), comm.Chan.Type(), comm)
-			ops[i].val = b.snapshot(b.expr(comm.Value), comm.Value.Type(), comm)
+			ops[i].ch = b.value(comm.Chan)
+			ops[i].val = b.value(comm.Value)
 		case *ir.AssignListStmt:
-			r := recv(comm)
-			b.stmts(r.Init())
-			ops[i].ch = b.snapshot(b.expr(r.X), r.X.Type(), comm)
+			ops[i].ch = b.value(recv(comm).X)
 		default:
 			b.unsupported(comm, "select case %v", comm.Op())
 		}
@@ -834,29 +751,19 @@ func (b *builder) selectStmt(n *ir.SelectStmt) {
 	b.within(target{label: n.Label, brk: done}, func() {
 		for i, cas := range n.Cases {
 			b.cur = bodies[i]
-			b.scoped(func() {
-				inner := len(b.temps)
-				switch comm := cas.Comm.(type) {
-				case *ir.SendStmt:
-					b.send(ops[i].ch, ops[i].val, comm)
-				case *ir.AssignListStmt:
-					// Each variable is assigned by a statement of its own.
-					r := recv(comm)
-					v := b.receive(ops[i].ch, r.X.Type(), comm)
-					b.stmts(comm.Init())
-					for k, x := range comm.Lhs {
-						b.prepare(x)
-						if k == 0 {
-							b.assign(b.place(x), v, r.Type(), comm)
-						} else {
-							b.store(b.place(x), none, comm)
-						}
-					}
-				}
-				b.endTemps(inner)
-				b.endSlots(b.temps[mark:])
-				b.stmts(cas.Body)
-			})
+			b.at = position{&cas.Body, 0}
+			inner := len(b.temps)
+			switch comm := cas.Comm.(type) {
+			case *ir.SendStmt:
+				b.send(ops[i].ch, ops[i].val, comm)
+			case *ir.AssignListStmt:
+				v := b.receive(ops[i].ch, recv(comm).X.Type(), comm)
+				b.store(b.place(comm.Lhs[0]), v, comm)
+				b.store(b.place(comm.Lhs[1]), none, comm)
+			}
+			b.endTemps(inner)
+			b.endSlots(b.temps[mark:])
+			b.block(&cas.Body)
 			b.jump(done)
 		}
 	})
@@ -876,8 +783,6 @@ func (b *builder) goCall(n *ir.GoDeferStmt) *Call {
 	if n.DeferAt != nil || call.DeferAt != nil {
 		b.unsupported(n, "defer in the body of a range over a function")
 	}
-	b.stmts(call.Init())
-	b.prepare(operandsOf(call)...)
 	return b.operands(call)
 }
 

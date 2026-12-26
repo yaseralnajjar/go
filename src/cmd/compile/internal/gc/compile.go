@@ -32,20 +32,6 @@ var (
 	compilequeue []*ir.Func // functions waiting to be compiled
 )
 
-// orderFuncs orders fns before the first of them is walked. Functions that
-// are generated later are ordered by walk.
-func orderFuncs(fns []*ir.Func) {
-	for _, fn := range fns {
-		if ir.FuncName(fn) == "_" {
-			continue // see enqueueFunc
-		}
-		walk.Order(fn)
-	}
-	// enqueueFunc would not notice these errors, and compile functions
-	// that Walk has left alone.
-	base.ExitIfErrors()
-}
-
 func enqueueFunc(fn *ir.Func, symABIs *ssagen.SymABIs) {
 	if ir.CurFunc != nil {
 		base.FatalfAt(fn.Pos(), "enqueueFunc %v inside %v", fn, ir.CurFunc)

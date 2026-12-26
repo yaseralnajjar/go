@@ -315,7 +315,7 @@ func (f *frame) element(e *Event) (i, size int32) {
 		}
 		return e.Elem, int32(len(n.List))
 	case *ir.IndexExpr:
-		return int32(ir.Int64Val(n.Index)), int32(n.X.Type().NumElem())
+		return indexes[n], int32(n.X.Type().NumElem())
 	case *ir.RangeStmt:
 		return f.index[n], int32(n.X.Type().NumElem())
 	}
@@ -545,14 +545,14 @@ func (f *frame) allocate(e *Event) pointer {
 		}
 		size := int32(ir.Int64Val(n.Len))
 		room := size
-		if n.Cap != nil {
+		if n.Cap != nil && n.Op() != ir.OMAKESLICECOPY {
 			room = int32(ir.Int64Val(n.Cap))
 		}
 		return pointer{mem: f.alloc(memHeap, site.Type.Elem(), room), len: size}
 	case siteLiteral:
 		if n, ok := e.Node.(*ir.CompLitExpr); ok {
 			if n.Op() == ir.OMAPLIT {
-				return pointer{mem: f.table(memMap, n.Type())}
+				return pointer{mem: f.mapLit(n)}
 			}
 			size := int32(len(n.List))
 			return pointer{mem: f.alloc(memHeap, site.Type.Elem(), size), len: size}
@@ -578,7 +578,7 @@ func (f *frame) advance(e *Event, p pointer) (pointer, bool) {
 	switch n := e.Index.(type) {
 	case nil:
 	case *ir.IndexExpr:
-		i := int32(ir.Int64Val(n.Index))
+		i := indexes[n]
 		if n.X.Type().IsArray() {
 			p.elem *= int32(n.X.Type().NumElem())
 		} else if i >= p.len {
@@ -638,12 +638,6 @@ func (f *frame) copyEvent(e *Event) {
 		if !e.Maybe {
 			f.chosen[e.Node] = f.decide(e.Node)
 		} else if vals[0].number() != f.chosen[e.Node].n {
-			return
-		}
-	case ir.OSTR2BYTES, ir.OBYTES2STR:
-		// The second step replaces the operand, unless it is used in place.
-		// The new contents may also be read-only.
-		if e.Maybe && f.chosen[e.Node].n != 0 {
 			return
 		}
 	case ir.OAPPEND, ir.OADDSTR, ir.OASOP:
@@ -716,7 +710,7 @@ func (f *frame) loadEvent(e *Event) bool {
 		f.index[x] = c.n
 	}
 	switch e.Node.Op() {
-	case ir.OCOPY:
+	case ir.OCOPY, ir.OMAKESLICECOPY:
 		p.bulk = f.decide(e.Node).n
 		if p.mem != nil {
 			f.check(e, p.mem)
@@ -801,7 +795,7 @@ func (f *frame) storeEvent(e *Event) bool {
 	}
 
 	switch e.Node.Op() {
-	case ir.OCOPY:
+	case ir.OCOPY, ir.OMAKESLICECOPY:
 		if n != 0 {
 			f.moveElements(e, p, vals[0], 0)
 		} else if p.mem != nil {
@@ -827,6 +821,13 @@ func (f *frame) storeEvent(e *Event) bool {
 			return true // nothing to append
 		}
 		if e.Node.(*ir.CallExpr).IsDDD {
+			// Nothing, or zeros because the slice is one that make returns.
+			for i := range c.m - c.n {
+				q := p
+				q.elem += c.n + i
+				f.access(logStore, q.mem, q.off, q.elem, vals)
+				f.write(e, regionAt(q, n, size), vals)
+			}
 			return true
 		}
 		p.elem += c.n + c.added

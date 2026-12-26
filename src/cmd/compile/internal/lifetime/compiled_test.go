@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -22,9 +23,10 @@ var driverFile = filepath.Join("testdata", "driver", "driver.go")
 
 // TestCompiled compares the interpreter with compiled code: the results of
 // a function, whether it panics, and the state of memory afterwards. This
-// covers the order of evaluation where the language leaves it open, and
-// thereby shows that the graphs have the order of the compiler, because
-// TestDifferential compares them with the interpreter.
+// covers the order of evaluation where the language leaves it open. The
+// interpreter executes the program as Lower orders it, so the test shows that
+// this has the same effect as the ordinary order, and TestDifferential that
+// the graphs have it, too.
 func TestCompiled(t *testing.T) {
 	testenv.MustHaveGoRun(t)
 	fns := load(t)
@@ -60,7 +62,7 @@ func TestCompiled(t *testing.T) {
 		fmt.Fprintf(&table, "\t%q: %s,\n", fn.Sym().Name, fn.Sym().Name)
 	}
 	table.WriteString("}\n")
-	args := []string{"run"}
+	var files []string
 	for name, text := range map[string]string{
 		"random.go": compiledProgram(randomProgram(*randomSeed, *randomFuncs)),
 		"forms.go":  compiledProgram(string(forms)),
@@ -72,40 +74,76 @@ func TestCompiled(t *testing.T) {
 		if err := os.WriteFile(name, []byte(text), 0o666); err != nil {
 			t.Fatal(err)
 		}
-		args = append(args, name)
+		files = append(files, name)
 	}
-	cmd := testenv.Command(t, testenv.GoToolPath(t), args...)
-	cmd.Stdin = strings.NewReader(input.String())
-	var stderr strings.Builder
-	cmd.Stderr = &stderr
-	out, err := cmd.Output()
-	if err != nil {
-		t.Fatalf("%v\n%s", err, stderr.String()[:min(stderr.Len(), 4000)])
-	}
-	got := strings.Split(strings.TrimSpace(string(out)), "\n")
-	if len(got) != len(want) {
-		t.Fatalf("%d results of %d calls", len(got), len(want))
-	}
-	bad := 0
-	last := ""
-	for i := range got {
-		if got[i] == want[i] {
-			continue
+	compare := func(t *testing.T, exe string) {
+		cmd := testenv.Command(t, exe)
+		cmd.Stdin = strings.NewReader(input.String())
+		var stderr strings.Builder
+		cmd.Stderr = &stderr
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("%v\n%s", err, stderr.String()[:min(stderr.Len(), 4000)])
 		}
-		name, _, _ := strings.Cut(want[i], " ")
-		if name == last {
-			continue
+		got := strings.Split(strings.TrimSpace(string(out)), "\n")
+		if len(got) != len(want) {
+			t.Fatalf("%d results of %d calls", len(got), len(want))
 		}
-		last = name
-		if bad++; bad <= 5 {
-			fn := fns[slices.IndexFunc(fns, func(fn *ir.Func) bool { return fn.Sym().Name == name })]
-			t.Errorf("interpreter: %s\ncompiled:    %s\n%s", want[i], got[i], source(fn))
+		bad := 0
+		last := ""
+		for i := range got {
+			if got[i] == want[i] {
+				continue
+			}
+			name, _, _ := strings.Cut(want[i], " ")
+			if name == last {
+				continue
+			}
+			last = name
+			if bad++; bad <= 5 {
+				fn := fns[slices.IndexFunc(fns, func(fn *ir.Func) bool { return fn.Sym().Name == name })]
+				t.Errorf("interpreter: %s\ncompiled:    %s\n%s", want[i], got[i], source(fn))
+			}
+		}
+		if bad > 5 {
+			t.Errorf("%d functions differ", bad)
 		}
 	}
-	if bad > 5 {
-		t.Errorf("%d functions differ", bad)
-	}
-	t.Logf("%d calls, of which %d get to generic code and %d to a type from a dictionary", len(got), generic, dynamic)
+	// The ordinary compiler shares no part of the owner mode of package walk
+	// with the interpreter.
+	t.Run("ordinary", func(t *testing.T) {
+		exe := filepath.Join(dir, "ordinary.exe")
+		cmd := testenv.Command(t, testenv.GoToolPath(t), append([]string{"build", "-o", exe}, files...)...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%v\n%s", err, out)
+		}
+		compare(t, exe)
+	})
+	t.Run("lowered", func(t *testing.T) {
+		if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
+			t.Skip("the test has a compiler for linux/amd64")
+		}
+		list := testenv.Command(t, testenv.GoToolPath(t), "list", "-export", "-deps", "-f", "{{if .Export}}packagefile {{.ImportPath}}={{.Export}}{{end}}",
+			"bufio", "fmt", "math/rand", "os", "reflect", "slices", "strings")
+		cfg, err := list.Output()
+		if err != nil {
+			t.Fatalf("go list: %v", err)
+		}
+		importcfg, object, exe := filepath.Join(dir, "importcfg"), filepath.Join(dir, "lowered.o"), filepath.Join(dir, "lowered.exe")
+		if err := os.WriteFile(importcfg, cfg, 0o666); err != nil {
+			t.Fatal(err)
+		}
+		_, obj := Compile(t, append([]string{"-p=main", "-d=lowerlifetime=1", "-importcfg=" + importcfg}, files...)...)
+		if err := os.WriteFile(object, obj, 0o666); err != nil {
+			t.Fatal(err)
+		}
+		link := testenv.Command(t, testenv.GoToolPath(t), "tool", "link", "-importcfg="+importcfg, "-o", exe, object)
+		if out, err := link.CombinedOutput(); err != nil {
+			t.Fatalf("link: %v\n%s", err, out)
+		}
+		compare(t, exe)
+	})
+	t.Logf("%d calls, of which %d get to generic code and %d to a type from a dictionary", len(want), generic, dynamic)
 	if *randomFuncs >= 400 && (generic == 0 || dynamic == 0) {
 		t.Error("the calls leave out generic code")
 	}

@@ -116,6 +116,34 @@ func order() {
 
 func pair() (int, int) { return 1, 2 }
 
+type node struct {
+	next *node
+	name string
+}
+
+func change(n *node) *node {
+	n.next, n.name = &node{name: "changed"}, "new"
+	return n
+}
+
+func names(a, b *node) { println(a.next != nil, a.name, b.name) }
+
+// The setting moves allocations out of these statements, and takes the
+// assignments apart.
+func owners(s string) {
+	n := &node{name: "old"}
+	names(&node{n.next, s + n.name}, change(n))
+	list := []any{"first", "second"}
+	var v any
+	for list[0], v = range list {
+		break
+	}
+	println(list[0].(int), v.(string))
+	k, m := n, map[*node]*node{}
+	k, m[k] = nil, n
+	println(k == nil, m[n] == n)
+}
+
 func recovers(n int) (r int) {
 	defer func() {
 		if e := recover(); e != nil {
@@ -177,6 +205,7 @@ func main() {
 	println(direct("s"))
 	println(show(1), show("x"), show(named(1)))
 	order()
+	owners("s")
 	println(recovers(2), recovers(5))
 	channels()
 	println(iterate())

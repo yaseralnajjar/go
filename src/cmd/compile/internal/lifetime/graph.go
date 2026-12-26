@@ -13,9 +13,8 @@ import (
 )
 
 // A Graph is the control flow of one function as a sequence of steps in
-// evaluation order. Typed IR leaves the order, the initializers and the
-// short circuits implicit, and it says nothing about where a failing
-// operation continues. Here each is explicit.
+// evaluation order. It is made of ordered IR, see Lower, which says nothing
+// about where a failing operation continues. Here that is explicit.
 //
 // Only words that can refer to other storage are represented. A step
 // that computes a number appears only if it can panic or reads storage
@@ -115,6 +114,7 @@ type Site struct {
 	words *layout
 	many  bool     // the elements of the storage share words
 	maybe bool     // the program may use the storage of an operand instead
+	frame bool     // the storage is always in the frame
 	fn    *ir.Func // the body of a closure or method value, if it is known
 }
 
@@ -182,6 +182,19 @@ type Event struct {
 	Call  *Call
 	Slots []slotID
 	Cause cause
+	At    position
+}
+
+// A position is where code that has to run directly after an event can go: in
+// front of the element of List with the given index, or at its end. That is
+// after the whole statement that the event belongs to, or in the body that
+// follows if the event is part of a statement with one. For the end of the
+// variables that break and similar statements leave, it is in front of that
+// statement. Events that end the function have no position, since any return
+// statement or panic leads there.
+type position struct {
+	List  *ir.Nodes
+	Index int
 }
 
 // A Call describes the callee and operands of a call, go or deferred call.

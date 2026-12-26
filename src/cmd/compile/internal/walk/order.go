@@ -40,26 +40,37 @@ import (
 
 // orderState holds state during the ordering process.
 type orderState struct {
-	out  []ir.Node             // list of generated statements
-	temp []*ir.Name            // stack of temporary variables
-	free map[string][]*ir.Name // free list of unused temporaries, by type.LinkString().
-	edit func(ir.Node) ir.Node // cached closure of o.exprNoLHS
+	out   []ir.Node             // list of generated statements
+	temp  []*ir.Name            // stack of temporary variables
+	free  map[string][]*ir.Name // free list of unused temporaries, by type.LinkString().
+	edit  func(ir.Node) ir.Node // cached closure of o.exprNoLHS
+	owner bool                  // only variables own storage between statements, see owner.go
 }
 
 // order rewrites fn.Nbody to apply the ordering constraints
-// described in the comment at the top of the file.
-func order(fn *ir.Func) {
+// described in the comment at the top of the file, and with owner set also
+// those in owner.go.
+func order(fn *ir.Func, owner bool) {
 	if base.Flag.W > 1 {
 		s := fmt.Sprintf("\nbefore order %v", fn.Sym())
 		ir.DumpList(s, fn.Body)
 	}
 	ir.SetPos(fn) // Set reasonable position for instrumenting code. See issue 53688.
-	orderBlock(&fn.Body, map[string][]*ir.Name{})
+	o := orderState{free: map[string][]*ir.Name{}, owner: owner}
+	o.block(&fn.Body)
 }
 
 // append typechecks stmt and appends it to out.
 func (o *orderState) append(stmt ir.Node) {
-	o.out = append(o.out, typecheck.Stmt(stmt))
+	o.add(typecheck.Stmt(stmt))
+}
+
+// add appends the ordered statement n to out.
+func (o *orderState) add(n ir.Node) {
+	if o.owner {
+		o.hoist(n)
+	}
+	o.out = append(o.out, n)
 }
 
 // newTemp allocates a new temporary with the given type,
@@ -408,6 +419,14 @@ func (o *orderState) markTemp() ordermarker {
 // popTemp pops temporaries off the stack until reaching the mark,
 // which must have been returned by markTemp.
 func (o *orderState) popTemp(mark ordermarker) {
+	if o.owner {
+		o.clearTemp(mark)
+	}
+	o.freeTemp(mark)
+}
+
+// freeTemp is popTemp for code after which control does not go on.
+func (o *orderState) freeTemp(mark ordermarker) {
 	for _, n := range o.temp[mark:] {
 		key := n.Type().LinkString()
 		o.free[key] = append(o.free[key], n)
@@ -495,18 +514,16 @@ func (o *orderState) edge() {
 		[]ir.Node{ir.NewAssignOpStmt(base.Pos, ir.OADD, counter, ir.NewInt(base.Pos, 1))}))
 }
 
-// orderBlock orders the block of statements in n into a new slice,
+// block orders the block of statements in n into a new slice,
 // and then replaces the old slice in n with the new slice.
-// free is a map that can be used to obtain temporary variables by type.
-func orderBlock(n *ir.Nodes, free map[string][]*ir.Name) {
+func (o *orderState) block(n *ir.Nodes) {
 	if len(*n) != 0 {
 		// Set reasonable position for instrumenting code. See issue 53688.
 		// It would be nice if ir.Nodes had a position (the opening {, probably),
 		// but it doesn't. So we use the first statement's position instead.
 		ir.SetPos((*n)[0])
 	}
-	var order orderState
-	order.free = free
+	order := orderState{free: o.free, owner: o.owner}
 	mark := order.markTemp()
 	order.edge()
 	order.stmtList(*n)
@@ -520,9 +537,11 @@ func orderBlock(n *ir.Nodes, free map[string][]*ir.Name) {
 //
 //	n.Left = o.exprInPlace(n.Left)
 func (o *orderState) exprInPlace(n ir.Node) ir.Node {
-	var order orderState
-	order.free = o.free
+	order := orderState{free: o.free, owner: o.owner}
 	n = order.expr(n, nil)
+	if o.owner && n != nil {
+		n = order.hoistExpr(n)
+	}
 	n = ir.InitExpr(order.out, n)
 
 	// insert new temporaries from order
@@ -539,8 +558,13 @@ func (o *orderState) exprInPlace(n ir.Node) ir.Node {
 //
 // free is a map that can be used to obtain temporary variables by type.
 func orderStmtInPlace(n ir.Node, free map[string][]*ir.Name) ir.Node {
-	var order orderState
-	order.free = free
+	o := orderState{free: free}
+	return o.stmtInPlace(n)
+}
+
+// stmtInPlace is orderStmtInPlace with the mode and free list of o.
+func (o *orderState) stmtInPlace(n ir.Node) ir.Node {
+	order := orderState{free: o.free, owner: o.owner}
 	mark := order.markTemp()
 	order.stmt(n)
 	order.popTemp(mark)
@@ -617,13 +641,13 @@ func (o *orderState) mapAssign(n ir.Node) {
 		if n.X.Op() == ir.OINDEXMAP {
 			n.Y = o.safeMapRHS(n.Y)
 		}
-		o.out = append(o.out, n)
+		o.add(n)
 	case ir.OASOP:
 		n := n.(*ir.AssignOpStmt)
 		if n.X.Op() == ir.OINDEXMAP {
 			n.Y = o.safeMapRHS(n.Y)
 		}
-		o.out = append(o.out, n)
+		o.add(n)
 	}
 }
 
@@ -655,7 +679,7 @@ func (o *orderState) stmt(n ir.Node) {
 		base.Fatalf("order.stmt %v", n.Op())
 
 	case ir.OINLMARK:
-		o.out = append(o.out, n)
+		o.add(n)
 
 	case ir.OAS:
 		n := n.(*ir.AssignStmt)
@@ -706,13 +730,15 @@ func (o *orderState) stmt(n ir.Node) {
 		n.X = o.expr(n.X, nil)
 		n.Y = o.expr(n.Y, nil)
 
-		if base.Flag.Cfg.Instrumenting || n.X.Op() == ir.OINDEXMAP && (n.AsOp == ir.ODIV || n.AsOp == ir.OMOD) {
+		if base.Flag.Cfg.Instrumenting || n.X.Op() == ir.OINDEXMAP && (n.AsOp == ir.ODIV || n.AsOp == ir.OMOD) ||
+			o.owner && n.X.Op() != ir.ONAME && n.X.Type().IsString() {
 			// Rewrite m[k] op= r into m[k] = m[k] op r so
 			// that we can ensure that if op panics
 			// because r is zero, the panic happens before
 			// the map assignment.
 			// DeepCopy is a big hammer here, but safeExpr
 			// makes sure there is nothing too deep being copied.
+			// In owner mode a new string gets a temporary this way.
 			l1 := o.safeExpr(n.X)
 			l2 := ir.DeepCopy(src.NoXPos, l1)
 			if l2.Op() == ir.OINDEXMAP {
@@ -735,7 +761,7 @@ func (o *orderState) stmt(n ir.Node) {
 		t := o.markTemp()
 		o.exprList(n.Lhs)
 		o.exprList(n.Rhs)
-		o.out = append(o.out, n)
+		o.assignList(n)
 		o.popTemp(t)
 
 	// Special: avoid copy of func call n.Right
@@ -752,7 +778,7 @@ func (o *orderState) stmt(n ir.Node) {
 			n.Rhs = ic.ReturnVars
 
 			o.exprList(n.Rhs)
-			o.out = append(o.out, n)
+			o.assignList(n)
 		} else {
 			o.call(call)
 			o.as2func(n)
@@ -809,14 +835,18 @@ func (o *orderState) stmt(n ir.Node) {
 		ir.OGOTO,
 		ir.OLABEL,
 		ir.OTAILCALL:
-		o.out = append(o.out, n)
+		o.add(n)
 
 	// Special: handle call arguments.
 	case ir.OCALLFUNC, ir.OCALLINTER:
 		n := n.(*ir.CallExpr)
 		t := o.markTemp()
 		o.call(n)
-		o.out = append(o.out, n)
+		if o.owner {
+			o.keepResults(n)
+		} else {
+			o.add(n)
+		}
 		o.popTemp(t)
 
 	case ir.OINLCALL:
@@ -834,7 +864,11 @@ func (o *orderState) stmt(n ir.Node) {
 		n := n.(*ir.UnaryExpr)
 		t := o.markTemp()
 		n.X = o.expr(n.X, nil)
-		o.out = append(o.out, n)
+		if n.Op() == ir.ORECV && o.keepResult(n.Type()) {
+			o.copyExprClear(n)
+		} else {
+			o.add(n)
+		}
 		o.popTemp(t)
 
 	case ir.OCOPY:
@@ -842,23 +876,26 @@ func (o *orderState) stmt(n ir.Node) {
 		t := o.markTemp()
 		n.X = o.expr(n.X, nil)
 		n.Y = o.expr(n.Y, nil)
-		o.out = append(o.out, n)
+		o.add(n)
 		o.popTemp(t)
 
 	case ir.OPRINT, ir.OPRINTLN, ir.ORECOVER:
 		n := n.(*ir.CallExpr)
 		t := o.markTemp()
 		o.call(n)
-		o.out = append(o.out, n)
+		o.add(n)
 		o.popTemp(t)
 
 	// Special: order arguments to inner call but not call itself.
 	case ir.ODEFER, ir.OGO:
 		n := n.(*ir.GoDeferStmt)
+		if o.owner && n.Op() == ir.ODEFER {
+			ir.CurFunc.SetHasDefer(true) // for ascompatee
+		}
 		t := o.markTemp()
 		o.init(n.Call)
 		o.call(n.Call)
-		o.out = append(o.out, n)
+		o.add(n)
 		o.popTemp(t)
 
 	case ir.ODELETE:
@@ -867,7 +904,7 @@ func (o *orderState) stmt(n ir.Node) {
 		n.Args[0] = o.expr(n.Args[0], nil)
 		n.Args[1] = o.expr(n.Args[1], nil)
 		n.Args[1] = o.mapKeyTemp(n.Pos(), n.Args[0].Type(), n.Args[1])
-		o.out = append(o.out, n)
+		o.add(n)
 		o.popTemp(t)
 
 	// Clean temporaries from condition evaluation at
@@ -875,10 +912,10 @@ func (o *orderState) stmt(n ir.Node) {
 	case ir.OFOR:
 		n := n.(*ir.ForStmt)
 		t := o.markTemp()
-		n.Cond = o.exprInPlace(n.Cond)
-		orderBlock(&n.Body, o.free)
-		n.Post = orderStmtInPlace(n.Post, o.free)
-		o.out = append(o.out, n)
+		n.Cond = o.cond(n.Cond)
+		o.block(&n.Body)
+		n.Post = o.stmtInPlace(n.Post)
+		o.add(n)
 		o.popTemp(t)
 
 	// Clean temporaries from condition at
@@ -886,11 +923,11 @@ func (o *orderState) stmt(n ir.Node) {
 	case ir.OIF:
 		n := n.(*ir.IfStmt)
 		t := o.markTemp()
-		n.Cond = o.exprInPlace(n.Cond)
+		n.Cond = o.cond(n.Cond)
 		o.popTemp(t)
-		orderBlock(&n.Body, o.free)
-		orderBlock(&n.Else, o.free)
-		o.out = append(o.out, n)
+		o.block(&n.Body)
+		o.block(&n.Else)
+		o.add(n)
 
 	case ir.ORANGE:
 		// n.Right is the expression being ranged over.
@@ -981,18 +1018,28 @@ func (o *orderState) stmt(n ir.Node) {
 			// MapIterType contains pointers and needs to be zeroed.
 			n.Prealloc = o.newTemp(reflectdata.MapIterType(), true)
 		}
+		if o.owner && orderBody {
+			o.rangeVars(n)
+		}
 		n.Key = o.exprInPlace(n.Key)
 		n.Value = o.exprInPlace(n.Value)
 		if orderBody {
-			orderBlock(&n.Body, o.free)
+			o.block(&n.Body)
 		}
-		o.out = append(o.out, n)
+		o.add(n)
 		o.popTemp(t)
 
 	case ir.ORETURN:
 		n := n.(*ir.ReturnStmt)
+		t := o.markTemp()
 		o.exprList(n.Results)
-		o.out = append(o.out, n)
+		if o.owner && len(n.Results) != 0 {
+			o.assignResults(n)
+		}
+		o.add(n)
+		if o.owner {
+			o.freeTemp(t)
+		}
 
 	// Special: clean case temporaries in each block entry.
 	// Select must enter one of its blocks, so there is no
@@ -1037,6 +1084,9 @@ func (o *orderState) stmt(n ir.Node) {
 				do := func(i int, t *types.Type) {
 					n := r.Lhs[i]
 					if ir.IsBlank(n) {
+						if o.keepResult(t) {
+							r.Lhs[i] = o.newTemp(t, true)
+						}
 						return
 					}
 					// If this is case x := <-ch or case x, y := <-ch, the case has
@@ -1067,7 +1117,7 @@ func (o *orderState) stmt(n ir.Node) {
 					ir.DumpList("ninit", init)
 					base.Fatalf("ninit on select recv")
 				}
-				orderBlock(ncas.PtrInit(), o.free)
+				o.block(ncas.PtrInit())
 
 			case ir.OSEND:
 				r := r.(*ir.SendStmt)
@@ -1093,14 +1143,14 @@ func (o *orderState) stmt(n ir.Node) {
 		// Also insert any ninit queued during the previous loop.
 		// (The temporary cleaning must follow that ninit work.)
 		for _, cas := range n.Cases {
-			orderBlock(&cas.Body, o.free)
+			o.block(&cas.Body)
 
 			// TODO(mdempsky): Is this actually necessary?
 			// walkSelect appears to walk Ninit.
 			cas.Body.Prepend(ir.TakeInit(cas)...)
 		}
 
-		o.out = append(o.out, n)
+		o.add(n)
 		o.popTemp(t)
 
 	// Special: value being sent is passed as a pointer; make it addressable.
@@ -1116,7 +1166,7 @@ func (o *orderState) stmt(n ir.Node) {
 		} else {
 			n.Value = o.addrTemp(n.Value)
 		}
-		o.out = append(o.out, n)
+		o.add(n)
 		o.popTemp(t)
 
 	// TODO(rsc): Clean temporaries more aggressively.
@@ -1135,12 +1185,15 @@ func (o *orderState) stmt(n ir.Node) {
 
 		t := o.markTemp()
 		n.Tag = o.expr(n.Tag, nil)
+		if o.owner {
+			o.switchTag(n)
+		}
 		for _, ncas := range n.Cases {
 			o.exprListInPlace(ncas.List)
-			orderBlock(&ncas.Body, o.free)
+			o.block(&ncas.Body)
 		}
 
-		o.out = append(o.out, n)
+		o.add(n)
 		o.popTemp(t)
 	}
 
@@ -1320,7 +1373,7 @@ func (o *orderState) expr1(n, lhs ir.Node) ir.Node {
 
 		// Evaluate left-hand side.
 		lhs := o.expr(n.X, nil)
-		o.out = append(o.out, typecheck.Stmt(ir.NewAssignStmt(base.Pos, r, lhs)))
+		o.append(ir.NewAssignStmt(base.Pos, r, lhs))
 
 		// Evaluate right-hand side, save generated code.
 		saveout := o.out
@@ -1328,7 +1381,7 @@ func (o *orderState) expr1(n, lhs ir.Node) ir.Node {
 		t := o.markTemp()
 		o.edge()
 		rhs := o.expr(n.Y, nil)
-		o.out = append(o.out, typecheck.Stmt(ir.NewAssignStmt(base.Pos, r, rhs)))
+		o.append(ir.NewAssignStmt(base.Pos, r, rhs))
 		o.popTemp(t)
 		gen := o.out
 		o.out = saveout
@@ -1567,8 +1620,7 @@ func (o *orderState) as2func(n *ir.AssignListStmt) {
 	results := n.Rhs[0].Type()
 	as := ir.NewAssignListStmt(n.Pos(), ir.OAS2, nil, nil)
 	for i, nl := range n.Lhs {
-		if !ir.IsBlank(nl) {
-			typ := results.Field(i).Type
+		if typ := results.Field(i).Type; !ir.IsBlank(nl) || o.keepResult(typ) {
 			tmp := o.newTemp(typ, typ.HasPointers())
 			n.Lhs[i] = tmp
 			as.Lhs = append(as.Lhs, nl)
@@ -1576,7 +1628,7 @@ func (o *orderState) as2func(n *ir.AssignListStmt) {
 		}
 	}
 
-	o.out = append(o.out, n)
+	o.add(n)
 	o.stmt(typecheck.Stmt(as))
 }
 
@@ -1586,7 +1638,7 @@ func (o *orderState) as2ok(n *ir.AssignListStmt) {
 	as := ir.NewAssignListStmt(n.Pos(), ir.OAS2, nil, nil)
 
 	do := func(i int, typ *types.Type) {
-		if nl := n.Lhs[i]; !ir.IsBlank(nl) {
+		if nl := n.Lhs[i]; !ir.IsBlank(nl) || n.Op() == ir.OAS2RECV && o.keepResult(typ) {
 			var tmp ir.Node = o.newTemp(typ, typ.HasPointers())
 			n.Lhs[i] = tmp
 			as.Lhs = append(as.Lhs, nl)
@@ -1603,6 +1655,6 @@ func (o *orderState) as2ok(n *ir.AssignListStmt) {
 	do(0, n.Rhs[0].Type())
 	do(1, types.Types[types.TBOOL])
 
-	o.out = append(o.out, n)
+	o.add(n)
 	o.stmt(typecheck.Stmt(as))
 }

@@ -88,6 +88,31 @@ func randomKeyFirst(p, q *node) (r *node) {
 	return
 }
 
+// The result that nobody uses refers to a part of the other one.
+func randomUnusedPart(p, q *node) (r *node) {
+	_, x := valueAndNode(q)
+	if coin {
+		_, x = valueAndNode(p)
+	}
+	return x.next
+}
+
+func valueAndNode(q *node) (*int, *node) {
+	x := &node{next: q}
+	return &x.v, x
+}
+
+// The analysis does not tell the fields of w apart, so that a copy of one may
+// become the owner of x.
+func randomWideField(p, q *node) (r *node) {
+	var w wide
+	x := new(node)
+	w.tail.p = x
+	x = nil
+	q.v = w.tail.p.v
+	return q
+}
+
 // The variable s outlives the function on one path only. On the others
 // its contents end with it.
 func randomOutlive(p, q *node) (r *node) {
@@ -212,6 +237,18 @@ func randomArgumentOrder(p, q *node) (r *node) {
 }
 
 func first(p, q *node) *node { return p }
+
+// The literal gets the value that q.next has after the call.
+func randomLiteralOrder(p, q *node) (r *node) {
+	return first(&node{next: q.next}, replace(&q.next, p))
+}
+
+// The key of the new element is the old value of k.
+func randomKeyBefore(p, q *node, m map[string]*node) (r *node) {
+	k := q.str
+	k, m[k] = "x", p
+	return m[k]
+}
 
 // If the type assertion fails, p.next has already changed.
 func randomAssertion(p, q *node, s any) (r *node) {

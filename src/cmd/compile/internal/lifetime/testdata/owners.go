@@ -14,7 +14,7 @@ type node struct {
 var global *node
 
 func local() int {
-	p := new(node) // want "new: unique; released at exit"
+	p := new(node) // want "new: unique; released at exit; in the frame"
 	return p.v
 }
 
@@ -32,7 +32,7 @@ func replaced(n int) int {
 
 // The previous node is still in use when its owner is overwritten.
 func borrowed(c bool) int {
-	p := new(node) // want "new: bounded: in use when its owner ends at .*:38:5; released at exit"
+	p := new(node) // want "new: bounded: in use when its owner ends at .*:38:5; released at exit if still owned; in the frame$"
 	q := p
 	if c {
 		p = new(node) // want "new: unique"
@@ -99,7 +99,7 @@ func dynamic(f func(*node)) {
 	f(new(node)) // want "new: shared: passed to a call of unknown target"
 }
 
-func deferred() (v int) { // want "variable: unique; can stay in the frame"
+func deferred() (v int) { // want "variable: unique; in the frame"
 	p := new(node) // want "new: (unique|bounded)"
 	defer func() { // want "closure: unique"
 		v = p.v
@@ -139,7 +139,7 @@ func listed(n int) int {
 }
 
 func passed() int {
-	p := new(node) // want "new: unique; released at exit"
+	p := new(node) // want "new: unique; released at exit; in the frame"
 	return read(p)
 }
 
@@ -171,7 +171,7 @@ func alias() int {
 }
 
 func aliasWrite() int {
-	p := new(node) // want "unique; released at exit; written while aliased"
+	p := new(node) // want "unique; released at exit; written while aliased; in the frame"
 	q := p
 	p.v = 1
 	return q.v + p.v
@@ -180,14 +180,14 @@ func aliasWrite() int {
 func add(p, q *node) { p.v += q.v }
 
 func addSelf() int {
-	p := new(node) // want "unique; released at exit; written while aliased"
+	p := new(node) // want "unique; released at exit; written while aliased; in the frame"
 	add(p, p)
 	return p.v
 }
 
 func addOther() int {
-	p := new(node)    // want "unique; released at exit$"
-	add(p, new(node)) // want "unique; released at [^;]*$"
+	p := new(node)    // want "unique; released at exit; in the frame$"
+	add(p, new(node)) // want "unique; released at [^;]*; in the frame$"
 	return p.v
 }
 
@@ -225,7 +225,7 @@ func concat(b []byte, e string) string {
 }
 
 func elements() *node {
-	var a [2]*node // want "variable: unique; can stay in the frame"
+	var a [2]*node // want "variable: unique; in the frame"
 	for i := range a {
 		e := &a[i]
 		*e = &node{v: i} // want "composite literal: unplaced"
@@ -268,24 +268,23 @@ func small(i int) func() *node {
 	return func() *node { return a[i] } // want "closure: unique; returned to the caller"
 }
 
-// The compiler makes b the storage of s, because nothing changes it.
+// Escape analysis makes b the storage of s, because nothing changes it.
 func bytesOf(a string) int {
-	s := a + "x"   // want "conversion: bounded: in use when its owner ends"
-	b := []byte(s) // want "conversion: unique; .*may use older storage instead"
+	s := a + "x" // want "conversion: bounded: in use when its owner ends"
+	b := []byte(s)
 	n := int(s[0])
 	s = ""
 	return n + int(b[0])
 }
 
-// Without another use of s, b takes over.
 func bytesMoved(a string) int {
-	s := a + "x"   // want "conversion: unique; released at .* if still owned, at exit if still owned$"
-	b := []byte(s) // want "conversion: unique; .*may use older storage instead"
+	s := a + "x" // want "conversion: unique; released at exit$"
+	b := []byte(s)
 	return int(b[0])
 }
 
 func constant() int {
-	b := []byte("constant") // want "conversion: unique; released .* if still owned; may use older storage instead"
+	b := []byte("constant")
 	return len(b) + int(b[0])
 }
 
@@ -299,8 +298,8 @@ func bytesStored(p *[]byte, s string) {
 }
 
 func bytesRange(a string) (n int) {
-	s := a + "x"                  // want "conversion: bounded: in use when its owner ends"
-	for _, c := range []byte(s) { // want "conversion: unique; .*may use older storage instead"
+	s := a + "x" // want "conversion: bounded: in use when its owner ends"
+	for _, c := range []byte(s) {
 		if s != a {
 			n += int(c)
 		}
@@ -309,19 +308,26 @@ func bytesRange(a string) (n int) {
 	return n
 }
 
-// These look at the bytes and make no string.
+// Only delete makes a string of the bytes. The others look at them in place.
 func textOf(b []byte, m map[string]int, keys map[key]int) int {
-	if string(b) == "a" { // want "conversion: unique; .*may use older storage instead"
+	if string(b) == "a" {
 		return 1
 	}
-	switch string(b[1:]) { // want "conversion: unique; .*may use older storage instead"
+	switch string(b[1:]) {
 	case "b":
 		return 2
 	}
-	n := m[string(b[2:])]                    // want "conversion: unique; .*may use older storage instead"
-	n += keys[key{string(b[3:])}]            // want "conversion: unique; .*may use older storage instead"
-	delete(m, string(b[4:]))                 // want "conversion: unique; .*may use older storage instead"
-	return n + len("x"+string(b[5:])+"yyyy") // want "conversion: unique; .*may use older storage instead" "conversion: unique; released [^;]*$"
+	n := m[string(b[2:])]
+	n += keys[key{string(b[3:])}]
+	delete(m, string(b[4:]))                 // want "conversion: unique; released [^;]*$"
+	return n + len("x"+string(b[5:])+"yyyy") // want "conversion: unique; released [^;]*$"
+}
+
+// The operands of append, len and the last conversion are not made.
+func partly(a string, b []byte) int {
+	s := append([]byte(nil), make([]byte, len(a))...) // want "append: unique; released [^;]*; may use older storage instead$"
+	t := []byte(a + "x")                              // want "conversion: unique; released [^;]*$"
+	return len(string(b)) + len([]rune(a)) + len(s) + int(t[0])
 }
 
 type key struct{ s string }
@@ -393,14 +399,14 @@ func interfaceMethod(g getter, e embedder) int {
 
 // If an assertion with two results fails, x keeps what it refers to.
 func optional() bool {
-	var x any = new(key) // want "new: unique; released at exit if still owned$"
+	var x any = new(key) // want "new: unique; released at exit if still owned; in the frame$"
 	g, ok := x.(getter)
 	_ = g
 	return ok
 }
 
 func optionalPointer() int {
-	var x any = new(key) // want "new: unique; released at exit$"
+	var x any = new(key) // want "new: unique; released at exit; in the frame$"
 	if p, ok := x.(*node); ok {
 		return p.v
 	}
@@ -524,7 +530,7 @@ func newTally(p **node) (*int, *tally) {
 }
 
 func parts(c bool) int {
-	_, q := newTally(nil) // want "call result: bounded" "call result: unplaced: returned while something else may own it"
+	_, q := newTally(nil) // want "call result: unique; released at exit if still owned$" "call result: unplaced: returned while something else may own it"
 	if c {
 		v := new(node)      // want "variable: bounded" "new: unique; released at exit if still owned$"
 		_, q = newTally(&v) // want "call result: bounded" "call result: unplaced: returned while something else may own it"
@@ -605,7 +611,7 @@ type seventy struct {
 
 func field() int {
 	var s seventy
-	n := new(node) // want "new: unique; released at exit if still owned$"
+	n := new(node) // want "new: unique; released at .* if still owned, at exit if still owned; in the frame$"
 	s.last.b = n
 	n = nil
 	return s.last.b.v
@@ -613,7 +619,7 @@ func field() int {
 
 func fields() int {
 	var s seventy
-	n := new(node) // want "new: unique; released at exit if still owned$"
+	n := new(node) // want "new: unique; released at exit if still owned; in the frame$"
 	s.last.b = n
 	n = nil
 	t := s.last
@@ -638,9 +644,10 @@ func numbered() (x any) {
 	return x
 }
 
-// The compiler does not copy the variables of a range statement into a closure.
+// Each iteration has a variable of its own, which nothing changes. The closure
+// has a copy.
 func ranged(list []*node, f func(func() int)) {
-	for _, p := range list { // want "variable: shared: passed to a call of unknown target"
+	for _, p := range list {
 		f(func() int { return p.v }) // want "closure: shared: passed to a call of unknown target"
 	}
 }

@@ -83,7 +83,7 @@ func (m *memory) contents() [][]pointer {
 			return words
 		}
 		for _, cv := range m.fn.ClosureVars {
-			if v := m.env[cv]; byReference[cv.Canonical()] {
+			if v := m.env[cv]; !cv.Byval() {
 				words = append(words, []pointer{{mem: v}})
 			} else {
 				words = append(words, v.contents()...)

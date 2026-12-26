@@ -47,7 +47,7 @@ const (
 	memChan
 	memEntry // of a map or channel
 	memGlobal
-	memStatic // read-only data that the front end has made: see static_test.go
+	memStatic // read-only data that the compiler has made: see static_test.go
 )
 
 // A memory is an object of the program under test. It holds count values
@@ -74,6 +74,7 @@ type memory struct {
 	from     ir.Node              // for the interpreter: what created it
 	creator  *watched             // for the interpreter: in which call
 	env      map[*ir.Name]*memory // for the interpreter: captured variables
+	basic    string               // for the interpreter: the value of a variable that is a number or bool
 	captures [][]pointer          // for the machine: captured words
 
 	// The machine carries out a plan here. See machine_test.go.
@@ -213,8 +214,8 @@ func (w *world) table(kind memoryKind, t *types.Type) *memory {
 // number, and variables have none of their own.
 func (p pointer) number() int32 {
 	switch {
-	case p.mem == nil:
-		return 0
+	case p.mem == nil, p.mem.kind == memStatic && p.mem.data == nil:
+		return 0 // graphs leave out constants
 	case p.mem.kind == memVariable:
 		return -1
 	case p.mem.static():
@@ -353,11 +354,6 @@ func isBytes(t *types.Type) bool { return t.IsSlice() && t.Elem().Kind() == type
 // helpers has the functions of the program by name.
 var helpers map[string]*ir.Func
 
-// mayShare has the conversions for which the compiler may make no copy.
-// Which ones that are is up to TestConversions. For each of them the
-// interpreter makes a copy at one time and none at another.
-var mayShare map[ir.Node]bool
-
 // entry adds an entry to a map or channel.
 func (w *world) entry(m *memory) *memory {
 	e := &memory{kind: memEntry, id: m.id, count: 1}
@@ -447,11 +443,13 @@ type choice struct {
 	added  int32 // number of new elements stored
 }
 
-// An interpreter executes typed IR directly. It shares no code with the
-// translation to graphs, and TestCompiled checks its idea of the order of
-// evaluation against compiled code. Conditions that depend on coin are
-// random. The interpreter records every decision, so that the graph can
-// be executed along the same path.
+// An interpreter executes typed IR directly, after package walk has put it in
+// the order of evaluation: one statement after the other, and the operands of
+// a statement from left to right. It shares no code with the translation to
+// graphs, and TestCompiled checks the results against code that was compiled
+// in the ordinary way. Conditions that depend on coin are random. The
+// interpreter records every decision, so that the graph can be executed along
+// the same path.
 type interpreter struct {
 	*world
 	rand    *rand.Rand
@@ -459,6 +457,7 @@ type interpreter struct {
 	spawned []pointer
 	keys    []mapKey
 	tosses  strings.Builder // outcomes of coin
+	held    string          // where a temporary is not cleared in time, if so
 
 	// unordered is set if the outcome depends on a choice that the run-time
 	// system makes, such as the order of iteration over a map.
@@ -473,8 +472,8 @@ type interpreter struct {
 type activation struct {
 	fn        *ir.Func
 	env       map[*ir.Name]*memory
-	ready     map[ir.Node][]pointer // operands of the statement that have a value already
-	keys      map[ir.Node][]pointer // copies of map keys, by operation
+	temps     []*memory  // the temporaries of package walk among env
+	label     *types.Sym // where to go
 	defers    []pointer
 	panicking bool
 	value     pointer     // of the panic
@@ -490,6 +489,7 @@ const (
 	sigContinue
 	sigFall
 	sigReturn
+	sigGoto // the label is in the activation
 )
 
 // A goPanic is a panic of the program. The value has no type if the run-time
@@ -499,7 +499,7 @@ type goPanic struct{ value pointer }
 // An abandoned run is too long, or blocks.
 type abandoned struct{}
 
-const maxInterpreterSteps = 1000
+const maxInterpreterSteps = 2000
 
 func (in *interpreter) step() {
 	if in.steps++; in.steps > maxInterpreterSteps {
@@ -539,7 +539,7 @@ func (in *interpreter) call(fn *ir.Func, closure *memory, args [][]pointer, defe
 		}(in.running)
 		in.running = c
 	}
-	a := &activation{fn: fn, env: make(map[*ir.Name]*memory), keys: make(map[ir.Node][]pointer), deferring: deferring}
+	a := &activation{fn: fn, env: make(map[*ir.Name]*memory), deferring: deferring}
 	if closure != nil {
 		for name, m := range closure.env {
 			a.env[name] = m
@@ -604,39 +604,75 @@ func (in *interpreter) protect(f func()) (ok bool) {
 }
 
 func (in *interpreter) stmts(a *activation, list ir.Nodes) signal {
-	for _, n := range list {
-		if s := in.stmt(a, n); s != sigNone {
+	held := a.held()
+	for i := 0; i < len(list); i++ {
+		n := list[i]
+		if s := in.stmt(a, n); s == sigGoto {
+			// The compiler makes only jumps out of nested statements.
+			at := slices.IndexFunc(list, func(n ir.Node) bool {
+				l, ok := n.(*ir.LabelStmt)
+				return ok && l.Label == a.label
+			})
+			if at < 0 {
+				return s
+			}
+			i = at
+		} else if s != sigNone {
 			return s
+		}
+		// A temporary is for one statement of the program, and that is over at
+		// the end of the list if it has not begun outside.
+		if i == len(list)-1 {
+			for _, m := range a.held() {
+				if in.held == "" && !slices.Contains(held, m) {
+					in.held = fmt.Sprintf("%v: a temporary refers to %+v after its last use", line(n), m.words)
+				}
+			}
 		}
 	}
 	return sigNone
 }
 
-func (in *interpreter) stmt(a *activation, n ir.Node) signal {
-	in.step()
-	if r, ok := n.(*ir.RangeStmt); ok {
-		return in.rangeStmt(a, r)
+// held returns the temporaries that refer to something.
+func (a *activation) held() (list []*memory) {
+	for _, m := range a.temps {
+		if slices.ContainsFunc(m.words, func(x pointer) bool { return x.mem != nil }) {
+			list = append(list, m)
+		}
 	}
-	in.stmts(a, n.Init())
-	defer func(ready map[ir.Node][]pointer) { a.ready = ready }(a.ready)
-	a.ready = make(map[ir.Node][]pointer)
+	return list
+}
 
+// init executes the statements that belong to the evaluation of n.
+func (in *interpreter) init(a *activation, n ir.Node) {
+	for _, n := range n.Init() {
+		in.stmt(a, n)
+	}
+}
+
+func (in *interpreter) stmt(a *activation, n ir.Node) signal {
+	if n == nil {
+		return sigNone
+	}
+	in.step()
+	if len(n.Init()) != 0 {
+		panic(fmt.Sprintf("%v: %v with statements attached", line(n), n.Op()))
+	}
 	switch n := n.(type) {
 	case *ir.Decl:
-		a.env[n.X] = variable(n.X.Type(), zero(n.X.Type()))
+		v := variable(n.X.Type(), zero(n.X.Type()))
+		if old := a.env[n.X]; old != nil {
+			// Package loopvar declares a bool in each round of a loop, but
+			// assigns it only before.
+			v.basic = old.basic
+		}
+		a.env[n.X] = v
+	case *ir.LabelStmt:
 	case *ir.BlockStmt:
 		return in.stmts(a, n.List)
 	case *ir.AssignStmt:
-		in.early(a, n.X, n.Y)
-		in.assign(a, []ir.Node{n.X}, func(int) ([]pointer, *types.Type) {
-			if n.Y == nil {
-				return zero(n.X.Type()), n.X.Type()
-			}
-			return in.value(a, n.Y), n.Y.Type()
-		})
+		in.assign(a, n)
 	case *ir.AssignOpStmt:
-		// The old value is an operand like any other.
-		in.early(a, n.X, n.Y)
 		p := in.place(a, n.X)
 		old := in.load(p, n.X.Type())
 		in.store(p, n.X.Type(), []pointer{in.concat(n, []pointer{old[0], in.value(a, n.Y)[0]})})
@@ -651,27 +687,25 @@ func (in *interpreter) stmt(a *activation, n ir.Node) signal {
 		for n.Cond == nil || in.cond(a, n.Cond) {
 			if s := in.stmts(a, n.Body); s == sigBreak {
 				break
-			} else if s == sigReturn {
+			} else if s >= sigReturn {
 				return s
 			}
-			if n.DistinctVars {
-				for _, init := range n.Init() {
-					for _, init := range init.Init() {
-						if d, ok := init.(*ir.Decl); ok {
-							a.env[d.X] = variable(d.X.Type(), a.env[d.X].words)
-						}
-					}
-				}
-			}
-			if n.Post != nil {
-				in.stmt(a, n.Post)
-			}
+			in.stmt(a, n.Post)
 		}
+	case *ir.RangeStmt:
+		return in.rangeStmt(a, n)
 	case *ir.SwitchStmt:
 		return in.switchStmt(a, n)
 	case *ir.SelectStmt:
 		return in.selectStmt(a, n)
 	case *ir.BranchStmt:
+		if n.Op() == ir.OGOTO {
+			a.label = n.Label
+			return sigGoto
+		}
+		if n.Label != nil {
+			panic(fmt.Sprintf("%v: %v with a label", line(n), n.Op()))
+		}
 		switch n.Op() {
 		case ir.OBREAK:
 			return sigBreak
@@ -682,180 +716,90 @@ func (in *interpreter) stmt(a *activation, n ir.Node) signal {
 		}
 		panic(n.Op())
 	case *ir.ReturnStmt:
-		in.early(a, n.Results...)
 		if len(n.Results) != 0 {
-			var names []ir.Node
-			for _, r := range a.fn.Type().Results() {
-				names = append(names, r.Nname.(*ir.Name))
-			}
-			in.assignEach(a, n, names, n.Results)
+			panic(fmt.Sprintf("%v: return statement that assigns the results", line(n)))
 		}
 		return sigReturn
 	case *ir.SendStmt:
-		in.early(a, n.Chan, n.Value)
 		ch, v := in.value(a, n.Chan)[0], in.value(a, n.Value)
 		in.send(ch, v)
 	case *ir.GoDeferStmt:
-		fun := n.Call.(*ir.CallExpr).Fun
-		in.early(a, fun)
-		f := in.value(a, fun)[0]
+		f := in.value(a, n.Call.(*ir.CallExpr).Fun)[0]
 		if n.Op() == ir.OGO {
 			in.spawned = append(in.spawned, f)
 		} else {
 			a.defers = append(a.defers, f)
 		}
 	default:
-		in.early(a, children(n)...)
-		in.valueSkipInit(a, n)
+		in.value(a, n)
 	}
 	return sigNone
 }
 
-// assign evaluates the operands on the left, then the values, and then
-// makes the assignments.
-func (in *interpreter) assign(a *activation, lhs []ir.Node, value func(i int) ([]pointer, *types.Type)) {
-	places := in.places(a, lhs)
-	vals := make([][]pointer, len(lhs))
-	typs := make([]*types.Type, len(lhs))
-	for i := range lhs {
-		vals[i], typs[i] = value(i)
-	}
-	for i, x := range lhs {
-		in.assign1(x, places[i], vals[i], typs[i])
-	}
-}
-
-// places returns the places of assignable expressions, some of which may be
-// blank or missing.
-func (in *interpreter) places(a *activation, lhs []ir.Node) []pointer {
-	places := make([]pointer, len(lhs))
-	for i, x := range lhs {
-		if x != nil && !ir.IsBlank(x) {
-			places[i] = in.place(a, x)
+func (in *interpreter) assign(a *activation, n *ir.AssignStmt) {
+	if ir.IsBlank(n.X) {
+		if n.Y != nil {
+			in.value(a, n.Y)
 		}
-	}
-	return places
-}
-
-// assign1 stores v, a value of type t, at p, the place that x stands for.
-func (in *interpreter) assign1(x ir.Node, p pointer, v []pointer, t *types.Type) {
-	if x == nil || ir.IsBlank(x) {
 		return
 	}
-	if x.Type().IsInterface() && !t.IsInterface() && t.Kind() != types.TNIL {
-		v = in.box(v, t, false)
-	}
-	in.store(p, x.Type(), v)
-}
-
-// assignEach makes the assignments of n. In compiled code, the evaluation
-// of a value may fail when assignments before it have already taken place,
-// or after the map element that it is for has been added.
-func (in *interpreter) assignEach(a *activation, n ir.Node, lhs, rhs []ir.Node) {
-	places := in.places(a, lhs)
-	vals, last := make([][]pointer, len(rhs)), make([]bool, len(rhs))
-	for i, y := range rhs {
-		if last[i] = in.last(a, n, lhs[:i], lhs[i], y); !last[i] {
-			vals[i] = in.value(a, y)
+	t := n.X.Type()
+	p := in.place(a, n.X)
+	if n.Y == nil {
+		in.store(p, t, zero(t))
+		if p.mem != nil {
+			p.mem.basic = ""
 		}
+		return
 	}
-	for i, y := range rhs {
-		if last[i] {
-			if p := places[i]; p.off < 0 {
-				k := in.keys[p.len]
-				places[i] = in.insert(p.mem, k.key, k.node)
-			}
-			vals[i] = in.value(a, y)
-		}
-		in.assign1(lhs[i], places[i], vals[i], y.Type())
+	if p.off < 0 {
+		// The element is there even if the evaluation of the value fails.
+		k := in.keys[p.len]
+		p = in.insert(p.mem, k.key, k.node)
+	}
+	switch {
+	case t.IsBoolean():
+		yes := in.truth(a, n.Y)
+		in.store(p, t, nil)
+		p.mem.basic = strconv.FormatBool(yes)
+	case t.IsInteger() && ir.IsAutoTmp(n.X):
+		p.mem.basic = in.number(a, n.Y)
+	default:
+		in.store(p, t, in.value(a, n.Y))
 	}
 }
 
-// last reports whether it matters that y, a value for x, is evaluated only
-// after the assignments to the variables before, which are part of n. That
-// is so if one of them is visible elsewhere, or if x is a map element, but
-// y uses nothing that they change.
-func (in *interpreter) last(a *activation, n ir.Node, before []ir.Node, x, y ir.Node) bool {
-	visible := false
-	assigned := make(map[*ir.Name]bool)
-	for _, x := range before {
-		for x.Op() == ir.ODOT || x.Op() == ir.OINDEX && x.(*ir.IndexExpr).X.Type().IsArray() {
-			if y, ok := x.(*ir.IndexExpr); ok {
-				x = y.X
-			} else {
-				x = x.(*ir.SelectorExpr).X
-			}
-		}
+// assignList executes an assignment of several values. The variables are
+// temporaries or blank.
+func (in *interpreter) assignList(a *activation, n *ir.AssignListStmt) {
+	var vals [][]pointer
+	ok := false
+	switch y := n.Rhs[0]; n.Op() {
+	default:
+		panic(fmt.Sprintf("%v: statement %v", line(n), n.Op()))
+	case ir.OAS2FUNC:
+		vals = in.callExpr(a, y.(*ir.CallExpr))
+	case ir.OAS2RECV:
+		x := y.(*ir.UnaryExpr).X
+		ch := in.value(a, x)[0]
+		ok = ch.mem != nil && len(ch.mem.entries) != 0
+		vals = [][]pointer{in.receive(ch, x.Type()), nil}
+	case ir.OAS2DOTTYPE, ir.OAS2MAPR:
+		vals = [][]pointer{in.value(a, y), nil}
+		ok = in.choices[len(in.choices)-1].yes
+	}
+	for i, x := range n.Lhs {
 		if ir.IsBlank(x) {
 			continue
 		}
-		v, ok := x.(*ir.Name)
-		if ok && v.Class == ir.PPARAMOUT && ir.Any(a.fn, func(d ir.Node) bool { return d.Op() == ir.ODEFER && d.Pos().Before(n.Pos()) }) {
-			return false // a deferred call can see the results
+		if !ir.IsAutoTmp(x) {
+			panic(fmt.Sprintf("%v: %v assigns to %v", line(n), n.Op(), x))
 		}
-		if !ok || inMemory(v) {
-			visible = true
-		} else {
-			assigned[v] = true
+		p := in.place(a, x)
+		in.store(p, x.Type(), vals[i])
+		if x.Type().IsBoolean() {
+			p.mem.basic = strconv.FormatBool(ok)
 		}
-	}
-	var fixed func(x ir.Node) bool
-	fixed = func(x ir.Node) bool {
-		if _, ok := a.ready[x]; ok {
-			return true
-		}
-		switch x := x.(type) {
-		case *ir.Name:
-			return x.Class == ir.PFUNC || !(visible && inMemory(x)) && !assigned[x]
-		}
-		for _, y := range children(x) {
-			if m, ok := x.(*ir.IndexExpr); ok && a.keys[x] != nil && y == m.Index {
-				continue
-			}
-			if !fixed(y) {
-				return false
-			}
-		}
-		switch x.Op() {
-		case ir.OLITERAL, ir.ONIL, ir.ODOTTYPE, ir.OCONVIFACE, ir.OCONVNOP, ir.ODOT, ir.OPAREN:
-			return true
-		}
-		return !visible // it may read memory
-	}
-	return (visible || x.Op() == ir.OINDEXMAP) && fixed(y)
-}
-
-// inMemory reports whether something may refer to the variable v itself.
-func inMemory(v *ir.Name) bool {
-	return v.Class == ir.PEXTERN || v.IsClosureVar() || v.Addrtaken() || byReference[v]
-}
-
-// byReference has the variables that closures share with the function that
-// declares them.
-var byReference map[*ir.Name]bool
-
-func (in *interpreter) assignList(a *activation, n *ir.AssignListStmt) {
-	in.early(a, n.Lhs...)
-	switch n.Op() {
-	case ir.OAS2:
-		in.early(a, n.Rhs...)
-		in.assignEach(a, n, n.Lhs, n.Rhs)
-	case ir.OAS2FUNC:
-		call := n.Rhs[0].(*ir.CallExpr)
-		in.stmts(a, call.Init())
-		in.early(a, children(call)...)
-		results := in.callExpr(a, call)
-		in.assign(a, n.Lhs, func(i int) ([]pointer, *types.Type) { return results[i], call.Fun.Type().Result(i).Type })
-	default:
-		in.stmts(a, n.Rhs[0].Init())
-		in.early(a, children(n.Rhs[0])...)
-		v := in.valueSkipInit(a, n.Rhs[0])
-		in.assign(a, n.Lhs, func(i int) ([]pointer, *types.Type) {
-			if i == 1 {
-				return nil, types.Types[types.TBOOL]
-			}
-			return v, n.Rhs[0].Type()
-		})
 	}
 }
 
@@ -863,43 +807,44 @@ func (in *interpreter) rangeStmt(a *activation, n *ir.RangeStmt) signal {
 	body := func() signal { return in.stmts(a, n.Body) }
 	vars := []ir.Node{n.Key, n.Value}
 	unused := func(i int) bool { return vars[i] == nil || ir.IsBlank(vars[i]) }
-	// find evaluates the operands of both variables, before one is assigned.
-	var places []pointer
-	find := func() {
-		defer func(ready map[ir.Node][]pointer) { a.ready = ready }(a.ready)
-		a.ready = make(map[ir.Node][]pointer)
-		in.early(a, vars...)
-		places = in.places(a, vars)
+	set := func(i int, v []pointer) {
+		if !unused(i) {
+			in.store(in.place(a, vars[i]), vars[i].Type(), v)
+		}
 	}
-	set := func(i int, v []pointer, t *types.Type) { in.assign1(vars[i], places[i], v, t) }
-	number := func(i int) []pointer { return []pointer{{text: strconv.Itoa(i)}} }
+	number := func(i, num int) {
+		if !unused(i) {
+			in.place(a, vars[i]).mem.basic = strconv.Itoa(num)
+		}
+	}
 
 	t := n.X.Type()
 	var x []pointer
-	if t.IsArray() && unused(1) {
+	switch {
+	case t.IsArray() && unused(1):
 		x = zero(t) // only the length matters
-	} else {
-		x = in.full(a, n.X)
+	case !t.IsInteger():
+		x = in.value(a, n.X)
 	}
 	var count int
 	var next func(i int)
 	switch {
 	case t.IsInteger():
 		// The noder replaces an array by its length if it can.
-		count = int(ir.Int64Val(n.X))
-		next = func(i int) { set(0, number(i), t) }
+		count = int(in.int(a, n.X))
+		next = func(i int) { number(0, i) }
 	case t.IsString():
 		// All characters have one byte.
 		count = len(x[0].text)
 		next = func(i int) {
-			set(0, number(i), types.Types[types.TINT])
-			set(1, number(int(x[0].text[i])), types.RuneType)
+			number(0, i)
+			number(1, int(x[0].text[i]))
 		}
 	case t.IsArray():
 		count = int(t.NumElem())
 		next = func(i int) {
-			set(0, number(i), types.Types[types.TINT])
-			set(1, slices.Clone(x[i:i+1]), t.Elem())
+			number(0, i)
+			set(1, slices.Clone(x[i:i+1]))
 		}
 	case t.IsSlice(), t.IsPtr():
 		p := x[0]
@@ -910,15 +855,12 @@ func (in *interpreter) rangeStmt(a *activation, n *ir.RangeStmt) signal {
 			p.elem *= int32(count)
 		}
 		next = func(i int) {
-			// The element is read before the first assignment.
 			p := p
 			p.elem += int32(i)
-			var v []pointer
+			number(0, i)
 			if !unused(1) && t.Elem().HasPointers() {
-				v = in.load(p, t.Elem())
+				set(1, in.load(p, t.Elem()))
 			}
-			set(0, number(i), types.Types[types.TINT])
-			set(1, v, t.Elem())
 		}
 	case t.IsMap():
 		if x[0].mem != nil {
@@ -935,8 +877,6 @@ func (in *interpreter) rangeStmt(a *activation, n *ir.RangeStmt) signal {
 				if !in.choose(n, i < len(m.entries), int32(i)) {
 					return sigNone
 				}
-				in.stmts(a, n.Init())
-				find()
 				e, k := m.entries[i], m.keyWords()
 				key, elem := slices.Clone(e.words[:k]), slices.Clone(e.words[k:])
 				if !unused(0) {
@@ -945,11 +885,11 @@ func (in *interpreter) rangeStmt(a *activation, n *ir.RangeStmt) signal {
 				if !unused(1) {
 					in.access(logLoad, e, k, int32(i), elem)
 				}
-				set(0, key, t.Key())
-				set(1, elem, t.Elem())
+				set(0, key)
+				set(1, elem)
 				if s := body(); s == sigBreak {
 					return sigNone
-				} else if s == sigReturn {
+				} else if s >= sigReturn {
 					return s
 				}
 			}
@@ -963,24 +903,19 @@ func (in *interpreter) rangeStmt(a *activation, n *ir.RangeStmt) signal {
 			if !in.choose(n, len(ch.entries) != 0) {
 				return sigNone
 			}
-			in.stmts(a, n.Init())
-			v := in.receive(x[0], t)
-			find()
-			set(0, v, t.Elem())
+			set(0, in.receive(x[0], t))
 			if s := body(); s == sigBreak {
 				return sigNone
-			} else if s == sigReturn {
+			} else if s >= sigReturn {
 				return s
 			}
 		}
 	}
 	for i := 0; in.choose(n, i < count, int32(i)); i++ {
-		in.stmts(a, n.Init())
-		find()
 		next(i)
 		if s := body(); s == sigBreak {
 			break
-		} else if s == sigReturn {
+		} else if s >= sigReturn {
 			return s
 		}
 	}
@@ -991,22 +926,24 @@ func (in *interpreter) switchStmt(a *activation, n *ir.SwitchStmt) signal {
 	var tag []pointer
 	guard, _ := n.Tag.(*ir.TypeSwitchGuard)
 	if guard != nil {
-		tag = in.full(a, guard.X)
+		tag = in.value(a, guard.X)
 	} else if n.Tag != nil {
-		tag = in.full(a, n.Tag)
+		tag = in.value(a, n.Tag)
 	}
 	matches := func(x ir.Node) bool {
 		switch {
 		case guard != nil:
 			return in.choose(x, hasType(tag[0], in.asserted(a, x)))
 		case tag != nil:
-			return in.choose(x, tag[0].text == in.full(a, x)[0].text)
+			in.init(a, x)
+			return in.choose(x, tag[0].text == in.valueSkipInit(a, x)[0].text)
 		}
 		return in.cond(a, x)
 	}
 	run := -1
 search:
 	for i, c := range n.Cases {
+		in.init(a, c)
 		for _, x := range c.List {
 			if matches(x) {
 				run = i
@@ -1107,14 +1044,14 @@ func (in *interpreter) selectStmt(a *activation, n *ir.SelectStmt) signal {
 		case nil:
 			other = i
 		case *ir.SendStmt:
-			ops[i].ch = in.full(a, comm.Chan)[0]
-			ops[i].val = in.full(a, comm.Value)
+			ops[i].ch = in.value(a, comm.Chan)[0]
+			ops[i].val = in.value(a, comm.Value)
 			if ch := ops[i].ch.mem; ch != nil && (ch.closed || len(ch.entries) < ch.size) {
 				ready = append(ready, i)
 			}
 		case *ir.AssignListStmt:
 			x := comm.Rhs[0].(*ir.UnaryExpr).X
-			ops[i] = operands{in.full(a, x)[0], x.Type(), nil}
+			ops[i] = operands{in.value(a, x)[0], x.Type(), nil}
 			if ch := ops[i].ch.mem; ch != nil && (ch.closed || len(ch.entries) != 0) {
 				ready = append(ready, i)
 			}
@@ -1133,13 +1070,17 @@ func (in *interpreter) selectStmt(a *activation, n *ir.SelectStmt) signal {
 	case *ir.SendStmt:
 		in.send(ops[run].ch, ops[run].val)
 	case *ir.AssignListStmt:
+		ok := len(ops[run].ch.mem.entries) != 0
 		v := in.receive(ops[run].ch, ops[run].typ)
-		in.stmts(a, comm.Init())
-		// Each variable is assigned by a statement of its own.
+		// The body assigns the variables of the program.
 		for i, x := range comm.Lhs {
-			if !ir.IsBlank(x) {
-				in.early(a, x)
-				in.store(in.place(a, x), x.Type(), [][]pointer{v, nil}[i])
+			if ir.IsBlank(x) {
+				continue
+			}
+			p := in.place(a, x)
+			in.store(p, x.Type(), [][]pointer{v, nil}[i])
+			if i == 1 {
+				p.mem.basic = strconv.FormatBool(ok)
 			}
 		}
 	}
@@ -1180,35 +1121,70 @@ func (in *interpreter) receive(ch pointer, t *types.Type) []pointer {
 
 func (in *interpreter) cond(a *activation, n ir.Node) bool {
 	in.step()
-	in.stmts(a, n.Init())
+	if n.Op() == ir.OLITERAL {
+		return ir.BoolVal(n)
+	}
+	in.init(a, n)
+	return in.choose(n, in.truth(a, n))
+}
+
+// truth returns the value of an expression of type bool. Every use of the
+// variable coin is a new toss.
+func (in *interpreter) truth(a *activation, n ir.Node) bool {
 	switch n.Op() {
-	case ir.OANDAND:
-		n := n.(*ir.LogicalExpr)
-		return in.cond(a, n.X) && in.cond(a, n.Y)
-	case ir.OOROR:
-		n := n.(*ir.LogicalExpr)
-		return in.cond(a, n.X) || in.cond(a, n.Y)
+	case ir.OLITERAL:
+		return ir.BoolVal(n)
 	case ir.ONOT:
-		return !in.cond(a, n.(*ir.UnaryExpr).X)
+		return !in.truth(a, n.(*ir.UnaryExpr).X)
 	case ir.OPAREN:
-		return in.cond(a, n.(*ir.ParenExpr).X)
+		return in.truth(a, n.(*ir.ParenExpr).X)
+	case ir.OCONV, ir.OCONVNOP:
+		return in.truth(a, n.(*ir.ConvExpr).X)
 	case ir.OEQ, ir.ONE:
 		n := n.(*ir.BinaryExpr)
-		defer func(ready map[ir.Node][]pointer) { a.ready = ready }(a.ready)
-		a.ready = make(map[ir.Node][]pointer)
-		in.early(a, n.X, n.Y)
 		x, y := in.value(a, n.X)[0], in.value(a, n.Y)[0]
 		same := x.mem == y.mem && x.off == y.off && x.elem == y.elem
-		if n.X.Type().IsString() {
+		switch {
+		case n.X.Type().IsString():
 			same = x.text == y.text
+		case ir.IsNil(n.X), ir.IsNil(n.Y):
+			same = same && x.typ == y.typ // a constant in an interface has no address
 		}
-		return in.choose(n, same == (n.Op() == ir.OEQ))
+		return same == (n.Op() == ir.OEQ)
 	case ir.ONAME:
+		if v := n.(*ir.Name); v.Class != ir.PEXTERN {
+			return in.place(a, v).mem.basic == "true"
+		}
 		yes := in.rand.Intn(2) == 0
 		in.tosses.WriteByte("01"[bool2int(yes)])
-		return in.choose(n, yes)
+		return yes
 	}
-	panic(fmt.Sprintf("condition %v", n.Op()))
+	panic(fmt.Sprintf("%v: condition %v", line(n), n.Op()))
+}
+
+// number returns the value of an integer that the program converts to an
+// interface.
+func (in *interpreter) number(a *activation, n ir.Node) string {
+	switch n.Op() {
+	case ir.OLITERAL:
+		return strconv.FormatInt(ir.Int64Val(n), 10)
+	case ir.OCONV, ir.OCONVNOP:
+		return in.number(a, n.(*ir.ConvExpr).X)
+	case ir.ONAME:
+		if s := in.place(a, n).mem.basic; s != "" {
+			return s
+		}
+		return "0"
+	}
+	panic(fmt.Sprintf("%v: number %v", line(n), n.Op()))
+}
+
+func (in *interpreter) int(a *activation, n ir.Node) int32 {
+	i, err := strconv.ParseInt(in.number(a, n), 10, 32)
+	if err != nil {
+		panic(err)
+	}
+	return int32(i)
 }
 
 // children returns the operands of n, without the statements that come
@@ -1226,91 +1202,38 @@ func children(n ir.Node) (list []ir.Node) {
 	return list
 }
 
-// full evaluates an expression that is not part of a larger one.
-func (in *interpreter) full(a *activation, n ir.Node) []pointer {
-	defer func(ready map[ir.Node][]pointer) { a.ready = ready }(a.ready)
-	a.ready = make(map[ir.Node][]pointer)
-	in.early(a, n)
-	return in.value(a, n)
-}
+// indexes has the values of the indexes that the interpreter has met. In the
+// source they are constants, but order may copy these to temporaries, of which
+// the graph knows nothing.
+var indexes = make(map[*ir.IndexExpr]int32)
 
-// early evaluates those parts of the expressions in list that the compiled
-// program does before anything else in the statement, which are the calls
-// and a few others. What is left, in particular the use of variables, sees
-// all their effects.
-func (in *interpreter) early(a *activation, list ...ir.Node) {
-	for _, n := range list {
-		if n == nil {
-			continue
-		}
-		in.stmts(a, n.Init())
-		now := false
-		switch n.Op() {
-		case ir.OMAPLIT:
-			// Each entry is a statement of its own.
-			a.ready[n] = in.valueSkipInit(a, n)
-			continue
-		case ir.OCALLFUNC, ir.OCALLINTER, ir.OAPPEND, ir.OCOPY, ir.OMIN, ir.OMAX, ir.ONEW, ir.OMAKESLICE, ir.OMAKEMAP, ir.OMAKECHAN,
-			ir.OSLICE, ir.OSLICEARR, ir.OSLICESTR, ir.OSLICE3, ir.OSLICE3ARR, ir.ORECV, ir.ORECOVER, ir.OSTR2BYTES:
-			now = true
-		case ir.ODOTTYPE:
-			now = !types.IsDirectIface(n.Type())
-		case ir.OINDEXMAP:
-			// The lookup uses the bytes without a copy.
-			n := n.(*ir.IndexExpr)
-			key := n.Index
-			if x, ok := key.(*ir.CompLitExpr); ok && len(x.List) == 1 {
-				key = x.List[0].(*ir.StructKeyExpr).Value
-			}
-			now = !n.Assigned && key.Op() == ir.OBYTES2STR
-		}
-		in.early(a, children(n)...)
-		if x, ok := n.(*ir.IndexExpr); ok && x.X.Type().IsMap() {
-			in.saveKey(a, x, x.Index)
-		}
-		if n.Op() == ir.OCONVIFACE {
-			// A struct is converted by address, and needs one.
-			x := n.(*ir.ConvExpr).X
-			if x.Type().IsStruct() && !ir.IsAddressable(x) {
-				a.ready[x] = in.value(a, x)
-			}
-		}
-		if now {
-			a.ready[n] = in.valueSkipInit(a, n)
-		}
-	}
-}
-
-// saveKey evaluates the key that n uses, early, if it needs a variable. The
-// run-time system takes the only string of a struct, so that is converted.
-// It takes the address of an interface or a larger struct.
-func (in *interpreter) saveKey(a *activation, n, key ir.Node) {
-	t := key.Type()
-	if t.IsStruct() && t.NumFields() == 1 || (t.IsStruct() || t.IsInterface()) && !ir.IsAddressable(key) {
-		a.keys[n] = slices.Clone(in.value(a, key))
-	}
-}
-
-func (in *interpreter) key(a *activation, n, key ir.Node) []pointer {
-	if v, ok := a.keys[n]; ok {
-		return v
-	}
-	return in.value(a, key)
-}
-
-// place returns the address of an assignable expression. The parts that
-// are done early must have been.
+// place returns the address of an assignable expression.
 func (in *interpreter) place(a *activation, n ir.Node) pointer {
 	switch n := n.(type) {
 	case *ir.Name:
+		if isConstant(n) {
+			return pointer{mem: constantIn(n.Linksym(), n.Type())}
+		}
 		if s := readOnly(n); s != nil {
 			return pointer{mem: staticData(s)}
 		}
 		if n.Class == ir.PEXTERN {
 			return pointer{mem: in.globals, off: globalOffset(n.Type())}
 		}
+		if a.env[n] == nil {
+			if !ir.IsAutoTmp(n) {
+				panic(fmt.Sprintf("%v: use of %v before its declaration", line(n), n))
+			}
+			a.env[n] = variable(n.Type(), zero(n.Type())) // nothing declares temporaries
+			if !earlyTemps[n] {
+				a.temps = append(a.temps, a.env[n])
+			}
+		}
 		return pointer{mem: a.env[n]}
 	case *ir.LinksymOffsetExpr:
+		if isConstant(n) {
+			return pointer{mem: constantIn(n.Linksym, n.Type())}
+		}
 		return pointer{mem: staticData(n.Linksym)} // a type descriptor
 	case *ir.ParenExpr:
 		return in.place(a, n.X)
@@ -1335,7 +1258,11 @@ func (in *interpreter) place(a *activation, n ir.Node) pointer {
 		if n.X.Type().IsMap() {
 			return in.mapEntry(a, n, true)
 		}
-		i := int32(ir.Int64Val(n.Index))
+		i := in.int(a, n.Index)
+		if old, ok := indexes[n]; ok && old != i {
+			panic(fmt.Sprintf("%v: index %d after %d", line(n), i, old))
+		}
+		indexes[n] = i
 		if n.X.Type().IsArray() {
 			p := in.place(a, n.X)
 			p.elem = p.elem*int32(n.X.Type().NumElem()) + i
@@ -1354,7 +1281,7 @@ func (in *interpreter) place(a *activation, n ir.Node) pointer {
 // mapEntry returns the address of a map element. If the map has none and
 // it is to be assigned, the assignment adds it.
 func (in *interpreter) mapEntry(a *activation, n *ir.IndexExpr, add bool) pointer {
-	m, key := in.value(a, n.X)[0].mem, in.key(a, n, n.Index)
+	m, key := in.value(a, n.X)[0].mem, slices.Clone(in.value(a, n.Index))
 	if add {
 		in.keys = append(in.keys, mapKey{key, n})
 		return pointer{mem: m, off: -1, len: int32(len(in.keys) - 1)}
@@ -1439,10 +1366,10 @@ func (in *interpreter) store(p pointer, t *types.Type, vals []pointer) {
 	write(p, shapeOf(t), vals)
 }
 
-// value evaluates what early has left of an expression.
+// value evaluates an expression.
 func (in *interpreter) value(a *activation, n ir.Node) []pointer {
-	if v, ok := a.ready[n]; ok {
-		return v
+	if len(n.Init()) != 0 {
+		panic(fmt.Sprintf("%v: %v with statements attached", line(n), n.Op()))
 	}
 	return in.valueSkipInit(a, n)
 }
@@ -1486,7 +1413,20 @@ func (in *interpreter) valueSkipInit(a *activation, n ir.Node) []pointer {
 		if n.X.Type().IsInterface() {
 			return v
 		}
-		return in.box(v, in.converted(a, n), n.X.Op() == ir.OLITERAL)
+		t := in.converted(a, n)
+		if isConstant(n.X) {
+			return []pointer{in.place(a, n.X).mem.boxed(t)}
+		}
+		switch {
+		case t.IsInteger():
+			v = []pointer{{text: in.number(a, n.X)}}
+		case t.IsBoolean():
+			v = []pointer{{text: strconv.FormatBool(in.truth(a, n.X))}}
+		}
+		return in.box(v, t)
+	case ir.OEQ, ir.ONE, ir.ONOT:
+		in.truth(a, n)
+		return nil
 	case ir.OINDEXMAP:
 		n := n.(*ir.IndexExpr)
 		p := in.mapEntry(a, n, false)
@@ -1496,7 +1436,7 @@ func (in *interpreter) valueSkipInit(a *activation, n ir.Node) []pointer {
 		vals := read(p, shapeOf(n.Type()))
 		in.access(logLoad, p.mem, p.off, p.len, vals)
 		return vals
-	case ir.ONAME, ir.ODOT, ir.ODOTPTR, ir.ODEREF, ir.OINDEX:
+	case ir.ONAME, ir.ODOT, ir.ODOTPTR, ir.ODEREF, ir.OINDEX, ir.OLINKSYMOFFSET:
 		if name, ok := n.(*ir.Name); ok && name.Class == ir.PFUNC {
 			return []pointer{{mem: &memory{kind: memClosure, fn: name.Func}}}
 		}
@@ -1558,17 +1498,7 @@ func (in *interpreter) valueSkipInit(a *activation, n ir.Node) []pointer {
 		}
 		return []pointer{p}
 	case ir.OMAPLIT:
-		m := in.table(memMap, n.Type())
-		for _, x := range n.(*ir.CompLitExpr).List {
-			x := x.(*ir.KeyExpr)
-			in.early(a, x.Key)
-			in.saveKey(a, x, x.Key)
-			in.early(a, x.Value)
-			key := in.key(a, x, x.Key)
-			v := in.value(a, x.Value)
-			in.store(in.insert(m, key, x), n.Type().Elem(), v)
-		}
-		return []pointer{{mem: m}}
+		return []pointer{{mem: in.mapLit(n.(*ir.CompLitExpr))}}
 	case ir.OMAKESLICE:
 		n := n.(*ir.MakeExpr)
 		size := int32(ir.Int64Val(n.Len))
@@ -1577,6 +1507,17 @@ func (in *interpreter) valueSkipInit(a *activation, n ir.Node) []pointer {
 			room = int32(ir.Int64Val(n.Cap))
 		}
 		return []pointer{{mem: in.alloc(memHeap, n.Type().Elem(), room), len: size}}
+	case ir.OMAKESLICECOPY:
+		n := n.(*ir.MakeExpr)
+		size := int32(ir.Int64Val(n.Len))
+		src := in.value(a, n.Cap)[0]
+		dst := pointer{mem: in.alloc(memHeap, n.Type().Elem(), size), len: size}
+		count := min(size, src.len)
+		in.choose(n, true, count)
+		if n.Type().Elem().HasPointers() {
+			in.move(dst, src, count)
+		}
+		return []pointer{dst}
 	case ir.OMAKEMAP:
 		return []pointer{{mem: in.table(memMap, n.Type())}}
 	case ir.OMAKECHAN:
@@ -1639,19 +1580,29 @@ func (in *interpreter) valueSkipInit(a *activation, n ir.Node) []pointer {
 		}
 		return []pointer{in.concat(n, list)}
 	case ir.OSTR2BYTES, ir.OBYTES2STR:
-		s := in.value(a, n.(*ir.ConvExpr).X)[0]
-		p := pointer{text: s.text}
-		if n.Op() == ir.OSTR2BYTES {
-			p.len = int32(len(s.text))
+		x := n.(*ir.ConvExpr).X
+		var p pointer
+		if sum, ok := x.(*ir.AddStringExpr); ok {
+			for _, x := range sum.List {
+				p.text += in.value(a, x)[0].text
+			}
+		} else {
+			p.text = in.value(a, x)[0].text
 		}
-		share := mayShare[n] && in.rand.Intn(2) == 0
+		if n.Op() == ir.OSTR2BYTES {
+			p.len = int32(len(p.text))
+		}
 		// Short strings are in read-only storage.
-		made := !share && (n.Op() == ir.OSTR2BYTES || len(s.text) > 1)
-		switch in.choose(n, made, int32(bool2int(share))); {
-		case made:
+		if in.choose(n, n.Op() == ir.OSTR2BYTES || len(p.text) > 1) {
 			p.mem = in.alloc(memHeap, nil, 0)
-		case share:
-			p.mem = s.mem
+		}
+		return []pointer{p}
+	case ir.OSTR2BYTESTMP, ir.OBYTES2STRTMP:
+		// These use the storage of the operand.
+		s := in.value(a, n.(*ir.ConvExpr).X)[0]
+		p := pointer{mem: s.mem, text: s.text}
+		if n.Op() == ir.OSTR2BYTESTMP {
+			p.len = int32(len(p.text))
 		}
 		return []pointer{p}
 	case ir.OMIN, ir.OMAX:
@@ -1671,7 +1622,13 @@ func (in *interpreter) valueSkipInit(a *activation, n ir.Node) []pointer {
 		m := in.alloc(memClosure, nil, 0)
 		m.fn, m.env = fn, make(map[*ir.Name]*memory)
 		for _, cv := range fn.ClosureVars {
-			m.env[cv] = a.env[cv.Outer]
+			v := in.place(a, cv.Outer).mem
+			if cv.Byval() {
+				c := *v
+				c.words = slices.Clone(v.words)
+				v = &c
+			}
+			m.env[cv] = v
 		}
 		return []pointer{{mem: m}}
 	case ir.OMETHVALUE:
@@ -1812,7 +1769,7 @@ func (in *interpreter) callExpr(a *activation, n *ir.CallExpr) [][]pointer {
 }
 
 // box converts v, a value of type t, to an interface.
-func (in *interpreter) box(v []pointer, t *types.Type, constant bool) []pointer {
+func (in *interpreter) box(v []pointer, t *types.Type) []pointer {
 	if t.HasShape() {
 		panic(fmt.Sprintf("the dynamic type of an interface is unknown: it has the shape %v", t))
 	}
@@ -1821,8 +1778,11 @@ func (in *interpreter) box(v []pointer, t *types.Type, constant bool) []pointer 
 		x.typ = t
 		return []pointer{x}
 	}
-	if constant {
-		return []pointer{{typ: t, text: v[0].text}}
+	switch t.Size() {
+	case 0:
+		return []pointer{{typ: t}}
+	case 1:
+		return []pointer{{typ: t, text: v[0].text}} // the runtime has all bytes
 	}
 	m := in.alloc(memHeap, t, 1)
 	in.store(pointer{mem: m}, t, v)
@@ -1906,7 +1866,10 @@ func (in *interpreter) append(a *activation, n *ir.CallExpr) pointer {
 	s := in.value(a, n.Args[0])[0]
 	elem := n.Type().Elem()
 	var vals []pointer
-	if n.IsDDD {
+	if n.IsDDD && n.Args[1].Op() == ir.OMAKESLICE {
+		// This makes no other slice.
+		vals = make([]pointer, ir.Int64Val(n.Args[1].(*ir.MakeExpr).Len))
+	} else if n.IsDDD {
 		if t := in.value(a, n.Args[1])[0]; t.len != 0 {
 			for i := range t.len {
 				vals = append(vals, t.mem.at(t.off, t.elem+i, 1)[0])

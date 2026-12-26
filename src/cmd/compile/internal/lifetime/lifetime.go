@@ -7,8 +7,9 @@
 //
 // The analysis only reports. Nothing in the compiler depends on it.
 //
-// Each function is translated into a Graph, which makes the order of
-// evaluation and the paths taken by a panic explicit. A solver then
+// It works on functions that package walk has put in the order of evaluation.
+// Each is translated into a Graph, which makes the paths taken by a panic
+// explicit. A solver then
 // computes at every point which slots and objects may refer to which
 // storage and who owns it, and derives a summary for use by callers.
 // Functions are visited callees first. A function with a form that the
@@ -32,11 +33,11 @@
 // container of storage that is held, but nothing here shows that the
 // container is the only one.
 //
-// Functions are analyzed as written. A conversion between string and []byte
-// that a function returns makes a copy, but that can change if the function
-// is inlined, because later passes then see the use of the result. A
-// compiler that releases storage as reported must not inline such a
-// function first.
+// What escape analysis has decided is final here: storage that it leaves in
+// the frame needs no release, and a conversion that makes a copy goes on doing
+// so. Package ssa makes an exception for a string whose only use is as a key
+// of a map operation. It then uses the []byte in place, which is no longer the
+// case if something releases the string.
 package lifetime
 
 import (
@@ -51,7 +52,6 @@ import (
 type program struct {
 	funcs   []*ir.Func
 	layouts *layouts
-	uses    map[*ir.Name]varUse
 	results map[*ir.Func]*result
 	order   []*result
 }
@@ -64,12 +64,12 @@ type result struct {
 	failed *unsupported
 }
 
-// analyze runs the analysis on fns, the functions of a package.
+// analyze runs the analysis on fns, the functions of a package. They have to
+// be ordered, see Lower.
 func analyze(fns []*ir.Func) *program {
 	p := &program{
 		funcs:   fns,
 		layouts: newLayouts(),
-		uses:    variableUses(fns),
 		results: make(map[*ir.Func]*result),
 	}
 	ir.VisitFuncsBottomUp(fns, func(list []*ir.Func, recursive bool) {
@@ -94,7 +94,7 @@ func (p *program) function(fn *ir.Func) {
 		return
 	}
 	r := &result{fn: fn}
-	g, fail := build(fn, p.layouts, p.uses)
+	g, fail := build(fn, p.layouts)
 	if fail == nil {
 		if n := g.undefined(); n != nil {
 			fail = &unsupported{n, "use of a variable outside its scope"}
@@ -129,56 +129,4 @@ func (p *program) resolve(fn *ir.Func) (*summary, cause) {
 		return noescapeSummary(fn, p.layouts), 0
 	}
 	return nil, causeNoBody
-}
-
-// A varUse says how the functions of a package use a variable.
-type varUse uint8
-
-const (
-	// It is assigned after it first has a value. Package escape has the
-	// same notion, and a closure refers to such a variable itself.
-	useAssigned varUse = 1 << iota
-	useCaptured        // by a closure
-)
-
-func variableUses(fns []*ir.Func) map[*ir.Name]varUse {
-	uses := make(map[*ir.Name]varUse)
-	// The assignment def, if not nil, may be the one that defines them.
-	assign := func(def ir.Node, lhs ...ir.Node) {
-		for _, x := range lhs {
-			if x == nil {
-				continue
-			}
-			n, ok := ir.OuterValue(x).(*ir.Name)
-			if ok && (def == nil || n.Defn != def || n.IsClosureVar()) {
-				uses[n.Canonical()] |= useAssigned
-			}
-		}
-	}
-	visit := func(n ir.Node) {
-		switch n := n.(type) {
-		case *ir.AssignStmt:
-			if x, ok := n.X.(*ir.Name); ok && n.Y == nil && x.Defn == nil {
-				break // the declaration of a variable without a value
-			}
-			assign(n, n.X)
-		case *ir.AssignListStmt:
-			assign(n, n.Lhs...)
-		case *ir.AssignOpStmt:
-			assign(nil, n.X)
-		case *ir.RangeStmt:
-			// Every iteration assigns. That could be to new variables, but
-			// the compiler makes no difference.
-			assign(nil, n.Key, n.Value)
-		}
-	}
-	for _, fn := range fns {
-		if !fn.IsClosure() {
-			ir.VisitFuncAndClosures(fn, visit)
-		}
-		for _, cv := range fn.ClosureVars {
-			uses[cv.Canonical()] |= useCaptured
-		}
-	}
-	return uses
 }
