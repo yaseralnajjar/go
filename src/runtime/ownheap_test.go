@@ -22,10 +22,26 @@ const ownHeapTags = "-tags=goownership.nogc,goownership.heap"
 // the parts of the runtime that look up objects find them.
 func TestOwnHeap(t *testing.T) {
 	exe := buildOwnHeap(t, ownHeapTags)
-	for _, name := range []string{"OwnHeapForms", "OwnHeapKept", "OwnHeapExchange", "OwnHeapLookup", "OwnHeapStats", "OwnHeapTimers"} {
+	for _, name := range []string{"OwnHeapForms", "OwnHeapKept", "OwnHeapExchange", "OwnHeapLookup", "OwnHeapStats"} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			runOwnHeap(t, exe, name)
+		})
+	}
+}
+
+// TestOwnHeapWait checks that the memory of a channel or timer that the program
+// has released is not used again before the runtime is done with it, that it is
+// used again after that, and that not much of it waits.
+func TestOwnHeapWait(t *testing.T) {
+	exe := buildOwnHeap(t, ownHeapTags)
+	for _, name := range []string{"OwnHeapChannels", "OwnHeapTimers", "OwnHeapWaiting", "OwnHeapPinned"} {
+		t.Run(name, func(t *testing.T) {
+			var env []string
+			if testing.Short() {
+				env = append(env, "RUNTIME_TEST_SHORT=1")
+			}
+			runOwnHeap(t, exe, name, env...)
 		})
 	}
 }
@@ -64,6 +80,8 @@ func TestOwnHeapInvalid(t *testing.T) {
 		{"Double", "ownfree: double free"},
 		{"DoubleInterior", "ownfree: double free"},
 		{"DoubleOtherThread", "ownfree: double free"},
+		{"DoubleChannel", "ownfree: double free"},
+		{"DoubleTimer", "ownfree: double free"},
 		{"DoubleLarge", "ownrelease: not an allocated object"},
 		{"DoubleLargeInterior", "ownrelease: not an allocated object"},
 		{"DoubleSpanFreed", "ownrelease: not an allocated object"},
@@ -141,7 +159,7 @@ func TestOwnHeapRace(t *testing.T) {
 	}
 	testenv.MustHaveCGO(t)
 	exe := buildOwnHeap(t, ownHeapTags, "-race")
-	for _, name := range []string{"OwnHeapExchange", "OwnHeapLookup"} {
+	for _, name := range []string{"OwnHeapExchange", "OwnHeapLookup", "OwnHeapChannels", "OwnHeapTimers"} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			runOwnHeap(t, exe, name, "RUNTIME_TEST_SHORT=1")
@@ -164,7 +182,7 @@ func TestOwnHeapLockRank(t *testing.T) {
 	t.Setenv("GOEXPERIMENT", "staticlockranking")
 	// The additional tag makes buildTestProg build another program.
 	exe := buildOwnHeap(t, ownHeapTags+",lockrank")
-	for _, name := range []string{"OwnHeapForms", "OwnHeapKept", "OwnHeapExchange", "OwnHeapLookup", "OwnHeapStats", "OwnHeapTimers"} {
+	for _, name := range []string{"OwnHeapForms", "OwnHeapKept", "OwnHeapExchange", "OwnHeapLookup", "OwnHeapStats", "OwnHeapChannels", "OwnHeapTimers", "OwnHeapWaiting"} {
 		t.Run(name, func(t *testing.T) {
 			out := runOwnHeap(t, exe, name, "RUNTIME_TEST_SHORT=1")
 			if name == "OwnHeapExchange" && !strings.Contains(out, "lock ranking: true\n") {

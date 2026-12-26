@@ -41,16 +41,34 @@
 // pointer. As in any runtime without a collector, finalizers and cleanups never
 // run, and weak pointers never become nil.
 //
+// # Channels and timers
+//
+// When the program is done with a channel or a timer, the runtime may not be.
+// So ownrelease only marks it. It is idle when nothing leads to it any more:
+//
+//   - A channel is idle if its wait queues are empty. A goroutine that waits in
+//     a select stays in the queues of the other channels until it runs again.
+//     Whoever takes a sudog out of a queue also clears its pointer to the
+//     channel (see ownunlink), and a goroutine that wakes up looks at a channel
+//     only if its sudog still has the pointer.
+//   - A timer is idle if it is not in a heap, and no goroutine is blocked on its
+//     channel. The function of a released timer still runs.
+//
+// Even then, an M may still be about to look at the object once more. It may be
+// in unlock2Wake, which reads a mutex after giving it up to see whether to wake
+// another M, or in unlockAndRun, or between reading a sudog's pointer to a
+// channel and locking that. Such an M has a P, and does not reach a safe point
+// before it is done. So the memory is free when all Ps have been at a safe point
+// after the object became idle. forEachP brings that about, once for each
+// ownWaitLimit bytes of idle objects. See ownretire and ownreclaim.
+//
 // # Limits
 //
-//   - A timer and its channel leak. The runtime still uses them when the program
-//     no longer does: a stopped timer stays in the heap of its P for a while, and
-//     the function that runs a timer unlocks it after it has woken the receiver.
-//     So ownrelease ignores them. See ownhold.
-//   - Any other channel has a similar problem, but ownrelease accepts it. The M
-//     that unlocks a mutex may look at it once more, to wake another M (see
-//     unlock2Wake). If the other goroutines finish with the channel and release
-//     it in the meantime, that M finds something else there.
+//   - The channel of a timer and the timer itself refer to each other. Each has
+//     to be released, and neither becomes free before both are.
+//   - A channel on which a goroutine is blocked must not be released. If it is,
+//     it leaks. The released timers that are still in the heap of a synctest
+//     bubble when synctest.Run returns leak, like the record of the bubble.
 //   - Some calls leave objects behind that the program has no pointer to, such as
 //     iter.Pull and AddCleanup.
 //   - A cgo call panics if it needs to know whether an object contains pointers.
@@ -137,7 +155,8 @@ func ownmalloc(size uintptr, typ *_type) unsafe.Pointer {
 // ownrelease releases the object that p points into. It does nothing if p is
 // nil or points to memory that need not be released.
 //
-// Compiled code calls it on the stack of a user goroutine.
+// Compiled code calls it on the stack of a user goroutine. It may block if the
+// object is a channel or a timer, unless preemption is disabled.
 //
 //go:linkname ownrelease
 func ownrelease(p unsafe.Pointer) {
@@ -163,6 +182,18 @@ func ownrelease(p unsafe.Pointer) {
 	if s.specials != nil || s.getPinnerBits() != nil {
 		ownfreespecials(s, p)
 	}
+	if s.elemsize >= ownMinMarked {
+		if word, shift := s.ownmark(i); atomic.Load(word)>>shift&ownReleased != 0 {
+			mark := atomic.Or32(word, ownReleased<<shift) >> shift & ownReleased
+			ownreleasemarked(p, s.elemsize, mark)
+			return
+		}
+	}
+	ownfreeobject(p, s.elemsize)
+}
+
+// ownfreeobject frees the object at p.
+func ownfreeobject(p unsafe.Pointer, size uintptr) {
 	if traceAllocFreeEnabled() {
 		trace := traceAcquire()
 		if trace.ok() {
@@ -171,9 +202,9 @@ func ownrelease(p unsafe.Pointer) {
 		}
 	}
 	if debug.clobberfree != 0 {
-		clobberfree(p, s.elemsize)
+		clobberfree(p, size)
 	}
-	ownfree(p, s.elemsize)
+	ownfree(p, size)
 }
 
 // ownnotobject handles a release of p, which is in the address space of the
@@ -272,7 +303,8 @@ func ownsetkept(s *mspan, i uintptr) bool {
 }
 
 // ownclearkept marks object i of s, which is being freed, as not permanent. It
-// may be a record that existed at the time of ownkeepall.
+// may be a record that existed at the time of ownkeepall, or a channel or timer
+// that had been released but was not yet free.
 func ownclearkept(s *mspan, i uintptr) {
 	if bits := ownkeptbits(s); bits != nil {
 		b, mask := bits.bitp(i)
@@ -293,15 +325,6 @@ func ownkeep(p unsafe.Pointer) {
 		ownHeapStats.keptBytes.Add(int64(s.elemsize))
 	}
 	releasem(mp)
-}
-
-// ownhold makes ownrelease ignore an object from mallocgc that the runtime may
-// use after the program has released it. Unlike permanent memory, this is a leak,
-// so ownlive counts the object.
-func ownhold(p unsafe.Pointer) {
-	if s := spanOf(uintptr(p)); s != nil && isown(s) {
-		ownsetkept(s, s.objIndex(uintptr(p)))
-	}
 }
 
 // ownkeepall marks all objects that exist as permanent. It is called when the
@@ -330,8 +353,9 @@ func ownkeepall() {
 	startTheWorld(stw)
 }
 
-// ownallocated returns the number and size of all objects other than records.
-// The world must be stopped.
+// ownallocated returns the number and size of all objects, other than records
+// and those that have been released and are not yet free. The world must be
+// stopped.
 func ownallocated() (objects, bytes int64) {
 	assertWorldStopped()
 	for class := range ownCentrals {
@@ -348,7 +372,8 @@ func ownallocated() (objects, bytes int64) {
 	}
 	objects += ownHeapStats.large.Load() - ownHeapStats.records.Load()
 	bytes += int64(ownLargeBytes.Load() - ownRecordBytes.Load())
-	return objects, bytes
+	waiting, waitingBytes := ownwaitcount()
+	return objects - waiting, bytes - waitingBytes
 }
 
 // ownlive returns the number of live objects in the program, and their size
@@ -372,6 +397,447 @@ func ownlive() (objects, bytes int64) {
 //go:linkname ownkept
 func ownkept() (objects, bytes int64) {
 	return ownHeapStats.kept.Load(), ownHeapStats.keptBytes.Load()
+}
+
+// The mark of an object tells ownrelease what it has to know about it.
+const (
+	_           = iota // nothing but its size
+	ownChan            // it is an hchan
+	ownTimer           // it is a timeTimer
+	ownReleased        // it is one of these, and has been released
+)
+
+// ownMinMarked is the minimum size of an object with a mark. A span has at most
+// as many objects of this size as there is room for marks.
+const ownMinMarked = 2 * pageSize / (8 * unsafe.Sizeof(addrRange{}))
+
+// ownmark returns the location of the mark of object i of s, whose objects have
+// at least ownMinMarked bytes. It must be accessed atomically. Only the chunks
+// of user arenas use userArenaChunkFree otherwise.
+func (s *mspan) ownmark(i uintptr) (word *uint32, shift uintptr) {
+	return (*uint32)(add(unsafe.Pointer(&s.userArenaChunkFree), i/16*4)), i % 16 * 2
+}
+
+// ownsetmark marks a new object from mallocgc.
+func ownsetmark(p unsafe.Pointer, mark uint32) {
+	s := spanOf(uintptr(p))
+	if s == nil || !isown(s) {
+		return // allocated on a system stack
+	}
+	word, shift := s.ownmark(s.objIndex(uintptr(p)))
+	atomic.Or32(word, mark<<shift)
+}
+
+// ownchanmem returns the size of the buffer to allocate for a channel that
+// needs mem bytes, so that the object is large enough for a mark.
+func ownchanmem(mem uintptr) uintptr {
+	if size := hchanSize + mem; size < ownMinMarked {
+		return mem + ownMinMarked - size
+	}
+	return mem
+}
+
+func ownmarkchan(c *hchan) { ownsetmark(unsafe.Pointer(c), ownChan) }
+
+// ownnewtimer allocates a timeTimer.
+func ownnewtimer() *timeTimer {
+	p := mallocgc(max(unsafe.Sizeof(timeTimer{}), ownMinMarked), nil, true)
+	ownsetmark(p, ownTimer)
+	return (*timeTimer)(p)
+}
+
+// An ownWait is what a P knows about objects that have been released and are
+// not yet free.
+type ownWait struct {
+	objects, bytes int64       // released less freed on this P, so it may be negative
+	idle           ownWaitList // idle objects that are not yet in ownWaiting
+}
+
+// An ownWaitList is a list of idle objects. It is linked through their first
+// words, which an M that looks at an idle object once more does not use.
+type ownWaitList struct {
+	head, tail gclinkptr
+	bytes      int64
+}
+
+func (l *ownWaitList) push(p unsafe.Pointer, size uintptr) {
+	x := gclinkptr(p)
+	x.ptr().next = l.head
+	l.head = x
+	if l.tail == 0 {
+		l.tail = x
+	}
+	l.bytes += int64(size)
+}
+
+const (
+	ownWaitBatch  = 8 << 10 // bytes in the list of a P before it goes to ownWaiting
+	ownWaitLimit  = 1 << 20 // bytes in ownWaiting before a release frees them
+	ownMaxZombies = 64      // stopped timers in a heap that a release leaves there
+)
+
+// ownWaiting has the idle objects of all Ps.
+//
+// If there are ownWaitLimit bytes, whoever releases a channel or timer next
+// calls ownreclaim. That holds worldsema, so all others that find as many bytes
+// again meanwhile wait there. At any time, releases have hence put at most twice
+// the limit here, plus one batch for each P and one object for each goroutine
+// that is in ownrelease.
+//
+// Objects that become idle later, or are released while preemption is disabled,
+// come on top of that. If a program releases many active timers and then nothing
+// more, they all wait for the next trim when they have fired.
+var ownWaiting struct {
+	lock  mutex // a leaf lock
+	list  ownWaitList
+	bytes atomic.Int64 // copy of list.bytes, to read without the lock
+}
+
+// ownreleasemarked implements ownrelease for an object that had the given mark.
+func ownreleasemarked(p unsafe.Pointer, size uintptr, mark uint32) {
+	if mark == ownReleased {
+		ownbadfree(p, size, "ownfree: double free")
+	}
+	mp, cache := owncache()
+	cache.wait.objects++
+	cache.wait.bytes += int64(size)
+	releasem(mp)
+
+	if mark == ownTimer {
+		(*timeTimer)(p).timer.ownrelease(timerReleased)
+	} else if c := (*hchan)(p); c.timer != nil {
+		c.timer.ownrelease(timerChanReleased)
+	} else {
+		lock(&c.lock)
+		c.closed |= chanReleased
+		if c.recvq.first == nil && c.sendq.first == nil {
+			ownretire(p)
+		}
+		unlock(&c.lock)
+	}
+
+	if ownWaiting.bytes.Load() >= ownWaitLimit {
+		// Leave it to another release or a trim if the caller must not block.
+		if gp := getg(); gp == gp.m.curg && gp.m.locks == 0 {
+			ownreclaim(ownWaitLimit)
+		}
+	}
+}
+
+// chanReleased is set in hchan.closed if the channel has been released and does
+// not belong to a timer.
+const chanReleased = 2
+
+// More bits for timer.state.
+const (
+	timerReleased     uint8 = 0x10 // the timeTimer has been released
+	timerChanReleased uint8 = 0x20 // the channel of the timer has been released
+)
+
+// ownrelease sets bit in t.state. If the program can no longer receive from the
+// timer's channel, it also stops the timer.
+func (t *timer) ownrelease(bit uint8) {
+	isChan := t.isChan
+	if isChan {
+		lock(&t.sendLock)
+	}
+	t.lock()
+	t.state |= bit
+	const both = timerReleased | timerChanReleased
+	if isChan && t.state&both == both {
+		// As in stop.
+		if t.state&timerHeaped != 0 {
+			t.state |= timerModified
+			if t.state&timerZombie == 0 {
+				t.state |= timerZombie
+				t.ts.zombies.Add(1)
+			}
+		}
+		t.when = 0
+		t.seq++
+	}
+	ts := t.ts
+	ownretiretimer(t)
+	t.unlock()
+	if isChan {
+		unlock(&t.sendLock)
+	}
+
+	// Usually, the P that has the heap drops the timers that are stopped, but it
+	// may not do so for a while. This looks at the whole heap, but only after at
+	// least a quarter of it has been stopped.
+	if ts != nil && ts.zombies.Load() > max(int32(ts.len.Load()/4), ownMaxZombies) {
+		ts.lock()
+		ts.adjust(nanotime(), true)
+		ts.unlock()
+	}
+}
+
+// ownretiretimer retires t, and its channel if it has one, if they have been
+// released and are idle. It is called when one of these conditions may have
+// become true. t must be locked, or the world stopped. The caller may still use
+// and unlock t, since it cannot reach a safe point before.
+func ownretiretimer(t *timer) {
+	all := timerReleased
+	if t.isChan {
+		all |= timerChanReleased
+	}
+	if t.state&(all|timerHeaped) != all || t.blocked != 0 {
+		return
+	}
+	t.state &^= timerReleased // not idle again
+	if t.isChan {
+		ownretire(unsafe.Pointer(t.hchan()))
+	}
+	ownretire(unsafe.Pointer(uintptr(unsafe.Pointer(t)) - unsafe.Offsetof(timeTimer{}.timer)))
+}
+
+// ownretire puts an idle object on the list of those that are free when each P
+// has been at a safe point. It may be called where ownfree may be.
+func ownretire(p unsafe.Pointer) {
+	mp, c := owncache()
+	size := spanOfUnchecked(uintptr(p)).elemsize
+	c.wait.idle.push(p, size)
+	if c.wait.idle.bytes >= ownWaitBatch {
+		c.wait.publish()
+	}
+	releasem(mp)
+}
+
+// publish moves the idle objects of a P to ownWaiting. The caller must own w.
+func (w *ownWait) publish() {
+	l := &w.idle
+	if l.head == 0 {
+		return
+	}
+	lock(&ownWaiting.lock)
+	l.tail.ptr().next = ownWaiting.list.head
+	if ownWaiting.list.tail == 0 {
+		ownWaiting.list.tail = l.tail
+	}
+	ownWaiting.list.head = l.head
+	ownWaiting.list.bytes += l.bytes
+	ownWaiting.bytes.Store(ownWaiting.list.bytes)
+	unlock(&ownWaiting.lock)
+	*l = ownWaitList{}
+}
+
+// ownreclaim frees the objects in ownWaiting if there are at least limit bytes.
+// It reports whether it did. It must be called on a user stack without holding
+// any locks, and may block.
+func ownreclaim(limit int64) bool {
+	semacquire(&worldsema)
+	var list ownWaitList
+	lock(&ownWaiting.lock)
+	if ownWaiting.list.bytes >= limit {
+		list = ownWaiting.list
+		ownWaiting.list = ownWaitList{}
+		ownWaiting.bytes.Store(0)
+	}
+	unlock(&ownWaiting.lock)
+	if list.head != 0 {
+		// An M that is about to look at one of these is done with that when its
+		// P is at a safe point.
+		forEachP(waitReasonFlushProcCaches, func(*p) {})
+	}
+	for x := list.head; x != 0; {
+		next := x.ptr().next
+		ownfreewaiting(unsafe.Pointer(x))
+		x = next
+	}
+	// See ownflush.
+	mp := acquirem()
+	semrelease1(&worldsema, true, 0)
+	releasem(mp)
+	return list.head != 0
+}
+
+// ownfreewaiting frees a channel or timer.
+func ownfreewaiting(p unsafe.Pointer) {
+	s := spanOfUnchecked(uintptr(p))
+	size := s.elemsize
+	word, shift := s.ownmark(s.objIndex(uintptr(p)))
+	atomic.And32(word, ^(uint32(ownReleased) << shift))
+	mp, c := owncache()
+	c.wait.objects--
+	c.wait.bytes -= int64(size)
+	ownfreeobject(p, size)
+	releasem(mp)
+}
+
+// ownretirewait moves the idle objects of the P with the given ID to ownWaiting.
+// The P must be at a safe point.
+func ownretirewait(id int32) {
+	if t := ownCaches.table.Load(); t != nil && int(id) < len(*t) && (*t)[id] != nil {
+		(*t)[id].wait.publish()
+	}
+}
+
+// ownreclaimall frees all idle objects in ownWaiting, and those of Ps that no
+// longer exist. The caller must hold gcsema. See trim.
+func ownreclaimall() bool {
+	if t := ownCaches.table.Load(); t != nil {
+		for id := gomaxprocs; int(id) < len(*t); id++ {
+			ownretirewait(id)
+		}
+	}
+	return ownreclaim(0)
+}
+
+// owntrimtimers drops the timers that are stopped from the heaps of all Ps. The
+// caller must hold gcsema, so that the Ps stay.
+func owntrimtimers() {
+	for _, pp := range allp {
+		if ts := &pp.timers; ts.zombies.Load() != 0 {
+			ts.lock()
+			ts.adjust(nanotime(), true)
+			ts.unlock()
+		}
+	}
+}
+
+// ownunlink is called for a sudog that another goroutine has removed from a
+// queue of its channel, after the last use of its element. The channel must
+// still be locked. From then on, the goroutine of the sudog does not look at the
+// channel, except for that of a timer, which counts the goroutines.
+func ownunlink(sg *sudog) {
+	if c := sg.c.get(); c.timer == nil {
+		sg.c.vp = nil
+		atomic.StoreReluintptr(&sg.c.vu, 0)
+	}
+}
+
+// owndropselects prepares q for dequeue. It does what dequeue does with the
+// goroutines in a select that another channel has woken, and also calls
+// ownunlink for them. dequeue then returns the first sudog, if any.
+func owndropselects(q *waitq) {
+	for sg := q.first; sg != nil && sg.isSelect; sg = q.first {
+		if sg.g.selectDone.CompareAndSwap(0, 1) {
+			sg.isSelect = false // dequeue need not do that again
+			return
+		}
+		q.dequeueSudoG(sg)
+		ownunlink(sg)
+	}
+}
+
+// ownchanof returns the channel of sg, or nil if ownunlink has been called. The
+// channel may be locked before the next safe point. After that, the sudog is
+// still in a queue only if ownchanof returns the same.
+func ownchanof(sg *sudog) *hchan {
+	return (*hchan)(unsafe.Pointer(atomic.Loaduintptr(&sg.c.vu)))
+}
+
+// ownsudoghi returns the end of the element of sg for findsghi, or 0 if it is
+// not in stk or nobody writes to it any more. It reads the pointer to the channel
+// only once, since that may be cleared meanwhile.
+func ownsudoghi(sg *sudog, stk stack) uintptr {
+	if c := ownchanof(sg); c != nil {
+		if p := sg.elem.uintptr() + uintptr(c.elemsize); stk.lo <= p && p < stk.hi {
+			return p
+		}
+	}
+	return 0
+}
+
+// ownlockchan locks the channel of sg for syncadjustsudogs, unless it is lastc,
+// the one that was locked last, or there is none. It returns the last one that
+// is locked now.
+func ownlockchan(sg *sudog, lastc *hchan) *hchan {
+	c := ownchanof(sg)
+	if c == nil || c == lastc {
+		return lastc
+	}
+	lockWithRank(&c.lock, lockRankHchanLeaf) // See syncadjustsudogs.
+	if ownchanof(sg) == nil {
+		unlock(&c.lock)
+		return lastc
+	}
+	return c
+}
+
+// ownselectdone is the last part of selectgo, after the goroutine was woken. It
+// removes the goroutine from the queues it is still in, and returns the index
+// of the chosen case, two fields of its sudog, and the size of its element.
+//
+// Unlike selectgo, it does not lock all channels at the same time. selectDone
+// remains set until the goroutine is in none of the queues, so nobody else can
+// choose one of its cases.
+func ownselectdone(lockorder []uint16, nsends int) (casi int, success bool, releasetime int64, elemsize uintptr) {
+	mp := acquirem() // See ownchanof.
+	gp := mp.curg
+	chosen := (*sudog)(gp.param)
+	gp.param = nil
+
+	casi, releasetime = -1, -1
+	for _, casei := range lockorder {
+		sg := gp.waiting
+		if c := ownchanof(sg); c != nil {
+			lock(&c.lock)
+			if ownchanof(sg) != nil {
+				if sg != chosen {
+					if int(casei) < nsends {
+						c.sendq.dequeueSudoG(sg)
+					} else {
+						c.recvq.dequeueSudoG(sg)
+					}
+				}
+				if c.timer != nil {
+					unblockTimerChan(c)
+				} else if c.closed&chanReleased != 0 && c.recvq.first == nil && c.sendq.first == nil {
+					ownretire(unsafe.Pointer(c))
+				}
+			}
+			unlock(&c.lock)
+		}
+		sg.isSelect = false
+		sg.elem.set(nil)
+		if sg == chosen {
+			casi, success, elemsize = int(casei), sg.success, uintptr(sg.ticket)
+			if sg.releasetime > 0 {
+				releasetime = sg.releasetime
+			}
+		}
+		gp.waiting = sg.waitlink
+		sg.waitlink = nil
+		sg.ticket = 0
+		sg.c.set(nil)
+		releaseSudog(sg)
+	}
+	gp.selectDone.Store(0)
+	releasem(mp)
+	if casi < 0 {
+		throw("selectgo: bad wakeup")
+	}
+	return casi, success, releasetime, elemsize
+}
+
+// ownwaitcount returns the number and size of the objects that have been
+// released and are not yet free. The world must be stopped.
+func ownwaitcount() (objects, bytes int64) {
+	assertWorldStopped()
+	if t := ownCaches.table.Load(); t != nil {
+		for _, c := range *t {
+			if c != nil {
+				objects += c.wait.objects
+				bytes += c.wait.bytes
+			}
+		}
+	}
+	return objects, bytes
+}
+
+// ownwaiting returns the number and size of the channels and timers that have
+// been released and are not yet free. It stops the world.
+//
+//go:linkname ownwaiting
+func ownwaiting() (objects, bytes int64) {
+	stw := stopTheWorld(stwReadMemStats)
+	systemstack(func() {
+		objects, bytes = ownwaitcount()
+	})
+	startTheWorld(stw)
+	return objects, bytes
 }
 
 // Why ownrelease has ignored an address.

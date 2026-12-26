@@ -302,6 +302,9 @@ func (t *timer) updateHeap() (updated bool) {
 		t.state &^= timerHeaped | timerZombie | timerModified
 		ts.zombies.Add(-1)
 		ts.deleteMin()
+		if ownheap {
+			ownretiretimer(t)
+		}
 		return true
 	}
 
@@ -400,12 +403,11 @@ type timeTimer struct {
 //
 //go:linkname newTimer time.newTimer
 func newTimer(when, period int64, f func(arg any, seq uintptr, delay int64), arg any, c *hchan) *timeTimer {
-	t := new(timeTimer)
+	var t *timeTimer
 	if ownheap {
-		ownhold(unsafe.Pointer(t))
-		if c != nil {
-			ownhold(unsafe.Pointer(c))
-		}
+		t = ownnewtimer()
+	} else {
+		t = new(timeTimer)
 	}
 	t.timer.init(nil, nil)
 	t.trace("new")
@@ -788,6 +790,9 @@ func (ts *timers) cleanHead() {
 				ts.zombies.Add(-1)
 				ts.heap[n-1] = timerWhen{}
 				ts.heap = ts.heap[:n-1]
+				if ownheap {
+					ownretiretimer(t)
+				}
 			}
 			t.unlock()
 			continue
@@ -830,6 +835,9 @@ func (ts *timers) take(src *timers) {
 			t.ts = nil
 			if t.state&timerZombie != 0 {
 				t.state &^= timerHeaped | timerZombie | timerModified
+				if ownheap {
+					ownretiretimer(t)
+				}
 			} else {
 				t.state &^= timerModified
 				ts.addHeap(t)
@@ -954,6 +962,9 @@ func (ts *timers) adjust(now int64, force bool) {
 			t.ts = nil
 			i--
 			changed = true
+			if ownheap {
+				ownretiretimer(t)
+			}
 
 		case t.state&timerModified != 0:
 			tw.when = t.when
@@ -1513,6 +1524,9 @@ func unblockTimerChan(c *hchan) {
 		// so that we know what time it is still meant to trigger.
 		t.state |= timerZombie
 		t.ts.zombies.Add(1)
+	}
+	if ownheap {
+		ownretiretimer(t)
 	}
 	t.unlock()
 }

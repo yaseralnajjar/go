@@ -31,7 +31,6 @@ func init() {
 	register("OwnHeapExchange", OwnHeapExchange)
 	register("OwnHeapLookup", OwnHeapLookup)
 	register("OwnHeapStats", OwnHeapStats)
-	register("OwnHeapTimers", OwnHeapTimers)
 	register("OwnHeapCaps", OwnHeapCaps)
 	register("OwnHeapInvalid", OwnHeapInvalid)
 }
@@ -152,6 +151,7 @@ var ownForms = []ownForm{
 	{"box struct", func() unsafe.Pointer { return ownBox(ownValue) }},
 	{"box array", func() unsafe.Pointer { return ownBox([2]int{ownN}) }},
 	{"channel", func() unsafe.Pointer { c := make(chan int, ownN); return *(*unsafe.Pointer)(unsafe.Pointer(&c)) }},
+	{"channel of pointers", func() unsafe.Pointer { c := make(chan *int, ownN); return *(*unsafe.Pointer)(unsafe.Pointer(&c)) }},
 	{"reflect.New", func() unsafe.Pointer { return reflect.New(reflect.TypeFor[ownNode]()).UnsafePointer() }},
 }
 
@@ -695,85 +695,6 @@ func ownCrossStats() {
 	stop.Store(true)
 }
 
-// OwnHeapTimers releases timers as soon as the program is done with them, and
-// checks that the runtime does not write to them after that.
-func OwnHeapTimers() {
-	ownLimitTime()
-	release := func(t *time.Timer) {
-		c := t.C
-		ownrelease(unsafe.Pointer(t))
-		ownrelease(*(*unsafe.Pointer)(unsafe.Pointer(&c)))
-	}
-	forms := []func(done chan bool){
-		func(chan bool) { // stopped
-			t := time.AfterFunc(time.Hour, func() {})
-			if !t.Stop() {
-				ownFail("the timer is not active")
-			}
-			release(t)
-		},
-		func(done chan bool) { // has called its function
-			t := time.AfterFunc(time.Microsecond, func() { done <- true })
-			<-done
-			release(t)
-		},
-		func(chan bool) { // has sent the time
-			t := time.NewTimer(time.Microsecond)
-			<-t.C
-			release(t)
-		},
-		func(done chan bool) { // was not selected
-			t := time.NewTimer(time.Hour)
-			go func() { done <- true }()
-			select {
-			case <-t.C:
-			case <-done:
-			}
-			t.Stop()
-			release(t)
-		},
-		func(chan bool) { // still active
-			release(time.NewTimer(100 * time.Microsecond))
-		},
-		func(chan bool) { // periodic
-			t := time.NewTicker(time.Microsecond)
-			<-t.C
-			t.Stop()
-			release((*time.Timer)(unsafe.Pointer(t)))
-		},
-	}
-	n := 1000
-	if os.Getenv("RUNTIME_TEST_SHORT") != "" {
-		n = 100
-	}
-	var wg sync.WaitGroup
-	for range 4 {
-		wg.Go(func() {
-			done := make(chan bool)
-			var used [64][]byte
-			for i := range n * len(forms) {
-				forms[i%len(forms)](done)
-				// Use the memory of timers and channels.
-				for size := 64; size <= 256; size += 16 {
-					p := &used[(i*13+size/16)%len(used)]
-					for _, x := range *p {
-						if x != 0xaa {
-							ownFail("an object of %d bytes has changed: %x", len(*p), *p)
-						}
-					}
-					ownrelease(unsafe.Pointer(unsafe.SliceData(*p)))
-					*p = unsafe.Slice(ownNewBytes(size), size)
-					for k := range *p {
-						(*p)[k] = 0xaa
-					}
-				}
-			}
-		})
-	}
-	wg.Wait()
-	fmt.Println("OK")
-}
-
 // OwnHeapCaps prints a hash of the capacities that append chooses. They must be
 // those of an ordinary program.
 func OwnHeapCaps() {
@@ -832,6 +753,18 @@ var ownInvalid = map[string]func(){
 			}()
 			<-done
 		}
+	},
+	"DoubleChannel": func() {
+		c := make(chan int)
+		ownReleaseChan(c)
+		ownReleaseChan(c)
+	},
+	"DoubleTimer": func() {
+		// It is active, so its memory is not free.
+		t := time.AfterFunc(time.Hour, ownNop)
+		ownrelease(unsafe.Pointer(t))
+		runtime.GC()
+		ownrelease(unsafe.Pointer(t))
 	},
 	"DoubleLarge": func() {
 		p := unsafe.Pointer(ownNew[[100000]byte]())

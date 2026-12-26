@@ -63,6 +63,7 @@
 //   - the stacks of dead goroutines,
 //   - half of each stack of which less than a quarter is in use,
 //   - the sudogs and defer records in the central lists,
+//   - the channels and timers that wait in ownWaiting (see ownheap.go),
 //   - the objects cached by ownalloc,
 //   - free pages, which the scavenger returns to the operating system.
 //
@@ -148,9 +149,17 @@ func trim() {
 	// does not change.
 	semacquire(&gcsema)
 
+	if ownheap {
+		owntrimtimers()
+	}
 	found := trimStacks()
 	if trimRecords() {
 		found = true
+	}
+	if ownheap {
+		if ownreclaimall() {
+			found = true
+		}
 	}
 	ownflush()
 	if trimPages() {
@@ -225,6 +234,9 @@ func trimRecords() (found bool) {
 	semacquire(&worldsema)
 	forEachP(waitReasonFlushProcCaches, func(pp *p) {
 		stackcache_clear(pp.mcache)
+		if ownheap {
+			ownretirewait(pp.id)
+		}
 	})
 	semrelease(&worldsema)
 

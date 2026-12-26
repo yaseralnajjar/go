@@ -864,6 +864,10 @@ func fillstack(stk stack, b byte) {
 func findsghi(gp *g, stk stack) uintptr {
 	var sghi uintptr
 	for sg := gp.waiting; sg != nil; sg = sg.waitlink {
+		if ownheap {
+			sghi = max(sghi, ownsudoghi(sg, stk))
+			continue
+		}
 		p := sg.elem.uintptr() + uintptr(sg.c.get().elemsize)
 		if stk.lo <= p && p < stk.hi && p > sghi {
 			sghi = p
@@ -883,6 +887,10 @@ func syncadjustsudogs(gp *g, used uintptr, adjinfo *adjustinfo) uintptr {
 	// Lock channels to prevent concurrent send/receive.
 	var lastc *hchan
 	for sg := gp.waiting; sg != nil; sg = sg.waitlink {
+		if ownheap {
+			lastc = ownlockchan(sg, lastc)
+			continue
+		}
 		if sg.c.get() != lastc {
 			// There is a ranking cycle here between gscan bit and
 			// hchan locks. Normally, we only allow acquiring hchan
@@ -915,6 +923,9 @@ func syncadjustsudogs(gp *g, used uintptr, adjinfo *adjustinfo) uintptr {
 	// Unlock channels.
 	lastc = nil
 	for sg := gp.waiting; sg != nil; sg = sg.waitlink {
+		if ownheap && ownchanof(sg) == nil {
+			continue
+		}
 		if sg.c.get() != lastc {
 			unlock(&sg.c.get().lock)
 		}

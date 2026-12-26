@@ -16,6 +16,7 @@ import "unsafe"
 const ownheap = false
 
 type ownCounts struct{}
+type ownWait struct{}
 
 // Because ownheap is false, none of these functions should be called. They have
 // no body for the same reasons as those in nogc0.go.
@@ -23,7 +24,6 @@ type ownCounts struct{}
 func isown(s *mspan) bool
 func ownmalloc(size uintptr, typ *_type) unsafe.Pointer
 func ownkeep(p unsafe.Pointer)
-func ownhold(p unsafe.Pointer)
 func ownkeepall()
 func ownclearkept(s *mspan, i uintptr)
 func owncount(c *ownCounts, class uint8, alloc bool)
@@ -32,3 +32,16 @@ func ownflushallcounts()
 func owncountlarge(size uintptr, alloc bool)
 func owncountrecord(n int64)
 func owncountspan(n int64)
+func ownchanmem(mem uintptr) uintptr
+func ownmarkchan(c *hchan)
+func ownnewtimer() *timeTimer
+func ownretiretimer(t *timer)
+func ownretirewait(id int32)
+func ownreclaimall() bool
+func owntrimtimers()
+func ownlockchan(sg *sudog, lastc *hchan) *hchan
+func ownselectdone(lockorder []uint16, nsends int) (casi int, success bool, releasetime int64, elemsize uintptr)
+func ownsudoghi(sg *sudog, stk stack) uintptr
+func ownchanof(sg *sudog) *hchan
+func ownunlink(sg *sudog)
+func owndropselects(q *waitq)

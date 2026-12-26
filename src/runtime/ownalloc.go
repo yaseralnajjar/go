@@ -97,6 +97,7 @@ type ownList struct {
 type ownCache struct {
 	_      sys.NotInHeap
 	counts ownCounts // if ownheap is set; it comes first since it has size 0 otherwise
+	wait   ownWait   // the same
 	list   [gc.NumSizeClasses]ownList
 }
 
@@ -196,6 +197,7 @@ func ownallocLarge(size uintptr) unsafe.Pointer {
 		s.allocCache = 1
 		ownLargeBytes.Add(int64(s.elemsize))
 		if ownheap {
+			s.userArenaChunkFree = addrRange{} // See ownmark.
 			owncountspan(int64(s.elemsize))
 			owncountlarge(s.elemsize, true)
 		}
@@ -509,6 +511,7 @@ func ownallocspan(class uint8) *mspan {
 	}
 	s.owninit(size, n, gc.SizeClassToDivMagic[class])
 	if ownheap {
+		s.userArenaChunkFree = addrRange{} // See ownmark.
 		owncountspan(int64(nbytes))
 	}
 	for i := n; i > 0; i-- {

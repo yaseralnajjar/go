@@ -87,6 +87,9 @@ func makechan(t *chantype, size int) *hchan {
 	if overflow || mem > maxAlloc-hchanSize || size < 0 {
 		panic(plainError("makechan: size out of range"))
 	}
+	if ownheap {
+		mem = ownchanmem(mem)
+	}
 
 	// Hchan does not contain pointers interesting for GC when elements stored in buf do not contain pointers.
 	// buf points into the same allocation, elemtype is persistent.
@@ -99,7 +102,7 @@ func makechan(t *chantype, size int) *hchan {
 		c = (*hchan)(mallocgc(hchanSize, nil, true))
 		// Race detector uses this location for synchronization.
 		c.buf = c.raceaddr()
-	case !elem.Pointers():
+	case ownheap || !elem.Pointers(): // with ownheap, one release is for both
 		// Elements do not contain pointers.
 		// Allocate hchan and buf in one call.
 		c = (*hchan)(mallocgc(hchanSize+mem, nil, true))
@@ -117,6 +120,9 @@ func makechan(t *chantype, size int) *hchan {
 		c.bubble = b
 	}
 	lockInit(&c.lock, lockRankHchan)
+	if ownheap {
+		ownmarkchan(c)
+	}
 
 	if debugChan {
 		print("makechan: chan=", c, "; elemsize=", elem.Size_, "; dataqsiz=", size, "\n")
@@ -226,6 +232,9 @@ func chansend(c *hchan, ep unsafe.Pointer, block bool, callerpc uintptr) bool {
 		panic(plainError("send on closed channel"))
 	}
 
+	if ownheap {
+		owndropselects(&c.recvq)
+	}
 	if sg := c.recvq.dequeue(); sg != nil {
 		// Found a waiting receiver. We pass the value we want to send
 		// directly to the receiver, bypassing the channel buffer (if any).
@@ -301,7 +310,7 @@ func chansend(c *hchan, ep unsafe.Pointer, block bool, callerpc uintptr) bool {
 	mysg.c.set(nil)
 	releaseSudog(mysg)
 	if closed {
-		if c.closed == 0 {
+		if !ownheap && c.closed == 0 { // with ownheap, c may be gone
 			throw("chansend: spurious wakeup")
 		}
 		panic(plainError("send on closed channel"))
@@ -339,6 +348,9 @@ func send(c *hchan, sg *sudog, ep unsafe.Pointer, unlockf func(), skip int) {
 	if sg.elem.get() != nil {
 		sendDirect(c.elemtype, sg, ep)
 		sg.elem.set(nil)
+	}
+	if ownheap {
+		ownunlink(sg)
 	}
 	gp := sg.g
 	unlockf()
@@ -437,6 +449,9 @@ func closechan(c *hchan) {
 
 	// release all readers
 	for {
+		if ownheap {
+			owndropselects(&c.recvq)
+		}
 		sg := c.recvq.dequeue()
 		if sg == nil {
 			break
@@ -444,6 +459,9 @@ func closechan(c *hchan) {
 		if sg.elem.get() != nil {
 			typedmemclr(c.elemtype, sg.elem.get())
 			sg.elem.set(nil)
+		}
+		if ownheap {
+			ownunlink(sg)
 		}
 		if sg.releasetime != 0 {
 			sg.releasetime = cputicks()
@@ -459,11 +477,17 @@ func closechan(c *hchan) {
 
 	// release all writers (they will panic)
 	for {
+		if ownheap {
+			owndropselects(&c.sendq)
+		}
 		sg := c.sendq.dequeue()
 		if sg == nil {
 			break
 		}
 		sg.elem.set(nil)
+		if ownheap {
+			ownunlink(sg)
+		}
 		if sg.releasetime != 0 {
 			sg.releasetime = cputicks()
 		}
@@ -599,6 +623,9 @@ func chanrecv(c *hchan, ep unsafe.Pointer, block bool) (selected, received bool)
 		// The channel has been closed, but the channel's buffer have data.
 	} else {
 		// Just found waiting sender with not closed.
+		if ownheap {
+			owndropselects(&c.sendq)
+		}
 		if sg := c.sendq.dequeue(); sg != nil {
 			// Found a waiting sender. If buffer is size 0, receive value
 			// directly from sender. Otherwise, receive from head of queue
@@ -670,11 +697,19 @@ func chanrecv(c *hchan, ep unsafe.Pointer, block bool) (selected, received bool)
 	if mysg != gp.waiting {
 		throw("G waiting list is corrupted")
 	}
-	if c.timer != nil {
+	if ownheap {
+		acquirem() // until nothing leads to c any more
+	}
+	if ownheap && ownchanof(mysg) == nil {
+		// c may be gone. It is not the channel of a timer.
+	} else if c.timer != nil {
 		unblockTimerChan(c)
 	}
 	gp.waiting = nil
 	gp.activeStackChans = false
+	if ownheap {
+		releasem(gp.m)
+	}
 	if mysg.releasetime > 0 {
 		blockevent(mysg.releasetime-t0, 2)
 	}
@@ -735,6 +770,9 @@ func recv(c *hchan, sg *sudog, ep unsafe.Pointer, unlockf func(), skip int) {
 		c.sendx = c.recvx // c.sendx = (c.sendx+1) % c.dataqsiz
 	}
 	sg.elem.set(nil)
+	if ownheap {
+		ownunlink(sg)
+	}
 	gp := sg.g
 	unlockf()
 	gp.param = unsafe.Pointer(sg)
