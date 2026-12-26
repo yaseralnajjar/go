@@ -1491,6 +1491,10 @@ func gcDrainN(gcw *gcWork, scanWork int64) int64 {
 //
 //go:nowritebarrier
 func scanblock(b0, n0 uintptr, ptrmask *uint8, gcw *gcWork, stk *stackScanState) {
+	if nogc {
+		return
+	}
+
 	// Use local copies of original parameters, so that a stack trace
 	// due to one of the throws below shows the original block
 	// base and extent.
@@ -1635,6 +1639,10 @@ func scanConservative(b, n uintptr, ptrmask *uint8, gcw *gcWork, state *stackSca
 //
 //go:nowritebarrier
 func shade(b uintptr) {
+	if nogc {
+		return
+	}
+
 	gcw := &getg().m.p.ptr().gcw
 	if !tryDeferToSpanScan(b, gcw) {
 		if obj, span, objIndex := findObject(b, 0, 0); obj != 0 {
@@ -1760,6 +1768,10 @@ func gcDumpObject(label string, obj, off uintptr) {
 //go:nowritebarrier
 //go:nosplit
 func gcmarknewobject(span *mspan, obj uintptr) {
+	if nogc {
+		return
+	}
+
 	if useCheckmark { // The world should be stopped so this should not happen.
 		throw("gcmarknewobject called while doing checkmark")
 	}

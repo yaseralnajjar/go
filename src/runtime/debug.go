@@ -155,21 +155,18 @@ func NumCPU() int {
 	return int(numCPUStartup)
 }
 
-// NumCgoCall returns the number of cgo calls made by the current process.
-func NumCgoCall() int64 {
-	var n = int64(atomic.Load64(&ncgocall))
-	for mp := (*m)(atomic.Loadp(unsafe.Pointer(&allm))); mp != nil; mp = mp.alllink {
-		n += int64(mp.ncgocall)
-	}
-	return n
-}
-
 func totalMutexWaitTimeNanos() int64 {
 	total := sched.totalMutexWaitTime.Load()
 
 	total += sched.totalRuntimeLockWaitTime.Load()
+	if nogc {
+		lock(&sched.lock) // See recyclem.
+	}
 	for mp := (*m)(atomic.Loadp(unsafe.Pointer(&allm))); mp != nil; mp = mp.alllink {
 		total += mp.mLockProfile.waitTime.Load()
+	}
+	if nogc {
+		unlock(&sched.lock)
 	}
 
 	return total

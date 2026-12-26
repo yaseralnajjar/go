@@ -821,6 +821,10 @@ func (h *mheap) init() {
 //
 // h.lock must NOT be held.
 func (h *mheap) reclaim(npage uintptr) {
+	if nogc {
+		return
+	}
+
 	// TODO(austin): Half of the time spent freeing spans is in
 	// locking/unlocking the heap (even with low contention). We
 	// could make the slow path here several times faster by

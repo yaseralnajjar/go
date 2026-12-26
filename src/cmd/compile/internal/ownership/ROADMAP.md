@@ -22,6 +22,33 @@ The remaining work follows from these results.
 
 ## Completion matrix
 
+The *checked compiler* is the published `-ownership` mode with its own runtime. It receives corrections only. The *new path* is the upstream runtime with the collector unreachable, an explicit allocator and one lifetime analysis. No program is compiled by the new path from end to end yet, and nothing in this table is qualified for production.
+
+Demonstrated means shown for restricted cases. Implemented means that the code exists and has its own tests. Verified means that somebody other than the author has reviewed and tested it.
+
+| Area | State | Demonstrated | Limits and known failures | Exit criterion | Depends on |
+| --- | --- | --- | --- | --- | --- |
+| 1. One flag, native build | Demonstrated | Checked compiler, for programs inside its contract | `go test -ownership` cannot build tests that import `strconv` or `fmt` | Every program accepted today builds on the new path | 2 to 6 |
+| 2. Runtime without a collector | Verified on linux/amd64 | Build tag `goownership.nogc`. The linker finds no reference to marking or sweeping. Goroutines, threads, defers, timers and pinners do not add records per operation | Memory from `new` and `make` is not freed. Tests that wait for a collection cannot pass. A running trace, CPU profiles, cleanups and synctest bubbles add records, as listed in `runtime/nogc.go`. Threads are reused on Linux only. Lock ranking, asan and msan have not been run | The same on each supported platform | none |
+| 3. Explicit allocator | Implemented | `runtime/ownalloc.go`, with bounded retention | Compiled programs do not use it | A compiled program frees all that it allocates, according to a ledger | 2, 4 |
+| 4. Lifetime analysis | Implemented, not published | Reports an owner and release points for each allocation in eight standard packages | Two reviews found eight wrong plans. All are repaired, but the last five repairs await their long random runs. In `net/http`, 331 of 860 allocation sites have one owner and 440 are shared | No wrong plan in new random runs and in the cases of the reviews, and the compiler acts on the plan | none |
+| 5. Shared object graphs | Blocked | Models only | Counting references to each member leaves about 10 objects per request with `TimeoutHandler` and `MaxBytesReader`. Rules that group members need facts about `net/http` that nothing derives | A rule without stale access or leak, or a decision on what to accept instead | 4 |
+| 6. Panic, Goexit and recover | Demonstrated | Checked compiler, for restricted forms | Not built on the new path. The design uses the runtime's unwinder | The ledger is empty after nested panics, Goexit and defers in range-over-func loops | 3, 4 |
+| 7. Goroutines, channels, timers and netpoll | Implemented | The new path runs the upstream code | Memory of the program that channels and timers hold is not freed. The checked compiler has fixed sets of workers and channels | Upstream tests of `runtime`, `sync`, `time` and `net`, except those that need a collection | 2, 4 |
+| 8. Exclusive mutation and data races | Demonstrated | Checked compiler, for restricted forms | Ordinary Go programs often break both rules of the [contract](CONTRACT.md) | The contract as written | 4 |
+| 9. Standard library | Not supported | The checked compiler replaces `os`, `net` and `encoding/json` by partial versions | 113 of the 186 packages below `net/http` have no checked archive | All 186 packages build without changes for this mode, except for the runtime | 1 to 7 |
+| 10. HTTP service on `net/http` | Blocked | The service does not build | Stops in ten packages | The service runs under sustained load, and the ledger is empty after shutdown | 2 to 9 |
+| 11. Third-party modules | Demonstrated | xxhash and small compatibility programs | `uuid.MustParse` is rejected | Selected modules pass their own tests | 9 |
+| 12. unsafe, assembly, cgo and reflection | Demonstrated | Static reflection and checked assembly leaves | The analysis knows imported functions by their escape tags only | Each entry of the runtime, reflect and assembly has been audited | 4 |
+| 13. Evidence of memory safety | Demonstrated | Random programs compared with an interpreter, seeded faults, reviews | Nothing detects a stale access in a compiled program | All seeded faults are found, and stale access is detected in a compiled program | 3, 4 |
+| 14. Performance | Demonstrated | Selected programs with the checked compiler | No figures for the new path. The analysis takes 41 s for `crypto/tls` | Budgets, and measurements within them | 1, 10 |
+| 15. Ordinary Go unchanged | Demonstrated | Without the tag, one function of package `runtime` differs from Go 1.27.5 with the allocator added, by one instruction | Not all of `all.bash` has been run on one revision | Upstream tests pass, without a measured regression | none |
+| 16. Platforms | Demonstrated | linux/amd64 | No native runs elsewhere | Native runs on each target | 10 |
+| 17. Diagnostics and tools | Demonstrated | Messages of the checked compiler. Heap profiles without a collector | The goroutineleak profile returns an error without a collector | A user can act on each message without reading the compiler | 4 |
+| 18. Complexity | Not started | None | More than 60 passes for single constructs exist beside the new path | The old passes and their runtime are deleted | 1 |
+
+### Release gates of the checked compiler
+
 Keep the area table below and these cross-cutting release gates together. Update both from the same source revision after each integrated pass. A gate stays open while any listed case is unsupported, any negative control succeeds, or equivalent release evidence is missing. Reproduce a result on the revision under review before carrying it into a release decision.
 
 | Gate | Evidence and present boundary | Required demonstration |

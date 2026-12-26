@@ -897,6 +897,10 @@ func (c *gcControllerState) findRunnableGCWorker(pp *p, now int64) (*g, int64) {
 //
 //go:yeswritebarrierrec
 func (c *gcControllerState) releaseNextGCMarkWorker(pp *p) {
+	if nogc {
+		return
+	}
+
 	node := pp.nextGCMarkWorker
 	if node == nil {
 		return
@@ -959,7 +963,7 @@ func (c *gcControllerState) update(dHeapLive, dHeapScan int64) {
 			traceRelease(trace)
 		}
 	}
-	if gcBlackenEnabled == 0 {
+	if nogc || gcBlackenEnabled == 0 {
 		// Update heapScan when we're not in a current GC. It is fixed
 		// at the beginning of a cycle.
 		if dHeapScan != 0 {
@@ -1519,7 +1523,7 @@ func gcControllerCommit() {
 	gcController.commit(isSweepDone())
 
 	// Update mark pacing.
-	if gcphase != _GCoff {
+	if !nogc && gcphase != _GCoff {
 		gcController.revise()
 	}
 

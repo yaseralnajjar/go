@@ -172,7 +172,7 @@ func deductAssistCredit(size uintptr) {
 		assistG = assistG.m.curg
 	}
 	assistG.gcAssistBytes -= int64(size)
-	if assistG.gcAssistBytes < 0 {
+	if !nogc && assistG.gcAssistBytes < 0 {
 		gcAssistAlloc(assistG)
 	}
 }

@@ -2,7 +2,7 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-//go:build goownership
+//go:build goownership || goownership.nogc
 
 // Memory allocator with explicit free, for programs built without a
 // garbage collector.
@@ -128,6 +128,9 @@ var ownCentrals [gc.NumSizeClasses]struct {
 
 // ownLargeBytes is the size of all spans that hold a single large object.
 var ownLargeBytes atomic.Uint64
+
+// ownRecordBytes is the size of all objects from newrecord, including rounding.
+var ownRecordBytes atomic.Uint64
 
 // ownalloc returns size bytes of zeroed memory, to be released by ownfree.
 //
@@ -544,12 +547,16 @@ func ownflushcache(id int32) {
 }
 
 // ownStats describes the memory held by the allocator. Memory in mapped
-// that is neither live nor cached is the unallocated part of spans that
-// contain a live or cached object.
+// that is neither allocated nor cached is the free part of spans that contain
+// an allocated or cached object.
 type ownStats struct {
-	live   uint64 // bytes in allocated objects, including rounding
-	cached uint64 // bytes in objects cached by Ps
-	mapped uint64 // bytes in spans obtained from the page heap
+	// Bytes in allocated objects, including rounding. This leaves out what
+	// the runtime has allocated for itself (see newrecord).
+	live uint64
+
+	// By size class. Class 0 is for objects that have their own span.
+	cached [gc.NumSizeClasses]uint64 // bytes in objects cached by Ps
+	mapped [gc.NumSizeClasses]uint64 // bytes in spans obtained from the page heap
 }
 
 // readownstats returns statistics as of the call. It stops the world, and
@@ -565,19 +572,19 @@ func readownstats() ownStats {
 					continue
 				}
 				for class := range c.list {
-					stats.cached += uint64(c.list[class].n) * uint64(gc.SizeClassToSize[class])
+					stats.cached[class] += uint64(c.list[class].n) * uint64(gc.SizeClassToSize[class])
 				}
 			}
 		}
 		for class := range ownCentrals {
 			ct := &ownCentrals[class].ownCentral
-			stats.live += ct.out * uint64(gc.SizeClassToSize[class])
-			stats.mapped += ct.spans * uint64(gc.SizeClassToNPages[class]) * pageSize
+			stats.live += ct.out*uint64(gc.SizeClassToSize[class]) - stats.cached[class]
+			stats.mapped[class] = ct.spans * uint64(gc.SizeClassToNPages[class]) * pageSize
 		}
-		stats.live -= stats.cached
 		large := ownLargeBytes.Load()
 		stats.live += large
-		stats.mapped += large
+		stats.mapped[0] = large
+		stats.live -= ownRecordBytes.Load()
 	})
 	startTheWorld(stw)
 	return stats

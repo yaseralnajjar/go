@@ -2,7 +2,7 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-//go:build goownership
+//go:build goownership || goownership.nogc
 
 package runtime
 
@@ -26,13 +26,39 @@ func OwnfreeLate(p unsafe.Pointer, size uintptr, f func()) {
 	s.ownclaim(i, p, size, elemsize)
 }
 
+// OwnStats has the statistics for all size classes together. The part of Cached
+// and Mapped in classes that the runtime also uses for its own records may
+// change at any time. It is 0 if there is a garbage collector.
 type OwnStats struct {
-	Live, Cached, Mapped uint64
+	Live, Cached, Mapped       uint64
+	RecordCached, RecordMapped uint64
+}
+
+// WithoutRecords returns s without the classes that the runtime also uses.
+func (s OwnStats) WithoutRecords() OwnStats {
+	return OwnStats{Live: s.Live, Cached: s.Cached - s.RecordCached, Mapped: s.Mapped - s.RecordMapped}
 }
 
 func ReadOwnStats() OwnStats {
 	s := readownstats()
-	return OwnStats{s.live, s.cached, s.mapped}
+	stats := OwnStats{Live: s.live}
+	for class := range s.cached {
+		stats.Cached += s.cached[class]
+		stats.Mapped += s.mapped[class]
+		if nogc {
+			switch uint8(class) {
+			case ownclass(unsafe.Sizeof(sudog{})), ownclass(unsafe.Sizeof(_defer{})), ownclass(unsafe.Sizeof(savedOpenDeferState{})):
+				stats.RecordCached += s.cached[class]
+				stats.RecordMapped += s.mapped[class]
+			}
+		}
+	}
+	return stats
+}
+
+// OwnCached returns the bytes cached in the size class for the given size.
+func OwnCached(size uintptr) uint64 {
+	return readownstats().cached[ownclass(size)]
 }
 
 // OwnCacheLimit returns the most objects of the given size that a P may

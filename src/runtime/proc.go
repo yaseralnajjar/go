@@ -386,6 +386,10 @@ func forcegchelper() {
 		forcegc.idle.Store(true)
 		goparkunlock(&forcegc.lock, waitReasonForceGCIdle, traceBlockSystemGoroutine, 1)
 		// this goroutine is explicitly resumed by sysmon
+		if nogc {
+			trim()
+			continue
+		}
 		if debug.gctrace > 0 {
 			println("GC forced")
 		}
@@ -520,7 +524,11 @@ func acquireSudog() *sudog {
 		unlock(&sched.sudoglock)
 		// If the central cache is empty, allocate a new one.
 		if len(pp.sudogcache) == 0 {
-			pp.sudogcache = append(pp.sudogcache, new(sudog))
+			if nogc {
+				pp.sudogcache = append(pp.sudogcache, (*sudog)(newrecord(unsafe.Sizeof(sudog{}))))
+			} else {
+				pp.sudogcache = append(pp.sudogcache, new(sudog))
+			}
 		}
 	}
 	n := len(pp.sudogcache)
@@ -1044,7 +1052,9 @@ func mcommoninit(mp *m, id int64) {
 
 	// Allocate memory to hold a cgo traceback if the cgo call crashes.
 	if iscgo || GOOS == "solaris" || GOOS == "illumos" || GOOS == "windows" {
-		mp.cgoCallers = new(cgoCallers)
+		if !nogc || mp.cgoCallers == nil {
+			mp.cgoCallers = new(cgoCallers)
+		}
 	}
 	mProfStackInit(mp)
 }
@@ -1057,6 +1067,10 @@ func mProfStackInit(mp *m) {
 	if debug.profstackdepth == 0 {
 		// debug.profstack is set to 0 by the user, or we're being called from
 		// schedinit before parsedebugvars.
+		return
+	}
+	if nogc && mp.profStack != nil {
+		// mp is from a thread that has exited. See recyclem.
 		return
 	}
 	mp.profStack = makeProfStackFP()
@@ -1934,6 +1948,12 @@ func mstart1() {
 	asminit()
 	minit()
 
+	if nogc {
+		// A thread that knew this m from its last use may have found
+		// no thread to signal. From now on, there is one.
+		gp.m.signalPending.Store(0)
+	}
+
 	// Install signal handlers; after minit so that minit can
 	// prepare the thread to be able to handle the signals.
 	if gp.m == &m0 {
@@ -2034,6 +2054,9 @@ func mexit(osStack bool) {
 		// we store our g on the gsignal stack, if there is one.
 		// Now the stack is freed, unlink it from the m, so we
 		// won't write to it when calling VDSO code.
+		if nogc {
+			recycleg(&mp.gsignal)
+		}
 		mp.gsignal = nil
 	}
 
@@ -2333,13 +2356,24 @@ func allocm(pp *p, fn func(), id int64) *m {
 					}
 				})
 			}
+			if nogc {
+				next := freem.freelink
+				recyclem(freem)
+				freem = next
+				continue
+			}
 			freem = freem.freelink
 		}
 		sched.freem = newList
 		unlock(&sched.lock)
 	}
 
-	mp := &new(mPadded).m
+	var mp *m
+	if nogc {
+		mp = newmrecord()
+	} else {
+		mp = &new(mPadded).m
+	}
 	mp.mstartfn = fn
 	mcommoninit(mp, id)
 
@@ -2459,6 +2493,13 @@ func needm(signal bool) {
 	// Initialize this thread to use the m.
 	asminit()
 	minit()
+
+	if nogc {
+		// The last thread to use the m may have exited, or blocked signals,
+		// before it received a preemption signal. Without this, no signal would
+		// ever be sent to this thread, and a trim could wait for it forever.
+		mp.signalPending.Store(0)
+	}
 
 	// Emit a trace event for this dead -> syscall transition,
 	// but only if we're not in a signal handler.
@@ -3158,7 +3199,7 @@ func handoffp(pp *p) {
 		return
 	}
 	// if it has GC work, start it straight away
-	if gcBlackenEnabled != 0 && gcShouldScheduleWorker(pp) {
+	if !nogc && gcBlackenEnabled != 0 && gcShouldScheduleWorker(pp) {
 		startm(pp, false, false)
 		return
 	}
@@ -3444,7 +3485,7 @@ top:
 	}
 
 	// Try to schedule a GC worker.
-	if gcBlackenEnabled != 0 {
+	if !nogc && gcBlackenEnabled != 0 {
 		gp, tnow := gcController.findRunnableGCWorker(pp, now)
 		if gp != nil {
 			return gp, false, true
@@ -3556,7 +3597,7 @@ top:
 	//
 	// If we're in the GC mark phase, can safely scan and blacken objects,
 	// and have work to do, run idle-time marking rather than give up the P.
-	if gcBlackenEnabled != 0 && gcShouldScheduleWorker(pp) && gcController.addIdleMarkWorker() {
+	if !nogc && gcBlackenEnabled != 0 && gcShouldScheduleWorker(pp) && gcController.addIdleMarkWorker() {
 		node := (*gcBgMarkWorkerNode)(gcBgMarkWorkerPool.pop())
 		if node != nil {
 			pp.gcMarkWorkerMode = gcMarkWorkerIdleMode
@@ -3960,7 +4001,7 @@ func checkIdleGCNoP() (*p, *g) {
 	// observe that one isn't needed, at least one is currently running. Even if
 	// it stops running, its own journey into the scheduler should schedule it
 	// again, if need be (at which point, this check will pass, if relevant).
-	if atomic.Load(&gcBlackenEnabled) == 0 || !gcController.needIdleMarkWorker() {
+	if nogc || atomic.Load(&gcBlackenEnabled) == 0 || !gcController.needIdleMarkWorker() {
 		return nil, nil
 	}
 	if !gcShouldScheduleWorker(nil) {
@@ -4536,7 +4577,17 @@ func gdestroy(gp *g) {
 	gp.waitreason = waitReasonZero
 	gp.param = nil
 	gp.labels = nil
-	gp.timer = nil
+	if nogc {
+		// Another P may be about to return from unlockAndRun, which
+		// still reads the timer, so leave the timer to the next goroutine
+		// that uses this g. See timeSleep. If that calls synctest.Run, it
+		// must not find a timer that is fake.
+		if gp.timer != nil {
+			gp.timer.isFake = false
+		}
+	} else {
+		gp.timer = nil
+	}
 	gp.bubble = nil
 	gp.fipsOnlyBypass = false
 	gp.secret = 0
@@ -5310,7 +5361,12 @@ func syscall_runtime_AfterExec() {
 
 // Allocate a new g, with a stack big enough for stacksize bytes.
 func malg(stacksize int32) *g {
-	newg := new(g)
+	var newg *g
+	if nogc {
+		newg = newgrecord()
+	} else {
+		newg = new(g)
+	}
 	if stacksize >= 0 {
 		stacksize = round2(stackSystem + stacksize)
 		systemstack(func() {
@@ -6024,9 +6080,14 @@ func (pp *p) destroy() {
 	// We should free the queues though.
 	pp.gcw.spanq.destroy()
 
+	if nogc {
+		takeRecords(pp)
+	}
 	clear(pp.sudogbuf[:])
 	pp.sudogcache = pp.sudogbuf[:0]
-	pp.pinnerCache = nil
+	if !nogc {
+		pp.pinnerCache = nil
+	}
 	clear(pp.deferpoolbuf[:])
 	pp.deferpool = pp.deferpoolbuf[:0]
 	systemstack(func() {
@@ -6259,7 +6320,7 @@ func procresize(nprocs int32) *p {
 	// always preempts by removing itself from the P, so even unrelated
 	// STWs during the mark require that Ps reselect mark workers upon
 	// restart.
-	if gcBlackenEnabled != 0 {
+	if !nogc && gcBlackenEnabled != 0 {
 		for idlePs != nil {
 			pp := idlePs
 
@@ -6583,6 +6644,9 @@ func sysmon() {
 					// Make wake-up period small enough
 					// for the sampling to be correct.
 					sleep := forcegcperiod / 2
+					if nogc {
+						sleep = min(sleep, trimWait(now))
+					}
 					if next-now < sleep {
 						sleep = next - now
 					}

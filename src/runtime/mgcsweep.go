@@ -146,6 +146,10 @@ type activeSweep struct {
 //
 // Even if the sweepLocker is invalid, its sweepGen is always valid.
 func (a *activeSweep) begin() sweepLocker {
+	if nogc {
+		return sweepLocker{mheap_.sweepgen, false}
+	}
+
 	for {
 		state := a.state.Load()
 		if state&sweepDrainedMask != 0 {
@@ -357,6 +361,10 @@ func (l *sweepLocker) tryAcquire(s *mspan) (sweepLocked, bool) {
 // sweepone sweeps some unswept heap span and returns the number of pages returned
 // to the heap, or ^uintptr(0) if there was nothing to sweep.
 func sweepone() uintptr {
+	if nogc {
+		return ^uintptr(0)
+	}
+
 	gp := getg()
 
 	// Increment locks to ensure that the goroutine is not preempted
@@ -463,6 +471,10 @@ func isSweepDone() bool {
 //
 //go:nowritebarrier
 func (s *mspan) ensureSwept() {
+	if nogc {
+		return
+	}
+
 	// Caller must disable preemption.
 	// Otherwise when this function returns the span can become unswept again
 	// (if GC is triggered on another goroutine).

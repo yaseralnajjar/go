@@ -1811,7 +1811,7 @@ func mallocgcTinySlowPath(size uintptr, typ *_type, needzero bool) unsafe.Pointe
 			assistG = assistG.m.curg
 		}
 		assistG.gcAssistBytes -= int64(size)
-		if assistG.gcAssistBytes < 0 {
+		if !nogc && assistG.gcAssistBytes < 0 {
 			gcAssistAlloc(assistG)
 		}
 	}
@@ -1952,7 +1952,7 @@ func mallocgcSmallScanSlowPath(size uintptr, typ *_type, needzero bool, spc span
 			assistG = assistG.m.curg
 		}
 		assistG.gcAssistBytes -= int64(size)
-		if assistG.gcAssistBytes < 0 {
+		if !nogc && assistG.gcAssistBytes < 0 {
 			gcAssistAlloc(assistG)
 		}
 	}
@@ -2129,7 +2129,7 @@ func mallocgcSmallNoScanSlowPath(size uintptr, typ *_type, needzero bool, spc sp
 			assistG = assistG.m.curg
 		}
 		assistG.gcAssistBytes -= int64(size)
-		if assistG.gcAssistBytes < 0 {
+		if !nogc && assistG.gcAssistBytes < 0 {
 			gcAssistAlloc(assistG)
 		}
 	}

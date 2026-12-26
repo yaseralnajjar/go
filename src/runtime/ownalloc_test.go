@@ -2,7 +2,7 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-//go:build goownership
+//go:build goownership || goownership.nogc
 
 package runtime_test
 
@@ -40,7 +40,7 @@ func checkOwnflush(t *testing.T, base OwnStats) {
 		t.Errorf("%d live bytes, want %d", got.Live, base.Live)
 	}
 	Ownflush()
-	if got := ReadOwnStats(); got != base {
+	if got := ReadOwnStats(); got.WithoutRecords() != base.WithoutRecords() {
 		t.Errorf("after flush: %+v, want %+v", got, base)
 	}
 }
@@ -392,7 +392,7 @@ func TestOwnallocCacheLimit(t *testing.T) {
 		}
 		for _, p := range objs {
 			Ownfree(p, size)
-			if got := ReadOwnStats().Cached; got > uint64(limit*size) {
+			if got := max(OwnCached(size), ReadOwnStats().WithoutRecords().Cached); got > uint64(limit*size) {
 				t.Fatalf("size %d: %d bytes cached, want at most %d", size, got, limit*size)
 			}
 		}
@@ -411,6 +411,17 @@ func TestOwnallocSystemStack(t *testing.T) {
 
 var ownallocGlobal [64]byte
 
+// An ownInvalidTest is a function that misuses the allocator, and the error
+// that it causes.
+type ownInvalidTest struct {
+	name string
+	f    func()
+	want string
+}
+
+// ownInvalidTests has more tests for some builds.
+var ownInvalidTests []ownInvalidTest
+
 func TestOwnallocInvalid(t *testing.T) {
 	const (
 		notObject = "fatal error: ownfree: not an allocated object"
@@ -418,11 +429,7 @@ func TestOwnallocInvalid(t *testing.T) {
 		wrongSize = "fatal error: ownfree: wrong size"
 		double    = "fatal error: ownfree: double free"
 	)
-	tests := []struct {
-		name string
-		f    func()
-		want string
-	}{
+	tests := []ownInvalidTest{
 		{"Double", func() {
 			p := Ownalloc(48)
 			Ownfree(p, 48)
@@ -535,7 +542,6 @@ func TestOwnallocInvalid(t *testing.T) {
 		{"Heap", func() { Ownfree(unsafe.Pointer(new([48]byte)), 48) }, notObject},
 		{"Stack", func() { Ownfree(OwnStackSpan(), 2048) }, notObject},
 		{"NotCanonical", func() { Ownfree(unsafe.Pointer(uintptr(1<<60)), 48) }, notObject},
-		{"Current", func() { Ownfree(OwnershipAlloc(48), 48) }, notObject},
 		{"ZeroSize", func() { Ownfree(Ownalloc(8), 0) }, notObject},
 		{"ZeroBase", func() { Ownfree(Ownalloc(0), 8) }, notObject},
 		{"Bitmap", func() {
@@ -554,6 +560,7 @@ func TestOwnallocInvalid(t *testing.T) {
 		{"NoP", func() { OwnallocBadContext(false) }, "fatal error: ownalloc or ownfree without a P"},
 		{"Signal", func() { OwnallocBadContext(true) }, "fatal error: ownalloc or ownfree during signal"},
 	}
+	tests = append(tests, ownInvalidTests...)
 
 	const key = "GO_TEST_OWNALLOC_INVALID"
 	if name := os.Getenv(key); name != "" {
@@ -659,7 +666,7 @@ func FuzzOwnalloc(f *testing.F) {
 				}
 			case 3: // flush
 				Ownflush()
-				if got := check(); got.Cached != 0 {
+				if got := check().WithoutRecords(); got.Cached != 0 {
 					t.Fatalf("%d bytes cached after flush", got.Cached)
 				}
 			}
@@ -672,14 +679,14 @@ func FuzzOwnalloc(f *testing.F) {
 	})
 }
 
-var ownallocAPIs = []struct {
+type ownallocAPI struct {
 	name  string
 	alloc func(uintptr) unsafe.Pointer
 	free  func(unsafe.Pointer, uintptr)
-}{
-	{"Ownalloc", Ownalloc, Ownfree},
-	{"OwnershipAlloc", OwnershipAlloc, OwnershipFree},
 }
+
+// ownallocAPIs has the allocators to compare. Some builds have another one.
+var ownallocAPIs = []ownallocAPI{{"Ownalloc", Ownalloc, Ownfree}}
 
 // Allocate and free an object while others are live.
 func BenchmarkOwnalloc(b *testing.B) {

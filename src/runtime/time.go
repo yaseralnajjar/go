@@ -347,6 +347,11 @@ func timeSleep(ns int64) {
 		}
 		gp.timer = t
 	}
+	if nogc {
+		// The timer may be from an earlier goroutine with the same g.
+		// It is not in a heap, so nothing else reads isFake.
+		t.isFake = gp.bubble != nil
+	}
 	var now int64
 	if bubble := gp.bubble; bubble != nil {
 		now = bubble.now
@@ -817,7 +822,13 @@ func (ts *timers) take(src *timers) {
 				ts.addHeap(t)
 			}
 		}
-		src.heap = nil
+		if nogc {
+			// Keep the array for the next P with the same ID.
+			clear(src.heap)
+			src.heap = src.heap[:0]
+		} else {
+			src.heap = nil
+		}
 		src.zombies.Store(0)
 		src.minWhenHeap.Store(0)
 		src.minWhenModified.Store(0)
