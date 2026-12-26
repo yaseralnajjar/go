@@ -215,6 +215,20 @@ func TestLowerLifetimeRun(t *testing.T) {
 	}
 }
 
+// TestLowerLifetimeKept checks that storage that is still in use when its
+// function returns is not released.
+func TestLowerLifetimeKept(t *testing.T) {
+	run := runner(t, "kept.go", "goownership.nogc,goownership.heap")
+	want := run("without", lowerLifetime)
+	const setting = "-d=lowerlifetime=2"
+	if got := run("with", setting); got != want {
+		t.Errorf("with releases:\n%s\nwant:\n%s", got, want)
+	}
+	if got := run("noopt", setting, "-N"); got != want {
+		t.Errorf("with releases and -N:\n%s\nwant:\n%s", got, want)
+	}
+}
+
 // TestLowerLifetimeZero checks that an ordinary program releases everything
 // that it allocates, and does the same as without releases.
 func TestLowerLifetimeZero(t *testing.T) {

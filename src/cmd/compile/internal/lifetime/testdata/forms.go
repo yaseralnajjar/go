@@ -341,6 +341,30 @@ func randomPublisher(p, q *node) (r *node) {
 
 func publisher(x *node) func() { return func() { global = x } }
 
+// The function that returns a plain function, or puts one into a new node, has
+// to say that its result is not nil. Outlines do, but other packages have none.
+func randomReturnedFunction(p, q *node) (r *node) {
+	x, f := &node{}, forget
+	if coin {
+		f = publicist()
+	}
+	f(x)
+	return nil
+}
+
+func publicist() func(*node) *node { return publish }
+
+func randomFunctionInside(p, q *node) (r *node) {
+	x, y := &node{}, &node{fun: forget}
+	if coin {
+		y = agent()
+	}
+	y.fun(x)
+	return nil
+}
+
+func agent() *node { return &node{fun: publish} }
+
 // The loop uses the map after m has given it up.
 func randomMapRange(p, q *node) (r *node) {
 	m := map[string]*node{"k": p, "xy": q}

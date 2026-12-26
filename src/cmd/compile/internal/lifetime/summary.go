@@ -423,7 +423,9 @@ func (v *solver) classify(s *state, addrs setID, from *origin) (local bool) {
 		info := v.info(o)
 		switch {
 		case info.kind == objFunc:
-			// It refers to nothing.
+			// It refers to nothing, but without an origin the caller would
+			// take the result for nil, and a call of it for a panic.
+			from.unknown = true
 		case info.kind == objGlobal || v.member(s.shared, o) && info.input != returnedInput:
 			from.unknown = true
 		case info.kind == objExternal && info.input < 0:
