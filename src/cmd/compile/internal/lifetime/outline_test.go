@@ -546,18 +546,16 @@ func (m *matching) checkPublic(results []pointer, stats *outlineStats) {
 			}
 		}
 	}
-	listed := make(map[*memory]bool)
 	for mem := range visible {
 		each(mem, func(d *outlined) {
-			listed[mem] = true
 			if d.shared != 0 {
 				add(mem)
 			}
 		})
 	}
 	for mem := range visible {
-		if m.before[mem] == nil && !listed[mem] {
-			continue // the outline has only unknown storage there
+		if m.before[mem] == nil && !m.known[mem] {
+			continue // to the caller it may be unknown storage, see checkHidden
 		}
 		if m.public[mem] && !m.watched.public[mem] {
 			stats.published++
@@ -567,7 +565,7 @@ func (m *matching) checkPublic(results []pointer, stats *outlineStats) {
 		}
 	}
 	for s := range m.stores {
-		if !visible[s.mem] {
+		if !visible[s.mem] || m.before[s.mem] == nil && !m.known[s.mem] {
 			continue
 		}
 		found, ok := false, false

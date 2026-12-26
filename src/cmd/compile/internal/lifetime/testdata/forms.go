@@ -702,6 +702,23 @@ func transfer(msg any, q *node) {
 	}
 }
 
+// The callee stores a new string or one that others have. The caller cannot
+// know which.
+func randomKeptText(p, q *node) (r *node) {
+	keptText(q)
+	return
+}
+
+func keptText(q *node) {
+	x := "x" + q.str
+	dep.Keep1(&x)
+	x = suffix("", x)
+	if coin {
+		x = dep.G
+	}
+	q.str = x
+}
+
 // If the type assertion fails, x keeps the string or the node.
 func randomOptional(p, q *node) (r *node) {
 	var x any = q.str + "x"
