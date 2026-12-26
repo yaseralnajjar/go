@@ -1001,7 +1001,7 @@
 // The -ownership flag selects the same sources and dependency exports as
 // go build -ownership. Use -export to compile packages. Listing packages
 // does not check the final executable. The flag cannot be combined with
-// -m or -test.
+// -m.
 //
 // The -find flag causes list to identify the named packages but not
 // resolve their dependencies: the Imports and Deps lists will be empty.
