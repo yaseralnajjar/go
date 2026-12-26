@@ -150,15 +150,20 @@ func (d *describer) value(v reflect.Value) {
 	switch v.Kind() {
 	case reflect.String:
 		fmt.Fprintf(d, "%q", v.String())
+	case reflect.Int, reflect.Int32:
+		fmt.Fprint(d, v.Int())
 	case reflect.Interface:
 		if v.IsNil() {
 			d.WriteString("nil")
 			return
 		}
 		d.WriteString("any:")
-		if v = v.Elem(); v.Kind() == reflect.Struct {
+		switch v = v.Elem(); {
+		case strings.Contains(v.Type().String(), "runtime."):
+			d.WriteString("error") // from a panic
+		case v.Kind() == reflect.Struct:
 			d.fields(v)
-		} else {
+		default:
 			d.value(v)
 		}
 	case reflect.Slice:

@@ -664,44 +664,43 @@ func (b *builder) rangeAssign(n *ir.RangeStmt, x Ref, t *types.Type) {
 	b.prepare(n.Key, n.Value)
 	places := b.places(ir.Nodes{n.Key, n.Value})
 	key, val := places[0], places[1]
-	index := func() { b.assign(key, none, types.Types[types.TINT], n) }
-	load := func(p place, elem *types.Type, off int32, fail bool) {
+	load := func(p place, elem *types.Type, off int32) Ref {
 		if p.kind == placeBlank {
-			return
+			return none
 		}
 		dst := b.temp(elem)
-		b.emit(&Event{Op: OpLoad, Node: n, Dst: dst, Ptr: x, Off: off, Fail: fail, Index: n})
-		b.assign(p, dst, elem, n)
+		b.emit(&Event{Op: OpLoad, Node: n, Dst: dst, Ptr: x, Off: off, Fail: n.X.Type().IsPtr(), Index: n})
+		return dst
 	}
+	// Read both values before assigning either, since x may refer to the
+	// variable for the key.
+	k, v := none, none
+	index, elem := types.Types[types.TINT], (*types.Type)(nil)
 	switch {
 	case t.IsInteger():
-		b.assign(key, none, t, n)
+		index = t
 	case t.IsString():
-		index()
-		b.assign(val, none, types.RuneType, n)
-	case t.IsSlice():
-		index()
-		load(val, t.Elem(), 0, false)
-	case t.IsArray() && n.X.Type().IsPtr():
-		index()
-		load(val, t.Elem(), 0, true)
-	case t.IsArray():
-		index()
+		elem = types.RuneType
+	case t.IsArray() && !n.X.Type().IsPtr():
+		elem = t.Elem()
 		if val.kind != placeBlank {
-			elem := place{kind: placeFrame, frame: x, elem: true, index: n, typ: t.Elem()}
-			b.assign(val, b.load(elem, n), t.Elem(), n)
+			v = b.load(place{kind: placeFrame, frame: x, elem: true, index: n, typ: elem}, n)
 		}
+	case t.IsSlice(), t.IsArray():
+		elem = t.Elem()
+		v = load(val, elem, 0)
 	case t.IsMap():
-		l := b.layouts.of(t.Key())
-		off := l.len()
+		index, elem = t.Key(), t.Elem()
+		off := b.layouts.of(index).len()
 		if b.layouts.mapEntry(t).mixed {
 			off = unknownOffset
 		}
-		load(key, t.Key(), 0, false)
-		load(val, t.Elem(), off, false)
+		k, v = load(key, index, 0), load(val, elem, off)
 	default:
 		b.unsupported(n, "range over %v", t)
 	}
+	b.assign(key, k, index, n)
+	b.assign(val, v, elem, n)
 }
 
 func (b *builder) switchStmt(n *ir.SwitchStmt) {

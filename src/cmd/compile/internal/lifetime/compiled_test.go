@@ -18,6 +18,8 @@ import (
 	"cmd/compile/internal/types"
 )
 
+var driverFile = filepath.Join("testdata", "driver", "driver.go")
+
 // TestCompiled compares the interpreter with compiled code: the results of
 // a function, whether it panics, and the state of memory afterwards. This
 // covers the order of evaluation where the language leaves it open, and
@@ -44,11 +46,11 @@ func TestCompiled(t *testing.T) {
 	}
 
 	dir := t.TempDir()
-	forms, err := os.ReadFile(filepath.Join("testdata", "forms.go"))
+	forms, err := os.ReadFile(formsFile)
 	if err != nil {
 		t.Fatal(err)
 	}
-	driver, err := os.ReadFile(filepath.Join("testdata", "driver", "driver.go"))
+	driver, err := os.ReadFile(driverFile)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -118,6 +120,7 @@ func compiledProgram(src string) string {
 	src = strings.Replace(src, "package p\n", "package main\n", 1)
 	src = strings.Replace(src, "import \"dep\"\n", "", 1)
 	src = strings.ReplaceAll(src, "dep.", "")
+	src = strings.Replace(src, " p.betweenBody\n", " main.betweenBody\n", 1)
 	src = strings.Replace(src, "var coin bool\n", "", 1)
 	src = coinName.ReplaceAllString(src, "toss()")
 	src = strings.ReplaceAll(src, "go func() {", "later(func() {")
@@ -162,6 +165,10 @@ func (d *describer) value(p pointer, t *types.Type) {
 		}
 		fmt.Fprintf(d, "any:")
 		switch t := p.typ; {
+		case t == errorType():
+			d.WriteString("error")
+		case t.IsInteger():
+			d.WriteString(p.text)
 		case types.IsDirectIface(t):
 			d.value(p, t)
 		case p.mem == nil:

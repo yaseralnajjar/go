@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math/rand"
 	"slices"
+	"strconv"
 	"strings"
 
 	"cmd/compile/internal/ir"
@@ -28,7 +29,7 @@ type pointer struct {
 	bulk int32 // number of elements this stands for, while append or copy moves them
 
 	// Only the interpreter needs these.
-	text string      // the contents of a string
+	text string      // the contents of a string, or of an interface with a number
 	typ  *types.Type // the dynamic type of an interface
 
 	// found is set, for the watcher, if a package-level variable led to the
@@ -61,6 +62,7 @@ type memory struct {
 	closed bool
 
 	typ     *types.Type // of a map or channel
+	wide    *types.Type // of any other object, if a graph does not tell its words apart
 	entries []*memory   // of a map, or queued in a channel
 	size    int         // of a channel
 	data    *obj.LSym   // for read-only data
@@ -145,6 +147,7 @@ type world struct {
 	ids     int32
 	steps   int
 	globals *memory
+	thrown  pointer  // the value of the latest panic
 	at      ir.Node  // the expression that the interpreter evaluates
 	running *watched // the call that it is in, if there is a watcher
 }
@@ -187,6 +190,9 @@ func (w *world) alloc(kind memoryKind, t *types.Type, count int32) *memory {
 	if t != nil {
 		m.shape = shapeOf(t)
 		m.words = make([]pointer, total(m.shape)*count)
+		if len(m.shape) > maxWords {
+			m.wide = t
+		}
 	}
 	if kind != memVariable && kind != memEntry {
 		w.ids++
@@ -364,6 +370,69 @@ func (w *world) entry(m *memory) *memory {
 	return e
 }
 
+// keyWords returns the number of words in the keys of map m. They come before
+// those of the element. Keys have no arrays with pointers.
+func (m *memory) keyWords() int32 { return total(shapeOf(m.typ.Key())) }
+
+// find returns the number of the entry of map m with the given key, or -1.
+func (m *memory) find(key []pointer) int32 {
+	for i, e := range m.entries {
+		if e != nil && sameKey(m.typ.Key(), e.words[:len(key)], key) {
+			return int32(i)
+		}
+	}
+	return -1
+}
+
+// sameKey reports whether two values of type t are equal.
+func sameKey(t *types.Type, x, y []pointer) bool {
+	switch {
+	case t.IsStruct():
+		for _, f := range t.Fields() {
+			n := total(shapeOf(f.Type))
+			if !sameKey(f.Type, x[:n], y[:n]) {
+				return false
+			}
+			x, y = x[n:], y[n:]
+		}
+		return true
+	case t.IsString(), t.IsInteger():
+		return x[0].text == y[0].text
+	case t.IsInterface():
+		x, y := x[0], y[0]
+		if x.typ == nil || y.typ == nil || !types.Identical(x.typ, y.typ) {
+			return x.typ == y.typ
+		}
+		if x.typ == errorType() {
+			panic(abandoned{}) // what the values are is not known
+		}
+		return sameKey(x.typ, x.inside(), y.inside())
+	}
+	return x[0].mem == y[0].mem && x[0].off == y[0].off && x[0].elem == y[0].elem
+}
+
+// inside returns the value that x, an interface, holds.
+func (x pointer) inside() []pointer {
+	if x.mem == nil || types.IsDirectIface(x.typ) || !x.typ.HasPointers() {
+		return []pointer{x}
+	}
+	return read(x, shapeOf(x.typ))
+}
+
+// unhashable reports whether key, a value of type t, holds something that
+// cannot be a key. Then any use as one panics.
+func unhashable(t *types.Type, key []pointer) bool {
+	return t.IsInterface() && key[0].typ != nil && !types.IsComparable(key[0].typ)
+}
+
+// noKey takes the place of the number of a map entry if the key is
+// unhashable.
+const noKey = -2
+
+// errorType stands for the types of the errors with which the run-time system
+// panics. The program has no values of this type.
+func errorType() *types.Type { return types.Types[types.TUINTPTR] }
+
 // A choice is something that the graph leaves open: the outcome of a
 // condition or the effect of a step that depends on a number.
 type choice struct {
@@ -408,6 +477,7 @@ type activation struct {
 	keys      map[ir.Node][]pointer // copies of map keys, by operation
 	defers    []pointer
 	panicking bool
+	value     pointer     // of the panic
 	deferring *activation // the function that deferred this call
 }
 
@@ -422,7 +492,9 @@ const (
 	sigReturn
 )
 
-type goPanic struct{}
+// A goPanic is a panic of the program. The value has no type if the run-time
+// system raises it.
+type goPanic struct{ value pointer }
 
 // An abandoned run is too long, or blocks.
 type abandoned struct{}
@@ -485,16 +557,16 @@ func (in *interpreter) call(fn *ir.Func, closure *memory, args [][]pointer, defe
 		a.env[r.Nname.(*ir.Name)] = variable(r.Type, zero(r.Type))
 	}
 	a.panicking = !in.protect(func() { in.stmts(a, fn.Body) })
+	a.value = in.thrown
 	for len(a.defers) != 0 {
 		d := a.defers[len(a.defers)-1]
 		a.defers = a.defers[:len(a.defers)-1]
-		if d.mem == nil {
-			a.panicking = true
-		} else if _, failed := in.call(d.mem.fn, d.mem, nil, a); failed {
-			a.panicking = true
+		if !in.protect(func() { in.deferred(a, d) }) {
+			a.panicking, a.value = true, in.thrown
 		}
 	}
 	if a.panicking {
+		in.thrown = a.value
 		return nil, true
 	}
 	for _, r := range fn.Type().Results() {
@@ -503,12 +575,27 @@ func (in *interpreter) call(fn *ir.Func, closure *memory, args [][]pointer, defe
 	return results, false
 }
 
-// protect runs f and reports whether it completed without a panic.
+// deferred runs a call that a deferred.
+func (in *interpreter) deferred(a *activation, d pointer) {
+	if d.mem == nil {
+		panic(goPanic{})
+	}
+	if _, failed := in.call(d.mem.fn, d.mem, nil, a); failed {
+		panic(goPanic{in.thrown})
+	}
+}
+
+// protect runs f and reports whether it completed without a panic. If not,
+// in.thrown is the value.
 func (in *interpreter) protect(f func()) (ok bool) {
 	defer func() {
 		if e := recover(); e != nil {
-			if _, is := e.(goPanic); !is {
+			p, is := e.(goPanic)
+			if !is {
 				panic(e)
+			}
+			if in.thrown = p.value; in.thrown.typ == nil {
+				in.thrown = pointer{typ: errorType()}
 			}
 		}
 	}()
@@ -627,12 +714,7 @@ func (in *interpreter) stmt(a *activation, n ir.Node) signal {
 // assign evaluates the operands on the left, then the values, and then
 // makes the assignments.
 func (in *interpreter) assign(a *activation, lhs []ir.Node, value func(i int) ([]pointer, *types.Type)) {
-	places := make([]pointer, len(lhs))
-	for i, x := range lhs {
-		if !ir.IsBlank(x) {
-			places[i] = in.place(a, x)
-		}
-	}
+	places := in.places(a, lhs)
 	vals := make([][]pointer, len(lhs))
 	typs := make([]*types.Type, len(lhs))
 	for i := range lhs {
@@ -643,9 +725,21 @@ func (in *interpreter) assign(a *activation, lhs []ir.Node, value func(i int) ([
 	}
 }
 
+// places returns the places of assignable expressions, some of which may be
+// blank or missing.
+func (in *interpreter) places(a *activation, lhs []ir.Node) []pointer {
+	places := make([]pointer, len(lhs))
+	for i, x := range lhs {
+		if x != nil && !ir.IsBlank(x) {
+			places[i] = in.place(a, x)
+		}
+	}
+	return places
+}
+
 // assign1 stores v, a value of type t, at p, the place that x stands for.
 func (in *interpreter) assign1(x ir.Node, p pointer, v []pointer, t *types.Type) {
-	if ir.IsBlank(x) {
+	if x == nil || ir.IsBlank(x) {
 		return
 	}
 	if x.Type().IsInterface() && !t.IsInterface() && t.Kind() != types.TNIL {
@@ -658,12 +752,7 @@ func (in *interpreter) assign1(x ir.Node, p pointer, v []pointer, t *types.Type)
 // of a value may fail when assignments before it have already taken place,
 // or after the map element that it is for has been added.
 func (in *interpreter) assignEach(a *activation, n ir.Node, lhs, rhs []ir.Node) {
-	places := make([]pointer, len(lhs))
-	for i, x := range lhs {
-		if !ir.IsBlank(x) {
-			places[i] = in.place(a, x)
-		}
-	}
+	places := in.places(a, lhs)
 	vals, last := make([][]pointer, len(rhs)), make([]bool, len(rhs))
 	for i, y := range rhs {
 		if last[i] = in.last(a, n, lhs[:i], lhs[i], y); !last[i] {
@@ -757,24 +846,37 @@ func (in *interpreter) assignList(a *activation, n *ir.AssignListStmt) {
 		in.early(a, children(call)...)
 		results := in.callExpr(a, call)
 		in.assign(a, n.Lhs, func(i int) ([]pointer, *types.Type) { return results[i], call.Fun.Type().Result(i).Type })
-	default: // the second value is a bool
+	default:
 		in.stmts(a, n.Rhs[0].Init())
 		in.early(a, children(n.Rhs[0])...)
 		v := in.valueSkipInit(a, n.Rhs[0])
-		in.assign(a, n.Lhs[:1], func(int) ([]pointer, *types.Type) { return v, n.Rhs[0].Type() })
+		in.assign(a, n.Lhs, func(i int) ([]pointer, *types.Type) {
+			if i == 1 {
+				return nil, types.Types[types.TBOOL]
+			}
+			return v, n.Rhs[0].Type()
+		})
 	}
 }
 
 func (in *interpreter) rangeStmt(a *activation, n *ir.RangeStmt) signal {
 	body := func() signal { return in.stmts(a, n.Body) }
-	set := func(x ir.Node, v []pointer, t *types.Type) {
-		if x != nil && !ir.IsBlank(x) && len(v) != 0 {
-			in.store(in.place(a, x), x.Type(), v)
-		}
+	vars := []ir.Node{n.Key, n.Value}
+	unused := func(i int) bool { return vars[i] == nil || ir.IsBlank(vars[i]) }
+	// find evaluates the operands of both variables, before one is assigned.
+	var places []pointer
+	find := func() {
+		defer func(ready map[ir.Node][]pointer) { a.ready = ready }(a.ready)
+		a.ready = make(map[ir.Node][]pointer)
+		in.early(a, vars...)
+		places = in.places(a, vars)
 	}
+	set := func(i int, v []pointer, t *types.Type) { in.assign1(vars[i], places[i], v, t) }
+	number := func(i int) []pointer { return []pointer{{text: strconv.Itoa(i)}} }
+
 	t := n.X.Type()
 	var x []pointer
-	if t.IsArray() && (n.Value == nil || ir.IsBlank(n.Value)) {
+	if t.IsArray() && unused(1) {
 		x = zero(t) // only the length matters
 	} else {
 		x = in.full(a, n.X)
@@ -785,18 +887,38 @@ func (in *interpreter) rangeStmt(a *activation, n *ir.RangeStmt) signal {
 	case t.IsInteger():
 		// The noder replaces an array by its length if it can.
 		count = int(ir.Int64Val(n.X))
-		next = func(int) {}
+		next = func(i int) { set(0, number(i), t) }
+	case t.IsString():
+		// All characters have one byte.
+		count = len(x[0].text)
+		next = func(i int) {
+			set(0, number(i), types.Types[types.TINT])
+			set(1, number(int(x[0].text[i])), types.RuneType)
+		}
 	case t.IsArray():
 		count = int(t.NumElem())
-		next = func(i int) { set(n.Value, x[i:i+1], t.Elem()) }
-	case t.IsSlice():
-		count = int(x[0].len)
 		next = func(i int) {
-			if n.Value != nil && !ir.IsBlank(n.Value) && t.Elem().HasPointers() {
-				p := x[0]
-				p.elem += int32(i)
-				set(n.Value, in.load(p, t.Elem()), t.Elem())
+			set(0, number(i), types.Types[types.TINT])
+			set(1, slices.Clone(x[i:i+1]), t.Elem())
+		}
+	case t.IsSlice(), t.IsPtr():
+		p := x[0]
+		count = int(p.len)
+		if t.IsPtr() {
+			t = t.Elem()
+			count = int(t.NumElem())
+			p.elem *= int32(count)
+		}
+		next = func(i int) {
+			// The element is read before the first assignment.
+			p := p
+			p.elem += int32(i)
+			var v []pointer
+			if !unused(1) && t.Elem().HasPointers() {
+				v = in.load(p, t.Elem())
 			}
+			set(0, number(i), types.Types[types.TINT])
+			set(1, v, t.Elem())
 		}
 	case t.IsMap():
 		if x[0].mem != nil {
@@ -814,15 +936,17 @@ func (in *interpreter) rangeStmt(a *activation, n *ir.RangeStmt) signal {
 					return sigNone
 				}
 				in.stmts(a, n.Init())
-				e := m.entries[i]
-				if n.Key != nil && !ir.IsBlank(n.Key) {
-					in.access(logLoad, e, 0, int32(i), e.words[:1])
-					set(n.Key, e.words[:1], t.Key())
+				find()
+				e, k := m.entries[i], m.keyWords()
+				key, elem := slices.Clone(e.words[:k]), slices.Clone(e.words[k:])
+				if !unused(0) {
+					in.access(logLoad, e, 0, int32(i), key)
 				}
-				if n.Value != nil && !ir.IsBlank(n.Value) {
-					in.access(logLoad, e, 1, int32(i), e.words[1:])
-					set(n.Value, e.words[1:], t.Elem())
+				if !unused(1) {
+					in.access(logLoad, e, k, int32(i), elem)
 				}
+				set(0, key, t.Key())
+				set(1, elem, t.Elem())
 				if s := body(); s == sigBreak {
 					return sigNone
 				} else if s == sigReturn {
@@ -840,7 +964,9 @@ func (in *interpreter) rangeStmt(a *activation, n *ir.RangeStmt) signal {
 				return sigNone
 			}
 			in.stmts(a, n.Init())
-			set(n.Key, in.receive(x[0], t), t.Elem())
+			v := in.receive(x[0], t)
+			find()
+			set(0, v, t.Elem())
 			if s := body(); s == sigBreak {
 				return sigNone
 			} else if s == sigReturn {
@@ -850,6 +976,7 @@ func (in *interpreter) rangeStmt(a *activation, n *ir.RangeStmt) signal {
 	}
 	for i := 0; in.choose(n, i < count, int32(i)); i++ {
 		in.stmts(a, n.Init())
+		find()
 		next(i)
 		if s := body(); s == sigBreak {
 			break
@@ -1008,8 +1135,12 @@ func (in *interpreter) selectStmt(a *activation, n *ir.SelectStmt) signal {
 	case *ir.AssignListStmt:
 		v := in.receive(ops[run].ch, ops[run].typ)
 		in.stmts(a, comm.Init())
-		if x := comm.Lhs[0]; !ir.IsBlank(x) {
-			in.store(in.place(a, x), x.Type(), v)
+		// Each variable is assigned by a statement of its own.
+		for i, x := range comm.Lhs {
+			if !ir.IsBlank(x) {
+				in.early(a, x)
+				in.store(in.place(a, x), x.Type(), [][]pointer{v, nil}[i])
+			}
 		}
 	}
 	if s := in.stmts(a, n.Cases[run].Body); s != sigBreak {
@@ -1150,19 +1281,21 @@ func (in *interpreter) early(a *activation, list ...ir.Node) {
 	}
 }
 
-// saveKey evaluates the key that n uses if it is a struct. The run-time
-// system takes a string, so the struct is converted, early.
+// saveKey evaluates the key that n uses, early, if it needs a variable. The
+// run-time system takes the only string of a struct, so that is converted.
+// It takes the address of an interface or a larger struct.
 func (in *interpreter) saveKey(a *activation, n, key ir.Node) {
-	if key.Type().IsStruct() {
+	t := key.Type()
+	if t.IsStruct() && t.NumFields() == 1 || (t.IsStruct() || t.IsInterface()) && !ir.IsAddressable(key) {
 		a.keys[n] = slices.Clone(in.value(a, key))
 	}
 }
 
-func (in *interpreter) key(a *activation, n, key ir.Node) pointer {
+func (in *interpreter) key(a *activation, n, key ir.Node) []pointer {
 	if v, ok := a.keys[n]; ok {
-		return v[0]
+		return v
 	}
-	return in.value(a, key)[0]
+	return in.value(a, key)
 }
 
 // place returns the address of an assignable expression. The parts that
@@ -1221,17 +1354,19 @@ func (in *interpreter) place(a *activation, n ir.Node) pointer {
 // mapEntry returns the address of a map element. If the map has none and
 // it is to be assigned, the assignment adds it.
 func (in *interpreter) mapEntry(a *activation, n *ir.IndexExpr, add bool) pointer {
-	m, key := in.value(a, n.X)[0], in.key(a, n, n.Index)
+	m, key := in.value(a, n.X)[0].mem, in.key(a, n, n.Index)
 	if add {
 		in.keys = append(in.keys, mapKey{key, n})
-		return pointer{mem: m.mem, off: -1, len: int32(len(in.keys) - 1)}
+		return pointer{mem: m, off: -1, len: int32(len(in.keys) - 1)}
 	}
-	if m.mem != nil {
-		for i, e := range m.mem.entries {
-			if e != nil && e.words[0].text == key.text {
-				in.choose(n, true, int32(i))
-				return pointer{mem: e, off: 1, elem: 0, len: int32(i)}
-			}
+	if unhashable(n.X.Type().Key(), key) {
+		in.choose(n, false, noKey)
+		panic(goPanic{})
+	}
+	if m != nil {
+		if i := m.find(key); i >= 0 {
+			in.choose(n, true, i)
+			return pointer{mem: m.entries[i], off: m.keyWords(), elem: 0, len: i}
 		}
 	}
 	in.choose(n, false)
@@ -1240,32 +1375,28 @@ func (in *interpreter) mapEntry(a *activation, n *ir.IndexExpr, add bool) pointe
 
 // A mapKey is the key of a map element that is to be assigned.
 type mapKey struct {
-	key  pointer
+	key  []pointer
 	node ir.Node
 }
 
 // insert returns the address of the map element for key, which it adds if
 // necessary.
-func (in *interpreter) insert(m *memory, key pointer, n ir.Node) pointer {
-	if m == nil {
-		in.choose(n, false, -1)
+func (in *interpreter) insert(m *memory, key []pointer, n ir.Node) pointer {
+	if m == nil || unhashable(m.typ.Key(), key) {
+		in.choose(n, false, noKey)
 		panic(goPanic{})
 	}
-	at := -1
-	for i, e := range m.entries {
-		if e != nil && e.words[0].text == key.text {
-			at = i
-		}
-	}
+	at := m.find(key)
 	found := at >= 0
 	if !found {
-		at = len(m.entries)
+		at = int32(len(m.entries))
 		in.entry(m)
 	}
-	in.choose(n, found, int32(at))
+	in.choose(n, found, at)
 	e := m.entries[at]
-	e.words[0] = key
-	return pointer{mem: e, off: 1, len: int32(at)}
+	in.access(logStore, e, 0, at, key)
+	copy(e.words, key)
+	return pointer{mem: e, off: m.keyWords(), len: at}
 }
 
 func (in *interpreter) load(p pointer, t *types.Type) []pointer {
@@ -1283,6 +1414,9 @@ func (in *interpreter) load(p pointer, t *types.Type) []pointer {
 }
 
 func (in *interpreter) store(p pointer, t *types.Type, vals []pointer) {
+	if len(shapeOf(t)) == 0 {
+		vals = nil // a number
+	}
 	if p.off < 0 {
 		k := in.keys[p.len]
 		p = in.insert(p.mem, k.key, k.node)
@@ -1475,14 +1609,15 @@ func (in *interpreter) valueSkipInit(a *activation, n ir.Node) []pointer {
 		return nil
 	case ir.ODELETE:
 		args := n.(*ir.CallExpr).Args
-		m, key := in.value(a, args[0])[0], in.value(a, args[1])[0]
+		m, key := in.value(a, args[0])[0].mem, in.value(a, args[1])
+		if unhashable(args[0].Type().Key(), key) {
+			in.choose(n, false, noKey)
+			panic(goPanic{})
+		}
 		at := int32(-1)
-		if m.mem != nil {
-			for i, e := range m.mem.entries {
-				if e != nil && e.words[0].text == key.text {
-					at = int32(i)
-					m.mem.entries[i] = nil
-				}
+		if m != nil {
+			if at = m.find(key); at >= 0 {
+				m.entries[at] = nil
 			}
 		}
 		in.choose(n, at >= 0, at)
@@ -1574,13 +1709,13 @@ func (in *interpreter) valueSkipInit(a *activation, n ir.Node) []pointer {
 		}
 		return results[0]
 	case ir.OPANIC:
-		in.value(a, n.(*ir.UnaryExpr).X)
-		panic(goPanic{})
+		panic(goPanic{in.value(a, n.(*ir.UnaryExpr).X)[0]})
 	case ir.ORECOVER:
-		if a.deferring != nil {
-			a.deferring.panicking = false
+		if a.deferring == nil || !a.deferring.panicking {
+			return []pointer{{}}
 		}
-		return []pointer{{}}
+		a.deferring.panicking = false
+		return []pointer{a.deferring.value}
 	}
 	panic(fmt.Sprintf("expression %v", n.Op()))
 }
@@ -1671,7 +1806,7 @@ func (in *interpreter) callExpr(a *activation, n *ir.CallExpr) [][]pointer {
 	}
 	results, failed := in.call(fn, closure, args, nil)
 	if failed {
-		panic(goPanic{})
+		panic(goPanic{in.thrown})
 	}
 	return results
 }
@@ -1682,15 +1817,20 @@ func (in *interpreter) box(v []pointer, t *types.Type, constant bool) []pointer 
 		panic(fmt.Sprintf("the dynamic type of an interface is unknown: it has the shape %v", t))
 	}
 	if types.IsDirectIface(t) {
-		v[0].typ = t
-		return []pointer{v[0]}
+		x := v[0]
+		x.typ = t
+		return []pointer{x}
 	}
 	if constant {
 		return []pointer{{typ: t, text: v[0].text}}
 	}
 	m := in.alloc(memHeap, t, 1)
 	in.store(pointer{mem: m}, t, v)
-	return []pointer{{mem: m, typ: t}}
+	x := pointer{mem: m, typ: t}
+	if t.IsInteger() {
+		x.text = v[0].text
+	}
+	return []pointer{x}
 }
 
 func (in *interpreter) unbox(x pointer, t *types.Type) []pointer {

@@ -16,6 +16,7 @@ import (
 // that they return a pointer.
 const prelude = `package p
 
+import _ "unsafe"
 import "dep"
 
 type node struct {
@@ -106,6 +107,39 @@ func newConn(p *node) *conn { s := new(server); s.log = p; s.conn.server = s; re
 func ownerOf(c *conn) any { return c.server }
 func slots(p **node) *slot { s := make([]slot, 2); s[0].val = p; s[0].all = s; s[1].all = s; return &s[1] }
 func counted(p **node) (*int, *slot) { s := make([]slot, 2); s[0].val = p; s[0].all = s; s[1].all = s; return &s[1].n, &s[1] }
+
+// Keys that lead to other storage, and a second result for a map of bool.
+
+type couple struct{ a, b *node }
+
+type keeper struct {
+	k *node
+	m map[*node]bool
+}
+
+func peel(p *node) (*node, bool) { return p.next, true }
+func taken(pp **node) (*node, bool) { p := *pp; *pp = nil; return p, true }
+
+// A struct with more words than the analysis tells apart.
+
+type wide struct {
+	tail                tail
+	a, b, c, d, e, f, g ten
+}
+
+type tail struct {
+	str string
+	p   *node
+}
+
+type ten struct{ p0, p1, p2, p3, p4, p5, p6, p7, p8, p9 *int }
+
+// The declaration of between only promises that it keeps nothing.
+//
+//go:noescape
+//go:linkname between p.betweenBody
+func between(dst, src []*node)
+func betweenBody(dst, src []*node) { copy(dst, src) }
 
 // Generic code that only moves values.
 
@@ -213,6 +247,20 @@ const (
 	kConn
 	kSlot
 	kParam // the type parameter of a generic function
+
+	// These are less frequent. Statements of their own use them.
+	kSet
+	kLinks
+	kKeyed
+	kPairs
+	kCouple
+	kKeeper
+	kWide
+	kWideRef
+	kTail
+	kPair
+	kLists
+	kTexts
 	numKinds
 )
 
@@ -222,6 +270,8 @@ var kindTypes = [numKinds]string{
 	kBytes: "[]byte", kName: "name", kTable: "map[name]*node", kOuter: "outer", kRef1: "*string", kRef2: "**string", kRef3: "***string",
 	kStack: "*stack[*node]", kList: "*list[*node]", kRegistry: "*registry[*node]", kParam: "T",
 	kHalf: "*[2]*node", kIn: "<-chan *node", kOut: "chan<- *node", kPipe: "*pipe", kServer: "*server", kConn: "*conn", kSlot: "*slot",
+	kSet: "map[*node]bool", kLinks: "map[*node]*node", kKeyed: "map[any]*node", kPairs: "map[couple]*node", kCouple: "couple", kKeeper: "keeper",
+	kWide: "wide", kWideRef: "*wide", kTail: "tail", kPair: "dep.Pair", kLists: "dep.Lists", kTexts: "dep.Texts",
 }
 
 // The type arguments for generic functions. Each of *node, **node and
@@ -330,6 +380,9 @@ func (g *generator) anyKind() kind {
 	if g.generic && g.Intn(5) == 0 {
 		return kParam
 	}
+	if g.Intn(8) == 0 {
+		return kParam + 1 + kind(g.Intn(int(numKinds-kParam-1)))
+	}
 	return kind(g.Intn(int(kParam)))
 }
 
@@ -399,7 +452,7 @@ func (g *generator) function(k kind) string {
 	return fmt.Sprintf("func(%s)%s {\n%s%s}", param, result, body.String(), strings.Repeat("\t", g.depth+1))
 }
 
-// typedNil returns the zero value of a kind whose type is not a struct or array.
+// typedNil returns the zero value of a kind whose type is not an array.
 func typedNil(k kind) string {
 	switch k {
 	case kStr:
@@ -408,6 +461,8 @@ func typedNil(k kind) string {
 		return "nil"
 	case kParam:
 		return "*new(T)"
+	case kStruct, kName, kOuter, kCouple, kKeeper, kWide, kTail, kPair, kLists, kTexts:
+		return kindTypes[k] + "{}"
 	}
 	return "(" + kindTypes[k] + ")(nil)"
 }
@@ -420,11 +475,8 @@ func (g *generator) expr(k kind, depth int) string {
 			return x
 		}
 		if depth < 0 {
-			switch k {
-			case kArr:
+			if k == kArr {
 				return "p.pair"
-			case kStruct, kName, kOuter:
-				return kindTypes[k] + "{}"
 			}
 			return typedNil(k)
 		}
@@ -439,7 +491,7 @@ func (g *generator) expr(k kind, depth int) string {
 			x = g.nodeExpr(depth)
 		case kStr:
 			str := func() string { return g.expr(kStr, depth-1) }
-			switch g.Intn(12) {
+			switch g.Intn(14) {
 			case 0:
 				x = g.pick(`""`, `"k"`, `"xy"`)
 			case 1, 2:
@@ -467,6 +519,18 @@ func (g *generator) expr(k kind, depth int) string {
 			case 11:
 				if i := g.Intn(3); g.variable(kRef1+kind(i)) != "" {
 					x = strings.Repeat("*", i+1) + g.variable(kRef1+kind(i))
+				}
+			case 12:
+				if y := g.variable(g.pickKind([]kind{kWide, kWideRef})); y != "" {
+					x = y + ".tail.str"
+				} else if y := g.variable(kTail); y != "" {
+					x = y + ".str"
+				}
+			case 13:
+				if y := g.variable(kTexts); y != "" {
+					x = y + g.pick(".S", ".T")
+				} else if y := g.variable(kPair); y != "" {
+					x = "*" + y + g.pick(".A", ".B")
 				}
 			}
 			if strings.Count(x, `"`) > 2 {
@@ -567,7 +631,11 @@ func (g *generator) expr(k kind, depth int) string {
 				x = g.variable(kNode) + ".pair"
 			}
 		case kElem:
-			switch g.Intn(6) {
+			switch g.Intn(7) {
+			case 6:
+				if y := g.variable(g.pickKind([]kind{kWide, kWideRef})); y != "" {
+					x = "&" + y + ".tail.p"
+				}
 			case 5:
 				if y := g.variable(kHalf); y != "" {
 					x = "&" + y + g.pick("[0]", "[1]")
@@ -625,6 +693,8 @@ func (g *generator) expr(k kind, depth int) string {
 			x = fmt.Sprintf("outer{%s, %s}", node(), node())
 		case kRef1:
 			switch y := g.variable(kStr); {
+			case g.variable(kPair) != "" && g.Intn(4) == 0:
+				x = g.variable(kPair) + g.pick(".A", ".B")
 			case g.Intn(4) == 0:
 				i := g.Intn(2)
 				x = fmt.Sprintf("dep.New%d(%s)", i, g.expr([]kind{kStr, kRef1}[i], depth-1))
@@ -698,6 +768,42 @@ func (g *generator) expr(k kind, depth int) string {
 			} else {
 				x = "slots(" + g.expr(kElem, depth-1) + ")"
 			}
+		case kSet:
+			if y := g.variable(kKeeper); y != "" && g.Intn(2) == 0 {
+				x = y + ".m"
+			} else {
+				x = g.pick("make(map[*node]bool)", g.entry(k, depth-1))
+			}
+		case kLinks, kKeyed, kPairs:
+			x = g.pick("make("+kindTypes[k]+")", g.entry(k, depth-1))
+		case kCouple:
+			x = fmt.Sprintf("couple{%s, %s}", node(), node())
+		case kKeeper:
+			x = fmt.Sprintf("keeper{%s, %s}", node(), g.expr(kSet, depth-1))
+		case kWide:
+			if y := g.variable(kWideRef); y != "" && g.Intn(2) == 0 {
+				x = "*" + y
+			} else {
+				x = g.pick("wide{}", "wide{tail: "+g.expr(kTail, depth-1)+"}")
+			}
+		case kWideRef:
+			if y := g.variable(kWide); y != "" && g.Intn(2) == 0 {
+				x = "&" + y
+			} else {
+				x = g.pick("new(wide)", "&wide{tail: "+g.expr(kTail, depth-1)+"}")
+			}
+		case kTail:
+			if y := g.variable(g.pickKind([]kind{kWide, kWideRef})); y != "" && g.Intn(2) == 0 {
+				x = y + ".tail"
+			} else {
+				x = fmt.Sprintf("tail{%s, %s}", g.expr(kStr, depth-1), node())
+			}
+		case kPair:
+			x = fmt.Sprintf("dep.Pair{%s, %s}", g.expr(kRef1, depth-1), g.expr(kRef1, depth-1))
+		case kLists:
+			x = fmt.Sprintf("dep.Lists{make([]*string, 1), []*string{%s, %s}}", g.expr(kRef1, depth-1), g.expr(kRef1, depth-1))
+		case kTexts:
+			x = fmt.Sprintf("dep.Texts{%s, %s}", g.expr(kStr, depth-1), g.expr(kStr, depth-1))
 		case kParam:
 			if x = g.genericExpr(k, depth); x == "" || g.Intn(4) == 0 {
 				x = typedNil(k)
@@ -707,6 +813,25 @@ func (g *generator) expr(k kind, depth int) string {
 			return x
 		}
 	}
+}
+
+// entry returns a literal of kind k, which is a map, with one entry.
+func (g *generator) entry(k kind, depth int) string {
+	node := func() string { return g.expr(kNode, depth) }
+	key, elem := node(), node()
+	switch k {
+	case kSet:
+		elem = "true"
+	case kMap:
+		key = `"k"`
+	case kKeyed:
+		key = g.pick(key, g.expr(kAny, 0))
+	case kPairs:
+		key = g.expr(kCouple, 0)
+	case kTable:
+		key = g.expr(kName, 0)
+	}
+	return fmt.Sprintf("%s{%s: %s}", kindTypes[k], key, elem)
 }
 
 // genericExpr returns an expression of kind k that uses generic code, or "".
@@ -788,7 +913,15 @@ func (g *generator) ownerOf(x string) string {
 
 func (g *generator) nodeExpr(depth int) string {
 	node := func() string { return g.expr(kNode, depth-1) }
-	switch g.Intn(40) {
+	switch g.Intn(43) {
+	case 40:
+		return g.element()
+	case 41:
+		if x := g.variable(g.pickKind([]kind{kWide, kWideRef})); x != "" {
+			return x + ".tail.p"
+		}
+	case 42:
+		return g.part()
 	case 36:
 		if x := g.variable(kHalf); x != "" {
 			return x + g.pick("[0]", "[1]")
@@ -919,6 +1052,35 @@ func (g *generator) nodeExpr(depth int) string {
 	return ""
 }
 
+// element returns an element of a map whose keys are pointers, interfaces or
+// structs with pointers, or "".
+func (g *generator) element() string {
+	if x := g.variable(kLinks); x != "" {
+		return x + "[" + g.expr(kNode, 0) + "]"
+	}
+	if x := g.variable(kKeyed); x != "" {
+		return x + "[" + g.pick(g.expr(kNode, 0), g.expr(kStr, 0), g.expr(kAny, 0)) + "]"
+	}
+	if x := g.variable(kPairs); x != "" {
+		return x + "[" + g.expr(kCouple, 0) + "]"
+	}
+	return ""
+}
+
+// part returns a field of a small struct, or "".
+func (g *generator) part() string {
+	if x := g.variable(kCouple); x != "" {
+		return x + g.pick(".a", ".b")
+	}
+	if x := g.variable(kKeeper); x != "" {
+		return x + ".k"
+	}
+	if x := g.variable(kTail); x != "" {
+		return x + ".p"
+	}
+	return ""
+}
+
 // function1 returns the number of a function with one result, or two. It
 // is an earlier function, or this one.
 func (g *generator) function1(two bool) int {
@@ -996,10 +1158,17 @@ func (g *generator) cond(depth int) string {
 }
 
 // place returns an assignable expression of type *node.
+//
+// It is not a field of a wide struct. The machine takes the type of such a
+// field from the statement, which must have only one variable.
 func (g *generator) place() string {
 	for {
 		x := ""
-		switch g.Intn(14) {
+		switch g.Intn(16) {
+		case 14:
+			x = g.element()
+		case 15:
+			x = g.part()
 		case 0, 1:
 			x = g.variable(kNode)
 		case 12:
@@ -1051,9 +1220,21 @@ func (g *generator) place() string {
 	}
 }
 
+// placeOf returns an assignable expression of kind k: a node, string or
+// interface.
+func (g *generator) placeOf(k kind) string {
+	if k == kNode {
+		return g.place()
+	}
+	if x := g.variable(k); x != "" && g.Intn(2) == 0 {
+		return x
+	}
+	return g.variable(kNode) + map[kind]string{kStr: ".str", kAny: ".any"}[k]
+}
+
 func (g *generator) stmt() {
 	nested := g.depth < 3
-	switch g.Intn(57) {
+	switch g.Intn(65) {
 	case 0, 1, 2:
 		x := g.declare(kNode, g.expr(kNode, 2))
 		if g.Intn(4) == 0 && g.named {
@@ -1347,6 +1528,18 @@ func (g *generator) stmt() {
 		}
 	case 55, 56:
 		g.aliasStmt()
+	case 57, 58:
+		g.keyStmt()
+	case 59, 60:
+		if nested {
+			g.rangeAssignStmt()
+		}
+	case 61, 62:
+		g.moveStmt()
+	case 63:
+		g.wideStmt()
+	case 64:
+		g.recoverStmt()
 	}
 }
 
@@ -1392,6 +1585,183 @@ func (g *generator) aliasStmt() {
 		g.line("}")
 		g.line("%s = *%s.all[0].val", g.place(), y)
 	}
+}
+
+// keyStmt writes statements after which only a map refers to the storage of a
+// key. The statement that adds the key also changes the variable that has it.
+func (g *generator) keyStmt() {
+	k := g.pickKind([]kind{kNode, kNode, kStr, kAny, kCouple, kName})
+	m := map[kind]kind{kNode: g.pickKind([]kind{kSet, kLinks}), kStr: kMap, kAny: kKeyed, kCouple: kPairs, kName: kTable}[k]
+	var x, y string
+	if m == kSet && g.Intn(3) == 0 {
+		z := g.declare(kKeeper, "keeper{new(node), make(map[*node]bool)}")
+		x, y = z+".k", z+".m"
+	} else {
+		x = g.declare(k, map[kind]string{
+			kNode: "new(node)", kStr: g.newText(), kName: "name{" + g.newText() + "}",
+			kAny:    g.pick("any(new(node))", "any("+g.newText()+")"),
+			kCouple: g.pick("couple{new(node), nil}", "couple{nil, new(node)}"),
+		}[k])
+		y = g.declare(m, "make("+kindTypes[m]+")")
+	}
+
+	vars, elem := fmt.Sprintf("%s, %s[%s]", x, y, x), "true"
+	if m != kSet {
+		elem = g.expr(kNode, 1)
+	}
+	switch i := g.Intn(4); {
+	case i == 0 && m == kSet:
+		g.line("%s = %s", vars, g.checked())
+	case i == 0 && m == kLinks:
+		g.line("%s = twins(%s)", vars, g.expr(kNode, 1))
+	case i <= 1 && g.depth < 3:
+		o := m
+		if m == kKeyed {
+			o = g.pickKind([]kind{kKeyed, kMap, kLinks})
+		}
+		g.line("for %s = range %s {", vars, g.declare(o, g.entry(o, 0)))
+		g.rangeBody()
+	default:
+		g.line("%s = %s, %s", vars, g.pick(typedNil(k), g.expr(k, 1)), elem)
+	}
+	if g.Intn(2) == 0 {
+		g.line("%s = %s", x, typedNil(k))
+	}
+
+	z := g.name()
+	g.line("for %s := range %s {", z, y)
+	switch k {
+	case kNode:
+		g.line(g.pick("\t%s.v = 1", "\t"+g.place()+" = %s"), z)
+	case kStr:
+		g.line("\t%s.str = %s", g.variable(kNode), z)
+	case kName:
+		g.line("\t%s.str = %s.s", g.variable(kNode), z)
+	case kAny:
+		g.line("\t%s.any = %s", g.variable(kNode), z)
+	case kCouple:
+		g.line("\t%s = %s", g.place(), z+g.pick(".a", ".b"))
+	}
+	g.line("}")
+}
+
+// checked returns an expression with a node and a bool.
+func (g *generator) checked() string {
+	if x := g.variable(kAny); x != "" && g.Intn(2) == 0 {
+		return x + ".(*node)"
+	}
+	if x := g.variable(kChan); x != "" && g.Intn(2) == 0 {
+		return "<-" + x
+	}
+	if x := g.variable(kMap); x != "" && g.Intn(2) == 0 {
+		return x + `["k"]`
+	}
+	return g.pick("peel("+g.expr(kNode, 1)+")", "taken("+g.expr(kElem, 1)+")")
+}
+
+// moveStmt writes statements after which only one place refers to storage. A
+// function has copied the address there, but does not say so. If it promises to
+// keep nothing, the storage may be in the frame, and no other statement can use
+// the place.
+func (g *generator) moveStmt() {
+	n := g.variable(kNode)
+	switch i := g.Intn(6); i {
+	case 0, 1:
+		x := g.declare(kRef1, "new(string)")
+		y := g.declare(kPair, "dep.Pair{B: "+x+"}")
+		z := y
+		if i == 0 {
+			g.line("%s.Move()", y)
+		} else {
+			z = g.name()
+			g.line("var %s dep.Pair", z)
+			g.line("dep.Transfer(&%s, &%s)", z, y)
+		}
+		g.line("%s.B = nil", y)
+		g.line("*%s = %s", x, g.expr(kStr, 0))
+		g.line("%s = %s", x, g.expr(kRef1, 0))
+		g.line("%s.str = *%s%s", n, z, map[bool]string{true: ".A", false: ".B"}[z == y])
+	case 2, 3:
+		x := g.declare(kRef1, "new(string)")
+		y, z := g.name(), g.declare(kLists, "dep.Lists{}")
+		g.line("%s := []*string{nil, %s}", y, x)
+		g.line("%s.A, %s.B = make([]*string, 1), %s", z, z, y)
+		if i == 2 {
+			g.line("%s.Cut()", z)
+		} else {
+			g.line("%s.Move()", z)
+			g.line("%s.B[1], %s[1] = nil, nil", z, y)
+		}
+		g.line("%s.B = nil", z)
+		g.line("*%s = %s", x, g.expr(kStr, 0))
+		g.line("%s[0], %s = nil, nil", y, x)
+		g.line("%s = nil", y)
+		g.line("%s.str = *%s.A[0]", n, z)
+	case 4:
+		x := g.declare(kStr, g.newText())
+		y := g.declare(kTexts, "dep.Texts{T: "+x+"}")
+		g.line("%s.Move()", y)
+		g.line(`%s.T = ""`, y)
+		g.line("%s.str = %s + %s.str", n, x, n)
+		g.line("%s = %s", x, g.expr(kStr, 0))
+		g.line("%s.str = %s.S + %s.str", n, y, n)
+	case 5:
+		x := g.declare(kNode, "new(node)")
+		y := g.declare(kArr, "[2]*node{"+x+", nil}")
+		z := g.name()
+		g.line("var %s [2]*node", z)
+		g.line("between(%s[:], %s[:])", z, y)
+		g.line("%s[0] = nil", y)
+		g.line("%s.v = 1", x)
+		g.line("%s = %s", x, g.expr(kNode, 0))
+		g.line("%s[0].v = 1", z)
+	}
+}
+
+// wideStmt writes statements after which only a field of a wide struct refers
+// to a node.
+func (g *generator) wideStmt() {
+	k := g.pickKind([]kind{kWide, kWide, kWideRef})
+	x := g.variable(k)
+	if x == "" || g.Intn(2) == 0 {
+		x = g.declare(k, map[kind]string{kWide: "wide{}", kWideRef: "new(wide)"}[k])
+	}
+	y := g.declare(kNode, "new(node)")
+	switch g.Intn(3) {
+	case 0:
+		g.line("%s.tail = tail{%s, %s}", x, g.expr(kStr, 1), y)
+	default:
+		g.line("%s.tail.p = %s", x, y)
+	}
+	if g.Intn(3) == 0 {
+		g.line("%s.tail.str = %s", x, g.newText())
+	}
+	g.line("%s.v = 1", y)
+	g.line("%s = %s", y, g.expr(kNode, 0))
+	switch g.Intn(4) {
+	case 0:
+		g.line("%s.v = 1", g.declare(kTail, x+".tail")+".p")
+	case 1:
+		if k == kWide {
+			x = g.declare(kWide, x)
+		}
+		fallthrough
+	default:
+		g.line("%s.tail.p.v = 1", x)
+	}
+}
+
+// recoverStmt writes a deferred function that uses the value of a panic.
+func (g *generator) recoverStmt() {
+	y := g.variable(kNode)
+	g.line("defer func() {")
+	g.line("\t%s, _ = recover().(*node)", y)
+	g.line(g.pick("\t%s.v = 1", "\tglobal = %s", "\t_ = %s"), y)
+	g.line("}()")
+	x := g.declare(kNode, "new(node)")
+	g.line("if coin {")
+	g.line("\tpanic(%s)", g.pick(x, "&node{next: "+x+"}"))
+	g.line("}")
 }
 
 // containerStmt writes a statement that changes a generic container.
@@ -1505,6 +1875,64 @@ func (g *generator) rangeStmt() {
 	g.line("}")
 }
 
+// rangeAssignStmt writes a range statement that assigns to variables that
+// exist already.
+func (g *generator) rangeAssignStmt() {
+	k := g.pickKind([]kind{kStr, kChan, kMap, kLinks, kKeyed, kPairs, kSlice, kArr, kHalf})
+	y := g.variable(k)
+	switch i := g.Intn(5); {
+	case i <= 1:
+		// The assignment to the first variable changes the second one.
+		x := g.declare(kStruct, "node{next: new(node)}")
+		y := g.declare(kNode, "&"+x)
+		g.line("for %s, %s.next = range %s {", y, y, g.declare(kLinks, g.entry(kLinks, 1)))
+		g.rangeBody()
+		g.line("%s = %s.next", g.place(), x)
+		return
+	case i == 2 && y == "":
+		g.line("for %s = range 2 {", g.placeOf(kAny))
+	case i == 3 && y == "":
+		// The first assignment changes the element that is assigned next.
+		y := g.name()
+		g.line("%s := []any{%s, nil}", y, g.expr(kNode, 1))
+		g.line("for %s[0], %s = range %s {", y, g.placeOf(kAny), y)
+	case y == "":
+		return
+	case k == kChan:
+		g.line("close(%s)", y)
+		g.line("for %s = range %s {", g.placeOf(g.pickKind([]kind{kNode, kAny})), y)
+	case k == kStr:
+		g.line("for %s, %s = range %s {", g.pick("_", g.variable(kNode)+".v", g.placeOf(kAny)), g.placeOf(kAny), y)
+	case k == kMap:
+		g.line("for %s, %s = range %s {", g.placeOf(g.pickKind([]kind{kStr, kAny})), g.place(), y)
+	case k == kLinks:
+		g.line("for %s, %s = range %s {", g.placeOf(g.pickKind([]kind{kNode, kAny})), g.place(), y)
+	case k == kKeyed:
+		g.line("for %s, %s = range %s {", g.placeOf(kAny), g.place(), y)
+	case k == kPairs:
+		if x := g.variable(kCouple); x != "" {
+			g.line("for %s, %s.a = range %s {", x, x, y)
+		} else {
+			g.line("for _, %s = range %s {", g.place(), y)
+		}
+	default:
+		g.line("for %s, %s = range %s {", g.pick("_", g.variable(kNode)+".v", g.placeOf(kAny)), g.placeOf(g.pickKind([]kind{kNode, kNode, kAny})), y)
+	}
+	g.rangeBody()
+}
+
+// rangeBody writes the body of a range statement, and its end.
+func (g *generator) rangeBody() {
+	loop := g.loop
+	g.loop = true
+	g.block(1)
+	if g.Intn(2) == 0 {
+		g.line("\tbreak")
+	}
+	g.loop = loop
+	g.line("}")
+}
+
 func (g *generator) typeSwitch(x string) {
 	y := g.name()
 	g.line("switch %s := %s.(type) {", y, x)
@@ -1539,13 +1967,19 @@ func (g *generator) selectStmt() {
 	g.add(kNode, x)
 	g.block(1)
 	g.vars = vars
-	switch g.Intn(3) {
+	switch g.Intn(4) {
 	case 0:
 		g.line("case %s <- %s:", g.variable(kChan), g.expr(kNode, 1))
 		g.block(1)
 	case 1:
 		g.line("case %s = <-%s:", g.variable(kNode), g.variable(kChan))
 		g.block(1)
+	case 2:
+		if y := g.variable(kSet); y != "" {
+			x := g.variable(kNode)
+			g.line("case %s, %s[%s] = <-%s:", x, y, x, g.variable(kChan))
+			g.block(1)
+		}
 	}
 	if g.Intn(4) != 0 {
 		g.line("default:")
@@ -1563,7 +1997,11 @@ func (g *generator) goDefer() {
 	}
 	f := g.function(kAct)
 	if g.Intn(3) == 0 {
-		f = strings.Replace(f, "{\n", "{\n"+strings.Repeat("\t", g.depth+2)+"recover()\n", 1)
+		x := "recover()\n"
+		if y := g.variable(kAny); y != "" && g.Intn(2) == 0 {
+			x = y + " = recover()\n"
+		}
+		f = strings.Replace(f, "{\n", "{\n"+strings.Repeat("\t", g.depth+2)+x, 1)
 	}
 	g.line("defer %s()", f)
 }

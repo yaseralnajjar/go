@@ -68,5 +68,23 @@ func (p *Pair) Move() { p.A = p.B }
 
 func MoveElement(list []*string) { list[0] = list[1] }
 
+type Lists struct{ A, B []*string }
+
+func (l *Lists) Cut()  { l.A = l.B[1:] }
+func (l *Lists) Move() { l.A[0] = l.B[1] }
+
+type Texts struct{ S, T string }
+
+func (t *Texts) Move() { t.S = t.T }
+
+// Transfer copies a pair. Escape analysis knows only that it promises to keep
+// nothing, because its body is that of another function.
+//
+//go:noescape
+//go:linkname Transfer dep.TransferBody
+func Transfer(dst, src *Pair)
+
+func TransferBody(dst, src *Pair) { *dst = *src }
+
 // View returns the first bytes of its argument.
 func View(p *Text) string { return unsafe.String((*byte)(unsafe.Pointer(p)), 8) }

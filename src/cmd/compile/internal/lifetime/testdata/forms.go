@@ -75,6 +75,19 @@ func randomInRing(p, q *node) (r *node) {
 	return &node{next: p}
 }
 
+// The value is read before the key replaces it.
+func randomKeyFirst(p, q *node) (r *node) {
+	x := any(new(node))
+	s := []any{x, nil}
+	x = nil
+	var y any
+	for s[0], y = range s {
+		break
+	}
+	r, _ = y.(*node)
+	return
+}
+
 // The variable s outlives the function on one path only. On the others
 // its contents end with it.
 func randomOutlive(p, q *node) (r *node) {

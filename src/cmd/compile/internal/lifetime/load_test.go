@@ -49,7 +49,10 @@ func Compile(t *testing.T, args ...string) (out, obj []byte) {
 	return out, obj
 }
 
-var depFile = filepath.Join("testdata", "dep", "dep.go")
+var (
+	depFile   = filepath.Join("testdata", "dep", "dep.go")
+	formsFile = filepath.Join("testdata", "forms.go")
+)
 
 // ImportDep compiles testdata/dep and returns the flag that makes it
 // available for import.
@@ -82,7 +85,7 @@ func load(t *testing.T) []*ir.Func {
 		if err := os.WriteFile(dep, []byte(depSource(t, "p")), 0o666); err != nil {
 			t.Fatal(err)
 		}
-		loadPackage("-p=p", ImportDep(t), file, filepath.Join("testdata", "forms.go"), dep)
+		loadPackage("-p=p", ImportDep(t), file, formsFile, dep)
 		helpers = make(map[string]*ir.Func)
 		uses := variableUses(typecheck.Target.Funcs)
 		byReference = make(map[*ir.Name]bool)
@@ -111,11 +114,16 @@ func depSource(t *testing.T, pkg string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return strings.Replace(string(src), "\npackage dep\n", "\npackage "+pkg+"\n", 1)
+	text := strings.Replace(string(src), "\npackage dep\n", "\npackage "+pkg+"\n", 1)
+	return strings.ReplaceAll(text, " dep.", " "+pkg+".") // in linkname directives
 }
 
-// local returns the function of the package that has the body of fn.
+// local returns the function of the package that has the body of fn. If fn is
+// only a declaration, that is the function whose name has Body at the end.
 func local(fn *ir.Func) *ir.Func {
+	if body := helpers[fn.Sym().Name+"Body"]; body != nil {
+		return body
+	}
 	if fn.Sym().Pkg != types.LocalPkg {
 		return helpers[fn.Sym().Name]
 	}

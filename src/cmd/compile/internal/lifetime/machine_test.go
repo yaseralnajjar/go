@@ -70,6 +70,7 @@ type frame struct {
 	inner     []*memory          // and storage that ends with other storage of the frame
 	defers    []registration
 	panicking bool
+	value     pointer // of the panic
 	deferring *frame
 	index     map[ir.Node]int32   // of range statements
 	chosen    map[ir.Node]*choice // the latest outcome of a step
@@ -157,7 +158,10 @@ blocks:
 			switch {
 			case !ok:
 				m.failed = fmt.Sprintf("%v: %s", line(e.Node), g.eventString(e))
-				f.panicking = true
+				if e.Op != OpCall && e.Node.Op() != ir.OPANIC {
+					m.thrown = pointer{} // an error of the run-time system
+				}
+				f.panicking, f.value = true, m.thrown
 				b = g.Fail
 				continue blocks
 			case e.Op == OpReturn:
@@ -172,6 +176,7 @@ blocks:
 				return results, false
 			case e.Op == OpUnwind:
 				f.exit(e, nil)
+				m.thrown = f.value
 				return nil, true
 			}
 		}
@@ -215,8 +220,10 @@ type region struct {
 	mem   *memory
 	word  int32
 	n     int32
-	lo, d [8]int32
+	lo, d []int32
 }
+
+func (g *region) add(lo, d int32) { g.lo, g.d = append(g.lo, lo), append(g.d, d) }
 
 // word returns the value of a single word. An operand that is left out is
 // nil.
@@ -234,15 +241,61 @@ func (f *frame) regionOf(e *Event, r Ref, part bool) region {
 		return region{}
 	}
 	g := region{mem: f.slots[r.Slot], word: r.Off, n: r.N}
-	for k := range r.N {
-		g.lo[k], g.d[k] = g.mem.start(r.Off+k), g.mem.shape[r.Off+k]
+	if g.mem.wide != nil {
+		t := e.partType()
+		g.word, g.n = g.mem.offsetOf(t), int32(len(shapeOf(t)))
+	}
+	for k := range g.n {
+		lo, d := g.mem.start(g.word+k), g.mem.shape[g.word+k]
 		if part {
 			i, size := f.element(e)
-			g.d[k] /= size
-			g.lo[k] += i * g.d[k]
+			d /= size
+			lo += i * d
 		}
+		g.add(lo, d)
 	}
 	return g
+}
+
+// partType returns the type of the value that e reads from, or stores in,
+// an object whose words the graph does not tell apart.
+func (e *Event) partType() *types.Type {
+	switch n := e.Node.(type) {
+	case *ir.AssignStmt:
+		return n.X.Type()
+	case *ir.AssignOpStmt:
+		return n.X.Type()
+	case *ir.StructKeyExpr:
+		return n.Field.Type
+	case *ir.AddrExpr:
+		return n.X.Type()
+	}
+	return e.Node.Type()
+}
+
+// offsetOf returns the number of the first word of m that belongs to a value of
+// type t. The random program uses no other.
+func (m *memory) offsetOf(t *types.Type) int32 {
+	off, ok := fieldOffset(m.wide, t)
+	if !ok {
+		panic(mismatch(fmt.Sprintf("no field of type %v in %v", t, m.wide)))
+	}
+	return off
+}
+
+func fieldOffset(outer, t *types.Type) (off int32, ok bool) {
+	if types.Identical(outer, t) {
+		return 0, true
+	}
+	if outer.IsStruct() {
+		for _, f := range outer.Fields() {
+			if k, ok := fieldOffset(f.Type, t); ok {
+				return off + k, true
+			}
+			off += int32(len(shapeOf(f.Type)))
+		}
+	}
+	return 0, false
 }
 
 // inLiteral reports whether e sets an element of an array or slice
@@ -277,8 +330,7 @@ func regionAt(p pointer, n int32, d func(k int32) int32) region {
 		panic(mismatch("access beyond an object"))
 	}
 	for k := range n {
-		g.d[k] = d(k)
-		g.lo[k] = p.mem.start(p.off+k) + p.elem*g.d[k]
+		g.add(p.mem.start(p.off+k)+p.elem*d(k), d(k))
 	}
 	return g
 }
@@ -310,6 +362,9 @@ func (f *frame) exec(e *Event) bool {
 
 	case OpAddr:
 		p := pointer{mem: f.slots[e.Src.Slot], off: e.Src.Off}
+		if n, ok := e.Node.(*ir.AddrExpr); ok && p.mem.wide != nil {
+			p.off = p.mem.offsetOf(n.X.Type())
+		}
 		if e.Index != nil {
 			p.elem, _ = f.element(e)
 		}
@@ -413,6 +468,9 @@ func (f *frame) exec(e *Event) bool {
 		}
 
 	case OpExpose:
+		if e.Cause == causePanic {
+			f.thrown = f.word(e.Src)
+		}
 
 	case OpGo:
 		fun := pointer{mem: &memory{kind: memClosure}}
@@ -506,8 +564,11 @@ func (f *frame) allocate(e *Event) pointer {
 // advance applies the offset and index of an access to p. It reports false
 // if the index is out of range.
 func (f *frame) advance(e *Event, p pointer) (pointer, bool) {
-	if e.Off != unknownOffset {
+	switch {
+	case e.Off != unknownOffset:
 		p.off += e.Off
+	case p.mem.wide != nil:
+		p.off += p.mem.offsetOf(e.partType())
 	}
 	if e.inLiteral() {
 		i, _ := f.element(e)
@@ -548,7 +609,7 @@ func (f *frame) copyEvent(e *Event) {
 	}
 	// A defer statement that runs again adds to the others.
 	dst := f.regionOf(e, e.Dst, e.Weak && e.Index != nil)
-	src := f.regionOf(e, e.Src, e.Part)
+	src := f.regionOf(e, e.Src, e.Part && e.Index != nil)
 	vals := src.read()
 	if e.Src.N == 0 {
 		n := int32(0)
@@ -569,7 +630,8 @@ func (f *frame) copyEvent(e *Event) {
 	switch op {
 	case ir.ORECOVER:
 		vals = []pointer{{}}
-		if f.deferring != nil {
+		if f.deferring != nil && f.deferring.panicking {
+			vals[0] = f.deferring.value
 			f.deferring.panicking = false
 		}
 	case ir.OMIN, ir.OMAX:
@@ -642,14 +704,14 @@ func (f *frame) loadEvent(e *Event) bool {
 	dst := f.regionOf(e, e.Dst, false)
 	none := func() {
 		if dst.n != 0 {
-			f.write(e, dst, make([]pointer, total(dst.d[:dst.n])))
+			f.write(e, dst, make([]pointer, total(dst.d)))
 		}
 	}
 	if x, ok := e.Index.(*ir.IndexExpr); ok && x.X.Type().IsMap() {
 		c := f.decide(x)
 		if !c.yes {
 			none()
-			return true
+			return c.n != noKey
 		}
 		f.index[x] = c.n
 	}
@@ -782,11 +844,12 @@ func (f *frame) storeEvent(e *Event) bool {
 		}
 		return true
 	case ir.ODELETE:
-		if c := f.decide(e.Node); c.yes {
+		c := f.decide(e.Node)
+		if c.yes {
 			f.check(e, p.mem)
 			p.mem.entries[c.n] = nil
 		}
-		return true
+		return c.n != noKey
 	}
 
 	mapStore := false
@@ -844,27 +907,27 @@ func (f *frame) storeInMap(e *Event, p pointer, vals []pointer) bool {
 	if e.Fail {
 		c := f.decide(e.Index)
 		f.chosen[e.Index] = c
-		if p.mem == nil {
+		if p.mem == nil || c.n == noKey {
 			return false
 		}
 		f.check(e, p.mem)
 		if !c.yes {
 			f.entry(p.mem)
 		}
-		key := pointer{}
-		if len(vals) != 0 {
-			key = vals[0]
-		}
-		p.mem.entries[c.n].words[0] = key
+		q := p.mem.entries[c.n]
+		key := make([]pointer, p.mem.keyWords())
+		copy(key, vals)
+		f.access(logStore, q, 0, c.n, key)
+		copy(q.words, key)
 		return true
 	}
-	i := f.chosen[e.Index].n
+	i, k := f.chosen[e.Index].n, p.mem.keyWords()
 	q := p.mem.entries[i]
 	if len(vals) == 0 {
-		vals = make([]pointer, len(q.words)-1)
+		vals = make([]pointer, len(q.words)-int(k))
 	}
-	f.access(logStore, q, 1, i, vals)
-	copy(q.words[1:], vals)
+	f.access(logStore, q, k, i, vals)
+	copy(q.words[k:], vals)
 	return true
 }
 
@@ -886,6 +949,7 @@ func (f *frame) moveElements(e *Event, dst, src pointer, i int32) {
 }
 
 func (f *frame) callEvent(e *Event) bool {
+	f.thrown = pointer{} // in case there is no function to call
 	c := e.Call
 	var fn *ir.Func
 	var closure *memory
@@ -1072,17 +1136,20 @@ var confinedSites = make(map[planSite]bool)
 func (f *frame) newSlot(id slotID) {
 	s := f.graph.Slots[id]
 	m := &memory{kind: memVariable, count: 1}
-	switch {
-	case s.Name != nil:
-		m.shape = shapeOf(s.Name.Type())
-	case s.typ != nil:
-		m.shape = shapeOf(s.typ)
-	default:
+	t := s.typ
+	if s.Name != nil {
+		t = s.Name.Type()
+	}
+	if t != nil {
+		m.shape = shapeOf(t)
+	} else {
 		for range s.words.words {
 			m.shape = append(m.shape, 1)
 		}
 	}
-	if len(m.shape) != int(s.words.len()) {
+	if len(m.shape) > maxWords {
+		m.wide = t
+	} else if len(m.shape) != int(s.words.len()) {
 		panic(mismatch(fmt.Sprintf("slot of type %v has %d words, not %d", s.typ, s.words.len(), len(m.shape))))
 	}
 	n := total(m.shape)
@@ -1112,6 +1179,9 @@ func (f *frame) cell(m *memory, word int32) int32 {
 	if site := f.graph.Slots[id].variable; site != noSite && m.num != f.count[site] {
 		o = f.plan.older[site]
 	}
+	if m.wide != nil {
+		word = 0
+	}
 	return f.plan.info(o).base + word
 }
 
@@ -1125,6 +1195,7 @@ func (f *frame) object(t tag) object {
 // A handover is a tag on its way between two words.
 type handover struct {
 	tag     tag
+	word    int32
 	elem    int32
 	to      []int32
 	settled bool
@@ -1141,7 +1212,7 @@ func (f *frame) move(e *Event, src, dst region, vals []pointer) {
 				continue
 			}
 			if to, ok := f.plan.moves[ownerKey{e, f.cell(src.mem, src.word+k), f.object(*t)}]; ok {
-				list = append(list, handover{*t, j, to, false})
+				list = append(list, handover{*t, k, j, to, false})
 				*t = tag{}
 			}
 		}
@@ -1151,10 +1222,18 @@ func (f *frame) move(e *Event, src, dst region, vals []pointer) {
 		if f.isLocal(dst.mem) {
 			first := f.cell(dst.mem, dst.word)
 			for _, c := range h.to {
-				if k := c - first; 0 <= k && k < dst.n && !h.settled {
-					dst.mem.tags[dst.lo[k]+min(h.elem, dst.d[k]-1)] = h.tag
-					h.settled = true
+				k, n := c-first, dst.n
+				if dst.mem.wide != nil {
+					n = 1 // the analysis has one word for all
 				}
+				if k < 0 || k >= n || h.settled {
+					continue
+				}
+				if src.mem.wide != nil || dst.mem.wide != nil {
+					k = h.word
+				}
+				dst.mem.tags[dst.lo[k]+min(h.elem, dst.d[k]-1)] = h.tag
+				h.settled = true
 			}
 		}
 		if !h.settled {
@@ -1259,7 +1338,11 @@ func (f *frame) successor(m *memory, cells []int32, near *memory) *tag {
 			continue
 		}
 		lo := slot.start(word)
-		for i := lo; i < lo+slot.shape[word]; i++ {
+		hi := lo + slot.shape[word]
+		if slot.wide != nil {
+			hi = int32(len(slot.words))
+		}
+		for i := lo; i < hi; i++ {
 			if slot.words[i].mem == m {
 				return &slot.tags[i]
 			}
@@ -1397,6 +1480,9 @@ func (f *frame) exit(e *Event, results [][]pointer) {
 	visit(f.globals.words)
 	visit(f.args)
 	visit(f.spawned)
+	if e.Op == OpUnwind {
+		visit([]pointer{f.value})
+	}
 	for _, vals := range results {
 		visit(vals)
 	}
