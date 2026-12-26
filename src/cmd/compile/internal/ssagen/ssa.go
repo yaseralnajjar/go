@@ -720,7 +720,7 @@ func allocAlign(t *types.Type) int64 {
 // newHeapaddr allocates heap memory for n and sets its heap address.
 func (s *state) newHeapaddr(n *ir.Name) {
 	size := allocSize(n.Type())
-	if n.Type().HasPointers() || size >= maxAggregatedHeapAllocation || size == 0 {
+	if n.Type().HasPointers() || size >= maxAggregatedHeapAllocation || size == 0 || base.LowerLifetime() {
 		s.setHeapaddr(n.Pos(), n, s.newObject(n.Type()))
 		return
 	}
@@ -840,7 +840,7 @@ func (s *state) sizeSpecializedMallocEnabled() bool {
 		return false
 	}
 
-	return buildcfg.Experiment.SizeSpecializedMalloc && !base.Flag.Cfg.Instrumenting
+	return buildcfg.Experiment.SizeSpecializedMalloc && !base.Flag.Cfg.Instrumenting && !base.LowerLifetime()
 }
 
 // setHeapaddr allocates a new PAUTO variable to store ptr (which must be non-nil)

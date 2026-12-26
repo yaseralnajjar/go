@@ -1,0 +1,203 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package gc_test
+
+import (
+	"bytes"
+	"internal/testenv"
+	"os"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"slices"
+	"strings"
+	"testing"
+
+	"cmd/compile/internal/amd64"
+	"cmd/compile/internal/gc"
+	"cmd/compile/internal/ssagen"
+)
+
+// TestMain runs the compiler that is linked into the test instead of the
+// tests if it finds itself executed by compile.
+func TestMain(m *testing.M) {
+	if os.Getenv("GC_TEST_COMPILE") != "" {
+		os.Args[0] = "compile"
+		gc.Main(func(arch *ssagen.ArchInfo) { amd64.Init(arch) })
+		os.Exit(0)
+	}
+	os.Exit(m.Run())
+}
+
+// compile runs the compiler that is linked into the test and returns what
+// it prints. The object file is written to obj.
+func compile(t *testing.T, obj string, args ...string) (string, error) {
+	t.Helper()
+	cmd := testenv.Command(t, testenv.Executable(t), append([]string{"-o", obj}, args...)...)
+	cmd.Env = append(cmd.Environ(), "GC_TEST_COMPILE=1", "GOROOT="+testenv.GOROOT(t), "GOOS=linux", "GOARCH=amd64")
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}
+
+const lowerLifetime = "-d=lowerlifetime=1"
+
+const lowerLifetimeSource = `package p
+
+var a, b *int64
+
+func variables() { x, y := int64(1), int64(2); a, b = &x, &y }
+
+func parameters(x, y int64) { a, b = &x, &y }
+
+func small() *[3]int64 { return new([3]int64) }
+
+func one(x int) int { return x + 1 }
+
+func inline(x int) int { return one(x) }
+
+func grow(n int) []int {
+	var s []int
+	for i := range n {
+		s = append(s, i)
+	}
+	return s
+}
+`
+
+func writeSource(t *testing.T, src string) string {
+	t.Helper()
+	file := filepath.Join(t.TempDir(), "x.go")
+	if err := os.WriteFile(file, []byte(src), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	return file
+}
+
+// TestLowerLifetimeCalls checks that each heap variable has an object of
+// its own with the setting, and the other optimizations that it turns off.
+func TestLowerLifetimeCalls(t *testing.T) {
+	file := writeSource(t, lowerLifetimeSource)
+	calls := func(args ...string) map[string][]string {
+		out, err := compile(t, filepath.Join(t.TempDir(), "x.o"), append(args, "-p=p", "-S", file)...)
+		if err != nil {
+			t.Fatalf("%v\n%s", err, out)
+		}
+		m := make(map[string][]string)
+		var fn string
+		text := regexp.MustCompile(`^p\.(\w+) STEXT`)
+		call := regexp.MustCompile(`\tCALL\t(\S+)\(SB\)`)
+		for line := range strings.Lines(out) {
+			if s := text.FindStringSubmatch(line); s != nil {
+				fn = s[1]
+			} else if s := call.FindStringSubmatch(line); s != nil && !strings.Contains(s[1], "morestack") && !strings.Contains(s[1], "gcWriteBarrier") {
+				m[fn] = append(m[fn], s[1])
+			}
+		}
+		return m
+	}
+	const newobject = "runtime.newobject"
+	with, without := calls(lowerLifetime), calls()
+	for _, test := range []struct {
+		fn   string
+		want []string
+	}{
+		{"variables", []string{newobject, newobject}},
+		{"parameters", []string{newobject, newobject}},
+		{"small", []string{newobject}},
+		{"inline", []string{"p.one"}},
+		{"grow", []string{"runtime.growslice"}},
+	} {
+		if got := with[test.fn]; !slices.Equal(got, test.want) {
+			t.Errorf("%s calls %q with the setting, want %q", test.fn, got, test.want)
+		}
+		// Otherwise the setting would have nothing to turn off here.
+		if got := without[test.fn]; slices.Equal(got, test.want) {
+			t.Errorf("%s calls %q also without the setting", test.fn, got)
+		}
+	}
+	for _, fn := range []string{"variables", "parameters"} {
+		if got := without[fn]; len(got) != 1 {
+			t.Errorf("%s calls %q without the setting, want one allocation", fn, got)
+		}
+	}
+}
+
+// TestLowerLifetimeRuntime checks that the setting does nothing in the
+// packages of the runtime.
+func TestLowerLifetimeRuntime(t *testing.T) {
+	file := writeSource(t, lowerLifetimeSource)
+	object := func(args ...string) []byte {
+		name := filepath.Join(t.TempDir(), "x.o")
+		if out, err := compile(t, name, append(args, file)...); err != nil {
+			t.Fatalf("%v\n%s", err, out)
+		}
+		obj, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return obj
+	}
+	for _, test := range []struct {
+		pkg  string
+		same bool
+	}{{"p", false}, {"internal/byteorder", true}} {
+		if same := bytes.Equal(object("-p="+test.pkg), object("-p="+test.pkg, lowerLifetime)); same != test.same {
+			t.Errorf("package %s: same object file is %v, want %v", test.pkg, same, test.same)
+		}
+	}
+}
+
+func TestLowerLifetimeOwnership(t *testing.T) {
+	file := writeSource(t, "package p\n")
+	out, err := compile(t, filepath.Join(t.TempDir(), "x.o"), "-p=p", "-ownership", lowerLifetime, file)
+	if err == nil || !strings.Contains(out, "-d=lowerlifetime cannot be used with -ownership") {
+		t.Errorf("no error for both settings: %v\n%s", err, out)
+	}
+}
+
+// TestLowerLifetimeRun checks that a program does the same if all its
+// functions are ordered before the first of them is walked.
+func TestLowerLifetimeRun(t *testing.T) {
+	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
+		t.Skip("the test has a compiler for linux/amd64")
+	}
+	testenv.MustHaveGoBuild(t)
+	dir := t.TempDir()
+	list := testenv.Command(t, testenv.GoToolPath(t), "list", "-export", "-deps", "-f", "{{if .Export}}packagefile {{.ImportPath}}={{.Export}}{{end}}", "runtime")
+	cfg, err := list.Output()
+	if err != nil {
+		t.Fatalf("go list: %v", err)
+	}
+	importcfg := filepath.Join(dir, "importcfg")
+	if err := os.WriteFile(importcfg, cfg, 0o666); err != nil {
+		t.Fatal(err)
+	}
+	run := func(name string, args ...string) string {
+		t.Helper()
+		obj, exe := filepath.Join(dir, name+".o"), filepath.Join(dir, name+".exe")
+		if out, err := compile(t, obj, append(args, "-p=main", filepath.Join("testdata", "early.go"))...); err != nil {
+			t.Fatalf("compile %v: %v\n%s", args, err, out)
+		}
+		link := testenv.Command(t, testenv.GoToolPath(t), "tool", "link", "-importcfg="+importcfg, "-o", exe, obj)
+		if out, err := link.CombinedOutput(); err != nil {
+			t.Fatalf("link: %v\n%s", err, out)
+		}
+		out, err := testenv.Command(t, exe).CombinedOutput()
+		if err != nil {
+			t.Fatalf("run %v: %v\n%s", args, err, out)
+		}
+		return string(out)
+	}
+	want := run("without")
+	if !strings.HasSuffix(want, "\n3\n") {
+		t.Fatalf("unexpected output:\n%s", want)
+	}
+	if got := run("with", lowerLifetime); got != want {
+		t.Errorf("with the setting:\n%s\nwithout:\n%s", got, want)
+	}
+	if got := run("noopt", lowerLifetime, "-N"); got != want {
+		t.Errorf("with the setting and -N:\n%s\nwithout:\n%s", got, want)
+	}
+}

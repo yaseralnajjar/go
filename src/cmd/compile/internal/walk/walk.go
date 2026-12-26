@@ -21,6 +21,45 @@ import (
 // The constant is known to runtime.
 const tmpstringbufsize = 32
 
+// An orderedFunc has what Walk needs of a function that Order has rewritten.
+type orderedFunc struct {
+	staticValues     map[ir.Node]ir.Node
+	shapeConvSources map[*ir.Name]*types.Type
+	failed           bool // order reported errors
+}
+
+// orderedFuncs has the functions between Order and Walk.
+var orderedFuncs = make(map[*ir.Func]*orderedFunc)
+
+// Order does the first part of Walk ahead of time: it puts fn into the order
+// of evaluation. A later call of Walk does the rest. Escape analysis must be
+// finished, since order uses its results.
+func Order(fn *ir.Func) {
+	if len(fn.Body) == 0 {
+		// Declared without a body. The compiler may still generate one.
+		return
+	}
+	if base.Flag.Ownership {
+		base.FatalfAt(fn.Pos(), "Order of %v before the ownership rewrites in Walk", fn)
+	}
+	if orderedFuncs[fn] != nil {
+		base.FatalfAt(fn.Pos(), "Order called twice on %v", fn)
+	}
+
+	errorsBefore := base.Errors()
+	ir.WithFunc(fn, func() {
+		analyzePreWalk(fn)
+		order(fn)
+	})
+	if len(fn.Body) == 0 {
+		// order drops empty blocks, but an empty list means that fn has
+		// no body at all.
+		fn.Body = []ir.Node{typecheck.Stmt(ir.NewBlockStmt(fn.Pos(), nil))}
+	}
+	orderedFuncs[fn] = &orderedFunc{staticValues, shapeConvSources, base.Errors() > errorsBefore}
+	staticValues, shapeConvSources = nil, nil
+}
+
 func Walk(fn *ir.Func) {
 	ir.CurFunc = fn
 	if base.Flag.Ownership {
@@ -50,16 +89,24 @@ func Walk(fn *ir.Func) {
 		}
 	}
 
-	// Build pre-walk analysis caches with a single AST traversal.
-	// (At some point, it might be worthwhile to have a walkState structure
-	// that gets passed everywhere where things like this can go.)
-	analyzePreWalk(fn)
 	defer func() { staticValues = nil; shapeConvSources = nil }()
 
 	errorsBefore := base.Errors()
-	order(fn)
-	if base.Errors() > errorsBefore {
-		return
+	if early, ok := orderedFuncs[fn]; ok {
+		delete(orderedFuncs, fn)
+		if early.failed {
+			return
+		}
+		staticValues, shapeConvSources = early.staticValues, early.shapeConvSources
+	} else {
+		// Build pre-walk analysis caches with a single AST traversal.
+		// (At some point, it might be worthwhile to have a walkState structure
+		// that gets passed everywhere where things like this can go.)
+		analyzePreWalk(fn)
+		order(fn)
+		if base.Errors() > errorsBefore {
+			return
+		}
 	}
 
 	if base.Flag.Ownership {

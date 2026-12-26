@@ -92,6 +92,10 @@ func Main(archInit func(*ssagen.ArchInfo)) {
 			base.ErrorfAt(src.NoXPos, 0, "ownership: %v", err)
 			base.ExitIfErrors()
 		}
+		if base.Debug.LowerLifetime != 0 {
+			base.ErrorfAt(src.NoXPos, 0, "-d=lowerlifetime cannot be used with -ownership")
+			base.ExitIfErrors()
+		}
 	}
 
 	if flagGCStart := base.Debug.GCStart; flagGCStart > 0 || // explicit flags overrides environment variable disable of GC boost
@@ -151,6 +155,10 @@ func Main(archInit func(*ssagen.ArchInfo)) {
 	//	-l=2, -l=3: inlining on again, with extra debugging (Flag.LowerL > 1)
 	if base.Flag.LowerL <= 1 {
 		base.Flag.LowerL = 1 - base.Flag.LowerL
+	}
+	if base.LowerLifetime() {
+		base.Flag.LowerL = 0
+		base.Debug.PGODevirtualize = 0
 	}
 
 	if base.Flag.SmallFrames {
@@ -330,7 +338,11 @@ func Main(archInit func(*ssagen.ArchInfo)) {
 	base.Timer.Start("fe", "escapes")
 	escape.Funcs(typecheck.Target.Funcs)
 
-	slice.Funcs(typecheck.Target.Funcs)
+	if base.LowerLifetime() {
+		orderFuncs(typecheck.Target.Funcs)
+	} else {
+		slice.Funcs(typecheck.Target.Funcs)
+	}
 	if base.Flag.Ownership {
 		base.Timer.Start("fe", "ownership-frames")
 		ownership.CheckFixedSlices(typecheck.Target, optimizeOwnership)
