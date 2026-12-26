@@ -2,6 +2,24 @@
 
 **Release decision.** Keep `go build -ownership` experimental on Linux/amd64. The branch is based on Go 1.27.5. A checked link restricts the executable to code with a known allocation and cleanup contract. Programs outside that contract must fail compilation or linking.
 
+## Direction after the December 2026 assessment
+
+An assessment at `701b6c75` measured the distance to the standard HTTP service and reviewed the design. Its results replace the earlier count of five blocking dependencies.
+
+* The [service](testdata/compat/httpservice/main.go) fails in ten packages: `internal/chacha8rand`, `internal/sync`, `hash/crc32`, `crypto`, `crypto/internal/entropy/v1.0.0`, `net/textproto`, `net/http/internal`, `mime/quotedprintable`, `hpack` and `unicode/norm`. Of the 186 packages in the `net/http` graph, 113 produce no checked archive. `net/http` itself has never been compiled in this mode.
+* Several packages count as supported only because a partial replacement is selected. `os` has no `Open`, `net` has no `Listen` and `encoding/json` has no decoder.
+* Shared records, contexts and channels are lowered to a fixed set of variables. That cannot describe a server with an open number of connections. The linker also refuses indirect calls and functions that can grow their stack.
+* Small refactorings of an accepted program are often rejected, because each lowering recognizes a particular form of the source.
+
+The remaining work follows from these results.
+
+1. Add no further rules for individual constructs and no further rewritten library packages. Existing ones receive corrections until they are replaced.
+2. Use the upstream scheduler, stacks, channels, timers and poller, with the collector unreachable and storage managed by an explicit allocator. Keep the present runtime until every program accepted today runs on the new one.
+3. Replace the separate borrow analyses with one analysis of places, origins and release obligations on typed IR, as described under [compiler architecture](#compiler-architecture). Run it in report-only mode first.
+4. Release live owners during a panic through the runtime's unwinder instead of changing function signatures.
+
+**Open question.** No tested rule yet reclaims an object graph such as a connection, its response and their pooled buffers without either a stale access or a leak. Lowering of shared graphs waits for one.
+
 ## Completion matrix
 
 Keep the area table below and these cross-cutting release gates together. Update both from the same source revision after each integrated pass. A gate stays open while any listed case is unsupported, any negative control succeeds, or equivalent release evidence is missing. Reproduce a result on the revision under review before carrying it into a release decision.
@@ -286,6 +304,8 @@ The [linker](../../../link/internal/ld/ownershipfile.go) checks the order of sel
 ### Application evidence
 
 #### Standard HTTP service
+
+The checkpoints below name the packages that were being tracked at the time. They are not complete lists of what blocks the service. See the [assessment](#direction-after-the-december-2026-assessment).
 
 **Checkpoint `d915dd8b`, Linux/amd64.** Seven of ten HTTP component
 programs and all six lower-level integrations passed. The additional
