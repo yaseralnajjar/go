@@ -727,6 +727,17 @@ func ownershipTypes() []*types.Type {
 	return typs[:]
 }
 
+var lifetimeDecls = [...]builtinDecl{
+	{"ownrelease", funcTag, 1},
+}
+
+func lifetimeTypes() []*types.Type {
+	var typs [2]*types.Type
+	typs[0] = types.Types[types.TUNSAFEPTR]
+	typs[1] = newSig(params(typs[0]), nil)
+	return typs[:]
+}
+
 var coverageDecls = [...]builtinDecl{
 	{"initHook", funcTag, 1},
 }

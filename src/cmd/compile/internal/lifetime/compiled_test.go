@@ -78,6 +78,7 @@ func TestCompiled(t *testing.T) {
 	}
 	compare := func(t *testing.T, exe string) {
 		cmd := testenv.Command(t, exe)
+		cmd.Env = append(cmd.Environ(), "GODEBUG=clobberfree=1")
 		cmd.Stdin = strings.NewReader(input.String())
 		var stderr strings.Builder
 		cmd.Stderr = &stderr
@@ -119,30 +120,42 @@ func TestCompiled(t *testing.T) {
 		}
 		compare(t, exe)
 	})
-	t.Run("lowered", func(t *testing.T) {
-		if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
-			t.Skip("the test has a compiler for linux/amd64")
-		}
-		list := testenv.Command(t, testenv.GoToolPath(t), "list", "-export", "-deps", "-f", "{{if .Export}}packagefile {{.ImportPath}}={{.Export}}{{end}}",
-			"bufio", "fmt", "math/rand", "os", "reflect", "slices", "strings")
-		cfg, err := list.Output()
-		if err != nil {
-			t.Fatalf("go list: %v", err)
-		}
-		importcfg, object, exe := filepath.Join(dir, "importcfg"), filepath.Join(dir, "lowered.o"), filepath.Join(dir, "lowered.exe")
-		if err := os.WriteFile(importcfg, cfg, 0o666); err != nil {
-			t.Fatal(err)
-		}
-		_, obj := Compile(t, append([]string{"-p=main", "-d=lowerlifetime=1", "-importcfg=" + importcfg}, files...)...)
-		if err := os.WriteFile(object, obj, 0o666); err != nil {
-			t.Fatal(err)
-		}
-		link := testenv.Command(t, testenv.GoToolPath(t), "tool", "link", "-importcfg="+importcfg, "-o", exe, object)
-		if out, err := link.CombinedOutput(); err != nil {
-			t.Fatalf("link: %v\n%s", err, out)
-		}
-		compare(t, exe)
-	})
+	// With releases, the runtime reports a release of something that is not
+	// allocated, and overwrites what is released.
+	for _, test := range []struct{ name, tags, setting string }{
+		{"lowered", "", "-d=lowerlifetime=1"},
+		{"released", "goownership.nogc,goownership.heap", "-d=lowerlifetime=2,lifetime=1"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
+				t.Skip("the test has a compiler for linux/amd64")
+			}
+			list := testenv.Command(t, testenv.GoToolPath(t), "list", "-export", "-deps", "-tags="+test.tags, "-f", "{{if .Export}}packagefile {{.ImportPath}}={{.Export}}{{end}}",
+				"bufio", "fmt", "math/rand", "os", "reflect", "slices", "strings")
+			cfg, err := list.Output()
+			if err != nil {
+				t.Fatalf("go list: %v", err)
+			}
+			importcfg, object, exe := filepath.Join(dir, "importcfg"), filepath.Join(dir, "lowered.o"), filepath.Join(dir, "lowered.exe")
+			if err := os.WriteFile(importcfg, cfg, 0o666); err != nil {
+				t.Fatal(err)
+			}
+			out, obj := Compile(t, append([]string{"-p=main", test.setting, "-importcfg=" + importcfg}, files...)...)
+			for line := range strings.Lines(string(out)) {
+				if strings.HasPrefix(line, "lowered: ") {
+					t.Log(strings.TrimSpace(line))
+				}
+			}
+			if err := os.WriteFile(object, obj, 0o666); err != nil {
+				t.Fatal(err)
+			}
+			link := testenv.Command(t, testenv.GoToolPath(t), "tool", "link", "-importcfg="+importcfg, "-o", exe, object)
+			if out, err := link.CombinedOutput(); err != nil {
+				t.Fatalf("link: %v\n%s", err, out)
+			}
+			compare(t, exe)
+		})
+	}
 	t.Logf("%d calls, of which %d get to generic code and %d to a type from a dictionary", len(want), generic, dynamic)
 	if *randomFuncs >= 400 && (generic == 0 || dynamic == 0) {
 		t.Error("the calls leave out generic code")

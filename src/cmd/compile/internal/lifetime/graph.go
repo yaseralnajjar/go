@@ -41,6 +41,9 @@ type Graph struct {
 
 	Recovers bool // set if the function calls recover
 
+	returns []position // of the return statements
+	tail    ir.Node    // a call that ends the function, or nil
+
 	layouts *layouts
 	context *layout // the captures, if the function has any
 }
@@ -187,11 +190,16 @@ type Event struct {
 
 // A position is where code that has to run directly after an event can go: in
 // front of the element of List with the given index, or at its end. That is
-// after the whole statement that the event belongs to, or in the body that
-// follows if the event is part of a statement with one. For the end of the
-// variables that break and similar statements leave, it is in front of that
-// statement. Events that end the function have no position, since any return
-// statement or panic leads there.
+// after the whole statement that the event belongs to. For what happens on
+// entry to the body of a loop or of a case, it is at the start of that body. For
+// the end of the variables that break and similar statements leave, it is in
+// front of that statement.
+//
+// Some events have no position. One that belongs to the head of a statement
+// with a body, such as the condition of a loop, is followed by the body or by
+// what comes after the statement, but there is no place that control reaches
+// only from there. And any return statement or panic leads to the events that
+// end the function.
 type position struct {
 	List  *ir.Nodes
 	Index int

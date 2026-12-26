@@ -82,6 +82,9 @@ func InitRuntime() {
 	if base.Flag.Ownership {
 		importRuntimeDecls(ownershipDecls[:], ownershipTypes())
 	}
+	if base.ReleaseLifetime() {
+		importRuntimeDecls(lifetimeDecls[:], lifetimeTypes())
+	}
 }
 
 func importRuntimeDecls(decls []builtinDecl, typs []*types.Type) {

@@ -48,6 +48,9 @@ type solver struct {
 	final     bool
 	moves     map[ownerKey][]int32
 	decisions map[ownerKey]decision
+	// unsure has the steps that may also leave the cell responsible, or make
+	// one of several others so. That depends on a value at run time.
+	unsure map[ownerKey]bool
 }
 
 // A resolver returns the summary of a function. If there is none it
@@ -67,6 +70,7 @@ type facts struct {
 	problem    string  // why it is unplaced
 	exclusive  ir.Node // written here while another variable or operand referred to it
 	stored     ir.Node // another object became responsible here
+	displaced  ir.Node // an earlier instance of a variable remained responsible here
 	containers []object
 	releases   []release
 }
@@ -157,6 +161,7 @@ func solve(g *Graph, live *liveness, resolve resolver) *solver {
 		why, lentTo := slices.Clone(v.why), slices.Clone(v.lentTo)
 		v.moves = make(map[ownerKey][]int32)
 		v.decisions = make(map[ownerKey]decision)
+		v.unsure = make(map[ownerKey]bool)
 		v.returned = nil
 		for _, b := range g.Blocks {
 			if v.entry[b.ID] != nil {
@@ -534,6 +539,9 @@ func (v *solver) rehold(s *state, t transfer, keep bool, to ...int32) {
 	if v.final {
 		k := ownerKey{v.event, t.cell, t.obj}
 		v.moves[k] = append(v.moves[k], to...)
+		if keep || len(to) != 1 {
+			v.unsure[k] = true
+		}
 	}
 }
 
@@ -595,6 +603,9 @@ func (v *solver) create(s *state, site siteID, values ...[]setID) object {
 			for k := range v.info(o).words.len() {
 				if h != unset && v.has(h, from+k) {
 					h = v.union(v.without(h, from+k), v.of(to+k))
+					if f := &v.facts[v.info(object(i)).site]; v.final && f.displaced == nil {
+						f.displaced = v.event.Node
+					}
 				}
 			}
 			s.held[i] = h
@@ -759,6 +770,9 @@ func (v *solver) giveUp(s *state, o object, c int32, w overwrite, old fate, next
 	}
 	set(&s.held, int32(o), h)
 	v.decide(o, c, act, next...)
+	if v.final && old != gone {
+		v.unsure[ownerKey{v.event, c, o}] = true
+	}
 }
 
 // decide records a decision. If an event decides twice, the more
@@ -818,8 +832,15 @@ func (v *solver) unplaced(o object, why string) {
 func (v *solver) park(s *state, o object, w overwrite) {
 	site := v.info(o).site
 	for _, u := range []object{v.young[site], v.older[site]} {
-		// The latest instance cannot be in the way of itself.
-		if !v.holds(s, heldParked, u) || u == o && !v.info(o).old {
+		if !v.holds(s, heldParked, u) {
+			continue
+		}
+		if u == o && !v.info(o).old {
+			// The latest instance cannot be in the way of itself. But if it is
+			// there already, it has to stay.
+			if v.final {
+				v.unsure[ownerKey{v.event, heldParked, u}] = true
+			}
 			continue
 		}
 		if u == o || v.loaned(s, u, w).exists() {

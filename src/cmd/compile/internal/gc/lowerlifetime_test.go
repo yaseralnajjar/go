@@ -161,15 +161,16 @@ func TestLowerLifetimeOwnership(t *testing.T) {
 	}
 }
 
-// TestLowerLifetimeRun checks that a program does the same if all its
-// functions are ordered before the first of them is walked.
-func TestLowerLifetimeRun(t *testing.T) {
+// runner returns a function that compiles a program in testdata with the given
+// flags, links it with a runtime for the given build tags, and returns what the
+// program prints.
+func runner(t *testing.T, file, tags string) func(name string, args ...string) string {
 	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
 		t.Skip("the test has a compiler for linux/amd64")
 	}
 	testenv.MustHaveGoBuild(t)
 	dir := t.TempDir()
-	list := testenv.Command(t, testenv.GoToolPath(t), "list", "-export", "-deps", "-f", "{{if .Export}}packagefile {{.ImportPath}}={{.Export}}{{end}}", "runtime")
+	list := testenv.Command(t, testenv.GoToolPath(t), "list", "-export", "-deps", "-tags="+tags, "-f", "{{if .Export}}packagefile {{.ImportPath}}={{.Export}}{{end}}", "runtime")
 	cfg, err := list.Output()
 	if err != nil {
 		t.Fatalf("go list: %v", err)
@@ -178,22 +179,30 @@ func TestLowerLifetimeRun(t *testing.T) {
 	if err := os.WriteFile(importcfg, cfg, 0o666); err != nil {
 		t.Fatal(err)
 	}
-	run := func(name string, args ...string) string {
+	return func(name string, args ...string) string {
 		t.Helper()
 		obj, exe := filepath.Join(dir, name+".o"), filepath.Join(dir, name+".exe")
-		if out, err := compile(t, obj, append(args, "-p=main", filepath.Join("testdata", "early.go"))...); err != nil {
+		if out, err := compile(t, obj, append(args, "-p=main", filepath.Join("testdata", file))...); err != nil {
 			t.Fatalf("compile %v: %v\n%s", args, err, out)
 		}
 		link := testenv.Command(t, testenv.GoToolPath(t), "tool", "link", "-importcfg="+importcfg, "-o", exe, obj)
 		if out, err := link.CombinedOutput(); err != nil {
 			t.Fatalf("link: %v\n%s", err, out)
 		}
-		out, err := testenv.Command(t, exe).CombinedOutput()
+		cmd := testenv.Command(t, exe)
+		cmd.Env = append(cmd.Environ(), "GODEBUG=clobberfree=1")
+		out, err := cmd.CombinedOutput()
 		if err != nil {
-			t.Fatalf("run %v: %v\n%s", args, err, out)
+			t.Fatalf("run %v: %v\n%.4000s", args, err, out)
 		}
 		return string(out)
 	}
+}
+
+// TestLowerLifetimeRun checks that a program does the same if all its
+// functions are ordered before the first of them is walked.
+func TestLowerLifetimeRun(t *testing.T) {
+	run := runner(t, "early.go", "")
 	want := run("without")
 	if !strings.HasSuffix(want, "\n3\n") {
 		t.Fatalf("unexpected output:\n%s", want)
@@ -203,5 +212,36 @@ func TestLowerLifetimeRun(t *testing.T) {
 	}
 	if got := run("noopt", lowerLifetime, "-N"); got != want {
 		t.Errorf("with the setting and -N:\n%s\nwithout:\n%s", got, want)
+	}
+}
+
+// TestLowerLifetimeZero checks that an ordinary program releases everything
+// that it allocates, and does the same as without releases.
+func TestLowerLifetimeZero(t *testing.T) {
+	run := runner(t, "zero.go", "goownership.nogc,goownership.heap")
+	leaks := run("without", lowerLifetime)
+	total := leaks[strings.LastIndex(leaks, "total "):]
+	total, _, _ = strings.Cut(total, " and ")
+	// Otherwise zero would mean nothing.
+	src, err := os.ReadFile(filepath.Join("testdata", "zero.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := regexp.MustCompile(`\t\{"(\w+)", \w+\},\n`).FindAllStringSubmatch(string(src), -1)
+	if len(names) == 0 {
+		t.Fatal("no table of functions")
+	}
+	for _, m := range names {
+		if !strings.Contains(leaks, m[1]+" leaves ") {
+			t.Errorf("without releases, %s leaves nothing:\n%s", m[1], leaks)
+		}
+	}
+	want := total + " and 0 objects\n"
+	const setting = "-d=lowerlifetime=2"
+	if got := run("with", setting); got != want {
+		t.Errorf("with releases:\n%s\nwant:\n%s", got, want)
+	}
+	if got := run("noopt", setting, "-N"); got != want {
+		t.Errorf("with releases and -N:\n%s\nwant:\n%s", got, want)
 	}
 }

@@ -57,7 +57,7 @@ type DebugFlags struct {
 	LoopVar               int    `help:"shared (0), 1 (private loop variables, default), 2, private + log" concurrent:"ok"`
 	LoopVarHash           string `help:"for debugging changes in loop behavior. Overrides experiment and loopvar flag." concurrent:"ok"`
 	LocationLists         int    `help:"print information about DWARF location list creation"`
-	LowerLifetime         int    `help:"compile without inlining and without shared or specialized heap allocations, and order and analyze all functions before any is walked; no effect in packages of the runtime" concurrent:"ok"`
+	LowerLifetime         int    `help:"compile without inlining and without shared or specialized heap allocations, and order and analyze all functions before any is walked (>1: also release storage with one owner, which needs a runtime with goownership.heap); no effect in packages of the runtime" concurrent:"ok"`
 	MaxShapeLen           int    `help:"hash shape names longer than this threshold (default 500)" concurrent:"ok"`
 	MergeLocals           int    `help:"merge together non-interfering local stack slots" concurrent:"ok"`
 	MergeLocalsDumpFunc   string `help:"dump specified func in merge locals"`
@@ -106,6 +106,11 @@ func LowerLifetime() bool {
 	return (Debug.LowerLifetime != 0 || Debug.Lifetime != 0) &&
 		!Flag.CompilingRuntime && !objabi.LookupPkgSpecial(Ctxt.Pkgpath).Runtime
 }
+
+// ReleaseLifetime reports whether the package that is being compiled releases
+// storage. An ordinary runtime does not have the function for that, so the
+// linker rejects a program that is built for one with this setting.
+func ReleaseLifetime() bool { return Debug.LowerLifetime > 1 && LowerLifetime() }
 
 // DebugSSA is called to set a -d ssa/... option.
 // If nil, those options are reported as invalid options.

@@ -105,6 +105,11 @@ func (b *builder) function() {
 			b.unsupported(n, "variable of class %v", n.Class)
 		}
 		b.names[n] = b.addSlot(s)
+		if n.Esc() == ir.EscHeap {
+			// It may only be too large for the frame. Then nothing takes its
+			// address, but it needs a release all the same.
+			b.variable(b.names[n])
+		}
 	}
 	// Callers rely on the order of the signature. A parameter that the
 	// body cannot name still has a place in it.
@@ -324,7 +329,9 @@ func (b *builder) stmts(list *ir.Nodes) {
 // the case of a switch statement, because they run whenever n is evaluated.
 func (b *builder) init(n ir.Node) {
 	if len(n.Init()) != 0 {
+		at := b.at
 		b.stmts(n.(ir.InitNode).PtrInit())
+		b.at = at
 	}
 }
 
@@ -340,6 +347,10 @@ func (b *builder) stmt(n ir.Node) {
 	mark, at := len(b.temps), b.at
 	if len(n.Init()) != 0 {
 		b.unsupported(n, "%v with statements attached", n.Op())
+	}
+	switch n.Op() {
+	case ir.OIF, ir.OFOR, ir.ORANGE, ir.OSWITCH, ir.OSELECT:
+		b.at = position{} // for the head
 	}
 	switch n.Op() {
 	case ir.OIF:
@@ -428,11 +439,13 @@ func (b *builder) simpleStmt(n ir.Node) {
 		if n := n.(*ir.ReturnStmt); len(n.Results) != 0 {
 			b.unsupported(n, "return statement that assigns the results")
 		}
+		b.returns = append(b.returns, position{b.at.List, b.at.Index - 1})
 		b.jump(b.ret)
 
 	case ir.OTAILCALL:
 		// The function ends, and passes the results on.
 		n := n.(*ir.TailCallStmt)
+		b.tail = n
 		for i, r := range b.call(n.Call) {
 			b.copy(b.Results[i], r, n)
 		}
@@ -540,7 +553,7 @@ func (b *builder) forStmt(n *ir.ForStmt) {
 	}, body)
 	b.release(mark)
 
-	b.cur = post
+	b.cur, b.at = post, position{}
 	b.stmt(n.Post)
 	b.jump(head)
 	b.cur = done
@@ -580,6 +593,7 @@ func (b *builder) rangeStmt(n *ir.RangeStmt) {
 		b.block(&n.Body)
 	})
 	b.jump(head)
+	b.at = position{}
 	b.arms(mark, func() { b.jump(done) }, exit)
 	b.release(mark)
 	b.cur = done

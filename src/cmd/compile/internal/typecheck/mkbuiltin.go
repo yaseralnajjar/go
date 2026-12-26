@@ -58,6 +58,7 @@ func params(tlist ...*types.Type) []*types.Field {
 
 	mkbuiltin(&b, "runtime")
 	mkbuiltin(&b, "ownership")
+	mkbuiltin(&b, "lifetime")
 	mkbuiltin(&b, "coverage")
 
 	var err error

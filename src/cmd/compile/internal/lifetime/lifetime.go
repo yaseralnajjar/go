@@ -5,7 +5,8 @@
 // Package lifetime determines, for each place in a package that creates
 // storage, who could be responsible for releasing it and when.
 //
-// The analysis only reports. Nothing in the compiler depends on it.
+// The analysis reports, and on request the functions are changed so that they
+// release storage that has a single owner, see lowering.
 //
 // It works on functions that package walk has put in the order of evaluation.
 // Each is translated into a Graph, which makes the paths taken by a panic
