@@ -16,7 +16,6 @@ import (
 	"runtime/debug"
 	"runtime/metrics"
 	"runtime/pprof"
-	"slices"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -227,26 +226,33 @@ func NoGCRecords() {
 	for _, tt := range tests {
 		// Something that leaks does so in each round, whereas more records
 		// than before may be in use at the same time in any one of them.
-		// There, records of the heap are never freed, but others may be.
-		// Their average is not a good measure, as a single round can add or
-		// free many spans, so use the median.
-		const rounds = 7
-		noGCGrowth(tt.n, tt.op) // fill the caches
+		// There, records of the heap are never freed, so look for the round
+		// that adds the least. Other memory goes up and down by many spans,
+		// as those with a single stack in use remain. Its lowest level is
+		// stable, so compare that of the first and the last rounds.
+		const rounds = 4
+		noGCMemory(tt.n, tt.op) // fill the caches
+		last, _ := noGCMemory(tt.n, tt.op)
 		leastHeap := math.Inf(1)
-		var others []float64
-		for range rounds {
-			heap, other := noGCGrowth(tt.n, tt.op)
-			fmt.Printf("%s: %.1f bytes in the heap, %.1f bytes elsewhere\n", tt.name, heap, other)
-			leastHeap = min(leastHeap, heap)
-			others = append(others, other)
+		var lowest [2]float64
+		for i := range lowest {
+			lowest[i] = math.Inf(1)
+			for range rounds {
+				heap, other := noGCMemory(tt.n, tt.op)
+				fmt.Printf("%s: %.0f bytes in the heap, %.0f bytes elsewhere\n", tt.name, heap, other)
+				leastHeap = min(leastHeap, (heap-last)/float64(tt.n))
+				lowest[i] = min(lowest[i], other)
+				last = heap
+			}
 		}
-		slices.Sort(others)
+		other := (lowest[1] - lowest[0]) / float64(rounds*tt.n)
+		fmt.Printf("%s: each adds %.1f bytes to the heap, %.1f bytes elsewhere\n", tt.name, leastHeap, other)
 		if tt.name == "control" {
 			if leastHeap < 16 {
 				fmt.Println("does not find memory that is not freed")
 				failed = true
 			}
-		} else if leastHeap > tt.heap || others[rounds/2] > tt.other {
+		} else if leastHeap > tt.heap || other > tt.other {
 			fmt.Println(tt.name + ": memory grows")
 			failed = true
 		}
@@ -261,20 +267,15 @@ var (
 	noGCDone = make(chan bool)
 )
 
-// noGCGrowth returns how much memory each of n calls of op adds.
-func noGCGrowth(n int, op func()) (heap, other float64) {
-	read := func() (heap, other uint64) {
-		runtime.GC()
-		var m runtime.MemStats
-		runtime.ReadMemStats(&m)
-		return m.HeapAlloc, m.StackInuse + m.MSpanInuse + m.MCacheInuse + m.GCSys + m.OtherSys
-	}
-	heap0, other0 := read()
+// noGCMemory returns how much memory is in use after n calls of op.
+func noGCMemory(n int, op func()) (heap, other float64) {
 	for range n {
 		op()
 	}
-	heap1, other1 := read()
-	return float64(int64(heap1-heap0)) / float64(n), float64(int64(other1-other0)) / float64(n)
+	runtime.GC()
+	var m runtime.MemStats
+	runtime.ReadMemStats(&m)
+	return float64(m.HeapAlloc), float64(m.StackInuse + m.MSpanInuse + m.MCacheInuse + m.GCSys + m.OtherSys)
 }
 
 // noGCRun runs f, which must not be a closure, in a new goroutine.
@@ -352,8 +353,9 @@ func NoGCThreads() {
 	}
 	ready.Wait()
 
+	var loops sync.WaitGroup
 	loop := func(f func()) {
-		wg.Go(func() {
+		loops.Go(func() {
 			for !stop.Load() {
 				f()
 			}
@@ -404,6 +406,7 @@ func NoGCThreads() {
 		}
 	}
 	stop.Store(true)
+	loops.Wait() // they expect the permanent threads
 	close(exit)
 	wg.Wait()
 	fmt.Println("OK")
