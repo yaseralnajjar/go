@@ -8,6 +8,7 @@ package main
 
 import (
 	"fmt"
+	"internal/race"
 	"math/rand/v2"
 	"os"
 	"runtime"
@@ -194,7 +195,11 @@ func OwnHeapSync() {
 		wg.Wait()
 		fmt.Printf("%s: %d objects\n", form.name, 2*n)
 	}
-	ownWriterTurn()
+	if !race.Enabled {
+		// With the race detector, the scheduler often does not run the
+		// goroutine first that was woken last.
+		ownWriterTurn()
+	}
 	fmt.Println("OK")
 }
 
