@@ -1397,9 +1397,180 @@ func returnClonedText(n int) counts {
 	return m
 }
 
+// Here the header is in storage without pointers, or a result has so many words that
+// the analysis takes them for one.
+
+func wordsIn(m counts) *[6]uint64 {
+	w := new([6]uint64)
+	*w = *(*[6]uint64)(unsafe.Pointer(headerOf(m)))
+	return w
+}
+
+func countsInWords(w *[6]uint64) any { return *(*counts)(unsafe.Pointer(&w)) }
+
+func returnClonedWords(n int) counts {
+	m := newCounts(n)
+	if len(countsInWords(wordsIn(m)).(counts)) != n {
+		return nil
+	}
+	return m
+}
+
+type manyWords struct {
+	m    counts
+	x    any
+	more [64]*int
+}
+
+func newFull(m counts) *fullHeader {
+	h := new(fullHeader)
+	*h = *(*fullHeader)(unsafe.Pointer(headerOf(m)))
+	return h
+}
+
+func cloneInMany(m counts) (r manyWords) {
+	h, g := newFull(m), newFull(m)
+	r.m, r.x = *(*counts)(unsafe.Pointer(&h)), *(*counts)(unsafe.Pointer(&g))
+	return r
+}
+
+func cloneFromMany(m counts) counts { return cloneInMany(m).m }
+
+func cloneAnyFromMany(m counts) any { return cloneInMany(m).x }
+
+func returnClonedMany(n int) counts {
+	m := newCounts(n)
+	if len(cloneFromMany(m)) != n || len(cloneAnyFromMany(m).(counts)) != n {
+		return nil
+	}
+	return m
+}
+
+// The caller has no type for the map in the large result.
+func countsInMany(n int) (r manyWords) {
+	r.m = newCounts(n)
+	return r
+}
+
+func countsAndGroup(n int) counts {
+	r := countsInMany(n)
+	keptGroup = typedGroup(r.m)
+	return r.m
+}
+
+func insideMany(n int) *mapGroup {
+	if len(countsAndGroup(n)) != n {
+		return nil
+	}
+	return keptGroup
+}
+
+// In the following functions the operands and results have other types than those of
+// the function that runs, because something has converted the function value.
+
+func asGroupOf(f func(*mapHeader) *mapGroup) func(counts) *mapGroup {
+	return *(*func(counts) *mapGroup)(unsafe.Pointer(&f))
+}
+
+func firstOf(h *mapHeader) *mapGroup { return h.group }
+
+func insideConvertedFunc(n int) *mapGroup {
+	m := newCounts(n)
+	return asGroupOf(firstOf)(m)
+}
+
+func insideConvertedClosure(n int) *mapGroup {
+	calls := 0
+	f := asGroupOf(func(h *mapHeader) *mapGroup { calls++; return h.group })
+	m := newCounts(n)
+	g := f(m)
+	if calls != 1 {
+		return nil
+	}
+	return g
+}
+
+func insideConvertedMethod(n int) *mapGroup {
+	m := newCounts(n)
+	return asGroupOf((*mapHeader).first)(m)
+}
+
+func groupAt(p unsafe.Pointer) *mapGroup { return (*(**mapHeader)(p)).group }
+
+func asGroupIn(f func(unsafe.Pointer) *mapGroup) func(*counts) *mapGroup {
+	return *(*func(*counts) *mapGroup)(unsafe.Pointer(&f))
+}
+
+func insideConvertedVariable(n int) *mapGroup {
+	m := newCounts(n)
+	return asGroupIn(groupAt)(&m)
+}
+
+func setGroup(h *mapHeader, to **mapGroup) { *to = h.group }
+
+func asSetGroup(f func(*mapHeader, **mapGroup)) func(counts, **mapGroup) {
+	return *(*func(counts, **mapGroup))(unsafe.Pointer(&f))
+}
+
+func insideConvertedSet(n int) (g *mapGroup) {
+	m := newCounts(n)
+	asSetGroup(setGroup)(m, &g)
+	return g
+}
+
+func asClone(f func(counts) *fullHeader) func(counts) counts {
+	return *(*func(counts) counts)(unsafe.Pointer(&f))
+}
+
+func cloneConverted(m counts) counts { return asClone(newFull)(m) }
+
+func returnClonedConverted(n int) counts {
+	m := newCounts(n)
+	if len(cloneConverted(m)) != n {
+		return nil
+	}
+	return m
+}
+
+// This function gets a pointer as a number, so it does not show that it keeps it.
+var keptByNumber *point
+
+func keepNumber(x uintptr) { keptByNumber = *(**point)(unsafe.Pointer(&x)) }
+
+func asKeep(f func(uintptr)) func(*point) { return *(*func(*point))(unsafe.Pointer(&f)) }
+
+func keptConverted(n int) {
+	p := newPoint(n)
+	asKeep(keepNumber)(p)
+}
+
+// A function in assembly gets addresses as numbers. It may copy a pointer from one
+// operand to another.
+//
+//go:linkname system
+func system(to, from uintptr)
+
+//go:linkname systemBody main.system
+func systemBody(to, from uintptr) {
+	**(***uintptr)(unsafe.Pointer(&to)) = **(***uintptr)(unsafe.Pointer(&from))
+}
+
+func lentCopied(n int) *point {
+	var to, from [1]*point
+	from[0] = newPoint(n)
+	system(uintptr(unsafe.Pointer(&to)), uintptr(unsafe.Pointer(&from)))
+	return to[0]
+}
+
 func openedMaps() {
+	p := lentCopied(6)
+	println("lentCopied", newPoint(7).x, p.x, p.y)
+	keptConverted(6)
+	other := newPoint(7)
+	println("keptConverted", keptByNumber.x, keptByNumber.y, other.x)
 	for _, f := range []func(int) counts{
 		returnCopiedTyped, returnClonedLater, returnClonedChan, returnClonedText, returnClonedValue, returnClonedBytes, returnClonedUsed,
+		returnClonedWords, returnClonedMany, returnClonedConverted,
 	} {
 		m := f(6)
 		keepOther(6)
@@ -1408,7 +1579,8 @@ func openedMaps() {
 	}
 	for _, f := range []func(int) *mapGroup{
 		insideTyped, insideTypedSet, insideSent, insideTypedFunc,
-		insideBox, insideBoxes, insideCapturedBox, insideGenericBox, insideAnyLater, insideBoxResult,
+		insideBox, insideBoxes, insideCapturedBox, insideGenericBox, insideAnyLater, insideBoxResult, insideMany,
+		insideConvertedFunc, insideConvertedClosure, insideConvertedMethod, insideConvertedVariable, insideConvertedSet,
 	} {
 		g := f(6)
 		keepOther(6)

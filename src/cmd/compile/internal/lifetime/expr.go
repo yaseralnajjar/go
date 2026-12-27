@@ -822,6 +822,9 @@ func (b *builder) convert(n *ir.ConvExpr) Ref {
 		}
 		return b.shift(v, unknownOffset, n)
 	case v.N != 0 && b.layouts.of(to).len() == 0:
+		if x, ok := n.X.(*ir.Name); ok && b.lent[x] {
+			return none // Call.Lent has it
+		}
 		b.emit(&Event{Op: OpExpose, Node: n, Src: v, Cause: causeAddress})
 		return none
 	}
@@ -972,11 +975,35 @@ func (b *builder) operands(n *ir.CallExpr) *Call {
 		call.Args = append(call.Args, b.value(n.Fun.(*ir.SelectorExpr).X))
 	} else if fn := staticCallee(n.Fun); fn != nil {
 		call.Static = fn
+		if lends(fn) {
+			for _, x := range n.KeepAlive {
+				b.lent[x] = true
+				call.Lent = append(call.Lent, b.load(b.namePlace(x), n))
+			}
+		}
 	} else {
 		call.Fun = b.value(n.Fun)
 	}
 	call.Args = append(call.Args, b.values(n.Args)...)
 	return call
+}
+
+// lends reports whether fn has the storage whose address it gets as a uintptr only
+// until it returns, if escape analysis has found that the caller must keep it alive.
+// The rules of package unsafe say so for a system call, and for functions implemented
+// in assembly.
+//
+// The function must not have a way to give the address back as a pointer. One that
+// go:linkname provides may be written in Go, and so may one with go:uintptrescapes,
+// which all packages can use. They could make a pointer from the number and keep it.
+func lends(fn *ir.Func) bool {
+	sym := fn.Sym()
+	if fn.Pragma&ir.UintptrEscapes != 0 || sym.Linkname != "" && sym.Linkname != sym.Pkg.Path+"."+sym.Name {
+		return false
+	}
+	return !slices.ContainsFunc(slices.Concat(fn.Type().RecvParams(), fn.Type().Results()), func(f *types.Field) bool {
+		return hasPointers(f.Type)
+	})
 }
 
 func (b *builder) call(n *ir.CallExpr) []Ref {
@@ -989,7 +1016,8 @@ func (b *builder) emitCall(n ir.Node, call *Call, results []*types.Field) []Ref 
 		var sites []siteID
 		for _, t := range b.types(r) {
 			l, many := b.layouts.pointee(t)
-			sites = append(sites, b.addSite(&Site{Kind: siteCall, Node: n, Type: t, words: l, many: many}))
+			mixed := b.layouts.of(f.Type).mixed
+			sites = append(sites, b.addSite(&Site{Kind: siteCall, Node: n, Type: t, mixed: mixed, words: l, many: many}))
 		}
 		call.Results = append(call.Results, r)
 		call.Sites = append(call.Sites, sites)

@@ -19,6 +19,7 @@ type builder struct {
 	*Graph
 	names    map[*ir.Name]slotID // variables of this function, including captures by value
 	captures map[*ir.Name]int32  // captures by reference, as offsets into the closure
+	lent     map[*ir.Name]bool   // pointers that a call gets as numbers, see lends
 
 	at      position
 	cur     *Block // nil after a statement that does not complete
@@ -65,6 +66,7 @@ func build(fn *ir.Func, l *layouts) (g *Graph, fail *unsupported) {
 		Graph:    &Graph{Fn: fn, layouts: l},
 		names:    make(map[*ir.Name]slotID),
 		captures: make(map[*ir.Name]int32),
+		lent:     make(map[*ir.Name]bool),
 		free:     make(map[*types.Type][]slotID),
 		labels:   make(map[*types.Sym]*Block),
 	}

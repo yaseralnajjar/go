@@ -517,8 +517,7 @@ func part() int {
 	return s.v
 }
 
-// The first result refers to a part without pointers. So nothing says that it is new
-// storage. See recast.go.
+// The first result refers to a part without pointers.
 
 type tally struct {
 	p **node
@@ -531,10 +530,10 @@ func newTally(p **node) (*int, *tally) {
 }
 
 func parts(c bool) int {
-	_, q := newTally(nil) // want "call result: unplaced: returned while something else may own it"
+	_, q := newTally(nil) // want "call result: unique; released at exit if still owned$" "call result: unplaced: returned while something else may own it"
 	if c {
 		v := new(node)      // want "variable: bounded" "new: unique; released at exit if still owned$"
-		_, q = newTally(&v) // want "call result: unplaced: returned while something else may own it"
+		_, q = newTally(&v) // want "call result: bounded" "call result: unplaced: returned while something else may own it"
 	}
 	return (*q.p).v
 }

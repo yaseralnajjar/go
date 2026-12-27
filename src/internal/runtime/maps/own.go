@@ -40,6 +40,37 @@ import (
 // of the groups. With a collector they return the deleted entry.
 const ownheap = true
 
+// A header is what newHeader allocates for a map that is not in a stack frame.
+//
+// Code that uses package unsafe can copy the Map, and take the copy for a map. Both
+// have the same tables then. The compiler cannot always see that, and may release
+// the copy like any other new storage. So only a header that the runtime has made
+// counts as the owner of the tables. The number tells the two apart, because it
+// depends on the address.
+type header struct {
+	Map
+	number uintptr
+}
+
+func numberOf(m *Map) uintptr { return ^uintptr(unsafe.Pointer(m)) }
+
+func newHeader() *Map {
+	h := new(header)
+	h.number = numberOf(&h.Map)
+	return &h.Map
+}
+
+// OwnsTables reports whether m, which is at the start of an object of the given
+// size, is from newHeader. It does so only once, for the release of m.
+func OwnsTables(m *Map, size uintptr) bool {
+	h := (*header)(unsafe.Pointer(m))
+	if size < unsafe.Sizeof(*h) || h.number != numberOf(m) {
+		return false
+	}
+	h.number = 0
+	return true
+}
+
 // An attic has what a map with a directory does not use at present. It is
 // behind the tables in the directory.
 type attic struct {

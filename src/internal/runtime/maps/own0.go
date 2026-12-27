@@ -19,6 +19,7 @@ const ownheap = false
 // body, so that a call fails to link, and so that they do not add anything to
 // the package. The compiler only allows that with a directive.
 
+//go:linkname newHeader
 //go:linkname newTableHeader
 //go:linkname newDirectory
 //go:linkname groupReplaced
@@ -32,6 +33,7 @@ const ownheap = false
 //go:linkname clearSlots
 //go:linkname mayReturn
 
+func newHeader() *Map
 func newTableHeader() *table
 func newDirectory(n int) []*table
 func groupReplaced(m *Map, g groupReference)

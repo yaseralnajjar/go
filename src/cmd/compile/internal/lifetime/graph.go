@@ -119,6 +119,7 @@ type Site struct {
 	Kind  siteKind
 	Node  ir.Node
 	Type  *types.Type // of a word that refers to the storage
+	mixed bool        // that word stands for all words of a large result, see layout
 	words *layout
 	many  bool     // the elements of the storage share words
 	maybe bool     // the program may use the storage of an operand instead
@@ -216,6 +217,7 @@ type Call struct {
 	Iface   bool     // Args[0] is an interface whose method is called
 	Fun     Ref      // function value, if Static is nil and Iface is false
 	Args    []Ref    // receiver first
+	Lent    []Ref    // pointers that Static gets as numbers, only for the call
 	Results []Ref
 	Sites   [][]siteID // for each word of each result, in case it is fresh
 }
@@ -326,6 +328,9 @@ func (g *Graph) eventString(e *Event) string {
 		}
 		for _, a := range c.Args {
 			s += " " + g.refString(a)
+		}
+		for _, a := range c.Lent {
+			s += " lent " + g.refString(a)
 		}
 		if len(c.Results) != 0 {
 			s += " to"

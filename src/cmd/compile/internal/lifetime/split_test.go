@@ -115,9 +115,8 @@ func newSplitter(t *testing.T, src string, parts int, last ...string) *splitter 
 	}
 	s.pkg = pkg
 	for _, x := range s.file.Imports {
-		if path, _ := strconv.Unquote(x.Path.Value); path != "unsafe" {
-			s.imports = append(s.imports, path)
-		}
+		path, _ := strconv.Unquote(x.Path.Value)
+		s.imports = append(s.imports, path)
 	}
 	for _, name := range pkg.Scope().Names() {
 		if m := numbered.FindStringSubmatch(name); m != nil {

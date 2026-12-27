@@ -341,6 +341,16 @@ func noescapeSummary(fn *ir.Func, l *layouts) *summary {
 	return sum
 }
 
+// lentSummary returns the summary of a function that has no other inputs with
+// pointers than n addresses that it gets as numbers. See lends. It may do the same
+// with them as a function without a Go body that promises to keep nothing.
+func lentSummary(n int) *summary {
+	sum := &summary{opaque: causeNoBody, meddles: true, recovers: true}
+	sum.unknownParam(int32(n), 0)
+	sum.mingle(slices.Repeat([]*types.Type{types.Types[types.TUNSAFEPTR]}, n))
+	return sum
+}
+
 // linkedSummary returns the summary of fn, a function without a body, for which
 // go:linkname provides that of another function. It returns nil if their operands
 // or results do not consist of the same words. The types may be different, as they
@@ -348,9 +358,7 @@ func noescapeSummary(fn *ir.Func, l *layouts) *summary {
 // is a conversion.
 func linkedSummary(fn, body *ir.Func, l *layouts) *summary {
 	same := func(a, b []*types.Field) bool {
-		return slices.EqualFunc(a, b, func(p, q *types.Field) bool {
-			return p.Type.IsUintptr() == q.Type.IsUintptr() && l.of(p.Type).len() == l.of(q.Type).len()
-		})
+		return slices.EqualFunc(a, b, func(p, q *types.Field) bool { return sameLayout(p.Type, q.Type, l) })
 	}
 	x, y := fn.Type(), body.Type()
 	if !same(x.RecvParams(), y.RecvParams()) || !same(x.Results(), y.Results()) {
@@ -365,16 +373,7 @@ func linkedSummary(fn, body *ir.Func, l *layouts) *summary {
 	if !slices.EqualFunc(fields(x), fields(y), func(p, q *types.Field) bool { return !changesMap(p.Type, q.Type) }) {
 		sum.openAll()
 		for k := range sum.results {
-			sum.results[k].unplanned = true // it may be a map only for the caller
-		}
-	}
-	k := 0
-	for i, f := range x.Results() {
-		ts, body := l.of(f.Type).words, l.of(y.Results()[i].Type).words
-		for j := range ts {
-			// See solver.retypes.
-			sum.results[k].unplanned = sum.results[k].unplanned || leadsNowhere(ts[j]) && !leadsNowhere(body[j])
-			k++
+			sum.results[k].unplanned = true // it may be a map only for the body
 		}
 	}
 	return sum
@@ -481,19 +480,10 @@ func (v *solver) summarize(s *state, inside map[object]bool) {
 
 // withdraw marks the results that may be storage of a site without a plan.
 // That can be so because of other paths than the one that returns it.
-// It does the same with storage that the caller could take for something else.
 func (v *solver) withdraw() {
-	var words []*types.Type
-	for _, r := range v.Results {
-		words = append(words, v.types(r)...)
-	}
 	for id := range v.Sites {
-		r := v.report(siteID(id))
-		if r == nil {
-			continue
-		}
-		for _, w := range v.facts[id].returned {
-			if r.class > classBounded || v.retypes(siteID(id), words[w]) {
+		if r := v.report(siteID(id)); r != nil && r.class > classBounded {
+			for _, w := range v.facts[id].returned {
 				v.effect.results[w].unplanned = true
 			}
 		}
@@ -634,7 +624,7 @@ func (v *solver) call(s *state, e *Event, fail func(*state)) {
 func (v *solver) callees(s *state, c *Call) (list []*callee, unknown setID) {
 	add := func(fn *ir.Func, lead int32, vals []setID) {
 		sum, why := v.resolve(fn)
-		if sum != nil && !fits(sum, lead, c) {
+		if sum != nil && (!fits(sum, lead, c) || c.Static == nil && v.converted(fn, lead)) {
 			sum, why = nil, causeDynamic
 		}
 		if sum == nil {
@@ -651,6 +641,12 @@ func (v *solver) callees(s *state, c *Call) (list []*callee, unknown setID) {
 	}
 	unknown = empty
 	switch {
+	case len(c.Lent) != 0:
+		f := &callee{sum: lentSummary(len(c.Lent)), fn: c.Static}
+		for _, r := range c.Lent {
+			f.vals = append(f.vals, v.read(s, r, 1)...)
+		}
+		list = append(list, f)
 	case c.Static != nil:
 		add(c.Static, -1, nil)
 	case c.Iface:

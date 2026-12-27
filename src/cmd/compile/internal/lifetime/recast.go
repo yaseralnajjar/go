@@ -10,31 +10,34 @@ package lifetime
 // or to make a map from something else, in as many ways as there are to use the
 // fields of the map's header.
 //
-// So nobody releases a map that such code can get. A function recasts if it converts
-// a pointer to or from unsafe.Pointer, and the type of what this refers to can lead to
-// a map. See Graph.Recasts. Only such a function can take a map for something else at
-// first, and its operands and results are the only way to others:
+// So nobody releases a map that such code can get. A map has its true type at first.
+// A function recasts if it converts a pointer to or from unsafe.Pointer, and the type
+// of what this refers to can lead to a map. See Graph.Recasts. Only such a function can
+// take a map for something else at first, and its operands and results are the only way
+// to others:
 //
 //   - A map that the function creates is shared from the start. An interface that it
-//     gets from a call counts as a map, because it may have one in it.
+//     gets from a call counts as a map, because it may have one in it. So does the
+//     word that stands for all words of a large result.
 //   - It opens all its operands, whatever it does with them. The analysis does not
 //     describe the inside of a map, so it cannot see that a function only looks at
 //     it. The caller then shares the maps that the operands lead to. It does the same
 //     with all other storage that has pointers. That may be a map now, or the function
 //     may have a pointer to it that is one to a map later.
-//   - If it creates something else and returns it as a map or an interface, the
-//     result has no plan.
 //
-// In any function, new storage with pointers has no plan if it is returned as something
-// without pointers, such as a string, or as a pointer to a part without any. So no map
-// can hide there. This does not need package unsafe: &h.n is enough if h is a copy of
-// the header of a map.
+// A function value or go:linkname can do the same without a conversion of the operands
+// and results, if the caller and the function have different types for them. See
+// solver.converted and linkedSummary.
 //
-// Other storage has the same allocation whatever the program takes it for.
+// Something else that is taken for a map, such as a copy of a map's header, needs no
+// rule. It may be released as a map, but the runtime only releases tables together
+// with a header that it has made itself. Other storage has the same allocation whatever
+// the program takes it for.
 
 import (
 	"slices"
 
+	"cmd/compile/internal/ir"
 	"cmd/compile/internal/types"
 )
 
@@ -73,24 +76,40 @@ func changesMap(from, to *types.Type) bool {
 // recasts.
 func (v *solver) distrust(s *state, id siteID) {
 	site := v.Sites[id]
-	if v.Recasts && (site.Type.IsMap() || site.Kind == siteCall && site.Type.IsInterface()) {
+	if v.Recasts && (site.Type.IsMap() || site.mixed || site.Kind == siteCall && site.Type.IsInterface()) {
 		v.share(s, v.of(addrOf(v.young[id], 0)), causeRecast)
 	}
 }
 
-// retypes reports whether the function may return storage of a site as something
-// else, by a result of type t, so that the caller could take it for a new map, or for
-// storage without pointers.
-func (v *solver) retypes(id siteID, t *types.Type) bool {
-	if v.Sites[id].Type.IsMap() || !v.canBeMap(v.info(v.young[id])) {
-		return false
+// converted reports whether the current call takes fn for a function of another type,
+// so that its summary is not about the operands and results of the call.
+func (v *solver) converted(fn *ir.Func, lead int32) bool {
+	call, ok := v.event.Node.(*ir.CallExpr)
+	if !ok {
+		return false // a go or defer statement, which only calls func()
 	}
-	return v.Recasts && (t.IsInterface() || t.IsMap()) || leadsNowhere(t)
+	differ := func(a, b []*types.Field) bool {
+		return !slices.EqualFunc(a, b, func(p, q *types.Field) bool {
+			return sameLayout(p.Type, q.Type, v.layouts) && !changesMap(p.Type, q.Type)
+		})
+	}
+	params := fn.Type().RecvParams()
+	if lead >= 0 {
+		params = fn.Type().Params() // the caller does not know the receiver
+	}
+	sig := call.Fun.Type()
+	return differ(sig.Params(), params) || differ(sig.Results(), fn.Type().Results())
+}
+
+// sameLayout reports whether values of both types have the same number of words that
+// can be pointers, and both or none are numbers that can be addresses.
+func sameLayout(t, u *types.Type, l *layouts) bool {
+	return t.IsUintptr() == u.IsUintptr() && l.of(t).len() == l.of(u).len()
 }
 
 // canBeMap reports whether an object may be a map, or have a pointer to one. Its type
 // may be that of something else. But if a call returns new storage as something without
-// pointers, that has none. See retypes.
+// pointers, that is no map: the function would have converted it, and so shared it.
 func (v *solver) canBeMap(info *objectInfo) bool {
 	if info.kind == objSite && v.Sites[info.site].Kind == siteCall && leadsNowhere(v.Sites[info.site].Type) {
 		return false

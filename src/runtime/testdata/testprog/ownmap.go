@@ -590,7 +590,43 @@ func OwnMapForms() {
 	if objects1, _ := ownlive(); objects1 != objects0 {
 		ownFail("%d objects after the release of a permanent map, %d before", objects1, objects0)
 	}
+	ownMapCopies()
 	fmt.Println("OK")
+}
+
+// ownMapCopies checks that the release of something that only looks like a map
+// leaves the tables to the map that they belong to.
+func ownMapCopies() {
+	type header [6]uint64 // of a map
+	type large struct {
+		before uint64
+		header
+		after [20]uint64
+	}
+	for _, n := range []int{0, 1, 8, 9, 100, 3000} {
+		m := ownNewMap[int, ownWide](0)
+		for i := range n {
+			m[i] = ownWideOf(i)
+		}
+		h := *(**header)(unsafe.Pointer(&m))
+		same, wide, part := new(header), new([8]uint64), new(large)
+		*same = *h
+		copy(wide[:], unsafe.Slice(&h[0], len(wide))) // the whole object
+		part.header = *h
+		objects0, _ := ownlive()
+		for _, p := range []unsafe.Pointer{unsafe.Pointer(same), unsafe.Pointer(wide), unsafe.Pointer(&part.header)} {
+			ownreleaseany(*(*map[int]ownWide)(unsafe.Pointer(&p)))
+		}
+		if objects1, _ := ownlive(); objects0-objects1 != 3 {
+			ownFail("the release of 3 copies of a map with %d entries frees %d objects", n, objects0-objects1)
+		}
+		for i := range n {
+			if e := m[i]; e.number() != i {
+				ownFail("a map with %d entries has %d for key %d after the release of copies", n, e.number(), i)
+			}
+		}
+		ownreleaseany(m)
+	}
 }
 
 //go:noinline

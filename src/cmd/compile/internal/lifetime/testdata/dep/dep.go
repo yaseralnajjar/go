@@ -87,5 +87,14 @@ func Transfer(dst, src *Pair)
 
 func TransferBody(dst, src *Pair) { *dst = *src }
 
+// System gets addresses as numbers, like a function in assembly. The storage has to
+// exist until it returns.
+//
+//go:linkname System
+func System(a, b uintptr)
+
+//go:linkname SystemBody dep.System
+func SystemBody(a, b uintptr) {}
+
 // View returns the first bytes of its argument.
 func View(p *Text) string { return unsafe.String((*byte)(unsafe.Pointer(p)), 8) }

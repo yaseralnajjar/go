@@ -56,6 +56,9 @@ func (g *Graph) eachUse(e *Event, f func(slotID)) {
 		for _, a := range c.Args {
 			use(a)
 		}
+		for _, a := range c.Lent {
+			use(a)
+		}
 	}
 	if e.Op == OpReturn {
 		for _, r := range g.Results {

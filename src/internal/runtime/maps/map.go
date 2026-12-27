@@ -282,7 +282,11 @@ func depthToShift(depth uint8) uint8 {
 // TODO(prattmic): Put maxAlloc somewhere accessible.
 func NewMap(mt *abi.MapType, hint uintptr, m *Map, maxAlloc uintptr) *Map {
 	if m == nil {
-		m = new(Map)
+		if ownheap {
+			m = newHeader()
+		} else {
+			m = new(Map)
+		}
 	}
 
 	m.seed = uintptr(rand())
@@ -353,7 +357,12 @@ func NewMap(mt *abi.MapType, hint uintptr, m *Map, maxAlloc uintptr) *Map {
 }
 
 func NewEmptyMap() *Map {
-	m := new(Map)
+	var m *Map
+	if ownheap {
+		m = newHeader()
+	} else {
+		m = new(Map)
+	}
 	m.seed = uintptr(rand())
 	// See comment in NewMap. No need to eager allocate a group.
 	return m
@@ -849,7 +858,12 @@ func (m *Map) Clone(typ *abi.MapType) *Map {
 	}
 
 	// Shallow copy the Map structure.
-	m2 := new(Map)
+	var m2 *Map
+	if ownheap {
+		m2 = newHeader()
+	} else {
+		m2 = new(Map)
+	}
 	*m2 = *m
 	m = m2
 

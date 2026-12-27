@@ -1029,7 +1029,16 @@ func (f *frame) callEvent(e *Event) bool {
 	if _, ok := e.Node.(*ir.GoDeferStmt); ok {
 		deferring = f
 	}
+	var lent []pointer
+	for _, r := range c.Lent {
+		lent = append(lent, f.word(r))
+	}
 	results, panicked := f.call(fn, closure, args, deferring)
+	for _, p := range lent {
+		if p.mem != nil {
+			f.check(e, p.mem)
+		}
+	}
 	if panicked {
 		return false
 	}

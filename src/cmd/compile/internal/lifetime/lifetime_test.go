@@ -44,6 +44,12 @@ func TestOwners(t *testing.T) {
 			checkReports(t, file, string(out))
 		})
 	}
+	t.Run("system.go", func(t *testing.T) {
+		// Only the standard library has functions that behave like system calls.
+		file := filepath.Join("testdata", "system.go")
+		out, _ := lifetime.Compile(t, "-p=x", "-std", "-d=lifetime=2", file)
+		checkReports(t, file, string(out))
+	})
 }
 
 // TestLeftOut checks that functions in which nothing can be released, or that

@@ -16,7 +16,7 @@ import (
 // that they return a pointer.
 const prelude = `package p
 
-import _ "unsafe"
+import "unsafe"
 import "dep"
 
 type node struct {
@@ -69,6 +69,7 @@ func bytesOf(s string) []byte { return []byte(s) }
 func textOf(b []byte) string { return string(b) }
 func find(m map[name]*node, b []byte) *node { return m[name{string(b)}] }
 func keepText(p ***string) { dep.Keep3(p) }
+func system(p *string, b []byte) { dep.System(uintptr(unsafe.Pointer(p)), uintptr(unsafe.Pointer(unsafe.SliceData(b)))) }
 
 // Conversions, and an array found in an interface.
 
@@ -1445,13 +1446,23 @@ func (g *generator) stmt() {
 		}
 	case 44, 45:
 		if x := g.variable(kBytes); x != "" {
-			switch g.Intn(5) {
+			switch g.Intn(7) {
 			case 0:
 				// This writes to x, but changes nothing.
 				g.line("copy(%s, %s)", x, x)
 			case 1, 2:
 				if nested {
 					g.textSwitch("string(" + x + ")")
+				}
+			case 3, 4:
+				y := g.variable(kRef1)
+				if y == "" || g.Intn(2) == 0 {
+					y = g.declare(kRef1, g.expr(kRef1, 0))
+				}
+				if g.Intn(2) == 0 {
+					g.line("system(%s, %s)", y, x)
+				} else {
+					g.line("dep.System(uintptr(unsafe.Pointer(unsafe.SliceData(%s))), uintptr(unsafe.Pointer(%s)))", x, y)
 				}
 			default:
 				g.line("%s = %s", x, g.expr(kBytes, 1))

@@ -45,7 +45,7 @@ func TestLowerLifetimeApps(t *testing.T) {
 		{"lru", 35}, {"tree", 19}, {"trie", 123.2}, {"queue", 11},
 		{"workers", 29.4}, {"group", 25}, {"cancel", 7}, {"timeout", 9},
 		{"errors", 35}, {"recover", 17.6}, {"shapes", 13}, {"generics", 40}, {"iterators", 35.6},
-		{"files", 118.2}, {"client", 266},
+		{"files", 84.2}, {"client", 266.5},
 	} {
 		t.Run(test.app, func(t *testing.T) {
 			want, _ := runApp(t, ordinary, "", test.app)

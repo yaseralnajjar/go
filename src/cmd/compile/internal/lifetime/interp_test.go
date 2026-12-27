@@ -1399,7 +1399,15 @@ func (in *interpreter) valueSkipInit(a *activation, n ir.Node) []pointer {
 			// read-only data.
 			return []pointer{{mem: staticData(in.place(a, x).target())}}
 		}
-		return in.value(a, x)
+		p := in.value(a, x)
+		if n.Type().IsUintptr() {
+			return nil // only a number
+		}
+		return p
+	case ir.OUNSAFESLICEDATA:
+		p := in.value(a, n.(*ir.UnaryExpr).X)[0]
+		p.len = 0
+		return []pointer{p}
 	case ir.OSLICE2ARRPTR:
 		p := in.value(a, n.(*ir.ConvExpr).X)[0]
 		if p.elem != 0 {

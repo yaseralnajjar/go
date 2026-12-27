@@ -224,6 +224,9 @@ func ownrelease(p unsafe.Pointer) {
 // permanent, so is what it has allocated since then. m may also be a variable in
 // a frame of the caller, since its tables may be in the heap nevertheless.
 //
+// If m is an object that the runtime has not made as a map, such as a copy of the
+// header of another one, only that object is released.
+//
 // What the keys and elements of the map refer to is not released.
 //
 //go:linkname ownreleasemap
@@ -241,8 +244,13 @@ func ownreleasemap(t *abi.MapType, m *maps.Map) {
 		ownnotobject(p, s, false, sys.GetCallerPC())
 		return
 	}
-	if ownispermanent(s, s.objIndex(uintptr(p))) {
+	i := s.objIndex(uintptr(p))
+	if ownispermanent(s, i) {
 		ownignore(sys.GetCallerPC(), ownIgnoredKept)
+		return
+	}
+	if uintptr(p) != s.base()+i*s.elemsize || !maps.OwnsTables(m, s.elemsize) {
+		ownrelease(p)
 		return
 	}
 	// Release m first. That throws if it has been released before, and its
