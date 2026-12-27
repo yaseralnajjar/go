@@ -752,6 +752,19 @@ func randomBehind(p, q *node) (r *node) {
 
 func storeBehind(p, q *node) { p.next = &node{other: q} }
 
+// An imported storeFirst does not say that it changes q after others can reach
+// it, only that it does both.
+func randomFirst(p, q *node) (r *node) {
+	r = &node{}
+	storeFirst(p, r, q)
+	return
+}
+
+func storeFirst(p, q, r *node) {
+	p.next = q
+	q.other = r
+}
+
 // If the type assertion fails, x keeps the string or the node.
 func randomOptional(p, q *node) (r *node) {
 	var x any = q.str + "x"

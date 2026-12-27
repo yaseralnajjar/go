@@ -58,6 +58,7 @@ type program struct {
 	results map[*ir.Func]*result
 	order   []*result
 	imports map[*ir.Func]*summary // used so far
+	apart   bool                  // the code of the package is not made from funcs, see Summarize
 }
 
 // A result is the outcome for one function: a solution, or the reason
@@ -71,12 +72,22 @@ type result struct {
 // analyze runs the analysis on fns, the functions of a package. They have to
 // be ordered, see Lower.
 func analyze(fns []*ir.Func) *program {
-	p := &program{
+	p := newProgram(fns)
+	p.analyze()
+	return p
+}
+
+func newProgram(fns []*ir.Func) *program {
+	return &program{
 		funcs:   fns,
 		layouts: newLayouts(),
 		results: make(map[*ir.Func]*result),
 		imports: make(map[*ir.Func]*summary),
 	}
+}
+
+func (p *program) analyze() {
+	fns := p.funcs
 	ir.VisitFuncsBottomUp(fns, func(list []*ir.Func, recursive bool) {
 		// A closure is in the same list as the function that contains
 		// it, after it. The outer function needs the closure's summary.
@@ -91,7 +102,6 @@ func analyze(fns []*ir.Func) *program {
 			p.function(fn)
 		}
 	}
-	return p
 }
 
 func (p *program) function(fn *ir.Func) {
@@ -105,6 +115,8 @@ func (p *program) function(fn *ir.Func) {
 			fail = &unsupported{n, "use of a variable outside its scope"}
 		} else if r.solved = solve(g, g.liveness(), p.resolve); r.solved == nil {
 			fail = &unsupported{fn, "too large"}
+		} else if p.apart {
+			r.solved.loosen()
 		}
 	}
 	r.failed = fail
@@ -128,7 +140,8 @@ func (p *program) resolve(fn *ir.Func) (*summary, cause) {
 	case len(fn.Body) != 0:
 		// The function calls itself, perhaps through others.
 		return nil, causeRecursive
-	case fn.Sym().Pkg != types.LocalPkg:
+	case fn.Sym().Pkg != types.LocalPkg, typecheck.Target.Lifetimes[fn] != "":
+		// The body of a function of this package can be in another one, too.
 		return p.imported(fn), 0
 	case fn.Pragma&ir.Noescape != 0:
 		return noescapeSummary(fn, p.layouts), 0
@@ -136,8 +149,8 @@ func (p *program) resolve(fn *ir.Func) (*summary, cause) {
 	return nil, causeNoBody
 }
 
-// imported returns the summary of a function in another package. If that has
-// none in its export data, the escape tags have to do.
+// imported returns the summary of a function whose body is in another package.
+// If that has none in its export data, the escape tags have to do.
 func (p *program) imported(fn *ir.Func) *summary {
 	sum := p.imports[fn]
 	if sum != nil {

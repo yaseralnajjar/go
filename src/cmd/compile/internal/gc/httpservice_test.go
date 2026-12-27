@@ -53,6 +53,45 @@ func runTool(args []string) error {
 	return cmd.Run()
 }
 
+// buildAll runs go build in dir, with this compiler and with releases in all
+// packages.
+func buildAll(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	args = append([]string{"build", "-buildvcs=false", "-tags=goownership.nogc,goownership.heap", "-gcflags=all=-d=lowerlifetime=2",
+		"-toolexec=" + testenv.Executable(t)}, args...)
+	cmd := testenv.Command(t, testenv.GoToolPath(t), args...)
+	cmd.Dir = dir
+	cmd.Env = append(cmd.Environ(), "GC_TEST_TOOLEXEC=1", "CGO_ENABLED=0")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%v: %v\n%s", cmd, err, out)
+	}
+}
+
+// TestLowerLifetimeCallees checks a program that calls functions of the runtime
+// and of the packages that it imports. These have summaries, too.
+func TestLowerLifetimeCallees(t *testing.T) {
+	if testing.Short() {
+		t.Skip("compiles the standard library")
+	}
+	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
+		t.Skip("the test has a compiler for linux/amd64")
+	}
+	testenv.MustHaveGoBuild(t)
+	exe := filepath.Join(t.TempDir(), "callees")
+	buildAll(t, ".", "-o="+exe, "./testdata/callees")
+	cmd := testenv.Command(t, exe)
+	cmd.Env = append(cmd.Environ(), "GODEBUG=clobberfree=1")
+	out, err := cmd.CombinedOutput()
+	const want = `itoa true leaves 0
+formatInt true leaves 0
+clone true leaves 0
+cut true leaves 0
+`
+	if err != nil || string(out) != want {
+		t.Errorf("%v\n%s\nwant:\n%s", err, out, want)
+	}
+}
+
 // liveSource is added to the service by an overlay. For each byte that arrives
 // at the socket, it answers with the number of live objects.
 const liveSource = `package main
@@ -116,20 +155,9 @@ func TestLowerLifetimeService(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	build := func(name string, args ...string) string {
-		name = filepath.Join(dir, name)
-		args = append([]string{"build", "-buildvcs=false", "-tags=goownership.nogc,goownership.heap", "-gcflags=all=-d=lowerlifetime=2",
-			"-toolexec=" + testenv.Executable(t), "-o=" + name}, args...)
-		cmd := testenv.Command(t, testenv.GoToolPath(t), append(args, ".")...)
-		cmd.Dir = service
-		cmd.Env = append(cmd.Environ(), "GC_TEST_TOOLEXEC=1", "CGO_ENABLED=0")
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("%v: %v\n%s", cmd, err, out)
-		}
-		return name
-	}
-	unchanged := build("service")
-	measured := build("measured", "-overlay="+write("overlay.json", overlay))
+	unchanged, measured := filepath.Join(dir, "service"), filepath.Join(dir, "measured")
+	buildAll(t, service, "-o="+unchanged, ".")
+	buildAll(t, service, "-o="+measured, "-overlay="+write("overlay.json", overlay), ".")
 
 	for _, debug := range []string{"", "clobberfree=1"} {
 		cmd := testenv.Command(t, testenv.GoToolPath(t), "test", "-count=1", ".", "-service="+unchanged)

@@ -1308,7 +1308,7 @@ func (r *reader) funcExt(name *ir.Name, method *types.Sym) {
 // lifetimes reads what linker.lifetime has written about each of names. There
 // is nothing if the package was compiled without that, or is this one.
 func (r *reader) lifetimes(names ...*ir.Name) {
-	if !base.LowerLifetime() || r.Data.Len() == 0 {
+	if !base.ExportLifetime() || r.Data.Len() == 0 {
 		return
 	}
 	for _, name := range names {

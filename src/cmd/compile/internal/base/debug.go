@@ -57,7 +57,7 @@ type DebugFlags struct {
 	LoopVar               int    `help:"shared (0), 1 (private loop variables, default), 2, private + log" concurrent:"ok"`
 	LoopVarHash           string `help:"for debugging changes in loop behavior. Overrides experiment and loopvar flag." concurrent:"ok"`
 	LocationLists         int    `help:"print information about DWARF location list creation"`
-	LowerLifetime         int    `help:"compile without inlining and without shared or specialized heap allocations, and order and analyze all functions before any is walked (>1: also release storage with one owner, which needs a runtime with goownership.heap); no effect in packages of the runtime" concurrent:"ok"`
+	LowerLifetime         int    `help:"compile without inlining and without shared or specialized heap allocations, and order and analyze all functions before any is walked (>1: also release storage with one owner, which needs a runtime with goownership.heap); in packages of the runtime it only adds to the export data" concurrent:"ok"`
 	MaxShapeLen           int    `help:"hash shape names longer than this threshold (default 500)" concurrent:"ok"`
 	MergeLocals           int    `help:"merge together non-interfering local stack slots" concurrent:"ok"`
 	MergeLocalsDumpFunc   string `help:"dump specified func in merge locals"`
@@ -100,12 +100,16 @@ type DebugFlags struct {
 
 // LowerLifetime reports whether the package that is being compiled is lowered
 // for package lifetime. -d=lifetime implies that, since its report is about
-// the lowered program. The settings have no effect in the packages of the
-// runtime: they need inlining, without which the collector becomes reachable.
+// the lowered program. The settings do not change the code of the packages of
+// the runtime: they need inlining, without which the collector becomes
+// reachable. See ExportLifetime for these.
 func LowerLifetime() bool {
-	return (Debug.LowerLifetime != 0 || Debug.Lifetime != 0) &&
-		!Flag.CompilingRuntime && !objabi.LookupPkgSpecial(Ctxt.Pkgpath).Runtime
+	return ExportLifetime() && !Flag.CompilingRuntime && !objabi.LookupPkgSpecial(Ctxt.Pkgpath).Runtime
 }
+
+// ExportLifetime reports whether the export data has the summaries that package
+// lifetime makes of functions.
+func ExportLifetime() bool { return Debug.LowerLifetime != 0 || Debug.Lifetime != 0 }
 
 // ReleaseLifetime reports whether the package that is being compiled releases
 // storage. An ordinary runtime does not have the function for that, so the

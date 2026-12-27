@@ -449,6 +449,9 @@ func Main(archInit func(*ssagen.ArchInfo)) {
 	base.Timer.Start("be", "dumpobj")
 	dumpdata()
 	base.Ctxt.NumberSyms()
+	if base.ExportLifetime() && !base.LowerLifetime() {
+		summarizeLifetimes()
+	}
 	dumpobj()
 	if base.Flag.AsmHdr != "" {
 		dumpasmhdr()
@@ -472,6 +475,39 @@ func Main(archInit func(*ssagen.ArchInfo)) {
 			log.Fatalf("cannot write benchmark data: %v", err)
 		}
 	}
+}
+
+// summarizeLifetimes adds the summaries of a package of the runtime to its export
+// data. Package lifetime needs functions without inlining, and these packages
+// cannot be compiled that way. So their bodies are read a second time, when the
+// code is finished and its symbols are numbered. What this does to the state of
+// the compiler must not reach the object file.
+func summarizeLifetimes() {
+	text, data := base.Ctxt.Text, base.Ctxt.Data
+	notes := make(map[*types.Field]string)
+	for _, fn := range typecheck.Target.Funcs {
+		for _, p := range fn.Type().RecvParams() {
+			notes[p] = p.Note
+		}
+	}
+	// No code is made from these functions, so a variable may escape to the
+	// heap that inlining keeps in the frame.
+	compilingRuntime, lowerM := base.Flag.CompilingRuntime, base.Flag.LowerM
+	base.Flag.CompilingRuntime, base.Flag.LowerM = false, 0
+
+	noder.ReadAgain(typecheck.Target)
+	for _, fn := range typecheck.Target.Funcs {
+		loopvar.ForCapture(fn)
+	}
+	ir.CurFunc = nil
+	escape.Funcs(typecheck.Target.Funcs)
+	lifetime.Summarize(typecheck.Target.Funcs)
+
+	base.Flag.CompilingRuntime, base.Flag.LowerM = compilingRuntime, lowerM
+	for p, note := range notes {
+		p.Note = note
+	}
+	base.Ctxt.Text, base.Ctxt.Data = text, data
 }
 
 func writebench(filename string) error {

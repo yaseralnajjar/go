@@ -92,9 +92,8 @@ func (a *layouts) of(t *types.Type) *layout {
 	}
 	l := new(layout)
 	switch {
-	case t.Kind() == types.TNIL || !t.HasPointers():
-		// Nothing to track. In particular a pointer to a type that is
-		// not in the heap does not refer to storage with a lifetime.
+	case t.Kind() == types.TNIL || !hasPointers(t):
+		// Nothing to track.
 	case t.IsStruct():
 		parts := make([]*layout, t.NumFields())
 		for i, f := range t.Fields() {
@@ -112,6 +111,21 @@ func (a *layouts) of(t *types.Type) *layout {
 	}
 	a.types[t] = l
 	return l
+}
+
+// hasPointers reports whether a value of type t can refer to other storage. For
+// t.HasPointers a pointer to a type that is not in the heap is a number. But the
+// runtime keeps pointers to objects in such storage.
+func hasPointers(t *types.Type) bool {
+	switch {
+	case t.IsPtr(), t.IsSlice():
+		return true
+	case t.IsStruct():
+		return slices.ContainsFunc(t.Fields(), func(f *types.Field) bool { return hasPointers(f.Type) })
+	case t.IsArray():
+		return t.NumElem() != 0 && hasPointers(t.Elem())
+	}
+	return t.HasPointers()
 }
 
 // field returns the offset in words of field f of struct type t, or
@@ -213,7 +227,7 @@ func mayBePart(t *types.Type) bool {
 // storage without pointers.
 func leadsNowhere(t *types.Type) bool {
 	want := storageType(t)
-	return want != nil && !want.HasPointers()
+	return want != nil && !hasPointers(want)
 }
 
 // canRefer reports whether a word of type t can refer to storage of the

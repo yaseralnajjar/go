@@ -885,6 +885,15 @@ func (v *solver) apply(s *state, f *callee) (called setID) {
 			}
 		}
 	}
+	// The effects have no order. The callee may have made the storage of an
+	// input available to others before it stored something there.
+	for i := range f.sum.inputs {
+		for level, x := range [2]setID{f.vals[i], f.deep[i]} {
+			if f.sum.inputs[i][level].linked {
+				v.noteStoresIn(s, x)
+			}
+		}
+	}
 	return called
 }
 
@@ -935,7 +944,6 @@ func (v *solver) scribble(s *state, addrs setID, linked bool) {
 		if !linked {
 			continue
 		}
-		v.noteStore(s, span{info.base, info.base + info.words.len()})
 		for k, t := range info.words.words {
 			// The callee cannot tell whether what it overwrites had its
 			// owner here, so it cannot release that.

@@ -208,6 +208,9 @@ func unified(m posMap, noders []*noder) {
 	r.pkgInit(types.LocalPkg, target)
 
 	readBodies(target, false, nil)
+	if base.LowerLifetime() {
+		linkLifetimes(target)
+	}
 	if base.Flag.Ownership {
 		ownership.ResolveStaticFunctions(target)
 		// The implicit guard of a OnceFunc has no receiver in source.
@@ -516,6 +519,7 @@ func readPackage(pr *pkgReader, importpkg *types.Pkg, localStub bool) {
 				importpkg.RuntimeOnlyInit = true
 			}
 		}
+		r.readLinkedFuncs()
 	}
 }
 
@@ -544,6 +548,7 @@ func writeUnifiedExport(out io.Writer) {
 	assert(privateRootWriter.Idx == pkgbits.PrivateRootIdx)
 
 	var selfPkgIdx index
+	var linked []*ir.Name
 
 	{
 		pr := localPkgReader
@@ -574,7 +579,11 @@ func writeUnifiedExport(out io.Writer) {
 			assert(xpath == pr.PkgPath())
 			assert(xtag != pkgbits.ObjStub)
 
-			if types.IsExported(xname) {
+			fn := linkedFunc(xname)
+			if fn != nil {
+				linked = append(linked, fn)
+			}
+			if types.IsExported(xname) || fn != nil {
 				l.relocIdx(pr, pkgbits.SectionObj, idx)
 			}
 		}
@@ -639,6 +648,8 @@ func writeUnifiedExport(out io.Writer) {
 			w.Data.WriteString(runtimeOnlyInit)
 		} else if base.Flag.Ownership && base.Flag.Std && base.Ctxt.Pkgpath == "syscall" {
 			w.Data.Write(ownership.ExportErrnos(typecheck.Target.OwnershipErrnos))
+		} else {
+			l.linkedFuncs(w, linked)
 		}
 		w.Flush()
 	}

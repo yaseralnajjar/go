@@ -35,7 +35,8 @@ import (
 // depend on exported summaries. The last package is the one that the tests
 // load. The others are called lib0, lib1 and so on. They have all types and
 // variables, the functions of the prelude, and the first of the random
-// functions.
+// functions. Other packages use some of these through a declaration of their
+// own, which go:linkname connects with the function.
 
 var (
 	splitParts = flag.Int("split", 0, "split the random program into this number of packages")
@@ -75,7 +76,8 @@ type splitter struct {
 	pkg     *gotypes.Package
 	home    map[string]int // by top-level name: the number of its package
 	parts   int
-	imports []string // that any package may need, besides the other packages
+	imports []string        // that any package may need, besides the other packages
+	links   map[string]bool // functions that the package being written declares
 }
 
 type importerFunc func(path string) (*gotypes.Package, error)
@@ -132,6 +134,27 @@ func libName(i int) string { return fmt.Sprintf("lib%d", i) }
 
 func exported(name string) string { return strings.ToUpper(name[:1]) + name[1:] }
 
+// linkPrefix is what the names of declarations without a body have in front of
+// the exported name of the function.
+const linkPrefix = "linked"
+
+// symbolOf returns the linker symbol of the function called name, if other
+// packages use it through go:linkname, or "". Not all of these symbols have the
+// name of the function.
+func (s *splitter) symbolOf(name string) string {
+	m := numbered.FindStringSubmatch(name)
+	if m == nil || !strings.HasPrefix(name, "random") || s.home[name] == s.parts-1 {
+		return ""
+	}
+	switch n, _ := strconv.Atoi(m[1]); n % 4 {
+	case 0:
+		return libName(s.home[name]) + "." + exported(name)
+	case 2:
+		return "elsewhere." + name
+	}
+	return ""
+}
+
 // A sourceEdit replaces a part of the source.
 type sourceEdit struct {
 	lo, hi token.Pos
@@ -160,6 +183,9 @@ func (s *splitter) ident(id *ast.Ident, in int, copied bool) string {
 		return id.Name
 	case !copied && home == in:
 		return exported(id.Name)
+	case !copied && isFunc && s.symbolOf(id.Name) != "":
+		s.links[id.Name] = true
+		return linkPrefix + exported(id.Name)
 	}
 	return libName(home) + "." + exported(id.Name)
 }
@@ -211,6 +237,11 @@ func (s *splitter) declaration(d ast.Decl, in int, copied bool) string {
 	if in == s.parts-1 || copied {
 		return b.String()
 	}
+	if ok && s.homeOf(d) == in {
+		if symbol := s.symbolOf(f.Name.Name); symbol != "" {
+			return fmt.Sprintf("//go:linkname %s %s\n%s", exported(f.Name.Name), symbol, &b)
+		}
+	}
 	return strings.Replace(b.String(), "between p.betweenBody", "Between "+libName(in)+".BetweenBody", 1)
 }
 
@@ -243,9 +274,16 @@ func (s *splitter) homeOf(d ast.Decl) int {
 // source returns the text of package in.
 func (s *splitter) source(in int, name string) string {
 	var b strings.Builder
+	s.links = make(map[string]bool)
 	for _, d := range s.file.Decls {
 		if s.homeOf(d) == in {
 			b.WriteString(s.declaration(d, in, false))
+		}
+	}
+	for _, d := range s.file.Decls {
+		if f, ok := d.(*ast.FuncDecl); ok && f.Recv == nil && s.links[f.Name.Name] {
+			fmt.Fprintf(&b, "//go:linkname %s%s %s\n", linkPrefix, exported(f.Name.Name), s.symbolOf(f.Name.Name))
+			b.WriteString(s.declaration(&ast.FuncDecl{Name: f.Name, Type: f.Type}, in, false))
 		}
 	}
 	return s.header(name, b.String())
@@ -398,11 +436,14 @@ func TestImportedSummaries(t *testing.T) {
 			return other[f] || p.imports[f] != nil && strings.HasPrefix(f.Sym().Pkg.Path, "lib")
 		})
 	}
-	n, others, differ := 0, 0, 0
+	n, others, differ, linked := 0, 0, 0, 0
 	for fn, sum := range p.imports {
 		r := p.results[local(fn)]
-		if r == nil || fn.Sym().Linkname != "" {
-			continue // of the standard library, or without a body
+		if r == nil || strings.HasSuffix(r.fn.Sym().Name, "Body") {
+			continue // of the standard library, or only a promise
+		}
+		if fn.Sym().Pkg == types.LocalPkg {
+			linked++
 		}
 		got, want := flat(sum), flat(&r.solved.effect)
 		switch {
@@ -418,9 +459,9 @@ func TestImportedSummaries(t *testing.T) {
 			}
 		}
 	}
-	t.Logf("%d functions, and %d that call methods, of which %d differ", n, others, differ)
-	if n == 0 {
-		t.Error("no function has an imported summary")
+	t.Logf("%d functions, and %d that call methods, of which %d differ; %d are declared here", n, others, differ, linked)
+	if n == 0 || linked == 0 {
+		t.Error("no function has an imported summary, or none that is declared here")
 	}
 }
 

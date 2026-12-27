@@ -8,6 +8,8 @@ import (
 	"encoding/binary"
 	"errors"
 
+	"cmd/compile/internal/base"
+	"cmd/compile/internal/ir"
 	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/types"
 )
@@ -36,16 +38,24 @@ import (
 // are. The flags of each part are a byte, some of which say that a set follows
 // as a varint. Package noder transports the bytes and does not look at them.
 // Whoever changes the format or what it means changes the version.
-const exportVersion = 1
+const exportVersion = 2
 
 // export hands the summaries of the package to package noder. Closures are left
 // out. They have an input that the signature does not show.
 func (p *program) export() {
 	for _, r := range p.order {
-		if r.solved != nil && len(r.fn.ClosureVars) == 0 && r.fn.Sym().Pkg == types.LocalPkg {
+		if r.solved != nil && len(r.fn.ClosureVars) == 0 && r.fn.Sym().Pkg == types.LocalPkg && !p.special(r.fn.Sym()) {
 			typecheck.Target.Lifetimes[r.fn] = encode(&r.solved.effect)
 		}
 	}
+}
+
+// special reports whether the body of a function of the runtime is not what
+// callers have to know. The compiler replaces intrinsic functions where they are
+// called. And abi.NoEscape hides its operand by way of an integer, which counts
+// as keeping it. It is only a conversion, and importedSummary says that.
+func (p *program) special(sym *types.Sym) bool {
+	return p.apart && (ir.IsIntrinsicSym(sym) || base.Ctxt.Pkgpath == "internal/abi" && sym.Name == "NoEscape")
 }
 
 func encode(sum *summary) string {

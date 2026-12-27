@@ -121,7 +121,8 @@ func depSource(t *testing.T, pkg string) string {
 }
 
 // local returns the function of the package that has the body of fn. If fn is
-// only a declaration, that is the function whose name has Body at the end.
+// only a declaration, that is the function whose name has Body at the end, or
+// the copy of a function in another package.
 func local(fn *ir.Func) *ir.Func {
 	name := fn.Sym().Name
 	if strings.HasPrefix(fn.Sym().Pkg.Path, "lib") {
@@ -129,6 +130,9 @@ func local(fn *ir.Func) *ir.Func {
 	}
 	if body := helpers[name+"Body"]; body != nil {
 		return body
+	}
+	if name, ok := strings.CutPrefix(name, linkPrefix); ok && len(fn.Body) == 0 {
+		return helpers["lib."+name] // see splitter.ident
 	}
 	if fn.Sym().Pkg != types.LocalPkg {
 		return helpers[name]

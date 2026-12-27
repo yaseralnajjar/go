@@ -845,7 +845,7 @@ func (b *builder) box(v Ref, t *types.Type, n ir.Node) Ref {
 		return none // static data
 	}
 	p := b.alloc(&Site{Kind: siteBox, Node: n, Type: types.NewPtr(t), words: b.layouts.of(t)})
-	if t.HasPointers() {
+	if hasPointers(t) {
 		b.emit(&Event{Op: OpStore, Node: n, Ptr: p, Src: v, Lend: true, Type: t})
 	}
 	return p

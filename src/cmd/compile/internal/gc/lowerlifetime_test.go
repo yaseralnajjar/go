@@ -19,6 +19,7 @@ import (
 	"cmd/compile/internal/amd64"
 	"cmd/compile/internal/gc"
 	"cmd/compile/internal/ssagen"
+	"cmd/internal/goobj"
 )
 
 // TestMain runs the compiler that is linked into the test instead of the
@@ -133,27 +134,44 @@ func TestLowerLifetimeCalls(t *testing.T) {
 	}
 }
 
-// TestLowerLifetimeRuntime checks that the setting does nothing in the
-// packages of the runtime.
+// TestLowerLifetimeRuntime checks that the setting does not change the code of
+// the packages of the runtime, and that they have summaries all the same.
 func TestLowerLifetimeRuntime(t *testing.T) {
-	file := writeSource(t, lowerLifetimeSource)
-	object := func(args ...string) []byte {
-		name := filepath.Join(t.TempDir(), "x.o")
-		if out, err := compile(t, name, append(args, file)...); err != nil {
+	// Only what is exported gets into the export data.
+	file := writeSource(t, lowerLifetimeSource+"\nfunc Small() *[3]int64 { return small() }\n")
+	objects := func(args ...string) (export, code []byte) {
+		dir := t.TempDir()
+		name := filepath.Join(dir, "x.a")
+		if out, err := compile(t, name, append(args, "-linkobj="+filepath.Join(dir, "x.o"), file)...); err != nil {
 			t.Fatalf("%v\n%s", err, out)
 		}
-		obj, err := os.ReadFile(name)
+		export, err := os.ReadFile(name)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return obj
+		code, err = os.ReadFile(filepath.Join(dir, "x.o"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The header has a hash of the export data after the magic string.
+		i := bytes.Index(code, []byte(goobj.Magic))
+		if i < 0 {
+			t.Fatal("no object file")
+		}
+		clear(code[i+len(goobj.Magic):][:len(goobj.FingerprintType{})])
+		return export, code
 	}
 	for _, test := range []struct {
 		pkg  string
 		same bool
 	}{{"p", false}, {"internal/byteorder", true}} {
-		if same := bytes.Equal(object("-p="+test.pkg), object("-p="+test.pkg, lowerLifetime)); same != test.same {
+		export, code := objects("-p=" + test.pkg)
+		exportWith, codeWith := objects("-p="+test.pkg, lowerLifetime)
+		if same := bytes.Equal(code, codeWith); same != test.same {
 			t.Errorf("package %s: same object file is %v, want %v", test.pkg, same, test.same)
+		}
+		if bytes.Equal(export, exportWith) {
+			t.Errorf("package %s: the setting adds nothing to the export data", test.pkg)
 		}
 	}
 }

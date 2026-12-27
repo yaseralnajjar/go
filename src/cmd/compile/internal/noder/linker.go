@@ -394,7 +394,7 @@ func (l *linker) relocTypeExt(w *pkgbits.Encoder, name *ir.Name) {
 // is nothing. It comes after all data that other compilers expect, so that
 // they can read the package.
 func (l *linker) lifetime(w *pkgbits.Encoder, name *ir.Name) {
-	if base.LowerLifetime() {
+	if base.ExportLifetime() {
 		w.String(typecheck.Target.Lifetimes[name.Func])
 	}
 }

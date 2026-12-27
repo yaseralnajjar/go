@@ -291,6 +291,15 @@ func (v *solver) noteStore(s *state, cells span) {
 	}
 }
 
+// noteStoresIn records stores in any word of the objects in addrs.
+func (v *solver) noteStoresIn(s *state, addrs setID) {
+	for _, a := range v.list(addrs) {
+		if info := v.info(objectOf(a)); info.kind != objFunc && !info.isUnknown() {
+			v.noteStore(s, span{info.base, info.base + info.words.len()})
+		}
+	}
+}
+
 // view returns the object that stands for o, external storage of unknown
 // type, in case its type is t. Like any two external objects, the two may be
 // the same storage.
@@ -315,7 +324,7 @@ func (v *solver) refine(s *state, x setID, t *types.Type) setID {
 	for _, a := range v.list(x) {
 		o := objectOf(a)
 		info := v.info(o)
-		if t.HasPointers() && !holds(info.typ, t) {
+		if hasPointers(t) && !holds(info.typ, t) {
 			continue
 		}
 		if info.typ == nil && info.kind == objExternal && info.input >= 0 && info.depth < maxDepth {
