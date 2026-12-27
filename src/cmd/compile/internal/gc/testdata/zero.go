@@ -7,7 +7,10 @@
 // is not true, with the number of objects that they leave behind.
 package main
 
-import _ "unsafe"
+import (
+	"runtime"
+	_ "unsafe"
+)
 
 //go:linkname ownlive runtime.ownlive
 func ownlive() (objects, bytes int64)
@@ -212,6 +215,365 @@ func channels(n int) int {
 	return <-c
 }
 
+func deferred(n int) (total int) {
+	p := newPoint(n)
+	defer func() { total += p.x }()
+	return sum(data(n))
+}
+
+func stop(total *int) {
+	if recover() != nil {
+		*total++
+	}
+}
+
+// A panic ends this before a variable has storage, or after one or two have.
+func recovered(n int) (total int) {
+	defer stop(&total)
+	if n%4 == 0 {
+		panic("no variable")
+	}
+	p := newPoint(n)
+	if n%4 == 1 {
+		var q *point
+		return q.x
+	}
+	b := data(n)
+	if n%4 == 2 {
+		panic("two variables")
+	}
+	return sum(b) + p.x
+}
+
+func unwound(n int) (total int) {
+	defer stop(&total)
+	p := newPoint(n)
+	return again(n) + p.x
+}
+
+func again(n int) int {
+	p := newPoint(n)
+	defer func() {
+		if p.x%3 == 0 {
+			panic("second")
+		}
+	}()
+	b := data(n)
+	if n%2 == 0 {
+		panic("first")
+	}
+	return sum(b)
+}
+
+var starts, ends = make(chan int), make(chan int)
+
+func goexit(n int) int {
+	go goroutine()
+	starts <- n
+	return <-ends
+}
+
+func goroutine() {
+	n := <-starts
+	defer func() { ends <- n }()
+	leave(n)
+}
+
+func leave(n int) {
+	p := newPoint(n)
+	defer func() { p.x++ }()
+	b := data(n)
+	if n%3 != 0 {
+		runtime.Goexit()
+	}
+	sum(b)
+}
+
+// The stack moves while the deferred call runs.
+func growing(n int) (total int) {
+	p := newPoint(n)
+	defer func() { total += deep(n%50) + p.x }()
+	return sum(data(n))
+}
+
+func deep(n int) int {
+	var room [1000]byte
+	room[n] = 1
+	if n == 0 {
+		return 0
+	}
+	return deep(n-1) + int(room[n])
+}
+
+// With one more, the calls are not open-coded.
+func eightDefers(n int) (total int) {
+	p := newPoint(n)
+	defer func() { total += p.x }()
+	defer func() { total *= 2 }()
+	defer func() { total += 3 }()
+	defer func() { total *= 4 }()
+	defer func() { total += 5 }()
+	defer func() { total *= 6 }()
+	defer func() { total += 7 }()
+	defer func() { total *= 8 }()
+	return sum(data(n))
+}
+
+func eightReturns(n int) (total int) {
+	p := newPoint(n)
+	defer func() { total += p.x }()
+	b := data(n)
+	switch n % 8 {
+	case 0:
+		return 1
+	case 1:
+		return sum(b)
+	case 2:
+		return p.y
+	case 3:
+		return 4
+	case 4:
+		return len(b)
+	case 5:
+		return 6
+	case 6:
+		return 7
+	}
+	return 8
+}
+
+func results(n int) int { return changed(n).x + len(inHeap(n)) }
+
+func changed(n int) (p *point) {
+	defer func() { p.x++ }()
+	return newPoint(n)
+}
+
+type link struct {
+	n *int
+	b *[]byte
+}
+
+func newLink() *link { return new(link) }
+
+func inHeap(n int) (b []byte) {
+	l := newLink()
+	l.b = &b
+	*l.b = data(n)
+	return b
+}
+
+func inHeapDeferred(n int) (total int) {
+	defer stop(&total)
+	defer func() { total++ }()
+	l := newLink()
+	l.n = &total
+	*l.n = n
+	if n%2 == 0 {
+		panic("the result has a value")
+	}
+	return total + 1
+}
+
+// These return one of their operands, or a part of it. Which one depends on n.
+
+func either(a, b *point, n int) *point {
+	if n%2 == 0 {
+		return a
+	}
+	return b
+}
+
+func sometimes(p *point, n int) *point {
+	if n%3 == 0 {
+		return nil
+	}
+	return p
+}
+
+func trim(s string, n int) string { return s[n%2:] }
+
+func self(n int) int {
+	p := newPoint(n)
+	for range n % 4 {
+		p = pass(p)
+	}
+	return p.x
+}
+
+func lost(n int) int {
+	p := newPoint(n)
+	for i := range n % 5 {
+		p = sometimes(p, i+n)
+		if p == nil {
+			p = newPoint(i)
+		}
+	}
+	return p.x
+}
+
+// The storage that p loses is in use until q ends.
+func lent(n int) (total int) {
+	p := newPoint(n)
+	for i := range n % 12 {
+		q := p
+		p = sometimes(p, i+n)
+		total += q.x
+		if p == nil {
+			p = newPoint(i)
+		}
+	}
+	return total + p.x
+}
+
+func chosen(n int) int {
+	p, q := newPoint(n), newPoint(n+1)
+	for i := range n % 6 {
+		p, q = either(p, q, i), either(q, p, i)
+	}
+	p = either(p, q, n)
+	r := newPoint(n + 2)
+	return p.x*3 + q.x + r.x
+}
+
+func fields(n int) int {
+	x := newBuffer(n)
+	x.pos = pass(x.pos)
+	x.data = x.data[n%2*n:]
+	x.name = trim(x.name, n)
+	y := newBuffer(n + 1)
+	return len(x.data) + len(x.name) + x.pos.x + y.pos.x
+}
+
+func stored(n int) int {
+	var x, y buffer
+	z := &x
+	if n%2 == 0 {
+		z = &y
+	}
+	z.pos = newPoint(n)
+	p := newPoint(n + 1)
+	if x.pos != nil {
+		return x.pos.x + p.x
+	}
+	return y.pos.x*2 + p.x
+}
+
+func returned(n int) int {
+	p, q := oneOf(n), lastOf(n)
+	r := newPoint(n)
+	return p.x*3 + q.x + r.x
+}
+
+func oneOf(n int) *point {
+	p, q := newPoint(n), newPoint(n+1)
+	return either(p, q, n)
+}
+
+func lastOf(n int) (r *point) {
+	for i := range n%4 + 1 {
+		p := newPoint(i)
+		r = either(p, r, i)
+	}
+	return r
+}
+
+func returnedDeferred(n int) int {
+	p := oneOrNil(n)
+	q := newPoint(n)
+	if p == nil {
+		return q.x
+	}
+	return p.x*3 + q.x
+}
+
+func oneOrNil(n int) (r *point) {
+	defer func() { recover() }()
+	p := newPoint(n)
+	r = sometimes(p, n)
+	if n%4 == 0 {
+		panic("the result has a value")
+	}
+	p = newPoint(n + 1)
+	return either(p, r, n/2)
+}
+
+// These may use the storage of an operand instead of new storage.
+
+func appended(n int) int {
+	var list []int
+	for i := range n % 100 {
+		list = append(list, i)
+	}
+	total := 0
+	for i := range n % 9 {
+		list = append(list[:0], make([]int, i)...)
+		list = append(list, i)
+		total += len(list)
+	}
+	for range n % 5 {
+		list = append(list[1:], total)
+	}
+	for _, x := range list {
+		total = total*3 + x
+	}
+	return total
+}
+
+// All operands stay in use.
+func forked(n int) int {
+	a := make([]int, n%4, 4)
+	b := append(a, 1)
+	c := append(b, 2, 3)
+	d := append(a[:0], c...)
+	return len(a) + b[0] + c[1] + d[len(d)-1]
+}
+
+func joined(n int) int {
+	s, t := text(n), text(n + 1)[:n%2]
+	u := s + t[:0]
+	v := t + s[1:]
+	w := s[:0] + t[:0]
+	u += t[:0]
+	v += u
+	w = w + v[1:]
+	return len(u)*3 + len(v)*2 + len(w)
+}
+
+func suffixes(n int) int {
+	b := make([]byte, 5, 5+n%8)
+	return suffix(b, n) + len(b)
+}
+
+func suffix(b []byte, n int) int {
+	b = append(b, 1, 2)
+	c := append(b, 3)
+	b[0] = 4
+	return int(b[0]) + len(c) + int(c[len(c)-1])
+}
+
+func inFrame(n int) int {
+	var room [8]int
+	list := append(room[2:4], make([]int, n%9)...)
+	list = append(list, 5)
+	return len(list) + room[4] + list[len(list)-1]
+}
+
+func appendedDeferred(n int) (total int) {
+	var list []int
+	defer func() {
+		recover()
+		total += len(list)
+	}()
+	for i := range n % 12 {
+		list = append(list, i)
+		if i == n%7 {
+			panic("the slice has a value")
+		}
+	}
+	return cap(list[:0]) - len(list)
+}
+
 var functions = []struct {
 	name string
 	f    func(int) int
@@ -231,6 +593,29 @@ var functions = []struct {
 	{"exchange", exchange},
 	{"variables", variables},
 	{"channels", channels},
+	{"deferred", deferred},
+	{"recovered", recovered},
+	{"unwound", unwound},
+	{"goexit", goexit},
+	{"growing", growing},
+	{"eightDefers", eightDefers},
+	{"eightReturns", eightReturns},
+	{"results", results},
+	{"inHeapDeferred", inHeapDeferred},
+	{"self", self},
+	{"lost", lost},
+	{"lent", lent},
+	{"chosen", chosen},
+	{"fields", fields},
+	{"stored", stored},
+	{"returned", returned},
+	{"returnedDeferred", returnedDeferred},
+	{"appended", appended},
+	{"forked", forked},
+	{"joined", joined},
+	{"suffixes", suffixes},
+	{"inFrame", inFrame},
+	{"appendedDeferred", appendedDeferred},
 }
 
 func main() {

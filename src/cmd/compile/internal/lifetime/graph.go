@@ -229,6 +229,10 @@ type Block struct {
 	// but the last run one defer statement's call and come back. The
 	// last is taken when no registered call remains.
 	Dispatch bool
+
+	// Leaving means that control is on its way out of the function: the
+	// block runs deferred calls, or ends the function.
+	Leaving bool
 }
 
 // whole returns a reference to all words of a slot.

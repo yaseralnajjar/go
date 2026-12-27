@@ -729,12 +729,15 @@ func ownershipTypes() []*types.Type {
 
 var lifetimeDecls = [...]builtinDecl{
 	{"ownrelease", funcTag, 1},
+	{"ownsame", funcTag, 3},
 }
 
 func lifetimeTypes() []*types.Type {
-	var typs [2]*types.Type
+	var typs [4]*types.Type
 	typs[0] = types.Types[types.TUNSAFEPTR]
 	typs[1] = newSig(params(typs[0]), nil)
+	typs[2] = types.Types[types.TBOOL]
+	typs[3] = newSig(params(typs[0], typs[0]), params(typs[2]))
 	return typs[:]
 }
 

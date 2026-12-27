@@ -33,7 +33,24 @@ import (
 // statement can make several steps, also through temporaries that only the
 // graph has. They are put together, and take effect after the statement: first
 // the owners get their new values, and then the storage that has lost its owner
-// is released. At the exit, that happens after the results have their values.
+// is released.
+//
+// Where storage goes can depend on a value. After p = f(p), it still belongs to
+// p if f has returned its operand, and to nobody otherwise. Then the function
+// compares pointers after the statement. The first of the possible new owners
+// that refers to the storage is responsible for it. That is right for any of
+// them, because the plan expects that each may be, and does not release the
+// storage while another one can refer to it. If none does, it is released, or
+// kept in the hidden slot, as the plan says.
+//
+// An append or a concatenation can use the storage of an operand instead of new
+// storage. The function saves pointers to the operands before the statement. If
+// the result is in none of them, there is new storage, which gets its owner.
+//
+// What the owners have when control leaves the function is released by the
+// epilogue, after the results have their values. In a function with a defer
+// statement the epilogue is a deferred function itself, see deferEpilogue. In
+// others, a panic leaks what the owners have.
 //
 // Some steps cannot be lowered. Then the site is left out as a whole, and its
 // storage leaks. This has no influence on other sites, since no owner ever has
@@ -41,12 +58,20 @@ import (
 type lowering struct {
 	*solver
 	lowered
-	steps  [][]step   // by site, in the order of events
-	exits  [][]step   // by site, at the return
-	owners []*ir.Name // of all sites
-	entry  ir.Nodes   // code for the entry, after the owners are nil
-	edits  map[position]*edit
-	last   ir.Nodes // code for the exit
+	plan     [][]step   // by site, in the order of events
+	leaving  [][]step   // by site, when control is on its way out of the function
+	owners   []*ir.Name // of all sites
+	prologue ir.Nodes   // code for the entry, after the owners are nil
+	edits    map[position]*edit
+	last     []ending
+	copies   [][2]*ir.Name // results, and the heap variables that they get their values from at last
+}
+
+// An ending is an owner whose storage the epilogue releases, unless one of the
+// results refers to it.
+type ending struct {
+	owner   *ir.Name
+	results []int32
 }
 
 // lowered counts the sites of a function whose storage may be in the heap.
@@ -54,6 +79,7 @@ type lowered struct {
 	fn       *ir.Func
 	released int // released by the function, perhaps not on all paths
 	passed   int // always returned, or kept because the function does not return
+	compared int // calls that compare pointers
 	left     []omission
 }
 
@@ -64,39 +90,43 @@ type omission struct {
 }
 
 const (
-	whyMaybe     = "may be older storage"
-	whyMap       = "map, whose tables have no release"
-	whyUnknown   = "result of a call that does not say who owns it"
-	whyValue     = "the next owner depends on a value"
-	whyInstances = "two instances or owners in one step"
-	whyEarlier   = "owned by an earlier instance of a variable"
-	whyElements  = "owned by one of several words that are not told apart"
-	whyObject    = "owned by another object"
-	whyHead      = "changes its owner in the head of a statement"
-	whyUnnamed   = "no variable refers to it after the statement"
+	whyMaybe    = "may be older storage"
+	whyMap      = "map, whose tables have no release"
+	whyAny      = "released, but without the tables if it is a map"
+	whyUnknown  = "result of a call that does not say who owns it"
+	whyValue    = "nothing tells who is the next owner"
+	whyEarlier  = "owned by an earlier instance of a variable"
+	whyElements = "owned by one of several words that are not told apart"
+	whyObject   = "owned by another object"
+	whyHead     = "changes its owner in the head of a statement"
+	whyPanic    = "the statement that changes its owner may panic after that"
+	whyUnnamed  = "no variable refers to it after the statement"
+	whyTail     = "function that ends with a tail call"
 )
 
 // A stretch is a sequence of events with a common position for code after it.
 type stretch struct {
-	at   position
-	last *Event
-	only bool // control gets to the position only from here
+	at     position
+	pos    src.XPos // for that code
+	only   bool     // control gets to the position only from here
+	failed int      // number of the last event that can fail
 }
 
 // A step moves the responsibility for storage of a site from one cell to
-// another. Like for the solver, heldParked and heldFrame are cells.
+// another, or may do so if an event has several steps from the cell. Like for
+// the solver, heldParked and heldFrame are cells.
 type step struct {
 	site     siteID
 	from, to int32
 	why      string // it cannot be lowered, for this reason
 	event    *Event
+	num      int // of the event
 	stretch  *stretch
 }
 
 const (
 	created  int32 = -1 - iota // in place of from: the storage is new
 	released                   // in place of to: nobody is responsible any more
-	nobody                     // the value of an owner that is nil
 )
 
 // lower makes the functions of the package release storage.
@@ -123,8 +153,7 @@ func (p *program) lower() {
 func (l *lowered) leave(why string, n ir.Node) { l.left = append(l.left, omission{why, n}) }
 
 func (l *lowering) function() {
-	why := l.unsuitable()
-	if why == nil {
+	if l.tail == nil {
 		l.collect()
 	}
 	for id, site := range l.Sites {
@@ -136,8 +165,8 @@ func (l *lowering) function() {
 			l.leave(whyUnknown, site.Node)
 		case rep.class > classBounded:
 			l.leave(rep.class.String(), site.Node)
-		case why != nil:
-			l.left = append(l.left, *why)
+		case l.tail != nil:
+			l.leave(whyTail, l.tail)
 		default:
 			l.site(siteID(id))
 		}
@@ -147,40 +176,18 @@ func (l *lowering) function() {
 	}
 }
 
-// unsuitable returns the reason why nothing in the function is lowered, or nil.
-// There is no place yet for a release after deferred calls, nor for one after a
-// result in the heap has been read.
-func (l *lowering) unsuitable() *omission {
-	for _, b := range l.Blocks {
-		for _, e := range b.Events {
-			if e.Op == OpDefer {
-				return &omission{"function with a defer statement", e.Node}
-			}
-		}
-	}
-	if l.Recovers {
-		return &omission{"function that calls recover", l.Fn}
-	}
-	if l.tail != nil {
-		return &omission{"function that ends with a tail call", l.tail}
-	}
-	for _, r := range l.Results {
-		if r.N != 0 && l.Slots[r.Slot].Name != nil && l.Slots[r.Slot].Name.Esc() == ir.EscHeap {
-			return &omission{"function with a result in the heap", l.Slots[r.Slot].Name}
-		}
-	}
-	return nil
-}
-
 // collect lists the steps of all sites.
 func (l *lowering) collect() {
-	l.steps, l.exits = make([][]step, len(l.Sites)), make([][]step, len(l.Sites))
+	l.plan, l.leaving = make([][]step, len(l.Sites)), make([][]step, len(l.Sites))
 	planned := make(map[*Event][]step)
 	add := func(k ownerKey, to int32, why string) {
 		planned[k.event] = append(planned[k.event], step{site: l.info(k.obj).site, from: k.cell, to: to, why: why})
 	}
 	for k := range l.unsure {
-		add(k, k.cell, whyValue)
+		add(k, k.cell, "")
+	}
+	for k := range l.inexact {
+		add(k, k.cell, whyElements)
 	}
 	for k, to := range l.moves {
 		for _, c := range to {
@@ -188,53 +195,70 @@ func (l *lowering) collect() {
 		}
 	}
 	for k, d := range l.decisions {
-		switch {
-		case d.action == actHeap:
+		if d.action == actHeap {
 			add(k, k.cell, whyObject)
-		case k.event.Op == OpReturn && slices.Contains(d.cells, k.cell):
+			continue
+		}
+		if k.event.Op == OpReturn && slices.Contains(d.cells, k.cell) {
 			add(k, k.cell, "") // a result, for which the caller takes over
-		case len(d.cells) != 0:
-			add(k, k.cell, whyValue)
-		case d.action == actPark:
+			continue
+		}
+		for _, c := range d.cells {
+			add(k, c, "")
+		}
+		if d.action == actPark {
 			add(k, heldParked, "")
-		default:
+		} else {
 			add(k, released, "")
 		}
 	}
 
 	stretches := make(map[position]*stretch)
+	num := 0
 	for _, b := range l.Blocks {
-		if l.solver.entry[b.ID] == nil {
-			continue
+		if l.entry[b.ID] == nil || b == l.Fail && l.Caught == nil {
+			continue // without a deferred function, nothing can be released after a panic
+		}
+		steps := l.plan
+		if b.Leaving {
+			steps = l.leaving
 		}
 		var cur *stretch
 		for _, e := range b.Events {
-			if e.Op == OpUnwind {
-				continue // what the function still has leaks if there is a panic
-			}
+			num++
 			if cur == nil || cur.at != e.At {
-				cur = &stretch{at: e.At, only: e.At.List != nil}
+				cur = &stretch{at: e.At, pos: l.pos(e.At), only: e.At.List != nil}
 				if other := stretches[e.At]; other != nil {
 					cur.only, other.only = false, false
 				}
 				stretches[e.At] = cur
 			}
-			cur.last = e
+			if e.Op != OpEnd {
+				cur.pos = e.Node.Pos()
+			}
+			if e.Fail {
+				cur.failed = num
+			}
 			list := planned[e]
 			l.eachNew(e, func(site siteID, cell int32) {
 				list = append(list, step{site: site, from: created, to: cell})
 			})
 			l.check(list)
-			to := l.steps
-			if e.Op == OpReturn {
-				to = l.exits
-			}
 			for _, s := range list {
-				s.event, s.stretch = e, cur
-				to[s.site] = append(to[s.site], s)
+				s.event, s.num, s.stretch = e, num, cur
+				steps[s.site] = append(steps[s.site], s)
 			}
 		}
 	}
+}
+
+// pos returns the line of the statement before a position, which is where the
+// variables end that go out of scope there.
+func (l *lowering) pos(at position) src.XPos {
+	if at.List == nil || len(*at.List) == 0 {
+		return l.Fn.Endlineno
+	}
+	return (*at.List)[max(at.Index-1, 0)].Pos()
 }
 
 // eachNew calls f for each site that e creates storage of, with the cell that
@@ -259,8 +283,7 @@ func (l *lowering) eachNew(e *Event, f func(siteID, int32)) {
 }
 
 // check sorts the steps of one event, because they come from maps, and marks
-// those that cannot be lowered. The latest instance of a site and an earlier one
-// can need different steps, but an owner does not tell which one it has.
+// those that cannot be lowered.
 func (l *lowering) check(list []step) {
 	slices.SortFunc(list, func(a, b step) int {
 		return cmp.Or(cmp.Compare(a.site, b.site), cmp.Compare(a.from, b.from), cmp.Compare(a.to, b.to), strings.Compare(a.why, b.why))
@@ -268,11 +291,6 @@ func (l *lowering) check(list []step) {
 	for i := range list {
 		s := &list[i]
 		s.why = cmp.Or(s.why, l.unusable(s.from), l.unusable(s.to))
-		for _, t := range list[:i] {
-			if t.site == s.site && (t.from == s.from) != (t.to == s.to) && (t.from == s.from || t.to != released) {
-				s.why = cmp.Or(s.why, whyInstances)
-			}
-		}
 	}
 }
 
@@ -296,25 +314,38 @@ func (l *lowering) unusable(c int32) string {
 
 // A change is what a stretch does to the owners of a site, all at the same time.
 type change struct {
-	stretch  *stretch // or nil for the entry
-	sets     []setting
-	releases []int32 // the owners that had the storage to release
+	stretch *stretch // or nil for the entry
+	node    ir.Node
+	flows   []flow
 }
 
-// A setting gives an owner the value that the one of cell from had before, or
-// nil, or a pointer to new storage.
-type setting struct {
-	cell, from int32
-	new        ir.Node
+// A flow says where storage of a site is after a stretch: new storage, or what
+// the owner of cell from had before.
+type flow struct {
+	from int32
+	to   []int32 // the cells that can be responsible, sorted, and released if nobody may be
+}
+
+// arrivals counts the flows that lead to cell x. The latest instance of a site
+// and an earlier one can have different steps from one cell or to one.
+func (c *change) arrivals(x int32) (n int) {
+	for _, f := range c.flows {
+		if slices.Contains(f.to, x) {
+			n++
+		}
+	}
+	return n
+}
+
+// depends reports whether the outcome of f depends on a value.
+func (c *change) depends(f flow) bool {
+	return len(f.to) != 1 || f.to[0] != released && c.arrivals(f.to[0]) != 1
 }
 
 // site lowers one site, unless a step prevents that.
 func (l *lowering) site(id siteID) {
 	site := l.Sites[id]
 	switch {
-	case site.maybe:
-		l.leave(whyMaybe, site.Node)
-		return
 	case site.Type.IsMap():
 		l.leave(whyMap, site.Node)
 		return
@@ -322,10 +353,24 @@ func (l *lowering) site(id siteID) {
 		l.leave(whyEarlier, l.facts[id].displaced)
 		return
 	}
-	for _, s := range slices.Concat(l.steps[id], l.exits[id]) {
-		if s.why == "" && s.event.Op != OpReturn && !s.stretch.only {
+	for _, s := range l.plan[id] {
+		switch {
+		case s.why != "":
+		case !s.stretch.only:
 			s.why = whyHead
+		case l.Caught != nil && (s.stretch.failed > s.num || s.event.Op == OpCall) && s.from != created && s.to != released && s.from != s.to:
+			// The epilogue would find the storage with the former owner. A call can
+			// fail after its effects. It is not an error if the step is for new
+			// storage or a release, because then the storage only leaks or is
+			// released later.
+			s.why = whyPanic
 		}
+		if s.why != "" {
+			l.leave(s.why, s.event.Node)
+			return
+		}
+	}
+	for _, s := range l.leaving[id] {
 		if s.why != "" {
 			l.leave(s.why, s.event.Node)
 			return
@@ -334,98 +379,179 @@ func (l *lowering) site(id siteID) {
 
 	var changes []change
 	if site.Kind == siteVariable && !l.Slots[l.young[id]].declared {
-		changes = append(changes, change{sets: []setting{{heldFrame, created, l.pointer(id, heldFrame)}}})
+		changes = append(changes, change{flows: []flow{{created, []int32{heldFrame}}}})
 	}
-	for list := l.steps[id]; len(list) != 0; {
+	for list := l.plan[id]; len(list) != 0; {
 		n := 1
 		for n < len(list) && list[n].stretch == list[0].stretch {
 			n++
 		}
-		c, ok := l.compose(id, list[:n])
-		if !ok {
-			l.leave(whyUnnamed, list[0].event.Node)
-			return
-		}
-		changes = append(changes, c)
+		changes = append(changes, compose(list[:n]))
 		list = list[n:]
 	}
 
 	// Most cells are never responsible at the end of a statement.
 	used := make(map[int32]bool)
-	for _, c := range changes {
-		for _, s := range c.sets {
-			used[s.cell] = used[s.cell] || s.from != nobody
+	for n := -1; n != len(used); {
+		n = len(used)
+		for _, c := range changes {
+			for _, f := range c.flows {
+				for _, to := range f.to {
+					if to != released && (f.from == created || used[f.from]) {
+						used[to] = true
+					}
+				}
+			}
 		}
 	}
-	var last []int32
-	for _, s := range l.exits[id] {
-		if s.to == released && used[s.from] && !slices.Contains(last, s.from) {
-			last = append(last, s.from)
-		}
-	}
-	releases := len(last)
+	releases := 0
 	for i := range changes {
 		c := &changes[i]
-		c.sets = slices.DeleteFunc(c.sets, func(s setting) bool { return !used[s.cell] })
-		c.releases = slices.DeleteFunc(c.releases, func(c int32) bool { return !used[c] })
-		releases += len(c.releases)
+		c.flows = slices.DeleteFunc(c.flows, func(f flow) bool { return f.from != created && !used[f.from] })
+		for _, f := range c.flows {
+			if why := l.obstacle(id, c, f); why != "" {
+				l.leave(why, c.node)
+				return
+			}
+		}
+		releases += c.arrivals(released)
 	}
-	if releases == 0 {
+	last := make(map[int32][]int32)
+	for c := range used {
+		results, ok := l.atExit(id, c)
+		if !ok {
+			continue
+		}
+		for _, r := range results {
+			if l.pointer(id, r) == nil {
+				l.leave(whyUnnamed, l.Fn)
+				return
+			}
+		}
+		last[c] = results
+	}
+	switch {
+	case releases == 0 && len(last) == 0:
 		l.passed++
 		return
+	case site.Kind == siteCall && site.Type.IsInterface():
+		// The callee does not say what type the interface has.
+		l.leave(whyAny, site.Node)
+	default:
+		l.released++
 	}
-	l.released++
-	l.emit(changes, last)
+	l.emit(id, changes, last)
+	if site.Kind == siteVariable && l.Slots[l.young[id]].Kind == slotResult && len(last) != 0 {
+		n := site.Node.(*ir.Name)
+		l.copies = append(l.copies, [2]*ir.Name{l.leaveHeap(n), n})
+	}
 }
 
-// compose puts the steps of one stretch together. It reports false if there is
-// new storage that no variable refers to after it.
-func (l *lowering) compose(id siteID, list []step) (change, bool) {
-	c := change{stretch: list[0].stretch}
-	now := make(map[int32]int32) // the values of owners, as in setting.from
+// atExit reports whether the epilogue releases what the owner of cell c has,
+// and which results have to be compared with it, because they can refer to it.
+// The caller takes over what a result refers to. If a panic passes through the
+// function, nobody gets the results, and such storage leaks.
+func (l *lowering) atExit(id siteID, c int32) (results []int32, ok bool) {
+	seen := map[int32]bool{c: true}
+	for work := []int32{c}; len(work) != 0; {
+		from := work[0]
+		work = work[1:]
+		for _, s := range l.leaving[id] {
+			switch {
+			case s.from != from:
+			case s.to == released:
+				ok = true
+			case s.event.Op == OpReturn && s.to == c:
+				return nil, false
+			case s.event.Op == OpReturn:
+				if !slices.Contains(results, s.to) {
+					results = append(results, s.to)
+				}
+			case !seen[s.to]:
+				seen[s.to] = true
+				work = append(work, s.to)
+			}
+		}
+	}
+	return results, ok
+}
+
+// compose puts the steps of one stretch together.
+func compose(list []step) change {
+	c := change{stretch: list[0].stretch, node: list[0].event.Node}
 	for len(list) != 0 {
 		n := 1
 		for n < len(list) && list[n].event == list[0].event {
 			n++
 		}
 		// The steps of an event happen at the same time.
-		vals := make([]int32, n)
-		for i, s := range list[:n] {
-			v, ok := now[s.from]
-			if !ok {
-				v = s.from
-			}
-			vals[i] = v
-		}
-		for _, s := range list[:n] {
-			if s.from != created {
-				now[s.from] = nobody
-			}
-		}
-		for i, s := range list[:n] {
-			switch {
-			case s.to != released:
-				now[s.to] = vals[i]
-			case vals[i] == created:
-				return c, false
-			case vals[i] != nobody && !slices.Contains(c.releases, vals[i]):
-				c.releases = append(c.releases, vals[i])
-			}
-		}
+		event := list[:n]
 		list = list[n:]
-	}
-	for _, cell := range slices.Sorted(maps.Keys(now)) {
-		s := setting{cell: cell, from: now[cell]}
-		if s.from == created {
-			if s.new = l.pointer(id, cell); s.new == nil {
-				return c, false
+		for _, s := range event {
+			if s.from != created && !slices.ContainsFunc(c.flows, func(f flow) bool { return f.from == s.from }) {
+				c.flows = append(c.flows, flow{s.from, []int32{s.from}})
 			}
 		}
-		if s.from != cell {
-			c.sets = append(c.sets, s)
+		for i, f := range c.flows {
+			var to []int32
+			for _, x := range f.to {
+				moves := false
+				for _, s := range event {
+					if s.from == x {
+						to = append(to, s.to)
+						moves = true
+					}
+				}
+				if !moves {
+					to = append(to, x)
+				}
+			}
+			slices.Sort(to)
+			c.flows[i].to = slices.Compact(to)
+		}
+		for _, s := range event {
+			if s.from == created {
+				c.flows = append(c.flows, flow{created, []int32{s.to}})
+			}
 		}
 	}
-	return c, true
+	return c
+}
+
+// obstacle returns the reason why flow f of c cannot be lowered, or "".
+func (l *lowering) obstacle(id siteID, c *change, f flow) string {
+	if f.from == created {
+		maybe := l.Sites[id].maybe
+		// Nothing but the new owner knows the address.
+		if len(f.to) != 1 || !maybe && c.depends(f) {
+			return whyValue
+		}
+		if f.to[0] == released || l.pointer(id, f.to[0]) == nil {
+			return whyUnnamed
+		}
+		if maybe {
+			if _, ok := l.older(id, c.stretch.at); !ok {
+				return whyMaybe
+			}
+		}
+		return ""
+	}
+	if !c.depends(f) {
+		return ""
+	}
+	others := 0
+	for _, x := range f.to {
+		if x < firstCell && x != heldFrame {
+			others++
+		} else if l.pointer(id, x) == nil {
+			return whyUnnamed
+		}
+	}
+	// What is in the hidden slot stays there, or something else replaces it.
+	if hidden := f.from == heldParked; hidden && others != len(f.to) || !hidden && others > 1 {
+		return whyValue
+	}
+	return ""
 }
 
 // pointer returns an expression for a pointer into the storage of a site that
@@ -461,12 +587,60 @@ func (l *lowering) wordOf(n ir.Node, k int32) ir.Node {
 	return typecheck.ConvNop(n, types.Types[types.TUNSAFEPTR])
 }
 
-// An edit is code for one position.
-type edit struct{ sets, calls ir.Nodes }
+// older returns pointers into the storage that the program can use instead of
+// new storage from a site. They are for code in front of the statement before
+// position at. If the operands cannot be evaluated there, ok is false.
+func (l *lowering) older(id siteID, at position) (list []ir.Node, ok bool) {
+	if at.Index == 0 || len((*at.List)[at.Index-1].Init()) != 0 {
+		return nil, false
+	}
+	var operands []ir.Node
+	switch n := l.Sites[id].Node.(type) {
+	case *ir.CallExpr:
+		operands = n.Args[:1] // of append
+	case *ir.AddStringExpr:
+		operands = n.List
+	case *ir.AssignOpStmt:
+		operands = []ir.Node{n.X, n.Y}
+	}
+	for _, n := range operands {
+		for n.Op() == ir.OSLICE || n.Op() == ir.OSLICESTR || n.Op() == ir.OSLICE3 || n.Op() == ir.OSLICEARR || n.Op() == ir.OSLICE3ARR {
+			n = n.(*ir.SliceExpr).X // another pointer into the same object
+		}
+		switch {
+		case n.Op() == ir.OLITERAL || n.Op() == ir.ONIL:
+			// This is static data, which nobody has to release.
+		case isSteady(n):
+			list = append(list, l.wordOf(ir.DeepCopy(base.Pos, n), 0))
+		default:
+			return nil, false
+		}
+	}
+	return list, true
+}
 
-// emit adds the code for the changes of one site, and for the release of what
-// the owners of the cells in last have at the exit.
-func (l *lowering) emit(changes []change, last []int32) {
+// isSteady reports whether n has the same value in front of its statement, and
+// does not need code that can fail.
+func isSteady(n ir.Node) bool {
+	switch n.Op() {
+	case ir.ONAME:
+		return true
+	case ir.ODOT:
+		return isSteady(n.(*ir.SelectorExpr).X)
+	case ir.OADDR:
+		return isSteady(n.(*ir.AddrExpr).X)
+	}
+	return false
+}
+
+// An edit is code for one position. The code in before is for the front of the
+// statement before it.
+type edit struct{ before, sets, calls ir.Nodes }
+
+// emit adds the code for the changes of one site, and has the epilogue release
+// what the owners of the cells in last have. For each, last lists the results
+// that can refer to it.
+func (l *lowering) emit(id siteID, changes []change, last map[int32][]int32) {
 	owners := make(map[int32]*ir.Name)
 	owner := func(c int32) *ir.Name {
 		if owners[c] == nil {
@@ -475,44 +649,87 @@ func (l *lowering) emit(changes []change, last []int32) {
 		}
 		return owners[c]
 	}
-	call := func(o *ir.Name) ir.Node {
-		return typecheck.Call(base.Pos, typecheck.LookupRuntime("ownrelease"), []ir.Node{o}, false)
-	}
 	for _, c := range changes {
 		if c.stretch == nil {
 			base.Pos = l.Fn.Pos()
-			l.entry.Append(assign(owner(c.sets[0].cell), c.sets[0].new))
+			l.prologue.Append(assign(owner(heldFrame), l.pointer(id, heldFrame)))
 			continue
 		}
-		base.Pos = c.stretch.last.Node.Pos()
+		base.Pos = c.stretch.pos
 		at := l.edits[c.stretch.at]
 		if at == nil {
 			at = new(edit)
 			l.edits[c.stretch.at] = at
 		}
-		// The owners that have a value to move or release may change here, too.
-		save := func(c int32) *ir.Name {
-			old := typecheck.TempAt(base.Pos, l.Fn, types.Types[types.TUNSAFEPTR])
-			at.sets.Append(assign(old, owner(c)))
-			return old
-		}
-		vals := make([]ir.Node, len(c.sets))
-		for i, s := range c.sets {
-			vals[i] = s.new
-			if s.from >= 0 {
-				vals[i] = save(s.from)
+		var hidden []int32 // where storage in the hidden slot can go
+		var moves []flow
+		for _, f := range c.flows {
+			switch {
+			case f.from == heldParked && c.depends(f):
+				hidden = f.to // it stays there, unless something replaces it
+			case c.depends(f) || f.to[0] != f.from:
+				moves = append(moves, f)
 			}
 		}
-		for _, r := range c.releases {
-			at.calls.Append(call(save(r)))
+		temp := func(value ir.Node) *ir.Name {
+			t := typecheck.TempAt(base.Pos, l.Fn, types.Types[types.TUNSAFEPTR])
+			at.sets.Append(assign(t, value))
+			return t
 		}
-		for i, s := range c.sets {
-			at.sets.Append(assign(owner(s.cell), vals[i]))
+		// Read the owners before one of them gets the value of another.
+		old := make([]*ir.Name, len(moves))
+		for i, f := range moves {
+			if f.from != created {
+				old[i] = temp(owner(f.from))
+			}
+		}
+		for _, f := range moves {
+			if f.from != created {
+				at.sets.Append(assign(owner(f.from), nil))
+			}
+		}
+		for i, f := range moves {
+			if f.from == created && !l.Sites[id].maybe {
+				at.sets.Append(assign(owner(f.to[0]), l.pointer(id, f.to[0])))
+				continue
+			}
+			if f.from == created {
+				made := temp(l.pointer(id, f.to[0]))
+				list, _ := l.older(id, c.stretch.at)
+				for _, p := range list {
+					operand := typecheck.TempAt(base.Pos, l.Fn, types.Types[types.TUNSAFEPTR])
+					at.before.Append(assign(operand, p))
+					l.ifSame(&at.sets, made, operand, assign(made, nil))
+				}
+				at.sets.Append(ifNotNil(made, assign(owner(f.to[0]), made)))
+				continue
+			}
+			if !c.depends(f) && f.to[0] != released {
+				at.sets.Append(assign(owner(f.to[0]), old[i]))
+				continue
+			}
+			for _, x := range f.to {
+				if x >= firstCell || x == heldFrame {
+					l.ifSame(&at.sets, old[i], l.pointer(id, x), assign(owner(x), old[i]), assign(old[i], nil))
+				}
+			}
+			if slices.Contains(f.to, released) {
+				at.calls.Append(releaseCall(old[i]))
+			}
+			if slices.Contains(f.to, heldParked) {
+				var then ir.Nodes
+				if slices.Contains(hidden, released) {
+					replaced := temp(nil)
+					then.Append(assign(replaced, owner(heldParked)))
+					at.calls.Append(releaseCall(replaced))
+				}
+				then.Append(assign(owner(heldParked), old[i]))
+				at.sets.Append(ifNotNil(old[i], then...))
+			}
 		}
 	}
-	base.Pos = l.Fn.Endlineno
-	for _, c := range last {
-		l.last.Append(call(owner(c)))
+	for _, c := range slices.Sorted(maps.Keys(last)) {
+		l.last = append(l.last, ending{owner(c), last[c]})
 	}
 }
 
@@ -521,21 +738,57 @@ func assign(x *ir.Name, y ir.Node) ir.Node {
 	return typecheck.Stmt(ir.NewAssignStmt(base.Pos, x, y))
 }
 
+func releaseCall(o *ir.Name) ir.Node {
+	return typecheck.Call(base.Pos, typecheck.LookupRuntime("ownrelease"), []ir.Node{o}, false)
+}
+
+func ifNotNil(x *ir.Name, then ...ir.Node) ir.Node {
+	cond := ir.NewBinaryExpr(base.Pos, ir.ONE, x, typecheck.NodNil())
+	return typecheck.Stmt(ir.NewIfStmt(base.Pos, cond, then, nil))
+}
+
+// ifSame adds code to list that runs then if p and q point into the same object.
+// The object of p has not been released, so no other one can be in its place.
+func (l *lowering) ifSame(list *ir.Nodes, p *ir.Name, q ir.Node, then ...ir.Node) {
+	l.compared++
+	same := typecheck.TempAt(base.Pos, ir.CurFunc, types.Types[types.TBOOL])
+	list.Append(assign(same, typecheck.Call(base.Pos, typecheck.LookupRuntime("ownsame"), []ir.Node{p, q}, false)))
+	list.Append(typecheck.Stmt(ir.NewIfStmt(base.Pos, same, then, nil)))
+}
+
+// leaveHeap turns n, a result that is in the heap, into an ordinary variable.
+// It returns the variable that is the result instead. The function reads that
+// last of all, when n is released already.
+func (l *lowering) leaveHeap(n *ir.Name) *ir.Name {
+	r := ir.NewNameAt(n.Pos(), n.Sym(), n.Type())
+	r.Class, r.Curfn = ir.PPARAMOUT, l.Fn
+	r.SetUsed(true)
+	for _, f := range l.Fn.Type().Results() {
+		if f.Nname == n {
+			f.Nname = r
+		}
+	}
+	l.Fn.Dcl[slices.Index(l.Fn.Dcl, n)] = r
+	n.Class = ir.PAUTO
+	l.Fn.Dcl = append(l.Fn.Dcl, n)
+	return r
+}
+
 // rewrite puts the code into the function.
 func (l *lowering) rewrite() {
+	lists := make(map[*ir.Nodes]bool)
+	for at := range l.edits {
+		lists[at.List] = true
+	}
+
 	// A return statement does nothing but leave, because the assignments to the
 	// results are statements before it. If there is something to release at the
 	// exit, all of them have to go there.
 	exit := typecheck.AutoLabel(".exit")
-	if len(l.last) != 0 {
+	if len(l.last) != 0 && l.Caught == nil {
 		for _, r := range l.returns {
 			(*r.List)[r.Index] = typecheck.Stmt(ir.NewBranchStmt((*r.List)[r.Index].Pos(), ir.OGOTO, exit))
 		}
-	}
-
-	lists := make(map[*ir.Nodes]bool)
-	for at := range l.edits {
-		lists[at.List] = true
 	}
 	for list := range lists {
 		var all ir.Nodes
@@ -543,6 +796,9 @@ func (l *lowering) rewrite() {
 			if e := l.edits[position{list, i}]; e != nil {
 				all.Append(e.sets...)
 				all.Append(e.calls...)
+			}
+			if e := l.edits[position{list, i + 1}]; e != nil {
+				all.Append(e.before...)
 			}
 			if i < len(*list) {
 				all.Append((*list)[i])
@@ -556,15 +812,78 @@ func (l *lowering) rewrite() {
 	for _, o := range l.owners {
 		start.Append(assign(o, nil))
 	}
-	start.Append(l.entry...)
-	l.Fn.Body.Prepend(start...)
-	if len(l.last) != 0 {
+	for _, c := range l.copies {
+		start.Append(typecheck.Stmt(ir.NewDecl(base.Pos, ir.ODCL, c[1])))
+	}
+	start.Append(l.prologue...)
+	switch {
+	case len(l.last) == 0:
+	case l.Caught != nil:
+		start.Append(l.deferEpilogue())
+	default:
 		ret := ir.NewReturnStmt(l.Fn.Endlineno, nil)
 		ret.SetTypecheck(1) // typecheck would want operands
 		l.Fn.Body.Append(typecheck.Stmt(ir.NewLabelStmt(l.Fn.Endlineno, exit)))
-		l.Fn.Body.Append(l.last...)
+		l.Fn.Body.Append(l.epilogue(func(n *ir.Name) *ir.Name { return n })...)
 		l.Fn.Body.Append(ret)
 	}
+	l.Fn.Body.Prepend(start...)
+}
+
+// epilogue returns the code that sets the results that were in the heap and
+// releases what the owners have. The function local returns the name by which
+// the code can use a variable of the function.
+func (l *lowering) epilogue(local func(*ir.Name) *ir.Name) (list ir.Nodes) {
+	base.Pos = l.Fn.Endlineno
+	for _, c := range l.copies {
+		list.Append(assign(local(c[0]), local(c[1])))
+	}
+	// A result can be in storage that is released here, so read all of them first.
+	for _, e := range l.last {
+		for _, c := range e.results {
+			o := l.info(l.owner[c])
+			l.ifSame(&list, local(e.owner), l.wordOf(local(l.Slots[l.owner[c]].Name), c-o.base), assign(local(e.owner), nil))
+		}
+	}
+	for _, e := range l.last {
+		list.Append(releaseCall(local(e.owner)))
+	}
+	return list
+}
+
+// deferEpilogue returns a statement that defers the epilogue. It has to be the
+// first defer statement of the function, so that the call is the last. The call
+// takes place in three cases:
+//
+//   - The function returns.
+//   - A deferred function has stopped a panic, and the function returns the
+//     results that it has by then. The owners have what the statements before the
+//     one that failed gave them.
+//   - A panic or runtime.Goexit passes through the function. Nobody gets the
+//     results. The value of the panic has no owner here, since it is shared.
+//
+// The plan has an exit for each. The epilogue does not know which case it is,
+// and releases only what all of them allow. The owners are nil before the
+// statement, so that it does not matter how far the function got.
+func (l *lowering) deferEpilogue() ir.Node {
+	pos := l.Fn.Pos()
+	fn := ir.NewClosureFunc(pos, pos, ir.ODEFER, types.NewSignature(nil, nil, nil), l.Fn, typecheck.Target, 0)
+	fn.DeclareParams(true)
+	ir.WithFunc(fn, func() {
+		captured := make(map[*ir.Name]*ir.Name)
+		fn.Body = l.epilogue(func(n *ir.Name) *ir.Name {
+			if captured[n] == nil {
+				captured[n] = ir.NewClosureVar(pos, fn, n)
+			}
+			return captured[n]
+		})
+	})
+	// Escape analysis is done. The closure does not outlive the frame, and the
+	// statement is not in a loop.
+	fn.OClosure.SetEsc(ir.EscNone)
+	n := ir.NewGoDeferStmt(pos, ir.ODEFER, typecheck.Call(pos, fn.OClosure, nil, false))
+	n.SetEsc(ir.EscNever)
+	return typecheck.Stmt(n)
 }
 
 // reportLowered prints how many sites are released, and why the others are not.
@@ -583,6 +902,7 @@ func reportLowered(list []*lowered) {
 	for _, d := range list {
 		all.released += d.released
 		all.passed += d.passed
+		all.compared += d.compared
 		all.left = append(all.left, d.left...)
 		if base.Debug.Lifetime > 1 && len(d.left) != 0 {
 			s := fmt.Sprintf("%d sites released, %d passed on, %d left out", d.released, d.passed, len(d.left))
@@ -595,7 +915,7 @@ func reportLowered(list []*lowered) {
 	}
 	base.FlushErrors()
 	name := base.Ctxt.Pkgpath
-	fmt.Fprintf(os.Stdout, "lowered: %s: %d sites released, %d passed on, %d left out\n", name, all.released, all.passed, len(all.left))
+	fmt.Fprintf(os.Stdout, "lowered: %s: %d sites released, %d passed on, %d left out, %d comparisons\n", name, all.released, all.passed, len(all.left), all.compared)
 	n, _ := count(all.left)
 	for _, why := range byCount(n) {
 		fmt.Fprintf(os.Stdout, "lowered: %s: left out: %d %s\n", name, n[why], why)

@@ -22,7 +22,7 @@ const ownHeapTags = "-tags=goownership.nogc,goownership.heap"
 // the parts of the runtime that look up objects find them.
 func TestOwnHeap(t *testing.T) {
 	exe := buildOwnHeap(t, ownHeapTags)
-	for _, name := range []string{"OwnHeapForms", "OwnHeapKept", "OwnHeapExchange", "OwnHeapLookup", "OwnHeapStats"} {
+	for _, name := range []string{"OwnHeapForms", "OwnHeapKept", "OwnHeapExchange", "OwnHeapLookup", "OwnHeapStats", "OwnHeapSame"} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			runOwnHeap(t, exe, name)

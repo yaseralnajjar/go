@@ -29,6 +29,7 @@ type builder struct {
 	labels  map[*types.Sym]*Block
 	next    *Block // body of the following switch case, for fallthrough
 	ret     *Block
+	leaving bool // the blocks from now on do, see Block
 	defers  []*deferred
 }
 
@@ -130,6 +131,7 @@ func (b *builder) function() {
 	b.block(&b.Fn.Body)
 	b.jump(b.ret)
 	b.at = position{}
+	b.leaving, b.ret.Leaving, b.Fail.Leaving = true, true, true
 
 	// Deferred calls run on the way out. After a panic, one of them may
 	// recover, and then the function returns the current values of its
@@ -270,7 +272,7 @@ func (b *builder) declare(n *ir.Name) {
 // Blocks.
 
 func (b *builder) newBlock() *Block {
-	blk := &Block{ID: len(b.Blocks)}
+	blk := &Block{ID: len(b.Blocks), Leaving: b.leaving}
 	b.Blocks = append(b.Blocks, blk)
 	return blk
 }

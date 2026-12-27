@@ -49,8 +49,13 @@ type solver struct {
 	moves     map[ownerKey][]int32
 	decisions map[ownerKey]decision
 	// unsure has the steps that may also leave the cell responsible, or make
-	// one of several others so. That depends on a value at run time.
+	// one of several others so. That depends on a value at run time. It also
+	// has storage in the hidden slot that has to stay there when the step may
+	// put more into it. No other part of the plan mentions that.
 	unsure map[ownerKey]bool
+	// inexact has the steps that make one of several words responsible. The
+	// plan does not know which, and names only the first.
+	inexact map[ownerKey]bool
 }
 
 // A resolver returns the summary of a function. If there is none it
@@ -162,6 +167,7 @@ func solve(g *Graph, live *liveness, resolve resolver) *solver {
 		v.moves = make(map[ownerKey][]int32)
 		v.decisions = make(map[ownerKey]decision)
 		v.unsure = make(map[ownerKey]bool)
+		v.inexact = make(map[ownerKey]bool)
 		v.returned = nil
 		for _, b := range g.Blocks {
 			if v.entry[b.ID] != nil {
@@ -1091,6 +1097,8 @@ func (v *solver) storeEvent(s *state, e *Event) {
 				cells, exact := v.locate(a, e.Off, n)
 				if exact {
 					cells.lo += t.word
+				} else if v.final {
+					v.inexact[ownerKey{v.event, t.cell, t.obj}] = true
 				}
 				to = append(to, cells.lo)
 			case o == t.obj && v.single(o):

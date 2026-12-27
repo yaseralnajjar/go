@@ -31,6 +31,7 @@ func init() {
 	register("OwnHeapExchange", OwnHeapExchange)
 	register("OwnHeapLookup", OwnHeapLookup)
 	register("OwnHeapStats", OwnHeapStats)
+	register("OwnHeapSame", OwnHeapSame)
 	register("OwnHeapCaps", OwnHeapCaps)
 	register("OwnHeapInvalid", OwnHeapInvalid)
 }
@@ -38,6 +39,10 @@ func init() {
 //go:linkname ownrelease runtime.ownrelease
 //go:noescape
 func ownrelease(p unsafe.Pointer)
+
+//go:linkname ownsame runtime.ownsame
+//go:noescape
+func ownsame(p, q unsafe.Pointer) bool
 
 //go:linkname ownlive runtime.ownlive
 func ownlive() (objects, bytes int64)
@@ -718,6 +723,46 @@ func ownHeapCaps() (hash uint64) {
 		add(cap([]rune(strings.Repeat("x", n))))
 	}
 	return hash
+}
+
+// OwnHeapSame compares pointers into the same object and into different ones.
+func OwnHeapSame() {
+	ownLimitTime()
+	small := make([]*ownNode, 1000) // many of them are neighbors
+	for i := range small {
+		small[i] = ownNew[ownNode]()
+	}
+	large, other := ownNew[[100000]byte](), ownNew[[100000]byte]()
+	check := func(name string, p, q unsafe.Pointer, want bool) {
+		if ownsame(p, q) != want || ownsame(q, p) != want {
+			ownFail("%s: ownsame(%p, %p) and with the operands exchanged is not %v", name, p, q, want)
+		}
+	}
+	for i, n := range small {
+		p, last := unsafe.Pointer(n), unsafe.Pointer(&n.v[2])
+		check("object", p, p, true)
+		check("interior", p, last, true)
+		check("two interior", unsafe.Pointer(&n.name), last, true)
+		check("nil", p, nil, false)
+		check("global", p, unsafe.Pointer(&ownN), false)
+		check("large", p, unsafe.Pointer(large), false)
+		for _, m := range small[:i] {
+			check("neighbor", last, unsafe.Pointer(m), false)
+		}
+	}
+	check("two nil", nil, nil, false)
+	check("large", unsafe.Pointer(large), unsafe.Pointer(&large[99999]), true)
+	check("two large", unsafe.Pointer(&large[99999]), unsafe.Pointer(other), false)
+	check("same global", unsafe.Pointer(&ownN), unsafe.Pointer(&ownN), true)
+	check("two globals", unsafe.Pointer(&ownN), unsafe.Pointer(&ownOne), false)
+
+	// Passing these to check would move the variable to the heap.
+	var frame [2]int
+	x, y, p := unsafe.Pointer(&frame), unsafe.Pointer(&frame[1]), unsafe.Pointer(small[0])
+	if !ownsame(x, x) || ownsame(x, y) || ownsame(x, p) || ownsame(p, x) || ownsame(x, nil) {
+		ownFail("wrong result for a pointer into the frame")
+	}
+	fmt.Println("OK")
 }
 
 // OwnHeapInvalid makes the invalid release that OWNHEAP_CASE names.

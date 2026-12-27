@@ -1234,7 +1234,7 @@ func (g *generator) placeOf(k kind) string {
 
 func (g *generator) stmt() {
 	nested := g.depth < 3
-	switch g.Intn(65) {
+	switch g.Intn(75) {
 	case 0, 1, 2:
 		x := g.declare(kNode, g.expr(kNode, 2))
 		if g.Intn(4) == 0 && g.named {
@@ -1540,6 +1540,8 @@ func (g *generator) stmt() {
 		g.wideStmt()
 	case 64:
 		g.recoverStmt()
+	default:
+		g.exchangeStmt()
 	}
 }
 
@@ -1762,6 +1764,84 @@ func (g *generator) recoverStmt() {
 	g.line("if coin {")
 	g.line("\tpanic(%s)", g.pick(x, "&node{next: "+x+"}"))
 	g.line("}")
+}
+
+// exchangeStmt writes a loop in which variables exchange their storage, and
+// statements that use it afterwards. No other statement knows the variables, so
+// that nothing shares the storage.
+func (g *generator) exchangeStmt() {
+	k := g.pickKind([]kind{kNode, kNode, kStr, kBytes, kAny})
+	fresh := func() string {
+		switch k {
+		case kNode:
+			return g.pick("new(node)", "&node{str: \"k\"}")
+		case kBytes:
+			return "[]byte(" + g.newText() + ")"
+		case kAny:
+			return g.pick("any(new(node))", "any("+g.newText()+")")
+		}
+		return g.newText()
+	}
+	declare := func(value string) string {
+		x := g.name()
+		g.line("var %s %s = %s", x, kindTypes[k], value)
+		g.line("_ = %s", x)
+		return x
+	}
+	x, y, z := declare(fresh()), declare(fresh()), declare(g.pick(fresh(), typedNil(k)))
+	g.line("for coin {")
+	g.depth++
+	for range 1 + g.Intn(4) {
+		switch g.Intn(8) {
+		case 0, 1:
+			g.line("%s, %s = %s, %s", x, y, y, x)
+		case 2:
+			g.line("%s, %s, %s = %s, %s, %s", x, y, z, y, z, x)
+		case 3:
+			g.line("%s, %s = %s, %s", x, y, y, fresh())
+		case 4:
+			g.line("if coin {")
+			g.line("\t%s = %s", g.pick(x, y, z), fresh())
+			g.line("}")
+		case 5:
+			g.line("if coin {")
+			g.line("\t%s", g.pick("break", "continue"))
+			g.line("}")
+		case 6:
+			g.line("%s = %s", z, g.pick(x, y))
+		case 7:
+			t := declare(x)
+			g.line("%s = %s", x, y)
+			g.line("%s = %s", y, t)
+		}
+	}
+	g.depth--
+	g.line("}")
+	n := g.variable(kNode)
+	g.line("if %s != nil {", n)
+	g.depth++
+	for _, v := range []string{x, y} {
+		switch k {
+		case kNode:
+			g.line("if %s != nil {", v)
+			g.line("\t%s.str += %s.str", n, v)
+			g.line("}")
+		case kStr:
+			g.line("%s.str += %s", n, v)
+		case kBytes:
+			g.line("%s.str += string(%s)", n, v)
+		case kAny:
+			t, ok := g.name(), g.name()
+			g.line("%s, %s := %s.(string)", t, ok, v)
+			g.line("_ = %s", ok)
+			g.line("%s.str += %s", n, t)
+		}
+	}
+	g.depth--
+	g.line("}")
+	if k == kNode && g.named && g.Intn(3) == 0 {
+		g.line("r = %s", g.pick(x, y, z))
+	}
 }
 
 // containerStmt writes a statement that changes a generic container.

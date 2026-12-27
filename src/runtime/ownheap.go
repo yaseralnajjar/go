@@ -213,6 +213,22 @@ func ownrelease(p unsafe.Pointer) {
 	ownfreeobject(p, s.elemsize)
 }
 
+// ownsame reports whether p and q point into the same object. It is false
+// if p is nil, and for different pointers to memory that is not from ownalloc.
+//
+//go:linkname ownsame
+func ownsame(p, q unsafe.Pointer) bool {
+	if p == q {
+		return p != nil
+	}
+	s := spanOf(uintptr(p))
+	if s == nil || !isown(s) || uintptr(p) < s.base() || uintptr(p) >= s.limit ||
+		uintptr(q) < s.base() || uintptr(q) >= s.limit {
+		return false
+	}
+	return s.objIndex(uintptr(p)) == s.objIndex(uintptr(q))
+}
+
 // ownfreeobject frees the object at p.
 func ownfreeobject(p unsafe.Pointer, size uintptr) {
 	if traceAllocFreeEnabled() {

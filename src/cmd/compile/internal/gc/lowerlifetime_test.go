@@ -182,7 +182,7 @@ func runner(t *testing.T, file, tags string) func(name string, args ...string) s
 	return func(name string, args ...string) string {
 		t.Helper()
 		obj, exe := filepath.Join(dir, name+".o"), filepath.Join(dir, name+".exe")
-		if out, err := compile(t, obj, append(args, "-p=main", filepath.Join("testdata", file))...); err != nil {
+		if out, err := compile(t, obj, append(args, "-p=main", "-importcfg="+importcfg, filepath.Join("testdata", file))...); err != nil {
 			t.Fatalf("compile %v: %v\n%s", args, err, out)
 		}
 		link := testenv.Command(t, testenv.GoToolPath(t), "tool", "link", "-importcfg="+importcfg, "-o", exe, obj)

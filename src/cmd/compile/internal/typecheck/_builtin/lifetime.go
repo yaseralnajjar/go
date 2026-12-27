@@ -13,3 +13,4 @@ package runtime
 import "unsafe"
 
 func ownrelease(p unsafe.Pointer)
+func ownsame(p, q unsafe.Pointer) bool
