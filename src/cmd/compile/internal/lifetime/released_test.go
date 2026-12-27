@@ -35,7 +35,7 @@ func TestReleased(t *testing.T) {
 	}{
 		{"net/url", 891, false},
 		{"encoding/json", 1133, false},
-		{"net/http", 4386, true},
+		{"net/http", 4453, true},
 	} {
 		ok := t.Run(test.root, func(t *testing.T) {
 			if test.long && testing.Short() {

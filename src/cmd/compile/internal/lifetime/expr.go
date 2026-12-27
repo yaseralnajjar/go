@@ -116,6 +116,10 @@ func (b *builder) namePlace(n *ir.Name) place {
 	if n.Class == ir.PEXTERN {
 		return b.globalPlace(n.Type())
 	}
+	if id, ok := b.addresses[n]; ok {
+		// What happens to the number from here on is not known.
+		b.emit(&Event{Op: OpExpose, Node: n, Src: b.whole(id), Cause: causeAddress})
+	}
 	if id, ok := b.names[n]; ok {
 		return place{kind: placeFrame, frame: b.whole(id), typ: n.Type()}
 	}
@@ -461,6 +465,12 @@ func (b *builder) evaluate(n ir.Node) Ref {
 
 	case ir.OEQ, ir.ONE, ir.OLT, ir.OLE, ir.OGT, ir.OGE:
 		n := n.(*ir.BinaryExpr)
+		if n.X.Type().IsUintptr() {
+			for _, x := range append(b.address(n.X), b.address(n.Y)...) {
+				b.examine(x, n)
+			}
+			return none
+		}
 		x := b.value(n.X)
 		y := b.value(n.Y)
 		if !ir.IsNil(n.X) && !ir.IsNil(n.Y) {
@@ -801,18 +811,23 @@ func (b *builder) closure(n *ir.ClosureExpr) Ref {
 }
 
 func (b *builder) convert(n *ir.ConvExpr) Ref {
-	v := b.value(n.X)
 	from, to := n.X.Type(), n.Type()
+	if from.IsUintptr() && to.IsUnsafePtr() {
+		list := b.address(n.X)
+		if len(list) == 0 {
+			// The number may be the address of anything that was converted
+			// to one, all of which is out of the analysis's control.
+			return b.whole(b.Global)
+		}
+		return b.shift(b.anyOf(list, n), unknownOffset, n)
+	}
+	v := b.value(n.X)
 	if from.IsUnsafePtr() != to.IsUnsafePtr() {
 		b.Recasts = b.Recasts || from.IsPtr() && leadsToMap(from) || to.IsPtr() && leadsToMap(to)
 	}
 	switch {
 	case from.Kind() == types.TNIL || to.Kind() == types.TNIL:
 		return v
-	case to.IsUnsafePtr() && from.IsUintptr():
-		// The number may be the address of anything that was converted
-		// to one, all of which is out of the analysis's control.
-		return b.whole(b.Global)
 	case from.IsUnsafePtr() && !to.IsUnsafePtr() && b.layouts.of(to).len() != 0:
 		b.Untyped = true
 		if to.IsPtr() && hasUintptr(to.Elem()) {
@@ -829,6 +844,106 @@ func (b *builder) convert(n *ir.ConvExpr) Ref {
 		return none
 	}
 	return v
+}
+
+// address evaluates n, a uintptr, and returns the pointers that it is
+// calculated from. They are not exposed. The caller has to see to it that the
+// number has no use that the analysis does not follow.
+//
+// The rules of package unsafe allow a program to add an offset to an address,
+// to subtract one, and to round with &^, if the result stays in the same
+// storage. So an operand that is only a number does not matter there. With
+// another operator it could be an address that the result reveals.
+func (b *builder) address(n ir.Node) []Ref {
+	if len(n.Init()) != 0 {
+		b.unsupported(n, "%v with statements attached", n.Op())
+	}
+	switch n.Op() {
+	case ir.OPAREN:
+		return b.address(n.(*ir.ParenExpr).X)
+
+	case ir.ONAME:
+		if id, ok := b.addresses[n.(*ir.Name)]; ok {
+			return []Ref{b.whole(id)}
+		}
+
+	case ir.OCONV, ir.OCONVNOP:
+		n := n.(*ir.ConvExpr)
+		if n.X.Type().IsUintptr() {
+			return b.address(n.X)
+		}
+		if n.X.Type().IsUnsafePtr() {
+			if v := b.value(n.X); v.N != 0 {
+				return []Ref{v}
+			}
+			return nil
+		}
+
+	case ir.OPLUS, ir.ONEG, ir.OBITNOT:
+		return b.address(n.(*ir.UnaryExpr).X)
+
+	case ir.OADD, ir.OSUB, ir.OANDNOT, ir.OOR, ir.OXOR, ir.OAND, ir.OMUL, ir.ODIV, ir.OMOD:
+		n := n.(*ir.BinaryExpr)
+		list := append(b.address(n.X), b.address(n.Y)...)
+		if arithmeticFails(n.Op(), n.Y) {
+			b.check(n)
+		}
+		offset := n.Op() == ir.OADD || n.Op() == ir.OSUB || n.Op() == ir.OANDNOT
+		if len(list) != 0 && !offset && n.X.Op() != ir.OLITERAL && n.Y.Op() != ir.OLITERAL {
+			list = append(list, b.whole(b.Global))
+		}
+		return list
+
+	case ir.OLSH, ir.ORSH:
+		n := n.(*ir.BinaryExpr)
+		list := b.address(n.X)
+		b.value(n.Y)
+		if arithmeticFails(n.Op(), n.Y) {
+			b.check(n)
+		}
+		return list
+	}
+	b.value(n)
+	return nil
+}
+
+// anyOf returns a pointer that is one of list, which is not empty.
+func (b *builder) anyOf(list []Ref, n ir.Node) Ref {
+	if len(list) == 1 {
+		return list[0]
+	}
+	dst := b.pointerTemp()
+	for i, x := range list {
+		b.emit(&Event{Op: OpCopy, Node: n, Dst: dst, Src: x, Maybe: i != 0, Lend: true})
+	}
+	return dst
+}
+
+// assignAddress translates n if it assigns a number to a variable. If the
+// number is calculated from pointers and the variable never gets another one, a
+// slot takes the pointers. The slot is not responsible for what they refer to.
+// Using the variable in a calculation that address follows reads the slot, and
+// any other use exposes the pointers, see namePlace.
+func (b *builder) assignAddress(n *ir.AssignStmt) bool {
+	x, ok := n.X.(*ir.Name)
+	if !ok || n.Y == nil || !x.Type().IsUintptr() || x.Class != ir.PAUTO || x.Defn != ir.Node(n) {
+		return false
+	}
+	list := b.address(n.Y)
+	if len(list) == 0 {
+		return true
+	}
+	if ir.Reassigned(x) {
+		for _, v := range list {
+			b.emit(&Event{Op: OpExpose, Node: n, Src: v, Cause: causeAddress})
+		}
+		return true
+	}
+	t := types.Types[types.TUNSAFEPTR]
+	id := b.addSlot(&Slot{Kind: slotTemp, typ: t, words: b.layouts.of(t)})
+	b.addresses[x] = id
+	b.emit(&Event{Op: OpCopy, Node: n, Dst: b.whole(id), Src: b.anyOf(list, n), Lend: true})
+	return true
 }
 
 // hasUintptr reports whether a value of type t contains a uintptr.

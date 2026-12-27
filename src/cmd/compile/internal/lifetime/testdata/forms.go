@@ -4,6 +4,7 @@
 
 package p
 
+import "unsafe"
 import "dep"
 
 // These functions are compiled together with the random program, which
@@ -878,6 +879,17 @@ func recoveredOr(p *node) (r *node) {
 		p = n.any.(*node) // fails
 	}
 	return new(node)
+}
+
+// The first string is in use after x has another value, though only a number
+// says so.
+func randomAddress(p, q *node) (r *node, s string) {
+	x := new(string)
+	*x = p.str
+	a := uintptr(unsafe.Pointer(x))
+	x = &q.str
+	s = *(*string)(unsafe.Pointer(a ^ 0))
+	return
 }
 
 // The following functions call each other. The first and the last one each keep a

@@ -353,7 +353,10 @@ func (v *solver) step(s *state, e *Event, fail func(*state)) {
 			old = maybe
 		}
 		vals := v.read(s, e.Src, e.Dst.N)
-		moves := v.given(s, e.Src, e.Move)
+		var moves []transfer
+		if !e.Lend {
+			moves = v.given(s, e.Src, e.Move)
+		}
 		v.assign(s, e.Dst, vals, old)
 		// Storage that a step creates and moves exists only if the step
 		// takes place. If one of several words is read, the others keep

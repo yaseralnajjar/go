@@ -473,8 +473,9 @@ type interpreter struct {
 type activation struct {
 	fn        *ir.Func
 	env       map[*ir.Name]*memory
-	temps     []*memory  // the temporaries of package walk among env
-	label     *types.Sym // where to go
+	numbers   map[*ir.Name]pointer // the pointers that numbers are the addresses of
+	temps     []*memory            // the temporaries of package walk among env
+	label     *types.Sym           // where to go
 	defers    []pointer
 	panicking bool
 	value     pointer     // of the panic
@@ -544,7 +545,7 @@ func (in *interpreter) call(fn *ir.Func, closure *memory, args [][]pointer, defe
 		}(in.running)
 		in.running = c
 	}
-	a := &activation{fn: fn, env: make(map[*ir.Name]*memory), deferring: deferring}
+	a := &activation{fn: fn, env: make(map[*ir.Name]*memory), numbers: make(map[*ir.Name]pointer), deferring: deferring}
 	if closure != nil {
 		for name, m := range closure.env {
 			a.env[name] = m
@@ -769,6 +770,8 @@ func (in *interpreter) assign(a *activation, n *ir.AssignStmt) {
 		p.mem.basic = strconv.FormatBool(yes)
 	case t.IsInteger() && ir.IsAutoTmp(n.X):
 		p.mem.basic = in.number(a, n.Y)
+	case t.IsUintptr():
+		a.numbers[n.X.(*ir.Name)] = in.address(a, n.Y)
 	default:
 		in.store(p, t, in.value(a, n.Y))
 	}
@@ -1192,6 +1195,28 @@ func (in *interpreter) int(a *activation, n ir.Node) int32 {
 	return int32(i)
 }
 
+// address returns the pointer that n, a uintptr, is the address of. The
+// calculations in the random program do not change an address.
+func (in *interpreter) address(a *activation, n ir.Node) pointer {
+	switch n.Op() {
+	case ir.OPAREN:
+		return in.address(a, n.(*ir.ParenExpr).X)
+	case ir.ONAME:
+		if p, ok := a.numbers[n.(*ir.Name)]; ok {
+			return p
+		}
+	case ir.OXOR:
+		if n := n.(*ir.BinaryExpr); n.Y.Op() == ir.OLITERAL && ir.Int64Val(n.Y) == 0 {
+			return in.address(a, n.X)
+		}
+	case ir.OCONVNOP:
+		if x := n.(*ir.ConvExpr).X; x.Type().IsUnsafePtr() {
+			return in.value(a, x)[0]
+		}
+	}
+	panic(fmt.Sprintf("%v: address %v", line(n), n))
+}
+
 // children returns the operands of n, without the statements that come
 // before it.
 func children(n ir.Node) (list []ir.Node) {
@@ -1398,6 +1423,9 @@ func (in *interpreter) valueSkipInit(a *activation, n ir.Node) []pointer {
 			// A word of a dictionary, which is the address of other
 			// read-only data.
 			return []pointer{{mem: staticData(in.place(a, x).target())}}
+		}
+		if x.Type().IsUintptr() && n.Type().IsUnsafePtr() {
+			return []pointer{in.address(a, x)}
 		}
 		p := in.value(a, x)
 		if n.Type().IsUintptr() {

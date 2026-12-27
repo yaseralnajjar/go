@@ -1446,7 +1446,24 @@ func (g *generator) stmt() {
 		}
 	case 44, 45:
 		if x := g.variable(kBytes); x != "" {
-			switch g.Intn(7) {
+			switch g.Intn(9) {
+			case 7, 8:
+				// The address is a number for a while. The storage has to
+				// exist until there is a pointer to it again.
+				y := g.variable(kRef1)
+				if y == "" || g.Intn(4) != 0 {
+					y = g.declare(kRef1, "new(string)")
+					g.line("*%s = %s", y, g.expr(kStr, 0))
+				}
+				num := g.name()
+				g.line("%s := uintptr(unsafe.Pointer(%s))", num, y)
+				if g.Intn(4) != 0 {
+					g.line("%s = %s", y, g.expr(kRef1, 0))
+				}
+				z := g.declare(kRef1, "(*string)(unsafe.Pointer("+num+" ^ 0))")
+				if n := g.variable(kNode); n != "" {
+					g.line("%s.str = *%s", n, z)
+				}
 			case 0:
 				// This writes to x, but changes nothing.
 				g.line("copy(%s, %s)", x, x)

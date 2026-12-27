@@ -37,7 +37,7 @@ func TestMain(m *testing.M) {
 // of a line has a regular expression for each report on it.
 func TestOwners(t *testing.T) {
 	importcfg := lifetime.ImportDep(t)
-	for _, name := range []string{"owners.go", "imported.go"} {
+	for _, name := range []string{"owners.go", "imported.go", "address.go"} {
 		t.Run(name, func(t *testing.T) {
 			file := filepath.Join("testdata", name)
 			out, _ := lifetime.Compile(t, "-p=x", importcfg, "-d=lifetime=2", file)

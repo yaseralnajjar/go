@@ -384,6 +384,11 @@ func TestSolverFaults(t *testing.T) {
 			summary: same,
 		},
 		{
+			name:    "addresses in numbers",
+			graph:   without(func(e *Event) bool { return e.Op == OpCopy && e.Lend }),
+			summary: same,
+		},
+		{
 			name:    "maps in use by a loop",
 			graph:   without(func(e *Event) bool { return e.Op == OpUse && e.Node.Op() == ir.ORANGE }),
 			summary: same,

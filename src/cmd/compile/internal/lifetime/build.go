@@ -21,6 +21,10 @@ type builder struct {
 	captures map[*ir.Name]int32  // captures by reference, as offsets into the closure
 	lent     map[*ir.Name]bool   // pointers that a call gets as numbers, see lends
 
+	// addresses has the variables that hold a number calculated from a
+	// pointer, with a slot for that pointer, see assignAddress.
+	addresses map[*ir.Name]slotID
+
 	at      position
 	cur     *Block // nil after a statement that does not complete
 	scopes  [][]slotID
@@ -63,12 +67,13 @@ func (b *builder) unsupported(n ir.Node, format string, args ...any) {
 // it returns the reason instead of a graph.
 func build(fn *ir.Func, l *layouts) (g *Graph, fail *unsupported) {
 	b := &builder{
-		Graph:    &Graph{Fn: fn, layouts: l},
-		names:    make(map[*ir.Name]slotID),
-		captures: make(map[*ir.Name]int32),
-		lent:     make(map[*ir.Name]bool),
-		free:     make(map[*types.Type][]slotID),
-		labels:   make(map[*types.Sym]*Block),
+		Graph:     &Graph{Fn: fn, layouts: l},
+		names:     make(map[*ir.Name]slotID),
+		captures:  make(map[*ir.Name]int32),
+		lent:      make(map[*ir.Name]bool),
+		addresses: make(map[*ir.Name]slotID),
+		free:      make(map[*types.Type][]slotID),
+		labels:    make(map[*types.Sym]*Block),
 	}
 	defer func() {
 		if e := recover(); e != nil {
@@ -414,6 +419,9 @@ func (b *builder) simpleStmt(n ir.Node) {
 
 	case ir.OAS:
 		n := n.(*ir.AssignStmt)
+		if b.assignAddress(n) {
+			break
+		}
 		p := b.place(n.X)
 		if n.Y == nil {
 			b.store(p, none, n)
