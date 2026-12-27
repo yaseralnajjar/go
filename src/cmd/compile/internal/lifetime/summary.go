@@ -878,6 +878,10 @@ func (v *solver) apply(s *state, f *callee) (called setID) {
 			})
 			if holders != 0 {
 				v.lend(s, x, holders, true)
+				for _, a := range v.list(x) {
+					grow(&v.hidden, int(objectOf(a)))
+					v.hidden[objectOf(a)] = true
+				}
 			}
 		}
 	}

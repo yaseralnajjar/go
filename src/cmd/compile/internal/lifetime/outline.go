@@ -226,6 +226,9 @@ func (v *solver) near(s *state, shared map[object]cause) map[object]bool {
 // on one path, and refers to another one only on a different path, then no
 // execution shares the other one. An outline does not tell paths apart, so
 // whoever reads it has to expect that.
+//
+// Hidden objects count as shared too. Something in the outline leads to them
+// that the outline can only call unknown storage.
 func (v *solver) closed(s *state) map[object]cause {
 	shared := make(map[object]cause)
 	var work []object
@@ -239,6 +242,11 @@ func (v *solver) closed(s *state) map[object]cause {
 		}
 	}
 	add(s.shared, v.cause)
+	for o, hidden := range v.hidden {
+		if hidden {
+			add(v.of(addrOf(object(o), unknownOffset)), func(object) cause { return causeStored })
+		}
+	}
 	for len(work) != 0 {
 		o := work[len(work)-1]
 		work = work[:len(work)-1]

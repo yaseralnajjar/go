@@ -224,7 +224,9 @@ func (h *happening) breaks(sum *summary) string {
 				continue // others are responsible for it and for what it leads to
 			}
 			for _, mem := range h.older(slices.Concat(x.mem.contents()...), map[*memory]bool{x.mem: true}) {
-				if !h.names(sum, &r.keeps, mem) {
+				// If r.unknown is set, the new storage can be what others
+				// are responsible for, and so is what it leads to.
+				if !h.names(sum, &r.keeps, mem) && !(r.unknown && h.names(sum, &origin{unknown: true}, mem)) {
 					return fmt.Sprintf("returns storage that leads to older storage as result %d", k)
 				}
 			}

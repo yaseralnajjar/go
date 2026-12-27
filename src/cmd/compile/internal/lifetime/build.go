@@ -82,6 +82,9 @@ func build(fn *ir.Func, l *layouts) (g *Graph, fail *unsupported) {
 }
 
 func (b *builder) function() {
+	if b.Fn.Pragma&ir.CgoUnsafeArgs != 0 {
+		b.unsupported(b.Fn, "results that are set through the address of a parameter")
+	}
 	b.Global = b.addSlot(&Slot{Kind: slotGlobal, words: b.layouts.of(types.Types[types.TUNSAFEPTR])})
 	b.Entry = b.newBlock()
 	b.Fail = b.newBlock()

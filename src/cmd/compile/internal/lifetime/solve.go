@@ -33,6 +33,7 @@ type solver struct {
 	// These accumulate over all visits.
 	why    []cause  // by object: how it became shared
 	lentTo []uint64 // by object: inputs whose storage may refer to it
+	hidden []bool   // by object: a callee has stored it in storage that no object describes
 	facts  []facts  // by site
 	caught bool     // a deferred call may stop a panic
 	effect summary
@@ -112,8 +113,8 @@ const (
 )
 
 // maxSteps bounds the work spent on one function, counted in events and
-// in objects visited because of an event.
-const maxSteps = 4 << 20
+// in addresses visited because of an event.
+const maxSteps = 64 << 20
 
 // solve analyzes g. It returns nil if that takes too long.
 func solve(g *Graph, live *liveness, resolve resolver) *solver {
@@ -130,9 +131,6 @@ func solve(g *Graph, live *liveness, resolve resolver) *solver {
 	work := newWorklist(g)
 	work.add(g.Entry)
 	for b := work.next(); b != nil; b = work.next() {
-		if v.steps += len(b.Events) + 1; v.steps > maxSteps {
-			return nil
-		}
 		caught := v.caught
 		v.block(b, func(to *Block, s *state) {
 			if to == g.Caught && !v.caught {
@@ -145,6 +143,9 @@ func solve(g *Graph, live *liveness, resolve resolver) *solver {
 				work.add(to)
 			}
 		})
+		if v.steps > maxSteps {
+			return nil
+		}
 		if g.Untyped != untyped {
 			// The steps so far have relied on types.
 			return solve(g, live, resolve)
@@ -174,6 +175,9 @@ func solve(g *Graph, live *liveness, resolve resolver) *solver {
 				v.noting = returning[b.ID]
 				v.block(b, func(*Block, *state) {})
 			}
+		}
+		if v.steps > maxSteps {
+			return nil
 		}
 		if slices.Equal(why, v.why) && slices.Equal(lentTo, v.lentTo) {
 			v.withdraw()
@@ -289,10 +293,15 @@ func (w *worklist) next() *Block {
 	return nil
 }
 
-// block applies the events of b to its entry state.
+// block applies the events of b to its entry state. It gives up if there have
+// been too many steps.
 func (v *solver) block(b *Block, flow func(*Block, *state)) {
+	v.steps++
 	s := v.entry[b.ID].copy()
 	for i, e := range b.Events {
+		if v.steps++; v.steps > maxSteps {
+			return
+		}
 		v.event, v.after = e, v.live.after[b.ID][i]
 		if e.Fail && e.Op != OpCall {
 			flow(v.Fail, s)
@@ -623,6 +632,8 @@ func (v *solver) create(s *state, site siteID, values ...[]setID) object {
 	v.addCause(old, v.cause(o))
 	grow(&v.lentTo, int(max(o, old)))
 	v.lentTo[old] |= v.lentTo[o]
+	grow(&v.hidden, int(max(o, old)))
+	v.hidden[old] = v.hidden[old] || v.hidden[o]
 	grow(&v.stores, int(max(o, old)))
 	v.stores[old].add(v.stores[o])
 	return o
@@ -1273,6 +1284,7 @@ func (v *solver) share(s *state, addrs setID, c cause) {
 	for len(work) != 0 {
 		a := work[len(work)-1]
 		work = work[:len(work)-1]
+		v.steps++
 		if seen[a] {
 			continue
 		}
@@ -1287,7 +1299,6 @@ func (v *solver) share(s *state, addrs setID, c cause) {
 			continue
 		}
 		opened[o] = true
-		v.steps++
 		v.addCause(o, c)
 		if info.kind == objExternal && info.input >= 0 {
 			v.effect.at(info).causes |= c
@@ -1332,6 +1343,7 @@ func (v *solver) lend(s *state, addrs setID, inputs uint64, within bool) {
 	for len(work) != 0 {
 		it := work[len(work)-1]
 		work = work[:len(work)-1]
+		v.steps++
 		if seen[it] {
 			continue
 		}
@@ -1348,7 +1360,6 @@ func (v *solver) lend(s *state, addrs setID, inputs uint64, within bool) {
 			continue
 		}
 		opened[whole] = true
-		v.steps++
 		grow(&v.lentTo, int(o))
 		v.lentTo[o] |= inputs
 		if info.kind == objExternal && info.input >= 0 {

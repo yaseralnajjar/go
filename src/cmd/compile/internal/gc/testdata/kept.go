@@ -39,9 +39,50 @@ func chosenUnsafe(n int) uint64 {
 	return *(*uint64)(unsafe.Pointer(&f))
 }
 
+func one(yield func(int) bool) { yield(1) }
+
+func fail(p *point) {
+	if p.x > 0 {
+		panic("fail")
+	}
+}
+
+// The function returns the first point, because a deferred call stops the
+// panic. The defer statement is in the body of a range over a function.
+func recovered(n int) (r *point) {
+	for range one {
+		defer func() { recover() }()
+	}
+	p := newPoint(n)
+	r = p
+	p.y++ // p is still the owner
+	p = newPoint(n + 10)
+	fail(p)
+	r = p
+	return r
+}
+
+var ints []int64
+
+// The same, but what fails is an allocation of a constant size.
+func tooLarge(n int) (r *point) {
+	defer func() { recover() }()
+	p := newPoint(n)
+	r = p
+	p.y++
+	p = nil
+	ints = make([]int64, 1<<60)
+	r = nil
+	return r
+}
+
 func main() {
 	chosen(7)
 	println("chosen", kept.x, kept.y)
 	bits := chosenUnsafe(8)
 	println("chosenUnsafe", kept.x, kept.y, bits)
+	p := recovered(9)
+	println("recovered", p.x, p.y)
+	p = tooLarge(10)
+	println("tooLarge", p.x, p.y)
 }

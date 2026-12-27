@@ -376,8 +376,8 @@ func (b *builder) evaluate(n ir.Node) Ref {
 		n := n.(*ir.MakeExpr)
 		b.value(n.Len)
 		b.value(n.Cap)
-		if n.Len != nil && n.Len.Op() != ir.OLITERAL || n.Cap != nil && n.Cap.Op() != ir.OLITERAL {
-			b.check(n)
+		if !inFrame(n) || n.Len.Op() != ir.OLITERAL {
+			b.check(n) // even a constant size may be too large
 		}
 		l, _ := b.layouts.pointee(n.Type())
 		return b.alloc(&Site{Kind: siteMake, Node: n, Type: n.Type(), words: l, many: true})
@@ -958,6 +958,11 @@ func (b *builder) assignOp(n *ir.AssignOpStmt) {
 
 // operands evaluates the callee and arguments of a call.
 func (b *builder) operands(n *ir.CallExpr) *Call {
+	if x, ok := n.Fun.(*ir.Name); ok && x.Sym().Pkg == ir.Pkgs.Runtime && x.Sym().Name == "deferrangefunc" {
+		// The body defers calls that run when this function returns, and
+		// that may stop its panic.
+		b.unsupported(n, "range over a function whose body has a defer statement")
+	}
 	call := &Call{Fun: none}
 	if n.Op() == ir.OCALLINTER {
 		call.Iface = true

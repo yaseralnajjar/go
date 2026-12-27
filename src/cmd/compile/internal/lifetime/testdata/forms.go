@@ -743,6 +743,15 @@ func keptText(q *node) {
 	q.str = x
 }
 
+// In a split program storeBehind is imported. Then no object stands for the new
+// node, and the caller has to know that something leads to q all the same.
+func randomBehind(p, q *node) (r *node) {
+	storeBehind(p, q)
+	return
+}
+
+func storeBehind(p, q *node) { p.next = &node{other: q} }
+
 // If the type assertion fails, x keeps the string or the node.
 func randomOptional(p, q *node) (r *node) {
 	var x any = q.str + "x"

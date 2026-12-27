@@ -46,6 +46,44 @@ func TestOwners(t *testing.T) {
 	}
 }
 
+// TestLeftOut checks that functions in which nothing can be released, or that
+// would take too long, are left out as a whole.
+func TestLeftOut(t *testing.T) {
+	var list strings.Builder
+	list.WriteString("func f() {\n\tvar x *T\n")
+	for range 12000 {
+		// Each call makes the whole list shared again.
+		list.WriteString("\tx = &T{x}\n\tuse(x)\n")
+	}
+	list.WriteString("}\n")
+	// The array is too large for the frame.
+	const usual = "func f() {\n\tx := new([1 << 15]T)\n\tread(&x[1])\n}\n"
+	for _, test := range []struct{ name, src, want string }{
+		{"usual", usual, "lowered: x: 1 sites released, 0 passed on, 0 left out"},
+		{"nosplit", "//go:nosplit\n" + usual, "left out: 1 function with go:nosplit or go:norace"},
+		{"norace", "//go:norace\n" + usual, "left out: 1 function with go:nosplit or go:norace"},
+		{"cgo", "//go:cgo_unsafe_args\n" + usual, "not analyzed: results that are set through the address of a parameter"},
+		{"range", "func f(seq func(func() bool)) {\n\tx := &T{}\n\tread(x)\n\tfor range seq {\n\t\tdefer read(nil)\n\t}\n}\n",
+			"not analyzed: range over a function whose body has a defer statement"},
+		{"large", list.String(), "not analyzed: too large"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if test.name == "large" && testing.Short() {
+				t.Skip("takes several seconds")
+			}
+			file := filepath.Join(t.TempDir(), "x.go")
+			src := "package x\n\ntype T struct{ next *T }\n\nvar use func(*T)\n\nvar sink T\n\n//go:noinline\nfunc read(x *T) {\n\tif x != nil && x.next == &sink {\n\t\tprintln()\n\t}\n}\n\n" + test.src
+			if err := os.WriteFile(file, []byte(src), 0o666); err != nil {
+				t.Fatal(err)
+			}
+			out, _ := lifetime.Compile(t, "-p=x", "-std", "-d=lowerlifetime=2,lifetime=2", file)
+			if !strings.Contains(string(out), test.want) {
+				t.Errorf("the output does not have %q:\n%.2000s", test.want, out)
+			}
+		})
+	}
+}
+
 func checkReports(t *testing.T, file, out string) {
 	src, err := os.ReadFile(file)
 	if err != nil {

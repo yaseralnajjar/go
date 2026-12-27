@@ -102,6 +102,7 @@ const (
 	whyPanic    = "the statement that changes its owner may panic after that"
 	whyUnnamed  = "no variable refers to it after the statement"
 	whyTail     = "function that ends with a tail call"
+	whyPragma   = "function with go:nosplit or go:norace"
 )
 
 // A stretch is a sequence of events with a common position for code after it.
@@ -152,8 +153,23 @@ func (p *program) lower() {
 
 func (l *lowered) leave(why string, n ir.Node) { l.left = append(l.left, omission{why, n}) }
 
+// restricted returns the reason why no code can be added to the function, or "",
+// and the node that it applies to.
+func (l *lowering) restricted() (string, ir.Node) {
+	switch {
+	case l.tail != nil:
+		return whyTail, l.tail
+	case l.Fn.Pragma&(ir.Nosplit|ir.Norace) != 0:
+		// It may run where the stack cannot grow and nothing can take a lock,
+		// such as between fork and exec.
+		return whyPragma, l.Fn
+	}
+	return "", nil
+}
+
 func (l *lowering) function() {
-	if l.tail == nil {
+	why, node := l.restricted()
+	if why == "" {
 		l.collect()
 	}
 	for id, site := range l.Sites {
@@ -165,8 +181,8 @@ func (l *lowering) function() {
 			l.leave(whyUnknown, site.Node)
 		case rep.class > classBounded:
 			l.leave(rep.class.String(), site.Node)
-		case l.tail != nil:
-			l.leave(whyTail, l.tail)
+		case why != "":
+			l.leave(why, node)
 		default:
 			l.site(siteID(id))
 		}
