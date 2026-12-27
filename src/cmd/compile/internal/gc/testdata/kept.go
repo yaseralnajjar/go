@@ -1141,6 +1141,289 @@ func made[T any](n int, zero T) T {
 
 func insideMade[T any](n int, zero T) *mapGroup { return groupOf(made(n, zero)) }
 
+// The operand has the type of a map whose entries have no pointers. The analysis
+// does not see that these functions load something from it.
+
+func typedGroup(m counts) *mapGroup { return (*(**mapHeader)(unsafe.Pointer(&m))).group }
+
+func insideTyped(n int) *mapGroup {
+	m := newCounts(n)
+	return typedGroup(m)
+}
+
+func setTypedGroup(m counts, to **mapGroup) { *to = (*(**mapHeader)(unsafe.Pointer(&m))).group }
+
+func insideTypedSet(n int) (g *mapGroup) {
+	m := newCounts(n)
+	setTypedGroup(m, &g)
+	return g
+}
+
+var keptGroup *mapGroup
+
+func keepTypedGroup(m counts) { keptGroup = (*(**mapHeader)(unsafe.Pointer(&m))).group }
+
+func insideTypedKept(n int) *mapGroup {
+	m := newCounts(n)
+	keepTypedGroup(m)
+	return nil
+}
+
+func sendTypedGroup(m counts, c chan *mapGroup) { c <- (*(**mapHeader)(unsafe.Pointer(&m))).group }
+
+func sendFrom(n int, c chan *mapGroup) {
+	m := newCounts(n)
+	sendTypedGroup(m, c)
+}
+
+func insideSent(n int) *mapGroup {
+	c := make(chan *mapGroup, 1)
+	sendFrom(n, c)
+	return <-c
+}
+
+func (h *mapHeader) first() *mapGroup { return h.group }
+
+func firstTypedGroup(m counts) *mapGroup {
+	f := (*mapHeader).first
+	return (*(*func(counts) *mapGroup)(unsafe.Pointer(&f)))(m)
+}
+
+func insideTypedFunc(n int) *mapGroup {
+	m := newCounts(n)
+	return firstTypedGroup(m)
+}
+
+func copyTyped(to, from counts) {
+	**(**mapHeader)(unsafe.Pointer(&to)) = **(**mapHeader)(unsafe.Pointer(&from))
+}
+
+func returnCopiedTyped(n int) counts {
+	a, b := newCounts(1), newCounts(n)
+	copyTyped(a, b)
+	return a
+}
+
+func typedTable(m counts) *mapTable { return *(*(**largeHeader)(unsafe.Pointer(&m))).tables }
+
+func insideTypedFrame(n int) (g *mapGroup, sum int) {
+	m := make(counts)
+	for i := range n {
+		m[i] = i
+	}
+	g = typedTable(m).group
+	return g, g.sum()
+}
+
+// These variables are smaller than the header of a map. They get their map after a
+// callee has made a pointer to it.
+
+func headerInBox(b *mapBox) **mapHeader { return (**mapHeader)(unsafe.Pointer(b)) }
+
+func insideBox(n int) *mapGroup {
+	var b mapBox
+	h := headerInBox(&b)
+	b.m = newCounts(n)
+	return (*h).group
+}
+
+func insideBoxes(n int) *mapGroup {
+	var b mapBox
+	p := &b
+	h := func(p **mapBox) **mapHeader { return (**mapHeader)(unsafe.Pointer(*p)) }(&p)
+	b.m = newCounts(n)
+	return (*h).group
+}
+
+func insideCapturedBox(n int) *mapGroup {
+	var b mapBox
+	f := func() **mapHeader { return (**mapHeader)(unsafe.Pointer(&b)) }
+	h := f()
+	b.m = newCounts(n)
+	return (*h).group
+}
+
+func headerInAny[T any](p *T) **mapHeader { return (**mapHeader)(unsafe.Pointer(p)) }
+
+func insideGenericBox(n int) *mapGroup {
+	var b mapBox
+	h := headerInAny(&b)
+	b.m = newCounts(n)
+	return (*h).group
+}
+
+func wordsOf(x *any) *[2]*mapHeader { return (*[2]*mapHeader)(unsafe.Pointer(x)) }
+
+func insideAnyLater(n int) *mapGroup {
+	var x any
+	words := wordsOf(&x)
+	x = countsIn(n)
+	return words[1].group
+}
+
+func newBox(n int) (b mapBox) {
+	h := headerInBox(&b)
+	b.m = newCounts(n)
+	keptGroup = (*h).group
+	return b
+}
+
+func insideBoxResult(n int) *mapGroup {
+	if len(newBox(n).m) != n {
+		return nil
+	}
+	return keptGroup
+}
+
+// Here such a variable has a pointer or a channel, and a map only for the callee.
+
+func asCountsIn(h **fullHeader) *counts { return (*counts)(unsafe.Pointer(h)) }
+
+func cloneLater(m counts) counts {
+	var h *fullHeader
+	p := asCountsIn(&h)
+	h = new(fullHeader)
+	*h = *(*fullHeader)(unsafe.Pointer(headerOf(m)))
+	return *p
+}
+
+func countsInChan(c *chan int) *counts { return (*counts)(unsafe.Pointer(c)) }
+
+func chanFrom(m counts) chan int {
+	h := new(fullHeader)
+	*h = *(*fullHeader)(unsafe.Pointer(headerOf(m)))
+	return *(*chan int)(unsafe.Pointer(&h))
+}
+
+func cloneChan(m counts) counts {
+	var c chan int
+	p := countsInChan(&c)
+	c = chanFrom(m)
+	return *p
+}
+
+// Here it is a string.
+
+func headerText(m counts) string {
+	h := new(fullHeader)
+	*h = *(*fullHeader)(unsafe.Pointer(headerOf(m)))
+	return unsafe.String((*byte)(unsafe.Pointer(h)), unsafe.Sizeof(*h))
+}
+
+func countsFrom(s string) counts {
+	p := unsafe.StringData(s)
+	return *(*counts)(unsafe.Pointer(&p))
+}
+
+func cloneText(m counts) counts { return countsFrom(headerText(m)) }
+
+// The function that makes the string does not show that there is a map.
+
+func textOf(h fullHeader) string {
+	p := new(fullHeader)
+	*p = h
+	return unsafe.String((*byte)(unsafe.Pointer(p)), unsafe.Sizeof(*p))
+}
+
+func returnClonedValue(n int) counts {
+	m := newCounts(n)
+	s := textOf(*(*fullHeader)(unsafe.Pointer(headerOf(m))))
+	if len(countsFrom(s)) != n {
+		return nil
+	}
+	return m
+}
+
+func bytesOf(h fullHeader) []byte {
+	p := new(fullHeader)
+	*p = h
+	return unsafe.Slice((*byte)(unsafe.Pointer(p)), unsafe.Sizeof(*p))
+}
+
+func countsFromBytes(b []byte) any {
+	p := unsafe.SliceData(b)
+	return *(*counts)(unsafe.Pointer(&p))
+}
+
+func returnClonedBytes(n int) counts {
+	m := newCounts(n)
+	b := bytesOf(*(*fullHeader)(unsafe.Pointer(headerOf(m))))
+	if len(countsFromBytes(b).(counts)) != n {
+		return nil
+	}
+	return m
+}
+
+// This function does not use package unsafe at all.
+func usedOf(h fullHeader) *uint64 {
+	p := new(fullHeader)
+	*p = h
+	return &p.used
+}
+
+func countsAt(p *uint64) counts { return *(*counts)(unsafe.Pointer(&p)) }
+
+func cloneUsed(h fullHeader) counts { return countsAt(usedOf(h)) }
+
+func returnClonedUsed(n int) counts {
+	m := newCounts(n)
+	if len(cloneUsed(*(*fullHeader)(unsafe.Pointer(headerOf(m))))) != n {
+		return nil
+	}
+	return m
+}
+
+func returnClonedLater(n int) counts {
+	m := newCounts(n)
+	if len(cloneLater(m)) != n {
+		return nil
+	}
+	return m
+}
+
+func returnClonedChan(n int) counts {
+	m := newCounts(n)
+	if len(cloneChan(m)) != n {
+		return nil
+	}
+	return m
+}
+
+func returnClonedText(n int) counts {
+	m := newCounts(n)
+	if len(cloneText(m)) != n {
+		return nil
+	}
+	return m
+}
+
+func openedMaps() {
+	for _, f := range []func(int) counts{
+		returnCopiedTyped, returnClonedLater, returnClonedChan, returnClonedText, returnClonedValue, returnClonedBytes, returnClonedUsed,
+	} {
+		m := f(6)
+		keepOther(6)
+		keepOther(6)
+		println("opened", len(m), m[5])
+	}
+	for _, f := range []func(int) *mapGroup{
+		insideTyped, insideTypedSet, insideSent, insideTypedFunc,
+		insideBox, insideBoxes, insideCapturedBox, insideGenericBox, insideAnyLater, insideBoxResult,
+	} {
+		g := f(6)
+		keepOther(6)
+		keepOther(6)
+		println("opened", g.slots[5].elem)
+	}
+	insideTypedKept(6)
+	keepOther(6)
+	keepOther(6)
+	println("opened", keptGroup.slots[5].elem)
+	g, sum := insideTypedFrame(50)
+	keepOther(50)
+	println("opened", g.sum() == sum)
+}
+
 func recastMaps() {
 	for _, f := range []func(int) counts{
 		returnElemAndMap, returnElemAnyAndMap, returnGroupAndAny, returnCopied, returnCopiedByCallee, returnCopiedToFrame, returnClonedAny, returnAsCounts,
@@ -1189,6 +1472,7 @@ func toldResults() {
 func maps() {
 	toldResults()
 	recastMaps()
+	openedMaps()
 	insideMaps()
 	println("previousMap", previousMap(6))
 	println("mapInRangeDefer", mapInRangeDefer(4))

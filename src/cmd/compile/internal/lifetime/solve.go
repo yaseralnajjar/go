@@ -187,7 +187,9 @@ func solve(g *Graph, live *liveness, resolve resolver) *solver {
 			v.withdraw()
 			v.effect.signals = v.signals()
 			v.effect.untyped = v.disguises()
-			v.openInputs()
+			if v.Recasts {
+				v.effect.openAll()
+			}
 			// An outline does not say what is opened.
 			if v.returned != nil && !v.effect.opens() {
 				v.effect.out = v.outline(v.returned)
@@ -943,12 +945,12 @@ func (v *solver) exit(s *state, e *Event) {
 			return
 		}
 		l := v.loaned(s, o, overwrite{})
-		if h != v.of(notHeld) {
-			f := &v.facts[v.info(o).site]
-			for _, c := range l.results {
-				if w := v.resultWord(c); !slices.Contains(f.returned, w) {
-					f.returned = append(f.returned, w)
-				}
+		// This includes storage without an owner, such as what another call has
+		// returned without a plan. The caller must not take it for new storage.
+		f := &v.facts[v.info(o).site]
+		for _, c := range l.results {
+			if w := v.resultWord(c); !slices.Contains(f.returned, w) {
+				f.returned = append(f.returned, w)
 			}
 		}
 		for _, c := range v.list(h) {
@@ -1296,7 +1298,7 @@ func (v *solver) addCause(o object, c cause) {
 func (v *solver) share(s *state, addrs setID, c cause) {
 	var found []wordAddr
 	seen := make(map[wordAddr]bool)
-	opened := make(map[object]bool)
+	opened, done := make(map[object]bool), make(map[setID]bool)
 	lent := s.lent
 	work := slices.Clone(v.list(addrs))
 	for len(work) != 0 {
@@ -1332,7 +1334,7 @@ func (v *solver) share(s *state, addrs setID, c cause) {
 				f.shared = v.event.Node
 			}
 		}
-		work = v.contents(s, info, work)
+		work = v.contents(s, info, work, done)
 		for _, p := range v.views[o] {
 			work = append(work, addrOf(p, unknownOffset))
 		}
@@ -1351,6 +1353,7 @@ func (v *solver) lend(s *state, addrs setID, inputs uint64, within bool) {
 	var found []wordAddr
 	seen := make(map[item]bool)
 	opened := make(map[item]bool)
+	done := map[bool]map[setID]bool{false: {}, true: {}} // by within
 	var work []item
 	add := func(list []wordAddr, within bool) {
 		for _, a := range list {
@@ -1392,16 +1395,20 @@ func (v *solver) lend(s *state, addrs setID, inputs uint64, within bool) {
 				f.stored = v.event.Node
 			}
 		}
-		add(v.contents(s, info, nil), it.within || info.kind != objExternal)
+		inside := it.within || info.kind != objExternal
+		add(v.contents(s, info, nil, done[inside]), inside)
 	}
 	s.lent = v.union(s.lent, v.of(found...))
 }
 
 // contents appends the addresses that the words of an object were set
-// to. The initial contents of external storage are implied.
-func (v *solver) contents(s *state, info objectInfo, list []int32) []int32 {
+// to. The initial contents of external storage are implied. The sets in done
+// are left out, and those that it has appended are added there. Many words can
+// have the same large set, above all in shared storage.
+func (v *solver) contents(s *state, info objectInfo, list []int32, done map[setID]bool) []int32 {
 	for c := info.base; c < info.base+info.words.len(); c++ {
-		if x := at(s.cells, c); x != unset {
+		if x := at(s.cells, c); x != unset && !done[x] {
+			done[x] = true
 			list = append(list, v.list(x)...)
 		}
 	}

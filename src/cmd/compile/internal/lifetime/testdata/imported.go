@@ -20,47 +20,50 @@ func keep0(a string) {
 	dep.Keep0(s)
 }
 
+// Nothing says whether a function of package dep recasts. So all storage with
+// pointers that it gets is shared.
+
 func keep1(a string) {
-	s := text(a) // want "variable: unique" "call result: shared: may be kept by an imported function"
+	s := text(a) // want "variable: shared: used with package unsafe" "call result: shared: may be kept by an imported function"
 	dep.Keep1(&s)
 }
 
 // The analysis does not tell s from what it refers to, seen from &p.
 func keep2(a string) {
 	s := text(a) // want "variable: shared" "call result: shared: may be kept by an imported function"
-	p := &s      // want "variable: unique"
+	p := &s      // want "variable: shared: used with package unsafe"
 	dep.Keep2(&p)
 }
 
 func keep3(a string) {
 	s := text(a) // want "variable: shared" "call result: shared: may be kept by an imported function"
 	p := &s      // want "variable: shared"
-	q := &p      // want "variable: unique"
+	q := &p      // want "variable: shared: used with package unsafe"
 	dep.Keep3(&q)
 }
 
 func set1(a string) {
-	s := text(a) // want "variable: unique" "call result: unplaced: a callee may overwrite its owner"
+	s := text(a) // want "variable: shared: used with package unsafe" "call result: shared: used with package unsafe"
 	dep.Set1(&s)
 }
 
-func set2(a string) {
-	s := text(a) // want "variable: unique" "call result: unplaced: a callee may overwrite its owner"
-	p := &s      // want "variable: unique"
-	dep.Set2(&p)
-}
-
 func set3(a string) {
-	s := text(a) // want "variable: unique" "call result: unplaced: a callee may overwrite its owner"
-	p := &s      // want "variable: unique"
-	q := &p      // want "variable: unique"
+	s := text(a) // want "variable: shared: used with package unsafe" "call result: shared: used with package unsafe"
+	p := &s      // want "variable: shared: used with package unsafe"
+	q := &p      // want "variable: shared: used with package unsafe"
 	dep.Set3(&q)
 }
 
+func get0(a string) byte {
+	s := string([]byte(a)) // want "conversion: unique; released at exit"
+	t := dep.Get0(s)       // want "call result: not analyzed: imported function"
+	return t[0]
+}
+
 func get3(a string) byte {
-	s := text(a)      // want "variable: unique" "call result: unique; released at exit"
-	p := &s           // want "variable: unique"
-	q := &p           // want "variable: unique"
+	s := text(a)      // want "variable: shared: used with package unsafe" "call result: shared: used with package unsafe"
+	p := &s           // want "variable: shared: used with package unsafe"
+	q := &p           // want "variable: shared: used with package unsafe"
 	t := dep.Get3(&q) // want "call result: not analyzed: imported function"
 	return t[0]
 }
@@ -68,7 +71,7 @@ func get3(a string) byte {
 func new3(a string) *string {
 	s := text(a)        // want "variable: shared" "call result: shared: may be kept by an imported function"
 	p := &s             // want "variable: shared"
-	q := &p             // want "variable: unique"
+	q := &p             // want "variable: shared: used with package unsafe"
 	return dep.New3(&q) // want "call result: not analyzed: imported function"
 }
 
@@ -84,7 +87,7 @@ func neighbor() string {
 
 // The result of Hide is x.
 func hidden() string {
-	x := new(string)                            // want "new: bounded: in use when its owner ends"
+	x := new(string)                            // want "new: shared: used with package unsafe"
 	y := (*string)(dep.Hide(unsafe.Pointer(x))) // want "call result: not analyzed: imported function"
 	x = nil
 	return *y
@@ -100,7 +103,7 @@ func address() string {
 // In the following functions y refers to x as storage of another type.
 
 func disguised() string {
-	x := new(dep.Text)                // want "new: bounded: in use when its owner ends"
+	x := new(dep.Text)                // want "new: shared: used with package unsafe"
 	y := dep.Disguise(x).(*dep.Other) // want "call result: not analyzed: imported function"
 	x = nil
 	return y.S
@@ -154,7 +157,7 @@ func exchangeText(a, b *buffer, p *dep.Text) string {
 }
 
 func viewedText() int {
-	p := new(dep.Text)           // want "new: bounded: in use when its owner ends"
+	p := new(dep.Text)           // want "new: shared: used with package unsafe"
 	var x buffer                 // want "variable: unique"
 	s := exchangeText(&x, &x, p) // want "call result: not analyzed: function that returns such a result"
 	p, x.s = nil, ""
@@ -165,8 +168,8 @@ func viewedText() int {
 // from package escape.
 
 func moved() int {
-	var p dep.Pair   // want "variable: unique"
-	x := new(string) // want "new: unplaced: a callee may overwrite its owner"
+	var p dep.Pair   // want "variable: shared: used with package unsafe"
+	x := new(string) // want "new: shared: used with package unsafe"
 	p.B = x
 	p.Move()
 	p.B, x = nil, nil
@@ -174,8 +177,8 @@ func moved() int {
 }
 
 func movedElement() int {
-	x := new(string)           // want "new: held: by an object"
-	list := make([]*string, 2) // want "make: unique; released at exit; in the frame$"
+	x := new(string)           // want "new: shared: used with package unsafe"
+	list := make([]*string, 2) // want "make: shared: used with package unsafe"
 	list[1] = x
 	dep.MoveElement(list)
 	list[1], x = nil, nil
@@ -186,8 +189,8 @@ func movedElement() int {
 func copyWords(dst, src **string)
 
 func copied() int {
-	var a, b *string // want "variable: unique" "variable: unique"
-	x := new(string) // want "new: unplaced: a callee may overwrite its owner"
+	var a, b *string // want "variable: shared: used with package unsafe" "variable: shared: used with package unsafe"
+	x := new(string) // want "new: shared: used with package unsafe"
 	b = x
 	copyWords(&a, &b)
 	b, x = nil, nil

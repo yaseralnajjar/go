@@ -17,20 +17,24 @@ package lifetime
 //
 //   - A map that the function creates is shared from the start. An interface that it
 //     gets from a call counts as a map, because it may have one in it.
-//   - If the function changes an operand, keeps it or returns it, the operand is
-//     opened. The caller then shares the maps that the operand leads to. It does the
-//     same with other storage if it may get that back, since that may be a map now.
+//   - It opens all its operands, whatever it does with them. The analysis does not
+//     describe the inside of a map, so it cannot see that a function only looks at
+//     it. The caller then shares the maps that the operands lead to. It does the same
+//     with all other storage that has pointers. That may be a map now, or the function
+//     may have a pointer to it that is one to a map later.
 //   - If it creates something else and returns it as a map or an interface, the
 //     result has no plan.
 //
-// Storage that is too small for the header of a map cannot become one.
+// In any function, new storage with pointers has no plan if it is returned as something
+// without pointers, such as a string, or as a pointer to a part without any. So no map
+// can hide there. This does not need package unsafe: &h.n is enough if h is a copy of
+// the header of a map.
 //
 // Other storage has the same allocation whatever the program takes it for.
 
 import (
 	"slices"
 
-	"cmd/compile/internal/reflectdata"
 	"cmd/compile/internal/types"
 )
 
@@ -74,51 +78,31 @@ func (v *solver) distrust(s *state, id siteID) {
 	}
 }
 
-// returnsMap reports whether the function recasts, and may return storage of a
-// site that is not a map as if it were one, by a result of type t.
-func (v *solver) returnsMap(id siteID, t *types.Type) bool {
-	return v.Recasts && !v.Sites[id].Type.IsMap() && v.canBecomeMap(v.info(v.young[id])) && (t.IsInterface() || t.IsMap())
+// retypes reports whether the function may return storage of a site as something
+// else, by a result of type t, so that the caller could take it for a new map, or for
+// storage without pointers.
+func (v *solver) retypes(id siteID, t *types.Type) bool {
+	if v.Sites[id].Type.IsMap() || !v.canBeMap(v.info(v.young[id])) {
+		return false
+	}
+	return v.Recasts && (t.IsInterface() || t.IsMap()) || leadsNowhere(t)
 }
 
-// canBecomeMap reports whether storage that is not a map has room for the header of
-// one. The type of a slice, and that of a function, does not tell how large the
-// storage is.
-func (v *solver) canBecomeMap(info *objectInfo) bool {
-	if info.typ == nil {
-		return true
+// canBeMap reports whether an object may be a map, or have a pointer to one. Its type
+// may be that of something else. But if a call returns new storage as something without
+// pointers, that has none. See retypes.
+func (v *solver) canBeMap(info *objectInfo) bool {
+	if info.kind == objSite && v.Sites[info.site].Kind == siteCall && leadsNowhere(v.Sites[info.site].Type) {
+		return false
 	}
-	whole := info.kind == objSlot || info.kind == objSite && v.Sites[info.site].Type.IsPtr()
-	return hasPointers(info.typ) && !(whole && info.typ.Size() < reflectdata.MapType().Size())
+	return info.typ == nil || hasPointers(info.typ)
 }
 
-// openInputs marks what a function that recasts has done something with.
-func (v *solver) openInputs() {
-	if !v.Recasts {
-		return
-	}
-	for i := range v.effect.inputs {
-		in := &v.effect.inputs[i]
-		if in[0].used() || in[1].used() || v.effect.returns(i, 0) || v.effect.returns(i, 1) {
-			in[0].opened, in[1].opened = true, true
-		}
-	}
-}
-
-// openAll is for a function of which nobody knows whether it recasts.
+// openAll marks all inputs as opened.
 func (sum *summary) openAll() {
 	for i := range sum.inputs {
 		sum.inputs[i][0].opened, sum.inputs[i][1].opened = true, true
 	}
-}
-
-// used reports whether the function writes to the storage or keeps it.
-func (e *effect) used() bool { return e.written || e.causes != 0 || e.into|e.within != 0 }
-
-// returns reports whether a result may lead to the storage of input i at the given
-// level.
-func (sum *summary) returns(i, level int) bool {
-	bit := inputBit(int32(i))
-	return slices.ContainsFunc(sum.results, func(r resultEffect) bool { return (r.inputs[level]|r.keeps.inputs[level])&bit != 0 })
 }
 
 // opens reports whether the function has opened an input.
@@ -126,11 +110,17 @@ func (sum *summary) opens() bool {
 	return slices.ContainsFunc(sum.inputs, func(in inputEffect) bool { return in[0].opened || in[1].opened })
 }
 
-// open accounts for sum opening the storage at addrs, which is that of input i at
-// the given level.
-func (v *solver) open(s *state, sum *summary, i, level int, addrs setID) {
-	e := &sum.inputs[i][level]
-	kept := e.into|e.within != 0 || sum.returns(i, level)
+// open accounts for a callee opening storage that its inputs lead to.
+func (v *solver) open(s *state, f *callee) {
+	addrs := empty
+	for i, in := range f.sum.inputs {
+		if in[0].opened {
+			addrs = v.union(addrs, f.vals[i])
+		}
+		if in[1].opened {
+			addrs = v.union(addrs, f.deep[i])
+		}
+	}
 	var list []wordAddr
 	for _, a := range v.list(addrs) {
 		info := v.info(objectOf(a))
@@ -140,7 +130,7 @@ func (v *solver) open(s *state, sum *summary, i, level int, addrs setID) {
 			if info.input >= 0 {
 				v.effect.at(*info).opened = true
 			}
-		case info.typ == nil, info.typ.IsMap(), kept && v.canBecomeMap(info):
+		case v.canBeMap(info):
 			list = append(list, a)
 		}
 	}

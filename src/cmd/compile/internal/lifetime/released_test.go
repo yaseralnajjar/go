@@ -33,9 +33,9 @@ func TestReleased(t *testing.T) {
 		released int // by root and the packages of the lines before it, with their imports
 		long     bool
 	}{
-		{"net/url", 819, false},
-		{"encoding/json", 1064, false},
-		{"net/http", 4210, true},
+		{"net/url", 805, false},
+		{"encoding/json", 1035, false},
+		{"net/http", 4188, true},
 	} {
 		ok := t.Run(test.root, func(t *testing.T) {
 			if test.long && testing.Short() {

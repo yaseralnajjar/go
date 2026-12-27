@@ -203,6 +203,23 @@ func ElemOf(m map[int]int) *int {
 	return &(*h.tables).group.slots[0].elem
 }
 
+// The result is a map in main. Its tables are those of the operand.
+
+type Header struct {
+	used, seed                uint64
+	group                     *Point
+	dirLen                    int
+	depth, shift, writing, ts uint8
+	clearSeq                  uint64
+}
+
+//go:linkname clone
+func clone(h *Header) *Header {
+	x := new(Header)
+	*x = *h
+	return x
+}
+
 // Nothing says that another package may use this one.
 
 func unmarked(n int) *Point { return &Point{X: n} }
@@ -282,6 +299,17 @@ func inside(n int) int {
 	return 0
 }
 
+//go:linkname clone lib.clone
+func clone(m map[int]int) map[int]int
+
+func cloned(n int) map[int]int {
+	m := map[int]int{1: n}
+	if len(clone(m)) != 1 {
+		return nil
+	}
+	return m
+}
+
 func leaves(name string, f func(int) int) {
 	total := f(0)
 	before, _ := ownlive()
@@ -305,6 +333,7 @@ func main() {
 	leaves("first", func(n int) int { p := first(&point{X: n}, &point{X: 1}); return p.X })
 	leaves("unmarked", func(n int) int { return unmarked(n).X })
 	leaves("inside", inside)
+	leaves("clone", func(n int) int { m := cloned(n); cloned(-1); return m[1] })
 }
 `
 
@@ -325,6 +354,7 @@ second 45 leaves 10
 first 45 leaves 20
 unmarked 45 leaves 10
 inside 11 leaves 160
+clone 45 leaves 60
 `
 	if got := run(none, none, none); got != without {
 		t.Errorf("without releases:\n%s\nwant:\n%s", got, without)
@@ -340,6 +370,7 @@ second 45 leaves 0
 first 45 leaves 0
 unmarked 45 leaves 10
 inside 11 leaves 160
+clone 45 leaves 60
 `
 	if got := run(setting, setting, setting); got != with {
 		t.Errorf("with releases:\n%s\nwant:\n%s", got, with)

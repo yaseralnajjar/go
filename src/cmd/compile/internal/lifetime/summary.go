@@ -364,6 +364,18 @@ func linkedSummary(fn, body *ir.Func, l *layouts) *summary {
 	fields := func(sig *types.Type) []*types.Field { return slices.Concat(sig.RecvParams(), sig.Results()) }
 	if !slices.EqualFunc(fields(x), fields(y), func(p, q *types.Field) bool { return !changesMap(p.Type, q.Type) }) {
 		sum.openAll()
+		for k := range sum.results {
+			sum.results[k].unplanned = true // it may be a map only for the caller
+		}
+	}
+	k := 0
+	for i, f := range x.Results() {
+		ts, body := l.of(f.Type).words, l.of(y.Results()[i].Type).words
+		for j := range ts {
+			// See solver.retypes.
+			sum.results[k].unplanned = sum.results[k].unplanned || leadsNowhere(ts[j]) && !leadsNowhere(body[j])
+			k++
+		}
 	}
 	return sum
 }
@@ -469,7 +481,7 @@ func (v *solver) summarize(s *state, inside map[object]bool) {
 
 // withdraw marks the results that may be storage of a site without a plan.
 // That can be so because of other paths than the one that returns it.
-// It does the same with storage that the caller could take for a map by mistake.
+// It does the same with storage that the caller could take for something else.
 func (v *solver) withdraw() {
 	var words []*types.Type
 	for _, r := range v.Results {
@@ -481,7 +493,7 @@ func (v *solver) withdraw() {
 			continue
 		}
 		for _, w := range v.facts[id].returned {
-			if r.class > classBounded || v.returnsMap(siteID(id), words[w]) {
+			if r.class > classBounded || v.retypes(siteID(id), words[w]) {
 				v.effect.results[w].unplanned = true
 			}
 		}
@@ -943,9 +955,6 @@ func (v *solver) apply(s *state, f *callee) (called setID) {
 			if in.causes != 0 {
 				v.share(s, x, in.causes)
 			}
-			if in.opened {
-				v.open(s, f.sum, i, level, x)
-			}
 			if in.called {
 				called = v.union(called, v.functions(x))
 			}
@@ -978,6 +987,7 @@ func (v *solver) apply(s *state, f *callee) (called setID) {
 			}
 		}
 	}
+	v.open(s, f)
 	// The effects have no order. The callee may have made the storage of an
 	// input available to others before it stored something there.
 	for i := range f.sum.inputs {
