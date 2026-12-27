@@ -59,6 +59,10 @@ import (
 // A map that does not escape is in the frame, but its tables may be in the heap.
 // The plan is not used for it, see frameMap.
 //
+// With package unsafe a function can get a pointer into the tables of a map. In the
+// plan that is one to the map. But a comparison of pointers cannot tell which map
+// it belongs to. If the plan needs one, the map is left out.
+//
 // Some steps cannot be lowered. Then the site is left out as a whole, and its
 // storage leaks. This has no influence on other sites, since no owner ever has
 // the storage of two sites.
@@ -109,6 +113,7 @@ const (
 	whyUnnamed  = "no variable refers to it after the statement"
 	whyTail     = "function that ends with a tail call"
 	whyPragma   = "function with go:nosplit or go:norace"
+	whyTables   = "something may refer to the tables of the map"
 )
 
 // A stretch is a sequence of events with a common position for code after it.
@@ -189,6 +194,8 @@ func (l *lowering) function() {
 			l.leave(rep.class.String(), site.Node)
 		case why != "":
 			l.leave(why, node)
+		case isFrameMap(site) && !l.confined(siteID(id), rep):
+			l.leave(whyTables, site.Node)
 		case isFrameMap(site):
 			l.frameMap(siteID(id))
 		default:
@@ -447,6 +454,10 @@ func (l *lowering) site(id siteID) {
 				l.leave(whyUnnamed, l.Fn)
 				return
 			}
+			if !l.comparable(id, r) {
+				l.leave(whyTables, l.Fn)
+				return
+			}
 		}
 		last[c] = results
 	}
@@ -466,6 +477,18 @@ func (l *lowering) site(id siteID) {
 func isFrameMap(site *Site) bool {
 	op := site.Node.Op()
 	return (op == ir.OMAKEMAP || op == ir.OMAPLIT) && site.Node.Esc() == ir.EscNone
+}
+
+// confined reports whether nothing refers to a map in the frame or to its tables
+// any more when the statement that makes the map runs again, and at the end of the
+// function. Escape analysis has shown that for the map alone.
+func (l *lowering) confined(id siteID, rep *report) bool {
+	if rep.class > classBounded {
+		return false
+	}
+	// Variables have pointers to tables only in untyped functions.
+	return !l.Untyped || l.facts[id].outlasting == nil &&
+		!slices.ContainsFunc(l.leaving[id], func(s step) bool { return s.event.Op == OpReturn && s.to != released })
 }
 
 // frameMap releases the tables of a map in the frame.
@@ -603,6 +626,8 @@ func (l *lowering) obstacle(id siteID, c *change, f flow) string {
 			others++
 		} else if l.pointer(id, x) == nil {
 			return whyUnnamed
+		} else if !l.comparable(id, x) {
+			return whyTables
 		}
 	}
 	// What is in the hidden slot stays there, or something else replaces it.
@@ -624,11 +649,21 @@ func (l *lowering) pointer(id siteID, c int32) ir.Node {
 	return nil
 }
 
+// comparable reports whether ownsame can tell if the word of cell c refers to
+// storage of the site. Of a map, ownsame only knows the header.
+func (l *lowering) comparable(id siteID, c int32) bool {
+	if c < firstCell || !l.Untyped || l.ownerType(id).IsUnsafePtr() {
+		return true
+	}
+	info := l.info(l.owner[c])
+	return info.words.words[c-info.base].IsMap()
+}
+
 // value returns an expression for the value that the owner of storage of a site
 // gets if cell c is responsible for it. It has the type ownerType. It is nil if
 // there is none.
 func (l *lowering) value(id siteID, c int32) ir.Node {
-	t := ownerType(l.Sites[id])
+	t := l.ownerType(id)
 	if t.IsInterface() {
 		if n := l.partIn(c); n != nil && n.Type().IsInterface() {
 			return typecheck.Conv(n, t)
@@ -639,11 +674,11 @@ func (l *lowering) value(id siteID, c int32) ir.Node {
 }
 
 // ownerType returns the type of an owner of storage of the site.
-func ownerType(site *Site) *types.Type {
-	switch {
+func (l *lowering) ownerType(id siteID) *types.Type {
+	switch site := l.Sites[id]; {
 	case site.Type.IsMap():
 		return site.Type
-	case site.Type.IsInterface():
+	case site.Type.IsInterface() && !l.facts[id].opened:
 		return types.Types[types.TINTER] // it may be a map, too
 	}
 	return types.Types[types.TUNSAFEPTR]
@@ -757,7 +792,7 @@ func (l *lowering) newOwner(t *types.Type) *ir.Name {
 // what the owners of the cells in last have. For each, last lists the results
 // that can refer to it.
 func (l *lowering) emit(id siteID, changes []change, last map[int32][]int32) {
-	typ := ownerType(l.Sites[id])
+	typ := l.ownerType(id)
 	owners := make(map[int32]*ir.Name)
 	owner := func(c int32) *ir.Name {
 		if owners[c] == nil {

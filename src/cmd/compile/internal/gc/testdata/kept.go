@@ -234,7 +234,221 @@ func iterated(n int) (total int) {
 	return total + len(m)
 }
 
+// Each map is in use until the next one is there, without a loop statement.
+func previousMap(n int) (total int) {
+	i := 0
+	var last counts
+again:
+	m := counts{i: n}
+	for j := range 10*i + 9 {
+		m[j]++
+	}
+	total += last[i-1] + 100*len(last)
+	last = m
+	if i++; i < n {
+		goto again
+	}
+	return total
+}
+
+func three(yield func(int) bool) {
+	for i := range 3 {
+		if !yield(i) {
+			return
+		}
+	}
+}
+
+// The deferred calls are in the body of a range over a function, and use the
+// maps when the statements of this function are done.
+func mapInRangeDefer(n int) (total int) {
+	m := make(map[int]int)
+	for x := range three {
+		o := map[int]int{x: n}
+		defer func() {
+			for i := range 100 * (x + 1) {
+				m[i]++
+				o[i]++
+			}
+			total += len(m) + o[x]
+		}()
+	}
+	m[n] = n
+	return len(m)
+}
+
+func deep(n int) (sum int) {
+	var frame [128]int
+	if n > 0 {
+		sum = deep(n - 1)
+	}
+	return sum + frame[n&127]
+}
+
+// The slots of the map are in the frame, but not its large elements. The stack
+// moves while the map is in use, and before the release.
+func movedMap(n int) (total int) {
+	for i := range n {
+		m := make(map[int][40]int)
+		for j := range i {
+			m[j] = [40]int{39: j}
+		}
+		deep(100 << i)
+		for _, x := range m {
+			total += x[39]
+		}
+		delete(m, 1)
+		m[50] = [40]int{}
+	}
+	return total
+}
+
+// A pointer to an element keeps the elements, but not the map.
+
+//go:noescape
+//go:linkname mapaccess2 runtime.mapaccess2
+func mapaccess2(typ, m, key unsafe.Pointer) (elem unsafe.Pointer, ok bool)
+
+func elemIn(m any, key int) *int {
+	x := (*struct{ typ, data unsafe.Pointer })(unsafe.Pointer(&m))
+	p, _ := mapaccess2(x.typ, x.data, unsafe.Pointer(&key))
+	return (*int)(p)
+}
+
+func keepOther(n int) {
+	keptMap = make(counts)
+	for i := range n {
+		keptMap[-1-i] = -1
+	}
+}
+
+func insideMap(n int) int {
+	m := newCounts(n)
+	p := elemIn(m, n-1)
+	keepOther(n)
+	return *p
+}
+
+func returnInside(n int) *int {
+	m := newCounts(n)
+	return elemIn(m, n-1)
+}
+
+// The map is in the frame, its elements are not.
+func returnInsideFrame(n int) *int {
+	m := make(counts)
+	for i := range n {
+		m[i] = i
+	}
+	return elemIn(m, n-1)
+}
+
+func insideFirst(n int) (total int) {
+	var first *int
+	for i := range 4 {
+		m := make(counts)
+		for j := range n {
+			m[j] = i*n + j
+		}
+		if first == nil {
+			first = elemIn(m, n-1)
+		}
+		total += *first
+	}
+	return total
+}
+
+// The start of a small map as package internal/runtime/maps has it, and its
+// only group.
+type mapHeader struct {
+	used, seed uint64
+	group      *mapGroup
+}
+
+type mapGroup struct {
+	ctrl  uint64
+	slots [8]struct{ key, elem int }
+}
+
+func (h *mapHeader) elem(i int) *int { return &h.group.slots[i].elem }
+
+func headerOf(m any) *mapHeader {
+	return (*struct {
+		typ  unsafe.Pointer
+		data *mapHeader
+	})(unsafe.Pointer(&m)).data
+}
+
+func insideGroup(n int) int {
+	m := newCounts(n)
+	p := headerOf(m).elem(n - 1)
+	keepOther(n)
+	return *p
+}
+
+var keptElem *int
+
+func keepElem(m any, i int) { keptElem = headerOf(m).elem(i) }
+
+func insideGlobal(n int) {
+	m := newCounts(n)
+	keepElem(m, n-1)
+}
+
+func keepLarge(m any, key int) { keptElem = elemIn(m, key) }
+
+func insideGlobalFrame(n int) {
+	m := make(counts)
+	for i := range n {
+		m[i] = i
+	}
+	keepLarge(m, n-1)
+}
+
+// Here the types do not say that x is a map.
+func countsIn(n int) any { return newCounts(n) }
+
+func insideAny(n int) {
+	x := countsIn(n)
+	keepElem(x, n-1)
+}
+
+func insideReturned(n int) any {
+	x := countsIn(n)
+	keepElem(x, n-1)
+	return x
+}
+
+func insideMaps() {
+	println("insideMap", insideMap(5), insideMap(50))
+	p, q := returnInside(5), returnInside(50)
+	keepOther(5)
+	keepOther(50)
+	println("returnInside", *p, *q)
+	p = returnInsideFrame(50)
+	keepOther(50)
+	println("returnInsideFrame", *p)
+	println("insideFirst", insideFirst(50))
+	println("insideGroup", insideGroup(5))
+	insideGlobal(6)
+	keepOther(6)
+	println("insideGlobal", *keptElem)
+	insideAny(6)
+	keepOther(6)
+	println("insideAny", *keptElem)
+	insideReturned(6)
+	keepOther(6)
+	println("insideReturned", *keptElem)
+	insideGlobalFrame(50)
+	keepOther(50)
+	println("insideGlobalFrame", *keptElem)
+}
+
 func maps() {
+	insideMaps()
+	println("previousMap", previousMap(6))
+	println("mapInRangeDefer", mapInRangeDefer(4))
+	println("movedMap", movedMap(8))
 	mapInGlobal(20)
 	keptMap.print("mapInGlobal")
 	lastMap(9).print("lastMap")

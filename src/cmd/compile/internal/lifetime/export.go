@@ -38,7 +38,7 @@ import (
 // are. The flags of each part are a byte, some of which say that a set follows
 // as a varint. Package noder transports the bytes and does not look at them.
 // Whoever changes the format or what it means changes the version.
-const exportVersion = 2
+const exportVersion = 3
 
 // export hands the summaries of the package to package noder. Closures are left
 // out. They have an input that the signature does not show.
@@ -47,6 +47,9 @@ func (p *program) export() {
 		if r.solved != nil && len(r.fn.ClosureVars) == 0 && r.fn.Sym().Pkg == types.LocalPkg && !p.special(r.fn.Sym()) {
 			typecheck.Target.Lifetimes[r.fn] = encode(&r.solved.effect)
 		}
+	}
+	for _, fn := range p.funcs {
+		p.linked(fn)
 	}
 }
 
@@ -89,6 +92,15 @@ func decode(data string, sig *types.Type, l *layouts) (*summary, error) {
 		return nil, errMalformed
 	}
 	return sum, nil
+}
+
+// mustDecode returns the summary that the export data has for fn.
+func mustDecode(fn *ir.Func, l *layouts) *summary {
+	sum, err := decode(typecheck.Target.Lifetimes[fn], fn.Type(), l)
+	if err != nil {
+		base.Fatalf("%v: %v", fn, err)
+	}
+	return sum
 }
 
 // A coder writes a summary or reads one, so that both follow the same

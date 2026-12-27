@@ -33,6 +33,11 @@ import (
 //
 // Using a key again must not confuse an iterator that is still at a table that
 // was replaced. See mayReturn.
+//
+// A range statement copies the key and the element at once. But a reflect.MapIter
+// refers to them. If the program deletes the entry that it is at, and adds another
+// one, its Key and Value methods can return the new one when the memory is outside
+// of the groups. With a collector they return the deleted entry.
 const ownheap = true
 
 // An attic has what a map with a directory does not use at present. It is

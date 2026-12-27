@@ -7,15 +7,21 @@
 package main
 
 import (
+	"context"
 	"hash/maphash"
+	"internal/godebug"
+	"internal/synctest"
+	"iter"
 	"os"
 	"reflect"
 	"runtime"
+	"runtime/pprof"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unique"
-	_ "unsafe"
+	"unsafe"
 	"weak"
 )
 
@@ -138,6 +144,173 @@ func hash1(n int) {
 	}
 }
 
+func timerChannel(n int) func() bool {
+	c := timerChannel1()
+	return func() bool { return !(<-c).IsZero() }
+}
+
+func timerChannel1() <-chan time.Time {
+	t := time.NewTimer(time.Millisecond)
+	return t.C
+}
+
+func labels(n int) func() bool {
+	labels1(n)
+	return func() bool {
+		var b strings.Builder
+		pprof.Lookup("goroutine").WriteTo(&b, 1)
+		pprof.SetGoroutineLabels(context.Background())
+		return strings.Contains(b.String(), `"key1001":"value1001"`)
+	}
+}
+
+func labels1(n int) {
+	s := strconv.Itoa(n + 1000)
+	pprof.SetGoroutineLabels(pprof.WithLabels(context.Background(), pprof.Labels("key"+s, "value"+s)))
+}
+
+var setting = godebug.New("#callees")
+
+func setenv(n int) func() bool {
+	os.Setenv("GODEBUG", "clobberfree=1,callees="+strconv.Itoa(n+1000))
+	return func() bool { return setting.Value() == "1001" && strings.HasSuffix(os.Getenv("GODEBUG"), "=1001") }
+}
+
+// Other packages declare these functions of the runtime like this, too. They
+// copy pointers from one operand to storage behind another.
+
+//go:noescape
+//go:linkname mapassign reflect.mapassign
+func mapassign(t, m, key, val unsafe.Pointer)
+
+func assign(n int) func() bool {
+	m := make(map[int]*T)
+	assign1(m, n)
+	return func() bool { return m[n].is(n) }
+}
+
+//go:noinline
+func assign1(m map[int]*T, n int) {
+	x := newT(n)
+	var i any = m
+	w := (*[2]unsafe.Pointer)(unsafe.Pointer(&i))
+	mapassign(w[0], w[1], unsafe.Pointer(&n), unsafe.Pointer(&x))
+}
+
+// The result of entry is in the tables of a map that nothing else refers to.
+
+//go:noescape
+//go:linkname mapaccess reflect.mapaccess
+func mapaccess(t, m, key unsafe.Pointer) unsafe.Pointer
+
+//go:noinline
+func table() map[int]T {
+	m := make(map[int]T)
+	for i := range 20 {
+		m[i] = T{i, i + 1, i + 2}
+	}
+	return m
+}
+
+func entry(n int) *T {
+	m := table()
+	var i any = m
+	w := (*[2]unsafe.Pointer)(unsafe.Pointer(&i))
+	return (*T)(mapaccess(w[0], w[1], unsafe.Pointer(&n)))
+}
+
+// If an interface gets the elements of a map without a copy, it refers to them.
+func setIterValue(n int) *T {
+	iter := reflect.ValueOf(table()).MapRange()
+	var x any
+	for iter.Next() {
+		if iter.Key().Int() == int64(n) {
+			reflect.ValueOf(&x).Elem().SetIterValue(iter)
+			break
+		}
+	}
+	t := x.(T)
+	table()
+	if t2 := x.(T); t2 != t {
+		return nil
+	}
+	return &t
+}
+
+// These functions get storage back that they have handed over, and return it.
+
+func returned(f func(int) *T) func(int) func() bool {
+	return func(n int) func() bool {
+		x := f(n)
+		return func() bool { return x.is(n) }
+	}
+}
+
+func weakValue(n int) *T {
+	x := newT(n)
+	w := weak.Make(x)
+	y := w.Value()
+	runtime.KeepAlive(x)
+	return y
+}
+
+func atomicValue(n int) *T {
+	var v atomic.Value
+	x := newT(n)
+	v.Store(x)
+	return v.Load().(*T)
+}
+
+func pull(n int) *T {
+	x := newT(n)
+	next, _ := iter.Pull(func(yield func(*T) bool) { yield(x) })
+	y, _ := next()
+	next()
+	return y
+}
+
+// The coroutine ends the goroutine that waits for it. The deferred function
+// still needs the closure of that.
+func pullExit(n int) *T {
+	x := *newT(n)
+	go func() {
+		defer func() { y := x; runtime.Gosched(); timer <- &y }()
+		next, _ := iter.Pull(func(yield func(int) bool) { runtime.Goexit() })
+		next()
+	}()
+	return <-timer
+}
+
+func bubble(n int) *T {
+	synctest.Run(func() {
+		x := newT(n)
+		go func() { kept = x }()
+		synctest.Wait()
+	})
+	return kept
+}
+
+func makeFunc(n int) *T {
+	x := newT(n)
+	f := reflect.MakeFunc(reflect.TypeFor[func(*T) *T](), func(args []reflect.Value) []reflect.Value { return args })
+	return f.Interface().(func(*T) *T)(x)
+}
+
+func set(n int) *T {
+	var b [2]box
+	x := newT(n)
+	reflect.ValueOf(&b).Elem().Index(1).Set(reflect.ValueOf(box{x}))
+	return b[1].p
+}
+
+func received(n int) *T {
+	c := make(chan box, 1)
+	x := newT(n)
+	reflect.Select([]reflect.SelectCase{{Dir: reflect.SelectSend, Chan: reflect.ValueOf(c), Send: reflect.ValueOf(box{x})}})
+	v, _ := reflect.ValueOf(c).Recv()
+	return v.Interface().(box).p
+}
+
 func main() {
 	for _, f := range []struct {
 		name string
@@ -159,6 +332,11 @@ func main() {
 	}{
 		{"afterFunc", afterFunc}, {"reset", reset}, {"finalizer", finalizer}, {"cleanup", cleanup},
 		{"pin", pin}, {"weakly", weakly}, {"names", names}, {"call", call}, {"handle", handle}, {"hash", hash},
+		{"timerChannel", timerChannel}, {"labels", labels}, {"setenv", setenv}, {"assign", assign},
+		{"weakValue", returned(weakValue)}, {"atomicValue", returned(atomicValue)}, {"pull", returned(pull)},
+		{"pullExit", returned(pullExit)}, {"bubble", returned(bubble)}, {"makeFunc", returned(makeFunc)},
+		{"set", returned(set)}, {"received", returned(received)}, {"entry", returned(entry)},
+		{"setIterValue", returned(setIterValue)},
 	} {
 		check := f.call(1)
 		// If something was released by mistake, this uses it again.

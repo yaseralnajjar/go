@@ -88,6 +88,15 @@ type effect struct {
 	called  bool   // it is a function that may be called
 }
 
+func (e *effect) add(o *effect) {
+	e.causes |= o.causes
+	e.into |= o.into
+	e.within |= o.within
+	e.written = e.written || o.written
+	e.linked = e.linked || o.linked
+	e.called = e.called || o.called
+}
+
 func (e *effect) wrote(pointers bool) {
 	e.written = true
 	e.linked = e.linked || pointers
@@ -154,6 +163,16 @@ func (sum *summary) at(info objectInfo) *effect {
 		level = 1
 	}
 	return &sum.inputs[info.input][level]
+}
+
+// passes reports whether something may refer to storage behind input i, but not to
+// the input, because of the call.
+func (sum *summary) passes(i int) bool {
+	bit := inputBit(int32(i))
+	e := &sum.inputs[i][1]
+	return e.causes != 0 || e.into|e.within != 0 || slices.ContainsFunc(sum.results, func(r resultEffect) bool {
+		return (r.inputs[1]|r.keeps.inputs[1])&bit != 0
+	})
 }
 
 // importedSummary returns a summary of a function in another package that
@@ -289,7 +308,8 @@ func mayDisguise(from, to *types.Type, deep bool) bool {
 }
 
 // noescapeSummary returns the summary of a function without a Go body
-// that promises to keep none of its inputs.
+// that promises to keep none of its inputs. The promise says nothing about what
+// the inputs lead to, or about parts of it, so that may be in the results.
 func noescapeSummary(fn *ir.Func, l *layouts) *summary {
 	sum := &summary{opaque: causeNoBody, meddles: true, recovers: true}
 	var inputs []*types.Type
@@ -301,7 +321,54 @@ func noescapeSummary(fn *ir.Func, l *layouts) *summary {
 	for _, f := range fn.Type().Results() {
 		sum.unknownResults(l.of(f.Type).len())
 	}
+	for k := range sum.results {
+		for i := range inputs {
+			for level := range sum.results[k].inputs {
+				sum.results[k].inputs[level] |= inputBit(int32(i))
+			}
+			sum.untyped = true
+		}
+	}
 	sum.mingle(inputs)
+	return sum
+}
+
+// linkedSummary returns the summary of fn, a function without a body, for which
+// go:linkname provides that of another function. It returns nil if their operands
+// or results do not consist of the same words. The types may be different, as they
+// are for reflect.mapaccess, where a map is an unsafe.Pointer. For the caller that
+// is a conversion.
+func linkedSummary(fn, body *ir.Func, l *layouts) *summary {
+	same := func(a, b []*types.Field) bool {
+		return slices.EqualFunc(a, b, func(p, q *types.Field) bool {
+			return p.Type.IsUintptr() == q.Type.IsUintptr() && l.of(p.Type).len() == l.of(q.Type).len()
+		})
+	}
+	x, y := fn.Type(), body.Type()
+	if !same(x.RecvParams(), y.RecvParams()) || !same(x.Results(), y.Results()) {
+		return nil
+	}
+	sum := mustDecode(body, l)
+	if types.Identical(x, y) {
+		return sum
+	}
+	sum.untyped = sum.untyped || len(sum.results) != 0 ||
+		slices.ContainsFunc(sum.inputs, func(in inputEffect) bool { return in[0].linked || in[1].linked })
+	i := 0
+	for _, p := range x.RecvParams() {
+		for _, t := range l.of(p.Type).words {
+			if t.IsMap() {
+				// The body may see it as a pointer. See solver.tables.
+				sum.inputs[i][0].add(&sum.inputs[i][1])
+				for k := range sum.results {
+					r := &sum.results[k]
+					r.inputs[0] |= r.inputs[1] & inputBit(int32(i))
+					r.keeps.inputs[0] |= r.keeps.inputs[1] & inputBit(int32(i))
+				}
+			}
+			i++
+		}
+	}
 	return sum
 }
 
@@ -408,7 +475,7 @@ func (v *solver) summarize(s *state, inside map[object]bool) {
 // That can be so because of other paths than the one that returns it.
 func (v *solver) withdraw() {
 	for id := range v.Sites {
-		if r := v.report(siteID(id)); r != nil && r.class > classBounded {
+		if r := v.report(siteID(id)); r != nil && (r.class > classBounded || v.facts[id].opened) {
 			for _, w := range v.facts[id].returned {
 				v.effect.results[w].unplanned = true
 			}
@@ -487,6 +554,7 @@ func (v *solver) behind(s *state, addrs setID) setID {
 // value and what is reached from there.
 type callee struct {
 	sum        *summary
+	fn         *ir.Func // or nil
 	vals, deep []setID
 }
 
@@ -545,7 +613,7 @@ func (v *solver) callees(s *state, c *Call) (list []*callee, unknown setID) {
 		for i, n := range params {
 			vals = append(vals, v.read(s, c.Args[i], n)...)
 		}
-		list = append(list, &callee{sum: sum, vals: vals})
+		list = append(list, &callee{sum: sum, fn: fn, vals: vals})
 	}
 	unknown = empty
 	switch {
@@ -652,6 +720,19 @@ func (v *solver) reach(s *state, callees []*callee) {
 		for i, x := range f.vals {
 			f.deep[i] = v.behind(s, x)
 		}
+		if f.fn == nil {
+			continue // nothing is known about any storage
+		}
+		var words []*types.Type
+		for _, p := range f.fn.Type().RecvParams() {
+			words = append(words, v.layouts.of(p.Type).words...)
+		}
+		lead := len(f.sum.inputs) - len(words) // 1 for a closure
+		for k, t := range words {
+			if i := lead + k; 0 <= i && i < len(f.vals) && f.sum.passes(i) {
+				f.deep[i] = v.union(f.deep[i], v.tables(f.vals[i], t))
+			}
+		}
 	}
 }
 
@@ -686,10 +767,8 @@ func (v *solver) invoke(s *state, a wordAddr) (called setID) {
 		v.meddle(s)
 		return empty
 	}
-	f := &callee{sum: sum, vals: vals}
-	for _, x := range vals {
-		f.deep = append(f.deep, v.behind(s, x))
-	}
+	f := &callee{sum: sum, fn: fn, vals: vals}
+	v.reach(s, []*callee{f})
 	others := v.union(v.unknown(), v.union(s.shared, s.lent))
 	for len(f.vals) < len(sum.inputs) {
 		f.vals = append(f.vals, others)

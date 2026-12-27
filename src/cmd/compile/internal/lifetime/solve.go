@@ -69,6 +69,7 @@ type facts struct {
 	opaque     cause   // why a call result may be new storage without an owner
 	mixed      bool    // the call returns new or older storage, and does not say which
 	joint      bool    // the call returns new storage that something else may own
+	opened     bool    // if the call returns a map in an interface, its tables may be in use without it
 	returned   []int32 // the result words that may refer to it
 	shared     ir.Node // became shared here
 	parked     ir.Node // an owner ended here while a loan was live
@@ -77,6 +78,7 @@ type facts struct {
 	exclusive  ir.Node // written here while another variable or operand referred to it
 	stored     ir.Node // another object became responsible here
 	displaced  ir.Node // an earlier instance of a variable remained responsible here
+	outlasting ir.Node // here is new storage while an earlier instance still had an owner
 	containers []object
 	releases   []release
 }
@@ -364,7 +366,15 @@ func (v *solver) step(s *state, e *Event, fail func(*state)) {
 	case OpLoad:
 		v.synchronize(s, e.Ptr)
 		if e.Dst.N != 0 {
-			v.assign(s, e.Dst, v.load(s, v.read(s, e.Ptr, 1)[0], e.Off, v.types(e.Dst)), gone)
+			ptrs := v.read(s, e.Ptr, 1)[0]
+			vals := v.load(s, ptrs, e.Off, v.types(e.Dst))
+			if e.Ptr.N != 0 {
+				tables := v.tables(ptrs, v.types(e.Ptr)[0])
+				for k := range vals {
+					vals[k] = v.union(vals[k], tables)
+				}
+			}
+			v.assign(s, e.Dst, vals, gone)
 		}
 
 	case OpStore:
@@ -626,8 +636,11 @@ func (v *solver) create(s *state, site siteID, values ...[]setID) object {
 			s.held[i] = h
 		}
 	}
-	held := s.held[o]
-	set(&s.held, int32(old), v.union(held, at(s.held, int32(old))))
+	held := v.union(s.held[o], at(s.held, int32(old)))
+	if f := &v.facts[site]; v.final && f.outlasting == nil && held != v.of(notHeld) {
+		f.outlasting = v.event.Node
+	}
+	set(&s.held, int32(old), held)
 	s.held[o] = unset
 	v.addCause(old, v.cause(o))
 	grow(&v.lentTo, int(max(o, old)))
@@ -1028,6 +1041,34 @@ func (v *solver) load(s *state, ptrs setID, off int32, typs []*types.Type) []set
 		}
 	}
 	return vals
+}
+
+// tables returns the maps among addrs whose tables can be found through a
+// word of type t that refers to addrs. The tables are other storage, but they are
+// released with the map, so an address in them counts as one of the map. An
+// operation on a map does not reveal them. That takes a pointer to the header,
+// which only a conversion can provide: here, or in a callee that gets the map in an
+// interface.
+//
+// It may be that the type of storage does not tell whether it is a map. If a call
+// returned it in an interface, the function never releases the tables. If it is an
+// operand of this function, the tables count as storage behind it. The caller knows
+// more, and comes here, too.
+func (v *solver) tables(addrs setID, t *types.Type) setID {
+	if !t.IsInterface() && !(v.Untyped && (t.IsPtr() || t.IsUnsafePtr())) {
+		return empty
+	}
+	var list []wordAddr
+	for _, a := range v.list(addrs) {
+		o := objectOf(a)
+		switch info := v.info(o); {
+		case info.typ != nil && info.typ.IsMap():
+			list = append(list, addrOf(o, unknownOffset))
+		case info.typ == nil && info.kind == objSite:
+			v.facts[info.site].opened = true
+		}
+	}
+	return v.of(list...)
 }
 
 // meddle accounts for pointers in external storage being changed by

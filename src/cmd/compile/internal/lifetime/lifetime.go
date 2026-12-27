@@ -44,7 +44,6 @@ package lifetime
 import (
 	"slices"
 
-	"cmd/compile/internal/base"
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/types"
@@ -140,8 +139,7 @@ func (p *program) resolve(fn *ir.Func) (*summary, cause) {
 	case len(fn.Body) != 0:
 		// The function calls itself, perhaps through others.
 		return nil, causeRecursive
-	case fn.Sym().Pkg != types.LocalPkg, typecheck.Target.Lifetimes[fn] != "":
-		// The body of a function of this package can be in another one, too.
+	case fn.Sym().Pkg != types.LocalPkg, p.linked(fn) != nil:
 		return p.imported(fn), 0
 	case fn.Pragma&ir.Noescape != 0:
 		return noescapeSummary(fn, p.layouts), 0
@@ -156,14 +154,30 @@ func (p *program) imported(fn *ir.Func) *summary {
 	if sum != nil {
 		return sum
 	}
-	if data := typecheck.Target.Lifetimes[fn]; data == "" {
+	if typecheck.Target.Lifetimes[fn] == "" {
 		sum = importedSummary(fn, p.layouts)
 	} else {
-		var err error
-		if sum, err = decode(data, fn.Type(), p.layouts); err != nil {
-			base.Fatalf("%v: %v", fn, err)
-		}
+		sum = mustDecode(fn, p.layouts)
 	}
 	p.imports[fn] = sum
+	return sum
+}
+
+// linked returns the summary of a function of this package whose body is in
+// another one, or nil if there is none. It also adds the summary to the export
+// data.
+func (p *program) linked(fn *ir.Func) *summary {
+	body := typecheck.Target.Linked[fn]
+	if body == nil {
+		return nil
+	}
+	if sum := p.imports[fn]; sum != nil {
+		return sum
+	}
+	sum := linkedSummary(fn, body, p.layouts)
+	if sum != nil {
+		p.imports[fn] = sum
+		typecheck.Target.Lifetimes[fn] = encode(sum)
+	}
 	return sum
 }

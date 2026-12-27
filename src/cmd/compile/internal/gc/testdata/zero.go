@@ -845,6 +845,130 @@ func generic(n int) int {
 	return len(a) + len(b) + len(c) + len(d) + size(1, 2, 3, 4, 5, 6, 7, 8, 9, n) + size("a", "b")
 }
 
+// Control leaves the loops over maps in the frame in several ways.
+func mapLabels(n int) (total int) {
+	n %= 9
+outer:
+	for i := range n {
+		m := make(map[int]int)
+		fill(m, i*7)
+		for k := range m {
+			o := map[int]int{k: i}
+			fill(o, 12)
+			if i == n-1 {
+				total += len(o) / 12
+				goto done
+			}
+			if len(o)+k > 20 {
+				total += len(m)
+				continue outer
+			}
+		}
+	}
+done:
+	return total
+}
+
+// The interfaces refer to something new, but not all of them to a map, and one
+// to the inside of an object.
+func wrapped(n int) any {
+	switch n % 6 {
+	case 0:
+		return [1]counts{newCounts(n%50 + 10)}
+	case 1:
+		return struct {
+			_ struct{}
+			p *point
+		}{p: newPoint(n)}
+	case 2:
+		return &newPoint(n).y
+	case 3:
+		return func() int { return n }
+	case 4:
+		return make(chan int, 3)
+	}
+	return newCounts(n % 30)
+}
+
+func unwrap(x any) int {
+	switch x := x.(type) {
+	case [1]counts:
+		return count(x[0])
+	case struct {
+		_ struct{}
+		p *point
+	}:
+		return x.p.x + x.p.y
+	case *int:
+		return *x
+	case func() int:
+		return x()
+	case chan int:
+		return cap(x)
+	case counts:
+		return count(x)
+	}
+	return -1
+}
+
+func inWrapper(n int) (total int) {
+	x := wrapped(n)
+	total += unwrap(x)
+	x = wrapped(n + 1)
+	y := x
+	x = wrapped(n + 2)
+	return total + unwrap(x) + unwrap(y)
+}
+
+type row [40]int
+
+func (r row) last() int { return r[39] }
+
+func rows(n int) map[int]row {
+	m := make(map[int]row)
+	for i := range n {
+		m[i] = row{i, 39: i}
+	}
+	return m
+}
+
+// No variable refers to these maps. Most of them are gone after the statement
+// or its head, but not before their elements have been copied.
+func mapOperands(n int) (total int) {
+	n = n%12 + 3
+	total += rows(n)[n-1][39] + rows(n)[n-2].last()
+	for i, x := range rows(n)[n-1] {
+		total += i * x
+	}
+	if rows(n)[1] == rows(n + 1)[1] {
+		total++
+	}
+	if x, ok := rows(n)[n/2]; ok {
+		total += x.last()
+	}
+	switch x := rows(n)[3]; x.last() {
+	case newCounts(n)[3]:
+		total += 7
+	}
+	for i := 0; newCounts(n)[i] < n-1; i++ {
+		total += newCounts(i + 1)[i]
+	}
+	newCounts(n)[3]++
+	delete(newCounts(n), 3)
+	clear(newCounts(n))
+	return total
+}
+
+// The loop goes on with the map that the variable no longer has.
+func replacedInRange(n int) (total int) {
+	m := newCounts(n % 40)
+	for k, x := range m {
+		m = newCounts(k%5 + 20)
+		total += len(m)/20*1000 + k + x
+	}
+	return total
+}
+
 var functions = []struct {
 	name string
 	f    func(int) int
@@ -902,6 +1026,10 @@ var functions = []struct {
 	{"mapInHeap", mapInHeap},
 	{"chosenMap", chosenMap},
 	{"generic", generic},
+	{"mapLabels", mapLabels},
+	{"inWrapper", inWrapper},
+	{"mapOperands", mapOperands},
+	{"replacedInRange", replacedInRange},
 }
 
 func main() {

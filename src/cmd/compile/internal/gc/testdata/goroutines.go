@@ -20,6 +20,9 @@ var (
 	done  = make(chan int, 1)
 	refs  = make(chan *int, 1)
 	total int
+
+	arrays = make(chan [16]int)
+	never  = make(chan int)
 )
 
 // The closure of the goroutine is the only storage of these functions.
@@ -111,6 +114,47 @@ func large(n int) {
 	}()
 	total += <-done
 	total += <-done
+	total += <-done
+}
+
+// blocked sends a variable that is in the closure, and has to wait. So the
+// receiver reads the closure.
+func blocked(n int) {
+	a := [16]int{0: n, 15: n + 1}
+	go func() {
+		if n%2 == 0 {
+			arrays <- a
+			return
+		}
+		select {
+		case arrays <- a:
+		case <-never:
+		}
+	}()
+	settle()
+	b := <-arrays
+	settle()
+	total += b[0] + b[15]
+}
+
+// locked ends the thread together with the goroutine.
+func locked(n int) {
+	go func() {
+		runtime.LockOSThread()
+		done <- n
+	}()
+	total += <-done
+}
+
+// again ends the goroutine while it panics, and panics while it ends.
+func again(n int) {
+	go func() {
+		defer func() { done <- n }()
+		defer func() { recover() }()
+		defer func() { panic("again") }()
+		defer runtime.Goexit()
+		panic("once")
+	}()
 	total += <-done
 }
 
@@ -222,6 +266,9 @@ func main() {
 	run("released", "deep", deep)
 	run("released", "panics", panics)
 	run("released", "large", large)
+	run("released", "blocked", blocked)
+	run("released", "locked", locked)
+	run("released", "again", again)
 	run("released", "nested", nested)
 	run("released", "loop", loop)
 

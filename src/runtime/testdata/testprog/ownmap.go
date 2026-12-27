@@ -507,6 +507,41 @@ func OwnMapForms() {
 			fill(c, 2*n)
 			ownreleaseany(c)
 		}},
+		{"copies during an iteration", func(n int) {
+			// The map also has memory of deleted entries.
+			m := ownNewMap[ownWide, ownWide](0)
+			for i := range n {
+				m[ownWideOf(i)] = ownWideOf(i)
+			}
+			for i := 0; i < n; i += 3 {
+				delete(m, ownWideOf(i))
+			}
+			var copies [3]map[ownWide]ownWide
+			for k := range m {
+				if i := k.i % 3; copies[i] == nil {
+					copies[i] = maps.Clone(m)
+				}
+				if k.i < n {
+					delete(m, k)
+					m[ownWideOf(k.i+n)] = ownWideOf(k.i)
+				}
+			}
+			ownreleaseany(m)
+			for j, c := range copies {
+				if c == nil {
+					continue
+				}
+				for i := range n {
+					c[ownWideOf(i)] = ownWideOf(i + j)
+				}
+				for i := range n {
+					if e := c[ownWideOf(i)]; e.number() != i+j {
+						ownFail("copy %d has %d for key %d", j, e.i, i)
+					}
+				}
+				ownreleaseany(c)
+			}
+		}},
 		{"in a struct", func(n int) {
 			m := ownNewMap[int, ownWide](0)
 			fill(m, n)

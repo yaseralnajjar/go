@@ -335,6 +335,7 @@ func Main(archInit func(*ssagen.ArchInfo)) {
 	escape.Funcs(typecheck.Target.Funcs)
 
 	if base.LowerLifetime() {
+		unlinkAssembly(symABIs)
 		lifetime.Lower(typecheck.Target.Funcs)
 	} else {
 		slice.Funcs(typecheck.Target.Funcs)
@@ -450,7 +451,7 @@ func Main(archInit func(*ssagen.ArchInfo)) {
 	dumpdata()
 	base.Ctxt.NumberSyms()
 	if base.ExportLifetime() && !base.LowerLifetime() {
-		summarizeLifetimes()
+		summarizeLifetimes(symABIs)
 	}
 	dumpobj()
 	if base.Flag.AsmHdr != "" {
@@ -482,7 +483,7 @@ func Main(archInit func(*ssagen.ArchInfo)) {
 // cannot be compiled that way. So their bodies are read a second time, when the
 // code is finished and its symbols are numbered. What this does to the state of
 // the compiler must not reach the object file.
-func summarizeLifetimes() {
+func summarizeLifetimes(symABIs *ssagen.SymABIs) {
 	text, data := base.Ctxt.Text, base.Ctxt.Data
 	notes := make(map[*types.Field]string)
 	for _, fn := range typecheck.Target.Funcs {
@@ -501,6 +502,7 @@ func summarizeLifetimes() {
 	}
 	ir.CurFunc = nil
 	escape.Funcs(typecheck.Target.Funcs)
+	unlinkAssembly(symABIs)
 	lifetime.Summarize(typecheck.Target.Funcs)
 
 	base.Flag.CompilingRuntime, base.Flag.LowerM = compilingRuntime, lowerM
@@ -508,6 +510,16 @@ func summarizeLifetimes() {
 		p.Note = note
 	}
 	base.Ctxt.Text, base.Ctxt.Data = text, data
+}
+
+// unlinkAssembly removes the functions that this package defines in assembly from
+// those that stand for a Go function of another package.
+func unlinkAssembly(symABIs *ssagen.SymABIs) {
+	for fn := range typecheck.Target.Linked {
+		if symABIs.HasDef(fn.Sym()) {
+			delete(typecheck.Target.Linked, fn)
+		}
+	}
 }
 
 func writebench(filename string) error {

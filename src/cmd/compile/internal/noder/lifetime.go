@@ -56,13 +56,14 @@ func (r *reader) readLinkedFuncs() {
 	}
 }
 
-// linkLifetimes finds the summaries of the functions of the package that have no
-// body here. The linker reports an error if two packages have a body for the same
-// symbol, so there is no other one that the function could stand for. A summary
-// counts the words of a signature and relies on their types, so both functions
-// need to have the same one. The summary also replaces the promise of a
-// go:noescape directive. Without releases it does no harm if a function that
-// makes this promise keeps storage from the heap, as reflect.addReflectOff does.
+// linkLifetimes finds the functions with a summary that stand for those of the
+// package that have no body here. The linker reports an error if two packages have
+// a Go body for the same symbol. But if this package has the symbol in assembly,
+// its calls run that. The compiler finds this out later.
+//
+// The summary also replaces the promise of a go:noescape directive. Without
+// releases it does no harm if a function that makes this promise keeps storage from
+// the heap, as reflect.addReflectOff does.
 func linkLifetimes(target *ir.Package) {
 	if len(linkedFuncs) == 0 {
 		return
@@ -75,10 +76,7 @@ func linkLifetimes(target *ir.Package) {
 		if !ok {
 			continue
 		}
-		body := pri.pr.objIdx(pri.idx, nil, nil, false).(*ir.Name)
-		if types.Identical(body.Type(), fn.Type()) {
-			target.Lifetimes[fn] = target.Lifetimes[body.Func]
-		}
+		target.Linked[fn] = pri.pr.objIdx(pri.idx, nil, nil, false).(*ir.Name).Func
 	}
 }
 

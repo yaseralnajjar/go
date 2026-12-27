@@ -265,8 +265,8 @@ func main() {
 `
 
 // TestLifetimeLinkname checks that a function without a body has the summary of
-// the function that go:linkname connects it with, provided that both have the
-// same signature.
+// the function that go:linkname connects it with, provided that the signatures
+// have the same words.
 func TestLifetimeLinkname(t *testing.T) {
 	run := packages(t, "lib", linkedBodies, "mid", linkedMiddle, "main", linkedMain)
 	const none, setting = "-d=lowerlifetime=1", "-d=lowerlifetime=2"
@@ -291,12 +291,79 @@ pulled 45 leaves 0
 keep 45 leaves 10
 chain 11 leaves 10
 same 45 leaves 10
-second 45 leaves 10
+second 45 leaves 0
 first 45 leaves 0
 unmarked 45 leaves 10
 `
 	if got := run(setting, setting, setting); got != with {
 		t.Errorf("with releases:\n%s\nwant:\n%s", got, with)
+	}
+}
+
+// TestLifetimeAgain checks that the summaries of a package of the runtime, for
+// which the compiler reads all bodies a second time, change neither the code nor
+// the messages.
+func TestLifetimeAgain(t *testing.T) {
+	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
+		t.Skip("the test has a compiler for linux/amd64")
+	}
+	testenv.MustHaveGoBuild(t)
+	dir := t.TempDir()
+	std, err := testenv.Command(t, testenv.GoToolPath(t), "list", "-export", "-deps", "-tags=goownership.nogc,goownership.heap",
+		"-f", "{{if .Export}}packagefile {{.ImportPath}}={{.Export}}{{end}}", "runtime").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	config := filepath.Join(dir, "importcfg")
+	if err := os.WriteFile(config, std, 0o666); err != nil {
+		t.Fatal(err)
+	}
+	object := func(file string, args ...string) (obj, export []byte, msg string) {
+		t.Helper()
+		name, link := filepath.Join(dir, "x.a"), filepath.Join(dir, "x.o")
+		out, err := compile(t, name, append(args, "-p=internal/bytealg", "-importcfg="+config, "-linkobj="+link, file)...)
+		if err != nil {
+			t.Fatalf("%s %v: %v\n%s", file, args, err, out)
+		}
+		obj, err = os.ReadFile(link)
+		if err != nil {
+			t.Fatal(err)
+		}
+		export, err = os.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Skip the fingerprint of the export data.
+		i := bytes.Index(obj, []byte("\x00go120ld"))
+		if i < 0 {
+			t.Fatal("no object file")
+		}
+		clear(obj[i+8 : i+16])
+		return obj, export, string(out)
+	}
+	for _, src := range []string{"zero.go", "kept.go", "goroutines.go", "early.go"} {
+		data, err := os.ReadFile(filepath.Join("testdata", src))
+		if err != nil {
+			t.Fatal(err)
+		}
+		file := filepath.Join(dir, src)
+		data = append(data, "\nfunc Exported() { main() }\n\nfunc Same(x *int) *int { return x }\n"...)
+		if err := os.WriteFile(file, bytes.Replace(data, []byte("\npackage main\n"), []byte("\npackage bytealg\n"), 1), 0o666); err != nil {
+			t.Fatal(err)
+		}
+		for _, flags := range [][]string{{"-m"}, {"-N", "-l"}, {"-race"}, {"-dynlink"}} {
+			obj1, export1, msg1 := object(file, append(flags, "-d=lowerlifetime=0")...)
+			obj2, export2, msg2 := object(file, append(flags, "-d=lowerlifetime=2")...)
+			if bytes.Equal(export1, export2) {
+				t.Errorf("%s with %v: no summaries", src, flags)
+			}
+			if !bytes.Equal(obj1, obj2) {
+				t.Errorf("%s with %v: the object files differ", src, flags)
+			}
+			if msg1 != msg2 {
+				t.Errorf("%s with %v: the messages differ", src, flags)
+			}
+		}
 	}
 }
 
