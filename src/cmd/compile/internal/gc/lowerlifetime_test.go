@@ -6,6 +6,7 @@ package gc_test
 
 import (
 	"bytes"
+	"fmt"
 	"internal/testenv"
 	"os"
 	"path/filepath"
@@ -21,8 +22,16 @@ import (
 )
 
 // TestMain runs the compiler that is linked into the test instead of the
-// tests if it finds itself executed by compile.
+// tests if it finds itself executed by compile, or by the go command in
+// TestLowerLifetimeService.
 func TestMain(m *testing.M) {
+	if os.Getenv("GC_TEST_TOOLEXEC") != "" && os.Getenv("GC_TEST_COMPILE") == "" {
+		if err := runTool(os.Args[1:]); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
 	if os.Getenv("GC_TEST_COMPILE") != "" {
 		os.Args[0] = "compile"
 		gc.Main(func(arch *ssagen.ArchInfo) { amd64.Init(arch) })
