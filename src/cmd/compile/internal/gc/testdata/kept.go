@@ -750,7 +750,445 @@ func insideMaps() {
 	println("insideGlobalFrame", *keptElem)
 }
 
+// The following functions return new storage, or what kept refers to, and say which
+// of them it is. What they say after one call does not hold after the next one.
+
+func keptOr(n int) *point {
+	if n%2 == 0 {
+		return kept
+	}
+	return newPoint(n)
+}
+
+func relayed(n int) *point { return keptOr(n) }
+
+// The deferred call returns something else than the function.
+func relayedDeferred(n int, total *int) (p *point) {
+	defer func() { *total += keptOr(n + 1).x }()
+	return keptOr(n)
+}
+
+// The function returns after a panic if n is even.
+func relayedRecovered(n int) (p *point) {
+	defer func() { recover() }()
+	p = keptOr(n)
+	fail(newPoint(1 - n%2))
+	return p
+}
+
+// The same, but nothing else says anything between two calls.
+func recoveredOr(n int) (p *point) {
+	defer func() { recover() }()
+	if n%2 == 0 {
+		p = kept
+		fail(p)
+	}
+	return newPoint(n)
+}
+
+func olderAfterPanic(n int) (total int) {
+	for i := range n {
+		total += recoveredOr(i).x
+	}
+	return total
+}
+
+func twice(n int) (p, q *point) {
+	p = keptOr(n)
+	return p, p
+}
+
+func inner(n int) (*point, *int) {
+	p := keptOr(n)
+	return p, &p.y
+}
+
+func innerFirst(n int) (*int, *point) {
+	p := keptOr(n)
+	return &p.y, p
+}
+
+func ownOrKept(n int) (p, q *point) {
+	if n%2 == 0 {
+		return kept, newPoint(n)
+	}
+	return newPoint(n), kept
+}
+
+func olderResults(n int) (total int) {
+	for i := range n {
+		total += keptOr(i).x + relayed(i).x + relayedDeferred(i, &total).x + relayedRecovered(i).x
+		p, q := ownOrKept(i)
+		total += p.x + q.x
+	}
+	return total
+}
+
+// Only one of the results is in use when the other allocations take place.
+func relatedResults(n int) (total int) {
+	for i := range n {
+		a, p := twice(i)
+		b, y := inner(i)
+		z, c := innerFirst(i)
+		q, d := twice(i)
+		total += a.x + b.x + c.x + d.x
+		a, b, c, d = nil, nil, nil, nil
+		keepOther(i)
+		for j := range 10 {
+			total += newPoint(-j).x
+		}
+		total += p.x + *y + *z + q.x
+	}
+	return total
+}
+
+// All calls are done before the function uses one of the results.
+func resultsTogether(n int) (total int) {
+	for i := range n {
+		p, q, r := keptOr(i), keptOr(i+1), relayed(i+2)
+		total += p.x + q.x*2 + r.x*3
+	}
+	return total
+}
+
+var keptAny any
+
+// The caller gets a pointer into the tables, too.
+func openedOr(n int) (x any, p *int) {
+	if n == 0 {
+		return keptAny, headerOf(keptAny).elem(6)
+	}
+	x = countsIn(n)
+	return x, headerOf(x).elem(n - 1)
+}
+
+func insideOpenedOr(n int) int {
+	x, p := openedOr(n)
+	total := len(x.(counts))
+	x = nil
+	keepOther(6)
+	return total*10 + *p
+}
+
+// Here only this function knows about the pointer. So it must not tell the caller
+// that the map is new, because the caller would release the tables.
+func insideReturnedOr(n int) any {
+	if n == 0 {
+		return keptAny
+	}
+	x := countsIn(n)
+	keepElem(x, n-1)
+	return x
+}
+
+func lenReturnedOr(n int) int { return len(insideReturnedOr(n).(counts)) }
+
+// The first result is a pointer into the tables, so the caller takes it for the
+// owner of the map.
+func groupAndMap(n int) (*mapGroup, counts) {
+	m := newCounts(n)
+	return groupOf(m), m
+}
+
+func groupOf(m any) *mapGroup { return headerOf(m).group }
+
+var keptCounts counts
+
+func groupAndMapOr(n int) (*mapGroup, counts) {
+	if n == 0 {
+		return groupOf(keptCounts), keptCounts
+	}
+	return groupAndMap(n)
+}
+
+func returnGrouped(n int) counts {
+	g, m := groupAndMapOr(n)
+	if g.slots[0].elem != 0 {
+		return nil
+	}
+	return m
+}
+
+// All of a map but its tables.
+type fullHeader struct {
+	mapHeader
+	dirLen                    int
+	depth, shift, writing, ts uint8
+	clearSeq                  uint64
+}
+
+// The new map has the tables of m.
+func cloneOr(m counts, n int) counts {
+	if n == 0 {
+		return keptCounts
+	}
+	h := new(fullHeader)
+	*h = *(*fullHeader)(unsafe.Pointer(headerOf(m)))
+	return *(*counts)(unsafe.Pointer(&h))
+}
+
+func returnCloned(n int) counts {
+	m := newCounts(n)
+	if len(cloneOr(m, n)) != n {
+		return nil
+	}
+	return m
+}
+
+func countsOr(n int) counts {
+	if n == 0 {
+		return keptCounts
+	}
+	return newCounts(n)
+}
+
+// The interface has the same pointer, but the type of a header.
+func headerIn(m any) any {
+	var x any = mapHeader{}
+	*(*unsafe.Pointer)(unsafe.Pointer(&m)) = *(*unsafe.Pointer)(unsafe.Pointer(&x))
+	return m
+}
+
+// This function does not show in any way that it gets a pointer into the tables.
+func insideAsserted(n int) *mapGroup { return headerIn(countsOr(n)).(mapHeader).group }
+
+// Here the caller gives the new map the tables of another one.
+func returnReplaced(n int) counts {
+	m, x := newCounts(n), countsOr(1)
+	*headerOf(x) = *headerOf(m)
+	if len(x) != n {
+		return nil
+	}
+	return m
+}
+
+// In the following functions there is only new storage.
+
+func elemAndMap(n int) (*int, counts) {
+	m := newCounts(n)
+	return groupElem(m, n-1), m
+}
+
+func returnElemAndMap(n int) counts {
+	p, m := elemAndMap(n)
+	m[0] = *p - *p
+	return m
+}
+
+func elemAnyAndMap(n int) (any, counts) {
+	m := newCounts(n)
+	return groupElem(m, n-1), m
+}
+
+func returnElemAnyAndMap(n int) counts {
+	x, m := elemAnyAndMap(n)
+	p := x.(*int)
+	m[0] = *p - *p
+	return m
+}
+
+func groupAndAny(n int) (*mapGroup, any) {
+	m := newCounts(n)
+	return groupOf(m), m
+}
+
+func returnGroupAndAny(n int) counts {
+	g, x := groupAndAny(n)
+	if g.slots[0].elem != 0 {
+		return nil
+	}
+	return x.(counts)
+}
+
+// These functions copy the header of a map in several ways.
+
+func returnCopied(n int) counts {
+	a, b := newCounts(n), newCounts(1)
+	*headerOf(b) = *headerOf(a)
+	if len(b) != n {
+		return nil
+	}
+	return a
+}
+
+func copyHeader(to, from *mapHeader) { *to = *from }
+
+func returnCopiedByCallee(n int) counts {
+	a, b := newCounts(n), newCounts(1)
+	copyHeader(headerOf(b), headerOf(a))
+	if len(b) != n {
+		return nil
+	}
+	return a
+}
+
+func returnCopiedToFrame(n int) counts {
+	a := newCounts(n)
+	b := make(counts)
+	for i := range n {
+		b[i] = i
+	}
+	*(*fullHeader)(unsafe.Pointer(headerOf(b))) = *(*fullHeader)(unsafe.Pointer(headerOf(a)))
+	if len(b) != n {
+		return nil
+	}
+	return a
+}
+
+func cloneAny(m any) any {
+	h := new(fullHeader)
+	*h = *(*fullHeader)(unsafe.Pointer(headerOf(m)))
+	var x any = counts(nil)
+	(*[2]unsafe.Pointer)(unsafe.Pointer(&x))[1] = unsafe.Pointer(h)
+	return x
+}
+
+func returnClonedAny(n int) counts {
+	a := newCounts(n)
+	if len(cloneAny(a).(counts)) != n {
+		return nil
+	}
+	return a
+}
+
+// The caller provides the new header, and only a callee knows what it is.
+func asCounts(h *fullHeader) any {
+	var x any = counts(nil)
+	(*[2]unsafe.Pointer)(unsafe.Pointer(&x))[1] = unsafe.Pointer(h)
+	return x
+}
+
+func newAsCounts(from any) any {
+	h := new(fullHeader)
+	copyHeader(&h.mapHeader, headerOf(from))
+	return asCounts(h)
+}
+
+func returnAsCounts(n int) counts {
+	a := newCounts(n)
+	if len(newAsCounts(a).(counts)) != n {
+		return nil
+	}
+	return a
+}
+
+// The pointer has the type of a pointer to a variable, and the variable gets its
+// map later.
+func headerIn2(m *counts) **mapHeader { return (**mapHeader)(unsafe.Pointer(m)) }
+
+func insideVariable(n int) *mapGroup {
+	var m counts
+	h := headerIn2(&m)
+	m = newCounts(n)
+	return (*h).group
+}
+
+// A call returns the map as a channel.
+
+func chanOf(m counts) chan int { return *(*chan int)(unsafe.Pointer(&m)) }
+
+func newChan(n int) chan int { return chanOf(newCounts(n)) }
+
+func chanAndGroup(n int) (any, *mapGroup) {
+	c := newChan(n)
+	m := *(*counts)(unsafe.Pointer(&c))
+	return m, headerOf(m).group
+}
+
+func insideChan(n int) *mapGroup {
+	_, g := chanAndGroup(n)
+	return g
+}
+
+// The runtime stores pointers into the tables in the iterator.
+
+type mapIter struct {
+	key, elem *int
+	typ, it   unsafe.Pointer
+}
+
+//go:noescape
+//go:linkname mapiterinit runtime.mapiterinit
+func mapiterinit(typ unsafe.Pointer, m counts, it *mapIter)
+
+func insideIter(n int) bool {
+	var it mapIter
+	m := newCounts(n)
+	mapiterinit(*(*unsafe.Pointer)(unsafe.Pointer(&[]any{m}[0])), m, &it)
+	n = len(m)
+	keepOther(n)
+	return *it.key == *it.elem && 0 <= *it.key && *it.key < n
+}
+
+// The interface is in a struct, or of the type of a type parameter.
+
+type holder struct{ x any }
+
+func held(n int) holder { return holder{newCounts(n)} }
+
+func insideHeld(n int) *mapGroup {
+	h := held(n)
+	return groupOf(h.x)
+}
+
+func made[T any](n int, zero T) T {
+	var x any = newCounts(n)
+	if t, ok := x.(T); ok {
+		return t
+	}
+	return zero
+}
+
+func insideMade[T any](n int, zero T) *mapGroup { return groupOf(made(n, zero)) }
+
+func recastMaps() {
+	for _, f := range []func(int) counts{
+		returnElemAndMap, returnElemAnyAndMap, returnGroupAndAny, returnCopied, returnCopiedByCallee, returnCopiedToFrame, returnClonedAny, returnAsCounts,
+	} {
+		m := f(6)
+		keepOther(6)
+		println("recast", len(m), m[5])
+	}
+	m := returnCopiedToFrame(50)
+	keepOther(50)
+	println("recast", len(m), m[49])
+	for _, f := range []func(int) *mapGroup{
+		insideVariable, insideChan, insideHeld,
+		func(n int) *mapGroup { return insideMade[any](n, nil) },
+		func(n int) *mapGroup { return insideMade[counts](n, nil) },
+	} {
+		g := f(6)
+		keepOther(6)
+		println("inside", g.slots[5].elem)
+	}
+	println("insideIter", insideIter(5), insideIter(50))
+}
+
+func toldResults() {
+	kept = newPoint(1000)
+	println("olderResults", olderResults(9), kept.x, kept.y)
+	println("olderAfterPanic", olderAfterPanic(9), kept.x, kept.y)
+	println("relatedResults", relatedResults(9), kept.x, kept.y)
+	println("resultsTogether", resultsTogether(9), kept.x, kept.y)
+	keptAny = countsIn(7)
+	println("insideOpenedOr", insideOpenedOr(0), insideOpenedOr(6), len(keptAny.(counts)))
+	total := lenReturnedOr(0) + lenReturnedOr(6)
+	keepOther(6)
+	println("insideReturnedOr", total, *keptElem, len(keptAny.(counts)))
+	keptCounts = newCounts(3)
+	for _, f := range []func(int) counts{returnGrouped, returnCloned, returnReplaced} {
+		m := f(6)
+		keepOther(6)
+		println("sameTables", len(m), m[5])
+	}
+	g := insideAsserted(6)
+	keepOther(6)
+	println("insideAsserted", g.slots[5].elem)
+}
+
 func maps() {
+	toldResults()
+	recastMaps()
 	insideMaps()
 	println("previousMap", previousMap(6))
 	println("mapInRangeDefer", mapInRangeDefer(4))

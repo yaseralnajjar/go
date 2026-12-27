@@ -230,8 +230,11 @@ func (h *happening) breaks(sum *summary) string {
 					return fmt.Sprintf("returns storage that leads to older storage as result %d", k)
 				}
 			}
-			if !r.fresh || r.mixed() || r.unplanned {
-				continue // the caller does not release it
+			// The caller does not release it, or only if the callee says that
+			// it has to. The callee may say otherwise only of what others are
+			// responsible for.
+			if !r.fresh || r.unplanned || r.mixed() && (!sum.told(int32(k)) || r.unknown) {
+				continue
 			}
 			if h.public[x.mem] || h.after[x.mem] {
 				return fmt.Sprintf("leaves others a way to result %d", k)

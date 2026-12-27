@@ -29,6 +29,7 @@ const (
 	causePanic
 	causeAddress
 	causeUnowned
+	causeRecast
 	numCauses = iota
 )
 
@@ -44,6 +45,7 @@ var causeNames = [numCauses]string{
 	"used as a panic value",
 	"converted to an integer",
 	"returned by a call that does not say who owns it",
+	"used with package unsafe, which can find the tables of a map",
 }
 
 // A summary describes what a function does with its inputs and where its
@@ -65,10 +67,6 @@ type summary struct {
 	// type than theirs: as results, or in storage that the inputs lead to.
 	untyped bool
 
-	// If inMaps is set, these pointers may refer to the tables of a map, whatever
-	// their type is.
-	inMaps bool
-
 	// If meddles is set, pointers may change in storage that existed
 	// before the call and that the inputs do not lead to. The function may
 	// also have waited for another goroutine to do that.
@@ -77,6 +75,10 @@ type summary struct {
 	// If recovers is not set, the function does not stop a panic when it runs
 	// as a deferred call.
 	recovers bool
+
+	// If signals is set, the code of the function tells its caller at run time
+	// which of its results are new storage. See told.
+	signals bool
 }
 
 // An inputEffect describes separately what happens to the storage that
@@ -90,6 +92,7 @@ type effect struct {
 	written bool   // its contents change
 	linked  bool   // so do the pointers in it
 	called  bool   // it is a function that may be called
+	opened  bool   // if it is a map, its tables may be in use without it. See recast.go
 }
 
 func (e *effect) add(o *effect) {
@@ -99,6 +102,7 @@ func (e *effect) add(o *effect) {
 	e.written = e.written || o.written
 	e.linked = e.linked || o.linked
 	e.called = e.called || o.called
+	e.opened = e.opened || o.opened
 }
 
 func (e *effect) wrote(pointers bool) {
@@ -126,7 +130,7 @@ type origin struct {
 }
 
 // mixed reports whether the result is new storage in some cases and older
-// storage in others. The caller has no way to tell.
+// storage in others. The summary does not say when. See summary.told.
 func (r *resultEffect) mixed() bool {
 	return r.fresh && (r.origin != origin{} || r.with != 0)
 }
@@ -167,16 +171,6 @@ func (sum *summary) at(info objectInfo) *effect {
 		level = 1
 	}
 	return &sum.inputs[info.input][level]
-}
-
-// passes reports whether something may refer to storage behind input i, but not to
-// the input, because of the call.
-func (sum *summary) passes(i int) bool {
-	bit := inputBit(int32(i))
-	e := &sum.inputs[i][1]
-	return e.causes != 0 || e.into|e.within != 0 || slices.ContainsFunc(sum.results, func(r resultEffect) bool {
-		return (r.inputs[1]|r.keeps.inputs[1])&bit != 0
-	})
 }
 
 // provides reports whether the caller may get pointers from the function: as
@@ -275,10 +269,9 @@ func importedSummary(fn *ir.Func, l *layouts) *summary {
 // a function such as reflect.Copy, which calls another without a Go body that
 // promises to keep nothing.
 //
-// Nothing says either whether the function looks inside maps.
+// Nothing says either whether the function opens them.
 func (sum *summary) mingle(inputs []*types.Type) {
-	leads := func(t *types.Type) bool { return !leadsNowhere(t) }
-	sum.inMaps = sum.provides() && slices.ContainsFunc(inputs, leads)
+	sum.openAll()
 	var into uint64
 	for i, in := range sum.inputs {
 		if (in[0].linked || in[1].linked) && !leadsNowhere(inputs[i]) {
@@ -368,21 +361,9 @@ func linkedSummary(fn, body *ir.Func, l *layouts) *summary {
 		return sum
 	}
 	sum.untyped = sum.untyped || sum.provides()
-	sum.inMaps = sum.untyped // the types of the body need not show that it gets a map
-	i := 0
-	for _, p := range x.RecvParams() {
-		for _, t := range l.of(p.Type).words {
-			if t.IsMap() {
-				// The body may see it as a pointer. See solver.tables.
-				sum.inputs[i][0].add(&sum.inputs[i][1])
-				for k := range sum.results {
-					r := &sum.results[k]
-					r.inputs[0] |= r.inputs[1] & inputBit(int32(i))
-					r.keeps.inputs[0] |= r.keeps.inputs[1] & inputBit(int32(i))
-				}
-			}
-			i++
-		}
+	fields := func(sig *types.Type) []*types.Field { return slices.Concat(sig.RecvParams(), sig.Results()) }
+	if !slices.EqualFunc(fields(x), fields(y), func(p, q *types.Field) bool { return !changesMap(p.Type, q.Type) }) {
+		sum.openAll()
 	}
 	return sum
 }
@@ -488,27 +469,37 @@ func (v *solver) summarize(s *state, inside map[object]bool) {
 
 // withdraw marks the results that may be storage of a site without a plan.
 // That can be so because of other paths than the one that returns it.
-//
-// It does the same with storage that may be a map whose tables are in use without
-// it. If a call returned it as a pointer to something else, this function does not
-// release the tables. But its caller would do so if it gets a map or an interface.
+// It does the same with storage that the caller could take for a map by mistake.
 func (v *solver) withdraw() {
 	var words []*types.Type
 	for _, r := range v.Results {
 		words = append(words, v.types(r)...)
 	}
-	for id, site := range v.Sites {
+	for id := range v.Sites {
 		r := v.report(siteID(id))
 		if r == nil {
 			continue
 		}
-		disguised := v.Untyped && v.inMaps && site.Kind == siteCall && mayBePart(site.Type) && !site.Type.IsInterface()
 		for _, w := range v.facts[id].returned {
-			if r.class > classBounded || v.facts[id].opened || disguised && (words[w].IsInterface() || words[w].IsMap()) {
+			if r.class > classBounded || v.returnsMap(siteID(id), words[w]) {
 				v.effect.results[w].unplanned = true
 			}
 		}
 	}
+}
+
+// restricted returns the reason why no code can be added to the function, or "",
+// and the node that it applies to.
+func (g *Graph) restricted() (string, ir.Node) {
+	switch {
+	case g.tail != nil:
+		return whyTail, g.tail
+	case g.Fn.Pragma&(ir.Nosplit|ir.Norace) != 0:
+		// It may run where the stack cannot grow and nothing can take a lock,
+		// such as between fork and exec.
+		return whyPragma, g.Fn
+	}
+	return "", nil
 }
 
 // classify adds the older storage among addrs to from, and reports whether
@@ -617,6 +608,9 @@ func (v *solver) call(s *state, e *Event, fail func(*state)) {
 		for k, site := range c.Sites[i] {
 			if owned[k] {
 				set(&s.held, int32(v.young[site]), v.of(v.cells(r).lo+int32(k)))
+			}
+			if at(s.held, int32(v.young[site])) != unset {
+				v.distrust(s, site)
 			}
 		}
 		vals, owned = vals[r.N:], owned[r.N:]
@@ -747,22 +741,6 @@ func (v *solver) reach(s *state, callees []*callee) {
 		f.deep = make([]setID, len(f.vals))
 		for i, x := range f.vals {
 			f.deep[i] = v.behind(s, x)
-			if i < len(f.sum.inputs) && f.sum.passes(i) {
-				v.lookInside(f.deep[i])
-			}
-		}
-		if f.fn == nil {
-			continue // nothing is known about any storage
-		}
-		var words []*types.Type
-		for _, p := range f.fn.Type().RecvParams() {
-			words = append(words, v.layouts.of(p.Type).words...)
-		}
-		lead := len(f.sum.inputs) - len(words) // 1 for a closure
-		for k, t := range words {
-			if i := lead + k; 0 <= i && i < len(f.vals) && f.sum.passes(i) {
-				f.deep[i] = v.union(f.deep[i], v.tables(f.vals[i], t))
-			}
 		}
 	}
 }
@@ -854,8 +832,10 @@ func (v *solver) results(s *state, c *Call, callees []*callee, outlined bool) (v
 			facts.joint = facts.joint || all.with != 0
 			continue
 		}
-		owned[w] = !all.mixed() && !all.unplanned
-		facts.mixed = facts.mixed || all.mixed()
+		told := c.Static != nil && callees[0].sum.told(int32(w))
+		owned[w] = told || !all.mixed() && !all.unplanned
+		facts.told = facts.told || told
+		facts.mixed = facts.mixed || all.mixed() && !told
 		facts.joint = facts.joint || all.unplanned
 		// The operands may include the result of an earlier call.
 		var operands [][]setID
@@ -943,7 +923,6 @@ func (v *solver) fill(s *state, o object, addrs setID) {
 // function may call.
 func (v *solver) apply(s *state, f *callee) (called setID) {
 	v.Untyped = v.Untyped || f.sum.untyped
-	v.inMaps = v.inMaps || f.sum.inMaps
 	if f.sum.meddles {
 		v.effect.meddles = true
 		v.meddle(s)
@@ -963,6 +942,9 @@ func (v *solver) apply(s *state, f *callee) (called setID) {
 			}
 			if in.causes != 0 {
 				v.share(s, x, in.causes)
+			}
+			if in.opened {
+				v.open(s, f.sum, i, level, x)
 			}
 			if in.called {
 				called = v.union(called, v.functions(x))

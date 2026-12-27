@@ -12,8 +12,10 @@ package runtime
 
 import "unsafe"
 
+func ownhand(mask uint64, pc uintptr)
 func ownnewproc(fn unsafe.Pointer)
 func ownrelease(p unsafe.Pointer)
 func ownreleasemap(mapType *byte, m unsafe.Pointer)
 func ownreleaseany(x interface{})
 func ownsame(p, q unsafe.Pointer) bool
+func owntaken(pc uintptr) (mask uint64)

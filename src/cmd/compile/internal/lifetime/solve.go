@@ -36,7 +36,7 @@ type solver struct {
 	hidden []bool   // by object: a callee has stored it in storage that no object describes
 	facts  []facts  // by site
 	caught bool     // a deferred call may stop a panic
-	inMaps bool     // words may refer to the tables of a map
+	tells  bool     // the function can tell its caller which results are new storage
 	effect summary
 
 	// These are recorded once the states are final, for the outline.
@@ -69,8 +69,8 @@ type facts struct {
 	created    bool
 	opaque     cause   // why a call result may be new storage without an owner
 	mixed      bool    // the call returns new or older storage, and does not say which
+	told       bool    // the call returns new or older storage, and says which at run time
 	joint      bool    // the call returns new storage that something else may own
-	opened     bool    // if the call returns a map in an interface, its tables may be in use without it
 	returned   []int32 // the result words that may refer to it
 	shared     ir.Node // became shared here
 	parked     ir.Node // an owner ended here while a loan was live
@@ -183,10 +183,13 @@ func solve(g *Graph, live *liveness, resolve resolver) *solver {
 			return nil
 		}
 		if slices.Equal(why, v.why) && slices.Equal(lentTo, v.lentTo) {
+			v.tells = v.canTell()
 			v.withdraw()
+			v.effect.signals = v.signals()
 			v.effect.untyped = v.disguises()
-			v.effect.inMaps = v.inMaps && v.effect.provides()
-			if v.returned != nil {
+			v.openInputs()
+			// An outline does not say what is opened.
+			if v.returned != nil && !v.effect.opens() {
 				v.effect.out = v.outline(v.returned)
 			}
 			return v
@@ -325,6 +328,7 @@ func (v *solver) step(s *state, e *Event, fail func(*state)) {
 		o := v.create(s, e.Site)
 		v.assign(s, e.Dst, []setID{v.of(addrOf(o, 0))}, gone)
 		set(&s.held, int32(o), v.of(v.cells(e.Dst).lo))
+		v.distrust(s, e.Site)
 
 	case OpAddr:
 		v.assign(s, e.Dst, []setID{v.of(addrOf(object(e.Src.Slot), e.Src.Off))}, gone)
@@ -369,14 +373,7 @@ func (v *solver) step(s *state, e *Event, fail func(*state)) {
 		v.synchronize(s, e.Ptr)
 		if e.Dst.N != 0 {
 			ptrs := v.read(s, e.Ptr, 1)[0]
-			vals := v.load(s, ptrs, e.Off, v.types(e.Dst))
-			if e.Ptr.N != 0 {
-				tables := v.tables(ptrs, v.types(e.Ptr)[0])
-				for k := range vals {
-					vals[k] = v.union(vals[k], tables)
-				}
-			}
-			v.assign(s, e.Dst, vals, gone)
+			v.assign(s, e.Dst, v.load(s, ptrs, e.Off, v.types(e.Dst)), gone)
 		}
 
 	case OpStore:
@@ -817,13 +814,17 @@ func (v *solver) decide(o object, c int32, act action, cells ...int32) {
 	}
 }
 
+// maybe reports whether the program may use older storage at site instead of new
+// storage. It finds out at run time.
+func (v *solver) maybe(site siteID) bool { return v.Sites[site].maybe || v.facts[site].told }
+
 func (v *solver) release(site siteID, always bool) {
 	if !v.final {
 		return
 	}
 	f := &v.facts[site]
 	exit := v.event.Op == OpReturn || v.event.Op == OpUnwind
-	always = always && !v.Sites[site].maybe
+	always = always && !v.maybe(site)
 	for i := range f.releases {
 		if r := &f.releases[i]; r.node == v.event.Node && r.exit == exit {
 			r.always = r.always && always
@@ -1043,53 +1044,6 @@ func (v *solver) load(s *state, ptrs setID, off int32, typs []*types.Type) []set
 		}
 	}
 	return vals
-}
-
-// tables returns the maps among addrs whose tables can be found through a
-// word of type t that refers to addrs. The tables are other storage, but they are
-// released with the map, so an address in them counts as one of the map. An
-// operation on a map does not reveal them. That takes a pointer to the header,
-// which only a conversion can provide: here, or in a callee that gets the map in an
-// interface.
-//
-// It may be that the type of storage does not tell whether it is a map. If a call
-// returned it in an interface, the function never releases the tables. If it is an
-// operand of this function, the tables count as storage behind it. The caller knows
-// more, and comes here, too.
-func (v *solver) tables(addrs setID, t *types.Type) setID {
-	if !t.IsInterface() && !(v.Untyped && mayBePart(t)) {
-		return empty
-	}
-	v.lookInside(addrs)
-	var list []wordAddr
-	for _, a := range v.list(addrs) {
-		o := objectOf(a)
-		switch info := v.info(o); {
-		case info.typ != nil && info.typ.IsMap():
-			list = append(list, addrOf(o, unknownOffset))
-		case info.typ == nil && info.kind == objSite && v.Sites[info.site].Type.IsInterface():
-			v.facts[info.site].opened = true
-		}
-	}
-	return v.of(list...)
-}
-
-// lookInside accounts for the function getting pointers that are found in the
-// storage at addrs. If that may be a map, they may lead to its tables. Only an
-// untyped function can get them in this way. Any other gets them from a callee,
-// whose summary says so.
-func (v *solver) lookInside(addrs setID) {
-	if !v.Untyped || v.inMaps {
-		return
-	}
-	v.inMaps = slices.ContainsFunc(v.list(addrs), func(a wordAddr) bool {
-		switch info := v.info(objectOf(a)); info.kind {
-		case objSlot, objFunc:
-			return false
-		default:
-			return info.typ == nil || info.typ.IsMap()
-		}
-	})
 }
 
 // meddle accounts for pointers in external storage being changed by

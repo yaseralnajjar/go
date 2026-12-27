@@ -629,6 +629,8 @@ type Sudog = sudog
 
 type XRegPerG = xRegPerG
 
+type OwnG = ownG
+
 func Getg() *G {
 	return getg()
 }

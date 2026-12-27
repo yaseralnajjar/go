@@ -39,6 +39,11 @@ type Graph struct {
 	// the result of such a conversion.
 	Untyped bool
 
+	// Recasts is set if a pointer to storage that can lead to a map is
+	// converted to unsafe.Pointer, or the other way around. Then the function
+	// may take a map for something else. See recast.go.
+	Recasts bool
+
 	Recovers bool // set if the function calls recover
 
 	returns []position // of the return statements

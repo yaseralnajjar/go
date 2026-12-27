@@ -59,7 +59,7 @@ const (
 	classUnplaced
 	// Whoever calls a function gets either new storage or storage that
 	// existed before, and cannot tell. So it can neither release the result
-	// nor leave it alone.
+	// nor leave it alone. If the function tells, the class is one of the above.
 	classMixed
 	// Another object refers to the storage and is responsible for it.
 	classHeld
@@ -220,7 +220,7 @@ func (v *solver) report(id siteID) *report {
 	case f.mixed:
 		r.class = classMixed
 		r.reasons = []string{"the call may also return older storage"}
-	case slices.ContainsFunc(f.returned, func(w int32) bool { return v.effect.results[w].mixed() }):
+	case slices.ContainsFunc(f.returned, v.concealed):
 		r.class = classMixed
 		r.reasons = []string{"the function may also return older storage"}
 	case lent || len(f.containers) != 0:
@@ -250,7 +250,7 @@ func (v *solver) report(id siteID) *report {
 		// Storage in the frame has an owner, too, but needs no release.
 		r.detail = f.place()
 	}
-	r.maybe = site.maybe
+	r.maybe = v.maybe(id)
 	return r
 }
 

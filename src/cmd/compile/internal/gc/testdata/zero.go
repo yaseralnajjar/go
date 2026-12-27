@@ -67,6 +67,118 @@ func pass(p *point) *point { return p }
 
 func swap(a, b *point) (*point, *point) { return b, a }
 
+// These return new storage in some cases, and in others an operand or something
+// that exists as long as the program. Only the function itself knows which.
+
+type failure struct{ code int }
+
+func (f *failure) Error() string { return "failure" }
+
+var origin = &point{1, 2}
+var errOrigin error = &failure{3}
+
+func pointAt(n int) *point {
+	if n%3 == 0 {
+		return origin
+	}
+	return newPoint(n)
+}
+
+func pointOr(p *point, n int) *point {
+	if n%2 == 0 {
+		return p
+	}
+	return newPoint(n)
+}
+
+func parse(n int) (*point, error) {
+	switch n % 5 {
+	case 0:
+		return nil, errOrigin
+	case 1:
+		return nil, &failure{n}
+	case 2:
+		return origin, nil
+	}
+	return newPoint(n), nil
+}
+
+// The callee has told this function what it now tells its caller.
+func reparse(n int) (*point, error) {
+	p, err := parse(n)
+	if err != nil {
+		return nil, err
+	}
+	p.y = 2
+	return p, nil
+}
+
+// The deferred call tells something, too, and it returns later than parse.
+func parseDeferred(n int, total *int) (p *point, err error) {
+	defer func() {
+		q := pointAt(n + 1)
+		*total += q.y
+	}()
+	return parse(n)
+}
+
+// The function returns after a panic in some cases.
+func parseRecovered(n int) (p *point, err error) {
+	defer func() { recover() }()
+	p = pointAt(n)
+	if n%4 == 0 {
+		panic("the result has a value")
+	}
+	return parse(n + 1)
+}
+
+func pointsOr(p *point, n int) (a, b *point) {
+	switch n % 4 {
+	case 0:
+		return p, p
+	case 1:
+		return p, newPoint(n)
+	case 2:
+		return newPoint(n), p
+	}
+	return newPoint(n), newPoint(n + 1)
+}
+
+func textOr(s string, n int) string {
+	if n%2 == 0 {
+		return s
+	}
+	return "<" + s + ">"
+}
+
+func extend(list []int, n int) []int { return append(list, n) }
+
+func boxedOr(x any, n int) any {
+	if n%4 == 0 {
+		return x
+	}
+	return boxed(n)
+}
+
+func orNew[T any](p *T, n int) *T {
+	if n%2 == 0 {
+		return p
+	}
+	return new(T)
+}
+
+type parsed struct {
+	number int
+	where  *point
+	reason error
+}
+
+func parseStruct(n int) (x parsed) {
+	x.number = n
+	x.where, x.reason = parse(n)
+	return x
+}
+
 // The functions of the table. Each gets the number of the round.
 
 func element(n int) int {
@@ -989,6 +1101,125 @@ func signed(n int) *node {
 
 func converted(n int) int { return signed(n).x }
 
+// The callees say whether there is something to release.
+
+func told(n int) int { return pointAt(n).x }
+
+func toldOperand(n int) int {
+	p := newPoint(n)
+	q := pointOr(p, n)
+	r := newPoint(n + 1)
+	return p.x + q.x*2 + r.x*3
+}
+
+func toldAgain(n int) (total int) {
+	p := newPoint(n)
+	for i := range n % 7 {
+		p = pointOr(p, i+n/2)
+		total += p.x
+	}
+	return total + p.x
+}
+
+// The answers for all calls in a statement come one after the other.
+func toldTogether(n int) int {
+	p, q := pointAt(n), pointAt(n+1)
+	r, s := pointOr(pointAt(n+2), n), pointAt(3)
+	return p.x + q.x*2 + r.x*3 + s.x*4 + pointAt(n).y*pointAt(n+1).y
+}
+
+func toldErrors(n int) (total int) {
+	for i := range n%6 + 1 {
+		p, err := parse(n + i)
+		if err != nil {
+			total += err.(*failure).code
+			continue
+		}
+		total += p.x
+	}
+	return total
+}
+
+func toldTwice(n int) int {
+	p, err := reparse(n)
+	q := newPoint(n)
+	if err != nil {
+		return err.(*failure).code + q.x
+	}
+	return p.x + p.y + q.x
+}
+
+func toldDeferred(n int) (total int) {
+	p, err := parseDeferred(n, &total)
+	if err != nil {
+		return total + err.(*failure).code
+	}
+	return total + p.x
+}
+
+func toldRecovered(n int) int {
+	p, err := parseRecovered(n)
+	if err != nil {
+		return err.(*failure).code
+	}
+	if p == nil {
+		return 1
+	}
+	return p.x
+}
+
+func toldPairs(n int) int {
+	p := newPoint(n)
+	q, r := pointsOr(p, n)
+	q, r = pointsOr(r, n/4)
+	return p.x + q.x*2 + r.x*3
+}
+
+func toldText(n int) (total int) {
+	s := text(n)
+	for i := range n % 5 {
+		s = textOr(s, i+n/3)
+		total += len(s)
+	}
+	return total + int(s[0])
+}
+
+func toldSlices(n int) int {
+	list := make([]int, 2, 6)
+	for i := range n % 20 {
+		list = extend(list, i)
+	}
+	return len(list) + list[len(list)-1]
+}
+
+func toldInterfaces(n int) int {
+	x := boxed(n)
+	y := boxedOr(x, n/2)
+	switch y := y.(type) {
+	case point:
+		return y.x
+	case *point:
+		return y.y
+	}
+	return 0
+}
+
+func toldGeneric(n int) int {
+	p, c := newPoint(n), 5
+	q, d := orNew(p, n), orNew(&c, n+1)
+	return p.x + q.x + *d
+}
+
+func toldFields(n int) int {
+	x := parseStruct(n)
+	y := x
+	x = parseStruct(n + 1)
+	if x.reason != nil || y.reason != nil {
+		return x.number
+	}
+	return x.where.x + y.where.x
+}
+
 var functions = []struct {
 	name string
 	f    func(int) int
@@ -1051,6 +1282,20 @@ var functions = []struct {
 	{"mapOperands", mapOperands},
 	{"replacedInRange", replacedInRange},
 	{"converted", converted},
+	{"told", told},
+	{"toldOperand", toldOperand},
+	{"toldAgain", toldAgain},
+	{"toldTogether", toldTogether},
+	{"toldErrors", toldErrors},
+	{"toldTwice", toldTwice},
+	{"toldDeferred", toldDeferred},
+	{"toldRecovered", toldRecovered},
+	{"toldPairs", toldPairs},
+	{"toldText", toldText},
+	{"toldSlices", toldSlices},
+	{"toldInterfaces", toldInterfaces},
+	{"toldGeneric", toldGeneric},
+	{"toldFields", toldFields},
 }
 
 func main() {

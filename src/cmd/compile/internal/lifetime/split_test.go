@@ -392,7 +392,7 @@ func loadSplit(t *testing.T) {
 	s := newSplitter(t, wholeProgram(t), *splitParts)
 	dir := t.TempDir()
 	cfg := filepath.Join(dir, "p.cfg")
-	writeFile(t, cfg, s.buildLibs(t, dir, "-d=lowerlifetime=1", ""))
+	writeFile(t, cfg, s.buildLibs(t, dir, "-d=lowerlifetime=2", ""))
 	files := map[string]string{"p.go": s.source(s.parts-1, "p"), "copies.go": s.copies("p"), "pdep.go": depSource(t, "p")}
 	args := []string{"-p=p", "-importcfg=" + cfg}
 	for _, name := range slices.Sorted(maps.Keys(files)) {

@@ -803,6 +803,9 @@ func (b *builder) closure(n *ir.ClosureExpr) Ref {
 func (b *builder) convert(n *ir.ConvExpr) Ref {
 	v := b.value(n.X)
 	from, to := n.X.Type(), n.Type()
+	if from.IsUnsafePtr() != to.IsUnsafePtr() {
+		b.Recasts = b.Recasts || from.IsPtr() && leadsToMap(from) || to.IsPtr() && leadsToMap(to)
+	}
 	switch {
 	case from.Kind() == types.TNIL || to.Kind() == types.TNIL:
 		return v

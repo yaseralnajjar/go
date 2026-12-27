@@ -64,7 +64,7 @@ func splitZero(t *testing.T) (lib, rest string) {
 }
 
 // packages returns a function that compiles a program of several packages, with
-// one setting for each, and returns what the program prints. The list has the
+// the settings for each, and returns what the program prints. The list has the
 // name and the source of each package, after those that it imports.
 func packages(t *testing.T, list ...string) func(settings ...string) string {
 	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
@@ -94,7 +94,8 @@ func packages(t *testing.T, list ...string) func(settings ...string) string {
 		t.Helper()
 		for i, setting := range settings {
 			name := filepath.Join(dir, list[2*i])
-			if out, err := compile(t, name+".a", "-p="+list[2*i], setting, "-pack", "-importcfg="+importcfg, name+".go"); err != nil {
+			args := append(strings.Fields(setting), "-p="+list[2*i], "-pack", "-importcfg="+importcfg, name+".go")
+			if out, err := compile(t, name+".a", args...); err != nil {
 				t.Fatalf("compile %s with %s: %v\n%s", list[2*i], setting, err, out)
 			}
 		}
@@ -137,7 +138,7 @@ func TestLifetimeSummaries(t *testing.T) {
 // The bodies of the functions that the other two packages declare.
 const linkedBodies = `package lib
 
-import _ "unsafe"
+import "unsafe"
 
 type Point struct {
 	X, Y int
@@ -177,6 +178,30 @@ func second(p, q *Point) *Point { return q }
 func first(p, q *Point) *Point { return p }
 
 func Use() int { return first(new(Point), nil).X }
+
+// The analysis leaves this function out because of the defer statement. It returns
+// a pointer into the tables of a map.
+
+type header struct {
+	used, seed uint64
+	tables     **struct {
+		counters [16]byte
+		group    *struct {
+			ctrl  uint64
+			slots [8]struct{ key, elem int }
+		}
+	}
+}
+
+func once(yield func() bool) { yield() }
+
+func ElemOf(m map[int]int) *int {
+	for range once {
+		defer func() {}()
+	}
+	h := *(**header)(unsafe.Pointer(&m))
+	return &(*h.tables).group.slots[0].elem
+}
 
 // Nothing says that another package may use this one.
 
@@ -239,6 +264,24 @@ func first(p, q *point) *point
 //go:linkname unmarked lib.unmarked
 func unmarked(n int) *point
 
+func large(n int) *int {
+	m := make(map[int]int)
+	for i := range 50 {
+		m[i] = n
+	}
+	return lib.ElemOf(m)
+}
+
+// inside returns 1 if the element still has its value, or never had one.
+func inside(n int) int {
+	p := large(n)
+	large(-1)
+	if *p == n || *p == 0 {
+		return 1
+	}
+	return 0
+}
+
 func leaves(name string, f func(int) int) {
 	total := f(0)
 	before, _ := ownlive()
@@ -261,6 +304,7 @@ func main() {
 	leaves("second", func(n int) int { p := second(nil, &other{x: n}); return p.X })
 	leaves("first", func(n int) int { p := first(&point{X: n}, &point{X: 1}); return p.X })
 	leaves("unmarked", func(n int) int { return unmarked(n).X })
+	leaves("inside", inside)
 }
 `
 
@@ -280,6 +324,7 @@ same 45 leaves 10
 second 45 leaves 10
 first 45 leaves 20
 unmarked 45 leaves 10
+inside 11 leaves 160
 `
 	if got := run(none, none, none); got != without {
 		t.Errorf("without releases:\n%s\nwant:\n%s", got, without)
@@ -294,9 +339,254 @@ same 45 leaves 10
 second 45 leaves 0
 first 45 leaves 0
 unmarked 45 leaves 10
+inside 11 leaves 160
 `
 	if got := run(setting, setting, setting); got != with {
 		t.Errorf("with releases:\n%s\nwant:\n%s", got, with)
+	}
+}
+
+const instancesLib = `package lib
+
+type Point struct{ X, Y int }
+
+var Kept *Point
+
+func At(n int) *Point {
+	if n < 0 {
+		return Kept
+	}
+	return &Point{X: n}
+}
+
+func Or[T any](p *T, n int) *T {
+	odd := n
+	for i := range 4 {
+		odd = odd*3 + 2*i
+	}
+	if odd%2 == 0 {
+		return p
+	}
+	return new(T)
+}
+`
+
+const instancesUser = `
+import "lib"
+
+func Sum(n int) (total int) {
+	for i := range n {
+		p := lib.At(i)
+		q := lib.Or(lib.Kept, i)
+		q.Y++
+		total += p.X + q.Y
+	}
+	return total
+}
+`
+
+const instancesMain = `package main
+
+import (
+	"left"
+	"lib"
+	"right"
+	_ "unsafe"
+)
+
+//go:linkname ownlive runtime.ownlive
+func ownlive() (objects, bytes int64)
+
+func leaves(name string, f func(int) int) {
+	before, _ := ownlive()
+	total := f(10)
+	after, _ := ownlive()
+	println(name, total, lib.Kept.X, "leaves", after-before)
+}
+
+func main() {
+	lib.Kept = &lib.Point{X: 5}
+	leaves("left", left.Sum)
+	leaves("right", right.Sum)
+}
+`
+
+// TestLifetimeInstances checks a function of which two packages have a copy, and
+// only one of them is compiled with releases. The linker takes the larger copy, and
+// the flag -N makes one large. If that does not tell which results are new storage,
+// they leak, but the caller must not take what another function has told for the
+// answer.
+func TestLifetimeInstances(t *testing.T) {
+	run := packages(t, "lib", instancesLib, "left", "package left\n"+instancesUser, "right", "package right\n"+instancesUser, "main", instancesMain)
+	const none, setting = "-d=lowerlifetime=1", "-d=lowerlifetime=2"
+	for _, test := range []struct{ left, right, want string }{
+		{none, none, "left 65 5 leaves 15\nright 90 5 leaves 15\n"},
+		{setting, none, "left 65 5 leaves 0\nright 90 5 leaves 15\n"},
+		{none, setting, "left 65 5 leaves 15\nright 90 5 leaves 0\n"},
+		{setting, none + " -N", "left 65 5 leaves 5\nright 90 5 leaves 15\n"},
+		{none + " -N", setting, "left 65 5 leaves 15\nright 90 5 leaves 5\n"},
+		{setting, setting, "left 65 5 leaves 0\nright 90 5 leaves 0\n"},
+	} {
+		if got := run(setting, test.left, test.right, setting); got != test.want {
+			t.Errorf("left with %s, right with %s:\n%s\nwant:\n%s", test.left, test.right, got, test.want)
+		}
+	}
+}
+
+const toldLib = `package lib
+
+type Point struct{ X, Y int }
+
+var Kept *Point
+
+func At(n int) *Point {
+	if n%2 == 0 {
+		return Kept
+	}
+	return &Point{n, n + 1}
+}
+
+//go:noinline
+func New(n int) *Point { return &Point{n, n} }
+
+func Again(n int) (p, q *Point, y *int) {
+	p = At(n)
+	return p, p, &p.Y
+}
+
+type Failure struct{ Code int }
+
+func (f *Failure) Error() string { return "failure" }
+
+var errKept error
+
+func Parse(n int) (*Point, error) {
+	if n%3 == 0 {
+		errKept = &Failure{n}
+	}
+	switch n % 4 {
+	case 0:
+		return nil, &Failure{n}
+	case 1:
+		return nil, errKept
+	case 2:
+		return Kept, nil
+	}
+	return &Point{n, n}, nil
+}
+`
+
+const toldMain = `package main
+
+import (
+	"lib"
+	_ "unsafe"
+)
+
+//go:linkname ownlive runtime.ownlive
+func ownlive() (objects, bytes int64)
+
+func leaves(name string, f func(int) int) {
+	total := f(0)
+	before, _ := ownlive()
+	for i := range 12 {
+		total += f(i)
+	}
+	after, _ := ownlive()
+	println(name, total, lib.Kept.X, lib.Kept.Y, "leaves", after-before)
+}
+
+func at(n int) int { return lib.At(n).X }
+
+// The other results are in use after another point has taken the place of the first.
+// So the point can only be released at the end.
+func again(n int) int {
+	p, q, y := lib.Again(n)
+	total := p.X
+	p = lib.New(n)
+	return total + q.X + *y + p.X
+}
+
+// Here it leaks, since the end of the function is too late for all but the last.
+func rounds(n int) (total int) {
+	for i := range 2 {
+		p, q, y := lib.Again(n + i)
+		total += p.X
+		p = lib.New(i)
+		total += q.X + *y + p.X
+	}
+	return total
+}
+
+func parse(n int) int {
+	p, err := lib.Parse(n)
+	if err != nil {
+		return err.(*lib.Failure).Code
+	}
+	return p.X
+}
+
+// The method is not known here, so it may keep the error.
+func message(n int) int {
+	p, err := lib.Parse(n)
+	if err != nil {
+		return len(err.Error())
+	}
+	return p.X
+}
+
+func main() {
+	lib.Kept = &lib.Point{X: 100, Y: 200}
+	leaves("at", at)
+	leaves("again", again)
+	leaves("rounds", rounds)
+	leaves("parse", parse)
+	leaves("message", message)
+}
+`
+
+// TestLifetimeTold checks functions that tell a caller in another package which
+// results are new storage. If two results may refer to the same storage, it can
+// leak, since the summary does not say whether they do. Of the errors, the four
+// that lib keeps in a variable stay in each case.
+func TestLifetimeTold(t *testing.T) {
+	run := packages(t, "lib", toldLib, "main", toldMain)
+	const none, setting = "-d=lowerlifetime=1", "-d=lowerlifetime=2"
+	for _, test := range []struct{ lib, main, want string }{
+		{none, none, "at 736 100 200 leaves 6\nagain 2980 100 200 leaves 18\nrounds 5445 100 200 leaves 36\nparse 345 100 200 leaves 10\nmessage 370 100 200 leaves 10\n"},
+		{none, setting, "at 736 100 200 leaves 6\nagain 2980 100 200 leaves 6\nrounds 5445 100 200 leaves 12\nparse 345 100 200 leaves 10\nmessage 370 100 200 leaves 10\n"},
+		{setting, setting, "at 736 100 200 leaves 0\nagain 2980 100 200 leaves 0\nrounds 5445 100 200 leaves 12\nparse 345 100 200 leaves 4\nmessage 370 100 200 leaves 7\n"},
+	} {
+		if got := run(test.lib, test.main); got != test.want {
+			t.Errorf("lib with %s, main with %s:\n%s\nwant:\n%s", test.lib, test.main, got, test.want)
+		}
+	}
+}
+
+// TestLifetimeSilent checks that the caller of a function in another package relies
+// on what the function tells only if that package is compiled with releases.
+func TestLifetimeSilent(t *testing.T) {
+	dir := t.TempDir()
+	lib := writeSource(t, "package lib\n\nfunc Or(p *int, n int) *int {\n\tif n == 0 {\n\t\treturn p\n\t}\n\treturn new(int)\n}\n")
+	file := writeSource(t, "package p\n\nimport \"lib\"\n\nvar x int\n\nfunc F(n int) int { return *lib.Or(&x, n) }\n")
+	importcfg := filepath.Join(dir, "importcfg")
+	if err := os.WriteFile(importcfg, []byte("packagefile lib="+filepath.Join(dir, "lib.a")+"\n"), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct{ setting, want string }{
+		{"-d=lowerlifetime=1", "lowered: p: 0 sites released, "},
+		{"-d=lowerlifetime=2", "lowered: p: 1 sites released, "},
+	} {
+		if out, err := compile(t, filepath.Join(dir, "lib.a"), "-p=lib", test.setting, "-pack", lib); err != nil {
+			t.Fatalf("%v\n%s", err, out)
+		}
+		out, err := compile(t, filepath.Join(dir, "p.a"), "-p=p", "-d=lowerlifetime=2,lifetime=1", "-pack", "-importcfg="+importcfg, file)
+		if err != nil {
+			t.Fatalf("%v\n%s", err, out)
+		}
+		if !strings.Contains(out, test.want) {
+			t.Errorf("package lib with %s:\n%s\nwant %q", test.setting, out, test.want)
+		}
 	}
 }
 

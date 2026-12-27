@@ -140,11 +140,11 @@ func local(fn *ir.Func) *ir.Func {
 	return fn
 }
 
-// loadPackage does what gc.Main does with -d=lowerlifetime=1 before the
-// analysis.
+// loadPackage does what gc.Main does with -d=lowerlifetime=2 before the
+// analysis. With 1, no function would tell its caller which results are new.
 func loadPackage(args ...string) {
 	defer func(args []string, set *flag.FlagSet) { os.Args, flag.CommandLine = args, set }(os.Args, flag.CommandLine)
-	os.Args = append([]string{"compile", "-d=lowerlifetime=1"}, args...)
+	os.Args = append([]string{"compile", "-d=lowerlifetime=2"}, args...)
 	flag.CommandLine = flag.NewFlagSet("compile", flag.ExitOnError)
 
 	amd64.Init(&ssagen.Arch)

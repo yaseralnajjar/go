@@ -728,24 +728,30 @@ func ownershipTypes() []*types.Type {
 }
 
 var lifetimeDecls = [...]builtinDecl{
-	{"ownnewproc", funcTag, 1},
-	{"ownrelease", funcTag, 1},
-	{"ownreleasemap", funcTag, 4},
-	{"ownreleaseany", funcTag, 6},
-	{"ownsame", funcTag, 8},
+	{"ownhand", funcTag, 2},
+	{"ownnewproc", funcTag, 4},
+	{"ownrelease", funcTag, 4},
+	{"ownreleasemap", funcTag, 7},
+	{"ownreleaseany", funcTag, 9},
+	{"ownsame", funcTag, 11},
+	{"owntaken", funcTag, 12},
 }
 
 func lifetimeTypes() []*types.Type {
-	var typs [9]*types.Type
-	typs[0] = types.Types[types.TUNSAFEPTR]
-	typs[1] = newSig(params(typs[0]), nil)
-	typs[2] = types.ByteType
-	typs[3] = types.NewPtr(typs[2])
-	typs[4] = newSig(params(typs[3], typs[0]), nil)
-	typs[5] = types.Types[types.TINTER]
-	typs[6] = newSig(params(typs[5]), nil)
-	typs[7] = types.Types[types.TBOOL]
-	typs[8] = newSig(params(typs[0], typs[0]), params(typs[7]))
+	var typs [13]*types.Type
+	typs[0] = types.Types[types.TUINT64]
+	typs[1] = types.Types[types.TUINTPTR]
+	typs[2] = newSig(params(typs[0], typs[1]), nil)
+	typs[3] = types.Types[types.TUNSAFEPTR]
+	typs[4] = newSig(params(typs[3]), nil)
+	typs[5] = types.ByteType
+	typs[6] = types.NewPtr(typs[5])
+	typs[7] = newSig(params(typs[6], typs[3]), nil)
+	typs[8] = types.Types[types.TINTER]
+	typs[9] = newSig(params(typs[8]), nil)
+	typs[10] = types.Types[types.TBOOL]
+	typs[11] = newSig(params(typs[3], typs[3]), params(typs[10]))
+	typs[12] = newSig(params(typs[1]), params(typs[0]))
 	return typs[:]
 }
 

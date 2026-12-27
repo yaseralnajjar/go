@@ -858,3 +858,24 @@ func newOrNil() *node {
 	}
 	return new(node)
 }
+
+// Each call says whether its result is new, also if it returns after a panic. What
+// the first one said must not count for the second one.
+func randomToldTwice(p, q *node) (r *node) {
+	x := recoveredOr(p)
+	y := recoveredOr(q)
+	if x != nil && y != nil {
+		x.v, y.v = 1, 2
+	}
+	return
+}
+
+func recoveredOr(p *node) (r *node) {
+	defer func() { recover() }()
+	if coin {
+		var n node
+		r = p
+		p = n.any.(*node) // fails
+	}
+	return new(node)
+}

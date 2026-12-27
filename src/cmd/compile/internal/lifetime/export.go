@@ -26,6 +26,10 @@ import (
 //     has made. The object does not share its allocation with others, and
 //     nothing leads to it except what the summary names. The function does not
 //     release it. The caller has to.
+//   - If the function signals, a fresh result can also be mixed, except with
+//     storage that another object or result may own. Then the function tells
+//     each time whether the result is new, and in that case the same holds. See
+//     told, and ownhand in package runtime.
 //   - The function releases nothing that existed before the call.
 //   - There are no silent assumptions. In particular, what a call of unknown
 //     target may do is part of the summary.
@@ -38,7 +42,7 @@ import (
 // are. The flags of each part are a byte, some of which say that a set follows
 // as a varint. Package noder transports the bytes and does not look at them.
 // Whoever changes the format or what it means changes the version.
-const exportVersion = 4
+const exportVersion = 5
 
 // export hands the summaries of the package to package noder. Closures are left
 // out. They have an input that the signature does not show.
@@ -114,13 +118,13 @@ type coder struct {
 func (c *coder) summary(sum *summary) {
 	inputs, results := wordSet(len(sum.inputs))|1<<unknownInput, wordSet(len(sum.results))
 	opaque := sum.opaque != 0
-	c.flags(&sum.meddles, &sum.recovers, &sum.untyped, &sum.inMaps, &opaque)
+	c.flags(&sum.meddles, &sum.recovers, &sum.untyped, &opaque, &sum.signals)
 	c.causes(opaque, &sum.opaque)
 	for i := range sum.inputs {
 		for level := range sum.inputs[i] {
 			e := &sum.inputs[i][level]
 			causes, into, within := e.causes != 0, e.into != 0, e.within != 0
-			c.flags(&e.written, &e.linked, &e.called, &causes, &into, &within)
+			c.flags(&e.written, &e.linked, &e.called, &e.opened, &causes, &into, &within)
 			c.causes(causes, &e.causes)
 			c.set(into, &e.into, inputs)
 			c.set(within, &e.within, inputs)

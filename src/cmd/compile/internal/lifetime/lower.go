@@ -48,6 +48,10 @@ import (
 // storage. The function saves pointers to the operands before the statement. If
 // the result is in none of them, there is new storage, which gets its owner.
 //
+// A function can also return new storage in some cases and older storage in
+// others. It then tells its caller each time which results are new. This is the last
+// thing that it does. The caller asks directly after the statement. See tell.go.
+//
 // What the owners have when control leaves the function is released by the
 // epilogue, after the results have their values. In a function with a defer
 // statement the epilogue is a deferred function itself, see deferEpilogue. In
@@ -58,10 +62,6 @@ import (
 //
 // A map that does not escape is in the frame, but its tables may be in the heap.
 // The plan is not used for it, see frameMap.
-//
-// With package unsafe a function can get a pointer into the tables of a map. In the
-// plan that is one to the map. But a comparison of pointers cannot tell which map
-// it belongs to. If the plan needs one, the map is left out.
 //
 // Some steps cannot be lowered. Then the site is left out as a whole, and its
 // storage leaks. This has no influence on other sites, since no owner ever has
@@ -75,14 +75,17 @@ type lowering struct {
 	prologue ir.Nodes   // code for the entry, after the owners are nil
 	edits    map[position]*edit
 	last     []ending
-	copies   [][2]*ir.Name // results, and the heap variables that they get their values from at last
+	copies   [][2]*ir.Name       // results, and the heap variables that they get their values from at last
+	answers  map[*Event]*ir.Name // by call: which results are new storage. See ask.
 }
 
-// An ending is an owner whose storage the epilogue releases, unless one of the
-// results refers to it.
+// An ending says what the epilogue does with the storage of an owner. If one of
+// the results refers to it, the caller takes over, and may have to be told so.
+// Otherwise the epilogue releases it, if release is set.
 type ending struct {
 	owner   *ir.Name
 	results []int32
+	release bool
 }
 
 // lowered counts the sites of a function whose storage may be in the heap.
@@ -102,6 +105,7 @@ type omission struct {
 
 const (
 	whyMaybe    = "may be older storage"
+	whyAsk      = "nothing asks the callee whether it is new storage"
 	whyAny      = "interface that is in no variable after the call"
 	whyUnknown  = "result of a call that does not say who owns it"
 	whyValue    = "nothing tells who is the next owner"
@@ -113,7 +117,6 @@ const (
 	whyUnnamed  = "no variable refers to it after the statement"
 	whyTail     = "function that ends with a tail call"
 	whyPragma   = "function with go:nosplit or go:norace"
-	whyTables   = "something may refer to the tables of the map"
 )
 
 // A stretch is a sequence of events with a common position for code after it.
@@ -122,6 +125,7 @@ type stretch struct {
 	pos    src.XPos // for that code
 	only   bool     // control gets to the position only from here
 	failed int      // number of the last event that can fail
+	call   *Event   // the last call, or nil
 }
 
 // A step moves the responsibility for storage of a site from one cell to
@@ -145,7 +149,7 @@ const (
 func (p *program) lower() {
 	var list []*lowered
 	for _, r := range p.order {
-		l := &lowering{solver: r.solved, lowered: lowered{fn: r.fn}, edits: make(map[position]*edit)}
+		l := &lowering{solver: r.solved, lowered: lowered{fn: r.fn}, edits: make(map[position]*edit), answers: make(map[*Event]*ir.Name)}
 		if r.solved != nil {
 			ir.WithFunc(r.fn, l.function)
 		} else {
@@ -164,20 +168,6 @@ func (p *program) lower() {
 
 func (l *lowered) leave(why string, n ir.Node) { l.left = append(l.left, omission{why, n}) }
 
-// restricted returns the reason why no code can be added to the function, or "",
-// and the node that it applies to.
-func (l *lowering) restricted() (string, ir.Node) {
-	switch {
-	case l.tail != nil:
-		return whyTail, l.tail
-	case l.Fn.Pragma&(ir.Nosplit|ir.Norace) != 0:
-		// It may run where the stack cannot grow and nothing can take a lock,
-		// such as between fork and exec.
-		return whyPragma, l.Fn
-	}
-	return "", nil
-}
-
 func (l *lowering) function() {
 	why, node := l.restricted()
 	if why == "" {
@@ -190,19 +180,17 @@ func (l *lowering) function() {
 			// It creates nothing in the heap.
 		case !f.created:
 			l.leave(whyUnknown, site.Node)
-		case rep.class > classBounded && !isFrameMap(site):
+		case rep.class > classBounded:
 			l.leave(rep.class.String(), site.Node)
 		case why != "":
 			l.leave(why, node)
-		case isFrameMap(site) && !l.confined(siteID(id), rep):
-			l.leave(whyTables, site.Node)
 		case isFrameMap(site):
 			l.frameMap(siteID(id))
 		default:
 			l.site(siteID(id))
 		}
 	}
-	if len(l.owners) != 0 {
+	if len(l.owners) != 0 || l.effect.signals {
 		l.rewrite()
 	}
 }
@@ -230,16 +218,20 @@ func (l *lowering) collect() {
 			add(k, k.cell, whyObject)
 			continue
 		}
-		if k.event.Op == OpReturn && slices.Contains(d.cells, k.cell) {
+		taken := k.event.Op == OpReturn && slices.Contains(d.cells, k.cell)
+		if taken && !slices.ContainsFunc(d.cells, l.told) {
 			add(k, k.cell, "") // a result, for which the caller takes over
 			continue
 		}
 		for _, c := range d.cells {
 			add(k, c, "")
 		}
-		if d.action == actPark {
+		switch {
+		case taken:
+			// Which of the results refers to the storage matters, but one does.
+		case d.action == actPark:
 			add(k, heldParked, "")
-		} else {
+		default:
 			add(k, released, "")
 		}
 	}
@@ -269,6 +261,9 @@ func (l *lowering) collect() {
 			}
 			if e.Fail {
 				cur.failed = num
+			}
+			if e.Op == OpCall {
+				cur.call = e
 			}
 			list := planned[e]
 			l.eachNew(e, func(site siteID, cell int32) {
@@ -443,31 +438,34 @@ func (l *lowering) site(id siteID) {
 		}
 		releases += c.arrivals(released)
 	}
-	last := make(map[int32][]int32)
+	last, atExit := make(map[int32]ending), false
 	for c := range used {
-		results, ok := l.atExit(id, c)
+		e, ok := l.atExit(id, c)
 		if !ok {
 			continue
 		}
-		for _, r := range results {
+		for _, r := range e.results {
 			if l.pointer(id, r) == nil {
 				l.leave(whyUnnamed, l.Fn)
 				return
 			}
-			if !l.comparable(id, r) {
-				l.leave(whyTables, l.Fn)
-				return
-			}
 		}
-		last[c] = results
+		last[c] = e
+		if e.release {
+			releases++
+			atExit = true
+		}
+	}
+	if releases != 0 {
+		l.released++
+	} else {
+		l.passed++
 	}
 	if releases == 0 && len(last) == 0 {
-		l.passed++
 		return
 	}
-	l.released++
 	l.emit(id, changes, last)
-	if site.Kind == siteVariable && l.Slots[l.young[id]].Kind == slotResult && len(last) != 0 {
+	if site.Kind == siteVariable && l.Slots[l.young[id]].Kind == slotResult && atExit {
 		n := site.Node.(*ir.Name)
 		l.copies = append(l.copies, [2]*ir.Name{l.leaveHeap(n), n})
 	}
@@ -477,17 +475,6 @@ func (l *lowering) site(id siteID) {
 func isFrameMap(site *Site) bool {
 	op := site.Node.Op()
 	return (op == ir.OMAKEMAP || op == ir.OMAPLIT) && site.Node.Esc() == ir.EscNone
-}
-
-// confined reports whether nothing refers to a map in the frame or to its tables
-// any more when the statement that makes the map runs again, and at the end of the
-// function. Escape analysis has shown that for the map alone.
-func (l *lowering) confined(id siteID, rep *report) bool {
-	if rep.class > classBounded {
-		return false
-	}
-	return !l.inMaps || l.facts[id].outlasting == nil &&
-		!slices.ContainsFunc(l.leaving[id], func(s step) bool { return s.event.Op == OpReturn && s.to != released })
 }
 
 // frameMap releases the tables of a map in the frame.
@@ -521,14 +508,15 @@ func (l *lowering) frameMap(id siteID) {
 	// The statement can panic, so the owner must not keep the last map.
 	e.before.Append(releaseCall(owner), assign(owner, nil))
 	e.sets.Append(assign(owner, typecheck.ConvNop(as.X, site.Type)))
-	l.last = append(l.last, ending{owner: owner})
+	l.last = append(l.last, ending{owner: owner, release: true})
 }
 
-// atExit reports whether the epilogue releases what the owner of cell c has,
-// and which results have to be compared with it, because they can refer to it.
-// The caller takes over what a result refers to. If a panic passes through the
-// function, nobody gets the results, and such storage leaks.
-func (l *lowering) atExit(id siteID, c int32) (results []int32, ok bool) {
+// atExit describes what the epilogue does with what the owner of cell c has. If
+// that is nothing, ok is false. The caller takes over what a result refers to. If
+// a panic passes through the function, nobody gets the results, and such storage
+// leaks.
+func (l *lowering) atExit(id siteID, c int32) (end ending, ok bool) {
+	taken := false // c is a result itself
 	seen := map[int32]bool{c: true}
 	for work := []int32{c}; len(work) != 0; {
 		from := work[0]
@@ -537,12 +525,11 @@ func (l *lowering) atExit(id siteID, c int32) (results []int32, ok bool) {
 			switch {
 			case s.from != from:
 			case s.to == released:
-				ok = true
-			case s.event.Op == OpReturn && s.to == c:
-				return nil, false
+				end.release = true
 			case s.event.Op == OpReturn:
-				if !slices.Contains(results, s.to) {
-					results = append(results, s.to)
+				taken = taken || s.to == c
+				if !slices.Contains(end.results, s.to) {
+					end.results = append(end.results, s.to)
 				}
 			case !seen[s.to]:
 				seen[s.to] = true
@@ -550,7 +537,8 @@ func (l *lowering) atExit(id siteID, c int32) (results []int32, ok bool) {
 			}
 		}
 	}
-	return results, ok
+	end.release = end.release && !taken
+	return end, end.release || slices.ContainsFunc(end.results, l.told)
 }
 
 // compose puts the steps of one stretch together.
@@ -598,9 +586,8 @@ func compose(list []step) change {
 // obstacle returns the reason why flow f of c cannot be lowered, or "".
 func (l *lowering) obstacle(id siteID, c *change, f flow) string {
 	if f.from == created {
-		maybe := l.Sites[id].maybe
 		// Nothing but the new owner knows the address.
-		if len(f.to) != 1 || !maybe && c.depends(f) {
+		if len(f.to) != 1 || !l.maybe(id) && c.depends(f) {
 			return whyValue
 		}
 		if f.to[0] == released || l.pointer(id, f.to[0]) == nil {
@@ -609,10 +596,13 @@ func (l *lowering) obstacle(id siteID, c *change, f flow) string {
 		if l.value(id, f.to[0]) == nil {
 			return whyAny
 		}
-		if maybe {
+		if l.Sites[id].maybe {
 			if _, ok := l.older(id, c.stretch.at); !ok {
 				return whyMaybe
 			}
+		}
+		if l.facts[id].told && !l.canAsk(id, c.stretch) {
+			return whyAsk
 		}
 		return ""
 	}
@@ -625,8 +615,6 @@ func (l *lowering) obstacle(id siteID, c *change, f flow) string {
 			others++
 		} else if l.pointer(id, x) == nil {
 			return whyUnnamed
-		} else if !l.comparable(id, x) {
-			return whyTables
 		}
 	}
 	// What is in the hidden slot stays there, or something else replaces it.
@@ -648,16 +636,6 @@ func (l *lowering) pointer(id siteID, c int32) ir.Node {
 	return nil
 }
 
-// comparable reports whether ownsame can tell if the word of cell c refers to
-// storage of the site. Of a map, ownsame only knows the header.
-func (l *lowering) comparable(id siteID, c int32) bool {
-	if c < firstCell || !l.inMaps || l.ownerType(id).IsUnsafePtr() {
-		return true
-	}
-	info := l.info(l.owner[c])
-	return info.words.words[c-info.base].IsMap()
-}
-
 // value returns an expression for the value that the owner of storage of a site
 // gets if cell c is responsible for it. It has the type ownerType. It is nil if
 // there is none.
@@ -677,7 +655,7 @@ func (l *lowering) ownerType(id siteID) *types.Type {
 	switch site := l.Sites[id]; {
 	case site.Type.IsMap():
 		return site.Type
-	case site.Type.IsInterface() && !l.facts[id].opened:
+	case site.Type.IsInterface():
 		return types.Types[types.TINTER] // it may be a map, too
 	}
 	return types.Types[types.TUNSAFEPTR]
@@ -788,9 +766,8 @@ func (l *lowering) newOwner(t *types.Type) *ir.Name {
 }
 
 // emit adds the code for the changes of one site, and has the epilogue release
-// what the owners of the cells in last have. For each, last lists the results
-// that can refer to it.
-func (l *lowering) emit(id siteID, changes []change, last map[int32][]int32) {
+// what the owners of the cells in last have, or tell the caller about it.
+func (l *lowering) emit(id siteID, changes []change, last map[int32]ending) {
 	typ := l.ownerType(id)
 	owners := make(map[int32]*ir.Name)
 	owner := func(c int32) *ir.Name {
@@ -835,8 +812,13 @@ func (l *lowering) emit(id siteID, changes []change, last map[int32][]int32) {
 			}
 		}
 		for i, f := range moves {
-			if f.from == created && !l.Sites[id].maybe {
+			if f.from == created && !l.maybe(id) {
 				at.sets.Append(assign(owner(f.to[0]), l.value(id, f.to[0])))
+				continue
+			}
+			if f.from == created && l.facts[id].told {
+				isNew := l.ask(id, &at.sets)
+				at.sets.Append(typecheck.Stmt(ir.NewIfStmt(base.Pos, isNew, []ir.Node{assign(owner(f.to[0]), l.value(id, f.to[0]))}, nil)))
 				continue
 			}
 			if f.from == created {
@@ -875,7 +857,9 @@ func (l *lowering) emit(id siteID, changes []change, last map[int32][]int32) {
 		}
 	}
 	for _, c := range slices.Sorted(maps.Keys(last)) {
-		l.last = append(l.last, ending{owner(c), last[c]})
+		e := last[c]
+		e.owner = owner(c)
+		l.last = append(l.last, e)
 	}
 }
 
@@ -943,9 +927,10 @@ func (l *lowering) rewrite() {
 
 	// A return statement does nothing but leave, because the assignments to the
 	// results are statements before it. If there is something to release at the
-	// exit, all of them have to go there.
+	// exit, or to tell the caller, all of them have to go there.
 	exit := typecheck.AutoLabel(".exit")
-	if len(l.last) != 0 && l.Caught == nil {
+	ends := len(l.last) != 0 || l.effect.signals
+	if ends && l.Caught == nil {
 		for _, r := range l.returns {
 			(*r.List)[r.Index] = typecheck.Stmt(ir.NewBranchStmt((*r.List)[r.Index].Pos(), ir.OGOTO, exit))
 		}
@@ -977,7 +962,7 @@ func (l *lowering) rewrite() {
 	}
 	start.Append(l.prologue...)
 	switch {
-	case len(l.last) == 0:
+	case !ends:
 	case l.Caught != nil:
 		start.Append(l.deferEpilogue())
 	default:
@@ -990,23 +975,42 @@ func (l *lowering) rewrite() {
 	l.Fn.Body.Prepend(start...)
 }
 
-// epilogue returns the code that sets the results that were in the heap and
-// releases what the owners have. The function local returns the name by which
-// the code can use a variable of the function.
+// epilogue returns the code that sets the results that were in the heap,
+// releases what the owners have, and tells the caller about the results. The
+// function local returns the name by which the code can use a variable of the
+// function.
+//
+// If the function signals, it does so on every path, also if it has no new storage
+// there. A caller would take over the results of an earlier call otherwise. It
+// does so last, because a function that it calls may do the same.
 func (l *lowering) epilogue(local func(*ir.Name) *ir.Name) (list ir.Nodes) {
 	base.Pos = l.Fn.Endlineno
 	for _, c := range l.copies {
 		list.Append(assign(local(c[0]), local(c[1])))
 	}
+	var told *ir.Name // the bits of the results that the caller has to release
+	if l.effect.signals {
+		told = typecheck.TempAt(base.Pos, ir.CurFunc, types.Types[types.TUINT64])
+		list.Append(assign(told, maskOf()))
+	}
 	// A result can be in storage that is released here, so read all of them first.
 	for _, e := range l.last {
 		for _, c := range e.results {
 			o := l.info(l.owner[c])
-			l.ifSame(&list, local(e.owner), pointerIn(l.partOf(local(l.Slots[l.owner[c]].Name), c-o.base)), assign(local(e.owner), nil))
+			then := []ir.Node{assign(local(e.owner), nil)}
+			if l.told(c) {
+				then = append(then, assign(told, ir.NewBinaryExpr(base.Pos, ir.OOR, told, maskOf(l.resultWord(c)))))
+			}
+			l.ifSame(&list, local(e.owner), pointerIn(l.partOf(local(l.Slots[l.owner[c]].Name), c-o.base)), then...)
 		}
 	}
 	for _, e := range l.last {
-		list.Append(releaseCall(local(e.owner)))
+		if e.release {
+			list.Append(releaseCall(local(e.owner)))
+		}
+	}
+	if told != nil {
+		list.Append(l.tell(told))
 	}
 	return list
 }

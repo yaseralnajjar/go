@@ -284,9 +284,46 @@ func ownreleaseany(x any) {
 	ownrelease(e.data)
 }
 
-// An ownG is what a goroutine has to release when it ends.
+// An ownG is what a goroutine knows about storage with an owner.
 type ownG struct {
-	closure *funcval
+	closure *funcval // to release when the goroutine ends
+
+	// See ownhand.
+	hand   uint64
+	handPC uintptr
+}
+
+// ownhand notes which results of the function with the entry address pc are new
+// storage that the caller has to release: result word i if bit i of mask is set.
+// The function calls it last of all before it returns. The other words refer to
+// older storage, or the function does not know who has to release it.
+//
+// The compiler adds the call to functions that return new storage only in some
+// cases, and calls owntaken after a call of such a function. A caller cannot be
+// sure that the callee does its part. The linker may have chosen a copy of a
+// generic function from a package that is compiled without releases. That is why
+// the address is there, too.
+//
+//go:linkname ownhand
+func ownhand(mask uint64, pc uintptr) {
+	gp := getg()
+	gp.own.hand, gp.own.handPC = mask, pc
+}
+
+// owntaken returns the mask from the call that has just returned, if that was a
+// call of the function with the entry address pc. If that function does not call
+// ownhand, the result is 0.
+//
+// There is no need to clear the mask. A function calls ownhand each time it
+// returns or not at all, since a program has only one copy of it. So if the
+// address is the same, the mask is from the latest call.
+//
+//go:linkname owntaken
+func owntaken(pc uintptr) (mask uint64) {
+	if gp := getg(); gp.own.handPC == pc {
+		return gp.own.hand
+	}
+	return 0
 }
 
 // ownnewproc is newproc for a function value that nothing else refers to. The

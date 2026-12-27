@@ -279,7 +279,7 @@ func TestDifferential(t *testing.T) {
 		}
 	}
 	t.Logf("%d functions, %d runs, sites by class %v, plan %+v", len(plans), runs, classes, stats)
-	if *randomFuncs >= 400 && (stats.releases == 0 || stats.exits == 0 || stats.parks == 0 || stats.takeovers == 0 || stats.returns == 0 || stats.acquired == 0) {
+	if *randomFuncs >= 400 && (stats.releases == 0 || stats.exits == 0 || stats.parks == 0 || stats.takeovers == 0 || stats.returns == 0 || stats.acquired == 0 || stats.toldNew == 0 || stats.toldOld == 0) {
 		t.Errorf("part of the plan is never used: %+v", stats)
 	}
 	t.Logf("of %d random functions, %d get to generic code, and %d of these to a type from a dictionary; %d runs get to generic code",

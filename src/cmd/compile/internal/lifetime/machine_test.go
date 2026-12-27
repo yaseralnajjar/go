@@ -22,7 +22,8 @@ import (
 // it is responsible for the storage it refers to, and there is one hidden
 // slot for each site. A tag moves only where the plan says so. The machine
 // may compare addresses of objects. In particular it does not know whether
-// the result of a call is new. It has to believe the plan.
+// the result of a call is new. It has to believe the plan, or what the callee
+// has told, which is in one place for all functions.
 //
 // A ledger, which has no influence on what the machine does, checks that
 //
@@ -43,11 +44,20 @@ type machine struct {
 	errs    []string
 	stats   *planStats
 	failed  string // the latest event that panicked
+	hand    hand
+}
+
+// A hand is what ownhand in package runtime notes: which result words of a
+// function are new storage that the caller has to release.
+type hand struct {
+	fn   *ir.Func
+	mask uint64
 }
 
 // planStats counts how often each part of a plan was used.
 type planStats struct {
 	releases, exits, parks, takeovers, returns, acquired, opaque int
+	toldNew, toldOld                                             int // results of calls that tell
 }
 
 // A tag marks a word that is responsible for the storage it refers to.
@@ -1035,11 +1045,20 @@ func (f *frame) callEvent(e *Event) bool {
 			f.write(e, f.regionOf(e, r, false), results[i])
 		}
 	}
+	word := -1
 	for i, r := range c.Results {
 		slot := f.slots
 		for k, site := range c.Sites[i] {
+			word++
 			if !f.plan.facts[site].created || !f.tracked(site) {
 				continue
+			}
+			if f.plan.facts[site].told {
+				if f.hand.fn != local(fn) || f.hand.mask>>word&1 == 0 {
+					f.stats.toldOld++
+					continue
+				}
+				f.stats.toldNew++
 			}
 			lo := slot[r.Slot].start(r.Off + int32(k))
 			for j := range slot[r.Slot].shape[r.Off+int32(k)] {
@@ -1304,7 +1323,7 @@ func (f *frame) giveUp(e *Event, m *memory, t tag, key ownerKey, near *memory) {
 		f.errorf("%v: %v: no decision about %v from %v", line(e.Node), e.Op, f.plan.Sites[t.site].Kind, line(f.plan.Sites[t.site].Node))
 		return
 	}
-	if slot := f.successor(m, d.cells, near); slot != nil {
+	if slot, _ := f.successor(m, d.cells, near); slot != nil {
 		f.stats.takeovers++
 		*slot = t
 		return
@@ -1326,9 +1345,9 @@ func (f *frame) giveUp(e *Event, m *memory, t tag, key ownerKey, near *memory) {
 	// Otherwise the ledger reports a leak.
 }
 
-// successor returns the tag of the first of the listed cells that refers
-// to m.
-func (f *frame) successor(m *memory, cells []int32, near *memory) *tag {
+// successor returns the first of the listed cells that refers to m, and its tag,
+// or nil if there is none.
+func (f *frame) successor(m *memory, cells []int32, near *memory) (*tag, int32) {
 	for _, c := range cells {
 		o := f.plan.owner[c]
 		word := c - f.plan.info(o).base
@@ -1349,11 +1368,11 @@ func (f *frame) successor(m *memory, cells []int32, near *memory) *tag {
 		}
 		for i := lo; i < hi; i++ {
 			if slot.words[i].mem == m {
-				return &slot.tags[i]
+				return &slot.tags[i], c
 			}
 		}
 	}
-	return nil
+	return nil, 0
 }
 
 func (f *frame) release(e *Event, m *memory) {
@@ -1421,19 +1440,25 @@ func (f *frame) end(e *Event, id slotID) {
 	clear(slot.words)
 }
 
-// exit ends all owners of the frame.
+// exit ends all owners of the frame. If the function signals, it then says which
+// results had one.
 func (f *frame) exit(e *Event, results [][]pointer) {
+	told := uint64(0)
 	finish := func(m *memory, cell int32, t tag) {
 		if m == nil || m.static() || m.freed != "" && cell == heldParked {
 			return
 		}
 		d, ok := f.plan.decisions[ownerKey{e, cell, f.object(t)}]
+		slot, to := f.successor(m, slices.Sorted(slices.Values(d.cells)), nil)
 		switch {
 		case !ok:
 			f.errorf("%v: %v: no decision about %v", line(e.Node), e.Op, f.plan.Sites[t.site].Kind)
-		case f.successor(m, d.cells, nil) != nil && e.Op == OpReturn:
+		case slot != nil && e.Op == OpReturn:
 			f.stats.returns++
 			m.owner, m.transit = nil, true
+			if w := f.plan.resultWord(to); f.plan.effect.told(w) && f.tracked(t.site) {
+				told |= 1 << w
+			}
 		case d.action == actRelease:
 			f.stats.exits++
 			f.release(e, m)
@@ -1449,6 +1474,9 @@ func (f *frame) exit(e *Event, results [][]pointer) {
 	}
 	for _, p := range f.parked {
 		finish(p.mem, heldParked, p.tag)
+	}
+	if f.plan.effect.signals && e.Op == OpReturn {
+		f.hand = hand{f.plan.Fn, told}
 	}
 
 	// The ledger.
