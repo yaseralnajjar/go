@@ -40,12 +40,13 @@ func TestLowerLifetimeApps(t *testing.T) {
 		app   string
 		limit float64 // objects for each round
 	}{
-		{"words", 28}, {"csv", 27}, {"build", 12}, {"numbers", 5}, {"dates", 18}, {"regexp", 51}, {"template", 38},
+		{"words", 27}, {"csv", 27}, {"build", 12}, {"numbers", 5}, {"dates", 18}, {"regexp", 51}, {"template", 38},
 		{"json", 35.3}, {"jsonstream", 42.1}, {"gzip", 28.7}, {"digest", 18},
-		{"lru", 35}, {"tree", 19}, {"trie", 123.2}, {"queue", 11},
-		{"workers", 29.4}, {"group", 25}, {"cancel", 7}, {"timeout", 9},
-		{"errors", 35}, {"recover", 17.6}, {"shapes", 13}, {"generics", 40}, {"iterators", 35.6},
-		{"files", 84.2}, {"client", 266.5},
+		{"lru", 35}, {"tree", 19}, {"trie", 119.2}, {"queue", 11},
+		{"workers", 24.5}, {"group", 25}, {"cancel", 7}, {"timeout", 9},
+		{"errors", 35}, {"recover", 17.6}, {"shapes", 13}, {"generics", 39}, {"iterators", 35.6},
+		{"files", 81.2},
+		{"client", 267}, // 266.0 to 266.8, depending on the order in which its goroutines run
 	} {
 		t.Run(test.app, func(t *testing.T) {
 			want, _ := runApp(t, ordinary, "", test.app)

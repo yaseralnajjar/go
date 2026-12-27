@@ -363,7 +363,7 @@ func randomProgram(seed int64, n int) string {
 		}
 		g.out.WriteString("}\n")
 	}
-	return g.out.String()
+	return g.out.String() + randomGroups(seed, n/20)
 }
 
 func (g *generator) line(format string, args ...any) {

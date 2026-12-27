@@ -46,7 +46,8 @@ const ownheap = true
 // have the same tables then. The compiler cannot always see that, and may release
 // the copy like any other new storage. So only a header that the runtime has made
 // counts as the owner of the tables. The number tells the two apart, because it
-// depends on the address.
+// depends on the address. It is no protection from code that writes the right number
+// into a copy on purpose. Such code can write anything into the tables as well.
 type header struct {
 	Map
 	number uintptr

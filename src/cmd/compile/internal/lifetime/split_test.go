@@ -519,6 +519,7 @@ func eachFault(sum *summary, f func(name string)) {
 type user struct {
 	*program
 	place   map[*ir.Func]int        // in order
+	group   map[*ir.Func]*ir.Func   // the first of the functions that call each other
 	untyped map[*ir.Func]bool       // before the analysis
 	uses    map[*ir.Func][]*ir.Func // the functions whose summaries it asks for
 	runs    map[*ir.Func][]*run     // of random functions
@@ -529,11 +530,18 @@ type user struct {
 func newUser(t *testing.T, p *program) *user {
 	u := &user{
 		program: p, place: make(map[*ir.Func]int), untyped: make(map[*ir.Func]bool), uses: make(map[*ir.Func][]*ir.Func),
-		runs: make(map[*ir.Func][]*run), callers: make(map[*ir.Func][]*ir.Func),
+		runs: make(map[*ir.Func][]*run), callers: make(map[*ir.Func][]*ir.Func), group: make(map[*ir.Func]*ir.Func),
 	}
 	for i, r := range p.order {
 		u.place[r.fn] = i
 	}
+	ir.VisitFuncsBottomUp(p.funcs, func(list []*ir.Func, recursive bool) {
+		if recursive {
+			for _, fn := range list {
+				u.group[fn] = list[0]
+			}
+		}
+	})
 	reach := make(map[*ir.Func]map[*ir.Func]bool)
 	for _, r := range p.order {
 		if r.solved == nil {
@@ -576,13 +584,17 @@ func (u *user) solve(r *result, note func(*ir.Func)) *solver {
 	g.Untyped = u.untyped[r.fn]
 	return solve(&g, r.solved.live, func(fn *ir.Func) (*summary, cause) {
 		note(fn)
-		if sum := u.changed[fn]; sum != nil {
-			return sum, 0
+		sum, why := u.changed[fn], cause(0)
+		if sum == nil {
+			sum, why = u.resolve(fn)
 		}
-		if i, ok := u.place[fn]; ok && i >= u.place[r.fn] {
-			return nil, causeRecursive
+		if sum != nil && u.group[fn] != nil && u.group[fn] == u.group[r.fn] {
+			// The analysis of the group did without outlines, too. See round.
+			c := *sum
+			c.out = nil
+			sum = &c
 		}
-		return u.resolve(fn)
+		return sum, why
 	})
 }
 

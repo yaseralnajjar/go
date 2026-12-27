@@ -74,14 +74,47 @@ func around() *node {
 	return n.next
 }
 
-// The analysis does not know that the result of the inner call is new.
+// The inner call returns new storage as well.
 func depth(n int) *node {
 	if n == 0 {
-		return new(node) // want "new: mixed: the function may also return older storage"
+		return new(node) // want "new: unique; returned to the caller"
 	}
-	p := depth(n - 1) // want "call result: not analyzed: recursive call"
+	p := depth(n - 1) // want "call result: unique; .*returned to the caller"
 	p.v++
 	return p
+}
+
+// What one of these functions keeps, the other may keep, too.
+func even(p *node, n int) {
+	if n > 0 {
+		odd(p, n-1)
+	}
+}
+
+func odd(p *node, n int) {
+	if n > 0 {
+		even(p, n-1)
+	}
+	global = p
+}
+
+func parity() {
+	even(new(node), 2) // want "new: shared: stored in a package-level variable"
+}
+
+// The result of the innermost call is the operand.
+func last(p *node, n int) *node {
+	if n > 0 {
+		return last(p, n-1)
+	}
+	return p
+}
+
+func lastOf() int {
+	p := new(node) // want "new: bounded"
+	q := last(p, 2)
+	p = nil
+	return q.v
 }
 
 func published() {
@@ -201,7 +234,7 @@ func counter() func() int {
 
 func recursive(p *node, n int) {
 	if n > 0 {
-		recursive(new(node), n-1) // want "new: shared: passed to a recursive call"
+		recursive(new(node), n-1) // want "new: unique; released at .*; in the frame"
 	}
 }
 

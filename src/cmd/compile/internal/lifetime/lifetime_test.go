@@ -46,8 +46,11 @@ func TestOwners(t *testing.T) {
 	}
 	t.Run("system.go", func(t *testing.T) {
 		// Only the standard library has functions that behave like system calls.
-		file := filepath.Join("testdata", "system.go")
-		out, _ := lifetime.Compile(t, "-p=x", "-std", "-d=lifetime=2", file)
+		file, symabis := filepath.Join("testdata", "system.go"), filepath.Join(t.TempDir(), "symabis")
+		if err := os.WriteFile(symabis, []byte("def x.assembled ABI0\ndef x.assembledPointer ABI0\ndef x.assembledStore ABI0\n"), 0o666); err != nil {
+			t.Fatal(err)
+		}
+		out, _ := lifetime.Compile(t, "-p=x", "-std", "-symabis="+symabis, "-d=lifetime=2", file)
 		checkReports(t, file, string(out))
 	})
 }

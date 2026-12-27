@@ -994,8 +994,14 @@ func (b *builder) operands(n *ir.CallExpr) *Call {
 // in assembly.
 //
 // The function must not have a way to give the address back as a pointer. One that
-// go:linkname provides may be written in Go, and so may one with go:uintptrescapes,
-// which all packages can use. They could make a pointer from the number and keep it.
+// another package provides may be written in Go, and so may one with
+// go:uintptrescapes, which all packages can use. They could make a pointer from the
+// number and keep it. If there is no go:linkname here, package gc finds out that this
+// package has no body for the function, and adds go:uintptrescapes.
+//
+// A program that makes a pointer from a number that the function returns is wrong if
+// that is one of the addresses. With a collector, too, the storage may be gone when
+// the call is over.
 func lends(fn *ir.Func) bool {
 	sym := fn.Sym()
 	if fn.Pragma&ir.UintptrEscapes != 0 || sym.Linkname != "" && sym.Linkname != sym.Pkg.Path+"."+sym.Name {

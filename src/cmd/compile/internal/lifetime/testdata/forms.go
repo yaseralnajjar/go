@@ -879,3 +879,36 @@ func recoveredOr(p *node) (r *node) {
 	}
 	return new(node)
 }
+
+// The following functions call each other. The first and the last one each keep a
+// parameter. Whatever the order in which they are analyzed, one of the two learns
+// late what the other one does.
+func randomRelay1(p, q *node) (r *node) {
+	global = p
+	if coin {
+		x := &node{next: q, v: 1}
+		randomRelay2(p, x)
+		x.v = 2
+	}
+	return
+}
+
+func randomRelay2(p, q *node) (r *node) {
+	if coin {
+		return randomRelay1(p, q)
+	}
+	if coin {
+		return randomRelay3(p, q)
+	}
+	return
+}
+
+func randomRelay3(p, q *node) (r *node) {
+	global = q
+	if coin {
+		x := &node{next: p, v: 1}
+		randomRelay2(x, q)
+		x.v = 2
+	}
+	return
+}

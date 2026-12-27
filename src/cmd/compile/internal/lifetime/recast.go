@@ -101,10 +101,50 @@ func (v *solver) converted(fn *ir.Func, lead int32) bool {
 	return differ(sig.Params(), params) || differ(sig.Results(), fn.Type().Results())
 }
 
-// sameLayout reports whether values of both types have the same number of words that
-// can be pointers, and both or none are numbers that can be addresses.
+// sameLayout reports whether values of both types have the same size, the same words of
+// a layout at the same places, and numbers that can be addresses at the same places.
 func sameLayout(t, u *types.Type, l *layouts) bool {
-	return t.IsUintptr() == u.IsUintptr() && l.of(t).len() == l.of(u).len()
+	if types.Identical(t, u) {
+		return true
+	}
+	if t.Size() != u.Size() {
+		return false
+	}
+	p, q := l.places(nil, t, 0, 0), l.places(nil, u, 0, 0)
+	return len(p) <= maxWords && slices.Equal(p, q)
+}
+
+// A wordPlace is where a type has a pointer or a number that can be an address.
+type wordPlace struct {
+	off  int64
+	word int32 // of the layout, or -1 for a number
+}
+
+// places adds the places in t, which is at off in a larger type and whose layout begins
+// at word there, to list. If there are more than maxWords, some may be left out.
+func (l *layouts) places(list []wordPlace, t *types.Type, off int64, word int32) []wordPlace {
+	switch {
+	case t.IsUintptr():
+		return append(list, wordPlace{off, -1})
+	case t.IsStruct():
+		for _, f := range t.Fields() {
+			list = l.places(list, f.Type, off+f.Offset, word)
+			word += l.of(f.Type).len()
+		}
+	case t.IsArray():
+		for i := range t.NumElem() {
+			before := len(list)
+			list = l.places(list, t.Elem(), off+i*t.Elem().Size(), word)
+			if len(list) == before || len(list) > maxWords {
+				break
+			}
+		}
+	case t.IsInterface():
+		return append(list, wordPlace{off + int64(types.PtrSize), word}) // behind the type
+	case l.of(t).len() != 0:
+		return append(list, wordPlace{off, word})
+	}
+	return list
 }
 
 // canBeMap reports whether an object may be a map, or have a pointer to one. Its type

@@ -75,6 +75,14 @@ func openStore(name string) byte {
 	return *(*byte)(q)
 }
 
+// This is not in assembly, and nothing says where it is.
+func pushed(a uintptr) uintptr
+
+func openPushed(name string) uintptr {
+	p := []byte(name) // want "conversion: shared: converted to an integer"
+	return pushed(uintptr(unsafe.Pointer(&p[0])))
+}
+
 //go:linkname pulled other.pulled
 func pulled(a uintptr) uintptr
 

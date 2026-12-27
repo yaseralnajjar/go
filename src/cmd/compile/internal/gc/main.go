@@ -335,7 +335,7 @@ func Main(archInit func(*ssagen.ArchInfo)) {
 	escape.Funcs(typecheck.Target.Funcs)
 
 	if base.LowerLifetime() {
-		unlinkAssembly(symABIs)
+		findBodies(symABIs)
 		lifetime.Lower(typecheck.Target.Funcs)
 	} else {
 		slice.Funcs(typecheck.Target.Funcs)
@@ -502,7 +502,7 @@ func summarizeLifetimes(symABIs *ssagen.SymABIs) {
 	}
 	ir.CurFunc = nil
 	escape.Funcs(typecheck.Target.Funcs)
-	unlinkAssembly(symABIs)
+	findBodies(symABIs)
 	lifetime.Summarize(typecheck.Target.Funcs)
 
 	base.Flag.CompilingRuntime, base.Flag.LowerM = compilingRuntime, lowerM
@@ -512,12 +512,19 @@ func summarizeLifetimes(symABIs *ssagen.SymABIs) {
 	base.Ctxt.Text, base.Ctxt.Data = text, data
 }
 
-// unlinkAssembly removes the functions that this package defines in assembly from
-// those that stand for a Go function of another package.
-func unlinkAssembly(symABIs *ssagen.SymABIs) {
-	for fn := range typecheck.Target.Linked {
-		if symABIs.HasDef(fn.Sym()) {
+// findBodies tells functions that this package defines in assembly from those that
+// another package provides. The former do not stand for a Go function of another
+// package. The latter may be written in Go, whether or not go:linkname at the
+// declaration says so. Escape analysis takes them for assembly. But they can make a
+// pointer from a uintptr and keep it, so what that is the address of escapes.
+func findBodies(symABIs *ssagen.SymABIs) {
+	for _, fn := range typecheck.Target.Funcs {
+		switch {
+		case len(fn.Body) != 0:
+		case symABIs.HasDef(fn.Sym()):
 			delete(typecheck.Target.Linked, fn)
+		case !ir.IsIntrinsicSym(fn.Sym()):
+			fn.Pragma |= ir.UintptrEscapes
 		}
 	}
 }

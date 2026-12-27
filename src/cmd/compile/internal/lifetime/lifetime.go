@@ -10,12 +10,12 @@
 //
 // It works on functions that package walk has put in the order of evaluation.
 // Each is translated into a Graph, which makes the paths taken by a panic
-// explicit. A solver then
-// computes at every point which slots and objects may refer to which
-// storage and who owns it, and derives a summary for use by callers.
-// Functions are visited callees first. A function with a form that the
-// translation does not model is reported as not analyzed, and its
-// callers assume the worst.
+// explicit. A solver then computes at every point which slots and objects may
+// refer to which storage and who owns it, and derives a summary for use by
+// callers. Functions are visited callees first. Functions that call each other
+// are analyzed again and again until their summaries stay the same, see
+// together. A function with a form that the translation does not model is
+// reported as not analyzed, and its callers assume the worst.
 //
 // The analysis relies on the following. The program has no data races, and
 // it changes storage only in ways that the types show, except in functions
@@ -57,6 +57,7 @@ type program struct {
 	results map[*ir.Func]*result
 	order   []*result
 	imports map[*ir.Func]*summary // used so far
+	drafts  map[*ir.Func]*draft   // of the functions that are being analyzed together
 	apart   bool                  // the code of the package is not made from funcs, see Summarize
 }
 
@@ -88,6 +89,9 @@ func newProgram(fns []*ir.Func) *program {
 func (p *program) analyze() {
 	fns := p.funcs
 	ir.VisitFuncsBottomUp(fns, func(list []*ir.Func, recursive bool) {
+		if recursive && p.together(list) {
+			return
+		}
 		// A closure is in the same list as the function that contains
 		// it, after it. The outer function needs the closure's summary.
 		for _, fn := range slices.Backward(list) {
@@ -103,24 +107,140 @@ func (p *program) analyze() {
 	}
 }
 
+// A draft is a summary of a function that calls others of which there are only
+// drafts, too.
+type draft struct {
+	*summary
+	users map[*ir.Func]bool // the functions that were analyzed with it
+	stale bool              // the function has to be analyzed, perhaps again
+}
+
+// maxRounds bounds how often functions that call each other are analyzed.
+// Usually 3 rounds are enough.
+const maxRounds = 10
+
+// together analyzes the functions of list, which call each other. At first each
+// counts as one that does nothing and does not return. A function is analyzed again
+// if a summary that it has used changes. If that takes too many rounds, together
+// returns false and leaves no results.
+//
+// All that matters is that at the end each plan and each summary comes from an
+// analysis that has used the final summaries. Then these are right for a call that
+// makes no other call of the functions in list, and so for one that makes only such
+// calls, and so on. It does not matter how the earlier rounds got there.
+func (p *program) together(list []*ir.Func) bool {
+	p.start(list)
+	defer func() { p.drafts = nil }()
+	for range maxRounds {
+		if !p.round(list) {
+			for _, fn := range slices.Backward(list) {
+				if r := p.results[fn]; r != nil {
+					p.order = append(p.order, r)
+				}
+			}
+			return true
+		}
+	}
+	for _, fn := range list {
+		delete(p.results, fn)
+	}
+	return false
+}
+
+// start makes the first drafts for the functions of list.
+func (p *program) start(list []*ir.Func) {
+	p.drafts = make(map[*ir.Func]*draft)
+	for _, fn := range list {
+		if len(fn.Body) != 0 {
+			p.drafts[fn] = &draft{nothing(fn, p.layouts), make(map[*ir.Func]bool), true}
+		}
+	}
+}
+
+// round analyzes the functions of list whose drafts are stale. It reports whether
+// there were any.
+func (p *program) round(list []*ir.Func) (found bool) {
+	for _, fn := range slices.Backward(list) {
+		d := p.drafts[fn]
+		if d == nil || !d.stale {
+			continue
+		}
+		found, d.stale = true, false
+		r := p.solve(fn)
+		p.results[fn] = r
+		changed := true
+		if r.solved == nil {
+			delete(p.drafts, fn) // it stays like this, and resolve knows what to say
+		} else {
+			// The others do not get the outline. It names objects of the
+			// outlines that it was made with, so it could grow with each round.
+			sum := r.solved.effect
+			sum.out = nil
+			changed = encode(&sum) != encode(d.summary)
+			d.summary = &sum
+		}
+		if changed {
+			for user := range d.users {
+				if u := p.drafts[user]; u != nil {
+					u.stale = true
+				}
+			}
+		}
+	}
+	return found
+}
+
+// nothing returns the summary of a function that has no effect and does not return,
+// or returns nil.
+func nothing(fn *ir.Func, l *layouts) *summary {
+	sum := new(summary)
+	add := func(n int32) {
+		sum.params = append(sum.params, n)
+		sum.inputs = append(sum.inputs, make([]inputEffect, n)...)
+	}
+	if len(fn.ClosureVars) != 0 {
+		add(1) // the context
+	}
+	for _, f := range fn.Type().RecvParams() {
+		add(l.of(f.Type).len())
+	}
+	for _, f := range fn.Type().Results() {
+		sum.results = append(sum.results, make([]resultEffect, l.of(f.Type).len())...)
+	}
+	return sum
+}
+
 func (p *program) function(fn *ir.Func) {
 	if len(fn.Body) == 0 {
 		return
 	}
+	r := p.solve(fn)
+	p.results[fn] = r
+	p.order = append(p.order, r)
+}
+
+// solve analyzes fn with the summaries that there are now.
+func (p *program) solve(fn *ir.Func) *result {
 	r := &result{fn: fn}
+	resolve := func(callee *ir.Func) (*summary, cause) {
+		if d := p.drafts[callee]; d != nil {
+			d.users[fn] = true
+			return d.summary, 0
+		}
+		return p.resolve(callee)
+	}
 	g, fail := build(fn, p.layouts)
 	if fail == nil {
 		if n := g.undefined(); n != nil {
 			fail = &unsupported{n, "use of a variable outside its scope"}
-		} else if r.solved = solve(g, g.liveness(), p.resolve); r.solved == nil {
+		} else if r.solved = solve(g, g.liveness(), resolve); r.solved == nil {
 			fail = &unsupported{fn, "too large"}
 		} else if p.apart {
 			r.solved.loosen()
 		}
 	}
 	r.failed = fail
-	p.results[fn] = r
-	p.order = append(p.order, r)
+	return r
 }
 
 // resolve returns the summary of fn for use at a call. If there is none
@@ -137,7 +257,8 @@ func (p *program) resolve(fn *ir.Func) (*summary, cause) {
 	}
 	switch {
 	case len(fn.Body) != 0:
-		// The function calls itself, perhaps through others.
+		// The function calls itself, perhaps through others, and together has
+		// given up.
 		return nil, causeRecursive
 	case fn.Sym().Pkg != types.LocalPkg, p.linked(fn) != nil:
 		return p.imported(fn), 0

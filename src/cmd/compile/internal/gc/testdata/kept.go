@@ -1544,30 +1544,36 @@ func keptConverted(n int) {
 	asKeep(keepNumber)(p)
 }
 
-// A function in assembly gets addresses as numbers. It may copy a pointer from one
-// operand to another.
-//
-//go:linkname system
-func system(to, from uintptr)
+// The number may also be inside of something else. Then the types have the same number of
+// pointers, but at other places.
 
-//go:linkname systemBody main.system
-func systemBody(to, from uintptr) {
-	**(***uintptr)(unsafe.Pointer(&to)) = **(***uintptr)(unsafe.Pointer(&from))
+type pointFirst struct {
+	p *point
+	n uintptr
 }
 
-func lentCopied(n int) *point {
-	var to, from [1]*point
-	from[0] = newPoint(n)
-	system(uintptr(unsafe.Pointer(&to)), uintptr(unsafe.Pointer(&from)))
-	return to[0]
+type numberFirst struct {
+	n uintptr
+	p *point
+}
+
+func keepFirst(s numberFirst) { keepNumber(s.n) }
+
+func asKeepFirst(f func(numberFirst)) func(pointFirst) {
+	return *(*func(pointFirst))(unsafe.Pointer(&f))
+}
+
+func keptInStruct(n int) {
+	p := newPoint(n)
+	asKeepFirst(keepFirst)(pointFirst{p: p})
 }
 
 func openedMaps() {
-	p := lentCopied(6)
-	println("lentCopied", newPoint(7).x, p.x, p.y)
-	keptConverted(6)
-	other := newPoint(7)
-	println("keptConverted", keptByNumber.x, keptByNumber.y, other.x)
+	for _, f := range []func(int){keptConverted, keptInStruct} {
+		f(6)
+		other := newPoint(7)
+		println("kept by number", keptByNumber.x, keptByNumber.y, other.x)
+	}
 	for _, f := range []func(int) counts{
 		returnCopiedTyped, returnClonedLater, returnClonedChan, returnClonedText, returnClonedValue, returnClonedBytes, returnClonedUsed,
 		returnClonedWords, returnClonedMany, returnClonedConverted,

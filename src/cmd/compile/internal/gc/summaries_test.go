@@ -6,6 +6,7 @@ package gc_test
 
 import (
 	"bytes"
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -670,6 +671,148 @@ func F(n int) int { x := new(int); *x = n; return get(x) }
 		}
 		if !strings.Contains(out, test.want) {
 			t.Errorf("with flags %v:\n%s\nwant %q", test.args, out, test.want)
+		}
+	}
+}
+
+// The function system behaves like a system call. It may copy a pointer from one
+// operand to another. The functions Keep and keep of mid have no body there, and
+// nothing in mid says that they are written in Go.
+
+const numbersLib = `package lib
+
+import "unsafe"
+
+type Point struct{ X, Y int }
+
+var last *Point
+
+//go:linkname keep mid.Keep
+func keep(a uintptr) { last = (*Point)(unsafe.Pointer(a)) }
+
+//go:linkname keepToo mid.keep
+func keepToo(a uintptr) { last = (*Point)(unsafe.Pointer(a)) }
+
+func Last() *Point { return last }
+`
+
+const numbersMiddle = `package mid
+
+import (
+	"lib"
+	"unsafe"
+)
+
+func Keep(a uintptr)
+
+func keep(a uintptr)
+
+//go:noinline
+func newPoint(n int) *lib.Point { return &lib.Point{n, n + 1} }
+
+//go:noinline
+func Inside(n int) {
+	p := newPoint(n)
+	keep(uintptr(unsafe.Pointer(p)))
+}
+`
+
+const numbersMain = `package main
+
+import (
+	"lib"
+	"mid"
+	"unsafe"
+)
+
+//go:noinline
+func newPoint(n int) *lib.Point { return &lib.Point{n, n + 1} }
+
+//go:uintptrkeepalive
+//go:nosplit
+//go:noinline
+func system(to, from uintptr) {
+	*(*unsafe.Pointer)(unsafe.Pointer(to)) = *(*unsafe.Pointer)(unsafe.Pointer(from))
+}
+
+//go:noinline
+func copied(n int) *lib.Point {
+	var to, from [1]*lib.Point
+	from[0] = newPoint(n)
+	system(uintptr(unsafe.Pointer(&to)), uintptr(unsafe.Pointer(&from)))
+	return to[0]
+}
+
+//go:noinline
+func outside(n int) {
+	p := newPoint(n)
+	mid.Keep(uintptr(unsafe.Pointer(p)))
+}
+
+func show(what string, p *lib.Point) {
+	other := newPoint(7)
+	println(what, p.X, p.Y, other.X)
+}
+
+func main() {
+	show("copied", copied(5))
+	outside(5)
+	show("outside", lib.Last())
+	mid.Inside(5)
+	show("inside", lib.Last())
+}
+`
+
+// TestLifetimeNumbers checks functions that get addresses as numbers. What a system
+// call does with the storage has to count. If a function without a body may be
+// written in Go, the storage does not get free.
+func TestLifetimeNumbers(t *testing.T) {
+	run := packages(t, "lib", numbersLib, "mid", numbersMiddle, "main", numbersMain)
+	const want = "copied 5 6 7\noutside 5 6 7\ninside 5 6 7\n"
+	for _, setting := range []string{"-d=lowerlifetime=1", "-d=lowerlifetime=2", "-d=lowerlifetime=2 -N"} {
+		if got := run(setting, setting, "-std "+setting); got != want {
+			t.Errorf("with %s:\n%s\nwant:\n%s", setting, got, want)
+		}
+	}
+}
+
+// TestLifetimeLent checks that storage is released although its address goes to a
+// function in assembly as a number, in the package of the function and in others.
+func TestLifetimeLent(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, text string) string {
+		name = filepath.Join(dir, name)
+		if err := os.WriteFile(name, []byte(text), 0o666); err != nil {
+			t.Fatal(err)
+		}
+		return name
+	}
+	const user = `
+func F(n int) uintptr {
+	p := make([]byte, n)
+	return SYSTEM(uintptr(unsafe.Pointer(unsafe.SliceData(p))))
+}
+`
+	lib := write("lib.go", "package lib\n\nimport \"unsafe\"\n\nfunc System(a uintptr) uintptr\n"+strings.Replace(user, "SYSTEM", "System", 1))
+	file := write("p.go", "package p\n\nimport (\n\t\"lib\"\n\t\"unsafe\"\n)\n"+strings.Replace(user, "SYSTEM", "lib.System", 1))
+	importcfg := write("importcfg", "packagefile lib="+filepath.Join(dir, "lib.a")+"\n")
+	symabis := write("symabis", "def lib.System ABI0\n")
+	for _, test := range []struct {
+		args  []string
+		sites int
+	}{
+		{nil, 0},
+		{[]string{"-symabis=" + symabis}, 1},
+	} {
+		for _, args := range [][]string{append(test.args, "-p=lib", lib), {"-p=p", "-importcfg=" + importcfg, file}} {
+			name := strings.TrimSuffix(filepath.Base(args[len(args)-1]), ".go")
+			out, err := compile(t, filepath.Join(dir, name+".a"), append([]string{"-d=lowerlifetime=2,lifetime=1", "-pack"}, args...)...)
+			if err != nil {
+				t.Fatalf("%v: %v\n%s", args, err, out)
+			}
+			if want := fmt.Sprintf("lowered: %s: %d sites released, ", name, test.sites); !strings.Contains(out, want) {
+				t.Errorf("with flags %v:\n%s\nwant %q", args, out, want)
+			}
 		}
 	}
 }

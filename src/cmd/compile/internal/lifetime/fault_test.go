@@ -35,7 +35,8 @@ var numbered = regexp.MustCompile(`^(?:random|generic)(\d+)`)
 
 // leftOut reports whether the tests in this file do without fn because of
 // -short. No function that they use calls fn: a function of the random program
-// calls only itself and earlier ones, and other functions call none of them.
+// calls only itself and earlier ones, and other functions call none of them. The
+// groups of functions that call each other have other names, and all are used.
 func leftOut(fn *ir.Func) bool {
 	m := numbered.FindStringSubmatch(fn.Sym().Name)
 	if !testing.Short() || m == nil {
