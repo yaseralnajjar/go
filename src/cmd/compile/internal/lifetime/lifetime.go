@@ -44,7 +44,9 @@ package lifetime
 import (
 	"slices"
 
+	"cmd/compile/internal/base"
 	"cmd/compile/internal/ir"
+	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/types"
 )
 
@@ -55,6 +57,7 @@ type program struct {
 	layouts *layouts
 	results map[*ir.Func]*result
 	order   []*result
+	imports map[*ir.Func]*summary // used so far
 }
 
 // A result is the outcome for one function: a solution, or the reason
@@ -72,6 +75,7 @@ func analyze(fns []*ir.Func) *program {
 		funcs:   fns,
 		layouts: newLayouts(),
 		results: make(map[*ir.Func]*result),
+		imports: make(map[*ir.Func]*summary),
 	}
 	ir.VisitFuncsBottomUp(fns, func(list []*ir.Func, recursive bool) {
 		// A closure is in the same list as the function that contains
@@ -125,9 +129,28 @@ func (p *program) resolve(fn *ir.Func) (*summary, cause) {
 		// The function calls itself, perhaps through others.
 		return nil, causeRecursive
 	case fn.Sym().Pkg != types.LocalPkg:
-		return importedSummary(fn, p.layouts), 0
+		return p.imported(fn), 0
 	case fn.Pragma&ir.Noescape != 0:
 		return noescapeSummary(fn, p.layouts), 0
 	}
 	return nil, causeNoBody
+}
+
+// imported returns the summary of a function in another package. If that has
+// none in its export data, the escape tags have to do.
+func (p *program) imported(fn *ir.Func) *summary {
+	sum := p.imports[fn]
+	if sum != nil {
+		return sum
+	}
+	if data := typecheck.Target.Lifetimes[fn]; data == "" {
+		sum = importedSummary(fn, p.layouts)
+	} else {
+		var err error
+		if sum, err = decode(data, fn.Type(), p.layouts); err != nil {
+			base.Fatalf("%v: %v", fn, err)
+		}
+	}
+	p.imports[fn] = sum
+	return sum
 }

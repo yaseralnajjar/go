@@ -845,6 +845,7 @@ func (pr *pkgReader) objIdxMayFail(idx index, implicits, explicits []*types.Type
 				}
 			})
 		}
+		rext.lifetimes(name)
 		return name, nil
 
 	case pkgbits.ObjType:
@@ -886,6 +887,11 @@ func (pr *pkgReader) objIdxMayFail(idx index, implicits, explicits []*types.Type
 					}
 				})
 			}
+			var names []*ir.Name
+			for _, method := range methods {
+				names = append(names, method.Nname.(*ir.Name))
+			}
+			rext.lifetimes(names...)
 		}
 
 		if base.Flag.Ownership {
@@ -1297,6 +1303,22 @@ func (r *reader) funcExt(name *ir.Name, method *types.Sym) {
 		r.addBody(name.Func, method)
 	}
 	r.Sync(pkgbits.SyncEOF)
+}
+
+// lifetimes reads what linker.lifetime has written about each of names. There
+// is nothing if the package was compiled without that, or is this one.
+func (r *reader) lifetimes(names ...*ir.Name) {
+	if !base.LowerLifetime() || r.Data.Len() == 0 {
+		return
+	}
+	for _, name := range names {
+		if sum := r.String(); sum != "" {
+			typecheck.Target.Lifetimes[name.Func] = sum
+		}
+	}
+	if r.Data.Len() != 0 {
+		base.Fatalf("unexpected export data for %v", names[0])
+	}
 }
 
 func (r *reader) typeExt(name *ir.Name) {

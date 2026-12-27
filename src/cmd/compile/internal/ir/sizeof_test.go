@@ -22,7 +22,7 @@ func TestSizeof(t *testing.T) {
 	}{
 		{Func{}, 184, 312},
 		{Name{}, 96, 160},
-		{Package{}, 100, 200},
+		{Package{}, 104, 208},
 		{miniExpr{}, 32, 48},
 		{miniNode{}, 12, 12},
 	}

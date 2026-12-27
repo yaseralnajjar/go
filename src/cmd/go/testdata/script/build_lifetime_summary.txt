@@ -1,0 +1,62 @@
+# With -d=lowerlifetime the export data describes what functions do with
+# storage. A change of that in the body of a function has to reach packages
+# that do not import it directly.
+
+[!GOOS:linux] skip
+[!GOARCH:amd64] skip
+
+go build -gcflags=m/...=-d=lifetime=2 -o $devnull ./a
+stderr 'a.go:.*: lifetime: call result: unique'
+
+cp c/shared.txt c/c.go
+go build -gcflags=m/...=-d=lifetime=2 -o $devnull ./a
+! stderr 'a.go:.*: lifetime: call result: unique'
+
+# The linker rejects a package that was compiled with another summary.
+go tool compile -p=m/c -d=lowerlifetime=1 -o c.o c/new.txt
+go tool compile -p=m/b -d=lowerlifetime=1 -importcfg=importcfg -o b.o b/b.go
+go tool compile -p=main -d=lowerlifetime=1 -importcfg=importcfg -o a.o a/a.go
+go list -export -deps -f '{{if eq .ImportPath "runtime"}}packagefile m/b=b.o{{"\n"}}packagefile m/c=c.o{{"\n"}}{{end}}{{if .Export}}packagefile {{.ImportPath}}={{.Export}}{{end}}' runtime
+cp stdout importcfg.link
+go tool link -importcfg=importcfg.link -o a.exe a.o
+go tool compile -p=m/c -d=lowerlifetime=1 -o c.o c/shared.txt
+! go tool link -importcfg=importcfg.link -o a.exe a.o
+stderr 'fingerprint mismatch: m/c has .*, import from m/b expecting'
+
+-- go.mod --
+module m
+
+go 1.27
+-- importcfg --
+packagefile m/b=b.o
+packagefile m/c=c.o
+-- a/a.go --
+package main
+
+import "m/b"
+
+func main() { *b.New() = 1 }
+-- b/b.go --
+package b
+
+import "m/c"
+
+func New() *int { return c.New() }
+-- c/c.go --
+package c
+
+var last *int
+
+func New() *int { return new(int) }
+-- c/new.txt --
+package c
+
+var last *int
+
+func New() *int { return new(int) }
+-- c/shared.txt --
+package c
+
+var last *int
+
+func New() *int { last = new(int); return last }

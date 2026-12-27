@@ -15,8 +15,9 @@ import (
 
 // Lower puts fns, the functions of the package being compiled, in the order
 // of evaluation and analyzes them. It has to run after escape analysis, and
-// before the first of them is walked. With -d=lifetime it also prints a
-// report. With -d=lowerlifetime=2 it then makes them release storage. Such
+// before the first of them is walked. What callers in other packages have to
+// know goes into the export data, see export. With -d=lifetime it also prints
+// a report. With -d=lowerlifetime=2 it then makes them release storage. Such
 // a package can only be linked with a runtime that has ownrelease. Functions
 // that the compiler makes later are neither ordered here nor analyzed, and
 // release nothing.
@@ -27,6 +28,7 @@ import (
 func Lower(fns []*ir.Func) {
 	order(fns)
 	p := analyze(fns)
+	p.export()
 	if base.Debug.Lifetime != 0 {
 		p.report()
 	}

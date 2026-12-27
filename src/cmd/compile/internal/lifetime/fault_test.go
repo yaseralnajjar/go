@@ -186,7 +186,7 @@ func solveAgain(p *program, change func(*summary) *summary, prepare func(*ir.Fun
 			if v := plans[fn]; v != nil {
 				changed[fn] = change(&v.effect)
 			} else if fn != nil && fn.Sym().Pkg != types.LocalPkg {
-				changed[fn] = change(importedSummary(fn, p.layouts))
+				changed[fn] = change(p.imported(fn))
 			} else {
 				return nil, causeRecursive
 			}

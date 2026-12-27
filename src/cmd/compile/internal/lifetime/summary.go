@@ -156,9 +156,10 @@ func (sum *summary) at(info objectInfo) *effect {
 	return &sum.inputs[info.input][level]
 }
 
-// importedSummary returns a summary of a function in another package,
-// based on what escape analysis recorded about its parameters. It says
-// nothing about who is responsible for the results.
+// importedSummary returns a summary of a function in another package that
+// has none in its export data. It is based on what escape analysis recorded
+// about the parameters, and says nothing about who is responsible for the
+// results.
 //
 // Escape analysis loses track of a pointer that is converted to an integer,
 // and abi.NoEscape does that on purpose. So a result that is an

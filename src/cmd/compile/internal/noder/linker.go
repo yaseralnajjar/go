@@ -189,6 +189,7 @@ func (l *linker) relocObj(pr *pkgReader, idx index) index {
 			if base.Flag.Ownership {
 				ownership.WriteSummary(&wext.Data, obj.Func)
 			}
+			l.lifetime(wext, obj)
 		case pkgbits.ObjType:
 			l.relocTypeExt(wext, obj)
 		case pkgbits.ObjVar:
@@ -383,6 +384,18 @@ func (l *linker) relocTypeExt(w *pkgbits.Encoder, name *ir.Name) {
 		if base.Flag.Ownership {
 			ownership.WriteMethodSummaries(&w.Data, typ.Methods())
 		}
+		for _, method := range typ.Methods() {
+			l.lifetime(w, method.Nname.(*ir.Name))
+		}
+	}
+}
+
+// lifetime adds what package lifetime found out about a function, "" if that
+// is nothing. It comes after all data that other compilers expect, so that
+// they can read the package.
+func (l *linker) lifetime(w *pkgbits.Encoder, name *ir.Name) {
+	if base.LowerLifetime() {
+		w.String(typecheck.Target.Lifetimes[name.Func])
 	}
 }
 

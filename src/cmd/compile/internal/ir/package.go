@@ -40,6 +40,10 @@ type Package struct {
 	// is set).
 	PluginExports []*Name
 
+	// Lifetimes has the summaries that package lifetime made for functions,
+	// encoded for the export data. Imported ones come from there.
+	Lifetimes map[*Func]string
+
 	// Only checked compilations carry ownership state.
 	*PackageOwnership
 }
@@ -47,7 +51,7 @@ type Package struct {
 // NewPackage creates the IR for a compilation. Set up ownership state
 // before reading imports, which may supply summaries for local calls.
 func NewPackage(ownership bool) *Package {
-	p := new(Package)
+	p := &Package{Lifetimes: make(map[*Func]string)}
 	if ownership {
 		p.PackageOwnership = new(PackageOwnership)
 	}
