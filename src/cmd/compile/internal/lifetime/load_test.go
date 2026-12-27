@@ -83,6 +83,10 @@ func ImportDep(t *testing.T) string {
 func load(t *testing.T) []*ir.Func {
 	t.Helper()
 	loadOnce.Do(func() {
+		if *splitParts != 0 {
+			loadSplit(t)
+			return
+		}
 		file := filepath.Join(t.TempDir(), "random.go")
 		if err := os.WriteFile(file, []byte(randomProgram(*randomSeed, *randomFuncs)), 0o666); err != nil {
 			t.Fatal(err)
@@ -119,11 +123,15 @@ func depSource(t *testing.T, pkg string) string {
 // local returns the function of the package that has the body of fn. If fn is
 // only a declaration, that is the function whose name has Body at the end.
 func local(fn *ir.Func) *ir.Func {
-	if body := helpers[fn.Sym().Name+"Body"]; body != nil {
+	name := fn.Sym().Name
+	if strings.HasPrefix(fn.Sym().Pkg.Path, "lib") {
+		name = "lib." + name // see loadSplit
+	}
+	if body := helpers[name+"Body"]; body != nil {
 		return body
 	}
 	if fn.Sym().Pkg != types.LocalPkg {
-		return helpers[fn.Sym().Name]
+		return helpers[name]
 	}
 	return fn
 }

@@ -179,6 +179,10 @@ func (p pointer) function() *ir.Func {
 	s := p.target()
 	fn := functions[s]
 	if fn == nil {
+		_, name, _ := strings.Cut(s.Name, ".")
+		fn = helpers["lib."+name] // see loadSplit
+	}
+	if fn == nil {
 		panic(fmt.Sprintf("the package does not have function %v", s))
 	}
 	return fn

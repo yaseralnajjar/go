@@ -263,7 +263,7 @@ func (w *world) arguments(r *rand.Rand, params []*types.Type) [][]pointer {
 	node := params[0].Elem()
 	off := int32(0)
 	for _, f := range node.Fields() {
-		fields[f.Sym.Name] = off
+		fields[strings.ToLower(f.Sym.Name)] = off // see loadSplit
 		off += int32(len(shapeOf(f.Type)))
 	}
 	var nodes []pointer
@@ -460,7 +460,8 @@ type interpreter struct {
 	held    string          // where a temporary is not cleared in time, if so
 
 	// unordered is set if the outcome depends on a choice that the run-time
-	// system makes, such as the order of iteration over a map.
+	// system or the compiler makes, such as the order of iteration over a map
+	// or the capacity that append gives to a slice.
 	unordered bool
 
 	generic bool // a function that got a dictionary was called
@@ -531,7 +532,11 @@ func (in *interpreter) call(fn *ir.Func, closure *memory, args [][]pointer, defe
 	defer func(at ir.Node) { in.at = at }(in.at)
 	in.at = nil
 	if in.watch != nil {
-		c := in.watch.enter(in, fn, closure, args)
+		var thrown pointer
+		if deferring != nil && deferring.panicking {
+			thrown = deferring.value
+		}
+		c := in.watch.enter(in, fn, closure, args, thrown)
 		panicked = true // also if the run is abandoned
 		defer func(outer *watched) {
 			in.running = outer
@@ -1888,6 +1893,9 @@ func (in *interpreter) append(a *activation, n *ir.CallExpr) pointer {
 	grow := size > room
 	if grow {
 		room = grownCapacity(size, room)
+		if old == 0 && room < 4 && n.Esc() == ir.EscNone {
+			in.unordered = true // there may be an array of 4 words in the frame
+		}
 	}
 	in.choices = append(in.choices, choice{node: n, yes: grow, n: old, m: size, room: room})
 	if grow {

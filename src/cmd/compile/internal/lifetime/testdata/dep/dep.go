@@ -3,7 +3,8 @@
 // license that can be found in the LICENSE file.
 
 // Package dep is imported by the random program, forms.go and imported.go.
-// The analysis knows its functions only by the tags of escape analysis.
+// The analysis knows its functions only by the tags of escape analysis, except
+// if the random program is split, see TestSplit.
 //
 // The differential test executes them. For that purpose it compiles this
 // file again as a part of the random program.

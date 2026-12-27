@@ -30,6 +30,9 @@ type watcher struct {
 	stack    []*watched
 	errs     []string
 	stats    outlineStats
+
+	// after is called at the end of each call, or nil. See TestContract.
+	after func(in *interpreter, c *watched, results [][]pointer, panicked bool)
 }
 
 // outlineStats counts what the calls gave the watcher to check.
@@ -130,11 +133,15 @@ func (in *interpreter) public() map[*memory]bool {
 	return found
 }
 
-func (w *watcher) enter(in *interpreter, fn *ir.Func, closure *memory, args [][]pointer) *watched {
+// enter notes the state at the begin of a call. If the call can recover a panic,
+// thrown is the value of that. Whoever panics gives up what the value leads to,
+// so it counts as public.
+func (w *watcher) enter(in *interpreter, fn *ir.Func, closure *memory, args [][]pointer, thrown pointer) *watched {
 	c := &watched{
 		fn: fn, out: w.outlines[fn], public: in.public(),
 		before: make(map[*memory][][]pointer), stores: make(map[lateStore]bool),
 	}
+	reachable(c.public, thrown)
 	if closure != nil && len(fn.ClosureVars) != 0 {
 		c.inputs = append(c.inputs, []pointer{{mem: closure}})
 	}
@@ -196,6 +203,9 @@ func (w *watcher) store(in *interpreter, p pointer, n int32) {
 
 func (w *watcher) leave(in *interpreter, c *watched, results [][]pointer, panicked bool) {
 	w.stack = w.stack[:len(w.stack)-1]
+	if w.after != nil {
+		w.after(in, c, results, panicked)
+	}
 	if panicked || c.out == nil || c.opaque {
 		w.stats.skipped++
 		return
