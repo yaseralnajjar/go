@@ -9,7 +9,7 @@ package main
 
 import (
 	"runtime"
-	_ "unsafe"
+	"unsafe"
 )
 
 //go:linkname ownlive runtime.ownlive
@@ -969,6 +969,26 @@ func replacedInRange(n int) (total int) {
 	return total
 }
 
+type node struct {
+	x    int
+	next *node
+}
+
+func newNode(n int) *node { return &node{x: n} }
+
+// This function uses package unsafe, and reads a pointer from what a call has
+// returned.
+func signed(n int) *node {
+	f := -float64(n)
+	x := newNode(n)
+	if x.next == nil {
+		x.x += int(*(*uint64)(unsafe.Pointer(&f)) >> 63)
+	}
+	return x
+}
+
+func converted(n int) int { return signed(n).x }
+
 var functions = []struct {
 	name string
 	f    func(int) int
@@ -1030,6 +1050,7 @@ var functions = []struct {
 	{"inWrapper", inWrapper},
 	{"mapOperands", mapOperands},
 	{"replacedInRange", replacedInRange},
+	{"converted", converted},
 }
 
 func main() {

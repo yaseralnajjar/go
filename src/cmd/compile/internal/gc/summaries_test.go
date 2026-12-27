@@ -300,6 +300,59 @@ unmarked 45 leaves 10
 	}
 }
 
+// TestLifetimeAssembly checks that a function that a package has in assembly does
+// not have the summary of a Go function for the same symbol in another package.
+func TestLifetimeAssembly(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, text string) string {
+		name = filepath.Join(dir, name)
+		if err := os.WriteFile(name, []byte(text), 0o666); err != nil {
+			t.Fatal(err)
+		}
+		return name
+	}
+	lib := write("lib.go", `package lib
+
+import _ "unsafe"
+
+//go:linkname get p.get
+func get(x *int) int { return *x }
+`)
+	const setting = "-d=lowerlifetime=2,lifetime=1"
+	if out, err := compile(t, filepath.Join(dir, "lib.a"), "-p=lib", setting, "-pack", lib); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	file := write("p.go", `package p
+
+import (
+	_ "lib"
+	_ "unsafe"
+)
+
+//go:linkname get
+func get(x *int) int
+
+func F(n int) int { x := new(int); *x = n; return get(x) }
+`)
+	importcfg := write("importcfg", "packagefile lib="+filepath.Join(dir, "lib.a")+"\n")
+	symabis := write("symabis", "def p.get ABI0\n")
+	for _, test := range []struct {
+		args []string
+		want string
+	}{
+		{nil, "lowered: p: 1 sites released, "},
+		{[]string{"-symabis=" + symabis}, "lowered: p: 0 sites released, "},
+	} {
+		out, err := compile(t, filepath.Join(dir, "p.a"), append(test.args, "-p=p", setting, "-pack", "-importcfg="+importcfg, file)...)
+		if err != nil {
+			t.Fatalf("%v: %v\n%s", test.args, err, out)
+		}
+		if !strings.Contains(out, test.want) {
+			t.Errorf("with flags %v:\n%s\nwant %q", test.args, out, test.want)
+		}
+	}
+}
+
 // TestLifetimeAgain checks that the summaries of a package of the runtime, for
 // which the compiler reads all bodies a second time, change neither the code nor
 // the messages.

@@ -36,6 +36,7 @@ type solver struct {
 	hidden []bool   // by object: a callee has stored it in storage that no object describes
 	facts  []facts  // by site
 	caught bool     // a deferred call may stop a panic
+	inMaps bool     // words may refer to the tables of a map
 	effect summary
 
 	// These are recorded once the states are final, for the outline.
@@ -184,6 +185,7 @@ func solve(g *Graph, live *liveness, resolve resolver) *solver {
 		if slices.Equal(why, v.why) && slices.Equal(lentTo, v.lentTo) {
 			v.withdraw()
 			v.effect.untyped = v.disguises()
+			v.effect.inMaps = v.inMaps && v.effect.provides()
 			if v.returned != nil {
 				v.effect.out = v.outline(v.returned)
 			}
@@ -1055,20 +1057,39 @@ func (v *solver) load(s *state, ptrs setID, off int32, typs []*types.Type) []set
 // operand of this function, the tables count as storage behind it. The caller knows
 // more, and comes here, too.
 func (v *solver) tables(addrs setID, t *types.Type) setID {
-	if !t.IsInterface() && !(v.Untyped && (t.IsPtr() || t.IsUnsafePtr())) {
+	if !t.IsInterface() && !(v.Untyped && mayBePart(t)) {
 		return empty
 	}
+	v.lookInside(addrs)
 	var list []wordAddr
 	for _, a := range v.list(addrs) {
 		o := objectOf(a)
 		switch info := v.info(o); {
 		case info.typ != nil && info.typ.IsMap():
 			list = append(list, addrOf(o, unknownOffset))
-		case info.typ == nil && info.kind == objSite:
+		case info.typ == nil && info.kind == objSite && v.Sites[info.site].Type.IsInterface():
 			v.facts[info.site].opened = true
 		}
 	}
 	return v.of(list...)
+}
+
+// lookInside accounts for the function getting pointers that are found in the
+// storage at addrs. If that may be a map, they may lead to its tables. Only an
+// untyped function can get them in this way. Any other gets them from a callee,
+// whose summary says so.
+func (v *solver) lookInside(addrs setID) {
+	if !v.Untyped || v.inMaps {
+		return
+	}
+	v.inMaps = slices.ContainsFunc(v.list(addrs), func(a wordAddr) bool {
+		switch info := v.info(objectOf(a)); info.kind {
+		case objSlot, objFunc:
+			return false
+		default:
+			return info.typ == nil || info.typ.IsMap()
+		}
+	})
 }
 
 // meddle accounts for pointers in external storage being changed by
@@ -1143,6 +1164,7 @@ func (v *solver) storeEvent(s *state, e *Event) {
 	v.store(s, ptrs, e.Off, vals, l, e.Weak)
 	for _, t := range moves {
 		var to []int32
+		itself := false
 		for _, a := range v.list(ptrs) {
 			switch o := objectOf(a); {
 			case v.isVariable(o):
@@ -1154,13 +1176,14 @@ func (v *solver) storeEvent(s *state, e *Event) {
 				}
 				to = append(to, cells.lo)
 			case o == t.obj && v.single(o):
-				// It cannot be responsible for itself.
+				// It cannot be responsible for itself, so its owner stays the same.
+				itself = true
 			case v.info(o).kind == objSite || v.info(o).isMadeByCallee():
 				v.contain(t.obj, o)
 				to = append(to, heldHeap)
 			}
 		}
-		v.rehold(s, t, false, to...)
+		v.rehold(s, t, itself, to...)
 	}
 	v.synchronize(s, e.Ptr)
 }

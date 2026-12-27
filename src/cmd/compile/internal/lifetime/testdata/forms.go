@@ -826,6 +826,18 @@ func randomMaybeAppend(p, q *node) (r *node) {
 	return
 }
 
+// The last store goes into n, or into the new node that it stores.
+func randomIntoItself(p, q *node) (r *node) {
+	n := node{next: q}
+	x := &n
+	if coin {
+		x = new(node)
+	}
+	r = n.next
+	x.next = x
+	return
+}
+
 func randomMaybeResult(p, q *node) (r *node) {
 	for coin {
 		x := newOrNil()

@@ -219,6 +219,32 @@ func entry(n int) *T {
 	return (*T)(mapaccess(w[0], w[1], unsafe.Pointer(&n)))
 }
 
+// The same without a function of the runtime. A small map has a single group,
+// which gets the elements in order.
+
+//go:noinline
+func smallTable() map[int]T {
+	m := make(map[int]T)
+	for i := range 5 {
+		m[i] = *newT(i)
+	}
+	return m
+}
+
+func slot(n int) *T {
+	h := (*struct {
+		used, seed uint64
+		group      *struct {
+			ctrl  uint64
+			slots [8]struct {
+				key  int
+				elem T
+			}
+		}
+	})(reflect.ValueOf(smallTable()).UnsafePointer())
+	return &h.group.slots[n].elem
+}
+
 // If an interface gets the elements of a map without a copy, it refers to them.
 func setIterValue(n int) *T {
 	iter := reflect.ValueOf(table()).MapRange()
@@ -232,6 +258,27 @@ func setIterValue(n int) *T {
 	t := x.(T)
 	table()
 	if t2 := x.(T); t2 != t {
+		return nil
+	}
+	return &t
+}
+
+func setIterKey(n int) *T {
+	m := make(map[T]int)
+	for i := range 20 {
+		m[*newT(i)] = i
+	}
+	iter := reflect.ValueOf(m).MapRange()
+	var x any
+	for iter.Next() {
+		if iter.Value().Int() == int64(n) {
+			reflect.ValueOf(&x).Elem().SetIterKey(iter)
+			break
+		}
+	}
+	t := x.(T)
+	table()
+	if x.(T) != t {
 		return nil
 	}
 	return &t
@@ -337,6 +384,7 @@ func main() {
 		{"pullExit", returned(pullExit)}, {"bubble", returned(bubble)}, {"makeFunc", returned(makeFunc)},
 		{"set", returned(set)}, {"received", returned(received)}, {"entry", returned(entry)},
 		{"setIterValue", returned(setIterValue)},
+		{"slot", returned(slot)}, {"setIterKey", returned(setIterKey)},
 	} {
 		check := f.call(1)
 		// If something was released by mistake, this uses it again.

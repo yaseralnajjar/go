@@ -486,8 +486,7 @@ func (l *lowering) confined(id siteID, rep *report) bool {
 	if rep.class > classBounded {
 		return false
 	}
-	// Variables have pointers to tables only in untyped functions.
-	return !l.Untyped || l.facts[id].outlasting == nil &&
+	return !l.inMaps || l.facts[id].outlasting == nil &&
 		!slices.ContainsFunc(l.leaving[id], func(s step) bool { return s.event.Op == OpReturn && s.to != released })
 }
 
@@ -652,7 +651,7 @@ func (l *lowering) pointer(id siteID, c int32) ir.Node {
 // comparable reports whether ownsame can tell if the word of cell c refers to
 // storage of the site. Of a map, ownsame only knows the header.
 func (l *lowering) comparable(id siteID, c int32) bool {
-	if c < firstCell || !l.Untyped || l.ownerType(id).IsUnsafePtr() {
+	if c < firstCell || !l.inMaps || l.ownerType(id).IsUnsafePtr() {
 		return true
 	}
 	info := l.info(l.owner[c])

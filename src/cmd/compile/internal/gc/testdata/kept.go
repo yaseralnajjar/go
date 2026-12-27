@@ -419,7 +419,313 @@ func insideReturned(n int) any {
 	return x
 }
 
+// The interface has a method, and the callee does not convert it.
+
+type printer interface{ print(string) }
+
+func printerElem(x printer, i int) *int {
+	return (*[2]*mapHeader)(unsafe.Pointer(&x))[1].elem(i)
+}
+
+func insidePrinter(n int) int {
+	m := newCounts(n)
+	p := printerElem(m, n-1)
+	keepOther(n)
+	return *p
+}
+
+func insideClosure(n int) int {
+	m := newCounts(n)
+	f := func() *mapGroup { return headerOf(m).group }
+	g := f()
+	f = nil
+	keepOther(n)
+	return g.slots[n-1].elem
+}
+
+// The type of the function that runs does not say that its operand is a map.
+func insideConverted(n int) int {
+	f := (*mapHeader).elem
+	elem := *(*func(counts, int) *int)(unsafe.Pointer(&f))
+	p := elem(newCounts(n), n-1)
+	keepOther(n)
+	return *p
+}
+
+// The following maps are in the frame. They are too large for one group, so their
+// tables are not.
+
+type largeHeader struct {
+	used, seed uint64
+	tables     **mapTable
+}
+
+type mapTable struct {
+	used, capacity, growthLeft uint16
+	localDepth                 uint8
+	index                      int
+	group                      *mapGroup // the first one
+}
+
+func tableOf(m any) *mapTable {
+	return *(*largeHeader)(unsafe.Pointer(headerOf(m))).tables
+}
+
+func (g *mapGroup) sum() (total int) {
+	for _, x := range g.slots {
+		total += x.elem
+	}
+	return total
+}
+
+// The function returns the pointer because a deferred call stops the panic.
+func insideRecovered(n int) (g *mapGroup, sum int) {
+	defer func() { recover() }()
+	m := make(counts)
+	for i := range n {
+		m[i] = i
+	}
+	g = tableOf(m).group
+	sum = g.sum()
+	fail(newPoint(len(m)))
+	return nil, 0
+}
+
+func insideGoto(n int) bool {
+	var last *mapGroup
+	i, sum, ok := 0, 0, true
+again:
+	m := make(counts)
+	for j := range n {
+		m[j] = i*n + j
+	}
+	if last != nil {
+		ok = ok && last.sum() == sum
+	}
+	last = tableOf(m).group
+	sum = last.sum()
+	if i++; i < 4 {
+		goto again
+	}
+	return ok
+}
+
+func insideCaptured(n int) bool {
+	var last *mapGroup
+	sum, ok := 0, true
+	for i := range 4 {
+		m := make(counts)
+		for j := range n {
+			m[j] = i*n + j
+		}
+		f := func() {
+			if last != nil {
+				ok = ok && last.sum() == sum
+			}
+			last = tableOf(m).group
+		}
+		f()
+		sum = last.sum()
+	}
+	return ok
+}
+
+// The pointer is in use when the statement that makes the map runs again.
+func insideLiteral(n int) bool {
+	var last *mapGroup
+	sum, ok := 0, true
+	for i := range 4 {
+		g := tableOf(counts{n: i, n + 1: i, n + 2: i, n + 3: i, n + 4: i, n + 5: i, n + 6: i, n + 7: i, n + 8: i, n + 9: i}).group
+		if last != nil {
+			ok = ok && last.sum() == sum
+		}
+		last = g
+		sum = g.sum()
+	}
+	return ok
+}
+
+// The type of the pointer that a callee returns does not show that it has used
+// package unsafe.
+
+func groupElem(m any, i int) *int { return headerOf(m).elem(i) }
+
+func returnElem(n int) *int {
+	m := newCounts(n)
+	return groupElem(m, n-1)
+}
+
+func returnElemAny(n int) any {
+	m := newCounts(n)
+	return groupElem(m, n-1)
+}
+
+type mapBox struct{ m counts }
+
+func boxElem(b *mapBox, i int) *int { return headerOf(b.m).elem(i) }
+
+func returnBoxElem(n int) *int {
+	b := mapBox{newCounts(n)}
+	return boxElem(&b, n-1)
+}
+
+type anyBox struct{ x any }
+
+func anyBoxElem(b *anyBox, i int) *int { return headerOf(b.x).elem(i) }
+
+func returnAnyBoxElem(n int) *int {
+	b := anyBox{countsIn(n)}
+	return anyBoxElem(&b, n-1)
+}
+
+// The callee that finds the tables has only honest types, and so has the function
+// that returns what it has found.
+
+type headerBox struct{ h *mapHeader }
+
+func (b *headerBox) set(m *mapBox) { b.h = headerOf(m.m) }
+
+func (b *headerBox) elem(i int) *int { return &b.h.group.slots[i].elem }
+
+func headerBoxElem(m *mapBox, i int) *int {
+	var b headerBox
+	b.set(m)
+	return b.elem(i)
+}
+
+func returnHeaderBoxElem(n int) *int {
+	m := mapBox{newCounts(n)}
+	return headerBoxElem(&m, n-1)
+}
+
+// The callee stores the pointer.
+func setElem(to **int, m any, i int) { *to = groupElem(m, i) }
+
+func returnSetElem(n int) (p *int) {
+	setElem(&p, newCounts(n), n-1)
+	return p
+}
+
+func groupIn(m any) *mapGroup { return tableOf(m).group }
+
+func returnGroupElem(n int) *int {
+	m := make(counts)
+	for i := range n {
+		m[i] = i
+	}
+	return &groupIn(m).slots[0].elem
+}
+
+func insideLast(n int) (ok bool) {
+	var last *mapGroup
+	sum := 0
+	ok = true
+	for i := range 4 {
+		m := make(counts)
+		for j := range n {
+			m[j] = i*n + j
+		}
+		if last != nil {
+			ok = ok && last.sum() == sum
+		}
+		last = groupIn(m)
+		sum = last.sum()
+	}
+	return ok
+}
+
+func recoveredGroup(n int) (g *mapGroup, sum int) {
+	defer func() { recover() }()
+	m := make(counts)
+	for i := range n {
+		m[i] = i
+	}
+	g = groupIn(m)
+	sum = g.sum()
+	fail(newPoint(len(m)))
+	return nil, 0
+}
+
+// A slice refers to the map.
+
+func sliceElem(h []mapHeader, i int) *int { return h[0].elem(i) }
+
+func insideSlice(n int) int {
+	m := newCounts(n)
+	p := sliceElem(unsafe.Slice(headerOf(m), 1), n-1)
+	keepOther(n)
+	return *p
+}
+
+func insideSlices(n int) (total int) {
+	var g *mapGroup
+	for i := range 4 {
+		m := newCounts(n + i)
+		h := unsafe.Slice(headerOf(m), 1)
+		if g == nil {
+			g = h[0].group
+		}
+		total += g.slots[n-1].elem
+	}
+	return total
+}
+
+func insideCopy(n int) int {
+	h := make([]mapHeader, 1)
+	copy(h, unsafe.Slice(headerOf(newCounts(n)), 1))
+	keepOther(n)
+	return h[0].group.slots[n-1].elem
+}
+
+// The call that creates the map returns it as something else, and the caller of
+// mapAndGroup gets it back as a map.
+
+func newHeader(n int) *mapHeader { return headerOf(newCounts(n)) }
+
+func mapOf(h *mapHeader) any { return *(*counts)(unsafe.Pointer(&h)) }
+
+func mapAndGroup(n int) (any, *mapGroup) {
+	h := newHeader(n)
+	return mapOf(h), h.group
+}
+
+func insideResult(n int) int {
+	_, g := mapAndGroup(n)
+	keepOther(n)
+	return g.slots[n-1].elem
+}
+
+func disguisedMaps() {
+	p, x, q, r, s, t := returnElem(5), returnElemAny(5), returnBoxElem(5), returnAnyBoxElem(5), returnHeaderBoxElem(5), returnSetElem(5)
+	keepOther(5)
+	keepOther(5)
+	println("returnElem", *p, *x.(*int))
+	println("returnBoxElem", *q, *r, *s)
+	println("returnSetElem", *t)
+	p = returnGroupElem(50)
+	want := *p
+	keepOther(50)
+	println("returnGroupElem", *p == want, 0 <= want && want < 50)
+	println("insideLast", insideLast(50))
+	g, sum := recoveredGroup(50)
+	keepOther(50)
+	println("recoveredGroup", g.sum() == sum)
+	println("insideSlice", insideSlice(5), insideSlices(4))
+	println("insideCopy", insideCopy(5))
+	println("insideResult", insideResult(5))
+}
+
 func insideMaps() {
+	disguisedMaps()
+	println("insidePrinter", insidePrinter(5))
+	println("insideClosure", insideClosure(5))
+	println("insideConverted", insideConverted(5))
+	g, sum := insideRecovered(50)
+	keepOther(50)
+	println("insideRecovered", g.sum() == sum)
+	println("insideGoto", insideGoto(50))
+	println("insideCaptured", insideCaptured(50))
+	println("insideLiteral", insideLiteral(3))
 	println("insideMap", insideMap(5), insideMap(50))
 	p, q := returnInside(5), returnInside(50)
 	keepOther(5)

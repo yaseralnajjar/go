@@ -65,6 +65,10 @@ type summary struct {
 	// type than theirs: as results, or in storage that the inputs lead to.
 	untyped bool
 
+	// If inMaps is set, these pointers may refer to the tables of a map, whatever
+	// their type is.
+	inMaps bool
+
 	// If meddles is set, pointers may change in storage that existed
 	// before the call and that the inputs do not lead to. The function may
 	// also have waited for another goroutine to do that.
@@ -175,6 +179,13 @@ func (sum *summary) passes(i int) bool {
 	})
 }
 
+// provides reports whether the caller may get pointers from the function: as
+// results, or in storage that the inputs lead to.
+func (sum *summary) provides() bool {
+	return len(sum.results) != 0 ||
+		slices.ContainsFunc(sum.inputs, func(in inputEffect) bool { return in[0].linked || in[1].linked })
+}
+
 // importedSummary returns a summary of a function in another package that
 // has none in its export data. It is based on what escape analysis recorded
 // about the parameters, and says nothing about who is responsible for the
@@ -263,7 +274,11 @@ func importedSummary(fn *ir.Func, l *layouts) *summary {
 // that changes no lifetime as far as the stack is concerned. The same holds for
 // a function such as reflect.Copy, which calls another without a Go body that
 // promises to keep nothing.
+//
+// Nothing says either whether the function looks inside maps.
 func (sum *summary) mingle(inputs []*types.Type) {
+	leads := func(t *types.Type) bool { return !leadsNowhere(t) }
+	sum.inMaps = sum.provides() && slices.ContainsFunc(inputs, leads)
 	var into uint64
 	for i, in := range sum.inputs {
 		if (in[0].linked || in[1].linked) && !leadsNowhere(inputs[i]) {
@@ -352,8 +367,8 @@ func linkedSummary(fn, body *ir.Func, l *layouts) *summary {
 	if types.Identical(x, y) {
 		return sum
 	}
-	sum.untyped = sum.untyped || len(sum.results) != 0 ||
-		slices.ContainsFunc(sum.inputs, func(in inputEffect) bool { return in[0].linked || in[1].linked })
+	sum.untyped = sum.untyped || sum.provides()
+	sum.inMaps = sum.untyped // the types of the body need not show that it gets a map
 	i := 0
 	for _, p := range x.RecvParams() {
 		for _, t := range l.of(p.Type).words {
@@ -473,10 +488,23 @@ func (v *solver) summarize(s *state, inside map[object]bool) {
 
 // withdraw marks the results that may be storage of a site without a plan.
 // That can be so because of other paths than the one that returns it.
+//
+// It does the same with storage that may be a map whose tables are in use without
+// it. If a call returned it as a pointer to something else, this function does not
+// release the tables. But its caller would do so if it gets a map or an interface.
 func (v *solver) withdraw() {
-	for id := range v.Sites {
-		if r := v.report(siteID(id)); r != nil && (r.class > classBounded || v.facts[id].opened) {
-			for _, w := range v.facts[id].returned {
+	var words []*types.Type
+	for _, r := range v.Results {
+		words = append(words, v.types(r)...)
+	}
+	for id, site := range v.Sites {
+		r := v.report(siteID(id))
+		if r == nil {
+			continue
+		}
+		disguised := v.Untyped && v.inMaps && site.Kind == siteCall && mayBePart(site.Type) && !site.Type.IsInterface()
+		for _, w := range v.facts[id].returned {
+			if r.class > classBounded || v.facts[id].opened || disguised && (words[w].IsInterface() || words[w].IsMap()) {
 				v.effect.results[w].unplanned = true
 			}
 		}
@@ -719,6 +747,9 @@ func (v *solver) reach(s *state, callees []*callee) {
 		f.deep = make([]setID, len(f.vals))
 		for i, x := range f.vals {
 			f.deep[i] = v.behind(s, x)
+			if i < len(f.sum.inputs) && f.sum.passes(i) {
+				v.lookInside(f.deep[i])
+			}
 		}
 		if f.fn == nil {
 			continue // nothing is known about any storage
@@ -912,6 +943,7 @@ func (v *solver) fill(s *state, o object, addrs setID) {
 // function may call.
 func (v *solver) apply(s *state, f *callee) (called setID) {
 	v.Untyped = v.Untyped || f.sum.untyped
+	v.inMaps = v.inMaps || f.sum.inMaps
 	if f.sum.meddles {
 		v.effect.meddles = true
 		v.meddle(s)

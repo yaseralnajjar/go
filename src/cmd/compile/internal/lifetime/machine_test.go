@@ -1212,7 +1212,11 @@ func (f *frame) move(e *Event, src, dst region, vals []pointer) {
 			if !t.owned {
 				continue
 			}
-			if to, ok := f.plan.moves[ownerKey{e, f.cell(src.mem, src.word+k), f.object(*t)}]; ok {
+			key := ownerKey{e, f.cell(src.mem, src.word+k), f.object(*t)}
+			if src.mem.words[src.lo[k]+j].mem == dst.mem && f.plan.unsure[key] {
+				continue // an object cannot own itself
+			}
+			if to, ok := f.plan.moves[key]; ok {
 				list = append(list, handover{*t, k, j, to, false})
 				*t = tag{}
 			}

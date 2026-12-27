@@ -38,7 +38,7 @@ import (
 // are. The flags of each part are a byte, some of which say that a set follows
 // as a varint. Package noder transports the bytes and does not look at them.
 // Whoever changes the format or what it means changes the version.
-const exportVersion = 3
+const exportVersion = 4
 
 // export hands the summaries of the package to package noder. Closures are left
 // out. They have an input that the signature does not show.
@@ -114,7 +114,7 @@ type coder struct {
 func (c *coder) summary(sum *summary) {
 	inputs, results := wordSet(len(sum.inputs))|1<<unknownInput, wordSet(len(sum.results))
 	opaque := sum.opaque != 0
-	c.flags(&sum.meddles, &sum.recovers, &sum.untyped, &opaque)
+	c.flags(&sum.meddles, &sum.recovers, &sum.untyped, &sum.inMaps, &opaque)
 	c.causes(opaque, &sum.opaque)
 	for i := range sum.inputs {
 		for level := range sum.inputs[i] {
