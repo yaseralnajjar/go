@@ -17,6 +17,7 @@ const ownheap = false
 
 type ownCounts struct{}
 type ownWait struct{}
+type ownG struct{}
 
 // Because ownheap is false, none of these functions should be called. They have
 // no body for the same reasons as those in nogc0.go.
@@ -32,6 +33,7 @@ func ownflushallcounts()
 func owncountlarge(size uintptr, alloc bool)
 func owncountrecord(n int64)
 func owncountspan(n int64)
+func ownendproc()
 func ownchanmem(mem uintptr) uintptr
 func ownmarkchan(c *hchan)
 func ownnewtimer() *timeTimer

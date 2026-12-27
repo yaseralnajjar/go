@@ -246,6 +246,10 @@ type GoDeferStmt struct {
 	miniStmt
 	Call    Node
 	DeferAt Expr
+
+	// Only this statement refers to the closure that Call calls, so that its
+	// storage can be released when the goroutine ends. For go statements.
+	Owned bool
 }
 
 func NewGoDeferStmt(pos src.XPos, op Op, call Node) *GoDeferStmt {

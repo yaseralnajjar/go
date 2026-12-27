@@ -215,7 +215,11 @@ func (o *orderState) hoist(n ir.Node) {
 
 	case ir.ODEFER, ir.OGO:
 		// Not hoistIn(call): there is no direct call of a closure here.
-		call := n.(*ir.GoDeferStmt).Call.(*ir.CallExpr)
+		n := n.(*ir.GoDeferStmt)
+		call := n.Call.(*ir.CallExpr)
+		// The temporary for the closure is not used again, and the body of a
+		// closure cannot name the closure itself.
+		n.Owned = n.Op() == ir.OGO && call.Fun.Op() == ir.OCLOSURE && allocates(call.Fun)
 		call.Fun = o.hoistExpr(call.Fun)
 
 	case ir.ORANGE:
@@ -272,7 +276,11 @@ func allocates(n ir.Node) bool {
 		// A buffer in the frame only serves for short strings.
 		return true
 
-	case ir.OPTRLIT, ir.OSLICELIT, ir.OMAPLIT, ir.OMETHVALUE, ir.ORUNESTR:
+	case ir.OMAPLIT:
+		// Even if the map is in the frame, its tables may not be.
+		return true
+
+	case ir.OPTRLIT, ir.OSLICELIT, ir.OMETHVALUE, ir.ORUNESTR:
 		return n.Esc() != ir.EscNone
 
 	case ir.OCLOSURE:

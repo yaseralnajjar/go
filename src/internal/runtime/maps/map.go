@@ -334,7 +334,12 @@ func NewMap(mt *abi.MapType, hint uintptr, m *Map, maxAlloc uintptr) *Map {
 	m.globalDepth = uint8(sys.TrailingZeros64(dirSize))
 	m.globalShift = depthToShift(m.globalDepth)
 
-	directory := make([]*table, dirSize)
+	var directory []*table
+	if ownheap {
+		directory = newDirectory(int(dirSize))
+	} else {
+		directory = make([]*table, dirSize)
+	}
 
 	for i := range directory {
 		// TODO: Think more about initial table capacity.
@@ -383,7 +388,13 @@ func (m *Map) installTableSplit(old, left, right *table) {
 	if old.localDepth == m.globalDepth {
 		// No room for another level in the directory. Grow the
 		// directory.
-		newDir := make([]*table, m.dirLen*2)
+		var newDir []*table
+		if ownheap {
+			newDir = newDirectory(m.dirLen * 2)
+			replaceDirectory(m, newDir)
+		} else {
+			newDir = make([]*table, m.dirLen*2)
+		}
 		for i := range m.dirLen {
 			t := m.directoryAt(uintptr(i))
 			newDir[2*i] = t
@@ -596,7 +607,12 @@ func (m *Map) putSlotSmall(typ *abi.MapType, hash uintptr, key unsafe.Pointer) u
 
 	slotKey := g.key(typ, i)
 	if typ.IndirectKey() {
-		kmem := newobject(typ.Key)
+		var kmem unsafe.Pointer
+		if ownheap {
+			kmem = keyMemory(typ, m, key, slotKey)
+		} else {
+			kmem = newobject(typ.Key)
+		}
 		*(*unsafe.Pointer)(slotKey) = kmem
 		slotKey = kmem
 	}
@@ -604,7 +620,12 @@ func (m *Map) putSlotSmall(typ *abi.MapType, hash uintptr, key unsafe.Pointer) u
 
 	slotElem := g.elem(typ, i)
 	if typ.IndirectElem() {
-		emem := newobject(typ.Elem)
+		var emem unsafe.Pointer
+		if ownheap {
+			emem = elemMemory(typ, m, slotElem)
+		} else {
+			emem = newobject(typ.Elem)
+		}
 		*(*unsafe.Pointer)(slotElem) = emem
 		slotElem = emem
 	}
@@ -653,7 +674,12 @@ func (m *Map) growToTable(typ *abi.MapType) *table {
 		tab.uncheckedPutSlot(typ, hash, key, elem)
 	}
 
-	directory := make([]*table, 1)
+	var directory []*table
+	if ownheap {
+		directory = newDirectory(1)
+	} else {
+		directory = make([]*table, 1)
+	}
 
 	directory[0] = tab
 
@@ -662,6 +688,9 @@ func (m *Map) growToTable(typ *abi.MapType) *table {
 
 	m.globalDepth = 0
 	m.globalShift = depthToShift(m.globalDepth)
+	if ownheap {
+		groupReplaced(m, g)
+	}
 	return tab
 }
 
@@ -724,7 +753,9 @@ func (m *Map) deleteSmall(typ *abi.MapType, hash uintptr, key unsafe.Pointer) {
 
 			if typ.IndirectKey() {
 				// Clearing the pointer is sufficient.
-				*(*unsafe.Pointer)(origSlotKey) = nil
+				if !ownheap { // else keep it for the next key in this slot
+					*(*unsafe.Pointer)(origSlotKey) = nil
+				}
 			} else if typ.Key.Pointers() {
 				// Only bother clearing if there are pointers.
 				typedmemclr(typ.Key, slotKey)
@@ -733,7 +764,9 @@ func (m *Map) deleteSmall(typ *abi.MapType, hash uintptr, key unsafe.Pointer) {
 			slotElem := g.elem(typ, i)
 			if typ.IndirectElem() {
 				// Clearing the pointer is sufficient.
-				*(*unsafe.Pointer)(slotElem) = nil
+				if !ownheap {
+					*(*unsafe.Pointer)(slotElem) = nil
+				}
 			} else {
 				// Unlike keys, always clear the elem (even if
 				// it contains no pointers), as compound
@@ -772,6 +805,9 @@ func (m *Map) Clear(typ *abi.MapType) {
 			if t == lastTab {
 				continue
 			}
+			if ownheap {
+				dropEntries(typ, m, t)
+			}
 			t.Clear(typ)
 			lastTab = t
 		}
@@ -796,7 +832,11 @@ func (m *Map) clearSmall(typ *abi.MapType) {
 		data: m.dirPtr,
 	}
 
-	typedmemclr(typ.Group, g.data)
+	if ownheap {
+		clearSlots(typ, g)
+	} else {
+		typedmemclr(typ.Group, g.data)
+	}
 	g.ctrls().setEmpty()
 
 	m.used = 0
@@ -825,7 +865,12 @@ func (m *Map) Clone(typ *abi.MapType) *Map {
 	} else {
 		// Clone each (different) table.
 		oldDir := unsafe.Slice((**table)(m.dirPtr), m.dirLen)
-		newDir := make([]*table, m.dirLen)
+		var newDir []*table
+		if ownheap {
+			newDir = newDirectory(m.dirLen)
+		} else {
+			newDir = make([]*table, m.dirLen)
+		}
 		for i, t := range oldDir {
 			if i > 0 && t == oldDir[i-1] {
 				newDir[i] = newDir[i-1]

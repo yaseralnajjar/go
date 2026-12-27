@@ -728,16 +728,24 @@ func ownershipTypes() []*types.Type {
 }
 
 var lifetimeDecls = [...]builtinDecl{
+	{"ownnewproc", funcTag, 1},
 	{"ownrelease", funcTag, 1},
-	{"ownsame", funcTag, 3},
+	{"ownreleasemap", funcTag, 4},
+	{"ownreleaseany", funcTag, 6},
+	{"ownsame", funcTag, 8},
 }
 
 func lifetimeTypes() []*types.Type {
-	var typs [4]*types.Type
+	var typs [9]*types.Type
 	typs[0] = types.Types[types.TUNSAFEPTR]
 	typs[1] = newSig(params(typs[0]), nil)
-	typs[2] = types.Types[types.TBOOL]
-	typs[3] = newSig(params(typs[0], typs[0]), params(typs[2]))
+	typs[2] = types.ByteType
+	typs[3] = types.NewPtr(typs[2])
+	typs[4] = newSig(params(typs[3], typs[0]), nil)
+	typs[5] = types.Types[types.TINTER]
+	typs[6] = newSig(params(typs[5]), nil)
+	typs[7] = types.Types[types.TBOOL]
+	typs[8] = newSig(params(typs[0], typs[0]), params(typs[7]))
 	return typs[:]
 }
 

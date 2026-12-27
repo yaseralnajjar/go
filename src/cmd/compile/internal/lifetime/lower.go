@@ -14,6 +14,7 @@ import (
 
 	"cmd/compile/internal/base"
 	"cmd/compile/internal/ir"
+	"cmd/compile/internal/reflectdata"
 	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/types"
 	"cmd/internal/src"
@@ -51,6 +52,12 @@ import (
 // epilogue, after the results have their values. In a function with a defer
 // statement the epilogue is a deferred function itself, see deferEpilogue. In
 // others, a panic leaks what the owners have.
+//
+// The release of a map needs its type. So the owner of a map has the type of the
+// map, and that of what an interface from a call refers to is an interface, too.
+//
+// A map that does not escape is in the frame, but its tables may be in the heap.
+// The plan is not used for it, see frameMap.
 //
 // Some steps cannot be lowered. Then the site is left out as a whole, and its
 // storage leaks. This has no influence on other sites, since no owner ever has
@@ -91,8 +98,7 @@ type omission struct {
 
 const (
 	whyMaybe    = "may be older storage"
-	whyMap      = "map, whose tables have no release"
-	whyAny      = "released, but without the tables if it is a map"
+	whyAny      = "interface that is in no variable after the call"
 	whyUnknown  = "result of a call that does not say who owns it"
 	whyValue    = "nothing tells who is the next owner"
 	whyEarlier  = "owned by an earlier instance of a variable"
@@ -179,10 +185,12 @@ func (l *lowering) function() {
 			// It creates nothing in the heap.
 		case !f.created:
 			l.leave(whyUnknown, site.Node)
-		case rep.class > classBounded:
+		case rep.class > classBounded && !isFrameMap(site):
 			l.leave(rep.class.String(), site.Node)
 		case why != "":
 			l.leave(why, node)
+		case isFrameMap(site):
+			l.frameMap(siteID(id))
 		default:
 			l.site(siteID(id))
 		}
@@ -361,12 +369,8 @@ func (c *change) depends(f flow) bool {
 // site lowers one site, unless a step prevents that.
 func (l *lowering) site(id siteID) {
 	site := l.Sites[id]
-	switch {
-	case site.Type.IsMap():
-		l.leave(whyMap, site.Node)
-		return
-	case l.facts[id].displaced != nil:
-		l.leave(whyEarlier, l.facts[id].displaced)
+	if n := l.facts[id].displaced; n != nil {
+		l.leave(whyEarlier, n)
 		return
 	}
 	for _, s := range l.plan[id] {
@@ -446,21 +450,56 @@ func (l *lowering) site(id siteID) {
 		}
 		last[c] = results
 	}
-	switch {
-	case releases == 0 && len(last) == 0:
+	if releases == 0 && len(last) == 0 {
 		l.passed++
 		return
-	case site.Kind == siteCall && site.Type.IsInterface():
-		// The callee does not say what type the interface has.
-		l.leave(whyAny, site.Node)
-	default:
-		l.released++
 	}
+	l.released++
 	l.emit(id, changes, last)
 	if site.Kind == siteVariable && l.Slots[l.young[id]].Kind == slotResult && len(last) != 0 {
 		n := site.Node.(*ir.Name)
 		l.copies = append(l.copies, [2]*ir.Name{l.leaveHeap(n), n})
 	}
+}
+
+// isFrameMap reports whether the storage of the site is a map in the frame.
+func isFrameMap(site *Site) bool {
+	op := site.Node.Op()
+	return (op == ir.OMAKEMAP || op == ir.OMAPLIT) && site.Node.Esc() == ir.EscNone
+}
+
+// frameMap releases the tables of a map in the frame.
+//
+// Each time the statement that makes the map runs, the new map takes the place
+// of the last one. So the compiler must have proved that nothing uses the last
+// one any more, whoever has got a reference to it. The same goes for the end of
+// the function. The tables are released at these points, and not where the plan
+// would release the map, because the owner of the last map has the address of the
+// new one, too.
+func (l *lowering) frameMap(id siteID) {
+	site := l.Sites[id]
+	i := slices.IndexFunc(l.plan[id], func(s step) bool { return s.from == created })
+	if i < 0 {
+		return // nothing gets there
+	}
+	at := l.plan[id][i].stretch.at
+	if at.List == nil || at.Index == 0 {
+		l.leave(whyHead, site.Node)
+		return
+	}
+	as, ok := (*at.List)[at.Index-1].(*ir.AssignStmt)
+	if !ok || as.Y != site.Node || as.X.Op() != ir.ONAME || ir.IsBlank(as.X) {
+		l.leave(whyUnnamed, site.Node)
+		return
+	}
+	l.released++
+	owner := l.newOwner(site.Type)
+	base.Pos = as.Pos()
+	e := l.edit(at)
+	// The statement can panic, so the owner must not keep the last map.
+	e.before.Append(releaseCall(owner), assign(owner, nil))
+	e.sets.Append(assign(owner, typecheck.ConvNop(as.X, site.Type)))
+	l.last = append(l.last, ending{owner: owner})
 }
 
 // atExit reports whether the epilogue releases what the owner of cell c has,
@@ -545,6 +584,9 @@ func (l *lowering) obstacle(id siteID, c *change, f flow) string {
 		if f.to[0] == released || l.pointer(id, f.to[0]) == nil {
 			return whyUnnamed
 		}
+		if l.value(id, f.to[0]) == nil {
+			return whyAny
+		}
 		if maybe {
 			if _, ok := l.older(id, c.stretch.at); !ok {
 				return whyMaybe
@@ -576,23 +618,65 @@ func (l *lowering) pointer(id siteID, c int32) ir.Node {
 	if c == heldFrame {
 		return typecheck.ConvNop(typecheck.Expr(typecheck.NodAddr(l.Sites[id].Node)), types.Types[types.TUNSAFEPTR])
 	}
+	if n := l.partIn(c); n != nil {
+		return pointerIn(n)
+	}
+	return nil
+}
+
+// value returns an expression for the value that the owner of storage of a site
+// gets if cell c is responsible for it. It has the type ownerType. It is nil if
+// there is none.
+func (l *lowering) value(id siteID, c int32) ir.Node {
+	t := ownerType(l.Sites[id])
+	if t.IsInterface() {
+		if n := l.partIn(c); n != nil && n.Type().IsInterface() {
+			return typecheck.Conv(n, t)
+		}
+		return nil
+	}
+	return typecheck.ConvNop(l.pointer(id, c), t)
+}
+
+// ownerType returns the type of an owner of storage of the site.
+func ownerType(site *Site) *types.Type {
+	switch {
+	case site.Type.IsMap():
+		return site.Type
+	case site.Type.IsInterface():
+		return types.Types[types.TINTER] // it may be a map, too
+	}
+	return types.Types[types.TUNSAFEPTR]
+}
+
+// partIn returns the part of a variable that is the word of cell c, or nil if
+// there is none.
+func (l *lowering) partIn(c int32) ir.Node {
 	if c < firstCell || l.Slots[l.owner[c]].Name == nil {
 		return nil
 	}
-	return l.wordOf(l.Slots[l.owner[c]].Name, c-l.info(l.owner[c]).base)
+	return l.partOf(l.Slots[l.owner[c]].Name, c-l.info(l.owner[c]).base)
 }
 
-// wordOf returns the pointer in word k of n, or nil if n is an array.
-func (l *lowering) wordOf(n ir.Node, k int32) ir.Node {
+// partOf returns the part of n that is its word k, or nil if that is in an
+// array.
+func (l *lowering) partOf(n ir.Node, k int32) ir.Node {
 	switch t := n.Type(); {
 	case t.IsStruct():
 		i := 0
 		for ; k >= l.layouts.of(t.Field(i).Type).len(); i++ {
 			k -= l.layouts.of(t.Field(i).Type).len()
 		}
-		return l.wordOf(typecheck.DotField(base.Pos, n, i), k)
+		return l.partOf(typecheck.DotField(base.Pos, n, i), k)
 	case t.IsArray():
 		return nil
+	}
+	return n
+}
+
+// pointerIn returns the pointer in n, which consists of one word.
+func pointerIn(n ir.Node) ir.Node {
+	switch t := n.Type(); {
 	case t.IsString(), t.IsSlice():
 		n = typecheck.Expr(ir.NewUnaryExpr(base.Pos, ir.OSPTR, n))
 	case t.IsInterface():
@@ -627,7 +711,7 @@ func (l *lowering) older(id siteID, at position) (list []ir.Node, ok bool) {
 		case n.Op() == ir.OLITERAL || n.Op() == ir.ONIL:
 			// This is static data, which nobody has to release.
 		case isSteady(n):
-			list = append(list, l.wordOf(ir.DeepCopy(base.Pos, n), 0))
+			list = append(list, pointerIn(ir.DeepCopy(base.Pos, n)))
 		default:
 			return nil, false
 		}
@@ -653,30 +737,42 @@ func isSteady(n ir.Node) bool {
 // statement before it.
 type edit struct{ before, sets, calls ir.Nodes }
 
+// edit returns the edit for a position.
+func (l *lowering) edit(at position) *edit {
+	e := l.edits[at]
+	if e == nil {
+		e = new(edit)
+		l.edits[at] = e
+	}
+	return e
+}
+
+func (l *lowering) newOwner(t *types.Type) *ir.Name {
+	n := typecheck.TempAt(l.Fn.Pos(), l.Fn, t)
+	l.owners = append(l.owners, n)
+	return n
+}
+
 // emit adds the code for the changes of one site, and has the epilogue release
 // what the owners of the cells in last have. For each, last lists the results
 // that can refer to it.
 func (l *lowering) emit(id siteID, changes []change, last map[int32][]int32) {
+	typ := ownerType(l.Sites[id])
 	owners := make(map[int32]*ir.Name)
 	owner := func(c int32) *ir.Name {
 		if owners[c] == nil {
-			owners[c] = typecheck.TempAt(l.Fn.Pos(), l.Fn, types.Types[types.TUNSAFEPTR])
-			l.owners = append(l.owners, owners[c])
+			owners[c] = l.newOwner(typ)
 		}
 		return owners[c]
 	}
 	for _, c := range changes {
 		if c.stretch == nil {
 			base.Pos = l.Fn.Pos()
-			l.prologue.Append(assign(owner(heldFrame), l.pointer(id, heldFrame)))
+			l.prologue.Append(assign(owner(heldFrame), l.value(id, heldFrame)))
 			continue
 		}
 		base.Pos = c.stretch.pos
-		at := l.edits[c.stretch.at]
-		if at == nil {
-			at = new(edit)
-			l.edits[c.stretch.at] = at
-		}
+		at := l.edit(c.stretch.at)
 		var hidden []int32 // where storage in the hidden slot can go
 		var moves []flow
 		for _, f := range c.flows {
@@ -688,7 +784,7 @@ func (l *lowering) emit(id siteID, changes []change, last map[int32][]int32) {
 			}
 		}
 		temp := func(value ir.Node) *ir.Name {
-			t := typecheck.TempAt(base.Pos, l.Fn, types.Types[types.TUNSAFEPTR])
+			t := typecheck.TempAt(base.Pos, l.Fn, typ)
 			at.sets.Append(assign(t, value))
 			return t
 		}
@@ -706,11 +802,11 @@ func (l *lowering) emit(id siteID, changes []change, last map[int32][]int32) {
 		}
 		for i, f := range moves {
 			if f.from == created && !l.Sites[id].maybe {
-				at.sets.Append(assign(owner(f.to[0]), l.pointer(id, f.to[0])))
+				at.sets.Append(assign(owner(f.to[0]), l.value(id, f.to[0])))
 				continue
 			}
 			if f.from == created {
-				made := temp(l.pointer(id, f.to[0]))
+				made := temp(l.value(id, f.to[0]))
 				list, _ := l.older(id, c.stretch.at)
 				for _, p := range list {
 					operand := typecheck.TempAt(base.Pos, l.Fn, types.Types[types.TUNSAFEPTR])
@@ -751,11 +847,25 @@ func (l *lowering) emit(id siteID, changes []change, last map[int32][]int32) {
 
 // assign returns the statement x = y, or one that clears x if y is nil.
 func assign(x *ir.Name, y ir.Node) ir.Node {
-	return typecheck.Stmt(ir.NewAssignStmt(base.Pos, x, y))
+	n := typecheck.Stmt(ir.NewAssignStmt(base.Pos, x, y))
+	if ir.IsAutoTmp(x) {
+		x.Defn = nil // typecheck takes n for the only assignment to x
+	}
+	return n
 }
 
+// releaseCall returns the statement that releases what owner o has, if any.
 func releaseCall(o *ir.Name) ir.Node {
-	return typecheck.Call(base.Pos, typecheck.LookupRuntime("ownrelease"), []ir.Node{o}, false)
+	name, args := "ownrelease", []ir.Node{o}
+	switch t := o.Type(); {
+	case t.IsMap():
+		// If t depends on type parameters, the descriptor is that of its shape.
+		// All that matters is the layout.
+		name, args = "ownreleasemap", []ir.Node{reflectdata.TypePtrAt(base.Pos, t), pointerIn(o)}
+	case t.IsInterface():
+		name = "ownreleaseany"
+	}
+	return typecheck.Call(base.Pos, typecheck.LookupRuntime(name), args, false)
 }
 
 func ifNotNil(x *ir.Name, then ...ir.Node) ir.Node {
@@ -768,7 +878,7 @@ func ifNotNil(x *ir.Name, then ...ir.Node) ir.Node {
 func (l *lowering) ifSame(list *ir.Nodes, p *ir.Name, q ir.Node, then ...ir.Node) {
 	l.compared++
 	same := typecheck.TempAt(base.Pos, ir.CurFunc, types.Types[types.TBOOL])
-	list.Append(assign(same, typecheck.Call(base.Pos, typecheck.LookupRuntime("ownsame"), []ir.Node{p, q}, false)))
+	list.Append(assign(same, typecheck.Call(base.Pos, typecheck.LookupRuntime("ownsame"), []ir.Node{pointerIn(p), q}, false)))
 	list.Append(typecheck.Stmt(ir.NewIfStmt(base.Pos, same, then, nil)))
 }
 
@@ -858,7 +968,7 @@ func (l *lowering) epilogue(local func(*ir.Name) *ir.Name) (list ir.Nodes) {
 	for _, e := range l.last {
 		for _, c := range e.results {
 			o := l.info(l.owner[c])
-			l.ifSame(&list, local(e.owner), l.wordOf(local(l.Slots[l.owner[c]].Name), c-o.base), assign(local(e.owner), nil))
+			l.ifSame(&list, local(e.owner), pointerIn(l.partOf(local(l.Slots[l.owner[c]].Name), c-o.base)), assign(local(e.owner), nil))
 		}
 	}
 	for _, e := range l.last {

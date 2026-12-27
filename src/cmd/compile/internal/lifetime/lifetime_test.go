@@ -58,8 +58,12 @@ func TestLeftOut(t *testing.T) {
 	list.WriteString("}\n")
 	// The array is too large for the frame.
 	const usual = "func f() {\n\tx := new([1 << 15]T)\n\tread(&x[1])\n}\n"
+	// The map is in the frame, but its tables are not.
+	const table = "func f(n int) int {\n\tm := make(map[int]int, n)\n\tm[n] = n\n\treturn len(m)\n}\n"
 	for _, test := range []struct{ name, src, want string }{
 		{"usual", usual, "lowered: x: 1 sites released, 0 passed on, 0 left out"},
+		{"map", table, "lowered: x: 1 sites released, 0 passed on, 0 left out"},
+		{"map nosplit", "//go:nosplit\n" + table, "left out: 1 function with go:nosplit or go:norace"},
 		{"nosplit", "//go:nosplit\n" + usual, "left out: 1 function with go:nosplit or go:norace"},
 		{"norace", "//go:norace\n" + usual, "left out: 1 function with go:nosplit or go:norace"},
 		{"cgo", "//go:cgo_unsafe_args\n" + usual, "not analyzed: results that are set through the address of a parameter"},

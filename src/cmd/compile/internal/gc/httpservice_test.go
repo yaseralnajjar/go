@@ -173,8 +173,8 @@ func TestLowerLifetimeService(t *testing.T) {
 		name, request string
 		limit         float64 // objects for each request
 	}{
-		{"GET", "GET /counter HTTP/1.1\r\nHost: localhost\r\nUser-Agent: test\r\nAccept: application/json\r\n\r\n", 23},
-		{"POST", "POST /counter HTTP/1.1\r\nHost: localhost\r\nUser-Agent: test\r\nContent-Type: application/json\r\nContent-Length: 11\r\n\r\n{\"delta\":1}", 34},
+		{"GET", "GET /counter HTTP/1.1\r\nHost: localhost\r\nUser-Agent: test\r\nAccept: application/json\r\n\r\n", 21},
+		{"POST", "POST /counter HTTP/1.1\r\nHost: localhost\r\nUser-Agent: test\r\nContent-Type: application/json\r\nContent-Length: 11\r\n\r\n{\"delta\":1}", 33},
 	} {
 		if got := leftBy(t, measured, filepath.Join(dir, test.name), test.request); got > test.limit+0.1 {
 			t.Errorf("each %s request leaves %.2f objects, want at most %.0f", test.name, got, test.limit)

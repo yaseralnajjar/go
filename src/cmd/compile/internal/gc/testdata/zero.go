@@ -574,6 +574,277 @@ func appendedDeferred(n int) (total int) {
 	return cap(list[:0]) - len(list)
 }
 
+// Maps. Up to 8 entries need one group of slots, and more need tables.
+
+type counts map[int]int
+
+func newCounts(n int) counts {
+	m := make(counts)
+	fill(m, n)
+	return m
+}
+
+func fill(m map[int]int, n int) {
+	for i := range n {
+		m[i] += i
+	}
+}
+
+func count(m map[int]int) (n int) {
+	for k, x := range m {
+		n += k + 2*x
+	}
+	return n
+}
+
+// The maps are in the frame, but not their tables.
+func framed(n int) (total int) {
+	m := make(map[int]int)
+	fill(m, n%40)
+	total = count(m)
+	for i := range n % 5 {
+		m := make(map[int]int, i*10)
+		fill(m, i*20)
+		total += count(m)
+	}
+	return total
+}
+
+func fixedHints(n int) int {
+	a, b := make(map[int]int, 5), make(map[int]int, 50)
+	fill(a, n%20)
+	b[n] = n
+	return count(a) + count(b)
+}
+
+func repeated(n int) (total int) {
+	i := 0
+again:
+	m := map[int]int{i: n}
+	fill(m, 10*i)
+	total += count(m)
+	if i++; i < n%4+1 {
+		goto again
+	}
+	return total
+}
+
+func literals(n int) int {
+	names := map[string]int{"a": 1, "b": 2, "c": 3, "d": 4, "e": 5, "f": 6, "g": 7, "h": 8, "i": n}
+	total := count(map[int]int{0: 0, 1: 1, 2: 2, 3: 3, 4: 4, 5: 5, 6: 6, 7: 7, 8: 8, 9: 9})
+	total += count(map[int]int{0: 0, 1: 1, 2: 2, 3: 3, 4: 4, 5: 5, 6: 6, 7: 7, 8: 8, 9: n})
+	if len(map[int]bool{1: true, 2: true, 3: true, 4: true, 5: true, 6: true, 7: true, 8: true, n + 9: true}) != 9 {
+		return 0
+	}
+	return total + len(names) + names["i"]
+}
+
+func mapResults(n int) int {
+	m := newCounts(n % 30)
+	total := len(m)
+	for i := range n % 5 {
+		m = newCounts(7 * i)
+		total += count(m)
+	}
+	return total
+}
+
+type table struct {
+	pos   point
+	cells counts
+}
+
+func newTable(n int) table { return table{point{n, n}, newCounts(n % 12)} }
+
+func inStruct(n int) int {
+	t := newTable(n)
+	u := t
+	t = newTable(n + 1)
+	return count(u.cells) - count(t.cells) + u.pos.x
+}
+
+func inClosure(n int) int {
+	add := counter(newCounts(n % 11))
+	for i := range n % 20 {
+		add(i)
+	}
+	m := make(map[int]int)
+	set := func(i int) { m[i]++ }
+	for i := range n % 20 {
+		set(i)
+	}
+	return add(0) + count(m)
+}
+
+// What a closure refers to leaks. So this one has neither the map nor the address
+// of a variable.
+func counter(m counts) func(int) int {
+	total := count(m)
+	return func(i int) int { return total + i }
+}
+
+func inInterface(n int) int {
+	switch x := boxedMap(n).(type) {
+	case counts:
+		x[n]++
+		return count(x)
+	case *point:
+		return x.x
+	case nil:
+		return 3
+	}
+	return 0
+}
+
+func boxedMap(n int) any {
+	switch n % 4 {
+	case 0:
+		return newCounts(n % 9)
+	case 1:
+		return newCounts(n % 99)
+	case 2:
+		return newPoint(n)
+	}
+	return nil
+}
+
+func (m counts) Error() string { return "counts" }
+
+func asError(n int) (total int) {
+	err := check(n)
+	for i := range n % 4 {
+		if err == nil {
+			total++
+		}
+		err = check(n + i)
+	}
+	if m, ok := err.(counts); ok {
+		total += count(m)
+	}
+	return total
+}
+
+func check(n int) error {
+	switch n % 3 {
+	case 0:
+		return newCounts(n % 25)
+	case 1:
+		return *newBadPoint(n)
+	}
+	return nil
+}
+
+type badPoint point
+
+func (p badPoint) Error() string { return "point" }
+
+func newBadPoint(n int) *badPoint { return &badPoint{n, n} }
+
+// The keys and elements are too large for the slots.
+func wide(n int) (total int) {
+	type key [20]int
+	m := make(map[key][30]int)
+	for i := range n % 40 {
+		m[key{i}] = [30]int{29: i}
+		if i%3 == 0 {
+			delete(m, key{i / 2})
+		}
+	}
+	for k, x := range m {
+		total += k[0]*2 + x[29]
+	}
+	x := m[key{n % 7}]
+	return total + x[29]
+}
+
+// The loop deletes and adds entries, clears the map, and is left early.
+func changing(n int) (total int) {
+	m := newCounts(100)
+	for range n % 4 {
+		for k := range m {
+			delete(m, k)
+			m[k+200] = k
+			if len(m)%50 == 20 {
+				clear(m)
+			}
+			if k == n%100 {
+				break
+			}
+		}
+		clear(m)
+		fill(m, 60)
+	}
+	return count(m)
+}
+
+func mapDeferred(n int) (total int) {
+	defer stop(&total)
+	m, o := make(map[int]int), newCounts(n%10)
+	defer func() { total += count(m) + count(o) }()
+	fill(m, n%30)
+	if n%3 == 0 {
+		panic("the maps have values")
+	}
+	o = newCounts(3)
+	if n%3 == 1 {
+		var none map[int]int
+		none[n] = 1
+	}
+	return len(o)
+}
+
+func mapInHeap(n int) int { return count(namedMap(n)) }
+
+type mapLink struct{ m *counts }
+
+func newMapLink() *mapLink { return new(mapLink) }
+
+func namedMap(n int) (m counts) {
+	l := newMapLink()
+	l.m = &m
+	*l.m = newCounts(n % 20)
+	return m
+}
+
+func eitherMap(a, b counts, n int) counts {
+	if n%2 == 0 {
+		return a
+	}
+	return b
+}
+
+func chosenMap(n int) int {
+	a, b := newCounts(n%20), newCounts(3)
+	a = eitherMap(a, b, n)
+	c := newCounts(9)
+	return count(a) + count(c)
+}
+
+// The compiled code only knows the shape of these maps.
+func set[K comparable](list ...K) map[K]bool {
+	m := make(map[K]bool)
+	for _, k := range list {
+		m[k] = true
+	}
+	return m
+}
+
+func size[K comparable](list ...K) int {
+	m := make(map[K]struct{})
+	for _, k := range list {
+		m[k] = struct{}{}
+	}
+	return len(m)
+}
+
+func generic(n int) int {
+	a := set(1, 2, 3, 4, 5, 6, 7, 8, 9, n)
+	b := set("a", "b", "c", "d", "e", "f", "g", "h", "i")
+	c := set[any](1, "b", 3, 4, 5, 6, 7, 8, 9)
+	d := set([20]int{1}, [20]int{2}, [20]int{n})
+	return len(a) + len(b) + len(c) + len(d) + size(1, 2, 3, 4, 5, 6, 7, 8, 9, n) + size("a", "b")
+}
+
 var functions = []struct {
 	name string
 	f    func(int) int
@@ -616,6 +887,21 @@ var functions = []struct {
 	{"suffixes", suffixes},
 	{"inFrame", inFrame},
 	{"appendedDeferred", appendedDeferred},
+	{"framed", framed},
+	{"fixedHints", fixedHints},
+	{"repeated", repeated},
+	{"literals", literals},
+	{"mapResults", mapResults},
+	{"inStruct", inStruct},
+	{"inClosure", inClosure},
+	{"inInterface", inInterface},
+	{"asError", asError},
+	{"wide", wide},
+	{"changing", changing},
+	{"mapDeferred", mapDeferred},
+	{"mapInHeap", mapInHeap},
+	{"chosenMap", chosenMap},
+	{"generic", generic},
 }
 
 func main() {

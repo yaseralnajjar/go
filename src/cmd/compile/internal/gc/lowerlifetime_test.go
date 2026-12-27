@@ -256,6 +256,29 @@ func TestLowerLifetimeKept(t *testing.T) {
 	}
 }
 
+// TestLowerLifetimeGoroutines checks that the closure of a go statement is
+// released when the goroutine ends if nothing else refers to it, and that all
+// other storage that goroutines use is left alone.
+func TestLowerLifetimeGoroutines(t *testing.T) {
+	run := runner(t, "goroutines.go", "goownership.nogc,goownership.heap")
+	some := regexp.MustCompile(`leaves [1-9]\d*\n`)
+	released := regexp.MustCompile(`(?m)^(released \w+ leaves) some$`)
+	normal := func(out string) string { return some.ReplaceAllString(out, "leaves some\n") }
+
+	leaks := normal(run("without", lowerLifetime))
+	if strings.Contains(leaks, "leaves 0") || !strings.Contains(leaks, "\ntotal ") {
+		t.Fatalf("unexpected output without releases:\n%s", leaks)
+	}
+	want := released.ReplaceAllString(leaks, "$1 0")
+	const setting = "-d=lowerlifetime=2"
+	if got := normal(run("with", setting)); got != want {
+		t.Errorf("with releases:\n%s\nwant:\n%s", got, want)
+	}
+	if got := normal(run("noopt", setting, "-N")); got != want {
+		t.Errorf("with releases and -N:\n%s\nwant:\n%s", got, want)
+	}
+}
+
 // TestLowerLifetimeZero checks that an ordinary program releases everything
 // that it allocates, and does the same as without releases.
 func TestLowerLifetimeZero(t *testing.T) {

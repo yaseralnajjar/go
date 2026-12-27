@@ -12,5 +12,8 @@ package runtime
 
 import "unsafe"
 
+func ownnewproc(fn unsafe.Pointer)
 func ownrelease(p unsafe.Pointer)
+func ownreleasemap(mapType *byte, m unsafe.Pointer)
+func ownreleaseany(x interface{})
 func ownsame(p, q unsafe.Pointer) bool

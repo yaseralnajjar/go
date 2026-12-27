@@ -62,6 +62,13 @@
 // after the object became idle. forEachP brings that about, once for each
 // ownWaitLimit bytes of idle objects. See ownretire and ownreclaim.
 //
+// # Maps
+//
+// A map consists of several objects. ownreleasemap releases all of them, for
+// which it needs the type of the map. ownrelease does not know what a map is, and
+// releases only its header. See internal/runtime/maps/own.go for what happens to
+// memory that a map no longer uses.
+//
 // # Locks
 //
 // A goroutine that locks a sync.Mutex may be the last one to use the object that
@@ -99,9 +106,11 @@
 package runtime
 
 import (
+	"internal/abi"
 	"internal/goexperiment"
 	"internal/runtime/atomic"
 	"internal/runtime/gc"
+	"internal/runtime/maps"
 	"internal/runtime/sys"
 	"unsafe"
 )
@@ -192,11 +201,9 @@ func ownrelease(p unsafe.Pointer) {
 		return
 	}
 	i := s.objIndex(uintptr(p))
-	if bits := ownkeptbits(s); bits != nil {
-		if b, mask := bits.bitp(i); atomic.Load8(b)&mask != 0 {
-			ownignore(sys.GetCallerPC(), ownIgnoredKept)
-			return
-		}
+	if ownispermanent(s, i) {
+		ownignore(sys.GetCallerPC(), ownIgnoredKept)
+		return
 	}
 
 	p = unsafe.Pointer(s.base() + i*s.elemsize)
@@ -211,6 +218,115 @@ func ownrelease(p unsafe.Pointer) {
 		}
 	}
 	ownfreeobject(p, s.elemsize)
+}
+
+// ownreleasemap releases a map of type t, including its tables. If the map is
+// permanent, so is what it has allocated since then. m may also be a variable in
+// a frame of the caller, since its tables may be in the heap nevertheless.
+//
+// What the keys and elements of the map refer to is not released.
+//
+//go:linkname ownreleasemap
+func ownreleasemap(t *abi.MapType, m *maps.Map) {
+	p := unsafe.Pointer(m)
+	s := spanOf(uintptr(p))
+	if s == nil {
+		return // nil or static data
+	}
+	if !isown(s) || uintptr(p) < s.base() || uintptr(p) >= s.limit {
+		if sys.GetCallerSP() <= uintptr(p) && uintptr(p) < getg().stack.hi {
+			maps.Release(t, m)
+			return
+		}
+		ownnotobject(p, s, false, sys.GetCallerPC())
+		return
+	}
+	if ownispermanent(s, s.objIndex(uintptr(p))) {
+		ownignore(sys.GetCallerPC(), ownIgnoredKept)
+		return
+	}
+	// Release m first. That throws if it has been released before, and its
+	// tables may belong to somebody else by now.
+	h := *m
+	ownrelease(p)
+	maps.Release(t, &h)
+}
+
+// ownreleaseany releases what the interface value x refers to.
+//
+//go:linkname ownreleaseany
+func ownreleaseany(x any) {
+	e := efaceOf(&x)
+	t := e._type
+	if t == nil {
+		return
+	}
+	for t.IsDirectIface() {
+		// The value is a pointer, or contains nothing but one.
+		switch t.Kind() {
+		case abi.Map:
+			ownreleasemap((*abi.MapType)(unsafe.Pointer(t)), (*maps.Map)(e.data))
+			return
+		case abi.Array:
+			t = (*arraytype)(unsafe.Pointer(t)).Elem
+			continue
+		case abi.Struct:
+			for _, f := range (*structtype)(unsafe.Pointer(t)).Fields {
+				if f.Typ.Size_ != 0 {
+					t = f.Typ
+					break
+				}
+			}
+			continue
+		}
+		break
+	}
+	ownrelease(e.data)
+}
+
+// An ownG is what a goroutine has to release when it ends.
+type ownG struct {
+	closure *funcval
+}
+
+// ownnewproc is newproc for a function value that nothing else refers to. The
+// new goroutine releases it when it ends, however that happens, but not what it
+// refers to: until then the code of fn may load captured variables from it.
+//
+// The compiler turns a go statement with a closure of its own into a call to
+// this.
+//
+//go:linkname ownnewproc
+func ownnewproc(fn *funcval) {
+	gp := getg()
+	pc := sys.GetCallerPC()
+	systemstack(func() {
+		newg := newproc1(fn, gp, pc, false, waitReasonZero)
+		newg.own.closure = fn
+
+		pp := getg().m.p.ptr()
+		runqput(pp, newg, true)
+
+		if mainStarted {
+			wakep()
+		}
+	})
+}
+
+// ownendproc releases what the calling goroutine has to release, since it ends.
+func ownendproc() {
+	gp := getg()
+	fn := gp.own.closure
+	gp.own.closure = nil // the next goroutine may use the same g
+	ownrelease(unsafe.Pointer(fn))
+}
+
+// ownisobject reports whether p points to memory from ownalloc.
+//
+//go:linkname ownisobject
+func ownisobject(p unsafe.Pointer) bool {
+	s := spanOf(uintptr(p))
+	return s != nil && isown(s) && s.base() <= uintptr(p) && uintptr(p) < s.limit
 }
 
 // ownsame reports whether p and q point into the same object. It is false
@@ -318,6 +434,16 @@ func ownbadrelease(p unsafe.Pointer, msg string) {
 // are none. Manually-managed spans do not otherwise use allocBits.
 func ownkeptbits(s *mspan) *gcBits {
 	return (*gcBits)(atomic.Loadp(unsafe.Pointer(&s.allocBits)))
+}
+
+// ownispermanent reports whether object i of s is permanent.
+func ownispermanent(s *mspan, i uintptr) bool {
+	bits := ownkeptbits(s)
+	if bits == nil {
+		return false
+	}
+	b, mask := bits.bitp(i)
+	return atomic.Load8(b)&mask != 0
 }
 
 // ownsetkept marks object i of s as permanent. It reports whether it was not.

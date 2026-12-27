@@ -57,6 +57,23 @@ func TestOwnHeapSync(t *testing.T) {
 	runOwnHeap(t, exe, "OwnHeapSync", env...)
 }
 
+// TestOwnMap checks that a map can be released with everything it has
+// allocated, that it needs a bounded amount of memory until then, and that it
+// works like any other map although it uses some of its memory again.
+func TestOwnMap(t *testing.T) {
+	exe := buildOwnHeap(t, ownHeapTags)
+	var env []string
+	if testing.Short() {
+		env = append(env, "RUNTIME_TEST_SHORT=1")
+	}
+	for _, name := range []string{"OwnMapModel", "OwnMapBound", "OwnMapForms"} {
+		t.Run(name, func(t *testing.T) { runOwnHeap(t, exe, name, env...) })
+	}
+	t.Run("Clobber", func(t *testing.T) {
+		runOwnHeap(t, exe, "OwnMapModel", append(env, "GODEBUG=clobberfree=1", "OWNMAP_SEED=2")...)
+	})
+}
+
 // TestOwnHeapSkip checks that TestOwnHeap notices a single missing release of
 // an object, and reports the size of the object.
 func TestOwnHeapSkip(t *testing.T) {
@@ -95,6 +112,8 @@ func TestOwnHeapInvalid(t *testing.T) {
 		{"DoubleTimer", "ownfree: double free"},
 		{"DoubleLarge", "ownrelease: not an allocated object"},
 		{"DoubleLargeInterior", "ownrelease: not an allocated object"},
+		{"DoubleMap", "ownfree: double free"},
+		{"DoubleFrameMap", "release of released map"},
 		{"DoubleSpanFreed", "ownrelease: not an allocated object"},
 		{"DoubleStack", "ownrelease: memory belongs to a stack"},
 		{"DeadFrame", "ownrelease: memory belongs to a stack"},

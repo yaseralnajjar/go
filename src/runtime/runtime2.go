@@ -571,6 +571,7 @@ type g struct {
 
 	coroarg *coro // argument during coroutine transfers
 	bubble  *synctestBubble
+	own     ownG
 
 	// xRegs stores the extended register state if this G has been
 	// asynchronously preempted.

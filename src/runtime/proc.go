@@ -4542,6 +4542,11 @@ func goyield_m(gp *g) {
 
 // Finishes execution of the current goroutine.
 func goexit1() {
+	if ownheap {
+		// All deferred calls have run, but this is still a running goroutine,
+		// as ownrelease expects.
+		ownendproc()
+	}
 	if raceenabled {
 		if gp := getg(); gp.bubble != nil {
 			racereleasemergeg(gp, gp.bubble.raceaddr())
