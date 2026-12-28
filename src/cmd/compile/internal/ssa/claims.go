@@ -96,6 +96,8 @@ type frameVar struct {
 	name  *ir.Name
 	enter frameEnter
 	drop  bool // give up the claims at the exits
+	auto  bool // the program or walk has made it, and it is neither parameter nor result
+	bit   int  // in a varSet, or -1; see claimvars.go
 }
 
 type frameEnter uint8
@@ -149,6 +151,7 @@ type claimer struct {
 	bits   nodeSet   // claimed nodes
 	buf    []int32
 
+	frame    frameEnds
 	ending   []blockEnds       // by block ID
 	edges    map[Edge]edgeCode // from a block and the index of its successor
 	taken    map[Edge][]int32  // by a block and the index of its predecessor: the phis that take over claims
@@ -208,6 +211,7 @@ func claims(f *Func) {
 	if c.lent != [maxLentResult]uint32{} && c.lent != c.findLent() {
 		f.Fatalf("claims: cannot lend the results as %s", fn)
 	}
+	c.findFrameEnds()
 	c.findEnds()
 	c.findWords()
 	c.rewrite()
@@ -509,7 +513,7 @@ func argumentsLast(seq []*Value, call *Value) []*Value {
 func (c *claimer) findVars() {
 	add := func(name *ir.Name, enter frameEnter, drop bool) {
 		c.varOf[name] = len(c.vars)
-		c.vars = append(c.vars, frameVar{name, enter, drop})
+		c.vars = append(c.vars, frameVar{name: name, enter: enter, drop: drop, bit: -1})
 	}
 	for _, b := range c.rpo {
 		for _, v := range c.seq[b.ID] {
@@ -523,6 +527,7 @@ func (c *claimer) findVars() {
 			switch name.Class {
 			case ir.PAUTO:
 				add(name, enterZero, true)
+				c.vars[len(c.vars)-1].auto = true
 			case ir.PPARAM:
 				switch {
 				case len(ParamAssignmentForArgName(c.f, name).Registers) == 0:
@@ -1214,7 +1219,7 @@ func (c *claimer) step(v *Value, zero map[any]zeroMem) {
 		}
 	case v.Op == OpVarDef:
 		if _, ok := c.varOf[v.Aux.(*ir.Name)]; ok {
-			if c.setsAll(v) {
+			if c.setBy(v) != nil {
 				c.fresh[v.ID] = true // nothing to do here
 				return
 			}
@@ -1264,21 +1269,23 @@ func (c *claimer) step(v *Value, zero map[any]zeroMem) {
 	}
 }
 
-// setsAll reports whether the next memory operation after the VarDef v is a
-// Move that sets the whole variable. The Move gives up what the variable has,
+// setBy returns the next memory operation after the VarDef v if it is a Move that
+// sets the whole variable, and else nil. The Move gives up what the variable has,
 // after it has claimed the new value. This must not happen before, because the
 // source can be the variable itself: x = *p, where p is &x.
-func (c *claimer) setsAll(v *Value) bool {
+func (c *claimer) setBy(v *Value) *Value {
 	for _, w := range c.seq[v.Block.ID][c.pos[v.ID]+1:] {
 		if w.Op == OpMove {
 			base, off, exact := slotBase(w.Args[0])
-			return exact && off == 0 && base.Op == OpLocalAddr && base.Aux == v.Aux && w.AuxInt == v.Aux.(*ir.Name).Type().Size()
+			if exact && off == 0 && base.Op == OpLocalAddr && base.Aux == v.Aux && w.AuxInt == v.Aux.(*ir.Name).Type().Size() {
+				return w
+			}
 		}
 		if w.Type.IsMemory() {
 			break
 		}
 	}
-	return false
+	return nil
 }
 
 // keeper returns the node that a loan without a claim relies on, or a negative
@@ -1891,6 +1898,7 @@ func (c *claimer) block(b *Block) {
 	for i := phis; i < len(seq); i++ {
 		v := seq[i]
 		pos := v.Pos.WithNotStmt()
+		over := c.frame.after[v.ID] & c.frame.vars
 		c.retarget(v)
 		switch {
 		case v.Op == OpInitMem:
@@ -1947,6 +1955,7 @@ func (c *claimer) block(b *Block) {
 		}
 		c.setWords(pos, c.next)
 		c.next = c.next[:0]
+		c.endVars(pos, over)
 	}
 
 	if len(b.Succs) == 1 {
@@ -1964,7 +1973,7 @@ func (c *claimer) block(b *Block) {
 	// several predecessors.
 	if len(b.Succs) > 1 {
 		for i := range b.Succs {
-			if e := c.edges[Edge{b, i}]; len(b.Succs[i].b.Preds) > 1 && (len(e.claims) > 0 || len(e.dead) > 0) {
+			if e := c.edges[Edge{b, i}]; len(b.Succs[i].b.Preds) > 1 && (len(e.claims) > 0 || len(e.dead) > 0 || e.vars != 0) {
 				c.split(b, i, e)
 			}
 		}
@@ -1982,6 +1991,7 @@ func (c *claimer) setOut(b *Block) {
 type edgeCode struct {
 	claims []*Value // for the phis at the end of the edge
 	dead   []int32  // nodes that nothing uses behind it
+	vars   varSet   // variables that nothing uses behind it
 }
 
 // edge writes the code for an edge into the current block.
@@ -1990,6 +2000,7 @@ func (c *claimer) edge(pos src.XPos, e edgeCode) {
 		c.retain(pos, ptr)
 	}
 	c.release(pos, e.dead)
+	c.endVars(pos, e.vars)
 }
 
 // atEdge returns the code for edge i of block b.
@@ -2033,7 +2044,7 @@ func (c *claimer) atEdge(b *Block, i int) edgeCode {
 			dead = append(dead, n)
 		}
 	}
-	return edgeCode{claims, dead}
+	return edgeCode{claims, dead, c.frame.edge[Edge{b, i}] & c.frame.vars}
 }
 
 // split puts a block with code on edge i of block b.
@@ -2094,8 +2105,9 @@ func (c *claimer) exit(v *Value, dead []int32) {
 		}
 		c.retain(pos, a)
 	}
+	ended := c.frame.vars &^ c.frame.atExit[v.ID]
 	for _, x := range c.vars {
-		if x.drop {
+		if x.drop && c.set(x.name)&ended == 0 {
 			c.dropFrame(pos, x.name)
 		}
 	}
@@ -2103,15 +2115,27 @@ func (c *claimer) exit(v *Value, dead []int32) {
 	c.add(v)
 }
 
+// endVars gives up the claims of variables that nothing uses any more. They are zero
+// from then on, like at the entry.
+func (c *claimer) endVars(pos src.XPos, vars varSet) {
+	for _, x := range c.vars {
+		if c.set(x.name)&vars != 0 {
+			c.dropFrame(pos, x.name)
+			c.zero(pos, x.name)
+		}
+	}
+}
+
 // define replaces the VarDef v of a variable with slots. The variable is not
-// undefined before, but has what the last round of a loop has left there.
+// undefined before, but has what the last round of a loop has left there, unless
+// its claims end earlier.
 func (c *claimer) define(v *Value) {
 	name := v.Aux.(*ir.Name)
 	if _, ok := c.varOf[name]; !ok {
 		c.add(v)
 		return
 	}
-	if !c.fresh[v.ID] {
+	if !c.fresh[v.ID] && c.set(name)&c.frame.vars == 0 {
 		pos := v.Pos.WithNotStmt()
 		c.dropFrame(pos, name)
 		c.zero(pos, name)
