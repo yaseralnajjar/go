@@ -748,6 +748,10 @@ func adjustframe(frame *stkframe, adjinfo *adjustinfo) {
 		adjustpointer(adjinfo, unsafe.Pointer(frame.fp+goarch.PtrSize))
 	}
 
+	if ownclaims {
+		// Even in a dead frame, since ownunwind looks at them.
+		ownadjustframe(frame, adjinfo)
+	}
 	if frame.continpc == 0 {
 		// Frame is dead. The program might still see the frame pointer
 		// saved in the frame, adjusted above, but we don't need to

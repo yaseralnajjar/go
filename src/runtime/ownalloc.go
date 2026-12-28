@@ -165,8 +165,7 @@ func ownalloc(size uintptr) unsafe.Pointer {
 		owncount(&c.counts, class, true)
 	}
 	s := spanOfUnchecked(uintptr(x))
-	word, bit := s.ownbit(s.objIndex(uintptr(x)))
-	if atomic.Or64(word, bit)&bit != 0 {
+	if !owntake(s, s.objIndex(uintptr(x))) {
 		throw("ownalloc: free list contains an allocated object")
 	}
 	releasem(mp)
@@ -204,6 +203,7 @@ func ownallocLarge(size uintptr) unsafe.Pointer {
 		}
 		if ownclaims {
 			owninitclaims(s)
+			owntake(s, 0)
 		}
 	})
 	needzero := s.needzero != 0
@@ -239,11 +239,31 @@ func ownfree(p unsafe.Pointer, size uintptr) {
 	mp, c := owncache()
 	s, i := ownlookup(p, size, elemsize)
 	s.ownclaim(i, p, size, elemsize)
+	ownfreed(mp, c, s, i, p, class)
+}
+
+// ownfreedead is ownfree for object i of s, which is at p, if ownclaims is set and the
+// object is dead. Until it is free, it keeps its span in place, so there is nothing to
+// look up.
+func ownfreedead(s *mspan, i uintptr, p unsafe.Pointer) {
+	var class uint8
+	if s.elemsize <= gc.MaxSmallSize {
+		class = ownclass(s.elemsize)
+	}
+	mp, c := owncache()
+	if !ownuntake(s, i) {
+		ownbadfree(p, s.elemsize, "ownfree: double free")
+	}
+	ownfreed(mp, c, s, i, p, class)
+}
+
+// ownfreed does the rest of ownfree for object i of s, which is at p and has just been
+// marked as free. The class is 0 for an object that has its own span. mp and c are the
+// results of owncache.
+func ownfreed(mp *m, c *ownCache, s *mspan, i uintptr, p unsafe.Pointer, class uint8) {
+	elemsize := s.elemsize
 	if ownheap {
 		ownclearkept(s, i)
-	}
-	if ownclaims {
-		atomic.Storeuintptr(ownword(s, i), ownDead)
 	}
 	if raceenabled {
 		racefree(p, elemsize)
@@ -307,8 +327,7 @@ func ownlookup(p unsafe.Pointer, size, elemsize uintptr) (s *mspan, i uintptr) {
 // ownclaim marks the object that ownlookup found as free. It throws if the
 // object was free already.
 func (s *mspan) ownclaim(i uintptr, p unsafe.Pointer, size, elemsize uintptr) {
-	word, bit := s.ownbit(i)
-	if atomic.And64(word, ^bit)&bit == 0 {
+	if !ownuntake(s, i) {
 		ownbadfree(p, size, "ownfree: double free")
 	}
 	// An object that was allocated until now kept its span in place.
@@ -356,7 +375,8 @@ func (s *mspan) owninit(elemsize, nelems uintptr, divMul uint32) {
 }
 
 // ownbit returns the location of the bit that is set while object i of s
-// is allocated. It must be accessed atomically.
+// is allocated. It must be accessed atomically. If ownclaims is set, there are no
+// such bits. See owntake.
 //
 // Spans for this allocator do not otherwise use allocCache, which has
 // enough bits for every class of at least 128 bytes. For smaller classes,
@@ -367,6 +387,44 @@ func (s *mspan) ownbit(i uintptr) (word *uint64, bit uint64) {
 		word = (*uint64)(unsafe.Pointer(s.base() + s.npages*pageSize - (i/64+1)*8))
 	}
 	return word, 1 << (i % 64)
+}
+
+// owntake marks object i of s, which the caller has taken from a free list, as
+// allocated. It reports whether the object was free. If ownclaims is set, the word of
+// the object says so. The caller is the only one who may use it, so this need not be
+// atomic.
+//
+// This and the next two are not methods, since an importer can see what is inlined
+// into the methods of an mspan.
+func owntake(s *mspan, i uintptr) bool {
+	if ownclaims {
+		word := ownword(s, i)
+		free := *word == ownFree
+		*word = ownDead // until ownnewobject
+		return free
+	}
+	word, bit := s.ownbit(i)
+	return atomic.Or64(word, bit)&bit == 0
+}
+
+// ownuntake marks object i of s as free. It reports whether it was allocated. This is
+// atomic so that it finds an object that two goroutines free. The span may be gone by
+// then.
+func ownuntake(s *mspan, i uintptr) bool {
+	if ownclaims {
+		return s.gcmarkBits != nil && atomic.Xchguintptr(ownword(s, i), ownFree) != ownFree
+	}
+	word, bit := s.ownbit(i)
+	return atomic.And64(word, ^bit)&bit != 0
+}
+
+// ownistaken reports whether object i of s is allocated.
+func ownistaken(s *mspan, i uintptr) bool {
+	if ownclaims {
+		return atomic.Loaduintptr(ownword(s, i)) != ownFree
+	}
+	word, bit := s.ownbit(i)
+	return atomic.Load64(word)&bit != 0
 }
 
 // owncache disables preemption and returns the current M and the cache of
@@ -513,7 +571,7 @@ func ownallocspan(class uint8) *mspan {
 	if ownclaims {
 		n = ownspanobjects(size, nbytes)
 	}
-	if n > 64 {
+	if !ownclaims && n > 64 {
 		// Reserve space for the bitmap. See ownbit.
 		bitmap := divRoundUp(n, 64) * 8
 		n = min(n, (nbytes-bitmap)/size)

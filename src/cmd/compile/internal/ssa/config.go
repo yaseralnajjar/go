@@ -50,6 +50,7 @@ type Config struct {
 	haveBswap32    bool      // architecture implements Bswap32
 	haveBswap16    bool      // architecture implements Bswap16
 	haveCondSelect bool      // architecture implements CondSelect
+	claimOp        Op        // calls ownretain or ownrelease and preserves most registers, or OpInvalid
 
 	// mulRecipes[x] = function to build v * x from v.
 	mulRecipes map[int64]mulRecipe
@@ -199,6 +200,7 @@ func NewConfig(arch string, types Types, ctxt *obj.Link, optimize, softfloat boo
 		c.haveBswap32 = true
 		c.haveBswap16 = true
 		c.haveCondSelect = true
+		c.claimOp = OpAMD64LoweredClaim
 	case "386":
 		c.PtrSize = 4
 		c.RegSize = 4

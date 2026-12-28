@@ -183,6 +183,10 @@ func prepareFunc(fn *ir.Func) {
 // It fans out nBackendWorkers to do the work
 // and waits for them to complete.
 func compileFunctions(profile *pgoir.Profile) {
+	if base.Claims() {
+		compileCalleesFirst(profile)
+		return
+	}
 	if race.Enabled {
 		// Randomize compilation order to try to shake out races.
 		tmp := make([]*ir.Func, len(compilequeue))

@@ -22,6 +22,7 @@ import (
 	"cmd/compile/internal/ownership"
 	"cmd/compile/internal/pgoir"
 	"cmd/compile/internal/reflectdata"
+	"cmd/compile/internal/ssa"
 	"cmd/compile/internal/staticinit"
 	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/types"
@@ -1308,12 +1309,23 @@ func (r *reader) funcExt(name *ir.Name, method *types.Sym) {
 // lifetimes reads what linker.lifetime has written about each of names. There
 // is nothing if the package was compiled without that, or is this one.
 func (r *reader) lifetimes(names ...*ir.Name) {
-	if !base.ExportLifetime() || r.Data.Len() == 0 {
+	if !base.ExportLifetime() && base.Debug.OwnClaims == 0 || r.Data.Len() == 0 {
 		return
 	}
 	for _, name := range names {
-		if sum := r.String(); sum != "" {
-			typecheck.Target.Lifetimes[name.Func] = sum
+		if base.ExportLifetime() {
+			if sum := r.String(); sum != "" {
+				typecheck.Target.Lifetimes[name.Func] = sum
+			}
+		}
+		if base.Debug.OwnClaims != 0 {
+			facts, ok := ssa.ParseClaimFacts(r.String())
+			if !ok {
+				base.Fatalf("unexpected claim facts for %v", name)
+			}
+			if facts != (ssa.ClaimFacts{}) {
+				ssa.ImportClaimFacts(name.LinksymABI(name.Func.ABI), facts)
+			}
 		}
 	}
 	if r.Data.Len() != 0 {

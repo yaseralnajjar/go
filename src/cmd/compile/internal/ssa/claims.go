@@ -6,8 +6,10 @@ package ssa
 
 import (
 	"cmd/compile/internal/base"
+	"cmd/compile/internal/bitvec"
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/reflectdata"
+	"cmd/compile/internal/typebits"
 	"cmd/compile/internal/types"
 	"cmd/internal/obj"
 	"cmd/internal/src"
@@ -53,6 +55,10 @@ import (
 // loan needs none, the object with its slot has to stay. So a node for such an
 // object counts as used wherever the loan is used.
 //
+// A phi can merge pointers that need no claim with others that have one, or that
+// rely on one. Then it gets a companion, a second phi that has just these claims,
+// and is nil where there is none. The phi itself is a loan that relies on it.
+//
 // A claim is given up directly after the last use, on every path. If the last
 // use is one that needs a claim, such as a store or a return, the claim moves.
 
@@ -68,9 +74,12 @@ const (
 // A claimNode is a pointer that may need a claim.
 type claimNode struct {
 	v       *Value
-	dep     int32 // for a loan: the node through which it was loaded
+	dep     int32 // for a loan: the node through which it was loaded; for a phi: its companion
+	phi     int32 // for a companion: the phi
+	word    int32 // the claim word, or -1; see findWords
 	claimed bool  // has a claim of its own
 	leak    bool  // is never given up, because the uses are not known
+	takes   bool  // for a phi: is stored or returned, so that a claim is of use
 }
 
 // A nodeSet is a set of nodes.
@@ -110,9 +119,10 @@ type claimer struct {
 	sdom   SparseTree
 	rpo    []*Block
 
-	all    bool // claim every loan and move no claims, to compare with
-	lends  bool // the results of this function are loans
-	stable bool // the nodes of all operands are final
+	all    bool                  // claim every loan and move no claims, to compare with
+	lends  bool                  // the results of this function are loans
+	lent   [maxLentResult]uint32 // not 0 for the results in registers that are loans; see ClaimFacts
+	stable bool                  // the nodes of all operands are final
 
 	seq [][]*Value // by block ID: the values in the order of their effects
 	pos []int32    // by value ID: index in seq
@@ -131,24 +141,32 @@ type claimer struct {
 	pending map[ID][]int32     // by ID of a call or Convert: nodes that it uses besides its operands
 	fresh   []bool             // by value ID: a write to words that are zero
 	ends    []bool             // by value ID: the operation can end loans
+	loud    bool               // the function can end loans of its callers
 
 	words  int
 	liveIn []nodeSet // by block ID, without the phis of the block
 	bits   nodeSet   // claimed nodes
 	buf    []int32
 
+	ending   []blockEnds       // by block ID
+	edges    map[Edge]edgeCode // from a block and the index of its successor
+	taken    map[Edge][]int32  // by a block and the index of its predecessor: the phis that take over claims
+	wordVars []*ir.Name        // claim words
+	wordOf   map[*Value]int32  // the word that a Store is for
+
 	// While writing the new code.
 	b      *Block
 	mem    *Value
-	out    []*Value          // by block ID: the memory at the end
-	memPhi []*Value          // by block ID
-	edges  map[Edge]edgeCode // from blocks with several successors
+	out    []*Value // by block ID: the memory at the end
+	memPhi []*Value // by block ID
 	area   []memResult
+	next   []int32 // nodes that get their words before the function can panic
+	last   bool    // the function cannot panic any more
 	stats  claimStats
 }
 
 type claimStats struct {
-	nodes, retain, release, store, moved, bulk int
+	nodes, retain, release, store, moved, bulk, words int
 }
 
 // claims is the pass.
@@ -160,23 +178,40 @@ func claims(f *Func) {
 		plain:   map[ID]bool{},
 		results: map[ID][]memResult{},
 		pending: map[ID][]int32{},
+		wordOf:  map[*Value]int32{},
 	}
-	if f.OwnAux.Fn != nil {
+	fn := f.OwnAux.Fn
+	if fn != nil {
 		_, c.lends = lentResult(f.OwnAux)
 		c.lends = c.lends && f.OwnAux.ABI() != f.ABI0
 	}
 	deadcode(f) // fuse can leave blocks that nothing reaches
+	if !c.all {
+		c.useLent()
+	}
 	c.sp, c.sb = f.spSb()
 	c.order()
 	c.sdom = f.Sdom()
 	c.findVars()
 	c.findNodes()
 	c.findFresh()
+	if fn != nil {
+		c.lent = loadFacts(&lentFacts, fn).Lent
+		if c.lent == [maxLentResult]uint32{} {
+			foundFacts.Store(fn, ClaimFacts{Quiet: !c.all && !c.loud && !f.fe.Func().HasDefer(), Lent: c.tryLent()})
+		}
+	}
+	c.findTakers()
 	c.findClaims()
+	if c.lent != [maxLentResult]uint32{} && c.lent != c.findLent() {
+		f.Fatalf("claims: cannot lend the results as %s", fn)
+	}
+	c.findEnds()
+	c.findWords()
 	c.rewrite()
 	if f.pass.debug > 0 {
 		s := &c.stats
-		fmt.Printf("claims %s: %d pointers, %d claims, %d releases, %d moved, %d stores, %d bulk\n", f.Name, s.nodes, s.retain, s.release, s.moved, s.store, s.bulk)
+		fmt.Printf("claims %s: %d pointers, %d claims, %d releases, %d moved, %d stores, %d bulk, %d stores to %d words\n", f.Name, s.nodes, s.retain, s.release, s.moved, s.store, s.bulk, s.words, len(c.wordVars))
 	}
 }
 
@@ -258,18 +293,7 @@ var quietCalls = []string{
 	"runtime.cmpstring", "runtime.memmove", "runtime.memclrNoHeapPointers", "runtime.decoderune", "runtime.countrunes",
 	"runtime.mapaccess*", "runtime.typeAssert", "runtime.interfaceSwitch", "runtime.assertE2I*",
 	"runtime.panic*", "runtime.gopanic", "runtime.ownclaimframe", "type:.eq.*", "type:.hash.*",
-}
-
-func quietCall(aux *AuxCall) bool {
-	if aux.Fn == nil {
-		return false
-	}
-	for _, name := range quietCalls {
-		if prefix, ok := strings.CutSuffix(name, "*"); ok && strings.HasPrefix(aux.Fn.Name, prefix) || aux.Fn.Name == name {
-			return true
-		}
-	}
-	return false
+	"runtime.memhash*", "runtime.strhash*", "runtime.interhash", "runtime.nilinterhash", "internal/runtime/maps.memHash*", "internal/bytealg.*",
 }
 
 // isCall reports whether v is a call with an AuxCall.
@@ -537,7 +561,7 @@ func (c *claimer) isStored(name *ir.Name) bool {
 	}
 	early := true
 	for _, v := range c.seq[c.f.Entry.ID] {
-		if isCall(v) {
+		if isCall(v) || v.Op == OpNilCheck {
 			early = false
 		}
 		if v.Op != OpStore || v.Args[1].Op != OpArgIntReg || !countedPointer(v.Aux.(*types.Type)) {
@@ -665,13 +689,17 @@ func (c *claimer) findNodes() {
 			n.dep = c.node[v.Args[0].ID]
 			n.claimed = c.all
 		case OpSelectN:
-			call := v.Args[0]
-			arg, lent := lentResult(call.Aux.(*AuxCall))
-			if lent && arg >= 0 && !c.all {
-				n.dep = c.node[call.Args[arg].ID]
-			} else {
-				n.claimed = true
+			args, lent := lenders(v)
+			for _, a := range args {
+				switch m := c.node[a.ID]; {
+				case m < 0 || m == n.dep:
+				case n.dep >= 0:
+					lent = false // there is no way to say that it relies on both
+				default:
+					n.dep = m
+				}
 			}
+			n.claimed = !lent || c.all
 		case OpPhi:
 			n.claimed = c.all
 		default:
@@ -719,11 +747,43 @@ func (c *claimer) findNodes() {
 	}
 }
 
+// lendsResult reports whether result i of the function is a loan.
+func (c *claimer) lendsResult(i int) bool { return c.lends || i < maxLentResult && c.lent[i] != 0 }
+
+// findTakers finds the phis that something takes over a claim of.
+func (c *claimer) findTakers() {
+	takes := func(v *Value) bool {
+		n := c.node[v.ID]
+		if n < 0 || c.nodes[n].v.Op != OpPhi || c.nodes[n].takes {
+			return false
+		}
+		c.nodes[n].takes = true
+		return true
+	}
+	for changed := true; changed; {
+		changed = false
+		for _, b := range c.rpo {
+			for _, v := range c.seq[b.ID] {
+				if val := c.consumed(v); val != nil {
+					changed = takes(val) || changed
+				}
+				if n := c.def[v.ID]; v.Op == OpMakeResult || v.Op == OpPhi && n >= 0 && c.nodes[n].takes {
+					for i, a := range v.Args {
+						if v.Op == OpPhi || !c.lendsResult(i) {
+							changed = takes(a) || changed
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
 // own returns the node that v defines.
 func (c *claimer) own(v *Value) int32 {
 	if c.def[v.ID] == nodeNone {
 		c.def[v.ID] = int32(len(c.nodes))
-		c.nodes = append(c.nodes, claimNode{v: v})
+		c.nodes = append(c.nodes, claimNode{v: v, phi: nodeNone, word: -1})
 	}
 	return c.def[v.ID]
 }
@@ -908,6 +968,9 @@ func (c *claimer) step(v *Value, zero map[any]zeroMem) {
 		c.fresh[v.ID] = known && exact && (z.all || mask != 0 && z.mask&mask == mask)
 		if t.HasPointers() && c.hasSlots(v) {
 			c.ends[v.ID] = !c.fresh[v.ID]
+			if base.Op != OpLocalAddr && !isNewMemory(base) {
+				c.loud = true
+			}
 		}
 		switch {
 		case known && v.Op == OpZero && c.fresh[v.ID]:
@@ -940,13 +1003,20 @@ func (c *claimer) step(v *Value, zero map[any]zeroMem) {
 			zero[v.Aux.(*ir.Name)] = zeroMem{true, ^uint64(0)}
 		}
 	case isCall(v):
-		quiet := quietCall(v.Aux.(*AuxCall))
+		aux := v.Aux.(*AuxCall)
+		quiet := callsOneOf(aux, quietCalls)
+		if !quiet {
+			// A quiet function can still write to words that are not slots.
+			clear(zero)
+			quiet = c.facts(aux.Fn).Quiet
+		}
 		if !quiet {
 			c.ends[v.ID] = true
+			c.loud = true
 		}
-		// Of the quiet functions only memmove writes to memory of the caller that
-		// can have pointers.
-		if !quiet || isSameCall(v.Aux, "runtime.memmove") {
+		// Of the others only memmove writes to memory of the caller that can have
+		// pointers.
+		if isSameCall(aux, "runtime.memmove") {
 			clear(zero)
 		}
 		for _, r := range c.results[v.ID] {
@@ -957,8 +1027,18 @@ func (c *claimer) step(v *Value, zero map[any]zeroMem) {
 		}
 	case c.def[v.ID] >= 0 && isNewMemory(v):
 		zero[v] = zeroMem{true, ^uint64(0)}
+	case strings.HasPrefix(v.Op.String(), "AtomicLoad"):
+		// A write that ends a loan has to happen after the read of the slot. A
+		// load does not let another goroutine know that this has been. But a loop
+		// with a load can wait for any time, and a loan that is used after it
+		// would keep its owner until then.
+		if c.f.loopnest().b2l[v.Block.ID] != nil {
+			c.ends[v.ID] = true
+			c.loud = true
+		}
 	case strings.HasPrefix(v.Op.String(), "Atomic"):
 		c.ends[v.ID] = true
+		c.loud = true
 		clear(zero)
 	}
 }
@@ -1031,7 +1111,7 @@ func (c *claimer) uses(v *Value) []int32 {
 
 // findClaims decides which nodes have a claim.
 func (c *claimer) findClaims() {
-	c.words = (len(c.nodes) + 63) / 64
+	c.words = (2*len(c.nodes) + 63) / 64 // with the companions
 	c.bits = make(nodeSet, c.words)
 	c.liveIn = make([]nodeSet, c.f.NumBlocks())
 	slab := make(nodeSet, c.words*len(c.rpo))
@@ -1061,13 +1141,13 @@ func (c *claimer) hold() bool {
 	changed := false
 	for i := range c.nodes {
 		n := &c.nodes[i]
-		if !c.liveIn[r.ID].has(int32(i)) || n.leak || slices.Contains(c.held, int32(i)) {
+		if !c.liveIn[r.ID].has(int32(i)) || n.leak || n.phi >= 0 || slices.Contains(c.held, int32(i)) {
 			continue
 		}
 		if n.v.Block == c.f.Entry && isNewMemory(n.v) {
 			c.held = append(c.held, int32(i))
 		} else {
-			n.claimed = true
+			c.claim(int32(i))
 			n.leak = true
 		}
 		changed = true
@@ -1075,20 +1155,24 @@ func (c *claimer) hold() bool {
 	return changed
 }
 
-// claimPhis gives a claim to each phi that needs one. A phi can do without if
-// all its operands do, and rely on no node: a node that only one operand
+// claimPhis gives a claim or a companion to each phi that needs one. A phi can do
+// without if all its operands do, and rely on no node: a node that only one operand
 // relies on cannot be kept for the phi.
 func (c *claimer) claimPhis() {
 	for changed := true; changed; {
 		changed = false
-		for i := range c.nodes {
+		for i := range int32(len(c.nodes)) {
 			n := &c.nodes[i]
-			if n.claimed || n.v.Op != OpPhi {
+			if n.claimed || n.v.Op != OpPhi || n.phi >= 0 || n.dep >= 0 {
 				continue
 			}
 			for _, a := range n.v.Args {
-				if m := c.node[a.ID]; m >= 0 && m != int32(i) && (c.nodes[m].claimed || c.keeper(m) >= 0) {
-					n.claimed = true
+				if m := c.node[a.ID]; m >= 0 && m != i && c.support(m) >= 0 {
+					if n.takes {
+						c.claim(i)
+					} else {
+						c.accompany(i)
+					}
 					changed = true
 					break
 				}
@@ -1102,13 +1186,104 @@ func (c *claimer) claimPhis() {
 	}
 }
 
+// support returns the node with a claim that n relies on, which can be n, or a
+// negative number if there is none.
+func (c *claimer) support(n int32) int32 {
+	if n < 0 || c.nodes[n].claimed {
+		return n
+	}
+	return c.keeper(n)
+}
+
+// accompany makes a companion for the phi with node n.
+func (c *claimer) accompany(n int32) {
+	phi := c.nodes[n].v
+	b := phi.Block
+	v := b.NewValue0(phi.Pos.WithNotStmt(), OpPhi, types.Types[types.TUNSAFEPTR]) // has no operands until rewrite
+	for int(v.ID) >= len(c.node) {
+		c.node = append(c.node, nodeNone)
+		c.def = append(c.def, nodeNone)
+		c.pos = append(c.pos, 0)
+	}
+	m := int32(len(c.nodes))
+	c.nodes = append(c.nodes, claimNode{v: v, dep: nodeNone, phi: n, word: -1, claimed: true})
+	c.nodes[n].dep = m
+	c.node[v.ID], c.def[v.ID] = m, m
+	c.setSeq(b, append([]*Value{v}, c.seq[b.ID]...))
+}
+
+func (c *claimer) setSeq(b *Block, seq []*Value) {
+	c.seq[b.ID] = seq
+	for i, v := range seq {
+		c.pos[v.ID] = int32(i)
+	}
+}
+
+// claim gives node n a claim. If it is a phi, it needs no companion then.
+func (c *claimer) claim(n int32) {
+	c.nodes[n].claimed = true
+	c.bits.add(n)
+	if m := c.nodes[n].dep; m >= 0 && c.nodes[m].phi == n {
+		v := c.nodes[m].v
+		c.nodes[n].dep = nodeNone
+		c.nodes[m].claimed = false
+		c.bits.remove(m)
+		// The caller may be on its way through the old list.
+		c.setSeq(v.Block, slices.DeleteFunc(slices.Clone(c.seq[v.Block.ID]), func(w *Value) bool { return w == v }))
+	}
+}
+
+// shaky returns the nodes without a claim that may not be good for as long as the
+// node that they rely on, because a slot changes. All are, except for the phis of
+// parameters and nodes with a claim.
+func (c *claimer) shaky() nodeSet {
+	s := make(nodeSet, c.words)
+	for changed := true; changed; {
+		changed = false
+		for i := range int32(len(c.nodes)) {
+			n := &c.nodes[i]
+			if n.claimed || s.has(i) {
+				continue
+			}
+			if n.v.Op != OpPhi || slices.ContainsFunc(n.v.Args, func(a *Value) bool {
+				m := c.node[a.ID]
+				return m >= 0 && s.has(m)
+			}) {
+				s.add(i)
+				changed = true
+			}
+		}
+	}
+	return s
+}
+
+// phiOperand returns the node that goes over edge i into phi, which has a claim,
+// and the pointer. The node is negative if there is nothing to claim.
+func (c *claimer) phiOperand(phi *Value, i int) (n int32, ptr *Value) {
+	if of := c.nodes[c.def[phi.ID]].phi; of >= 0 {
+		n = c.support(c.node[c.nodes[of].v.Args[i].ID])
+		if n < 0 {
+			return nodeStatic, nil
+		}
+		return n, c.nodes[n].v
+	}
+	ptr = phi.Args[i]
+	return c.node[ptr.ID], ptr
+}
+
 // edgeUses calls use for the nodes that the phis of succ use on its edge i.
 func (c *claimer) edgeUses(succ *Block, i int, use func(n int32)) {
 	for _, phi := range c.seq[succ.ID] {
 		if phi.Op != OpPhi {
 			break
 		}
-		if n := c.node[phi.Args[i].ID]; n >= 0 {
+		n := nodeNone
+		if len(phi.Args) > 0 {
+			n = c.node[phi.Args[i].ID]
+		} else {
+			n, _ = c.phiOperand(phi, i) // a companion
+		}
+		if n >= 0 {
 			for _, m := range c.appendUse(nil, n) {
 				use(m)
 			}
@@ -1184,10 +1359,17 @@ func (c *claimer) liveness() {
 // can end it, or by such a call. It reports whether there were any.
 func (c *claimer) claimEnded() bool {
 	changed := false
+	var shaky nodeSet // nil if it has to be calculated again
 	claim := func(n int32) {
-		if !c.nodes[n].claimed {
-			c.nodes[n].claimed = true
-			c.bits.add(n)
+		if c.nodes[n].claimed || c.nodes[n].phi >= 0 {
+			return // a companion without a claim is not needed any more
+		}
+		if shaky == nil {
+			shaky = c.shaky()
+		}
+		if shaky.has(n) {
+			c.claim(n)
+			shaky = nil
 			changed = true
 		}
 	}
@@ -1218,11 +1400,29 @@ func (c *claimer) claimEnded() bool {
 	return changed
 }
 
-// deaths returns the claims of block b that end at each of its values, and the
-// values that take over the claim of their operand.
-func (c *claimer) deaths(b *Block) (dead map[ID][]int32, moves map[ID]bool) {
-	dead = map[ID][]int32{}
-	moves = map[ID]bool{}
+// blockEnds says where the claims of a block end.
+type blockEnds struct {
+	dead  map[ID][]int32 // by value: the nodes that nothing uses after it
+	moves map[ID]bool    // the values that take over the claim of their operand
+}
+
+// findEnds finds out where claims end.
+func (c *claimer) findEnds() {
+	c.ending = make([]blockEnds, c.f.NumBlocks())
+	c.edges = map[Edge]edgeCode{}
+	c.taken = map[Edge][]int32{}
+	for _, b := range c.rpo {
+		c.ending[b.ID] = c.deaths(b)
+		for i := range b.Succs {
+			c.edges[Edge{b, i}] = c.atEdge(b, i)
+		}
+	}
+}
+
+// deaths returns where the claims of block b end.
+func (c *claimer) deaths(b *Block) blockEnds {
+	dead := map[ID][]int32{}
+	moves := map[ID]bool{}
 	live := make(nodeSet, c.words)
 	c.liveOut(b, live)
 	ends := func(n int32) bool {
@@ -1256,7 +1456,7 @@ func (c *claimer) deaths(b *Block) (dead map[ID][]int32, moves map[ID]bool) {
 			dead[v.ID] = list
 		}
 	})
-	return dead, moves
+	return blockEnds{dead, moves}
 }
 
 // consumed returns the operand of v whose claim v can take over.
@@ -1281,7 +1481,6 @@ func (c *claimer) rewrite() {
 	f := c.f
 	c.out = make([]*Value, f.NumBlocks())
 	c.memPhi = make([]*Value, f.NumBlocks())
-	c.edges = map[Edge]edgeCode{}
 	for _, b := range c.rpo {
 		c.block(b)
 	}
@@ -1293,7 +1492,19 @@ func (c *claimer) rewrite() {
 			}
 		}
 	}
+	for i := range c.nodes {
+		if n := &c.nodes[i]; n.phi >= 0 && n.claimed {
+			for j := range c.nodes[n.phi].v.Args {
+				_, ptr := c.phiOperand(n.v, j)
+				if ptr == nil {
+					ptr = f.ConstNil(n.v.Type)
+				}
+				n.v.AddArg(ptr)
+			}
+		}
+	}
 	f.invalidateCFG()
+	c.removeWords()
 	copyelim(f)
 }
 
@@ -1319,16 +1530,65 @@ func (c *claimer) call(pos src.XPos, name string, args ...*Value) {
 	c.mem = wbcall(pos, c.b, c.f.fe.Syslook(name), c.sp, c.mem, args...)
 }
 
+// count calls ownretain or ownrelease for ptr.
+func (c *claimer) count(pos src.XPos, name string, ptr *Value) {
+	if op := c.f.Config.claimOp; op != OpInvalid {
+		c.mem = c.b.NewValue2A(pos, op, types.TypeMem, c.f.fe.Syslook(name), ptr, c.mem)
+		return
+	}
+	c.call(pos, name, ptr)
+}
+
 func (c *claimer) retain(pos src.XPos, ptr *Value) {
 	c.stats.retain++
-	c.call(pos, "ownretain", ptr)
+	c.count(pos, "ownretain", ptr)
 }
 
 func (c *claimer) release(pos src.XPos, list []int32) {
 	for _, n := range list {
 		c.stats.release++
-		c.call(pos, "ownrelease", c.nodes[n].v)
+		c.clearWord(pos, n)
+		c.count(pos, "ownrelease", c.nodes[n].v)
 	}
+}
+
+// claimFrame takes the claims of a variable of the frame, whose words are loans.
+func (c *claimer) claimFrame(pos src.XPos, name *ir.Name) {
+	if !c.countSlots(pos, "ownretain", name) {
+		c.stats.bulk++
+		c.call(pos, "ownclaimframe", c.typ(pos, name.Type()), c.addr(pos, name))
+	}
+}
+
+// dropFrame gives up the claims of a variable of the frame.
+func (c *claimer) dropFrame(pos src.XPos, name *ir.Name) {
+	if !c.countSlots(pos, "ownrelease", name) {
+		c.stats.bulk++
+		c.call(pos, "owndropframe", c.typ(pos, name.Type()), c.addr(pos, name))
+	}
+}
+
+// countSlots calls ownretain or ownrelease for each slot of a variable of the
+// frame, if there are few. It reports whether it did.
+func (c *claimer) countSlots(pos src.XPos, fn string, name *ir.Name) bool {
+	const maxSlots, maxWords = 4, 64
+	t := name.Type()
+	ptrSize := c.f.Config.PtrSize
+	words := types.PtrDataSize(t) / ptrSize
+	if words > maxWords {
+		return false
+	}
+	slots := bitvec.New(int32(words))
+	typebits.SetNoCheck(t, 0, slots)
+	if slots.Count() > maxSlots {
+		return false
+	}
+	ptr := types.Types[types.TUNSAFEPTR]
+	for i := slots.Next(0); i >= 0; i = slots.Next(i + 1) {
+		slot := c.b.NewValue1I(pos, OpOffPtr, ptr.PtrTo(), int64(i)*ptrSize, c.addr(pos, name))
+		c.count(pos, fn, c.b.NewValue2(pos, OpLoad, ptr, slot, c.mem))
+	}
+	return true
 }
 
 func (c *claimer) typ(pos src.XPos, t *types.Type) *Value {
@@ -1357,7 +1617,7 @@ func (c *claimer) copy(pos src.XPos, t *types.Type, dst, src *Value) {
 // block writes the new code of b.
 func (c *claimer) block(b *Block) {
 	seq := c.seq[b.ID]
-	dead, moves := c.deaths(b)
+	dead, moves := c.ending[b.ID].dead, c.ending[b.ID].moves
 	c.b = b
 	c.mem = nil
 	c.area = nil
@@ -1401,6 +1661,7 @@ func (c *claimer) block(b *Block) {
 			c.release(b.Pos, []int32{n})
 		}
 	}
+	c.phiWords(b)
 
 	if b == c.f.Entry && !slices.ContainsFunc(seq, func(v *Value) bool { return v.Op == OpInitMem }) {
 		c.mem = b.NewValue0(b.Pos, OpInitMem, types.TypeMem)
@@ -1425,7 +1686,10 @@ func (c *claimer) block(b *Block) {
 		case v.Op == OpMakeResult:
 			c.exit(v, dead[v.ID])
 		case isCall(v):
-			if isPanic(v) && !moves[v.ID] && c.node[v.Args[1].ID] != nodeStatic {
+			switch {
+			case moves[v.ID]:
+				c.clearWord(pos, c.node[v.Args[1].ID])
+			case isPanic(v) && c.node[v.Args[1].ID] != nodeStatic:
 				c.retain(pos, v.Args[1])
 			}
 			c.add(v)
@@ -1437,7 +1701,8 @@ func (c *claimer) block(b *Block) {
 			c.takeResults(v)
 			for _, r := range seq[first+1 : i+1] {
 				if n := c.def[r.ID]; n >= 0 && c.nodes[n].claimed {
-					if _, lent := lentResult(v.Aux.(*AuxCall)); lent {
+					c.next = append(c.next, n)
+					if isLoan(r) {
 						c.retain(pos, r)
 					}
 				}
@@ -1454,14 +1719,17 @@ func (c *claimer) block(b *Block) {
 		default:
 			c.add(v)
 			if n := c.def[v.ID]; n >= 0 && c.nodes[n].claimed {
+				c.next = append(c.next, n)
 				c.retain(pos, v)
 			}
 			c.release(pos, dead[v.ID])
 		}
+		c.setWords(pos, c.next)
+		c.next = c.next[:0]
 	}
 
 	if len(b.Succs) == 1 {
-		c.edge(b.Pos, c.atEdge(b, 0))
+		c.edge(b.Pos, c.edges[Edge{b, 0}])
 	}
 	for i, v := range b.ControlValues() {
 		if v.Type.IsMemory() && v.Op != OpMakeResult {
@@ -1474,9 +1742,6 @@ func (c *claimer) block(b *Block) {
 	// start of the next block, or into a block of its own if that one has
 	// several predecessors.
 	if len(b.Succs) > 1 {
-		for i := range b.Succs {
-			c.edges[Edge{b, i}] = c.atEdge(b, i)
-		}
 		for i := range b.Succs {
 			if e := c.edges[Edge{b, i}]; len(b.Succs[i].b.Preds) > 1 && (len(e.claims) > 0 || len(e.dead) > 0) {
 				c.split(b, i, e)
@@ -1531,11 +1796,12 @@ func (c *claimer) atEdge(b *Block, i int) edgeCode {
 		if n < 0 || !c.nodes[n].claimed {
 			continue
 		}
-		a := phi.Args[pred]
-		switch m := c.node[a.ID]; {
+		m, a := c.phiOperand(phi, pred)
+		switch {
 		case m == nodeStatic:
 		case m >= 0 && ends(m) && !c.all:
 			live.remove(m) // the claim moves to the phi
+			c.taken[Edge{succ, pred}] = append(c.taken[Edge{succ, pred}], n)
 			c.stats.moved++
 		default:
 			claims = append(claims, a)
@@ -1574,14 +1840,18 @@ func (c *claimer) enter() {
 			c.varDef(pos, v.name)
 			c.zero(pos, v.name)
 		}
-		if v.drop {
-			c.f.ExitVars = append(c.f.ExitVars, v.name)
-		}
+	}
+	for w, name := range c.wordVars {
+		c.setWord(pos, int32(w), c.f.ConstNil(name.Type()))
+	}
+	c.f.ClaimVars = slices.Clone(c.wordVars)
+	for _, v := range c.vars {
+		v.name.SetNonMergeable(true)
+		c.f.ClaimVars = append(c.f.ClaimVars, v.name)
 	}
 	for _, v := range c.vars {
 		if v.enter == enterClaim {
-			c.stats.bulk++
-			c.call(pos, "ownclaimframe", c.typ(pos, v.name.Type()), c.addr(pos, v.name))
+			c.claimFrame(pos, v.name)
 		}
 	}
 }
@@ -1589,9 +1859,11 @@ func (c *claimer) enter() {
 // exit writes the code before a return with the results v.
 func (c *claimer) exit(v *Value, dead []int32) {
 	pos := v.Pos.WithNotStmt()
-	for _, a := range v.Args {
+	c.last = true
+	defer func() { c.last = false }()
+	for i, a := range v.Args {
 		n := c.node[a.ID]
-		if c.lends || n == nodeNone || n == nodeStatic || !countedPointer(a.Type) {
+		if c.lendsResult(i) || n == nodeNone || n == nodeStatic || !countedPointer(a.Type) {
 			continue
 		}
 		if i := slices.Index(dead, n); i >= 0 && !c.all {
@@ -1603,8 +1875,7 @@ func (c *claimer) exit(v *Value, dead []int32) {
 	}
 	for _, x := range c.vars {
 		if x.drop {
-			c.stats.bulk++
-			c.call(pos, "owndropframe", c.typ(pos, x.name.Type()), c.addr(pos, x.name))
+			c.dropFrame(pos, x.name)
 		}
 	}
 	c.release(pos, dead)
@@ -1621,8 +1892,7 @@ func (c *claimer) define(v *Value) {
 	}
 	if !c.fresh[v.ID] {
 		pos := v.Pos.WithNotStmt()
-		c.stats.bulk++
-		c.call(pos, "owndropframe", c.typ(pos, name.Type()), c.addr(pos, name))
+		c.dropFrame(pos, name)
 		c.zero(pos, name)
 	}
 	c.remove(v)
@@ -1643,6 +1913,7 @@ func (c *claimer) store(v *Value, moves bool) {
 	static := c.node[val.ID] == nodeStatic
 	if moves {
 		c.stats.moved++
+		c.clearWord(pos, c.node[val.ID])
 	}
 	switch fresh := c.fresh[v.ID]; {
 	case fresh && static:
@@ -1728,11 +1999,10 @@ func (c *claimer) takeResults(call *Value) {
 		if r.slot == nil {
 			continue
 		}
-		c.stats.bulk++
 		if lent {
-			c.call(pos, "ownclaimframe", c.typ(pos, r.typ), c.addr(pos, r.copy))
+			c.claimFrame(pos, r.copy)
 		}
-		c.call(pos, "owndropframe", c.typ(pos, r.typ), c.addr(pos, r.slot))
+		c.dropFrame(pos, r.slot)
 		c.copy(pos, r.typ, c.addr(pos, r.slot), c.addr(pos, r.copy))
 	}
 }

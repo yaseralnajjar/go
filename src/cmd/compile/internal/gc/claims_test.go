@@ -5,6 +5,8 @@
 package gc_test
 
 import (
+	"bytes"
+	"fmt"
 	"internal/testenv"
 	"os"
 	"path/filepath"
@@ -32,9 +34,17 @@ type large struct {
 
 var global *node
 
+var number *int
+
 func use(n *node) int { return n.v } //
 
-func effect() {} //
+// Nobody knows what a function does that writes to a global.
+func effect() { number = nil } // ownstore
+
+func useAny(n *node) int { //
+	effect()
+	return n.v
+}
 
 // A claim that a function gets moves to its caller.
 func fresh(v int) *node { return &node{v: v} } //
@@ -52,12 +62,81 @@ func unused() { fresh(1) } // ownrelease
 // A loan needs no claim unless something can end it.
 func loan(n *node) int { return n.next.next.v } //
 
-func loanInCall(n *node) int { return use(n.next) } // ownretain ownrelease
+func loanInCall(n *node) int { return useAny(n.next) } // ownretain ownrelease
 
 func loanOverCall(n *node) int { // ownretain ownrelease
 	p := n.next
 	effect()
 	return p.v
+}
+
+func loanInQuietCall(n *node) int { return use(n.next) } //
+
+func loanOverQuietCall(n *node) int { //
+	p := n.next
+	use(n)
+	return p.v
+}
+
+// A parameter is a loan that nothing ends.
+func loanOrParameter(n, m *node, first bool) int { //
+	if first {
+		n = m
+	}
+	effect()
+	return n.v
+}
+
+// Only one of the two has a claim to give up.
+func loanOrNew(n *node, own bool) int { // ownrelease
+	if own {
+		n = fresh(1)
+	}
+	effect()
+	return n.v
+}
+
+func storesLoanOrNew(n, m *node, own bool) { // ownretain ownput
+	if own {
+		n = fresh(1)
+	}
+	m.next = n
+}
+
+// A returned loan can stay one if the caller knows the function.
+func usesReturned(n *node) int { return use(returned(n)) } //
+
+func usesReturnedOverCall(n *node) int { // ownretain ownrelease
+	p := returned(n)
+	effect()
+	return p.v
+}
+
+func usesReturnedOfNew() int { return use(returned(fresh(1))) } // ownrelease
+
+func usesReturnedOfUnknown(f func(*node) *node, n *node) int { return use(f(n)) } // ownrelease
+
+// A function that can panic ends no loans with that.
+func usesReturnedOverPanic(n *node, i int) int { return choose(returned(n), i).v } //
+
+func choose(n *node, i int) *node { // ownretain ownretain
+	switch i {
+	case 0:
+		return n
+	case 1:
+		return global
+	case 2:
+		return nil
+	}
+	panic("no such case")
+}
+
+// A variable that is only read and written needs no memory.
+func words(n *node) int { //
+	l := &large{n: 1}
+	l.a[0] = n.next
+	l.a[1] = l.a[0].next
+	return l.a[1].v + l.n
 }
 
 // A returned loan is a claim for the caller.
@@ -83,13 +162,19 @@ func initialLoan(n *node) *node { return &node{next: n} } // ownretain
 func keeps() int { return fresh(1).next.v } // ownrelease
 
 // Variables of the frame that are memory.
-func frame(l *large) int { // ownmove owndropframe
+func frame(l *large) int { // ownmove ownrelease ownrelease
 	x := *l
 	effect()
 	return x.a[l.n].v
 }
 
-func itself(values []large) (n int) { // ownmove ownmove owndropframe owndropframe
+func manySlots(l *[5]*node, i int) int { // ownmove owndropframe
+	x := *l
+	effect()
+	return x[i].v
+}
+
+func itself(values []large) (n int) { // ownmove ownmove ownrelease ownrelease ownrelease ownrelease
 	var best large
 	for i := range values {
 		c := values[i]
@@ -103,7 +188,7 @@ func itself(values []large) (n int) { // ownmove ownmove owndropframe owndropfra
 }
 
 // The function overwrites the parameter before it uses it.
-func overwritten(n *node) *node { // ownretain owndropframe
+func overwritten(n *node) *node { // ownretain ownrelease
 	n = nil
 	set(&n)
 	return n
@@ -134,7 +219,7 @@ func syscall(p uintptr) {} //
 
 // A range over large elements has the position as an integer, and copies each
 // element.
-func positions(n *lists) (sum int) { // ownretain ownmove ownrelease owndropframe
+func positions(n *lists) (sum int) { // ownretain ownmove ownrelease ownrelease ownrelease
 	for _, l := range n.all {
 		effect()
 		sum += l.n
@@ -211,6 +296,67 @@ func TestClaims(t *testing.T) {
 	for fn, calls := range claimCalls(t, claimsSource, "-d=ownclaims=0") {
 		if len(calls) > 0 {
 			t.Errorf("%s: calls %q without the setting", fn, calls)
+		}
+	}
+}
+
+// TestClaimsSameCode checks that the code does not depend on the order in which
+// functions happen to be compiled, although a function uses what the compiler has
+// found out about others.
+func TestClaimsSameCode(t *testing.T) {
+	src := []byte(`package p
+type node struct { next *node; v int }
+type getter interface { get(*node) *node }
+var global *node
+var numbers []int
+`)
+	const n = 100
+	for i := range n {
+		// The backend finds out which method the first two functions call. With one
+		// worker, the method has been compiled before one of them. With several it
+		// often has not, since it is long.
+		src = fmt.Appendf(src, `
+type t%[1]d struct{}
+func before%[1]d(n *node) int {
+	var g getter = t%[2]d{}
+	g = t%[1]d{}
+	p := known%[2]d(n)
+	return g.get(n).v + p.v
+}
+func after%[2]d(n *node) int {
+	var g getter = t%[1]d{}
+	g = t%[2]d{}
+	p := known%[1]d(n)
+	return g.get(n).v + p.v
+}
+func (t%[1]d) get(n *node) *node {
+	k := n.v
+	%[3]s
+	if k == 0 { return n }
+	return n.next
+}
+func known%[1]d(n *node) *node { return n.next }
+func loud%[1]d(n *node) *node { p := known%[2]d(n); global = p; return p }
+`, i, (i+1)%n, strings.Repeat("if n.next.v > k { k -= n.next.next.v }; ", 50))
+	}
+	file := writeSource(t, string(src))
+	var want []byte
+	for i := range 6 {
+		obj := filepath.Join(t.TempDir(), "x.o")
+		if out, err := compile(t, obj, "-d=ownclaims=1", "-p=p", fmt.Sprintf("-c=%d", min(i*3+1, 4)), file); err != nil {
+			t.Fatalf("%v\n%s", err, out)
+		}
+		got, err := os.ReadFile(obj)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if i == 0 {
+			want = got
+			if n := bytes.Count(got, []byte("·lent")); n < 100 {
+				t.Errorf("only %d names of functions that lend their results", n)
+			}
+		} else if !bytes.Equal(got, want) {
+			t.Fatal("the object files with one worker and with several differ")
 		}
 	}
 }

@@ -2,9 +2,7 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-// Panics checks panics, recover and runtime.Goexit. The design leaves the claims
-// of the frames that a panic goes through open, so objects may stay behind. But
-// nothing may be released twice.
+// Panics checks the results of functions that recover, and the values of panics.
 package main
 
 import (
@@ -132,4 +130,4 @@ func round(i int) {
 	live.Check(p.v == i, "Goexit")
 }
 
-func main() { live.Open("panics", "claims of frames that a panic unwinds", round) }
+func main() { live.Main("panics", round) }

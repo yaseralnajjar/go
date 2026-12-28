@@ -212,6 +212,12 @@ func ownsame(p, q unsafe.Pointer) bool {
 
 // ownfreeobject frees the object at p.
 func ownfreeobject(p unsafe.Pointer, size uintptr) {
+	ownbeforefree(p, size)
+	ownfree(p, size)
+}
+
+// ownbeforefree does what debug settings want for an object that is going to be freed.
+func ownbeforefree(p unsafe.Pointer, size uintptr) {
 	if traceAllocFreeEnabled() {
 		trace := traceAcquire()
 		if trace.ok() {
@@ -222,7 +228,6 @@ func ownfreeobject(p unsafe.Pointer, size uintptr) {
 	if debug.clobberfree != 0 {
 		clobberfree(p, size)
 	}
-	ownfree(p, size)
 }
 
 // ownbadrelease reports an invalid release.
@@ -319,7 +324,7 @@ func ownkeepall() {
 				continue
 			}
 			for i := range uintptr(s.nelems) {
-				if word, bit := s.ownbit(i); atomic.Load64(word)&bit != 0 {
+				if ownistaken(s, i) {
 					if ownclaims {
 						if atomic.Loaduintptr(ownword(s, i))&ownPermanent == ownDead {
 							// Another goroutine is about to free it, or to use

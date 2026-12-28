@@ -349,5 +349,9 @@ func panicwrap() {
 	}
 	typ := name[:i]
 	meth := name[i+2:]
-	panic(plainError("value method " + pkg + "." + typ + "." + meth + " called using nil *" + typ + " pointer"))
+	s := "value method " + pkg + "." + typ + "." + meth + " called using nil *" + typ + " pointer"
+	if ownclaims {
+		ownpanictext(plainError(s), s)
+	}
+	panic(plainError(s))
 }

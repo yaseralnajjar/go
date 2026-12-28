@@ -213,9 +213,11 @@ func addGCLocals() {
 				objw.Global(gcsym, int32(len(gcsym.P)), obj.RODATA|obj.DUPOK)
 			}
 		}
-		if x := fn.StackObjects; x != nil {
-			objw.Global(x, int32(len(x.P)), obj.RODATA)
-			x.Set(obj.AttrStatic, true)
+		for _, x := range []*obj.LSym{fn.StackObjects, fn.ClaimInfo} {
+			if x != nil {
+				objw.Global(x, int32(len(x.P)), obj.RODATA)
+				x.Set(obj.AttrStatic, true)
+			}
 		}
 		if x := fn.OpenCodedDeferInfo; x != nil {
 			objw.Global(x, int32(len(x.P)), obj.RODATA|obj.DUPOK)

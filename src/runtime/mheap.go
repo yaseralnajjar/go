@@ -1521,6 +1521,9 @@ func (h *mheap) initSpan(s *mspan, typ spanAllocType, spanclass spanClass, base,
 	// we execute a publication barrier at the end of this function
 	// before that happens) or pageInUse is updated.
 	h.setSpans(s.base(), npages, s)
+	if ownclaims {
+		ownusepages(s.base(), npages, true)
+	}
 
 	if !typ.manual() {
 		// Mark in-use span in arena page bitmap.
@@ -1778,6 +1781,9 @@ func (h *mheap) freeSpanLocked(s *mspan, typ spanAllocType) {
 
 	// Mark the space as free.
 	h.pages.free(s.base(), s.npages)
+	if ownclaims {
+		ownusepages(s.base(), s.npages, false)
+	}
 
 	// Free the span structure. We no longer have a use for it.
 	s.state.set(mSpanDead)

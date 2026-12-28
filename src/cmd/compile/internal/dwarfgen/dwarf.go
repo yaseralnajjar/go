@@ -34,7 +34,7 @@ func Info(ctxt *obj.Link, fnsym *obj.LSym, infosym *obj.LSym, curfn obj.Func) (s
 		if fnsym.ABI() == obj.ABI0 {
 			expect = fn.LinksymABI(obj.ABI0)
 		}
-		if fnsym != expect {
+		if fnsym != expect && fnsym != fn.LSym { // see ir.Func.InitSecondLSym
 			base.Fatalf("unexpected fnsym: %v != %v", fnsym, expect)
 		}
 	}

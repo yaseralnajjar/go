@@ -501,6 +501,7 @@ type FuncInfo struct {
 	ArgInfo            *LSym // argument info for traceback
 	ArgLiveInfo        *LSym // argument liveness info for traceback
 	WrapInfo           *LSym // for wrapper, info of wrapped function
+	ClaimInfo          *LSym // variables with claims, for a panic
 	JumpTables         []JumpTable
 
 	FuncInfoSym *LSym

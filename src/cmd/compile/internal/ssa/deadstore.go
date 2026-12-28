@@ -435,6 +435,9 @@ func elimUnreadAutos(f *Func) {
 	// autos we need and also stores that we might be able to
 	// eliminate.
 	var seen ir.NameSet
+	for _, n := range f.ClaimVars {
+		seen.Add(n) // the runtime reads it
+	}
 	var stores []*Value
 	for _, b := range f.Blocks {
 		for _, v := range b.Values {

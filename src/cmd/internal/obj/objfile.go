@@ -461,7 +461,9 @@ func contentHashSection(s *LSym) byte {
 		strings.HasSuffix(name, ".argliveinfo") ||
 		strings.HasSuffix(name, ".wrapinfo") ||
 		strings.HasSuffix(name, ".args_stackmap") ||
-		strings.HasSuffix(name, ".stkobj") {
+		strings.HasSuffix(name, ".stkobj") ||
+		strings.HasSuffix(name, ".claiminfo0") ||
+		strings.HasSuffix(name, ".claiminfo1") {
 		return 'F' // go:func.* or go:funcrel.*
 	}
 	if strings.HasPrefix(name, "type:") {

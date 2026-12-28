@@ -19,6 +19,7 @@ import (
 	"net"
 	"net/http"
 	"reflect"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -151,8 +152,15 @@ func listAt(p uintptr) bool {
 
 func settle() int64 {
 	time.Sleep(5 * time.Millisecond)
+	for i := 0; working() && i < 20; i++ {
+		time.Sleep(5 * time.Millisecond)
+	}
 	return lk_graph.Live()
 }
+
+// working reports whether there are goroutines for connections. The others are main
+// and the one that accepts connections.
+func working() bool { return runtime.NumGoroutine() > 2 }
 
 var cuts = [][]string{
 	{},
@@ -193,6 +201,10 @@ func main() {
 			idle()
 			s.run()
 			settle()
+			if working() {
+				fmt.Printf("  a connection is still in use\n")
+				continue
+			}
 			if !lk_graph.Alive(last) {
 				fmt.Printf("  the connection is free\n")
 				break

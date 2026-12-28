@@ -13,6 +13,7 @@ import (
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/ownership"
 	"cmd/compile/internal/reflectdata"
+	"cmd/compile/internal/ssa"
 	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/types"
 	"cmd/internal/goobj"
@@ -390,12 +391,15 @@ func (l *linker) relocTypeExt(w *pkgbits.Encoder, name *ir.Name) {
 	}
 }
 
-// lifetime adds what package lifetime found out about a function, "" if that
-// is nothing. It comes after all data that other compilers expect, so that
-// they can read the package.
+// lifetime adds what package lifetime and the pass claims found out about a
+// function, "" if that is nothing. It comes after all data that other compilers
+// expect, so that they can read the package.
 func (l *linker) lifetime(w *pkgbits.Encoder, name *ir.Name) {
 	if base.ExportLifetime() {
 		w.String(typecheck.Target.Lifetimes[name.Func])
+	}
+	if base.Debug.OwnClaims != 0 {
+		w.String(ssa.ClaimFactsOf(name.LinksymABI(name.Func.ABI)).String())
 	}
 }
 

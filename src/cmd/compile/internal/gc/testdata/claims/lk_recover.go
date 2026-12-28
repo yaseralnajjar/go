@@ -76,4 +76,4 @@ func round(i int) {
 	live.Check(err != nil && err.Error()[:1] == `"`, "error")
 }
 
-func main() { live.Open("lk_recover", "claims of frames that a panic unwinds", round) }
+func main() { live.Main("lk_recover", round) }

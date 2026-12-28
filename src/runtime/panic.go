@@ -714,6 +714,12 @@ func Goexit() {
 		fn()
 	}
 
+	if ownclaims {
+		gp, pc, sp := getg(), sys.GetCallerPC(), sys.GetCallerSP()
+		systemstack(func() {
+			ownunwind(gp, pc, sp, ^uintptr(0)) // all frames
+		})
+	}
 	goexit1()
 }
 
@@ -1446,6 +1452,9 @@ func recovery(gp *g) {
 	if sp != 0 && (sp < gp.stack.lo || gp.stack.hi < sp) {
 		print("recover: ", hex(sp), " not in [", hex(gp.stack.lo), ", ", hex(gp.stack.hi), "]\n")
 		throw("bad recovery")
+	}
+	if ownclaims {
+		ownunwind(gp, gp.sched.pc, gp.sched.sp, sp)
 	}
 
 	// branch directly to the deferreturn

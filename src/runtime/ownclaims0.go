@@ -18,6 +18,7 @@ const ownclaims = false
 const (
 	ownPermanent = 0
 	ownDead      = 0
+	ownFree      = 0
 )
 
 type ownOlds struct{}
@@ -31,6 +32,7 @@ type ownPanic struct{}
 func ownspanobjects(elemsize, nbytes uintptr) uintptr
 func owninitclaims(s *mspan)
 func ownfreeclaims(s *mspan)
+func ownusepages(p, npages uintptr, used bool)
 func ownword(s *mspan, i uintptr) *uintptr
 func ownpointers(s *mspan, i uintptr) typePointers
 func ownnewobject(p unsafe.Pointer, size uintptr, typ *_type)
@@ -47,6 +49,9 @@ func ownsetproc(newg *g, fn *funcval)
 func ownstartdefer(p *_panic, fn func())
 func ownenddefer(p *_panic)
 func ownendpanic(p *_panic)
+func ownpanictext(err any, text string)
+func ownunwind(gp *g, pc, sp, to uintptr)
+func ownadjustframe(frame *stkframe, adjinfo *adjustinfo)
 func ownreleasechan(c *hchan)
 func ownretaincleanup(c cleanupFn)
 func ownreleasecleanup(c cleanupFn)

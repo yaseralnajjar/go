@@ -140,7 +140,11 @@ func pinnerGetPtr(i *any) unsafe.Pointer {
 		panic(errorString("runtime.Pinner: argument is nil"))
 	}
 	if kind := etyp.Kind(); kind != abi.Pointer && kind != abi.UnsafePointer {
-		panic(errorString("runtime.Pinner: argument is not a pointer: " + toRType(etyp).string()))
+		s := "runtime.Pinner: argument is not a pointer: " + toRType(etyp).string()
+		if ownclaims {
+			ownpanictext(errorString(s), s)
+		}
+		panic(errorString(s))
 	}
 	if inUserArenaChunk(uintptr(e.data)) {
 		// Arena-allocated objects are not eligible for pinning.

@@ -792,14 +792,6 @@ func (lv *Liveness) epilogue() {
 				}
 			}
 		}
-		// The exit after a recovered panic reads these. Their pointers have
-		// to be right even if the stack moves on the way to the panic, where
-		// nothing else uses them.
-		for _, n := range lv.f.ExitVars {
-			if i, ok := lv.idx[n]; ok {
-				livedefer.Set(i)
-			}
-		}
 	}
 
 	// We must analyze the entry block first. The runtime assumes
@@ -1459,6 +1451,13 @@ func Compute(curfn *ir.Func, f *ssa.Func, stkptrsize int64, pp *objw.Progs, retL
 		p.To.Name = obj.NAME_EXTERN
 		p.To.Sym = x
 	}
+	if x := lv.emitClaimInfo(); x != nil {
+		p := pp.Prog(obj.AFUNCDATA)
+		p.From.SetConst(rtabi.FUNCDATA_ClaimInfo)
+		p.To.Type = obj.TYPE_MEM
+		p.To.Name = obj.NAME_EXTERN
+		p.To.Sym = x
+	}
 
 	retLv := lv
 	if !retLiveness {
@@ -1490,6 +1489,38 @@ func (lv *Liveness) emitStackObjects() *obj.LSym {
 	lv.fn.LSym.Func().StackObjects = x
 	off := 0
 	off = objw.Uintptr(x, off, uint64(len(vars)))
+	emitStackObjectRecords(x, off, vars)
+
+	if base.Flag.Live != 0 {
+		for _, v := range vars {
+			base.WarnfAt(v.Pos(), "stack object %v %v", v, v.Type())
+		}
+	}
+
+	return x
+}
+
+// emitClaimInfo emits the table of the variables whose claims the runtime gives up
+// when a panic ends the function.
+func (lv *Liveness) emitClaimInfo() *obj.LSym {
+	vars := lv.f.ClaimVars
+	if len(vars) == 0 {
+		return nil
+	}
+	// Format must match runtime/ownclaims.go:ownframevars.
+	x := base.Ctxt.Lookup(fmt.Sprintf("%s.claiminfo%d", lv.fn.LSym.Name, lv.f.OwnAux.Fn.ABI()))
+	x.Set(obj.AttrContentAddressable, true)
+	x.Align = int16(types.PtrSize)
+	lv.fn.LSym.Func().ClaimInfo = x
+	off := 0
+	off = objw.Uintptr(x, off, uint64(len(vars)))
+	off = objw.Uintptr(x, off, uint64(lv.f.ClaimWords))
+	emitStackObjectRecords(x, off, vars)
+	return x
+}
+
+// emitStackObjectRecords writes a stackObjectRecord for each of vars to x.
+func emitStackObjectRecords(x *obj.LSym, off int, vars []*ir.Name) {
 	for _, v := range vars {
 		// Note: arguments and return values have non-negative Xoffset,
 		// in which case the offset is relative to argp.
@@ -1512,14 +1543,6 @@ func (lv *Liveness) emitStackObjects() *obj.LSym {
 		off = objw.Uint32(x, off, uint32(ptrBytes))
 		off = objw.SymPtrOff(x, off, lsym)
 	}
-
-	if base.Flag.Live != 0 {
-		for _, v := range vars {
-			base.WarnfAt(v.Pos(), "stack object %v %v", v, v.Type())
-		}
-	}
-
-	return x
 }
 
 // isfat reports whether a variable of type t needs multiple assignments to initialize.

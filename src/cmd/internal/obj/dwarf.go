@@ -338,6 +338,11 @@ func textPos(fn *LSym) src.XPos {
 	return src.NoXPos
 }
 
+// dwarfName returns the name that debuggers show for the function s.
+func dwarfName(s *LSym) string {
+	return objabi.TrimLentMark(TrimInlineHash(s.Name))
+}
+
 // populateDWARF fills in the DWARF Debugging Information Entries for
 // TEXT symbol 's'. The various DWARF symbols must already have been
 // initialized in InitTextSym.
@@ -363,7 +368,7 @@ func (ctxt *Link) populateDWARF(curfn Func, s *LSym) {
 		panic("bad startPos")
 	}
 	fnstate := &dwarf.FnState{
-		Name:          TrimInlineHash(s.Name),
+		Name:          dwarfName(s),
 		Info:          info,
 		Loc:           loc,
 		Ranges:        ranges,
@@ -435,7 +440,7 @@ func (ctxt *Link) DwarfAbstractFunc(curfn Func, s *LSym) {
 	scopes, _ := ctxt.DebugInfo(ctxt, s, absfn, curfn)
 	dwctxt := dwCtxt{ctxt}
 	fnstate := dwarf.FnState{
-		Name:          TrimInlineHash(s.Name),
+		Name:          dwarfName(s),
 		Info:          absfn,
 		Absfn:         absfn,
 		StartPos:      ctxt.InnermostPos(curfn.Pos()),
