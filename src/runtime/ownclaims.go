@@ -122,7 +122,7 @@ type ownG struct {
 //go:linkname ownretain
 //go:nosplit
 func ownretain(p unsafe.Pointer) {
-	if w, _ := ownfind(uintptr(p)); w != nil {
+	if w := ownfind(uintptr(p)); w != nil {
 		ownadd(w, uintptr(p))
 	}
 }
@@ -134,8 +134,8 @@ func ownretain(p unsafe.Pointer) {
 //go:linkname ownrelease
 //go:nosplit
 func ownrelease(p unsafe.Pointer) {
-	if w, base := ownfind(uintptr(p)); w != nil {
-		ownsub(w, uintptr(p), base)
+	if w := ownfind(uintptr(p)); w != nil {
+		ownsub(w, uintptr(p))
 	}
 	owndrain()
 }
@@ -152,12 +152,16 @@ func ownstore(slot *unsafe.Pointer, p unsafe.Pointer) {
 	if old == p {
 		return
 	}
-	self, _ := ownfind(uintptr(unsafe.Pointer(slot)))
-	if w, _ := ownfind(uintptr(p)); w != nil && w != self {
+	w, wold := ownfind(uintptr(p)), ownfind(uintptr(old))
+	if w == nil && wold == nil {
+		return
+	}
+	self := ownfind(uintptr(unsafe.Pointer(slot)))
+	if w != nil && w != self {
 		ownadd(w, uintptr(p))
 	}
-	if w, base := ownfind(uintptr(old)); w != nil && w != self {
-		ownsub(w, uintptr(old), base)
+	if wold != nil && wold != self {
+		ownsub(wold, uintptr(old))
 	}
 }
 
@@ -168,13 +172,13 @@ func ownstore(slot *unsafe.Pointer, p unsafe.Pointer) {
 //go:nosplit
 func ownput(slot *unsafe.Pointer, p unsafe.Pointer) {
 	owndrain()
-	self, _ := ownfind(uintptr(unsafe.Pointer(slot)))
-	if w, base := ownfind(uintptr(p)); w != nil && w == self {
-		ownsub(w, uintptr(p), base)
+	self := ownfind(uintptr(unsafe.Pointer(slot)))
+	if self != nil && self == ownfind(uintptr(p)) {
+		ownsub(self, uintptr(p))
 	}
 	old := *slot
-	if w, base := ownfind(uintptr(old)); w != nil && w != self {
-		ownsub(w, uintptr(old), base)
+	if w := ownfind(uintptr(old)); w != nil && w != self {
+		ownsub(w, uintptr(old))
 	}
 }
 
@@ -209,7 +213,17 @@ func ownclaimframe(typ *_type, p unsafe.Pointer) {
 //go:nosplit
 func owndropframe(typ *_type, p unsafe.Pointer) {
 	if typ.Pointers() {
-		ownbulk(uintptr(p), 0, typ.PtrBytes, typ)
+		slots := ownvalues(typ, uintptr(p))
+		for {
+			var addr uintptr
+			if slots, addr = slots.next(uintptr(p) + typ.PtrBytes); addr == 0 {
+				break
+			}
+			// Many variables are not used on every way through a function.
+			if old := *(*uintptr)(unsafe.Pointer(addr)); old != 0 {
+				owngiveup(old, 0, 0)
+			}
+		}
 	}
 	owndrain()
 }
@@ -242,24 +256,115 @@ func ownloadptr(slot *unsafe.Pointer) unsafe.Pointer {
 
 // Counts.
 
-// ownfind returns the location of the word of the object that p points into, and
-// the address of the object. It returns nil if p does not point into an object
+// An ownPage says where the words of the objects in a page of the heap are, so that
+// nothing has to be read from the span. It is 0 for a page that never had objects
 // from ownalloc.
+type ownPage struct {
+	words  uintptr // address of the word of the first object in the span, or ownPageFree
+	divMul uint32  // as in mspan
+	page   uint16  // number of pages before this one in the span
+	n      uint16  // number of objects in the span
+}
+
+const (
+	// ownPageFree marks a page whose objects have been freed. Something else may
+	// be there now.
+	ownPageFree = 1
+
+	// ownPages covers so many arenas: 1 TiB, or all of a smaller address space.
+	ownPagesArenas = 1 << (32 + 8*_64bit) / heapArenaBytes
+)
+
+// ownPages has the pages of the arenas from the address base on. The heap grows up
+// from there on most systems.
+var ownPages struct {
+	base   uintptr
+	arenas [ownPagesArenas]*[pagesPerArena]ownPage
+	lock   mutex       // to add to arenas, and to set base before the first one
+	beyond atomic.Bool // there are objects that arenas does not cover
+}
+
+// ownfind returns the location of the word of the object that p points into. It
+// returns nil if p does not point into an object from ownalloc.
 //
 //go:nosplit
-func ownfind(p uintptr) (word *uintptr, base uintptr) {
+func ownfind(p uintptr) *uintptr {
+	a := (p - ownPages.base) / heapArenaBytes
+	if a >= uintptr(len(ownPages.arenas)) {
+		if p != 0 && ownPages.beyond.Load() {
+			return ownfindslow(p)
+		}
+		return nil
+	}
+	pages := ownPages.arenas[a]
+	if pages == nil {
+		return nil
+	}
+	x := &pages[p/pageSize%pagesPerArena]
+	// See mspan.objIndex.
+	i := uintptr((uint64(x.page)*pageSize + uint64(p%pageSize)) * uint64(x.divMul) >> 32)
+	if i >= uintptr(x.n) {
+		if x.words == ownPageFree {
+			return ownfindslow(p)
+		}
+		return nil
+	}
+	return (*uintptr)(unsafe.Pointer(x.words + i*goarch.PtrSize))
+}
+
+// ownfindslow is ownfind for any p. It reports a pointer to memory that is free.
+//
+//go:nosplit
+func ownfindslow(p uintptr) *uintptr {
 	s := spanOf(p)
 	if s == nil || p < s.base() || p >= s.limit {
-		return nil, 0
+		return nil
 	}
 	if !isown(s) {
 		if s.state.get() == mSpanDead {
 			ownbadclaim(p, "ownrelease: not an allocated object")
 		}
-		return nil, 0
+		return nil
 	}
-	i := s.objIndex(p)
-	return ownword(s, i), s.base() + i*s.elemsize
+	return ownword(s, s.objIndex(p))
+}
+
+// ownsetpages sets the entries for the pages of s to x, which is for the first one.
+//
+//go:systemstack
+func ownsetpages(s *mspan, x ownPage) {
+	for i := range s.npages {
+		p := s.base() + i*pageSize
+		pages := ownarenapages(p)
+		if pages == nil {
+			ownPages.beyond.Store(true)
+			continue
+		}
+		// This wraps around only for a large object, for which divMul is 0.
+		x.page = uint16(i)
+		pages[p/pageSize%pagesPerArena] = x
+	}
+}
+
+// ownarenapages returns the entries for the arena that contains p, or nil if
+// ownPages does not cover it.
+//
+//go:systemstack
+func ownarenapages(p uintptr) *[pagesPerArena]ownPage {
+	lock(&ownPages.lock)
+	if ownPages.base == 0 && _64bit != 0 {
+		ownPages.base = alignDown(p, heapArenaBytes)
+	}
+	var pages *[pagesPerArena]ownPage
+	if a := (p - ownPages.base) / heapArenaBytes; a < uintptr(len(ownPages.arenas)) {
+		pages = ownPages.arenas[a]
+		if pages == nil {
+			pages = (*[pagesPerArena]ownPage)(persistentalloc(unsafe.Sizeof(*pages), goarch.PtrSize, &memstats.gcMiscSys))
+			atomic.StorepNoWB(unsafe.Pointer(&ownPages.arenas[a]), unsafe.Pointer(pages))
+		}
+	}
+	unlock(&ownPages.lock)
+	return pages
 }
 
 // ownword returns the location of the word of object i of s.
@@ -288,11 +393,11 @@ func ownadd(word *uintptr, p uintptr) {
 	}
 }
 
-// ownsub gives up a claim on the object at base, which has the given word. If it
-// was the last one, the object goes to the list of the goroutine.
+// ownsub gives up a claim on the object that p points into, which has the given
+// word. If it was the last one, the object goes to the list of the goroutine.
 //
 //go:nosplit
-func ownsub(word *uintptr, p, base uintptr) {
+func ownsub(word *uintptr, p uintptr) {
 	n := atomic.Loaduintptr(word)
 	if n != 0 {
 		if n&ownPermanent == 0 {
@@ -318,7 +423,7 @@ func ownsub(word *uintptr, p, base uintptr) {
 		gp = curg
 	}
 	atomic.Storeuintptr(word, gp.own.drop|ownDead)
-	gp.own.drop = base
+	gp.own.drop = spanOfUnchecked(p).objBase(p)
 }
 
 // ownbadclaim reports an invalid use of a claim on p.
@@ -335,7 +440,7 @@ func ownbadclaim(p uintptr, msg string) {
 //
 //go:linkname ownclaimcount
 func ownclaimcount(p unsafe.Pointer) int {
-	word, _ := ownfind(uintptr(p))
+	word := ownfind(uintptr(p))
 	if word == nil {
 		return -1
 	}
@@ -444,12 +549,14 @@ func owninitclaims(s *mspan) {
 	for i := range n {
 		*ownword(s, i) = ownDead
 	}
+	ownsetpages(s, ownPage{words: uintptr(words), divMul: s.divMul, n: s.nelems})
 }
 
 // ownfreeclaims frees the record of s, if it has one.
 //
 //go:systemstack
 func ownfreeclaims(s *mspan) {
+	ownsetpages(s, ownPage{words: ownPageFree})
 	if !heapBitsInSpan(s.elemsize) {
 		freerecord(unsafe.Pointer(s.gcmarkBits), ownrecordsize(uintptr(s.nelems)))
 	}
@@ -572,11 +679,14 @@ func ownvalues(typ *_type, p uintptr) typePointers {
 //
 //go:nosplit
 func ownbulk(dst, src, size uintptr, typ *_type) {
-	s := spanOf(dst)
+	var s *mspan
 	var lo, hi uintptr // the object that contains dst
-	if s != nil && s.base() <= dst && dst < s.limit && isown(s) {
+	if ownfind(dst) != nil {
+		s = spanOfUnchecked(dst)
 		lo = s.objBase(dst)
 		hi = lo + s.elemsize
+	} else if typ == nil {
+		s = spanOf(dst)
 	}
 
 	var slots typePointers
@@ -612,10 +722,11 @@ func ownbulk(dst, src, size uintptr, typ *_type) {
 //
 //go:nosplit
 func ownbulksrc(dst, src, size uintptr, typ *_type) {
-	word, lo := ownfind(dst)
-	hi := lo
-	if word != nil {
-		hi += spanOfUnchecked(dst).elemsize
+	var lo, hi uintptr
+	if ownfind(dst) != nil {
+		s := spanOfUnchecked(dst)
+		lo = s.objBase(dst)
+		hi = lo + s.elemsize
 	}
 	ownclaimslots(ownvalues(typ, dst), src-dst, dst+size, lo, hi)
 }
@@ -634,7 +745,7 @@ func ownclaimslots(slots typePointers, delta, limit, lo, hi uintptr) {
 		if lo <= p && p < hi {
 			continue
 		}
-		if word, _ := ownfind(p); word != nil {
+		if word := ownfind(p); word != nil {
 			ownadd(word, p)
 		}
 	}
@@ -648,8 +759,8 @@ func owngiveup(p, lo, hi uintptr) {
 	if lo <= p && p < hi {
 		return
 	}
-	if word, base := ownfind(p); word != nil {
-		ownsub(word, p, base)
+	if word := ownfind(p); word != nil {
+		ownsub(word, p)
 	}
 }
 
@@ -1055,12 +1166,12 @@ var ownOldChunks struct {
 //
 //go:nosplit
 func ownswapptr(slot *unsafe.Pointer, new unsafe.Pointer, result bool) unsafe.Pointer {
-	self, _ := ownfind(uintptr(unsafe.Pointer(slot)))
-	if w, _ := ownfind(uintptr(new)); w != nil && w != self {
+	self := ownfind(uintptr(unsafe.Pointer(slot)))
+	if w := ownfind(uintptr(new)); w != nil && w != self {
 		ownadd(w, uintptr(new))
 	}
 	old := unsafe.Pointer(sync_atomic_SwapUintptr((*uintptr)(noescape(unsafe.Pointer(slot))), uintptr(new)))
-	if w, _ := ownfind(uintptr(old)); w != nil {
+	if w := ownfind(uintptr(old)); w != nil {
 		if result {
 			ownadd(w, uintptr(old))
 		}
@@ -1075,8 +1186,8 @@ func ownswapptr(slot *unsafe.Pointer, new unsafe.Pointer, result bool) unsafe.Po
 //
 //go:nosplit
 func owncasptr(slot *unsafe.Pointer, old, new unsafe.Pointer) bool {
-	self, _ := ownfind(uintptr(unsafe.Pointer(slot)))
-	w, base := ownfind(uintptr(new))
+	self := ownfind(uintptr(unsafe.Pointer(slot)))
+	w := ownfind(uintptr(new))
 	if w == self {
 		w = nil
 	}
@@ -1085,11 +1196,11 @@ func owncasptr(slot *unsafe.Pointer, old, new unsafe.Pointer) bool {
 	}
 	if !sync_atomic_CompareAndSwapUintptr((*uintptr)(noescape(unsafe.Pointer(slot))), uintptr(old), uintptr(new)) {
 		if w != nil {
-			ownsub(w, uintptr(new), base)
+			ownsub(w, uintptr(new))
 		}
 		return false
 	}
-	if w, _ := ownfind(uintptr(old)); w != nil && w != self {
+	if w := ownfind(uintptr(old)); w != nil && w != self {
 		ownretireclaim(old)
 	}
 	return true
@@ -1099,7 +1210,7 @@ func owncasptr(slot *unsafe.Pointer, old, new unsafe.Pointer) bool {
 //
 //go:nosplit
 func ownretireclaim(p unsafe.Pointer) {
-	if w, _ := ownfind(uintptr(p)); atomic.Loaduintptr(w)&ownPermanent == ownPermanent {
+	if atomic.Loaduintptr(ownfind(uintptr(p)))&ownPermanent == ownPermanent {
 		return
 	}
 	systemstack(func() {
