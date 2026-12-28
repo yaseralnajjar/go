@@ -813,9 +813,9 @@ func (c *claimer) findNodes() {
 	}
 	c.followLoops(all, &nodeLoops{level: make([]int32, n), index: make([]int32, n)}, 0)
 
-	// This does not change much any more. The result is right in any case, but a
-	// value that has got a node of its own keeps it, needed or not, and an integer
-	// that is mixed stays mixed. So this ends.
+	// This does not change much any more. A value that has got a node of its own
+	// keeps it, needed or not, and an integer that is mixed stays mixed. So this
+	// ends.
 	for changed := true; changed; {
 		changed = false
 		for _, b := range c.rpo {
@@ -1260,7 +1260,11 @@ func (c *claimer) uses(v *Value) []int32 {
 		OpOffPtr, OpAddPtr, OpSubPtr, OpPtrIndex, OpNilCheck, OpCopy:
 		return nil // phis use their operands on the edges
 	case OpConvert:
-		// Uses only what is in pending.
+		// If it has a node of its own, it claims the object that the integer
+		// points to, which has to be there still.
+		if c.def[v.ID] >= 0 {
+			list = c.appendUse(list, c.node[v.Args[0].ID])
+		}
 	case OpMakeResult:
 		list = append(list, c.held...)
 		fallthrough
