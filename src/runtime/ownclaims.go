@@ -39,9 +39,13 @@
 //   - or ownFree if it is not allocated. This also has only the lowest bit of the
 //     two set.
 //
+// If the object has a weak pointer, it is watched, and ownWatched is added to the
+// first of these.
+//
 // Whoever finds that there are no further claims has the only one. It need not
 // use an atomic operation to give that up, since nobody else can do anything
-// with the object, not even take a claim.
+// with the object, not even take a claim. That is not so for a watched object. But
+// its word is never 0, so that all claims are given up by atomic operations.
 //
 // # Drops
 //
@@ -69,11 +73,31 @@
 // that replace a pointer atomically put the old one on a list. The claim is given
 // up when each P has been at a safe point after that. See ownretireclaim.
 //
+// # Weak pointers
+//
+// A weak.Pointer refers to a handle, which has the address of the object, or 0 when
+// that is dead. The handle is an object too. Each weak.Pointer has a claim on it, and
+// so has the special record that leads from the object to the handle. Neither has one
+// on the object itself.
+//
+// Making a strong pointer takes a claim that nobody can vouch for. These rules make
+// that safe (see ownstrong):
+//
+//   - The last claim on a watched object ends by an atomic operation, after which the
+//     word does not say any more that the object is alive. A new claim is taken by a
+//     compare-and-swap operation on a word that says so. Hence one of the two comes
+//     first, and the other one takes notice.
+//   - The handle becomes 0 before the object is free, and before its finalizer can
+//     run. This happens under the speciallock of the span. Whoever holds that and
+//     finds an address in the handle can use the word of the object, since the memory
+//     is not in use for anything else yet.
+//
+// An object that a finalizer brings back is not watched. If it gets another weak
+// pointer, that has a new handle.
+//
 // # What keeps an object longer
 //
 //   - Cycles are never freed.
-//   - Neither is an object with a weak pointer. Making a strong pointer from it
-//     would need a claim that nobody has. See ownkeepweak.
 //   - memclrHasPointers does not know where a variable in a frame has pointers.
 //     Their claims are lost. ownclaimstats counts such calls.
 //
@@ -105,6 +129,18 @@ const (
 	// address of ownFree &^ ownDead, so it is different from that of a dead one.
 	ownFree = 4 | ownDead
 
+	// ownWatched is added to the word of an object that has a weak pointer. The
+	// word is then negative, for which the functions that change it look anyway.
+	// The top three bits are ownWatchedTop as long as the object is alive. Without
+	// any claims, the word is ownWatched - ownClaim, and they are different.
+	ownWatched      = ownWatchedTop << ownWatchedShift
+	ownWatchedTop   = 6
+	ownWatchedShift = 8*goarch.PtrSize - 3
+
+	// ownStrongTries is the number of times that ownstrong tries to change a word
+	// before it lets go of the lock.
+	ownStrongTries = 16
+
 	// ownDropBatch is the number of objects and slots after which the goroutine
 	// can be preempted.
 	ownDropBatch = 2048
@@ -113,7 +149,7 @@ const (
 // ownClaimStats counts what leaves claims behind.
 var ownClaimStats struct {
 	untyped atomic.Int64 // calls of memclrHasPointers for a frame
-	weak    atomic.Int64 // objects with a weak pointer
+	watched atomic.Int64 // objects with a weak pointer
 }
 
 // An ownG is what a goroutine knows about claims.
@@ -427,10 +463,20 @@ func ownaddslow(p, n uintptr) {
 	switch n & ownPermanent {
 	case ownPermanent:
 	case 0:
-		ownbadclaim(p, "ownretain: too many claims")
+		if !ownwatched(n) {
+			ownbadclaim(p, "ownretain: too many claims")
+		}
 	default:
 		ownbadclaim(p, "ownretain: object is dead")
 	}
+}
+
+// ownwatched reports whether the word n is that of a watched object with claims, which
+// is not permanent.
+//
+//go:nosplit
+func ownwatched(n uintptr) bool {
+	return n>>ownWatchedShift == ownWatchedTop && n&ownPermanent == 0
 }
 
 // ownsub gives up a claim on the object that p points into, which has the given
@@ -453,11 +499,11 @@ func ownsub(word *uintptr, p uintptr) {
 //
 //go:nosplit
 func ownsubslow(word *uintptr, p, n uintptr) {
-	if n&ownPermanent == ownPermanent {
+	if n&ownPermanent == ownPermanent || ownwatched(n) {
 		return
 	}
 	// Others may have given up their claims between the load and the change.
-	if n != 0 && n != ^uintptr(ownClaim-1) {
+	if n != 0 && n != ^uintptr(ownClaim-1) && n != ownWatched-ownClaim {
 		ownbadclaim(p, "ownrelease: object is dead")
 	}
 
@@ -468,7 +514,8 @@ func ownsubslow(word *uintptr, p, n uintptr) {
 	if curg := gp.m.curg; curg != nil {
 		gp = curg
 	}
-	// Nobody else has a claim, so nobody else may use the word.
+	// Nobody else has a claim, so nobody else may change the word. ownstrong only
+	// loads it unless the object is alive.
 	*word = gp.own.drop | ownDead
 	gp.own.drop = alignDown(p, 8)
 }
@@ -497,16 +544,22 @@ func ownclaimcount(p unsafe.Pointer) int {
 	case ownDead:
 		return 0
 	default:
+		if n == ownWatched-ownClaim {
+			return 0 // about to be dead
+		}
+		if ownwatched(n) {
+			n -= ownWatched
+		}
 		return int(n/ownClaim) + 1
 	}
 }
 
 // ownclaimstats returns the number of times that memclrHasPointers has left
-// claims behind, and the number of objects that remain because of a weak pointer.
+// claims behind, and the number of objects that have a weak pointer.
 //
 //go:linkname ownclaimstats
-func ownclaimstats() (untyped, weak int64) {
-	return ownClaimStats.untyped.Load(), ownClaimStats.weak.Load()
+func ownclaimstats() (untyped, watched int64) {
+	return ownClaimStats.untyped.Load(), ownClaimStats.watched.Load()
 }
 
 // Layout of spans.
@@ -974,56 +1027,72 @@ func owndropobject(gp *g, s *mspan, i, base uintptr) (work int) {
 }
 
 // ownendspecials deals with the special records of object i of s at p, which is
-// dead. If it has a finalizer, that gets the claim, so the object lives on, and the
-// result is false.
+// dead. Its weak pointers become nil. If it has finalizers, each of them gets a claim,
+// so the object lives on, and the result is false. An object without pointers can have
+// several, since it may consist of small ones.
 //
 //go:systemstack
 func ownendspecials(s *mspan, i uintptr, p unsafe.Pointer) bool {
 	var list *special
-	start := uintptr(p) - s.base()
-	finalizer := false
+	base, size := s.base(), s.elemsize
+	start := uintptr(p) - base
+	finalizers, weak := uintptr(0), false
 	lock(&s.speciallock)
 	iter := newSpecialsIter(s)
 	for iter.valid() && iter.s.offset < start {
 		iter.next()
 	}
-	for iter.valid() && iter.s.offset < start+s.elemsize {
-		if iter.s.kind == _KindSpecialFinalizer {
-			// All others stay until the object is dead again.
-			for list != nil {
-				sp := list
-				list = sp.next
-				sp.next = iter.s
-				*iter.pprev = sp
+	for sp := iter.s; sp != nil && sp.offset < start+size; sp = sp.next {
+		if sp.kind == _KindSpecialFinalizer {
+			finalizers++
+		}
+	}
+	for iter.valid() && iter.s.offset < start+size {
+		switch iter.s.kind {
+		case _KindSpecialWeakHandle:
+			// Not later than here. See ownstrong.
+			(*specialWeakHandle)(unsafe.Pointer(iter.s)).handle.Store(0)
+			weak = true
+		case _KindSpecialFinalizer:
+		default:
+			if finalizers > 0 {
+				// It stays until the object is dead again.
+				iter.next()
+				continue
 			}
-			finalizer = true
 		}
 		sp := iter.unlinkAndNext()
 		sp.next = list
 		list = sp
-		if finalizer {
-			break
-		}
 	}
 	if s.specials == nil {
 		spanHasNoSpecials(s)
 	}
 	unlock(&s.speciallock)
 
-	if finalizer {
-		atomic.Storeuintptr(ownword(s, i), 0)
+	if weak {
+		ownClaimStats.watched.Add(-1)
 	}
+	if finalizers > 0 {
+		atomic.Storeuintptr(ownword(s, i), (finalizers-1)*ownClaim)
+	}
+	// From the first finalizer on, the object and s may be gone at any time.
 	cleanup := false
 	for list != nil {
 		sp := list
 		list = sp.next
 		cleanup = cleanup || sp.kind == _KindSpecialCleanup
-		freeSpecial(sp, unsafe.Pointer(s.base()+sp.offset), s.elemsize)
+		var handle unsafe.Pointer
+		if sp.kind == _KindSpecialWeakHandle {
+			handle = unsafe.Pointer((*specialWeakHandle)(unsafe.Pointer(sp)).handle)
+		}
+		freeSpecial(sp, unsafe.Pointer(base+sp.offset), size)
+		owngive(handle)
 	}
 	if cleanup {
 		gcCleanups.publish()
 	}
-	return !finalizer
+	return finalizers == 0
 }
 
 // publish makes the cleanups that this P has queued available. There is no end of
@@ -1054,13 +1123,89 @@ func ownretaincleanup(c cleanupFn) {
 	ownretain(c.arg)
 }
 
-// ownkeepweak is called for an object that gets its first weak pointer. The object
-// gets a claim that nobody ever gives up.
-func ownkeepweak(p unsafe.Pointer) {
-	if ownclaimcount(p) > 0 {
-		ownretain(p)
-		ownClaimStats.weak.Add(1)
+// Weak pointers.
+
+// ownwatch makes the object that p points into a watched one. The caller has a claim
+// or a loan, and adds the special record of a weak pointer before that ends.
+func ownwatch(p unsafe.Pointer) {
+	word := ownfind(uintptr(p))
+	if word == nil {
+		return
 	}
+	for {
+		n := atomic.Loaduintptr(word)
+		if n&ownPermanent == ownPermanent || ownwatched(n) {
+			return
+		}
+		if n&ownPermanent != 0 {
+			ownbadclaim(uintptr(p), "weak.Make: object is dead")
+		}
+		if atomic.Casuintptr(word, n, n+ownWatched) {
+			ownClaimStats.watched.Add(1)
+			return
+		}
+	}
+}
+
+// ownstrong returns the address in the handle u of a weak pointer, with a claim for
+// the caller, or nil if the object is dead.
+func ownstrong(u unsafe.Pointer) unsafe.Pointer {
+	handle := (*atomic.Uintptr)(u)
+	for {
+		p := handle.Load()
+		if p == 0 {
+			return nil
+		}
+		// The object may be free by now, and s the record of any other span. It is
+		// safe to lock nevertheless: a record is only used again as one, and
+		// mspan.init leaves the lock alone.
+		s := spanOf(p)
+		if s == nil {
+			if isGoPointerWithoutSpan(unsafe.Pointer(p)) {
+				return unsafe.Pointer(p) // static data
+			}
+			return nil
+		}
+		mp := acquirem()
+		lock(&s.speciallock)
+		p = handle.Load()
+		done := true
+		if p != 0 {
+			// The object is not free, and cannot be before the unlock, so it is in
+			// s. See ownendspecials. It can be dead.
+			if word := ownfind(p); word != nil {
+				var alive bool
+				alive, done = owntrystrong(word)
+				if !alive {
+					p = 0
+				}
+			}
+		}
+		unlock(&s.speciallock)
+		releasem(mp)
+		if done {
+			return unsafe.Pointer(p)
+		}
+	}
+}
+
+// owntrystrong takes a claim on an object with a weak pointer, given its word. It
+// reports whether the object was alive. If others get or give up claims all the time,
+// done is false, and the caller tries again after it has released its lock.
+func owntrystrong(word *uintptr) (alive, done bool) {
+	for range ownStrongTries {
+		n := atomic.Loaduintptr(word)
+		if n&ownPermanent == ownPermanent {
+			return true, true
+		}
+		if !ownwatched(n) {
+			return false, true
+		}
+		if atomic.Casuintptr(word, n, n+ownClaim) {
+			return true, true
+		}
+	}
+	return false, false
 }
 
 // Pinner.

@@ -62,9 +62,10 @@
 	TESTB	$3, R12 \
 	JNE	special
 
-// OWNREST follows the code at none. It goes there if the object is permanent or
-// there is none, and else to slow with the address of the word in R13 and its value
-// in R12. Both are 0 if ownfindslow has to look for the object.
+// OWNREST follows the code at none. It goes there if the object is permanent, if
+// there is none, or if it is watched and still has claims, and else to slow with the
+// address of the word in R13 and its value in R12. Both are 0 if ownfindslow has to
+// look for the object.
 #define OWNREST(slow) \
 special: \
 	MOVL	R12, R11 \
@@ -72,6 +73,10 @@ special: \
 	CMPL	R11, $const_ownPermanent \
 	JEQ	none \
 other: \
+	MOVQ	R12, R11 \
+	SHRQ	$const_ownWatchedShift, R11 \
+	CMPL	R11, $const_ownWatchedTop \
+	JEQ	none \
 	JMP	slow<>(SB) \
 free: \
 	CMPQ	R13, $const_ownPageFree \

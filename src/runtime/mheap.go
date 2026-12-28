@@ -1832,7 +1832,11 @@ func (span *mspan) init(base uintptr, npages uintptr) {
 	span.allocCount = 0
 	span.spanclass = 0
 	span.elemsize = 0
-	span.speciallock.key = 0
+	if !ownheap {
+		// With ownheap, a late Cleanup.Stop or weak.Pointer.Value may still hold
+		// the lock because of an object in the last span with this record.
+		span.speciallock.key = 0
+	}
 	span.specials = nil
 	span.needzero = 0
 	span.freeindex = 0
@@ -2430,6 +2434,9 @@ func internal_weak_runtime_registerWeakPointer(p unsafe.Pointer) unsafe.Pointer 
 
 //go:linkname internal_weak_runtime_makeStrongFromWeak weak.runtime_makeStrongFromWeak
 func internal_weak_runtime_makeStrongFromWeak(u unsafe.Pointer) unsafe.Pointer {
+	if ownclaims {
+		return ownstrong(u)
+	}
 	handle := (*atomic.Uintptr)(u)
 
 	// Prevent preemption. We want to make sure that another GC cycle can't start
@@ -2484,9 +2491,6 @@ func internal_weak_runtime_makeStrongFromWeak(u unsafe.Pointer) unsafe.Pointer {
 	// already, we could fail to mark it. So, mark it now.
 	if gcphase != _GCoff {
 		shade(uintptr(ptr))
-	}
-	if ownclaims {
-		ownretain(ptr) // See ownkeepweak.
 	}
 	releasem(mp)
 
@@ -2568,10 +2572,11 @@ func getOrAddWeakHandle(p unsafe.Pointer) *atomic.Uintptr {
 	s.special.kind = _KindSpecialWeakHandle
 	s.handle = handle
 	handle.Store(uintptr(p))
+	if ownclaims {
+		// Do this first, since others may find the handle at once.
+		ownwatch(p)
+	}
 	if addspecial(p, &s.special, false) {
-		if ownclaims {
-			ownkeepweak(p)
-		}
 		// This is responsible for maintaining the same
 		// GC-related invariants as markrootSpans in any
 		// situation where it's possible that markrootSpans
@@ -2606,6 +2611,9 @@ func getOrAddWeakHandle(p unsafe.Pointer) *atomic.Uintptr {
 	lock(&mheap_.speciallock)
 	mheap_.specialWeakHandleAlloc.free(unsafe.Pointer(s))
 	unlock(&mheap_.speciallock)
+	if ownclaims {
+		ownrelease(unsafe.Pointer(handle)) // the claim of the special
+	}
 
 	handle = getWeakHandle(p)
 	if handle == nil {
