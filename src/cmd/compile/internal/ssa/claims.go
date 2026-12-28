@@ -648,6 +648,131 @@ func (c *claimer) findAddresses() {
 	}
 }
 
+// flow returns the operands from which origin computes the node of v.
+func (c *claimer) flow(v *Value) []*Value {
+	if c.def[v.ID] >= 0 || !countedPointer(v.Type) && !v.Type.IsInteger() && !v.Type.IsPtrShaped() {
+		return nil
+	}
+	switch v.Op {
+	case OpPhi:
+		return v.Args
+	case OpCondSelect:
+		return v.Args[:2]
+	case OpOffPtr, OpAddPtr, OpSubPtr, OpPtrIndex, OpNilCheck, OpCopy, OpConvert:
+		return v.Args[:1]
+	case OpLoad, OpSelectN, OpSelect0, OpArg, OpArgIntReg:
+		return nil
+	}
+	if !c.address[v.ID] {
+		return nil
+	}
+	return v.Args
+}
+
+// nodeLoops has what followLoops knows about the values, by ID.
+type nodeLoops struct {
+	level []int32 // the last call that the value was in
+	index []int32 // the number of the value in that call; 0 for none, less for a loop that is complete
+	calls int32
+	loops int32
+}
+
+// followLoops computes the nodes of the values, which it takes loop by loop, each
+// after the values that flow into it. If these all have one node, so has the
+// loop. Otherwise the values where they enter get nodes of their own, and what
+// is left of the loop is taken apart in the same way. This is how Braun et al.
+// find phis that are not needed ("Simple and Efficient Construction of Static
+// Single Assignment Form").
+func (c *claimer) followLoops(values []*Value, l *nodeLoops) {
+	l.calls++
+	level := l.calls
+	for _, v := range values {
+		l.level[v.ID], l.index[v.ID] = level, 0
+	}
+
+	// Tarjan's algorithm finds a loop after those that flow into it.
+	var stack, done []*Value
+	var ends []int // of the loops in done
+	next := int32(0)
+	var visit func(v *Value) int32
+	visit = func(v *Value) int32 {
+		next++
+		index, low := next, next
+		l.index[v.ID] = index
+		stack = append(stack, v)
+		for _, a := range c.flow(v) {
+			switch i := l.index[a.ID]; {
+			case l.level[a.ID] != level || i < 0:
+			case i == 0:
+				low = min(low, visit(a))
+			default:
+				low = min(low, i)
+			}
+		}
+		if low == index {
+			l.loops++
+			for {
+				w := stack[len(stack)-1]
+				stack = stack[:len(stack)-1]
+				l.index[w.ID] = -l.loops
+				done = append(done, w)
+				if w == v {
+					break
+				}
+			}
+			ends = append(ends, len(done))
+		}
+		return low
+	}
+	for _, v := range values {
+		if l.index[v.ID] == 0 {
+			visit(v)
+		}
+	}
+
+	start := 0
+	for _, end := range ends {
+		loop := done[start:end]
+		start = end
+		if v := loop[0]; len(loop) == 1 && !slices.Contains(c.flow(v), v) {
+			c.node[v.ID] = c.origin(v)
+			continue
+		}
+		id := l.index[loop[0].ID]
+		inside := func(a *Value) bool { return l.level[a.ID] == level && l.index[a.ID] == id }
+		n := nodeUnset
+		for _, v := range loop {
+			for _, a := range c.flow(v) {
+				if !inside(a) {
+					n = c.meet(v, n, c.node[a.ID])
+				}
+			}
+		}
+		var rest []*Value
+		for _, v := range loop {
+			pointer := countedPointer(v.Type)
+			enters := n == nodeNone && pointer && v.Op == OpConvert // see origin
+			if n == nodeMany {
+				enters = slices.ContainsFunc(c.flow(v), func(a *Value) bool {
+					return !inside(a) && c.node[a.ID] > nodeNone
+				})
+			}
+			switch {
+			case !enters:
+				c.node[v.ID] = n
+				rest = append(rest, v)
+			case pointer:
+				c.node[v.ID] = c.own(v)
+			default:
+				c.node[v.ID] = nodeNone
+			}
+		}
+		if len(rest) < len(loop) {
+			c.followLoops(rest, l)
+		}
+	}
+}
+
 // findNodes finds the node of each pointer.
 func (c *claimer) findNodes() {
 	c.findAddresses()
@@ -658,6 +783,14 @@ func (c *claimer) findNodes() {
 		c.node[i] = nodeUnset
 		c.def[i] = nodeNone
 	}
+	var all []*Value
+	for _, b := range c.rpo {
+		all = append(all, c.seq[b.ID]...)
+	}
+	c.followLoops(all, &nodeLoops{level: make([]int32, n), index: make([]int32, n)})
+
+	// This does not change much any more. The result is right in any case, but a
+	// value that has got a node of its own keeps it, needed or not.
 	for changed := true; changed; {
 		changed = false
 		for _, b := range c.rpo {
@@ -704,6 +837,9 @@ func (c *claimer) findNodes() {
 			n.claimed = c.all
 		default:
 			n.claimed = true
+		}
+		if n.leak {
+			n.claimed = true // a loan would end with the claim that it relies on
 		}
 	}
 

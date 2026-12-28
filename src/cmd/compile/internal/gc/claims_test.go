@@ -209,6 +209,16 @@ func rounded(a uint) *node { //
 	return (*node)(unsafe.Pointer(uintptr(unsafe.Pointer(fresh(1))) >> a << a))
 }
 
+// Nobody can say which of the two objects must stay, so neither is given up.
+func either(n *node, first bool) int { // ownretain ownretain ownretain ownrelease
+	a := uintptr(unsafe.Pointer(n.next))
+	if first {
+		a = uintptr(unsafe.Pointer(global))
+	}
+	effect()
+	return (*node)(unsafe.Pointer(a)).v
+}
+
 // The argument of a system call stays, for which a loan is enough.
 func system(n *node) { syscall(uintptr(unsafe.Pointer(n))) } //
 
