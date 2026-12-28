@@ -1211,6 +1211,7 @@ type Link struct {
 	UseBASEntries     bool            // use Base Address Selection Entries in location lists and PC ranges
 	Ownership         bool            // compiled with ownership checks
 	OwnershipAssembly map[string]bool // declared ABI0 entries requiring object verification
+	Claims            bool            // compiled for a runtime that counts the claims on heap objects
 	IsAsm             bool            // is the source assembly language, which may contain surprising idioms (e.g., call tables)
 	Std               bool            // is standard library package
 

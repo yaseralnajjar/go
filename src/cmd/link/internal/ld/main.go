@@ -366,6 +366,7 @@ func Main(arch *sys.Arch, theArch Arch) {
 	}
 	bench.Start("loadlib")
 	ctxt.loadlib()
+	ctxt.checkClaims()
 
 	ctxt.selectOwnershipEntry()
 

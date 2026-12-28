@@ -17,6 +17,7 @@ type Library struct {
 	Imports           []*Library
 	Ownership         bool // all compiled objects use ownership checking
 	OwnershipAssembly *goobj.OwnershipAssembly
+	Claims            bool // compiled for a runtime that counts the claims on heap objects
 	Main              bool
 	Units             []*CompilationUnit
 

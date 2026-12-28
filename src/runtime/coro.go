@@ -83,6 +83,7 @@ func corostart() {
 // and exits the current goroutine
 func coroexit(c *coro) {
 	if ownclaims {
+		ownendcoro()
 		// c stays until the switch is done, since that is to a goroutine that has
 		// called coroswitch(c).
 		ownrelease(unsafe.Pointer(c))

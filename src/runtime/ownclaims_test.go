@@ -18,7 +18,9 @@ const ownClaimsTags = ownHeapTags + ",goownership.claims"
 var ownClaimsTests = []string{"Basic", "Shapes", "List", "Goroutines", "Channels", "Atomics", "Calls", "Finalizers", "Keepers", "Preempt", "Timers"}
 
 func buildOwnClaims(t *testing.T) string {
-	exe, err := buildTestProg(t, "testprogclaims", ownClaimsTags)
+	// The program counts its claims itself, so the linker must not check that the
+	// compiler does.
+	exe, err := buildTestProg(t, "testprogclaims", ownClaimsTags, "-ldflags=-f")
 	if err != nil {
 		t.Fatal(err)
 	}

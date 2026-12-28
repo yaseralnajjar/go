@@ -288,6 +288,7 @@ const (
 	ObjFlagStd                           // standard library package
 	ObjFlagOwnership                     // compiler checked ownership and lowered drops
 	ObjFlagOwnershipAssembly             // verify the accompanying assembly against the compiler's ABI wrappers
+	ObjFlagClaims                        // compiled for a runtime that counts the claims on heap objects
 )
 
 // Sym.Flag

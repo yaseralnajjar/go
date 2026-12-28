@@ -2243,6 +2243,9 @@ func (l *Loader) Preload(localSymVersion int, f *bio.Reader, lib *sym.Library, u
 		log.Fatalf("link: mixed ownership modes in package %s", lib.Pkg)
 	}
 	lib.Ownership = checked
+	if r.Flags()&goobj.ObjFlagClaims != 0 {
+		lib.Claims = true
+	}
 
 	// Autolib
 	lib.Autolib = append(lib.Autolib, r.Autolib()...)

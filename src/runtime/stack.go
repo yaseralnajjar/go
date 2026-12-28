@@ -848,6 +848,9 @@ func adjustpanics(gp *g, adjinfo *adjustinfo) {
 	// Panics are on stack and already adjusted.
 	// Update pointer to head of list in G.
 	adjustpointer(adjinfo, unsafe.Pointer(&gp._panic))
+	if ownclaims {
+		ownadjustreturns(gp, adjinfo)
+	}
 }
 
 func adjustsudogs(gp *g, adjinfo *adjustinfo) {

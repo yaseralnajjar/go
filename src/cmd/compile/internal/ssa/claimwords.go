@@ -26,13 +26,12 @@ import (
 // with slots. See ownunwind there.
 
 // calmCalls are the functions of the runtime that do not panic, in the form of
-// quietCalls.
+// quietCalls. A function that reads or writes memory of the program can do that,
+// as canFault says. The last three may too, but the write itself follows them.
 var calmCalls = []string{
-	"runtime.newobject", "runtime.mallocgc*", "runtime.convT*", "runtime.concatstring*", "runtime.concatbyte*",
-	"runtime.intstring", "runtime.slicebytetostring*", "runtime.stringto*", "runtime.slicerunetostring",
-	"runtime.memequal*", "runtime.strequal", "runtime.cmpstring", "runtime.memmove", "runtime.memclrNoHeapPointers",
-	"runtime.decoderune", "runtime.countrunes", "runtime.memhash*", "runtime.strhash*", "internal/runtime/maps.memHash*",
-	"internal/bytealg.*", "runtime.deferproc*", "runtime.own*",
+	"runtime.newobject", "runtime.mallocgc*", "runtime.convT*", "runtime.intstring", "runtime.deferproc*",
+	"runtime.ownretain", "runtime.ownrelease", "runtime.ownclaimframe", "runtime.owndropframe", "runtime.ownnewproc",
+	"runtime.ownstore", "runtime.ownput", "runtime.ownmove",
 }
 
 // canUnwind reports whether the function can end at v without a return.
@@ -40,11 +39,31 @@ func canUnwind(v *Value) bool {
 	switch v.Op {
 	case OpNilCheck, OpPanicBounds, OpPanicExtend:
 		return true
+	case OpLoad, OpDereference, OpStore, OpZero,
+		OpLoadMasked8, OpLoadMasked16, OpLoadMasked32, OpLoadMasked64,
+		OpStoreMasked8, OpStoreMasked16, OpStoreMasked32, OpStoreMasked64:
+		return canFault(v.Args[0])
+	case OpMove, OpMemEq:
+		return canFault(v.Args[0]) || canFault(v.Args[1])
 	}
 	if isCall(v) {
 		return !isTailCall(v) && !callsOneOf(v.Aux.(*AuxCall), calmCalls)
 	}
 	return strings.HasPrefix(v.Op.String(), "Atomic") // has no NilCheck
+}
+
+// canFault reports whether an access to memory at ptr, which is not nil, can panic.
+// If a program calls debug.SetPanicOnFault, it can in memory that is not from Go,
+// such as a mapped file.
+func canFault(ptr *Value) bool {
+	switch base, _, _ := slotBase(ptr); base.Op {
+	case OpAddr, OpLocalAddr, OpSP, OpSB, OpGetClosurePtr:
+		return false
+	case OpSelectN:
+		aux, ok := base.Args[0].Aux.(*AuxCall)
+		return !ok || !callsOneOf(aux, []string{"runtime.newobject", "runtime.mallocgc*"})
+	}
+	return true
 }
 
 // callsOneOf reports whether aux is for one of the functions in names. A name

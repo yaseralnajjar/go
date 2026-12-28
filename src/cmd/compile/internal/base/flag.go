@@ -224,6 +224,7 @@ func ParseFlags() {
 	}
 
 	Ctxt.Std = Flag.Std
+	Ctxt.Claims = Debug.OwnClaims != 0
 
 	// Three inputs govern loop iteration variable rewriting, hash, experiment, flag.
 	// The loop variable rewriting is:

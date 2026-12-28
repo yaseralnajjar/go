@@ -120,6 +120,10 @@ var ownClaimStats struct {
 type ownG struct {
 	closure *funcval // the function of the go statement, a claim
 	drop    uintptr  // aligned address in the first of the dead objects, linked through their words
+
+	// returns has the calls of deferreturn whose deferred function is running and has
+	// a claim, the last one first. They are not in the list of panics.
+	returns *_panic
 }
 
 // Interface to compiled code. For ownretain and ownrelease, see ownclaims_*.go.
@@ -1106,10 +1110,25 @@ func ownendproc() {
 	ownrelease(unsafe.Pointer(fn))
 }
 
+// ownendcoro is for a coroutine that ends. coroexit does not return, so if Goexit or a
+// panic has called it, this does what Goexit would do after the deferred calls.
+func ownendcoro() {
+	gp := getg()
+	if gp._panic == nil {
+		return
+	}
+	pc, sp := sys.GetCallerPC(), sys.GetCallerSP()
+	systemstack(func() {
+		ownunwind(gp, pc, sp, ^uintptr(0)) // all frames
+	})
+	ownendproc()
+}
+
 // An ownPanic is what a _panic has claims on, other than its arg. gopanic gets the
 // claim on that from its caller.
 type ownPanic struct {
-	fn *funcval // the deferred function that is running, or nil
+	fn   *funcval // the deferred function that is running, or nil
+	link *_panic  // see ownG.returns
 }
 
 // ownstartdefer moves the claim on fn from a _defer to p, since the _defer is used
@@ -1117,12 +1136,20 @@ type ownPanic struct {
 // Compiled code has none on the closures of open-coded defers for p to take.
 func ownstartdefer(p *_panic, fn func()) {
 	p.own.fn = *(**funcval)(unsafe.Pointer(&fn))
+	if p.deferreturn {
+		gp := getg()
+		p.own.link = gp.own.returns
+		gp.own.returns = (*_panic)(noescape(unsafe.Pointer(p)))
+	}
 }
 
 // ownenddefer gives up the claim that p has on a deferred function, which is done.
 func ownenddefer(p *_panic) {
 	fn := p.own.fn
 	p.own.fn = nil
+	if gp := getg(); gp.own.returns == p {
+		gp.own.returns = p.own.link
+	}
 	ownrelease(unsafe.Pointer(fn))
 }
 
@@ -1151,6 +1178,14 @@ func ownpanictext(err any, text string) {
 //
 //go:systemstack
 func ownunwind(gp *g, pc, sp, to uintptr) {
+	// The calls of deferreturn that end too.
+	p := gp.own.returns
+	for ; p != nil && uintptr(unsafe.Pointer(p)) < to; p = p.own.link {
+		owngiveup(uintptr(unsafe.Pointer(p.own.fn)), 0, 0)
+		p.own.fn = nil
+	}
+	gp.own.returns = p
+
 	var u unwinder
 	for u.initAt(pc, sp, 0, gp, 0); u.valid() && u.frame.sp <= to; u.next() {
 		frame := &u.frame
@@ -1208,6 +1243,11 @@ func ownadjustframe(frame *stkframe, adjinfo *adjustinfo) {
 			adjustpointers(p, &mask, adjinfo, funcInfo{})
 		}
 	}
+}
+
+// ownadjustreturns is what adjustpanics does, for gp.own.returns.
+func ownadjustreturns(gp *g, adjinfo *adjustinfo) {
+	adjustpointer(adjinfo, unsafe.Pointer(&gp.own.returns))
 }
 
 // Timers.
@@ -1279,6 +1319,7 @@ var ownOldChunks struct {
 //
 //go:nosplit
 func ownswapptr(slot *unsafe.Pointer, new unsafe.Pointer, result bool) unsafe.Pointer {
+	_ = *slot // panic before taking a claim
 	self := ownfind(uintptr(unsafe.Pointer(slot)))
 	if w := ownfind(uintptr(new)); w != nil && w != self {
 		ownadd(w, uintptr(new))
@@ -1299,6 +1340,7 @@ func ownswapptr(slot *unsafe.Pointer, new unsafe.Pointer, result bool) unsafe.Po
 //
 //go:nosplit
 func owncasptr(slot *unsafe.Pointer, old, new unsafe.Pointer) bool {
+	_ = *slot // as in ownswapptr
 	self := ownfind(uintptr(unsafe.Pointer(slot)))
 	w := ownfind(uintptr(new))
 	if w == self {

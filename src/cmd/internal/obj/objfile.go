@@ -64,6 +64,9 @@ func WriteObjFile(ctxt *Link, b *bio.Writer) {
 			flags |= goobj.ObjFlagOwnershipAssembly
 		}
 	}
+	if ctxt.Claims {
+		flags |= goobj.ObjFlagClaims
+	}
 	if ctxt.IsAsm {
 		flags |= goobj.ObjFlagFromAssembly
 	}
