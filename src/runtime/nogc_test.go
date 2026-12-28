@@ -30,13 +30,23 @@ const noGCTag = "-tags=goownership.nogc"
 // byte, if that code is replaced by spaces. The same goes for the packages of
 // sync, which have code for objects that are released one by one.
 func TestNoGCOrdinary(t *testing.T) {
-	testNoGCUnused(t, "", "nogc", "ownheap")
+	testNoGCUnused(t, "", "nogc", "ownheap", "ownclaims")
 }
 
 // TestNoGCWithoutOwnHeap checks the same for a runtime without a garbage
 // collector and the code for objects that are released one by one.
 func TestNoGCWithoutOwnHeap(t *testing.T) {
-	testNoGCUnused(t, noGCTag, "ownheap")
+	testNoGCUnused(t, noGCTag, "ownheap", "ownclaims")
+}
+
+// TestOwnHeapWithoutClaims checks the same for a runtime in which each object has
+// one owner and the code for claims.
+func TestOwnHeapWithoutClaims(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping in short mode; compiles package runtime")
+	}
+	t.Parallel()
+	testNoGCUnusedIn(t, "runtime", ownHeapTags, "ownclaims")
 }
 
 // testNoGCUnused checks that packages built with the given flag do not depend

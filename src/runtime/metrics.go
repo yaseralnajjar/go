@@ -86,6 +86,11 @@ func initMetrics() {
 	sizeClassBuckets = append(sizeClassBuckets, float64Inf())
 
 	timeHistBuckets = timeHistogramMetricsBuckets()
+	if ownclaims {
+		// Each histogram refers to one of them. See float64HistOrInit.
+		ownkeep(unsafe.Pointer(&sizeClassBuckets[0]))
+		ownkeep(unsafe.Pointer(&timeHistBuckets[0]))
+	}
 	metrics = map[string]metricData{
 		"/cgo/go-to-c-calls:calls": {
 			compute: func(_ *statAggregate, out *metricValue) {
@@ -570,6 +575,9 @@ func (f metricReader) compute(_ *statAggregate, out *metricValue) {
 
 //go:linkname godebug_registerMetric internal/godebug.registerMetric
 func godebug_registerMetric(name string, read func() uint64) {
+	if ownclaims {
+		ownretain(*(*unsafe.Pointer)(unsafe.Pointer(&read)))
+	}
 	metricsLock()
 	initMetrics()
 	d, ok := metrics[name]

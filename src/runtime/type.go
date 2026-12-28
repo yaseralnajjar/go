@@ -548,6 +548,9 @@ func moduleTypelinks(md *moduledata) []*_type {
 		moduleToTypelinks = make(map[*moduledata][]*_type)
 	}
 	moduleToTypelinks[md] = ret
+	if ownclaims {
+		ownkeep(unsafe.Pointer(unsafe.SliceData(ret))) // reflect gets it, too
+	}
 
 	if raceenabled {
 		racerelease(unsafe.Pointer(&moduleToTypelinksLock))

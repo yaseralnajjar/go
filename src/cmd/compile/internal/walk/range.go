@@ -564,7 +564,7 @@ func arrayClear(wbPos src.XPos, a ir.Node, nrange *ir.RangeStmt) ir.Node {
 	// if ln := len(a); ln != 0 {
 	// 	hp = &a[0]
 	// 	hn = len(a)*sizeof(elem(a))
-	// 	memclr{NoHeap,Has}Pointers(hp, hn)
+	// 	clear the hn bytes at hp, see clearElems
 	// 	i = ln - 1
 	// }
 	n := ir.NewIfStmt(base.Pos, nil, nil, nil)
@@ -586,17 +586,7 @@ func arrayClear(wbPos src.XPos, a ir.Node, nrange *ir.RangeStmt) ir.Node {
 	mul := typecheck.Conv(ir.NewBinaryExpr(base.Pos, ir.OMUL, ln, ir.NewInt(base.Pos, elemsize)), types.Types[types.TUINTPTR])
 	n.Body.Append(ir.NewAssignStmt(base.Pos, hn, mul))
 
-	var fn ir.Node
-	if a.Type().Elem().HasPointers() {
-		// memclrHasPointers(hp, hn)
-		ir.CurFunc.SetWBPos(wbPos)
-		fn = mkcallstmt("memclrHasPointers", hp, hn)
-	} else {
-		// memclrNoHeapPointers(hp, hn)
-		fn = mkcallstmt("memclrNoHeapPointers", hp, hn)
-	}
-
-	n.Body.Append(fn)
+	n.Body.Append(clearElems(wbPos, a.Type().Elem(), hp, hn))
 
 	// For array range clear, also set "i = len(a) - 1"
 	if nrange != nil {
@@ -608,4 +598,19 @@ func arrayClear(wbPos src.XPos, a ir.Node, nrange *ir.RangeStmt) ir.Node {
 	n.Cond = typecheck.DefaultLit(n.Cond, nil)
 	typecheck.Stmts(n.Body)
 	return walkStmt(n)
+}
+
+// clearElems returns a statement that clears the n bytes at p, which consist of
+// values of type elem. The position is that of the assignment in the source, for
+// errors about write barriers.
+func clearElems(wbPos src.XPos, elem *types.Type, p, n ir.Node) ir.Node {
+	if !elem.HasPointers() {
+		return mkcallstmt("memclrNoHeapPointers", p, n)
+	}
+	ir.CurFunc.SetWBPos(wbPos)
+	if base.Claims() {
+		// The runtime does not know which words of a stack are pointers.
+		return mkcallstmt("ownclear", reflectdata.TypePtrAt(base.Pos, elem), p, n)
+	}
+	return mkcallstmt("memclrHasPointers", p, n)
 }

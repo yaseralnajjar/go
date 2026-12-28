@@ -6,7 +6,10 @@
 
 package base
 
-import "cmd/internal/objabi"
+import (
+	"cmd/internal/objabi"
+	"strings"
+)
 
 // Debug holds the parsed debugging configuration values.
 var Debug DebugFlags
@@ -68,6 +71,7 @@ type DebugFlags struct {
 	NoDeadLocals          int    `help:"disable deadlocals pass" concurrent:"ok"`
 	NoOpenDefer           int    `help:"disable open-coded defers" concurrent:"ok"`
 	NoRefName             int    `help:"do not include referenced symbol names in object file" concurrent:"ok"`
+	OwnClaims             int    `help:"count the claims on heap objects instead of using write barriers, which needs a runtime with goownership.claims (>1: also where the compiler knows that it can do without)" concurrent:"ok"`
 	PCTab                 string `help:"print named pc-value table\nOne of: pctospadj, pctofile, pctoline, pctoinline, pctopcdata"`
 	Panic                 int    `help:"show all compiler panics"`
 	Reshape               int    `help:"print information about expression reshaping"`
@@ -115,6 +119,24 @@ func ExportLifetime() bool { return Debug.LowerLifetime != 0 || Debug.Lifetime !
 // storage. An ordinary runtime does not have the function for that, so the
 // linker rejects a program that is built for one with this setting.
 func ReleaseLifetime() bool { return Debug.LowerLifetime > 1 && LowerLifetime() }
+
+// Claims reports whether the package that is being compiled counts the claims
+// on heap objects.
+func Claims() bool { return Debug.OwnClaims != 0 && ClaimsPackage(Ctxt.Pkgpath) }
+
+// ClaimsPackage reports whether the package with the given path counts claims
+// with -d=ownclaims. The runtime does not, nor do the packages below it that
+// it uses where no object can be dropped. Maps are ordinary Go code.
+func ClaimsPackage(path string) bool {
+	switch path {
+	case "internal/runtime/maps":
+		return true
+	case "runtime", "internal/abi", "internal/asan", "internal/coverage/rtcov", "internal/cpu", "internal/goarch",
+		"internal/goexperiment", "internal/goos", "internal/msan", "internal/race":
+		return false
+	}
+	return !strings.HasPrefix(path, "internal/runtime/")
+}
 
 // DebugSSA is called to set a -d ssa/... option.
 // If nil, those options are reported as invalid options.

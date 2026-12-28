@@ -153,6 +153,9 @@ func semacquire1(addr *uint32, lifo bool, profile semaProfileFlags, skipframes i
 	if cansemacquire(addr) {
 		return
 	}
+	if ownclaims {
+		owndrain() // This may block with a lock.
+	}
 
 	// Harder case:
 	//	increment waiter count

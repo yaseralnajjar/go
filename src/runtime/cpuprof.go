@@ -249,6 +249,11 @@ func runtime_pprof_readProfile() ([]uint64, []unsafe.Pointer, bool) {
 		readMode = profBufNonBlocking // For #61768; on Darwin notes are not async-signal-safe.  See sigNoteSetup in os_darwin.go.
 	}
 	data, tags, eof := log.read(readMode)
+	if ownclaims {
+		// They are parts of log.
+		ownretain(unsafe.Pointer(unsafe.SliceData(data)))
+		ownretain(unsafe.Pointer(unsafe.SliceData(tags)))
+	}
 	if len(data) == 0 && eof {
 		lock(&cpuprof.lock)
 		cpuprof.log = nil

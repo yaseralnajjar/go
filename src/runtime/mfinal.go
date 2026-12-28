@@ -271,6 +271,10 @@ func runFinalizers() {
 				fingStatus.Or(fingRunningFinalizer)
 				reflectcall(nil, unsafe.Pointer(f.fn), frame, uint32(framesz), uint32(framesz), uint32(framesz), &regs)
 				fingStatus.And(^fingRunningFinalizer)
+				if ownclaims {
+					ownrelease(f.arg) // See ownendspecials.
+					ownrelease(unsafe.Pointer(f.fn))
+				}
 
 				// Drop finalizer queue heap references
 				// before hiding them from markroot.

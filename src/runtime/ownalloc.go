@@ -98,6 +98,7 @@ type ownCache struct {
 	_      sys.NotInHeap
 	counts ownCounts // if ownheap is set; it comes first since it has size 0 otherwise
 	wait   ownWait   // the same
+	olds   ownOlds   // if ownclaims is set
 	list   [gc.NumSizeClasses]ownList
 }
 
@@ -201,6 +202,9 @@ func ownallocLarge(size uintptr) unsafe.Pointer {
 			owncountspan(int64(s.elemsize))
 			owncountlarge(s.elemsize, true)
 		}
+		if ownclaims {
+			owninitclaims(s)
+		}
 	})
 	needzero := s.needzero != 0
 	releasem(mp)
@@ -237,6 +241,9 @@ func ownfree(p unsafe.Pointer, size uintptr) {
 	s.ownclaim(i, p, size, elemsize)
 	if ownheap {
 		ownclearkept(s, i)
+	}
+	if ownclaims {
+		atomic.Storeuintptr(ownword(s, i), ownDead)
 	}
 	if raceenabled {
 		racefree(p, elemsize)
@@ -503,16 +510,22 @@ func ownallocspan(class uint8) *mspan {
 	size := uintptr(gc.SizeClassToSize[class])
 	nbytes := s.npages * pageSize
 	n := nbytes / size
+	if ownclaims {
+		n = ownspanobjects(size, nbytes)
+	}
 	if n > 64 {
 		// Reserve space for the bitmap. See ownbit.
 		bitmap := divRoundUp(n, 64) * 8
-		n = (nbytes - bitmap) / size
+		n = min(n, (nbytes-bitmap)/size)
 		memclrNoHeapPointers(unsafe.Pointer(s.base()+nbytes-bitmap), bitmap)
 	}
 	s.owninit(size, n, gc.SizeClassToDivMagic[class])
 	if ownheap {
 		s.userArenaChunkFree = addrRange{} // See ownmark.
 		owncountspan(int64(nbytes))
+	}
+	if ownclaims {
+		owninitclaims(s)
 	}
 	for i := n; i > 0; i-- {
 		x := gclinkptr(s.base() + (i-1)*size)
@@ -532,6 +545,9 @@ func ownfreespan(s *mspan) {
 	s.manualFreeList = 0
 	if ownheap {
 		owncountspan(-int64(s.npages * pageSize))
+	}
+	if ownclaims {
+		ownfreeclaims(s)
 	}
 	mheap_.freeManual(s, ownSpanType)
 }
@@ -573,7 +589,8 @@ func ownflushcache(id int32) {
 		return
 	}
 	c := (*t)[id]
-	for class := range c.list {
+	// The records of a span are smaller than its objects. See owninitclaims.
+	for class := len(c.list) - 1; class >= 0; class-- {
 		if ownheap {
 			ownflushcounts(&c.counts, uint8(class))
 		}

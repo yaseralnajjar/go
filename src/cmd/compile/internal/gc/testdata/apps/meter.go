@@ -11,8 +11,13 @@ import _ "unsafe"
 //go:linkname ownlive runtime.ownlive
 func ownlive() (objects, bytes int64)
 
-// liveObjects returns the number of objects that have not been released.
+//go:linkname ownkept runtime.ownkept
+func ownkept() (objects, bytes int64)
+
+// liveObjects returns the number of objects that have not been released, also
+// if they are permanent.
 func liveObjects() int64 {
 	objects, _ := ownlive()
-	return objects
+	kept, _ := ownkept()
+	return objects + kept
 }

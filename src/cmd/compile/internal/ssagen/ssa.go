@@ -171,6 +171,12 @@ func InitConfig() {
 	ir.Syms.TypeAssert = typecheck.LookupRuntimeFunc("typeAssert")
 	ir.Syms.WBZero = typecheck.LookupRuntimeFunc("wbZero")
 	ir.Syms.WBMove = typecheck.LookupRuntimeFunc("wbMove")
+	if base.Claims() {
+		ir.Syms.Claims = map[string]*obj.LSym{}
+		for _, name := range []string{"ownretain", "ownrelease", "ownstore", "ownput", "ownmove", "ownclaimframe", "owndropframe", "ownloadptr"} {
+			ir.Syms.Claims[name] = typecheck.LookupRuntimeFunc(name)
+		}
+	}
 	ir.Syms.X86HasAVX = typecheck.LookupRuntimeVar("x86HasAVX")                       // bool
 	ir.Syms.X86HasFMA = typecheck.LookupRuntimeVar("x86HasFMA")                       // bool
 	ir.Syms.X86HasPOPCNT = typecheck.LookupRuntimeVar("x86HasPOPCNT")                 // bool
@@ -399,6 +405,10 @@ func buildssa(fn *ir.Func, worker int, isPgoHot bool) *ssa.Func {
 	s.hasOpenDefers = base.Flag.N == 0 && s.hasdefer && !s.curfn.OpenCodedDeferDisallowed()
 	switch {
 	case base.Debug.NoOpenDefer != 0:
+		s.hasOpenDefers = false
+	case base.Claims():
+		// The code for the return after a recovered panic is not in SSA form,
+		// so it cannot give up the claims of variables.
 		s.hasOpenDefers = false
 	case s.hasOpenDefers && (base.Ctxt.Flag_shared || base.Ctxt.Flag_dynlink) && base.Ctxt.Arch.Name == "386":
 		// Don't support open-coded defers for 386 ONLY when using shared
@@ -720,7 +730,7 @@ func allocAlign(t *types.Type) int64 {
 // newHeapaddr allocates heap memory for n and sets its heap address.
 func (s *state) newHeapaddr(n *ir.Name) {
 	size := allocSize(n.Type())
-	if n.Type().HasPointers() || size >= maxAggregatedHeapAllocation || size == 0 || base.LowerLifetime() {
+	if n.Type().HasPointers() || size >= maxAggregatedHeapAllocation || size == 0 || base.LowerLifetime() || base.Claims() {
 		s.setHeapaddr(n.Pos(), n, s.newObject(n.Type()))
 		return
 	}
@@ -840,7 +850,7 @@ func (s *state) sizeSpecializedMallocEnabled() bool {
 		return false
 	}
 
-	return buildcfg.Experiment.SizeSpecializedMalloc && !base.Flag.Cfg.Instrumenting && !base.LowerLifetime()
+	return buildcfg.Experiment.SizeSpecializedMalloc && !base.Flag.Cfg.Instrumenting && !base.LowerLifetime() && !base.Claims()
 }
 
 // setHeapaddr allocates a new PAUTO variable to store ptr (which must be non-nil)
@@ -5234,6 +5244,10 @@ func (s *state) call(n *ir.CallExpr, k callKind, returnResultAddr bool, deferExt
 	s.vars[memVar] = s.newValue1I(ssa.OpSelectN, types.TypeMem, int64(len(ACResults)), call)
 	// Insert VarLive opcodes.
 	for _, v := range n.KeepAlive {
+		if base.Claims() {
+			s.vars[memVar] = s.newValue2(ssa.OpKeepAlive, types.TypeMem, s.expr(v), s.mem())
+			continue
+		}
 		if !v.Addrtaken() {
 			s.Fatalf("KeepAlive variable %v must have Addrtaken set", v)
 		}
@@ -8122,6 +8136,9 @@ func (e *ssafn) Syslook(name string) *obj.LSym {
 		return ir.Syms.CgoCheckMemmove
 	case "cgoCheckPtrWrite":
 		return ir.Syms.CgoCheckPtrWrite
+	}
+	if sym := ir.Syms.Claims[name]; sym != nil {
+		return sym
 	}
 	e.Fatalf(src.NoXPos, "unknown Syslook func %v", name)
 	return nil

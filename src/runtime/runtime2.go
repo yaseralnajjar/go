@@ -1200,6 +1200,8 @@ type _panic struct {
 	deferBitsPtr *uint8
 	slotsPtr     unsafe.Pointer
 
+	own ownPanic // if ownclaims is set
+
 	recovered   bool // whether this panic has been recovered
 	repanicked  bool // whether this panic repanicked
 	goexit      bool

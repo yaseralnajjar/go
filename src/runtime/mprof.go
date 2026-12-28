@@ -842,17 +842,6 @@ type StackRecord struct {
 	Stack0 [32]uintptr // stack trace for this record; ends at first 0 entry
 }
 
-// Stack returns the stack trace associated with the record,
-// a prefix of r.Stack0.
-func (r *StackRecord) Stack() []uintptr {
-	for i, v := range r.Stack0 {
-		if v == 0 {
-			return r.Stack0[0:i]
-		}
-	}
-	return r.Stack0[0:]
-}
-
 // MemProfileRate controls the fraction of memory allocations
 // that are recorded and reported in the memory profile.
 // The profiler aims to sample an average of
@@ -889,17 +878,6 @@ func (r *MemProfileRecord) InUseBytes() int64 { return r.AllocBytes - r.FreeByte
 // InUseObjects returns the number of objects in use (AllocObjects - FreeObjects).
 func (r *MemProfileRecord) InUseObjects() int64 {
 	return r.AllocObjects - r.FreeObjects
-}
-
-// Stack returns the stack trace associated with the record,
-// a prefix of r.Stack0.
-func (r *MemProfileRecord) Stack() []uintptr {
-	for i, v := range r.Stack0 {
-		if v == 0 {
-			return r.Stack0[0:i]
-		}
-	}
-	return r.Stack0[0:]
 }
 
 // MemProfile returns a profile of memory allocated and freed per allocation
@@ -1077,10 +1055,17 @@ func expandFrames(p []BlockProfileRecord) {
 			// f.PC is a "call PC", but later consumers will expect
 			// "return PCs"
 			expandedStack[j] = f.PC + 1
+			if ownclaims {
+				ownendframe(f)
+			}
 			j++
 			if !more {
 				break
 			}
+		}
+		if ownclaims {
+			ownrelease(unsafe.Pointer(cf))
+			ownrelease(unsafe.Pointer(&p[i])) // the result of Stack
 		}
 		k := copy(p[i].Stack0[:], expandedStack[:j])
 		clear(p[i].Stack0[k:])
@@ -1346,6 +1331,9 @@ func goroutineLeakProfileWithLabelsConcurrent(p []profilerecord.StackRecord, lab
 			systemstack(func() { saveg(^uintptr(0), ^uintptr(0), gp1, &p[offset], pcbuf) })
 			if labels != nil {
 				labels[offset] = gp1.labels
+				if ownclaims {
+					ownretain(gp1.labels)
+				}
 			}
 			offset++
 		}
@@ -1403,6 +1391,9 @@ func goroutineProfileWithLabelsConcurrent(p []profilerecord.StackRecord, labels 
 	})
 	if labels != nil {
 		labels[0] = ourg.labels
+		if ownclaims {
+			ownretain(ourg.labels)
+		}
 	}
 	ourg.goroutineProfiled.Store(goroutineProfileSatisfied)
 	goroutineProfile.offset.Store(1)
@@ -1572,6 +1563,9 @@ func doRecordGoroutineProfile(gp1 *g, pcbuf []uintptr) {
 
 	if goroutineProfile.labels != nil {
 		goroutineProfile.labels[offset] = gp1.labels
+		if ownclaims {
+			ownretain(gp1.labels)
+		}
 	}
 }
 
@@ -1619,6 +1613,9 @@ func goroutineProfileWithLabelsSync(p []profilerecord.StackRecord, labels []unsa
 		// If we have a place to put our goroutine labelmap, insert it there.
 		if labels != nil {
 			lbl[0] = gp.labels
+			if ownclaims {
+				ownretain(gp.labels)
+			}
 			lbl = lbl[1:]
 		}
 
@@ -1640,6 +1637,9 @@ func goroutineProfileWithLabelsSync(p []profilerecord.StackRecord, labels []unsa
 			systemstack(func() { saveg(^uintptr(0), ^uintptr(0), gp1, &r[0], pcbuf) })
 			if labels != nil {
 				lbl[0] = gp1.labels
+				if ownclaims {
+					ownretain(gp1.labels)
+				}
 				lbl = lbl[1:]
 			}
 			r = r[1:]

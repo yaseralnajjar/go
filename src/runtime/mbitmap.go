@@ -139,6 +139,11 @@ func (span *mspan) typePointersOfUnchecked(addr uintptr) typePointers {
 		throw("typePointersOfUnchecked consisting of non-base-address for object")
 	}
 
+	if ownclaims {
+		if isown(span) {
+			return ownpointers(span, span.objIndex(addr))
+		}
+	}
 	if ownheap && isown(span) {
 		// Nothing has recorded the pointers. The callers that remain without
 		// a collector are cgoCheckUnknownPointer, which checks this itself, and
@@ -397,6 +402,11 @@ func bulkBarrierPreWrite(dst, src, size uintptr, typ *abi.Type) {
 	if (dst|src|size)&(goarch.PtrSize-1) != 0 {
 		throw("bulkBarrierPreWrite: unaligned arguments")
 	}
+	if ownclaims {
+		// This also counts if dst is on a stack.
+		ownbulk(dst, src, size, typ)
+		return
+	}
 	if !writeBarrier.enabled {
 		return
 	}
@@ -482,6 +492,10 @@ func bulkBarrierPreWrite(dst, src, size uintptr, typ *abi.Type) {
 func bulkBarrierPreWriteSrcOnly(dst, src, size uintptr, typ *abi.Type) {
 	if (dst|src|size)&(goarch.PtrSize-1) != 0 {
 		throw("bulkBarrierPreWrite: unaligned arguments")
+	}
+	if ownclaims {
+		ownbulksrc(dst, src, size, typ)
+		return
 	}
 	if !writeBarrier.enabled {
 		return
@@ -1480,6 +1494,10 @@ func typeBitsBulkBarrier(typ *_type, dst, src, size uintptr) {
 	if typ.Size_ != size {
 		println("runtime: typeBitsBulkBarrier with type ", toRType(typ).string(), " of size ", typ.Size_, " but memory size", size)
 		throw("runtime: invalid typeBitsBulkBarrier")
+	}
+	if ownclaims {
+		ownbulk(dst, src, typ.PtrBytes, typ)
+		return
 	}
 	if !writeBarrier.enabled {
 		return

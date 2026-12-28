@@ -163,6 +163,10 @@ func needWBdst(ptr, mem *Value, zeroes map[ID]ZeroRegion) bool {
 // A sequence of WB stores for many pointer fields of a single type will
 // be emitted together, with a single branch.
 func writebarrier(f *Func) {
+	if base.Claims() {
+		claims(f)
+		return
+	}
 	if !f.fe.UseWriteBarrier() || base.Flag.CompilingRuntime && ownershipWaitLeaf(f) {
 		return
 	}

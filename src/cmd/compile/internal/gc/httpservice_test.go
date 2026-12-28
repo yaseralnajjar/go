@@ -6,7 +6,6 @@ package gc_test
 
 import (
 	"bufio"
-	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"internal/testenv"
@@ -14,50 +13,35 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 )
 
-// runTool runs a tool for the go command, which has this test as its -toolexec
-// program. The compiler that is linked into the test takes the place of the
-// installed one.
-func runTool(args []string) error {
-	cmd := exec.Command(args[0], args[1:]...)
-	if strings.TrimSuffix(filepath.Base(args[0]), ".exe") == "compile" {
-		exe, err := os.Executable()
-		if err != nil {
-			return err
-		}
-		if len(args) == 2 && args[1] == "-V=full" {
-			// The go command looks for the results of this compiler by this name.
-			f, err := os.Open(exe)
-			if err != nil {
-				return err
-			}
-			defer f.Close()
-			h := sha256.New()
-			if _, err := io.Copy(h, f); err != nil {
-				return err
-			}
-			fmt.Printf("compile version devel buildID=%x\n", h.Sum(nil))
-			return nil
-		}
-		cmd = exec.Command(exe, args[1:]...)
-		cmd.Env = append(os.Environ(), "GC_TEST_COMPILE=1")
-	}
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
-	return cmd.Run()
-}
+// A buildMode is a way to do without a garbage collector.
+type buildMode struct{ tags, setting string }
 
-// buildAll runs go build in dir, with this compiler and with releases in all
-// packages.
-func buildAll(t *testing.T, dir string, args ...string) {
+var (
+	// Compiled code releases what has one owner.
+	released = buildMode{"goownership.nogc,goownership.heap", "lowerlifetime=2"}
+	// Compiled code counts the claims on objects.
+	claimed = buildMode{"goownership.nogc,goownership.heap,goownership.claims", "ownclaims=1"}
+	// The same for each use of a pointer, however short.
+	claimedAll = buildMode{"goownership.nogc,goownership.heap,goownership.claims", "ownclaims=2"}
+)
+
+// buildAll runs go build in dir, with this compiler and with the given mode for
+// all packages.
+func buildAll(t *testing.T, mode buildMode, dir string, args ...string) {
 	t.Helper()
-	args = append([]string{"build", "-buildvcs=false", "-tags=goownership.nogc,goownership.heap", "-gcflags=all=-d=lowerlifetime=2",
+	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
+		t.Skip("the test has a compiler for linux/amd64")
+	}
+	testenv.MustHaveGoBuild(t)
+	args = append([]string{"build", "-buildvcs=false", "-tags=" + mode.tags, "-gcflags=all=-d=" + mode.setting,
 		"-toolexec=" + testenv.Executable(t)}, args...)
 	cmd := testenv.Command(t, testenv.GoToolPath(t), args...)
 	cmd.Dir = dir
@@ -73,12 +57,8 @@ func TestLowerLifetimeCallees(t *testing.T) {
 	if testing.Short() {
 		t.Skip("compiles the standard library")
 	}
-	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
-		t.Skip("the test has a compiler for linux/amd64")
-	}
-	testenv.MustHaveGoBuild(t)
 	exe := filepath.Join(t.TempDir(), "callees")
-	buildAll(t, ".", "-o="+exe, "./testdata/callees")
+	buildAll(t, released, ".", "-o="+exe, "./testdata/callees")
 	cmd := testenv.Command(t, exe)
 	cmd.Env = append(cmd.Environ(), "GODEBUG=clobberfree=1")
 	out, err := cmd.CombinedOutput()
@@ -100,11 +80,15 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"runtime/debug"
 	_ "unsafe"
 )
 
 //go:linkname ownlive runtime.ownlive
 func ownlive() (objects, bytes int64)
+
+//go:linkname ownkept runtime.ownkept
+func ownkept() (objects, bytes int64)
 
 func init() {
 	ln, err := net.Listen("unix", os.Getenv("OWNLIVE"))
@@ -121,25 +105,32 @@ func init() {
 			if _, err := c.Read(b[:]); err != nil {
 				return
 			}
+			for range 3 {
+				debug.FreeOSMemory() // frees what waits for other goroutines
+			}
 			objects, _ := ownlive()
-			fmt.Fprintln(c, objects)
+			kept, _ := ownkept() // permanent objects
+			fmt.Fprintln(c, objects+kept)
 		}
 	}()
 }
 `
 
-// TestLowerLifetimeService runs an ordinary HTTP service, which uses package
-// net/http, without a garbage collector and with releases. It checks that the
-// service works with its own client, also if released memory is overwritten,
-// and that requests do not leave more objects behind than is known.
-func TestLowerLifetimeService(t *testing.T) {
+// TestLowerLifetimeService runs the service with releases.
+func TestLowerLifetimeService(t *testing.T) { testService(t, released, 21, 33, 39) }
+
+// TestClaimsService runs the service with claims. A request leaves nothing. The
+// objects that a connection leaves are in cycles.
+func TestClaimsService(t *testing.T) { testService(t, claimed, 0, 0, 15) }
+
+// testService runs an ordinary HTTP service, which uses package net/http,
+// without a garbage collector. It checks that the service works with its own
+// client, also if released memory is overwritten, and that requests of the two
+// kinds do not leave more objects behind than given.
+func testService(t *testing.T, mode buildMode, get, post, connection float64) {
 	if testing.Short() {
 		t.Skip("compiles net/http")
 	}
-	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
-		t.Skip("the test has a compiler for linux/amd64")
-	}
-	testenv.MustHaveGoBuild(t)
 	service := filepath.Join(testenv.GOROOT(t), "src/cmd/compile/internal/ownership/testdata/compat/httpservice")
 	dir := t.TempDir()
 	write := func(name string, data []byte) string {
@@ -156,8 +147,8 @@ func TestLowerLifetimeService(t *testing.T) {
 		t.Fatal(err)
 	}
 	unchanged, measured := filepath.Join(dir, "service"), filepath.Join(dir, "measured")
-	buildAll(t, service, "-o="+unchanged, ".")
-	buildAll(t, service, "-o="+measured, "-overlay="+write("overlay.json", overlay), ".")
+	buildAll(t, mode, service, "-o="+unchanged, ".")
+	buildAll(t, mode, service, "-o="+measured, "-overlay="+write("overlay.json", overlay), ".")
 
 	for _, debug := range []string{"", "clobberfree=1"} {
 		cmd := testenv.Command(t, testenv.GoToolPath(t), "test", "-count=1", ".", "-service="+unchanged)
@@ -169,24 +160,32 @@ func TestLowerLifetimeService(t *testing.T) {
 	}
 
 	// Lower the limits when the compiler releases more.
+	const (
+		getRequest  = "GET /counter HTTP/1.1\r\nHost: localhost\r\nUser-Agent: test\r\nAccept: application/json\r\n\r\n"
+		postRequest = "POST /counter HTTP/1.1\r\nHost: localhost\r\nUser-Agent: test\r\nContent-Type: application/json\r\nContent-Length: 11\r\n\r\n{\"delta\":1}"
+	)
 	for _, test := range []struct {
 		name, request string
+		connect       bool
 		limit         float64 // objects for each request
 	}{
-		{"GET", "GET /counter HTTP/1.1\r\nHost: localhost\r\nUser-Agent: test\r\nAccept: application/json\r\n\r\n", 21},
-		{"POST", "POST /counter HTTP/1.1\r\nHost: localhost\r\nUser-Agent: test\r\nContent-Type: application/json\r\nContent-Length: 11\r\n\r\n{\"delta\":1}", 33},
+		{"GET", getRequest, false, get},
+		{"POST", postRequest, false, post},
+		{"GET with a connection", getRequest, true, connection},
 	} {
-		if got := leftBy(t, measured, filepath.Join(dir, test.name), test.request); got > test.limit+0.1 {
-			t.Errorf("each %s request leaves %.2f objects, want at most %.0f", test.name, got, test.limit)
+		if got := leftBy(t, measured, filepath.Join(dir, "live"), test.request, test.connect); got > test.limit+0.1 {
+			t.Errorf("each %s leaves %.2f objects, want at most %.0f", test.name, got, test.limit)
 		} else {
-			t.Logf("each %s request leaves %.2f objects", test.name, got)
+			t.Logf("each %s leaves %.2f objects", test.name, got)
 		}
+		os.Remove(filepath.Join(dir, "live"))
 	}
 }
 
 // leftBy returns the number of objects that a request leaves in the service,
-// when it has served enough of them to fill its caches and pools.
-func leftBy(t *testing.T, exe, socket, request string) float64 {
+// when it has served enough of them to fill its caches and pools. If connect is
+// set, each request has a connection of its own.
+func leftBy(t *testing.T, exe, socket, request string, connect bool) float64 {
 	t.Helper()
 	cmd := testenv.Command(t, exe)
 	cmd.Env = append(cmd.Environ(), "OWNLIVE="+socket)
@@ -222,8 +221,9 @@ func leftBy(t *testing.T, exe, socket, request string) float64 {
 	}
 	ctl, answers := dial("unix", socket)
 	defer ctl.Close()
-	conn, responses := dial("tcp", strings.TrimSpace(line))
-	defer conn.Close()
+	address := strings.TrimSpace(line)
+	conn, responses := dial("tcp", address)
+	defer func() { conn.Close() }()
 
 	live := func() (objects int64) {
 		if _, err := ctl.Write([]byte{0}); err != nil {
@@ -236,6 +236,10 @@ func leftBy(t *testing.T, exe, socket, request string) float64 {
 	}
 	serve := func(n int) {
 		for range n {
+			if connect {
+				conn.Close()
+				conn, responses = dial("tcp", address)
+			}
 			if _, err := io.WriteString(conn, request); err != nil {
 				t.Fatal(err)
 			}
@@ -250,9 +254,14 @@ func leftBy(t *testing.T, exe, socket, request string) float64 {
 			}
 		}
 	}
-	const n = 2000
-	serve(n / 4)
-	before := live()
+	const n, half = 1000, 5
 	serve(n)
-	return float64(live()-before) / n
+	var counts []int64
+	for range 2 * half {
+		serve(n)
+		counts = append(counts, live())
+	}
+	t.Logf("live objects after each %d requests: %d", n, counts)
+	// Some counts are too high, since the service was still at work.
+	return float64(slices.Min(counts[half:])-slices.Min(counts[:half])) / (half * n)
 }

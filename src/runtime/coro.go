@@ -41,6 +41,10 @@ type coro struct {
 // and returns that coro.
 func newcoro(f func(*coro)) *coro {
 	c := new(coro)
+	if ownclaims {
+		ownretain(*(*unsafe.Pointer)(unsafe.Pointer(&f))) // for c.f
+		ownretain(unsafe.Pointer(c))                      // for the new goroutine, until coroexit
+	}
 	c.f = f
 	pc := sys.GetCallerPC()
 	gp := getg()
@@ -78,6 +82,11 @@ func corostart() {
 // coroexit is like coroswitch but closes the coro
 // and exits the current goroutine
 func coroexit(c *coro) {
+	if ownclaims {
+		// c stays until the switch is done, since that is to a goroutine that has
+		// called coroswitch(c).
+		ownrelease(unsafe.Pointer(c))
+	}
 	gp := getg()
 	gp.coroarg = c
 	gp.coroexit = true
@@ -89,6 +98,9 @@ func coroexit(c *coro) {
 // coroswitch switches to the goroutine blocked on c
 // and then blocks the current goroutine on c.
 func coroswitch(c *coro) {
+	if ownclaims {
+		owndrain()
+	}
 	gp := getg()
 	gp.coroarg = c
 	mcall(coroswitch_m)

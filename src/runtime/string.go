@@ -50,6 +50,9 @@ func concatstrings(buf *tmpBuf, a []string) string {
 	// or our result does not escape the calling frame (buf != nil),
 	// then we can return that string directly.
 	if count == 1 && (buf != nil || !stringDataOnStack(a[idx])) {
+		if ownclaims {
+			ownretain(unsafe.Pointer(unsafe.StringData(a[idx])))
+		}
 		return a[idx]
 	}
 	s, b := rawstringtmp(buf, l)

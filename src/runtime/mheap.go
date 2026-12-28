@@ -2115,6 +2115,9 @@ func addfinalizer(p unsafe.Pointer, f *funcval, nret uintptr, fint *_type, ot *p
 	s.nret = nret
 	s.fint = fint
 	s.ot = ot
+	if ownclaims {
+		ownretain(unsafe.Pointer(f)) // until the finalizer has run or is removed
+	}
 	if addspecial(p, &s.special, false) {
 		// This is responsible for maintaining the same
 		// GC-related invariants as markrootSpans in any
@@ -2150,6 +2153,9 @@ func removefinalizer(p unsafe.Pointer) {
 	if s == nil {
 		return // there wasn't a finalizer to remove
 	}
+	if ownclaims {
+		ownrelease(unsafe.Pointer(s.fn))
+	}
 	lock(&mheap_.speciallock)
 	mheap_.specialfinalizeralloc.free(unsafe.Pointer(s))
 	unlock(&mheap_.speciallock)
@@ -2169,6 +2175,9 @@ type specialCleanup struct {
 // A cleanup id is returned which can be used to uniquely identify
 // the cleanup.
 func addCleanup(p unsafe.Pointer, c cleanupFn) uint64 {
+	if ownclaims {
+		ownretaincleanup(c)
+	}
 	// TODO(mknyszek): Consider pooling specialCleanups on the P
 	// so we don't have to take the lock every time. Just locking
 	// is a considerable part of the cost of AddCleanup. This
@@ -2407,6 +2416,9 @@ type specialWeakHandle struct {
 
 //go:linkname internal_weak_runtime_registerWeakPointer weak.runtime_registerWeakPointer
 func internal_weak_runtime_registerWeakPointer(p unsafe.Pointer) unsafe.Pointer {
+	if ownclaims {
+		return ownclaimed(unsafe.Pointer(getOrAddWeakHandle(p)))
+	}
 	return unsafe.Pointer(getOrAddWeakHandle(p))
 }
 
@@ -2466,6 +2478,9 @@ func internal_weak_runtime_makeStrongFromWeak(u unsafe.Pointer) unsafe.Pointer {
 	// already, we could fail to mark it. So, mark it now.
 	if gcphase != _GCoff {
 		shade(uintptr(ptr))
+	}
+	if ownclaims {
+		ownretain(ptr) // See ownkeepweak.
 	}
 	releasem(mp)
 
@@ -2548,6 +2563,9 @@ func getOrAddWeakHandle(p unsafe.Pointer) *atomic.Uintptr {
 	s.handle = handle
 	handle.Store(uintptr(p))
 	if addspecial(p, &s.special, false) {
+		if ownclaims {
+			ownkeepweak(p)
+		}
 		// This is responsible for maintaining the same
 		// GC-related invariants as markrootSpans in any
 		// situation where it's possible that markrootSpans

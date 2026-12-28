@@ -1,0 +1,1294 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+//go:build goownership.nogc && goownership.heap && goownership.claims
+
+// Counts of the claims on each object.
+//
+// If ownclaims is set, an object from mallocgc can have several owners. Each has
+// a claim, and the object is freed when the last claim has been given up. These
+// have claims:
+//
+//   - a slot, which is a pointer word in the heap, in a global, or in a variable
+//     that is in the memory of a frame. A slot that refers to its own object has
+//     none, since the object would then never be freed.
+//   - a value for which the compiler has taken one with ownretain,
+//   - the result of a function, on its way to the caller,
+//   - the runtime, for what it keeps: the function of a go or defer statement,
+//     the value of a panic, the argument of a timer, and so on.
+//
+// Arguments are loans. The caller makes sure that what they refer to exists
+// until the call returns.
+//
+// Compiled code calls the functions under "Interface to compiled code" where an
+// ordinary program has write barriers, and at the ends of the values for which it
+// has taken claims. The functions of the runtime that write to slots do their
+// part in bulkBarrierPreWrite and its relatives.
+//
+// # Counts
+//
+// Beside the objects, a span has a word for each of them (see ownfind), and a
+// record of where the object has pointers (see ownpointers). The word is
+//
+//   - ownClaim times the number of claims beyond the first, so 0 for a new object,
+//   - a number with the lowest two bits set if the object is never freed (see
+//     ownkeepall). Adding and subtracting claims does not change these bits.
+//   - or the address of another dead object, or 0, with only the lowest bit set, if
+//     the object is dead or not allocated.
+//
+// Whoever finds that there are no further claims has the only one. It need not
+// use an atomic operation to give that up, since nobody else can do anything
+// with the object, not even take a claim.
+//
+// # Drops
+//
+// When the last claim on an object is given up, the object is dead. Its slots
+// give up their claims, and then it is freed. This may go on for a long time, may
+// need locks, and must not happen between a call of ownstore or ownmove and the
+// store that follows. The object that contains the slot may be reachable only
+// through the old value, as in
+//
+//	n.parent.child = nil
+//
+// So a dead object first goes to a list that belongs to the goroutine. The list
+// is linked through the words of the dead objects, so it needs no memory. The
+// next call of a function that gives up a claim frees what it finds there, if it
+// may (see owndrain). So do operations that can block, and the end of the
+// goroutine. There is no recursion, since what dies meanwhile goes to the same
+// list, and the goroutine can be preempted after every few objects.
+//
+// ownrelease(nil) does nothing but that.
+//
+// # Pointer atomics
+//
+// A load by ownloadptr takes a claim on what it has found. The slot may refer to
+// something else by then, and must not have given up its claim. So the functions
+// that replace a pointer atomically put the old one on a list. The claim is given
+// up when each P has been at a safe point after that. See ownretireclaim.
+//
+// # What keeps an object longer
+//
+//   - Cycles are never freed.
+//   - Neither is an object with a weak pointer. Making a strong pointer from it
+//     would need a claim that nobody has. See ownkeepweak.
+//   - memclrHasPointers does not know where a variable in a frame has pointers.
+//     Their claims are lost. ownclaimstats counts such calls.
+//
+// In contrast to a runtime without claims, finalizers and cleanups run. See
+// ownendspecials.
+
+package runtime
+
+import (
+	"internal/goarch"
+	"internal/goexperiment"
+	"internal/runtime/atomic"
+	"internal/runtime/sys"
+	"unsafe"
+)
+
+// ownclaims reports whether the runtime counts the claims on objects.
+const ownclaims = true
+
+const (
+	// See Counts at the top of this file.
+	ownDead      = 1 // in the lowest two bits if the object is dead or not allocated
+	ownPermanent = 3 // the same if it is never freed
+	ownClaim     = 4 // one claim
+
+	// ownDropBatch is the number of objects and slots after which the goroutine
+	// can be preempted.
+	ownDropBatch = 2048
+)
+
+// ownClaimStats counts what leaves claims behind.
+var ownClaimStats struct {
+	untyped atomic.Int64 // calls of memclrHasPointers for a frame
+	weak    atomic.Int64 // objects with a weak pointer
+}
+
+// An ownG is what a goroutine knows about claims.
+type ownG struct {
+	closure *funcval // the function of the go statement, a claim
+	drop    uintptr  // list of dead objects, linked through their words
+}
+
+// Interface to compiled code.
+
+// ownretain takes a claim on the object that p points into, if any. The caller
+// must know that somebody else keeps a claim meanwhile.
+//
+//go:linkname ownretain
+//go:nosplit
+func ownretain(p unsafe.Pointer) {
+	if w, _ := ownfind(uintptr(p)); w != nil {
+		ownadd(w, uintptr(p))
+	}
+}
+
+// ownrelease gives up a claim on the object that p points into, if any. If the
+// caller can be preempted, all dead objects of the goroutine are free when it
+// returns.
+//
+//go:linkname ownrelease
+//go:nosplit
+func ownrelease(p unsafe.Pointer) {
+	if w, base := ownfind(uintptr(p)); w != nil {
+		ownsub(w, uintptr(p), base)
+	}
+	owndrain()
+}
+
+// ownstore must be called before p is stored in slot, which must be initialized.
+// It takes a claim on p and gives up the one on the old value. The object that
+// this leaves without a claim, if any, is not freed before the store.
+//
+//go:linkname ownstore
+//go:nosplit
+func ownstore(slot *unsafe.Pointer, p unsafe.Pointer) {
+	owndrain()
+	old := *slot
+	if old == p {
+		return
+	}
+	self, _ := ownfind(uintptr(unsafe.Pointer(slot)))
+	if w, _ := ownfind(uintptr(p)); w != nil && w != self {
+		ownadd(w, uintptr(p))
+	}
+	if w, base := ownfind(uintptr(old)); w != nil && w != self {
+		ownsub(w, uintptr(old), base)
+	}
+}
+
+// ownput is ownstore for a p on which the caller has a claim that it does not need
+// any more. The slot gets this claim.
+//
+//go:linkname ownput
+//go:nosplit
+func ownput(slot *unsafe.Pointer, p unsafe.Pointer) {
+	owndrain()
+	self, _ := ownfind(uintptr(unsafe.Pointer(slot)))
+	if w, base := ownfind(uintptr(p)); w != nil && w == self {
+		ownsub(w, uintptr(p), base)
+	}
+	old := *slot
+	if w, base := ownfind(uintptr(old)); w != nil && w != self {
+		ownsub(w, uintptr(old), base)
+	}
+}
+
+// ownmove must be called before a value of the given type is copied from src to
+// dst, which must be initialized. If src is nil, dst is going to be cleared. Like
+// ownstore, it frees nothing that the copy may still need.
+//
+//go:linkname ownmove
+//go:nosplit
+func ownmove(typ *_type, dst, src unsafe.Pointer) {
+	owndrain()
+	if dst != src && typ.Pointers() {
+		ownbulk(uintptr(dst), uintptr(src), typ.PtrBytes, typ)
+	}
+}
+
+// ownclaimframe takes the claims of the variable at p, which is in a frame. The
+// function calls it for a parameter, whose words are loans until then.
+//
+//go:linkname ownclaimframe
+//go:nosplit
+func ownclaimframe(typ *_type, p unsafe.Pointer) {
+	if typ.Pointers() {
+		ownclaimslots(ownvalues(typ, uintptr(p)), 0, uintptr(p)+typ.PtrBytes, 0, 0)
+	}
+}
+
+// owndropframe gives up the claims of the variable at p, which is in a frame and
+// is not used any more. It does not write to it.
+//
+//go:linkname owndropframe
+//go:nosplit
+func owndropframe(typ *_type, p unsafe.Pointer) {
+	if typ.Pointers() {
+		ownbulk(uintptr(p), 0, typ.PtrBytes, typ)
+	}
+	owndrain()
+}
+
+// ownclear clears the n bytes at p, which consist of values of the given type. It
+// is memclrHasPointers for a caller that knows the type.
+//
+//go:linkname ownclear
+//go:nosplit
+func ownclear(typ *_type, p unsafe.Pointer, n uintptr) {
+	if n != 0 && typ.Pointers() {
+		ownbulk(uintptr(p), 0, n, typ)
+	}
+	memclrNoHeapPointers(p, n)
+	owndrain()
+}
+
+// ownloadptr atomically loads *slot and returns it with a claim.
+//
+// Whoever replaces the pointer gives up the claim of the slot only when this P
+// has been at a safe point, and there is none in this function.
+//
+//go:linkname ownloadptr
+//go:nosplit
+func ownloadptr(slot *unsafe.Pointer) unsafe.Pointer {
+	p := atomic.Loadp(unsafe.Pointer(slot))
+	ownretain(p)
+	return p
+}
+
+// Counts.
+
+// ownfind returns the location of the word of the object that p points into, and
+// the address of the object. It returns nil if p does not point into an object
+// from ownalloc.
+//
+//go:nosplit
+func ownfind(p uintptr) (word *uintptr, base uintptr) {
+	s := spanOf(p)
+	if s == nil || p < s.base() || p >= s.limit {
+		return nil, 0
+	}
+	if !isown(s) {
+		if s.state.get() == mSpanDead {
+			ownbadclaim(p, "ownrelease: not an allocated object")
+		}
+		return nil, 0
+	}
+	i := s.objIndex(p)
+	return ownword(s, i), s.base() + i*s.elemsize
+}
+
+// ownword returns the location of the word of object i of s.
+//
+//go:nosplit
+func ownword(s *mspan, i uintptr) *uintptr {
+	return (*uintptr)(add(unsafe.Pointer(s.gcmarkBits), i*goarch.PtrSize))
+}
+
+// ownadd adds a claim to an object with the given word.
+//
+//go:nosplit
+func ownadd(word *uintptr, p uintptr) {
+	n := atomic.Loaduintptr(word)
+	if n&ownPermanent == 0 {
+		n = atomic.Xadduintptr(word, ownClaim)
+		if n&ownPermanent == 0 {
+			if int(n) > 0 {
+				return
+			}
+			ownbadclaim(p, "ownretain: too many claims")
+		}
+	}
+	if n&ownPermanent != ownPermanent {
+		ownbadclaim(p, "ownretain: object is dead")
+	}
+}
+
+// ownsub gives up a claim on the object at base, which has the given word. If it
+// was the last one, the object goes to the list of the goroutine.
+//
+//go:nosplit
+func ownsub(word *uintptr, p, base uintptr) {
+	n := atomic.Loaduintptr(word)
+	if n != 0 {
+		if n&ownPermanent == 0 {
+			n = atomic.Xadduintptr(word, ^uintptr(ownClaim-1)) // -ownClaim
+			if n&ownPermanent == 0 && int(n) >= 0 {
+				return
+			}
+		}
+		if n&ownPermanent == ownPermanent {
+			return
+		}
+		// Others may have given up their claims since the load.
+		if n != ^uintptr(ownClaim-1) {
+			ownbadclaim(p, "ownrelease: object is dead")
+		}
+	}
+
+	gp := getg()
+	if gp == gp.m.gsignal {
+		ownbadclaim(p, "ownrelease: on the signal stack")
+	}
+	if curg := gp.m.curg; curg != nil {
+		gp = curg
+	}
+	atomic.Storeuintptr(word, gp.own.drop|ownDead)
+	gp.own.drop = base
+}
+
+// ownbadclaim reports an invalid use of a claim on p.
+//
+//go:nosplit
+func ownbadclaim(p uintptr, msg string) {
+	systemstack(func() {
+		ownbadrelease(unsafe.Pointer(p), msg)
+	})
+}
+
+// ownclaimcount returns the number of claims on the object that p points into: 0
+// if it is dead, and -1 if it is permanent or not an object. Tests use it.
+//
+//go:linkname ownclaimcount
+func ownclaimcount(p unsafe.Pointer) int {
+	word, _ := ownfind(uintptr(p))
+	if word == nil {
+		return -1
+	}
+	switch n := atomic.Loaduintptr(word); n & ownPermanent {
+	case ownPermanent:
+		return -1
+	case ownDead:
+		return 0
+	default:
+		return int(n/ownClaim) + 1
+	}
+}
+
+// ownclaimstats returns the number of times that memclrHasPointers has left
+// claims behind, and the number of objects that remain because of a weak pointer.
+//
+//go:linkname ownclaimstats
+func ownclaimstats() (untyped, weak int64) {
+	return ownClaimStats.untyped.Load(), ownClaimStats.weak.Load()
+}
+
+// Layout of spans.
+//
+// If heapBitsInSpan is true for the size of the objects, the span ends with
+//
+//	a word for each object
+//	a mask of pointers for each object, of ownmasksize bytes
+//	the bitmap for ownbit, if there is one
+//
+// Objects of a size that is a power of two are still aligned, since they start at
+// the beginning of the span.
+//
+// For larger objects this would take up too much of the span, up to half of it.
+// There, a record has
+//
+//	a word for each object
+//	a pointer to the type for each object, or nil if it has no pointers
+//	the number of bytes that a drop has done, for an object with its own span
+//
+// Manually-managed spans do not use gcmarkBits otherwise. It is the address of the
+// words.
+
+// ownmasksize returns the size of the mask for an object of a size for which
+// heapBitsInSpan is true. No two objects share a byte, since they can be allocated
+// at the same time by different Ps.
+//
+//go:nosplit
+func ownmasksize(elemsize uintptr) uintptr {
+	switch words := elemsize / goarch.PtrSize; {
+	case words <= 8:
+		return 1
+	case words <= 16:
+		return 2
+	case words <= 32:
+		return 4
+	default:
+		return 8
+	}
+}
+
+// ownclaimsize returns the size of what a span has at its end for n objects,
+// other than the bitmap for ownbit.
+func ownclaimsize(elemsize, n uintptr) uintptr {
+	return n*goarch.PtrSize + alignUp(n*ownmasksize(elemsize), 8)
+}
+
+// ownspanobjects returns the number of objects of the given size in a span of
+// nbytes, including what belongs to them.
+func ownspanobjects(elemsize, nbytes uintptr) uintptr {
+	n := nbytes / elemsize
+	if !heapBitsInSpan(elemsize) {
+		return n
+	}
+	for {
+		size := n*elemsize + ownclaimsize(elemsize, n)
+		if n > 64 {
+			size += divRoundUp(n, 64) * 8
+		}
+		if size <= nbytes {
+			return n
+		}
+		n -= max((size-nbytes)/(2*elemsize), 1)
+	}
+}
+
+// ownrecordsize returns the size of the record for a span with n objects for which
+// heapBitsInSpan is false.
+func ownrecordsize(n uintptr) uintptr { return (2*n + 1) * goarch.PtrSize }
+
+// owninitclaims prepares s, whose objects are all free.
+//
+//go:systemstack
+func owninitclaims(s *mspan) {
+	n := uintptr(s.nelems)
+	var words unsafe.Pointer
+	if heapBitsInSpan(s.elemsize) {
+		end := s.base() + s.npages*pageSize
+		if n > 64 {
+			end -= divRoundUp(n, 64) * 8
+		}
+		words = unsafe.Pointer(end - ownclaimsize(s.elemsize, n))
+	} else {
+		words = newrecord(ownrecordsize(n))
+	}
+	s.gcmarkBits = (*gcBits)(words)
+	for i := range n {
+		*ownword(s, i) = ownDead
+	}
+}
+
+// ownfreeclaims frees the record of s, if it has one.
+//
+//go:systemstack
+func ownfreeclaims(s *mspan) {
+	if !heapBitsInSpan(s.elemsize) {
+		freerecord(unsafe.Pointer(s.gcmarkBits), ownrecordsize(uintptr(s.nelems)))
+	}
+	s.gcmarkBits = nil
+}
+
+// owntypeslot returns where s has the type of object i, for which heapBitsInSpan
+// is false.
+//
+//go:nosplit
+func (s *mspan) owntypeslot(i uintptr) **_type {
+	return (**_type)(unsafe.Pointer(ownword(s, uintptr(s.nelems)+i)))
+}
+
+// owndropped returns where s, which has a single object, has the number of bytes
+// that a drop has done.
+func (s *mspan) owndropped() *uintptr { return ownword(s, 2) }
+
+// ownnewobject gives the new object at p one claim, and records its pointers. It
+// has room for size bytes with values of type typ, which may be nil if there are
+// none.
+func ownnewobject(p unsafe.Pointer, size uintptr, typ *_type) {
+	s := spanOfUnchecked(uintptr(p))
+	i := s.objIndex(uintptr(p))
+	if typ != nil && !typ.Pointers() {
+		typ = nil
+	}
+	if heapBitsInSpan(s.elemsize) {
+		s.ownsetmask(i, ownmask(size, typ))
+	} else {
+		*s.owntypeslot(i) = typ
+		if s.nelems == 1 {
+			*s.owndropped() = 0
+		}
+	}
+	// ownkeepall may look at it.
+	atomic.Storeuintptr(ownword(s, i), 0)
+	// As in ownalloc.
+	publicationBarrier()
+}
+
+// ownmask returns the mask of the pointers in size bytes with values of type typ.
+// See writeHeapBitsSmall.
+func ownmask(size uintptr, typ *_type) uintptr {
+	if typ == nil {
+		return 0
+	}
+	elem := readUintptr(getGCMask(typ))
+	if typ.Size_ == goarch.PtrSize {
+		return 1<<(size/goarch.PtrSize) - 1
+	}
+	mask := elem
+	for off := typ.Size_; off < size; off += typ.Size_ {
+		mask |= elem << (off / goarch.PtrSize)
+	}
+	return mask
+}
+
+// ownmaskslot returns the location of the mask of object i of s.
+//
+//go:nosplit
+func (s *mspan) ownmaskslot(i uintptr) unsafe.Pointer {
+	return add(unsafe.Pointer(ownword(s, uintptr(s.nelems))), i*ownmasksize(s.elemsize))
+}
+
+func (s *mspan) ownsetmask(i, mask uintptr) {
+	switch p := s.ownmaskslot(i); ownmasksize(s.elemsize) {
+	case 1:
+		*(*uint8)(p) = uint8(mask)
+	case 2:
+		*(*uint16)(p) = uint16(mask)
+	case 4:
+		*(*uint32)(p) = uint32(mask)
+	default:
+		*(*uint64)(p) = uint64(mask)
+	}
+}
+
+// ownpointers returns an iterator over the pointer words of object i of s.
+//
+//go:nosplit
+func ownpointers(s *mspan, i uintptr) typePointers {
+	base := s.base() + i*s.elemsize
+	if !heapBitsInSpan(s.elemsize) {
+		if typ := *s.owntypeslot(i); typ != nil {
+			return ownvalues(typ, base)
+		}
+		return typePointers{}
+	}
+	var mask uintptr
+	switch p := s.ownmaskslot(i); ownmasksize(s.elemsize) {
+	case 1:
+		mask = uintptr(*(*uint8)(p))
+	case 2:
+		mask = uintptr(*(*uint16)(p))
+	case 4:
+		mask = uintptr(*(*uint32)(p))
+	default:
+		mask = uintptr(*(*uint64)(p))
+	}
+	return typePointers{elem: base, addr: base, mask: mask}
+}
+
+// ownvalues returns an iterator over the pointer words of the values of type typ
+// at p, which can be in any memory. The caller limits it.
+//
+//go:nosplit
+func ownvalues(typ *_type, p uintptr) typePointers {
+	return typePointers{elem: p, addr: p, mask: readUintptr(getGCMask(typ)), typ: typ}
+}
+
+// Slots.
+
+// ownbulk does what ownstore does for each slot in the size bytes at dst, before
+// they are overwritten from src, or cleared if src is 0. The caller must use
+// owndrain only afterwards.
+//
+// typ is the type of the values, or nil if it is not known. See
+// bulkBarrierPreWrite.
+//
+//go:nosplit
+func ownbulk(dst, src, size uintptr, typ *_type) {
+	s := spanOf(dst)
+	var lo, hi uintptr // the object that contains dst
+	if s != nil && s.base() <= dst && dst < s.limit && isown(s) {
+		lo = s.objBase(dst)
+		hi = lo + s.elemsize
+	}
+
+	var slots typePointers
+	switch {
+	case typ != nil:
+		slots = ownvalues(typ, dst)
+	case hi != 0:
+		slots = ownpointers(s, s.objIndex(dst)).fastForward(dst-lo, dst+size)
+	case s == nil:
+		ownbulkglobal(dst, src, size)
+		return
+	case s.state.get() == mSpanInUse && s.base() <= dst && dst < s.limit:
+		slots = s.typePointersOf(dst, size)
+	default:
+		ownClaimStats.untyped.Add(1)
+		return
+	}
+
+	// Both the old and the new values may refer to the same objects.
+	if src != 0 {
+		ownclaimslots(slots, src-dst, dst+size, lo, hi)
+	}
+	for {
+		var addr uintptr
+		if slots, addr = slots.next(dst + size); addr == 0 {
+			break
+		}
+		owngiveup(*(*uintptr)(unsafe.Pointer(addr)), lo, hi)
+	}
+}
+
+// ownbulksrc is ownbulk for memory at dst that is zero.
+//
+//go:nosplit
+func ownbulksrc(dst, src, size uintptr, typ *_type) {
+	word, lo := ownfind(dst)
+	hi := lo
+	if word != nil {
+		hi += spanOfUnchecked(dst).elemsize
+	}
+	ownclaimslots(ownvalues(typ, dst), src-dst, dst+size, lo, hi)
+}
+
+// ownclaimslots takes the claims for the slots, which are in an object from lo to
+// hi if hi is not 0. Their new values are delta bytes away.
+//
+//go:nosplit
+func ownclaimslots(slots typePointers, delta, limit, lo, hi uintptr) {
+	for {
+		var addr uintptr
+		if slots, addr = slots.next(limit); addr == 0 {
+			return
+		}
+		p := *(*uintptr)(unsafe.Pointer(addr + delta))
+		if lo <= p && p < hi {
+			continue
+		}
+		if word, _ := ownfind(p); word != nil {
+			ownadd(word, p)
+		}
+	}
+}
+
+// owngiveup gives up the claim that a slot has on p. The slot is in an object from
+// lo to hi if hi is not 0.
+//
+//go:nosplit
+func owngiveup(p, lo, hi uintptr) {
+	if lo <= p && p < hi {
+		return
+	}
+	if word, base := ownfind(p); word != nil {
+		ownsub(word, p, base)
+	}
+}
+
+// ownbulkglobal is ownbulk for global variables of unknown type.
+//
+//go:nosplit
+func ownbulkglobal(dst, src, size uintptr) {
+	for _, datap := range activeModules() {
+		var start uintptr
+		var bits *uint8
+		if datap.data <= dst && dst < datap.edata {
+			start, bits = datap.data, datap.gcdatamask.bytedata
+		} else if datap.bss <= dst && dst < datap.ebss {
+			start, bits = datap.bss, datap.gcbssmask.bytedata
+		} else {
+			continue
+		}
+		if src != 0 {
+			for off := uintptr(0); off < size; off += goarch.PtrSize {
+				if word := (dst + off - start) / goarch.PtrSize; *addb(bits, word/8)>>(word%8)&1 != 0 {
+					ownretain(*(*unsafe.Pointer)(unsafe.Pointer(src + off)))
+				}
+			}
+		}
+		for off := uintptr(0); off < size; off += goarch.PtrSize {
+			if word := (dst + off - start) / goarch.PtrSize; *addb(bits, word/8)>>(word%8)&1 != 0 {
+				owngiveup(*(*uintptr)(unsafe.Pointer(dst + off)), 0, 0)
+			}
+		}
+		return
+	}
+}
+
+// ownreleasechan gives up the claims of the elements that are left in the buffer
+// of c, which is idle. The memory of c is freed later.
+func ownreleasechan(c *hchan) {
+	if !c.elemtype.Pointers() {
+		return
+	}
+	for ; c.qcount > 0; c.qcount-- {
+		ownbulk(uintptr(chanbuf(c, c.recvx)), 0, c.elemtype.PtrBytes, c.elemtype)
+		c.recvx++
+		if c.recvx == c.dataqsiz {
+			c.recvx = 0
+		}
+	}
+}
+
+// Drops.
+
+// owndrain frees the dead objects of the calling goroutine, and what dies with
+// them. If the goroutine could not be preempted by a signal here, it does nothing,
+// and they wait for the next call.
+//
+//go:nosplit
+func owndrain() {
+	gp := getg()
+	if gp.own.drop == 0 {
+		return
+	}
+	mp := gp.m
+	if gp != mp.curg {
+		if mp.curg == nil && gp == mp.g0 && mp.locks == 0 && mp.mallocing == 0 && mp.p != 0 {
+			for owndropbatch(gp) {
+			}
+		}
+		return
+	}
+	for canPreemptM(mp) && mp.dying == 0 {
+		var more bool
+		systemstack(func() {
+			more = owndropbatch(gp)
+		})
+		if !more {
+			return
+		}
+		if gp.preempt {
+			ownyield()
+			mp = gp.m
+		}
+	}
+}
+
+// ownyield lets another goroutine run. A caller may be nosplit, so its stack
+// must stay as it is. That is as for an asynchronous preemption.
+//
+//go:nosplit
+func ownyield() {
+	mcall(func(gp *g) {
+		gp.asyncSafePoint = true
+		if gp.preemptStop {
+			preemptPark(gp)
+		} else {
+			gopreempt_m(gp)
+		}
+	})
+	getg().asyncSafePoint = false
+}
+
+// owndropbatch frees some of the dead objects of gp. It reports whether there are
+// more. It may have write barriers although schedule may not, since owndrain only
+// calls it if there is a P.
+//
+//go:yeswritebarrierrec
+//go:systemstack
+func owndropbatch(gp *g) bool {
+	for work := 0; gp.own.drop != 0; {
+		if work >= ownDropBatch {
+			return true
+		}
+		base := gp.own.drop
+		s := spanOfUnchecked(base)
+		i := s.objIndex(base)
+		gp.own.drop = *ownword(s, i) &^ ownDead
+		work += owndropobject(gp, s, i, base)
+	}
+	return false
+}
+
+// owndropobject gives up the claims of the slots in a dead object, and frees it. It
+// returns the number of objects and slots that it has looked at. If there are many
+// slots, it puts the object back on the list of gp after some of them.
+//
+//go:systemstack
+func owndropobject(gp *g, s *mspan, i, base uintptr) (work int) {
+	p := unsafe.Pointer(base)
+	size := s.elemsize
+	const chunk = ownDropBatch * goarch.PtrSize
+	slots, start, end := ownpointers(s, i), uintptr(0), size
+	if size > chunk && s.nelems == 1 {
+		start = *s.owndropped()
+		end = min(start+chunk, size)
+		slots = slots.fastForward(start, base+end)
+	}
+
+	if start == 0 {
+		if s.getPinnerBits() != nil && isPinned(p) {
+			ownbadrelease(p, "ownrelease: object is pinned")
+		}
+		if s.specials != nil && !ownendspecials(s, i, p) {
+			return 1
+		}
+		if size >= ownMinMarked {
+			if word, shift := s.ownmark(i); atomic.Load(word)>>shift&ownReleased != 0 {
+				mark := atomic.Or32(word, ownReleased<<shift) >> shift & ownReleased
+				ownreleasemarked(p, size, mark)
+				return 1
+			}
+		}
+	}
+
+	work = 1
+	for {
+		var addr uintptr
+		if slots, addr = slots.nextFast(); addr == 0 {
+			if slots, addr = slots.next(base + end); addr == 0 {
+				break
+			}
+		}
+		work++
+		owngiveup(*(*uintptr)(unsafe.Pointer(addr)), base, base+size)
+	}
+	if end < size {
+		*s.owndropped() = end
+		*ownword(s, i) = gp.own.drop | ownDead
+		gp.own.drop = base
+		return work
+	}
+	ownfreeobject(p, size)
+	return work
+}
+
+// ownendspecials deals with the special records of object i of s at p, which is
+// dead. If it has a finalizer, that gets the claim, so the object lives on, and the
+// result is false.
+//
+//go:systemstack
+func ownendspecials(s *mspan, i uintptr, p unsafe.Pointer) bool {
+	var list *special
+	start := uintptr(p) - s.base()
+	finalizer := false
+	lock(&s.speciallock)
+	iter := newSpecialsIter(s)
+	for iter.valid() && iter.s.offset < start {
+		iter.next()
+	}
+	for iter.valid() && iter.s.offset < start+s.elemsize {
+		if iter.s.kind == _KindSpecialFinalizer {
+			// All others stay until the object is dead again.
+			for list != nil {
+				sp := list
+				list = sp.next
+				sp.next = iter.s
+				*iter.pprev = sp
+			}
+			finalizer = true
+		}
+		sp := iter.unlinkAndNext()
+		sp.next = list
+		list = sp
+		if finalizer {
+			break
+		}
+	}
+	if s.specials == nil {
+		spanHasNoSpecials(s)
+	}
+	unlock(&s.speciallock)
+
+	if finalizer {
+		atomic.Storeuintptr(ownword(s, i), 0)
+	}
+	cleanup := false
+	for list != nil {
+		sp := list
+		list = sp.next
+		cleanup = cleanup || sp.kind == _KindSpecialCleanup
+		freeSpecial(sp, unsafe.Pointer(s.base()+sp.offset), s.elemsize)
+	}
+	if cleanup {
+		gcCleanups.publish()
+	}
+	return !finalizer
+}
+
+// publish makes the cleanups that this P has queued available. There is no end of
+// a sweep phase that would do that.
+func (q *cleanupQueue) publish() {
+	mp := acquirem()
+	pp := mp.p.ptr()
+	if b := pp.cleanups; b != nil {
+		pp.cleanups = nil
+		q.full.push(&b.lfnode)
+		q.addWork(1)
+	}
+	releasem(mp)
+}
+
+// ownreleasecleanup gives up the claims of a cleanup that has run or has been
+// stopped.
+func ownreleasecleanup(c cleanupFn) {
+	ownrelease(*(*unsafe.Pointer)(unsafe.Pointer(&c.call)))
+	ownrelease(unsafe.Pointer(c.fn))
+	ownrelease(c.arg)
+}
+
+// ownretaincleanup takes the claims of a cleanup.
+func ownretaincleanup(c cleanupFn) {
+	ownretain(*(*unsafe.Pointer)(unsafe.Pointer(&c.call)))
+	ownretain(unsafe.Pointer(c.fn))
+	ownretain(c.arg)
+}
+
+// ownkeepweak is called for an object that gets its first weak pointer. The object
+// gets a claim that nobody ever gives up.
+func ownkeepweak(p unsafe.Pointer) {
+	if ownclaimcount(p) > 0 {
+		ownretain(p)
+		ownClaimStats.weak.Add(1)
+	}
+}
+
+// Pinner.
+
+// ownpin takes the claim of p.refs on ptr, which is going to be appended to it. It also
+// makes room for that, since the old array would keep its claims.
+func ownpin(p *pinner, ptr unsafe.Pointer) {
+	ownretain(ptr)
+	old := p.refs
+	if len(old) < cap(old) {
+		return
+	}
+	p.refs = make([]unsafe.Pointer, len(old), 2*cap(old))
+	size := uintptr(len(old)) * goarch.PtrSize
+	memmove(unsafe.Pointer(&p.refs[0]), unsafe.Pointer(&old[0]), size)
+	memclrNoHeapPointers(unsafe.Pointer(&old[0]), size)
+	if &old[0] != &p.refStore[0] {
+		ownrelease(unsafe.Pointer(&old[0]))
+	}
+}
+
+// ownunpin gives up the claims of p.refs and clears it.
+func ownunpin(p *pinner) {
+	for i, ptr := range p.refs {
+		p.refs[i] = nil
+		ownrelease(ptr)
+	}
+}
+
+// Goroutines, defer and panic.
+
+// ownsetproc takes the claim of the new goroutine newg on its function.
+func ownsetproc(newg *g, fn *funcval) {
+	ownretain(unsafe.Pointer(fn))
+	newg.own.closure = fn
+}
+
+// ownendproc gives up what the calling goroutine has, since it ends.
+func ownendproc() {
+	gp := getg()
+	// Goexit may end panics whose deferred calls were running.
+	for p := gp._panic; p != nil; p = p.link {
+		ownendpanic(p)
+	}
+	fn := gp.own.closure
+	gp.own.closure = nil // the next goroutine may use the same g
+	ownrelease(unsafe.Pointer(fn))
+}
+
+// An ownPanic is what a _panic has claims on, other than its arg. gopanic gets the
+// claim on that from its caller.
+type ownPanic struct {
+	fn *funcval // the deferred function that is running, or nil
+}
+
+// ownstartdefer moves the claim on fn from a _defer to p, since the _defer is used
+// again before fn is called. The functions that make a _defer take the claim.
+// Compiled code has none on the closures of open-coded defers for p to take.
+func ownstartdefer(p *_panic, fn func()) {
+	p.own.fn = *(**funcval)(unsafe.Pointer(&fn))
+}
+
+// ownenddefer gives up the claim that p has on a deferred function, which is done.
+func ownenddefer(p *_panic) {
+	fn := p.own.fn
+	p.own.fn = nil
+	ownrelease(unsafe.Pointer(fn))
+}
+
+// ownendpanic gives up all claims of p, which is done.
+func ownendpanic(p *_panic) {
+	arg := efaceOf(&p.arg).data
+	p.arg = nil
+	ownrelease(arg)
+	ownenddefer(p)
+}
+
+// Timers.
+
+// ownreleasetimerarg gives up the claims that newTimer has taken on the function and
+// the argument of a timer. They stay as they are. The timer may be locked.
+//
+// If the argument is the channel of the timer, both are only freed together, but
+// the channel must be able to lose its last claim before that. So this happens
+// when the timer has no claim itself any more, and otherwise when it is idle.
+func ownreleasetimerarg(t *timer) {
+	owngiveup(*(*uintptr)(unsafe.Pointer(&t.f)), 0, 0)
+	owngiveup(uintptr(efaceOf(&t.arg).data), 0, 0)
+}
+
+// owngrowtimers makes room for another timer in ts.heap. It does what append would do, but
+// takes no claims on the timers. They have none from the old array either.
+func owngrowtimers(ts *timers) {
+	if len(ts.heap) < cap(ts.heap) {
+		return
+	}
+	heap := make([]timerWhen, len(ts.heap), max(2*cap(ts.heap), 8))
+	if len(heap) != 0 {
+		memmove(unsafe.Pointer(&heap[0]), unsafe.Pointer(&ts.heap[0]), uintptr(len(heap))*unsafe.Sizeof(timerWhen{}))
+	}
+	ts.heap = heap
+}
+
+// Pointer atomics.
+
+// An ownOldChunk has pointers whose claims wait for a grace period.
+type ownOldChunk struct {
+	_    sys.NotInHeap
+	next *ownOldChunk
+	n    uintptr
+	p    [62]uintptr
+}
+
+// An ownOlds is what a P knows about such pointers.
+type ownOlds struct {
+	chunk *ownOldChunk
+}
+
+const (
+	ownOldsWake  = 16  // full chunks for which ownreclaimer frees them
+	ownOldsYield = 256 // full chunks with which a goroutine that adds one lets others run
+)
+
+// ownOldChunks has the full chunks of all Ps, and free ones.
+var ownOldChunks struct {
+	lock mutex // a leaf lock
+	full *ownOldChunk
+	free *ownOldChunk
+	n    atomic.Int64 // number of full ones, to read without the lock
+}
+
+// ownswapptr atomically stores new in *slot and returns the old value. The slot
+// gets a claim on new. The one on the old value ends after a grace period. If
+// result is set, the caller also gets a claim on the old value.
+//
+//go:nosplit
+func ownswapptr(slot *unsafe.Pointer, new unsafe.Pointer, result bool) unsafe.Pointer {
+	self, _ := ownfind(uintptr(unsafe.Pointer(slot)))
+	if w, _ := ownfind(uintptr(new)); w != nil && w != self {
+		ownadd(w, uintptr(new))
+	}
+	old := unsafe.Pointer(sync_atomic_SwapUintptr((*uintptr)(noescape(unsafe.Pointer(slot))), uintptr(new)))
+	if w, _ := ownfind(uintptr(old)); w != nil {
+		if result {
+			ownadd(w, uintptr(old))
+		}
+		if w != self {
+			ownretireclaim(old)
+		}
+	}
+	return old
+}
+
+// owncasptr is the same for a compare-and-swap operation.
+//
+//go:nosplit
+func owncasptr(slot *unsafe.Pointer, old, new unsafe.Pointer) bool {
+	self, _ := ownfind(uintptr(unsafe.Pointer(slot)))
+	w, base := ownfind(uintptr(new))
+	if w == self {
+		w = nil
+	}
+	if w != nil {
+		ownadd(w, uintptr(new))
+	}
+	if !sync_atomic_CompareAndSwapUintptr((*uintptr)(noescape(unsafe.Pointer(slot))), uintptr(old), uintptr(new)) {
+		if w != nil {
+			ownsub(w, uintptr(new), base)
+		}
+		return false
+	}
+	if w, _ := ownfind(uintptr(old)); w != nil && w != self {
+		ownretireclaim(old)
+	}
+	return true
+}
+
+// ownretireclaim gives up a claim on p when each P has been at a safe point.
+//
+//go:nosplit
+func ownretireclaim(p unsafe.Pointer) {
+	if w, _ := ownfind(uintptr(p)); atomic.Loaduintptr(w)&ownPermanent == ownPermanent {
+		return
+	}
+	systemstack(func() {
+		mp, c := owncache()
+		b := c.olds.chunk
+		if b == nil {
+			b = ownnewchunk()
+			c.olds.chunk = b
+		}
+		b.p[b.n] = uintptr(p)
+		b.n++
+		if b.n == uintptr(len(b.p)) {
+			ownpublisholds(&c.olds)
+		}
+		releasem(mp)
+		if ownOldChunks.n.Load() >= ownOldsWake {
+			ownwakereclaimer()
+		}
+	})
+	if ownOldChunks.n.Load() >= ownOldsYield {
+		if gp := getg(); gp == gp.m.curg && canPreemptM(gp.m) {
+			ownyield()
+		}
+	}
+}
+
+// ownnewchunk returns an empty chunk.
+func ownnewchunk() *ownOldChunk {
+	lock(&ownOldChunks.lock)
+	b := ownOldChunks.free
+	if b != nil {
+		ownOldChunks.free = b.next
+	}
+	unlock(&ownOldChunks.lock)
+	if b == nil {
+		b = (*ownOldChunk)(persistentalloc(unsafe.Sizeof(ownOldChunk{}), goarch.PtrSize, &memstats.other_sys))
+	}
+	b.next, b.n = nil, 0
+	return b
+}
+
+// ownpublisholds moves the chunk of a P to ownOldChunks. The caller must own o.
+func ownpublisholds(o *ownOlds) {
+	b := o.chunk
+	if b == nil || b.n == 0 {
+		return
+	}
+	o.chunk = nil
+	lock(&ownOldChunks.lock)
+	b.next = ownOldChunks.full
+	ownOldChunks.full = b
+	ownOldChunks.n.Add(1)
+	unlock(&ownOldChunks.lock)
+}
+
+// owntakeolds returns the full chunks, for ownfreeolds after a grace period.
+func owntakeolds() *ownOldChunk {
+	lock(&ownOldChunks.lock)
+	list := ownOldChunks.full
+	ownOldChunks.full = nil
+	ownOldChunks.n.Store(0)
+	unlock(&ownOldChunks.lock)
+	return list
+}
+
+// ownfreeolds gives up the claims in the given chunks. It must be called on a user
+// stack without holding any locks.
+func ownfreeolds(list *ownOldChunk) {
+	for list != nil {
+		b := list
+		list = b.next
+		for _, p := range b.p[:b.n] {
+			ownrelease(unsafe.Pointer(p))
+		}
+		lock(&ownOldChunks.lock)
+		b.next = ownOldChunks.free
+		ownOldChunks.free = b
+		unlock(&ownOldChunks.lock)
+	}
+}
+
+// ownReclaimer is the state of the goroutine that calls ownreclaim. A program may
+// give up claims where it cannot wait for a grace period.
+var ownReclaimer struct {
+	lock mutex
+	g    *g
+	idle bool
+	due  atomic.Bool
+}
+
+// ownstartreclaimer starts the goroutine.
+func ownstartreclaimer() {
+	owncheckexperiments()
+	go ownreclaimer()
+}
+
+func ownreclaimer() {
+	r := &ownReclaimer
+	r.g = getg()
+	for {
+		lock(&r.lock)
+		if !r.due.Load() {
+			r.idle = true
+			goparkunlock(&r.lock, waitReasonForceGCIdle, traceBlockSystemGoroutine, 1)
+			continue
+		}
+		r.due.Store(false)
+		unlock(&r.lock)
+		ownreclaim(0)
+	}
+}
+
+// ownwakereclaimer makes the goroutine call ownreclaim. The caller must not hold any
+// locks.
+func ownwakereclaimer() {
+	r := &ownReclaimer
+	if r.due.Load() {
+		return
+	}
+	var list gList
+	lock(&r.lock)
+	r.due.Store(true)
+	if r.idle {
+		r.idle = false
+		list.push(r.g)
+	}
+	unlock(&r.lock)
+	injectglist(&list)
+}
+
+// Values that functions of the runtime return.
+
+// ownclaimed returns p with a claim for the caller. Functions use it for a result
+// that is not new.
+//
+//go:nosplit
+func ownclaimed(p unsafe.Pointer) unsafe.Pointer {
+	ownretain(p)
+	return p
+}
+
+// CallersFrames takes a slice of PC values returned by [Callers] and
+// prepares to return function/file/line information.
+// Do not change the slice until you are done with the [Frames].
+func CallersFrames(callers []uintptr) *Frames {
+	ownretain(unsafe.Pointer(unsafe.SliceData(callers))) // for f
+	f := &Frames{callers: callers}
+	f.frames = f.frameStore[:0]
+	return f
+}
+
+// Stack returns the stack trace associated with the record,
+// a prefix of r.Stack0.
+func (r *StackRecord) Stack() []uintptr {
+	return ownstack(unsafe.Pointer(r), &r.Stack0)
+}
+
+// Stack returns the stack trace associated with the record,
+// a prefix of r.Stack0.
+func (r *MemProfileRecord) Stack() []uintptr {
+	return ownstack(unsafe.Pointer(r), &r.Stack0)
+}
+
+// ownstack returns the part of stack, which is in the record r, before the first 0.
+func ownstack(r unsafe.Pointer, stack *[32]uintptr) []uintptr {
+	ownretain(r) // for the result
+	for i, v := range stack {
+		if v == 0 {
+			return stack[:i]
+		}
+	}
+	return stack[:]
+}
+
+// ownendframe gives up the claims of a result of [Frames.Next].
+func ownendframe(f Frame) {
+	// Everything else is static.
+	ownrelease(unsafe.Pointer(unsafe.StringData(f.Function)))
+}
+
+// owncaller returns the first frame of pcs, on which it gives up a claim.
+func owncaller(pcs []uintptr) (pc uintptr, file string, line int) {
+	ci := CallersFrames(pcs)
+	f, _ := ci.Next()
+	ownendframe(f)
+	ownrelease(unsafe.Pointer(ci))
+	ownrelease(unsafe.Pointer(unsafe.SliceData(pcs)))
+	return f.PC, f.File, f.Line
+}
+
+// owncheckexperiments stops the program if it is built with something that this
+// file does not support.
+func owncheckexperiments() {
+	if raceenabled || msanenabled || asanenabled {
+		throw("goownership.claims does not support the race detector and sanitizers")
+	}
+	if goexperiment.Arenas {
+		throw("goownership.claims does not support arenas")
+	}
+}

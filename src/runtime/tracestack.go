@@ -221,7 +221,13 @@ func makeTraceFrames(gen uintptr, pcs []uintptr) []traceFrame {
 	for {
 		f, more := ci.Next()
 		frames = append(frames, makeTraceFrame(gen, f))
+		if ownclaims {
+			ownendframe(f)
+		}
 		if !more {
+			if ownclaims {
+				ownrelease(unsafe.Pointer(ci))
+			}
 			return frames
 		}
 	}

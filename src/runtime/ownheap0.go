@@ -24,6 +24,7 @@ type ownG struct{}
 
 func isown(s *mspan) bool
 func ownmalloc(size uintptr, typ *_type) unsafe.Pointer
+func ownrelease(p unsafe.Pointer)
 func ownkeep(p unsafe.Pointer)
 func ownkeepall()
 func ownclearkept(s *mspan, i uintptr)

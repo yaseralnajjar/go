@@ -315,7 +315,9 @@ func (e *escape) rewriteArgument(arg ir.Node, call *ir.CallExpr, fns []*ir.Name)
 		e.flow(k, e.oldLoc(tmp))
 
 		if pragma&ir.UintptrKeepAlive != 0 {
-			tmp.SetAddrtaken(true) // ensure SSA keeps the tmp variable
+			// Ensure SSA keeps the tmp variable. If it counts claims, a value
+			// is better, because a variable in memory has a claim of its own.
+			tmp.SetAddrtaken(!base.Claims())
 			call.KeepAlive = append(call.KeepAlive, tmp)
 		}
 	}

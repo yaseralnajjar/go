@@ -425,6 +425,11 @@ func newTimer(when, period int64, f func(arg any, seq uintptr, delay int64), arg
 	if bubble := getg().bubble; bubble != nil {
 		t.isFake = true
 	}
+	if ownclaims {
+		// See ownreleasetimerarg.
+		ownretain(*(*unsafe.Pointer)(unsafe.Pointer(&f)))
+		ownretain(efaceOf(&arg).data)
+	}
 	t.modify(when, period, f, arg, 0)
 	t.init = true
 	return t
@@ -480,6 +485,9 @@ func (ts *timers) addHeap(t *timer) {
 		throw("ts set in timer")
 	}
 	t.ts = ts
+	if ownclaims {
+		owngrowtimers(ts)
+	}
 	ts.heap = append(ts.heap, timerWhen{t, t.when})
 	if ownheap {
 		// The array may be new. This has no effect if it is not.
@@ -845,6 +853,10 @@ func (ts *timers) take(src *timers) {
 		}
 		if nogc {
 			// Keep the array for the next P with the same ID.
+			if ownclaims {
+				// The array has no claims on the timers.
+				memclrNoHeapPointers(unsafe.Pointer(&src.heap[0]), uintptr(len(src.heap))*unsafe.Sizeof(timerWhen{}))
+			}
 			clear(src.heap)
 			src.heap = src.heap[:0]
 		} else {
@@ -1067,6 +1079,9 @@ func (ts *timers) check(now int64, bubble *synctestBubble) (rnow, pollUntil int6
 		}
 	}
 	ts.unlock()
+	if ownclaims {
+		owndrain() // what died on this stack
+	}
 
 	return now, pollUntil, ran
 }
@@ -1148,6 +1163,12 @@ func (t *timer) unlockAndRun(now int64, bubble *synctestBubble) {
 	f := t.f
 	arg := t.arg
 	seq := t.seq
+	if ownclaims {
+		// For the call of f. If t belongs to a channel, this has a claim until t is
+		// unlocked: a goroutine is blocked on it or about to look at it, or t has not
+		// been released.
+		ownretain(efaceOf(&arg).data)
+	}
 	var next int64
 	delay := now - t.when
 	if t.period > 0 {
@@ -1252,6 +1273,10 @@ func (t *timer) unlockAndRun(now int64, bubble *synctestBubble) {
 			racereleasemergeg(gp, bubble.raceaddr())
 		}
 		gp.bubble = nil
+	}
+
+	if ownclaims {
+		ownrelease(efaceOf(&arg).data)
 	}
 
 	if ts != nil {

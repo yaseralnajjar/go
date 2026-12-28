@@ -77,6 +77,9 @@ func (p *Pinner) Pin(pointer any) {
 	}
 	ptr := pinnerGetPtr(&pointer)
 	if setPinned(ptr, true) {
+		if ownclaims {
+			ownpin(p.pinner, ptr)
+		}
 		p.refs = append(p.refs, ptr)
 	}
 }
@@ -114,6 +117,9 @@ func (p *pinner) unpin() {
 	}
 	for i := range p.refs {
 		setPinned(p.refs[i], false)
+	}
+	if ownclaims {
+		ownunpin(p)
 	}
 	if nogc {
 		// Keep the array for the next use.

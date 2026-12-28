@@ -360,6 +360,9 @@ func deferproc(fn func()) {
 	d := newdefer()
 	d.link = gp._defer
 	gp._defer = d
+	if ownclaims {
+		ownretain(*(*unsafe.Pointer)(unsafe.Pointer(&fn))) // See ownstartdefer.
+	}
 	d.fn = fn
 	d.pc = sys.GetCallerPC()
 	// We must not be preempted between calling GetCallerSP and
@@ -474,6 +477,9 @@ func deferrangefunc() any {
 	d.rangefunc = true
 	d.head = new(atomic.Pointer[_defer])
 
+	if ownclaims {
+		ownretain(unsafe.Pointer(d.head)) // for the result; d has one, too
+	}
 	return d.head
 }
 
@@ -490,6 +496,9 @@ func deferprocat(fn func(), frame any) {
 		racewritepc(unsafe.Pointer(head), sys.GetCallerPC(), abi.FuncPCABIInternal(deferprocat))
 	}
 	d1 := newdefer()
+	if ownclaims {
+		ownretain(*(*unsafe.Pointer)(unsafe.Pointer(&fn))) // See ownstartdefer.
+	}
 	d1.fn = fn
 	for {
 		d1.link = head.Load()
@@ -520,6 +529,9 @@ func deferconvert(d0 *_defer) {
 			break
 		}
 	}
+	if ownclaims {
+		ownrelease(unsafe.Pointer(head))
+	}
 	if d == nil {
 		return
 	}
@@ -546,6 +558,10 @@ func deferprocStack(d *_defer) {
 	if gp.m.curg != gp {
 		// go code on the system stack can't defer
 		throw("defer on system stack")
+	}
+
+	if ownclaims {
+		ownretain(*(*unsafe.Pointer)(unsafe.Pointer(&d.fn))) // See ownstartdefer.
 	}
 
 	// fn is already set.
@@ -935,6 +951,9 @@ func (p *_panic) start(pc uintptr, sp unsafe.Pointer) {
 // Note: The "ok bool" result is necessary to correctly handle when
 // the deferred function itself was nil (e.g., "defer (func())(nil)").
 func (p *_panic) nextDefer() (func(), bool) {
+	if ownclaims {
+		ownenddefer(p)
+	}
 	gp := getg()
 
 	if !p.deferreturn {
@@ -984,6 +1003,9 @@ func (p *_panic) nextDefer() (func(), bool) {
 			}
 
 			fn := d.fn
+			if ownclaims {
+				ownstartdefer(p, fn)
+			}
 
 			p.retpc = d.pc
 
@@ -1171,6 +1193,9 @@ func gorecover() any {
 		return nil
 	}
 	p.recovered = true
+	if ownclaims {
+		ownretain(efaceOf(&p.arg).data)
+	}
 	return p.arg
 }
 
@@ -1355,6 +1380,9 @@ func recovery(gp *g) {
 			gotoPc, sp = p.startPC, uintptr(p.startSP)
 			saveOpenDeferState = false // goexit is unwinding the stack anyway
 			break
+		}
+		if ownclaims {
+			ownendpanic(p)
 		}
 
 		runningPanicDefers.Add(-1)

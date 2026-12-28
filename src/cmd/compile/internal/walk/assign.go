@@ -711,22 +711,13 @@ func extendSlice(n *ir.CallExpr, init *ir.Nodes) ir.Node {
 	// hn := l2 * sizeof(elem(s))
 	hn := typecheck.Conv(ir.NewBinaryExpr(base.Pos, ir.OMUL, l2, ir.NewInt(base.Pos, elemtype.Size())), types.Types[types.TUINTPTR])
 
-	clrname := "memclrNoHeapPointers"
-	hasPointers := elemtype.HasPointers()
-	if hasPointers {
-		clrname = "memclrHasPointers"
-		ir.CurFunc.SetWBPos(n.Pos())
-	}
-
-	var clr ir.Nodes
-	clrfn := mkcall(clrname, nil, &clr, hp, hn)
-	clr.Append(clrfn)
-	if hasPointers {
+	clr := clearElems(n.Pos(), elemtype, hp, hn)
+	if elemtype.HasPointers() {
 		// growslice will have cleared the new entries, so only
 		// if growslice isn't called do we need to do the zeroing ourselves.
-		nif.Body = append(nif.Body, clr...)
+		nif.Body = append(nif.Body, clr)
 	} else {
-		nifnz.Body = append(nifnz.Body, clr...)
+		nifnz.Body = append(nifnz.Body, clr)
 	}
 
 	typecheck.Stmts(nodes)

@@ -1,0 +1,254 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package gc_test
+
+import (
+	"internal/testenv"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+)
+
+// claimsSource has functions with a comment that lists the calls of the runtime
+// that count claims, in the order of the code. Nothing is inlined.
+const claimsSource = `package p
+
+import "unsafe"
+
+type node struct {
+	next *node
+	v    int
+}
+
+type large struct {
+	a [2]*node
+	n int
+}
+
+var global *node
+
+func use(n *node) int { return n.v } //
+
+func effect() {} //
+
+// A claim that a function gets moves to its caller.
+func fresh(v int) *node { return &node{v: v} } //
+
+func passed() *node { return fresh(1) } //
+
+// Arguments are lent, also to functions that only read them.
+func argument(n *node) int { return use(n) } //
+
+// A result is given up after its last use.
+func result() int { return use(fresh(1)) } // ownrelease
+
+func unused() { fresh(1) } // ownrelease
+
+// A loan needs no claim unless something can end it.
+func loan(n *node) int { return n.next.next.v } //
+
+func loanInCall(n *node) int { return use(n.next) } // ownretain ownrelease
+
+func loanOverCall(n *node) int { // ownretain ownrelease
+	p := n.next
+	effect()
+	return p.v
+}
+
+// A returned loan is a claim for the caller.
+func returned(n *node) *node { return n.next } // ownretain
+
+func parameter(n *node) *node { return n } // ownretain
+
+// A store takes over the claim of a result.
+func store(n *node) { n.next = fresh(1) } // ownput
+
+func storeLoan(n, m *node) { n.next = m } // ownstore
+
+func clears(n *node) { n.next = nil } // ownstore
+
+func toGlobal() { global = fresh(1) } // ownput
+
+// The words of a new object are zero.
+func initial() *node { return &node{next: fresh(1)} } //
+
+func initialLoan(n *node) *node { return &node{next: n} } // ownretain
+
+// The object that holds the slot of a loan stays until the loan ends.
+func keeps() int { return fresh(1).next.v } // ownrelease
+
+// Variables of the frame that are memory.
+func frame(l *large) int { // ownmove owndropframe
+	x := *l
+	effect()
+	return x.a[l.n].v
+}
+
+func itself(values []large) (n int) { // ownmove ownmove owndropframe owndropframe
+	var best large
+	for i := range values {
+		c := values[i]
+		p := &best
+		if c.n > p.n {
+			p = &c
+		}
+		best = *p
+	}
+	return best.n
+}
+
+// The function overwrites the parameter before it uses it.
+func overwritten(n *node) *node { // ownretain owndropframe
+	n = nil
+	set(&n)
+	return n
+}
+
+func set(p **node) { *p = global } // ownstore
+
+// The object stays until its address is a pointer again, as with
+// reflect.Value.Pointer.
+func address(n *node) uintptr { return uintptr(unsafe.Pointer(n)) } //
+
+func converted() int { // ownretain ownrelease ownrelease
+	return (*node)(unsafe.Pointer(address(fresh(1)))).v
+}
+
+// The argument of a system call stays, for which a loan is enough.
+func system(n *node) { syscall(uintptr(unsafe.Pointer(n))) } //
+
+func systemNew() { syscall(uintptr(unsafe.Pointer(fresh(1)))) } // ownrelease
+
+//go:uintptrescapes
+func syscall(p uintptr) {} //
+
+// A range over large elements has the position as an integer, and copies each
+// element.
+func positions(n *lists) (sum int) { // ownretain ownmove ownrelease owndropframe
+	for _, l := range n.all {
+		effect()
+		sum += l.n
+	}
+	return sum
+}
+
+type lists struct{ all []large }
+
+// The elements can be in a frame, where the runtime cannot find the pointers.
+func clearSlice(s []large) { clear(s) } // ownclear
+
+func clearNumbers(s []int) { clear(s) } //
+
+func extend(s []*node, n int) []*node { // ownclear ownretain ownretain
+	return append(s, make([]*node, n)...)
+}
+`
+
+// claimCalls compiles src and returns the runtime calls that count claims for
+// each function.
+func claimCalls(t *testing.T, src, setting string) map[string][]string {
+	t.Helper()
+	out, err := compile(t, filepath.Join(t.TempDir(), "x.o"), setting, "-p=p", "-l", "-S", writeSource(t, src))
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	m := make(map[string][]string)
+	var fn string
+	text := regexp.MustCompile(`^p\.(\w+) STEXT`)
+	call := regexp.MustCompile(`\tCALL\truntime\.(own\w+)\(SB\)`)
+	for line := range strings.Lines(out) {
+		if s := text.FindStringSubmatch(line); s != nil {
+			fn = s[1]
+			m[fn] = nil
+		} else if s := call.FindStringSubmatch(line); s != nil {
+			m[fn] = append(m[fn], s[1])
+		}
+	}
+	return m
+}
+
+// TestClaims checks where compiled code claims objects and gives them up.
+func TestClaims(t *testing.T) {
+	got := claimCalls(t, claimsSource, "-d=ownclaims=1,ssa/check/on")
+	n := 0
+	for _, s := range regexp.MustCompile(`(?m)^func (\w+)\(.*//(.*)$`).FindAllStringSubmatch(claimsSource, -1) {
+		n++
+		want := strings.Fields(s[2])
+		calls, ok := got[s[1]]
+		if !ok {
+			t.Errorf("%s: no code", s[1])
+		} else if !slices.Equal(calls, want) {
+			t.Errorf("%s: calls %q, want %q", s[1], calls, want)
+		}
+	}
+	if n < 20 {
+		t.Errorf("only %d functions have a comment", n)
+	}
+
+	// The other setting claims every loan, and moves no claims.
+	every := claimCalls(t, claimsSource, "-d=ownclaims=2,ssa/check/on")
+	for fn, want := range map[string][]string{
+		"loan":  {"ownretain", "ownretain", "ownrelease", "ownrelease"},
+		"store": {"ownstore", "ownrelease"},
+	} {
+		calls := slices.Sorted(slices.Values(every[fn]))
+		if slices.Sort(want); !slices.Equal(calls, want) {
+			t.Errorf("%s: calls %q with -d=ownclaims=2, want %q", fn, calls, want)
+		}
+	}
+
+	// Without the setting nothing is counted.
+	for fn, calls := range claimCalls(t, claimsSource, "-d=ownclaims=0") {
+		if len(calls) > 0 {
+			t.Errorf("%s: calls %q without the setting", fn, calls)
+		}
+	}
+}
+
+// TestClaimsRun runs the programs in testdata/claims. Each has one topic, checks
+// its own results, and fails if its rounds leave objects behind.
+func TestClaimsRun(t *testing.T) {
+	if testing.Short() {
+		t.Skip("compiles the standard library")
+	}
+	dir := filepath.Join("testdata", "claims")
+	files, err := filepath.Glob(filepath.Join(dir, "*.go"))
+	if err != nil || len(files) == 0 {
+		t.Fatalf("no programs: %v", err)
+	}
+	for _, mode := range []buildMode{claimed, claimedAll} {
+		for _, file := range files {
+			file = filepath.Base(file)
+			t.Run(strings.TrimSuffix(file, ".go")+"/"+mode.setting, func(t *testing.T) {
+				exe := filepath.Join(t.TempDir(), "x.exe")
+				buildAll(t, mode, dir, "-o="+exe, file)
+				defer os.Remove(exe)
+				run := func(debug string) (string, error) {
+					cmd := testenv.Command(t, exe)
+					cmd.Env = append(cmd.Environ(), "GODEBUG="+debug)
+					out, err := cmd.CombinedOutput()
+					return string(out), err
+				}
+				for _, debug := range []string{"", "clobberfree=1"} {
+					out, err := run(debug)
+					if err == nil {
+						t.Logf("GODEBUG=%s:\n%s", debug, out)
+						continue
+					}
+					t.Errorf("GODEBUG=%s: %v\n%.4000s", debug, err, out)
+					if strings.Contains(out, "objects stay behind") {
+						// Find out where they come from.
+						out, _ := run("memprofilerate=1")
+						t.Logf("%.8000s", out)
+						break
+					}
+				}
+			})
+		}
+	}
+}

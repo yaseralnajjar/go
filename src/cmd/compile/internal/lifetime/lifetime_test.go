@@ -20,11 +20,20 @@ import (
 	"cmd/compile/internal/gc"
 	"cmd/compile/internal/lifetime"
 	"cmd/compile/internal/ssagen"
+	"cmd/compile/internal/toolexec"
 )
 
 // TestMain runs the compiler that is linked into the test instead of the
-// tests if it finds itself executed by lifetime.Compile.
+// tests if it finds itself executed by lifetime.Compile, or by the go command
+// in TestCompiled.
 func TestMain(m *testing.M) {
+	if os.Getenv("LIFETIME_TEST_TOOLEXEC") != "" && os.Getenv("LIFETIME_TEST_COMPILE") == "" {
+		if err := toolexec.Run(os.Args[1:], "LIFETIME_TEST_COMPILE"); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
 	if os.Getenv("LIFETIME_TEST_COMPILE") != "" {
 		os.Args[0] = "compile"
 		gc.Main(func(arch *ssagen.ArchInfo) { amd64.Init(arch) })

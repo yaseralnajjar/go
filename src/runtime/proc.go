@@ -285,6 +285,9 @@ func main() {
 	if ownheap {
 		ownkeepall()
 	}
+	if ownclaims {
+		ownstartreclaimer()
+	}
 
 	if isarchive || islibrary {
 		// A program compiled with -buildmode=c-archive or c-shared
@@ -465,6 +468,9 @@ func goschedIfBusy() {
 func gopark(unlockf func(*g, unsafe.Pointer) bool, lock unsafe.Pointer, reason waitReason, traceReason traceBlockReason, traceskip int) {
 	if reason != waitReasonSleep {
 		checkTimeouts() // timeouts may expire while two goroutines keep the scheduler busy
+	}
+	if ownclaims {
+		owndrain()
 	}
 	mp := acquirem()
 	gp := mp.curg
@@ -892,6 +898,10 @@ func schedinit() {
 	worldStopped()
 
 	godebug, parsedGodebug := getGodebugEarly()
+	if ownclaims {
+		// Package strconv counts claims, which needs mallocinit.
+		parsedGodebug = false
+	}
 	if parsedGodebug {
 		parseRuntimeDebugVars(godebug)
 	}
@@ -4218,6 +4228,9 @@ func schedule() {
 	if mp.incgo {
 		throw("schedule: in cgo")
 	}
+	if ownclaims {
+		owndrain() // what died on this stack
+	}
 
 top:
 	pp := mp.p.ptr()
@@ -5410,6 +5423,9 @@ func newproc(fn *funcval) {
 	pc := sys.GetCallerPC()
 	systemstack(func() {
 		newg := newproc1(fn, gp, pc, false, waitReasonZero)
+		if ownclaims {
+			ownsetproc(newg, fn)
+		}
 
 		pp := getg().m.p.ptr()
 		runqput(pp, newg, true)

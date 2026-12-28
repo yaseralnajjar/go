@@ -299,6 +299,10 @@ func newrecord(size uintptr) unsafe.Pointer {
 	if ownheap {
 		owncountrecord(1)
 	}
+	if ownclaims {
+		s := spanOfUnchecked(uintptr(p))
+		atomic.Storeuintptr(ownword(s, s.objIndex(uintptr(p))), ownPermanent)
+	}
 	releasem(mp)
 	return p
 }

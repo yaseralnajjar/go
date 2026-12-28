@@ -19,6 +19,7 @@ import (
 	"cmd/compile/internal/amd64"
 	"cmd/compile/internal/gc"
 	"cmd/compile/internal/ssagen"
+	"cmd/compile/internal/toolexec"
 	"cmd/internal/goobj"
 )
 
@@ -27,7 +28,7 @@ import (
 // TestLowerLifetimeService.
 func TestMain(m *testing.M) {
 	if os.Getenv("GC_TEST_TOOLEXEC") != "" && os.Getenv("GC_TEST_COMPILE") == "" {
-		if err := runTool(os.Args[1:]); err != nil {
+		if err := toolexec.Run(os.Args[1:], "GC_TEST_COMPILE"); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}

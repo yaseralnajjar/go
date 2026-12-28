@@ -155,6 +155,9 @@ func selectgo(cas0 *scase, order0 *uint16, pc0 *uintptr, nsends, nrecvs int, blo
 	if blockprofilerate > 0 {
 		t0 = cputicks()
 	}
+	if ownclaims {
+		owndrain() // This may block with locks.
+	}
 
 	// The compiler rewrites selects that statically have
 	// only 0 or 1 cases plus default into simpler constructs.
@@ -642,7 +645,14 @@ func reflect_rselect(cases []runtimeSelect) (int, bool) {
 
 	// Compact sel and orig if necessary.
 	if nsends+nrecvs < len(cases) {
-		copy(sel[nsends:], sel[len(cases)-nrecvs:])
+		if ownclaims {
+			// The words of sel have no claims.
+			if nrecvs != 0 {
+				memmove(unsafe.Pointer(&sel[nsends]), unsafe.Pointer(&sel[len(cases)-nrecvs]), uintptr(nrecvs)*unsafe.Sizeof(sel[0]))
+			}
+		} else {
+			copy(sel[nsends:], sel[len(cases)-nrecvs:])
+		}
 		copy(orig[nsends:], orig[len(cases)-nrecvs:])
 	}
 
@@ -663,6 +673,13 @@ func reflect_rselect(cases []runtimeSelect) (int, bool) {
 		chosen = dflt
 	} else {
 		chosen = orig[chosen]
+	}
+	if ownclaims {
+		// The words of sel have no claims.
+		memclrNoHeapPointers(unsafe.Pointer(&sel[0]), uintptr(len(sel))*unsafe.Sizeof(sel[0]))
+		ownrelease(unsafe.Pointer(&sel[0]))
+		ownrelease(unsafe.Pointer(&orig[0]))
+		ownrelease(unsafe.Pointer(&order[0]))
 	}
 	return chosen, recvOK
 }

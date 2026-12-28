@@ -142,6 +142,9 @@ var godebugNewIncNonDefault atomic.Pointer[func(string) func()]
 func godebug_setUpdate(update func(string, string)) {
 	p := new(func(string, string))
 	*p = update
+	if ownclaims {
+		ownretain(*(*unsafe.Pointer)(unsafe.Pointer(p)))
+	}
 	godebugUpdate.Store(p)
 	godebugNotify(false)
 }
@@ -150,6 +153,9 @@ func godebug_setUpdate(update func(string, string)) {
 func godebug_setNewIncNonDefault(newIncNonDefault func(string) func()) {
 	p := new(func(string) func())
 	*p = newIncNonDefault
+	if ownclaims {
+		ownretain(*(*unsafe.Pointer)(unsafe.Pointer(p)))
+	}
 	godebugNewIncNonDefault.Store(p)
 	defaultGOMAXPROCSUpdateGODEBUG()
 }
@@ -204,6 +210,9 @@ func syscall_runtimeSetenv(key, value string) {
 	if key == "GODEBUG" {
 		p := new(string)
 		*p = value
+		if ownclaims {
+			ownretain(unsafe.Pointer(unsafe.StringData(value)))
+		}
 		godebugEnv.Store(p)
 		godebugNotify(true)
 	}

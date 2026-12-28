@@ -156,6 +156,29 @@ func TestCompiled(t *testing.T) {
 			compare(t, exe)
 		})
 	}
+	// Code that counts claims (see ssa/claims.go) does not depend on the graphs
+	// of this package. All packages of a program have to be compiled for it.
+	for _, test := range []struct{ name, setting string }{
+		{"claims", "-d=ownclaims=1"},
+		{"every claim", "-d=ownclaims=2"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if testing.Short() {
+				t.Skip("compiles the standard library")
+			}
+			if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
+				t.Skip("the test has a compiler for linux/amd64")
+			}
+			exe := filepath.Join(dir, "claims.exe")
+			cmd := testenv.Command(t, testenv.GoToolPath(t), append([]string{"build", "-o", exe, "-tags=goownership.nogc,goownership.heap,goownership.claims",
+				"-gcflags=all=" + test.setting, "-toolexec=" + testenv.Executable(t)}, files...)...)
+			cmd.Env = append(cmd.Environ(), "LIFETIME_TEST_TOOLEXEC=1", "CGO_ENABLED=0")
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("%v\n%s", err, out)
+			}
+			compare(t, exe)
+		})
+	}
 	t.Logf("%d calls, of which %d get to generic code and %d to a type from a dictionary", len(want), generic, dynamic)
 	if *randomFuncs >= 400 && (generic == 0 || dynamic == 0) {
 		t.Error("the calls leave out generic code")

@@ -67,6 +67,7 @@ type symsStruct struct {
 	TypeAssert                *obj.LSym
 	WBZero                    *obj.LSym
 	WBMove                    *obj.LSym
+	Claims                    map[string]*obj.LSym // functions that count claims, with -d=ownclaims
 	// Wasm
 	SigPanic             *obj.LSym
 	Staticuint64s        *obj.LSym

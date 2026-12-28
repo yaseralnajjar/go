@@ -314,6 +314,10 @@ func Caller(skip int) (pc uintptr, file string, line int, ok bool) {
 	if n < 1 {
 		return
 	}
+	if ownclaims {
+		pc, file, line = owncaller(rpc)
+		return pc, file, line, pc != 0
+	}
 	frame, _ := CallersFrames(rpc).Next()
 	return frame.PC, frame.File, frame.Line, frame.PC != 0
 }

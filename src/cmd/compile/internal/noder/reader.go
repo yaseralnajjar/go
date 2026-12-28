@@ -4402,6 +4402,8 @@ func addTailCall(pos src.XPos, fn *ir.Func, recv ir.Node, method *types.Field) {
 
 	if recv.Type() != nil && recv.Type().IsPtr() && method.Type.Recv().Type.IsPtr() &&
 		method.Embedded != 0 &&
+		// The receiver that the wrapper loads needs a claim during the call.
+		!base.Claims() &&
 		(types.IsInterfaceMethod(method.Type) && base.Ctxt.Arch.Name != "wasm" ||
 			!types.IsInterfaceMethod(method.Type) && !unifiedHaveInlineBody(ir.MethodExprName(dot).Func)) &&
 		// TODO: implement wasm indirect tail calls
