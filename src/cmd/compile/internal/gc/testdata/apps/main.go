@@ -83,10 +83,12 @@ func measure(run app) error {
 	if err := repeat(rounds/2 + 1); err != nil { // to fill caches and pools
 		return err
 	}
+	settle(0)
 	before := liveObjects()
 	if err := repeat(rounds); err != nil {
 		return err
 	}
+	settle(before)
 	fmt.Fprintf(os.Stderr, "leaves %.2f objects\n", float64(liveObjects()-before)/rounds)
 	fmt.Printf("sum %x\n", sum.Sum(nil))
 	return nil

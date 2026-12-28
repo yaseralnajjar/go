@@ -121,9 +121,7 @@ type plainError string
 
 func (e plainError) RuntimeError() {}
 
-func (e plainError) Error() string {
-	return string(e)
-}
+// Method Error is in callersframes.go and ownclaims.go.
 
 var _ error = plainError("")
 

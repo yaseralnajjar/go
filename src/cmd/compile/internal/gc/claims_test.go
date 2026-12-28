@@ -119,6 +119,11 @@ func converted() int { // ownretain ownrelease ownrelease
 	return (*node)(unsafe.Pointer(address(fresh(1)))).v
 }
 
+// Any calculation can lead to another address in the object.
+func rounded(a uint) *node { //
+	return (*node)(unsafe.Pointer(uintptr(unsafe.Pointer(fresh(1))) >> a << a))
+}
+
 // The argument of a system call stays, for which a loan is enough.
 func system(n *node) { syscall(uintptr(unsafe.Pointer(n))) } //
 

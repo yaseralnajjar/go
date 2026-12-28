@@ -60,5 +60,6 @@ func owncasptr(slot *unsafe.Pointer, old, new unsafe.Pointer) bool
 func ownpublisholds(o *ownOlds)
 func owntakeolds() *ownOldChunk
 func ownfreeolds(list *ownOldChunk)
+func ownoldswait(now int64) int64
 func ownstartreclaimer()
 func ownwakereclaimer()

@@ -792,6 +792,14 @@ func (lv *Liveness) epilogue() {
 				}
 			}
 		}
+		// The exit after a recovered panic reads these. Their pointers have
+		// to be right even if the stack moves on the way to the panic, where
+		// nothing else uses them.
+		for _, n := range lv.f.ExitVars {
+			if i, ok := lv.idx[n]; ok {
+				livedefer.Set(i)
+			}
+		}
 	}
 
 	// We must analyze the entry block first. The runtime assumes

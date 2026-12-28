@@ -6,7 +6,10 @@
 
 package main
 
-import _ "unsafe"
+import (
+	"time"
+	_ "unsafe"
+)
 
 //go:linkname ownlive runtime.ownlive
 func ownlive() (objects, bytes int64)
@@ -20,4 +23,15 @@ func liveObjects() int64 {
 	objects, _ := ownlive()
 	kept, _ := ownkept()
 	return objects + kept
+}
+
+// settle waits until there are at most want objects. It does not wait for longer
+// than the runtime may keep what atomic pointers have referred to.
+func settle(want int64) {
+	for range 30 {
+		time.Sleep(10 * time.Millisecond)
+		if liveObjects() <= want {
+			break
+		}
+	}
 }

@@ -50,6 +50,8 @@ type Func struct {
 	IsPgoHot    bool
 	DeferReturn *Block // avoid creating more than one deferreturn if there's multiple calls to deferproc-etc.
 
+	ExitVars []*ir.Name // variables with pointers that all exits read, also the one after a recovered panic
+
 	// when register allocation is done, maps value ids to locations
 	RegAlloc []Location
 

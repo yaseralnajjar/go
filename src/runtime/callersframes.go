@@ -2,7 +2,7 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-// These functions are not in symtab.go and mprof.go with conditions on ownclaims,
+// These functions are not in symtab.go, mprof.go and error.go with conditions on ownclaims,
 // since other packages can inline them. Then even a condition that is always false
 // would be in the export data of an ordinary runtime.
 
@@ -39,4 +39,8 @@ func (r *MemProfileRecord) Stack() []uintptr {
 		}
 	}
 	return r.Stack0[0:]
+}
+
+func (e plainError) Error() string {
+	return string(e)
 }

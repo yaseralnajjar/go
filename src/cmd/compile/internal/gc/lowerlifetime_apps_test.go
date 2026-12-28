@@ -29,8 +29,8 @@ var apps = []struct {
 	{"workers", 24.5, 0}, {"group", 25, 0}, {"cancel", 7, 0}, {"timeout", 9, 0}, {"errors", 35, 0},
 	{"recover", 17.6, 1}, // claims of frames that a panic unwinds
 	{"shapes", 13, 0}, {"generics", 39, 0}, {"iterators", 35.6, 0},
-	{"files", 81.2, 6},
-	{"client", 267, 60}, // 266.0 to 266.8 without claims, depending on the order in which its goroutines run
+	{"files", 81.2, 0},
+	{"client", 267, 0}, // 266.0 to 266.8 without claims, depending on the order in which its goroutines run
 }
 
 // TestLowerLifetimeApps runs the apps with releases.

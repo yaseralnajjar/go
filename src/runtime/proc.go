@@ -6681,6 +6681,9 @@ func sysmon() {
 					if nogc {
 						sleep = min(sleep, trimWait(now))
 					}
+					if ownclaims {
+						sleep = min(sleep, ownoldswait(now))
+					}
 					if next-now < sleep {
 						sleep = next - now
 					}
@@ -6756,6 +6759,9 @@ func sysmon() {
 			list.push(forcegc.g)
 			injectglist(&list)
 			unlock(&forcegc.lock)
+		}
+		if ownclaims && ownoldswait(now) == 0 {
+			ownwakereclaimer()
 		}
 		if debug.schedtrace > 0 && lasttrace+int64(debug.schedtrace)*1000000 <= now {
 			lasttrace = now

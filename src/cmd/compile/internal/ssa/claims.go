@@ -117,6 +117,8 @@ type claimer struct {
 	seq [][]*Value // by block ID: the values in the order of their effects
 	pos []int32    // by value ID: index in seq
 
+	address []bool // by value ID: an integer that is used as an address
+
 	node  []int32 // by value ID
 	def   []int32 // by value ID: the node that the value defines, or nodeNone
 	nodes []claimNode
@@ -250,7 +252,7 @@ func lentResult(aux *AuxCall) (arg int, ok bool) {
 // stands for all functions with this prefix.
 var quietCalls = []string{
 	"runtime.newobject", "runtime.mallocgc*", "runtime.makeslice*", "runtime.makechan*", "runtime.makemap*",
-	"runtime.convT*", "runtime.concat*", "runtime.growslice*", "runtime.intstring",
+	"runtime.convT*", "runtime.concat*", "runtime.growslice", "runtime.growsliceNoAlias", "runtime.intstring",
 	"runtime.slicebytetostring*", "runtime.stringto*", "runtime.slicerunetostring",
 	"runtime.memequal*", "runtime.strequal", "runtime.interequal", "runtime.nilinterequal", "runtime.efaceeq", "runtime.ifaceeq",
 	"runtime.cmpstring", "runtime.memmove", "runtime.memclrNoHeapPointers", "runtime.decoderune", "runtime.countrunes",
@@ -274,6 +276,16 @@ func quietCall(aux *AuxCall) bool {
 func isCall(v *Value) bool {
 	_, ok := v.Aux.(*AuxCall)
 	return ok && v.Op.IsCall()
+}
+
+// isNewMemory reports whether v is a call result that points to new memory in the
+// heap, which is zero.
+func isNewMemory(v *Value) bool {
+	if v.Op != OpSelectN || !isCall(v.Args[0]) {
+		return false
+	}
+	fn := v.Args[0].Aux.(*AuxCall).Fn
+	return fn != nil && (fn.Name == "runtime.newobject" || strings.HasPrefix(fn.Name, "runtime.makeslice") && fn.Name != "runtime.makeslicecopy")
 }
 
 func isTailCall(v *Value) bool {
@@ -579,8 +591,42 @@ func (c *claimer) hasSlots(v *Value) bool {
 	return true
 }
 
+// findAddresses finds the integers that a pointer or an argument of a call is
+// computed from. Package unsafe allows calculations with the address of an object
+// if the result is a pointer to it again. The object has to stay meanwhile.
+func (c *claimer) findAddresses() {
+	c.address = make([]bool, c.f.NumValues())
+	var work []*Value
+	add := func(v *Value) {
+		if v.Type.IsInteger() && !c.address[v.ID] {
+			c.address[v.ID] = true
+			work = append(work, v)
+		}
+	}
+	for _, b := range c.rpo {
+		for _, v := range c.seq[b.ID] {
+			if v.Op == OpConvert || isCall(v) {
+				for _, a := range v.Args {
+					add(a)
+				}
+			}
+		}
+	}
+	for len(work) > 0 {
+		v := work[len(work)-1]
+		work = work[:len(work)-1]
+		if v.Op == OpLoad || v.Op == OpSelectN {
+			continue // not computed
+		}
+		for _, a := range v.Args {
+			add(a)
+		}
+	}
+}
+
 // findNodes finds the node of each pointer.
 func (c *claimer) findNodes() {
+	c.findAddresses()
 	n := c.f.NumValues()
 	c.node = make([]int32, n)
 	c.def = make([]int32, n)
@@ -728,8 +774,6 @@ func (c *claimer) origin(v *Value) int32 {
 		}
 	case OpCondSelect:
 		n = c.meet(v, arg(0), arg(1))
-	case OpAdd64, OpSub64, OpAnd64, OpOr64, OpXor64, OpAdd32, OpSub32, OpAnd32, OpOr32, OpXor32:
-		n = c.meet(v, arg(0), arg(1))
 	case OpConst64, OpConst32:
 		if pointer {
 			return nodeStatic
@@ -739,7 +783,13 @@ func (c *claimer) origin(v *Value) int32 {
 		if pointer {
 			v.Fatalf("claims: unexpected pointer %s", v.LongString())
 		}
-		return nodeNone
+		if !c.address[v.ID] {
+			return nodeNone
+		}
+		n = nodeUnset
+		for i := range v.Args {
+			n = c.meet(v, n, arg(i))
+		}
 	}
 	switch {
 	case pointer && (n == nodeMany || n == nodeNone && v.Op == OpConvert):
@@ -844,10 +894,16 @@ func (c *claimer) step(v *Value, zero map[any]zeroMem) {
 		base, off, exact := slotBase(v.Args[0])
 		k := key(base)
 		z, known := zero[k]
-		first, last := off/ptrSize, (off+size+ptrSize-1)/ptrSize
-		var mask uint64
-		if exact && off >= 0 && last <= 64 {
-			mask = (^uint64(0) >> (64 - (last - first))) << first
+		// The words from first to last.
+		words := func(first, last int64) uint64 {
+			if !exact || first < 0 || first >= last || last > 64 {
+				return 0
+			}
+			return ^uint64(0) >> (64 - (last - first)) << first
+		}
+		mask := words(off/ptrSize, (off+size+ptrSize-1)/ptrSize)
+		if off < 0 {
+			mask = 0
 		}
 		c.fresh[v.ID] = known && exact && (z.all || mask != 0 && z.mask&mask == mask)
 		if t.HasPointers() && c.hasSlots(v) {
@@ -857,7 +913,7 @@ func (c *claimer) step(v *Value, zero map[any]zeroMem) {
 		case known && v.Op == OpZero && c.fresh[v.ID]:
 		case known && exact && mask != 0:
 			if v.Op == OpZero {
-				z.mask |= mask
+				z.mask |= words((off+ptrSize-1)/ptrSize, (off+size)/ptrSize) // not those that it clears a part of
 			} else {
 				z.all = false
 				z.mask &^= mask
@@ -884,8 +940,13 @@ func (c *claimer) step(v *Value, zero map[any]zeroMem) {
 			zero[v.Aux.(*ir.Name)] = zeroMem{true, ^uint64(0)}
 		}
 	case isCall(v):
-		if !quietCall(v.Aux.(*AuxCall)) {
+		quiet := quietCall(v.Aux.(*AuxCall))
+		if !quiet {
 			c.ends[v.ID] = true
+		}
+		// Of the quiet functions only memmove writes to memory of the caller that
+		// can have pointers.
+		if !quiet || isSameCall(v.Aux, "runtime.memmove") {
 			clear(zero)
 		}
 		for _, r := range c.results[v.ID] {
@@ -894,10 +955,8 @@ func (c *claimer) step(v *Value, zero map[any]zeroMem) {
 				delete(zero, r.slot)
 			}
 		}
-	case v.Op == OpSelectN && c.def[v.ID] >= 0:
-		if fn := v.Args[0].Aux.(*AuxCall).Fn; fn != nil && (fn.Name == "runtime.newobject" || strings.HasPrefix(fn.Name, "runtime.makeslice")) && fn.Name != "runtime.makeslicecopy" {
-			zero[v] = zeroMem{true, ^uint64(0)}
-		}
+	case c.def[v.ID] >= 0 && isNewMemory(v):
+		zero[v] = zeroMem{true, ^uint64(0)}
 	case strings.HasPrefix(v.Op.String(), "Atomic"):
 		c.ends[v.ID] = true
 		clear(zero)
@@ -990,6 +1049,10 @@ func (c *claimer) findClaims() {
 // panic. It then goes on in block DeferReturn, wherever it was. So these nodes
 // count as used from the entry to the exits. hold reports whether there are
 // new ones.
+//
+// The stack may have moved before the panic, and the stack maps of the calls that
+// lead to it do not have these nodes. So a pointer that can refer to the stack
+// must not be given up there.
 func (c *claimer) hold() bool {
 	r := c.f.DeferReturn
 	if r == nil || c.liveIn[r.ID] == nil {
@@ -1001,7 +1064,7 @@ func (c *claimer) hold() bool {
 		if !c.liveIn[r.ID].has(int32(i)) || n.leak || slices.Contains(c.held, int32(i)) {
 			continue
 		}
-		if n.v.Block == c.f.Entry {
+		if n.v.Block == c.f.Entry && isNewMemory(n.v) {
 			c.held = append(c.held, int32(i))
 		} else {
 			n.claimed = true
@@ -1504,12 +1567,19 @@ func (c *claimer) split(b *Block, i int, code edgeCode) {
 // enter prepares the variables of the frame at the entry of the function.
 func (c *claimer) enter() {
 	pos := c.f.Entry.Pos.WithNotStmt()
+	// All variables that are live in the whole function have to be zero before
+	// the first call.
 	for _, v := range c.vars {
-		switch v.enter {
-		case enterZero:
+		if v.enter == enterZero {
 			c.varDef(pos, v.name)
 			c.zero(pos, v.name)
-		case enterClaim:
+		}
+		if v.drop {
+			c.f.ExitVars = append(c.f.ExitVars, v.name)
+		}
+	}
+	for _, v := range c.vars {
+		if v.enter == enterClaim {
 			c.stats.bulk++
 			c.call(pos, "ownclaimframe", c.typ(pos, v.name.Type()), c.addr(pos, v.name))
 		}

@@ -9,3 +9,5 @@ package main
 // The ordinary runtime has nothing to count. Its garbage collector takes care of
 // what the rounds leave.
 func liveObjects() int64 { return 0 }
+
+func settle(want int64) {}

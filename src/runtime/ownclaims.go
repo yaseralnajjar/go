@@ -1031,6 +1031,10 @@ type ownOlds struct {
 const (
 	ownOldsWake  = 16  // full chunks for which ownreclaimer frees them
 	ownOldsYield = 256 // full chunks with which a goroutine that adds one lets others run
+
+	// ownOldsAge is the time in nanoseconds after which ownreclaimer also frees
+	// fewer. A single old pointer can keep any number of objects.
+	ownOldsAge = 100e6
 )
 
 // ownOldChunks has the full chunks of all Ps, and free ones.
@@ -1039,6 +1043,10 @@ var ownOldChunks struct {
 	full *ownOldChunk
 	free *ownOldChunk
 	n    atomic.Int64 // number of full ones, to read without the lock
+
+	// since is a time before which no pointer was added that is still in a
+	// chunk, or 0 if there is none.
+	since atomic.Int64
 }
 
 // ownswapptr atomically stores new in *slot and returns the old value. The slot
@@ -1100,6 +1108,9 @@ func ownretireclaim(p unsafe.Pointer) {
 		if b == nil {
 			b = ownnewchunk()
 			c.olds.chunk = b
+			if ownOldChunks.since.Load() == 0 {
+				ownOldChunks.since.CompareAndSwap(0, nanotime())
+			}
 		}
 		b.p[b.n] = uintptr(p)
 		b.n++
@@ -1200,8 +1211,33 @@ func ownreclaimer() {
 		}
 		r.due.Store(false)
 		unlock(&r.lock)
+		if ownoldswait(nanotime()) == 0 {
+			ownpublishall()
+		}
 		ownreclaim(0)
 	}
+}
+
+// ownoldswait returns how long sysmon may sleep before it has to wake the
+// reclaimer because of the age of the chunks.
+func ownoldswait(now int64) int64 {
+	since := ownOldChunks.since.Load()
+	if since == 0 {
+		return maxWhen
+	}
+	return max(since+ownOldsAge-now, 0)
+}
+
+// ownpublishall moves the chunks of all Ps to ownOldChunks.
+func ownpublishall() {
+	semacquire(&worldsema)
+	// A P that gets a chunk from now on sets the time again.
+	ownOldChunks.since.Store(0)
+	forEachP(waitReasonFlushProcCaches, func(pp *p) { ownretirewait(pp.id) })
+	// See ownflush.
+	mp := acquirem()
+	semrelease1(&worldsema, true, 0)
+	releasem(mp)
 }
 
 // ownwakereclaimer makes the goroutine call ownreclaim. The caller must not hold any
@@ -1264,6 +1300,11 @@ func ownstack(r unsafe.Pointer, stack *[32]uintptr) []uintptr {
 		}
 	}
 	return stack[:]
+}
+
+func (e plainError) Error() string {
+	ownretain(unsafe.Pointer(unsafe.StringData(string(e)))) // for the result
+	return string(e)
 }
 
 // ownendframe gives up the claims of a result of [Frames.Next].
