@@ -62,11 +62,13 @@ import (
 // A claim is given up directly after the last use, on every path. If the last
 // use is one that needs a claim, such as a store or a return, the claim moves.
 
-// Values of claimer.node other than the index of a node.
+// Values of claimer.node other than the index of a node. An integer has nodeMany
+// if it is computed from different addresses, or from one that nobody knows. A
+// pointer gets a node of its own then.
 const (
 	nodeUnset  int32 = -5 // not known yet
-	nodeMany   int32 = -4 // a phi with different nodes, only as a result of meet
-	nodeNone   int32 = -3 // not a pointer
+	nodeMany   int32 = -4
+	nodeNone   int32 = -3 // not a pointer, and not computed from one
 	nodeStatic int32 = -2
 	nodeParam  int32 = -1
 )
@@ -127,7 +129,6 @@ type claimer struct {
 	pos []int32    // by value ID: index in seq
 
 	address []addressUse // by value ID, of integers
-	mixed   []bool       // by value ID: an integer from different nodes; see meet
 
 	node  []int32 // by value ID
 	def   []int32 // by value ID: the node that the value defines, or nodeNone
@@ -190,6 +191,7 @@ func claims(f *Func) {
 		c.useLent()
 	}
 	c.sp, c.sb = f.spSb()
+	c.convertStored()
 	c.order()
 	c.sdom = f.Sdom()
 	c.findVars()
@@ -340,6 +342,19 @@ func slotBase(ptr *Value) (base *Value, off int64, exact bool) {
 			return ptr, off, exact
 		}
 		ptr = ptr.Args[0]
+	}
+}
+
+// convertStored converts the integers that are stored as pointers. The compiler
+// makes such stores for the field Data of a reflect.SliceHeader.
+func (c *claimer) convertStored() {
+	for _, b := range c.f.Blocks {
+		for _, v := range b.Values {
+			if v.Op == OpStore && v.Args[1].Type.IsInteger() && countedPointer(v.Aux.(*types.Type)) {
+				ptr := b.NewValue2(v.Pos.WithNotStmt(), OpConvert, types.Types[types.TUNSAFEPTR], v.Args[1], v.MemoryArg())
+				v.SetArg(1, ptr)
+			}
+		}
 	}
 }
 
@@ -777,17 +792,20 @@ func (c *claimer) followLoops(values []*Value, l *nodeLoops, depth int) {
 			enters := n == nodeNone && pointer && v.Op == OpConvert // see origin
 			if n == nodeMany {
 				enters = slices.ContainsFunc(c.flow(v), func(a *Value) bool {
-					return !inside(a) && c.node[a.ID] > nodeNone
+					return !inside(a) && c.node[a.ID] != nodeNone && c.node[a.ID] != nodeUnset
 				})
 			}
 			switch {
-			case !enters:
+			case enters && pointer:
+				c.node[v.ID] = c.own(v)
+			case enters:
+				c.node[v.ID] = nodeMany
+			case n == nodeMany:
+				c.node[v.ID] = nodeUnset
+				rest = append(rest, v)
+			default:
 				c.node[v.ID] = n
 				rest = append(rest, v)
-			case pointer:
-				c.node[v.ID] = c.own(v)
-			default:
-				c.node[v.ID] = nodeNone
 			}
 		}
 		if len(rest) < len(loop) {
@@ -802,7 +820,6 @@ func (c *claimer) findNodes() {
 	n := c.f.NumValues()
 	c.node = make([]int32, n)
 	c.def = make([]int32, n)
-	c.mixed = make([]bool, n)
 	for i := range c.node {
 		c.node[i] = nodeUnset
 		c.def[i] = nodeNone
@@ -814,30 +831,38 @@ func (c *claimer) findNodes() {
 	c.followLoops(all, &nodeLoops{level: make([]int32, n), index: make([]int32, n)}, 0)
 
 	// This does not change much any more. A value that has got a node of its own
-	// keeps it, needed or not, and an integer that is mixed stays mixed. So this
-	// ends.
+	// keeps it, needed or not, and an integer gets nodeMany if its node would
+	// change again. So this ends.
 	for changed := true; changed; {
 		changed = false
 		for _, b := range c.rpo {
 			for _, v := range c.seq[b.ID] {
-				if n := c.origin(v); n != c.node[v.ID] {
-					c.node[v.ID] = n
-					changed = true
+				n, old := c.origin(v), c.node[v.ID]
+				if n == old {
+					continue
 				}
+				if !countedPointer(v.Type) && old != nodeUnset && old != nodeNone {
+					if old == nodeMany {
+						continue
+					}
+					n = nodeMany
+				}
+				c.node[v.ID] = n
+				changed = true
 			}
 		}
 	}
 	c.stats.nodes = len(c.nodes)
 
-	// If a pointer is computed from a mixed integer, nobody can say how long the
-	// objects have to stay.
+	// If a pointer is computed from a phi of several addresses, nobody can say
+	// how long the objects have to stay.
 	for _, b := range c.rpo {
 		for _, v := range c.seq[b.ID] {
-			if !c.mixed[v.ID] || c.address[v.ID] != addressPointer {
+			if v.Op != OpPhi || c.node[v.ID] != nodeMany || c.address[v.ID] != addressPointer {
 				continue
 			}
-			for _, a := range c.flow(v) {
-				if n := c.node[a.ID]; n >= 0 {
+			for _, a := range v.Args {
+				for _, n := range c.sources(a) {
 					c.nodes[n].leak = true
 				}
 			}
@@ -888,31 +913,61 @@ func (c *claimer) findNodes() {
 		}
 	}
 
-	// Package unsafe allows unsafe.Pointer(v.Pointer()) for a reflect.Value,
-	// and v can have the only claim on the object. So what a call gets has to
-	// stay until its result is a pointer again.
+	// An integer that becomes a pointer with a claim of its own does not say to
+	// which object it points. So all that it is computed from have to stay until
+	// then.
 	for _, b := range c.rpo {
 		for _, v := range c.seq[b.ID] {
-			if v.Op != OpConvert || c.def[v.ID] < 0 {
-				continue
+			if v.Op == OpConvert && c.def[v.ID] >= 0 {
+				c.pending[v.ID] = c.sources(v.Args[0])
 			}
-			n := v.Args[0]
-			for n.Op == OpCopy || (n.Op == OpAdd64 || n.Op == OpAdd32) && n.Args[1].isGenericIntConst() {
-				n = n.Args[0]
-			}
-			if n.Op != OpSelectN {
-				continue
-			}
-			call := n.Args[0]
-			list := slices.Clone(c.pending[call.ID])
-			for _, a := range call.Args {
-				if n := c.node[a.ID]; n >= 0 {
-					list = append(list, n)
-				}
-			}
-			c.pending[v.ID] = list
 		}
 	}
+}
+
+// sources returns the nodes that the integer v is computed from, as far as this
+// is without phis. Package unsafe allows unsafe.Pointer(v.Pointer()) for a
+// reflect.Value, and v can have the only claim on the object. So the operands of
+// a call count as well.
+func (c *claimer) sources(v *Value) []int32 {
+	var list []int32
+	add := func(n int32) {
+		if n >= 0 && !slices.Contains(list, n) {
+			list = append(list, n)
+		}
+	}
+	work := []*Value{v}
+	for i := 0; i < len(work); i++ {
+		v := work[i]
+		add(c.node[v.ID])
+		switch {
+		case countedPointer(v.Type) || v.Op == OpPhi:
+		case v.Op == OpSelectN:
+			for _, a := range v.Args[0].Args {
+				add(c.node[a.ID])
+			}
+			for _, n := range c.pending[v.Args[0].ID] {
+				add(n)
+			}
+		default:
+			for _, a := range c.flow(v) {
+				if !slices.Contains(work, a) {
+					work = append(work, a)
+				}
+			}
+		}
+	}
+	return list
+}
+
+// isAddressCall reports whether v is a call that returns an address as an
+// integer.
+func isAddressCall(v *Value) bool {
+	if v.Op != OpStaticCall {
+		return false
+	}
+	fn := v.Aux.(*AuxCall).Fn
+	return fn != nil && (fn.Name == "reflect.Value.Pointer" || fn.Name == "reflect.Value.UnsafeAddr")
 }
 
 // lendsResult reports whether result i of the function is a loan.
@@ -961,7 +1016,7 @@ func (c *claimer) origin(v *Value) int32 {
 		return c.def[v.ID]
 	}
 	pointer := countedPointer(v.Type)
-	if !pointer && !v.Type.IsInteger() && !v.Type.IsPtrShaped() || c.mixed[v.ID] {
+	if !pointer && !v.Type.IsInteger() && !v.Type.IsPtrShaped() {
 		return nodeNone
 	}
 	arg := func(i int) int32 { return c.node[v.Args[i].ID] }
@@ -990,6 +1045,9 @@ func (c *claimer) origin(v *Value) int32 {
 	case OpSelectN, OpSelect0:
 		if pointer {
 			return c.own(v)
+		}
+		if isAddressCall(v.Args[0]) {
+			return nodeMany
 		}
 		return nodeNone
 	case OpOffPtr, OpAddPtr, OpSubPtr, OpPtrIndex, OpNilCheck, OpCopy, OpConvert:
@@ -1024,10 +1082,6 @@ func (c *claimer) origin(v *Value) int32 {
 	case pointer && n == nodeNone:
 		return nodeStatic // an itab or a type, which are integers in interfaces
 	}
-	if n == nodeMany {
-		c.mixed[v.ID] = true
-		return nodeNone
-	}
 	return n
 }
 
@@ -1050,18 +1104,18 @@ func (c *claimer) meet(v *Value, m, n int32) int32 {
 	// An integer that has the bits of a pointer, which only code with package
 	// unsafe and loops over slices have. Such a value cannot have a claim,
 	// because it may point behind the object. It keeps the claim of the node.
-	// If there is no single node for that, the claims are never given up. This
-	// is also so for a phi that is not always behind the node. If both are in
-	// one block, the phi has the address of the object of the last round.
-	if m == nodeMany || n == nodeMany {
-		return nodeMany
-	}
+	// There may be no single node for that: only one of the addresses is that of
+	// the object, and the others are part of the offset, but it could be any.
+	// A phi has to be behind the node, too. If both are in one block, the phi
+	// has the address of the object of the last round.
 	m, n = min(m, n), max(m, n)
-	if n < 0 {
-		return n
-	}
-	if b := c.nodes[n].v.Block; m >= 0 || v.Op == OpPhi && (b == v.Block || !c.sdom.IsAncestorEq(b, v.Block)) {
+	if m != nodeNone { // different addresses
 		return nodeMany
+	}
+	if n >= 0 && v.Op == OpPhi {
+		if b := c.nodes[n].v.Block; b == v.Block || !c.sdom.IsAncestorEq(b, v.Block) {
+			return nodeMany
+		}
 	}
 	return n
 }
@@ -1260,11 +1314,7 @@ func (c *claimer) uses(v *Value) []int32 {
 		OpOffPtr, OpAddPtr, OpSubPtr, OpPtrIndex, OpNilCheck, OpCopy:
 		return nil // phis use their operands on the edges
 	case OpConvert:
-		// If it has a node of its own, it claims the object that the integer
-		// points to, which has to be there still.
-		if c.def[v.ID] >= 0 {
-			list = c.appendUse(list, c.node[v.Args[0].ID])
-		}
+		// Uses only what is in pending.
 	case OpMakeResult:
 		list = append(list, c.held...)
 		fallthrough
