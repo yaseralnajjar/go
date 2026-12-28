@@ -119,15 +119,15 @@ type claimer struct {
 	sdom   SparseTree
 	rpo    []*Block
 
-	all    bool                  // claim every loan and move no claims, to compare with
-	lends  bool                  // the results of this function are loans
-	lent   [maxLentResult]uint32 // not 0 for the results in registers that are loans; see ClaimFacts
-	stable bool                  // the nodes of all operands are final
+	all   bool                  // claim every loan and move no claims, to compare with
+	lends bool                  // the results of this function are loans
+	lent  [maxLentResult]uint32 // not 0 for the results in registers that are loans; see ClaimFacts
 
 	seq [][]*Value // by block ID: the values in the order of their effects
 	pos []int32    // by value ID: index in seq
 
-	address []bool // by value ID: an integer that is used as an address
+	address []addressUse // by value ID, of integers
+	mixed   []bool       // by value ID: an integer from different nodes; see meet
 
 	node  []int32 // by value ID
 	def   []int32 // by value ID: the node that the value defines, or nodeNone
@@ -615,23 +615,34 @@ func (c *claimer) hasSlots(v *Value) bool {
 	return true
 }
 
+// An addressUse says what becomes of an integer that may be an address.
+type addressUse uint8
+
+const (
+	addressArgument addressUse = iota + 1 // an argument of a call, perhaps a system call
+	addressPointer                        // a pointer, perhaps after a calculation
+)
+
 // findAddresses finds the integers that a pointer or an argument of a call is
 // computed from. Package unsafe allows calculations with the address of an object
 // if the result is a pointer to it again. The object has to stay meanwhile.
 func (c *claimer) findAddresses() {
-	c.address = make([]bool, c.f.NumValues())
+	c.address = make([]addressUse, c.f.NumValues())
 	var work []*Value
-	add := func(v *Value) {
-		if v.Type.IsInteger() && !c.address[v.ID] {
-			c.address[v.ID] = true
+	add := func(v *Value, use addressUse) {
+		if v.Type.IsInteger() && c.address[v.ID] < use {
+			c.address[v.ID] = use
 			work = append(work, v)
 		}
 	}
 	for _, b := range c.rpo {
 		for _, v := range c.seq[b.ID] {
-			if v.Op == OpConvert || isCall(v) {
+			switch {
+			case v.Op == OpConvert:
+				add(v.Args[0], addressPointer)
+			case isCall(v):
 				for _, a := range v.Args {
-					add(a)
+					add(a, addressArgument)
 				}
 			}
 		}
@@ -643,7 +654,7 @@ func (c *claimer) findAddresses() {
 			continue // not computed
 		}
 		for _, a := range v.Args {
-			add(a)
+			add(a, c.address[v.ID])
 		}
 	}
 }
@@ -663,7 +674,7 @@ func (c *claimer) flow(v *Value) []*Value {
 	case OpLoad, OpSelectN, OpSelect0, OpArg, OpArgIntReg:
 		return nil
 	}
-	if !c.address[v.ID] {
+	if c.address[v.ID] == 0 {
 		return nil
 	}
 	return v.Args
@@ -682,8 +693,20 @@ type nodeLoops struct {
 // loop. Otherwise the values where they enter get nodes of their own, and what
 // is left of the loop is taken apart in the same way. This is how Braun et al.
 // find phis that are not needed ("Simple and Efficient Construction of Static
-// Single Assignment Form").
-func (c *claimer) followLoops(values []*Value, l *nodeLoops) {
+// Single Assignment Form"). The depth is the number of loops that this has
+// taken apart around the values.
+func (c *claimer) followLoops(values []*Value, l *nodeLoops, depth int) {
+	const maxDepth = 100 // for functions with thousands of labels
+	if depth > maxDepth {
+		for _, v := range values {
+			c.node[v.ID] = nodeUnset
+			if v.Op == OpPhi && countedPointer(v.Type) {
+				c.node[v.ID] = c.own(v) // needed or not
+			}
+		}
+		return
+	}
+
 	l.calls++
 	level := l.calls
 	for _, v := range values {
@@ -768,7 +791,7 @@ func (c *claimer) followLoops(values []*Value, l *nodeLoops) {
 			}
 		}
 		if len(rest) < len(loop) {
-			c.followLoops(rest, l)
+			c.followLoops(rest, l, depth+1)
 		}
 	}
 }
@@ -779,6 +802,7 @@ func (c *claimer) findNodes() {
 	n := c.f.NumValues()
 	c.node = make([]int32, n)
 	c.def = make([]int32, n)
+	c.mixed = make([]bool, n)
 	for i := range c.node {
 		c.node[i] = nodeUnset
 		c.def[i] = nodeNone
@@ -787,10 +811,11 @@ func (c *claimer) findNodes() {
 	for _, b := range c.rpo {
 		all = append(all, c.seq[b.ID]...)
 	}
-	c.followLoops(all, &nodeLoops{level: make([]int32, n), index: make([]int32, n)})
+	c.followLoops(all, &nodeLoops{level: make([]int32, n), index: make([]int32, n)}, 0)
 
 	// This does not change much any more. The result is right in any case, but a
-	// value that has got a node of its own keeps it, needed or not.
+	// value that has got a node of its own keeps it, needed or not, and an integer
+	// that is mixed stays mixed. So this ends.
 	for changed := true; changed; {
 		changed = false
 		for _, b := range c.rpo {
@@ -804,11 +829,18 @@ func (c *claimer) findNodes() {
 	}
 	c.stats.nodes = len(c.nodes)
 
-	// See meet.
-	c.stable = true
+	// If a pointer is computed from a mixed integer, nobody can say how long the
+	// objects have to stay.
 	for _, b := range c.rpo {
 		for _, v := range c.seq[b.ID] {
-			c.origin(v)
+			if !c.mixed[v.ID] || c.address[v.ID] != addressPointer {
+				continue
+			}
+			for _, a := range c.flow(v) {
+				if n := c.node[a.ID]; n >= 0 {
+					c.nodes[n].leak = true
+				}
+			}
 		}
 	}
 
@@ -888,29 +920,28 @@ func (c *claimer) lendsResult(i int) bool { return c.lends || i < maxLentResult 
 
 // findTakers finds the phis that something takes over a claim of.
 func (c *claimer) findTakers() {
-	takes := func(v *Value) bool {
-		n := c.node[v.ID]
-		if n < 0 || c.nodes[n].v.Op != OpPhi || c.nodes[n].takes {
-			return false
-		}
-		c.nodes[n].takes = true
-		return true
-	}
-	for changed := true; changed; {
-		changed = false
-		for _, b := range c.rpo {
-			for _, v := range c.seq[b.ID] {
-				if val := c.consumed(v); val != nil {
-					changed = takes(val) || changed
-				}
-				if n := c.def[v.ID]; v.Op == OpMakeResult || v.Op == OpPhi && n >= 0 && c.nodes[n].takes {
-					for i, a := range v.Args {
-						if v.Op == OpPhi || !c.lendsResult(i) {
-							changed = takes(a) || changed
-						}
-					}
+	var work []*Value // values whose claims something takes over
+	for _, b := range c.rpo {
+		for _, v := range c.seq[b.ID] {
+			if val := c.consumed(v); val != nil {
+				work = append(work, val)
+			}
+			if v.Op != OpMakeResult {
+				continue
+			}
+			for i, a := range v.Args {
+				if !c.lendsResult(i) {
+					work = append(work, a)
 				}
 			}
+		}
+	}
+	for len(work) > 0 {
+		v := work[len(work)-1]
+		work = work[:len(work)-1]
+		if n := c.node[v.ID]; n >= 0 && c.nodes[n].v.Op == OpPhi && !c.nodes[n].takes {
+			c.nodes[n].takes = true
+			work = append(work, c.nodes[n].v.Args...)
 		}
 	}
 }
@@ -930,7 +961,7 @@ func (c *claimer) origin(v *Value) int32 {
 		return c.def[v.ID]
 	}
 	pointer := countedPointer(v.Type)
-	if !pointer && !v.Type.IsInteger() && !v.Type.IsPtrShaped() {
+	if !pointer && !v.Type.IsInteger() && !v.Type.IsPtrShaped() || c.mixed[v.ID] {
 		return nodeNone
 	}
 	arg := func(i int) int32 { return c.node[v.Args[i].ID] }
@@ -979,7 +1010,7 @@ func (c *claimer) origin(v *Value) int32 {
 		if pointer {
 			v.Fatalf("claims: unexpected pointer %s", v.LongString())
 		}
-		if !c.address[v.ID] {
+		if c.address[v.ID] == 0 {
 			return nodeNone
 		}
 		n = nodeUnset
@@ -994,6 +1025,7 @@ func (c *claimer) origin(v *Value) int32 {
 		return nodeStatic // an itab or a type, which are integers in interfaces
 	}
 	if n == nodeMany {
+		c.mixed[v.ID] = true
 		return nodeNone
 	}
 	return n
@@ -1018,18 +1050,17 @@ func (c *claimer) meet(v *Value, m, n int32) int32 {
 	// An integer that has the bits of a pointer, which only code with package
 	// unsafe and loops over slices have. Such a value cannot have a claim,
 	// because it may point behind the object. It keeps the claim of the node.
-	// If there is no single node for that, the claims are never given up.
+	// If there is no single node for that, the claims are never given up. This
+	// is also so for a phi that is not always behind the node. If both are in
+	// one block, the phi has the address of the object of the last round.
 	if m == nodeMany || n == nodeMany {
 		return nodeMany
 	}
 	m, n = min(m, n), max(m, n)
-	if n >= 0 && (m >= 0 || v.Op == OpPhi && !c.sdom.IsAncestorEq(c.nodes[n].v.Block, v.Block)) {
-		if c.stable {
-			c.nodes[n].leak = true
-			if m >= 0 {
-				c.nodes[m].leak = true
-			}
-		}
+	if n < 0 {
+		return n
+	}
+	if b := c.nodes[n].v.Block; m >= 0 || v.Op == OpPhi && (b == v.Block || !c.sdom.IsAncestorEq(b, v.Block)) {
 		return nodeMany
 	}
 	return n

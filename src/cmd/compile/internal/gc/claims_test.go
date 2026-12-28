@@ -219,6 +219,27 @@ func either(n *node, first bool) int { // ownretain ownretain ownretain ownrelea
 	return (*node)(unsafe.Pointer(a)).v
 }
 
+func oneOfThree(l *large, i int) int { // ownretain ownretain ownretain ownretain ownrelease
+	var a uintptr
+	switch i {
+	case 0:
+		a = uintptr(unsafe.Pointer(l.a[0]))
+	case 1:
+		a = uintptr(unsafe.Pointer(l.a[1]))
+	default:
+		a = uintptr(unsafe.Pointer(global))
+	}
+	effect()
+	return (*node)(unsafe.Pointer(a)).v
+}
+
+// A number that nothing makes a pointer of does not keep the objects.
+func number2(l *large) int { //
+	return hash(uintptr(unsafe.Pointer(l.a[0]))*31 + uintptr(unsafe.Pointer(l.a[1])))
+}
+
+func hash(h uintptr) int { effect(); return int(h) } //
+
 // The argument of a system call stays, for which a loan is enough.
 func system(n *node) { syscall(uintptr(unsafe.Pointer(n))) } //
 
