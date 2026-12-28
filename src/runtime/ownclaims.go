@@ -69,9 +69,15 @@
 // # Pointer atomics
 //
 // A load by ownloadptr takes a claim on what it has found. The slot may refer to
-// something else by then, and must not have given up its claim. So the functions
-// that replace a pointer atomically put the old one on a list. The claim is given
-// up when each P has been at a safe point after that. See ownretireclaim.
+// something else by then, and must not have given up its claim. So each P says from
+// which slot it is loading, and whoever replaces a pointer atomically looks at that
+// first. If somebody is loading from the same slot, the old pointer goes to a list, and
+// the claim is given up when each P has been at a safe point after that. See ownloading
+// and ownretireclaim.
+//
+// A slot that is not an atomic.Pointer always takes the second way. Package sync, and
+// copies of its Pool, read such a slot by an ordinary load. They cannot be preempted
+// before they are done with the pointer, so they are not at a safe point.
 //
 // # Weak pointers
 //
@@ -161,6 +167,14 @@ type ownG struct {
 	// a claim, the last one first. They are not in the list of panics.
 	returns *_panic
 }
+
+// An ownP is what other Ps have to know about a P.
+type ownP struct {
+	loading uintptr // atomic; address of the slot from which ownloadptr loads, or 0
+}
+
+// ownLoadSpins is how often ownloading looks at a P that loads from the slot.
+const ownLoadSpins = 64
 
 // Interface to compiled code. For ownretain and ownrelease, see ownclaims_*.go.
 
@@ -267,14 +281,18 @@ func ownclear(typ *_type, p unsafe.Pointer, n uintptr) {
 
 // ownloadptr atomically loads *slot and returns it with a claim.
 //
-// Whoever replaces the pointer gives up the claim of the slot only when this P
-// has been at a safe point, and there is none in this function.
+// Whoever replaces the pointer gives up the claim of the slot only when they know that
+// this P does not load from it, see ownloading, or that it has been at a safe point, and
+// there is none in this function.
 //
 //go:linkname ownloadptr
 //go:nosplit
 func ownloadptr(slot *unsafe.Pointer) unsafe.Pointer {
+	own := &getg().m.p.ptr().own
+	atomic.Xchguintptr(&own.loading, uintptr(unsafe.Pointer(slot)))
 	p := atomic.Loadp(unsafe.Pointer(slot))
 	ownretain(p)
+	own.loaded()
 	return p
 }
 
@@ -1464,28 +1482,72 @@ var ownOldChunks struct {
 //
 //go:nosplit
 func ownswapptr(slot *unsafe.Pointer, new unsafe.Pointer, result bool) unsafe.Pointer {
-	_ = *slot // panic before taking a claim
-	self := ownfind(uintptr(unsafe.Pointer(slot)))
-	if w := ownfind(uintptr(new)); w != nil && w != self {
-		ownadd(w, uintptr(new))
-	}
-	old := unsafe.Pointer(sync_atomic_SwapUintptr((*uintptr)(noescape(unsafe.Pointer(slot))), uintptr(new)))
-	if w := ownfind(uintptr(old)); w != nil {
-		if result {
-			ownadd(w, uintptr(old))
-		}
-		if w != self {
-			ownretireclaim(old)
-		}
-	}
-	return old
+	return ownswapslot(slot, new, result, false)
 }
 
 // owncasptr is the same for a compare-and-swap operation.
 //
 //go:nosplit
 func owncasptr(slot *unsafe.Pointer, old, new unsafe.Pointer) bool {
-	_ = *slot // as in ownswapptr
+	return owncasslot(slot, old, new, false)
+}
+
+// Compiled code calls the next three functions for the methods of atomic.Pointer. Nobody
+// can read such a slot but by ownloadptr. So the claim on the old value can end at once,
+// unless ownloading says otherwise.
+
+//go:linkname ownstoretyped
+//go:nosplit
+func ownstoretyped(slot *unsafe.Pointer, new unsafe.Pointer) {
+	owndrain()
+	ownswapslot(slot, new, false, true)
+}
+
+//go:linkname ownswaptyped
+//go:nosplit
+func ownswaptyped(slot *unsafe.Pointer, new unsafe.Pointer) unsafe.Pointer {
+	owndrain()
+	return ownswapslot(slot, new, true, true)
+}
+
+//go:linkname owncastyped
+//go:nosplit
+func owncastyped(slot *unsafe.Pointer, old, new unsafe.Pointer) bool {
+	owndrain()
+	return owncasslot(slot, old, new, true)
+}
+
+// ownswapslot is ownswapptr. typed says that slot is only read by ownloadptr.
+//
+//go:nosplit
+func ownswapslot(slot *unsafe.Pointer, new unsafe.Pointer, result, typed bool) unsafe.Pointer {
+	_ = *slot // panic before taking a claim
+	self := ownfind(uintptr(unsafe.Pointer(slot)))
+	if w := ownfind(uintptr(new)); w != nil && w != self {
+		ownadd(w, uintptr(new))
+	}
+	old := unsafe.Pointer(sync_atomic_SwapUintptr((*uintptr)(noescape(unsafe.Pointer(slot))), uintptr(new)))
+	w := ownfind(uintptr(old))
+	switch {
+	case w == nil:
+	case result && w != self && typed && !ownloading(slot):
+		// The caller gets the claim of the slot.
+	default:
+		if result {
+			ownadd(w, uintptr(old))
+		}
+		if w != self {
+			ownendslot(slot, old, w, typed)
+		}
+	}
+	return old
+}
+
+// owncasslot is owncasptr. typed is as for ownswapslot.
+//
+//go:nosplit
+func owncasslot(slot *unsafe.Pointer, old, new unsafe.Pointer, typed bool) bool {
+	_ = *slot // as in ownswapslot
 	self := ownfind(uintptr(unsafe.Pointer(slot)))
 	w := ownfind(uintptr(new))
 	if w == self {
@@ -1501,9 +1563,38 @@ func owncasptr(slot *unsafe.Pointer, old, new unsafe.Pointer) bool {
 		return false
 	}
 	if w := ownfind(uintptr(old)); w != nil && w != self {
-		ownretireclaim(old)
+		ownendslot(slot, old, w, typed)
 	}
 	return true
+}
+
+// ownendslot gives up the claim of slot on old, which has the word w and is not in the
+// slot any more.
+//
+//go:nosplit
+func ownendslot(slot *unsafe.Pointer, old unsafe.Pointer, w *uintptr, typed bool) {
+	if typed && !ownloading(slot) {
+		ownsub(w, uintptr(old))
+	} else {
+		ownretireclaim(old)
+	}
+}
+
+// ownloading reports whether an ownloadptr that has found the old value of slot may not
+// have its claim yet. The caller has replaced the value by an operation that is
+// sequentially consistent, as is that by which ownloadptr says what it is going to load.
+// So one that this function does not see finds the new value.
+//
+//go:nosplit
+func ownloading(slot *unsafe.Pointer) bool {
+	for _, pp := range allp {
+		for n := 0; atomic.Loaduintptr(&pp.own.loading) == uintptr(unsafe.Pointer(slot)); n++ {
+			if n == ownLoadSpins {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // ownretireclaim gives up a claim on p when each P has been at a safe point.

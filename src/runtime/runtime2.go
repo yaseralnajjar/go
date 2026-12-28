@@ -788,6 +788,7 @@ type p struct {
 	mcache      *mcache
 	pcache      pageCache
 	raceprocctx uintptr
+	own         ownP // if ownclaims is set
 
 	// oldm is the previous m this p ran on.
 	//

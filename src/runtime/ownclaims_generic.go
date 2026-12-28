@@ -6,7 +6,10 @@
 
 package runtime
 
-import "unsafe"
+import (
+	"internal/runtime/atomic"
+	"unsafe"
+)
 
 // ownretain takes a claim on the object that p points into, if any. The caller
 // must know that somebody else keeps a claim meanwhile.
@@ -38,3 +41,9 @@ func owngive(p unsafe.Pointer) {
 		ownsub(word, uintptr(p))
 	}
 }
+
+// loaded says that the P does not load any more. Others must not see this before the
+// claim that ownloadptr has taken.
+//
+//go:nosplit
+func (own *ownP) loaded() { atomic.Storeuintptr(&own.loading, 0) }

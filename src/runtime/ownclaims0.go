@@ -24,6 +24,7 @@ const (
 type ownOlds struct{}
 type ownOldChunk struct{}
 type ownPanic struct{}
+type ownP struct{}
 
 // Because ownclaims is false, none of these functions should be called. They have
 // no body for the same reasons as those in nogc0.go. None can be a method, since the

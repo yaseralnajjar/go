@@ -39,6 +39,12 @@ func ownrelease(p unsafe.Pointer)
 //go:noescape
 func owngive(p unsafe.Pointer)
 
+// loaded says that the P does not load any more. The processor does not let others see
+// this before the claim that ownloadptr has taken.
+//
+//go:nosplit
+func (own *ownP) loaded() { own.loading = 0 }
+
 // These do what the assembly code of the functions above leaves to them. If word is
 // not nil, it is the word of the object, and n is its value as in ownaddslow and
 // ownsubslow. Otherwise n is 0 if the caller did not find the object.
