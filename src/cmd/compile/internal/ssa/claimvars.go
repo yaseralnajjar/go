@@ -7,6 +7,7 @@ package ssa
 import (
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/types"
+	"iter"
 	"math/bits"
 	"slices"
 	"strings"
@@ -25,11 +26,35 @@ import (
 // the frame, and in results of calls that got it, but in no other memory. Where this
 // file does not know what becomes of an address, the variable stays until the function
 // returns.
+//
+// A call can store addresses in variables too. For escape analysis, a store through a
+// pointer is one to the heap, so only code that names a variable can store an address of
+// the frame in it. Outside of this function these are its closures, and ir.Name knows
+// from escape analysis which variables they concern. Functions without a body are the
+// exception, like those that walk calls: mapIterStart stores the address of the map in
+// the iterator. They only store something where an argument points to.
 
 // varSet is a set of variables of the frame. Bit frameVar.bit stands for a variable.
 type varSet uint64
 
-const maxVarSet = 64
+const (
+	maxVars = 63
+
+	// otherVars stands for all variables with slots that have no bit of their own.
+	// They stay until the function returns, and so does what they have an address of.
+	otherVars varSet = 1 << maxVars
+)
+
+// all returns an iterator over the bits of s.
+func (s varSet) all() iter.Seq[int] {
+	return func(yield func(int) bool) {
+		for ; s != 0; s &= s - 1 {
+			if !yield(bits.TrailingZeros64(uint64(s))) {
+				return
+			}
+		}
+	}
+}
 
 // varUses says which variables the pointers of a function refer to.
 type varUses struct {
@@ -39,27 +64,32 @@ type varUses struct {
 	// that it relies on because it was loaded from a slot and has no claim.
 	addr, loan []varSet
 
-	names  []*ir.Name        // by bit
-	inner  [maxVarSet]varSet // by bit: the variables with an address in this one
-	pinned varSet            // stay until the function returns
+	stack   map[ID][]*Value     // by call: the stores of its arguments on the stack
+	inner   [maxVars + 1]varSet // by bit: the variables with an address in this one
+	holders varSet              // closures can store addresses in these
+	pinned  varSet              // stay until the function returns
 }
 
 // frameEnds says where variables of the frame give up their claims before the function
 // returns.
 type frameEnds struct {
+	names  []*ir.Name      // by bit
 	vars   varSet          // the variables that do this
 	after  map[ID]varSet   // by value: those that nothing uses after it
 	edge   map[Edge]varSet // from a block and the index of its successor
 	atExit map[ID]varSet   // by MakeResult: those that still have claims
 }
 
-// set returns the variable name as a set, which is empty if it always stays until the
-// function returns.
+// set returns the variable name as a set, which is empty if it has no slots.
 func (c *claimer) set(name *ir.Name) varSet {
-	if i, ok := c.varOf[name]; ok && c.vars[i].bit >= 0 {
-		return 1 << c.vars[i].bit
+	i, ok := c.varOf[name]
+	switch {
+	case !ok:
+		return 0
+	case c.vars[i].bit < 0:
+		return otherVars
 	}
-	return 0
+	return 1 << c.vars[i].bit
 }
 
 // findFrameEnds finds out where claims of variables end.
@@ -68,17 +98,37 @@ func (c *claimer) findFrameEnds() {
 	if !c.f.Config.optimize {
 		return // for the debugger
 	}
-	u := &varUses{c: c}
-	for i := range c.vars {
-		v := &c.vars[i]
-		if v.auto && v.drop && v.enter == enterZero && !v.name.OpenDeferSlot() && len(u.names) < maxVarSet {
-			v.bit = len(u.names)
-			u.names = append(u.names, v.name)
+	u := &varUses{c: c, stack: map[ID][]*Value{}, holders: otherVars, pinned: otherVars}
+	add := func(v *frameVar) {
+		if len(c.frame.names) == maxVars {
+			return
+		}
+		v.bit = len(c.frame.names)
+		c.frame.names = append(c.frame.names, v.name)
+		if v.name.HoldsFrameAddr() {
+			u.holders |= 1 << v.bit
 		}
 	}
-	if len(u.names) == 0 {
+	canEnd := func(v *frameVar) bool {
+		return v.auto && v.drop && v.enter == enterZero && !v.name.OpenDeferSlot()
+	}
+	for i := range c.vars {
+		if v := &c.vars[i]; canEnd(v) {
+			add(v)
+		}
+	}
+	free := varSet(1)<<len(c.frame.names) - 1
+	if free == 0 {
 		return
 	}
+	// Parameters and results stay, but it is good to know which addresses they have.
+	for i := range c.vars {
+		if v := &c.vars[i]; v.name.Class != ir.PAUTO {
+			add(v)
+		}
+	}
+	u.findArguments()
+
 	n := c.f.NumValues()
 	masks := make([]varSet, 2*n)
 	u.addr, u.loan = masks[:n], masks[n:]
@@ -92,7 +142,30 @@ func (c *claimer) findFrameEnds() {
 			}
 		}
 	}
-	u.findEnds()
+	u.findEnds(free &^ u.pinned)
+	if checkEnabled {
+		u.check()
+	}
+}
+
+// findArguments finds the stores of arguments on the stack, which directly precede the
+// call.
+func (u *varUses) findArguments() {
+	for _, b := range u.c.rpo {
+		var stores []*Value
+		for _, v := range u.c.seq[b.ID] {
+			switch {
+			case (v.Op == OpStore || v.Op == OpMove) && isOutgoing(v.Args[0]):
+				stores = append(stores, v)
+			case isCall(v) && len(stores) > 0:
+				u.stack[v.ID] = stores
+				stores = nil
+			}
+		}
+		if len(stores) > 0 {
+			stores[0].Fatalf("claims: an argument without a call: %s", stores[0].LongString())
+		}
+	}
 }
 
 // closure adds the variables to s that others in s have an address in.
@@ -106,23 +179,60 @@ func (u *varUses) closure(s varSet) varSet {
 	return s
 }
 
+// contents returns the variables that the memory at address ptr can have an address in.
+func (u *varUses) contents(ptr *Value) varSet {
+	var inner varSet
+	for i := range u.addr[ptr.ID].all() {
+		inner |= u.inner[i]
+	}
+	return u.closure(inner)
+}
+
+// arguments returns the variables that the arguments of a call have an address in, and
+// those that they rely on. If an argument is a variable that was copied to the stack,
+// the pointers in it rely on the variable.
+func (u *varUses) arguments(call *Value) (addr, loan varSet) {
+	for _, a := range call.Args {
+		addr |= u.addr[a.ID]
+		loan |= u.loan[a.ID]
+	}
+	for _, store := range u.stack[call.ID] {
+		a := store.Args[1]
+		loan |= u.loan[a.ID]
+		if store.Op == OpMove {
+			addr |= u.contents(a)
+			loan |= u.addr[a.ID]
+		} else {
+			addr |= u.addr[a.ID]
+		}
+	}
+	return addr, loan
+}
+
 func (u *varUses) pin(s varSet) bool {
 	old := u.pinned
 	u.pinned = u.closure(u.pinned | s)
 	return u.pinned != old
 }
 
+// hold notes that variable i can have addresses in the variables of s.
+func (u *varUses) hold(i int, s varSet) bool {
+	x := varSet(1) << i
+	if u.holders&x == 0 {
+		// The program never stores the address of a variable in x. It is in s because
+		// a call got the address of x, or because it returned a pointer.
+		s &^= x
+	}
+	old := u.inner[i]
+	u.inner[i] |= s
+	return u.pinned&x != 0 && u.pin(s) || u.inner[i] != old
+}
+
 // put notes that the memory at address ptr can have addresses in the variables of s.
 func (u *varUses) put(ptr *Value, s varSet) bool {
-	if s == 0 {
-		return false
-	}
 	if base, _, _ := slotBase(ptr); base.Op == OpLocalAddr {
 		if x := u.c.set(base.Aux.(*ir.Name)); x != 0 {
-			i := bits.TrailingZeros64(uint64(x))
-			old := u.inner[i]
-			u.inner[i] |= s &^ x
-			return u.inner[i] != old || x&u.pinned != 0 && u.pin(s)
+			return u.hold(bits.TrailingZeros64(uint64(x)), s)
 		}
 	}
 	return u.pin(s)
@@ -137,19 +247,21 @@ func (u *varUses) step(v *Value) bool {
 		addr |= u.addr[a.ID]
 		loan |= u.loan[a.ID]
 	}
+	pin := func(a *Value) {
+		changed = u.pin(u.addr[a.ID]|u.loan[a.ID]) || changed
+	}
 	// A pointer that comes from memory at address a.
 	load := func(a *Value) {
-		inner := varSet(0)
-		for s := u.addr[a.ID]; s != 0; s &= s - 1 {
-			inner |= u.inner[bits.TrailingZeros64(uint64(s))]
-		}
-		addr |= u.closure(inner)
+		addr |= u.contents(a)
 		if n := c.node[v.ID]; n < 0 || !c.nodes[n].claimed {
 			loan |= u.addr[a.ID] | u.loan[a.ID]
 		}
 	}
-	isPointer := v.Type.IsPtrShaped() || v.Type.IsUnsafePtr() || countedPointer(v.Type) ||
-		int(v.ID) < len(c.address) && c.address[v.ID] != 0 // an integer that becomes a pointer
+	var use addressUse // of an integer
+	if int(v.ID) < len(c.address) {
+		use = c.address[v.ID]
+	}
+	isPointer := v.Type.IsPtrShaped() || v.Type.IsUnsafePtr() || countedPointer(v.Type) || use != 0
 	switch {
 	case v.Op == OpLocalAddr:
 		addr = c.set(v.Aux.(*ir.Name))
@@ -168,63 +280,40 @@ func (u *varUses) step(v *Value) bool {
 		if isPointer {
 			load(v.Args[0])
 		}
+	case (v.Op == OpStore || v.Op == OpMove) && isOutgoing(v.Args[0]):
+		// See arguments.
 	case v.Op == OpStore:
-		val := v.Args[1]
-		changed = u.put(v.Args[0], u.addr[val.ID])
+		changed = u.put(v.Args[0], u.addr[v.Args[1].ID])
 		if !c.hasSlots(v) {
-			changed = u.pin(u.addr[val.ID]|u.loan[val.ID]) || changed
+			pin(v.Args[1])
 		}
 	case v.Op == OpMove:
-		inner := varSet(0)
-		for s := u.addr[v.Args[1].ID]; s != 0; s &= s - 1 {
-			inner |= u.inner[bits.TrailingZeros64(uint64(s))]
-		}
-		changed = u.put(v.Args[0], u.closure(inner))
+		changed = u.put(v.Args[0], u.contents(v.Args[1]))
 		if v.Aux.(*types.Type).HasPointers() && !c.hasSlots(v) {
-			changed = u.pin(u.addr[v.Args[1].ID]|u.loan[v.Args[1].ID]) || changed
+			pin(v.Args[1])
 		}
 	case isCall(v):
-		// Escape analysis does not know the calls that walk has made, such as that of
-		// mapIterStart, which stores the address of the map in the iterator. Such a
-		// function only stores something where an argument points to.
-		direct := varSet(0)
-		for _, a := range v.Args {
-			direct |= u.addr[a.ID]
-		}
+		// Functions without a body can store something where an argument points to,
+		// and closures wherever they can get.
+		direct, lent := u.arguments(v)
 		all := u.closure(direct)
-		for s := direct; s != 0; s &= s - 1 {
-			i := bits.TrailingZeros64(uint64(s))
-			if more := all &^ (1 << i) &^ u.inner[i]; more != 0 {
-				u.inner[i] |= more
-				changed = true
-			}
+		for i := range (direct | all&u.holders).all() {
+			changed = u.hold(i, all) || changed
 		}
-		if all&u.pinned != 0 {
-			changed = u.pin(all) || changed
-		}
-		for _, r := range c.results[v.ID] {
-			if r.slot != nil {
-				for _, a := range v.Args {
-					changed = u.pin(u.addr[a.ID]|u.loan[a.ID]) || changed
-				}
-				break
-			}
+		if slices.ContainsFunc(c.results[v.ID], func(r memResult) bool { return r.slot != nil }) {
+			changed = u.pin(direct|lent) || changed
 		}
 	case v.Op == OpSelectN && isCall(v.Args[0]):
 		if !isPointer {
 			break
 		}
 		// The result can be computed from an argument. It is a loan of what the
-		// function has loaded if it has no claim.
-		var args varSet
-		for _, a := range v.Args[0].Args {
-			add(a)
-		}
-		args, addr = addr, u.closure(addr)
-		if n := c.node[v.ID]; n >= 0 && !c.nodes[n].claimed {
-			loan |= args
-		} else {
-			loan = 0
+		// function has loaded if it has no claim. An integer never has one, but it
+		// only matters if it becomes a pointer.
+		direct, lent := u.arguments(v.Args[0])
+		addr = u.closure(direct)
+		if n := c.node[v.ID]; use != addressArgument && (n < 0 || !c.nodes[n].claimed) {
+			loan = direct | lent
 		}
 	case strings.HasPrefix(v.Op.String(), "Atomic"):
 		for _, a := range v.Args[1:] {
@@ -232,7 +321,7 @@ func (u *varUses) step(v *Value) bool {
 		}
 		if isPointer && !v.Type.IsMemory() && !v.Type.IsTuple() {
 			for _, a := range v.Args {
-				changed = u.pin(u.addr[a.ID]|u.loan[a.ID]) || changed
+				pin(a)
 			}
 		}
 	case (v.Op == OpSelect0 || v.Op == OpSelect1) && strings.HasPrefix(v.Args[0].Op.String(), "Atomic"):
@@ -243,7 +332,10 @@ func (u *varUses) step(v *Value) bool {
 		// Only a use.
 	default:
 		for _, a := range v.Args {
-			changed = u.pin(u.addr[a.ID]|u.loan[a.ID]) || changed
+			pin(a)
+			if isPointer {
+				add(a) // calculated by code with package unsafe
+			}
 		}
 	}
 	if addr|u.addr[v.ID] != u.addr[v.ID] || loan|u.loan[v.ID] != u.loan[v.ID] {
@@ -273,15 +365,21 @@ func (u *varUses) effect(v *Value) (use, def varSet) {
 		}
 		return 0, def
 	}
-	args := v.Args
-	if isCall(v) && callsOneOf(v.Aux.(*AuxCall), receivers) && len(args) > 1 {
+	if !isCall(v) {
+		for _, a := range v.Args {
+			use |= u.uses(a)
+		}
+		return use, 0
+	}
+	// A variable that is copied to the stack stays until the call returns. To give up
+	// its claims earlier would take a call, for which the stack is in use already.
+	addr, loan := u.arguments(v)
+	use = u.closure(addr) | loan
+	if callsOneOf(v.Aux.(*AuxCall), receivers) && len(v.Args) > 1 {
 		// The channel first, and then the address for the value.
-		if base, off, exact := slotBase(args[1]); base.Op == OpLocalAddr && exact && off == 0 {
+		if base, off, exact := slotBase(v.Args[1]); base.Op == OpLocalAddr && exact && off == 0 {
 			def = c.set(base.Aux.(*ir.Name))
 		}
-	}
-	for _, a := range args {
-		use |= u.uses(a)
 	}
 	return use &^ def, def
 }
@@ -303,17 +401,13 @@ func (u *varUses) backward(b *Block, live varSet, visit func(v *Value, live varS
 	return live
 }
 
-// findEnds finds out where the uses end, given what the pointers refer to.
-func (u *varUses) findEnds() {
-	c := u.c
-	free := varSet(1)<<len(u.names) - 1
-	if len(u.names) == maxVarSet {
-		free = ^varSet(0)
-	}
-	free &^= u.pinned
+// findEnds finds out where the uses of the variables in free end, given what the
+// pointers refer to.
+func (u *varUses) findEnds(free varSet) {
 	if free == 0 {
 		return
 	}
+	c := u.c
 
 	liveIn := make([]varSet, c.f.NumBlocks())
 	liveOut := func(b *Block) (live varSet) {
@@ -359,12 +453,11 @@ func (u *varUses) findEnds() {
 		})
 	}
 
-	// It is only worth it if the function can take some time after the last use.
+	// It is only worth it if the function can take some time after the last use. The
+	// blocks that end with a panic count as well: define relies on it that a variable
+	// has given up its claims, wherever the function sets it again.
 	recovered := c.afterRecover()
 	for _, b := range c.rpo {
-		if b.Kind == BlockExit {
-			continue // panics; the claims are given up with the frame
-		}
 		live, wait := liveOut(b), waitsAfter(b)
 		for i, e := range b.Succs {
 			if b.Kind == BlockDefer && i == 1 {
@@ -396,6 +489,51 @@ func (u *varUses) findEnds() {
 			}
 			wait = wait || canWait(v)
 		})
+	}
+}
+
+// check verifies that the variables have given up their claims on every way to a place
+// where define and exit rely on it.
+func (u *varUses) check() {
+	c := u.c
+	hasIn := make([]varSet, c.f.NumBlocks()) // by block ID: the variables that can have claims
+	for changed := true; changed; {
+		changed = false
+		for _, b := range c.rpo {
+			has := hasIn[b.ID]
+			for _, v := range c.seq[b.ID] {
+				switch {
+				case v.Op == OpVarDef:
+					if c.setBy(v) != nil {
+						break // the Move gives up what the variable has
+					}
+					x := c.set(v.Aux.(*ir.Name))
+					if has&x&c.frame.vars != 0 {
+						v.Fatalf("claims: %v still has claims when it is set again", v.Aux)
+					}
+					has &^= x
+				case v.Op == OpMakeResult:
+					if has&c.frame.vars&^c.frame.atExit[v.ID] != 0 {
+						v.Fatalf("claims: a variable still has claims at a return")
+					}
+				case isDeferReturn(v):
+					has = ^varSet(0) // perhaps after a panic
+				default:
+					use, def := u.effect(v)
+					has = (has | use | def) &^ c.frame.after[v.ID]
+				}
+			}
+			for i, e := range b.Succs {
+				out := has &^ c.frame.edge[Edge{b, i}]
+				if b.Kind == BlockDefer && i == 1 {
+					out = ^varSet(0)
+				}
+				if out&^hasIn[e.b.ID] != 0 {
+					hasIn[e.b.ID] |= out
+					changed = true
+				}
+			}
+		}
 	}
 }
 

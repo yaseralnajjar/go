@@ -905,11 +905,13 @@ func (c *claimer) findNodes() {
 		}
 	}
 
+	// A call uses its arguments on the stack until it returns. If one is a copy of
+	// an object, the pointers in it are good as long as that object has them.
 	for _, b := range c.rpo {
 		var stored []int32
 		for _, v := range c.seq[b.ID] {
 			switch {
-			case v.Op == OpStore && c.node[v.Args[1].ID] >= 0 && !c.hasSlots(v):
+			case (v.Op == OpStore && !c.hasSlots(v) || v.Op == OpMove && isOutgoing(v.Args[0])) && c.node[v.Args[1].ID] >= 0:
 				stored = append(stored, c.node[v.Args[1].ID])
 			case isCall(v) && len(stored) > 0:
 				c.pending[v.ID] = stored
@@ -2118,11 +2120,10 @@ func (c *claimer) exit(v *Value, dead []int32) {
 // endVars gives up the claims of variables that nothing uses any more. They are zero
 // from then on, like at the entry.
 func (c *claimer) endVars(pos src.XPos, vars varSet) {
-	for _, x := range c.vars {
-		if c.set(x.name)&vars != 0 {
-			c.dropFrame(pos, x.name)
-			c.zero(pos, x.name)
-		}
+	for i := range vars.all() {
+		name := c.frame.names[i]
+		c.dropFrame(pos, name)
+		c.zero(pos, name)
 	}
 }
 

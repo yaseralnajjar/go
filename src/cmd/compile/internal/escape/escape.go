@@ -9,6 +9,7 @@ import (
 	"go/constant"
 	"go/token"
 	"internal/goexperiment"
+	"slices"
 
 	"cmd/compile/internal/base"
 	"cmd/compile/internal/ir"
@@ -460,6 +461,12 @@ func (b *batch) paramTag(fn *ir.Func, narg int, f *types.Field) string {
 			}
 			esc.AddMutator(0)
 			esc.AddCallee(0)
+			if base.Claims() && !base.Flag.CompilingRuntime && pointsToPointers(f.Type) {
+				// The function can copy pointers from one argument to another, like
+				// reflect.typedslicecopy. If they are addresses of variables, nobody
+				// would know that a copy still needs the variable.
+				esc.AddHeap(1)
+			}
 		} else {
 			if diagnose && f.Sym != nil {
 				base.WarnfAt(f.Pos, "leaking param: %v", name())
@@ -506,6 +513,22 @@ func (b *batch) paramTag(fn *ir.Func, narg int, f *types.Field) string {
 	}
 
 	return esc.Encode()
+}
+
+// pointsToPointers reports whether there can be pointers in the memory to which
+// the pointers in a value of type t point.
+func pointsToPointers(t *types.Type) bool {
+	switch t.Kind() {
+	case types.TSTRING:
+		return false
+	case types.TPTR, types.TSLICE:
+		return t.Elem().HasPointers()
+	case types.TARRAY:
+		return pointsToPointers(t.Elem())
+	case types.TSTRUCT:
+		return slices.ContainsFunc(t.Fields(), func(f *types.Field) bool { return pointsToPointers(f.Type) })
+	}
+	return t.HasPointers()
 }
 
 func (b *batch) reportLeaks(pos src.XPos, name string, esc leaks, sig *types.Type) {

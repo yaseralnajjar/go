@@ -39,6 +39,7 @@ const (
 	miniExprImplicit // for use by implementations; not supported by every Expr
 	miniExprCheckPtr
 	miniExprOwnershipMapRType
+	miniExprHoldsFrameAddr // see Name.HoldsFrameAddr
 )
 
 func (*miniExpr) isExpr() {}

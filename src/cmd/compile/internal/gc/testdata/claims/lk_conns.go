@@ -92,7 +92,9 @@ var scenarios = []scenario{
 	{"post", "POST /read" + host + "Connection: close\r\nContent-Length: 4\r\n\r\ntext", false, 0},
 	{"post unread", "POST /unread" + host + "Connection: close\r\nContent-Length: 4\r\n\r\ntext", false, 0},
 	{"chunked", "POST /read" + host + "Connection: close\r\nTransfer-Encoding: chunked\r\n\r\n4\r\ntext\r\n0\r\n\r\n", false, 0},
-	{"chunked broken", "POST /read" + host + "Connection: close\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nteZZZZ\r\n", false, 600 * time.Millisecond},
+	// The server waits for 500 ms before it closes the connection, and the runtime for up to
+	// 100 ms until it gives up the claims of atomic pointers.
+	{"chunked broken", "POST /read" + host + "Connection: close\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nteZZZZ\r\n", false, 900 * time.Millisecond},
 	{"expect", "POST /read" + host + "Connection: close\r\nExpect: 100-continue\r\nContent-Length: 4\r\n\r\ntext", false, 0},
 	{"panic", "GET /panic" + host + "\r\n", false, 0},
 	{"panic post", "POST /panic" + host + "Content-Length: 4\r\n\r\ntext", false, 0},
