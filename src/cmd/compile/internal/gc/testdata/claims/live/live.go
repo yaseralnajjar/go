@@ -91,9 +91,7 @@ func counts() bool {
 	}
 	const n = 1000
 	before := settle()
-	for range n {
-		kept = &cell{next: kept}
-	}
+	keep(n)
 	with := settle()
 	kept = nil
 	without := settle()
@@ -101,6 +99,17 @@ func counts() bool {
 }
 
 var kept *cell
+
+// keep makes the program keep n more objects. It is a function of its own
+// because without optimization the frame that allocates them has a temporary
+// variable that also refers to the last one, and so to all of them.
+//
+//go:noinline
+func keep(n int) {
+	for range n {
+		kept = &cell{next: kept}
+	}
+}
 
 // profile returns the number of objects in use for each stack that allocated
 // some, if the program runs with GODEBUG=memprofilerate=1.

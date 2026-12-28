@@ -372,9 +372,16 @@ func TestClaimsRun(t *testing.T) {
 	if err != nil || len(files) == 0 {
 		t.Fatalf("no programs: %v", err)
 	}
-	for _, mode := range []buildMode{claimed, claimedAll} {
+	// Without optimization and inlining, waiting functions keep more than they use,
+	// which some of the programs do not expect.
+	plain := buildMode{claimed.tags, claimed.setting + " -N -l"}
+	plainFiles := []string{"closures.go", "fork.go", "panics.go", "reflection.go", "ru_nested.go"}
+	for _, mode := range []buildMode{claimed, claimedAll, plain} {
 		for _, file := range files {
 			file = filepath.Base(file)
+			if mode == plain && !slices.Contains(plainFiles, file) {
+				continue
+			}
 			t.Run(strings.TrimSuffix(file, ".go")+"/"+mode.setting, func(t *testing.T) {
 				exe := filepath.Join(t.TempDir(), "x.exe")
 				buildAll(t, mode, dir, "-o="+exe, file)

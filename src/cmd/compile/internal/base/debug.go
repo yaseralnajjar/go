@@ -138,6 +138,16 @@ func ClaimsPackage(path string) bool {
 	return !strings.HasPrefix(path, "internal/runtime/")
 }
 
+// optimizedForClaims reports whether the package that is being compiled needs
+// optimization and inlining to count claims, whatever the flags say. Without
+// them, code claims what it only borrows. In the runtime and in reflect, the
+// calls for that need more stack than nosplit functions have. In syscall, a child
+// that shares the memory of its parent would claim the arguments of the new
+// program, and never give them up.
+func optimizedForClaims() bool {
+	return Flag.CompilingRuntime || Flag.Std && (Ctxt.Pkgpath == "reflect" || Ctxt.Pkgpath == "syscall")
+}
+
 // DebugSSA is called to set a -d ssa/... option.
 // If nil, those options are reported as invalid options.
 // If DebugSSA returns a non-empty string, that text is reported as a compiler error.

@@ -382,6 +382,12 @@ func ParseFlags() {
 		Debug.Libfuzzer = 0
 	}
 
+	if Debug.OwnClaims != 0 && optimizedForClaims() {
+		Flag.N = 0
+		Flag.LowerL = 0
+		Ctxt.Flag_optimize = true
+	}
+
 	if Debug.Checkptr == -1 { // if not set explicitly
 		Debug.Checkptr = 0
 	}
