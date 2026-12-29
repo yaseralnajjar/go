@@ -220,12 +220,13 @@ type ownCell struct {
 	lonely bool
 	// The witness is from a slot of this one, see learn.
 	firsthand bool
-	shares    bool  // it must not have a spoke of its own again, see separate
+	shares    bool  // it must not have a spoke of its own again, see separate; for a container, see families
 	keeps     bool  // it is in a ring in its spoke, which it must not leave for the hub, see openspares
 	orphan    bool  // a goroutine remembers that it has lost its last path, see orphaned
 	fixed     bool  // has a finalizer, and is always alone
 	watched   bool  // there is a weak pointer
 	anchor    bool  // weak paths can lead to it although it has no family
+	child     bool  // one of its paths leads to its parent, which has a collection of such objects
 	late      bool  // an anchor only because of what a store has done, not from its birth
 	weak      uint8 // bit i is set if path[i] is weak
 	ring      uint8 // bit i is set if up[i] is in a ring, see close
@@ -289,7 +290,7 @@ func ownnewcell(p uintptr) *ownCell {
 	c.own, c.deps, c.nextQueue = nil, nil, nil
 	c.n, c.holders, c.witness, c.more, c.unnoted = [ownExternal]int{}, [4]uint64{}, 0, 0, 0
 	c.known, c.firsthand, c.bag, c.loose, c.fixed, c.watched, c.state = false, false, false, false, false, false, ownCellAlive
-	c.anchor, c.late, c.shares, c.keeps, c.orphan, c.weak, c.ring = false, false, false, false, false, 0, 0
+	c.anchor, c.child, c.late, c.shares, c.keeps, c.orphan, c.weak, c.ring = false, false, false, false, false, false, 0, 0
 	c.counted.Store(false)
 	// In this order, so that ownholder does not take it for the one that it was.
 	atomic.Store(&c.gen, c.gen+1)
@@ -1819,6 +1820,9 @@ func (c *ownCell) changed(root *ownFam, i int, l *ownlater) {
 	c.unlink(i)
 	if w != nil {
 		if t := ownpeer(w, root); t != nil && c.canlink(t) {
+			if c.bag && up.own != nil && t.own != nil {
+				c.shares = true // it belongs to neither of them, see families
+			}
 			c.linkto(i, t)
 			t.wraps(up, l)
 		} else {
@@ -1976,6 +1980,12 @@ func (c *ownCell) families() (fam ownFams) {
 		fam[1] = c.own
 		for _, up := range c.up {
 			if up == nil {
+				continue
+			}
+			if c.bag && c.shares && fam[0] != nil {
+				// A queue whose first element has a spoke of its own, for example. It would go
+				// from one such spoke to the next, with all of its slots. This must not ask for
+				// up.own, since nobody looks at c again when only that changes.
 				continue
 			}
 			if f := up.fam[1]; f != nil && f.owned && (fam[1] == nil || f.born > fam[1].born) {
@@ -2596,9 +2606,10 @@ func (fam *ownFams) dead() bool {
 
 // In the word that says which paths are weak. The compiler has the same constants.
 const (
+	ownWeakChild  = 1 << 61 // the object is in a collection of another one, its parent
 	ownWeakLate   = 1 << 62 // one of them can be set after the birth of the object
 	ownWeakAnchor = 1 << 63 // weak paths can lead to the object although it has no family
-	ownWeakPaths  = ownWeakLate - 1
+	ownWeakPaths  = ownWeakChild - 1
 )
 
 // ownjoin makes the new object at p a member. The bits in paths say which of its first
@@ -2676,7 +2687,7 @@ func ownjoinpaths(p, paths, weak, late, to uintptr) {
 	c.paths = uint64(paths) << ((p - c.base) / goarch.PtrSize)
 	c.weaks = uint64(paths&weak) << ((p - c.base) / goarch.PtrSize)
 	c.spares = uint64(weak&^paths&ownWeakPaths) << ((p - c.base) / goarch.PtrSize)
-	c.anchor = weak&ownWeakAnchor != 0
+	c.anchor, c.child = weak&ownWeakAnchor != 0, weak&ownWeakChild != 0
 	if !c.mark() {
 		c.free()
 		ownCells.refused.Add(1)
@@ -2973,9 +2984,9 @@ func (x *ownCell) attach(slot *uintptr, p uintptr, y *ownCell, late bool, l *own
 		f.spoke(g, l.gp) // of any size, see unite
 	case x.alike(y) && g.isplain() && g.size <= f.size:
 		g.spoke(f, l.gp)
-	case f.canspoke() && (f.below(g) || !g.canspoke()):
+	case f.canspoke() && (f.below(g) || !g.canspoke() && !x.ofparent()):
 		f.spoke(g, l.gp)
-	case g.canspoke():
+	case g.canspoke() && (g.below(f) || f.canspoke() || !y.ofparent()):
 		g.spoke(f, l.gp)
 	default:
 		// If one of them is in a spoke, this can change, see retry. A path of a member is better
@@ -3002,15 +3013,20 @@ func (x *ownCell) attach(slot *uintptr, p uintptr, y *ownCell, late bool, l *own
 	if x.fam != y.fam && x.alike(y) && x.fam.size() <= y.fam.size() {
 		above = x.above()
 	}
+	var own *ownFam
 	if f := x.fam[1]; x.keeps && x.fam[0] == nil && f != nil && !f.owned && x.up == [ownPathMax]*ownCell{} && x.anchor && x.own == nil && !x.shares && y.fam[0] != nil && y.fam[1] == nil {
 		// x is the anchor of its spoke. With a path to the hub only it would leave it, and all
 		// of the ring would be in the hub, which can live much longer. See separate.
 		f.owned, f.owner = true, x
 		x.own = f
+		own = f
 	}
 	x.keeps = false
 	x.linkto(i, y)
 	x.turn(above, l)
+	if own != nil {
+		own.review(l)
+	}
 	if anchor != nil {
 		anchor.follow(y.fam, l)
 	}
@@ -3142,6 +3158,9 @@ func (x *ownCell) ringof(i int) (a *ownCell, slot uintptr, t *ownCell) {
 // Such a spoke must not take the place of others. If x is in that of an older member, that
 // one gives it up for ever. It is most likely a part of what lives longer.
 func (x *ownCell) separate(t *ownCell, l *ownlater) bool {
+	if x.fam[0] == nil && x.fam[1] != nil && t.fam == x.fam {
+		return x.nearer(t, l)
+	}
 	if x.fam[0] == nil || t.fam[0] != x.fam[0] || x.root != t.root || x.shares || x.up == [ownPathMax]*ownCell{} || x.alike(t) || x.above() >= 0 {
 		return false
 	}
@@ -3175,30 +3194,112 @@ func (x *ownCell) separate(t *ownCell, l *ownlater) bool {
 	return true
 }
 
+// nearer is separate for a ring that is in a spoke only, so x cannot get another one. If x is in
+// no ring with others there, and also has a path to a younger spoke, the ring goes to that one: a
+// connection of HTTP/2 refers to its server, but it dies with its TLS connection. What is younger
+// than x does not count, since it is most likely a part of x.
+func (x *ownCell) nearer(t *ownCell, l *ownlater) bool {
+	f, best := x.fam[1], -1
+	if x.root != t.root || f.owned || x.ring != 0 || x.alike(t) || x.above() >= 0 {
+		return false
+	}
+	born := f.born
+	for i, up := range x.up {
+		if up == nil {
+			continue
+		}
+		if g := up.fam[1]; g != nil && !g.owned && g.born > born && g.born < x.born {
+			best, born = i, g.born
+		}
+	}
+	if best < 0 || x.inring() >= 0 {
+		return false
+	}
+	// All of the ring must go. If one of its members stayed because of another path or if others in
+	// f refer to it, such as a server that has a map with its connections, the two spokes would
+	// keep each other.
+	shared := func(c *ownCell) bool { return c.n[ownFromSpoke]+c.n[ownInternal] > 1 }
+	if shared(x) {
+		return false
+	}
+	for c, n := t, 0; c != x; n++ {
+		if n == ownPathSteps || shared(c) {
+			return false
+		}
+		var next *ownCell
+		for _, up := range c.up {
+			if up == nil {
+				continue
+			}
+			if steps := ownPathSteps; next != nil || !up.leads(x, &steps) || steps < 0 {
+				return false
+			}
+			next = up
+		}
+		if next == nil {
+			return false
+		}
+		c = next
+	}
+	x.ring |= 1 << best // now this path comes before the others
+	x.regroup(x.root, l)
+	return true
+}
+
+// review is called when the spoke f, which was there before, has become that of a member. Now
+// others come before it for families, so members with a path to another spoke leave f. The
+// regroup of the owner does not find all of them: some depend on an orphan, or on members whose
+// families are still the same.
+func (f *ownFam) review(l *ownlater) {
+	for c := f.first[1]; c != nil && !f.dead; {
+		next := c.link[1].next
+		if c.up != [ownPathMax]*ownCell{} && c.families() != c.fam {
+			c.regroup(c.root, l)
+			if next != nil && next.fam[1] != f {
+				next = f.first[1] // it has left with c
+			}
+		}
+		c = next
+	}
+}
+
 // yields is called when x refers to y, and the paths of y lead to x. If x is in a spoke that a
 // member has got for itself, and that of y comes before it for families, y stays where it is,
 // so the ring should be there: a copy of a request is in the spoke of its connection because
-// of its body, but the session in its context is in that of the response. If the member whose
-// path ends at x also has another path in its spoke, it does not need this one, and gives it
+// of its body, but the session in its context is in that of the response. The same is true if x
+// is a child that is only in the hub, because of its parent: a listener is in that of its
+// broker, but the function that takes it off is in the spoke of a context. If the member whose
+// path leaves the spoke also has another path in it, it does not need this one, and gives it
 // up. Then x can have one to y. It follows one way along the paths, as close does, and reports
 // whether it has changed one.
 func (y *ownCell) yields(x *ownCell, l *ownlater) bool {
 	f, g := x.fam[1], y.fam[1]
-	if f == g || f == nil || g == nil || !f.owned || g.owned && g.born <= f.born || !x.hasroom() {
+	if f == g || g == nil || !x.hasroom() {
 		return false
+	}
+	if f != nil && (!f.owned || g.owned && g.born <= f.born) {
+		return false
+	}
+	if f == nil && (!x.child || x.up == [ownPathMax]*ownCell{}) {
+		return false // a connection, for example, does not go with its requests
+	}
+	leads := func(up *ownCell) bool {
+		steps := ownPathSteps
+		return up.leads(x, &steps) && steps >= 0
 	}
 	for c, n := y, 0; c != nil && n < ownPathSteps; n++ {
 		at, others := -1, false
 		var next *ownCell
 		for i, up := range c.up {
 			switch {
-			case up == x:
-				at = i
-			case up != nil && up.fam[1] == g:
+			case up == nil:
+			case up.fam[1] == g:
 				others = true
-				if steps := ownPathSteps; up.leads(x, &steps) && steps >= 0 {
+				if leads(up) {
 					next = up
 				}
+			case up == x || f == nil && leads(up):
+				at = i
 			}
 		}
 		if at >= 0 {
@@ -3208,6 +3309,29 @@ func (y *ownCell) yields(x *ownCell, l *ownlater) bool {
 			c.unlink(at)
 			c.regroup(c.root, l)
 			return true
+		}
+		c = next
+	}
+	return false
+}
+
+// ofparent reports whether the paths of c lead to a child, such as a listener, so that c is most
+// likely in the hub of its parent, such as a broker. This hub must not become a spoke of one that
+// is younger, such as that of a request that listens. The broker can live as long as the program,
+// and no other listener could get a spoke of its own any more.
+func (c *ownCell) ofparent() bool {
+	for range ownPathSteps {
+		if c.child && c.up != [ownPathMax]*ownCell{} {
+			return true
+		}
+		var next *ownCell
+		for _, up := range c.up {
+			if up != nil {
+				next = up
+			}
+		}
+		if next == nil {
+			return false
 		}
 		c = next
 	}

@@ -103,7 +103,8 @@ func ownfamilycheck1() (alive int, fault string) {
 				}
 			}
 		}
-		if c.fam != (ownFams{}) && c.up != [ownPathMax]*ownCell{} && c.families() != c.fam {
+		// The members of a dead family stay in it even if one of their paths ends.
+		if c.fam != (ownFams{}) && !c.fam.dead() && c.up != [ownPathMax]*ownCell{} && c.families() != c.fam {
 			wrong("families do not follow from the paths")
 		}
 		for d := c.deps; d != nil; d = d.dep[c.dependent(d)].next {

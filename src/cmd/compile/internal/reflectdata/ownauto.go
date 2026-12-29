@@ -9,7 +9,6 @@ import (
 	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/types"
 	"slices"
-	"sync"
 )
 
 // This file finds paths by looking at types only. The result is the same in each package,
@@ -61,23 +60,16 @@ type typePaths struct {
 	child        bool // it is a child
 }
 
-var autoPaths struct {
-	sync.Mutex // the backend uses several goroutines
-	m          map[*types.Type]*typePaths
-}
+// autoPaths has the result of pathsOf for each type.
+var autoPaths = map[*types.Type]*typePaths{}
 
 // pathsOf returns the paths of an object of type t.
 func pathsOf(t *types.Type) *typePaths {
-	autoPaths.Lock()
-	defer autoPaths.Unlock()
-	if p := autoPaths.m[t]; p != nil {
+	if p := autoPaths[t]; p != nil {
 		return p
 	}
 	p := new(typePaths)
-	if autoPaths.m == nil {
-		autoPaths.m = map[*types.Type]*typePaths{}
-	}
-	autoPaths.m[t] = p
+	autoPaths[t] = p
 	if off, ok := isVariable(t); ok {
 		// If it has a pointer to a structure, a cycle goes through that.
 		p.weak, p.anchor, p.late = []int64{off}, !t.IsPtr() || isTimer(t), true

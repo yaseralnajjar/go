@@ -10,6 +10,7 @@ import (
 	"hash/fnv"
 	"slices"
 	"strings"
+	"sync"
 )
 
 // This file has what types say about families of objects. See ownfamily.go in package
@@ -25,14 +26,20 @@ import (
 // container; it has paths of its own.
 
 const (
-	maxOwnPathWord = 62 // paths are in the first words of an object
+	maxOwnPathWord = 61 // paths are in the first words of an object
 
 	// In the word that says which paths are weak. The runtime has the same constants.
+	weakChild  = 1 << 61 // the object is a child, see ownchildren.go
 	weakLate   = 1 << 62 // one of them can be set after the birth of the object
 	weakAnchor = 1 << 63 // weak paths may lead to the object although it has no family
 
 	tflagContainer = 1 << 6 // for elements of containers; see ownmalloc in package runtime
 )
+
+// pathRules protects what the rules have found about types so far. It also protects the type
+// checker, which computes the methods of a type when a rule asks for them: the backend uses
+// several goroutines.
+var pathRules sync.Mutex
 
 // HasOwnPaths reports whether there are paths at all.
 func HasOwnPaths() bool {
@@ -46,10 +53,15 @@ func ownPathsByRule() bool {
 
 // OwnPathsOf returns the offsets of the slots in an object of type t that are paths, and
 // whether the objects are members of families from their birth. The bits in weak say which
-// words have weak paths, or spare ones if they are not in offs, and the two flags what else
+// words have weak paths, or spare ones if they are not in offs, and the flags what else
 // the runtime has to know; see ownauto.go.
 func OwnPathsOf(t *types.Type) (offs []int64, weak uint64, member bool) {
-	if !HasOwnPaths() || !t.IsStruct() && IsContainerElem(t) {
+	if !HasOwnPaths() {
+		return nil, 0, false
+	}
+	pathRules.Lock()
+	defer pathRules.Unlock()
+	if !t.IsStruct() && isContainerElem(t) {
 		return nil, 0, false
 	}
 	var p *typePaths
@@ -72,6 +84,9 @@ func OwnPathsOf(t *types.Type) (offs []int64, weak uint64, member bool) {
 		}
 	}
 	member = weak != 0 || len(offs) > 0
+	if p.child {
+		weak |= weakChild
+	}
 	if p.late {
 		weak |= weakLate
 	}
@@ -83,15 +98,24 @@ func OwnPathsOf(t *types.Type) (offs []int64, weak uint64, member bool) {
 
 // IsContainerElem reports whether arrays of values of type t are containers.
 func IsContainerElem(t *types.Type) bool {
-	if !HasOwnPaths() || !t.HasPointers() {
+	if !HasOwnPaths() {
+		return false
+	}
+	pathRules.Lock()
+	defer pathRules.Unlock()
+	return isContainerElem(t)
+}
+
+func isContainerElem(t *types.Type) bool {
+	if !t.HasPointers() {
 		return false
 	}
 	switch {
 	case t.IsArray():
-		return IsContainerElem(t.Elem())
+		return isContainerElem(t.Elem())
 	case t.IsStruct() && t.StructType().Map != nil:
 		m := t.StructType().Map
-		return IsContainerElem(m.Key()) || IsContainerElem(m.Elem())
+		return isContainerElem(m.Key()) || isContainerElem(m.Elem())
 	case ownPathsByRule():
 		return isOwnerElem(t) || isChildElem(t)
 	case t.IsPtr():

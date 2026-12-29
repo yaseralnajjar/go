@@ -356,10 +356,10 @@ type reader struct {
 }
 
 func newServer() *server { return new(server) } // server anchor
-func newConn(s *server) *conn { return &conn{srv: s} } // conn 8 0? anchor
+func newConn(s *server) *conn { return &conn{srv: s} } // conn 8 0? child anchor
 func newReader(c *conn) *reader { return &reader{c: c} } // reader 8 anchor
 
-// This one can be in a family with what is behind its interface, so it is no child.
+// A child can have an interface.
 type hub struct{ peers []*peer }
 
 type peer struct {
@@ -367,8 +367,22 @@ type peer struct {
 	in  input
 }
 
-func newHub() *hub { return new(hub) } //
-func newPeer(h *hub) *peer { return &peer{hub: h} } // peer 16?
+func newHub() *hub { return new(hub) } // hub anchor
+func newPeer(h *hub) *peer { return &peer{hub: h} } // peer 0? 16? child
+
+// But not one that it implements itself. Others can refer to it by theirs, and need it as the
+// owner of their family.
+type hose struct{ taps []*tap }
+
+type tap struct {
+	hose *hose
+	in   input
+}
+
+func (t *tap) read() {}
+
+func newHose() *hose { return new(hose) } //
+func newTap(h *hose) *tap { return &tap{hose: h} } // tap 16?
 
 // Nothing leads back to a buffer from its bytes.
 type buffer struct {
@@ -484,6 +498,9 @@ func TestClaimPaths(t *testing.T) {
 				path += "?"
 			}
 			desc = append(desc, path)
+		}
+		if weak>>61&1 != 0 {
+			desc = append(desc, "child")
 		}
 		if weak>>63 != 0 {
 			desc = append(desc, "anchor")
@@ -606,7 +623,11 @@ func TestClaimsRun(t *testing.T) {
 						t.Logf("GODEBUG=%s:\n%s", debug, out)
 						continue
 					}
-					t.Errorf("GODEBUG=%s: %v\n%.4000s", debug, err, out)
+					first, last := out, ""
+					if len(out) > 8000 {
+						first, last = out[:4000], "\n...\n"+out[len(out)-4000:]
+					}
+					t.Errorf("GODEBUG=%s: %v\n%s%s", debug, err, first, last)
 					if strings.Contains(out, "objects stay behind") {
 						// Find out where they come from.
 						out, _ := run("memprofilerate=1")

@@ -12,7 +12,9 @@ package main
 import (
 	"fmt"
 	"math/rand/v2"
+	"os"
 	"runtime"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	_ "unsafe" // for linkname
@@ -238,7 +240,31 @@ func walk(n *node, seen map[*node]bool) {
 	}
 }
 
+// alone changes graphs in a single goroutine, and checks the families now and then. All that
+// it does follows from the seed, so a fault can be found again. With the seeds 23 and 120,
+// members stayed in a spoke that had become the one of another member.
+func alone(seed uint64) {
+	r := rand.New(rand.NewPCG(seed, 7))
+	graphs := make([]graph, 2)
+	for i := range 1000 {
+		graphs[r.IntN(len(graphs))].step(r)
+		if i%200 != 199 {
+			continue
+		}
+		if _, fault := check(); fault != "" {
+			panic(fmt.Sprintf("seed %d, step %d: %s", seed, i, fault))
+		}
+	}
+}
+
 func main() {
+	seeds := 125
+	if len(os.Args) > 1 { // look for a rare case
+		seeds, _ = strconv.Atoi(os.Args[1])
+	}
+	for seed := range seeds {
+		alone(uint64(seed))
+	}
 	const workers, steps = 3, 60000
 	graphs := make([]graph, 4)
 	var wg sync.WaitGroup

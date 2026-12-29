@@ -5,33 +5,33 @@
 package reflectdata
 
 import (
+	"cmd/compile/internal/typecheck"
 	"cmd/compile/internal/types"
 	"slices"
-	"sync"
 )
 
 // This file finds objects that have a collection of others, such as a room with a map of its
 // players, each of which has a pointer to the room. The room is the parent, and the players
 // are its children. Nothing in the room says to whom it belongs, but whoever has a player
-// has the room. So the pointer to the parent is a path, and the room can be an anchor, but
-// only for its children and the arrays or maps with them.
+// has the room. So the pointer to the parent is a path, and the room can be an anchor.
 //
 // An object can only be in two families: that of its parent, and one for the ring in which it
-// is with its own timer or reader. So a type is only one of children if its objects do not
-// need more. A connection is in rings with all of its requests, and its server is not its
-// parent. As this depends on the values of interfaces and functions, an object that has any
-// is no child, nor is one that refers to another object that can have a family.
+// is with its own timer, function or reader. So a type is only one of children if its objects
+// do not need more. That is so if they are owners themselves: of parts that refer back to them
+// and have functions or interfaces, or of others who come to them by an interface that they
+// implement. A connection is in rings with all of its requests, and its server is not its
+// parent. A player with a connection, a context and a function to leave is a child.
 
 // childTypes has the result of parentOf for each type.
-var childTypes sync.Map // of *types.Type to *types.Type
+var childTypes = map[*types.Type]*types.Type{}
 
 // parentOf returns the type of the parent of objects of type t, or nil if they are no children.
 func parentOf(t *types.Type) *types.Type {
-	if p, ok := childTypes.Load(t); ok {
-		return p.(*types.Type)
+	p, ok := childTypes[t]
+	if !ok {
+		p = findParent(t, nil)
+		childTypes[t] = p
 	}
-	p := findParent(t, nil)
-	childTypes.Store(t, p)
 	return p
 }
 
@@ -44,7 +44,6 @@ func findParent(t *types.Type, outer []*types.Type) (parent *types.Type) {
 	pointerFields(t, 0, func(f *types.Type, off int64) {
 		switch {
 		case !f.IsPtr():
-			ok = false
 		case types.Identical(f.Elem(), t):
 			ok = false // lists of them can be cut off, and are rings of their own
 		case collects(f.Elem(), t):
@@ -56,13 +55,13 @@ func findParent(t *types.Type, outer []*types.Type) (parent *types.Type) {
 		return nil
 	}
 	pointerFields(t, 0, func(f *types.Type, off int64) {
-		switch u := f.Elem(); {
-		case isTimer(f) || types.Identical(u, parent):
-		case leadsPast(u, t, parent):
-			ok = ok && isPartner(u, t, parent)
-		default:
-			ok = ok && !canHaveFamily(u)
+		if f.IsPtr() && types.Identical(f.Elem(), parent) {
+			return
 		}
+		if f.IsPtr() && leadsPast(f.Elem(), t, parent) {
+			ok = ok && isPartner(f.Elem(), t, parent)
+		}
+		ok = ok && !serves(t, f, parent)
 	})
 	collected(t, func(u *types.Type) {
 		if ok && !types.Identical(u, t) && !types.Identical(u, parent) && leadsPast(u, t, parent) {
@@ -94,6 +93,16 @@ func isChildElem(t *types.Type) (found bool) {
 	return found
 }
 
+// serves reports whether a value of type f, or an object to which it refers directly but not
+// through one of type past, has an interface that t implements: a reader whose source is a t,
+// for example. Others can come to a t by it. The methods of a shape are not known, so it could
+// implement any of them.
+func serves(t, f, past *types.Type) bool {
+	return reachesPast(f, true, past, func(v *types.Type) bool {
+		return isOwnerInterface(v) && (t.HasShape() || typecheck.Implements(types.NewPtr(t), v))
+	})
+}
+
 // isPartner reports whether u, which refers to t, has nothing but such pointers.
 func isPartner(u, t, parent *types.Type) bool {
 	ok := true
@@ -107,7 +116,7 @@ func isPartner(u, t, parent *types.Type) bool {
 // its parent.
 func hasRing(u, t *types.Type) (found bool) {
 	pointerFields(u, 0, func(f *types.Type, off int64) {
-		found = found || isTimer(f) || !types.Identical(f.Elem(), t) && leadsPast(f.Elem(), u, t)
+		found = found || !f.IsPtr() || isTimer(f) || !types.Identical(f.Elem(), t) && (canHaveFamily(f.Elem()) || leadsPast(f.Elem(), u, t))
 	})
 	collected(u, func(v *types.Type) { found = found || leadsPast(v, u, t) })
 	return found
