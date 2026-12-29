@@ -31,6 +31,7 @@ func ownfamilycheck1() (alive int, fault string) {
 		n, perhaps [ownExternal]int
 		external   int
 		down       bool // a goroutine is going to settle it
+		orphan     bool // the same, see ownCell.orphaned
 	}
 	size := x.n * unsafe.Sizeof(counts{})
 	mem := sysAlloc(alignUp(size, physPageSize), &memstats.other_sys, "ownfamilycheck")
@@ -119,7 +120,13 @@ func ownfamilycheck1() (alive int, fault string) {
 				real[c.id].down = true
 			}
 		}
-		if d.n != 0 && readgstatus(gp) == _Gwaiting {
+		x := &gp.own.orphans
+		for _, w := range x.words[:x.n] {
+			if c := owncellof(*(*uintptr)(unsafe.Pointer(w))); c != nil && c.at == w {
+				real[c.id].orphan = true
+			}
+		}
+		if (d.n != 0 || x.n != 0) && readgstatus(gp) == _Gwaiting {
 			wrong("goroutine stops with members that are not settled")
 		}
 	}
@@ -127,6 +134,9 @@ func ownfamilycheck1() (alive int, fault string) {
 	each(func(c *ownCell) {
 		if c.state != ownCellAlive || c.fam.dead() {
 			return
+		}
+		if c.orphan && (!real[c.id].orphan || c.up != [ownPathMax]*ownCell{}) {
+			wrong("nobody remembers an orphan")
 		}
 		external := int(atomic.Loaduintptr(c.word()) & ownMemberMask / ownClaim)
 		if counted := c.counted.Load(); external != 0 && !counted || external == 0 && counted && !real[c.id].down {
@@ -162,9 +172,12 @@ func ownfamilycheck1() (alive int, fault string) {
 			if f == nil || f.dead || f.first[i] != c {
 				continue // once for each family
 			}
-			size, ext, in, out := 0, 0, 0, 0
+			size, roots, ext, in, out := 0, 0, 0, 0, 0
 			for m := c; m != nil; m = m.link[i].next {
 				size++
+				if m.up == [ownPathMax]*ownCell{} {
+					roots++
+				}
 				if m.counted.Load() {
 					ext++
 				}
@@ -190,6 +203,9 @@ func ownfamilycheck1() (alive int, fault string) {
 						}
 					}
 				})
+			}
+			if roots != f.roots {
+				wrong("number of members without paths")
 			}
 			if size != f.size || ext != f.ext || in != f.in || out != f.out || f.refs < size {
 				if fault == "" {

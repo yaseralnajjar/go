@@ -122,6 +122,8 @@ const (
 	ownFamilyBatch = 64
 	// ownPathSteps limits the search for a cycle of paths.
 	ownPathSteps = 32
+	// ownRejoinDepth limits that for another path of an orphan.
+	ownRejoinDepth = 6
 	// ownLinkTries is the number of times that ownlink starts again if other threads
 	// change the families of the two objects.
 	ownLinkTries = 16
@@ -152,6 +154,7 @@ type ownFam struct {
 	free   *ownFam
 	first  [2]*ownCell // members that are not dead, by ownCell.fam index
 	size   int         // the number of them
+	roots  int         // those of them without paths: the anchor, and orphans
 	refs   int         // cells of any state, spokes, and the list of dead objects
 	ext    int         // members with external claims
 	live   int         // for a hub: spokes that keep it alive
@@ -202,6 +205,7 @@ type ownCell struct {
 	// a lock, and only say where to look.
 	holders [4]uint64
 	witness uint64 // atomic; a member to which this one leads, like a holder; see learn
+	lost    uint64 // for an orphan: the member to which its last path led, like a holder
 	more    uint8  // atomic; there may be others, in members with unnoted
 	unnoted uint8  // atomic; a slot of this one may be missing in the holders of another
 
@@ -209,9 +213,12 @@ type ownCell struct {
 	known bool // a member from its birth, so all stores to its slots were made under the lock
 	bag   bool // a container: any slot can be path[0], see pathfor
 	loose bool // for regroup: the claims of slots in others are external
+	// For rejoin, and never true outside of it: this one looks for a path.
+	lonely bool
 	// The witness is from a slot of this one, see learn.
 	firsthand bool
 	shares    bool  // it must not have a spoke of its own again, see separate
+	orphan    bool  // a goroutine remembers that it has lost its last path, see orphaned
 	fixed     bool  // has a finalizer, and is always alone
 	watched   bool  // there is a weak pointer
 	anchor    bool  // weak paths can lead to it although it has no family
@@ -278,7 +285,7 @@ func ownnewcell(p uintptr) *ownCell {
 	c.own, c.deps, c.nextQueue = nil, nil, nil
 	c.n, c.holders, c.witness, c.more, c.unnoted = [ownExternal]int{}, [4]uint64{}, 0, 0, 0
 	c.known, c.firsthand, c.bag, c.loose, c.fixed, c.watched, c.state = false, false, false, false, false, false, ownCellAlive
-	c.anchor, c.late, c.shares, c.weak, c.ring = false, false, false, 0, 0
+	c.anchor, c.late, c.shares, c.orphan, c.weak, c.ring = false, false, false, false, 0, 0
 	c.counted.Store(false)
 	// In this order, so that ownholder does not take it for the one that it was.
 	atomic.Store(&c.gen, c.gen+1)
@@ -324,7 +331,7 @@ func ownnewfam() *ownFam {
 	// one they are looking for, and does not wait for another lock before that.
 	f.rec = ownRecord{family: true}
 	f.hub, f.free, f.first = nil, nil, [2]*ownCell{}
-	f.size, f.refs, f.ext, f.live, f.spokes, f.in, f.out = 0, 0, 0, 0, 0, 0, 0
+	f.size, f.roots, f.refs, f.ext, f.live, f.spokes, f.in, f.out = 0, 0, 0, 0, 0, 0, 0, 0
 	f.lends, f.late, f.dead, f.owned, f.owner = false, false, false, false, nil
 	return f
 }
@@ -666,10 +673,21 @@ func (d *ownDowns) count(f *ownFam) (n int) {
 //
 //go:nosplit
 func ownstop() {
-	if gp := getg(); gp.own.downs.n != 0 && canPreemptM(gp.m) {
-		ownsettledowns(gp, nil)
+	for {
+		gp := getg()
+		some := (gp.own.downs.n != 0 || gp.own.orphans.n != 0) && canPreemptM(gp.m)
+		if some {
+			if gp.own.orphans.n != 0 {
+				ownsettleorphans(gp)
+			}
+			ownsettledowns(gp, nil)
+		}
+		owndrain()
+		if !some {
+			return
+		}
+		// The dead objects can have had the last claims on other members.
 	}
-	owndrain()
 }
 
 // ownpreempt is ownstop for gp, which the scheduler has stopped. It could go on for a long
@@ -677,6 +695,7 @@ func ownstop() {
 //
 //go:systemstack
 func ownpreempt(gp *g) {
+	ownsettleorphans(gp)
 	if gp.own.downs.n != 0 {
 		ownsettledowns(gp, nil)
 	}
@@ -718,6 +737,179 @@ func ownsettledown(gp *g, word *uintptr) {
 	}
 }
 
+// Orphans.
+
+// ownOrphans has members that have lost their last path, but are still in their families.
+type ownOrphans struct {
+	n     uint8
+	words [ownOrphansMax]uintptr // addresses of words; the first n are in use, the oldest first
+}
+
+const ownOrphansMax = 8
+
+// orphaned is called instead of regroup if c has just lost its last path, and others depend
+// on it. All of them would have to leave the family. But most often, the program is about to
+// rotate a tree, or to move a part of a list, and one of its next stores connects c again. So
+// the goroutine only remembers c, which stays in its family. That cannot do harm, since the
+// family lives longer. When the goroutine stops, or if there are too many, c finds another
+// path, becomes the anchor, or leaves. up is the member to which the path led.
+func (c *ownCell) orphaned(up *ownCell, l *ownlater) {
+	c.orphan, c.lost = true, up.slot(up.base)
+	x := &l.gp.own.orphans
+	if x.n == ownOrphansMax {
+		l.orphan = uintptr(unsafe.Pointer(x.take()))
+	}
+	x.words[x.n] = c.at
+	x.n++
+}
+
+// take removes the oldest one.
+func (x *ownOrphans) take() (word *uintptr) {
+	word = (*uintptr)(unsafe.Pointer(x.words[0]))
+	copy(x.words[:], x.words[1:])
+	x.n--
+	return word
+}
+
+// settleorphan ends the time in which c is an orphan. c has the given root, which is locked,
+// but may have another one afterwards.
+func (c *ownCell) settleorphan(root *ownFam, l *ownlater) {
+	c.orphan = false
+	if c.state != ownCellAlive || c.fam.dead() {
+		return
+	}
+	found := false
+	for depth := 0; depth < ownRejoinDepth && !found; depth++ {
+		steps := ownPathSteps
+		found = c.rejoin(root, depth, &steps)
+	}
+	if !found {
+		c.reopen(0, l)
+		if c.succeed(root, l) {
+			return
+		}
+	}
+	c.regroup(root, l)
+}
+
+// rejoin finds a path for c, which has none, to a member with the same families. If such a
+// member t has a path to c, but could have another one instead, it gets that one, and c gets
+// a path to t. An element of a list that has a new neighbor needs this, for example. It
+// reports whether c has a path now. Up to depth members in a row can change their paths.
+// steps is as for leads.
+func (c *ownCell) rejoin(root *ownFam, depth int, steps *int) (found bool) {
+	c.lonely = true
+	found = c.rejoin1(root, depth, steps)
+	c.lonely = false
+	return found
+}
+
+func (c *ownCell) rejoin1(root *ownFam, depth int, steps *int) bool {
+	for paths := c.paths; paths != 0; paths &= paths - 1 {
+		slot := (*uintptr)(unsafe.Pointer(c.base + uintptr(sys.TrailingZeros64(paths))*goarch.PtrSize))
+		t := c.other(*slot)
+		if t == nil || t.root != root || t.fam != c.fam || t.lonely {
+			continue
+		}
+		if *steps--; *steps < 0 {
+			return false
+		}
+		if c.canlink(t) {
+			if i := c.pathfor(slot, *slot); i >= 0 {
+				c.linkto(i, t)
+				return true
+			}
+			continue
+		}
+		at := -1
+		for i, up := range t.up {
+			if up == c {
+				at = i
+			}
+		}
+		if at < 0 || depth == 0 {
+			continue
+		}
+		back, weak, ring := t.path[at], t.weak, t.ring
+		t.unlink(at)
+		if t.up != [ownPathMax]*ownCell{} || t.rejoin(root, depth-1, steps) {
+			// The paths that t has left can lead to other families.
+			if t.families() == c.fam && c.canlink(t) {
+				if i := c.pathfor(slot, *slot); i >= 0 {
+					c.linkto(i, t)
+					return true
+				}
+			}
+		}
+		if t.up[at] == nil { // c has no path, so this closes no cycle
+			t.path[at], t.weak, t.ring = back, t.weak&^(1<<at)|weak&(1<<at), t.ring|ring&(1<<at)
+			t.linkto(at, c)
+		}
+	}
+	return false
+}
+
+// succeed makes the orphan c the anchor of its family if all others depend on it now, and
+// reports whether it has done so. Then none of them has to move. This is so after the first
+// element of a list has been removed, for example. That one leaves the family if it is still
+// there.
+func (c *ownCell) succeed(root *ownFam, l *ownlater) bool {
+	fam := c.fam
+	f := fam[0]
+	if f == nil {
+		f = fam[1]
+	} else if fam[1] != nil {
+		return false
+	}
+	if f == nil || f.owned || c.deps == nil {
+		return false
+	}
+	if up, _ := ownholder(c.lost); up != nil && up != c && up.root == root && up.fam == fam && up.state == ownCellAlive &&
+		!up.orphan && up.deps == nil && up.up == [ownPathMax]*ownCell{} {
+		up.regroup(root, l)
+		if f.dead {
+			return true
+		}
+	}
+	if f.roots != 1 {
+		return false
+	}
+	// As in split, c must be in a cycle with others.
+	found := false
+	c.slots(root, func(t *ownCell) { found = found || t.fam == fam })
+	if found {
+		f.late, f.born = c.late || !c.anchor, c.born
+	}
+	return found
+}
+
+// ownsettleorphans does that for the orphans of gp. It must be called by gp, or for it.
+//
+//go:nosplit
+//go:noinline
+func ownsettleorphans(gp *g) {
+	systemstack(func() {
+		// The oldest first. If the elements of a list are removed from its start, each of them
+		// is an orphan until the next one is.
+		for x := &gp.own.orphans; x.n != 0; {
+			ownsettleorphan(gp, x.take())
+		}
+	})
+}
+
+func ownsettleorphan(gp *g, word *uintptr) {
+	c, root := ownlockcell(word)
+	if c == nil {
+		return
+	}
+	l := ownlater{gp: gp}
+	if c.orphan {
+		c.settleorphan(root, &l)
+	}
+	unlock(&root.lock)
+	l.do()
+}
+
 // Slots.
 
 // ownlater has what must wait until the locks are released.
@@ -726,14 +918,17 @@ type ownlater struct {
 
 	n     int
 	words [2]uintptr // addresses of words for ownsettle
+	gives [2]uintptr // if not 0, a pointer whose claim ends before that, see owngiveback
 
 	// Paths for ownrelink. If there are too many, families may live too long.
 	nlinks int
 	links  [8]struct{ word, slot uintptr }
+
+	orphan uintptr // address of a word for ownsettleorphan
 }
 
 func (l *ownlater) settle(word *uintptr) {
-	l.words[l.n] = uintptr(unsafe.Pointer(word))
+	l.words[l.n], l.gives[l.n] = uintptr(unsafe.Pointer(word)), 0
 	l.n++
 }
 
@@ -746,11 +941,33 @@ func (l *ownlater) relink(word, slot uintptr) {
 	l.nlinks++
 }
 
+// some reports whether there is something to do.
+func (l *ownlater) some() bool { return l.n != 0 || l.nlinks != 0 || l.orphan != 0 }
+
 func (l *ownlater) do() {
 	for steps := 0; l.n != 0 || l.nlinks != 0; steps++ {
 		if l.n != 0 {
-			l.n--
-			ownsettle(0, (*uintptr)(unsafe.Pointer(l.words[l.n])), false)
+			// In the same order. If a slot has changed from one member of a family to another
+			// one, the family must know about the new claim before it hears that the old one
+			// has ended, or it dies.
+			for i := range l.n {
+				w := (*uintptr)(unsafe.Pointer(l.words[i]))
+				if p := l.gives[i]; p != 0 {
+					n, ok := owntrysub(w)
+					if ok {
+						continue
+					}
+					if n&ownPermanent != ownMember {
+						ownsubslow(w, p, n)
+						continue
+					}
+					if n&ownMemberMask != ownMemberNone {
+						continue
+					}
+				}
+				ownsettle(0, w, false)
+			}
+			l.n = 0
 			continue
 		}
 		l.nlinks--
@@ -758,6 +975,10 @@ func (l *ownlater) do() {
 			x := l.links[l.nlinks]
 			ownrelink((*uintptr)(unsafe.Pointer(x.word)), (*uintptr)(unsafe.Pointer(x.slot)), l)
 		}
+	}
+	if l.orphan != 0 {
+		ownsettleorphan(l.gp, (*uintptr)(unsafe.Pointer(l.orphan)))
+		l.orphan = 0
 	}
 }
 
@@ -777,6 +998,13 @@ func ownhold(root *ownFam, p uintptr, w *uintptr, l *ownlater) {
 
 // owngiveback gives up an external claim.
 func owngiveback(root *ownFam, p uintptr, w *uintptr, l *ownlater) {
+	if ownismember(w) && ownpeer(w, root) == nil {
+		// Its family only finds out in l.do about a claim that takes the place of this one.
+		// Until then, nobody else must be able to give up the last one that it knows.
+		l.words[l.n], l.gives[l.n] = uintptr(unsafe.Pointer(w)), p
+		l.n++
+		return
+	}
 	n, ok := owntrysub(w)
 	if ok {
 		return
@@ -862,7 +1090,8 @@ func (s *ownCell) store(root *ownFam, slot *uintptr, old, new uintptr, moved boo
 	if i < 0 {
 		*slot = new
 		s.forget(old)
-		if t := s.other(new); t != nil {
+		t := s.other(new)
+		if t != nil {
 			if s.fam == (ownFams{}) && s.recall(false, l) {
 				// If this store has closed a ring, those that lead to s are in it. Their
 				// types may not have said so.
@@ -870,9 +1099,13 @@ func (s *ownCell) store(root *ownFam, slot *uintptr, old, new uintptr, moved boo
 			}
 			s.learn(slot, t)
 			s.closes(slot, t, l)
+		}
+		// The claim on old has the class that it had until now, so it must end before s can
+		// get into other families.
+		s.release(root, old, l)
+		if t != nil {
 			s.separate(t, l)
 		}
-		s.release(root, old, l)
 		return
 	}
 	// The object of old must not die while s still depends on it.
@@ -1302,7 +1535,7 @@ func ownmemberbulk(self *uintptr, dst, src, size uintptr, typ *_type, zero bool)
 					return
 				}
 				f(addr)
-				if l.n != 0 || l.nlinks != 0 || !s.holds(self, root) {
+				if l.some() || !s.holds(self, root) {
 					unlock(&root.lock)
 					l.do()
 					if s, root = ownlockcell(self); s == nil {
@@ -1377,7 +1610,7 @@ func ownshift(typ *_type, dst, src, size uintptr) (done bool) {
 				end = addr + goarch.PtrSize
 				slot := (*uintptr)(unsafe.Pointer(addr))
 				s.store(root, slot, *slot, *(*uintptr)(unsafe.Pointer(addr - to + from)), false, &l)
-				if l.n != 0 || l.nlinks != 0 || !s.holds(self, root) {
+				if l.some() || !s.holds(self, root) {
 					unlock(&root.lock)
 					l.do()
 					if s, root = ownlockcell(self); s == nil {
@@ -1573,17 +1806,28 @@ func (c *ownCell) changed(root *ownFam, i int, l *ownlater) {
 			l.relink(c.at, c.path[i])
 		}
 	}
-	// A path that did not count may do so now.
+	c.reopen(c.path[i], l)
+	if c.up == [ownPathMax]*ownCell{} && c.deps != nil && c.fam != (ownFams{}) && l.gp.goid != 0 {
+		if !c.orphan {
+			c.orphaned(up, l)
+		}
+		return
+	}
+	c.regroup(root, l)
+}
+
+// reopen looks again at the paths of c that do not count, except that in the given slot,
+// since c has lost another one.
+func (c *ownCell) reopen(except uintptr, l *ownlater) {
 	for paths := c.paths; paths != 0; paths &= paths - 1 {
 		slot := (*uintptr)(unsafe.Pointer(c.base + uintptr(sys.TrailingZeros64(paths))*goarch.PtrSize))
-		if uintptr(unsafe.Pointer(slot)) == c.path[i] || c.linked(slot) {
+		if uintptr(unsafe.Pointer(slot)) == except || c.linked(slot) {
 			continue
 		}
 		if t := c.other(*slot); t != nil && t.attracts() || t == nil && !c.isweak(slot) && ownfind(*slot) != nil {
 			l.relink(c.at, uintptr(unsafe.Pointer(slot)))
 		}
 	}
-	c.regroup(root, l)
 }
 
 // dependent returns which path of d leads to c. The paths of a member never lead to the
@@ -1597,11 +1841,13 @@ func (c *ownCell) dependent(d *ownCell) (i int) {
 
 // linkto makes up the member to which the path i of c leads.
 func (c *ownCell) linkto(i int, up *ownCell) {
+	c.root1(-1)
 	c.dep[i].next, c.dep[i].prev = up.deps, nil
 	if d := up.deps; d != nil {
 		d.dep[up.dependent(d)].prev = c
 	}
 	c.up[i] = up
+	c.orphan = false
 	up.deps = c
 }
 
@@ -1619,6 +1865,19 @@ func (c *ownCell) unlink(i int) {
 	l.next, l.prev = nil, nil
 	c.up[i] = nil
 	c.ring &^= 1 << i
+	c.root1(1)
+}
+
+// root1 adds d to the number of members without paths in the families of c if c is one.
+func (c *ownCell) root1(d int) {
+	if c.up != [ownPathMax]*ownCell{} || c.state != ownCellAlive {
+		return
+	}
+	for _, f := range c.fam {
+		if f != nil {
+			f.roots += d
+		}
+	}
 }
 
 // canlink reports whether a path of c, which has the same root as t, can lead to t.
@@ -1631,15 +1890,17 @@ func (c *ownCell) canlink(t *ownCell) bool {
 			return false
 		}
 	}
-	// With a cycle of paths, a family could keep itself alive.
+	// With a cycle of paths, members could not leave their family any more. If that is not
+	// certain, it is still better than that they leave it now, since others in the family can
+	// refer to them. This is so for each element that is cut out of a long list.
 	steps := ownPathSteps
-	return c.deps == nil || !t.leads(c, &steps)
+	return c.deps == nil || !t.leads(c, &steps) || steps < 0 && t.fam == c.fam
 }
 
 // leads reports whether the paths of t lead to c, or that it needs too many steps to
 // find out.
 func (t *ownCell) leads(c *ownCell, steps *int) bool {
-	if *steps--; t == c || *steps < 0 {
+	if *steps--; t == c || t.lonely || *steps < 0 {
 		return true
 	}
 	for _, up := range t.up {
@@ -1730,12 +1991,17 @@ func (c *ownCell) regroup(root *ownFam, l *ownlater) {
 				x.loosenslots()
 			}
 			x.move(fam, l.gp)
-			for d := x.deps; d != nil; d = d.dep[x.dependent(d)].next {
-				if !d.queued {
+			for d := x.deps; d != nil; {
+				i := x.dependent(d)
+				next := d.dep[i].next
+				if d.fam.dead() {
+					d.unlink(i) // it stays there
+				} else if !d.queued {
 					d.queued = true
 					last.nextQueue = d
 					last = d
 				}
+				d = next
 			}
 		}
 		next := x.nextQueue
@@ -1960,7 +2226,7 @@ func (c *ownCell) move(fam ownFams, gp *g) {
 	}
 	c.count(false)
 	c.unlist()
-	c.fam = fam
+	c.fam, c.orphan = fam, false
 	if fam[1] != c.own {
 		c.disown() // and all others leave it too
 	}
@@ -1994,6 +2260,7 @@ func (fam *ownFams) leave(gp *g) {
 
 // list adds c to the members of its families, and unlist removes it.
 func (c *ownCell) list() {
+	c.root1(1)
 	for i, f := range c.fam {
 		if f != nil {
 			c.link[i].prev, c.link[i].next = nil, f.first[i]
@@ -2007,6 +2274,7 @@ func (c *ownCell) list() {
 }
 
 func (c *ownCell) unlist() {
+	c.root1(-1)
 	for i, f := range c.fam {
 		if f == nil {
 			continue
@@ -2506,6 +2774,19 @@ func ownlink(self, w, slot *uintptr, p uintptr, late bool, l *ownlater) {
 			}
 			continue
 		}
+		if f != g && (x.orphan || y.orphan) {
+			// Without a path, attach would take it for the anchor of its family. This needs the
+			// locks of members that are alone, so it must be done before the two are locked.
+			for _, word := range [...]*uintptr{self, w} {
+				if c, root := ownlockcell(word); c != nil {
+					if c.orphan {
+						c.settleorphan(root, l)
+					}
+					unlock(&root.lock)
+				}
+			}
+			continue
+		}
 		// Whoever has one of the locks makes sure that it is the right one before they
 		// wait for the other one. See ownnewfam.
 		first, second := g, f
@@ -2565,6 +2846,11 @@ func (x *ownCell) attach(slot *uintptr, p uintptr, y *ownCell, late bool, l *own
 			}
 		}
 		return false
+	}
+	if x.root != y.root {
+		if x.orphan || y.orphan {
+			return false // see ownlink
+		}
 	}
 	i := x.pathfor(slot, p)
 	if i < 0 {

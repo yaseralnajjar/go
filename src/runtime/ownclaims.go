@@ -167,7 +167,8 @@ type ownG struct {
 	// a claim, the last one first. They are not in the list of panics.
 	returns *_panic
 
-	downs ownDowns // see ownsettlelater
+	downs   ownDowns   // see ownsettlelater
+	orphans ownOrphans // see ownCell.orphaned
 }
 
 // An ownP is what other Ps have to know about a P.
@@ -1851,9 +1852,10 @@ var ownReclaimer struct {
 //
 //go:systemstack
 func ownabandon(gp *g) {
-	if gp.own.downs.n == 0 && gp.own.drop == 0 {
+	if gp.own.downs.n == 0 && gp.own.orphans.n == 0 && gp.own.drop == 0 {
 		return
 	}
+	ownsettleorphans(gp)
 	ownsettledowns(gp, nil)
 	r := &ownReclaimer
 	lock(&r.lock)
