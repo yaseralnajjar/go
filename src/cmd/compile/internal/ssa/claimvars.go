@@ -297,6 +297,9 @@ func (u *varUses) step(v *Value) bool {
 		// and closures wherever they can get.
 		direct, lent := u.arguments(v)
 		all := u.closure(direct)
+		if callsOneOf(v.Aux.(*AuxCall), copiers) {
+			all = u.copied(direct)
+		}
 		for i := range (direct | all&u.holders).all() {
 			changed = u.hold(i, all) || changed
 		}
@@ -311,7 +314,11 @@ func (u *varUses) step(v *Value) bool {
 		// function has loaded if it has no claim. An integer never has one, but it
 		// only matters if it becomes a pointer.
 		direct, lent := u.arguments(v.Args[0])
-		addr = u.closure(direct)
+		if callsOneOf(v.Args[0].Aux.(*AuxCall), copiers) {
+			addr = u.copied(direct)
+		} else {
+			addr = u.closure(direct)
+		}
 		if n := c.node[v.ID]; use != addressArgument && (n < 0 || !c.nodes[n].claimed) {
 			loan = direct | lent
 		}
@@ -383,6 +390,22 @@ func (u *varUses) effect(v *Value) (use, def varSet) {
 	}
 	return use &^ def, def
 }
+
+// copied returns the variables that a copy of the variables in s can have an address in.
+func (u *varUses) copied(s varSet) varSet {
+	var inner varSet
+	for i := range s.all() {
+		inner |= u.inner[i]
+	}
+	return u.closure(inner)
+}
+
+// copiers are functions of the runtime that only copy what an argument points to, either
+// to where another one points or to new memory that they return. So the copy has the
+// addresses that are in a variable, but never one of the variable itself.
+var copiers = []string{"runtime.typedslicecopy", "runtime.typedmemmove",
+	"runtime.makeslicecopy", "runtime.growslice", "runtime.growsliceNoAlias",
+	"runtime.moveSlice", "runtime.moveSliceNoScan", "runtime.moveSliceNoCap", "runtime.moveSliceNoCapNoScan"}
 
 // receivers are the functions of the runtime that set the whole variable to which
 // their second argument points.

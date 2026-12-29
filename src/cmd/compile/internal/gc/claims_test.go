@@ -337,7 +337,8 @@ func TestClaims(t *testing.T) {
 // mark if they only count when that is in a family, and "anchor" if it can start one.
 const pathsSource = `package p
 
-// A connection and its reader refer to each other. The server has a collection of them.
+// A connection and its reader refer to each other. The server has a collection of them, and
+// is their parent, since they have nothing else that can be in a family.
 type server struct {
 	conns map[*conn]bool
 	log   *buffer
@@ -355,8 +356,19 @@ type reader struct {
 }
 
 func newServer() *server { return new(server) } // server anchor
-func newConn(s *server) *conn { return &conn{srv: s} } // conn 8 anchor
+func newConn(s *server) *conn { return &conn{srv: s} } // conn 8 0? anchor
 func newReader(c *conn) *reader { return &reader{c: c} } // reader 8 anchor
+
+// This one can be in a family with what is behind its interface, so it is no child.
+type hub struct{ peers []*peer }
+
+type peer struct {
+	hub *hub
+	in  input
+}
+
+func newHub() *hub { return new(hub) } //
+func newPeer(h *hub) *peer { return &peer{hub: h} } // peer 16?
 
 // Nothing leads back to a buffer from its bytes.
 type buffer struct {

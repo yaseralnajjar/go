@@ -19,7 +19,8 @@ import (
 // connection and its reader. If a slice, map or channel is between them, one has a
 // collection of the others and lives longer than each of them, such as a server and its
 // connections. They should not be in one family: it would keep all connections that were
-// not cut off from the server's.
+// not cut off from the server's. But if the others need no more than one family for
+// themselves, they can be in both. See ownchildren.go.
 //
 //   - A field of type *U in T is a path if U refers back to T directly, by pointers and
 //     structures.
@@ -28,13 +29,14 @@ import (
 //     is no member then, but one for a connection is.
 //   - So is a field of type *U if U can be a member and T is no anchor, or only one because
 //     a U can wrap a T, as a reader can wrap any other.
+//   - So is a field of type *U if U is the parent of T.
 //   - So is a pointer to something that is no structure, such as an *error. Most likely it
 //     is a part of an object, but which one can only be seen at run time.
 //   - A closure can refer to a variable that has the closure, or an object that has it. The
 //     pointer in the closure and that in the variable are weak paths. The variable is an
 //     anchor, unless it has a pointer to a structure.
 //   - An array or a map is a container if its elements have functions or interfaces, or are
-//     those of a tree.
+//     those of a tree, or children.
 //   - The type any says nothing about the object behind it, and a pointer in an anchor can
 //     lead to a part of it as well as to its owner. Such fields are spare paths. They only
 //     count if a store has closed a cycle through them. So a value in a context is freed
@@ -55,6 +57,8 @@ type typePaths struct {
 	spare        []int64 // of those that are only paths if a store closes a ring
 	anchor       bool
 	late         bool // one of the weak ones can be set after the birth of the object
+	parent       bool // it has a collection of its children, see ownchildren.go
+	child        bool // it is a child
 }
 
 var autoPaths struct {
@@ -84,6 +88,8 @@ func pathsOf(t *types.Type) *typePaths {
 	}
 	p.anchor = isAnchor(t, byInterface)
 	owns := isAnchor(t, notWrapped)
+	parent := parentOf(t)
+	p.child, p.parent = parent != nil, isParent(t)
 	pointerFields(t, 0, func(f *types.Type, off int64) {
 		switch {
 		case !f.IsPtr():
@@ -94,12 +100,16 @@ func pathsOf(t *types.Type) *typePaths {
 			p.late = true
 		case refersTo(f.Elem(), t, directly):
 			p.strong = append(p.strong, off)
+		case p.child && types.Identical(f.Elem(), parent):
+			p.weak = append(p.weak, off)
+			p.late = true
 		case canJoin(f.Elem()) && owns:
 			p.spare = append(p.spare, off)
 		case canJoin(f.Elem()):
+			// Such as a session with the request that has it in its context. In each ring, one
+			// of the pointers is stored after the birth of its object.
 			p.weak = append(p.weak, off)
-			// Without optimization, an object joins before any of its fields is set.
-			p.late = p.late || base.Flag.N != 0
+			p.late = true
 		}
 	})
 	partPointers(t, 0, func(off int64) {
@@ -204,9 +214,13 @@ func isAnchor(t *types.Type, how reference) (anchor bool) {
 		anchor = anchor || f.Kind() == types.TFUNC && !isClosure(t) || isTimer(f) || f.IsPtr() && refersTo(f.Elem(), t, how)
 	})
 	return anchor || !joins && reaches(t, false, func(u *types.Type) bool {
-		return u.IsSlice() && IsContainerElem(u.Elem()) || u.IsMap() && (IsContainerElem(u.Key()) || IsContainerElem(u.Elem()))
+		return u.IsSlice() && isOwnerElem(u.Elem()) || u.IsMap() && (isOwnerElem(u.Key()) || isOwnerElem(u.Elem()))
 	})
 }
+
+// isOwnerElem reports whether arrays of values of type t are containers that can lead back to
+// any object that has them.
+func isOwnerElem(t *types.Type) bool { return hasOwner(t) || isTreeElem(t) }
 
 // isTimer reports whether t is *time.Timer. A timer can have a function that refers to the
 // object that has the timer, but its declaration does not show that.
@@ -311,6 +325,12 @@ func refersTo(u, t *types.Type, how reference) bool {
 // reaches reports whether is holds for t or the type of something in a t. If pointers is
 // set, this includes the objects to which a t refers directly.
 func reaches(t *types.Type, pointers bool, is func(*types.Type) bool) bool {
+	return reachesPast(t, pointers, nil, is)
+}
+
+// reachesPast is reaches without what is behind pointers to objects of type past, unless that
+// is nil.
+func reachesPast(t *types.Type, pointers bool, past *types.Type, is func(*types.Type) bool) bool {
 	seen := map[*types.Type]bool{}
 	var find func(t *types.Type) bool
 	find = func(t *types.Type) bool {
@@ -322,7 +342,7 @@ func reaches(t *types.Type, pointers bool, is func(*types.Type) bool) bool {
 		case is(t):
 			return true
 		case t.IsPtr():
-			return pointers && find(t.Elem())
+			return pointers && !(past != nil && types.Identical(t.Elem(), past)) && find(t.Elem())
 		case t.IsStruct():
 			return slices.ContainsFunc(t.Fields(), func(f *types.Field) bool { return find(f.Type) })
 		case t.IsArray():

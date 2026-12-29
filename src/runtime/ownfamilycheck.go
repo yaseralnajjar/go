@@ -172,9 +172,12 @@ func ownfamilycheck1() (alive int, fault string) {
 			if f == nil || f.dead || f.first[i] != c {
 				continue // once for each family
 			}
-			size, roots, ext, in, out := 0, 0, 0, 0, 0
+			size, roots, both, ext, in, out := 0, 0, 0, 0, 0, 0
 			for m := c; m != nil; m = m.link[i].next {
 				size++
+				if i == 1 && m.fam[0] != nil {
+					both++
+				}
 				if m.up == [ownPathMax]*ownCell{} {
 					roots++
 				}
@@ -206,6 +209,12 @@ func ownfamilycheck1() (alive int, fault string) {
 			}
 			if roots != f.roots {
 				wrong("number of members without paths")
+			}
+			if both != f.both {
+				wrong("number of members of a spoke in its hub")
+			}
+			if i == 1 && f.waits != 0 && !f.listed && f.size <= ownFamilyMerge && f.canleave() {
+				wrong("nobody looks at a path that waits")
 			}
 			if size != f.size || ext != f.ext || in != f.in || out != f.out || f.refs < size {
 				if fault == "" {

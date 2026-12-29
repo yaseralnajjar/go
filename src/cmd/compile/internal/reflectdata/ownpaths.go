@@ -75,10 +75,10 @@ func OwnPathsOf(t *types.Type) (offs []int64, weak uint64, member bool) {
 	if p.late {
 		weak |= weakLate
 	}
-	if p.anchor {
+	if p.anchor || p.parent {
 		weak |= weakAnchor
 	}
-	return offs, weak, member || p.anchor
+	return offs, weak, member || p.anchor || p.parent
 }
 
 // IsContainerElem reports whether arrays of values of type t are containers.
@@ -93,7 +93,7 @@ func IsContainerElem(t *types.Type) bool {
 		m := t.StructType().Map
 		return IsContainerElem(m.Key()) || IsContainerElem(m.Elem())
 	case ownPathsByRule():
-		return hasOwner(t) || isTreeElem(t)
+		return isOwnerElem(t) || isChildElem(t)
 	case t.IsPtr():
 		return isTestPath("[]*", t.Elem())
 	case t.IsStruct() || t.IsInterface():

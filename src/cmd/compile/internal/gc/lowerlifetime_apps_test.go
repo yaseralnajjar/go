@@ -24,11 +24,9 @@ var apps = []struct {
 	{"words", 27, 0}, {"csv", 27, 0}, {"build", 12, 0}, {"numbers", 5, 0}, {"dates", 18, 0}, {"regexp", 51, 0}, {"template", 38, 0},
 	{"json", 35.3, 0.1}, // with claims, only what its cache of strings still gets
 	{"jsonstream", 42.1, 0}, {"gzip", 28.7, 0}, {"digest", 18, 0},
-	{"lru", 35, 13}, // the ring of a container/list
-	{"tree", 19, 0}, {"trie", 119.2, 0}, {"queue", 11, 0},
+	{"lru", 35, 0}, {"tree", 19, 0}, {"trie", 119.2, 0}, {"queue", 11, 0},
 	{"workers", 24.5, 0}, {"group", 25, 0}, {"cancel", 7, 0}, {"timeout", 9, 0}, {"errors", 35, 0},
-	{"recover", 17.6, 1}, // claims of frames that a panic unwinds
-	{"shapes", 13, 0}, {"generics", 39, 0}, {"iterators", 35.6, 0},
+	{"recover", 17.6, 0}, {"shapes", 13, 0}, {"generics", 39, 0}, {"iterators", 35.6, 0},
 	{"files", 81.2, 0},
 	{"client", 267, 0}, // 266.0 to 266.8 without claims, depending on the order in which its goroutines run
 }
