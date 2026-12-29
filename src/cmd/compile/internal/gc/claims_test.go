@@ -354,7 +354,7 @@ type reader struct {
 	c *conn
 }
 
-func newServer() *server { return new(server) } //
+func newServer() *server { return new(server) } // server anchor
 func newConn(s *server) *conn { return &conn{srv: s} } // conn 8 anchor
 func newReader(c *conn) *reader { return &reader{c: c} } // reader 8 anchor
 
@@ -407,6 +407,46 @@ func newTree(up *tree) *tree { return &tree{up: up} } // tree 0 anchor
 type leaf struct{ t *tree }
 
 func newLeaf(t *tree) *leaf { return &leaf{t} } // leaf 0?
+
+// The elements of a map or slice can lead back by an interface.
+type registry struct{ handlers map[string]input }
+
+func newRegistry() *registry { return new(registry) } // registry anchor
+
+type handler struct {
+	n int
+	r *registry
+}
+
+func newHandler(r *registry) *handler { return &handler{r: r} } // handler 8?
+
+// Inputs can wrap each other. The outer one can be between two objects of a cycle.
+type buffered struct{ in input }
+
+type limited struct {
+	n int
+	b *buffered
+}
+
+func (b *buffered) read() {}
+func (l *limited) read()  {}
+
+func newBuffered(in input) *buffered { return &buffered{in} } // buffered 8?
+func newLimited(b *buffered) *limited { return &limited{b: b} } // limited 8? anchor
+
+// Such a pointer most likely leads to a field of another object.
+type sticky struct {
+	n    int
+	err  *error
+	size *int
+}
+
+func newSticky(err *error) *sticky { return &sticky{err: err} } // sticky 8? 16?
+
+// The runtime chooses if there are many.
+type joined struct{ a, b, c, d, e, f input }
+
+func newJoined() *joined { return new(joined) } // joined 8? 24? 40? 56? 72? 88?
 `
 
 // TestClaimPaths checks which objects the compiler makes members of families, and which of

@@ -111,7 +111,7 @@ const (
 	ownCellChunk = 256
 	ownCellLimit = min(1<<14, 1<<(ownMemberShift-3)/ownCellChunk) // chunks
 
-	ownPathMax = 4 // paths of an object
+	ownPathMax = 4 // paths of an object that count at the same time
 
 	// ownFamilyMerge is the largest number of members of a hub that can become a spoke.
 	ownFamilyMerge = 64
@@ -182,8 +182,12 @@ type ownCell struct {
 	id   uintptr
 	gen  uint32 // atomic; how often the cell has been used
 
-	path [ownPathMax]uintptr  // the slots that are paths, or 0
-	up   [ownPathMax]*ownCell // the members to which they lead
+	// Bit i is set if word i of the object is a path, or a weak one. This is known at the
+	// birth, see ownjoin. A container has none here.
+	paths, weaks uint64
+
+	path [ownPathMax]uintptr  // the slots of the paths that count, see pathfor
+	up   [ownPathMax]*ownCell // the members to which they lead; if nil, path can be anything
 	deps *ownCell             // those that have this one in up
 	dep  [ownPathMax]struct{ next, prev *ownCell }
 
@@ -200,7 +204,7 @@ type ownCell struct {
 	fixed   bool  // has a finalizer, and is always alone
 	watched bool  // there is a weak pointer
 	anchor  bool  // weak paths can lead to it although it has no family; set at the birth
-	weak    uint8 // bit i is set if path[i] is weak, see ownjoin; set at the birth
+	weak    uint8 // bit i is set if path[i] is weak
 	ring    uint8 // bit i is set if up[i] is in a ring, see close
 	state   uint8
 
@@ -258,6 +262,7 @@ func ownnewcell(p uintptr) *ownCell {
 	unlock(&x.lock)
 	c.rec = ownRecord{}
 	c.fam, c.path, c.up = ownFams{}, [ownPathMax]uintptr{}, [ownPathMax]*ownCell{}
+	c.paths, c.weaks = 0, 0
 	c.deps, c.nextQueue = nil, nil
 	c.n, c.holders, c.more, c.unnoted = [ownExternal]int{}, [4]uint64{}, 0, 0
 	c.known, c.bag, c.loose, c.fixed, c.watched, c.state = false, false, false, false, false, ownCellAlive
@@ -957,7 +962,7 @@ func (t *ownCell) worst(s *ownCell) (at int, x uint64) {
 		if atomic.Loadp(unsafe.Pointer(&o.root)) != atomic.Loadp(unsafe.Pointer(&s.root)) {
 			n += 2
 		}
-		if j := o.pathat((*uintptr)(unsafe.Pointer(slot))); j < 0 || o.up[j] != nil {
+		if !o.open((*uintptr)(unsafe.Pointer(slot))) {
 			n++ // recall does not need it
 		}
 		if n > best {
@@ -1029,7 +1034,9 @@ func (c *ownCell) regain(hub bool, gp *g) {
 								return
 							}
 						}
-						from(s)
+						if s.steady(addr, c) {
+							from(s)
+						}
 					})
 				}
 			}
@@ -1083,47 +1090,60 @@ func ownplainslot(self *uintptr, slot *unsafe.Pointer, new, old *uintptr) bool {
 		return false
 	}
 	c := owncellof(atomic.Loaduintptr(self))
-	return c != nil && !c.bag && c.pathat((*uintptr)(unsafe.Pointer(slot))) < 0
+	return c != nil && !c.bag && c.paths&c.bit((*uintptr)(unsafe.Pointer(slot))) == 0
 }
 
-// ownplainstore stores p in such a slot, and gives up the claim on the old value. The slot
-// gets a claim that the caller has.
+// ownplainstore stores p, whose object has the word new, in such a slot, and gives up the
+// claim on the old value. The slot gets an external claim that the caller has. If one of
+// the objects has become a member meanwhile, it does nothing and returns false.
 //
-// It needs no lock. If either object becomes a member meanwhile, the claims that it has
-// already are external. Only a regroup can change that for the old one, when it finds the
-// pointer in the slot, and then the object is a member before. So it is enough to look at
-// that after the pointer is gone.
+// It needs no lock. If either object becomes a member from now on, the claims that it has
+// already are external. The one of the slot on the old value has to stay so until it ends.
+// Only regroup could change it, but that calls ownwaitstore first, after it has seen that
+// the object is a member. So either regroup waits here, or this function sees it too.
 //
 //go:nosplit
-func ownplainstore(self *uintptr, slot *unsafe.Pointer, p unsafe.Pointer) {
-	old := atomic.Xchguintptr((*uintptr)(unsafe.Pointer(slot)), uintptr(p))
-	w := ownfind(old)
-	if w == nil {
-		return
+func ownplainstore(slot *unsafe.Pointer, p unsafe.Pointer, new *uintptr) bool {
+	pp := getg().m.p.ptr()
+	if pp == nil {
+		return false
 	}
-	if ownismember(w) {
-		ownmemberrelease(self, old)
-	} else {
+	atomic.Xchguintptr(&pp.own.storing, uintptr(unsafe.Pointer(slot)))
+	// No locks and no other calls that can wait before storing is 0 again.
+	old := uintptr(*slot)
+	w := ownfind(old)
+	plain := !ownismember(new) && !ownismember(w)
+	if plain {
+		atomic.StoreReluintptr((*uintptr)(unsafe.Pointer(slot)), uintptr(p))
+	}
+	atomic.StoreReluintptr(&pp.own.storing, 0)
+	if plain && w != nil {
 		ownsub(w, old)
 	}
+	return plain
 }
 
-// ownmemberrelease gives up the claim that a slot in the member with the word self had on
-// the object that p points into, which is a member.
-//
-//go:nosplit
-//go:noinline
-func ownmemberrelease(self *uintptr, p uintptr) {
-	systemstack(func() {
-		s, root := ownlockcell(self)
-		if s == nil {
-			throw("ownmemberrelease: object has been freed")
+// ownwaitstore waits until nobody is in ownplainstore for the given slot.
+func ownwaitstore(slot uintptr) {
+	for _, pp := range allp {
+		for n := 0; atomic.Loaduintptr(&pp.own.storing) == slot; n++ {
+			if n < ownLoadSpins {
+				procyield(10)
+			} else {
+				osyield()
+			}
 		}
-		l := ownlater{gp: ownuserg()}
-		s.release(root, p, &l)
-		unlock(&root.lock)
-		l.do()
-	})
+	}
+}
+
+// steady reports whether the slot of c at addr still refers to t, and that this is going to
+// be so until the lock of the root is released.
+func (c *ownCell) steady(addr uintptr, t *ownCell) bool {
+	if c.bag || c.paths&c.bit((*uintptr)(unsafe.Pointer(addr))) != 0 {
+		return true // only changes with the lock
+	}
+	ownwaitstore(addr)
+	return ownfindquiet(atomic.Loaduintptr((*uintptr)(unsafe.Pointer(addr)))) == t.word()
 }
 
 // ownmemberbulk does what ownbulk does for a dst in the object with the word self, which
@@ -1151,7 +1171,7 @@ func ownmemberbulk(self *uintptr, dst, src, size uintptr, typ *_type, zero bool)
 		l := ownlater{gp: ownuserg()}
 		overlap := src != 0 && src-dst+size-1 < 2*size-1
 		if overlap {
-			s.known, s.bag, s.path = false, false, [ownPathMax]uintptr{}
+			s.known, s.bag, s.paths, s.path = false, false, 0, [ownPathMax]uintptr{}
 			if s.up != [ownPathMax]*ownCell{} {
 				for i, up := range s.up {
 					if up != nil {
@@ -1299,27 +1319,77 @@ func ownmemberswap(self, slot *uintptr, old, new uintptr, cas bool) (found uintp
 
 // Paths.
 
-// pathat returns the number of the path in the given slot, or -1.
+// bit returns the bit for the given slot in c.paths and c.weaks, or 0 if there is none.
 //
 //go:nosplit
-func (c *ownCell) pathat(slot *uintptr) int {
+func (c *ownCell) bit(slot *uintptr) uint64 {
+	return 1 << ((uintptr(unsafe.Pointer(slot)) - c.base) / goarch.PtrSize)
+}
+
+// isweak reports whether the path in the given slot is a weak one.
+func (c *ownCell) isweak(slot *uintptr) bool {
+	return c.bag || c.weaks&c.bit(slot) != 0
+}
+
+// open reports whether the given slot, which must be in c if that is a container, can be a
+// path but does not count.
+func (c *ownCell) open(slot *uintptr) bool {
+	if c.bag {
+		return c.up[0] == nil
+	}
+	return c.paths&c.bit(slot) != 0 && !c.linked(slot)
+}
+
+// linked reports whether the path in the given slot counts.
+func (c *ownCell) linked(slot *uintptr) bool {
 	for i, path := range c.path {
-		if path == uintptr(unsafe.Pointer(slot)) {
+		if path == uintptr(unsafe.Pointer(slot)) && c.up[i] != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// pathfor returns the number of the path in the given slot, which is going to be set to p,
+// or -1 if there is none that counts, or could do so with p.
+//
+// An object can have more paths than can count. Weak ones only do if they can lead to a
+// family, and leave room for the others.
+//
+// A container has no field that says to whom it belongs, but any of its elements does:
+// whoever has the container has the element too. So it goes with the first element that it
+// gets, and when that is removed, with another one.
+func (c *ownCell) pathfor(slot *uintptr, p uintptr) int {
+	unused := -1
+	for i, path := range c.path {
+		if c.up[i] == nil {
+			unused = i
+		} else if path == uintptr(unsafe.Pointer(slot)) {
 			return i
 		}
 	}
-	return -1
-}
-
-// pathfor is pathat for a slot that is going to be set to p. A container has no field
-// that says to whom it belongs, but any of its elements does: whoever has the container
-// has the element too. So it goes with the first element that it gets, and when that is
-// removed, with another one.
-func (c *ownCell) pathfor(slot *uintptr, p uintptr) int {
-	if c.bag && c.up[0] == nil && p != 0 {
-		c.path[0] = uintptr(unsafe.Pointer(slot))
+	if p == 0 || !c.open(slot) || unused < 0 {
+		return -1
 	}
-	return c.pathat(slot)
+	if c.bag {
+		c.path[0] = uintptr(unsafe.Pointer(slot))
+		return 0
+	}
+	c.weak &^= 1 << unused
+	if c.isweak(slot) {
+		room := ownPathMax - sys.OnesCount64(c.paths&^c.weaks)
+		for i, up := range c.up {
+			if up != nil && c.weak>>i&1 != 0 {
+				room--
+			}
+		}
+		if t := c.other(p); room <= 0 || t == nil || !t.attracts() {
+			return -1
+		}
+		c.weak |= 1 << unused
+	}
+	c.path[unused] = uintptr(unsafe.Pointer(slot))
+	return unused
 }
 
 // nextpath makes another slot of a container its path. It returns what target does.
@@ -1392,9 +1462,13 @@ func (c *ownCell) changed(root *ownFam, i int, l *ownlater) {
 		}
 	}
 	// A path that did not count may do so now.
-	for j, path := range c.path {
-		if j != i && path != 0 && c.up[j] == nil && c.target(j) != nil {
-			l.relink(c.at, path)
+	for paths := c.paths; paths != 0; paths &= paths - 1 {
+		slot := (*uintptr)(unsafe.Pointer(c.base + uintptr(sys.TrailingZeros64(paths))*goarch.PtrSize))
+		if uintptr(unsafe.Pointer(slot)) == c.path[i] || c.linked(slot) {
+			continue
+		}
+		if t := c.other(*slot); t != nil && t.attracts() || t == nil && !c.isweak(slot) && ownfind(*slot) != nil {
+			l.relink(c.at, uintptr(unsafe.Pointer(slot)))
 		}
 	}
 	c.regroup(root, l)
@@ -1465,7 +1539,7 @@ func (t *ownCell) leads(c *ownCell, steps *int) bool {
 }
 
 // families returns the families to which the paths of c lead. Those that are in a ring come
-// first, and other weak paths do not count then.
+// first.
 func (c *ownCell) families() (fam ownFams) {
 	add := func(paths uint8) {
 		for i, up := range c.up {
@@ -1482,11 +1556,7 @@ func (c *ownCell) families() (fam ownFams) {
 		}
 	}
 	add(c.ring)
-	rest := ^c.ring
-	if c.ring != 0 {
-		rest &^= c.weak
-	}
-	add(rest)
+	add(^c.ring)
 	return fam
 }
 
@@ -1681,12 +1751,7 @@ func (c *ownCell) recall(l *ownlater) {
 			continue
 		}
 		// Without its lock this can be wrong, but ownrelink looks again.
-		word := atomic.Loaduintptr(&d.at)
-		j := d.pathat((*uintptr)(unsafe.Pointer(slot)))
-		if d.bag {
-			j = 0
-		}
-		if j >= 0 && d.up[j] == nil && word != 0 {
+		if word := atomic.Loaduintptr(&d.at); word != 0 && d.open((*uintptr)(unsafe.Pointer(slot))) {
 			l.relink(word, slot)
 		}
 	}
@@ -1734,8 +1799,8 @@ func ownfindquiet(p uintptr) *uintptr {
 // tighten gives the claims of the slots of c, all of which are external, the class that
 // they have.
 func (c *ownCell) tighten(gp *g) {
-	c.slots(c.root, func(t *ownCell) {
-		if k := c.class(t); k != ownExternal {
+	c.eachslot(c.root, func(t *ownCell, addr uintptr) {
+		if k := c.class(t); k != ownExternal && c.steady(addr, t) {
 			t.add(k, 1)
 			if atomic.Xadduintptr(t.word(), ^uintptr(ownClaim-1))&ownMemberMask == ownMemberNone {
 				t.settle(gp)
@@ -2109,16 +2174,9 @@ func ownjoinpaths(p, paths, weak, late, to uintptr) {
 		return
 	}
 	c.known = true
-	n := 0
-	for ; paths != 0 && n < ownPathMax; paths &= paths - 1 {
-		c.path[n] = p + uintptr(sys.TrailingZeros64(uint64(paths)))*goarch.PtrSize
-		if weak&(paths&-paths) != 0 {
-			c.weak |= 1 << n
-		}
-		n++
-	}
+	c.paths = uint64(paths) << ((p - c.base) / goarch.PtrSize)
+	c.weaks = uint64(paths&weak) << ((p - c.base) / goarch.PtrSize)
 	c.anchor = weak&ownWeakAnchor != 0
-	path := c.path // others can change c after mark
 	if !c.mark() {
 		c.free()
 		ownCells.refused.Add(1)
@@ -2136,14 +2194,17 @@ func ownjoinpaths(p, paths, weak, late, to uintptr) {
 		}
 	}
 	l := ownlater{gp: ownuserg()}
-	for i, slot := range path[:n] {
-		q := *(*uintptr)(unsafe.Pointer(slot))
-		if slot == late {
-			q = to
-		}
-		if w := ownfind(q); w != nil && w != self {
-			// The claim of the slot, or the loan of the caller, keeps the object of w.
-			ownlink(self, w, i, q, slot == late, &l)
+	for _, some := range [2]uintptr{paths &^ weak, paths & weak} {
+		for ; some != 0; some &= some - 1 {
+			slot := p + uintptr(sys.TrailingZeros64(uint64(some)))*goarch.PtrSize
+			q := *(*uintptr)(unsafe.Pointer(slot))
+			if slot == late {
+				q = to
+			}
+			if w := ownfind(q); w != nil && w != self {
+				// The claim of the slot, or the loan of the caller, keeps the object of w.
+				ownlink(self, w, (*uintptr)(unsafe.Pointer(slot)), q, slot == late, &l)
+			}
 		}
 	}
 	l.do()
@@ -2246,32 +2307,33 @@ func ownadopt(p uintptr, word *uintptr) {
 // ownfound makes the member with the given word, which is alone, the anchor of a new
 // family. It returns false if it cannot be one.
 func ownfound(word *uintptr, gp *g) bool {
-	f := ownnewfam()
-	f.refs++ // for this function
-	lock(&f.lock)
-	// This can wait for the lock of a hub if somebody else was faster. But nobody waits
-	// for that of f while they have another one, since they cannot know f.
 	c, root := ownlockcell(word)
-	ok := c != nil
-	if ok {
-		if root.isalone() {
-			if ok = !c.fixed && c.state == ownCellAlive; ok {
-				c.move(ownFams{f}, gp)
-				c.setroot(f)
-			}
-		}
-		unlock(&root.lock)
+	if c == nil {
+		return false
 	}
-	f.unref()
-	unlock(&f.lock)
+	ok := true
+	if root.isalone() {
+		if ok = !c.fixed && c.state == ownCellAlive; ok {
+			f := ownnewfam()
+			// The record of f may have been another family. Somebody who still takes it for
+			// that can have its lock, but releases it before they wait for another one. They
+			// can also wait for it while they have another lock. So the lock of f must be
+			// the last one that this function waits for.
+			lock(&f.lock)
+			c.move(ownFams{f}, gp)
+			c.setroot(f)
+			unlock(&f.lock)
+		}
+	}
+	unlock(&root.lock)
 	return ok
 }
 
-// ownlink makes the path i of the member with the word self lead to the object with the
-// word w, which p points into. The caller makes sure that neither is freed. late says
-// that the slot does not have the pointer yet.
-func ownlink(self, w *uintptr, i int, p uintptr, late bool, l *ownlater) {
-	if c := owncellof(atomic.Loaduintptr(self)); c != nil && c.weak>>i&1 != 0 {
+// ownlink makes the path in the given slot of the member with the word self lead to the
+// object with the word w, which p points into. The caller makes sure that neither is freed.
+// late says that the slot does not have the pointer yet.
+func ownlink(self, w, slot *uintptr, p uintptr, late bool, l *ownlater) {
+	if c := owncellof(atomic.Loaduintptr(self)); c != nil && c.isweak(slot) {
 		if y := owncellof(atomic.Loaduintptr(w)); y == nil || !y.attracts() {
 			return
 		}
@@ -2308,7 +2370,7 @@ func ownlink(self, w *uintptr, i int, p uintptr, late bool, l *ownlater) {
 				lock(&second.lock)
 			}
 			if b.holds(wb, second) {
-				done = x.attach(i, y, late, l)
+				done = x.attach(slot, p, y, late, l)
 			}
 			if second != first {
 				unlock(&second.lock)
@@ -2324,8 +2386,8 @@ func ownlink(self, w *uintptr, i int, p uintptr, late bool, l *ownlater) {
 
 // attach is ownlink with the locks of the roots of x and y. It returns false if the
 // caller has to try again.
-func (x *ownCell) attach(i int, y *ownCell, late bool, l *ownlater) (done bool) {
-	if x.up[i] != nil || !late && x.target(i) != y.word() || x.fam.dead() || y.fam.dead() {
+func (x *ownCell) attach(slot *uintptr, p uintptr, y *ownCell, late bool, l *ownlater) (done bool) {
+	if !x.open(slot) || x.bag && !x.inbag(slot) || !late && ownfind(*slot) != y.word() || x.fam.dead() || y.fam.dead() {
 		return true
 	}
 	if !x.canlink(y) {
@@ -2333,6 +2395,11 @@ func (x *ownCell) attach(i int, y *ownCell, late bool, l *ownlater) (done bool) 
 			steps := ownPathSteps
 			y.close(x, x.root, &steps, l)
 		}
+		return true
+	}
+	i := x.pathfor(slot, p)
+	if i < 0 {
+		ownCells.partly.Add(1)
 		return true
 	}
 	switch f, g := x.root, y.root; {
@@ -2366,12 +2433,8 @@ func ownrelink(self, slot *uintptr, l *ownlater) {
 		return
 	}
 	var w *uintptr
-	if c.up[0] == nil && c.inbag(slot) {
-		c.path[0] = uintptr(unsafe.Pointer(slot))
-	}
-	i := c.pathat(slot)
-	if i >= 0 && c.up[i] == nil && c.known && !c.fixed && c.state == ownCellAlive {
-		w = c.target(i)
+	if c.open(slot) && (!c.bag || c.inbag(slot)) && c.known && !c.fixed && c.state == ownCellAlive {
+		w = ownfind(*slot)
 	}
 	if w == nil || w == self || atomic.Loaduintptr(w)&ownDead != 0 {
 		unlock(&root.lock)
@@ -2380,7 +2443,7 @@ func ownrelink(self, slot *uintptr, l *ownlater) {
 	p := *slot
 	ownhold(root, p, w, l) // the slot has a claim, and cannot change now
 	unlock(&root.lock)
-	ownlink(self, w, i, p, false, l)
+	ownlink(self, w, slot, p, false, l)
 	ownsub(w, p)
 }
 

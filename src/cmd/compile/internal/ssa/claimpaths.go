@@ -5,6 +5,8 @@
 package ssa
 
 import (
+	"cmd/compile/internal/abi"
+	"cmd/compile/internal/base"
 	"cmd/compile/internal/reflectdata"
 	"cmd/compile/internal/types"
 	"cmd/internal/obj"
@@ -32,6 +34,9 @@ func isContainer(v *Value) bool {
 	if t := v.Args[0].Args[0]; t.Op == OpAddr {
 		if sym, ok := t.Aux.(*obj.LSym); ok && sym.TypeInfo() != nil {
 			typ := sym.TypeInfo().Type.(*types.Type)
+			if typ.IsPtr() && base.Ctxt.Pkgpath == "internal/runtime/maps" {
+				return true // a directory, see joinDirectory there
+			}
 			single := typ.IsStruct() && isSameCall(v.Args[0].Aux, "runtime.newobject")
 			return !single && reflectdata.IsContainerElem(typ)
 		}
@@ -91,20 +96,56 @@ func (c *claimer) join(v *Value, paths []int64, weak uint64, joins map[*Value]bo
 		base, _, _ := slotBase(ptr)
 		return base == v
 	}
+	// All values that are computed from v can have its address, such as a CondSelect.
+	from := map[*Value]bool{v: true}
+	for changed := true; changed; {
+		changed = false
+		for _, b := range c.f.Blocks {
+			for _, u := range b.Values {
+				if from[u] || u.Op == OpLoad || isCall(u) || u.Type.IsMemory() || u.Type.IsBoolean() || u.Type.IsFlags() {
+					continue
+				}
+				if slices.ContainsFunc(u.Args, func(a *Value) bool { return from[a] }) {
+					from[u] = true
+					changed = true
+				}
+			}
+		}
+	}
 	published := func(u *Value) bool {
 		switch u.Op {
 		case OpStore:
-			return part(u.Args[1]) && !part(u.Args[0])
+			// Also if it is into v itself. A later load can get it from there.
+			return from[u.Args[1]]
 		case OpMove, OpZero, OpVarDef, OpVarLive:
 			return false
 		}
-		for _, a := range u.Args {
-			if !a.Type.IsMemory() && part(a) {
-				return true
+		return slices.ContainsFunc(u.Args, func(a *Value) bool { return !a.Type.IsMemory() && from[a] })
+	}
+	// The results of a call that are in memory have to be read before the next call.
+	inMemory := func(u *Value) bool {
+		return isCall(u) && !isTailCall(u) && slices.ContainsFunc(u.Aux.(*AuxCall).ABIInfo().OutParams(), func(p abi.ABIParamAssignment) bool {
+			return len(p.Registers) == 0 && p.Type.Size() != 0
+		})
+	}
+	// started reports whether v is the closure of a go statement. Only the new goroutine has
+	// it, so nothing refers back to it.
+	started := func() (found bool) {
+		for _, b := range c.f.Blocks {
+			for _, u := range b.Values {
+				if u.Op == OpStaticCall && isSameCall(u.Aux, "runtime.newproc") && part(u.Args[0]) {
+					found = true
+				} else if (u.Op != OpOffPtr || !part(u)) && published(u) {
+					return false
+				}
 			}
 		}
-		return false
+		return found
 	}
+	if started() {
+		return
+	}
+
 	unset := slices.Clone(paths)
 	write := func(ptr *Value, size int64) {
 		if base, off, exact := slotBase(ptr); base == v && exact {
@@ -125,7 +166,7 @@ func (c *claimer) join(v *Value, paths []int64, weak uint64, joins map[*Value]bo
 			}
 			b = u.Block
 		}
-		if published(u) {
+		if published(u) || inMemory(u) {
 			break
 		}
 		if (u.Op == OpStore || u.Op == OpMove || u.Op == OpZero) && isOutgoing(u.Args[0]) {

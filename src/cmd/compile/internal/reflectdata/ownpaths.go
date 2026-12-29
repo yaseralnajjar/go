@@ -25,7 +25,6 @@ import (
 // container; it has paths of its own.
 
 const (
-	maxOwnPaths    = 4  // paths of an object, as in the runtime
 	maxOwnPathWord = 62 // paths are in the first words of an object
 
 	// In the word that says which paths are weak. The runtime has the same constants.
@@ -60,7 +59,7 @@ func OwnPathsOf(t *types.Type) (offs []int64, weak uint64, member bool) {
 		p = testPathsOf(t)
 	}
 	for _, off := range slices.Concat(p.strong, p.weak) {
-		if off < maxOwnPathWord*int64(types.PtrSize) && len(offs) < maxOwnPaths {
+		if off < maxOwnPathWord*int64(types.PtrSize) {
 			offs = append(offs, off)
 			if slices.Contains(p.weak, off) {
 				weak |= 1 << (off / int64(types.PtrSize))
@@ -88,7 +87,7 @@ func IsContainerElem(t *types.Type) bool {
 		m := t.StructType().Map
 		return IsContainerElem(m.Key()) || IsContainerElem(m.Elem())
 	case ownPathsByRule():
-		return t.Kind() == types.TFUNC || isTreeElem(t)
+		return hasOwner(t) || isTreeElem(t)
 	case t.IsPtr():
 		return isTestPath("[]*", t.Elem())
 	case t.IsStruct() || t.IsInterface():

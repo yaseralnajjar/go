@@ -173,6 +173,7 @@ type ownG struct {
 // An ownP is what other Ps have to know about a P.
 type ownP struct {
 	loading uintptr // atomic; address of the slot from which ownloadptr loads, or 0
+	storing uintptr // atomic; address of the slot that ownplainstore changes, or 0
 }
 
 // ownLoadSpins is how often ownloading looks at a P that loads from the slot.
@@ -202,7 +203,13 @@ func ownstore(slot *unsafe.Pointer, p unsafe.Pointer) {
 			if w != nil {
 				ownadd(w, uintptr(p))
 			}
-			ownplainstore(self, slot, p)
+			if ownplainstore(slot, p, w) || ownmemberstore(self, (*uintptr)(unsafe.Pointer(slot)), uintptr(p), true) {
+				return
+			}
+			old = *slot
+			if wold = ownfind(uintptr(old)); wold != nil && wold != self {
+				ownsub(wold, uintptr(old))
+			}
 			return
 		}
 		if ownmemberstore(self, (*uintptr)(unsafe.Pointer(slot)), uintptr(p), false) {
@@ -226,8 +233,8 @@ func ownput(slot *unsafe.Pointer, p unsafe.Pointer) {
 	owndrain()
 	self := ownfind(uintptr(unsafe.Pointer(slot)))
 	if ownismember(self) {
-		if ownplainslot(self, slot, ownfind(uintptr(p)), ownfind(uintptr(*slot))) {
-			ownplainstore(self, slot, p)
+		w := ownfind(uintptr(p))
+		if ownplainslot(self, slot, w, ownfind(uintptr(*slot))) && ownplainstore(slot, p, w) {
 			return
 		}
 		if ownmemberstore(self, (*uintptr)(unsafe.Pointer(slot)), uintptr(p), true) {

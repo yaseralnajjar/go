@@ -1620,6 +1620,14 @@ func (c *claimer) claimEnded() bool {
 					claim(int32(i*64 + bits.TrailingZeros64(w)))
 				}
 			}
+			if v.Op == OpMove {
+				// The old value can be all that keeps the source, as in *p = *p.next. Its
+				// claim ends in ownmove, and the copy comes after that. Meanwhile somebody
+				// else can free the source, or the scheduler, if a signal stops the copy.
+				if n := c.node[v.Args[1].ID]; n >= 0 {
+					claim(n)
+				}
+			}
 			if isCall(v) {
 				for _, a := range v.Args {
 					if n := c.node[a.ID]; n >= 0 {
