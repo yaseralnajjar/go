@@ -156,7 +156,7 @@ func selectgo(cas0 *scase, order0 *uint16, pc0 *uintptr, nsends, nrecvs int, blo
 		t0 = cputicks()
 	}
 	if ownclaims {
-		owndrain() // This may block with locks.
+		ownstop() // This may block with locks.
 	}
 
 	// The compiler rewrites selects that statically have

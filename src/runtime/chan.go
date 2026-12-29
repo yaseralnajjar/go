@@ -225,7 +225,7 @@ func chansend(c *hchan, ep unsafe.Pointer, block bool, callerpc uintptr) bool {
 		t0 = cputicks()
 	}
 	if ownclaims {
-		owndrain() // This may block with the lock.
+		ownstop() // This may block with the lock.
 	}
 
 	lock(&c.lock)
@@ -610,7 +610,7 @@ func chanrecv(c *hchan, ep unsafe.Pointer, block bool) (selected, received bool)
 		t0 = cputicks()
 	}
 	if ownclaims {
-		owndrain() // This may block with the lock.
+		ownstop() // This may block with the lock.
 	}
 
 	lock(&c.lock)

@@ -166,6 +166,8 @@ type ownG struct {
 	// returns has the calls of deferreturn whose deferred function is running and has
 	// a claim, the last one first. They are not in the list of panics.
 	returns *_panic
+
+	downs ownDowns // see ownsettlelater
 }
 
 // An ownP is what other Ps have to know about a P.
@@ -195,6 +197,18 @@ func ownstore(slot *unsafe.Pointer, p unsafe.Pointer) {
 		return
 	}
 	self := ownfind(uintptr(unsafe.Pointer(slot)))
+	if ownismember(self) {
+		if ownplainslot(self, slot, w, wold) {
+			if w != nil {
+				ownadd(w, uintptr(p))
+			}
+			ownplainstore(self, slot, p)
+			return
+		}
+		if ownmemberstore(self, (*uintptr)(unsafe.Pointer(slot)), uintptr(p), false) {
+			return
+		}
+	}
 	if w != nil && w != self {
 		ownadd(w, uintptr(p))
 	}
@@ -211,6 +225,15 @@ func ownstore(slot *unsafe.Pointer, p unsafe.Pointer) {
 func ownput(slot *unsafe.Pointer, p unsafe.Pointer) {
 	owndrain()
 	self := ownfind(uintptr(unsafe.Pointer(slot)))
+	if ownismember(self) {
+		if ownplainslot(self, slot, ownfind(uintptr(p)), ownfind(uintptr(*slot))) {
+			ownplainstore(self, slot, p)
+			return
+		}
+		if ownmemberstore(self, (*uintptr)(unsafe.Pointer(slot)), uintptr(p), true) {
+			return
+		}
+	}
 	if self != nil && self == ownfind(uintptr(p)) {
 		ownsub(self, uintptr(p))
 	}
@@ -367,6 +390,7 @@ func ownfind(p uintptr) *uintptr {
 // ownfindslow is ownfind for any p. It reports a pointer to memory that is free.
 //
 //go:nosplit
+//go:noinline
 func ownfindslow(p uintptr) *uintptr {
 	s := spanOf(p)
 	if s == nil || p < s.base() || p >= s.limit {
@@ -456,7 +480,7 @@ func ownword(s *mspan, i uintptr) *uintptr {
 //go:nosplit
 func ownadd(word *uintptr, p uintptr) {
 	if n, ok := owntryadd(word); !ok {
-		ownaddslow(p, n)
+		ownaddslow(p, word, n)
 	}
 }
 
@@ -466,7 +490,7 @@ func ownadd(word *uintptr, p uintptr) {
 //go:nosplit
 func owntryadd(word *uintptr) (n uintptr, ok bool) {
 	n = atomic.Loaduintptr(word)
-	if n&ownPermanent != 0 {
+	if n&ownDead != 0 {
 		return n, false
 	}
 	n = atomic.Xadduintptr(word, ownClaim)
@@ -477,9 +501,14 @@ func owntryadd(word *uintptr) (n uintptr, ok bool) {
 // the object is not alive, or has become n.
 //
 //go:nosplit
-func ownaddslow(p, n uintptr) {
+func ownaddslow(p uintptr, word *uintptr, n uintptr) {
 	switch n & ownPermanent {
 	case ownPermanent:
+	case ownMember:
+		// See ownsettlelater.
+		if n&ownMemberMask == ownMemberOne && !owncellof(n).counted.Load() {
+			ownsettle(p, word, true)
+		}
 	case 0:
 		if !ownwatched(n) {
 			ownbadclaim(p, "ownretain: too many claims")
@@ -502,14 +531,21 @@ func ownwatched(n uintptr) bool {
 //
 //go:nosplit
 func ownsub(word *uintptr, p uintptr) {
-	n := atomic.Loaduintptr(word)
-	if n != 0 && n&ownPermanent == 0 {
-		n = atomic.Xadduintptr(word, ^uintptr(ownClaim-1)) // -ownClaim
-		if n&ownPermanent == 0 && int(n) >= 0 {
-			return
-		}
+	if n, ok := owntrysub(word); !ok {
+		ownsubslow(word, p, n)
 	}
-	ownsubslow(word, p, n)
+}
+
+// owntrysub is to ownsub as owntryadd is to ownadd.
+//
+//go:nosplit
+func owntrysub(word *uintptr) (n uintptr, ok bool) {
+	n = atomic.Loaduintptr(word)
+	if n == 0 || n&ownDead != 0 {
+		return n, false
+	}
+	n = atomic.Xadduintptr(word, ^uintptr(ownClaim-1)) // -ownClaim
+	return n, n&ownPermanent == 0 && int(n) >= 0
 }
 
 // ownsubslow does the rest of ownsub if the word was n without a change, because
@@ -518,6 +554,12 @@ func ownsub(word *uintptr, p uintptr) {
 //go:nosplit
 func ownsubslow(word *uintptr, p, n uintptr) {
 	if n&ownPermanent == ownPermanent || ownwatched(n) {
+		return
+	}
+	if n&ownPermanent == ownMember {
+		if n&ownMemberMask == ownMemberNone {
+			ownsettlelater(word, owncellof(n))
+		}
 		return
 	}
 	// Others may have given up their claims between the load and the change.
@@ -541,6 +583,7 @@ func ownsubslow(word *uintptr, p, n uintptr) {
 // ownbadclaim reports an invalid use of a claim on p.
 //
 //go:nosplit
+//go:noinline
 func ownbadclaim(p uintptr, msg string) {
 	systemstack(func() {
 		ownbadrelease(unsafe.Pointer(p), msg)
@@ -561,6 +604,8 @@ func ownclaimcount(p unsafe.Pointer) int {
 		return -1
 	case ownDead:
 		return 0
+	case ownMember:
+		return ownmembercount(word)
 	default:
 		if n == ownWatched-ownClaim {
 			return 0 // about to be dead
@@ -793,7 +838,10 @@ func ownvalues(typ *_type, p uintptr) typePointers {
 func ownbulk(dst, src, size uintptr, typ *_type) {
 	var s *mspan
 	var lo, hi uintptr // the object that contains dst
-	if ownfind(dst) != nil {
+	if self := ownfind(dst); self != nil {
+		if ownismember(self) && ownmemberbulk(self, dst, src, size, typ, false) {
+			return
+		}
 		s = spanOfUnchecked(dst)
 		lo = s.objBase(dst)
 		hi = lo + s.elemsize
@@ -835,7 +883,10 @@ func ownbulk(dst, src, size uintptr, typ *_type) {
 //go:nosplit
 func ownbulksrc(dst, src, size uintptr, typ *_type) {
 	var lo, hi uintptr
-	if ownfind(dst) != nil {
+	if self := ownfind(dst); self != nil {
+		if ownismember(self) && ownmemberbulk(self, dst, src, size, typ, true) {
+			return
+		}
 		s := spanOfUnchecked(dst)
 		lo = s.objBase(dst)
 		hi = lo + s.elemsize
@@ -857,7 +908,12 @@ func ownclaimslots(slots typePointers, delta, limit, lo, hi uintptr) {
 		if lo <= p && p < hi {
 			continue
 		}
-		ownretain(unsafe.Pointer(p))
+		// This is ownretain, which would need more stack.
+		if word := ownfind(p); word != nil {
+			if n, ok := owntryadd(word); !ok {
+				ownaddslow(p, word, n)
+			}
+		}
 	}
 }
 
@@ -875,7 +931,13 @@ func owngiveup(p, lo, hi uintptr) {
 // ownbulkglobal is ownbulk for global variables of unknown type.
 //
 //go:nosplit
+//go:noinline
 func ownbulkglobal(dst, src, size uintptr) {
+	systemstack(func() { ownbulkmodule(dst, src, size) }) // it needs much stack
+}
+
+//go:systemstack
+func ownbulkmodule(dst, src, size uintptr) {
 	for _, datap := range activeModules() {
 		var start uintptr
 		var bits *uint8
@@ -978,6 +1040,12 @@ func owndropbatch(gp *g) bool {
 	for work := 0; gp.own.drop != 0; {
 		if work >= ownDropBatch {
 			return true
+		}
+		if d := gp.own.drop; d&ownIsRecord != 0 {
+			r := (*ownRecord)(unsafe.Pointer(d &^ ownIsRecord))
+			gp.own.drop = r.next
+			work += owndroprecord(gp, r)
+			continue
 		}
 		s := spanOfUnchecked(gp.own.drop)
 		i := s.objIndex(gp.own.drop)
@@ -1155,6 +1223,12 @@ func ownwatch(p unsafe.Pointer) {
 		if n&ownPermanent == ownPermanent || ownwatched(n) {
 			return
 		}
+		if n&ownPermanent == ownMember {
+			if ownmemberwatch(word) {
+				return
+			}
+			continue
+		}
 		if n&ownPermanent != 0 {
 			ownbadclaim(uintptr(p), "weak.Make: object is dead")
 		}
@@ -1216,6 +1290,12 @@ func owntrystrong(word *uintptr) (alive, done bool) {
 		if n&ownPermanent == ownPermanent {
 			return true, true
 		}
+		if n&ownPermanent == ownMember {
+			if alive, done = ownmemberstrong(word); done {
+				return alive, true
+			}
+			continue
+		}
 		if !ownwatched(n) {
 			return false, true
 		}
@@ -1271,6 +1351,7 @@ func ownendproc() {
 	fn := gp.own.closure
 	gp.own.closure = nil // the next goroutine may use the same g
 	ownrelease(unsafe.Pointer(fn))
+	ownstop()
 }
 
 // ownendcoro is for a coroutine that ends. coroexit does not return, so if Goexit or a
@@ -1523,10 +1604,19 @@ func owncastyped(slot *unsafe.Pointer, old, new unsafe.Pointer) bool {
 func ownswapslot(slot *unsafe.Pointer, new unsafe.Pointer, result, typed bool) unsafe.Pointer {
 	_ = *slot // panic before taking a claim
 	self := ownfind(uintptr(unsafe.Pointer(slot)))
-	if w := ownfind(uintptr(new)); w != nil && w != self {
-		ownadd(w, uintptr(new))
+	var old unsafe.Pointer
+	done := false
+	if ownismember(self) {
+		var found uintptr
+		found, _, done = ownmemberswap(self, (*uintptr)(unsafe.Pointer(slot)), 0, uintptr(new), false)
+		old = unsafe.Pointer(found)
 	}
-	old := unsafe.Pointer(sync_atomic_SwapUintptr((*uintptr)(noescape(unsafe.Pointer(slot))), uintptr(new)))
+	if !done {
+		if w := ownfind(uintptr(new)); w != nil && w != self {
+			ownadd(w, uintptr(new))
+		}
+		old = unsafe.Pointer(sync_atomic_SwapUintptr((*uintptr)(noescape(unsafe.Pointer(slot))), uintptr(new)))
+	}
 	w := ownfind(uintptr(old))
 	switch {
 	case w == nil:
@@ -1549,6 +1639,14 @@ func ownswapslot(slot *unsafe.Pointer, new unsafe.Pointer, result, typed bool) u
 func owncasslot(slot *unsafe.Pointer, old, new unsafe.Pointer, typed bool) bool {
 	_ = *slot // as in ownswapslot
 	self := ownfind(uintptr(unsafe.Pointer(slot)))
+	if ownismember(self) {
+		if _, swapped, done := ownmemberswap(self, (*uintptr)(unsafe.Pointer(slot)), uintptr(old), uintptr(new), true); done {
+			if w := ownfind(uintptr(old)); swapped && w != nil && w != self {
+				ownendslot(slot, old, w, typed)
+			}
+			return swapped
+		}
+	}
 	w := ownfind(uintptr(new))
 	if w == self {
 		w = nil
@@ -1698,6 +1796,34 @@ var ownReclaimer struct {
 	g    *g
 	idle bool
 	due  atomic.Bool
+
+	// drops has lists as in ownG.drop; see ownabandon. The first ndrops are in use.
+	drops  [32]uintptr
+	ndrops int
+}
+
+// ownabandon does what ownstop would do for gp, which has been in a system call for some
+// time and can stay there. It runs without a P, so the reclaimer frees the dead objects.
+// The caller makes sure that gp does not go on meanwhile.
+//
+//go:systemstack
+func ownabandon(gp *g) {
+	if gp.own.downs.n == 0 && gp.own.drop == 0 {
+		return
+	}
+	ownsettledowns(gp, nil)
+	r := &ownReclaimer
+	lock(&r.lock)
+	taken := gp.own.drop != 0 && r.ndrops < len(r.drops)
+	if taken {
+		r.drops[r.ndrops] = gp.own.drop
+		r.ndrops++
+		gp.own.drop = 0
+	}
+	unlock(&r.lock)
+	if taken {
+		ownwakereclaimer()
+	}
 }
 
 // ownstartreclaimer starts the goroutine.
@@ -1717,6 +1843,13 @@ func ownreclaimer() {
 			continue
 		}
 		r.due.Store(false)
+		for r.ndrops != 0 {
+			r.ndrops--
+			r.g.own.drop = r.drops[r.ndrops]
+			unlock(&r.lock)
+			ownstop()
+			lock(&r.lock)
+		}
 		unlock(&r.lock)
 		if ownoldswait(nanotime()) == 0 {
 			ownpublishall()

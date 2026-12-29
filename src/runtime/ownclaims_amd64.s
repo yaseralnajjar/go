@@ -52,7 +52,7 @@
 	MOVQ	(R13), R12 \
 	TESTQ	R12, R12 \
 	JEQ	other \
-	TESTB	$3, R12 \
+	TESTB	$const_ownDead, R12 \
 	JNE	special \
 	MOVQ	$-const_ownClaim, R12 \
 	LOCK \
@@ -63,15 +63,20 @@
 	JNE	special
 
 // OWNREST follows the code at none. It goes there if the object is permanent, if
-// there is none, or if it is watched and still has claims, and else to slow with the
-// address of the word in R13 and its value in R12. Both are 0 if ownfindslow has to
-// look for the object.
-#define OWNREST(slow) \
+// there is none, if it is watched and still has claims, or if it is a member of a family
+// and the lower half of the word is not member. Else it goes to slow with the address of
+// the word in R13 and its value in R12. Both are 0 if ownfindslow has to look for the
+// object.
+#define OWNREST(slow, member) \
 special: \
 	MOVL	R12, R11 \
 	ANDL	$3, R11 \
 	CMPL	R11, $const_ownPermanent \
 	JEQ	none \
+	CMPL	R11, $const_ownMember \
+	JNE	other \
+	CMPL	R12, $member \
+	JNE	none \
 other: \
 	MOVQ	R12, R11 \
 	SHRQ	$const_ownWatchedShift, R11 \
@@ -96,7 +101,7 @@ look: \
 TEXT runtime·ownretain<ABIInternal>(SB),NOSPLIT|NOFRAME,$0-8
 	OWNFIND
 	MOVQ	(R13), R12
-	TESTB	$3, R12
+	TESTB	$const_ownDead, R12
 	JNE	special
 	MOVL	$const_ownClaim, R12
 	LOCK
@@ -108,7 +113,7 @@ TEXT runtime·ownretain<ABIInternal>(SB),NOSPLIT|NOFRAME,$0-8
 	JNE	special
 none:
 	RET
-	OWNREST(ownretainother)
+	OWNREST(ownretainother, const_ownMemberOne)
 
 // func owngive(p unsafe.Pointer)
 TEXT runtime·owngive<ABIInternal>(SB),NOSPLIT|NOFRAME,$0-8
@@ -116,7 +121,7 @@ TEXT runtime·owngive<ABIInternal>(SB),NOSPLIT|NOFRAME,$0-8
 	OWNSUB
 none:
 	RET
-	OWNREST(owngiveother)
+	OWNREST(owngiveother, const_ownMemberNone)
 
 // func ownrelease(p unsafe.Pointer)
 TEXT runtime·ownrelease<ABIInternal>(SB),NOSPLIT|NOFRAME,$0-8
@@ -130,7 +135,7 @@ drain:
 	XORL	R13, R13
 	MOVL	$const_ownPermanent, R12
 	JMP	ownreleaseother<>(SB)
-	OWNREST(ownreleaseother)
+	OWNREST(ownreleaseother, const_ownMemberNone)
 
 // OWNOTHER calls the Go function fn with AX, R13 and R12. The first words of the
 // frame are room for its arguments.

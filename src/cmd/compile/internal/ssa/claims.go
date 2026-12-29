@@ -194,6 +194,7 @@ func claims(f *Func) {
 		c.useLent()
 	}
 	c.sp, c.sb = f.spSb()
+	c.joinFamilies()
 	c.convertStored()
 	c.order()
 	c.sdom = f.Sdom()
@@ -298,7 +299,7 @@ var quietCalls = []string{
 	"runtime.memequal*", "runtime.strequal", "runtime.interequal", "runtime.nilinterequal", "runtime.efaceeq", "runtime.ifaceeq",
 	"runtime.cmpstring", "runtime.memmove", "runtime.memclrNoHeapPointers", "runtime.decoderune", "runtime.countrunes",
 	"runtime.mapaccess*", "runtime.typeAssert", "runtime.interfaceSwitch", "runtime.assertE2I*",
-	"runtime.panic*", "runtime.gopanic", "runtime.ownclaimframe", "type:.eq.*", "type:.hash.*",
+	"runtime.panic*", "runtime.gopanic", "runtime.ownclaimframe", "runtime.ownjoin*", "type:.eq.*", "type:.hash.*",
 	"runtime.memhash*", "runtime.strhash*", "runtime.interhash", "runtime.nilinterhash", "internal/runtime/maps.memHash*", "internal/bytealg.*",
 }
 
@@ -1247,13 +1248,17 @@ func (c *claimer) step(v *Value, zero map[any]zeroMem) {
 		if isSameCall(aux, "runtime.memmove") {
 			clear(zero)
 		}
+		if callsOneOf(aux, joinCalls) {
+			// From now on the runtime has to know about each store into the object.
+			delete(zero, v.Args[0])
+		}
 		for _, r := range c.results[v.ID] {
 			if r.slot != nil {
 				c.ends[v.ID] = true
 				delete(zero, r.slot)
 			}
 		}
-	case c.def[v.ID] >= 0 && isNewMemory(v):
+	case c.def[v.ID] >= 0 && isNewMemory(v) && !isContainer(v):
 		zero[v] = zeroMem{true, ^uint64(0)}
 	case strings.HasPrefix(v.Op.String(), "AtomicLoad"):
 		// A write that ends a loan has to happen after the read of the slot. A

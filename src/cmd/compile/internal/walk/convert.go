@@ -195,7 +195,18 @@ func dataWord(conv *ir.ConvExpr, init *ir.Nodes) ir.Node {
 		return typecheck.Expr(typecheck.NodAddr(value))
 	}
 
-	// Time to do an allocation. We'll call into the runtime for that.
+	// Time to do an allocation. If the object is a member of a family from its birth, that
+	// has to be visible. See ssa/claimpaths.go.
+	if _, _, member := reflectdata.OwnPathsOf(fromType); member {
+		r := ir.NewUnaryExpr(base.Pos, ir.ONEW, ir.TypeNode(fromType))
+		r.SetEsc(ir.EscHeap)
+		p := typecheck.TempAt(base.Pos, ir.CurFunc, types.NewPtr(fromType))
+		appendWalkStmt(init, ir.NewAssignStmt(base.Pos, p, typecheck.Expr(r)))
+		appendWalkStmt(init, ir.NewAssignStmt(base.Pos, ir.NewStarExpr(base.Pos, p), n))
+		return typecheck.Expr(p)
+	}
+
+	// We'll call into the runtime for that.
 	fnname, argType, needsaddr := dataWordFuncName(fromType)
 	var fn *ir.Name
 

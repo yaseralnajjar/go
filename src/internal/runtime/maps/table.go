@@ -86,6 +86,9 @@ func newTable(typ *abi.MapType, capacity uint64, index int, localDepth uint8) *t
 			index:      index,
 			localDepth: localDepth,
 		}
+		if ownfamilies {
+			join(typ, unsafe.Pointer(t), tablePaths)
+		}
 	}
 
 	if capacity > maxTableCapacity {
@@ -1396,6 +1399,9 @@ func (t *table) clone(typ *abi.MapType) *table {
 		t2 = newTableHeader()
 	} else {
 		t2 = new(table)
+		if ownfamilies {
+			join(typ, unsafe.Pointer(t2), tablePaths)
+		}
 	}
 	*t2 = *t
 	t = t2

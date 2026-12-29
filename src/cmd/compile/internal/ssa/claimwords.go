@@ -31,7 +31,7 @@ import (
 var calmCalls = []string{
 	"runtime.newobject", "runtime.mallocgc*", "runtime.convT*", "runtime.intstring", "runtime.deferproc*",
 	"runtime.ownretain", "runtime.ownrelease", "runtime.ownclaimframe", "runtime.owndropframe", "runtime.ownnewproc",
-	"runtime.ownstore", "runtime.ownput", "runtime.ownmove",
+	"runtime.ownjoin*", "runtime.ownstore", "runtime.ownput", "runtime.ownmove",
 }
 
 // canUnwind reports whether the function can end at v without a return.

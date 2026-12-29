@@ -723,7 +723,7 @@ func wbcall(pos src.XPos, b *Block, fn *obj.LSym, sp, mem *Value, args ...*Value
 	args = append(args, mem)
 
 	// issue call
-	argTypes := make([]*types.Type, nargs, 3) // at most 3 args; allows stack allocation
+	argTypes := make([]*types.Type, nargs, 5) // at most 5 args; allows stack allocation
 	for i := 0; i < nargs; i++ {
 		argTypes[i] = typ
 	}

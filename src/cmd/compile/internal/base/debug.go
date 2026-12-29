@@ -72,6 +72,7 @@ type DebugFlags struct {
 	NoOpenDefer           int    `help:"disable open-coded defers" concurrent:"ok"`
 	NoRefName             int    `help:"do not include referenced symbol names in object file" concurrent:"ok"`
 	OwnClaims             int    `help:"count the claims on heap objects instead of using write barriers, which needs a runtime with goownership.claims (>1: also where the compiler knows that it can do without)" concurrent:"ok"`
+	OwnPaths              string `help:"with ownclaims: which fields say to what object an object belongs, so that cycles are freed (auto, none, or for tests all, or random and a number); see reflectdata/ownpaths.go" concurrent:"ok"`
 	PCTab                 string `help:"print named pc-value table\nOne of: pctospadj, pctofile, pctoline, pctoinline, pctopcdata"`
 	Panic                 int    `help:"show all compiler panics"`
 	Reshape               int    `help:"print information about expression reshaping"`

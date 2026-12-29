@@ -119,9 +119,9 @@ func init() {
 // TestLowerLifetimeService runs the service with releases.
 func TestLowerLifetimeService(t *testing.T) { testService(t, released, 21, 33, 39) }
 
-// TestClaimsService runs the service with claims. A request leaves nothing. The
-// objects that a connection leaves are in cycles.
-func TestClaimsService(t *testing.T) { testService(t, claimed, 0, 0, 15) }
+// TestClaimsService runs the service with claims. Neither a request nor a connection
+// leaves anything.
+func TestClaimsService(t *testing.T) { testService(t, claimed, 0, 0, 0) }
 
 // testService runs an ordinary HTTP service, which uses package net/http,
 // without a garbage collector. It checks that the service works with its own

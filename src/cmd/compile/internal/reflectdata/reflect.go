@@ -499,6 +499,9 @@ func dcommontype(c rttype.Cursor, t *types.Type) {
 	if types.IsDirectIface(t) {
 		tflag |= abi.TFlagDirectIface
 	}
+	if IsContainerElem(t) {
+		tflag |= tflagContainer
+	}
 
 	if tflag != abi.TFlag(uint8(tflag)) {
 		// this should optimize away completely

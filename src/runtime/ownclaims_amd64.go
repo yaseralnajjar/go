@@ -48,6 +48,8 @@ func (own *ownP) loaded() { own.loading = 0 }
 // These do what the assembly code of the functions above leaves to them. If word is
 // not nil, it is the word of the object, and n is its value as in ownaddslow and
 // ownsubslow. Otherwise n is 0 if the caller did not find the object.
+//
+// They do not call ownadd and ownsub, whose frames would be too much for a nosplit stack.
 
 //go:nosplit
 func ownretainslow(p uintptr, word *uintptr, n uintptr) {
@@ -55,24 +57,29 @@ func ownretainslow(p uintptr, word *uintptr, n uintptr) {
 		if word = ownfindslow(p); word == nil {
 			return
 		}
-		// Not ownadd, whose frame would be too much for a nosplit stack.
 		var ok bool
 		if n, ok = owntryadd(word); ok {
 			return
 		}
 	}
-	ownaddslow(p, n)
+	ownaddslow(p, word, n)
 }
 
 //go:nosplit
 func owngiveslow(p uintptr, word *uintptr, n uintptr) {
-	if word != nil {
-		ownsubslow(word, p, n)
-	} else if n == 0 {
-		if word := ownfindslow(p); word != nil {
-			ownsub(word, p)
+	if word == nil {
+		if n != 0 {
+			return
+		}
+		if word = ownfindslow(p); word == nil {
+			return
+		}
+		var ok bool
+		if n, ok = owntrysub(word); ok {
+			return
 		}
 	}
+	ownsubslow(word, p, n)
 }
 
 //go:nosplit

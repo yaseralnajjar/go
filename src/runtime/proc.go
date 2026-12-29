@@ -470,7 +470,7 @@ func gopark(unlockf func(*g, unsafe.Pointer) bool, lock unsafe.Pointer, reason w
 		checkTimeouts() // timeouts may expire while two goroutines keep the scheduler busy
 	}
 	if ownclaims {
-		owndrain()
+		ownstop()
 	}
 	mp := acquirem()
 	gp := mp.curg
@@ -4387,6 +4387,9 @@ func park_m(gp *g) {
 }
 
 func goschedImpl(gp *g, preempted bool) {
+	if ownclaims {
+		ownpreempt(gp)
+	}
 	pp := gp.m.p.ptr()
 	trace := traceAcquire()
 	status := readgstatus(gp)
@@ -6863,6 +6866,9 @@ func retake(now int64) uint32 {
 		// Take the P. Note: because we have the scan bit, the goroutine
 		// is at worst stuck spinning in exitsyscall.
 		thread.takeP()
+		if ownclaims {
+			ownabandon(thread.gp)
+		}
 		thread.resume()
 		n++
 

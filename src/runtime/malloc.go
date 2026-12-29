@@ -2144,11 +2144,19 @@ func memclrNoHeapPointersChunked(size uintptr, x unsafe.Pointer) {
 // compiler (both frontend and SSA backend) knows the signature
 // of this function.
 func newobject(typ *_type) unsafe.Pointer {
+	if ownclaims {
+		if x := ownnewstruct(typ); x != nil {
+			return x
+		}
+	}
 	return mallocgc(typ.Size_, typ, true)
 }
 
 //go:linkname maps_newobject internal/runtime/maps.newobject
 func maps_newobject(typ *_type) unsafe.Pointer {
+	if ownclaims {
+		return mallocgc(typ.Size_, typ, true) // a group is a structure, but can be a container
+	}
 	return newobject(typ)
 }
 

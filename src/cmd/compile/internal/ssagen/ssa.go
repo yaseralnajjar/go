@@ -173,7 +173,7 @@ func InitConfig() {
 	ir.Syms.WBMove = typecheck.LookupRuntimeFunc("wbMove")
 	if base.Claims() {
 		ir.Syms.Claims = map[string]*obj.LSym{}
-		for _, name := range []string{"ownretain", "ownrelease", "ownstore", "ownput", "ownmove", "ownclaimframe", "owndropframe", "ownloadptr"} {
+		for _, name := range []string{"ownretain", "ownrelease", "ownstore", "ownput", "ownmove", "ownclaimframe", "owndropframe", "ownloadptr", "ownjoin", "ownjoinlate"} {
 			ir.Syms.Claims[name] = typecheck.LookupRuntimeFunc(name)
 		}
 	}

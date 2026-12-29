@@ -100,7 +100,7 @@ func coroexit(c *coro) {
 // and then blocks the current goroutine on c.
 func coroswitch(c *coro) {
 	if ownclaims {
-		owndrain()
+		ownstop()
 	}
 	gp := getg()
 	gp.coroarg = c

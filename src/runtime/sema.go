@@ -154,7 +154,7 @@ func semacquire1(addr *uint32, lifo bool, profile semaProfileFlags, skipframes i
 		return
 	}
 	if ownclaims {
-		owndrain() // This may block with a lock.
+		ownstop() // This may block with a lock.
 	}
 
 	// Harder case:
@@ -589,6 +589,9 @@ func notifyListAdd(l *notifyList) uint32 {
 //
 //go:linkname notifyListWait sync.runtime_notifyListWait
 func notifyListWait(l *notifyList, t uint32) {
+	if ownclaims {
+		ownstop() // This may block with the lock.
+	}
 	if ownheap {
 		lockWithRank(ownnotifylock(&l.notify), lockRankNotifyList)
 	} else {

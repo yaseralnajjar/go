@@ -748,6 +748,7 @@ func runCleanups() {
 			c.call(c.fn, c.arg)
 			if ownclaims {
 				ownreleasecleanup(c)
+				ownstop() // dequeue may block with a lock.
 			}
 
 			if raceenabled {

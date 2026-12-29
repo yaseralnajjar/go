@@ -286,6 +286,9 @@ func NewMap(mt *abi.MapType, hint uintptr, m *Map, maxAlloc uintptr) *Map {
 			m = newHeader()
 		} else {
 			m = new(Map)
+			if ownfamilies {
+				join(mt, unsafe.Pointer(m), mapPaths)
+			}
 		}
 	}
 
@@ -347,7 +350,11 @@ func NewMap(mt *abi.MapType, hint uintptr, m *Map, maxAlloc uintptr) *Map {
 
 	for i := range directory {
 		// TODO: Think more about initial table capacity.
-		directory[i] = newTable(mt, uint64(targetCapacity)/dirSize, i, m.globalDepth)
+		t := newTable(mt, uint64(targetCapacity)/dirSize, i, m.globalDepth)
+		if ownfamilies && i == 0 {
+			joinDirectory(unsafe.Pointer(&directory[0]), t)
+		}
+		directory[i] = t
 	}
 
 	m.dirPtr = unsafe.Pointer(&directory[0])
@@ -403,6 +410,9 @@ func (m *Map) installTableSplit(old, left, right *table) {
 			replaceDirectory(m, newDir)
 		} else {
 			newDir = make([]*table, m.dirLen*2)
+			if ownfamilies {
+				joinDirectory(unsafe.Pointer(&newDir[0]), left)
+			}
 		}
 		for i := range m.dirLen {
 			t := m.directoryAt(uintptr(i))
@@ -688,6 +698,9 @@ func (m *Map) growToTable(typ *abi.MapType) *table {
 		directory = newDirectory(1)
 	} else {
 		directory = make([]*table, 1)
+		if ownfamilies {
+			joinDirectory(unsafe.Pointer(&directory[0]), tab)
+		}
 	}
 
 	directory[0] = tab
@@ -863,6 +876,9 @@ func (m *Map) Clone(typ *abi.MapType) *Map {
 		m2 = newHeader()
 	} else {
 		m2 = new(Map)
+		if ownfamilies {
+			join(typ, unsafe.Pointer(m2), mapPaths)
+		}
 	}
 	*m2 = *m
 	m = m2
@@ -884,6 +900,9 @@ func (m *Map) Clone(typ *abi.MapType) *Map {
 			newDir = newDirectory(m.dirLen)
 		} else {
 			newDir = make([]*table, m.dirLen)
+			if ownfamilies {
+				joinDirectory(unsafe.Pointer(&newDir[0]), oldDir[0])
+			}
 		}
 		for i, t := range oldDir {
 			if i > 0 && t == oldDir[i-1] {

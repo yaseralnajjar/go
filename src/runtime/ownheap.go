@@ -110,6 +110,7 @@
 package runtime
 
 import (
+	"internal/abi"
 	"internal/goexperiment"
 	"internal/runtime/atomic"
 	"internal/runtime/gc"
@@ -132,6 +133,10 @@ var ownHeapStats struct {
 // has last added them to memstats.heapStats, by size class.
 type ownCounts [gc.NumSizeClasses]struct{ allocs, frees uint64 }
 
+// ownContainer is set in abi.Type.TFlag if objects with values of the type are containers
+// with a path. See ownfamily.go, and ownpaths.go in cmd/compile/internal/reflectdata.
+const ownContainer = 1 << 6
+
 // isown reports whether s holds objects from ownalloc.
 //
 //go:nosplit
@@ -142,6 +147,21 @@ func isown(s *mspan) bool {
 // ownmalloc implements mallocgc. It returns nil if the caller must use the
 // ordinary heap.
 func ownmalloc(size uintptr, typ *_type) unsafe.Pointer {
+	return ownmallocbag(size, typ, typ != nil && typ.TFlag&ownContainer != 0)
+}
+
+// ownnewstruct implements newobject for structures that would make an array a container.
+// A single one is none, but the compiler can make it a member; see ssa/claimpaths.go. For
+// other types it returns nil.
+func ownnewstruct(typ *_type) unsafe.Pointer {
+	if typ.TFlag&ownContainer == 0 || typ.Kind_ != abi.Struct {
+		return nil
+	}
+	return ownmallocbag(typ.Size_, typ, false)
+}
+
+// ownmallocbag is ownmalloc for an object that is a container if bag is set.
+func ownmallocbag(size uintptr, typ *_type, bag bool) unsafe.Pointer {
 	gp := getg()
 	if gp != gp.m.curg {
 		return nil
@@ -170,6 +190,9 @@ func ownmalloc(size uintptr, typ *_type) unsafe.Pointer {
 	}
 	if ownclaims {
 		ownnewobject(p, size, typ)
+		if bag {
+			ownjoinbag(p)
+		}
 	}
 
 	mp := acquirem()

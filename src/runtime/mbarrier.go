@@ -326,6 +326,9 @@ func typedslicecopy(typ *_type, dstPtr unsafe.Pointer, dstLen int, srcPtr unsafe
 	// and growslice and reflect_typedslicecopy check for pointers
 	// before calling typedslicecopy.
 	size := uintptr(n) * typ.Size_
+	if ownclaims && ownshift(typ, uintptr(dstPtr), uintptr(srcPtr), size) {
+		return n
+	}
 	if ownclaims || writeBarrier.enabled {
 		// This always copies one or more full values of type typ so
 		// it's safe to pass typ along as an optimization. See the comment on

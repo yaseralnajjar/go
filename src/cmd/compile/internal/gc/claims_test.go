@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -295,7 +296,7 @@ func claimCalls(t *testing.T, src, setting string) map[string][]string {
 
 // TestClaims checks where compiled code claims objects and gives them up.
 func TestClaims(t *testing.T) {
-	got := claimCalls(t, claimsSource, "-d=ownclaims=1,ssa/check/on")
+	got := claimCalls(t, claimsSource, "-d=ownclaims=1,ownpaths=none,ssa/check/on")
 	n := 0
 	for _, s := range regexp.MustCompile(`(?m)^func (\w+)\(.*//(.*)$`).FindAllStringSubmatch(claimsSource, -1) {
 		n++
@@ -312,7 +313,7 @@ func TestClaims(t *testing.T) {
 	}
 
 	// The other setting claims every loan, and moves no claims.
-	every := claimCalls(t, claimsSource, "-d=ownclaims=2,ssa/check/on")
+	every := claimCalls(t, claimsSource, "-d=ownclaims=2,ownpaths=none,ssa/check/on")
 	for fn, want := range map[string][]string{
 		"loan":  {"ownretain", "ownretain", "ownrelease", "ownrelease"},
 		"store": {"ownstore", "ownrelease"},
@@ -328,6 +329,123 @@ func TestClaims(t *testing.T) {
 		if len(calls) > 0 {
 			t.Errorf("%s: calls %q without the setting", fn, calls)
 		}
+	}
+}
+
+// The comments say what the compiler finds out about the objects that a function makes:
+// the offsets of the pointers that say to what other object it belongs, with a question
+// mark if they only count when that is in a family, and "anchor" if it can start one.
+const pathsSource = `package p
+
+// A connection and its reader refer to each other. The server has a collection of them.
+type server struct {
+	conns map[*conn]bool
+	log   *buffer
+}
+
+type conn struct {
+	srv *server
+	r   *reader
+	n   int
+}
+
+type reader struct {
+	n int
+	c *conn
+}
+
+func newServer() *server { return new(server) } //
+func newConn(s *server) *conn { return &conn{srv: s} } // conn 8 anchor
+func newReader(c *conn) *reader { return &reader{c: c} } // reader 8 anchor
+
+// Nothing leads back to a buffer from its bytes.
+type buffer struct {
+	b    []byte
+	next *struct{ n int }
+}
+
+func newBuffer() *buffer { return new(buffer) } //
+
+// What an interface refers to is only known at run time.
+type wrapper struct {
+	n int
+	r input
+	e error
+	x any
+}
+
+type input interface{ read() }
+
+func newWrapper(r input) *wrapper { return &wrapper{r: r} } // wrapper 16?
+
+// It can lead back to a type that implements it.
+type source struct{ w *wrapper }
+
+func (s *source) read() {}
+
+func newSource() *source { return new(source) } // source anchor
+
+// A structure in another one has the paths of both.
+type inner struct{ up *outer }
+
+type outer struct {
+	n int
+	inner
+	call func()
+}
+
+func newOuter() *outer { return new(outer) } // outer 8 16? anchor
+
+// Elements of a slice belong to a tree if they lead back.
+type tree struct {
+	up   *tree
+	kids []*tree
+}
+
+func newTree(up *tree) *tree { return &tree{up: up} } // tree 0 anchor
+
+type leaf struct{ t *tree }
+
+func newLeaf(t *tree) *leaf { return &leaf{t} } // leaf 0?
+`
+
+// TestClaimPaths checks which objects the compiler makes members of families, and which of
+// their fields are paths.
+func TestClaimPaths(t *testing.T) {
+	out, err := compile(t, filepath.Join(t.TempDir(), "x.o"), "-d=ownclaims=1,ssa/writebarrier/debug=1", "-p=p", "-l", writeSource(t, pathsSource))
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	got := map[string]string{}
+	for _, s := range regexp.MustCompile(`claims: (\w+) joins, paths \[(.*?)\], not set \[.*?\], weak 0x(\w+)`).FindAllStringSubmatch(out, -1) {
+		weak, err := strconv.ParseUint(s[3], 16, 64)
+		if err != nil {
+			t.Fatal(err)
+		}
+		desc := []string{s[1]}
+		for _, path := range strings.Fields(s[2]) {
+			off, err := strconv.Atoi(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if weak>>(off/8)&1 != 0 {
+				path += "?"
+			}
+			desc = append(desc, path)
+		}
+		if weak>>63 != 0 {
+			desc = append(desc, "anchor")
+		}
+		got[s[1]] = strings.Join(desc, " ")
+	}
+	for _, s := range regexp.MustCompile(`(?m)^func new\w+\(.*\*(\w+) \{.*// ?(.*)$`).FindAllStringSubmatch(pathsSource, -1) {
+		if got[s[1]] != s[2] {
+			t.Errorf("%s: %q, want %q", s[1], got[s[1]], s[2])
+		}
+		delete(got, s[1])
+	}
+	if len(got) > 0 {
+		t.Errorf("more members: %q\n%s", got, out)
 	}
 }
 
@@ -406,11 +524,18 @@ func TestClaimsRun(t *testing.T) {
 	// Without optimization and inlining, waiting functions keep more than they use,
 	// which some of the programs do not expect.
 	plain := buildMode{claimed.tags, claimed.setting + " -N -l"}
-	plainFiles := []string{"closures.go", "fork.go", "panics.go", "reflection.go", "ru_nested.go"}
-	for _, mode := range []buildMode{claimed, claimedAll, plain} {
+	// It must be safe to take any fields as paths of families.
+	anyPaths := buildMode{claimed.tags, claimed.setting + ",ownpaths=all"}
+	somePaths := buildMode{claimed.tags, claimed.setting + ",ownpaths=random1"}
+	only := map[buildMode][]string{
+		plain:     {"closures.go", "fa_vars.go", "fork.go", "panics.go", "reflection.go", "ru_nested.go"},
+		anyPaths:  {"fa_model.go"},
+		somePaths: {"fa_model.go"},
+	}
+	for _, mode := range []buildMode{claimed, claimedAll, plain, anyPaths, somePaths} {
 		for _, file := range files {
 			file = filepath.Base(file)
-			if mode == plain && !slices.Contains(plainFiles, file) {
+			if list := only[mode]; list != nil && !slices.Contains(list, file) {
 				continue
 			}
 			t.Run(strings.TrimSuffix(file, ".go")+"/"+mode.setting, func(t *testing.T) {

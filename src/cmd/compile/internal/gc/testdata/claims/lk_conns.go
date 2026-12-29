@@ -4,10 +4,10 @@
 
 //go:build goownership.claims
 
-// Lk_conns shows what the connections of an HTTP server leave behind, for each
-// way in which a connection can end: which objects, which of their fields refer
-// to each other, whether anything else has a claim on them, and how many are
-// free after certain fields have been cleared.
+// Lk_conns fails if the connections of an HTTP server leave objects behind, for any way
+// in which a connection can end. It shows which objects these are, which of their fields
+// refer to each other, whether anything else has a claim on them, and how many are free
+// after certain fields have been cleared.
 package main
 
 import (
@@ -16,6 +16,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"os"
 	"reflect"
 	"strings"
 	"sync"
@@ -31,6 +32,7 @@ var (
 	last     uintptr // address of the last *http.conn
 	connType reflect.Type
 	server   = &http.Server{ErrorLog: log.New(io.Discard, "", 0)}
+	failed   bool
 )
 
 // connState notes the address of a new connection.
@@ -144,14 +146,19 @@ func analyze(s scenario) {
 		connect(s)
 	}
 	before := settle(s.delay)
-	for range n {
-		connect(s)
+	for range 4 { // at first, caches and pools can grow
+		for range n {
+			connect(s)
+		}
+		now := settle(s.delay)
+		left := float64(now-before) / n
+		before = now
+		fmt.Printf("%s: %.2f objects for each connection\n", s.name, left)
+		if left < 0.5 {
+			return
+		}
 	}
-	left := float64(settle(s.delay)-before) / n
-	fmt.Printf("%s: %.2f objects for each connection\n", s.name, left)
-	if left < 0.5 {
-		return
-	}
+	failed = true
 	for i, cut := range cuts {
 		last = 0
 		connect(s)
@@ -186,5 +193,9 @@ func main() {
 	go server.Serve(l)
 	for _, s := range scenarios {
 		analyze(s)
+	}
+	if failed {
+		fmt.Println("FAIL")
+		os.Exit(1)
 	}
 }

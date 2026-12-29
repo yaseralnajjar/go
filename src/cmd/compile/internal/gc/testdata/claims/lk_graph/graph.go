@@ -266,15 +266,21 @@ func (g *Graph) Slots(names []string) (list []uintptr) {
 	return list
 }
 
-func clearSlot(p uintptr) { *(*unsafe.Pointer)(pointer(p)) = nil }
-
 // Cut clears the given fields. It returns the number of objects that this frees.
 func Cut(slots []uintptr) int64 {
 	before := Live()
+	// Hold all of the objects with these fields until the last one is clear. Without that,
+	// the first store could free some of them, or be the reason that they are going to be
+	// free, and then nobody may write to them.
+	held := make([]unsafe.Pointer, 0, len(slots))
 	for _, p := range slots {
-		if Alive(p) { // and not freed by the last one
-			clearSlot(p)
+		if Alive(p) {
+			held = append(held, pointer(p))
 		}
 	}
+	for _, p := range held {
+		*(*unsafe.Pointer)(p) = nil
+	}
+	clear(held)
 	return before - Live()
 }
