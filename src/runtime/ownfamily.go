@@ -159,7 +159,11 @@ type ownFam struct {
 	in     int         // for a spoke: claims of the hub
 	out    int         // for a spoke: claims on the hub
 	lends  bool        // for a spoke: counts in live
+	late   bool        // its anchor is a late one, see ownCell.late
 	dead   bool
+	owned  bool     // a spoke that a member has got for itself, see separate
+	owner  *ownCell // that member, or nil if it has gone
+	born   int64    // as that of its first anchor
 }
 
 // States of a cell.
@@ -175,16 +179,19 @@ type ownCell struct {
 	rec  ownRecord
 	root *ownFam // atomic; whose lock protects the cell: the hub, or one of ownCells.alone
 	fam  ownFams
+	own  *ownFam // a spoke of which it is the anchor although it has paths, see separate
 	link [2]struct{ next, prev *ownCell }
 
 	at   uintptr // address of the word
 	base uintptr // the object
 	id   uintptr
 	gen  uint32 // atomic; how often the cell has been used
+	born int64  // the number of members that there had been before
 
 	// Bit i is set if word i of the object is a path, or a weak one. This is known at the
-	// birth, see ownjoin. A container has none here.
-	paths, weaks uint64
+	// birth, see ownjoin. A container has none here. The bits in spares are for words that
+	// become weak paths if a store closes a ring.
+	paths, weaks, spares uint64
 
 	path [ownPathMax]uintptr  // the slots of the paths that count, see pathfor
 	up   [ownPathMax]*ownCell // the members to which they lead; if nil, path can be anything
@@ -194,19 +201,24 @@ type ownCell struct {
 	// Some slots of members that refer to this one, see ownCell.slot. They are set without
 	// a lock, and only say where to look.
 	holders [4]uint64
-	more    uint8 // atomic; there may be others, in members with unnoted
-	unnoted uint8 // atomic; a slot of this one may be missing in the holders of another
+	witness uint64 // atomic; a member to which this one leads, like a holder; see learn
+	more    uint8  // atomic; there may be others, in members with unnoted
+	unnoted uint8  // atomic; a slot of this one may be missing in the holders of another
 
-	n       [ownExternal]int
-	known   bool  // a member from its birth, so all stores to its slots were made under the lock
-	bag     bool  // a container: any slot can be path[0], see pathfor
-	loose   bool  // for regroup: the claims of slots in others are external
-	fixed   bool  // has a finalizer, and is always alone
-	watched bool  // there is a weak pointer
-	anchor  bool  // weak paths can lead to it although it has no family; set at the birth
-	weak    uint8 // bit i is set if path[i] is weak
-	ring    uint8 // bit i is set if up[i] is in a ring, see close
-	state   uint8
+	n     [ownExternal]int
+	known bool // a member from its birth, so all stores to its slots were made under the lock
+	bag   bool // a container: any slot can be path[0], see pathfor
+	loose bool // for regroup: the claims of slots in others are external
+	// The witness is from a slot of this one, see learn.
+	firsthand bool
+	shares    bool  // it must not have a spoke of its own again, see separate
+	fixed     bool  // has a finalizer, and is always alone
+	watched   bool  // there is a weak pointer
+	anchor    bool  // weak paths can lead to it although it has no family
+	late      bool  // an anchor only because of what a store has done, not from its birth
+	weak      uint8 // bit i is set if path[i] is weak
+	ring      uint8 // bit i is set if up[i] is in a ring, see close
+	state     uint8
 
 	// counted says that the families count the member as one with external claims. That
 	// is so if there are any. See also ownsettlelater.
@@ -260,13 +272,13 @@ func ownnewcell(p uintptr) *ownCell {
 		x.n++
 	}
 	unlock(&x.lock)
-	c.rec = ownRecord{}
+	c.rec, c.born = ownRecord{}, x.joined.Load()
 	c.fam, c.path, c.up = ownFams{}, [ownPathMax]uintptr{}, [ownPathMax]*ownCell{}
-	c.paths, c.weaks = 0, 0
-	c.deps, c.nextQueue = nil, nil
-	c.n, c.holders, c.more, c.unnoted = [ownExternal]int{}, [4]uint64{}, 0, 0
-	c.known, c.bag, c.loose, c.fixed, c.watched, c.state = false, false, false, false, false, ownCellAlive
-	c.anchor, c.weak, c.ring = false, 0, 0
+	c.paths, c.weaks, c.spares = 0, 0, 0
+	c.own, c.deps, c.nextQueue = nil, nil, nil
+	c.n, c.holders, c.witness, c.more, c.unnoted = [ownExternal]int{}, [4]uint64{}, 0, 0, 0
+	c.known, c.firsthand, c.bag, c.loose, c.fixed, c.watched, c.state = false, false, false, false, false, false, ownCellAlive
+	c.anchor, c.late, c.shares, c.weak, c.ring = false, false, false, 0, 0
 	c.counted.Store(false)
 	// In this order, so that ownholder does not take it for the one that it was.
 	atomic.Store(&c.gen, c.gen+1)
@@ -277,6 +289,7 @@ func ownnewcell(p uintptr) *ownCell {
 }
 
 func (c *ownCell) free() {
+	c.disown()
 	c.at = 0
 	lock(&ownCells.lock)
 	c.nextQueue = ownCells.cells
@@ -312,7 +325,7 @@ func ownnewfam() *ownFam {
 	f.rec = ownRecord{family: true}
 	f.hub, f.free, f.first = nil, nil, [2]*ownCell{}
 	f.size, f.refs, f.ext, f.live, f.spokes, f.in, f.out = 0, 0, 0, 0, 0, 0, 0
-	f.lends, f.dead = false, false
+	f.lends, f.late, f.dead, f.owned, f.owner = false, false, false, false, nil
 	return f
 }
 
@@ -848,8 +861,16 @@ func (s *ownCell) store(root *ownFam, slot *uintptr, old, new uintptr, moved boo
 	i := s.pathfor(slot, new)
 	if i < 0 {
 		*slot = new
-		if s.fam == (ownFams{}) && s.other(new) != nil {
-			s.recall(l)
+		s.forget(old)
+		if t := s.other(new); t != nil {
+			if s.fam == (ownFams{}) && s.recall(false, l) {
+				// If this store has closed a ring, those that lead to s are in it. Their
+				// types may not have said so.
+				s.setanchor()
+			}
+			s.learn(slot, t)
+			s.closes(slot, t, l)
+			s.separate(t, l)
 		}
 		s.release(root, old, l)
 		return
@@ -858,10 +879,97 @@ func (s *ownCell) store(root *ownFam, slot *uintptr, old, new uintptr, moved boo
 	s.detach(root, old)
 	*slot = new
 	self := s.word()
+	s.forget(old)
+	if t := s.other(new); t != nil {
+		s.learn(slot, t)
+		s.closes(slot, t, l)
+	}
 	s.changed(root, i, l)
 	if w := ownfind(old); w != nil && w != self {
 		owngiveback(root, old, w, l)
 	}
+}
+
+// Witnesses.
+//
+// A value that a program puts into the context of a request, or an owner that the wrapper
+// of a reader has, is behind a spare path. Whoever has the context or the wrapper leads to
+// it, however many others there are between. So each member keeps one such object as its
+// witness, and those that refer to it by a path take over the witness when they get the
+// pointer. If the witness of t is s when s gets a pointer to t, this closes a ring. Nobody
+// has to walk along the paths to see that.
+//
+// A witness is only a hint, like the holders. It can be missing if there are others, and it
+// can be wrong after a path has changed. Then a family is larger than it has to be.
+
+// learn is called when the given slot of c gets a pointer to t. An object to which c refers
+// itself is a better witness than that of another one, and an anchor is better than others.
+func (c *ownCell) learn(slot *uintptr, t *ownCell) {
+	x := uint64(0)
+	if c.isspare(slot) {
+		if old, _ := ownholder(c.witness); c.firsthand && old != nil && (old.anchor || !t.anchor) {
+			return
+		}
+		x = t.slot(t.base)
+		c.firsthand = true
+	} else if c.paths&c.bit(slot) != 0 && !c.firsthand {
+		x = atomic.Load64(&t.witness)
+	}
+	if x != 0 && x != c.slot(c.base) {
+		atomic.Store64(&c.witness, x)
+	}
+}
+
+// forget is called when c is about to lose a pointer to old.
+func (c *ownCell) forget(old uintptr) {
+	if c.firsthand {
+		if t := c.other(old); t != nil && t.slot(t.base) == c.witness {
+			atomic.Store64(&c.witness, 0)
+			c.firsthand = false
+		}
+	}
+}
+
+// closes is called when the given slot of s has got a pointer to t. If that closes a ring
+// by the witness of t, the spare paths in the ring count from now on. The witness gets a
+// path to the one that leads to it, so it goes into the spoke that is there already. But if
+// there is none, and the witness is an anchor without a family, such as a request whose
+// body refers to the response, the ring gets a spoke of its own. It would live as long as
+// the connection in the hub of the response.
+func (s *ownCell) closes(slot *uintptr, t *ownCell, l *ownlater) {
+	h, _ := ownholder(atomic.Load64(&t.witness))
+	if h == nil {
+		return
+	}
+	// The last one that is added comes first.
+	if h == s {
+		// Without the lock of t this can be wrong, but either choice is safe.
+		spoke := atomic.Loadp(unsafe.Pointer(&t.fam[1]))
+		if spoke == nil && s.anchor && !s.late && s.fam == (ownFams{}) && s.recall(true, l) {
+			return
+		}
+		if !s.attracts() {
+			s.setanchor()
+		}
+		s.recall(true, l)
+		l.relink(s.at, uintptr(unsafe.Pointer(slot)))
+		return
+	}
+	for i := range s.holders {
+		if d, addr := ownholder(atomic.Load64(&s.holders[i])); d == h {
+			if word := atomic.Loaduintptr(&h.at); word != 0 {
+				h.recall(true, l)
+				l.relink(word, addr)
+			}
+			return
+		}
+	}
+}
+
+// setanchor makes c an anchor because of what a store has done.
+func (c *ownCell) setanchor() {
+	c.late = c.late || !c.anchor
+	c.anchor = true
 }
 
 // Holders.
@@ -1171,7 +1279,7 @@ func ownmemberbulk(self *uintptr, dst, src, size uintptr, typ *_type, zero bool)
 		l := ownlater{gp: ownuserg()}
 		overlap := src != 0 && src-dst+size-1 < 2*size-1
 		if overlap {
-			s.known, s.bag, s.paths, s.path = false, false, 0, [ownPathMax]uintptr{}
+			s.known, s.bag, s.paths, s.spares, s.path = false, false, 0, 0, [ownPathMax]uintptr{}
 			if s.up != [ownPathMax]*ownCell{} {
 				for i, up := range s.up {
 					if up != nil {
@@ -1330,6 +1438,10 @@ func (c *ownCell) bit(slot *uintptr) uint64 {
 func (c *ownCell) isweak(slot *uintptr) bool {
 	return c.bag || c.weaks&c.bit(slot) != 0
 }
+
+// isspare reports whether the given slot is a spare path. It becomes a weak one when it has
+// to count for the first time.
+func (c *ownCell) isspare(slot *uintptr) bool { return c.spares&c.bit(slot) != 0 }
 
 // open reports whether the given slot, which must be in c if that is a container, can be a
 // path but does not count.
@@ -1539,14 +1651,18 @@ func (t *ownCell) leads(c *ownCell, steps *int) bool {
 }
 
 // families returns the families to which the paths of c lead. Those that are in a ring come
-// first.
+// first, and then the one in which c is already. The spokes that members have themselves come
+// last, and the youngest of them first. See separate.
 func (c *ownCell) families() (fam ownFams) {
-	add := func(paths uint8) {
+	add := func(paths uint8, same bool) {
 		for i, up := range c.up {
-			if up == nil || paths>>i&1 == 0 {
+			if up == nil || paths>>i&1 == 0 || same && up.fam[1] != c.fam[1] {
 				continue
 			}
 			for i, f := range up.fam {
+				if f != nil && f.owned {
+					continue // see below
+				}
 				if fam[i] == nil {
 					fam[i] = f
 				} else if f != nil && fam[i] != f {
@@ -1555,8 +1671,21 @@ func (c *ownCell) families() (fam ownFams) {
 			}
 		}
 	}
-	add(c.ring)
-	add(^c.ring)
+	add(c.ring, true)
+	add(c.ring, false)
+	add(^c.ring, true)
+	add(^c.ring, false)
+	if fam[1] == nil {
+		fam[1] = c.own
+		for _, up := range c.up {
+			if up == nil {
+				continue
+			}
+			if f := up.fam[1]; f != nil && f.owned && (fam[1] == nil || f.born > fam[1].born) {
+				fam[1] = f
+			}
+		}
+	}
 	return fam
 }
 
@@ -1575,6 +1704,7 @@ func (t *ownCell) close(c *ownCell, root *ownFam, steps *int, l *ownlater) bool 
 			if t.ring>>i&1 == 0 {
 				t.ring |= 1 << i
 				t.regroup(root, l)
+				t.prefer(l)
 			}
 			return true
 		}
@@ -1597,11 +1727,7 @@ func (c *ownCell) regroup(root *ownFam, l *ownlater) {
 				moved = x
 				// The class of the claims of its slots can change, so all of them are
 				// external for now.
-				x.slots(root, func(t *ownCell) {
-					if k := x.counts(t); k != ownExternal {
-						t.loosen(k)
-					}
-				})
+				x.loosenslots()
 			}
 			x.move(fam, l.gp)
 			for d := x.deps; d != nil; d = d.dep[x.dependent(d)].next {
@@ -1699,6 +1825,7 @@ func (c *ownCell) split(root *ownFam, l *ownlater) (hubs *ownFam) {
 		}
 		hub := ownnewfam()
 		lock(&hub.lock)
+		hub.late, hub.born = x.late || !x.anchor, x.born
 		hub.free = hubs
 		hubs = hub
 		x.queued = true
@@ -1742,19 +1869,23 @@ func (x *ownCell) leadsBack(root *ownFam) (found bool) {
 	return found
 }
 
-// recall is called when c, which was alone, gets a family or a reference to another
-// member. Paths that lead to it may not have counted until now.
-func (c *ownCell) recall(l *ownlater) {
+// recall is called when c, which was alone, gets a family or a reference to another member.
+// Paths that lead to c may not have counted until now, and spare paths may have to do so if
+// that is set. It reports whether there are any.
+func (c *ownCell) recall(spare bool, l *ownlater) (found bool) {
 	for i := range c.holders {
-		d, slot := ownholder(atomic.Load64(&c.holders[i]))
+		d, addr := ownholder(atomic.Load64(&c.holders[i]))
 		if d == nil || d == c {
 			continue
 		}
 		// Without its lock this can be wrong, but ownrelink looks again.
-		if word := atomic.Loaduintptr(&d.at); word != 0 && d.open((*uintptr)(unsafe.Pointer(slot))) {
-			l.relink(word, slot)
+		slot := (*uintptr)(unsafe.Pointer(addr))
+		if word := atomic.Loaduintptr(&d.at); word != 0 && (d.open(slot) || spare && d.isspare(slot)) {
+			l.relink(word, addr)
+			found = true
 		}
 	}
+	return found
 }
 
 // slots calls f for each slot of c that refers to another member with the same root.
@@ -1830,6 +1961,9 @@ func (c *ownCell) move(fam ownFams, gp *g) {
 	c.count(false)
 	c.unlist()
 	c.fam = fam
+	if fam[1] != c.own {
+		c.disown() // and all others leave it too
+	}
 	for _, f := range fam {
 		if f != nil {
 			f.refs++
@@ -1895,11 +2029,7 @@ func (c *ownCell) unlist() {
 
 // die makes c, on which there are no claims, a dead ordinary object.
 func (c *ownCell) die(gp *g) {
-	c.slots(c.root, func(t *ownCell) {
-		if k := c.counts(t); k != ownExternal {
-			t.loosen(k)
-		}
-	})
+	c.loosenslots()
 	c.unlinkall()
 	c.unlist()
 	fam, word, base := c.fam, c.word(), c.base
@@ -2000,7 +2130,15 @@ func (c *ownCell) drop(gp *g) (work int) {
 		unlock(&root.lock)
 		return work + 1
 	}
-	ownbeforefree(p, s.elemsize)
+	mark := uint32(0)
+	if s.elemsize >= ownMinMarked {
+		word, shift := s.ownmark(i)
+		mark = atomic.Load(word) >> shift & ownReleased
+	}
+	if mark == 0 {
+		ownbeforefree(p, s.elemsize)
+	}
+	word := c.word()
 	lock(&root.lock)
 	c.unlinkall()
 	fam := c.fam
@@ -2008,6 +2146,15 @@ func (c *ownCell) drop(gp *g) (work int) {
 	fam[1].unref()
 	fam[0].unref()
 	unlock(&root.lock)
+	if mark != 0 {
+		// It is a timer that is not pending, but a heap may still have it.
+		*word = ownDead
+		(*timeTimer)(p).arg = nil // has no claim any more
+		m, shift := s.ownmark(i)
+		atomic.Or32(m, ownReleased<<shift)
+		ownreleasemarked(p, s.elemsize, mark)
+		return 2
+	}
 	ownfreedead(s, i, p)
 	return 2
 }
@@ -2108,11 +2255,12 @@ const (
 //
 // The bits in weak say which paths are weak. Such a path only counts if it leads to an
 // object that has a family or is known to be an anchor. If an object has no other paths,
-// and none of them can count, it is no member.
+// and none of them can count, it is no member. If a bit is not in paths, this path is a
+// spare one, which only counts after a store that may have closed a ring. See recall.
 //
 //go:linkname ownjoin
 func ownjoin(p unsafe.Pointer, paths, weak uintptr) {
-	if paths != 0 && paths&^weak == 0 && !ownweakjoin(uintptr(p), paths, weak, 0, 0) {
+	if paths&^weak == 0 && (paths|weak)&ownWeakPaths != 0 && !ownweakjoin(uintptr(p), paths, weak, 0, 0) {
 		return
 	}
 	systemstack(func() { ownjoinpaths(uintptr(p), paths, weak, 0, 0) })
@@ -2124,14 +2272,14 @@ func ownweakjoin(p, paths, weak, late, to uintptr) bool {
 	if weak&ownWeakAnchor != 0 {
 		return true
 	}
-	for ; paths != 0; paths &= paths - 1 {
-		slot := p + uintptr(sys.TrailingZeros64(uint64(paths)))*goarch.PtrSize
+	for some := (paths | weak) & ownWeakPaths; some != 0; some &= some - 1 {
+		slot := p + uintptr(sys.TrailingZeros64(uint64(some)))*goarch.PtrSize
 		q := *(*uintptr)(unsafe.Pointer(slot))
 		if slot == late {
 			q = to
 		}
 		if q == 0 {
-			if weak&ownWeakLate != 0 {
+			if weak&ownWeakLate != 0 && some&-some&paths != 0 {
 				return true
 			}
 			continue
@@ -2176,6 +2324,7 @@ func ownjoinpaths(p, paths, weak, late, to uintptr) {
 	c.known = true
 	c.paths = uint64(paths) << ((p - c.base) / goarch.PtrSize)
 	c.weaks = uint64(paths&weak) << ((p - c.base) / goarch.PtrSize)
+	c.spares = uint64(weak&^paths&ownWeakPaths) << ((p - c.base) / goarch.PtrSize)
 	c.anchor = weak&ownWeakAnchor != 0
 	if !c.mark() {
 		c.free()
@@ -2191,6 +2340,7 @@ func ownjoinpaths(p, paths, weak, late, to uintptr) {
 		}
 		if t := c.other(*(*uintptr)(unsafe.Pointer(addr))); t != nil {
 			t.note(c, c.slot(addr))
+			c.learn((*uintptr)(unsafe.Pointer(addr)), t)
 		}
 	}
 	l := ownlater{gp: ownuserg()}
@@ -2320,6 +2470,7 @@ func ownfound(word *uintptr, gp *g) bool {
 			// can also wait for it while they have another lock. So the lock of f must be
 			// the last one that this function waits for.
 			lock(&f.lock)
+			f.late, f.born = c.late, c.born
 			c.move(ownFams{f}, gp)
 			c.setroot(f)
 			unlock(&f.lock)
@@ -2392,10 +2543,28 @@ func (x *ownCell) attach(slot *uintptr, p uintptr, y *ownCell, late bool, l *own
 	}
 	if !x.canlink(y) {
 		if x != y && x.deps != nil && x.root == y.root && x.known && y.state == ownCellAlive {
+			if x.alike(y) && x.unite(uintptr(unsafe.Pointer(slot)), y, l) {
+				return true
+			}
+			if x.separate(y, l) {
+				return true
+			}
 			steps := ownPathSteps
 			y.close(x, x.root, &steps, l)
 		}
 		return true
+	}
+	if !x.bag && y.fam.late() && !x.fam.late() && (x.fam != (ownFams{}) || x.anchor && !x.late) {
+		// If there is a ring, those in it find the family of x. See follow.
+		return true
+	}
+	if x.fam[1] != y.fam[1] && (x.fam[1].canleave() || y.fam[1].canleave()) {
+		for _, f := range [...]*ownFam{x.fam[1], y.fam[1]} {
+			if f.canleave() {
+				f.leavehub(l)
+			}
+		}
+		return false
 	}
 	i := x.pathfor(slot, p)
 	if i < 0 {
@@ -2406,12 +2575,21 @@ func (x *ownCell) attach(slot *uintptr, p uintptr, y *ownCell, late bool, l *own
 	case f == g:
 	case f.isalone():
 		x.setroot(g)
-		x.recall(l)
+		x.recall(false, l)
+	case x.alike(y) && x.fam == (ownFams{f}) && x.up == [ownPathMax]*ownCell{} && x.deps != nil && f.late == g.late && g.size == 1 && g.isplain():
+		// The new root of a tree, for example. It is less work to let y join the family of
+		// x, whose anchor it becomes, than the other way round.
+		g.spoke(f, l.gp)
+		y.enter(ownFams{f}, l.gp)
 	case x.deps == nil && x.up == [ownPathMax]*ownCell{}:
 		// The anchor of a family without others does not need it.
 		x.regroup(f, l)
 		return false
-	case f.canspoke():
+	case x.alike(y) && f.isplain() && f.size <= g.size:
+		f.spoke(g, l.gp) // of any size, see unite
+	case x.alike(y) && g.isplain() && g.size <= f.size:
+		g.spoke(f, l.gp)
+	case f.canspoke() && (f.below(g) || !g.canspoke()):
 		f.spoke(g, l.gp)
 	case g.canspoke():
 		g.spoke(f, l.gp)
@@ -2420,9 +2598,416 @@ func (x *ownCell) attach(slot *uintptr, p uintptr, y *ownCell, late bool, l *own
 		return true
 	}
 	ownCells.linked.Add(1)
+	var anchor *ownCell
+	if x.fam.late() && x.fam != y.fam {
+		anchor = x.leavelate()
+		if !y.fam.late() {
+			// Anchors that refer to x have not entered the late family.
+			x.recall(false, l)
+		}
+	}
+	above := -1
+	if x.fam != y.fam && x.alike(y) && x.fam.size() <= y.fam.size() {
+		above = x.above()
+	}
 	x.linkto(i, y)
+	x.turn(above, l)
+	if anchor != nil {
+		anchor.follow(y.fam, l)
+	}
+	if above < 0 {
+		x.prefer(l)
+	}
+	if f := x.fam[1]; f != nil && f.owned && y.fam[1] == nil {
+		// If y refers to one that leads to x, this path has closed another ring.
+		var back *ownCell
+		y.eachslot(y.root, func(t *ownCell, addr uintptr) {
+			if back == nil && t.fam == x.fam && y.steady(addr, t) {
+				if steps := ownPathSteps; t.leads(y, &steps) && steps >= 0 {
+					back = t
+				}
+			}
+		})
+		if back != nil {
+			y.separate(back, l)
+		}
+	}
+	return true
+}
+
+// Rings.
+
+// prefer is called when a path of x has just been made, or has become part of a ring. The
+// paths of x can lead to several spokes, but x is only in one of them. If it is in a ring
+// with another one, that one is better. If it is in rings with both, all of them belong
+// together, and one of the families becomes part of the other.
+func (x *ownCell) prefer(l *ownlater) {
+	for i := range x.up {
+		// This loop can change the paths.
+		if up := x.up[i]; up == nil || up.fam[1] == nil || up.fam[1] == x.fam[1] {
+			continue
+		}
+		a, slot, t := x.ringof(i)
+		if a == nil && x.ring>>i&1 == 0 {
+			continue
+		}
+		switch j := x.inring(); {
+		case j < 0:
+			x.ring |= 1 << i
+			x.regroup(x.root, l)
+		case a != nil:
+			x.instead(i, a, slot, t, l)
+		default:
+			if a, slot, t = x.ringof(j); a != nil {
+				x.instead(j, a, slot, t, l)
+			}
+		}
+	}
+}
+
+// instead ends the path i of x. The anchor a to which it leads gets a path to t instead,
+// which leads to x, and all that depends on a follows.
+func (x *ownCell) instead(i int, a *ownCell, slot uintptr, t *ownCell, l *ownlater) {
+	up, ring := x.up[i], x.ring
+	x.unlink(i)
+	if !a.canlink(t) || !a.hasroom() {
+		x.linkto(i, up)
+		x.ring = ring
+		return
+	}
+	x.regroup(x.root, l)
+	a.linkat(slot, t)
+	a.regroup(a.root, l)
+}
+
+// inring returns the number of a path by which x is in its spoke and in a ring with members
+// of it, or -1. That one of them refers to x is not enough. It can be there only because it
+// refers to the same context, for example.
+func (x *ownCell) inring() int {
+	for i, up := range x.up {
+		if up == nil || up.fam[1] != x.fam[1] {
+			continue
+		}
+		if x.ring>>i&1 != 0 {
+			return i
+		}
+		if a, _, _ := x.ringof(i); a != nil {
+			return i
+		}
+	}
+	return -1
+}
+
+// ringof returns the anchor a to which the path i of x leads, if a has a slot with a
+// pointer to a member t that leads to x. Then all of them are in a ring.
+func (x *ownCell) ringof(i int) (a *ownCell, slot uintptr, t *ownCell) {
+	// The anchor of the spoke, not that of the hub.
+	first := x.up[i]
+	for steps, next := 0, first; next != nil; steps++ {
+		if steps == ownPathSteps {
+			return nil, 0, nil
+		}
+		first, next = next, nil
+		for _, up := range first.up {
+			if up != nil && up.fam[1] == first.fam[1] {
+				next = up
+			}
+		}
+	}
+	if first == x {
+		return nil, 0, nil
+	}
+	first.eachslot(x.root, func(d *ownCell, addr uintptr) {
+		if a != nil || !first.steady(addr, d) {
+			return
+		}
+		if steps := ownPathSteps; d.leads(x, &steps) && steps >= 0 {
+			a, slot, t = first, addr, d
+		}
+	})
+	return a, slot, t
+}
+
+// separate is called when x refers to t. If t leads to x, but the paths of x lead away from
+// this ring, all of it is in the hub of something else that can live much longer: a writer
+// with a timer that has a method of the writer, for example, is in that of its connection.
+// Then x gets a spoke of its own in this hub, and the others in the ring follow. In a tree,
+// the paths do not lead away.
+//
+// Such a spoke must not take the place of others. If x is in that of an older member, that
+// one gives it up for ever. It is most likely a part of what lives longer.
+func (x *ownCell) separate(t *ownCell, l *ownlater) bool {
+	if x.fam[0] == nil || t.fam[0] != x.fam[0] || x.root != t.root || x.shares || x.up == [ownPathMax]*ownCell{} || x.alike(t) || x.above() >= 0 {
+		return false
+	}
+	if f := t.fam[1]; f != x.fam[1] && (x.fam[1] != nil || !f.owned) {
+		return false
+	}
+	var older *ownCell
+	if f := x.fam[1]; f != nil {
+		older = f.owner
+		if older == nil || older.born >= x.born || older.fam[0] == nil {
+			return false
+		}
+	}
+	if steps := ownPathSteps; !t.leads(x, &steps) || steps < 0 {
+		return false
+	}
+	if older != nil {
+		older.disown()
+		older.shares = true
+		older.regroup(x.root, l)
+		if x.fam[1] != nil {
+			return true
+		}
+	}
+	f := ownnewfam()
+	f.hub, f.born, f.owned, f.owner = x.root, x.born, true, x
+	f.hub.refs++
+	f.hub.spokes++
+	x.own = f
 	x.regroup(x.root, l)
 	return true
+}
+
+// disown is called when c is about to leave the spoke that it has itself, or to be freed.
+func (c *ownCell) disown() {
+	if c.own != nil {
+		c.own.owner, c.own = nil, nil
+	}
+}
+
+// Trees.
+//
+// If the nodes of a tree have pointers to their children and to their parent, and the
+// children are there first, each subtree starts as a family of its own. A node that gets
+// two of them is in both families, and its parent has no room for the families of the other
+// nodes. But all of the tree is one ring. So these families become one as soon as the
+// children refer to their parent. The smaller one goes into the other, so that a node does
+// not change its family more often than the tree doubles.
+
+// alike reports whether c and d are most likely of the same type, such as nodes of a tree.
+func (c *ownCell) alike(d *ownCell) bool {
+	return c.paths != 0 && c.paths == d.paths && c.weaks == d.weaks && spanOfUnchecked(c.base).elemsize == spanOfUnchecked(d.base).elemsize
+}
+
+// unite is called when the path of x in the given slot could lead to y, but y has a path to
+// x. If y is in the families of x and of another one like it, one of the families becomes
+// part of the other.
+func (x *ownCell) unite(slot uintptr, y *ownCell, l *ownlater) bool {
+	at, other := -1, -1
+	for i, up := range y.up {
+		if up == x {
+			at = i
+		} else if up != nil {
+			if steps := ownPathSteps; up.leads(x, &steps) {
+				return false
+			}
+			if up.alike(y) && up.fam != x.fam {
+				other = i
+			}
+		}
+	}
+	if at < 0 || other < 0 {
+		return false
+	}
+	if o := y.up[other]; o.fam.size() < x.fam.size() {
+		// It is better if the other one moves. It can if it refers to y too. If it does not
+		// do so yet, it is going to come here.
+		var back uintptr
+		o.eachslot(o.root, func(t *ownCell, addr uintptr) {
+			if t == y && o.open((*uintptr)(unsafe.Pointer(addr))) {
+				back = addr
+			}
+		})
+		if steps := ownPathSteps; back != 0 && !x.leads(o, &steps) {
+			x, slot, at = o, back, other
+		} else if o.fam.size() < x.fam.size()/2 {
+			return false
+		}
+	}
+	if !x.hasroom() {
+		return false
+	}
+	y.unlink(at)
+	if !x.canlink(y) {
+		y.linkto(at, x)
+		return false
+	}
+	y.regroup(y.root, l)
+	above := x.above()
+	x.linkat(slot, y)
+	x.turn(above, l)
+	return true
+}
+
+// hasroom reports whether one more path of c can count.
+func (c *ownCell) hasroom() bool {
+	if c.bag {
+		return c.up[0] == nil
+	}
+	for _, up := range c.up {
+		if up == nil {
+			return true
+		}
+	}
+	return false
+}
+
+// above returns the number of the path of c that leads to the next node of its tree, or to
+// a container of nodes, or -1.
+func (c *ownCell) above() int {
+	for i, up := range c.up {
+		if up != nil && (c.bag || up.bag || up.alike(c)) {
+			return i
+		}
+	}
+	return -1
+}
+
+// turn does what regroup does for a node x that has a new path. If at is not negative, the
+// path with this number led out of its tree until now, and all nodes on the way to the
+// anchor get paths in the other direction, if they have such pointers. So all of the tree
+// goes with x.
+func (x *ownCell) turn(at int, l *ownlater) {
+	if at < 0 {
+		x.regroup(x.root, l)
+		return
+	}
+	first, slot := x.up[at], x.path[at]
+	x.unlink(at)
+	x.regroup(x.root, l)
+	c := first
+	for range ownPathSteps {
+		var next *ownCell
+		if i := c.above(); i >= 0 {
+			next = c.up[i]
+		}
+		c.follow(x.fam, l)
+		if c = next; c == nil {
+			break
+		}
+	}
+	if first.fam != x.fam && x.canlink(first) {
+		x.linkat(slot, first)
+		x.regroup(x.root, l)
+	}
+}
+
+// linkat is linkto for a slot of c that is no path yet, if there is room for one more.
+func (c *ownCell) linkat(slot uintptr, up *ownCell) {
+	for i := range c.up {
+		if c.up[i] == nil && (i == 0 || !c.bag) {
+			c.path[i] = slot
+			c.weak &^= 1 << i
+			if c.bag || c.paths&^c.weaks&c.bit((*uintptr)(unsafe.Pointer(slot))) == 0 {
+				c.weak |= 1 << i
+			}
+			c.linkto(i, up)
+			return
+		}
+	}
+	ownCells.partly.Add(1)
+}
+
+// enter makes c, which has neither paths nor others that depend on it, a member of the
+// families fam, which have its root.
+func (c *ownCell) enter(fam ownFams, gp *g) {
+	c.moved, c.loose = true, false
+	c.loosenslots()
+	c.move(fam, gp)
+	c.tighten(gp)
+	if c.loose {
+		c.regain(false, gp)
+	}
+	c.moved = false
+}
+
+// loosenslots makes the claims of the slots of c external, since their class can change.
+func (c *ownCell) loosenslots() {
+	c.slots(c.root, func(t *ownCell) {
+		if k := c.counts(t); k != ownExternal {
+			t.loosen(k)
+		}
+	})
+}
+
+// first returns the anchor to which the paths of c lead, or nil if it is too far away, or
+// if c is nil.
+func (c *ownCell) first() *ownCell {
+	for range ownPathSteps {
+		var next *ownCell
+		if c != nil {
+			for _, up := range c.up {
+				if up != nil {
+					next = up
+				}
+			}
+		}
+		if next == nil {
+			return c
+		}
+		c = next
+	}
+	return nil
+}
+
+func (fam *ownFams) size() (n int) {
+	for _, f := range fam {
+		if f != nil {
+			n += f.size
+		}
+	}
+	return n
+}
+
+// Late families.
+//
+// The family of a late anchor is only there for a ring that no type has told the compiler
+// about. It is not worth much, because an object can only be in two. So a member that has
+// another family does not enter a late one, and leaves it if it finds one. If the late
+// anchor refers to that member or to one that belongs to it, as is the case in a ring, it
+// follows, with all others that belong to the late anchor.
+
+// late reports whether fam is that of a late anchor.
+func (fam *ownFams) late() bool {
+	hub, spoke := fam[0], fam[1]
+	return *fam != (ownFams{}) && (hub == nil || hub.late) && (spoke == nil || spoke.late)
+}
+
+// leavelate ends all paths of c. It returns the late anchor to which they lead. The caller
+// must call regroup.
+func (c *ownCell) leavelate() (anchor *ownCell) {
+	for i, up := range c.up {
+		if up != nil {
+			anchor = up
+			c.unlink(i)
+		}
+	}
+	return anchor.first()
+}
+
+// follow gives the late anchor c a path to a member with the families fam, if it refers to
+// one. Any slot can be that path, as in a container.
+func (c *ownCell) follow(fam ownFams, l *ownlater) {
+	if c.fam == fam {
+		return
+	}
+	var to *ownCell
+	var slot uintptr
+	c.eachslot(c.root, func(t *ownCell, addr uintptr) {
+		if to == nil && t.fam == fam && c.canlink(t) && c.steady(addr, t) {
+			to, slot = t, addr
+		}
+	})
+	if to == nil {
+		return
+	}
+	if i := c.above(); i >= 0 {
+		c.unlink(i)
+	}
+	c.linkat(slot, to)
+	c.regroup(c.root, l)
 }
 
 // ownrelink does what ownlink does for a path that the member with the word self may have
@@ -2431,6 +3016,17 @@ func ownrelink(self, slot *uintptr, l *ownlater) {
 	c, root := ownlockcell(self)
 	if c == nil {
 		return
+	}
+	if c.isspare(slot) {
+		// Until now, ownplainstore could change the slot.
+		b, w := c.bit(slot), ownfindquiet(atomic.Loaduintptr(slot))
+		if w != nil && w != self {
+			if t := owncellof(atomic.Loaduintptr(w)); t != nil && c.steady(uintptr(unsafe.Pointer(slot)), t) {
+				c.spares &^= b
+				c.paths |= b
+				c.weaks |= b
+			}
+		}
 	}
 	var w *uintptr
 	if c.open(slot) && (!c.bag || c.inbag(slot)) && c.known && !c.fixed && c.state == ownCellAlive {
@@ -2448,8 +3044,21 @@ func ownrelink(self, slot *uintptr, l *ownlater) {
 }
 
 // canspoke reports whether the hub f can become a spoke.
-func (f *ownFam) canspoke() bool {
-	return !f.dead && f.spokes == 0 && f.live == 0 && f.size <= ownFamilyMerge && f.refs == f.size
+func (f *ownFam) canspoke() bool { return f.size <= ownFamilyMerge && f.isplain() }
+
+// below reports whether f should rather be a spoke of g than the other way round. A member
+// can only be in one spoke, so the hub should be the family that others are going to need
+// too: a server is older than its connections, and a connection older than its requests.
+func (f *ownFam) below(g *ownFam) bool {
+	if f.late != g.late {
+		return f.late
+	}
+	return f.born > g.born
+}
+
+// isplain reports whether nothing but its living members belongs to the hub f.
+func (f *ownFam) isplain() bool {
+	return !f.dead && f.spokes == 0 && f.live == 0 && f.refs == f.size
 }
 
 // spoke makes the hub f a spoke of another one. Both are locked.
@@ -2467,6 +3076,49 @@ func (f *ownFam) spoke(hub *ownFam, gp *g) {
 	for c := f.first[1]; c != nil; c = c.link[1].next {
 		c.regain(true, gp)
 	}
+}
+
+// canleave reports whether the spoke f, which can be nil, has a hub that has lost all of its
+// members. Then f does not need the hub, but as long as it has one, it cannot be combined
+// with another spoke.
+func (f *ownFam) canleave() bool {
+	return f != nil && !f.dead && f.hub.size == 0 && f.in == 0 && f.out == 0 && f.refs == f.size
+}
+
+// leavehub makes such a spoke a hub again.
+func (f *ownFam) leavehub(l *ownlater) {
+	// Paths from and to other spokes did not count. Now they may do so.
+	for c := f.first[1]; c != nil; c = c.link[1].next {
+		for i, up := range c.up {
+			if up != nil && up.fam[1] != f {
+				c.unlink(i)
+				l.relink(c.at, c.path[i])
+			}
+		}
+		for d := c.deps; d != nil; {
+			i := c.dependent(d)
+			next := d.dep[i].next
+			if d.fam[1] != f {
+				d.unlink(i)
+				l.relink(d.at, d.path[i])
+			}
+			d = next
+		}
+	}
+	hub := f.hub
+	lock(&f.lock) // nobody has it for long, see ownfound
+	f.hub, f.owned = nil, false
+	hub.spokes--
+	f.first[0], f.first[1] = f.first[1], nil
+	for c := f.first[0]; c != nil; c = c.link[0].next {
+		c.link[0], c.link[1] = c.link[1], struct{ next, prev *ownCell }{}
+		c.fam = ownFams{f}
+		c.disown()
+		c.n[ownInternal], c.n[ownFromSpoke] = c.n[ownFromSpoke], 0
+		c.setroot(f)
+	}
+	unlock(&f.lock)
+	hub.unref()
 }
 
 // For tests.

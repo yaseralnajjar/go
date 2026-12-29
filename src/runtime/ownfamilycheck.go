@@ -175,7 +175,27 @@ func ownfamilycheck1() (alive int, fault string) {
 					}
 				}
 			}
+			if (ext != f.ext || in != f.in || out != f.out) && f.refs > size {
+				// Those that are dying with the hub are in no list any more, but others can
+				// still have claims on them.
+				ext, in, out = 0, 0, 0
+				each(func(m *ownCell) {
+					if m.fam[i] == f && m.counted.Load() {
+						ext++
+					}
+					if m.fam[1] == f {
+						in += m.n[ownFromHub]
+						if m.fam[0] != nil {
+							out += m.n[ownFromSpoke]
+						}
+					}
+				})
+			}
 			if size != f.size || ext != f.ext || in != f.in || out != f.out || f.refs < size {
+				if fault == "" {
+					print("family ", f, " hub ", f.hub, " late ", f.late, " spokes ", f.spokes, " refs ", f.refs,
+						", size ", f.size, "/", size, " ext ", f.ext, "/", ext, " in ", f.in, "/", in, " out ", f.out, "/", out, "\n")
+				}
 				wrong("sums of a family")
 			}
 			if f.lends != (i == 1 && f.ext > 0 && f.out > 0) {

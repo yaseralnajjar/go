@@ -35,6 +35,11 @@ import (
 //     anchor, unless it has a pointer to a structure.
 //   - An array or a map is a container if its elements have functions or interfaces, or are
 //     those of a tree.
+//   - The type any says nothing about the object behind it, and a pointer in an anchor can
+//     lead to a part of it as well as to its owner. Such fields are spare paths. They only
+//     count if a store has closed a cycle through them. So a value in a context is freed
+//     with the request that it refers to, but a server does not own all contexts that have
+//     it as a value.
 //
 // T is an anchor if a T can be in a cycle with other objects, as far as its type tells. For
 // that, an interface refers to all types that implement it, except in T itself: a T can
@@ -47,6 +52,7 @@ import (
 // typePaths are the paths of an object of some type.
 type typePaths struct {
 	strong, weak []int64 // offsets of the slots
+	spare        []int64 // of those that are only paths if a store closes a ring
 	anchor       bool
 	late         bool // one of the weak ones can be set after the birth of the object
 }
@@ -70,7 +76,7 @@ func pathsOf(t *types.Type) *typePaths {
 	autoPaths.m[t] = p
 	if off, ok := isVariable(t); ok {
 		// If it has a pointer to a structure, a cycle goes through that.
-		p.weak, p.anchor, p.late = []int64{off}, !t.IsPtr(), true
+		p.weak, p.anchor, p.late = []int64{off}, !t.IsPtr() || isTimer(t), true
 		return p
 	}
 	if !t.IsStruct() || !t.HasPointers() {
@@ -88,7 +94,9 @@ func pathsOf(t *types.Type) *typePaths {
 			p.late = true
 		case refersTo(f.Elem(), t, directly):
 			p.strong = append(p.strong, off)
-		case !owns && canJoin(f.Elem()):
+		case canJoin(f.Elem()) && owns:
+			p.spare = append(p.spare, off)
+		case canJoin(f.Elem()):
 			p.weak = append(p.weak, off)
 			// Without optimization, an object joins before any of its fields is set.
 			p.late = p.late || base.Flag.N != 0
@@ -98,7 +106,20 @@ func pathsOf(t *types.Type) *typePaths {
 		p.weak = append(p.weak, off)
 		p.late = p.late || base.Flag.N != 0
 	})
+	p.spare = emptyInterfaces(t, 0, p.spare)
 	return p
+}
+
+// emptyInterfaces adds the offsets of the pointers in the empty interfaces of t to list.
+func emptyInterfaces(t *types.Type, start int64, list []int64) []int64 {
+	for _, f := range t.Fields() {
+		if f.Type.IsStruct() {
+			list = emptyInterfaces(f.Type, start+f.Offset, list)
+		} else if f.Type.IsEmptyInterface() {
+			list = append(list, start+f.Offset+int64(types.PtrSize))
+		}
+	}
+	return list
 }
 
 // partPointers calls do for the offsets of the pointers in t that most likely refer to a
@@ -126,7 +147,7 @@ func isVariable(t *types.Type) (off int64, ok bool) {
 	case isOwnerInterface(t):
 		return int64(types.PtrSize), true
 	case t.IsPtr() && t.Elem().IsStruct():
-		return 0, canJoin(t.Elem())
+		return 0, canJoin(t.Elem()) || isTimer(t)
 	}
 	return 0, hasFuncs(t)
 }
@@ -180,11 +201,21 @@ func isAnchor(t *types.Type, how reference) (anchor bool) {
 	joins := isClosure(t)
 	pointerFields(t, 0, func(f *types.Type, off int64) {
 		joins = joins || !f.IsPtr()
-		anchor = anchor || f.Kind() == types.TFUNC && !isClosure(t) || f.IsPtr() && refersTo(f.Elem(), t, how)
+		anchor = anchor || f.Kind() == types.TFUNC && !isClosure(t) || isTimer(f) || f.IsPtr() && refersTo(f.Elem(), t, how)
 	})
 	return anchor || !joins && reaches(t, false, func(u *types.Type) bool {
 		return u.IsSlice() && IsContainerElem(u.Elem()) || u.IsMap() && (IsContainerElem(u.Key()) || IsContainerElem(u.Elem()))
 	})
+}
+
+// isTimer reports whether t is *time.Timer. A timer can have a function that refers to the
+// object that has the timer, but its declaration does not show that.
+func isTimer(t *types.Type) bool {
+	if !t.IsPtr() || t.Elem().Sym() == nil {
+		return false
+	}
+	sym := t.Elem().Sym()
+	return sym.Name == "Timer" && sym.Pkg.Path == "time"
 }
 
 // isTreeElem reports whether an array of values of type t can be a part of a tree. Then an

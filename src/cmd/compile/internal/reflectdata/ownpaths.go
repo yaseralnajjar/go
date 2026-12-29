@@ -46,8 +46,8 @@ func ownPathsByRule() bool {
 
 // OwnPathsOf returns the offsets of the slots in an object of type t that are paths, and
 // whether the objects are members of families from their birth. The bits in weak say which
-// words have weak paths, and the two flags what else the runtime has to know; see
-// ownauto.go.
+// words have weak paths, or spare ones if they are not in offs, and the two flags what else
+// the runtime has to know; see ownauto.go.
 func OwnPathsOf(t *types.Type) (offs []int64, weak uint64, member bool) {
 	if !HasOwnPaths() || !t.IsStruct() && IsContainerElem(t) {
 		return nil, 0, false
@@ -66,13 +66,19 @@ func OwnPathsOf(t *types.Type) (offs []int64, weak uint64, member bool) {
 			}
 		}
 	}
+	for _, off := range p.spare {
+		if off < maxOwnPathWord*int64(types.PtrSize) {
+			weak |= 1 << (off / int64(types.PtrSize))
+		}
+	}
+	member = weak != 0 || len(offs) > 0
 	if p.late {
 		weak |= weakLate
 	}
 	if p.anchor {
 		weak |= weakAnchor
 	}
-	return offs, weak, len(offs) > 0 || p.anchor
+	return offs, weak, member || p.anchor
 }
 
 // IsContainerElem reports whether arrays of values of type t are containers.

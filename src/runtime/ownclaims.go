@@ -1514,6 +1514,42 @@ func ownreleasetimerarg(t *timer) {
 	owngiveup(uintptr(efaceOf(&t.arg).data), 0, 0)
 }
 
+// An ownFuncTimer is what the memory of a timer from time.AfterFunc looks like for claims.
+// Its argument is the function, which often refers to the object that has the timer. All of
+// them can only be freed together, so the timer can be in a family.
+type ownFuncTimer struct {
+	_   [ownTimerArg]byte
+	arg unsafe.Pointer
+	_   [max(unsafe.Sizeof(timeTimer{}), ownMinMarked) - ownTimerArg - goarch.PtrSize]byte
+}
+
+// ownTimerArg is the offset of the pointer in timeTimer.arg.
+const ownTimerArg = unsafe.Offsetof(timeTimer{}.timer) + unsafe.Offsetof(timer{}.arg) + goarch.PtrSize
+
+// timerClaims is another bit for timer.state. If it is set, the timer has a claim on itself
+// while it is pending, since the runtime is going to call its function.
+const timerClaims uint8 = 0x40
+
+// ownnewfunctimer allocates a timer with a function.
+func ownnewfunctimer() *timeTimer {
+	typ := abi.TypeFor[ownFuncTimer]()
+	p := mallocgc(typ.Size_, typ, true)
+	ownsetmark(p, ownTimer)
+	return (*timeTimer)(p)
+}
+
+// ownjointimer prepares such a timer, which has got a claim on arg.
+func ownjointimer(t *timeTimer, arg any) {
+	const path = 1 << (ownTimerArg / goarch.PtrSize)
+	t.state |= timerClaims
+	t.arg = arg
+	ownjoin(unsafe.Pointer(t), path, path)
+}
+
+// ownhasclaim reports whether t has a claim on itself while it is pending. This never
+// changes, so the caller needs no lock.
+func ownhasclaim(t *timer) bool { return t.state&timerClaims != 0 }
+
 // owngrowtimers makes room for another timer in ts.heap. It does what append would do, but
 // takes no claims on the timers. They have none from the old array either.
 func owngrowtimers(ts *timers) {

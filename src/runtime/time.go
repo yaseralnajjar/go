@@ -404,7 +404,9 @@ type timeTimer struct {
 //go:linkname newTimer time.newTimer
 func newTimer(when, period int64, f func(arg any, seq uintptr, delay int64), arg any, c *hchan) *timeTimer {
 	var t *timeTimer
-	if ownheap {
+	if ownclaims && c == nil {
+		t = ownnewfunctimer()
+	} else if ownheap {
 		t = ownnewtimer()
 	} else {
 		t = new(timeTimer)
@@ -429,6 +431,9 @@ func newTimer(when, period int64, f func(arg any, seq uintptr, delay int64), arg
 		// See ownreleasetimerarg.
 		ownretain(*(*unsafe.Pointer)(unsafe.Pointer(&f)))
 		ownretain(efaceOf(&arg).data)
+		if c == nil {
+			ownjointimer(t, arg)
+		}
 	}
 	t.modify(when, period, f, arg, 0)
 	t.init = true
@@ -541,6 +546,9 @@ func (t *timer) stop() bool {
 			pending = true
 		}
 	}
+	if ownclaims && pending && ownhasclaim(t) {
+		ownrelease(unsafe.Pointer(t))
+	}
 
 	return pending
 }
@@ -599,6 +607,9 @@ func (t *timer) modify(when, period int64, f func(arg any, seq uintptr, delay in
 	wake := false
 	pending := t.when > 0
 	t.when = when
+	if ownclaims && !pending && ownhasclaim(t) {
+		ownretain(unsafe.Pointer(t))
+	}
 	if t.state&timerHeaped != 0 {
 		t.state |= timerModified
 		if t.state&timerZombie != 0 {
@@ -1277,6 +1288,9 @@ func (t *timer) unlockAndRun(now int64, bubble *synctestBubble) {
 
 	if ownclaims {
 		ownrelease(efaceOf(&arg).data)
+		if next == 0 && ownhasclaim(t) {
+			ownrelease(unsafe.Pointer(t))
+		}
 	}
 
 	if ts != nil {

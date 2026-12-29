@@ -281,9 +281,35 @@ func peers(i int) {
 	live.Check(l.r.right() == "right" && r.l.left() == "left", "peers")
 }
 
+// A chain of peers is a ring with an owner, which they find only when they are a ring of
+// their own already.
+type link struct {
+	next, side part
+	n          int
+}
+
+func (l *link) name() string { return fmt.Sprint("link", l.n) }
+
+func peersOfOwner(i int) {
+	links := make([]*link, 3+i%4)
+	for k := range links {
+		links[k] = &link{n: k}
+		if k > 0 {
+			links[k].next = links[k-1]
+		}
+	}
+	links[0].next = links[len(links)-1]
+	o := &owner{s: "owner", parts: map[string]part{"link": links[i%len(links)]}}
+	links[(i/4)%len(links)].side = o
+	if i%2 == 0 {
+		links[0].next = nil // now o is in the only ring, if at all
+	}
+	live.Check(o.parts["link"].name() == links[i%len(links)].name(), "peers of an owner")
+}
+
 func main() {
 	live.Main("many fields", manyFields)
-	live.Open("others", "an object is in two families at most", others)
+	live.Main("others", others)
 	live.Main("moving", moving)
 	live.Main("registry", registry)
 	live.Main("observers", observers)
@@ -291,5 +317,6 @@ func main() {
 	live.Main("ring beside ring", ringBesideRing)
 	live.Main("wrapped", wrapped)
 	live.Main("part", partOf)
-	live.Open("peers", "no type says that they can be in a cycle", peers)
+	live.Main("peers", peers)
+	live.Main("peers of an owner", peersOfOwner)
 }

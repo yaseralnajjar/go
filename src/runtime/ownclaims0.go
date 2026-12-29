@@ -69,6 +69,9 @@ func ownshift(typ *_type, dst, src, size uintptr) bool
 func ownpin(p *pinner, ptr unsafe.Pointer)
 func ownunpin(p *pinner)
 func ownreleasetimerarg(t *timer)
+func ownnewfunctimer() *timeTimer
+func ownjointimer(t *timeTimer, arg any)
+func ownhasclaim(t *timer) bool
 func owngrowtimers(ts *timers)
 func ownswapptr(slot *unsafe.Pointer, new unsafe.Pointer, result bool) unsafe.Pointer
 func owncasptr(slot *unsafe.Pointer, old, new unsafe.Pointer) bool
