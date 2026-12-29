@@ -5,6 +5,7 @@
 package ssa
 
 import (
+	"cmd/compile/internal/base"
 	"cmd/compile/internal/reflectdata"
 	"cmd/compile/internal/types"
 	"cmd/internal/obj"
@@ -162,7 +163,11 @@ func needWBdst(ptr, mem *Value, zeroes map[ID]ZeroRegion) bool {
 // A sequence of WB stores for many pointer fields of a single type will
 // be emitted together, with a single branch.
 func writebarrier(f *Func) {
-	if !f.fe.UseWriteBarrier() {
+	if base.Claims() {
+		claims(f)
+		return
+	}
+	if !f.fe.UseWriteBarrier() || base.Flag.CompilingRuntime && ownershipWaitLeaf(f) {
 		return
 	}
 
@@ -718,7 +723,7 @@ func wbcall(pos src.XPos, b *Block, fn *obj.LSym, sp, mem *Value, args ...*Value
 	args = append(args, mem)
 
 	// issue call
-	argTypes := make([]*types.Type, nargs, 3) // at most 3 args; allows stack allocation
+	argTypes := make([]*types.Type, nargs, 5) // at most 5 args; allows stack allocation
 	for i := 0; i < nargs; i++ {
 		argTypes[i] = typ
 	}

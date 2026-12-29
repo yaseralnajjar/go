@@ -264,7 +264,12 @@ outer:
 					slotKey := g.key(typ, i)
 					slotKeyOrig := slotKey
 					if typ.IndirectKey() {
-						kmem := newobject(typ.Key)
+						var kmem unsafe.Pointer
+						if ownheap {
+							kmem = keyMemory(typ, m, key, slotKey)
+						} else {
+							kmem = newobject(typ.Key)
+						}
 						*(*unsafe.Pointer)(slotKey) = kmem
 						slotKey = kmem
 					}
@@ -276,7 +281,12 @@ outer:
 						slotElem = unsafe.Pointer(uintptr(slotKeyOrig) + typ.ElemOff)
 					}
 					if typ.IndirectElem() {
-						emem := newobject(typ.Elem)
+						var emem unsafe.Pointer
+						if ownheap {
+							emem = elemMemory(typ, m, slotElem)
+						} else {
+							emem = newobject(typ.Elem)
+						}
 						*(*unsafe.Pointer)(slotElem) = emem
 						slotElem = emem
 					}

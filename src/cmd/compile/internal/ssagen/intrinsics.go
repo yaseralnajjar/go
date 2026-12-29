@@ -285,6 +285,11 @@ func initIntrinsics(cfg *intrinsicBuildConfig) {
 		sys.PPC64)
 	addF("internal/runtime/atomic", "Loadp",
 		func(s *state, n *ir.CallExpr, args []*ssa.Value) *ssa.Value {
+			if base.Claims() {
+				// The load has to claim the pointer before another goroutine
+				// can store a different one and give up the claim.
+				return s.rtcall(ir.Syms.Claims["ownloadptr"], true, []*types.Type{s.f.Config.Types.BytePtr}, args[0])[0]
+			}
 			v := s.newValue2(ssa.OpAtomicLoadPtr, types.NewTuple(s.f.Config.Types.BytePtr, types.TypeMem), args[0], s.mem())
 			s.vars[memVar] = s.newValue1(ssa.OpSelect1, types.TypeMem, v)
 			return s.newValue1(ssa.OpSelect0, s.f.Config.Types.BytePtr, v)
@@ -2429,6 +2434,11 @@ func IsIntrinsicCall(n *ir.CallExpr) bool {
 				}
 			}
 		}
+		return false
+	}
+	// Intrinsics implement the source ABI. A checked failure result
+	// must reach its caller before any ordinary result can be used.
+	if base.Flag.Ownership && typecheck.Target.OwnershipSummaries[name.Func].Unwinds {
 		return false
 	}
 	return IsIntrinsicSym(name.Sym())

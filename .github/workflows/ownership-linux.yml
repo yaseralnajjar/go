@@ -1,0 +1,125 @@
+name: Ownership on Linux
+
+on:
+  push:
+    branches: [dev/ownership]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  # A newer push must not replace a queued checkpoint on the same branch.
+  group: ownership-linux-${{ github.sha }}
+  cancel-in-progress: false
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.27.5'
+          cache: false
+      - name: Bootstrap the branch toolchain
+        working-directory: src
+        run: GOROOT_BOOTSTRAP="$(go env GOROOT)" ./make.bash
+      - name: Compare ordinary binaries and run ownership benchmarks
+        env:
+          GOPROXY: "off"
+        run: |
+          python3 src/cmd/compile/internal/ownership/testdata/compat/measure.py \
+            --benchmarks "$PWD/bin/go" "$(command -v go)"
+      - name: Test the runtime and toolchain
+        shell: bash
+        run: |
+          # The upstream secret test reads a core file in its own temporary
+          # directory. Hosted runners may normally send cores to a crash handler.
+          original_pattern=$(sysctl -n kernel.core_pattern)
+          trap 'sudo sysctl -q -w "kernel.core_pattern=$original_pattern"' EXIT
+          sudo sysctl -q -w kernel.core_pattern=core
+          GOEXPERIMENT=runtimesecret bin/go test -v -count=1 -run '^TestCore$' runtime/secret | tee "$RUNNER_TEMP/ownership-core.log"
+          grep -q '^--- PASS: TestCore ' "$RUNNER_TEMP/ownership-core.log"
+          bin/go test -tags=goownership -count=1 -run '^TestAtomicAlignment$|^TestOwnership|^FuzzOwnership' runtime
+          GO111MODULE=off bin/go test -count=1 cmd/link/internal/ld/testdata/ownershipsched
+          # The ownership integration suite builds and executes many small programs.
+          export GO_TEST_OWNERSHIP_STOCK_LINK="$(go env GOTOOLDIR)/link"
+          GO_TEST_TIMEOUT_SCALE=4 bin/go tool dist test -k
+
+  arm64-proofs:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.27.5'
+          cache: false
+      - name: Bootstrap the arm64 host toolchain
+        working-directory: src
+        run: GOROOT_BOOTSTRAP="$(go env GOROOT)" ./make.bash
+      - name: Check compiler proofs and allocation trace verification
+        shell: bash
+        run: |
+          test "$(bin/go env GOHOSTARCH)" = arm64
+          bin/go test -v -count=1 -run '^TestOwnership(DescriptorABI|CPULeaves)$' cmd/link/internal/ld \
+            | tee "$RUNNER_TEMP/ownership-descriptors.log"
+          grep -q '^--- PASS: TestOwnershipDescriptorABI ' "$RUNNER_TEMP/ownership-descriptors.log"
+          grep -q '^--- PASS: TestOwnershipCPULeaves ' "$RUNNER_TEMP/ownership-descriptors.log"
+          bin/go test -v -count=1 -run '^(Test(LoopRanks|GuardLifetime|BoundInputs|LinkDirectory|MethodWork|WorkEstimate|OfferLifetimes|MixedReceiverDirectory|AtomicValueFlow|VersionCommitFlow|TaskRestoreAudit|ReceiverInitializationAudit|SyncMethodDirectory|VersionComparisons|IndexGuardFlow|SequenceStoreProof|GuardedIndices|GuardBytes|BufferGuards|MatrixProjection|LevelCalls|RecursionByteDomain|RecursionProjection|NestedWindows|ErrorProjectionAudit|ComputePaths|UninterruptedLoop|ReleaseVerification|FrameViewAudit|ResultLengthAudit|ResultCapacityAudit|SliceResultsSummary|SplitSummary|TextViewEffects|NodeWalkFlow|FunctionFlowModel|RecordJoinPaths|ChannelJoinAudit|CycleChannelAudit|ResultJoinAudit|CycleAudit|SharedRecordWaitAudit|SharedBindingAudit|WorkerStrideAudit|TaskTreeAudit|ChildRecordAudit|LoopPollProof|QuantumProof|CancellationReturn|DescendantJoinAudit|LedgerReject|ChannelMoveReject)|Fuzz(ReceiverSets|ReadCountDirectory|InterfaceParams|WorkInputs|BufferLoans|TextRecordLifetimes|LiveTransfer|PacketRoutes|VersionRanges|VersionSlots|VersionOrdinals|PublicationHistory|FrameWait|FrameExchange|SignalLink|ArrayIndexFlow|CountStatus|SliceOrder|WriterOrigins|SequenceLaunches|ReceiveAssignment|WorkerLayout|SharedRecordStores|SharedRecordIndirect|SharedRecordBranches|SharedRecordLoans|SharedRecordPaths|CellBindings|CellSlices|CellWindows|CellHeaders|GuardedRangeBudget|CellSelection|IndexProgressions|StackRegion|StackCells|ArrayLoanRanges|StridedLoans|LevelCalls|NestedRegions|StridedLoans|MutexGuards|SharedTransfers|TreeDrain|CompletionSum|InterleavedCycle|CycleAccounting|TreeCycleAccounting|ChannelJoins|FlowComponents|GuardedLoans|JoinedLoans|TaskSchedule|LaunchGraph|LaunchTail|ReadTemplate|ReadSummary|SplitViewSummary|ErrorStringView|HeaderSize|ProjectionLiveness|TransferGroups|LogicalUnwind|BorrowStorePaths|CapacityFlow))$' cmd/compile/internal/ownership \
+            | tee "$RUNNER_TEMP/ownership-proofs.log"
+          for proof in TestLoopRanks TestGuardLifetime TestBoundInputs FuzzFlowComponents FuzzGuardedLoans FuzzJoinedLoans FuzzTaskSchedule FuzzLaunchGraph FuzzLaunchTail FuzzReadTemplate TestSplitSummary TestTextViewEffects FuzzSplitViewSummary FuzzErrorStringView FuzzHeaderSize FuzzCountStatus FuzzSliceOrder TestLinkDirectory FuzzSharedRecordStores FuzzSharedRecordIndirect FuzzSharedRecordBranches TestResultJoinAudit TestCycleChannelAudit TestQuantumProof TestCancellationReturn FuzzPublicationHistory FuzzVersionOrdinals TestChildRecordAudit TestDescendantJoinAudit TestCycleAudit FuzzCycleAccounting FuzzCellSelection FuzzIndexProgressions FuzzStackRegion FuzzStackCells FuzzArrayLoanRanges FuzzStridedLoans FuzzLevelCalls TestLevelCalls TestRecursionByteDomain TestRecursionProjection FuzzNestedRegions TestNestedWindows FuzzStridedLoans TestMethodWork TestWorkEstimate FuzzWorkInputs TestOfferLifetimes TestMixedReceiverDirectory FuzzBufferLoans FuzzTextRecordLifetimes FuzzLiveTransfer FuzzPacketRoutes; do
+            grep -q "^--- PASS: $proof " "$RUNNER_TEMP/ownership-proofs.log"
+          done
+          grep -q '^--- PASS: TestLedgerReject ' "$RUNNER_TEMP/ownership-proofs.log"
+          grep -q '^--- PASS: TestChannelMoveReject ' "$RUNNER_TEMP/ownership-proofs.log"
+          grep -q '^--- PASS: TestUninterruptedLoop ' "$RUNNER_TEMP/ownership-proofs.log"
+          grep -q '^--- PASS: TestGuardedIndices ' "$RUNNER_TEMP/ownership-proofs.log"
+          grep -q '^--- PASS: TestGuardBytes ' "$RUNNER_TEMP/ownership-proofs.log"
+          grep -q '^--- PASS: TestBufferGuards ' "$RUNNER_TEMP/ownership-proofs.log"
+          grep -q '^--- PASS: TestMatrixProjection ' "$RUNNER_TEMP/ownership-proofs.log"
+          grep -q '^--- PASS: TestErrorProjectionAudit ' "$RUNNER_TEMP/ownership-proofs.log"
+          grep -q '^--- PASS: TestIndexGuardFlow ' "$RUNNER_TEMP/ownership-proofs.log"
+          grep -q '^--- PASS: FuzzArrayIndexFlow ' "$RUNNER_TEMP/ownership-proofs.log"
+          grep -q '^--- PASS: TestSequenceStoreProof ' "$RUNNER_TEMP/ownership-proofs.log"
+          grep -q '^--- PASS: TestTaskTreeAudit ' "$RUNNER_TEMP/ownership-proofs.log"
+          grep -q '^--- PASS: FuzzFrameWait ' "$RUNNER_TEMP/ownership-proofs.log"
+          grep -q '^--- PASS: FuzzFrameExchange ' "$RUNNER_TEMP/ownership-proofs.log"
+          grep -q '^--- PASS: FuzzSignalLink ' "$RUNNER_TEMP/ownership-proofs.log"
+          grep -q '^--- PASS: FuzzCompletionSum ' "$RUNNER_TEMP/ownership-proofs.log"
+          grep -q '^--- PASS: FuzzTreeDrain ' "$RUNNER_TEMP/ownership-proofs.log"
+          grep -q '^--- PASS: FuzzInterleavedCycle ' "$RUNNER_TEMP/ownership-proofs.log"
+          grep -q '^--- PASS: FuzzTreeCycleAccounting ' "$RUNNER_TEMP/ownership-proofs.log"
+          grep -q '^--- PASS: FuzzReceiverSets ' "$RUNNER_TEMP/ownership-proofs.log"
+          grep -q '^--- PASS: FuzzReadCountDirectory ' "$RUNNER_TEMP/ownership-proofs.log"
+          grep -q '^--- PASS: FuzzInterfaceParams ' "$RUNNER_TEMP/ownership-proofs.log"
+          grep -q '^--- PASS: FuzzMutexGuards ' "$RUNNER_TEMP/ownership-proofs.log"
+          grep -q '^--- PASS: FuzzReceiveAssignment ' "$RUNNER_TEMP/ownership-proofs.log"
+          grep -q '^--- PASS: FuzzWorkerLayout ' "$RUNNER_TEMP/ownership-proofs.log"
+          grep -q '^--- PASS: TestWorkerStrideAudit ' "$RUNNER_TEMP/ownership-proofs.log"
+          grep -q '^--- PASS: FuzzSharedRecordPaths ' "$RUNNER_TEMP/ownership-proofs.log"
+          grep -q '^--- PASS: FuzzSharedRecordLoans ' "$RUNNER_TEMP/ownership-proofs.log"
+          grep -q '^--- PASS: TestSharedRecordWaitAudit ' "$RUNNER_TEMP/ownership-proofs.log"
+          grep -q '^--- PASS: TestSharedBindingAudit ' "$RUNNER_TEMP/ownership-proofs.log"
+          grep -q '^--- PASS: FuzzCellBindings ' "$RUNNER_TEMP/ownership-proofs.log"
+          grep -q '^--- PASS: FuzzCellSlices ' "$RUNNER_TEMP/ownership-proofs.log"
+          grep -q '^--- PASS: FuzzCellWindows ' "$RUNNER_TEMP/ownership-proofs.log"
+          grep -q '^--- PASS: FuzzCellHeaders ' "$RUNNER_TEMP/ownership-proofs.log"
+          grep -q '^--- PASS: FuzzGuardedRangeBudget ' "$RUNNER_TEMP/ownership-proofs.log"
+          grep -q '^--- PASS: FuzzVersionSlots ' "$RUNNER_TEMP/ownership-proofs.log"
+          grep -q '^--- PASS: TestAtomicValueFlow ' "$RUNNER_TEMP/ownership-proofs.log"
+          grep -q '^--- PASS: TestVersionCommitFlow ' "$RUNNER_TEMP/ownership-proofs.log"
+          grep -q '^--- PASS: TestTaskRestoreAudit ' "$RUNNER_TEMP/ownership-proofs.log"
+          grep -q '^--- PASS: TestReceiverInitializationAudit ' "$RUNNER_TEMP/ownership-proofs.log"
+          grep -q '^--- PASS: TestSyncMethodDirectory ' "$RUNNER_TEMP/ownership-proofs.log"
+          grep -q '^--- PASS: TestVersionComparisons ' "$RUNNER_TEMP/ownership-proofs.log"
+          grep -q '^--- PASS: FuzzVersionRanges ' "$RUNNER_TEMP/ownership-proofs.log"
+          grep -q '^--- PASS: FuzzSequenceLaunches ' "$RUNNER_TEMP/ownership-proofs.log"
+          grep -q '^--- PASS: FuzzWriterOrigins ' "$RUNNER_TEMP/ownership-proofs.log"
+          if grep -q -- '--- SKIP:' "$RUNNER_TEMP/ownership-proofs.log"; then exit 1; fi

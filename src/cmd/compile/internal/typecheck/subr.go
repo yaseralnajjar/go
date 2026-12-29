@@ -604,6 +604,13 @@ func ifacelookdot(s *types.Sym, t *types.Type, ignorecase bool) *types.Field {
 	return m
 }
 
+// AssignableTo reports whether a value of the fully specified type src
+// can be assigned to dst without an explicit conversion.
+func AssignableTo(src, dst *types.Type) bool {
+	op, _ := assignOp(src, dst)
+	return op != ir.OXXX
+}
+
 // Implements reports whether t implements the interface iface. t can be
 // an interface, a type parameter, or a concrete type.
 func Implements(t, iface *types.Type) bool {

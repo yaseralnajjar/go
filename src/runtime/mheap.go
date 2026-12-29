@@ -646,7 +646,8 @@ func (i arenaIdx) l2() uint {
 }
 
 // inheap reports whether b is a pointer into a (potentially dead) heap object.
-// It returns false for pointers into mSpanManual spans.
+// It returns false for pointers into mSpanManual spans, other than those from
+// ownalloc if ownheap is set.
 // Non-preemptible because it is used by write barriers.
 //
 //go:nowritebarrier
@@ -732,6 +733,9 @@ func spanOfUnchecked(p uintptr) *mspan {
 //go:nosplit
 func spanOfHeap(p uintptr) *mspan {
 	s := spanOf(p)
+	if ownheap && s != nil && isown(s) && s.base() <= p && p < s.limit {
+		return s
+	}
 	// s is nil if it's never been allocated. Otherwise, we check
 	// its state first because we don't trust this pointer, so we
 	// have to synchronize with span initialization. Then, it's
@@ -821,6 +825,10 @@ func (h *mheap) init() {
 //
 // h.lock must NOT be held.
 func (h *mheap) reclaim(npage uintptr) {
+	if nogc {
+		return
+	}
+
 	// TODO(austin): Half of the time spent freeing spans is in
 	// locking/unlocking the heap (even with low contention). We
 	// could make the slow path here several times faster by
@@ -1513,6 +1521,9 @@ func (h *mheap) initSpan(s *mspan, typ spanAllocType, spanclass spanClass, base,
 	// we execute a publication barrier at the end of this function
 	// before that happens) or pageInUse is updated.
 	h.setSpans(s.base(), npages, s)
+	if ownclaims {
+		ownusepages(s.base(), npages, true)
+	}
 
 	if !typ.manual() {
 		// Mark in-use span in arena page bitmap.
@@ -1770,6 +1781,9 @@ func (h *mheap) freeSpanLocked(s *mspan, typ spanAllocType) {
 
 	// Mark the space as free.
 	h.pages.free(s.base(), s.npages)
+	if ownclaims {
+		ownusepages(s.base(), s.npages, false)
+	}
 
 	// Free the span structure. We no longer have a use for it.
 	s.state.set(mSpanDead)
@@ -1818,7 +1832,11 @@ func (span *mspan) init(base uintptr, npages uintptr) {
 	span.allocCount = 0
 	span.spanclass = 0
 	span.elemsize = 0
-	span.speciallock.key = 0
+	if !ownheap {
+		// With ownheap, a late Cleanup.Stop or weak.Pointer.Value may still hold
+		// the lock because of an object in the last span with this record.
+		span.speciallock.key = 0
+	}
 	span.specials = nil
 	span.needzero = 0
 	span.freeindex = 0
@@ -2107,6 +2125,9 @@ func addfinalizer(p unsafe.Pointer, f *funcval, nret uintptr, fint *_type, ot *p
 	s.nret = nret
 	s.fint = fint
 	s.ot = ot
+	if ownclaims {
+		ownretain(unsafe.Pointer(f)) // until the finalizer has run or is removed
+	}
 	if addspecial(p, &s.special, false) {
 		// This is responsible for maintaining the same
 		// GC-related invariants as markrootSpans in any
@@ -2142,6 +2163,9 @@ func removefinalizer(p unsafe.Pointer) {
 	if s == nil {
 		return // there wasn't a finalizer to remove
 	}
+	if ownclaims {
+		ownrelease(unsafe.Pointer(s.fn))
+	}
 	lock(&mheap_.speciallock)
 	mheap_.specialfinalizeralloc.free(unsafe.Pointer(s))
 	unlock(&mheap_.speciallock)
@@ -2161,6 +2185,9 @@ type specialCleanup struct {
 // A cleanup id is returned which can be used to uniquely identify
 // the cleanup.
 func addCleanup(p unsafe.Pointer, c cleanupFn) uint64 {
+	if ownclaims {
+		ownretaincleanup(c)
+	}
 	// TODO(mknyszek): Consider pooling specialCleanups on the P
 	// so we don't have to take the lock every time. Just locking
 	// is a considerable part of the cost of AddCleanup. This
@@ -2399,11 +2426,17 @@ type specialWeakHandle struct {
 
 //go:linkname internal_weak_runtime_registerWeakPointer weak.runtime_registerWeakPointer
 func internal_weak_runtime_registerWeakPointer(p unsafe.Pointer) unsafe.Pointer {
+	if ownclaims {
+		return ownclaimed(unsafe.Pointer(getOrAddWeakHandle(p)))
+	}
 	return unsafe.Pointer(getOrAddWeakHandle(p))
 }
 
 //go:linkname internal_weak_runtime_makeStrongFromWeak weak.runtime_makeStrongFromWeak
 func internal_weak_runtime_makeStrongFromWeak(u unsafe.Pointer) unsafe.Pointer {
+	if ownclaims {
+		return ownstrong(u)
+	}
 	handle := (*atomic.Uintptr)(u)
 
 	// Prevent preemption. We want to make sure that another GC cycle can't start
@@ -2539,6 +2572,10 @@ func getOrAddWeakHandle(p unsafe.Pointer) *atomic.Uintptr {
 	s.special.kind = _KindSpecialWeakHandle
 	s.handle = handle
 	handle.Store(uintptr(p))
+	if ownclaims {
+		// Do this first, since others may find the handle at once.
+		ownwatch(p)
+	}
 	if addspecial(p, &s.special, false) {
 		// This is responsible for maintaining the same
 		// GC-related invariants as markrootSpans in any
@@ -2574,6 +2611,9 @@ func getOrAddWeakHandle(p unsafe.Pointer) *atomic.Uintptr {
 	lock(&mheap_.speciallock)
 	mheap_.specialWeakHandleAlloc.free(unsafe.Pointer(s))
 	unlock(&mheap_.speciallock)
+	if ownclaims {
+		ownrelease(unsafe.Pointer(handle)) // the claim of the special
+	}
 
 	handle = getWeakHandle(p)
 	if handle == nil {

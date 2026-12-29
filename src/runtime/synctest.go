@@ -194,6 +194,9 @@ func synctestRun(f func()) {
 	systemstack(func() {
 		fv := *(**funcval)(unsafe.Pointer(&f))
 		bubble.main = newproc1(fv, gp, pc, false, waitReasonZero)
+		if ownclaims {
+			ownsetproc(bubble.main, fv)
+		}
 		pp := getg().m.p.ptr()
 		runqput(pp, bubble.main, true)
 		wakep()
@@ -331,6 +334,9 @@ func synctest_isInBubble() bool {
 func synctest_acquire() any {
 	if bubble := getg().bubble; bubble != nil {
 		bubble.incActive()
+		if ownclaims {
+			ownretain(unsafe.Pointer(bubble))
+		}
 		return bubble
 	}
 	return nil

@@ -88,6 +88,9 @@ func (s *SymABIs) ReadSymABIs(file string) {
 
 			// Record for later.
 			if parts[0] == "def" {
+				if _, dup := s.defs[sym]; dup && base.Flag.Ownership {
+					base.Errorf("ownership: duplicate assembly definition %s", sym)
+				}
 				s.defs[sym] = abi
 				base.Ctxt.DwTextCount++
 			} else {
@@ -95,6 +98,25 @@ func (s *SymABIs) ReadSymABIs(file string) {
 			}
 		default:
 			log.Fatalf(`%s:%d: invalid symabi type "%s"`, file, lineNum, parts[0])
+		}
+	}
+}
+
+// CheckOwnershipAssembly requires a bijection between the typed Go
+// declarations and leaf entries. A reference could request another ABI
+// wrapper, which would invalidate the object-level declaration list.
+func (s *SymABIs) CheckOwnershipAssembly() {
+	entries := base.Ctxt.OwnershipAssembly
+	if entries == nil {
+		return
+	}
+	if len(s.refs) != 0 || len(entries) != len(s.defs) {
+		base.Errorf("ownership: assembly definitions must match Go declarations and have no external references")
+		return
+	}
+	for name, abi := range s.defs {
+		if abi != obj.ABI0 || !entries[name] {
+			base.Errorf("ownership: unexpected assembly definition %s<%s>", name, abi)
 		}
 	}
 }

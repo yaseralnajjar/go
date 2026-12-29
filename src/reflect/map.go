@@ -104,6 +104,7 @@ func MapOf(key, elem Type) Type {
 	}
 	mt.PtrToThis = 0
 
+	ownkeep(unsafe.Pointer(&mt))
 	ti, _ := lookupCache.LoadOrStore(ckey, toRType(&mt.Type))
 	return ti.(Type)
 }

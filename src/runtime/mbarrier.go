@@ -151,7 +151,7 @@ func typedmemmove(typ *abi.Type, dst, src unsafe.Pointer) {
 	if dst == src {
 		return
 	}
-	if writeBarrier.enabled && typ.Pointers() {
+	if (ownclaims || writeBarrier.enabled) && typ.Pointers() {
 		// This always copies a full value of type typ so it's safe
 		// to pass typ along as an optimization. See the comment on
 		// bulkBarrierPreWrite.
@@ -247,6 +247,18 @@ func maps_typedmemmove(typ *_type, dst, src unsafe.Pointer) {
 //
 //go:nosplit
 func reflectcallmove(typ *_type, dst, src unsafe.Pointer, size uintptr, regs *abi.RegArgs) {
+	if ownclaims {
+		// The callee has taken claims on its results. They move to dst and
+		// regs, so only what these have had so far gives up its claims.
+		if typ != nil && typ.Pointers() && size >= goarch.PtrSize {
+			ownbulk(uintptr(dst), 0, size, nil)
+		}
+		for i := range regs.Ptrs {
+			if regs.ReturnIsPtr.Get(i) {
+				owngiveup(uintptr(regs.Ptrs[i]), 0, 0)
+			}
+		}
+	}
 	if writeBarrier.enabled && typ != nil && typ.Pointers() && size >= goarch.PtrSize {
 		// Pass nil for the type. dst does not point to value of type typ,
 		// but rather points into one, so applying the optimization is not
@@ -314,7 +326,10 @@ func typedslicecopy(typ *_type, dstPtr unsafe.Pointer, dstLen int, srcPtr unsafe
 	// and growslice and reflect_typedslicecopy check for pointers
 	// before calling typedslicecopy.
 	size := uintptr(n) * typ.Size_
-	if writeBarrier.enabled {
+	if ownclaims && ownshift(typ, uintptr(dstPtr), uintptr(srcPtr), size) {
+		return n
+	}
+	if ownclaims || writeBarrier.enabled {
 		// This always copies one or more full values of type typ so
 		// it's safe to pass typ along as an optimization. See the comment on
 		// bulkBarrierPreWrite.
@@ -359,7 +374,7 @@ func reflect_typedslicecopy(elemType *_type, dst, src slice) int {
 //
 //go:nosplit
 func typedmemclr(typ *_type, ptr unsafe.Pointer) {
-	if writeBarrier.enabled && typ.Pointers() {
+	if (ownclaims || writeBarrier.enabled) && typ.Pointers() {
 		// This always clears a whole value of type typ, so it's
 		// safe to pass a type here and apply the optimization.
 		// See the comment on bulkBarrierPreWrite.
@@ -388,7 +403,7 @@ func maps_typedmemclr(typ *_type, ptr unsafe.Pointer) {
 
 //go:linkname reflect_typedmemclrpartial reflect.typedmemclrpartial
 func reflect_typedmemclrpartial(typ *_type, ptr unsafe.Pointer, off, size uintptr) {
-	if writeBarrier.enabled && typ.Pointers() {
+	if (ownclaims || writeBarrier.enabled) && typ.Pointers() {
 		// Pass nil for the type. ptr does not point to value of type typ,
 		// but rather points into one so it's not safe to apply the optimization.
 		// See the comment on this function in the reflect package and the
@@ -401,7 +416,7 @@ func reflect_typedmemclrpartial(typ *_type, ptr unsafe.Pointer, off, size uintpt
 //go:linkname reflect_typedarrayclear reflect.typedarrayclear
 func reflect_typedarrayclear(typ *_type, ptr unsafe.Pointer, len int) {
 	size := typ.Size_ * uintptr(len)
-	if writeBarrier.enabled && typ.Pointers() {
+	if (ownclaims || writeBarrier.enabled) && typ.Pointers() {
 		// This always clears whole elements of an array, so it's
 		// safe to pass a type here. See the comment on bulkBarrierPreWrite.
 		bulkBarrierPreWrite(uintptr(ptr), 0, size, typ)

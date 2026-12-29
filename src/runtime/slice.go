@@ -62,7 +62,7 @@ func makeslicecopy(et *_type, tolen int, fromlen int, from unsafe.Pointer) unsaf
 	} else {
 		// Note: can't use rawmem (which avoids zeroing of memory), because then GC can scan uninitialized memory.
 		to = mallocgc(tomem, et, true)
-		if copymem > 0 && writeBarrier.enabled {
+		if copymem > 0 && (ownclaims || writeBarrier.enabled) {
 			// Only shade the pointers in old.array since we know the destination slice to
 			// only contains nil pointers because it has been cleared during alloc.
 			//
@@ -271,7 +271,7 @@ func growslice(oldPtr unsafe.Pointer, newLen, oldCap, num int, et *_type) slice 
 	} else {
 		// Note: can't use rawmem (which avoids zeroing of memory), because then GC can scan uninitialized memory.
 		p = mallocgc(capmem, et, true)
-		if lenmem > 0 && writeBarrier.enabled {
+		if lenmem > 0 && (ownclaims || writeBarrier.enabled) {
 			// Only shade the pointers in oldPtr since we know the destination slice p
 			// only contains nil pointers because it has been cleared during alloc.
 			//
@@ -516,6 +516,9 @@ func growsliceBuf(oldPtr unsafe.Pointer, newLen, oldCap, num int, et *_type, buf
 	if oldPtr != bufPtr && oldLen != 0 {
 		// Move data to start of buffer.
 		// Note: bufPtr is on the stack, so no write barrier needed.
+		if ownclaims && et.Pointers() {
+			ownbulk(uintptr(bufPtr), uintptr(oldPtr), uintptr(oldLen)*et.Size_, et)
+		}
 		memmove(bufPtr, oldPtr, uintptr(oldLen)*et.Size_)
 	}
 	// Pick a new capacity.
@@ -536,6 +539,9 @@ func growsliceBuf(oldPtr unsafe.Pointer, newLen, oldCap, num int, et *_type, buf
 	// If et.Pointers(), buffer is at least initialized so we don't need to
 	// worry about the caller overwriting junk in [oldLen:newLen].
 	if newLen < newCap {
+		if ownclaims && et.Pointers() {
+			ownbulk(uintptr(add(bufPtr, uintptr(newLen)*et.Size_)), 0, uintptr(newCap-newLen)*et.Size_, et)
+		}
 		memclrNoHeapPointers(add(bufPtr, uintptr(newLen)*et.Size_), uintptr(newCap-newLen)*et.Size_)
 	}
 

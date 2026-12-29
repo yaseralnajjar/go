@@ -39,6 +39,11 @@ func runtime_setProfLabel(labels unsafe.Pointer) {
 	if raceenabled {
 		racereleasemerge(unsafe.Pointer(&labelSync))
 	}
+	if ownclaims {
+		// Nobody gives this up. New goroutines copy the pointer, and profiles
+		// have it even longer.
+		ownretain(labels)
+	}
 	getg().labels = labels
 }
 
@@ -52,5 +57,8 @@ func runtime_setProfLabel(labels unsafe.Pointer) {
 //
 //go:linkname runtime_getProfLabel runtime/pprof.runtime_getProfLabel
 func runtime_getProfLabel() unsafe.Pointer {
+	if ownclaims {
+		return ownclaimed(getg().labels)
+	}
 	return getg().labels
 }

@@ -121,9 +121,7 @@ type plainError string
 
 func (e plainError) RuntimeError() {}
 
-func (e plainError) Error() string {
-	return string(e)
-}
+// Method Error is in callersframes.go and ownclaims.go.
 
 var _ error = plainError("")
 
@@ -351,5 +349,9 @@ func panicwrap() {
 	}
 	typ := name[:i]
 	meth := name[i+2:]
-	panic(plainError("value method " + pkg + "." + typ + "." + meth + " called using nil *" + typ + " pointer"))
+	s := "value method " + pkg + "." + typ + "." + meth + " called using nil *" + typ + " pointer"
+	if ownclaims {
+		ownpanictext(plainError(s), s)
+	}
+	panic(plainError(s))
 }

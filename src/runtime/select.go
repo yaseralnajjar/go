@@ -155,6 +155,9 @@ func selectgo(cas0 *scase, order0 *uint16, pc0 *uintptr, nsends, nrecvs int, blo
 	if blockprofilerate > 0 {
 		t0 = cputicks()
 	}
+	if ownclaims {
+		ownstop() // This may block with locks.
+	}
 
 	// The compiler rewrites selects that statically have
 	// only 0 or 1 cases plus default into simpler constructs.
@@ -273,6 +276,9 @@ func selectgo(cas0 *scase, order0 *uint16, pc0 *uintptr, nsends, nrecvs int, blo
 		c = cas.c
 
 		if casi >= nsends {
+			if ownheap {
+				owndropselects(&c.sendq)
+			}
 			sg = c.sendq.dequeue()
 			if sg != nil {
 				goto recv
@@ -289,6 +295,9 @@ func selectgo(cas0 *scase, order0 *uint16, pc0 *uintptr, nsends, nrecvs int, blo
 			}
 			if c.closed != 0 {
 				goto sclose
+			}
+			if ownheap {
+				owndropselects(&c.recvq)
 			}
 			sg = c.recvq.dequeue()
 			if sg != nil {
@@ -326,6 +335,9 @@ func selectgo(cas0 *scase, order0 *uint16, pc0 *uintptr, nsends, nrecvs int, blo
 			sg.releasetime = -1
 		}
 		sg.c.set(c)
+		if ownheap {
+			sg.ticket = uint32(c.elemsize) // See ownselectdone.
+		}
 		// Construct waiting list in lock order.
 		*nextp = sg
 		nextp = &sg.waitlink
@@ -350,6 +362,40 @@ func selectgo(cas0 *scase, order0 *uint16, pc0 *uintptr, nsends, nrecvs int, blo
 	gp.parkingOnChan.Store(true)
 	gopark(selparkcommit, nil, waitReason, traceBlockSelect, 1)
 	gp.activeStackChans = false
+
+	if ownheap {
+		// The program may have released the channels since, so the code below
+		// must not use them.
+		var size uintptr
+		casi, caseSuccess, caseReleaseTime, size = ownselectdone(lockorder, nsends)
+		cas = &scases[casi]
+		if casi < nsends && !caseSuccess {
+			panic(plainError("send on closed channel"))
+		}
+		recvOK = casi >= nsends && caseSuccess
+		if casi < nsends {
+			if raceenabled {
+				racereadrangepc(cas.elem, size, casePC(casi), chansendpc)
+			}
+			if msanenabled {
+				msanread(cas.elem, size)
+			}
+			if asanenabled {
+				asanread(cas.elem, size)
+			}
+		} else if cas.elem != nil {
+			if raceenabled {
+				racewriterangepc(cas.elem, size, casePC(casi), chanrecvpc)
+			}
+			if msanenabled {
+				msanwrite(cas.elem, size)
+			}
+			if asanenabled {
+				asanwrite(cas.elem, size)
+			}
+		}
+		goto retc
+	}
 
 	sellock(scases, lockorder)
 
@@ -599,7 +645,14 @@ func reflect_rselect(cases []runtimeSelect) (int, bool) {
 
 	// Compact sel and orig if necessary.
 	if nsends+nrecvs < len(cases) {
-		copy(sel[nsends:], sel[len(cases)-nrecvs:])
+		if ownclaims {
+			// The words of sel have no claims.
+			if nrecvs != 0 {
+				memmove(unsafe.Pointer(&sel[nsends]), unsafe.Pointer(&sel[len(cases)-nrecvs]), uintptr(nrecvs)*unsafe.Sizeof(sel[0]))
+			}
+		} else {
+			copy(sel[nsends:], sel[len(cases)-nrecvs:])
+		}
 		copy(orig[nsends:], orig[len(cases)-nrecvs:])
 	}
 
@@ -620,6 +673,13 @@ func reflect_rselect(cases []runtimeSelect) (int, bool) {
 		chosen = dflt
 	} else {
 		chosen = orig[chosen]
+	}
+	if ownclaims {
+		// The words of sel have no claims.
+		memclrNoHeapPointers(unsafe.Pointer(&sel[0]), uintptr(len(sel))*unsafe.Sizeof(sel[0]))
+		ownrelease(unsafe.Pointer(&sel[0]))
+		ownrelease(unsafe.Pointer(&orig[0]))
+		ownrelease(unsafe.Pointer(&order[0]))
 	}
 	return chosen, recvOK
 }

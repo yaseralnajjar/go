@@ -74,15 +74,6 @@ type Frame struct {
 	funcInfo funcInfo
 }
 
-// CallersFrames takes a slice of PC values returned by [Callers] and
-// prepares to return function/file/line information.
-// Do not change the slice until you are done with the [Frames].
-func CallersFrames(callers []uintptr) *Frames {
-	f := &Frames{callers: callers}
-	f.frames = f.frameStore[:0]
-	return f
-}
-
 // Next returns a [Frame] representing the next call frame in the slice
 // of PC values. If it has already returned all call frames, Next
 // returns a zero [Frame].
@@ -175,18 +166,32 @@ func (ci *Frames) Next() (frame Frame, more bool) {
 
 	// Pop one frame from the frame list. Keep the rest.
 	// Avoid allocation in the common case, which is 1 or 2 frames.
+	//
+	// If ownclaims is set, the frames move, so that the words that they leave must be
+	// cleared.
 	switch len(ci.frames) {
 	case 0: // In the rare case when there are no frames at all, we return Frame{}.
 		return
 	case 1:
 		frame = ci.frames[0]
+		if ownclaims {
+			ci.frames[0] = Frame{}
+			ownstore((*unsafe.Pointer)(unsafe.Pointer(&ci.frames)), unsafe.Pointer(&ci.frameStore))
+		}
 		ci.frames = ci.frameStore[:0]
 	case 2:
 		frame = ci.frames[0]
 		ci.frameStore[0] = ci.frames[1]
+		if ownclaims {
+			ci.frames[1] = Frame{}
+			ownstore((*unsafe.Pointer)(unsafe.Pointer(&ci.frames)), unsafe.Pointer(&ci.frameStore))
+		}
 		ci.frames = ci.frameStore[:1]
 	default:
 		frame = ci.frames[0]
+		if ownclaims {
+			ci.frames[0] = Frame{}
+		}
 		ci.frames = ci.frames[1:]
 	}
 	more = len(ci.frames) > 0
@@ -251,6 +256,10 @@ func runtime_FrameSymbolName(f *Frame) string {
 //
 //go:linkname runtime_expandFinalInlineFrame runtime/pprof.runtime_expandFinalInlineFrame
 func runtime_expandFinalInlineFrame(stk []uintptr) []uintptr {
+	if ownclaims {
+		ownretain(unsafe.Pointer(unsafe.SliceData(stk))) // for the result
+	}
+
 	// TODO: It would be more efficient to report only physical PCs to pprof and
 	// just expand the whole stack.
 	if len(stk) == 0 {
@@ -284,6 +293,15 @@ func runtime_expandFinalInlineFrame(stk []uintptr) []uintptr {
 		if funcID == abi.FuncIDWrapper && elideWrapperCalling(calleeID) {
 			// ignore wrappers
 		} else {
+			if ownclaims {
+				if len(stk) == cap(stk) {
+					// append would not give up the claim on the old array.
+					old := stk
+					stk = make([]uintptr, len(old), len(old)+4)
+					copy(stk, old)
+					ownrelease(unsafe.Pointer(unsafe.SliceData(old)))
+				}
+			}
 			stk = append(stk, uf.pc+1)
 		}
 		calleeID = funcID

@@ -70,6 +70,7 @@ var bootstrapDirs = []string{
 	"go/constant",
 	"go/version",
 	"internal/abi",
+	"internal/abi/ownershipabi",
 	"internal/coverage",
 	"cmd/internal/cov/covcmd",
 	"internal/bisect",

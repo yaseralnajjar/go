@@ -146,6 +146,9 @@ func itabAdd(m *itab) {
 		// all the pointed-to values are not in the heap.
 		t2 := (*itabTableType)(mallocgc((2+2*t.size)*goarch.PtrSize, nil, true))
 		t2.size = t.size * 2
+		if ownheap {
+			ownkeep(unsafe.Pointer(t2))
+		}
 
 		// Copy over entries.
 		// Note: while copying, other threads may look for an itab and
@@ -439,6 +442,9 @@ func convTstring(val string) (x unsafe.Pointer) {
 		x = unsafe.Pointer(&zeroVal[0])
 	} else {
 		x = mallocgc(unsafe.Sizeof(val), stringType, true)
+		if ownclaims {
+			ownretain(unsafe.Pointer(unsafe.StringData(val)))
+		}
 		*(*string)(x) = val
 	}
 	return
@@ -459,6 +465,9 @@ func convTslice(val []byte) (x unsafe.Pointer) {
 		x = unsafe.Pointer(&zeroVal[0])
 	} else {
 		x = mallocgc(unsafe.Sizeof(val), sliceType, true)
+		if ownclaims {
+			ownretain((*slice)(unsafe.Pointer(&val)).array)
+		}
 		*(*[]byte)(x) = val
 	}
 	return
@@ -542,6 +551,9 @@ func buildTypeAssertCache(oldC *abi.TypeAssertCache, typ *_type, tab *itab) *abi
 	// Allocate the new table.
 	newSize := unsafe.Sizeof(abi.TypeAssertCache{}) + uintptr(newN-1)*unsafe.Sizeof(abi.TypeAssertCacheEntry{})
 	newC := (*abi.TypeAssertCache)(mallocgc(newSize, nil, true))
+	if ownheap {
+		ownkeep(unsafe.Pointer(newC))
+	}
 	newC.Mask = uintptr(newN - 1)
 	newEntries := unsafe.Slice(&newC.Entries[0], newN)
 
@@ -648,6 +660,9 @@ func buildInterfaceSwitchCache(oldC *abi.InterfaceSwitchCache, typ *_type, case_
 	// Allocate the new table.
 	newSize := unsafe.Sizeof(abi.InterfaceSwitchCache{}) + uintptr(newN-1)*unsafe.Sizeof(abi.InterfaceSwitchCacheEntry{})
 	newC := (*abi.InterfaceSwitchCache)(mallocgc(newSize, nil, true))
+	if ownheap {
+		ownkeep(unsafe.Pointer(newC))
+	}
 	newC.Mask = uintptr(newN - 1)
 	newEntries := unsafe.Slice(&newC.Entries[0], newN)
 
@@ -689,11 +704,19 @@ var emptyInterfaceSwitchCache = abi.InterfaceSwitchCache{Mask: 0}
 //
 //go:linkname reflect_ifaceE2I reflect.ifaceE2I
 func reflect_ifaceE2I(inter *interfacetype, e eface, dst *iface) {
+	if ownclaims {
+		assertE2I(inter, e._type) // may panic
+		ownstore(&dst.data, e.data)
+	}
 	*dst = iface{assertE2I(inter, e._type), e.data}
 }
 
 //go:linkname reflectlite_ifaceE2I internal/reflectlite.ifaceE2I
 func reflectlite_ifaceE2I(inter *interfacetype, e eface, dst *iface) {
+	if ownclaims {
+		reflect_ifaceE2I(inter, e, dst)
+		return
+	}
 	*dst = iface{assertE2I(inter, e._type), e.data}
 }
 

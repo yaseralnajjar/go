@@ -28,6 +28,7 @@ type symsStruct struct {
 	Duffzero                  *obj.LSym
 	GCWriteBarrier            [8]*obj.LSym
 	Goschedguarded            *obj.LSym
+	OwnershipGrowSlice        *obj.LSym
 	Growslice                 *obj.LSym
 	GrowsliceBuf              *obj.LSym
 	GrowsliceBufNoAlias       *obj.LSym
@@ -66,6 +67,7 @@ type symsStruct struct {
 	TypeAssert                *obj.LSym
 	WBZero                    *obj.LSym
 	WBMove                    *obj.LSym
+	Claims                    map[string]*obj.LSym // functions that count claims, with -d=ownclaims
 	// Wasm
 	SigPanic             *obj.LSym
 	Staticuint64s        *obj.LSym

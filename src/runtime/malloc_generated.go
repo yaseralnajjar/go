@@ -19,6 +19,12 @@ func mallocgcSmallScanNoHeaderSC1(size uintptr, typ *_type, needzero bool) unsaf
 
 	var mp *m
 
+	if ownheap {
+		if x := ownmalloc(size, typ); x != nil {
+			return x
+		}
+	}
+
 	mp = acquirem()
 
 	forceSlowPath := debug.malloc || gcBlackenEnabled != 0 || (goexperiment.RuntimeSecret && getg().secret > 0)
@@ -171,6 +177,12 @@ func mallocgcSmallScanNoHeaderSC2(size uintptr, typ *_type, needzero bool) unsaf
 	}
 
 	var mp *m
+
+	if ownheap {
+		if x := ownmalloc(size, typ); x != nil {
+			return x
+		}
+	}
 
 	mp = acquirem()
 
@@ -325,6 +337,12 @@ func mallocgcSmallScanNoHeaderSC3(size uintptr, typ *_type, needzero bool) unsaf
 
 	var mp *m
 
+	if ownheap {
+		if x := ownmalloc(size, typ); x != nil {
+			return x
+		}
+	}
+
 	mp = acquirem()
 
 	forceSlowPath := debug.malloc || gcBlackenEnabled != 0 || (goexperiment.RuntimeSecret && getg().secret > 0)
@@ -477,6 +495,12 @@ func mallocgcSmallScanNoHeaderSC4(size uintptr, typ *_type, needzero bool) unsaf
 	}
 
 	var mp *m
+
+	if ownheap {
+		if x := ownmalloc(size, typ); x != nil {
+			return x
+		}
+	}
 
 	mp = acquirem()
 
@@ -631,6 +655,12 @@ func mallocgcSmallScanNoHeaderSC5(size uintptr, typ *_type, needzero bool) unsaf
 
 	var mp *m
 
+	if ownheap {
+		if x := ownmalloc(size, typ); x != nil {
+			return x
+		}
+	}
+
 	mp = acquirem()
 
 	forceSlowPath := debug.malloc || gcBlackenEnabled != 0 || (goexperiment.RuntimeSecret && getg().secret > 0)
@@ -783,6 +813,12 @@ func mallocgcSmallScanNoHeaderSC6(size uintptr, typ *_type, needzero bool) unsaf
 	}
 
 	var mp *m
+
+	if ownheap {
+		if x := ownmalloc(size, typ); x != nil {
+			return x
+		}
+	}
 
 	mp = acquirem()
 
@@ -937,6 +973,12 @@ func mallocgcSmallScanNoHeaderSC7(size uintptr, typ *_type, needzero bool) unsaf
 
 	var mp *m
 
+	if ownheap {
+		if x := ownmalloc(size, typ); x != nil {
+			return x
+		}
+	}
+
 	mp = acquirem()
 
 	forceSlowPath := debug.malloc || gcBlackenEnabled != 0 || (goexperiment.RuntimeSecret && getg().secret > 0)
@@ -1090,6 +1132,12 @@ func mallocgcTinySC2(size uintptr, typ *_type, needzero bool) unsafe.Pointer {
 
 	var mp *m
 
+	if ownheap {
+		if x := ownmalloc(size, typ); x != nil {
+			return x
+		}
+	}
+
 	mp = acquirem()
 
 	forceSlowPath := debug.malloc || gcBlackenEnabled != 0 || (goexperiment.RuntimeSecret && getg().secret > 0)
@@ -1197,6 +1245,12 @@ func mallocgcSmallNoScanSC2(size uintptr, typ *_type, needzero bool) unsafe.Poin
 
 	var mp *m
 
+	if ownheap {
+		if x := ownmalloc(size, typ); x != nil {
+			return x
+		}
+	}
+
 	mp = acquirem()
 
 	forceSlowPath := debug.malloc || gcBlackenEnabled != 0 || (goexperiment.RuntimeSecret && getg().secret > 0)
@@ -1295,6 +1349,12 @@ func mallocgcSmallNoScanSC3(size uintptr, typ *_type, needzero bool) unsafe.Poin
 	}
 
 	var mp *m
+
+	if ownheap {
+		if x := ownmalloc(size, typ); x != nil {
+			return x
+		}
+	}
 
 	mp = acquirem()
 
@@ -1395,6 +1455,12 @@ func mallocgcSmallNoScanSC4(size uintptr, typ *_type, needzero bool) unsafe.Poin
 
 	var mp *m
 
+	if ownheap {
+		if x := ownmalloc(size, typ); x != nil {
+			return x
+		}
+	}
+
 	mp = acquirem()
 
 	forceSlowPath := debug.malloc || gcBlackenEnabled != 0 || (goexperiment.RuntimeSecret && getg().secret > 0)
@@ -1493,6 +1559,12 @@ func mallocgcSmallNoScanSC5(size uintptr, typ *_type, needzero bool) unsafe.Poin
 	}
 
 	var mp *m
+
+	if ownheap {
+		if x := ownmalloc(size, typ); x != nil {
+			return x
+		}
+	}
 
 	mp = acquirem()
 
@@ -1593,6 +1665,12 @@ func mallocgcSmallNoScanSC6(size uintptr, typ *_type, needzero bool) unsafe.Poin
 
 	var mp *m
 
+	if ownheap {
+		if x := ownmalloc(size, typ); x != nil {
+			return x
+		}
+	}
+
 	mp = acquirem()
 
 	forceSlowPath := debug.malloc || gcBlackenEnabled != 0 || (goexperiment.RuntimeSecret && getg().secret > 0)
@@ -1691,6 +1769,12 @@ func mallocgcSmallNoScanSC7(size uintptr, typ *_type, needzero bool) unsafe.Poin
 	}
 
 	var mp *m
+
+	if ownheap {
+		if x := ownmalloc(size, typ); x != nil {
+			return x
+		}
+	}
 
 	mp = acquirem()
 
@@ -1811,7 +1895,7 @@ func mallocgcTinySlowPath(size uintptr, typ *_type, needzero bool) unsafe.Pointe
 			assistG = assistG.m.curg
 		}
 		assistG.gcAssistBytes -= int64(size)
-		if assistG.gcAssistBytes < 0 {
+		if !nogc && assistG.gcAssistBytes < 0 {
 			gcAssistAlloc(assistG)
 		}
 	}
@@ -1952,7 +2036,7 @@ func mallocgcSmallScanSlowPath(size uintptr, typ *_type, needzero bool, spc span
 			assistG = assistG.m.curg
 		}
 		assistG.gcAssistBytes -= int64(size)
-		if assistG.gcAssistBytes < 0 {
+		if !nogc && assistG.gcAssistBytes < 0 {
 			gcAssistAlloc(assistG)
 		}
 	}
@@ -2129,7 +2213,7 @@ func mallocgcSmallNoScanSlowPath(size uintptr, typ *_type, needzero bool, spc sp
 			assistG = assistG.m.curg
 		}
 		assistG.gcAssistBytes -= int64(size)
-		if assistG.gcAssistBytes < 0 {
+		if !nogc && assistG.gcAssistBytes < 0 {
 			gcAssistAlloc(assistG)
 		}
 	}

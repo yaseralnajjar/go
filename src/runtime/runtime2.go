@@ -571,6 +571,7 @@ type g struct {
 
 	coroarg *coro // argument during coroutine transfers
 	bubble  *synctestBubble
+	own     ownG
 
 	// xRegs stores the extended register state if this G has been
 	// asynchronously preempted.
@@ -753,6 +754,11 @@ type mWeakPointer struct {
 }
 
 func newMWeakPointer(mp *m) mWeakPointer {
+	if nogc && mp.self.m != nil {
+		// mp is from a thread that has exited. See recyclem.
+		mp.self.m.Store(mp)
+		return mp.self
+	}
 	w := mWeakPointer{m: new(atomic.Pointer[m])}
 	w.m.Store(mp)
 	return w
@@ -782,6 +788,7 @@ type p struct {
 	mcache      *mcache
 	pcache      pageCache
 	raceprocctx uintptr
+	own         ownP // if ownclaims is set
 
 	// oldm is the previous m this p ran on.
 	//
@@ -1193,6 +1200,8 @@ type _panic struct {
 	// Extra state for handling open-coded defers.
 	deferBitsPtr *uint8
 	slotsPtr     unsafe.Pointer
+
+	own ownPanic // if ownclaims is set
 
 	recovered   bool // whether this panic has been recovered
 	repanicked  bool // whether this panic repanicked

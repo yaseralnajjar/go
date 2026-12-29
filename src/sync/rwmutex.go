@@ -44,7 +44,7 @@ type RWMutex struct {
 	readerWait  atomic.Int32 // number of departing readers
 }
 
-const rwmutexMaxReaders = 1 << 30
+const rwmutexMaxReaders = 1 << (30 - ownRWMutexBits)
 
 // Happens-before relationships are indicated to the race detector via:
 // - Unlock  -> Lock:  readerSem
@@ -127,6 +127,9 @@ func (rw *RWMutex) RUnlock() {
 }
 
 func (rw *RWMutex) rUnlockSlow(r int32) {
+	if ownheap && r+1+rwmutexMaxReaders == -rwmutexMaxReaders {
+		r += rwmutexMaxReaders // one writer is in Unlock, and another one in Lock
+	}
 	if r+1 == 0 || r+1 == -rwmutexMaxReaders {
 		race.Enable()
 		fatal("sync: RUnlock of unlocked RWMutex")
@@ -151,7 +154,11 @@ func (rw *RWMutex) Lock() {
 	// Announce to readers there is a pending writer.
 	r := rw.readerCount.Add(-rwmutexMaxReaders) + rwmutexMaxReaders
 	// Wait for active readers.
-	if r != 0 && rw.readerWait.Add(r) != 0 {
+	if ownheap && r < 0 {
+		// The last writer has unlocked rw.w, but is not yet done with Unlock.
+		// It will see that this one waits.
+		runtime_SemacquireRWMutex(&rw.writerSem, false, 0)
+	} else if r != 0 && rw.readerWait.Add(r) != 0 {
 		runtime_SemacquireRWMutex(&rw.writerSem, false, 0)
 	}
 	if race.Enabled {
@@ -203,6 +210,35 @@ func (rw *RWMutex) Unlock() {
 		race.Read(unsafe.Pointer(&rw.w))
 		race.Release(unsafe.Pointer(&rw.readerSem))
 		race.Disable()
+	}
+
+	if ownheap && rw.readerCount.Load() < 0 && atomic.LoadInt32((*int32)(unsafe.Pointer(&rw.w))) == 1 {
+		// No other writer waits for rw.w, whose state says only that it is
+		// locked. So once others can lock rw, nobody may need it any more. Unlock
+		// rw.w before that. A writer that locks it now waits in Lock.
+		rw.w.Unlock()
+		r := rw.readerCount.Add(rwmutexMaxReaders)
+		if r >= rwmutexMaxReaders {
+			race.Enable()
+			fatal("sync: Unlock of unlocked RWMutex")
+		}
+		if r < 0 {
+			// There is such a writer. It is next, but after the readers that
+			// wait already, as if it had locked rw.w after this.
+			r += rwmutexMaxReaders
+			if r == 0 {
+				runtime_Semrelease(&rw.writerSem, false, 1)
+			} else {
+				rw.readerWait.Add(r)
+			}
+		}
+		for range r {
+			runtime_Semrelease(&rw.readerSem, false, 0)
+		}
+		if race.Enabled {
+			race.Enable()
+		}
+		return
 	}
 
 	// Announce to readers there is no active writer.

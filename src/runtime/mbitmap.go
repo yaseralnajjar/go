@@ -139,6 +139,19 @@ func (span *mspan) typePointersOfUnchecked(addr uintptr) typePointers {
 		throw("typePointersOfUnchecked consisting of non-base-address for object")
 	}
 
+	if ownclaims {
+		if isown(span) {
+			return ownpointers(span, span.objIndex(addr))
+		}
+	}
+	if ownheap && isown(span) {
+		// Nothing has recorded the pointers. The callers that remain without
+		// a collector are cgoCheckUnknownPointer, which checks this itself, and
+		// AddCleanup, whose search for a pointer to the object in the closure
+		// then finds nothing.
+		return typePointers{}
+	}
+
 	spc := span.spanclass
 	if spc.noscan() {
 		return typePointers{}
@@ -389,6 +402,11 @@ func bulkBarrierPreWrite(dst, src, size uintptr, typ *abi.Type) {
 	if (dst|src|size)&(goarch.PtrSize-1) != 0 {
 		throw("bulkBarrierPreWrite: unaligned arguments")
 	}
+	if ownclaims {
+		// This also counts if dst is on a stack.
+		ownbulk(dst, src, size, typ)
+		return
+	}
 	if !writeBarrier.enabled {
 		return
 	}
@@ -474,6 +492,10 @@ func bulkBarrierPreWrite(dst, src, size uintptr, typ *abi.Type) {
 func bulkBarrierPreWriteSrcOnly(dst, src, size uintptr, typ *abi.Type) {
 	if (dst|src|size)&(goarch.PtrSize-1) != 0 {
 		throw("bulkBarrierPreWrite: unaligned arguments")
+	}
+	if ownclaims {
+		ownbulksrc(dst, src, size, typ)
+		return
 	}
 	if !writeBarrier.enabled {
 		return
@@ -1373,6 +1395,10 @@ func findObject(p, refBase, refOff uintptr) (base uintptr, s *mspan, objIndex ui
 		}
 		return
 	}
+	if ownheap && isown(s) && s.base() <= p && p < s.limit {
+		objIndex = s.objIndex(p)
+		return s.base() + objIndex*s.elemsize, s, objIndex
+	}
 	// If p is a bad pointer, it may not be in s's bounds.
 	//
 	// Check s.state to synchronize with span initialization
@@ -1468,6 +1494,10 @@ func typeBitsBulkBarrier(typ *_type, dst, src, size uintptr) {
 	if typ.Size_ != size {
 		println("runtime: typeBitsBulkBarrier with type ", toRType(typ).string(), " of size ", typ.Size_, " but memory size", size)
 		throw("runtime: invalid typeBitsBulkBarrier")
+	}
+	if ownclaims {
+		ownbulk(dst, src, typ.PtrBytes, typ)
+		return
 	}
 	if !writeBarrier.enabled {
 		return
@@ -1854,6 +1884,9 @@ func pointerMask(ep any) (mask []byte) {
 
 	// heap
 	if base, s, _ := findObject(uintptr(p), 0, 0); base != 0 {
+		if ownheap && isown(s) {
+			panic(errorString("object has no pointer information"))
+		}
 		if s.spanclass.noscan() {
 			return nil
 		}

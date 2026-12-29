@@ -762,6 +762,12 @@ func cgoCheckUnknownPointer(p unsafe.Pointer, msg cgoErrorMsg) (base, i uintptr)
 		if base == 0 {
 			return
 		}
+		if ownheap && isown(span) {
+			if !ownclaims {
+				// Don't pretend that there is no pointer in it.
+				panic(errorString("cgo argument is an object without pointer information; GODEBUG=cgocheck=0 disables this check"))
+			}
+		}
 		tp := span.typePointersOfUnchecked(base)
 		for {
 			var addr uintptr

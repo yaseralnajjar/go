@@ -136,9 +136,24 @@ func runtime_AfterForkInChild()
 //
 //go:norace
 func forkAndExecInChild(argv0 *byte, argv, envv []*byte, chroot, dir *byte, attr *ProcAttr, sys *SysProcAttr, pipe int) (pid int, err Errno) {
+	// What needs memory of its own is allocated here, so that it belongs to
+	// a stack frame that only the parent uses. See forkAndExecInChild1.
+	rlim := origRlimitNofile.Load()
+	var uidmap, gidmap []byte
+	if sys.UidMappings != nil {
+		uidmap = formatIDMappings(sys.UidMappings)
+	}
+	if sys.GidMappings != nil {
+		gidmap = formatIDMappings(sys.GidMappings)
+	}
+	fd := make([]int, len(attr.Files))
+	for i, ufd := range attr.Files {
+		fd[i] = int(ufd)
+	}
+
 	// Set up and fork. This returns immediately in the parent or
 	// if there's an error.
-	upid, pidfd, err, mapPipe, locked := forkAndExecInChild1(argv0, argv, envv, chroot, dir, attr, sys, pipe)
+	upid, pidfd, err, mapPipe, locked := forkAndExecInChild1(argv0, argv, envv, chroot, dir, sys, pipe, fd, uidmap, gidmap, rlim)
 	if locked {
 		runtime_AfterFork()
 	}
@@ -212,13 +227,18 @@ type cloneArgs struct {
 // separate the child's and parent's stack frames if we're using
 // vfork.
 //
+// With vfork, the code behind the clone runs twice in the same memory, first in
+// the child and then in the parent. So this function must not own memory that
+// both of them would release: the caller allocates fd, which the child changes,
+// uidmap, gidmap and rlim.
+//
 // This is go:noinline because the point is to keep the stack frames
 // of this and forkAndExecInChild separate.
 //
 //go:noinline
 //go:norace
 //go:nocheckptr
-func forkAndExecInChild1(argv0 *byte, argv, envv []*byte, chroot, dir *byte, attr *ProcAttr, sys *SysProcAttr, pipe int) (pid uintptr, pidfd int32, err1 Errno, mapPipe [2]int, locked bool) {
+func forkAndExecInChild1(argv0 *byte, argv, envv []*byte, chroot, dir *byte, sys *SysProcAttr, pipe int, fd []int, uidmap, gidmap []byte, rlim *Rlimit) (pid uintptr, pidfd int32, err1 Errno, mapPipe [2]int, locked bool) {
 	// Defined in linux/prctl.h starting with Linux 4.3.
 	const (
 		PR_CAP_AMBIENT       = 0x2f
@@ -240,29 +260,25 @@ func forkAndExecInChild1(argv0 *byte, argv, envv []*byte, chroot, dir *byte, att
 	// seems to lack a corresponding test, and it may be rendered invalid
 	// by an otherwise-correct change in the compiler.
 	var (
-		err2                      Errno
-		nextfd                    int
-		i                         int
-		caps                      caps
-		fd1, flags, ppid          uintptr
-		puid, psetgroups, pgid    []byte
-		uidmap, setgroups, gidmap []byte
-		clone3                    *cloneArgs
-		pgrp                      int32
-		dirfd                     int
-		cred                      *Credential
-		ngroups, groups           uintptr
-		c                         uintptr
-		rlim                      *Rlimit
-		lim                       Rlimit
+		err2                   Errno
+		nextfd                 int
+		i                      int
+		caps                   caps
+		fd1, flags, ppid       uintptr
+		puid, psetgroups, pgid []byte
+		setgroups              []byte
+		clone3                 *cloneArgs
+		pgrp                   int32
+		dirfd                  int
+		cred                   *Credential
+		ngroups, groups        uintptr
+		c                      uintptr
+		lim                    Rlimit
 	)
 	pidfd = -1
 
-	rlim = origRlimitNofile.Load()
-
 	if sys.UidMappings != nil {
 		puid = []byte("/proc/self/uid_map\000")
-		uidmap = formatIDMappings(sys.UidMappings)
 	}
 
 	if sys.GidMappings != nil {
@@ -274,7 +290,6 @@ func forkAndExecInChild1(argv0 *byte, argv, envv []*byte, chroot, dir *byte, att
 		} else {
 			setgroups = []byte("deny\000")
 		}
-		gidmap = formatIDMappings(sys.GidMappings)
 	}
 
 	// Record parent PID so child can test if it has died.
@@ -285,13 +300,9 @@ func forkAndExecInChild1(argv0 *byte, argv, envv []*byte, chroot, dir *byte, att
 	// Guard against side effects of shuffling fds below.
 	// Make sure that nextfd is beyond any currently open files so
 	// that we can't run the risk of overwriting any of them.
-	fd := make([]int, len(attr.Files))
-	nextfd = len(attr.Files)
-	for i, ufd := range attr.Files {
-		if nextfd < int(ufd) {
-			nextfd = int(ufd)
-		}
-		fd[i] = int(ufd)
+	nextfd = len(fd)
+	for _, ufd := range fd {
+		nextfd = max(nextfd, ufd)
 	}
 	nextfd++
 

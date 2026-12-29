@@ -365,6 +365,14 @@ func (b *Builder) buildActionID(a *Action) cache.ActionID {
 		base.Fatalf("buildActionID: unknown build toolchain %q", cfg.BuildToolchainName)
 	case "gc":
 		fmt.Fprintf(h, "compile %s %q %q\n", b.toolID("compile"), forcedGcflags, p.Internal.Gcflags)
+		checked := b.ownershipGCFlag(p.Internal.Gcflags)
+		if p.Internal.Ownership && !checked {
+			base.Fatalf("go: %s: compiler flags would prevent -ownership from checking this package", p.ImportPath)
+		}
+		if cfg.BuildOwnership || checked {
+			fmt.Fprintf(h, "ownership verified archive %s\n", b.ownershipToolID("compile"))
+			io.WriteString(h, p.Internal.OwnershipRoots)
+		}
 		if len(p.SFiles) > 0 {
 			fmt.Fprintf(h, "asm %q %q %q\n", b.toolID("asm"), forcedAsmflags, p.Internal.Asmflags)
 		}
@@ -547,6 +555,11 @@ func (b *Builder) checkCacheForBuild(a, buildAction *Action, covMetaFileName str
 			// Otherwise, we need to write files to a.Objdir (needVet, needCgoHdr).
 			// Remember that we might have them in cache
 			// and check again after we create a.Objdir.
+			if b.checkedPackage(p) {
+				if err := verifyOwnershipArchive(buildAction.built); err != nil {
+					return nil, fmt.Errorf("ownership: cached package %s: %w", p.ImportPath, err)
+				}
+			}
 			cachedBuild = true
 			buildAction.output = []byte{} // start saving output in case we miss any cache results
 			need &^= needBuild
@@ -872,6 +885,7 @@ func (b *Builder) build(ctx context.Context, a *Action) (err error) {
 	// except when it doesn't.
 	var icfg bytes.Buffer
 	fmt.Fprintf(&icfg, "# import config\n")
+	icfg.WriteString(p.Internal.OwnershipRoots)
 	for i, raw := range p.Internal.RawImports {
 		final := p.Imports[i]
 		if final != raw {
@@ -1040,6 +1054,11 @@ func (b *Builder) build(ctx context.Context, a *Action) (err error) {
 		}
 	}
 
+	if !cfg.BuildN && b.checkedPackage(p) {
+		if err := verifyOwnershipArchive(objpkg); err != nil {
+			return fmt.Errorf("ownership: compiler output for %s: %w", p.ImportPath, err)
+		}
+	}
 	if err := b.updateBuildID(a, objpkg); err != nil {
 		return err
 	}
@@ -1559,6 +1578,7 @@ func (b *Builder) linkActionID(a *Action) cache.ActionID {
 
 	// Toolchain-dependent configuration, shared with b.linkSharedActionID.
 	b.printLinkerConfig(h, p)
+	b.hashOwnershipLink(h, a)
 
 	// Input files.
 	for _, a1 := range a.Deps {
@@ -1894,6 +1914,7 @@ func (b *Builder) linkSharedActionID(a *Action) cache.ActionID {
 
 	// Toolchain-dependent configuration, shared with b.linkActionID.
 	b.printLinkerConfig(h, nil)
+	b.hashOwnershipLink(h, a)
 
 	// Input files.
 	for _, a1 := range a.Deps {

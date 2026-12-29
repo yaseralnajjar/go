@@ -211,7 +211,11 @@ func gcinit() {
 func gcenable() {
 	// Kick off sweeping and scavenging.
 	c := make(chan int, 2)
-	go bgsweep(c)
+	if nogc {
+		c <- 1 // There is nothing to sweep.
+	} else {
+		go bgsweep(c)
+	}
 	go bgscavenge(c)
 	<-c
 	<-c
@@ -520,6 +524,11 @@ type workType struct {
 // garbage collection is complete. It may also block the entire
 // program.
 func GC() {
+	if nogc {
+		trim()
+		return
+	}
+
 	// We consider a cycle to be: sweep termination, mark, mark
 	// termination, and sweep. This function shouldn't return
 	// until a full cycle has been completed, from beginning to
@@ -595,6 +604,12 @@ func GC() {
 //
 //go:linkname goroutineLeakGC runtime/pprof.runtime_goroutineLeakGC
 func goroutineLeakGC() {
+	if nogc {
+		// Finding leaks takes a mark phase. Package runtime/pprof
+		// returns an error instead of calling this.
+		return
+	}
+
 	// Set the pending flag to true, instructing the next GC cycle to
 	// perform goroutine leak detection.
 	work.goroutineLeak.pending.Store(true)
@@ -704,6 +719,10 @@ const (
 // that the exit condition for the _GCoff phase has been met. The exit
 // condition should be tested when allocating.
 func (t gcTrigger) test() bool {
+	if nogc {
+		// The goroutine that forces a GC trims instead.
+		return t.kind == gcTriggerTime && trimDue(t.now)
+	}
 	if !memstats.enablegc || panicking.Load() != 0 || gcphase != _GCoff {
 		return false
 	}
@@ -731,6 +750,10 @@ func (t gcTrigger) test() bool {
 // This may return without performing this transition in some cases,
 // such as when called on a system stack or with locks held.
 func gcStart(trigger gcTrigger) {
+	if nogc {
+		return
+	}
+
 	// Since this is called from malloc and malloc is called in
 	// the guts of a number of libraries that might be holding
 	// locks, don't attempt to start GC in non-preemptible or

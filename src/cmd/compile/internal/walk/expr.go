@@ -501,6 +501,21 @@ func walkAddString(x *ir.AddStringExpr, init *ir.Nodes, conv *ir.ConvExpr) ir.No
 	default:
 		base.FatalfAt(x.Pos(), "unexpected type: %v", typ)
 	case typ.IsString():
+		if base.Flag.Ownership {
+			if typecheck.Target.OwnershipConcats[x] != c || conv != nil || x.Prealloc == nil {
+				base.ErrorfAt(x.Pos(), 0, "ownership: unverified string concatenation")
+				base.ErrorExit()
+			}
+			// Write the ordered arguments directly into the reserved
+			// array. Indirect stores through a temporary slice can
+			// introduce write barriers in unoptimized builds.
+			for i, v := range x.List {
+				slot := ir.NewIndexExpr(x.Pos(), x.Prealloc, ir.NewInt(x.Pos(), int64(i)))
+				appendWalkStmt(init, ir.NewAssignStmt(v.Pos(), slot, typecheck.Conv(v, types.Types[types.TSTRING])))
+			}
+			parts := ir.NewSliceExpr(x.Pos(), ir.OSLICE, x.Prealloc, nil, nil, nil)
+			return mkcall("ownershipConcat", typ, init, typecheck.Expr(parts))
+		}
 		if x.Esc() == ir.EscNone {
 			sz := int64(0)
 			for _, n1 := range x.List {
@@ -631,8 +646,52 @@ func walkCall(n *ir.CallExpr, init *ir.Nodes) ir.Node {
 		}
 	}
 
+	if base.Claims() {
+		callTypedAtomic(n)
+	}
 	walkCall1(n, init)
 	return n
+}
+
+// callTypedAtomic makes n call the variant for atomic.Pointer of a function of package
+// sync/atomic if its first argument is the address of the field of an atomic.Pointer.
+// See ownstoretyped in package runtime.
+func callTypedAtomic(n *ir.CallExpr) {
+	fn, ok := n.Fun.(*ir.Name)
+	if !ok || n.Op() != ir.OCALLFUNC || fn.Class != ir.PFUNC || fn.Sym().Pkg.Path != "sync/atomic" {
+		return
+	}
+	var name string
+	switch fn.Sym().Name {
+	case "StorePointer":
+		name = "ownstoretyped"
+	case "SwapPointer":
+		name = "ownswaptyped"
+	case "CompareAndSwapPointer":
+		name = "owncastyped"
+	default:
+		return
+	}
+	addr, ok := n.Args[0].(*ir.AddrExpr)
+	if !ok {
+		return
+	}
+	field, ok := addr.X.(*ir.SelectorExpr)
+	if !ok {
+		return
+	}
+	t := field.X.Type()
+	if field.Op() == ir.ODOTPTR {
+		t = t.Elem()
+	}
+	if s := t.Sym(); s == nil || s.Pkg.Path != "sync/atomic" || !strings.HasPrefix(s.Name, "Pointer[") {
+		return
+	}
+	sym := ir.Pkgs.Runtime.Lookup(name)
+	sym.SetFunc(true) // for the ABI
+	typed := ir.NewNameAt(n.Pos(), sym, fn.Type())
+	typed.Class = ir.PFUNC
+	n.Fun = typed
 }
 
 func walkCall1(n *ir.CallExpr, init *ir.Nodes) {

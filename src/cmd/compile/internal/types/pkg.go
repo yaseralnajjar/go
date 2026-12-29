@@ -22,7 +22,8 @@ type Pkg struct {
 	Syms    map[string]*Sym
 	Pathsym *obj.LSym
 
-	Direct bool // imported directly
+	Direct          bool // imported directly
+	RuntimeOnlyInit bool // init task orders only bootstrap runtime initialization
 }
 
 // NewPkg returns a new Pkg for the given package path and name.

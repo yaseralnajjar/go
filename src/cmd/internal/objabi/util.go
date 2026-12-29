@@ -31,3 +31,48 @@ func HeaderString() string {
 		buildcfg.Version, archExtra,
 		strings.Join(buildcfg.Experiment.Enabled(), ","))
 }
+
+// OwnershipBootstrapPrefix identifies private archives used solely to
+// compile the runtime. No code or state from them may survive deadcode.
+const OwnershipBootstrapPrefix = "runtime/ownershipbootstrap/"
+
+// CheckOwnershipTarget checks the target of the executable, which may
+// differ from the host running the tools. The driver must check before
+// selecting runtime sources. Direct tool invocations check independently.
+func CheckOwnershipTarget(goos, goarch string) error {
+	if goos != "linux" || goarch != "amd64" {
+		return fmt.Errorf("requires linux/amd64, got %s/%s", goos, goarch)
+	}
+	if buildcfg.GOAMD64 < 1 || buildcfg.GOAMD64 > 4 {
+		return fmt.Errorf("requires GOAMD64 v1 through v4, got v%d", buildcfg.GOAMD64)
+	}
+	return nil
+}
+
+// A signed monotonic clock reading supplied by the runtime in ordinary
+// builds. The checked compiler and linker agree on a private entry.
+const (
+	OwnershipClockPackage = "crypto/internal/fips140deps/time"
+	OwnershipClockSymbol  = OwnershipClockPackage + ".monoTime·ownership"
+)
+
+// OwnershipCPURecord reports which internal/cpu records are initialized
+// by runtime startup and immutable throughout checked execution.
+func OwnershipCPURecord(name string) bool {
+	switch name {
+	case "X86", "ARM", "ARM64", "Loong64", "MIPS64X", "PPC64", "RISCV64", "S390X":
+		return true
+	}
+	return false
+}
+
+// OwnershipVersion identifies the checked calling and reclamation contract.
+// A change to the meaning of an export summary also requires a new link header.
+const OwnershipVersion = 213
+
+// OwnershipLinkHeader identifies compiler code that requires checked startup
+// and the ownership linker's reachability checks. Export data keeps the
+// ordinary header so imports can be read before checking the link graph.
+func OwnershipLinkHeader() string {
+	return fmt.Sprintf("%s ownership-v%d\n", strings.TrimSuffix(HeaderString(), "\n"), OwnershipVersion)
+}

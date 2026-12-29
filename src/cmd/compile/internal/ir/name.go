@@ -232,6 +232,12 @@ func (n *Name) SetLibfuzzer8BitCounter(b bool)     { n.flags.set(nameLibfuzzer8B
 func (n *Name) SetCoverageAuxVar(b bool)           { n.flags.set(nameCoverageAuxVar, b) }
 func (n *Name) SetNonMergeable(b bool)             { n.flags.set(nameNonMergeable, b) }
 
+// HoldsFrameAddr reports whether a local variable can hold the address of storage in
+// a frame, according to escape analysis. A closure can store it there. For a
+// variable that did not exist during escape analysis it says nothing.
+func (n *Name) HoldsFrameAddr() bool     { return n.miniExpr.flags&miniExprHoldsFrameAddr != 0 }
+func (n *Name) SetHoldsFrameAddr(b bool) { n.miniExpr.flags.set(miniExprHoldsFrameAddr, b) }
+
 // OnStack reports whether variable n may reside on the stack.
 func (n *Name) OnStack() bool {
 	if n.Op() == ONAME {

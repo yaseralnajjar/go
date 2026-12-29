@@ -254,6 +254,8 @@ func (s *LSym) setFIPSType(ctxt *Link) {
 				strings.HasSuffix(name, ".args_stackmap") ||
 				strings.HasSuffix(name, ".opendefer") ||
 				strings.HasSuffix(name, ".stkobj") ||
+				strings.HasSuffix(name, ".claiminfo0") ||
+				strings.HasSuffix(name, ".claiminfo1") ||
 				strings.HasSuffix(name, "·f") {
 				return
 			}

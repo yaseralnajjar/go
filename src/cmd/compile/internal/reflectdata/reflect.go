@@ -499,6 +499,9 @@ func dcommontype(c rttype.Cursor, t *types.Type) {
 	if types.IsDirectIface(t) {
 		tflag |= abi.TFlagDirectIface
 	}
+	if IsContainerElem(t) {
+		tflag |= tflagContainer
+	}
 
 	if tflag != abi.TFlag(uint8(tflag)) {
 		// this should optimize away completely
@@ -675,10 +678,10 @@ func hashMightPanic(t *types.Type) bool {
 	}
 }
 
-// formalType replaces predeclared aliases with real types.
+// FormalType replaces predeclared aliases with real types.
 // They've been separate internally to make error messages
 // better, but we have to merge them in the reflect tables.
-func formalType(t *types.Type) *types.Type {
+func FormalType(t *types.Type) *types.Type {
 	switch t {
 	case types.AnyType, types.ByteType, types.RuneType:
 		return types.Types[t.Kind()]
@@ -687,7 +690,7 @@ func formalType(t *types.Type) *types.Type {
 }
 
 func writeType(t *types.Type) *obj.LSym {
-	t = formalType(t)
+	t = FormalType(t)
 	if t.IsUntyped() {
 		base.Fatalf("writeType %v", t)
 	}
@@ -1066,8 +1069,16 @@ func writeITab(lsym *obj.LSym, typ, iface *types.Type, allowNonImplement bool) {
 	//   fun    [1]uintptr // variable sized. fun[0]==0 means _type does not implement inter.
 	// }
 	c := rttype.NewCursor(lsym, 0, rttype.ITab)
-	c.Field("Inter").WritePtr(writeType(iface))
-	c.Field("Type").WritePtr(writeType(typ))
+	if base.Flag.Ownership {
+		// As with TypePtrAt, queue the descriptors for WriteRuntimeTypes.
+		// Eager emission would add generated equality and hash functions
+		// to the source IR before ownership checks interface conversions.
+		c.Field("Inter").WritePtr(TypeLinksym(iface))
+		c.Field("Type").WritePtr(TypeLinksym(typ))
+	} else {
+		c.Field("Inter").WritePtr(writeType(iface))
+		c.Field("Type").WritePtr(writeType(typ))
+	}
 	c.Field("Hash").WriteUint32(types.TypeHash(typ)) // copy of type hash
 
 	var delta int64

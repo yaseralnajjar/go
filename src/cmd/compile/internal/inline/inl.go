@@ -1112,6 +1112,16 @@ func canInlineCallExpr(callerfn *ir.Func, n *ir.CallExpr, callee *ir.Func, bigCa
 		return false, 0, false
 	}
 
+	if base.Debug.OwnClaims != 0 && (base.Claims() && callee.Sym().Pkg.Path == "runtime" || !base.Claims() && callee.Sym().Pkg.Path == "internal/runtime/maps") {
+		// What the runtime stores does not count as a claim, but what maps
+		// store does, whatever function calls them.
+		if log && logopt.Enabled() {
+			logopt.LogOpt(n.Pos(), "cannotInlineCall", "inline", ir.FuncName(callerfn),
+				fmt.Sprintf(`call to %s in -d=ownclaims build`, ir.PkgFuncName(callee)))
+		}
+		return false, 0, false
+	}
+
 	if base.Debug.Checkptr != 0 && types.IsRuntimePkg(callee.Sym().Pkg) {
 		// We don't instrument runtime packages for checkptr (see base/flag.go).
 		if log && logopt.Enabled() {

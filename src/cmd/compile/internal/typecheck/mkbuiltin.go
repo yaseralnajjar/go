@@ -4,7 +4,7 @@
 
 //go:build ignore
 
-// Generate builtin.go from builtin/runtime.go.
+// Generate builtin.go from the declarations in _builtin.
 
 package main
 
@@ -57,6 +57,8 @@ func params(tlist ...*types.Type) []*types.Field {
 `)
 
 	mkbuiltin(&b, "runtime")
+	mkbuiltin(&b, "ownership")
+	mkbuiltin(&b, "lifetime")
 	mkbuiltin(&b, "coverage")
 
 	var err error
@@ -86,7 +88,7 @@ func mkbuiltin(w io.Writer, name string) {
 
 	var interner typeInterner
 
-	fmt.Fprintf(w, "var %sDecls = [...]struct { name string; tag int; typ int }{\n", name)
+	fmt.Fprintf(w, "var %sDecls = [...]builtinDecl{\n", name)
 	for _, decl := range f.Decls {
 		switch decl := decl.(type) {
 		case *ast.FuncDecl:

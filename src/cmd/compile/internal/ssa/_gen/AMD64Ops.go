@@ -1128,6 +1128,12 @@ func init() {
 		// Returns a pointer to a write barrier buffer in R11.
 		{name: "LoweredWB", argLength: 1, reg: regInfo{clobbers: callerSave.minus(gp.union(g)), outputs: []regMask{buildReg("R11")}}, clobberFlags: true, aux: "Int64"},
 
+		// LoweredClaim calls the function aux, which is runtime.ownretain or runtime.ownrelease,
+		// for the pointer arg0. arg1=mem, returns mem.
+		// The function saves all GP registers but these, but may clobber others. It needs no stack
+		// map, since the stack cannot move during the call.
+		{name: "LoweredClaim", argLength: 2, reg: regInfo{inputs: []regMask{ax}, clobbers: callerSave.minus(gp.union(g)).union(buildReg("R11 R12 R13"))}, clobberFlags: true, aux: "Sym", symEffect: "None", hasSideEffects: true},
+
 		{name: "LoweredHasCPUFeature", argLength: 0, reg: gp01, rematerializeable: true, typ: "UInt64", aux: "Sym", symEffect: "None"},
 
 		// LoweredPanicBoundsRR takes x and y, two values that caused a bounds check to fail.

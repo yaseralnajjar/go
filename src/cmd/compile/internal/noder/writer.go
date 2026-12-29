@@ -18,6 +18,7 @@ import (
 
 	"cmd/compile/internal/base"
 	"cmd/compile/internal/ir"
+	"cmd/compile/internal/ownership"
 	"cmd/compile/internal/syntax"
 	"cmd/compile/internal/types"
 	"cmd/compile/internal/types2"
@@ -80,6 +81,10 @@ type pkgWriter struct {
 	pkgsIdx     map[*types2.Package]index
 	typsIdx     map[types2.Type]index
 	objsIdx     map[types2.Object]index
+
+	// In checked builds an unused function or method can retain its signature
+	// without encoding or exporting its implementation.
+	omittedBodies map[*types2.Func]bool
 
 	// Maps from types2.Objects back to their syntax.Decl.
 
@@ -1193,13 +1198,47 @@ func (w *writer) funcExt(obj *types2.Func) {
 			// Linknamed functions are allowed to have no body. Hopefully
 			// the linkname target has a body. See issue 23311.
 			// Wasmimport functions are also allowed to have no body.
-			if _, ok := w.p.linknames[obj]; !ok && wi == nil {
+			// The back end supplies checked integer atomics. Ownership
+			// lowering supplies guarded pointer operations and mutexes.
+			// The ownership pass verifies each declaration and effect.
+			atomic := base.Flag.Ownership && base.Flag.Std && base.Ctxt.Pkgpath == "sync/atomic" &&
+				(ir.IsIntrinsicSym(types.LocalPkg.Lookup(decl.Name.Value)) ||
+					decl.Recv == nil && (decl.Name.Value == "lock" || decl.Name.Value == "unlock") ||
+					decl.Recv != nil && (decl.Name.Value == "Load" || decl.Name.Value == "Store" || decl.Name.Value == "Swap" || decl.Name.Value == "CompareAndSwap"))
+			var syncOp bool
+			if base.Flag.Ownership && base.Flag.Std && base.Ctxt.Pkgpath == "sync" {
+				switch decl.Name.Value {
+				case "lock", "unlock", "rwlock", "rwunlock", "rlock", "runlock", "OnceFunc":
+					syncOp = decl.Recv == nil
+				case "Add", "Do", "Done", "Go", "Wait", "Get", "Put",
+					"Load", "Store", "Swap", "LoadOrStore", "LoadAndDelete", "Delete", "CompareAndSwap", "CompareAndDelete", "Clear":
+					syncOp = decl.Recv != nil
+				}
+			}
+			pollOp := base.Flag.Ownership && base.Flag.Std && decl.Recv == nil &&
+				ownership.IOOperation(base.Ctxt.Pkgpath, decl.Name.Value) != ""
+			fileOp := base.Flag.Ownership && base.Flag.Std && decl.Recv == nil &&
+				(ownership.DescriptorOperation(base.Ctxt.Pkgpath, decl.Name.Value) || base.Ctxt.Pkgpath == "syscall" && (decl.Name.Value == "errnoText" || decl.Name.Value == "Exit"))
+			timeOp := base.Flag.Ownership && base.Flag.Std && base.Ctxt.Pkgpath == "time" &&
+				(decl.Recv == nil && ownership.TimeOperation(decl.Name.Value) || decl.Recv != nil && (decl.Name.Value == "Stop" || decl.Name.Value == "Reset"))
+			testOp := base.Flag.Ownership && base.Flag.Std && base.Ctxt.Pkgpath == "testing/internal/testdeps" &&
+				decl.Recv == nil && (decl.Name.Value == "HasArgs" || decl.Name.Value == "Fail")
+			contextOp := base.Flag.Ownership && base.Flag.Std && base.Ctxt.Pkgpath == "context" &&
+				decl.Recv == nil && ownership.ContextOperation(decl.Name.Value)
+			floatOp := base.Flag.Ownership && base.Flag.Std && base.Ctxt.Pkgpath == "math" &&
+				decl.Recv == nil && ownership.FloatOperation(decl.Name.Value)
+			fieldOp := base.Flag.Ownership && base.Flag.Std && base.Ctxt.Pkgpath == "internal/ownership" &&
+				decl.Recv == nil && ownership.StaticOperation(decl.Name.Value)
+			if _, ok := w.p.linknames[obj]; !ok && wi == nil && !atomic && !syncOp && !fileOp && !pollOp && !timeOp && !testOp && !contextOp && !floatOp && !fieldOp && !reflectionDeclarations() {
 				w.p.errorf(decl, "missing function body")
 			}
 		}
 	}
 
 	sig, block := obj.Type().(*types2.Signature), decl.Body
+	if base.Flag.Ownership && w.p.omittedBodies[obj] {
+		block = nil
+	}
 	body, closureVars := w.p.bodyIdx(sig, block, w.dict)
 	if len(closureVars) > 0 {
 		fmt.Fprintln(os.Stderr, "CLOSURE", closureVars)
@@ -2092,6 +2131,10 @@ func (w *writer) expr(expr syntax.Expr) {
 			assert(!expr.HasDots)
 			w.convertExpr(tv.Type, expr.ArgList[0], false)
 			break
+		}
+
+		if base.Flag.Ownership && len(expr.ArgList) == 0 && w.ownershipTypeFor(expr) {
+			return
 		}
 
 		var rtype types2.Type

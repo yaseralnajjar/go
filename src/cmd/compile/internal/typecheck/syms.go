@@ -65,14 +65,30 @@ func Lookup(name string) *types.Sym {
 	return types.LocalPkg.Lookup(name)
 }
 
+type builtinDecl struct {
+	name string
+	tag  int
+	typ  int
+}
+
 // InitRuntime loads the definitions for the low-level runtime functions,
 // so that the compiler can generate calls to them,
 // but does not make them visible to user code.
 func InitRuntime() {
 	base.Timer.Start("fe", "loadsys")
 
-	typs := runtimeTypes()
-	for _, d := range &runtimeDecls {
+	importRuntimeDecls(runtimeDecls[:], runtimeTypes())
+	// Keep the private runtime signatures out of ordinary compilation.
+	if base.Flag.Ownership {
+		importRuntimeDecls(ownershipDecls[:], ownershipTypes())
+	}
+	if base.ReleaseLifetime() {
+		importRuntimeDecls(lifetimeDecls[:], lifetimeTypes())
+	}
+}
+
+func importRuntimeDecls(decls []builtinDecl, typs []*types.Type) {
+	for _, d := range decls {
 		sym := ir.Pkgs.Runtime.Lookup(d.name)
 		typ := typs[d.typ]
 		switch d.tag {

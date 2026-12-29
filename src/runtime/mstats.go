@@ -380,6 +380,9 @@ func readmemstats_m(stats *MemStats) {
 	// Flushing to the mcentral may in general cause stats to
 	// change as mcentral data structures are manipulated.
 	systemstack(flushallmcaches)
+	if ownheap {
+		systemstack(ownflushallcounts)
+	}
 
 	// Calculate memory allocator stats.
 	// During program execution we only count number of frees and amount of freed memory.
@@ -554,7 +557,7 @@ func readmemstats_m(stats *MemStats) {
 	stats.NumGC = memstats.numgc
 	stats.NumForcedGC = memstats.numforcedgc
 	stats.GCCPUFraction = memstats.gc_cpu_fraction
-	stats.EnableGC = true
+	stats.EnableGC = !nogc
 
 	// stats.BySize and bySize might not match in length.
 	// That's OK, stats.BySize cannot change due to backwards

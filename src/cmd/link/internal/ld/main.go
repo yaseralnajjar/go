@@ -366,12 +366,21 @@ func Main(arch *sys.Arch, theArch Arch) {
 	}
 	bench.Start("loadlib")
 	ctxt.loadlib()
+	ctxt.checkClaims()
+
+	ctxt.selectOwnershipEntry()
 
 	bench.Start("inittasks")
-	ctxt.inittasks()
+	if !ctxt.ownership {
+		ctxt.inittasks()
+	}
 
 	bench.Start("deadcode")
 	deadcode(ctxt)
+
+	if ctxt.ownership {
+		ctxt.checkOwnershipText()
+	}
 
 	bench.Start("linksetup")
 	ctxt.linksetup()

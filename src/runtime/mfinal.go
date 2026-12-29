@@ -271,6 +271,11 @@ func runFinalizers() {
 				fingStatus.Or(fingRunningFinalizer)
 				reflectcall(nil, unsafe.Pointer(f.fn), frame, uint32(framesz), uint32(framesz), uint32(framesz), &regs)
 				fingStatus.And(^fingRunningFinalizer)
+				if ownclaims {
+					ownrelease(f.arg) // See ownendspecials.
+					ownrelease(unsafe.Pointer(f.fn))
+					ownstop() // The next round may block with a lock.
+				}
 
 				// Drop finalizer queue heap references
 				// before hiding them from markroot.
@@ -537,6 +542,9 @@ okarg:
 	systemstack(func() {
 		if !addfinalizer(e.data, (*funcval)(f.data), nret, fint, ot) {
 			throw("runtime.SetFinalizer: finalizer already set")
+		}
+		if ownclaims {
+			ownleave(e.data)
 		}
 		if debug.checkfinalizers != 0 {
 			setFinalizerContext(e.data, ot.Elem, callerpc, (*funcval)(f.data).fn)

@@ -1,0 +1,140 @@
+{
+  "scalarresults-1000000": {
+    "toolchain": "go version go1.27.5 linux/amd64",
+    "host": "Linux-6.18.64-x86_64-with-glibc2.41",
+    "samples": 51,
+    "environment": {
+      "GOGC": null,
+      "GOMEMLIMIT": null,
+      "GOMAXPROCS": "1",
+      "GOAMD64": "v1",
+      "GOFLAGS": "-buildvcs=false"
+    },
+    "scalarresults": {
+      "ordinary": {
+        "compiler_ms_median": 7.38,
+        "process_ms_median": 3.22,
+        "process_ms_p95": 4.73,
+        "operations_per_second_median": 310720060,
+        "cpu_seconds_median": 0.00282,
+        "cpu_percent_over_all_runs": 92.9,
+        "maxrss_kib_median": 1660,
+        "executable_bytes": 1900535
+      },
+      "ownership": {
+        "compiler_ms_median": 7.32,
+        "process_ms_median": 2.07,
+        "process_ms_p95": 2.66,
+        "operations_per_second_median": 483031816,
+        "cpu_seconds_median": 0.001542,
+        "cpu_percent_over_all_runs": 75.0,
+        "maxrss_kib_median": 20,
+        "executable_bytes": 37954
+      }
+    }
+  },
+  "scalarresults-0": {
+    "toolchain": "go version go1.27.5 linux/amd64",
+    "host": "Linux-6.18.64-x86_64-with-glibc2.41",
+    "samples": 51,
+    "environment": {
+      "GOGC": null,
+      "GOMEMLIMIT": null,
+      "GOMAXPROCS": "1",
+      "GOAMD64": "v1",
+      "GOFLAGS": "-buildvcs=false"
+    },
+    "iterations": 0,
+    "scalarresults": {
+      "ordinary": {
+        "compiler_ms_median": 6.59,
+        "process_ms_median": 1.41,
+        "process_ms_p95": 1.55,
+        "operations_per_second_median": 0,
+        "cpu_seconds_median": 0.000739,
+        "cpu_percent_over_all_runs": 62.9,
+        "maxrss_kib_median": 332,
+        "executable_bytes": 1900511
+      },
+      "ownership": {
+        "compiler_ms_median": 6.45,
+        "process_ms_median": 0.23,
+        "process_ms_p95": 0.39,
+        "operations_per_second_median": 0,
+        "cpu_seconds_median": 0.000117,
+        "cpu_percent_over_all_runs": 45.6,
+        "maxrss_kib_median": 0,
+        "executable_bytes": 37922
+      }
+    }
+  },
+  "resultlookup-1000000": {
+    "toolchain": "go version go1.27.5 linux/amd64",
+    "host": "Linux-6.18.64-x86_64-with-glibc2.41",
+    "samples": 51,
+    "environment": {
+      "GOGC": null,
+      "GOMEMLIMIT": null,
+      "GOMAXPROCS": "1",
+      "GOAMD64": "v1",
+      "GOFLAGS": "-buildvcs=false"
+    },
+    "resultlookup": {
+      "ordinary": {
+        "compiler_ms_median": 7.66,
+        "process_ms_median": 3.93,
+        "process_ms_p95": 6.25,
+        "operations_per_second_median": 254236147,
+        "cpu_seconds_median": 0.003862,
+        "cpu_percent_over_all_runs": 97.6,
+        "maxrss_kib_median": 1664,
+        "executable_bytes": 1901137
+      },
+      "ownership": {
+        "compiler_ms_median": 7.62,
+        "process_ms_median": 3.3,
+        "process_ms_p95": 3.89,
+        "operations_per_second_median": 302719419,
+        "cpu_seconds_median": 0.002832,
+        "cpu_percent_over_all_runs": 86.4,
+        "maxrss_kib_median": 20,
+        "executable_bytes": 38236
+      }
+    }
+  },
+  "resultlookup-0": {
+    "toolchain": "go version go1.27.5 linux/amd64",
+    "host": "Linux-6.18.64-x86_64-with-glibc2.41",
+    "samples": 51,
+    "environment": {
+      "GOGC": null,
+      "GOMEMLIMIT": null,
+      "GOMAXPROCS": "1",
+      "GOAMD64": "v1",
+      "GOFLAGS": "-buildvcs=false"
+    },
+    "iterations": 0,
+    "resultlookup": {
+      "ordinary": {
+        "compiler_ms_median": 6.49,
+        "process_ms_median": 1.42,
+        "process_ms_p95": 2.65,
+        "operations_per_second_median": 0,
+        "cpu_seconds_median": 0.0007599999999999999,
+        "cpu_percent_over_all_runs": 66.4,
+        "maxrss_kib_median": 336,
+        "executable_bytes": 1901113
+      },
+      "ownership": {
+        "compiler_ms_median": 6.45,
+        "process_ms_median": 0.24,
+        "process_ms_p95": 0.41,
+        "operations_per_second_median": 0,
+        "cpu_seconds_median": 0.000117,
+        "cpu_percent_over_all_runs": 43.8,
+        "maxrss_kib_median": 0,
+        "executable_bytes": 38212
+      }
+    }
+  }
+}

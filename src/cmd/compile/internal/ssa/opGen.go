@@ -1072,6 +1072,7 @@ const (
 	OpAMD64LoweredGetCallerSP
 	OpAMD64LoweredNilCheck
 	OpAMD64LoweredWB
+	OpAMD64LoweredClaim
 	OpAMD64LoweredHasCPUFeature
 	OpAMD64LoweredPanicBoundsRR
 	OpAMD64LoweredPanicBoundsRC
@@ -20127,6 +20128,20 @@ var opcodeTable = [...]opInfo{
 			outputs: []outputInfo{
 				{0, regMask{v1: 2048, v2: 0}}, // R11
 			},
+		},
+	},
+	{
+		name:           "LoweredClaim",
+		auxType:        auxSym,
+		argLen:         2,
+		clobberFlags:   true,
+		hasSideEffects: true,
+		symEffect:      SymNone,
+		reg: regInfo{
+			inputs: []inputInfo{
+				{0, regMask{v1: 1, v2: 0}}, // AX
+			},
+			clobbers: regMask{v1: 71776116913682432, v2: 0}, // R11 R12 R13 X0 X1 X2 X3 X4 X5 X6 X7 X8 X9 X10 X11 X12 X13 X14 X16 X17 X18 X19 X20 X21 X22 X23 X24 X25 X26 X27 X28 X29 X30 X31 K1 K2 K3 K4 K5 K6 K7
 		},
 	},
 	{

@@ -1,0 +1,310 @@
+[!GOOS:linux] skip
+[!GOARCH:amd64] skip
+[!compiler:gc] skip
+env GOAMD64=v1
+env CGO_ENABLED=0
+env GOFLAGS=-buildvcs=false
+
+# Verify the generated main and test-only dependencies, including
+# exported checked archives and the parallel error reporting path.
+go list -ownership -test -deps -export -f '{{.ImportPath}} {{.GoFiles}} {{.Export}}' ./cell ./other
+stdout '^example.org/checked/cell.test .+'
+stdout '^example.org/checked/other.test .+'
+stdout '^testing \[ownership.go\] .+'
+stdout '^testing/internal/testdeps \[ownership.go\] .+'
+stdout '^example.org/checked/helper .+'
+! stdout '^os '
+go list -ownership -e -test -f '{{if .Error}}{{.Error}}{{end}}' ./mainhook ./cell
+stdout 'supports only ordinary Test functions'
+! go list -ownership -test -export ./bad
+stderr 'ownership:'
+go list -test -export ./bad
+
+# An import only in tests must select the runtime with process tables.
+# A later test invocation must observe its own environment.
+go list -ownership -test -deps -f '{{.ImportPath}} {{.GoFiles}}' ./process
+stdout '^os \[ownership_linux_amd64.go\]$'
+env OWNERSHIP_TEST_VALUE=first
+go test -ownership -v ./process
+stdout '^first$'
+env OWNERSHIP_TEST_VALUE=second
+go test -ownership -v ./process
+stdout '^second$'
+! stdout '^first$'
+env OWNERSHIP_TEST_VALUE=
+
+# Both test packages and imports used exclusively in tests are checked.
+# The test harness itself must link without the ordinary runtime.
+go test -ownership -c -o checked.test ./cell
+go version -m checked.test
+stdout 'build\s+-ownership=true'
+go tool nm checked.test
+stdout '_rt0_amd64_linux_ownership'
+! stdout 'runtime\.(mallocgc|gcStart|gcBgMarkWorker)$'
+exec ./checked.test
+stderr '^internal$'
+stderr '^external$'
+stderr '^PASS$'
+! exec ./checked.test -test.run=miss
+stderr 'does not support test binary arguments'
+! stderr '^internal$'
+
+# The generated main and external tests inherit the tested package's
+# tool flags. Rechecking the combined graph must not match the flags
+# against the generated package names or add a second -ownership.
+go test -ownership -n -c -gcflags=-dwarf=false ./cell
+stderr ' -p example.org/checked/cell .* -dwarf=false -ownership '
+stderr ' -p example.org/checked/cell_test .* -dwarf=false -ownership '
+stderr ' -p main .* -dwarf=false -ownership '
+! stderr ' -ownership .*?-ownership '
+go test -ownership -n -c -gcflags=example.org/checked/cell=-dwarf=false ./cell
+stderr ' -p example.org/checked/cell_test .* -dwarf=false -ownership '
+stderr ' -p main .* -dwarf=false -ownership '
+go test -ownership -c -o flags.test -ldflags=-buildid= ./cell
+go tool buildid flags.test
+! stdout '\S'
+go test -ownership -c -o flags.test -ldflags=example.org/checked/cell=-buildid= ./cell
+go tool buildid flags.test
+! stdout '\S'
+
+# The two packages share a dependency and use distinct functions in it.
+go test -ownership -v ./cell ./other
+stdout '^internal$'
+stdout '^external$'
+stdout '^other$'
+stdout '^--- PASS: TestInternal'
+go test -ownership ./cell
+stdout '^ok\s+'
+! stdout 'cached'
+go test ./cell -ownership
+! stdout 'cached'
+env GOFLAGS='-buildvcs=false -ownership -count=2 -v'
+go test ./cell -run '^TestExternal$'
+stdout -count=2 '^external$'
+! stdout '^internal$'
+go test ./cell -test.skip 'External' -count=1
+stdout -count=1 '^internal$'
+! stdout '^external$'
+env GOFLAGS=-buildvcs=false
+go test -ownership -v -run 'Miss' ./cell
+stdout 'no tests to run'
+! stdout '^internal$'
+go test -ownership -v -count=0 ./cell
+! stdout '^internal$'
+go test -ownership -v ./entry
+stdout '^entry$'
+go test -ownership -v ./empty
+stdout 'no tests to run'
+go test -ownership -v -count=2 -run '^Test(External|Internal)$' -skip External ./cell
+stdout -count=2 '^internal$'
+! stdout '^external$'
+go test -ownership -list '^Test' -count=3 -run Miss -skip External ./cell
+stdout -count=1 '^TestInternal$'
+stdout -count=1 '^TestExternal$'
+! stdout '^PASS$|^internal$|^external$'
+go test -ownership -test.list External ./cell
+stdout '^TestExternal$'
+! stdout '^TestInternal$'
+go test -ownership -list 'a/b' ./cell
+! stdout '^Test'
+go test -ownership -timeout=30s ./cell
+! go test -ownership -timeout=100ms ./slow
+stdout 'Test killed: ran too long \(100ms\)'
+! stdout '^PASS$'
+go test -ownership -gcflags='all=-N -l' ./cell
+go test -ownership=false -v ./cell
+stdout '^ordinary$'
+
+# Fail does not stop the current test or suppress following tests.
+! go test -ownership ./fails
+stdout '^continued$'
+stdout '^--- FAIL: TestBad'
+stdout '^clean state$'
+! stdout '^--- FAIL: TestFresh'
+stdout '^FAIL'
+go test -ownership -c -o failing.test ./fails
+! exec ./failing.test
+stderr '^continued$'
+stderr '^clean state$'
+! stderr '^PASS$'
+go test -ownership -run '^TestFresh$' ./fails
+
+# The failing test finishes, then -failfast stops the other tests and repetitions.
+! go test -ownership -failfast -count=3 ./fails
+stdout -count=1 '^continued$'
+stdout -count=1 '^--- FAIL: TestBad'
+! stdout '^clean state$'
+go test -ownership -failfast -count=2 -v ./cell
+stdout -count=2 '^internal$'
+stdout -count=2 '^external$'
+! go test -ownership -list '[' ./cell
+stderr 'invalid -list'
+! go test -ownership -list Test ./bad
+stderr 'ownership:'
+! go test -ownership -c -list Test ./cell
+stderr 'unsupported test flag -list'
+
+# A test-only import cannot bypass ownership by changing build modes.
+go test ./bad
+! go test -ownership ./bad
+stderr 'ownership:'
+! stdout 'ran unchecked'
+! go test -ownership ./mainhook
+stderr 'supports only ordinary Test functions'
+! go test -ownership ./example
+stderr 'supports only ordinary Test functions'
+! go test -ownership ./benchmark
+stderr 'supports only ordinary Test functions'
+! go test -ownership ./fuzz
+stderr 'supports only ordinary Test functions'
+! go test -ownership -run '^Miss$' ./bad
+stderr 'ownership:'
+! go test -ownership -count=-1 ./cell
+stderr 'invalid negative test count|invalid value'
+! go test -ownership -args -test.timeout=1s
+stderr 'does not support test binary arguments'
+! go test -ownership -cover ./cell
+stderr '-ownership cannot be used with -cover'
+! go test -ownership -bench . ./cell
+stderr 'unsupported test flag -bench'
+! go test -ownership -json ./cell
+stderr 'does not support test binary arguments'
+! go test -ownership ./cell -args -test.run=miss
+stderr 'does not support test binary arguments'
+! go test -ownership -run 'bad/sub' ./cell
+stderr 'does not support subtest patterns'
+! go test -ownership -run '[' ./cell
+stderr 'invalid -run'
+! go test -ownership -c -run 'Miss' ./cell
+stderr 'unsupported test flag -run'
+env GOFLAGS='-buildvcs=false -ownership -shuffle=on'
+! go test ./cell
+stderr 'unsupported test flag -shuffle'
+
+-- go.mod --
+module example.org/checked
+go 1.27
+-- cell/cell.go --
+package cell
+func Value() int { return 42 }
+-- cell/internal_test.go --
+package cell
+import "testing"
+func TestInternal(t *testing.T) {
+ if Value()!=42 { t.Fail() }
+ report()
+}
+-- cell/checked_test.go --
+//go:build goownership
+
+package cell
+func report() { println("internal") }
+-- cell/ordinary_test.go --
+//go:build !goownership
+
+package cell
+func report() { println("ordinary") }
+-- cell/external_test.go --
+package cell_test
+import (
+ "testing"
+ "example.org/checked/cell"
+ "example.org/checked/helper"
+)
+func TestExternal(t *testing.T) {
+ p:=helper.Cell(cell.Value())
+ if *p!=42 { t.Fail() }
+ println("external")
+}
+-- helper/helper.go --
+package helper
+func Cell(n int) *int { p:=new(int); *p=n; return p }
+func Twice(n int) int { return n+n }
+-- other/other_test.go --
+package other
+import (
+ "testing"
+ "example.org/checked/helper"
+)
+func TestOther(t *testing.T) {
+ if helper.Twice(21)!=42 { t.Fail() }
+ println("other")
+}
+-- fails/fail_test.go --
+package fails
+import "testing"
+func TestBad(t *testing.T) {
+ t.Fail()
+ if t.Failed() { println("continued") }
+}
+func TestFresh(t *testing.T) {
+ if t.Failed() { t.Fail(); return }
+ println("clean state")
+}
+-- bad/bad_test.go --
+package bad
+import (
+ "testing"
+ "example.org/checked/escape"
+)
+func TestBad(t *testing.T) {
+ escape.Keep(new(int))
+ println("ran unchecked")
+}
+-- escape/escape.go --
+package escape
+var saved *int
+func Keep(p *int) { saved=p }
+-- mainhook/main_test.go --
+package mainhook
+import "testing"
+func TestMain(m *testing.M) {}
+-- example/example_test.go --
+package example
+func Example() {
+ println("example")
+ // Output: example
+}
+
+-- entry/main.go --
+package main
+func main() { println("entry") }
+-- entry/main_test.go --
+package main
+import "testing"
+func TestMain(t *testing.T) { main() }
+-- empty/empty_test.go --
+package empty
+-- benchmark/example_test.go --
+package benchmark
+import "testing"
+func BenchmarkWork(b *testing.B) {}
+-- fuzz/example_test.go --
+package fuzz
+import "testing"
+func FuzzWork(f *testing.F) {}
+-- slow/slow_test.go --
+package slow
+import "testing"
+func TestSlow(t *testing.T) {
+ for i:=0; i<1<<35; i++ {}
+}
+
+-- process/process_test.go --
+package process
+
+import (
+	"os"
+	"testing"
+)
+
+func TestProcess(t *testing.T) {
+	if len(os.Args) != 1 {
+		t.Fail()
+	}
+	value, ok := os.LookupEnv("OWNERSHIP_TEST_VALUE")
+	if !ok {
+		t.Fail()
+	}
+	println(value)
+}

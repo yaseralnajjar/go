@@ -50,6 +50,11 @@ type Func struct {
 	IsPgoHot    bool
 	DeferReturn *Block // avoid creating more than one deferreturn if there's multiple calls to deferproc-etc.
 
+	// The variables whose claims the runtime gives up when a panic ends the
+	// function. It gives up the first ClaimWords also when the function recovers.
+	ClaimVars  []*ir.Name
+	ClaimWords int
+
 	// when register allocation is done, maps value ids to locations
 	RegAlloc []Location
 

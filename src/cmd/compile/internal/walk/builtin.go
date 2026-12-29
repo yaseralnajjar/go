@@ -390,8 +390,11 @@ func walkMakeMap(n *ir.MakeExpr, init *ir.Nodes) ir.Node {
 		}
 		// Call runtime.makemap_small to allocate a
 		// map on the heap and initialize the map's seed field.
-		fn := typecheck.LookupRuntime("makemap_small", t.Key(), t.Elem())
-		return mkcall1(fn, n.Type(), init)
+		// It does not know the type, which says whether the map is in a family.
+		if !reflectdata.IsContainerElem(t.Key()) && !reflectdata.IsContainerElem(t.Elem()) {
+			fn := typecheck.LookupRuntime("makemap_small", t.Key(), t.Elem())
+			return mkcall1(fn, n.Type(), init)
+		}
 	}
 
 	if n.Esc() != ir.EscNone {
@@ -660,6 +663,9 @@ func walkPrint(nn *ir.CallExpr, init *ir.Nodes) ir.Node {
 	}
 	nn.Args = t
 
+	if base.Flag.Ownership {
+		return walkOwnershipPrint(nn, init)
+	}
 	calls := []ir.Node{mkcall("printlock", nil, init)}
 	for i, n := range nn.Args {
 		if n.Op() == ir.OLITERAL {

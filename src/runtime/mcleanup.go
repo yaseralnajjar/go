@@ -271,6 +271,9 @@ func (c Cleanup) Stop() {
 	if found == nil {
 		return
 	}
+	if ownclaims {
+		ownreleasecleanup((*specialCleanup)(unsafe.Pointer(found)).cleanup)
+	}
 	lock(&mheap_.speciallock)
 	mheap_.specialCleanupAlloc.free(unsafe.Pointer(found))
 	unlock(&mheap_.speciallock)
@@ -743,6 +746,10 @@ func runCleanups() {
 
 			// Execute the next cleanup.
 			c.call(c.fn, c.arg)
+			if ownclaims {
+				ownreleasecleanup(c)
+				ownstop() // dequeue may block with a lock.
+			}
 
 			if raceenabled {
 				// Restore the old context.

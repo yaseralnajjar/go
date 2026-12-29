@@ -77,6 +77,9 @@ func (p *Pinner) Pin(pointer any) {
 	}
 	ptr := pinnerGetPtr(&pointer)
 	if setPinned(ptr, true) {
+		if ownclaims {
+			ownpin(p.pinner, ptr)
+		}
 		p.refs = append(p.refs, ptr)
 	}
 }
@@ -115,6 +118,14 @@ func (p *pinner) unpin() {
 	for i := range p.refs {
 		setPinned(p.refs[i], false)
 	}
+	if ownclaims {
+		ownunpin(p)
+	}
+	if nogc {
+		// Keep the array for the next use.
+		p.refs = p.refs[:0]
+		return
+	}
 	// The following two lines make all pointers to references
 	// in p.refs unreachable, either by deleting them or dropping
 	// p.refs' backing store (if it was not backed by refStore).
@@ -129,7 +140,11 @@ func pinnerGetPtr(i *any) unsafe.Pointer {
 		panic(errorString("runtime.Pinner: argument is nil"))
 	}
 	if kind := etyp.Kind(); kind != abi.Pointer && kind != abi.UnsafePointer {
-		panic(errorString("runtime.Pinner: argument is not a pointer: " + toRType(etyp).string()))
+		s := "runtime.Pinner: argument is not a pointer: " + toRType(etyp).string()
+		if ownclaims {
+			ownpanictext(errorString(s), s)
+		}
+		panic(errorString(s))
 	}
 	if inUserArenaChunk(uintptr(e.data)) {
 		// Arena-allocated objects are not eligible for pinning.

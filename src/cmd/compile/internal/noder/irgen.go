@@ -23,10 +23,8 @@ import (
 
 var versionErrorRx = regexp.MustCompile(`requires go[0-9]+\.[0-9]+ or later`)
 
-// checkFiles configures and runs the types2 checker on the given
-// parsed source files and then returns the result.
-// The map result value indicates which closures are generated from the bodies of range function loops.
-func checkFiles(m posMap, noders []*noder) (*types2.Package, *types2.Info, map[*syntax.FuncLit]bool) {
+// checkFiles type checks the parsed files and returns the typed syntax.
+func checkFiles(m posMap, noders []*noder) (*types2.Package, *types2.Info, []*syntax.File) {
 	if base.SyntaxErrors() != 0 {
 		base.ErrorExit()
 	}
@@ -204,6 +202,10 @@ recheck:
 		dumpSyntax(pkg, info, files, "midway after recheck")
 	}
 
+	return pkg, info, files
+}
+
+func rewriteRangeFuncs(pkg *types2.Package, info *types2.Info, files []*syntax.File) map[*syntax.FuncLit]bool {
 	// Rewrite range over function to explicit function calls
 	// with the loop bodies converted into new implicit closures.
 	// We do this now, before serialization to unified IR, so that if the
@@ -217,7 +219,7 @@ recheck:
 		dumpSyntax(pkg, info, files, "rangefunc")
 	}
 
-	return pkg, info, rangeInfo
+	return rangeInfo
 }
 
 func dumpSyntax(pkg *types2.Package, info *types2.Info, files []*syntax.File, phase string) {

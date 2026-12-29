@@ -1,0 +1,232 @@
+[!GOOS:linux] skip
+[!GOARCH:amd64] skip
+[!compiler:gc] skip
+env GOAMD64=v1
+env CGO_ENABLED=0
+env GOFLAGS=-buildvcs=false
+env GOBIN=$WORK/bin
+
+# Flag diagnostics identify the option incompatible with checked code.
+! go build -ownership -compiler=gccgo
+stderr 'go: -ownership requires -compiler=gc, got gccgo'
+! go build -ownership -race
+stderr 'go: -ownership cannot be used with -race'
+! go build -ownership -msan
+stderr 'go: -ownership cannot be used with -msan'
+! go build -ownership -asan
+stderr 'go: -ownership cannot be used with -asan'
+! go build -ownership -buildmode=pie
+stderr 'go: -ownership requires an executable build, got -buildmode=pie'
+
+# Checked dependency selection and export files follow the build mode.
+go list -ownership -deps -export -f '{{if eq .ImportPath "example.com/demo/leaf"}}{{.GoFiles}} {{.Export}}{{end}}' .
+stdout '^\[checked.go leaf.go\] .+'
+go list -deps -export -f '{{if eq .ImportPath "example.com/demo/leaf"}}{{.GoFiles}} {{.Export}}{{end}}' .
+stdout '^\[leaf.go ordinary.go\] .+'
+! go list -ownership -m
+stderr 'cannot be used with -m'
+go list -ownership -test .
+stdout '^example.com/demo$'
+
+# A checked package can mix selected upstream and checked files.
+# An ordinary load in the same tree must still use upstream sources.
+go list -ownership -f '{{.ImportPath}} {{.GoFiles}} {{.SFiles}}' sync sync/atomic syscall
+stdout '^sync \[ownership.go\] \[\]$'
+stdout '^sync/atomic \[doc_64.go ownership.go pointer_ownership.go\] \[\]$'
+stdout '^syscall \[net.go ownership_linux_amd64.go .*ztypes_linux_amd64.go\] \[\]$'
+go list -f '{{.ImportPath}} {{.GoFiles}} {{.SFiles}}' sync sync/atomic syscall
+stdout '^sync .*mutex.go '
+stdout '^sync/atomic .*type.go .*asm.s'
+stdout '^syscall .*zsyscall_linux_amd64.go '
+! stdout 'ownership'
+
+# Build the entire requested library and the declarations it needs.
+# Selecting a dependency explicitly must not reuse its reduced archive.
+go build -ownership strings bytes encoding/hex encoding/json
+go list -ownership -f '{{.Standard}} {{.GoFiles}} {{.Imports}}' encoding/json
+stdout '^true \[ownership_encode.go ownership_scan.go\] \[encoding/binary internal/goexperiment internal/ownership io strconv unicode/utf8\]$'
+go list -f '{{.GoFiles}}' encoding/json
+stdout 'scanner.go'
+! stdout 'ownership_'
+go build -ownership -o reader.a ./reader
+exists reader.a
+! go build -ownership ./reader ./extra
+stderr 'ownership:'
+! go build -ownership ./extra
+stderr 'ownership:'
+go build -ownership ./reader
+go build ./reader ./extra
+# Returning a checked closure now works across an import. The caller
+# must bind the result locally. Returning an unknown function is unsupported.
+go run -ownership ./bound
+stderr '^42$'
+! go build -ownership -o immediate.checked ./immediate
+stderr 'ownership:'
+go build -o client.bin ./client
+! go build -ownership -o client.checked ./client
+stderr 'ownership:'
+
+# os.Args is available before user initialization and remains a checked
+# read-only table. Ordinary builds must still see the complete os package.
+go list -ownership -f '{{.Standard}} {{.GoFiles}} {{.Imports}}' os
+stdout '^true \[ownership_linux_amd64.go\] \[internal/oserror syscall\]$'
+go run -ownership ./args first second
+stderr '^first/second$'
+go build -ownership -o $WORK/mixed/ . ./args
+exec $WORK/mixed/args first second
+stderr '^first/second$'
+exec $WORK/mixed/demo
+stderr '^checked$'
+go build -ownership -o $WORK/small .
+go tool nm $WORK/small
+! stdout 'runtime\.ownership(InitArgs|StartTable|ReleaseArgs|DropTable)$'
+go run -ownership ./args first second
+stderr '^first/second$'
+go list -f '{{.GoFiles}}' os
+stdout 'proc.go'
+! stdout 'ownership_linux_amd64.go'
+go run ./args first second
+stderr '^first/second$'
+env GO111MODULE=off
+go run -ownership args/main.go first second
+stderr '^first/second$'
+env GO111MODULE=
+
+# Run and install must select both checked packages and the checked runtime.
+go run -ownership .
+stderr '^checked$'
+go run -ownership main.go
+stderr '^checked$'
+go install -ownership .
+exec $GOBIN/demo
+stderr '^checked$'
+go version -m $GOBIN/demo
+stdout 'build\s+-ownership=true'
+go tool nm $GOBIN/demo
+stdout '_rt0_amd64_linux_ownership'
+! stdout 'runtime\.mallocgc$'
+
+# A subsequent ordinary install must not reuse a checked executable.
+go install .
+go version -m $GOBIN/demo
+! stdout 'build\s+-ownership='
+exec $GOBIN/demo
+stderr '^ordinary$'
+
+# Packages with no tests still build their checked sources. Explicit
+# test binary arguments retain their usual meaning for ordinary tests.
+go test -ownership .
+stdout '\[no test files\]'
+env GOFLAGS='-buildvcs=false -ownership'
+go test .
+stdout '\[no test files\]'
+env GOFLAGS=-buildvcs=false
+cp test.input main_test.go
+go test -ownership=false .
+go test . -args -ownership
+
+# Rejection in a dependency must prevent execution and installation.
+cp invalid.input leaf/leaf.go
+! go test -ownership ./leaf
+stderr 'ownership:'
+! go list -ownership -deps -export .
+stderr 'ownership:'
+go list -deps -export .
+! go run -ownership .
+stderr 'ownership:'
+! go install -ownership .
+stderr 'ownership:'
+exec $GOBIN/demo
+stderr '^ordinary$'
+
+-- go.mod --
+module example.com/demo
+go 1.27
+-- main.go --
+package main
+
+import "example.com/demo/leaf"
+
+func main() {
+	p := leaf.Cell(5)
+	p = leaf.Cell(*p + 1)
+	if *p == 6 {
+		leaf.Report()
+	}
+}
+-- leaf/leaf.go --
+package leaf
+
+func Cell(n int) *int {
+	p := new(int)
+	*p = n
+	return p
+}
+-- leaf/checked.go --
+//go:build goownership && purego
+
+package leaf
+func Report() { println("checked") }
+-- leaf/ordinary.go --
+//go:build !goownership && !purego
+
+package leaf
+func Report() { println("ordinary") }
+-- invalid.input --
+package leaf
+var global int
+func Cell(n int) *int { global = n; return &global }
+-- test.input --
+package main
+import (
+	"flag"
+	"testing"
+)
+var custom = flag.Bool("ownership", false, "")
+func TestMainProgram(t *testing.T) { main() }
+
+-- reader/reader.go --
+package reader
+import "example.com/demo/extra"
+func Value() int { return extra.Value() }
+-- extra/extra.go --
+package extra
+func Value() int { return 42 }
+func Keep(n int) func() int { return func() int { return n } }
+func Retain(f func() int) func() int { return f }
+-- bound/main.go --
+package main
+import (
+	"example.com/demo/extra"
+	"example.com/demo/reader"
+)
+func main() { f := extra.Keep(reader.Value()); println(f()) }
+-- immediate/main.go --
+package main
+import (
+	"example.com/demo/extra"
+	"example.com/demo/reader"
+)
+func main() { println(extra.Keep(reader.Value())()) }
+-- client/main.go --
+package main
+import (
+	"example.com/demo/extra"
+	"example.com/demo/reader"
+)
+func main() { f := extra.Keep(reader.Value()); println(extra.Retain(f)()) }
+
+-- args/main.go --
+package main
+import (
+	"os"
+	"strings"
+)
+func init() {
+	if len(os.Args) > 1 {
+		words := os.Args[1:]
+		joined := strings.Join(words, "/")
+		println(joined)
+	}
+}
+func main() {}

@@ -360,6 +360,9 @@ func deferproc(fn func()) {
 	d := newdefer()
 	d.link = gp._defer
 	gp._defer = d
+	if ownclaims {
+		ownretain(*(*unsafe.Pointer)(unsafe.Pointer(&fn))) // See ownstartdefer.
+	}
 	d.fn = fn
 	d.pc = sys.GetCallerPC()
 	// We must not be preempted between calling GetCallerSP and
@@ -474,6 +477,9 @@ func deferrangefunc() any {
 	d.rangefunc = true
 	d.head = new(atomic.Pointer[_defer])
 
+	if ownclaims {
+		ownretain(unsafe.Pointer(d.head)) // for the result; d has one, too
+	}
 	return d.head
 }
 
@@ -490,6 +496,9 @@ func deferprocat(fn func(), frame any) {
 		racewritepc(unsafe.Pointer(head), sys.GetCallerPC(), abi.FuncPCABIInternal(deferprocat))
 	}
 	d1 := newdefer()
+	if ownclaims {
+		ownretain(*(*unsafe.Pointer)(unsafe.Pointer(&fn))) // See ownstartdefer.
+	}
 	d1.fn = fn
 	for {
 		d1.link = head.Load()
@@ -520,6 +529,9 @@ func deferconvert(d0 *_defer) {
 			break
 		}
 	}
+	if ownclaims {
+		ownrelease(unsafe.Pointer(head))
+	}
 	if d == nil {
 		return
 	}
@@ -546,6 +558,10 @@ func deferprocStack(d *_defer) {
 	if gp.m.curg != gp {
 		// go code on the system stack can't defer
 		throw("defer on system stack")
+	}
+
+	if ownclaims {
+		ownretain(*(*unsafe.Pointer)(unsafe.Pointer(&d.fn))) // See ownstartdefer.
 	}
 
 	// fn is already set.
@@ -599,7 +615,11 @@ func newdefer() *_defer {
 
 	if d == nil {
 		// Allocate new defer.
-		d = new(_defer)
+		if nogc {
+			d = (*_defer)(newrecord(unsafe.Sizeof(*d)))
+		} else {
+			d = new(_defer)
+		}
 	}
 	d.heap = true
 	return d
@@ -694,6 +714,12 @@ func Goexit() {
 		fn()
 	}
 
+	if ownclaims {
+		gp, pc, sp := getg(), sys.GetCallerPC(), sys.GetCallerSP()
+		systemstack(func() {
+			ownunwind(gp, pc, sp, ^uintptr(0)) // all frames
+		})
+	}
 	goexit1()
 }
 
@@ -904,6 +930,9 @@ func (p *_panic) start(pc uintptr, sp unsafe.Pointer) {
 			p.retpc = s.retpc
 			p.deferBitsPtr = (*byte)(add(sp, s.deferBitsOffset))
 			p.slotsPtr = add(sp, s.slotsOffset)
+			if nogc {
+				freerecord(unsafe.Pointer(s), unsafe.Sizeof(*s))
+			}
 		}
 
 		return
@@ -928,6 +957,9 @@ func (p *_panic) start(pc uintptr, sp unsafe.Pointer) {
 // Note: The "ok bool" result is necessary to correctly handle when
 // the deferred function itself was nil (e.g., "defer (func())(nil)").
 func (p *_panic) nextDefer() (func(), bool) {
+	if ownclaims {
+		ownenddefer(p)
+	}
 	gp := getg()
 
 	if !p.deferreturn {
@@ -977,6 +1009,9 @@ func (p *_panic) nextDefer() (func(), bool) {
 			}
 
 			fn := d.fn
+			if ownclaims {
+				ownstartdefer(p, fn)
+			}
 
 			p.retpc = d.pc
 
@@ -1164,6 +1199,9 @@ func gorecover() any {
 		return nil
 	}
 	p.recovered = true
+	if ownclaims {
+		ownretain(efaceOf(&p.arg).data)
+	}
 	return p.arg
 }
 
@@ -1349,6 +1387,9 @@ func recovery(gp *g) {
 			saveOpenDeferState = false // goexit is unwinding the stack anyway
 			break
 		}
+		if ownclaims {
+			ownendpanic(p)
+		}
 
 		runningPanicDefers.Add(-1)
 	}
@@ -1365,7 +1406,13 @@ func recovery(gp *g) {
 		// If we're returning to deferreturn and there are more open-coded
 		// defers for it to call, save enough state for it to be able to
 		// pick up where p0 left off.
-		gp.param = unsafe.Pointer(&savedOpenDeferState{
+		var s *savedOpenDeferState
+		if nogc {
+			s = (*savedOpenDeferState)(newrecord(unsafe.Sizeof(*s)))
+		} else {
+			s = new(savedOpenDeferState)
+		}
+		*s = savedOpenDeferState{
 			retpc: p0.retpc,
 
 			// We need to save deferBitsPtr and slotsPtr too, but those are
@@ -1373,7 +1420,8 @@ func recovery(gp *g) {
 			// to the stack, save them as offsets from SP.
 			deferBitsOffset: uintptr(unsafe.Pointer(p0.deferBitsPtr)) - uintptr(p0.sp),
 			slotsOffset:     uintptr(p0.slotsPtr) - uintptr(p0.sp),
-		})
+		}
+		gp.param = unsafe.Pointer(s)
 	}
 
 	// TODO(mdempsky): Currently, we rely on frames containing "defer"
@@ -1404,6 +1452,9 @@ func recovery(gp *g) {
 	if sp != 0 && (sp < gp.stack.lo || gp.stack.hi < sp) {
 		print("recover: ", hex(sp), " not in [", hex(gp.stack.lo), ", ", hex(gp.stack.hi), "]\n")
 		throw("bad recovery")
+	}
+	if ownclaims {
+		ownunwind(gp, gp.sched.pc, gp.sched.sp, sp)
 	}
 
 	// branch directly to the deferreturn

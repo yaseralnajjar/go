@@ -39,4 +39,25 @@ type Package struct {
 	// for -buildmode=plugin (i.e., compiling package main and -dynlink
 	// is set).
 	PluginExports []*Name
+
+	// Lifetimes has the summaries that package lifetime made for functions,
+	// encoded for the export data. Imported ones come from there.
+	Lifetimes map[*Func]string
+
+	// Linked has the functions without a body that go:linkname connects with a
+	// function of another package that has an entry in Lifetimes.
+	Linked map[*Func]*Func
+
+	// Only checked compilations carry ownership state.
+	*PackageOwnership
+}
+
+// NewPackage creates the IR for a compilation. Set up ownership state
+// before reading imports, which may supply summaries for local calls.
+func NewPackage(ownership bool) *Package {
+	p := &Package{Lifetimes: make(map[*Func]string), Linked: make(map[*Func]*Func)}
+	if ownership {
+		p.PackageOwnership = new(PackageOwnership)
+	}
+	return p
 }

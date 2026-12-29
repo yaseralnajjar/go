@@ -33,6 +33,16 @@ func InitLSym(f *Func, hasBody bool) {
 	}
 }
 
+// InitSecondLSym makes s the symbol of f, which has been compiled, so that it can be
+// compiled once more in another form.
+func (f *Func) InitSecondLSym(s *obj.LSym) {
+	s.Set(obj.AttrCFunc, f.LSym.CFunc())
+	reflectMethod := f.LSym.ReflectMethod()
+	f.LSym = s
+	setupTextLSym(f, 0)
+	s.Set(obj.AttrReflectMethod, reflectMethod)
+}
+
 // setupTextLSym initializes the LSym for a with-body text symbol.
 func setupTextLSym(f *Func, flag int) {
 	if f.Dupok() {

@@ -93,10 +93,18 @@ func mapiterinit(t *abi.MapType, m *maps.Map, it *linknameIter) {
 
 	it.typ = t
 
+	if ownclaims {
+		ownrelease(unsafe.Pointer(it.it))
+	}
 	it.it = new(maps.Iter)
 	it.it.Init(t, m)
 	it.it.Next()
 
+	if ownclaims {
+		// What Key and Elem return has claims for the slots.
+		ownrelease(it.key)
+		ownrelease(it.elem)
+	}
 	it.key = it.it.Key()
 	it.elem = it.it.Elem()
 }
@@ -146,6 +154,11 @@ func mapiternext(it *linknameIter) {
 
 	it.it.Next()
 
+	if ownclaims {
+		// As in mapiterinit.
+		ownrelease(it.key)
+		ownrelease(it.elem)
+	}
 	it.key = it.it.Key()
 	it.elem = it.it.Elem()
 }

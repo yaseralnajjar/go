@@ -26,7 +26,7 @@ const (
 	mutexLocked = 1 << iota // mutex is locked
 	mutexWoken
 	mutexStarving
-	mutexWaiterShift = iota
+	mutexWaiterShift = iota + ownMutexBits
 
 	// Mutex fairness.
 	//
@@ -101,7 +101,7 @@ func (m *Mutex) lockSlow() {
 	for {
 		// Don't spin in starvation mode, ownership is handed off to waiters
 		// so we won't be able to acquire the mutex anyway.
-		if old&(mutexLocked|mutexStarving) == mutexLocked && runtime_canSpin(iter) {
+		if old&(mutexLocked|mutexHandoff) == mutexLocked && runtime_canSpin(iter) {
 			// Active spinning makes sense.
 			// Try to set mutexWoken flag to inform Unlock
 			// to not wake other blocked goroutines.
@@ -109,6 +109,13 @@ func (m *Mutex) lockSlow() {
 				atomic.CompareAndSwapInt32(&m.state, old, old|mutexWoken) {
 				awoke = true
 			}
+			runtime_doSpin()
+			iter++
+			old = m.state
+			continue
+		}
+		if ownheap && old&(mutexLocked|mutexStarving|mutexHandoff) == mutexStarving && runtime_canSpin(iter) {
+			// Unlock is about to finish.
 			runtime_doSpin()
 			iter++
 			old = m.state
@@ -127,7 +134,7 @@ func (m *Mutex) lockSlow() {
 		// Unlock expects that starving mutex has waiters, which will not
 		// be true in this case.
 		if starving && old&mutexLocked != 0 {
-			new |= mutexStarving
+			new |= mutexStarving | mutexHandoff
 		}
 		if awoke {
 			// The goroutine has been woken from sleep,
@@ -136,6 +143,9 @@ func (m *Mutex) lockSlow() {
 				throw("sync: inconsistent mutex state")
 			}
 			new &^= mutexWoken
+		}
+		if ownheap && new>>mutexWaiterShift != 0 && new&mutexWoken == 0 {
+			new |= mutexStarving // see ownheap
 		}
 		if atomic.CompareAndSwapInt32(&m.state, old, new) {
 			if old&(mutexLocked|mutexStarving) == 0 {
@@ -149,13 +159,31 @@ func (m *Mutex) lockSlow() {
 			runtime_SemacquireMutex(&m.sema, queueLifo, 2)
 			starving = starving || runtime_nanotime()-waitStartTime > starvationThresholdNs
 			old = m.state
-			if old&mutexStarving != 0 {
+			if old&mutexHandoff != 0 {
 				// If this goroutine was woken and mutex is in starvation mode,
 				// ownership was handed off to us but mutex is in somewhat
 				// inconsistent state: mutexLocked is not set and we are still
 				// accounted as waiter. Fix that.
 				if old&(mutexLocked|mutexWoken) != 0 || old>>mutexWaiterShift == 0 {
 					throw("sync: inconsistent mutex state")
+				}
+				if ownheap {
+					// As below, but mutexStarving stays set if there are other
+					// waiters, even if one has come just now.
+					for {
+						new := old + mutexLocked - 1<<mutexWaiterShift
+						if !starving || old>>mutexWaiterShift == 1 {
+							new &^= mutexHandoff
+						}
+						if new>>mutexWaiterShift == 0 {
+							new &^= mutexStarving
+						}
+						if atomic.CompareAndSwapInt32(&m.state, old, new) {
+							break
+						}
+						old = m.state
+					}
+					break
 				}
 				delta := int32(mutexLocked - 1<<mutexWaiterShift)
 				if !starving || old>>mutexWaiterShift == 1 {
@@ -202,6 +230,26 @@ func (m *Mutex) Unlock() {
 func (m *Mutex) unlockSlow(new int32) {
 	if (new+mutexLocked)&mutexLocked == 0 {
 		fatal("sync: unlock of unlocked mutex")
+	}
+	if ownheap && new&(mutexStarving|mutexHandoff) == mutexStarving {
+		// Until mutexStarving is cleared, others can only start to wait.
+		// After that, the goroutine that gets the semaphore cannot return
+		// from Lock before this one has released it.
+		for {
+			old := new
+			new = old - mutexStarving
+			wake := old&mutexWoken == 0
+			if wake {
+				new = (new - 1<<mutexWaiterShift) | mutexWoken
+			}
+			if atomic.CompareAndSwapInt32(&m.state, old, new) {
+				if wake {
+					runtime_Semrelease(&m.sema, false, 2)
+				}
+				return
+			}
+			new = m.state
+		}
 	}
 	if new&mutexStarving == 0 {
 		old := new

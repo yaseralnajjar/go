@@ -76,9 +76,19 @@ func newTable(typ *abi.MapType, capacity uint64, index int, localDepth uint8) *t
 		capacity = abi.MapGroupSlots
 	}
 
-	t := &table{
-		index:      index,
-		localDepth: localDepth,
+	var t *table
+	if ownheap {
+		t = newTableHeader()
+		t.index = index
+		t.localDepth = localDepth
+	} else {
+		t = &table{
+			index:      index,
+			localDepth: localDepth,
+		}
+		if ownfamilies {
+			join(typ, unsafe.Pointer(t), tablePaths)
+		}
 	}
 
 	if capacity > maxTableCapacity {
@@ -337,7 +347,12 @@ func (t *table) PutSlot(typ *abi.MapType, m *Map, hash uintptr, key unsafe.Point
 		if t.growthLeft > 0 {
 			slotKey := g.key(typ, i)
 			if typ.IndirectKey() {
-				kmem := newobject(typ.Key)
+				var kmem unsafe.Pointer
+				if ownheap {
+					kmem = keyMemory(typ, m, key, slotKey)
+				} else {
+					kmem = newobject(typ.Key)
+				}
 				*(*unsafe.Pointer)(slotKey) = kmem
 				slotKey = kmem
 			}
@@ -345,7 +360,12 @@ func (t *table) PutSlot(typ *abi.MapType, m *Map, hash uintptr, key unsafe.Point
 
 			slotElem := g.elem(typ, i)
 			if typ.IndirectElem() {
-				emem := newobject(typ.Elem)
+				var emem unsafe.Pointer
+				if ownheap {
+					emem = elemMemory(typ, m, slotElem)
+				} else {
+					emem = newobject(typ.Elem)
+				}
 				*(*unsafe.Pointer)(slotElem) = emem
 				slotElem = emem
 			}
@@ -498,6 +518,9 @@ func (t *table) Delete(typ *abi.MapType, m *Map, hash uintptr, key unsafe.Pointe
 				if typ.IndirectKey() {
 					// Clearing the pointer is sufficient.
 					*(*unsafe.Pointer)(origSlotKey) = nil
+					if ownheap {
+						dropKey(m, slotKey)
+					}
 				} else if typ.Key.Pointers() {
 					// Only bothing clear the key if there
 					// are pointers in it.
@@ -507,6 +530,9 @@ func (t *table) Delete(typ *abi.MapType, m *Map, hash uintptr, key unsafe.Pointe
 				slotElem := g.elem(typ, i)
 				if typ.IndirectElem() {
 					// Clearing the pointer is sufficient.
+					if ownheap {
+						dropElem(m, *(*unsafe.Pointer)(slotElem))
+					}
 					*(*unsafe.Pointer)(slotElem) = nil
 				} else {
 					// Unlike keys, always clear the elem (even if
@@ -859,6 +885,9 @@ func (it *Iter) grownKeyElem(key unsafe.Pointer, slotIdx uintptr) (unsafe.Pointe
 		// This entry doesn't exist anymore.
 		return nil, nil, false
 	}
+	if ownheap && !mayReturn(it, key, newKey) {
+		return nil, nil, false
+	}
 
 	return newKey, newElem, true
 }
@@ -918,6 +947,9 @@ func (it *Iter) Next() {
 						continue
 					}
 				} else {
+					if ownheap && !mayReturn(it, key, newKey) {
+						continue
+					}
 					key = newKey
 					elem = newElem
 				}
@@ -1281,6 +1313,9 @@ func (t *table) split(typ *abi.MapType, m *Map) {
 
 	m.installTableSplit(t, left, right)
 	t.index = -1
+	if ownheap {
+		tableReplaced(m, t)
+	}
 }
 
 // grow the capacity of the table by allocating a new table with a bigger array
@@ -1319,6 +1354,9 @@ func (t *table) grow(typ *abi.MapType, m *Map, newCapacity uint16) {
 	newTable.checkInvariants(typ, m)
 	m.replaceTable(newTable)
 	t.index = -1
+	if ownheap {
+		tableReplaced(m, t)
+	}
 }
 
 // probeSeq maintains the state for a probe sequence that iterates through the
@@ -1356,7 +1394,15 @@ func (s probeSeq) next() probeSeq {
 
 func (t *table) clone(typ *abi.MapType) *table {
 	// Shallow copy the table structure.
-	t2 := new(table)
+	var t2 *table
+	if ownheap {
+		t2 = newTableHeader()
+	} else {
+		t2 = new(table)
+		if ownfamilies {
+			join(typ, unsafe.Pointer(t2), tablePaths)
+		}
+	}
 	*t2 = *t
 	t = t2
 

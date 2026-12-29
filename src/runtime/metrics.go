@@ -86,6 +86,11 @@ func initMetrics() {
 	sizeClassBuckets = append(sizeClassBuckets, float64Inf())
 
 	timeHistBuckets = timeHistogramMetricsBuckets()
+	if ownclaims {
+		// Each histogram refers to one of them. See float64HistOrInit.
+		ownkeep(unsafe.Pointer(&sizeClassBuckets[0]))
+		ownkeep(unsafe.Pointer(&timeHistBuckets[0]))
+	}
 	metrics = map[string]metricData{
 		"/cgo/go-to-c-calls:calls": {
 			compute: func(_ *statAggregate, out *metricValue) {
@@ -570,6 +575,9 @@ func (f metricReader) compute(_ *statAggregate, out *metricValue) {
 
 //go:linkname godebug_registerMetric internal/godebug.registerMetric
 func godebug_registerMetric(name string, read func() uint64) {
+	if ownclaims {
+		ownretain(*(*unsafe.Pointer)(unsafe.Pointer(&read)))
+	}
 	metricsLock()
 	initMetrics()
 	d, ok := metrics[name]
@@ -687,6 +695,12 @@ func (a *heapStatsAggregate) compute() {
 	for i := range a.smallAllocCount {
 		na := a.smallAllocCount[i]
 		nf := a.smallFreeCount[i]
+		if ownheap && na < nf {
+			// Each P adds its counts late, so those of the P that has
+			// allocated an object can be missing.
+			na = nf
+			a.smallAllocCount[i] = na
+		}
 		a.totalAllocs += na
 		a.totalFrees += nf
 		a.totalAllocated += na * uint64(gc.SizeClassToSize[i])

@@ -123,9 +123,18 @@ func (v *visitor) node(n ir.Node) {
 
 	case ir.OAS:
 		n := n.(*ir.AssignStmt)
+		// Ownership lowering can put executable guards in an
+		// assignment's Init list. A failure edge may read the
+		// destination's old value even when the new one is dead.
+		if base.Flag.Ownership {
+			v.nodes(n.Init())
+		}
 		v.assign(n.Pos(), &n.X, &n.Y, false)
 	case ir.OAS2:
 		n := n.(*ir.AssignListStmt)
+		if base.Flag.Ownership {
+			v.nodes(n.Init())
+		}
 
 		// If all LHS vars are blank, treat them as intentional
 		// uses of corresponding RHS vars.  If any are non-blank

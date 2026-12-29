@@ -66,9 +66,6 @@ TEXT ·LoadUint64(SB),NOSPLIT,$0
 TEXT ·LoadUintptr(SB),NOSPLIT,$0
 	JMP	internal∕runtime∕atomic·Loaduintptr(SB)
 
-TEXT ·LoadPointer(SB),NOSPLIT,$0
-	JMP	internal∕runtime∕atomic·Loadp(SB)
-
 TEXT ·StoreInt32(SB),NOSPLIT,$0
 	JMP	internal∕runtime∕atomic·Store(SB)
 

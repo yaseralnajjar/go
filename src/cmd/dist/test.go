@@ -559,6 +559,16 @@ func (t *tester) registerStdTest(pkg string) {
 	const stdTestHeading = "Testing packages." // known to addTest for a safety check
 	gcflags := gogcflags
 	name := testName(pkg, "")
+	// The ownership integration suite compiles thousands of small
+	// programs under several compiler profiles. Run it separately so
+	// its deadline does not change the timeout for other packages.
+	if pkg == "cmd/compile/internal/ownership" {
+		t.addTest(name, stdTestHeading, func(dt *distTest) error {
+			t.runPending(dt)
+			return (&goTest{pkg: pkg, gcflags: gcflags, timeout: 2 * time.Hour}).run(t)
+		})
+		return
+	}
 	if t.runRx == nil || t.runRx.MatchString(name) == t.runRxWant {
 		stdMatches = append(stdMatches, pkg)
 	}

@@ -123,11 +123,14 @@ type ArchSyms struct {
 	DynSym  loader.Sym
 	DynStr  loader.Sym
 
+	ownership         bool // executable uses the freestanding ownership entry point
 	unreachableMethod loader.Sym
 
 	// Symbol containing a list of all the inittasks that need
 	// to be run at startup.
-	mainInittasks loader.Sym
+	mainInittasks        loader.Sym
+	ownershipInitRunner  loader.Sym
+	ownershipInitTargets []loader.Sym
 }
 
 // mkArchSym is a helper for setArchSyms, to set up a special symbol.
@@ -152,7 +155,9 @@ func (ctxt *Link) setArchSyms() {
 	ctxt.mkArchSym(".dynamic", 0, &ctxt.Dynamic)
 	ctxt.mkArchSym(".dynsym", 0, &ctxt.DynSym)
 	ctxt.mkArchSym(".dynstr", 0, &ctxt.DynStr)
-	ctxt.mkArchSym("runtime.unreachableMethod", abiInternalVer, &ctxt.unreachableMethod)
+	if !ctxt.ownership {
+		ctxt.mkArchSym("runtime.unreachableMethod", abiInternalVer, &ctxt.unreachableMethod)
+	}
 
 	if ctxt.IsPPC64() {
 		ctxt.mkArchSym("TOC", 0, &ctxt.TOC)
@@ -580,6 +585,13 @@ func (ctxt *Link) loadlib() {
 	// internal linker support on some platforms which may not be implemented.
 	ctxt.canUsePlugins = ctxt.LibraryByPkg["plugin"] != nil && iscgo &&
 		platform.BuildModeSupported("gc", "plugin", buildcfg.GOOS, buildcfg.GOARCH)
+
+	// Native archive members bypass the Go object reader and carry no
+	// ownership metadata. Reject them before choosing a linker or loading
+	// their sections, even if they only contain data or are unreachable.
+	if main := ctxt.LibraryByPkg["main"]; main != nil && main.Ownership && len(hostobj) != 0 {
+		Exitf("ownership: native object %s is unsupported", hostobj[0].pn)
+	}
 
 	// We now have enough information to determine the link mode.
 	determineLinkMode(ctxt)
@@ -2416,6 +2428,7 @@ func hostlinkArchArgs(arch *sys.Arch) []string {
 }
 
 var wantHdr = objabi.HeaderString()
+var ownershipHdr = objabi.OwnershipLinkHeader()
 
 // ldobj loads an input object. If it is a host object (an object
 // compiled by a non-Go compiler) it returns the Hostobj pointer. If
@@ -2537,8 +2550,14 @@ func ldobj(ctxt *Link, f *bio.Reader, lib *sym.Library, length int64, pn string,
 	}
 
 	// First, check that the basic GOOS, GOARCH, and Version match.
-	if line != wantHdr && !*flagF {
-		Errorf("%s: linked object header mismatch:\nhave %q\nwant %q\n", pn, line, wantHdr)
+	ownershipHeader := line == ownershipHdr
+	if line != wantHdr && !ownershipHeader {
+		if i := strings.LastIndexByte(line, ' '); strings.HasPrefix(line[i+1:], "ownership-v") {
+			Exitf("%s: incompatible ownership object version; rebuild the package with this toolchain", pn)
+		}
+		if !*flagF {
+			Errorf("%s: linked object header mismatch:\nhave %q\nwant %q\n", pn, line, wantHdr)
+		}
 	}
 
 	// Skip over exports and other info -- ends with \n!\n.
@@ -2579,7 +2598,7 @@ func ldobj(ctxt *Link, f *bio.Reader, lib *sym.Library, length int64, pn string,
 	ldpkg(ctxt, f, lib, import1-import0-2, pn) // -2 for !\n
 	f.MustSeek(import1, 0)
 
-	fingerprint := ctxt.loader.Preload(ctxt.IncVersion(), f, lib, unit, eof-f.Offset())
+	fingerprint := ctxt.loader.Preload(ctxt.IncVersion(), f, lib, unit, eof-f.Offset(), ownershipHeader)
 	if !fingerprint.IsZero() { // Assembly objects don't have fingerprints. Ignore them.
 		// Check fingerprint, to ensure the importing and imported packages
 		// have consistent view of symbol indices.

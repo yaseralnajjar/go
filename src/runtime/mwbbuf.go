@@ -164,6 +164,10 @@ func (b *wbBuf) get2() *[2]uintptr {
 //go:nowritebarrierrec
 //go:nosplit
 func wbBufFlush() {
+	if nogc {
+		throw("write barrier without a garbage collector")
+	}
+
 	// Note: Every possible return from this function must reset
 	// the buffer's next pointer to prevent buffer overflow.
 

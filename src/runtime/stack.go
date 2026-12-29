@@ -748,6 +748,10 @@ func adjustframe(frame *stkframe, adjinfo *adjustinfo) {
 		adjustpointer(adjinfo, unsafe.Pointer(frame.fp+goarch.PtrSize))
 	}
 
+	if ownclaims {
+		// Even in a dead frame, since ownunwind looks at them.
+		ownadjustframe(frame, adjinfo)
+	}
 	if frame.continpc == 0 {
 		// Frame is dead. The program might still see the frame pointer
 		// saved in the frame, adjusted above, but we don't need to
@@ -844,6 +848,9 @@ func adjustpanics(gp *g, adjinfo *adjustinfo) {
 	// Panics are on stack and already adjusted.
 	// Update pointer to head of list in G.
 	adjustpointer(adjinfo, unsafe.Pointer(&gp._panic))
+	if ownclaims {
+		ownadjustreturns(gp, adjinfo)
+	}
 }
 
 func adjustsudogs(gp *g, adjinfo *adjustinfo) {
@@ -864,6 +871,10 @@ func fillstack(stk stack, b byte) {
 func findsghi(gp *g, stk stack) uintptr {
 	var sghi uintptr
 	for sg := gp.waiting; sg != nil; sg = sg.waitlink {
+		if ownheap {
+			sghi = max(sghi, ownsudoghi(sg, stk))
+			continue
+		}
 		p := sg.elem.uintptr() + uintptr(sg.c.get().elemsize)
 		if stk.lo <= p && p < stk.hi && p > sghi {
 			sghi = p
@@ -883,6 +894,10 @@ func syncadjustsudogs(gp *g, used uintptr, adjinfo *adjustinfo) uintptr {
 	// Lock channels to prevent concurrent send/receive.
 	var lastc *hchan
 	for sg := gp.waiting; sg != nil; sg = sg.waitlink {
+		if ownheap {
+			lastc = ownlockchan(sg, lastc)
+			continue
+		}
 		if sg.c.get() != lastc {
 			// There is a ranking cycle here between gscan bit and
 			// hchan locks. Normally, we only allow acquiring hchan
@@ -915,6 +930,9 @@ func syncadjustsudogs(gp *g, used uintptr, adjinfo *adjustinfo) uintptr {
 	// Unlock channels.
 	lastc = nil
 	for sg := gp.waiting; sg != nil; sg = sg.waitlink {
+		if ownheap && ownchanof(sg) == nil {
+			continue
+		}
 		if sg.c.get() != lastc {
 			unlock(&sg.c.get().lock)
 		}

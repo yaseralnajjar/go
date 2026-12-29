@@ -141,6 +141,10 @@ func gcMarkWorkAvailable() bool {
 //
 //go:nowritebarrier
 func scanObject(b uintptr, gcw *gcWork) {
+	if nogc {
+		return
+	}
+
 	// Prefetch object before we scan it.
 	//
 	// This will overlap fetching the beginning of the object with initial

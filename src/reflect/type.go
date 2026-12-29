@@ -1439,6 +1439,7 @@ func (t *rtype) ptrTo() *abi.Type {
 
 	pp.Elem = at
 
+	ownkeep(unsafe.Pointer(&pp))
 	pi, _ := ptrMap.LoadOrStore(t, &pp)
 	return &pi.(*ptrType).Type
 }
@@ -1873,6 +1874,7 @@ func ChanOf(dir ChanDir, t Type) Type {
 	ch.Hash = fnv1(typ.Hash, 'c', byte(dir))
 	ch.Elem = typ
 
+	ownkeep(unsafe.Pointer(&ch))
 	ti, _ := lookupCache.LoadOrStore(ckey, toRType(&ch.Type))
 	return ti.(Type)
 }
@@ -1996,6 +1998,7 @@ func FuncOf(in, out []Type, variadic bool) Type {
 	// Populate the remaining fields of ft and store in cache.
 	ft.Str = resolveReflectName(newName(str, "", false, false))
 	ft.PtrToThis = 0
+	ownkeep(unsafe.Pointer(ft))
 	return addToCache(&ft.Type)
 }
 func stringFor(t *abi.Type) string {
@@ -2157,6 +2160,7 @@ func SliceOf(t Type) Type {
 	slice.Elem = typ
 	slice.PtrToThis = 0
 
+	ownkeep(unsafe.Pointer(&slice))
 	ti, _ := lookupCache.LoadOrStore(ckey, toRType(&slice.Type))
 	return ti.(Type)
 }
@@ -2588,6 +2592,7 @@ func StructOf(fields []StructField) Type {
 		typ.TFlag &^= abi.TFlagDirectIface
 	}
 
+	ownkeep(unsafe.Pointer(typ))
 	return addToCache(toType(&typ.Type))
 }
 
@@ -2761,6 +2766,7 @@ func ArrayOf(length int, elem Type) Type {
 		array.TFlag &^= abi.TFlagDirectIface
 	}
 
+	ownkeep(unsafe.Pointer(&array))
 	ti, _ := lookupCache.LoadOrStore(ckey, toRType(&array.Type))
 	return ti.(Type)
 }
@@ -2935,7 +2941,13 @@ func addTypeBits(bv *bitVector, offset uintptr, t *abi.Type) {
 		for bv.n < uint32(offset/goarch.PtrSize) {
 			bv.append(0)
 		}
-		bv.append(1)
+		if ownclaims {
+			// As in the types that the compiler makes, the type word does
+			// not count. A type is never dropped.
+			bv.append(0)
+		} else {
+			bv.append(1)
+		}
 		bv.append(1)
 
 	case Array:

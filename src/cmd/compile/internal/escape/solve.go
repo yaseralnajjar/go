@@ -131,6 +131,9 @@ func (b *batch) walkOne(root *location, walkgen uint32, enqueue func(*location))
 			if root.hasAttr(attrPersists) {
 				newAttrs |= attrPersists
 			}
+			if n, ok := root.n.(*ir.Name); ok && (l.attrs|newAttrs)&attrEscapes == 0 {
+				n.SetHoldsFrameAddr(true)
+			}
 		}
 
 		if derefs == 0 {

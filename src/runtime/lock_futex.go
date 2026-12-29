@@ -120,6 +120,9 @@ func notetsleepg(n *note, ns int64) bool {
 		throw("notetsleepg on g0")
 	}
 
+	if ownclaims {
+		ownstop()
+	}
 	entersyscallblock()
 	ok := notetsleep_internal(n, ns)
 	exitsyscall()

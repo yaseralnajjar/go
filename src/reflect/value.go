@@ -498,16 +498,15 @@ func (v Value) call(op string, in []Value) []Value {
 		// Guaranteed to only be one word in size,
 		// so it will only take up exactly 1 abiStep (either
 		// in a register or on the stack).
+		word := rcvrWord(rcvr)
 		switch st := abid.call.steps[0]; st.kind {
 		case abiStepStack:
-			storeRcvr(rcvr, stackArgs)
+			*(*unsafe.Pointer)(stackArgs) = word
 		case abiStepPointer:
-			storeRcvr(rcvr, unsafe.Pointer(&regArgs.Ptrs[st.ireg]))
+			regArgs.Ptrs[st.ireg] = word
 			fallthrough
 		case abiStepIntReg:
-			storeRcvr(rcvr, unsafe.Pointer(&regArgs.Ints[st.ireg]))
-		case abiStepFloatReg:
-			storeRcvr(rcvr, unsafe.Pointer(&regArgs.Floats[st.freg]))
+			regArgs.Ints[st.ireg] = uintptr(word)
 		default:
 			panic("unknown ABI parameter kind")
 		}
@@ -818,8 +817,12 @@ func callReflect(ctxt *makeFuncImpl, frame unsafe.Pointer, retValid *bool, regs 
 					// return to makeFuncStub's caller.
 					if v.flag&flagIndir != 0 {
 						memmove(addr, v.ptr, st.size)
+						if ownclaims {
+							ownclaimframe(typ, addr)
+						}
 					} else {
 						// This case must be a pointer type.
+						ownretain(v.ptr)
 						*(*uintptr)(addr) = uintptr(v.ptr)
 					}
 					// There's only one step for a stack-allocated value.
@@ -828,8 +831,12 @@ func callReflect(ctxt *makeFuncImpl, frame unsafe.Pointer, retValid *bool, regs 
 					// Copy values to "integer registers."
 					if v.flag&flagIndir != 0 {
 						offset := add(v.ptr, st.offset, "precomputed value offset")
+						if ownclaims && st.kind == abiStepPointer {
+							ownretain(*(*unsafe.Pointer)(offset))
+						}
 						intToReg(regs, st.ireg, st.size, offset)
 					} else {
+						ownretain(v.ptr)
 						// Only populate the Ints space on the return path.
 						// This is safe because out is kept alive until the
 						// end of this function, and the return path through
@@ -909,21 +916,20 @@ func methodReceiver(op string, v Value, methodIndex int) (rcvrtype *abi.Type, t 
 	return
 }
 
-// v is a method receiver. Store at p the word which is used to
+// v is a method receiver. rcvrWord returns the word which is used to
 // encode that receiver at the start of the argument list.
 // Reflect uses the "interface" calling convention for
 // methods, which always uses one word to record the receiver.
-func storeRcvr(v Value, p unsafe.Pointer) {
+func rcvrWord(v Value) unsafe.Pointer {
 	t := v.typ()
 	if t.Kind() == abi.Interface {
 		// the interface data word becomes the receiver word
-		iface := (*nonEmptyInterface)(v.ptr)
-		*(*unsafe.Pointer)(p) = iface.word
-	} else if v.flag&flagIndir != 0 && t.IsDirectIface() {
-		*(*unsafe.Pointer)(p) = *(*unsafe.Pointer)(v.ptr)
-	} else {
-		*(*unsafe.Pointer)(p) = v.ptr
+		return (*nonEmptyInterface)(v.ptr).word
 	}
+	if v.flag&flagIndir != 0 && t.IsDirectIface() {
+		return *(*unsafe.Pointer)(v.ptr)
+	}
+	return v.ptr
 }
 
 // align returns the result of rounding x up to a multiple of n.
@@ -973,19 +979,18 @@ func callMethod(ctxt *methodValue, frame unsafe.Pointer, retValid *bool, regs *a
 	var methodRegs abi.RegArgs
 
 	// Deal with the receiver. It's guaranteed to only be one word in size.
+	word := rcvrWord(rcvr)
 	switch st := methodABI.call.steps[0]; st.kind {
 	case abiStepStack:
 		// Only copy the receiver to the stack if the ABI says so.
 		// Otherwise, it'll be in a register already.
-		storeRcvr(rcvr, methodFrame)
+		*(*unsafe.Pointer)(methodFrame) = word
 	case abiStepPointer:
 		// Put the receiver in a register.
-		storeRcvr(rcvr, unsafe.Pointer(&methodRegs.Ptrs[st.ireg]))
+		methodRegs.Ptrs[st.ireg] = word
 		fallthrough
 	case abiStepIntReg:
-		storeRcvr(rcvr, unsafe.Pointer(&methodRegs.Ints[st.ireg]))
-	case abiStepFloatReg:
-		storeRcvr(rcvr, unsafe.Pointer(&methodRegs.Floats[st.freg]))
+		methodRegs.Ints[st.ireg] = uintptr(word)
 	default:
 		panic("unknown ABI parameter kind")
 	}
@@ -1111,7 +1116,18 @@ func callMethod(ctxt *methodValue, frame unsafe.Pointer, retValid *bool, regs *a
 	// Ignore any changes to args.
 	// Avoid constructing out-of-bounds pointers if there are no return values.
 	// because the arguments may be laid out differently.
-	if valueRegs != nil {
+	if ownclaims && valueRegs != nil {
+		// The pointers in valueRegs are arguments, which are only lent to
+		// this function. The caller takes the results from Ints, with a
+		// claim. The one in Ptrs ends with methodRegs.
+		for i, ptr := range methodRegs.Ptrs {
+			if methodRegs.ReturnIsPtr.Get(i) {
+				ownretain(ptr)
+			}
+		}
+		valueRegs.Ints = methodRegs.Ints
+		valueRegs.Floats = methodRegs.Floats
+	} else if valueRegs != nil {
 		*valueRegs = methodRegs
 	}
 	if retSize := methodFrameType.Size() - methodABI.retOffset; retSize > 0 {
@@ -1119,6 +1135,10 @@ func callMethod(ctxt *methodValue, frame unsafe.Pointer, retValid *bool, regs *a
 		methodRet := add(methodFrame, methodABI.retOffset, "methodFrame's size > retOffset")
 		// This copies to the stack. Write barriers are not needed.
 		memmove(valueRet, methodRet, retSize)
+		if ownclaims {
+			// The claims move too.
+			clear(unsafe.Slice((*uintptr)(methodRet), retSize/goarch.PtrSize))
+		}
 	}
 
 	// Tell the runtime it can now depend on the return values

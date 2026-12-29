@@ -6,6 +6,11 @@
 
 package base
 
+import (
+	"cmd/internal/objabi"
+	"strings"
+)
+
 // Debug holds the parsed debugging configuration values.
 var Debug DebugFlags
 
@@ -50,10 +55,12 @@ type DebugFlags struct {
 	InlStaticInit         int    `help:"allow static initialization of inlined calls" concurrent:"ok"`
 	InterfaceCycles       int    `help:"allow anonymous interface cycles" concurrent:"ok"`
 	Libfuzzer             int    `help:"enable coverage instrumentation for libfuzzer"`
+	Lifetime              int    `help:"report who can own each heap allocation (>1: every site, >2: what each function leaves in memory); implies lowerlifetime"`
 	LiteralAllocHash      string `help:"hash value for use in debugging literal allocation optimizations" concurrent:"ok"`
 	LoopVar               int    `help:"shared (0), 1 (private loop variables, default), 2, private + log" concurrent:"ok"`
 	LoopVarHash           string `help:"for debugging changes in loop behavior. Overrides experiment and loopvar flag." concurrent:"ok"`
 	LocationLists         int    `help:"print information about DWARF location list creation"`
+	LowerLifetime         int    `help:"compile without inlining and without shared or specialized heap allocations, and order and analyze all functions before any is walked (>1: also release storage with one owner, which needs a runtime with goownership.heap); in packages of the runtime it only adds to the export data" concurrent:"ok"`
 	MaxShapeLen           int    `help:"hash shape names longer than this threshold (default 500)" concurrent:"ok"`
 	MergeLocals           int    `help:"merge together non-interfering local stack slots" concurrent:"ok"`
 	MergeLocalsDumpFunc   string `help:"dump specified func in merge locals"`
@@ -64,6 +71,8 @@ type DebugFlags struct {
 	NoDeadLocals          int    `help:"disable deadlocals pass" concurrent:"ok"`
 	NoOpenDefer           int    `help:"disable open-coded defers" concurrent:"ok"`
 	NoRefName             int    `help:"do not include referenced symbol names in object file" concurrent:"ok"`
+	OwnClaims             int    `help:"count the claims on heap objects instead of using write barriers, which needs a runtime with goownership.claims (>1: also where the compiler knows that it can do without)" concurrent:"ok"`
+	OwnPaths              string `help:"with ownclaims: which fields say to what object an object belongs, so that cycles are freed (auto, none, or for tests all, or random and a number); see reflectdata/ownpaths.go" concurrent:"ok"`
 	PCTab                 string `help:"print named pc-value table\nOne of: pctospadj, pctofile, pctoline, pctoinline, pctopcdata"`
 	Panic                 int    `help:"show all compiler panics"`
 	Reshape               int    `help:"print information about expression reshaping"`
@@ -92,6 +101,52 @@ type DebugFlags struct {
 	ZeroCopy              int    `help:"enable zero-copy string->[]byte conversions" concurrent:"ok"`
 
 	ConcurrentOk bool // true if only concurrentOk flags seen
+}
+
+// LowerLifetime reports whether the package that is being compiled is lowered
+// for package lifetime. -d=lifetime implies that, since its report is about
+// the lowered program. The settings do not change the code of the packages of
+// the runtime: they need inlining, without which the collector becomes
+// reachable. See ExportLifetime for these.
+func LowerLifetime() bool {
+	return ExportLifetime() && !Flag.CompilingRuntime && !objabi.LookupPkgSpecial(Ctxt.Pkgpath).Runtime
+}
+
+// ExportLifetime reports whether the export data has the summaries that package
+// lifetime makes of functions.
+func ExportLifetime() bool { return Debug.LowerLifetime != 0 || Debug.Lifetime != 0 }
+
+// ReleaseLifetime reports whether the package that is being compiled releases
+// storage. An ordinary runtime does not have the function for that, so the
+// linker rejects a program that is built for one with this setting.
+func ReleaseLifetime() bool { return Debug.LowerLifetime > 1 && LowerLifetime() }
+
+// Claims reports whether the package that is being compiled counts the claims
+// on heap objects.
+func Claims() bool { return Debug.OwnClaims != 0 && ClaimsPackage(Ctxt.Pkgpath) }
+
+// ClaimsPackage reports whether the package with the given path counts claims
+// with -d=ownclaims. The runtime does not, nor do the packages below it that
+// it uses where no object can be dropped. Maps are ordinary Go code.
+func ClaimsPackage(path string) bool {
+	switch path {
+	case "internal/runtime/maps":
+		return true
+	case "runtime", "internal/abi", "internal/asan", "internal/coverage/rtcov", "internal/cpu", "internal/goarch",
+		"internal/goexperiment", "internal/goos", "internal/msan", "internal/race":
+		return false
+	}
+	return !strings.HasPrefix(path, "internal/runtime/")
+}
+
+// optimizedForClaims reports whether the package that is being compiled needs
+// optimization and inlining to count claims, whatever the flags say. Without
+// them, code claims what it only borrows. In the runtime and in reflect, the
+// calls for that need more stack than nosplit functions have. In syscall, a child
+// that shares the memory of its parent would claim the arguments of the new
+// program, and never give them up.
+func optimizedForClaims() bool {
+	return Flag.CompilingRuntime || Flag.Std && (Ctxt.Pkgpath == "reflect" || Ctxt.Pkgpath == "syscall")
 }
 
 // DebugSSA is called to set a -d ssa/... option.

@@ -208,7 +208,7 @@ func (c *mcentral) uncacheSpan(s *mspan) {
 	}
 
 	sg := mheap_.sweepgen
-	stale := s.sweepgen == sg+1
+	stale := !nogc && s.sweepgen == sg+1
 
 	// Fix up sweepgen.
 	if stale {

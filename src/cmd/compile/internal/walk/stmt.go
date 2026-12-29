@@ -8,6 +8,8 @@ import (
 	"cmd/compile/internal/base"
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/reflectdata"
+	"cmd/compile/internal/typecheck"
+	"cmd/compile/internal/types"
 )
 
 // The result of walkStmt MUST be assigned back to n, e.g.
@@ -224,11 +226,17 @@ func walkGoDefer(n *ir.GoDeferStmt) ir.Node {
 	call := n.Call.(*ir.CallExpr)
 	call.Fun = walkExpr(call.Fun, &init)
 
+	var stmt ir.Node = n
+	if n.Owned && base.ReleaseLifetime() {
+		// The runtime releases the closure when the goroutine ends.
+		stmt = mkcallstmt("ownnewproc", typecheck.ConvNop(call.Fun, types.Types[types.TUNSAFEPTR]))
+	}
+
 	if len(init) > 0 {
-		init.Append(n)
+		init.Append(stmt)
 		return ir.NewBlockStmt(n.Pos(), init)
 	}
-	return n
+	return stmt
 }
 
 // walkIf walks an OIF node.

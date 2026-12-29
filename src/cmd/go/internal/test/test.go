@@ -68,6 +68,14 @@ tests and example functions. See 'go help testfunc' for more.
 Each listed package causes the execution of a separate test binary.
 Files whose names begin with "_" (including "_test.go") or "." are ignored.
 
+With -ownership, go test builds a checked executable that runs top-level
+Test functions sequentially. The experimental testing.T supports Fail
+and Failed. The driver supports -run and -skip for top-level names,
+-count, -failfast, -list, -timeout and -v. Test results are never cached.
+With -c or -o,
+the binary runs the full suite and accepts no arguments. TestMain,
+benchmarks, fuzz targets and runnable examples are unsupported.
+
 Test files that declare a package with the suffix "_test" will be compiled as a
 separate package, and then linked and run with the main test binary.
 
@@ -721,6 +729,9 @@ func runTest(ctx context.Context, cmd *base.Command, args []string) {
 	work.VetTool = base.Tool("vet")
 
 	pkgOpts := load.PackageOpts{ModResolveTests: true}
+	if cfg.BuildOwnership {
+		pkgOpts.OwnershipTests = ownershipTestOptions()
+	}
 	pkgs = load.PackagesAndErrors(moduleLoader, ctx, pkgOpts, pkgArgs)
 	// We *don't* call load.CheckPackageErrors here because we want to report
 	// loading errors as per-package test setup errors later.
@@ -847,7 +858,10 @@ func runTest(ctx context.Context, cmd *base.Command, args []string) {
 		//
 		// After the signal is delivered, the test process may have up to one
 		// additional WaitDelay to finish writing its output streams.
-		if testWaitDelay < 1*time.Minute {
+		if cfg.BuildOwnership {
+			// The checked test process has no watchdog of its own.
+			testKillTimeout = testTimeout
+		} else if testWaitDelay < 1*time.Minute {
 			testKillTimeout = testTimeout + 1*time.Minute
 		} else {
 			testKillTimeout = testTimeout + testWaitDelay
@@ -1068,6 +1082,14 @@ func runTest(ctx context.Context, cmd *base.Command, args []string) {
 		builds = append(builds, buildTest)
 		runs = append(runs, runTest)
 		prints = append(prints, printTest)
+	}
+
+	if cfg.BuildOwnership {
+		var mains []*load.Package
+		for _, build := range builds {
+			mains = append(mains, build.Package)
+		}
+		load.SetOwnershipTestFlags(moduleLoader, mains)
 	}
 
 	// Order runs for coordinating start JSON prints via two mechanisms:
@@ -1630,6 +1652,10 @@ func (r *runTestActor) Act(b *work.Builder, ctx context.Context, a *work.Action)
 	}
 	args := str.StringList(execCmd, buildAction.BuiltTarget(), testlogArg, panicArg, fuzzArg, coverdirArg, testArgs)
 
+	if cfg.BuildOwnership {
+		args = str.StringList(execCmd, buildAction.BuiltTarget())
+	}
+
 	if testCoverProfile != "" {
 		// Write coverage to temporary profile, for merging later.
 		for i, arg := range args {
@@ -1684,7 +1710,8 @@ func (r *runTestActor) Act(b *work.Builder, ctx context.Context, a *work.Action)
 		cmd.Stderr = stdout
 
 		cmd.Cancel = func() error {
-			if base.SignalTrace == nil {
+			// Checked binaries have no SIGQUIT handler for stack dumps.
+			if cfg.BuildOwnership || base.SignalTrace == nil {
 				err := cmd.Process.Kill()
 				if err == nil {
 					cancelKilled = true
@@ -1792,6 +1819,11 @@ func (c *runCache) tryCache(b *work.Builder, a *work.Action, linkAction *work.Ac
 }
 
 func (c *runCache) tryCacheWithID(b *work.Builder, a *work.Action, id string) bool {
+	if cfg.BuildOwnership {
+		// The checked test harness does not generate a testlog.
+		c.disableCache = true
+		return false
+	}
 	if len(pkgArgs) == 0 {
 		// Caching does not apply to "go test",
 		// only to "go test foo" (including "go test .").

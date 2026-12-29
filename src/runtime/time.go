@@ -302,6 +302,9 @@ func (t *timer) updateHeap() (updated bool) {
 		t.state &^= timerHeaped | timerZombie | timerModified
 		ts.zombies.Add(-1)
 		ts.deleteMin()
+		if ownheap {
+			ownretiretimer(t)
+		}
 		return true
 	}
 
@@ -331,7 +334,7 @@ const verifyTimers = false
 
 // timeSleep puts the current goroutine to sleep for at least ns nanoseconds.
 //
-//go:linkname timeSleep time.Sleep
+// The ordinary time.Sleep binding is in time_sleep.go.
 func timeSleep(ns int64) {
 	if ns <= 0 {
 		return
@@ -341,11 +344,19 @@ func timeSleep(ns int64) {
 	t := gp.timer
 	if t == nil {
 		t = new(timer)
+		if ownheap {
+			ownkeep(unsafe.Pointer(t))
+		}
 		t.init(goroutineReady, gp)
 		if gp.bubble != nil {
 			t.isFake = true
 		}
 		gp.timer = t
+	}
+	if nogc {
+		// The timer may be from an earlier goroutine with the same g.
+		// It is not in a heap, so nothing else reads isFake.
+		t.isFake = gp.bubble != nil
 	}
 	var now int64
 	if bubble := gp.bubble; bubble != nil {
@@ -392,7 +403,14 @@ type timeTimer struct {
 //
 //go:linkname newTimer time.newTimer
 func newTimer(when, period int64, f func(arg any, seq uintptr, delay int64), arg any, c *hchan) *timeTimer {
-	t := new(timeTimer)
+	var t *timeTimer
+	if ownclaims && c == nil {
+		t = ownnewfunctimer()
+	} else if ownheap {
+		t = ownnewtimer()
+	} else {
+		t = new(timeTimer)
+	}
 	t.timer.init(nil, nil)
 	t.trace("new")
 	if raceenabled {
@@ -408,6 +426,14 @@ func newTimer(when, period int64, f func(arg any, seq uintptr, delay int64), arg
 	}
 	if bubble := getg().bubble; bubble != nil {
 		t.isFake = true
+	}
+	if ownclaims {
+		// See ownreleasetimerarg.
+		ownretain(*(*unsafe.Pointer)(unsafe.Pointer(&f)))
+		ownretain(efaceOf(&arg).data)
+		if c == nil {
+			ownjointimer(t, arg)
+		}
 	}
 	t.modify(when, period, f, arg, 0)
 	t.init = true
@@ -464,7 +490,14 @@ func (ts *timers) addHeap(t *timer) {
 		throw("ts set in timer")
 	}
 	t.ts = ts
+	if ownclaims {
+		owngrowtimers(ts)
+	}
 	ts.heap = append(ts.heap, timerWhen{t, t.when})
+	if ownheap {
+		// The array may be new. This has no effect if it is not.
+		ownkeep(unsafe.Pointer(&ts.heap[0]))
+	}
 	ts.siftUp(len(ts.heap) - 1)
 	if t == ts.heap[0].timer {
 		ts.updateMinWhenHeap()
@@ -512,6 +545,9 @@ func (t *timer) stop() bool {
 		if timerchandrain(t.hchan()) {
 			pending = true
 		}
+	}
+	if ownclaims && pending && ownhasclaim(t) {
+		ownrelease(unsafe.Pointer(t))
 	}
 
 	return pending
@@ -571,6 +607,9 @@ func (t *timer) modify(when, period int64, f func(arg any, seq uintptr, delay in
 	wake := false
 	pending := t.when > 0
 	t.when = when
+	if ownclaims && !pending && ownhasclaim(t) {
+		ownretain(unsafe.Pointer(t))
+	}
 	if t.state&timerHeaped != 0 {
 		t.state |= timerModified
 		if t.state&timerZombie != 0 {
@@ -770,6 +809,9 @@ func (ts *timers) cleanHead() {
 				ts.zombies.Add(-1)
 				ts.heap[n-1] = timerWhen{}
 				ts.heap = ts.heap[:n-1]
+				if ownheap {
+					ownretiretimer(t)
+				}
 			}
 			t.unlock()
 			continue
@@ -812,12 +854,25 @@ func (ts *timers) take(src *timers) {
 			t.ts = nil
 			if t.state&timerZombie != 0 {
 				t.state &^= timerHeaped | timerZombie | timerModified
+				if ownheap {
+					ownretiretimer(t)
+				}
 			} else {
 				t.state &^= timerModified
 				ts.addHeap(t)
 			}
 		}
-		src.heap = nil
+		if nogc {
+			// Keep the array for the next P with the same ID.
+			if ownclaims {
+				// The array has no claims on the timers.
+				memclrNoHeapPointers(unsafe.Pointer(&src.heap[0]), uintptr(len(src.heap))*unsafe.Sizeof(timerWhen{}))
+			}
+			clear(src.heap)
+			src.heap = src.heap[:0]
+		} else {
+			src.heap = nil
+		}
 		src.zombies.Store(0)
 		src.minWhenHeap.Store(0)
 		src.minWhenModified.Store(0)
@@ -930,6 +985,9 @@ func (ts *timers) adjust(now int64, force bool) {
 			t.ts = nil
 			i--
 			changed = true
+			if ownheap {
+				ownretiretimer(t)
+			}
 
 		case t.state&timerModified != 0:
 			tw.when = t.when
@@ -1032,6 +1090,9 @@ func (ts *timers) check(now int64, bubble *synctestBubble) (rnow, pollUntil int6
 		}
 	}
 	ts.unlock()
+	if ownclaims {
+		owndrain() // what died on this stack
+	}
 
 	return now, pollUntil, ran
 }
@@ -1113,6 +1174,12 @@ func (t *timer) unlockAndRun(now int64, bubble *synctestBubble) {
 	f := t.f
 	arg := t.arg
 	seq := t.seq
+	if ownclaims {
+		// For the call of f. If t belongs to a channel, this has a claim until t is
+		// unlocked: a goroutine is blocked on it or about to look at it, or t has not
+		// been released.
+		ownretain(efaceOf(&arg).data)
+	}
 	var next int64
 	delay := now - t.when
 	if t.period > 0 {
@@ -1217,6 +1284,13 @@ func (t *timer) unlockAndRun(now int64, bubble *synctestBubble) {
 			racereleasemergeg(gp, bubble.raceaddr())
 		}
 		gp.bubble = nil
+	}
+
+	if ownclaims {
+		ownrelease(efaceOf(&arg).data)
+		if next == 0 && ownhasclaim(t) {
+			ownrelease(unsafe.Pointer(t))
+		}
 	}
 
 	if ts != nil {
@@ -1489,6 +1563,9 @@ func unblockTimerChan(c *hchan) {
 		// so that we know what time it is still meant to trigger.
 		t.state |= timerZombie
 		t.ts.zombies.Add(1)
+	}
+	if ownheap {
+		ownretiretimer(t)
 	}
 	t.unlock()
 }
